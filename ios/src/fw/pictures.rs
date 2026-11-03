@@ -2840,7 +2840,8 @@ fn log_not_skipped() {
     } else if let Some(id) = LAST_SCREEN.with(|last| changing_node(&last.borrow().0)) {
         format!("it changes every tick: {}", named(id))
     } else {
-        let layers: Vec<String> = crate::fw::animation::running_layers().into_iter().take(3).map(named).collect();
+        let on_screen = |layer: &Id| LAST_SCREEN.with(|last| animating_on_screen(&last.borrow().0, &[*layer]));
+        let layers: Vec<String> = crate::fw::animation::running_layers().into_iter().filter(on_screen).take(3).map(named).collect();
         format!("an animation runs on {}", layers.join(", "))
     };
     thread_local! {
@@ -2938,6 +2939,40 @@ fn lines_of(pictures: &[Picture]) -> String {
 }
 
 /// The first line where two lists differ, for the verify log.
+/// A list's frames (time in ns, picture lines) and its marks ("!" lines, as
+/// a set: where they sit doesn't change what shows).
+fn timed_frames(text: &str) -> (Vec<(i64, String)>, std::collections::BTreeSet<String>) {
+    let mut lines = text.lines();
+    let header = lines.next().unwrap_or("");
+    let mut fields = header.split('\t');
+    let screen = format!("{}\t{}", fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+    let mut marks = std::collections::BTreeSet::from([screen]);
+    let mut frames = vec![(fields.next().and_then(|t| t.parse().ok()).unwrap_or(0), String::new())];
+    for line in lines {
+        if let Some(time) = line.strip_prefix("@\t") {
+            frames.push((time.parse().unwrap_or(0), String::new()));
+        } else if line.starts_with("!\t") {
+            marks.insert(line.to_string());
+        } else if let Some((_, body)) = frames.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    (frames, marks)
+}
+
+/// IOS_PICTURES_VERIFY=1: whether the phone, keeping `old`, would show
+/// anything other than `new` at one of `new`'s frame times (`old`'s frame
+/// then, or its last). Coming frames that only start earlier don't count.
+fn shows_differently(old: &str, new: &str) -> bool {
+    let ((old_frames, old_marks), (new_frames, new_marks)) = (timed_frames(old), timed_frames(new));
+    old_marks != new_marks
+        || new_frames.iter().any(|(time, body)| {
+            let shown = old_frames.iter().rev().find(|(t, _)| t <= time).unwrap_or(&old_frames[0]);
+            &shown.1 != body
+        })
+}
+
 fn first_differing_line(old: &str, new: &str) -> Option<String> {
     let mut old_lines = old.lines();
     let mut new_lines = new.lines();
@@ -2978,6 +3013,21 @@ impl Drop for TickGuard {
 /// list up is a live scene, whose frames the phone works out (`live`).
 fn tick_may_skip(changed: bool, always_changing: bool, animating: bool, live_up: bool) -> bool {
     !changed && !always_changing && (!animating || live_up)
+}
+
+/// Whether an animation runs (`running`: the layers with one) on a layer
+/// the screen holds (`nodes`: the last committed windows, deep inside and
+/// in masks too). One left running on a layer off the screen (a view taken
+/// out of its window while it still animates) can't change what shows, so
+/// it mustn't make every tick list the screen again: SpellCraft's fights
+/// rebuilt the whole screen each refresh for one ("nothing moves" in every
+/// list). Putting that layer on the screen marks a change, so the tick
+/// after it builds anyway.
+fn animating_on_screen(nodes: &[Arc<Node>], running: &[Id]) -> bool {
+    fn holds(node: &Node, running: &[Id]) -> bool {
+        (node.layer != 0 && running.contains(&node.layer)) || node.children.iter().chain(node.mask.iter()).any(|child| holds(child, running))
+    }
+    !running.is_empty() && nodes.iter().any(|node| holds(node, running))
 }
 
 /// Whether the list on the phone is a live scene (IOS_PHONE_ANIM=1): the
@@ -3048,13 +3098,12 @@ pub fn tick() {
     crate::fw::uikit::display_pass();
     // A turn with nothing new: run the commit and skip the rebuild (kept off
     // by IOS_PICTURES_FULL=1; IOS_PICTURES_VERIFY=1 rebuilds to check).
-    let would_skip = !full_pictures()
-        && tick_may_skip(
-            commit_needed(),
-            LAST_SCREEN.with(|last| always_changing(&last.borrow().0)),
-            crate::fw::animation::any_running(),
-            live_up().up(),
-        );
+    // Only animations on the screen's layers count (`animating_on_screen`).
+    let (changing_now, animating) = LAST_SCREEN.with(|last| {
+        let last = last.borrow();
+        (always_changing(&last.0), animating_on_screen(&last.0, &crate::fw::animation::running_layers()))
+    });
+    let would_skip = !full_pictures() && tick_may_skip(commit_needed(), changing_now, animating, live_up().up());
     if !would_skip && !full_pictures() && verify_pictures() {
         log_not_skipped();
     }
@@ -3206,7 +3255,11 @@ pub fn tick() {
     // kept the old list, but a fresh one differs from it.
     if would_skip && verify_pictures() && changed {
         if let Some((_, old)) = last.as_ref() {
-            if let Some(line) = first_differing_line(old, &text) {
+            if !shows_differently(old, &text) {
+                // Only the coming frames' window moved on (the same pictures).
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| crate::log!("pictures: skipped commits kept coming frames that only start earlier (the same pictures)"));
+            } else if let Some(line) = first_differing_line(old, &text) {
                 crate::log!("pictures: skipped commit missed a change: {line}");
             }
         }
@@ -5243,6 +5296,45 @@ mod tests {
         assert!(!tick_may_skip(true, false, true, true), "a change");
         assert!(!tick_may_skip(false, true, false, true), "a view that changes by itself");
         assert!(tick_may_skip(false, false, false, false), "nothing new");
+    }
+
+    /// Only an animation on a layer the screen holds (deep inside, or a
+    /// mask's) keeps the tick from skipping: one left running on a layer off
+    /// the screen (a view taken out of its window, still animating) can't
+    /// change what shows, and putting that layer back marks a change.
+    #[test]
+    fn only_animations_on_the_screen_keep_the_tick_from_skipping() {
+        let layered = |layer: Id, children: Vec<Arc<Node>>| Arc::new(Node { layer, ..view(rect(0.0, 0.0, 10.0, 10.0), None, children) });
+        let mask = Arc::new(Node { layer: 0x30, mask: Some(layered(0x40, Vec::new())), ..view(rect(0.0, 0.0, 10.0, 10.0), None, Vec::new()) });
+        let screen = [layered(0x10, vec![layered(0x20, vec![mask])])];
+        assert!(!animating_on_screen(&screen, &[]), "nothing runs");
+        assert!(!animating_on_screen(&screen, &[0x99]), "runs off the screen");
+        assert!(animating_on_screen(&screen, &[0x99, 0x10]), "on the window's layer");
+        assert!(animating_on_screen(&screen, &[0x30]), "deep inside");
+        assert!(animating_on_screen(&screen, &[0x40]), "on a mask");
+    }
+
+    /// IOS_PICTURES_VERIFY=1 judges a skipped tick by what the phone would
+    /// show: a kept list whose coming frames start earlier (the same
+    /// pictures, the window only shifted) is no missed change; a frame that
+    /// differs at any of the new list's times is one, as is a changed mark.
+    #[test]
+    fn a_kept_list_is_judged_by_what_the_phone_would_show() {
+        let list = |start: u64, bodies: &[&str], gl: &str| {
+            let mut text = format!("557\t320\t{start}\n!\tgl\t{gl}\n{}\n", bodies[0]);
+            for (k, body) in bodies.iter().enumerate().skip(1) {
+                text += &format!("@\t{}\n{body}\n", start + k as u64 * 100);
+            }
+            text + "!\tclock\tpresent\n"
+        };
+        let old = list(1000, &["a", "a", "a", "a"], "1");
+        assert!(!shows_differently(&old, &list(1150, &["a", "a", "a", "a"], "1")), "only shifted");
+        assert!(!shows_differently(&old, &old), "the same list");
+        assert!(shows_differently(&old, &list(1150, &["a", "a", "b", "a"], "1")), "a frame differs");
+        assert!(shows_differently(&old, &list(1150, &["a", "a", "a", "a"], "off")), "the GL mark changed");
+        let moving = list(1000, &["a", "b", "c", "d"], "1");
+        assert!(!shows_differently(&moving, &list(1100, &["b", "c", "d", "d"], "1")), "the same frames at the same times");
+        assert!(shows_differently(&moving, &list(1100, &["a", "b", "c", "d"], "1")), "the same frames at other times");
     }
 
     /// A GL view under the pictures (SpellCraft's root) may be in a live

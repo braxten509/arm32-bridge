@@ -1419,3 +1419,86 @@ completely smooth; improve the bridge for all games, edit the game only if neede
   ~3.7 ms off most fight frames; (2) hit stalls (game code + renderInContext + PowerVR texture
   allocation in glTexImage2D), ~3.5-4 a minute, unchanged; (3) resample polyphase table if
   audio CPU still matters.
+- Open (1) looked into (sub-agent, PC only, from the saved z6/z7 logs and lists): the skip
+  key is NOT what keeps fight ticks rebuilding. tick_may_skip also refuses while
+  animation::any_running() and the list up isn't a live scene, and in a fight's steady state
+  an animation runs on a layer that is NOT on the screen:
+  - z5/z6 logs: in fights the live-scene reason flips between "a layer drawn as one picture
+    that moves: ..." (hits) and "nothing moves" (z5: 25 times, z1: 52). Scene::build says
+    "nothing moves" only when no layer in the built windows animates (not_live passes every
+    node, and no node has a live animation) - yet it only runs when sampling_now found a
+    running animation (latest_end). So the animation is on a layer outside the windows.
+  - z7 lists (400 in a row, a fight): every list has 23 coming frames and in all 400 not one
+    frame differs from its first (tools: ~/.cache/ios-debug/sc-skip/scan.py, within.py);
+    consecutive lists hold the same frames, only shifted: a new list each 41.7 ms just
+    because the held one ran out (CHURN_AHEAD 0.18 s was in then).
+  - With that animation running, every tick (gap = a refresh: a changed list in the last
+    100 ms, or a mark) rebuilds the whole screen (build_windows, frames, resolve) to send
+    identical frames. The z6 verify log in fights alternates "reused 268 of 268 nodes, built 0"
+    and "reused 245, built 23" ~6 times a second: most ticks have no mark of anything on the
+    screen, so they could skip.
+  - Suspect for the layer (not confirmed): UIView 0x...eed40 from the splash ("an animation
+    runs on CALayer of UIView 0xc801b83eed40" at the splash, its layer marked again later).
+  - The "list-only change" and SCLabel marks seen before are real but occasional (a few a
+    second), not every refresh.
+- Fix 6 (pictures.rs, all games): `animating_on_screen(nodes, running)`: the tick counts an
+  animation only when its layer is in the last committed windows (deep inside, masks too);
+  tick_may_skip gets that instead of any_running(). Safe because putting such a layer on the
+  screen (addSubview/addSublayer/setHidden/a window shown) marks a change, an animation
+  added marks its layer, and an on-screen one ending marks it (animation::tick_at). The
+  verify log's "an animation runs on" names only on-screen layers now.
+  Not changed (kept small): gap()'s 50 ms "busy" pace and sampling_now still count every
+  animation, so a rebuild after a mark still sends 0.3 s of identical coming frames, and the
+  main loop ticks (cheap skips) every 50 ms instead of 250 ms.
+  Test first: only_animations_on_the_screen_keep_the_tick_from_skipping (compile failure
+  before: function missing); planted mistake (masks not walked) caught, undone.
+  Full suite: 790 passed + 5 ignored (those 5 pass). One earlier full run had
+  uikit views_are_laid_out_once_per_change_before_the_next_frame fail once (a layout pass
+  between setNeedsLayout and the check; code not touched here); it passed alone and in the rerun.
+  To check on the phone: a fight with IOS_PICTURES_VERIFY=1 must log no "skipped commit
+  missed a change", and simpleperf should show pictures::tick mostly gone from fight frames.
+- Bot mistake found in run z9 (05:00, scratch bot only, no bridge bug): the bot's "okay"
+  check (a blue-ish pixel at the popup's lower right) also matched a spell info box's teal
+  **Sell** button, and its "okay" tap lands inside it. On save copy z9 it sold spells until
+  only Hex of Chaos was left; then its spell picks hit empty slots, the book stayed open and
+  the bot looped on the floor intro box (its "no known button" path never stopped). Checked
+  on the phone: touches work, the panel is the game's real state (tapping the card's "i"
+  opened its info box). Only game gold changed hands (no gems, no real money); the owner's
+  own save is untouched (z9 is a copy). Bot fixed: teal there = info box, tap its X; six
+  popups in a row with no known button stop the bot. Next runs start from a fresh copy.
+- Review of fix 6: Terra 6.1 hit its usage limit (until 5:36 AM); review moved to Claude
+  Opus (read-only) so it doesn't wait.
+- Fix 6 review (Claude Opus, read-only; Terra was out of credits): no stale-picture case found.
+  View nodes carry the CALayer id the animations use; rasterized/replicator/masked/hidden/
+  opacity-0 layers all stay nodes; nothing visible is merged away; animation add/start/stop
+  and attaching layers/showing windows all mark a change. Side effects noted, left alone:
+  sampling_now and gap() still count off-screen animations (work, not wrong pictures);
+  screen_settled can now fire while an off-screen animation runs.
+- Phone check z10 (fix 6, IOS_PICTURES_VERIFY=1): 53 "skipped commit missed a change", all on
+  the coming-frames header ("557 320 <start ns>"): a skipped tick keeps the old list, whose
+  0.3 s of coming frames start ~0.16 s earlier. The check compared text, so a window that only
+  moved on counted as a miss. (z6, before fix 6, had 1 real one: DungeonPlayerBackground
+  opacity 0.9999 -> 0.9982, a live-scene skip.) Made the check judge what the phone would show:
+  shows_differently(old, new) - for each of new's frame times, old's frame then (or its last)
+  must hold the same lines, and the "!" marks must match. Test first:
+  a_kept_list_is_judged_by_what_the_phone_would_show (compile failure before, passes after).
+  Verify-only code: release behaviour unchanged.
+- Bot: the info-box rule first caught the potion box too ("Get Potions!" is the same teal) and
+  tapped its X spot (top right, by the gem counter) 11 times; nothing opened, gems still 15.
+  Rule order fixed: "No thanks" first; info box = teal right AND no blue button left.
+- Phone check z11 (fix 6 + precise check, IOS_PICTURES_VERIFY=1, ~8 min of bot play, 41 casts):
+  1 "missed a change", and it is the same one z6 had BEFORE fix 6: DungeonPlayerBackground
+  opacity 0.99978 vs 0.99845 right as SCDungeonViewController shows (the last 0.1% of a fade).
+  Not from fix 6; invisible; left open (minor). The window-only shifts are now logged once as
+  "kept coming frames that only start earlier". Lists: 630-1770 a minute, 1.0-1.4 MB/s.
+- Full suite with fix 6 + check: 791 passed + 5 ignored (those 5 pass).
+- Clean run z12 + profile z12f (fix 6, 90 s, bot farming/fighting), same tools as z9f
+  (frames.py / children.py; note: symbols need the UNSTRIPPED .so from
+  target/aarch64-linux-android/release, not the merged/stripped APK copy):
+  GL frames 8990 -> 10483 in 90 s (+17%); pictures::tick 13.9 s -> 11.8 s (per frame 1.55 ->
+  1.13 ms, -27%); busy in the 12-20 ms frames 7.8 -> 6.9 ms; frames over 12.5 ms 11.8% ->
+  11.9% (no change); 40+ ms frames 23 -> 20. Kept (speed change: its target, the tick cost,
+  dropped clearly; correctness checked by z11 + review + tests).
+  Still in tick: frames() 2.9 s, build_windows 2.1 s, noting_unready 1.9 s, latest_end 0.5 s -
+  coming frames are still worked out after each mark because sampling_now counts off-screen
+  animations (next candidate).
