@@ -1470,6 +1470,8 @@ impl Canvas {
     fn fill_rect_quickly(&mut self, rect: Rect, color: [f32; 4]) -> bool {
         #[cfg(test)]
         FILL_BLENDS.with(|n| n.set(0));
+        #[cfg(test)]
+        FILL_PIXEL_STEPS.with(|n| n.set(0));
         let ctm = self.state.ctm;
         if self.state.clip.is_some() || self.cover.is_some() || self.state.blend_mode != shapes::BLEND_NORMAL
             || ctm.b != 0.0 || ctm.c != 0.0 || self.layout.fast.is_none() || geometry::invert(ctm).is_none()
@@ -1518,11 +1520,42 @@ impl Canvas {
             layout.write(&mut px, src);
             px
         });
+        // A pixel the rectangle wholly covers (each one's result depends on
+        // its own bytes alone, so the order doesn't matter).
         let mut last: Option<([u8; 4], [u8; 4])> = None;
+        let mut whole = |pixel: &mut [u8]| {
+            if let Some(solid) = &solid {
+                pixel.copy_from_slice(solid);
+                return;
+            }
+            if let Some(table) = &table {
+                for (place, byte) in pixel.iter_mut().enumerate() {
+                    *byte = table[place][*byte as usize];
+                }
+                return;
+            }
+            let was: [u8; 4] = (*pixel).try_into().unwrap();
+            match last {
+                Some((before, after)) if before == was => pixel.copy_from_slice(&after),
+                _ => {
+                    #[cfg(test)]
+                    FILL_BLENDS.with(|n| n.set(n.get() + 1));
+                    layout.write(pixel, over(src, layout.read(pixel)));
+                    last = Some((was, (*pixel).try_into().unwrap()));
+                }
+            }
+        };
         for y in y0.floor() as usize..y1.ceil() as usize {
             let coverage_y = part(y, y0, y1);
             let row = (height - 1 - y) * bytes_per_row;
-            for x in x0.floor() as usize..x1.ceil() as usize {
+            let (xs, xe) = (x0.floor() as usize, x1.ceil() as usize);
+            // A wholly covered row's inside (whole columns, cover exactly 1)
+            // is one run; its edges and partly covered rows go pixel by pixel.
+            let (first, end) = (x0.ceil() as usize, x1.floor() as usize);
+            let run = if coverage_y == 1.0 && first < end { first..end } else { xe..xe };
+            for x in (xs..run.start).chain(run.end.max(run.start)..xe) {
+                #[cfg(test)]
+                FILL_PIXEL_STEPS.with(|n| n.set(n.get() + 1));
                 let coverage = part(x, x0, x1) * coverage_y;
                 if coverage <= 0.0 {
                     continue;
@@ -1531,27 +1564,10 @@ impl Canvas {
                     self.blend(x, y, src, coverage as f32, &Blend::Over);
                     continue;
                 }
-                let pixel = &mut self.memory()[row + x * 4..row + x * 4 + 4];
-                if let Some(solid) = &solid {
-                    pixel.copy_from_slice(solid);
-                    continue;
-                }
-                if let Some(table) = &table {
-                    for (place, byte) in pixel.iter_mut().enumerate() {
-                        *byte = table[place][*byte as usize];
-                    }
-                    continue;
-                }
-                let was: [u8; 4] = (*pixel).try_into().unwrap();
-                match last {
-                    Some((before, after)) if before == was => pixel.copy_from_slice(&after),
-                    _ => {
-                        #[cfg(test)]
-                        FILL_BLENDS.with(|n| n.set(n.get() + 1));
-                        layout.write(pixel, over(src, layout.read(pixel)));
-                        last = Some((was, (*pixel).try_into().unwrap()));
-                    }
-                }
+                whole(&mut self.memory()[row + x * 4..row + x * 4 + 4]);
+            }
+            for pixel in self.memory()[row + run.start * 4..row + run.end * 4].chunks_exact_mut(4) {
+                whole(pixel);
             }
         }
         true
@@ -1798,11 +1814,17 @@ impl Canvas {
         let (width, height) = (self.width, self.height);
         let (bytes_per_row, dest_bytes) = (self.bytes_per_row, self.layout.bytes);
         let memory = self.memory();
+        #[cfg(test)]
+        let four_taps = FOUR_TAPS.with(|f| f.get());
+        #[cfg(not(test))]
+        let four_taps = false;
 
         // One device row (`dev_y`, from the bottom): `memory` is its bytes.
         let draw_row = |yi: usize, memory: &mut [u8]| {
             let (coverage_y, y0_base, y1_base, wfy) = rows[yi];
             let dev_y = yi + y_start;
+            #[cfg(test)]
+            let mut reads = 0usize;
             for (xi, &(coverage_x, x0_off, x1_off, wfx)) in columns.iter().enumerate() {
                 let cov = coverage_x * coverage_y;
                 if cov <= 0.0 {
@@ -1823,16 +1845,28 @@ impl Canvas {
                     }
                     continue;
                 }
-                let (addr00, addr10) = (y0_base + x0_off, y0_base + x1_off);
-                let (addr01, addr11) = (y1_base + x0_off, y1_base + x1_off);
-                let (r00, g00, b00, al00) = premul_fix(data, sf, premul, addr00);
-                let (r10, g10, b10, al10) = premul_fix(data, sf, premul, addr10);
-                let (r01, g01, b01, al01) = premul_fix(data, sf, premul, addr01);
-                let (r11, g11, b11, al11) = premul_fix(data, sf, premul, addr11);
-                let r = mix_fix(mix_fix(r00, r10, wfx), mix_fix(r01, r11, wfx), wfy);
-                let g = mix_fix(mix_fix(g00, g10, wfx), mix_fix(g01, g11, wfx), wfy);
-                let b = mix_fix(mix_fix(b00, b10, wfx), mix_fix(b01, b11, wfx), wfy);
-                let a = mix_fix(mix_fix(al00, al10, wfx), mix_fix(al01, al11, wfx), wfy);
+                // A weight of 0 mixes to the first pixel exactly and one of
+                // FIX to the second (mix_fix(a, b, 0) == a, mix_fix(a, b,
+                // FIX) == b), so the other isn't read: a picture landing
+                // pixel for pixel reads one pixel, not four.
+                let mix_x = |base: usize| {
+                    if !four_taps && (wfx == 0 || wfx == FIX) {
+                        return premul_fix(data, sf, premul, base + if wfx == 0 { x0_off } else { x1_off });
+                    }
+                    let (p, q) = (premul_fix(data, sf, premul, base + x0_off), premul_fix(data, sf, premul, base + x1_off));
+                    (mix_fix(p.0, q.0, wfx), mix_fix(p.1, q.1, wfx), mix_fix(p.2, q.2, wfx), mix_fix(p.3, q.3, wfx))
+                };
+                let (r, g, b, a) = if !four_taps && (wfy == 0 || wfy == FIX) {
+                    mix_x(if wfy == 0 { y0_base } else { y1_base })
+                } else {
+                    let (top, low) = (mix_x(y0_base), mix_x(y1_base));
+                    (mix_fix(top.0, low.0, wfy), mix_fix(top.1, low.1, wfy), mix_fix(top.2, low.2, wfy), mix_fix(top.3, low.3, wfy))
+                };
+                #[cfg(test)]
+                {
+                    let one = |w: u32| !four_taps && (w == 0 || w == FIX);
+                    reads += if one(wfx) { 1 } else { 2 } * if one(wfy) { 1 } else { 2 };
+                }
                 // out = src*k + dst*(1 - alpha*k), premultiplied; a clear
                 // blend drops the src term.
                 let base = dev_x * dest_bytes;
@@ -1861,6 +1895,8 @@ impl Canvas {
                 memory[base + df.blue] = out_b as u8;
                 memory[base + df.fourth] = if df.alpha { out_a as u8 } else { 255 };
             }
+            #[cfg(test)]
+            PICTURE_READS.with(|n| n.set(n.get() + reads));
         };
         // The rows to draw, each with its own bytes (rows are stored top first).
         let mut bands: Vec<(usize, &mut [u8])> = memory
@@ -3407,6 +3443,13 @@ pub fn register(r: &mut Registry) {
 thread_local! {
     /// Blends the last quick fill worked out (tests: they don't grow with the pixels).
     static FILL_BLENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Pixels the last quick fill worked out one at a time (its edges).
+    static FILL_PIXEL_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Picture pixels the quick picture draw read on this thread (added up).
+    static PICTURE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Makes the quick picture draw read and mix all four picture pixels
+    /// even where a weight is 0 (the old way, to compare bytes with).
+    static FOUR_TAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -3820,6 +3863,143 @@ mod tests {
             c.draw_bitmap_paint(Rect::new(0.0, 0.0, 710.0, 300.0), &bitmap, &source, &map);
         }
         eprintln!("TIMING draw_bitmap_paint (general) alone 14x: {:?}", start.elapsed());
+    }
+
+    /// A picture landing pixel for pixel (SpellCraft's card frame and art in
+    /// a 2x snapshot) reads each picture pixel once, and one scaled along one
+    /// side only reads two: the bilinear weight there is 0, which mixes to the
+    /// first pixel exactly. Same bytes as reading all four, every way.
+    #[test]
+    fn pictures_drawn_pixel_for_pixel_read_each_picture_pixel_once() {
+        for info in [PREMULTIPLIED_LAST, ALPHA_LAST, NONE_SKIP_LAST] {
+            let picture = card_picture(37, 23, info, &|x, y| [255u8, 0, 128, 37, 200][(x * 7 + y * 3) % 5]);
+            let source = picture.layout().unwrap();
+            // (rect, faded and clipped, device pixels drawn, most reads per pixel)
+            let cases = [
+                (Rect::new(3.0, 4.5, 18.5, 11.5), false, 37 * 23, 1),
+                (Rect::new(3.0, 4.5, 37.0, 11.5), false, 74 * 23, 2),
+                (Rect::new(3.0, 4.5, 18.5, 23.0), false, 37 * 46, 2),
+                (Rect::new(2.25, 3.0, 21.0, 13.0), true, 0, 4),
+                (Rect::new(3.0, 4.5, 18.5, 11.5), true, 0, 1),
+            ];
+            for (i, (rect, faded, drawn, most)) in cases.into_iter().enumerate() {
+                let draw = |four: bool| {
+                    let mut c = canvas(90, 60, PREMULTIPLIED_FIRST | ORDER_32_LITTLE);
+                    speckle(&mut c, 17);
+                    c.state.ctm = Transform { a: 2.0, b: 0.0, c: 0.0, d: -2.0, tx: 0.0, ty: 60.0 };
+                    if faded {
+                        c.state.alpha = 0.8;
+                        let mut outline = shapes::Outline::default();
+                        outline.rect(Rect::new(4.0, 5.0, 12.0, 8.0), &c.to_device());
+                        c.clip_to(&outline, false);
+                    }
+                    FOUR_TAPS.with(|f| f.set(four));
+                    PICTURE_READS.with(|n| n.set(0));
+                    assert!(c.draw_bitmap_fast_on(rect, &picture, &source, &|u, v| (u, 1.0 - v), 1));
+                    FOUR_TAPS.with(|f| f.set(false));
+                    (c.memory().to_vec(), PICTURE_READS.with(|n| n.get()))
+                };
+                let ((quick, reads), (four, _)) = (draw(false), draw(true));
+                assert!(quick == four, "{info:#x} case {i}: same bytes as reading four pixels");
+                if drawn > 0 {
+                    assert!(reads <= drawn * most, "{info:#x} case {i}: {reads} reads for {drawn} pixels");
+                }
+            }
+        }
+    }
+
+    /// A plain fill (a snapshot's backing) works out only its edge pixels one
+    /// by one; the rows' insides are done as runs, with the same bytes.
+    #[test]
+    fn a_plain_fill_works_out_only_its_edge_pixels_one_by_one() {
+        for fill in [[0.1, 0.05, 0.0, 0.6], [0.3, 0.6, 0.9, 1.0]] {
+            for info in [PREMULTIPLIED_FIRST | ORDER_32_LITTLE, PREMULTIPLIED_LAST, NONE_SKIP_FIRST | ORDER_32_LITTLE] {
+                let mut c = canvas(64, 48, info);
+                speckle(&mut c, 5);
+                c.state.ctm = Transform { a: 2.0, b: 0.0, c: 0.0, d: -2.0, tx: 0.0, ty: 48.0 };
+                assert!(c.fill_rect_quickly(Rect::new(0.25, 0.5, 30.0, 20.0), premultiply(fill)));
+                let steps = FILL_PIXEL_STEPS.with(|n| n.get());
+                assert!(steps <= 2 * (61 + 40), "{info:#x} {fill:?}: {steps} pixels one by one");
+            }
+        }
+    }
+
+    /// Made-up picture bytes in `info`'s layout: opaque, with see-through
+    /// and clear pixels where `edge` says (a card's rounded corners).
+    fn card_picture(width: usize, height: usize, info: u32, edge: &dyn Fn(usize, usize) -> u8) -> Bitmap {
+        let mut data = vec![0u8; width * height * 4];
+        let layout = layout(Space::Rgb, 8, 32, info).unwrap();
+        for y in 0..height {
+            for x in 0..width {
+                let a = edge(x, y) as f32 / 255.0;
+                let color = [(x % 251) as f32 / 255.0 * a, (y % 241) as f32 / 255.0 * a, ((x ^ y) % 256) as f32 / 255.0 * a, a];
+                layout.write(&mut data[(y * width + x) * 4..(y * width + x) * 4 + 4], color);
+            }
+        }
+        Bitmap { width, height, bits_per_pixel: 32, bytes_per_row: width * 4, info, space: Space::Rgb, data }
+    }
+
+    /// SpellCraft's spell-cast snapshot on the PC (`test-pc.sh timing_card_snapshot --nocapture`):
+    /// +[AETexture(SCAdditions) textureFromView:] draws a 160x200-point card at 2x
+    /// (see-through backing, 320x400 frame and 270x296 art pixel for pixel), then
+    /// draws that picture flipped into a 512x512 bitmap for its texture.
+    #[test]
+    #[ignore]
+    fn timing_card_snapshot() {
+        let corner = |x: usize, y: usize, w: usize, h: usize| {
+            let (dx, dy) = (x.min(w - 1 - x), y.min(h - 1 - y));
+            if dx + dy < 6 { 0 } else if dx + dy < 9 { 128 } else { 255 }
+        };
+        let frame = card_picture(320, 400, PREMULTIPLIED_FIRST | ORDER_32_LITTLE, &|x, y| corner(x, y, 320, 400));
+        let art = card_picture(270, 296, NONE_SKIP_LAST, &|_, _| 255);
+        let rounds = 20;
+        let (mut backing, mut frames, mut arts, mut copies) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut total = std::time::Duration::ZERO;
+        for _ in 0..rounds {
+            let mut c = canvas(320, 400, PREMULTIPLIED_FIRST | ORDER_32_LITTLE);
+            c.state.ctm = Transform { a: 2.0, b: 0.0, c: 0.0, d: -2.0, tx: 0.0, ty: 400.0 };
+            let t = std::time::Instant::now();
+            c.state.fill = [0.1, 0.05, 0.0, 0.6];
+            c.fill_rect(Rect::new(0.0, 0.0, 160.0, 200.0));
+            c.state.fill = [0.3, 0.2, 0.1, 0.5];
+            c.fill_rect(Rect::new(8.0, 150.0, 144.0, 40.0));
+            let b = t.elapsed();
+            c.draw_bitmap(Rect::new(0.0, 0.0, 160.0, 200.0), &frame, &|u, v| orient(0, u, 1.0 - v));
+            let f = t.elapsed();
+            c.draw_bitmap(Rect::new(12.5, 20.0, 135.0, 148.0), &art, &|u, v| orient(0, u, 1.0 - v));
+            let a = t.elapsed();
+            let shot = Bitmap { width: 320, height: 400, bits_per_pixel: 32, bytes_per_row: c.bytes_per_row, info: c.info, space: Space::Rgb, data: c.memory().to_vec() };
+            let mut texture = canvas(512, 512, PREMULTIPLIED_LAST);
+            texture.state.ctm = Transform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 512.0 };
+            let before_copy = t.elapsed();
+            texture.draw_image(Rect::new(0.0, 0.0, 320.0, 400.0), &shot);
+            let done = t.elapsed();
+            backing += b;
+            frames += f - b;
+            arts += a - f;
+            copies += done - before_copy;
+            total += a + (done - before_copy);
+        }
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / rounds as f64;
+        // The frame on one core, reading one picture pixel or (the old way) four.
+        for four in [false, true] {
+            FOUR_TAPS.with(|f| f.set(four));
+            let source = frame.layout().unwrap();
+            let mut spent = std::time::Duration::ZERO;
+            for _ in 0..rounds {
+                let mut c = canvas(320, 400, PREMULTIPLIED_FIRST | ORDER_32_LITTLE);
+                c.state.ctm = Transform { a: 2.0, b: 0.0, c: 0.0, d: -2.0, tx: 0.0, ty: 400.0 };
+                let t = std::time::Instant::now();
+                c.draw_bitmap_fast_on(Rect::new(0.0, 0.0, 160.0, 200.0), &frame, &source, &|u, v| orient(0, u, 1.0 - v), 1);
+                spent += t.elapsed();
+            }
+            FOUR_TAPS.with(|f| f.set(false));
+            eprintln!("TIMING frame on one core, {} picture pixels read: {:.2} ms", if four { "four" } else { "one" }, ms(spent));
+        }
+        eprintln!(
+            "TIMING card snapshot per cast picture: fills {:.2} ms, frame {:.2} ms, art {:.2} ms, texture copy {:.2} ms, all {:.2} ms",
+            ms(backing), ms(frames), ms(arts), ms(copies), ms(total)
+        );
     }
 
     #[test]

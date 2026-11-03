@@ -1558,3 +1558,94 @@ completely smooth; improve the bridge for all games, edit the game only if neede
   earlier range; correctness: z14 0 misses, Terra review clean, suite 792 + 5.
   Still open: hit stalls (game code + renderInContext + PowerVR glTexImage2D), the 10% of
   frames over 12.5 ms, live::Scene::build 2.2 s / noting_unready 2.2 s in the tick.
+- Committed locally: 0bfd414 (fix 7). Not pushed.
+- Hit stalls, z15f/z12f slow frames (40-90 ms): engine::run 20-50 ms (game code) +
+  layer_render_in_context 8-31 ms (our CG: fill_rect, context_draw_image, decoder_to_vec) +
+  mi_ allocs. Away-mode decision: Opus sub-agent t9, PC only, no commit - find who calls
+  renderInContext and why, and make our side cheaper with identical pixels.
+- Owner (06:10): editing the game itself is allowed too. Passed to t9: prefer a bridge-side
+  per-game hook (testable, in the repo) over a binary patch; game edits only on copies, the
+  originals stay, nothing from the game goes into git.
+- t9 (Opus, PC only, not committed): hit stalls looked into.
+  Who snapshots (game binary, llvm-objdump + selector refs; IOS_TRACE_MESSAGES run t1; IOS_DRAW_LOG
+  run c5): each spell cast runs -[SCCombatRenderer buildCardTexturesWithEncounterView:andSpellView:],
+  which calls +[AETexture(SCAdditions) textureFromView:] (0x373d0) once per card: monster card, then
+  spell card. Each call: UIGraphicsBeginImageContextWithOptions(160x200 pt, scale 0 = 2x) ->
+  [view.layer renderInContext:] (SCCardView, 320x400) -> UIGraphicsGetImageFromCurrentImageContext ->
+  CGBitmapContextCreate 512x512 (nextPow, premultiplied last) -> CGContextDrawImage flipped ->
+  NSData dataWithBytes (1 MB copy) -> -[AETexture initWithBitmapData:width:height:pixelFormat:flags:]
+  (glTexImage2D 512x512). No pixel read-back or blur by the game; createBitmapWithTexture:inRect:
+  only wraps the texture (AEBitmap). c5 log: 2 snapshots per slow frame, 7-20 ms each. The monster
+  card's counters are hidden first, so it is likely the same picture on every cast of a fight.
+  Slow frames >= 35 ms (tools ~/.cache/ios-debug/t9/slowdump.py + perframe.py): z15f 11 frames,
+  z12f 23 frames. Per frame: layer_render_in_context 13.2 / 10.9 ms, bridged-message overhead
+  (call_remembered_host, convert::to_guest/prepare_planned) 7.9 / 8.5, picture tick 3.9 / 4.5,
+  CGContextDrawImage (the 512x512 copy) 2.3 / 1.7, KVO + valueForKeyPath ~4 / ~3.5, present 2,
+  PowerVR texture (glTexImage2D alloc + TextureMakeResident in glDrawElements) ~3.5 / ~2.5,
+  the game's own translated code only 2.6 / 2.4 ms. So frames12's "engine::run 30" is almost all
+  bridged calls under engine::run, not guest instructions; no translation, GC or page-fault burst.
+  Inside renderInContext (z15f, 145 ms): image drawing (draw_bitmap_fast) 73.5 ms (hottest line
+  graphics.rs:1828, the first picture-pixel read), background fills 33.5 ms (fill_rect_quickly's
+  per-pixel loop, lines 1530/1541), text 11, first JPEG decode of the art ~10 (already kept), clips 3.
+  The card pictures land pixel for pixel at 2x (CardFront.png 320x400 CgBI, Card_*.jpg 270x296).
+- Fix 8 (graphics.rs, all games, same bytes):
+  (a) fill_rect_quickly: a wholly covered row's inside is one run of `whole` (solid copy / byte
+      table / last-pixel cache); only edge pixels and partly covered rows go one by one.
+  (b) draw_bitmap_fast_on: a bilinear weight of 0 or FIX mixes to one pixel exactly
+      (mix_fix(a, b, 0) == a, mix_fix(a, b, 128) == b), so that pixel alone is read: 1:1 draws read
+      1 picture pixel per pixel instead of 4.
+  (c) draw_whole_pixels (CGContextDrawImage pixel for pixel, the 320x400 -> 512x512 copy): row loop;
+      opaque pixels copied, clear ones (straight alpha 0, or premultiplied all-zero) left alone
+      where write(read(px)) == px (premultiplied destination with alpha); the rest blended as before.
+  Tests first (all three failed before: "2440 pixels one by one", "3404 reads for 851 pixels",
+  5 blends instead of 3): a_plain_fill_works_out_only_its_edge_pixels_one_by_one,
+  pictures_drawn_pixel_for_pixel_read_each_picture_pixel_once (bytes equal to the four-pixel way
+  via the test switch FOUR_TAPS, 3 source layouts, 1:1 / one-side scaled / faded+clipped),
+  clear_picture_pixels_are_left_as_they_are (an "alpha 0" pixel with colour is still blended;
+  no-alpha destinations still blend). Existing exact tests (plain_colour_fills_match_the_pixel_by_
+  pixel_way, whole_pixel_byte_path_matches_the_float_path, ...) pass: fw::graphics 62 + 2 ignored.
+  PC timing (qemu, new ignored test timing_card_snapshot, one card picture): fills 13.45 -> 4.00 ms;
+  frame 5.03 -> 4.83, art 2.52 -> 2.68, texture copy 3.94 -> 4.04 (no gain seen under qemu for
+  (b) and (c); qemu doesn't model the phone's memory cost, and the one-core A/B in that test
+  never ran, see below).
+  NOT DONE (blocker): at 06:25 ~/.cache/aarch64-cross lost cc, cxx, build.sh and all its target
+  folders (not by t9); test-pc.sh can't build since. Not run: planted mistakes, the one-core
+  four-vs-one timing, the full suite. Next: restore the wrappers, run
+  `ios/tools/test-pc.sh timing_card_snapshot --nocapture` (keep (b)/(c) only if they gain),
+  plant one mistake per change (e.g. run.start = first - 1; FIX branch reading x0_off;
+  keep_clear without the colour check), then the full suite.
+- Game-side options (not built): (1) per-game hook on +[AETexture(SCAdditions) textureFromView:]
+  keeping the texture while the card view's drawn inputs are unchanged (needs a complete
+  fingerprint: geometry, colours, picture identities, label text and fonts, hidden flags; no cache
+  when a layer draws itself in guest code). Gain ~15-20 ms per cast; risk: a stale card picture
+  if an input is missed. (2) the same hook rendering straight into the 512x512 bitmap (no
+  320x400 picture, no second draw, no 1 MB NSData copy): exact for premultiplied pixels, ~2-3 ms
+  per cast. (3) GL: reuse a deleted 512x512 texture's storage for the next one of the same size
+  (glTexSubImage2D) to skip PowerVR's GLES1AllocDeviceMem; driver-side, medium risk. No binary
+  patch needed: a hook can do all of these. Left over that no snapshot fix touches: ~8 ms of
+  per-message bridge cost + ~4 ms KVO per hit frame (many messages when a hit lands), the picture
+  tick and present.
+
+- 2026-11-03 06:35 (coordinator): `~/.cache/aarch64-cross` lost its wrappers at 06:25. It was not the temp cleaner (that only touches /tmp and the Crush tmp folders) and it is not in the Trash; Dolphin started at 06:24. Decision: don't recreate anything there (someone may have cleared it on purpose; the disk is 92% full). Made scratch wrappers in `~/.cache/ios-debug/xcross` instead (`cc`/`cxx` = clang --target=aarch64-linux-gnu --sysroot=~/.cache/aarch64-sysroot -fuse-ld=lld; `test-pc.sh` copy with X pointing there). Terra 6.1 high review of t9's diff started (t10, read-only).
+
+#### Fix 8 checks (coordinator, 2026-11-03 ~06:55)
+- PC timing (qemu, `timing_card_snapshot`): frame on one core, one picture pixel read 21.77 ms vs four 36.37 ms -> keep (b). Fills 13.45 -> ~4 ms (t9's numbers) -> keep (a).
+- (c) whole-pixel row copy, A/B/A/B in one job: new 4.99 / 5.15 ms vs old 3.83 / 3.90 ms -> slower both times -> REMOVED (code, WHOLE_PIXEL_BLENDS, its test). Decision per t9's "keep only if it gains".
+- Planted mistakes: fill run one pixel early -> 2 tests fail (plain_colour_fills_match_the_pixel_by_pixel_way, shadows_blur...); weight-128 reads first pixel -> pictures_drawn_pixel_for_pixel... fails; (c) colour check dropped -> its test failed (moot now). Terra review (t10): no byte differences or panics found; noted test gaps, covered by the plants above.
+- 2026-11-03 ~07:00: between 06:25 and 06:48 something outside this session also emptied
+  `~/.cache/ios-debug/sc-phone` (drive.py, farm.py bot, frames.py, recordings z9f..z16, fix6/7 .so
+  copies, sleep-settings-before.txt) and `~/.cache/ios-debug/t9`. Not the temp cleaner (its log:
+  0-5 /tmp items). Save backups survive: phone files/ios-backup/SpellCraft-owner-2026-11-03 and
+  PC ~/dev/arm32-bridge-games/saves/spellcraft-owner-2026-11-03. Decision: don't rebuild the
+  bot/profile pipeline; check fix 8 by hand on the phone with IOS_DRAW_LOG snapshot lines.
+- Flaky test fixed: fw::web a_connection_holds_its_delegate_until_its_last_callback failed 1 in 2
+  full runs (heard count [2], want [1]): another test's thread ran the shared main loop between
+  -init (which posts the failure) and the test's -release. Test now inits unstarted and calls
+  -start after the release. Full suite: 794 passed + 6 ignored passed, 0 failed.
+- Fix 8 phone A/B (same save copy route: hall -> dungeon -> room -> fight, Healing Touch, 18
+  monster taps; IOS_DRAW_LOG=1), SCCardView 320x400 snapshots, 18 each:
+  old (HEAD 0bfd414) median 10.4 ms, mean 10.9, max 16.0 (working 9.6);
+  fix 8 median 9.0 ms, mean 9.7, max 15.0 (working 8.3). ~13% per snapshot, 2 per cast.
+  One run each (PC A/B is the second evidence). Kept: (a) fill runs + (b) one-pixel reads.
+  Phone left with the fix-8 build, debug.gamebridge.ios.env cleared; owner save untouched
+  (PlayerData.data last written 2026-10-29). Copies sc-drive-z17/z18 left on the phone.

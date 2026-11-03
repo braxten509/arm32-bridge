@@ -715,7 +715,11 @@ mod tests {
             runtime::send(delegate, "release", &[]);
             (delegate, connection)
         };
-        let (failing, _) = connect(true);
+        // Started only after the test let go of its delegate: other tests'
+        // threads run the main loop too, and one could deliver the failure
+        // between -init and the test's -release (it then heard count 2).
+        let (failing, started) = connect(false);
+        runtime::send(started, "start", &[]);
         let (cancelled, connection) = connect(false);
         // (Cancelled before its start: other tests run the main loop too.)
         runtime::send(connection, "cancel", &[]);
