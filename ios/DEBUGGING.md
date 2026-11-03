@@ -1649,3 +1649,4 @@ completely smooth; improve the bridge for all games, edit the game only if neede
   One run each (PC A/B is the second evidence). Kept: (a) fill runs + (b) one-pixel reads.
   Phone left with the fix-8 build, debug.gamebridge.ios.env cleared; owner save untouched
   (PlayerData.data last written 2026-10-29). Copies sc-drive-z17/z18 left on the phone.
+- Phone sleep restored (screen_off_timeout 1800000, stay-on off) at the end, 2026-11-03.
