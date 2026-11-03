@@ -1502,3 +1502,59 @@ completely smooth; improve the bridge for all games, edit the game only if neede
   Still in tick: frames() 2.9 s, build_windows 2.1 s, noting_unready 1.9 s, latest_end 0.5 s -
   coming frames are still worked out after each mark because sampling_now counts off-screen
   animations (next candidate).
+- Committed locally: c9a60ce (fix 6 + precise verify check). Not pushed.
+- Next (away-mode decision: the owner's sub-agent rule says Opus for deep work): Opus
+  sub-agent t7, PC only, no commit - make no coming frames when every running animation is off
+  the screen (sampling_now / gap()), without any change for on-screen animations.
+- CORRECTION (z12, 05:37): the bot never opened or closed an info box in z12, yet the book
+  again ended with one card (Rat Eater) and the same stuck floor-intro box. So spells run out
+  from use (each card shows a count), and the "bot sold spells in z9" explanation above is NOT
+  proven - z9's empty book is better explained the same way. What IS true: the old "okay" rule
+  could match an info box's teal Sell button; the guard stays. Gems stayed 15 throughout.
+  Away-mode decision: no buying spells (that spends game gold); each run starts from a fresh
+  copy of the owner's save instead. The bot's new stop rule ended z12 correctly at the box.
+- Fix 7 (t7, pictures.rs, all games; PC only, not committed): no coming frames when no layer in
+  the tree JUST BUILT has an animation. tick() still asks sampling_now before the build (the
+  build needs the sampling), then `coming_frames(&nodes, sampling)` walks the new nodes once
+  (fix 6's animating_on_screen, with animation::animated_layers(): every layer with an
+  animation record, also ended-and-kept ones) and drops the sampling when none is there: a
+  plain list, no screen_frames/encode_frames, no live scene, SENT cleared, LAST_SCREEN's
+  sampling None. Which tree: the new one, so a layer that got an animation while off the
+  screen and is attached this turn gets coming frames in that same tick (no stale tick).
+  Why it is exact: a node's pictures change with time only through animating(layer) /
+  animates_contents(layer) / presented_contents_at(layer) on its own layer id (presented,
+  picture_motion, live_anim, image views' contents animations); replicator copies' children
+  carry their sublayers' ids; masks are walked. With none of those in the tree every coming
+  frame equals frame 0, and live::Scene::build could only say "nothing moves" (or "a
+  transition"), so the phone shows the same. Off-screen CATransitions: their mark isn't in
+  the pictures, with_old_pictures adds nothing. Transitions, FIRST_AHEAD (DRAW_SOON now set
+  after the decision), SLEEP_UNTIL, Sent::holds and live scenes are untouched whenever a layer
+  in the tree animates. The "shown"/screen_settled check (latest_end infinite) is unchanged.
+  gap(): busy counts animations only while ANIMATED_ON_SCREEN (main-thread cell, set with
+  each screen_seen; true before the first build, and whenever no sampling was asked, so it
+  only turns false after a walk found nothing) - so 250 ms between ticks, as with nothing
+  animating; an animation added or a layer attached marks a change (pending -> refresh).
+  Animation ends are posted by animation.rs itself (wake_at), not by gap. Cost: one walk per
+  rebuilt tick only while some animation exists; none in gap.
+  Test first: coming_frames_only_while_a_layer_in_the_tree_animates (real window + layers:
+  off the screen -> none, attached this turn -> 10, removed -> none, on screen beginning 5 s
+  later -> some); failed with a stub keeping today's behaviour ("it runs off the screen"),
+  passes now. Planted mistake (judge by LAST_SCREEN instead of the new tree) caught ("put on
+  the screen this turn"), undone.
+  Full suite (timeout 1500 ios/tools/test-pc.sh): 792 passed + 5 ignored; the ignored pass
+  (same script, GIL mode) 5 passed.
+  To check on the phone: a fight with IOS_PICTURES_VERIFY=1 (no "skipped commit missed a
+  change"), simpleperf: pictures::frames / encode gone from fight frames; lists a minute down.
+- Fix 7 review (Terra 6.1 high, read-only, t8): no definite problems. Checked the new-tree
+  walk, cached nodes, masks, replicator copies, image-view contents, transitions, live scenes,
+  Sent reuse, SLEEP_UNTIL, animation start/end callbacks (their own run-loop wakeups).
+- Phone check z14 (fix 7, IOS_PICTURES_VERIFY=1, ~6 min, 29 casts): 0 missed changes (not even
+  the old DungeonPlayerBackground one). List data 0.3-1.0 MB/s (fix-6 runs: 1.0-1.4 MB/s).
+- Clean run z15 + profile z15f (fix 7, 90 s; note: a 41.5 s stretch on map/room screens with
+  no GL frames, so only ~49 s of fights - totals are not comparable, per-frame numbers are):
+  frames over 12.5 ms 11.8% (z9f) / 11.9% (z12f) -> 10.1%; pictures::tick in the 12-20 ms
+  frames 3.70 -> 2.70 -> 2.10 ms; busy there 7.8 -> 6.9 -> 6.7 ms; 40+ ms frames 9 in ~49 s of
+  fight (z12f: 20 in 90 s). Kept: the tick cost keeps falling and the slow share left the
+  earlier range; correctness: z14 0 misses, Terra review clean, suite 792 + 5.
+  Still open: hit stalls (game code + renderInContext + PowerVR glTexImage2D), the 10% of
+  frames over 12.5 ms, live::Scene::build 2.2 s / noting_unready 2.2 s in the tick.

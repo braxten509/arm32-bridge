@@ -1114,6 +1114,12 @@ pub fn running_layers() -> Vec<Id> {
     running().iter().filter(|r| !r.stopped).map(|r| r.layer).collect()
 }
 
+/// The layers with any animation on them, also ones that ended and are
+/// kept (what `animating` asks about each layer).
+pub fn animated_layers() -> Vec<Id> {
+    running().iter().map(|r| r.layer).collect()
+}
+
 /// The key paths of the animations running on a layer (for a log line).
 pub fn keys(layer: Id) -> Vec<String> {
     let list: Vec<Id> = running().iter().filter(|r| r.layer == layer).map(|r| r.animation).collect();

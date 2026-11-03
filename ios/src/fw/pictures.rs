@@ -2676,11 +2676,14 @@ static LAST_CHANGE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// card dragged, a view the game moves itself). What changes by itself (a
 /// caret, a picker) or animates keeps a 50 ms tick; a still screen waits a
 /// quarter second, as a mark from another thread wakes the loop
-/// (changes.rs).
+/// (changes.rs). Animations only on layers off the screen don't count
+/// (ANIMATED_ON_SCREEN): putting one there, or adding one to the screen,
+/// marks a change, which comes at the next refresh.
 pub fn gap() -> f64 {
     let moving = LAST_CHANGE.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed().as_secs_f64() < 0.1);
     let pending = DRAW_SOON.load(std::sync::atomic::Ordering::Relaxed) || commit_needed();
-    let busy = crate::fw::animation::any_running() || LAST_SCREEN.with(|last| always_changing(&last.borrow().0));
+    let animating = ANIMATED_ON_SCREEN.with(|c| c.get()) && crate::fw::animation::any_running();
+    let busy = animating || LAST_SCREEN.with(|last| always_changing(&last.borrow().0));
     gap_for(pending, moving || crate::fw::touch::fingers_down(), busy, crate::fw::runloop::refresh_seconds())
 }
 
@@ -3030,6 +3033,27 @@ fn animating_on_screen(nodes: &[Arc<Node>], running: &[Id]) -> bool {
     !running.is_empty() && nodes.iter().any(|node| holds(node, running))
 }
 
+/// The coming frames worth sending for the windows just built (`nodes`,
+/// built by `sampling`): none when no layer in them has an animation, also
+/// one that ended and is kept. Every frame would then be the first: what a
+/// node shows moves with time only through `animation::animating(its layer)`
+/// or `animates_contents(its layer)` (its motion, contents frames, live
+/// part), and `live::Scene::build` finds nothing that moves. Judged by the
+/// tree just built, not the last one: a layer that animated off the screen
+/// and was put on it this turn counts at once. SpellCraft's fights keep an
+/// animation running on a layer off the screen: each rebuild sent 0.3 s of
+/// one frame repeated.
+fn coming_frames(nodes: &[Arc<Node>], sampling: Option<Sampling>) -> Option<Sampling> {
+    sampling.filter(|_| animating_on_screen(nodes, &crate::fw::animation::animated_layers()))
+}
+
+thread_local! {
+    /// Whether a layer in LAST_SCREEN had an animation when it was built
+    /// (`coming_frames`), for `gap`. True until the first build (and on
+    /// threads that list nothing): pace as before.
+    static ANIMATED_ON_SCREEN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 /// Whether the list on the phone is a live scene (IOS_PHONE_ANIM=1): the
 /// last list sent was one, and the phone said it put that list up.
 #[derive(Default)]
@@ -3138,10 +3162,6 @@ pub fn tick() {
     let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
     crate::fw::graphics::new_screen_check();
     let sampling = sampling_now(now, fresh);
-    if fresh && sampling.is_some() {
-        // A short list goes now (FIRST_AHEAD); the full one at the next refresh.
-        DRAW_SOON.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     BUILT.with(|b| b.set(0));
     // IOS_PICTURES_VERIFY=1 builds twice: both at one moment, so an
     // animation ending between them doesn't count as a difference.
@@ -3152,6 +3172,13 @@ pub fn tick() {
         None => build_windows(&windows, &classes),
     };
     let nodes = if verify { checked_against_full(nodes, &windows, &classes, build_sampling) } else { nodes };
+    // Only animations in the tree just built make coming frames (one walk).
+    let animated_here = sampling.is_none() || coming_frames(&nodes, sampling).is_some();
+    let (sampling, build_sampling) = if animated_here { (sampling, build_sampling) } else { (None, None) };
+    if fresh && sampling.is_some() {
+        // A short list goes now (FIRST_AHEAD); the full one at the next refresh.
+        DRAW_SOON.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     keep_reusable(&nodes);
     let gl_amount = gl_shown(&nodes, crate::fw::eagl::shown_frame_layer(), crate::fw::media::video_showing());
     let (first, waiting) = first_frame(&nodes);
@@ -3249,6 +3276,7 @@ pub fn tick() {
     let text = if phone_anim() { with_present_clock(text) } else { text };
     drop(sent);
     let nodes_gl = gl_layers(&nodes);
+    ANIMATED_ON_SCREEN.with(|c| c.set(animated_here));
     screen_seen(nodes, build_sampling);
     let changed = last.as_ref().is_none_or(|(_, sent)| *sent != text);
     // A missed mark, only while IOS_PICTURES_VERIFY=1: the skip would have
@@ -5312,6 +5340,43 @@ mod tests {
         assert!(animating_on_screen(&screen, &[0x99, 0x10]), "on the window's layer");
         assert!(animating_on_screen(&screen, &[0x30]), "deep inside");
         assert!(animating_on_screen(&screen, &[0x40]), "on a mask");
+    }
+
+    /// Coming frames are worked out only while a layer in the tree just
+    /// built has an animation: one running on a layer outside it (SpellCraft's
+    /// fights) would only repeat the same frame. Judged by the new tree, so a
+    /// layer that animated off the screen and is put on it this turn gets
+    /// its frames at once; one that begins later counts too.
+    #[test]
+    fn coming_frames_only_while_a_layer_in_the_tree_animates() {
+        setup();
+        let window = new_view("UIWindow", rect(0.0, 0.0, 200.0, 200.0));
+        let loose = new_layer("CALayer", rect(0.0, 0.0, 10.0, 10.0));
+        let slide = |layer: Id, begin: f64| {
+            let slide = runtime::send(runtime::class_named("CABasicAnimation"), "animationWithKeyPath:", &[crate::fw::string::make("position.x")]);
+            runtime::send(slide, "setFromValue:", &[crate::fw::collections::number_float(5.0)]);
+            runtime::send(slide, "setToValue:", &[crate::fw::collections::number_float(105.0)]);
+            send_struct(slide, "setDuration:", 10.0f64);
+            send_struct(slide, "setBeginTime:", begin);
+            runtime::send(layer, "addAnimation:forKey:", &[slide, 0]);
+        };
+        let now = crate::fw::runloop::media_time();
+        slide(loose, now);
+        let sampling = Sampling { start: now, step: 1.0 / 120.0, count: 10 };
+        let built = || vec![with_sampling(sampling, || snapshot(window, &Classes::find(), 0))];
+        assert!(coming_frames(&built(), Some(sampling)).is_none(), "it runs off the screen");
+        assert!(coming_frames(&built(), None).is_none(), "none asked for");
+        runtime::send(runtime::send(window, "layer", &[]), "addSublayer:", &[loose]);
+        assert_eq!(coming_frames(&built(), Some(sampling)).map(|s| s.count), Some(10), "put on the screen this turn");
+        runtime::send(loose, "removeFromSuperlayer", &[]);
+        assert!(coming_frames(&built(), Some(sampling)).is_none(), "taken off again");
+        let later = new_layer("CALayer", rect(0.0, 0.0, 10.0, 10.0));
+        runtime::send(runtime::send(window, "layer", &[]), "addSublayer:", &[later]);
+        slide(later, now + 5.0);
+        assert!(coming_frames(&built(), Some(sampling)).is_some(), "on the screen, beginning later");
+        for layer in [loose, later] {
+            runtime::send(layer, "removeAllAnimations", &[]);
+        }
     }
 
     /// IOS_PICTURES_VERIFY=1 judges a skipped tick by what the phone would
