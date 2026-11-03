@@ -1440,6 +1440,12 @@ pub(crate) fn commit_at(only: Option<Id>, now: f64) {
 
 /// When the last running animation ends (media time; infinity for one that
 /// repeats forever); None when none runs.
+/// Whether any animation runs (`latest_end().is_some()` without working out
+/// each one's end: the main loop asks this every turn).
+pub fn any_running() -> bool {
+    running().iter().any(|r| !r.stopped)
+}
+
 pub fn latest_end() -> Option<f64> {
     let list: Vec<(Id, Id)> = running().iter().filter(|r| !r.stopped).map(|r| (r.layer, r.animation)).collect();
     list.into_iter()

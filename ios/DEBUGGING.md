@@ -1305,3 +1305,117 @@ lead" (SpellCraft on by default).
   NSNumber 1). Failed before the fix (types None), passes after.
 - Suite: 788 + 5 pass. Phone: SwordGame (IB2) and InfinityBlade3 run 30 s on scratch saves
   with no stop and no CRASH line; both show their opening scene.
+
+## SpellCraft: hitches while farming the dungeon (2026-11-03, away mode)
+
+Owner: play SpellCraft from the current save (backup first), farm the dungeon, make it
+completely smooth; improve the bridge for all games, edit the game only if needed.
+- Save backup: phone files/ios-backup/SpellCraft-owner-2026-11-03 (whole home, 108 MB) and PC
+  ~/dev/arm32-bridge-games/saves/spellcraft-owner-2026-11-03 (Documents, Preferences, keychain,
+  device-id; PlayerData.data sha256 2364ce7e...). All play runs on save copies
+  (drive.py start: files/ios/sc-drive-<label>), so the owner's save stays as it was.
+- Decision: the dungeon only offers floor 7 (Haunted Halls) from this save (no floor picker), so
+  farming = floor 7 rooms; the level-6 character often loses and is "rescued" to the hall,
+  which still gives many fights, room changes and screen changes to measure.
+- Tools: ~/.cache/ios-debug/sc-phone/z/farm.py (screen-reading bot: flips/takes cards, picks
+  spells, casts by touch-and-hold, says "No thanks" to every potion/purchase box, re-enters
+  the dungeon), z/framemon.sh (SurfaceFlinger latency of the game's layers, every ~0.3 s),
+  z/fmgaps.py, sc-phone/tools/frames.py (game-thread frames split at eagl::present),
+  tools/children.py (direct children of a function, ms).
+- Symptom measured (run z1, game log): every spell hit logs a GL "slow frame" of 52-59 ms;
+  screen changes 70-200 ms. SurfaceFlinger: the game draws only into the UI (VRI) layer
+  (pictures + GL picture), ~100-110 fps, 0-13 missed refreshes per 20 s there; the GL scene
+  stalls are on the game's main thread, which draws the GL frame AND runs pictures::tick.
+- Profile z2f (simpleperf 90 s, bot fighting): game thread (Thread-1) 55 s CPU of 90 s;
+  10589 GL frames, 800 longer than 12.5 ms (a missed 120 Hz refresh, ~9 a second), 12 over 40 ms.
+  Mean cost in the 12-20 ms frames: pictures::tick 4.3 ms, eagl::present 2.0, pictures::frames
+  1.2, game code 0.9. pictures::tick over the run: 20.0 s, of which show_pictures 5.5 s
+  (art NewStringUTF 4.5 s: the list text becomes a Java string on the game thread),
+  frames 2.9, build_windows 1.4, keep_reusable 0.9, animation::latest_end 1.3 (asked every turn
+  through gap() just to know whether anything animates). eagl::present: eglSwapBuffers 11%,
+  eglQuerySurface 9.3% (it is the next window buffer's dequeue + gralloc import, so caching
+  the size would only move that cost), glBindFramebuffer->ScheduleTA 7% (the game's own
+  render being kicked).
+  Hit frames (40-67 ms): game code + many bridged calls, the game's renderInContext of a label
+  (CPU drawing ~8-20 ms) and its glTexImage2D/glCompressedTexImage2D allocating new device
+  memory in the PowerVR driver (~16 ms in one).
+  Phone side: ios-pictures (Kotlin list parse) 38 s CPU of 90 s, UI thread 56 s, RenderThread 53 s.
+- Fix 1 (bridge, all iPhone games): android.rs show_pictures hands the list (a String copy)
+  to an "ios-list-send" thread that makes the Java string and calls showPictures, in order;
+  logs "pictures: N lists in 60 s, X KB/s, largest Y KB" each minute. Fallback: sends from the
+  calling thread when the thread can't start.
+- Fix 2: animation::any_running() replaces latest_end().is_some()/
+  is_none() in pictures.rs gap(), tick_may_skip's input and the sleep check.
+- Profile z4f (fixes 1+2 on the phone, bot fighting, 90 s): show_pictures/NewStringUTF gone from
+  the game thread (it runs on the list thread now); game-thread frames over 12.5 ms 7.6% -> 6.9%
+  (8293 frames). Telemetry from fix 1: "5458 lists in 60 s, 7861 KB/s, largest 378 KB" -
+  ~90 lists a second in fights, ~86 KB each. The phone side (Kotlin parse ~54 s CPU / 90 s,
+  UI thread ~50 s, RenderThread ~54 s) works through all of it.
+- Also seen (z3f, z4f): AAudio thread 50-51 s CPU of 90 s, 89% of it self time in
+  resample::read (windowed sinc, ~72 taps per output frame per source, read through a closure).
+- Fix 3: resample::read_slice (same weights, same order, straight from the buffer; None when
+  the filter reaches past it) used by openal mix_source first; sources with gain 0 skip the
+  read (still move along). Once a minute "OpenAL: at most N of M sources playing at once".
+  Test resample::tests::reading_straight_from_a_buffer_matches_read (bit-exact against read).
+- Fix 4: pictures.rs Churn/CHURN_AHEAD 0.18 s: after 4 new lists with coming frames in a row
+  each <= 2.5 refreshes apart, lists reach 0.18 s instead of AHEAD 0.3 s (still past
+  list_until's 0.15 s + a 60 Hz refresh; a pause brings 0.3 s back). Test
+  lists_made_every_frame_reach_less_far.
+- Pre-existing: guest32/system_tests.rs:470 `assert_eq!(freed(), [])` no longer compiled
+  (serde_json's PartialEq<Value> for u32 made [] ambiguous); now Vec::<u32>::new().
+- Terra 6.1 review (t4) of fixes 1-4: (a) queued lists can reach a new activity after pause
+  -> kept: a list is posted sub-ms after it is made, and a stale list on a new activity is
+  replaced by the next tick (before, a list made just before pause also went to whichever
+  activity was current); (b) unbounded queue / GL timeout counted from enqueue -> kept:
+  showPictures only posts to the UI thread and never blocks, so the queue drains at JNI speed;
+  lists can't be dropped (numbered, acknowledged); (c) video/keyboard calls may pass a list ->
+  kept (sub-ms, rare calls); (d) 0.18 s coverage may freeze UI animations in 180-300 ms
+  stalls -> accepted tradeoff, measured: z1 run had 3 of 87 slow frames in 100-300 ms;
+  (e) churn counted planned lists, also reused ones -> FIXED: Churn::note now runs only when a
+  changed list with coming frames is sent (a reused 0.3 s list would otherwise have been
+  remade every ~0.03 s once churn was on).
+- Planted mistakes (Churn needs 40 quick lists; read_slice bound check loosened) were both caught by the new tests, then undone.
+- Run z5 (fixes 1-4 on the phone, bot farming) vs z4 (fixes 1-2) / z2f-z3f (before):
+  AAudio thread 11.9 s CPU / 90 s (was 50-51 s); read_slice is 78% of it. OpenAL telemetry:
+  at most 2-6 of 2-24 sources playing at once (so ~5% of a core per playing source before).
+  Lists: 4026-5928 a minute, 2.4-2.8 MB/s outside fights but still 8-8.7 MB/s in fights
+  (so in fights the lists are big for another reason than the 0.3 s look-ahead).
+  Kotlin list parsing 39 s CPU / 90 s (was 54-76 s). Game-thread frames over 12.5 ms 5.3%
+  (6301 frames; z4f 6.9%, z2f 7.6%). Game-log slow frames (>50 ms, under 300 ms): z1 80 in
+  1202 s (4.0/min), z4 38 in 572 s (4.0/min), z5 20 in 347 s (3.5/min).
+- Hit frames (z5f, 13 frames 30-75 ms): renderInContext 19% (CPU draw_bitmap 11%), game code
+  + bridged sends, KVO (observed_setter_key/will_change/observers_of/did_change ~8%),
+  pictures::tick 12%, present 5%.
+- Diagnostic runs z6/z7 (IOS_PICTURES_VERIFY=1, IOS_TRACE_LISTS=N: a new test switch that
+  saves every Nth list the list thread sends in <home>/lists). z7 saved every list for a
+  fight: 117 of 119 consecutive lists had the same first frame; lists with the same start time
+  were sent 4 times in a row, each 16 bytes longer: one more "!\tclock\tpresent" line each
+  (1, 2, 3, 4, then a new list with 1). ROOT CAUSE of the per-frame list churn: tick() adds the
+  clock line (IOS_PHONE_ANIM, on for every iPhone game since 2026-10-28) to the text AFTER the
+  reuse check, so a kept list (Sent::holds) gets a second line, differs from the last one sent,
+  and is sent again - every tick (~90/s) while a not-live animation runs, ~240 KB each in a
+  SpellCraft fight. All iPhone games are affected.
+- Fix 5: with_present_clock adds the line only once (a kept list stays byte-identical, so
+  `changed` is false and nothing is sent). Test a_kept_list_gets_its_clock_line_once.
+- z8 (fixes 1-5 on the phone): lists 2254 a minute in a fight minute, 951 KB/s (before:
+  ~5900 a minute, 8-14 MB/s): ~10x less list data.
+- Terra review of fix 5: correct (the phone reads the clock line as a yes/no; nothing relies
+  on a list being re-sent each tick). It advised reverting CHURN_AHEAD now that the cause is
+  fixed (less stall cover, and its state could outlive a pause). Decision (away mode, easier
+  to undo): fix 4 REVERTED - lists reach AHEAD 0.3 s as before; its test removed.
+  IOS_TRACE_LISTS now counts with its own total (the per-minute counter reset every minute).
+- Final build (fixes 1, 2, 3, 5; fix 4 reverted), run z9 + profile z9f (90 s, bot fighting):
+  ios-pictures (Kotlin list parse) 4.6 s CPU / 90 s (was 38-76 s); UI thread 17.6 s (was
+  50-56 s); AAudio 16 s (was 50 s; varies with sources playing). Game thread: 8990 GL frames,
+  1061 over 12.5 ms (11.8%), 21 of 40-1000 ms. Comparison runs: z2f 7.6%, z5f 5.3% - this
+  number moves with what the bot happens to do (fight vs room time), so no claim either way.
+  In the 12-20 ms frames the game thread is busy ~7.8 ms (pictures::tick 3.7, game 3.5,
+  present 2.2): tick still REBUILDS the list each refresh in fights (the rebuild runs before
+  the reuse check; fix 5 only stops the re-SEND), so the game thread sits at its 8.3 ms
+  budget. Phone not throttled (thermal status 0).
+- Full suite: test-pc.sh 789 passed + 5 ignored (those 5 pass).
+- Open / next: (1) why the skip key changes every refresh in fights (commit_needed: a
+  "list-only change": GL frames / picture files) - skipping the rebuild there would take
+  ~3.7 ms off most fight frames; (2) hit stalls (game code + renderInContext + PowerVR texture
+  allocation in glTexImage2D), ~3.5-4 a minute, unchanged; (3) resample polyphase table if
+  audio CPU still matters.

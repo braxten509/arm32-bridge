@@ -1940,7 +1940,7 @@ fn save_list(text: &str, _number: u64) {
     }
 }
 
-fn save_list_in(folder: &str, text: &str) {
+pub fn save_list_in(folder: &str, text: &str) {
     static NUMBER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let path = format!("{folder}/pictures-{number:05}.txt");
@@ -2226,7 +2226,7 @@ static SLEEP_UNTIL: Mutex<Option<f64>> = Mutex::new(None);
 /// while it sleeps. On Apple the render server is another process and runs
 /// the animations itself; here the frames are worked out ahead instead.
 pub fn sleep_starting(seconds: f64) {
-    if seconds <= 0.2 || !crate::fw::runloop::is_main_thread() || !active() || crate::fw::animation::latest_end().is_none() {
+    if seconds <= 0.2 || !crate::fw::runloop::is_main_thread() || !active() || !crate::fw::animation::any_running() {
         return;
     }
     let until = crate::fw::runloop::animation_time() + seconds + crate::fw::runloop::refresh_seconds();
@@ -2658,6 +2658,14 @@ fn gl_mark(shown: f64) -> String {
     format!("!\tgl\t{amount}")
 }
 
+/// The list with its "clock present" line (IOS_PHONE_ANIM=1: the phone
+/// draws each frame for when it will show), once: a list kept from the last
+/// tick has it already.
+fn with_present_clock(text: String) -> String {
+    const CLOCK: &str = "!\tclock\tpresent\n";
+    if text.ends_with(CLOCK) { text } else { text + CLOCK }
+}
+
 /// When the pictures last changed (frame 0 of a list), for `gap`.
 static LAST_CHANGE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
@@ -2672,7 +2680,7 @@ static LAST_CHANGE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 pub fn gap() -> f64 {
     let moving = LAST_CHANGE.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed().as_secs_f64() < 0.1);
     let pending = DRAW_SOON.load(std::sync::atomic::Ordering::Relaxed) || commit_needed();
-    let busy = crate::fw::animation::latest_end().is_some() || LAST_SCREEN.with(|last| always_changing(&last.borrow().0));
+    let busy = crate::fw::animation::any_running() || LAST_SCREEN.with(|last| always_changing(&last.borrow().0));
     gap_for(pending, moving || crate::fw::touch::fingers_down(), busy, crate::fw::runloop::refresh_seconds())
 }
 
@@ -3044,7 +3052,7 @@ pub fn tick() {
         && tick_may_skip(
             commit_needed(),
             LAST_SCREEN.with(|last| always_changing(&last.borrow().0)),
-            crate::fw::animation::latest_end().is_some(),
+            crate::fw::animation::any_running(),
             live_up().up(),
         );
     if !would_skip && !full_pictures() && verify_pictures() {
@@ -3189,7 +3197,7 @@ pub fn tick() {
     };
     // IOS_PHONE_ANIM=1: the phone draws each frame for when it will show
     // (its display's presentation time), as the render server does.
-    let text = if phone_anim() { text + "!\tclock\tpresent\n" } else { text };
+    let text = if phone_anim() { with_present_clock(text) } else { text };
     drop(sent);
     let nodes_gl = gl_layers(&nodes);
     screen_seen(nodes, build_sampling);

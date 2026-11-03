@@ -467,7 +467,7 @@ fn sqlite_bind_text_destructors_follow_sqlites_contract() {
     // Length -1 (up to the end mark): SQLite uses the game's text until it is done with it.
     let (first, second, third) = (cstring("first"), cstring("second"), cstring("third"));
     assert_eq!(call("sqlite3_bind_text", [insert, 1, first, u32::MAX], &[game_destructor]).0, 0);
-    assert_eq!(freed(), [], "not while SQLite still uses it");
+    assert_eq!(freed(), Vec::<u32>::new(), "not while SQLite still uses it");
     // Binding the parameter again: SQLite is done with the first text.
     assert_eq!(call("sqlite3_bind_text", [insert, 1, second, u32::MAX], &[u32::MAX]).0, 0, "SQLITE_TRANSIENT");
     assert_eq!(freed(), [first]);

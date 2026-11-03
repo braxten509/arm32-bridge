@@ -364,7 +364,50 @@ fn show_video(path: &str, token: u64) -> bool {
 
 /// The game's UIKit pictures to draw over it (fw/pictures.rs `encode`), list
 /// `number` (the phone says when it is up: nativePicturesUp).
+/// Hands a picture list to the phone app. Making the Java string of a list
+/// (often hundreds of KB while animations run) took ~0.5 ms a list on the
+/// game's main thread, the thread that also draws its GL frames; the lists
+/// now go to the app from their own thread, in the order they were made.
 fn show_pictures(list: &str, number: u64) {
+    use std::sync::mpsc::{channel, Sender};
+    static SENDER: std::sync::Mutex<Option<Sender<(String, u64)>>> = std::sync::Mutex::new(None);
+    let mut sender = SENDER.lock().unwrap_or_else(|e| e.into_inner());
+    let send = sender.get_or_insert_with(|| {
+        let (send, receive) = channel::<(String, u64)>();
+        let started = std::thread::Builder::new().name("ios-list-send".into()).spawn(move || {
+            let mut counted = (std::time::Instant::now(), 0usize, 0usize, 0usize);
+            while let Ok((list, number)) = receive.recv() {
+                counted.1 += 1;
+                counted.2 += list.len();
+                counted.3 = counted.3.max(list.len());
+                show_pictures_now(&list, number);
+                // Test switch IOS_TRACE_LISTS=N: every Nth list is saved in the
+                // game's home, folder lists (to see what the lists carry).
+                static EVERY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                let every = *EVERY.get_or_init(|| std::env::var("IOS_TRACE_LISTS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+                static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                if every > 0 && SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % every == 0 {
+                    crate::fw::pictures::save_list_in(&format!("{}/lists", crate::fw::foundation::home()), &list);
+                }
+                if counted.0.elapsed().as_secs() >= 60 {
+                    let seconds = counted.0.elapsed().as_secs_f64();
+                    crate::log!("pictures: {} lists in {seconds:.0} s, {:.0} KB/s, largest {} KB", counted.1, counted.2 as f64 / 1024.0 / seconds, counted.3 / 1024);
+                    counted = (std::time::Instant::now(), 0, 0, 0);
+                }
+            }
+        });
+        if started.is_err() {
+            crate::log!("pictures: no list thread; lists go from the game's thread");
+        }
+        send
+    });
+    if let Err(unsent) = send.send((list.to_owned(), number)) {
+        let (list, number) = unsent.0;
+        show_pictures_now(&list, number);
+    }
+}
+
+fn show_pictures_now(list: &str, number: u64) {
     unsafe {
         let Some((env, _)) = java_env() else { return };
         let Ok(text) = std::ffi::CString::new(list) else { return };

@@ -1179,8 +1179,13 @@ fn mix_source(source: &mut Source, buffers: &HashMap<u32, Arc<Samples>>, listene
         let (left, right) = volumes(source, listener, model, stereo);
         let step = samples.rate * source.pitch as f64 / out_rate;
         while made < frames && source.offset < total as f64 {
-            let (l, r) = if step == 1.0 && source.offset.fract() == 0.0 {
+            let (l, r) = if left == 0.0 && right == 0.0 {
+                // Not heard (gain 0): moved along without reading.
+                (0.0, 0.0)
+            } else if step == 1.0 && source.offset.fract() == 0.0 {
                 frame_of(samples, source.offset as usize)
+            } else if let Some(read) = super::resample::read_slice(&samples.data, samples.channels, source.offset, step) {
+                read
             } else {
                 let (queue, current, looping) = (&source.queue, source.current, source.looping);
                 let total = total as isize;
@@ -1206,9 +1211,22 @@ pub fn mix(out: &mut [f32], frames: usize, out_rate: f64) {
     static HEARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let heard = HEARD.load(std::sync::atomic::Ordering::Relaxed);
     let before: f32 = if heard { 0.0 } else { out.iter().map(|v| v.abs()).sum() };
+    let mut playing = 0;
     for source in sources.values_mut() {
         if source.state == AL_PLAYING {
+            playing += 1;
             mix_source(source, buffers, listener, *distance_model, out, frames, out_rate);
+        }
+    }
+    // Once a minute: the most sources playing at once (what mixing costs).
+    static MOST: std::sync::Mutex<Option<(std::time::Instant, usize, usize)>> = std::sync::Mutex::new(None);
+    if let Ok(mut most) = MOST.try_lock() {
+        let (since, top, all) = most.get_or_insert((std::time::Instant::now(), 0, 0));
+        *top = (*top).max(playing);
+        *all = sources.len();
+        if since.elapsed().as_secs() >= 60 {
+            crate::log!("OpenAL: at most {top} of {all} sources playing at once in the last minute");
+            *most = None;
         }
     }
     if !heard && (out.iter().map(|v| v.abs()).sum::<f32>() - before).abs() > 1e-3 {
