@@ -1749,3 +1749,24 @@ Phone: owner said NO phone use this time; then "use an emulator".
   as it was when tidying would leave it non-invertible. (3)/(4) own-space rounding (1e-6 turn,
   1e-4 pt) and without_turn_noise (< 1/1000 device px) are not byte-exact with the unrounded
   draw: accepted, the shifts are far below a hundredth of a pixel.
+
+## SpellCraft: next enemy's heart empty after a fight; garden card stays faded (2026-11-03)
+
+- Heart: the dungeon's encounter card display controller is made while the window changes
+  screens, so its `parent` is the old SCCombatViewController; -[SCBaseViewController dealloc]
+  sets it to nil, and the heart (fullWhenOrphaned) reads full. Ours never freed the old fight
+  screen, so the heart read the dead monster's health 0 until the new fight screen's value.
+- IOS_TRACE_COUNTS=<class regex> (counted.rs) logs every retain/release/autorelease of matching
+  game objects with host callers (offsets; llvm-addr2line on the unstripped lib).
+  IOS_TRACE_KVO=<key path regex> (object.rs) logs registrations, changes and objects freed
+  along a watched path. Both off by default.
+- Count trace (k6): 4 holds never let go came from nib.rs `collection` (the list made to fill
+  a collection + the collection itself, both never freed) on the nib's owner placeholder.
+  Fix: holds the nib's lists take on placeholder objects (owner, externals) are autoreleased
+  once the nib is made; other items keep theirs (our views don't retain subviews).
+- Owner check after a win: heart fine ("overall good").
+- Left open: a dictionary hold seen in a lost fight (ios_dict_with_objects_and_keys; our
+  collections never free, so their holds last forever). Crackle after dying: owner to report.
+- Garden card: the game's own logic. Planting leaves inventoryCard set; the 0.5 s AEPeriodicTimer
+  (updateArrows -> showIconForItem:) sees count 0, sets alpha 0.5 and clears inventoryCard;
+  the next tick hides it (setGameItem:nil). Recording k2g: faded 0.5 s, then gone. Same on iOS.

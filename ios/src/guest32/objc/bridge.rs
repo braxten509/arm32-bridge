@@ -673,6 +673,7 @@ impl Bridge {
             self.to_guest.remove(&host);
             self.checked.remove(&host);
             crate::fw::counted::forget_game_object(host);
+            crate::fw::object::kvo_object_gone(host);
             if self.game_instances.contains_key(&guest) {
                 self.dead.insert(host);
             }

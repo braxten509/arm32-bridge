@@ -273,6 +273,10 @@ struct Decoding {
     /// Objects given for placeholders (left out of the top-level list and
     /// not woken).
     placeholders: Vec<Id>,
+    /// A hold the nib's own lists took on a placeholder's object (the
+    /// owner, an external object), one entry per hold: let go of when the
+    /// nib is made, as Apple's lists go with the coder (see `collection`).
+    lent: Vec<Id>,
     /// Bytes handed out by decodeBytesForKey:returnedLength: (they live as
     /// long as the coder).
     kept: Vec<Vec<u8>>,
@@ -300,7 +304,7 @@ fn with_state<R>(coder: Id, f: impl FnOnce(&mut Decoding) -> R) -> Option<R> {
 
 fn new_coder(archive: Arc<Archive>, bundle: Id, owner: Id, externals: Id) -> Id {
     let count = archive.objects.len();
-    let state = Decoding { archive, bundle, owner, externals, current: 0, made: vec![None; count], placeholders: Vec::new(), kept: Vec::new() };
+    let state = Decoding { archive, bundle, owner, externals, current: 0, made: vec![None; count], placeholders: Vec::new(), lent: Vec::new(), kept: Vec::new() };
     let coder = runtime::alloc_instance(runtime::class_named("UINibDecoder"));
     unsafe { *((coder + 8) as *mut *const Mutex<Decoding>) = Box::into_raw(Box::new(Mutex::new(state))) };
     coder
@@ -368,6 +372,18 @@ fn collection(coder: Id, archive: &Archive, index: usize, class_name: &str) -> I
         runtime::send(object, "initWithArray:", &[collections::array_from(&items)])
     };
     remember(coder, index, filled);
+    // Each item is held twice (the list made to fill it, then the collection
+    // itself) and our collections never go away. On Apple both go with the
+    // coder, so they never keep the owner or an external object alive (its
+    // maker holds it): a screen's controller is freed once let go of, and its
+    // -dealloc runs. Other items keep their holds: our views don't retain
+    // their subviews, so those lists are what holds a game's views.
+    with_state(coder, |s| {
+        let lent: Vec<Id> = items.iter().copied().filter(|&o| o != 0 && s.placeholders.contains(&o)).collect();
+        for object in lent {
+            s.lent.extend([object, object]);
+        }
+    });
     filled
 }
 
@@ -902,6 +918,8 @@ fn instantiate(file: &NibFile, owner: Id, options: Id) -> Id {
         }
     }
     let top: Vec<Id> = top.into_iter().filter(|o| real(o)).collect();
+    let lent = with_state(coder, |s| std::mem::take(&mut s.lent)).unwrap_or_default();
+    lent.into_iter().for_each(crate::fw::counted::game_autorelease);
     finish_coder(coder);
     crate::fw::counted::autorelease(collections::array_from(&top))
 }

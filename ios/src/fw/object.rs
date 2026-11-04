@@ -484,6 +484,33 @@ fn tell(watcher: &KeyObserver, new: Option<Id>, old: Option<Id>, prior: bool) {
     runtime::send(watcher.observer, "observeValueForKeyPath:ofObject:change:context:", &[s(&watcher.path), watcher.object, change, watcher.context]);
 }
 
+/// Test switch IOS_TRACE_KVO=<pattern>: logs registrations and changes of
+/// key paths the pattern matches, with the objects along each path.
+fn kvo_trace(path: &str) -> bool {
+    static TRACE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    TRACE
+        .get_or_init(|| std::env::var("IOS_TRACE_KVO").ok().filter(|p| !p.is_empty()).and_then(|p| regex::Regex::new(&p).ok()))
+        .as_ref()
+        .is_some_and(|r| r.is_match(path))
+}
+
+/// A game object was deallocated (trace only: which watched paths ran through it).
+pub fn kvo_object_gone(object: Id) {
+    if !kvo_active() {
+        return;
+    }
+    let hits: Vec<(String, Vec<Id>)> = observing().observers.iter().filter(|w| w.links().any(|(o, _)| o == object)).map(|w| (w.path.clone(), w.chain.clone())).collect();
+    for (path, chain) in hits {
+        if kvo_trace(&path) {
+            crate::log!("KVO trace: {object:#x} deallocated while {path} follows {}", describe_chain(&chain));
+        }
+    }
+}
+
+fn describe_chain(chain: &[Id]) -> String {
+    chain.iter().map(|&o| format!("{} {o:#x}", crate::fw::string::describe_class_of(o))).collect::<Vec<_>>().join(" -> ")
+}
+
 fn value_at(object: Id, path: &str) -> Id {
     runtime::send(object, "valueForKeyPath:", &[crate::fw::string::make(path)])
 }
@@ -523,6 +550,10 @@ pub fn did_change(object: Id, key: &str) {
         }
     }
     for watcher in &watchers {
+        if kvo_trace(&watcher.path) {
+            let chain = observing().observers.iter().find(|w| w.serial == watcher.serial).map(|w| w.chain.clone()).unwrap_or_default();
+            crate::log!("KVO trace: {key} of {} {object:#x} changed; {} now follows {}", crate::fw::string::describe_class_of(object), watcher.path, describe_chain(&chain));
+        }
         let old = olds.iter().find(|(serial, _)| *serial == watcher.serial).map(|(_, old)| *old).unwrap_or(0);
         let new = if watcher.options & OPTION_NEW != 0 { value_at(watcher.object, &watcher.path) } else { 0 };
         tell(watcher, Some(new), Some(old), false);
@@ -542,6 +573,9 @@ extern "C" fn add_key_observer(this: Id, _: Sel, observer: Id, path: Id, options
         count_links(&mut o, link_objects(&watcher), true);
         watcher
     };
+    if kvo_trace(&watcher.path) {
+        crate::log!("KVO trace: {} watches {} along {}", crate::fw::string::describe_class_of(observer), watcher.path, describe_chain(&watcher.chain));
+    }
     if options & OPTION_INITIAL != 0 {
         let new = if options & OPTION_NEW != 0 { value_at(this, &watcher.path) } else { 0 };
         tell(&watcher, Some(new), None, false);

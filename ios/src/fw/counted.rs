@@ -251,13 +251,59 @@ pub fn game_count(object: Id) -> Option<usize> {
     game(object).as_ref().and_then(|m| m.get(&object)).map(|e| e.count)
 }
 
+/// Test switch IOS_TRACE_COUNTS=<class pattern>: logs each count change of
+/// game objects whose class matches, with the host callers (offsets in
+/// libgamebridge_ios.so, for llvm-addr2line on the unstripped library).
+fn count_trace(object: Id, what: &str, count: usize) {
+    static TRACE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let Some(pattern) = TRACE.get_or_init(|| std::env::var("IOS_TRACE_COUNTS").ok().filter(|p| !p.is_empty()).and_then(|p| regex::Regex::new(&p).ok())) else {
+        return;
+    };
+    let class = crate::fw::string::describe_class_of(object);
+    if !pattern.is_match(&class) {
+        return;
+    }
+    crate::log!("count trace: {what} {class} {object:#x} -> {count} from {}", host_callers());
+}
+
+/// The return addresses of the callers (frame pointer chain), as offsets
+/// into this library.
+fn host_callers() -> String {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+        let base = if unsafe { libc::dladdr(host_callers as *const _, &mut info) } != 0 { info.dli_fbase as usize } else { 0 };
+        let mut fp: usize;
+        unsafe { std::arch::asm!("mov {}, x29", out(reg) fp) };
+        let mut out = Vec::new();
+        for _ in 0..12 {
+            if fp == 0 || fp & 7 != 0 {
+                break;
+            }
+            let (next, lr) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
+            out.push(format!("{:#x}", lr.wrapping_sub(base)));
+            if next <= fp {
+                break;
+            }
+            fp = next;
+        }
+        out.join(" ")
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    String::new()
+}
+
 /// -[NSObject retain] of a listed game object.
 pub fn game_retain(object: Id) {
     if !game_class_of(object) {
         return;
     }
-    if let Some(entry) = game(object).as_mut().and_then(|m| m.get_mut(&object)) {
+    let count = game(object).as_mut().and_then(|m| m.get_mut(&object)).map(|entry| {
         entry.count += 1;
+        entry.count
+    });
+    if let Some(count) = count {
+        count_trace(object, "retain", count);
     }
 }
 
@@ -270,9 +316,16 @@ pub fn game_release(object: Id) {
     let zero = match game(object).as_mut().and_then(|m| m.get_mut(&object)) {
         Some(entry) if entry.count > 0 => {
             entry.count -= 1;
-            entry.count == 0 && !std::mem::replace(&mut entry.noted, true)
+            Some((entry.count == 0 && !std::mem::replace(&mut entry.noted, true), entry.count))
         }
-        _ => false,
+        _ => None,
+    };
+    let zero = match zero {
+        Some((zero, count)) => {
+            count_trace(object, "release", count);
+            zero
+        }
+        None => false,
     };
     if zero {
         TO_DEALLOC.with(|d| d.borrow_mut().push_back(object));
@@ -283,6 +336,7 @@ pub fn game_release(object: Id) {
 pub fn game_autorelease(object: Id) {
     if game_class_of(object) && game(object).as_ref().is_some_and(|m| m.contains_key(&object)) {
         POOL.with(|p| p.borrow_mut().push(object));
+        count_trace(object, "autorelease", game_count(object).unwrap_or(0));
     }
 }
 
