@@ -1770,3 +1770,11 @@ Phone: owner said NO phone use this time; then "use an emulator".
 - Garden card: the game's own logic. Planting leaves inventoryCard set; the 0.5 s AEPeriodicTimer
   (updateArrows -> showIconForItem:) sees count 0, sets alpha 0.5 and clears inventoryCard;
   the next tick hides it (setGameItem:nil). Recording k2g: faded 0.5 s, then gone. Same on iOS.
+- Owner asked for a game patch (2026-11-03): the phone's SpellCraft.app/SpellCraft (fat, armv7
+  slice at file 0x1000, vmaddr base 0x1000) patched in 3 places: inventoryDidChange: calls
+  updateArrows instead of inventoryCard (movw 0x14010 -> #0x6012, selref 0x2ea030) and always
+  skips its alpha-0.5 branch (0x14024 cbnz -> b 0x1404c); showIconForItem: used-up alpha 0.5 -> 0
+  (0x138ba mov.w r2,#0). Original binary kept at ~/.cache/ios-debug/scpatch/SpellCraft.orig
+  (never in git). A reinstall of the game from the IPA undoes it.
+- Test settings were left on: env IOS_HOME=.../sc-k6, so the owner's play from 21:16 on went
+  into the test copy sc-k6. Both cleared 2026-11-03 ~21:55.
