@@ -1650,3 +1650,102 @@ completely smooth; improve the bridge for all games, edit the game only if neede
   Phone left with the fix-8 build, debug.gamebridge.ios.env cleared; owner save untouched
   (PlayerData.data last written 2026-10-29). Copies sc-drive-z17/z18 left on the phone.
 - Phone sleep restored (screen_off_timeout 1800000, stay-on off) at the end, 2026-11-03.
+
+## SpellCraft: hitches left (2026-11-03 afternoon, away mode, emulator)
+
+Owner: hitches still happen when a spell hits, on screen changes, and when changing gear.
+Desktop note (2026-10-29): "stutters and lags the deeper I get - more cards, more plants".
+Phone: owner said NO phone use this time; then "use an emulator".
+- Emulator: ios_bridge_test (android-36 x86_64, ARM code via ndk_translation), port 5562,
+  headless (`-no-window -gpu host`, crush bg service). Game Bridge + SpellCraft.app already
+  on it. Owner save copy (PC backup saves/spellcraft-owner-2026-11-03, sha 2364ce7e...) pushed
+  as files/ios/sc-own (template only); every run copies it to files/ios/sc-<label>
+  (~/.cache/ios-debug/emu/start.sh LABEL; shot.sh NAME for screenshots).
+- Known emulator limit: timings there are ARM-translated (far slower than the Pixel, other
+  ratios), so they compare builds against each other only; the Pixel is not checked.
+- Known blocker from 2026-10-28: SpellCraft dies on Play in the emulator's own ES 1 encoder
+  (GLEncoder::s_glIsEnabled), called from eagl.rs Es1Saved::save.
+- Emulator Play crash, looked at (tombstones t1/t2): rsi (the asked capability) was 0x8513
+  (TEXTURE_CUBE_MAP) once and 0x3000 (CLIP_PLANE0) the next time. Disassembly of the
+  emulator's /vendor/lib64/libGLESv1_enc.so: GLEncoder::s_glIsEnabled is only
+  `getState(getLocation(cap))->enabled` - it treats EVERY capability as a client array, so for
+  server capabilities it reads junk (or faults). s_glGetBooleanv has a real switch and passes
+  the rest to the host. Fix (eagl.rs Es1Saved::save, all ES 1 games): ask capabilities with
+  glGetBooleanv (legal for every one of them in ES 1.1, same driver state on the Pixel).
+  The ES 3 path keeps glIsEnabled (its encoder is fine).
+- Next emulator crash (tapping Dungeon, run t3): glDeleteFramebuffersOES in an ES 1 context ->
+  emulator GLClientState::removeFramebuffers -> pthread_mutex_lock(NULL). Disassembly:
+  removeFramebuffers and removeRenderbuffers both lock the pointer at +0x2808, which ES 1
+  contexts never set. Workaround (gl.rs pick_framebuffer_function): on the emulator only
+  (GL_RENDERER names "Android Emulator"/"gfxstream", logged once), ES 1 framebuffer and
+  renderbuffer deletes go to a no-op. Real phones unchanged.
+- Emulator now plays: hall, Dungeon, map, rooms, a fight (Ghost, Fire Whip cast). Tools in
+  ~/.cache/ios-debug/emu: start.sh LABEL [";K=V"], tap.sh (game points; 3.375 px/pt, 260 px
+  left bar), shot.sh, log.sh (game log is files/ios/SpellCraft/ios-run.log whatever IOS_HOME
+  is), gear.sh LABEL [";K=V"] (hall -> Dormitory -> drawer -> hat card tapped 4 times),
+  build.sh (build + install). The game draws at 60 Hz there (frame lines every 5 s).
+- Cast on the emulator (t4): each SCCardView snapshot 17-32 ms (64 ms the first), slow
+  frames 51-190 ms around casts (190 ms = 2 snapshots + ~140 ms else).
+- GEAR (owner's "changing gear"): Dormitory drawer -> Closet tab; tapping a closet card equips
+  it. Run t5: one tap = one main-loop turn of 402 ms ("animations begin at the end of their
+  turn, 402 ms after they were added"); g1: 80-638 ms per tap. IOS_GROUP_LOG run g2: every
+  tap plays a zoom+fade on a rasterized SCCardView (group: no shadow/clip/mask, opacity
+  1.0 -> 0.2) and the bridge drew that group anew for EVERY sampled frame at its screen size
+  (12 groups per tap, 0.3-90 ms each, ~400 ms in all), because a group picture is drawn in
+  screen space and its key changes with its scale. Apple keeps a rasterized layer's bitmap in
+  the layer's own space and only transforms it.
+- Side finding: "slow draw" lines print ctm -0.000; first guess (sin/cos leftovers in the
+  CTM) was WRONG for these (the drawer's "slow draws" are the group frames above, drawn by
+  draw_in_perspective?/plain paths); kept geometry::tidy on CGContextConcatCTM and the
+  compose CTM anyway (harmless: drops parts 1e12 times smaller than the biggest).
+  Slow-draw log now also counts past its first 60 lines ("slow draws so far: N" each 100).
+- Fix G1 (compose.rs own_space_group, all games): a group placed straight (no turn, no
+  perspective) with no shadow, no mask, no round-corner cut from outside and nothing cut by
+  screen areas is drawn in its own points (places undone through the inverse of its screen
+  place, rounding noise taken off), at screen px/pt x its on-screen scale rounded UP to a
+  power of two (never shown bigger than drawn), area on whole own points, then placed with
+  its screen place. Key = own contents + density, so a moving/zooming/fading group reuses
+  its picture (new one only when crossing a power of two). Other groups: unchanged path.
+- 2026-11-03 ~18:20 PAUSED by the owner. Owner allowed the phone ("use my phone now") and asked to
+  keep it awake: screen_off_timeout set to 2147483647 (was 1800000, stay_on 0; saved in
+  ~/.cache/ios-debug/ph/sleep-settings-before.txt) - restore at the end. Phone tools:
+  ~/.cache/ios-debug/ph (start/tap/shot/log/gear/tofight/cast.sh; tap offset 272 px).
+  Phone has the hitch-ab worktree build (fixes G1 + emulator workarounds, committed render.rs).
+  Baseline (07:00 fix-8 build): gear tap turn 120-134 ms; casts: 15 frames > 40 ms in 28 s
+  (simpleperf pf1: every one holds a card snapshot 8-20 ms + game code/bridge 12-38 ms + tick).
+  G1 on the phone (pg2, group log): the flying card's groups are now drawn in own points at
+  power-of-two sizes (270x337 -> 4x5, 0.5-20 ms each) but still remade per tap (key differs
+  at char ~772/2098: a picture path changes) - to look into. Tap turn itself (120-150 ms) is
+  game work before the animation, not groups. t1 (Opus) finished the renderInContext snapshot
+  cache in render.rs (tests 798 + 6 pass), not yet measured on the phone.
+- 2026-11-03 evening, phone (Pixel 10), measured with simpleperf (main thread only: helper
+  threads inherit the "ios-main" name, so ~/.cache/ios-debug/ph/tools/busy2.py, perframe2.py
+  and window.py pick the thread that runs ui_application_main; the older busy.py/perframe.py
+  mixed threads in). Scripts: gearprof.sh, castprof.sh (pf1 route), scrprof.sh, symfs.sh.
+- GEAR: the game composes the paper doll from 8 layers, 452x640 straight-alpha pictures drawn
+  2x into 904x1280, on every gear change. New: draw_bitmap_fast_on skips device pixels whose
+  every read picture pixel is clear (src 0 over dst leaves dst exact; same bytes, checked by
+  pictures_drawn_pixel_for_pixel_read_each_picture_pixel_once which compares with FOUR_TAPS).
+  Also straight_rgba 4-byte table path and Fast PNG compression (picture files are written
+  on their own thread, not the main one). pg3 -> pg4: 10.8 -> 7.5 ms per layer draw (40
+  draws); a tap is now two main-thread stretches of ~45-85 ms (was 136-216 ms busy).
+  Rest is game code + nib loading; also a ~30 ms game stretch once a second on that screen.
+- CAST: t1's renderInContext snapshot cache (render.rs). pf1 (baseline) -> pc1, same route:
+  main-thread frames over 40 ms 15 -> 5, over 50 ms 9 -> 1, longest 67 -> 57 ms; logged
+  "graphics: slow frame" 14 -> 7 (including the one long gap while the fight screen loads).
+  19 kept pictures used, 11 drawn and kept. Left: first draws of new card text (~15 ms).
+- SCREENS: the map screen's room tiles (160x160..320x320, half and quarter turns) took the
+  slow path: a 32-bit game turns by a FLOAT pi, so cos/sin leave ~1e-7 terms (that was the
+  "-0.000" in slow-draw lines after all; geometry::tidy's 1e-12 is too tight for them). Fix
+  (graphics.rs without_turn_noise, all games): the fast path drops a/b/c/d terms that move no
+  point of the drawn rect by 1/1000 device pixel. ps1 -> ps2: 15 slow tile draws (~57 ms) ->
+  0; map checked on the phone (shots/mapchk-new2.png), rooms line up. Turn lengths at screen
+  changes (tap -> animation start): menu->Tower ~270 ms, ->Exploration ~115-155, ->Dungeon
+  ~155, ->Combat ~70: spread over game code, nib loading, GL menu frames; no single big cost.
+  Android side (dumpsys gfxinfo over the route): 99% of frames under 9 ms, 1 janky.
+- Review (Terra 6.1, read-only): (1) emulator-only no-op ES1 framebuffer deletes keep those
+  buffers until the context goes: accepted (emulator only, real phones unchanged). (2) tidy
+  could make an extreme real squash (scale 1e-13) singular: FIXED, tidy keeps the transform
+  as it was when tidying would leave it non-invertible. (3)/(4) own-space rounding (1e-6 turn,
+  1e-4 pt) and without_turn_noise (< 1/1000 device px) are not byte-exact with the unrounded
+  draw: accepted, the shifts are far below a hundredth of a pixel.

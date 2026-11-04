@@ -404,6 +404,11 @@ pub fn group_pictures(start: &Picture, content: &[Picture], mask: &[Picture], sc
     } else {
         group
     };
+    if !only_shadow {
+        if let Some(own) = own_space_group(start, group, content, mask, scale, fade) {
+            return own;
+        }
+    }
     let Some(area) = region(group, start.clip, content, mask) else { return fallback };
     let k = capped(scale, area.size.width, area.size.height);
     let (key, log) = group_key(k, area, group, content, mask);
@@ -426,6 +431,100 @@ pub fn group_pictures(start: &Picture, content: &[Picture], mask: &[Picture], sc
     } else {
         vec![picture]
     }
+}
+
+/// A group placed straight (no turn, no perspective) that has no shadow or
+/// mask and nothing cut from it but its own bounds, drawn as Core Animation
+/// keeps a rasterized layer: once, in the layer's own points, and then only
+/// placed (moved, scaled, faded). So a card that grows or shrinks while it
+/// fades keeps one picture instead of a new one every frame. Its pixels per
+/// own point are the screen's times its scale on the screen rounded up to a
+/// power of two: never shown larger than drawn, and a zoom makes a new
+/// picture only when it crosses a power of two. None: drawn the usual way.
+fn own_space_group(start: &Picture, group: &Group, content: &[Picture], mask: &[Picture], scale: f64, fade: f64) -> Option<Vec<Picture>> {
+    // A turn a millionth of its scale or less (an animation's leftover near no turn) moves
+    // nothing by even a thousandth of a pixel over a card: placed straight.
+    let place = {
+        let t = group.place;
+        let big = t.a.abs().max(t.d.abs());
+        let tiny = |v: f64| v.abs() <= big * 1e-6;
+        if tiny(t.b) && tiny(t.c) { Transform { b: 0.0, c: 0.0, ..t } } else { t }
+    };
+    let refuse = |why: &str| {
+        if group_log() {
+            crate::log!("group not drawn in its own points: {why}");
+        }
+        None
+    };
+    if group.shadow.is_some() || group.masked || !mask.is_empty() || group.perspective.is_some() || start.corner.is_some() {
+        return refuse("shadow, mask, perspective or outer corner");
+    }
+    if place.b != 0.0 || place.c != 0.0 {
+        return refuse(&format!("turned {place:?}"));
+    }
+    // Nothing of it on the screen: drawn the usual way (which gives nothing).
+    region(group, start.clip, content, mask)?;
+    // Every picture plain and flat, nothing of it cut by a screen area or a corner.
+    let contains = |outer: Rect, inner: Rect| {
+        outer.origin.x <= inner.origin.x + 1e-6
+            && outer.origin.y <= inner.origin.y + 1e-6
+            && outer.origin.x + outer.size.width >= inner.origin.x + inner.size.width - 1e-6
+            && outer.origin.y + outer.size.height >= inner.origin.y + inner.size.height - 1e-6
+    };
+    let plain = |p: &Picture| {
+        // A picture cut only by the group's own screen area is cut the same when the
+        // group's finished picture is (cutting and fading or bounds-clipping commute).
+        !p.path.starts_with('\u{1}')
+            && p.perspective.is_none()
+            && p.corner.is_none()
+            && p.group.is_none()
+            && (p.clip == start.clip || contains(p.clip, screen_box(p.place, Rect::new(0.0, 0.0, p.area.0, p.area.1))))
+    };
+    if let Some(p) = content.iter().find(|p| !plain(p)) {
+        return refuse(&format!("a picture not plain: {:?} place {:?} clip {:?} corner {:?} group {}", p.path.chars().take(40).collect::<String>(), p.place, p.clip, p.corner, p.group.is_some()));
+    }
+    let back = geometry::invert(place)?;
+    let on_screen = place.a.abs().max(place.d.abs());
+    if !(on_screen > 0.0 && on_screen.is_finite()) {
+        return None;
+    }
+    let power = 2f64.powi((on_screen.log2() - 1e-9).ceil().clamp(-6.0, 6.0) as i32);
+    // Places in the group's own points, rounding noise (from undoing the screen place) taken off.
+    // (+ 0.0: a -0 becomes 0, the same bits for the key.)
+    let r = |v: f64, step: f64| (v / step).round() * step + 0.0;
+    let own = |p: &Picture| {
+        let t = geometry::concat(p.place, back);
+        // (A millionth of scale, a ten-thousandth of a point: nothing a pixel shows.)
+        let t = Transform { a: r(t.a, 1e-6), b: r(t.b, 1e-6), c: r(t.c, 1e-6), d: r(t.d, 1e-6), tx: r(t.tx, 1e-4), ty: r(t.ty, 1e-4) };
+        Picture { place: t, clip: Rect::new(-1e9, -1e9, 2e9, 2e9), ..p.clone() }
+    };
+    let own_content: Vec<Picture> = content.iter().map(own).collect();
+    // Its opacity fades the finished picture (below), so it is not part of what is drawn.
+    let own_group = Group { place: IDENTITY, opacity: 1.0, ..group.clone() };
+    let mut area = covered(&own_content)?;
+    if group.clips {
+        area = meet(area, group.bounds);
+    }
+    // Whole points around it, so a picture of it is the same however it moves.
+    let (x0, y0) = (area.origin.x.floor(), area.origin.y.floor());
+    let (x1, y1) = ((area.origin.x + area.size.width).ceil(), (area.origin.y + area.size.height).ceil());
+    let area = Rect::new(x0, y0, x1 - x0, y1 - y0);
+    if !drawable(area.size.width, area.size.height) {
+        return None;
+    }
+    let k = capped(scale * power, area.size.width, area.size.height);
+    let (key, log) = group_key(k, area, &own_group, &own_content, &[]);
+    let file = made(format!("own {key}"), || {
+        let began = std::time::Instant::now();
+        let file = composite(&own_group, area, k, &own_content, &[], false, None);
+        if let Some(key) = &log {
+            note_group_made(key, area, k, &own_group, own_content.len(), began.elapsed());
+        }
+        file
+    })?;
+    let size = (pixels(area.size.width, k) as f64 / k, pixels(area.size.height, k) as f64 / k);
+    let at = geometry::concat(Transform { tx: area.origin.x, ty: area.origin.y, ..IDENTITY }, place);
+    Some(vec![Picture { path: file, place: at, area: size, alpha: group.opacity * fade, mode: 0, size, text: None, clip: start.clip, group: None, corner: None, perspective: None }])
 }
 
 /// What a group shows, wherever it is: its places counted from its area's
@@ -695,7 +794,7 @@ fn draw_pictures(c: &mut Canvas, pictures: &[Picture], screen: Transform, outer:
             draw_in_perspective(c, p, &bitmap, rect, screen);
             continue;
         }
-        c.state.ctm = geometry::concat(p.place, screen);
+        c.state.ctm = geometry::tidy(geometry::concat(p.place, screen));
         if p.mode == 2 {
             // Filling and cropped to its area.
             let mut outline = shapes::Outline::default();

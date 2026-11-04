@@ -425,6 +425,28 @@ impl Bitmap {
     /// Rows top to bottom as straight RGBA bytes (no row padding).
     fn straight_rgba(&self) -> Option<Vec<u8>> {
         let layout = self.layout()?;
+        // Four-byte pixels: by table, the same bytes as reading each pixel (read_straight, to_byte).
+        if let (Some(f), 4) = (layout.fast, layout.bytes) {
+            let table = straight_table();
+            let mut out = vec![0u8; self.width * self.height * 4];
+            for (row, to) in out.chunks_exact_mut(self.width * 4).enumerate() {
+                let from = &self.data[row * self.bytes_per_row..row * self.bytes_per_row + self.width * 4];
+                for (p, o) in from.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
+                    let a = if f.alpha { p[f.fourth] } else { 255 };
+                    let line = if layout.premultiplied && f.alpha { a as usize * 256 } else { 255 * 256 };
+                    o[0] = table[line + p[f.red] as usize];
+                    o[1] = table[line + p[f.green] as usize];
+                    o[2] = table[line + p[f.blue] as usize];
+                    o[3] = table[255 * 256 + a as usize];
+                }
+            }
+            return Some(out);
+        }
+        self.straight_rgba_each(&layout)
+    }
+
+    /// `straight_rgba` one pixel at a time (any layout).
+    fn straight_rgba_each(&self, layout: &Layout) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(self.width * self.height * 4);
         for row in 0..self.height {
             for x in 0..self.width {
@@ -434,6 +456,23 @@ impl Bitmap {
         }
         Some(out)
     }
+}
+
+/// to_byte(v / a) for every alpha byte a and premultiplied colour byte v (row a, column v),
+/// worked out as `Layout::read_straight` does (alpha 0 gives 0); row 255 is to_byte(v) itself.
+fn straight_table() -> &'static [u8] {
+    static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = vec![0u8; 256 * 256];
+        for a in 0..256usize {
+            let alpha = a as f32 / 255.0;
+            for v in 0..256usize {
+                let c = v as f32 / 255.0;
+                table[a * 256 + v] = to_byte(if alpha > 0.0 { c / alpha } else { 0.0 });
+            }
+        }
+        table
+    })
 }
 
 /// The biggest picture read (bytes of pixels), like ImageIO's own limits.
@@ -1663,10 +1702,14 @@ impl Canvas {
         }
     }
 
-    /// IOS_DRAW_LOG=1: why a picture took the slow path (the first 60).
+    /// IOS_DRAW_LOG=1: why a picture took the slow path (the first 60; then a count every 100).
     fn note_slow_draw(&self, rect: Rect, bitmap: &Bitmap, source: &Layout, map: &dyn Fn(f64, f64) -> (f64, f64)) {
         static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 60 {
+        let n = LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n > 60 {
+            if n % 100 == 0 {
+                crate::log!("slow draws so far: {n}");
+            }
             return;
         }
         let ctm = self.state.ctm;
@@ -1723,7 +1766,7 @@ impl Canvas {
 
     /// `draw_bitmap_fast` on this many cores (threads).
     fn draw_bitmap_fast_on(&mut self, rect: Rect, bitmap: &Bitmap, source: &Layout, map: &dyn Fn(f64, f64) -> (f64, f64), cores: usize) -> bool {
-        let ctm = self.state.ctm;
+        let ctm = without_turn_noise(self.state.ctm, rect);
         // Axis-aligned or turned a quarter: each device axis follows one
         // picture axis alone (a quarter turn swaps them).
         let swapped = ctm.a == 0.0 && ctm.d == 0.0 && ctm.b != 0.0 && ctm.c != 0.0;
@@ -1844,6 +1887,22 @@ impl Canvas {
                         memory[dev_x * dest_bytes + df.fourth] = 255;
                     }
                     continue;
+                }
+                // Every picture pixel it reads clear (a straight one with
+                // alpha 0, a premultiplied one all zero bytes): the mix is
+                // all zero, and src 0 over dst leaves dst exactly (keep is
+                // DENOM), so nothing is read or written (a no-alpha
+                // destination's fourth byte still becomes 255). Clothes,
+                // sprites and cards drawn over a canvas are mostly clear.
+                if !four_taps && sf.alpha {
+                    let clear_at = |at: usize| if premul { data[at + sf.fourth] == 0 } else { data[at..at + 4] == [0, 0, 0, 0] };
+                    let clear_x = |base: usize| clear_at(base + x0_off) && (wfx == 0 || clear_at(base + x1_off));
+                    if clear_x(y0_base) && (wfy == 0 || clear_x(y1_base)) {
+                        if !df.alpha {
+                            memory[dev_x * dest_bytes + df.fourth] = 255;
+                        }
+                        continue;
+                    }
                 }
                 // A weight of 0 mixes to the first pixel exactly and one of
                 // FIX to the second (mix_fix(a, b, 0) == a, mix_fix(a, b,
@@ -2306,7 +2365,7 @@ extern "C" fn bitmap_context_get_color_space(context: Id) -> Id {
 
 extern "C" fn context_concat_ctm(context: Id, t: Transform) {
     if let Some(mut c) = canvas("CGContextConcatCTM", context) {
-        c.state.ctm = geometry::concat(t, c.state.ctm);
+        c.state.ctm = geometry::tidy(geometry::concat(t, c.state.ctm));
     }
 }
 extern "C" fn context_translate_ctm(context: Id, tx: f64, ty: f64) {
@@ -2369,12 +2428,23 @@ extern "C" fn context_draw_image(context: Id, rect: Rect, picture: Id) {
         return;
     };
     let mask = is_mask(picture);
+    let began = std::time::Instant::now();
     if let Some(mut c) = canvas("CGContextDrawImage", context) {
         if !mask {
             c.shadowed(|c| c.rect_area(rect), |c, _| c.draw_image(rect, &bitmap));
         } else if let Some(painted) = mask_in_color(&bitmap, c.state.fill) {
             // An image mask paints the fill colour where it lets through.
             c.shadowed(|c| c.rect_area(rect), |c, _| c.draw_image(rect, &painted));
+        }
+        // IOS_DRAW_LOG=1: pictures that take a while to draw.
+        let took = began.elapsed().as_secs_f64() * 1000.0;
+        if took > 3.0 && draw_log() {
+            let ctm = c.state.ctm;
+            crate::log!(
+                "CGContextDrawImage {}x{} (info {:#x}) into {}x{} (info {:#x}) rect {:.1}x{:.1} ctm {:.3} {:.3} {:.3} {:.3} blend {} clip {} in {took:.1} ms",
+                bitmap.width, bitmap.height, bitmap.info, c.width, c.height, c.info, rect.size.width, rect.size.height,
+                ctm.a, ctm.b, ctm.c, ctm.d, c.state.blend_mode, c.state.clip.is_some()
+            );
         }
     }
 }
@@ -3006,6 +3076,18 @@ fn picture_folder() -> &'static str {
     })
 }
 
+/// `ctm` with each of its a, b, c and d set to 0 when it moves no point of
+/// `rect` by a thousandth of a device pixel. A 32-bit game turns by a float
+/// pi (CGFloat is a float there), so its half and quarter turns keep terms
+/// near 1e-7 of the scale; they would keep a picture off the quick way for a
+/// difference no pixel shows.
+fn without_turn_noise(ctm: Transform, rect: Rect) -> Transform {
+    let reach_x = rect.origin.x.abs().max((rect.origin.x + rect.size.width).abs());
+    let reach_y = rect.origin.y.abs().max((rect.origin.y + rect.size.height).abs());
+    let gone = |v: f64, reach: f64| if v.abs() * reach < 1e-3 { 0.0 } else { v };
+    Transform { a: gone(ctm.a, reach_x), b: gone(ctm.b, reach_x), c: gone(ctm.c, reach_y), d: gone(ctm.d, reach_y), ..ctm }
+}
+
 fn write_picture_file(picture: Id) -> Option<String> {
     let (width, height, rgba, alpha) = upright_rgba(picture)?;
     write_png_file(&format!("UIImage {picture:#x}"), &encode_png(width, height, &rgba, alpha)?)
@@ -3246,7 +3328,9 @@ fn upright_rgba(picture: Id) -> Option<(usize, usize, Vec<u8>, bool)> {
 pub fn encode_png(width: usize, height: usize, rgba: &[u8], alpha: bool) -> Option<Vec<u8>> {
     use image::ImageEncoder;
     let mut out = Vec::new();
-    let encoder = image::codecs::png::PngEncoder::new(&mut out);
+    // Fast compression (same pixels, a somewhat bigger file): pictures are made while the game
+    // waits (UIImagePNGRepresentation, picture files for the screen).
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut out, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
     if alpha {
         encoder.write_image(rgba, width as u32, height as u32, image::ExtendedColorType::Rgba8).ok()?;
     } else {
@@ -4062,6 +4146,30 @@ mod tests {
 
     fn pixel_at(pixels: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
         pixels[(y * width + x) * 4..(y * width + x) * 4 + 4].try_into().unwrap()
+    }
+
+    /// Four-byte pictures become straight RGBA by table: the same bytes as reading
+    /// each pixel, for every alpha and colour byte, in every four-byte layout (rows
+    /// padded past the picture's width too).
+    #[test]
+    fn four_byte_pictures_become_straight_rgba_as_pixel_by_pixel() {
+        let (width, height) = (256usize, 256usize);
+        for info in [PREMULTIPLIED_LAST, PREMULTIPLIED_FIRST, ALPHA_LAST, ALPHA_FIRST, NONE_SKIP_LAST, NONE_SKIP_FIRST, PREMULTIPLIED_FIRST | ORDER_32_LITTLE, PREMULTIPLIED_LAST | ORDER_32_BIG] {
+            let bytes_per_row = width * 4 + 8;
+            let mut data = vec![0u8; bytes_per_row * height];
+            // Row = alpha byte, column = colour byte, in whatever slot each holds.
+            for a in 0..height {
+                for v in 0..width {
+                    let at = a * bytes_per_row + v * 4;
+                    data[at..at + 4].copy_from_slice(&[v as u8, (255 - v) as u8, (v / 2) as u8, a as u8]);
+                    data[at..at + 4].rotate_left(a % 4);
+                }
+            }
+            let bitmap = Bitmap { width, height, bits_per_pixel: 32, bytes_per_row, info, space: Space::Rgb, data };
+            let layout = bitmap.layout().expect("a readable layout");
+            assert!(layout.fast.is_some(), "info {info:#x} is a four-byte layout");
+            assert!(bitmap.straight_rgba() == bitmap.straight_rgba_each(&layout), "info {info:#x}: table and pixel-by-pixel bytes differ");
+        }
     }
 
     /// Crushed PNGs of other colour types read too (ImageIO reads them):

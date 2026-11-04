@@ -67,10 +67,35 @@ pub fn framebuffer_function(name: &'static str) -> usize {
 
 fn pick_framebuffer_function(standard: &OnceLock<usize>, oes: &OnceLock<usize>, name: &'static str) -> usize {
     if es1_current() {
+        // The Android emulator's ES 1 driver crashes deleting framebuffers and renderbuffers
+        // (GLClientState::removeFramebuffers/removeRenderbuffers lock a mutex an ES 1 context
+        // never made): there they are left alone. Emulator only; real phones delete them.
+        if matches!(name, "glDeleteFramebuffers" | "glDeleteRenderbuffers") && on_emulator() {
+            return keep_deleted_names as usize;
+        }
         *oes.get_or_init(|| required(&format!("{name}OES")))
     } else {
         *standard.get_or_init(|| required(name))
     }
+}
+
+extern "C" fn keep_deleted_names(_count: i32, _names: *const u32) {}
+
+/// Whether the GL driver is the Android emulator's (its renderer names the emulator).
+fn on_emulator() -> bool {
+    static EMULATOR: OnceLock<bool> = OnceLock::new();
+    *EMULATOR.get_or_init(|| {
+        let renderer = unsafe { glGetString(0x1F01) };
+        if renderer.is_null() {
+            return false;
+        }
+        let renderer = unsafe { std::ffi::CStr::from_ptr(renderer.cast()) }.to_string_lossy();
+        let emulator = renderer.contains("Android Emulator") || renderer.contains("gfxstream");
+        if emulator {
+            crate::log!("graphics: Android emulator's driver ({renderer}): ES 1 framebuffer and renderbuffer deletes are skipped");
+        }
+        emulator
+    })
 }
 
 /// Whether this thread's current context is OpenGL ES 1 (asked once per context).

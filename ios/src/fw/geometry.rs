@@ -77,6 +77,21 @@ pub fn invert(t: Transform) -> Option<Transform> {
     })
 }
 
+/// The transform with rounding leftovers made exact: a part a trillion times smaller than its
+/// biggest part (sin(pi) from a turn, say) becomes 0 (it moves a point far less than a
+/// millionth of a pixel), so straight and quarter-turned drawing takes its fast paths.
+pub fn tidy(t: Transform) -> Transform {
+    let big = t.a.abs().max(t.b.abs()).max(t.c.abs()).max(t.d.abs());
+    let clean = |v: f64| if v.abs() <= big * 1e-12 { 0.0 } else { v };
+    let tidied = Transform { a: clean(t.a), b: clean(t.b), c: clean(t.c), d: clean(t.d), ..t };
+    // A real but extreme squash (a scale of 1e-13 on one side) stays as it
+    // is: tidying must never leave a transform that can't be undone.
+    if tidied.a * tidied.d - tidied.b * tidied.c == 0.0 && t.a * t.d - t.b * t.c != 0.0 {
+        return t;
+    }
+    tidied
+}
+
 /// t1 first, then t2.
 pub fn concat(t1: Transform, t2: Transform) -> Transform {
     Transform {

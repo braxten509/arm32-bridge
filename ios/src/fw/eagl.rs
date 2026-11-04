@@ -1246,7 +1246,14 @@ impl Es1Saved {
                 gl::glGetIntegerv(name, &mut value);
                 value
             };
-            let on = |cap| gl::glIsEnabled(cap) != 0;
+            // glGetBooleanv, not glIsEnabled (both legal for these in ES 1.1): the Android
+            // emulator's ES 1 encoder answers glIsEnabled from its client-array table for every
+            // capability, reading junk (or crashing) for the others.
+            let on = |cap| {
+                let mut value = 0u8;
+                gl::glGetBooleanv(cap, &mut value);
+                value != 0
+            };
             let mut viewport = [0; 4];
             gl::glGetIntegerv(gl::VIEWPORT, viewport.as_mut_ptr());
             let mut clear = [0f32; 4];
