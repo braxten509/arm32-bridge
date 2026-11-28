@@ -124,6 +124,13 @@ pub fn phone_handles(name: &str) -> bool {
 
 const BIONIC_FILE_SIZE: u32 = 84;
 
+/// Older 32-bit bionic headers exposed FILE::_file as a signed short.
+fn write_file_descriptor(memory: crate::mem::GuestMem, file: u32, descriptor: i32) {
+    const FILE_DESCRIPTOR_OFFSET: u32 = 14;
+    let descriptor = i16::try_from(descriptor).unwrap_or(-1);
+    memory.write_u16(file + FILE_DESCRIPTOR_OFFSET, descriptor as u16);
+}
+
 /// Whether `data_import` has real data for `name` (not just zero bytes).
 pub fn known_data_import(name: &str) -> bool {
     name.starts_with("SL_IID_")
@@ -149,7 +156,9 @@ pub fn data_import(name: &str) -> u32 {
         "__sF" => {
             let base = runtime.misc_alloc(BIONIC_FILE_SIZE * 3, 8);
             for fd in 0..3 {
-                runtime.state.files.insert(base + fd * BIONIC_FILE_SIZE, HostFile::Descriptor(fd as i32));
+                let file = base + fd * BIONIC_FILE_SIZE;
+                write_file_descriptor(memory, file, fd as i32);
+                runtime.state.files.insert(file, HostFile::Descriptor(fd as i32));
             }
             base
         }

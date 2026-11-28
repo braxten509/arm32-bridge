@@ -388,9 +388,14 @@ fn register_file(uc: &mut Uc, stream: *mut libc::FILE) -> u32 {
         sync_errno(uc);
         return 0;
     }
-    let handle = crate::runtime::heap().calloc(1, 84);
-    shared().state.files.insert(handle, HostFile::Stream(stream as usize));
+    let handle = crate::runtime::heap().calloc(1, super::BIONIC_FILE_SIZE);
+    set_host_stream(handle, stream);
     handle
+}
+
+fn set_host_stream(file: u32, stream: *mut libc::FILE) {
+    super::write_file_descriptor(mem(), file, unsafe { libc::fileno(stream) });
+    shared().state.files.insert(file, HostFile::Stream(stream as usize));
 }
 
 fn strtol_32(uc: &Uc, a: &mut Args, signed: bool) -> Ret {
@@ -1516,9 +1521,12 @@ pub fn handler(name: &str) -> Option<Handler> {
                 let reopened = unsafe { libc::freopen(host_c(path), host_c(mode), stream as *mut libc::FILE) };
                 if reopened.is_null() {
                     sync_errno(uc);
+                    // freopen closes the original stream even on failure.
+                    shared().state.files.remove(&file);
+                    crate::runtime::heap().free(file);
                     return Ret::U32(0);
                 }
-                shared().state.files.insert(file, HostFile::Stream(reopened as usize));
+                set_host_stream(file, reopened);
                 return Ret::U32(file);
             }
             Ret::U32(0)
