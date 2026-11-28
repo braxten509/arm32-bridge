@@ -83,6 +83,54 @@ static void check(bool ok, const char *what) {
     if (!ok) failures++;
 }
 
+static int legacy_file_descriptor(FILE *file) {
+    // The old bionic fileno macro read FILE::_file directly.
+    constexpr size_t descriptor_offset = 14;
+    int16_t descriptor;
+    memcpy(&descriptor, reinterpret_cast<const char *>(file) + descriptor_offset, sizeof descriptor);
+    return descriptor;
+}
+
+static bool reads_status_header(FILE *file) {
+    if (!file) return false;
+    int descriptor = legacy_file_descriptor(file);
+    char prefix[5];
+    return descriptor >= 0 && descriptor == fileno(file)
+        && read(descriptor, prefix, sizeof prefix) == sizeof prefix
+        && memcmp(prefix, "Name:", sizeof prefix) == 0
+        && lseek(descriptor, 0, SEEK_SET) == 0;
+}
+
+extern "C" int run_legacy_stdio() {
+    int before = failures;
+    check(legacy_file_descriptor(stdin) == STDIN_FILENO
+        && legacy_file_descriptor(stdout) == STDOUT_FILENO
+        && legacy_file_descriptor(stderr) == STDERR_FILENO, "legacy standard stream descriptors");
+
+    FILE *file = fopen("/proc/self/status", "r");
+    check(reads_status_header(file), "legacy FILE descriptor supports direct read and seek");
+    if (file) fclose(file);
+
+    int descriptor = open("/proc/self/status", O_RDONLY);
+    file = descriptor >= 0 ? fdopen(descriptor, "r") : nullptr;
+    check(file && legacy_file_descriptor(file) == descriptor && reads_status_header(file),
+          "fdopen preserves the legacy FILE descriptor");
+    if (file) fclose(file);
+    else if (descriptor >= 0) close(descriptor);
+
+    file = fopen("/dev/null", "r");
+    if (file) file = freopen("/proc/self/status", "r", file);
+    check(reads_status_header(file), "freopen refreshes the legacy FILE descriptor");
+    if (file) fclose(file);
+
+    file = fopen("/dev/null", "r");
+    errno = 0;
+    FILE *reopened = file ? freopen("/proc/self/status/invalid", "r", file) : nullptr;
+    check(file && !reopened && errno == ENOTDIR, "failed freopen reports errno");
+    if (reopened) fclose(reopened);
+    return failures - before;
+}
+
 // A part the system running the test can't do (not the bridge): logged with the reason, not counted.
 static void skip(const char *what, const char *reason) {
     __android_log_print(ANDROID_LOG_WARN, TAG, "skip %s: %s", what, reason);
@@ -2648,6 +2696,8 @@ extern "C" int run_all() {
     char line[256] = {0};
     check(file && fgets(line, sizeof line, file) && strncmp(line, "Name:", 5) == 0, "fopen + fgets");
     if (file) fclose(file);
+
+    run_legacy_stdio();
 
     errno = 0;
     check(strtol("99999999999", nullptr, 10) == 2147483647L && errno == ERANGE, "strtol clamps to 32-bit long + errno");
