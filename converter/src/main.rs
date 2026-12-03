@@ -94,6 +94,7 @@ struct Options {
 enum Command {
     Convert(Options),
     Inspect { input: PathBuf, base: Option<PathBuf>, work: PathBuf },
+    RaiseTarget { input: PathBuf, output: PathBuf, minimum: u32 },
 }
 
 fn parse() -> Result<Command, String> {
@@ -101,6 +102,7 @@ fn parse() -> Result<Command, String> {
     let mut positional = Vec::new();
     let (mut bridge, mut standin, mut work, mut abi, mut base, mut pacer) = (None, None, None, None, None, None);
     let mut min_target_sdk = None;
+    let mut raise_target = None;
     let mut offline_pack = None;
     let mut inspect = false;
     while let Some(argument) = arguments.next() {
@@ -116,6 +118,10 @@ fn parse() -> Result<Command, String> {
                 let text = value()?;
                 min_target_sdk = Some(text.parse().map_err(|_| format!("--min-target-sdk needs a number, not {text}"))?);
             }
+            "--raise-target" => {
+                let text = value()?;
+                raise_target = Some(text.parse().map_err(|_| format!("--raise-target needs a number, not {text}"))?);
+            }
             "--offline-pack" => offline_pack = Some(PathBuf::from(value()?)),
             "--inspect" => inspect = true,
             _ if argument.starts_with("--") => return Err(format!("unknown option {argument}")),
@@ -126,6 +132,10 @@ fn parse() -> Result<Command, String> {
     if inspect {
         let [input]: [PathBuf; 1] = positional.try_into().map_err(|_| "--inspect needs one <game file>".to_string())?;
         return Ok(Command::Inspect { input, base, work });
+    }
+    if let Some(minimum) = raise_target {
+        let [input, output]: [PathBuf; 2] = positional.try_into().map_err(|_| "--raise-target needs <in.apk> <out.apk>".to_string())?;
+        return Ok(Command::RaiseTarget { input, output, minimum });
     }
     let [input, output]: [PathBuf; 2] = positional.try_into().map_err(|_| "need <game.apk> <out.apk>".to_string())?;
     Ok(Command::Convert(Options {
@@ -151,6 +161,16 @@ fn main() -> ExitCode {
                     println!("error {error}");
                     ExitCode::FAILURE
                 }
+            };
+        }
+        Ok(Command::RaiseTarget { input, output, minimum }) => {
+            return match raise_target_apk(&input, &output, minimum) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(Failure::Other(error)) => {
+                    println!("error {error}");
+                    ExitCode::FAILURE
+                }
+                Err(_) => ExitCode::FAILURE,
             };
         }
         Err(error) => {
@@ -197,6 +217,50 @@ impl<E: std::fmt::Display> From<E> for Failure {
     fn from(error: E) -> Self {
         Failure::Other(error.to_string())
     }
+}
+
+/// Rewrites an already-converted APK with its manifest's target Android version raised to at least
+/// `minimum` and its old signature files stripped (caller signs the result). Compressed entries are
+/// raw-copied and stored entries streamed with proper alignment so even huge APKs stay fast and low-RAM.
+fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(), Failure> {
+    let mut archive = ZipArchive::new(File::open(input)?)?;
+    let mut writer = ZipWriter::new(File::create(output)?);
+    let stored = |alignment: u16| {
+        SimpleFileOptions::default().compression_method(CompressionMethod::Stored).with_alignment(alignment)
+    };
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index)?;
+        let name = entry.name().to_string();
+        let signature_file = name.starts_with("META-INF/")
+            && (name == "META-INF/MANIFEST.MF"
+                || [".SF", ".RSA", ".DSA", ".EC"].iter().any(|ending| name.ends_with(ending)));
+        if signature_file || entry.is_dir() {
+            continue;
+        }
+        if name == "AndroidManifest.xml" {
+            let was_stored = entry.compression() == CompressionMethod::Stored;
+            drop(entry);
+            let mut bytes = Vec::new();
+            archive.by_index(index)?.read_to_end(&mut bytes)?;
+            match manifest::raise_target_sdk(&mut bytes, minimum) {
+                Ok(Some((old, new))) => println!("raised {old} {new}"),
+                Ok(None) => println!("unchanged"),
+                Err(reason) => println!("warn {reason}"),
+            }
+            writer.start_file(name.as_str(), if was_stored { stored(ENTRY_ALIGNMENT) } else { deflated })?;
+            writer.write_all(&bytes)?;
+        } else if entry.compression() == CompressionMethod::Stored {
+            let alignment = if name.starts_with("lib/") && name.ends_with(".so") { LIBRARY_ALIGNMENT_64 } else { ENTRY_ALIGNMENT };
+            drop(entry);
+            writer.start_file(name.as_str(), stored(alignment))?;
+            std::io::copy(&mut archive.by_index(index)?, &mut writer)?;
+        } else {
+            writer.raw_copy_file(entry)?;
+        }
+    }
+    writer.finish()?;
+    Ok(())
 }
 
 /// The library file name if `name` is a library directly in lib/<abi>/.

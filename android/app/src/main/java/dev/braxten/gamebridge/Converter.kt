@@ -233,8 +233,78 @@ class Converter(private val context: Context, private val installer: Installer) 
     }
 
     companion object {
+        private const val PREFS = "converter"
         private const val OLDEST_TARGET = "oldest_target_sdk"
         private const val INSPECT_LIMIT_SECONDS = 120L
+
+        /** Minimum targetSdkVersion this phone accepts, learned from earlier refusals (or null if unknown). */
+        fun knownMinimumTarget(context: Context): Int? =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(OLDEST_TARGET, 0).takeIf { it > 0 }
+
+        /** Remembers the minimum targetSdkVersion Android demanded. */
+        fun rememberMinimumTarget(context: Context, sdk: Int) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (sdk > prefs.getInt(OLDEST_TARGET, 0)) prefs.edit().putInt(OLDEST_TARGET, sdk).apply()
+        }
+
+        /**
+         * Raises the target Android version on backed-up converted APK piece(s) to at least `minimum`
+         * and re-signs every piece with Game Bridge's key. Returns signed pieces on success, or an
+         * error message if no piece's target could be raised.
+         */
+        fun raiseTarget(
+            context: Context,
+            pieces: List<File>,
+            minimum: Int,
+            work: File,
+            isCancelled: () -> Boolean = { false },
+        ): Pair<List<File>?, String?> {
+            val converter = File(context.applicationInfo.nativeLibraryDir, "libapkconvert.so")
+            val outDir = File(work, "raised-$minimum").apply { deleteRecursively(); mkdirs() }
+            var anyRaised = false
+            var lastWarn: String? = null
+            val signed = mutableListOf<File>()
+            for ((index, piece) in pieces.withIndex()) {
+                if (isCancelled()) {
+                    outDir.deleteRecursively()
+                    return null to null
+                }
+                val unsigned = File(outDir, "unsigned-$index.apk")
+                val process = ProcessBuilder(converter.path, "--raise-target", minimum.toString(), piece.path, unsigned.path)
+                    .redirectErrorStream(true).start()
+                var error: String? = null
+                val code = try {
+                    process.inputStream.bufferedReader().forEachLine { line ->
+                        val (kind, text) = line.split(' ', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                        when (kind) {
+                            "raised" -> anyRaised = true
+                            "warn" -> lastWarn = text
+                            "error" -> error = text
+                        }
+                    }
+                    process.waitFor()
+                } finally {
+                    if (process.isAlive) process.destroyForcibly()
+                }
+                if (code != 0) {
+                    outDir.deleteRecursively()
+                    return null to (error ?: "couldn't update the APK (code $code)")
+                }
+                if (isCancelled()) {
+                    outDir.deleteRecursively()
+                    return null to null
+                }
+                val target = File(outDir, "signed-$index.apk")
+                Signing.sign(context, unsigned, target)
+                unsigned.delete()
+                signed += target
+            }
+            if (!anyRaised) {
+                outDir.deleteRecursively()
+                return null to (lastWarn ?: "this backup already targets Android $minimum or higher")
+            }
+            return signed to null
+        }
 
         /**
          * apk-convert --inspect: its `kind` and `bits` lines (bits is 32, 64 or none; a bundle also

@@ -1412,8 +1412,46 @@ object Backups {
                     apks.forEachIndexed { i, path -> copy(path, pieces[i]) }
                 }
                 if (isCancelled()) throw Stopped()
+                // Raise targetSdkVersion up front when this phone's minimum is already known and the backup is older.
+                var toInstall = pieces
+                var raisedTo: Int? = null
+                val known = Converter.knownMinimumTarget(context)
+                if (known != null) {
+                    val backupTarget = pieces.firstNotNullOfOrNull { piece ->
+                        runCatching {
+                            context.packageManager.getPackageArchiveInfo(piece.path, PackageManager.PackageInfoFlags.of(0))
+                                ?.applicationInfo?.targetSdkVersion
+                        }.getOrNull()?.takeIf { it > 0 }
+                    }
+                    if (backupTarget != null && backupTarget < known) {
+                        onProgress("Updating for this Android…", null)
+                        val (updated, _) = Converter.raiseTarget(context, pieces, known, work, isCancelled)
+                        if (isCancelled()) throw Stopped()
+                        if (updated != null) {
+                            toInstall = updated
+                            raisedTo = known
+                        }
+                    }
+                }
+                if (isCancelled()) throw Stopped()
                 onProgress("Installing…", null)
-                when (val result = Installer(context).install(pieces)) {
+                var result = Installer(context).install(toInstall)
+                if (result is InstallResult.NeedsTarget && (raisedTo == null || result.sdk > raisedTo)) {
+                    Converter.rememberMinimumTarget(context, result.sdk)
+                    if (toInstall !== pieces) {
+                        toInstall.forEach(File::delete)
+                        toInstall = pieces
+                    }
+                    if (isCancelled()) throw Stopped()
+                    onProgress("Updating for this Android…", null)
+                    val (updated, why) = Converter.raiseTarget(context, pieces, result.sdk, work, isCancelled)
+                    if (isCancelled()) throw Stopped()
+                    if (updated == null) return "Android refused this backup of ${game.label}: ${why ?: "it is made for an older Android."}"
+                    onProgress("Installing…", null)
+                    toInstall = updated
+                    result = Installer(context).install(toInstall)
+                }
+                when (result) {
                     is InstallResult.Done -> {}
                     is InstallResult.OtherCopy, is InstallResult.Conflict ->
                         return "Another copy of ${game.label} is installed. Remove it first (press and hold its card), then restore."
@@ -1421,6 +1459,7 @@ object Backups {
                     is InstallResult.Failed -> return result.reason
                 }
                 pieces.forEach(File::delete)
+                if (toInstall !== pieces) toInstall.forEach(File::delete)
             } else {
                 fetch.add(files.filterKeys { it.startsWith("apk/") }.values.sum())
             }
