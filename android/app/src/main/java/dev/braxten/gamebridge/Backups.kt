@@ -23,10 +23,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /** A game found in the backup folder. */
 class SavedGame(
@@ -501,22 +511,126 @@ object Backups {
         return hex(digest).also { if (!fresh) fingerprints.learn(source, size, modified, read, it) }
     }
 
-    /** Every file in `folder`, by its path below it. A folder that can't be read stops the backup: the copy must never take it for an empty one. */
-    private fun walk(folder: File, prefix: String, into: MutableMap<String, File>) {
+    /** One entry in a drive's Game Bridge folder: either a single file or an iPhone .app folder stored as one .zip archive. */
+    private sealed class LocalEntry {
+        abstract val size: Long
+        class Single(val file: File) : LocalEntry() {
+            override val size = file.length()
+        }
+        class Bundle(val files: Map<String, File>) : LocalEntry() {
+            override val size = files.values.sumOf { it.length() }
+        }
+    }
+
+    /** Every file in `folder` (plain flat map, used inside an iPhone .app bundle). */
+    private fun walkFiles(folder: File, prefix: String, into: MutableMap<String, File>) {
         val entries = folder.listFiles() ?: throw IllegalStateException("couldn't read ${folder.path}")
         for (entry in entries) {
-            if (entry.isDirectory) walk(entry, "$prefix${entry.name}/", into) else into["$prefix${entry.name}"] = entry
+            if (entry.isDirectory) walkFiles(entry, "$prefix${entry.name}/", into) else into["$prefix${entry.name}"] = entry
         }
+    }
+
+    /**
+     * Every entry in a drive's Game Bridge folder. Real iPhone `.app` folders (containing Info.plist)
+     * are grouped into a single `<name>.app.zip` archive so cloud backups and restores use one fast
+     * transfer instead of hundreds of tiny requests.
+     */
+    private fun walk(folder: File, prefix: String, into: MutableMap<String, LocalEntry>) {
+        val entries = folder.listFiles() ?: throw IllegalStateException("couldn't read ${folder.path}")
+        for (entry in entries) {
+            if (entry.isDirectory) {
+                val zipName = "${entry.name}.zip"
+                if (entry.name.endsWith(".app") && File(entry, "Info.plist").isFile && !File(folder, zipName).exists()) {
+                    val nested = HashMap<String, File>().also { walkFiles(entry, "", it) }
+                    if (nested.isNotEmpty()) {
+                        into["$prefix$zipName"] = LocalEntry.Bundle(nested)
+                        continue
+                    }
+                }
+                walk(entry, "$prefix${entry.name}/", into)
+            } else {
+                into["$prefix${entry.name}"] = LocalEntry.Single(entry)
+            }
+        }
+    }
+
+    /** Fingerprint of an iPhone .app folder's entire contents from its sorted files' cached SHA-256 hashes. */
+    private fun bundleFingerprint(files: Map<String, File>, fingerprints: Fingerprints): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        for ((path, file) in files.toSortedMap()) {
+            if (cancelled) throw Stopped()
+            val hash = fingerprint(file, false, fingerprints)
+            digest.update("$path\u0000${file.length()}\u0000$hash\n".toByteArray())
+        }
+        return hex(digest)
+    }
+
+    /** Counts and SHA-256 hashes every byte written to `output`. */
+    private class TrackedOutputStream(private val output: OutputStream, private val digest: MessageDigest) : OutputStream() {
+        var total = 0L
+            private set
+
+        override fun write(b: Int) {
+            output.write(b)
+            digest.update(b.toByte())
+            total++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            output.write(b, off, len)
+            digest.update(b, off, len)
+            total += len
+        }
+
+        override fun flush() = output.flush()
+        override fun close() = output.close()
+    }
+
+    /** Counts, hashes, reports progress, and checks cancellation on every byte read from `input`. */
+    private class TrackedInputStream(
+        private val input: InputStream,
+        private val digest: MessageDigest,
+        private val isCancelled: () -> Boolean,
+        private val onBytes: (Long) -> Unit,
+    ) : InputStream() {
+        var total = 0L
+            private set
+
+        override fun read(): Int {
+            if (isCancelled()) throw Stopped()
+            val b = input.read()
+            if (b >= 0) {
+                digest.update(b.toByte())
+                total++
+                onBytes(1)
+            }
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (isCancelled()) throw Stopped()
+            val count = input.read(b, off, len)
+            if (count > 0) {
+                digest.update(b, off, count)
+                total += count
+                onBytes(count.toLong())
+            }
+            return count
+        }
+
+        override fun close() = input.close()
     }
 
     /** The folders `path` ("iPhone/Game.app/a.png") is in, top first ("iPhone", "iPhone/Game.app"). */
     private fun parents(path: String): List<String> =
         path.split('/').dropLast(1).runningReduce { above, name -> "$above/$name" }
 
-    /** What the progress shows for a file in the Game Bridge folder: its game ("SwordGame" for iPhone/2/SwordGame.app/…) or file name. */
+    /** What the progress shows for a file in the Game Bridge folder: its game ("SwordGame" for iPhone/2/SwordGame.app.zip) or file name. */
     private fun entryName(path: String): String {
         val names = path.split('/')
-        return names.drop(1).dropLast(1).firstOrNull { name -> name.any { !it.isDigit() } }?.removeSuffix(".app") ?: names.last()
+        return names.drop(1).dropLast(1).firstOrNull { name -> name.any { !it.isDigit() } }?.removeSuffix(".app")
+            ?: names.last().removeSuffix(".app.zip")
     }
 
     /** Returns how many games it backed up and the size of everything backed up, in bytes. */
@@ -550,8 +664,8 @@ object Backups {
             Plan("ios/${game.name}", game.label, header, items, game.app) { game.icon }
         }
         // Every drive's Game Bridge folder, read whole before anything in its copy changes.
-        val folders = drives(context).filter { it.folder.isDirectory }.associateWith { drive -> HashMap<String, File>().also { walk(drive.folder, "", it) } }
-        val folderBytes = folders.values.sumOf { files -> files.values.sumOf { it.length() } }
+        val folders = drives(context).filter { it.folder.isDirectory }.associateWith { drive -> HashMap<String, LocalEntry>().also { walk(drive.folder, "", it) } }
+        val folderBytes = folders.values.sumOf { entries -> entries.values.sumOf { it.size } }
         val total = (plans.sumOf { plan -> plan.items.sumOf { it.size } } + folderBytes).coerceAtLeast(1)
         val fingerprints = Fingerprints(File(context.filesDir, "backup-fingerprints.txt"))
 
@@ -583,6 +697,31 @@ object Backups {
             }
             // The fingerprint of the bytes written, so the backup's list always tells what the backup holds.
             return (written to hex(digest)).also { (_, hash) -> if (!fresh) fingerprints.learn(source, size, modified, written, hash) }
+        }
+        /** Streams an iPhone .app folder into one uncompressed .zip document; returns its zip size, zip SHA-256 and bundle content SHA-256. */
+        fun copyBundle(files: Map<String, File>, target: Uri): Triple<Long, String, String> {
+            val zipDigest = MessageDigest.getInstance("SHA-256")
+            val bundleDigest = MessageDigest.getInstance("SHA-256")
+            lateinit var tracked: TrackedOutputStream
+            context.contentResolver.openOutputStream(target, "wt")!!.use { raw ->
+                tracked = TrackedOutputStream(raw, zipDigest)
+                ZipOutputStream(BufferedOutputStream(tracked, 1 shl 18)).use { zip ->
+                    zip.setLevel(Deflater.NO_COMPRESSION)
+                    for ((relPath, source) in files.toSortedMap()) {
+                        if (cancelled) throw Stopped()
+                        val size = source.length()
+                        val modified = source.lastModified()
+                        val fileDigest = MessageDigest.getInstance("SHA-256")
+                        zip.putNextEntry(ZipEntry(relPath).apply { time = 0L })
+                        val read = source.inputStream().use { input -> pump(input, zip, fileDigest, counted = ::add) }
+                        zip.closeEntry()
+                        val fileHash = hex(fileDigest)
+                        fingerprints.learn(source, size, modified, read, fileHash)
+                        bundleDigest.update("$relPath\u0000$read\u0000$fileHash\n".toByteArray())
+                    }
+                }
+            }
+            return Triple(tracked.total, hex(zipDigest), hex(bundleDigest))
         }
 
         try {
@@ -644,12 +783,12 @@ object Backups {
             }
 
             // The Game Bridge folder of each drive.
-            val copied = HashMap<Drive, Map<String, Pair<Long, String>>>()
+            val copied = HashMap<Drive, MirrorResult>()
             for ((drive, local) in folders) {
                 label = "game files"
                 detail = "Game Bridge folder"
                 show(force = true)
-                copied[drive] = mirror(context, tree, top, drive, local, fingerprints, ::copy, ::add) { name ->
+                copied[drive] = mirror(context, tree, top, drive, local, fingerprints, ::copy, ::copyBundle, ::add) { name ->
                     if (name != label) {
                         label = name
                         show(force = true)
@@ -669,14 +808,18 @@ object Backups {
         }
     }
 
+    /** The backup copy of a drive's Game Bridge folder after [mirror]: files (size + SHA-256) and zipped bundle content hashes. */
+    private class MirrorResult(val files: Map<String, Pair<Long, String>>, val bundles: Map<String, String>)
+
     /**
-     * Makes the backup's copy of a drive's Game Bridge folder the same as `local` (its files by path):
-     * copies the files that differ, removes what the phone no longer has. Returns the copy's list.
+     * Makes the backup's copy of a drive's Game Bridge folder the same as `local` (its entries by path):
+     * copies the files or zipped .app bundles that differ, removes what the phone no longer has. Returns the copy's list.
      */
     private fun mirror(
-        context: Context, tree: Uri, top: Uri, drive: Drive, local: Map<String, File>, fingerprints: Fingerprints,
-        copy: (File, Uri, Boolean) -> Pair<Long, String>, add: (Long) -> Unit, showing: (String) -> Unit,
-    ): Map<String, Pair<Long, String>> {
+        context: Context, tree: Uri, top: Uri, drive: Drive, local: Map<String, LocalEntry>, fingerprints: Fingerprints,
+        copy: (File, Uri, Boolean) -> Pair<Long, String>, copyBundle: (Map<String, File>, Uri) -> Triple<Long, String, String>,
+        add: (Long) -> Unit, showing: (String) -> Unit,
+    ): MirrorResult {
         val copyFolder = child(context, tree, top, drive.copy, directory = true)
         val files = HashMap<String, Entry>()
         val folders = hashMapOf("" to copyFolder)
@@ -693,57 +836,83 @@ object Backups {
         }
         list(copyFolder, "")
         val indexDocument = find(context, tree, top, drive.index)
-        val index = indexDocument?.let { readIndex(context, it).files }.orEmpty()
+        val parsedIndex = indexDocument?.let { readIndex(context, it) }
+        val index = parsedIndex?.files.orEmpty()
+        val indexBundles = parsedIndex?.bundles.orEmpty()
 
         // Unchanged: listed with the same size and fingerprint, and there at that size (or a size the storage app doesn't tell).
-        val changed = local.filter { (path, file) ->
+        val changed = local.filter { (path, entry) ->
             if (cancelled) throw Stopped()
-            val size = file.length()
             val listed = index[path]
             val there = files[path]
-            val same = listed != null && there != null && listed.first == size && (there.size == size || there.size == -1L) &&
-                fingerprint(file, false, fingerprints) == listed.second
-            if (same) add(size)
+            val same = when (entry) {
+                is LocalEntry.Single -> {
+                    val size = entry.file.length()
+                    listed != null && there != null && listed.first == size && (there.size == size || there.size == -1L) &&
+                        fingerprint(entry.file, false, fingerprints) == listed.second
+                }
+                is LocalEntry.Bundle -> {
+                    // Only hash the bundle when a matching zip + bundle hash already exist, avoiding double-reading on first upload.
+                    val expectedBundle = indexBundles[path]
+                    listed != null && expectedBundle != null && there != null && (there.size == listed.first || there.size == -1L) &&
+                        bundleFingerprint(entry.files, fingerprints) == expectedBundle
+                }
+            }
+            if (same) add(entry.size)
             !same
         }.toSortedMap()
-        // The list keeps only files that stay as they are, saved before anything changes: a backup cut off
+        // The list keeps only entries that stay as they are, saved before anything changes: a backup cut off
         // partway never vouches for a file it was rewriting.
         val kept = HashMap(index.filterKeys { it in local && it !in changed && it in files })
+        val keptBundles = HashMap(indexBundles.filterKeys { it in kept })
         var indexTarget = indexDocument
         // `finished`: the list holds every file of the folder (a last line "finished"); a game folder is restored from the copy only then.
         fun save(finished: Boolean) {
             val text = buildString {
                 kept.toSortedMap().forEach { (path, entry) -> appendLine("${entry.first} ${entry.second} $path") }
+                keptBundles.toSortedMap().forEach { (path, hash) -> appendLine("$BUNDLE $hash $path") }
                 if (finished) appendLine(FINISHED)
             }
             val target = indexTarget ?: child(context, tree, top, drive.index, directory = false).also { indexTarget = it }
             context.contentResolver.openOutputStream(target, "wt")!!.use { it.write(text.toByteArray()) }
         }
-        if (changed.isNotEmpty() || kept.size != index.size || indexDocument == null) save(finished = false)
+        if (changed.isNotEmpty() || kept.size != index.size || keptBundles.size != indexBundles.size || indexDocument == null) save(finished = false)
+
+        // Old unpacked .app folders being replaced by a new .app.zip are deleted after the new zip is recorded.
+        val replacingBundles = changed.keys.filter { it.endsWith(".app.zip") }.mapTo(HashSet()) { it.removeSuffix(".zip") }
+        fun isDeferred(path: String) = path in replacingBundles || parents(path).any { it in replacingBundles }
 
         // What the phone no longer has: whole folders in one step each (the topmost one), then single files.
         val localFolders = local.keys.flatMapTo(HashSet()) { parents(it) }
         val goneFolders = folders.keys.filter { it != "" && it !in localFolders }.toSet()
-        for (path in goneFolders.filter { folder -> parents("$folder/").dropLast(1).none { it in goneFolders } }) {
+        val immediateGoneFolders = goneFolders.filterNot(::isDeferred).toSet()
+        for (path in immediateGoneFolders.filter { folder -> parents("$folder/").dropLast(1).none { it in immediateGoneFolders } }) {
             if (cancelled) throw Stopped()
             DocumentsContract.deleteDocument(context.contentResolver, folders.getValue(path))
         }
-        for (path in files.keys.filter { it !in local && parents(it).none { folder -> folder in goneFolders } }) {
+        for (path in files.keys.filter { it !in local && !isDeferred(it) && parents(it).none { folder -> folder in immediateGoneFolders } }) {
             if (cancelled) throw Stopped()
             DocumentsContract.deleteDocument(context.contentResolver, files.getValue(path).uri)
         }
-        folders.keys.removeAll(goneFolders)
+        folders.keys.removeAll(immediateGoneFolders)
         files.keys.retainAll(local.keys)
 
         fun folder(path: String): Uri = folders[path] ?: make(context, folder(path.substringBeforeLast('/', "")), path.substringAfterLast('/'), directory = true)
             .also { folders[path] = it }
         var lastSaved = System.currentTimeMillis()
         try {
-            for ((path, file) in changed) {
+            for ((path, entry) in changed) {
                 if (cancelled) throw Stopped()
                 showing(entryName(path))
                 val target = files[path]?.uri ?: make(context, folder(path.substringBeforeLast('/', "")), path.substringAfterLast('/'), directory = false)
-                kept[path] = copy(file, target, false)
+                when (entry) {
+                    is LocalEntry.Single -> kept[path] = copy(entry.file, target, false)
+                    is LocalEntry.Bundle -> {
+                        val (zipSize, zipHash, bundleHash) = copyBundle(entry.files, target)
+                        kept[path] = zipSize to zipHash
+                        keptBundles[path] = bundleHash
+                    }
+                }
                 // Saved now and then, so a long copy cut off partway doesn't start over.
                 if (System.currentTimeMillis() - lastSaved > 30_000) {
                     save(finished = false)
@@ -754,9 +923,13 @@ object Backups {
             runCatching { save(finished = false) }
             throw failure
         }
-        // Not saved is a failed backup: old copies of original files stay until the list is safely written.
+        // Save finished index BEFORE removing old unpacked .app folders so a cancel or delete error never loses uploaded zips.
         save(finished = true)
-        return kept
+        val deferredGoneFolders = goneFolders.filter(::isDeferred).toSet()
+        for (path in deferredGoneFolders.filter { folder -> parents("$folder/").dropLast(1).none { it in deferredGoneFolders } }) {
+            folders[path]?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
+        }
+        return MirrorResult(kept, keptBundles)
     }
 
     /**
@@ -764,33 +937,54 @@ object Backups {
      * folder's copy holds every file in them: info.txt is written without them first, so a backup
      * cut off between the two never lists a file that is gone.
      */
-    private fun removeOldCopies(context: Context, tree: Uri, game: Saved, copied: Map<Drive, Map<String, Pair<Long, String>>>) {
+    private fun removeOldCopies(context: Context, tree: Uri, game: Saved, copied: Map<Drive, MirrorResult>) {
         val old = game.files.filterKeys { isOldCopy(it) }
         if (old.isEmpty()) return
         // The game's own file or folder (its original file, its iPhone game folder) in its drive's copy, wherever
         // Game Bridge moved it since: restore finds it there, so only it can stand in for an old copy.
         val placed = game.plan.place?.let { Games.current(context, it) }?.let { file ->
-            copied.entries.firstOrNull { file.path.startsWith(it.key.folder.path + "/") }?.let { (drive, list) -> Triple(list, file.relativeTo(drive.folder).invariantSeparatorsPath, file.name) }
+            copied.entries.firstOrNull { file.path.startsWith(it.key.folder.path + "/") }?.let { (drive, result) ->
+                Triple(result, file.relativeTo(drive.folder).invariantSeparatorsPath, file.name)
+            }
         }
-        // The fingerprint the copy has for the same file.
+        // The fingerprint the copy has for the same file (for unpacked copies).
         fun matches(path: String, size: Long): String? {
-            val (list, folder, name) = placed ?: return null
+            val (result, folder, name) = placed ?: return null
             val listed = when {
-                path.startsWith("original/") -> list[folder].takeIf { path.substringAfterLast('/') == name }
-                else -> list["$folder/${path.removePrefix("app/")}"]
+                path.startsWith("original/") -> result.files[folder].takeIf { path.substringAfterLast('/') == name }
+                else -> result.files["$folder/${path.removePrefix("app/")}"]
             }
             return listed?.takeIf { it.first == size }?.second
         }
         // Old copies have no fingerprints, so each file is read once from the backup to compare.
         val documents by lazy { documents(context, tree, game.folder, "") }
+        fun hashDocument(path: String): Pair<Long, String>? {
+            val document = documents[path] ?: return null
+            val digest = MessageDigest.getInstance("SHA-256")
+            val read = context.contentResolver.openInputStream(document)!!.use { pump(it, null, digest) {} }
+            return read to hex(digest)
+        }
         fun inCopy(path: String, size: Long): Boolean {
             val wanted = matches(path, size) ?: return false
-            val document = documents[path] ?: return false
-            val digest = MessageDigest.getInstance("SHA-256")
-            context.contentResolver.openInputStream(document)!!.use { pump(it, null, digest) {} }
-            return hex(digest) == wanted
+            val (read, hash) = hashDocument(path) ?: return false
+            return read == size && hash == wanted
         }
-        val gone = old.entries.groupBy { it.key.substringBefore('/') }.filterValues { files -> files.all { (path, size) -> inCopy(path, size) } }.keys
+        fun groupInCopy(group: String, entries: List<Map.Entry<String, Long>>): Boolean {
+            if (group == "app") {
+                val bundleHash = placed?.let { (result, folder, _) -> result.bundles["$folder.zip"] }
+                if (bundleHash != null) {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    for ((path, size) in entries.sortedBy { it.key.removePrefix("app/") }) {
+                        val (read, hash) = hashDocument(path) ?: return false
+                        if (read != size) return false
+                        digest.update("${path.removePrefix("app/")}\u0000$read\u0000$hash\n".toByteArray())
+                    }
+                    return hex(digest) == bundleHash
+                }
+            }
+            return entries.all { (path, size) -> inCopy(path, size) }
+        }
+        val gone = old.entries.groupBy { it.key.substringBefore('/') }.filter { (group, entries) -> groupInCopy(group, entries) }.keys
         if (gone.isEmpty()) return
         writeInfo(context, tree, game.folder, game.plan.header, game.files.filterKeys { it.substringBefore('/') !in gone }, game.hashes)
         gone.forEach { name -> find(context, tree, game.folder, name)?.let { DocumentsContract.deleteDocument(context.contentResolver, it) } }
@@ -807,20 +1001,27 @@ object Backups {
         context.contentResolver.openOutputStream(target, "wt")!!.use { it.write(text.toByteArray()) }
     }
 
-    /** A copy's list: each file's path to its size and fingerprint, and whether it holds the whole folder. */
-    private class Index(val files: Map<String, Pair<Long, String>>, val finished: Boolean)
+    /** A copy's list: each file's path to its size and fingerprint, zipped bundle content hashes, and whether it holds the whole folder. */
+    private class Index(val files: Map<String, Pair<Long, String>>, val bundles: Map<String, String>, val finished: Boolean)
 
     private const val FINISHED = "finished"
+    private const val BUNDLE = "bundle"
 
     /** Lines a cut-off write left broken are left out. */
     private fun readIndex(context: Context, document: Uri): Index {
         val lines = context.contentResolver.openInputStream(document)!!.use { it.readBytes().decodeToString() }.lines()
-        val files = lines.mapNotNull { line ->
+        val files = HashMap<String, Pair<Long, String>>()
+        val bundles = HashMap<String, String>()
+        for (line in lines) {
             val parts = line.split(' ', limit = 3)
-            val size = parts.getOrNull(0)?.toLongOrNull()
-            if (parts.size == 3 && size != null && parts[1].length == 64 && parts[2].isNotEmpty()) parts[2] to (size to parts[1]) else null
-        }.toMap()
-        return Index(files, lines.any { it == FINISHED })
+            if (parts.size != 3 || parts[1].length != 64 || parts[2].isEmpty()) continue
+            if (parts[0] == BUNDLE) {
+                bundles[parts[2]] = parts[1]
+            } else {
+                parts[0].toLongOrNull()?.let { size -> files[parts[2]] = size to parts[1] }
+            }
+        }
+        return Index(files, bundles, lines.any { it == FINISHED })
     }
 
     /** The games in the backup folder whose backups are complete. */
@@ -865,35 +1066,54 @@ object Backups {
         return home.isDirectory && runCatching { saveFiles(home).isNotEmpty() }.getOrDefault(false)
     }
 
-    /** Copies backup documents to files on the phone, checking each one's size and fingerprint (when the backup has one) and showing how far it is. */
+    /** One document-to-file download job for [Fetch.copyAll]. */
+    private class CopyJob(val source: Uri, val target: File, val size: Long, val hash: String?)
+
+    /** Copies backup documents to files on the phone (sequentially or in parallel), checking each one's size and fingerprint and showing how far it is. */
     private class Fetch(
         val context: Context,
         total: Long,
+        private val totalFiles: Int = 0,
         val isCancelled: () -> Boolean,
         val onProgress: (String, Int?) -> Unit,
     ) {
         private val total = total.coerceAtLeast(1)
+        private val lock = Any()
         private var done = 0L
-        private var shown = -1
+        private var doneFiles = 0
+        private var shownPercent = -1
+        private var lastUpdateAt = 0L
 
-        fun add(bytes: Long) {
-            done += bytes
+        private fun report(force: Boolean = false) {
             val percent = (done * 100 / total).toInt().coerceIn(0, 100)
-            if (percent != shown) {
-                shown = percent
-                onProgress("Copying back · $percent%", percent)
-            }
+            val now = System.currentTimeMillis()
+            val showCount = totalFiles > 10
+            if (!force && percent == shownPercent && (!showCount || now - lastUpdateAt < 150)) return
+            shownPercent = percent
+            lastUpdateAt = now
+            val text = if (showCount) "Copying back · $percent% ($doneFiles/$totalFiles)" else "Copying back · $percent%"
+            onProgress(text, percent)
         }
 
-        fun copy(source: Uri, target: File, size: Long, hash: String?) {
-            if (isCancelled()) throw Stopped()
+        fun add(bytes: Long) = synchronized(lock) {
+            done += bytes
+            report()
+        }
+
+        fun fileDone() = synchronized(lock) {
+            doneFiles++
+            report(force = doneFiles == totalFiles)
+        }
+
+        fun copy(source: Uri, target: File, size: Long, hash: String?, stop: () -> Boolean = isCancelled) {
+            if (stop()) throw Stopped()
             target.parentFile!!.mkdirs()
             val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(1 shl 20)
+            val buffer = ByteArray(1 shl 18)
             context.contentResolver.openInputStream(source)!!.use { input ->
                 target.outputStream().use { output ->
                     while (true) {
-                        if (isCancelled()) throw Stopped()
+                        if (stop()) throw Stopped()
                         val count = input.read(buffer)
                         if (count < 0) break
                         output.write(buffer, 0, count)
@@ -904,6 +1124,100 @@ object Backups {
             }
             if (target.length() != size) throw IllegalStateException("${target.name} didn't copy completely")
             if (hash != null && hex(digest) != hash) throw IllegalStateException("${target.name} in the backup is damaged")
+            fileDone()
+        }
+
+        /** Downloads `jobs` using up to `workers` parallel threads so many small cloud files transfer much faster. */
+        fun copyAll(jobs: List<CopyJob>, workers: Int = PARALLEL_DOWNLOADS) {
+            if (jobs.isEmpty()) return
+            if (jobs.size == 1 || workers <= 1) {
+                for (job in jobs) copy(job.source, job.target, job.size, job.hash)
+                return
+            }
+            // Pre-create parent folders sequentially so parallel workers never race on mkdirs().
+            jobs.mapTo(HashSet()) { it.target.parentFile!! }.forEach { it.mkdirs() }
+            val next = AtomicInteger(0)
+            val error = AtomicReference<Throwable?>(null)
+            val stop: () -> Boolean = { isCancelled() || error.get() != null }
+            val pool = Executors.newFixedThreadPool(workers.coerceAtMost(jobs.size))
+            try {
+                repeat(workers.coerceAtMost(jobs.size)) {
+                    pool.execute {
+                        while (!stop()) {
+                            val i = next.getAndIncrement()
+                            if (i >= jobs.size) break
+                            val job = jobs[i]
+                            try {
+                                copy(job.source, job.target, job.size, job.hash, stop)
+                            } catch (failure: Throwable) {
+                                error.compareAndSet(null, failure)
+                                break
+                            }
+                        }
+                    }
+                }
+            } finally {
+                pool.shutdown()
+                // Wait for every worker to stop before caller cleans up or renames the staging folder.
+                var interrupted = false
+                while (true) {
+                    try {
+                        if (pool.awaitTermination(Long.MAX_VALUE, TimeUnit.MILLISECONDS)) break
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+                if (interrupted) Thread.currentThread().interrupt()
+            }
+            if (isCancelled() || error.get() is Stopped) throw Stopped()
+            error.get()?.let { throw it }
+        }
+
+        /** Streams a single backed-up .zip archive straight into `targetDir`, checking size and SHA-256 over the full archive. */
+        fun extractZip(source: Uri, targetDir: File, expectedSize: Long, expectedHash: String?) {
+            if (isCancelled()) throw Stopped()
+            targetDir.mkdirs()
+            val rootCanonical = targetDir.canonicalPath + File.separator
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(1 shl 18)
+            lateinit var tracked: TrackedInputStream
+            context.contentResolver.openInputStream(source)!!.use { raw ->
+                tracked = TrackedInputStream(raw, digest, isCancelled, ::add)
+                val buffered = BufferedInputStream(tracked, 1 shl 18)
+                val zip = ZipInputStream(buffered)
+                try {
+                    while (true) {
+                        if (isCancelled()) throw Stopped()
+                        val entry = zip.nextEntry ?: break
+                        if (entry.isDirectory) {
+                            zip.closeEntry()
+                            continue
+                        }
+                        if (!safe(entry.name)) throw IllegalStateException("Archive entry ${entry.name} is invalid")
+                        val out = File(targetDir, entry.name)
+                        if (!out.canonicalPath.startsWith(rootCanonical)) throw IllegalStateException("Archive entry ${entry.name} escapes folder")
+                        out.parentFile!!.mkdirs()
+                        out.outputStream().use { output ->
+                            while (true) {
+                                if (isCancelled()) throw Stopped()
+                                val count = zip.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                        zip.closeEntry()
+                    }
+                    // Drain central directory bytes at the end of the zip so size and SHA-256 cover the whole file.
+                    while (buffered.read(buffer) >= 0) {
+                        if (isCancelled()) throw Stopped()
+                    }
+                } finally {
+                    runCatching { zip.close() }
+                }
+            }
+            if (tracked.total != expectedSize) throw IllegalStateException("Game archive didn't copy completely")
+            if (expectedHash != null && hex(digest) != expectedHash) throw IllegalStateException("Game archive in the backup is damaged")
+            fileDone()
         }
 
         /** Copied under a .part name first, so a stopped copy never looks like the finished file or folder. */
@@ -917,6 +1231,8 @@ object Backups {
             }
         }
     }
+
+    private const val PARALLEL_DOWNLOADS = 8
 
     /** Stops a running restore after the current piece or Android install prompt finishes. */
     fun stopRestore() {
@@ -1025,9 +1341,15 @@ object Backups {
 
     /**
      * A file or folder's copy in the backup's copy of its drive's Game Bridge folder: where it goes
-     * on the phone, each file's path below it ("" for a file) with its size and fingerprint, and its document.
+     * on the phone, each file's path below it ("" for a file or a single zipped bundle), its document,
+     * and whether `document` is a single .zip archive holding the folder's files.
      */
-    private class InCopy(val target: File, val files: Map<String, Pair<Long, String>>, val document: Uri)
+    private class InCopy(
+        val target: File,
+        val files: Map<String, Pair<Long, String>>,
+        val document: Uri,
+        val archive: Boolean = false,
+    )
 
     /**
      * Where `target` (a file or folder in a Game Bridge folder) is in the backup's copy, when the copy
@@ -1038,6 +1360,15 @@ object Backups {
         val drive = drives(context).firstOrNull { real.path.startsWith(it.folder.canonicalPath + "/") } ?: return null
         val path = real.relativeTo(drive.folder.canonicalFile).invariantSeparatorsPath
         val index = find(context, tree, top, drive.index)?.let { readIndex(context, it) }?.takeIf { it.finished } ?: return null
+        // New backups pack each iPhone .app folder as one .app.zip archive (marked with a `bundle` line in Games.txt).
+        if (real.name.endsWith(".app")) {
+            val archivePath = "$path.zip"
+            val entry = index.files[archivePath]
+            if (entry != null && archivePath in index.bundles) {
+                val document = find(context, tree, top, "${drive.copy}/$archivePath")
+                if (document != null) return InCopy(real, mapOf("" to entry), document, archive = true)
+            }
+        }
         val files = index.files.filter { (listed, _) -> listed == path || listed.startsWith("$path/") }
             .mapKeys { (listed, _) -> listed.removePrefix(path).removePrefix("/") }
         if (files.isEmpty() || !files.keys.all(::safe)) return null
@@ -1058,7 +1389,7 @@ object Backups {
             val top = find(context, tree, root(tree), TOP) ?: return "The backup of ${game.label} is incomplete."
             // Its original file from the Game Bridge folder's copy, when it is no longer on the phone.
             val original = info.original?.let(::File)?.takeIf { !it.isFile }?.let { file -> inCopy(context, tree, top, file)?.let { file to it } }
-            val fetch = Fetch(context, files.values.sum() + (original?.second?.files?.values?.sumOf { it.first } ?: 0), isCancelled, onProgress)
+            val fetch = Fetch(context, files.values.sum() + (original?.second?.files?.values?.sumOf { it.first } ?: 0), isCancelled = isCancelled, onProgress = onProgress)
             fun copy(path: String, target: File) {
                 val source = find(context, tree, game.folder, path) ?: throw IllegalStateException("$path is missing from the backup")
                 fetch.copy(source, target, files.getValue(path), info.hashes[path])
@@ -1069,7 +1400,17 @@ object Backups {
             // This version already installed (only its data was missing): no need to install it again.
             if (installed != game.versionCode || !Games.isConverted(context, game.packageName)) {
                 val apks = files.keys.filter { it.startsWith("apk/") }.sortedBy { if (it == "apk/base.apk") "" else it }
-                val pieces = apks.map { path -> File(work, path).also { copy(path, it) } }
+                val apkDocs = if (apks.size > 1) documents(context, tree, game.folder, "", isCancelled) else null
+                val pieces = apks.map { path -> File(work, path) }
+                if (apkDocs != null) {
+                    val jobs = apks.mapIndexed { i, path ->
+                        val source = apkDocs[path] ?: throw IllegalStateException("$path is missing from the backup")
+                        CopyJob(source, pieces[i], files.getValue(path), info.hashes[path])
+                    }
+                    fetch.copyAll(jobs)
+                } else {
+                    apks.forEachIndexed { i, path -> copy(path, pieces[i]) }
+                }
                 if (isCancelled()) throw Stopped()
                 onProgress("Installing…", null)
                 when (val result = Installer(context).install(pieces)) {
@@ -1154,27 +1495,32 @@ object Backups {
                 else -> null
             }
             val wanted = files.filterKeys { it.startsWith("save/") || (appTarget != null && fromCopy == null && it.startsWith("app/")) }
-            val fetch = Fetch(context, wanted.values.sum() + (fromCopy?.files?.values?.sumOf { it.first } ?: 0), isCancelled, onProgress)
+            val totalFiles = wanted.size + (fromCopy?.files?.size ?: 0)
+            val fetch = Fetch(context, wanted.values.sum() + (fromCopy?.files?.values?.sumOf { it.first } ?: 0), totalFiles, isCancelled, onProgress)
             // Every file's document, found in one pass (a game folder has hundreds).
-            val documents = documents(context, tree, game.folder, "")
-            fun copy(path: String, target: File) {
+            val documents = documents(context, tree, game.folder, "", isCancelled)
+            fun job(path: String, target: File): CopyJob {
                 val source = documents[path] ?: throw IllegalStateException("$path is missing from the backup")
-                fetch.copy(source, target, files.getValue(path), info.hashes[path])
+                return CopyJob(source, target, files.getValue(path), info.hashes[path])
             }
             // Copied beside the game's home folder first, so a stopped copy leaves the current saves alone.
-            for (path in wanted.keys.filter { it.startsWith("save/") }) copy(path, File(staging, path.removePrefix("save/")))
+            fetch.copyAll(wanted.keys.filter { it.startsWith("save/") }.map { path -> job(path, File(staging, path.removePrefix("save/"))) })
             staging.mkdirs()
             if (appTarget != null) {
                 appTarget.parentFile!!.mkdirs()
                 fetch.place(appTarget) { partial ->
-                    if (fromCopy != null) {
-                        val copyDocuments = documents(context, tree, fromCopy.document, "")
-                        for ((path, entry) in fromCopy.files) {
+                    if (fromCopy != null && fromCopy.archive) {
+                        val (size, hash) = fromCopy.files.getValue("")
+                        fetch.extractZip(fromCopy.document, partial, size, hash)
+                    } else if (fromCopy != null) {
+                        val copyDocuments = documents(context, tree, fromCopy.document, "", isCancelled)
+                        val jobs = fromCopy.files.map { (path, entry) ->
                             val source = copyDocuments[path] ?: throw IllegalStateException("$path is missing from the backup")
-                            fetch.copy(source, File(partial, path), entry.first, entry.second)
+                            CopyJob(source, File(partial, path), entry.first, entry.second)
                         }
+                        fetch.copyAll(jobs)
                     } else {
-                        for (path in wanted.keys.filter { it.startsWith("app/") }) copy(path, File(partial, path.removePrefix("app/")))
+                        fetch.copyAll(wanted.keys.filter { it.startsWith("app/") }.map { path -> job(path, File(partial, path.removePrefix("app/"))) })
                     }
                 }
             }
@@ -1243,10 +1589,13 @@ object Backups {
         }.toMap()
 
     /** Every file under `parent`, by its path below it, with its document. */
-    private fun documents(context: Context, tree: Uri, parent: Uri, prefix: String): Map<String, Uri> =
-        children(context, tree, parent).flatMap { entry ->
-            if (entry.directory) documents(context, tree, entry.uri, "$prefix${entry.name}/").toList() else listOf("$prefix${entry.name}" to entry.uri)
+    private fun documents(context: Context, tree: Uri, parent: Uri, prefix: String, isCancelled: () -> Boolean = { false }): Map<String, Uri> {
+        if (isCancelled()) throw Stopped()
+        return children(context, tree, parent).flatMap { entry ->
+            if (isCancelled()) throw Stopped()
+            if (entry.directory) documents(context, tree, entry.uri, "$prefix${entry.name}/", isCancelled).toList() else listOf("$prefix${entry.name}" to entry.uri)
         }.toMap()
+    }
 
     /** The document at `path` ("obb/main.1.x.obb") below `parent`, if there. */
     private fun find(context: Context, tree: Uri, parent: Uri, path: String): Uri? =
