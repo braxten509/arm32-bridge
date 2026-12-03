@@ -35,7 +35,7 @@ object Conversions {
 
     /** `replace`: remove a copy of the game signed by someone else (Android asks), then install this one. */
     fun convert(context: Context, game: Game, replace: Boolean = false) {
-        if (busy || game.file == null) return
+        if (busy || Backups.restoring || game.file == null) return
         busy = true
         val appContext = context.applicationContext
         scope.launch {
@@ -58,7 +58,7 @@ object Conversions {
      * back), then `onDone` with the first problem, or null.
      */
     fun move(context: Context, games: List<Game>, how: (Context, Game) -> String? = Games::move, onDone: (String?) -> Unit) {
-        if (busy || Backups.status != null) return
+        if (busy || Backups.status != null || Backups.restoring) return
         busy = true
         moved = 0 to games.size
         val appContext = context.applicationContext

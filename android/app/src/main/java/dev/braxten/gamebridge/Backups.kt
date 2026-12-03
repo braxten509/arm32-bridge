@@ -1,10 +1,15 @@
 package dev.braxten.gamebridge
 
+import android.app.ActivityManager
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Environment
 import android.os.storage.StorageManager
@@ -45,6 +50,9 @@ class SavedGame(
 ) {
     val isIphone get() = savesFrom != null
 
+    /** Unique key for this backup in lists and maps (two iPhone games can share a bundle id, like IB1 and IB1 HD). */
+    val key get() = if (isIphone) "ios:${homeName ?: folder}" else packageName
+
     /** This version is installed, converted, with all its game data files in place: nothing to restore. */
     fun inPlace(context: Context): Boolean {
         // Saves change as the game is played, so an iPhone game can always go back to its backup.
@@ -55,7 +63,49 @@ class SavedGame(
         return installed == versionCode && Games.isConverted(context, packageName) &&
             dataFiles.all { (name, size) -> File(Games.obbFolder(packageName), name).length() == size }
     }
+
+    /** True for an iPhone game whose game folder and saves are already on this phone. */
+    fun iphoneOnPhone(context: Context): Boolean =
+        isIphone && Backups.iphoneAppPresent(context, this) && Backups.iphoneSavesPresent(context, this)
 }
+
+/** How one game in a restore run stands. */
+sealed class RestoreItemState {
+    object Waiting : RestoreItemState()
+    class Working(val detail: String, val percent: Int? = null) : RestoreItemState()
+    object Done : RestoreItemState()
+    class Failed(val reason: String) : RestoreItemState()
+    object Stopped : RestoreItemState()
+}
+
+/** Process-wide state of a restore run (kept when the screen rebuilds or rotates). */
+class RestoreState(
+    /** Full backup list shown in the dialog, kept across rotation while a run is active. */
+    val allGames: List<SavedGame>,
+    /** Games chosen for this run, in order. */
+    val games: List<SavedGame>,
+    /** Index (0-based) of the game currently restoring, or games.size when finished. */
+    val index: Int,
+    /** Current game's label, progress line and last 0..100 copy percent. */
+    val currentLabel: String,
+    val currentDetail: String,
+    val currentPercent: Int,
+    /** Per-game status by SavedGame.key. */
+    val items: Map<String, RestoreItemState>,
+    /** True while the run is active. */
+    val running: Boolean,
+    /** Stop was tapped: ends after the current piece or install finishes. */
+    val stopping: Boolean,
+    /** Ended because the user tapped Stop. */
+    val stopped: Boolean,
+) {
+    val overallFraction: Float
+        get() = if (!running) 1f
+        else ((index + currentPercent / 100f) / games.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+}
+
+/** How an automatic background backup run ended. */
+enum class AutoBackupOutcome { Succeeded, UserCancelled, SystemStopped, Failed }
 
 /**
  * Backups in a folder picked with Android's folder picker, so it works with any storage app that
@@ -103,6 +153,34 @@ object Backups {
     @Volatile
     private var cancelled = false
 
+    @Volatile
+    private var automaticRun = false
+
+    @Volatile
+    private var userCancelled = false
+
+    /** State of the active or just-finished restore run, or null when idle. */
+    var restoreState by mutableStateOf<RestoreState?>(null)
+        private set
+
+    /** True while a restore run is in progress. */
+    val restoring get() = restoreState?.running == true
+
+    /** True if any game succeeded during the current restore dialog session. */
+    var restoredAny by mutableStateOf(false)
+        private set
+
+    /** True while the Restore games dialog is on screen, so automatic backups wait. */
+    @Volatile
+    var restoreDialogOpen = false
+
+    /** True while an iPhone game's progress is being reset/undone, so automatic backups wait. */
+    @Volatile
+    var resetting = false
+
+    @Volatile
+    private var restoreCancelled = false
+
     private class Stopped : Exception("stopped")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -112,6 +190,9 @@ object Backups {
     private const val LAST = "last"
     private const val LAST_GAMES = "last_games"
     private const val LAST_SIZE = "last_size"
+    private const val AUTO_ENABLED = "auto_enabled"
+    private const val AUTO_DAYS = "auto_days"
+    private const val AUTO_JOB_ID = 4201
     private const val TOP = "Game Bridge"
     private const val INFO = "info.txt"
     private const val COPY = "Games"
@@ -128,7 +209,64 @@ object Backups {
     fun setFolder(context: Context, tree: Uri) {
         context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         preferences(context).edit().putString(FOLDER, tree.toString()).remove(FOLDER_NAME).apply()
+        syncAutoBackup(context)
     }
+
+    /** Whether automatic background backups are enabled (on by default). */
+    fun autoEnabled(context: Context): Boolean = preferences(context).getBoolean(AUTO_ENABLED, true)
+
+    /** How many days between automatic backups: 1 (Daily), 3 (Every 3 days), or 7 (Weekly). */
+    fun autoDays(context: Context): Int = preferences(context).getInt(AUTO_DAYS, 1).takeIf { it in AUTO_INTERVALS } ?: 1
+
+    val AUTO_INTERVALS = listOf(1, 3, 7)
+
+    fun setAutoEnabled(context: Context, enabled: Boolean) {
+        preferences(context).edit().putBoolean(AUTO_ENABLED, enabled).apply()
+        syncAutoBackup(context)
+    }
+
+    fun setAutoDays(context: Context, days: Int) {
+        val valid = days.takeIf { it in AUTO_INTERVALS } ?: 1
+        preferences(context).edit().putInt(AUTO_DAYS, valid).apply()
+        syncAutoBackup(context)
+    }
+
+    /** Schedules or cancels Android's periodic Wi-Fi backup job to match the saved settings and folder. */
+    fun syncAutoBackup(context: Context) {
+        val appContext = context.applicationContext
+        val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
+        if (!autoEnabled(appContext) || folder(appContext) == null) {
+            scheduler.cancel(AUTO_JOB_ID)
+            return
+        }
+        val periodMs = autoDays(appContext) * 24L * 60L * 60L * 1000L
+        val flexMs = (periodMs / 4).coerceAtMost(6L * 60L * 60L * 1000L)
+        val existing = scheduler.getPendingJob(AUTO_JOB_ID)
+        // Leave an already-matching job alone so opening the app doesn't push back its next run.
+        if (existing != null &&
+            existing.intervalMillis == periodMs &&
+            existing.flexMillis == flexMs &&
+            existing.isPersisted &&
+            existing.isRequireBatteryNotLow &&
+            !existing.isRequireCharging &&
+            existing.requiredNetwork?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+        ) {
+            return
+        }
+        val job = JobInfo.Builder(AUTO_JOB_ID, ComponentName(appContext, AutoBackupJob::class.java))
+            .setPeriodic(periodMs, flexMs)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+            .setRequiresBatteryNotLow(true)
+            .setBackoffCriteria(30L * 60L * 1000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+            .setPersisted(true)
+            .build()
+        scheduler.schedule(job)
+    }
+
+    /** Game Bridge's iPhone game screen runs in its own process (":ios"), alive while a game plays. */
+    fun iphoneGameRunning(context: Context): Boolean =
+        context.getSystemService(ActivityManager::class.java)?.runningAppProcesses.orEmpty()
+            .any { it.processName == "${context.packageName}:ios" }
 
     /** The folder's name from the last [folderName] call, read without asking the folder's app. */
     fun savedFolderName(context: Context): String? = preferences(context).getString(FOLDER_NAME, null)
@@ -200,21 +338,31 @@ object Backups {
         return listOf(Drive(File(phone, Games.FOLDER), COPY)) + others
     }
 
-    /** Ends a running backup after the piece it is copying. */
+    /** Ends a running backup after the piece it is copying (user pressed Cancel). */
     fun cancel() {
         if (status == null) return
+        userCancelled = true
+        cancelled = true
+        stopping = true
+    }
+
+    /** Stops an automatic background backup when Android pauses the job (never cancels a manual backup). */
+    internal fun stopAutomatic() {
+        if (status == null || !automaticRun) return
         cancelled = true
         stopping = true
     }
 
     /** Backs up the Game Bridge folder, every converted game and every iPhone game's saves. Runs in the background; `status` follows it. */
     fun backUp(context: Context, games: List<Pair<String, File?>>, iphone: List<IphoneSave>, onDone: () -> Unit = {}) {
-        if (status != null || Conversions.moving) return
+        if (status != null || restoring || resetting || Conversions.moving) return
         val appContext = context.applicationContext
         status = "Getting ready…"
         problem = null
         stopped = false
         cancelled = false
+        userCancelled = false
+        automaticRun = false
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { backUpAll(appContext, games, iphone) } }
             val failure = result.exceptionOrNull()
@@ -225,11 +373,52 @@ object Backups {
             }
             progress = null
             stopping = false
-            // Reading for a restore stops on it too.
             cancelled = false
+            userCancelled = false
             status = null
             onDone()
         }
+    }
+
+    /** Starts an automatic background backup for [AutoBackupJob]. Returns true if started. */
+    internal fun backUpAutomatic(context: Context, onFinished: (AutoBackupOutcome) -> Unit): Boolean {
+        if (status != null || restoring || restoreDialogOpen || resetting || Conversions.moving || Conversions.busy) return false
+        val appContext = context.applicationContext
+        status = "Getting ready…"
+        problem = null
+        stopped = false
+        cancelled = false
+        userCancelled = false
+        automaticRun = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val found = Games.saved(appContext)?.games ?: Games.scan(appContext).games
+                    backUpAll(appContext, convertedGames(appContext, found), iphoneGames(appContext, found))
+                }
+            }
+            val failure = result.exceptionOrNull()
+            val wasUserCancel = userCancelled
+            stopped = failure is Stopped
+            problem = failure?.takeIf { it !is Stopped }?.let { "The backup stopped: ${it.message ?: it.javaClass.simpleName}" }
+            result.getOrNull()?.let { (count, size) ->
+                preferences(appContext).edit().putLong(LAST, System.currentTimeMillis()).putInt(LAST_GAMES, count).putLong(LAST_SIZE, size).apply()
+            }
+            val outcome = when {
+                failure == null -> AutoBackupOutcome.Succeeded
+                failure is Stopped && wasUserCancel -> AutoBackupOutcome.UserCancelled
+                failure is Stopped -> AutoBackupOutcome.SystemStopped
+                else -> AutoBackupOutcome.Failed
+            }
+            progress = null
+            stopping = false
+            cancelled = false
+            userCancelled = false
+            automaticRun = false
+            status = null
+            onFinished(outcome)
+        }
+        return true
     }
 
     /** One file to save: its name in the game's folder and the file. `fresh`: its fingerprint is always worked out again (saves can change keeping their size and time). */
@@ -248,12 +437,12 @@ object Backups {
 
     private fun hex(digest: MessageDigest) = digest.digest().joinToString("") { "%02x".format(it) }
 
-    /** Copies `input` to `output` (or only reads it, for null), feeding `digest`; stops between pieces when Cancel was pressed. Returns the bytes read. */
-    private fun pump(input: InputStream, output: OutputStream?, digest: MessageDigest, counted: (Long) -> Unit): Long {
+    /** Copies `input` to `output` (or only reads it, for null), feeding `digest`; stops between pieces when `stop` turns true. Returns the bytes read. */
+    private fun pump(input: InputStream, output: OutputStream?, digest: MessageDigest, stop: () -> Boolean = { cancelled }, counted: (Long) -> Unit): Long {
         val buffer = ByteArray(1 shl 20)
         var total = 0L
         while (true) {
-            if (cancelled) throw Stopped()
+            if (stop()) throw Stopped()
             val count = input.read(buffer)
             if (count < 0) break
             output?.write(buffer, 0, count)
@@ -390,7 +579,7 @@ object Backups {
             val modified = source.lastModified()
             val digest = MessageDigest.getInstance("SHA-256")
             val written = context.contentResolver.openOutputStream(target, "wt")!!.use { output ->
-                source.inputStream().use { input -> pump(input, output, digest, ::add) }
+                source.inputStream().use { input -> pump(input, output, digest, counted = ::add) }
             }
             // The fingerprint of the bytes written, so the backup's list always tells what the backup holds.
             return (written to hex(digest)).also { (_, hash) -> if (!fresh) fingerprints.learn(source, size, modified, written, hash) }
@@ -659,28 +848,52 @@ object Backups {
     /** A path from a backup's list that stays inside the folder it is copied into. */
     private fun safe(path: String) = !path.startsWith("/") && path.split('/').none { it == ".." }
 
+    /** True when the iPhone game's .app folder is already on this phone. */
+    internal fun iphoneAppPresent(context: Context, game: SavedGame): Boolean {
+        val name = game.homeName?.takeIf { it.isNotEmpty() && '/' !in it && it != "." && it != ".." } ?: return false
+        val placed = game.place?.let { Games.current(context, File(it)) }
+        val download = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ios")
+        val folderName = placed?.name?.takeIf { it != "." && it != ".." } ?: "$name.app"
+        return (placed != null && File(placed, "Info.plist").isFile) ||
+            listOf(Games.iphoneFolder(), download).any { File(File(it, folderName), "Info.plist").isFile }
+    }
+
+    /** True when the iPhone game already has non-empty saved progress on this phone. */
+    internal fun iphoneSavesPresent(context: Context, game: SavedGame): Boolean {
+        val name = game.homeName?.takeIf { it.isNotEmpty() && '/' !in it && it != "." && it != ".." } ?: return false
+        val home = File(iosHomes(context), name)
+        return home.isDirectory && runCatching { saveFiles(home).isNotEmpty() }.getOrDefault(false)
+    }
+
     /** Copies backup documents to files on the phone, checking each one's size and fingerprint (when the backup has one) and showing how far it is. */
-    private class Fetch(val context: Context, total: Long, val onProgress: (String) -> Unit) {
+    private class Fetch(
+        val context: Context,
+        total: Long,
+        val isCancelled: () -> Boolean,
+        val onProgress: (String, Int?) -> Unit,
+    ) {
         private val total = total.coerceAtLeast(1)
         private var done = 0L
         private var shown = -1
 
         fun add(bytes: Long) {
             done += bytes
-            val percent = (done * 100 / total).toInt()
+            val percent = (done * 100 / total).toInt().coerceIn(0, 100)
             if (percent != shown) {
                 shown = percent
-                onProgress("Copying back · $percent%")
+                onProgress("Copying back · $percent%", percent)
             }
         }
 
         fun copy(source: Uri, target: File, size: Long, hash: String?) {
+            if (isCancelled()) throw Stopped()
             target.parentFile!!.mkdirs()
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(1 shl 20)
             context.contentResolver.openInputStream(source)!!.use { input ->
                 target.outputStream().use { output ->
                     while (true) {
+                        if (isCancelled()) throw Stopped()
                         val count = input.read(buffer)
                         if (count < 0) break
                         output.write(buffer, 0, count)
@@ -701,6 +914,111 @@ object Backups {
                 if (!partial.renameTo(target)) throw IllegalStateException("${target.name} couldn't be put in place")
             } finally {
                 partial.deleteRecursively()
+            }
+        }
+    }
+
+    /** Stops a running restore after the current piece or Android install prompt finishes. */
+    fun stopRestore() {
+        val current = restoreState ?: return
+        if (!current.running || current.stopping) return
+        restoreCancelled = true
+        restoreState = RestoreState(
+            current.allGames, current.games, current.index, current.currentLabel, current.currentDetail,
+            current.currentPercent, current.items, running = true, stopping = true, stopped = false,
+        )
+    }
+
+    /** Clears finished restore status when the Restore window closes. */
+    fun clearRestore() {
+        if (restoring) return
+        restoreState = null
+        restoredAny = false
+    }
+
+    /**
+     * Restores `games` one after another in order, keeping going if one fails (or its Android
+     * install prompt is cancelled) and stopping cleanly when [stopRestore] is called.
+     */
+    fun restoreAll(context: Context, allGames: List<SavedGame>, games: List<SavedGame>) {
+        if (games.isEmpty() || status != null || restoring || resetting || Conversions.busy) return
+        val appContext = context.applicationContext
+        restoreCancelled = false
+        val items = LinkedHashMap<String, RestoreItemState>().apply {
+            for (game in games) put(game.key, RestoreItemState.Waiting)
+        }
+        restoreState = RestoreState(
+            allGames = allGames,
+            games = games,
+            index = 0,
+            currentLabel = games.first().label,
+            currentDetail = "Starting…",
+            currentPercent = 0,
+            items = HashMap(items),
+            running = true,
+            stopping = false,
+            stopped = false,
+        )
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                var stopped = false
+                try {
+                    for ((index, game) in games.withIndex()) {
+                        if (restoreCancelled) {
+                            stopped = true
+                            items[game.key] = RestoreItemState.Stopped
+                            continue
+                        }
+                        var lastPercent = 0
+                        items[game.key] = RestoreItemState.Working("Starting…", 0)
+                        val startSnapshot = HashMap(items)
+                        scope.launch {
+                            restoreState = RestoreState(
+                                allGames, games, index, game.label, "Starting…", 0, startSnapshot,
+                                running = true, stopping = restoreCancelled, stopped = false,
+                            )
+                        }
+                        val outcome = try {
+                            restore(appContext, game, isCancelled = { restoreCancelled }) { text, percent ->
+                                if (percent != null && percent > lastPercent) lastPercent = percent
+                                val shownPercent = lastPercent
+                                items[game.key] = RestoreItemState.Working(text, shownPercent)
+                                val snap = HashMap(items)
+                                scope.launch {
+                                    restoreState = RestoreState(
+                                        allGames, games, index, game.label, text, shownPercent, snap,
+                                        running = true, stopping = restoreCancelled, stopped = false,
+                                    )
+                                }
+                            }
+                        } catch (_: Stopped) {
+                            stopped = true
+                            items[game.key] = RestoreItemState.Stopped
+                            continue
+                        } catch (failure: Exception) {
+                            "Couldn't restore ${game.label}: ${failure.message ?: failure.javaClass.simpleName}"
+                        }
+                        if (outcome == null) {
+                            items[game.key] = RestoreItemState.Done
+                            scope.launch { restoredAny = true }
+                        } else if (restoreCancelled && outcome == "The install was cancelled.") {
+                            stopped = true
+                            items[game.key] = RestoreItemState.Stopped
+                        } else {
+                            items[game.key] = RestoreItemState.Failed(outcome)
+                        }
+                    }
+                } finally {
+                    val finalItems = HashMap(items)
+                    val wasStopped = stopped || restoreCancelled
+                    scope.launch {
+                        restoreCancelled = false
+                        restoreState = RestoreState(
+                            allGames, games, games.size, "", "", 100, finalItems,
+                            running = false, stopping = false, stopped = wasStopped,
+                        )
+                    }
+                }
             }
         }
     }
@@ -728,18 +1046,19 @@ object Backups {
     }
 
     /** Installs a saved game, puts its data files back and its original file in the Game Bridge folder (if not there). Null on success, else a plain reason. */
-    fun restore(context: Context, game: SavedGame, onProgress: (String) -> Unit): String? {
+    fun restore(context: Context, game: SavedGame, isCancelled: () -> Boolean = { false }, onProgress: (String, Int?) -> Unit): String? {
         val tree = folder(context) ?: return "Pick the backup folder again."
-        if (game.isIphone) return restoreIphone(context, tree, game, onProgress)
+        if (game.isIphone) return restoreIphone(context, tree, game, isCancelled, onProgress)
         val work = File(context.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
         try {
+            if (isCancelled()) throw Stopped()
             val info = readInfo(context, tree, game.folder) ?: return "The backup of ${game.label} is incomplete."
             val files = info.files
             if (!files.keys.all(::safe)) return "The backup of ${game.label} is damaged."
             val top = find(context, tree, root(tree), TOP) ?: return "The backup of ${game.label} is incomplete."
             // Its original file from the Game Bridge folder's copy, when it is no longer on the phone.
             val original = info.original?.let(::File)?.takeIf { !it.isFile }?.let { file -> inCopy(context, tree, top, file)?.let { file to it } }
-            val fetch = Fetch(context, files.values.sum() + (original?.second?.files?.values?.sumOf { it.first } ?: 0), onProgress)
+            val fetch = Fetch(context, files.values.sum() + (original?.second?.files?.values?.sumOf { it.first } ?: 0), isCancelled, onProgress)
             fun copy(path: String, target: File) {
                 val source = find(context, tree, game.folder, path) ?: throw IllegalStateException("$path is missing from the backup")
                 fetch.copy(source, target, files.getValue(path), info.hashes[path])
@@ -751,7 +1070,8 @@ object Backups {
             if (installed != game.versionCode || !Games.isConverted(context, game.packageName)) {
                 val apks = files.keys.filter { it.startsWith("apk/") }.sortedBy { if (it == "apk/base.apk") "" else it }
                 val pieces = apks.map { path -> File(work, path).also { copy(path, it) } }
-                onProgress("Installing…")
+                if (isCancelled()) throw Stopped()
+                onProgress("Installing…", null)
                 when (val result = Installer(context).install(pieces)) {
                     is InstallResult.Done -> {}
                     is InstallResult.OtherCopy, is InstallResult.Conflict ->
@@ -764,15 +1084,17 @@ object Backups {
                 fetch.add(files.filterKeys { it.startsWith("apk/") }.values.sum())
             }
             for (path in files.keys.filter { it.startsWith("obb/") }) {
+                if (isCancelled()) throw Stopped()
                 val target = File(Games.obbFolder(game.packageName), path.removePrefix("obb/"))
                 val size = files.getValue(path)
                 // One there at the same size is checked by its fingerprint when the backup has one.
                 val same = target.isFile && target.length() == size && info.hashes[path].let { hash ->
-                    hash == null || hex(MessageDigest.getInstance("SHA-256").also { digest -> target.inputStream().use { pump(it, null, digest) {} } }) == hash
+                    hash == null || hex(MessageDigest.getInstance("SHA-256").also { digest -> target.inputStream().use { pump(it, null, digest, stop = isCancelled) {} } }) == hash
                 }
                 if (same) fetch.add(size) else fetch.place(target) { copy(path, it) }
             }
             original?.let { (_, copy) ->
+                if (isCancelled()) throw Stopped()
                 val target = copy.target
                 val (size, hash) = copy.files.getValue("")
                 target.parentFile!!.mkdirs()
@@ -782,6 +1104,7 @@ object Backups {
             // Not when the game's original file is on the phone again (put back above, or never gone).
             val placed = info.original?.let(::File)?.takeIf { it.isFile }
             for (path in files.keys.filter { it.startsWith("original/") }) {
+                if (isCancelled()) throw Stopped()
                 val target = File(Games.androidFolder(), path.removePrefix("original/"))
                 val size = files.getValue(path)
                 if ((target.isFile && target.length() == size) || placed?.name == target.name) {
@@ -792,6 +1115,8 @@ object Backups {
                 fetch.place(target) { copy(path, it) }
             }
             return null
+        } catch (stopped: Stopped) {
+            throw stopped
         } catch (failure: Exception) {
             return "Couldn't restore ${game.label}: ${failure.message}"
         } finally {
@@ -804,22 +1129,21 @@ object Backups {
      * game folder in the Game Bridge folder when it's no longer on the phone. The saves it replaces
      * are kept in files/ios-replaced/<name> until the next restore of that game.
      */
-    private fun restoreIphone(context: Context, tree: Uri, game: SavedGame, onProgress: (String) -> Unit): String? {
+    private fun restoreIphone(context: Context, tree: Uri, game: SavedGame, isCancelled: () -> Boolean, onProgress: (String, Int?) -> Unit): String? {
         val name = game.homeName ?: return "The backup of ${game.label} is incomplete."
         if (name.isEmpty() || '/' in name || name == "." || name == "..") return "The backup of ${game.label} is damaged."
         val homes = iosHomes(context)
         val staging = File(homes, "$name.restoring").apply { deleteRecursively() }
         try {
+            if (isCancelled()) throw Stopped()
             val info = readInfo(context, tree, game.folder) ?: return "The backup of ${game.label} is incomplete."
             val files = info.files
             if (!files.keys.all(::safe)) return "The backup of ${game.label} is damaged."
             val top = find(context, tree, root(tree), TOP) ?: return "The backup of ${game.label} is incomplete."
             // Where Game Bridge moved it since, when it did.
             val placed = game.place?.let { Games.current(context, File(it)) }
-            val download = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ios")
             val folderName = placed?.name?.takeIf { it != "." && it != ".." } ?: "$name.app"
-            val there = (placed != null && File(placed, "Info.plist").isFile) ||
-                listOf(Games.iphoneFolder(), download).any { File(File(it, folderName), "Info.plist").isFile }
+            val there = iphoneAppPresent(context, game)
             // The game folder comes back only when it isn't on the phone any more: from the Game Bridge
             // folder's copy, or for a backup from before that, the copy kept with the game (app/).
             val fromCopy = if (there || placed == null) null else inCopy(context, tree, top, placed)
@@ -830,7 +1154,7 @@ object Backups {
                 else -> null
             }
             val wanted = files.filterKeys { it.startsWith("save/") || (appTarget != null && fromCopy == null && it.startsWith("app/")) }
-            val fetch = Fetch(context, wanted.values.sum() + (fromCopy?.files?.values?.sumOf { it.first } ?: 0), onProgress)
+            val fetch = Fetch(context, wanted.values.sum() + (fromCopy?.files?.values?.sumOf { it.first } ?: 0), isCancelled, onProgress)
             // Every file's document, found in one pass (a game folder has hundreds).
             val documents = documents(context, tree, game.folder, "")
             fun copy(path: String, target: File) {
@@ -856,7 +1180,8 @@ object Backups {
             }
             // A backup made before the game was ever played has no saves: the current ones stay.
             if (wanted.keys.none { it.startsWith("save/") }) return null
-            onProgress("Closing the game…")
+            if (isCancelled()) throw Stopped()
+            onProgress("Closing the game…", null)
             closeIphoneGame(context)
             val home = File(homes, name)
             val replaced = File(File(context.filesDir, "ios-replaced"), name).apply { deleteRecursively(); parentFile!!.mkdirs() }
@@ -866,6 +1191,8 @@ object Backups {
                 return "Couldn't restore ${game.label}: its saves couldn't be put in place."
             }
             return null
+        } catch (stopped: Stopped) {
+            throw stopped
         } catch (failure: Exception) {
             return "Couldn't restore ${game.label}: ${failure.message}"
         } finally {

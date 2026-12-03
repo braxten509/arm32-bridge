@@ -1,6 +1,5 @@
 package dev.braxten.gamebridge
 
-import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -24,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -71,14 +71,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.geometry.Offset
@@ -181,6 +184,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (installsAtStart == null) installsAtStart = packageManager.canRequestPackageInstalls()
+        Backups.syncAutoBackup(this)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Background, surface = CardColor)) {
@@ -226,6 +230,12 @@ class MainActivity : ComponentActivity() {
         val states = Conversions.states
         val busy = Conversions.busy
 
+        // The backup window, and the restore window opened from it (saved across screen rotation).
+        var backingUp by remember { mutableStateOf(false) }
+        var restoring by rememberSaveable { mutableStateOf(false) }
+        // iPhone app updates deferred while the Restore dialog is open so install prompts don't overlap.
+        var pendingIphoneApps by remember { mutableStateOf<List<Game>?>(null) }
+
         fun refresh() {
             if (searching) {
                 searchAgain = true
@@ -246,7 +256,14 @@ class MainActivity : ComponentActivity() {
                 setup = result.second
                 searching = false
                 // Each iPhone game gets its own app (made or updated in the background; Android may ask).
-                result.first?.let { found -> updateIphoneApps(found.games) }
+                // Wait until any restore window closes so Android install prompts don't overlap.
+                result.first?.let { found ->
+                    if (restoring || Backups.restoreState != null) pendingIphoneApps = found.games
+                    else {
+                        pendingIphoneApps = null
+                        updateIphoneApps(found.games)
+                    }
+                }
                 if (searchAgain) refresh()
                 // Android/obb opens up only in a process started with the switch on.
                 if (setup == null && installsAtStart == false) restart()
@@ -309,6 +326,7 @@ class MainActivity : ComponentActivity() {
         fun move(moving: List<Game>, how: (Context, Game) -> String? = Games::move) {
             val problem = when {
                 Backups.status != null -> "Wait for the backup to finish, then move."
+                Backups.restoring -> "Wait for the restore to finish, then move."
                 moving.any { it.action == Action.PlayIphone } && iphoneGameRunning() -> "Close the iPhone game first, then move."
                 else -> null
             }
@@ -365,16 +383,22 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // The backup window, and the restore window opened from it.
-        var backingUp by remember { mutableStateOf(false) }
-        var restoring by remember { mutableStateOf(false) }
-        // A long backup stops if the phone sleeps and closes the app, so the screen stays on meanwhile.
-        LaunchedEffect(Backups.status != null) {
-            if (Backups.status != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // A long backup or restore stops if the phone sleeps and closes the app, so the screen stays on meanwhile.
+        LaunchedEffect(Backups.status != null || Backups.restoring) {
+            if (Backups.status != null || Backups.restoring) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         if (backingUp) BackupSheet(games.orEmpty(), onDismiss = { backingUp = false }, onRestore = { backingUp = false; restoring = true })
-        if (restoring) RestoreDialog(onDismiss = { restoring = false }, onRestored = ::refresh)
+        if (restoring || Backups.restoreState != null) RestoreDialog(
+            onDismiss = {
+                val refreshNeeded = Backups.restoredAny
+                val deferred = pendingIphoneApps
+                pendingIphoneApps = null
+                Backups.clearRestore()
+                restoring = false
+                if (refreshNeeded) refresh() else deferred?.let(::updateIphoneApps)
+            },
+        )
 
         // Searching the whole phone takes a moment, so only when the app opens (above) and on the refresh button.
         // Back from Android's settings: check the permissions again.
@@ -401,7 +425,7 @@ class MainActivity : ComponentActivity() {
                     MoveAllButton(moved?.let { (done, total) -> "Moved $done/$total" } ?: "Move all (${outside.size})", counting = moved != null, enabled = !busy) { move(outside) }
                     Spacer(Modifier.width(8.dp))
                 }
-                BackupButton(enabled = setup == null && !Conversions.moving) { backingUp = true }
+                BackupButton(enabled = setup == null && !Conversions.moving && !Backups.restoring) { backingUp = true }
                 Spacer(Modifier.width(8.dp))
                 RefreshButton(enabled = !searching && setup == null, spinning = searching && setup == null, onClick = ::refresh)
             }
@@ -918,16 +942,21 @@ class MainActivity : ComponentActivity() {
      * first, then GameResets moves its saves (not while a backup reads them).
      */
     private fun resetIphoneGame(game: Game, undo: Boolean) {
-        if (Backups.status != null) {
-            Toast.makeText(this, "Wait for the backup to finish, then reset.", Toast.LENGTH_LONG).show()
+        if (Backups.status != null || Backups.restoring || Backups.resetting) {
+            Toast.makeText(this, if (Backups.restoring) "Wait for the restore to finish, then reset." else "Wait for the backup to finish, then reset.", Toast.LENGTH_LONG).show()
             return
         }
         val name = game.file!!.nameWithoutExtension
+        Backups.resetting = true
         Thread {
-            Backups.closeIphoneGame(applicationContext)
-            val problem = if (undo) GameResets.undo(filesDir, name) else GameResets.reset(filesDir, name)
-            val done = if (undo) "${game.label} has its saves from before the reset back." else "${game.label} starts fresh. \"Undo reset\" in its menu brings the saves back."
-            runOnUiThread { Toast.makeText(this, problem ?: done, Toast.LENGTH_LONG).show() }
+            try {
+                Backups.closeIphoneGame(applicationContext)
+                val problem = if (undo) GameResets.undo(filesDir, name) else GameResets.reset(filesDir, name)
+                val done = if (undo) "${game.label} has its saves from before the reset back." else "${game.label} starts fresh. \"Undo reset\" in its menu brings the saves back."
+                runOnUiThread { Toast.makeText(this, problem ?: done, Toast.LENGTH_LONG).show() }
+            } finally {
+                Backups.resetting = false
+            }
         }.start()
     }
 
@@ -1020,8 +1049,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Game Bridge's iPhone game screen runs in its own process (":ios"), alive while a game plays. */
-    private fun iphoneGameRunning() = getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty()
-        .any { it.processName == "$packageName:ios" }
+    private fun iphoneGameRunning() = Backups.iphoneGameRunning(this)
 
     @Composable
     private fun BackupButton(enabled: Boolean, onClick: () -> Unit) {
@@ -1074,6 +1102,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         var folder by remember { mutableStateOf(Backups.folder(context)) }
+        var autoOn by remember { mutableStateOf(Backups.autoEnabled(context)) }
+        var autoDays by remember { mutableStateOf(Backups.autoDays(context)) }
         var converted by remember { mutableStateOf<List<Pair<String, java.io.File?>>?>(null) }
         var iphone by remember { mutableStateOf<List<Backups.IphoneSave>>(emptyList()) }
         LaunchedEffect(Unit) {
@@ -1155,6 +1185,52 @@ class MainActivity : ComponentActivity() {
                                 Text(if (folder == null) "Choose" else "Change", color = AccentText, fontSize = 14.sp)
                             }
                         }
+                        val autoDetail = when {
+                            folder == null -> "Pick a folder first"
+                            !autoOn -> "Off"
+                            else -> "Runs in the background on Wi-Fi"
+                        }
+                        SheetRow("Automatic backup", autoDetail, divider = !autoOn, bottomPadding = if (autoOn) 8.dp else 13.dp) {
+                            Switch(
+                                checked = autoOn,
+                                onCheckedChange = { on ->
+                                    autoOn = on
+                                    Backups.setAutoEnabled(context, on)
+                                },
+                                colors = SwitchDefaults.colors(checkedTrackColor = AccentText),
+                            )
+                        }
+                        if (autoOn) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(1 to "Daily", 3 to "Every 3 days", 7 to "Weekly").forEach { (days, label) ->
+                                    val picked = autoDays == days
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .clip(CircleShape)
+                                            .background(if (picked) Accent else Track)
+                                            .clickable {
+                                                autoDays = days
+                                                Backups.setAutoDays(context, days)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (picked) Color.White else Muted,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = Track)
+                        }
                         val last = Backups.lastBackup(context)
                         val lastText = when {
                             count == null -> "Looking for games…"
@@ -1192,10 +1268,10 @@ class MainActivity : ComponentActivity() {
 
     /** One row of the backup panel: a name with a line under it, and its control on the right. */
     @Composable
-    private fun SheetRow(title: String, detail: String, divider: Boolean = true, onClick: (() -> Unit)? = null, end: @Composable () -> Unit) {
+    private fun SheetRow(title: String, detail: String, divider: Boolean = true, bottomPadding: Dp = 13.dp, onClick: (() -> Unit)? = null, end: @Composable () -> Unit) {
         Column {
             Row(
-                Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(vertical = 13.dp),
+                Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(top = 13.dp, bottom = bottomPadding),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -1218,63 +1294,283 @@ class MainActivity : ComponentActivity() {
         layout(placeable.width - extra, placeable.height) { placeable.place(-left, 0) }
     }
 
-    /** The games in the backup folder, each with Restore (or "Installed" when that version is). */
+    /** One row in the Restore games dialog: the backup and whether it is already on this phone. */
+    private class RestoreRow(val game: SavedGame, val installed: Boolean, val onPhone: Boolean)
+
+    /** A crisp drawn check mark (consistent stroke across devices, optically centered in its box). */
     @Composable
-    private fun RestoreDialog(onDismiss: () -> Unit, onRestored: () -> Unit) {
+    private fun CheckMark(color: Color, modifier: Modifier = Modifier.size(14.dp)) {
+        Canvas(modifier) {
+            val stroke = 2.dp.toPx()
+            drawPath(
+                Path().apply {
+                    moveTo(size.width * 0.18f, size.height * 0.52f)
+                    lineTo(size.width * 0.42f, size.height * 0.76f)
+                    lineTo(size.width * 0.84f, size.height * 0.26f)
+                },
+                color,
+                style = Stroke(stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
+            )
+        }
+    }
+
+    /**
+     * The games in the backup folder with checkboxes so the user can restore all missing games in
+     * one tap or uncheck any to skip. iPhone games that already have files and saves on this phone
+     * start unchecked so newer progress isn't overwritten unless checked manually.
+     */
+    @Composable
+    private fun RestoreDialog(onDismiss: () -> Unit) {
         val context = this@MainActivity
-        val scope = rememberCoroutineScope()
-        var saved by remember { mutableStateOf<List<SavedGame>?>(null) }
-        // The game being restored and how far it is, or its problem afterwards.
-        var working by remember { mutableStateOf<String?>(null) }
-        var progress by remember { mutableStateOf("") }
-        var problem by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(Unit) { saved = withContext(Dispatchers.IO) { runCatching { Backups.list(context) }.getOrDefault(emptyList()) } }
+        val state = Backups.restoreState
+        val running = state?.running == true
+        var rows by remember { mutableStateOf<List<RestoreRow>?>(null) }
+        var loadError by remember { mutableStateOf<String?>(null) }
+        var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var initialized by remember { mutableStateOf(false) }
+
+        DisposableEffect(Unit) {
+            Backups.restoreDialogOpen = true
+            onDispose { Backups.restoreDialogOpen = false }
+        }
+
+        val busyReason = when {
+            Backups.status != null -> "Wait for the backup to finish, then restore."
+            Conversions.busy -> "Wait for the current task to finish, then restore."
+            else -> null
+        }
+
+        fun snapshotRows(games: List<SavedGame>): List<RestoreRow> =
+            games.map { game -> RestoreRow(game, installed = game.inPlace(context), onPhone = game.iphoneOnPhone(context)) }
+
+        LaunchedEffect(Unit) {
+            val existing = Backups.restoreState?.allGames
+            val loaded = withContext(Dispatchers.IO) {
+                if (existing != null) Result.success(existing) else runCatching { Backups.list(context) }
+            }
+            val list = loaded.getOrElse { failure ->
+                loadError = "Couldn't read the backup folder: ${failure.message ?: failure.javaClass.simpleName}"
+                emptyList()
+            }
+            val built = withContext(Dispatchers.IO) { snapshotRows(list) }
+            rows = built
+            if (!initialized) {
+                selected = built.filter { !it.installed && !it.onPhone }.mapTo(HashSet()) { it.game.key }
+                initialized = true
+            }
+        }
+
+        // Refresh installed/on-phone status when a restore run finishes, keeping only unfinished ones checked.
+        LaunchedEffect(state?.running, state) {
+            val finished = state?.takeIf { !it.running } ?: return@LaunchedEffect
+            val currentRows = rows ?: return@LaunchedEffect
+            val refreshed = withContext(Dispatchers.IO) { snapshotRows(currentRows.map { it.game }) }
+            rows = refreshed
+            selected = refreshed.filter { row ->
+                if (row.installed) return@filter false
+                when (finished.items[row.game.key]) {
+                    is RestoreItemState.Done -> false
+                    is RestoreItemState.Failed, is RestoreItemState.Stopped -> true
+                    else -> row.game.key in selected && !row.onPhone
+                }
+            }.mapTo(HashSet()) { it.game.key }
+        }
+
+        val list = rows.orEmpty()
+        val checkableKeys = list.filter { !it.installed }.mapTo(HashSet()) { it.game.key }
+        val missingKeys = list.filter { !it.installed && !it.onPhone }.mapTo(HashSet()) { it.game.key }
+        val toggleTarget = missingKeys.ifEmpty { checkableKeys }
+        val allSelected = toggleTarget.isNotEmpty() && toggleTarget.all { it in selected }
+        val chosen = list.filter { !it.installed && it.game.key in selected }.map { it.game }
+
         AlertDialog(
-            onDismissRequest = { if (working == null) onDismiss() },
+            onDismissRequest = { if (!running) onDismiss() },
             containerColor = CardColor,
-            title = { Text("Restore games", color = Color(0xFFE8E8EE)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    val list = saved
-                    when {
-                        list == null -> Text("Reading the backup…", color = Muted, fontSize = 14.sp)
-                        list.isEmpty() -> Text("No finished backups in this folder.", color = Muted, fontSize = 14.sp)
-                    }
-                    problem?.let { Text(it, color = ErrorText, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp)) }
-                    list.orEmpty().forEach { game ->
-                        val current = remember(game, working) { game.inPlace(context) }
-                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Track)) {
-                                game.icon?.let { Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize()) }
-                            }
-                            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                                Text(game.label, color = Color(0xFFE8E8EE), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val detail = if (working == game.packageName) progress
-                                    else listOf(game.versionName.takeIf { it.isNotEmpty() }?.let { "v$it" }, android.text.format.Formatter.formatShortFileSize(context, game.size),
-                                        game.savesFrom?.let { "saved " + DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE) })
-                                        .filterNotNull().joinToString(" · ")
-                                Text(detail, color = Muted, fontSize = 11.sp, maxLines = 1)
-                            }
-                            TextButton(
-                                enabled = working == null && !current,
-                                onClick = {
-                                    working = game.packageName
-                                    problem = null
-                                    progress = "Starting…"
-                                    scope.launch {
-                                        problem = withContext(Dispatchers.IO) {
-                                            Backups.restore(context, game) { text -> scope.launch { progress = text } }
-                                        }
-                                        working = null
-                                        onRestored()
-                                    }
-                                },
-                            ) { Text(if (current) "Installed" else "Restore", color = if (working == null && !current) AccentText else Muted) }
+            title = {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Restore games", color = Color(0xFFE8E8EE), modifier = Modifier.weight(1f))
+                    if (!running && toggleTarget.isNotEmpty()) {
+                        TextButton(
+                            onClick = { selected = if (allSelected) emptySet() else toggleTarget },
+                            modifier = Modifier.bleed(end = TextButtonInset),
+                        ) {
+                            Text(if (allSelected) "Clear all" else "Select all", color = AccentText, fontSize = 13.sp)
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(enabled = working == null, onClick = onDismiss) { Text("Close", color = AccentText) } },
+            text = {
+                Column {
+                    if (state != null) {
+                        if (state.running) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (state.stopping) "Stopping…" else "Restoring ${state.currentLabel}",
+                                    color = Color(0xFFE8E8EE),
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "${(state.index + 1).coerceAtMost(state.games.size)} of ${state.games.size}",
+                                    color = AccentText,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(start = 10.dp),
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { state.overallFraction },
+                                color = Accent,
+                                trackColor = Track,
+                                drawStopIndicator = {},
+                                gapSize = 0.dp,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(5.dp).clip(RoundedCornerShape(3.dp)),
+                            )
+                        } else {
+                            val done = state.items.values.count { it is RestoreItemState.Done }
+                            val failed = state.items.values.count { it is RestoreItemState.Failed }
+                            val total = state.games.size
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                val summary = when {
+                                    failed == 0 && !state.stopped -> "Restored $done ${if (done == 1) "game" else "games"}"
+                                    state.stopped -> "Stopped · restored $done of $total" + if (failed > 0) " · $failed didn't finish" else ""
+                                    else -> "Restored $done of $total · $failed didn't finish"
+                                }
+                                Text(
+                                    summary,
+                                    color = if (failed > 0) ErrorText else if (state.stopped) Muted else Color(0xFFE8E8EE),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (failed == 0 && !state.stopped) CheckMark(AccentText, Modifier.padding(start = 8.dp).size(16.dp))
+                            }
+                        }
+                        HorizontalDivider(color = Track, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+                    }
+                    if (busyReason != null && !running) {
+                        Text(busyReason, color = NoticeText, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    }
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        when {
+                            loadError != null -> Text(loadError!!, color = ErrorText, fontSize = 13.sp)
+                            rows == null -> Text("Reading the backup…", color = Muted, fontSize = 14.sp)
+                            list.isEmpty() -> Text("No finished backups in this folder.", color = Muted, fontSize = 14.sp)
+                        }
+                        list.forEach { row ->
+                            val game = row.game
+                            val itemState = state?.items?.get(game.key)
+                            val checkable = !running && !row.installed
+                            val checked = game.key in selected
+                            val dim = row.installed || (running && itemState == null)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .bleed(start = 6.dp, end = 6.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(
+                                        if (checkable) Modifier.clickable {
+                                            selected = if (checked) selected - game.key else selected + game.key
+                                        } else Modifier,
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (!running) {
+                                    Box(Modifier.width(30.dp), contentAlignment = Alignment.CenterStart) {
+                                        when {
+                                            row.installed -> Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { CheckMark(Muted) }
+                                            checked -> Box(
+                                                Modifier.size(20.dp).clip(RoundedCornerShape(4.dp)).background(Accent),
+                                                contentAlignment = Alignment.Center,
+                                            ) { CheckMark(Color.White) }
+                                            else -> Box(
+                                                Modifier.size(20.dp).clip(RoundedCornerShape(4.dp)).border(1.8.dp, AccentText, RoundedCornerShape(4.dp)),
+                                            )
+                                        }
+                                    }
+                                }
+                                Box(Modifier.size(36.dp).alpha(if (dim) 0.5f else 1f).clip(RoundedCornerShape(8.dp)).background(Track)) {
+                                    game.icon?.let { Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize()) }
+                                }
+                                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                    Text(
+                                        game.label,
+                                        color = if (dim) Muted else Color(0xFFE8E8EE),
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val baseDetail = listOf(
+                                        game.versionName.takeIf { it.isNotEmpty() }?.let { "v$it" },
+                                        android.text.format.Formatter.formatShortFileSize(context, game.size),
+                                        game.savesFrom?.let { "saved " + DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE) },
+                                    ).filterNotNull().joinToString(" · ")
+                                    val (detail, detailColor, detailLines) = when (itemState) {
+                                        is RestoreItemState.Working -> Triple(itemState.detail, AccentText, 1)
+                                        is RestoreItemState.Failed -> Triple(itemState.reason, ErrorText, 2)
+                                        else -> Triple(baseDetail, Muted, 1)
+                                    }
+                                    Text(detail, color = detailColor, fontSize = 11.sp, maxLines = detailLines, overflow = TextOverflow.Ellipsis)
+                                }
+                                val statusTag: Pair<String, Color>? = if (running) {
+                                    when {
+                                        row.installed -> "Installed" to Muted
+                                        itemState is RestoreItemState.Done -> "Done" to AccentText
+                                        itemState is RestoreItemState.Working -> "Working…" to Muted
+                                        itemState is RestoreItemState.Waiting -> "Waiting" to Muted
+                                        itemState is RestoreItemState.Failed -> "Failed" to ErrorText
+                                        itemState is RestoreItemState.Stopped -> "Stopped" to Muted
+                                        else -> "Skipped" to Muted
+                                    }
+                                } else {
+                                    when {
+                                        itemState is RestoreItemState.Done -> "Done" to AccentText
+                                        itemState is RestoreItemState.Failed -> "Failed" to ErrorText
+                                        itemState is RestoreItemState.Stopped -> "Stopped" to Muted
+                                        row.installed -> "Installed" to Muted
+                                        row.onPhone -> "On phone" to Muted
+                                        else -> null
+                                    }
+                                }
+                                statusTag?.let { (text, color) ->
+                                    Text(text, color = color, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (state != null && state.running) {
+                    val canStop = !state.stopping
+                    OutlinedButton(
+                        enabled = canStop,
+                        onClick = { Backups.stopRestore() },
+                        border = BorderStroke(1.dp, if (canStop) ErrorText.copy(alpha = 0.5f) else Track),
+                    ) {
+                        Text(if (canStop) "Stop" else "Stopping…", color = if (canStop) ErrorText else Muted, fontSize = 14.sp)
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onDismiss) { Text("Close", color = AccentText) }
+                        if (checkableKeys.isNotEmpty()) {
+                            Button(
+                                enabled = chosen.isNotEmpty() && busyReason == null,
+                                onClick = { Backups.restoreAll(context, list.map { it.game }, chosen) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Accent,
+                                    contentColor = Color.White,
+                                    disabledContainerColor = Track,
+                                    disabledContentColor = Muted,
+                                ),
+                            ) {
+                                Text(if (chosen.isNotEmpty()) "Restore (${chosen.size})" else "Restore", fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+            },
         )
     }
 }
