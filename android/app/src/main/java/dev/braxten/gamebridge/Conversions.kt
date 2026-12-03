@@ -17,15 +17,33 @@ import kotlinx.coroutines.withContext
  * stay tracked so a second one can't start over it.
  */
 object Conversions {
-    /** Each game's card, by package name. */
+    /** Each game's card, by stateKey (package name, or ipa:<path> for an unpacked-not-yet .ipa). */
     val states = mutableStateMapOf<String, CardState>()
 
-    /** True while a conversion runs (one at a time: they share a work folder), or while game files move. */
+    /** True while a conversion, move, or .ipa unpack runs (one at a time). */
     var busy by mutableStateOf(false)
         private set
 
     /** True while game files move into the Game Bridge folder (a backup waits: it reads them). */
     val moving get() = moved != null
+
+    /** True while an iPhone .ipa archive is unpacking into Game Bridge/iPhone (a backup waits). */
+    var unpacking by mutableStateOf(false)
+        private set
+
+    /** Path of the last .ipa moved to Originals on unpack, so MainActivity can drop its card without disk I/O. */
+    var lastUnpackedPath by mutableStateOf<String?>(null)
+        private set
+
+    /** Increments each time an .ipa finishes unpacking, so MainActivity refreshes even after rotation. */
+    var unpackedCount by mutableStateOf(0)
+        private set
+
+    /** A non-fatal warning from the last unpack (e.g. .ipa couldn't move to Originals); consumed by MainActivity. */
+    var unpackWarning by mutableStateOf<String?>(null)
+        private set
+
+    fun consumeUnpackWarning(): String? = unpackWarning.also { unpackWarning = null }
 
     /** While games move: how many are done of how many. */
     var moved by mutableStateOf<Pair<Int, Int>?>(null)
@@ -38,18 +56,56 @@ object Conversions {
         if (busy || Backups.restoring || game.file == null) return
         busy = true
         val appContext = context.applicationContext
+        val key = game.stateKey
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 Converter(appContext, Installer(appContext)).convert(game, replace) { progress ->
-                    scope.launch { states[game.packageName] = CardState.Working(progress) }
+                    scope.launch { states[key] = CardState.Working(progress) }
                 }
             }
-            states[game.packageName] = when (outcome) {
+            states[key] = when (outcome) {
                 is Outcome.Installed -> CardState.Done
                 is Outcome.Failed -> CardState.Failed(outcome.reason, replace)
                 is Outcome.OtherCopy -> CardState.OtherCopy
             }
             busy = false
+        }
+    }
+
+    /** Unpacks an iPhone .ipa into Game Bridge/iPhone and moves the .ipa into Game Bridge/Originals. */
+    fun unpack(context: Context, game: Game) {
+        val ipa = game.file ?: return
+        if (busy || Backups.status != null || Backups.restoring) return
+        busy = true
+        unpacking = true
+        val appContext = context.applicationContext
+        val key = game.stateKey
+        states[key] = CardState.Working(Progress(0, "Unpacking…"))
+        scope.launch {
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    Games.unpackIpa(appContext, ipa) { progress ->
+                        scope.launch { states[key] = CardState.Working(progress) }
+                    }
+                }
+                when (outcome) {
+                    is UnpackOutcome.Done -> {
+                        if (outcome.movedIpa) {
+                            states[key] = CardState.Working(Progress(100, "Done"))
+                            lastUnpackedPath = ipa.path
+                        } else {
+                            states.remove(key)
+                            lastUnpackedPath = null
+                        }
+                        if (outcome.warning != null) unpackWarning = outcome.warning
+                        unpackedCount++
+                    }
+                    is UnpackOutcome.Failed -> states[key] = CardState.Failed(outcome.reason)
+                }
+            } finally {
+                unpacking = false
+                busy = false
+            }
         }
     }
 

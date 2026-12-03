@@ -10,10 +10,10 @@ import org.xmlpull.v1.XmlPullParser
  * back as maps, arrays as lists, strings and numbers as themselves; dates and data as null.
  */
 object Plist {
-    fun read(file: File): Any? {
-        val bytes = file.readBytes()
-        return if (bytes.size >= 8 && String(bytes, 0, 8, Charsets.ISO_8859_1) == "bplist00") Binary(bytes).top() else xml(bytes)
-    }
+    fun read(file: File): Any? = read(file.readBytes())
+
+    fun read(bytes: ByteArray): Any? =
+        if (bytes.size >= 8 && String(bytes, 0, 8, Charsets.ISO_8859_1) == "bplist00") Binary(bytes).top() else xml(bytes)
 
     private fun xml(bytes: ByteArray): Any? {
         val parser = Xml.newPullParser()

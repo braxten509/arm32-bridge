@@ -16,7 +16,10 @@ object ApplePng {
     private val SIGNATURE = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10)
 
     /** A game's picture file as Android can read it: crushed PNGs uncrushed, other files as they are. */
-    fun readable(file: File): ByteArray = file.readBytes().let { uncrush(it) ?: it }
+    fun readable(file: File): ByteArray = readable(file.readBytes())
+
+    /** A game's picture bytes as Android can read them: crushed PNGs uncrushed, other bytes as they are. */
+    fun readable(bytes: ByteArray): ByteArray = uncrush(bytes) ?: bytes
 
     /** A normal PNG made from a crushed one; null when it isn't crushed or isn't the 8-bit RGBA kind Xcode makes. */
     fun uncrush(png: ByteArray): ByteArray? = runCatching {

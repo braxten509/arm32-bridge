@@ -307,7 +307,12 @@ object Backups {
         context.packageManager.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
             .map { it.packageName }
             .filter { it != context.packageName && Games.isConverted(context, it) }
-            .map { packageName -> packageName to games.firstOrNull { it.packageName == packageName && it.file != null }?.file }
+            .map { packageName ->
+                packageName to games.firstOrNull {
+                    it.packageName == packageName && it.file != null &&
+                        it.action != Action.PlayIphone && it.action != Action.UnpackIphone
+                }?.file
+            }
             .sortedBy { it.first }
 
     /** An unpacked iPhone game: its home folder name (files/ios/<name>, where its saves are), and its game folder when found. */
@@ -365,7 +370,7 @@ object Backups {
 
     /** Backs up the Game Bridge folder, every converted game and every iPhone game's saves. Runs in the background; `status` follows it. */
     fun backUp(context: Context, games: List<Pair<String, File?>>, iphone: List<IphoneSave>, onDone: () -> Unit = {}) {
-        if (status != null || restoring || resetting || Conversions.moving) return
+        if (status != null || restoring || resetting || Conversions.moving || Conversions.unpacking) return
         val appContext = context.applicationContext
         status = "Getting ready…"
         problem = null
@@ -538,6 +543,7 @@ object Backups {
     private fun walk(folder: File, prefix: String, into: MutableMap<String, LocalEntry>) {
         val entries = folder.listFiles() ?: throw IllegalStateException("couldn't read ${folder.path}")
         for (entry in entries) {
+            if (entry.isDirectory && entry.name.startsWith('.') && ".unpack-" in entry.name) continue
             if (entry.isDirectory) {
                 val zipName = "${entry.name}.zip"
                 if (entry.name.endsWith(".app") && File(entry, "Info.plist").isFile && !File(folder, zipName).exists()) {

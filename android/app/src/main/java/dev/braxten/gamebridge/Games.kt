@@ -36,6 +36,15 @@ enum class Action {
     Install,
     /** An unpacked iPhone game (a folder ending in .app with 64-bit or ARMv7 code): played in Game Bridge's iPhone game screen. */
     PlayIphone,
+    /** An iPhone .ipa archive waiting to be unpacked into Game Bridge/iPhone (its .ipa moves to Originals). */
+    UnpackIphone,
+}
+
+/** How unpacking an iPhone .ipa file ended. */
+sealed class UnpackOutcome {
+    /** Unpacked into Game Bridge/iPhone; `warning` is non-null if the .ipa couldn't be moved to Originals. */
+    class Done(val warning: String? = null, val movedIpa: Boolean = true) : UnpackOutcome()
+    class Failed(val reason: String) : UnpackOutcome()
 }
 
 /**
@@ -70,6 +79,13 @@ class Game(
 
     /** The game data file is where the game looks for it, or the game needs none. */
     val dataInPlace get() = dataFile == null || Games.dataInPlace(packageName, versionCode, looseData)
+
+    /** Key in Conversions.states: each iPhone game or .ipa tracks state separately from Android packages. */
+    val stateKey get() = when (action) {
+        Action.UnpackIphone -> "ipa:${file?.path ?: packageName}"
+        Action.PlayIphone -> "ios:${file?.path ?: packageName}"
+        else -> packageName
+    }
 }
 
 /** What a search found: the games, and the spare copies the owner keeps in Game Bridge/Originals (each its own card). */
@@ -95,6 +111,9 @@ object Games {
         val started = System.currentTimeMillis()
         val readBefore = reads
         val roots = storageRoots(context)
+        if (!Conversions.unpacking) {
+            roots.forEach { (root, _) -> cleanupStaleUnpacks(File(File(root, FOLDER), IPHONE)) }
+        }
         val found = roots.flatMap { (root, name) ->
             files(root).sortedBy { it.path.lowercase() }.map { it to place(root, name, it) }
         }
@@ -113,9 +132,9 @@ object Games {
         val games = gameFiles
             .mapNotNull { (file, place) -> remembered(file) { read(context, file, place) }?.let { withLooseData(named(context, it), loose) } }
             .sortedBy { game -> game.file?.let { if (inPlace(it)) 0 else if (inside(it, ORIGINALS)) 2 else 1 } ?: 1 }
-            .groupBy { it.packageName to it.versionCode }.values
+            .groupBy { if (it.action == Action.UnpackIphone) "ipa:${it.file?.path ?: it.packageName}" else it.packageName to it.versionCode }.values
             .map { same -> same.first().copy(copies = same.drop(1).mapNotNull { it.file }) }
-        val withFiles = games.map { it.packageName }.toSet()
+        val withFiles = games.filter { it.action != Action.PlayIphone && it.action != Action.UnpackIphone }.map { it.packageName }.toSet()
         val installed = installed(context, loose)
         // Files that are gone (deleted, or a game's old APK after an update) are forgotten.
         seen.keys.retainAll(((gameFiles + spareFiles).map { (file, _) -> file.path } + installed.map { it.second }).toSet())
@@ -359,7 +378,7 @@ object Games {
                 // An unpacked iPhone game: the folder is the game.
                 entry.isDirectory && entry.name.endsWith(".app", ignoreCase = true) && File(entry, "Info.plist").isFile -> listOf(entry)
                 entry.isDirectory -> if (entry.name in skipped && isRoot(folder) || isOriginals(entry)) emptyList() else files(entry)
-                entry.name.endsWith(".apk", ignoreCase = true) || isBundle(entry) -> listOf(entry)
+                entry.name.endsWith(".apk", ignoreCase = true) || isBundle(entry) || isIpa(entry) -> listOf(entry)
                 entry.name.endsWith(".obb", ignoreCase = true) || isZip(entry) -> listOf(entry)
                 else -> emptyList()
             }
@@ -391,7 +410,11 @@ object Games {
     /** `file` is somewhere in Game Bridge/`kind` (inside folders of the owner's own too). */
     private fun inside(file: File, kind: String) = folderFor(file, kind)?.let { file.path.startsWith(it.path + "/") } == true
 
-    private fun isIphone(file: File) = file.isDirectory && file.name.endsWith(".app", ignoreCase = true)
+    fun isIpa(file: File) = file.isFile && file.name.endsWith(".ipa", ignoreCase = true)
+
+    private fun isIphoneApp(file: File) = file.isDirectory && file.name.endsWith(".app", ignoreCase = true)
+
+    private fun isIphone(file: File) = isIphoneApp(file) || isIpa(file)
 
     /** A card's file is where it belongs. */
     private fun inPlace(file: File) = inside(file, if (isIphone(file)) IPHONE else ANDROID)
@@ -399,16 +422,20 @@ object Games {
     /**
      * Each of the game's files that isn't in the Game Bridge folder yet, with the folder it goes to.
      * A file no longer there has moved (or gone), so a card stops asking as soon as it moves.
+     * An .ipa isn't moved first: tapping Unpack puts its .app in Game Bridge/iPhone and moves the .ipa to Originals.
      */
-    private fun moves(game: Game): List<Pair<File, File>> = buildList {
-        fun add(file: File, kind: String) {
-            if (!inside(file, kind) && file.exists()) folderFor(file, kind)?.let { add(file to it) }
+    private fun moves(game: Game): List<Pair<File, File>> {
+        if (game.action == Action.UnpackIphone) return emptyList()
+        return buildList {
+            fun add(file: File, kind: String) {
+                if (!inside(file, kind) && file.exists()) folderFor(file, kind)?.let { add(file to it) }
+            }
+            game.file?.let { add(it, if (isIphone(it)) IPHONE else ANDROID) }
+            game.looseData?.let { add(it.file, ANDROID) }
+            game.copies.forEach { add(it, ORIGINALS) }
+            // Spare data files anywhere in the Game Bridge folder stay put.
+            game.otherData.filter { !inside(it, ANDROID) }.forEach { add(it, ORIGINALS) }
         }
-        game.file?.let { add(it, if (isIphone(it)) IPHONE else ANDROID) }
-        game.looseData?.let { add(it.file, ANDROID) }
-        game.copies.forEach { add(it, ORIGINALS) }
-        // Spare data files anywhere in the Game Bridge folder stay put.
-        game.otherData.filter { !inside(it, ANDROID) }.forEach { add(it, ORIGINALS) }
     }
 
     /** The card shows Move instead of its other buttons until this is false. */
@@ -431,25 +458,34 @@ object Games {
     /** Moves a spare copy out of Game Bridge/Originals to Game Bridge/Android or /iPhone, where it is a game's card again. */
     fun moveBack(context: Context, game: Game): String? = move(context, alone(game) { if (isIphone(it)) IPHONE else ANDROID })
 
+    /** Free path for `name` inside `folder`, using numbered subfolders ("2", "3", …) if taken. */
+    private fun nextFreeSlot(folder: File, name: String): File =
+        generateSequence(1) { it + 1 }.map { File(if (it == 1) folder else File(folder, "$it"), name) }.first { !it.exists() }
+
+    /** Transfers a cached `seen` entry when a file moves without changing content. */
+    private fun moveSeen(context: Context, from: File, to: File) {
+        seen.remove(from.path)?.let { entry ->
+            val place = storageRoots(context).firstOrNull { (root, _) -> to.path.startsWith(root.path + "/") }
+                ?.let { (root, name) -> place(root, name, to) } ?: entry.game?.place.orEmpty()
+            seen[to.path] = Seen(entry.length, entry.modified, entry.game?.copy(file = to, place = place))
+        }
+    }
+
     /** Moves each file into its folder, with the rules above. */
     private fun move(context: Context, moves: List<Pair<File, File>>): String? {
         val problems = mutableListOf<String>()
         for ((file, folder) in moves) {
             // Moved already (a data file two versions share).
             if (!file.exists()) continue
-            val target = generateSequence(1) { it + 1 }.map { File(if (it == 1) folder else File(folder, "$it"), file.name) }.first { !it.exists() }
+            val target = nextFreeSlot(folder, file.name)
             target.parentFile!!.mkdirs()
             if (!file.renameTo(target)) {
                 problems += "${file.name} couldn't be moved to ${target.parentFile!!.relativeTo(driveOf(target)!!).path}."
                 continue
             }
-            if (isIphone(target)) remember(context, file, target)
+            if (isIphoneApp(target)) remember(context, file, target)
             // What was read about it still holds (moving keeps its size and date), so it isn't read again.
-            seen.remove(file.path)?.let { entry ->
-                val place = storageRoots(context).firstOrNull { (root, _) -> target.path.startsWith(root.path + "/") }
-                    ?.let { (root, name) -> place(root, name, target) } ?: entry.game?.place.orEmpty()
-                seen[target.path] = Seen(entry.length, entry.modified, entry.game?.copy(file = target, place = place))
-            }
+            moveSeen(context, file, target)
         }
         return problems.firstOrNull()
     }
@@ -509,6 +545,7 @@ object Games {
     /** The card for a game file, with the data file it needs (not yet looked for on the phone). */
     private fun read(context: Context, file: File, place: String): Game? {
         if (file.isDirectory) return readIphone(context, file, place)
+        if (isIpa(file)) return readIpa(file, place)
         if (isBundle(file)) return readBundle(context, file, place)
         val bits = nativeBits(file) ?: return null
         // Plenty of ordinary apps are 64-bit too; only games are listed.
@@ -540,12 +577,221 @@ object Games {
         return Game(folder, place, label, id, 0, iphoneIcon(folder, info), Action.PlayIphone)
     }
 
+    /** Finds the top-level `Payload/<App>.app/` prefix and `<App>.app` folder name inside an .ipa zip, or null. */
+    private fun ipaAppPrefix(zip: ZipFile): Pair<String, String>? {
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            if (entry.isDirectory) continue
+            val parts = entry.name.split('/')
+            if (parts.size == 3 &&
+                parts[0].equals("Payload", ignoreCase = true) &&
+                parts[1].endsWith(".app", ignoreCase = true) &&
+                parts[1].length > 4 &&
+                !parts[1].startsWith('.') &&
+                ".." !in parts[1] &&
+                '\\' !in parts[1] &&
+                '\u0000' !in parts[1] &&
+                parts[2] == "Info.plist"
+            ) {
+                return "${parts[0]}/${parts[1]}/" to parts[1]
+            }
+        }
+        return null
+    }
+
+    /** Removes leftover hidden staging folders from a previously interrupted .ipa unpack. */
+    private fun cleanupStaleUnpacks(folder: File) {
+        folder.listFiles()?.forEach { entry ->
+            if (entry.isDirectory && entry.name.startsWith('.') && ".unpack-" in entry.name) {
+                entry.deleteRecursively()
+            }
+        }
+    }
+
+    /** Free .app folder directly inside `iphoneDir`, using `"Name 2.app"`, `"Name 3.app"`, … if taken so saves stay separate. */
+    private fun nextFreeAppFolder(iphoneDir: File, appName: String): File {
+        val stem = appName.dropLast(4)
+        val ext = appName.takeLast(4)
+        return generateSequence(1) { it + 1 }
+            .map { File(iphoneDir, if (it == 1) appName else "$stem $it$ext") }
+            .first { !it.exists() }
+    }
+
+    /** An already-unpacked .app in Game Bridge/iPhone with the same CFBundleIdentifier, or null. */
+    private fun existingUnpackedApp(context: Context, bundleId: String): File? {
+        fun search(folder: File, depth: Int): File? {
+            val entries = folder.listFiles() ?: return null
+            for (entry in entries) {
+                if (!entry.isDirectory || entry.name.startsWith('.')) continue
+                if (entry.name.endsWith(".app", ignoreCase = true)) {
+                    val plist = File(entry, "Info.plist")
+                    if (plist.isFile) {
+                        val info = runCatching { Plist.read(plist) as? Map<*, *> }.getOrNull()
+                        val id = (info?.get("CFBundleIdentifier") as? String)?.takeIf { it.isNotBlank() }
+                        if (id == bundleId) return entry
+                    }
+                } else if (depth < 1) {
+                    search(entry, depth + 1)?.let { return it }
+                }
+            }
+            return null
+        }
+        for ((root, _) in storageRoots(context)) {
+            search(File(File(root, FOLDER), IPHONE), 0)?.let { return it }
+        }
+        return null
+    }
+
+    /** An iPhone .ipa archive: its name, id and icon from Payload/<App>.app/Info.plist; null without playable ARM code. */
+    private fun readIpa(file: File, place: String): Game? = ZipFile(file).use { zip ->
+        val (prefix, appName) = ipaAppPrefix(zip) ?: return null
+        val infoEntry = zip.getEntry("${prefix}Info.plist") ?: return null
+        val infoBytes = zip.getInputStream(infoEntry).use { it.readNBytes(4 * 1024 * 1024 + 1) }
+        if (infoBytes.size > 4 * 1024 * 1024) return null
+        val info = Plist.read(infoBytes) as? Map<*, *> ?: return null
+        fun text(key: String) = (info[key] as? String)?.takeIf { it.isNotBlank() }
+        val exeName = text("CFBundleExecutable") ?: return null
+        val exeEntry = zip.getEntry("$prefix$exeName")?.takeIf { !it.isDirectory } ?: return null
+        val head = zip.getInputStream(exeEntry).use { it.readNBytes(4096) }
+        if (!hasPlayableCode(head)) return null
+        val id = text("CFBundleIdentifier") ?: appName
+        val label = text("CFBundleDisplayName") ?: text("CFBundleName") ?: File(appName).nameWithoutExtension
+        Game(file, place, label, id, 0, iphoneIcon(zip, prefix, info), Action.UnpackIphone)
+    }
+
+    /**
+     * Unpacks `ipa`'s `Payload/<App>.app/` into `Game Bridge/iPhone/<App>.app` on the same drive
+     * (staged into a hidden folder first so a failure never leaves a half-unpacked game), then
+     * moves `ipa` into `Game Bridge/Originals`.
+     */
+    fun unpackIpa(context: Context, ipa: File, onProgress: (Progress) -> Unit): UnpackOutcome {
+        if (!ipa.isFile) return UnpackOutcome.Failed("${ipa.name} is no longer on this phone.")
+        var staging: File? = null
+        return try {
+            onProgress(Progress(0, "Reading ${ipa.name}…"))
+            ZipFile(ipa).use { zip ->
+                val (prefix, appName) = ipaAppPrefix(zip)
+                    ?: return UnpackOutcome.Failed("${ipa.name} doesn't contain an iPhone app folder.")
+                val infoEntry = zip.getEntry("${prefix}Info.plist")
+                    ?: return UnpackOutcome.Failed("${ipa.name} is missing Info.plist.")
+                val infoBytes = zip.getInputStream(infoEntry).use { it.readNBytes(4 * 1024 * 1024 + 1) }
+                if (infoBytes.size > 4 * 1024 * 1024) {
+                    return UnpackOutcome.Failed("${ipa.name} has an invalid Info.plist.")
+                }
+                val info = Plist.read(infoBytes) as? Map<*, *>
+                fun text(key: String) = (info?.get(key) as? String)?.takeIf { it.isNotBlank() }
+                val bundleId = text("CFBundleIdentifier")
+                val label = text("CFBundleDisplayName") ?: text("CFBundleName") ?: File(appName).nameWithoutExtension
+                if (bundleId != null && existingUnpackedApp(context, bundleId) != null) {
+                    return UnpackOutcome.Failed("$label is already unpacked in $FOLDER/$IPHONE. Move the existing copy to $ORIGINALS first if you want to unpack this one.")
+                }
+                val appEntries = zip.entries().toList().filter { it.name.startsWith(prefix) && it.name.length > prefix.length }
+                val fileEntries = appEntries.filter { !it.isDirectory }
+                if (fileEntries.isEmpty()) return UnpackOutcome.Failed("${ipa.name} has no game files inside.")
+                val totalBytes = fileEntries.sumOf { it.size.coerceAtLeast(0L) }
+                val iphoneDir = folderFor(ipa, IPHONE) ?: iphoneFolder()
+                iphoneDir.mkdirs()
+                cleanupStaleUnpacks(iphoneDir)
+                val spaceProbe = if (iphoneDir.exists()) iphoneDir else driveOf(ipa) ?: Environment.getExternalStorageDirectory()
+                if (totalBytes > 0L && spaceProbe.usableSpace < totalBytes + 16L * 1024 * 1024) {
+                    val needMb = (totalBytes + 999_999L) / 1_000_000L
+                    return UnpackOutcome.Failed("Not enough free space to unpack ${ipa.name} (needs about $needMb MB).")
+                }
+                val target = nextFreeAppFolder(iphoneDir, appName)
+                val stage = File(iphoneDir, ".${target.name}.unpack-${System.nanoTime()}")
+                staging = stage
+                if (!stage.mkdirs()) return UnpackOutcome.Failed("Couldn't create folder in $FOLDER/$IPHONE.")
+                val canonicalRoot = stage.canonicalPath + File.separator
+                val buffer = ByteArray(64 * 1024)
+                var doneBytes = 0L
+                var doneFiles = 0
+                var lastPercent = -1
+                fun report(percent: Int) {
+                    val clamped = percent.coerceIn(0, 95)
+                    if (clamped != lastPercent) {
+                        lastPercent = clamped
+                        onProgress(Progress(clamped, "Unpacking…"))
+                    }
+                }
+                report(0)
+                for (entry in appEntries) {
+                    val rel = entry.name.removePrefix(prefix).trimEnd('/')
+                    if (rel.isEmpty()) continue
+                    if ('\\' in rel || '\u0000' in rel || rel.split('/').any { it.isEmpty() || it == "." || it == ".." }) {
+                        throw java.io.IOException("Unsafe path in archive: ${entry.name}")
+                    }
+                    val out = File(stage, rel)
+                    if (!out.canonicalPath.startsWith(canonicalRoot)) {
+                        throw java.io.IOException("Unsafe path in archive: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        out.mkdirs()
+                        continue
+                    }
+                    out.parentFile?.mkdirs()
+                    zip.getInputStream(entry).use { input ->
+                        out.outputStream().use { output ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                doneBytes += read
+                                if (totalBytes > 0L) report(((doneBytes * 95L) / totalBytes).toInt())
+                            }
+                        }
+                    }
+                    doneFiles++
+                    if (totalBytes <= 0L) report((doneFiles * 95) / fileEntries.size)
+                }
+                if (!File(stage, "Info.plist").isFile) {
+                    throw java.io.IOException("Unpacked folder is missing Info.plist.")
+                }
+                onProgress(Progress(97, "Finishing…"))
+                if (!stage.renameTo(target)) {
+                    throw java.io.IOException("Couldn't place ${target.name} in $FOLDER/$IPHONE.")
+                }
+                staging = null
+                var warning: String? = null
+                var movedIpa = false
+                if (!inside(ipa, ORIGINALS)) {
+                    val originalsDir = folderFor(ipa, ORIGINALS) ?: File(File(Environment.getExternalStorageDirectory(), FOLDER), ORIGINALS)
+                    val spare = nextFreeSlot(originalsDir, ipa.name)
+                    spare.parentFile!!.mkdirs()
+                    if (ipa.renameTo(spare)) {
+                        movedIpa = true
+                        moveSeen(context, ipa, spare)
+                    } else {
+                        warning = "Unpacked $label, but couldn't move ${ipa.name} to $ORIGINALS."
+                    }
+                }
+                onProgress(Progress(100, "Done"))
+                UnpackOutcome.Done(warning, movedIpa)
+            }
+        } catch (failure: Exception) {
+            val stagePath = staging?.path
+            staging?.deleteRecursively()
+            val message = failure.message.orEmpty()
+            val reason = when {
+                "ENOSPC" in message || "No space left" in message ->
+                    "Not enough free space on this phone to unpack ${ipa.name}."
+                stagePath != null && stagePath in message ->
+                    "Couldn't unpack ${ipa.name} into $FOLDER/$IPHONE."
+                else -> "Couldn't unpack ${ipa.name}: ${message.ifBlank { failure.javaClass.simpleName }}"
+            }
+            UnpackOutcome.Failed(reason)
+        }
+    }
+
     /**
      * Code the iPhone layer runs in an Apple program (a thin one, or one part of a universal file):
      * CPU_TYPE_ARM64, or CPU_TYPE_ARM as ARMv7 / ARMv7s (32-bit, run on the translator).
      */
     private fun hasPlayableCode(program: File): Boolean = runCatching {
-        val head = program.inputStream().use { it.readNBytes(4096) }
+        hasPlayableCode(program.inputStream().use { it.readNBytes(4096) })
+    }.getOrDefault(false)
+
+    private fun hasPlayableCode(head: ByteArray): Boolean = runCatching {
         val buffer = java.nio.ByteBuffer.wrap(head)
         fun playable(cpu: Int, subtype: Int) = cpu == 0x0100000C || (cpu == 0x0000000C && (subtype and 0x00FFFFFF) in listOf(9, 11))
         when (buffer.getInt(0)) {
@@ -555,8 +801,8 @@ object Games {
         }
     }.getOrDefault(false)
 
-    /** The largest icon the game lists (iPhone and iPad lists, with Apple's @2x/@3x names), or any Icon*.png. */
-    private fun iphoneIcon(folder: File, info: Map<*, *>): Bitmap? {
+    /** Candidate icon file names from an iPhone game's Info.plist, including Apple's @2x/@3x/~ipad variants. */
+    private fun iphoneIconNames(info: Map<*, *>): List<String> {
         val names = mutableListOf<String>()
         fun add(value: Any?) {
             when (value) {
@@ -566,19 +812,49 @@ object Games {
             }
         }
         add(info["CFBundleIconFiles"]); add(info["CFBundleIconFile"]); add(info["CFBundleIcons"]); add(info["CFBundleIcons~ipad"])
-        val listed = names.flatMap { name ->
+        return names.flatMap { name ->
             val base = name.removeSuffix(".png")
             listOf("$base.png", "$base@2x.png", "$base@3x.png", "$base@2x~ipad.png", "$base~ipad.png")
-        }.map { File(folder, it) }.filter { it.isFile }
+        }.distinct()
+    }
+
+    /** Width from a PNG header; a crushed Apple PNG has its 16-byte CgBI chunk before the header. */
+    private fun pngWidth(head: ByteArray): Int = runCatching {
+        val buffer = java.nio.ByteBuffer.wrap(head)
+        if (buffer.getInt(12) == 0x43674249) buffer.getInt(32) else buffer.getInt(16)
+    }.getOrDefault(-1)
+
+    /** The largest icon the game lists (iPhone and iPad lists, with Apple's @2x/@3x names), or any Icon*.png. */
+    private fun iphoneIcon(folder: File, info: Map<*, *>): Bitmap? {
+        val listed = iphoneIconNames(info).map { File(folder, it) }.filter { it.isFile }
         val files = listed.ifEmpty { folder.listFiles().orEmpty().filter { it.name.startsWith("Icon", true) && it.name.endsWith(".png", true) } }
         // Most games ship Apple's "crushed" PNGs, which Android can't read: ApplePng turns them back into normal ones.
-        fun png(file: File): ByteArray = ApplePng.readable(file)
-        // Width from the PNG header; a crushed one has its 16-byte CgBI chunk before the header.
-        fun width(file: File) = runCatching {
-            val head = java.nio.ByteBuffer.wrap(file.inputStream().use { it.readNBytes(36) })
-            if (head.getInt(12) == 0x43674249) head.getInt(32) else head.getInt(16)
+        fun width(file: File) = runCatching { pngWidth(file.inputStream().use { it.readNBytes(36) }) }.getOrDefault(-1)
+        return files.sortedByDescending(::width).firstNotNullOfOrNull { file ->
+            ApplePng.readable(file).let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        }
+    }
+
+    /** Same icon lookup as [iphoneIcon], reading directly from an .ipa zip without unpacking it. */
+    private fun iphoneIcon(zip: ZipFile, prefix: String, info: Map<*, *>): Bitmap? {
+        val listed = iphoneIconNames(info).mapNotNull { zip.getEntry("$prefix$it")?.takeIf { e -> !e.isDirectory } }
+        val entries = listed.ifEmpty {
+            zip.entries().toList().filter { entry ->
+                !entry.isDirectory && entry.name.startsWith(prefix) &&
+                    entry.name.removePrefix(prefix).let { '/' !in it && it.startsWith("Icon", true) && it.endsWith(".png", true) }
+            }
+        }
+        fun width(entry: java.util.zip.ZipEntry) = runCatching {
+            pngWidth(zip.getInputStream(entry).use { it.readNBytes(36) })
         }.getOrDefault(-1)
-        return files.sortedByDescending(::width).firstNotNullOfOrNull { file -> png(file).let { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+        return entries.sortedByDescending(::width).firstNotNullOfOrNull { entry ->
+            runCatching {
+                val raw = zip.getInputStream(entry).use { it.readNBytes(16 * 1024 * 1024 + 1) }
+                if (raw.size > 16 * 1024 * 1024) return@runCatching null
+                val bytes = ApplePng.readable(raw)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+        }
     }
 
     /** The converter looks inside (the pieces' file lists) and copies the base APK out for its name and icon. */

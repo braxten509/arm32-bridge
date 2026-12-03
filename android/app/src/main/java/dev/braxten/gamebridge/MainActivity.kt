@@ -196,12 +196,17 @@ class MainActivity : ComponentActivity() {
     /** Each card's button for the games in `found`, from what is installed now (a card that is converting or failed keeps its state). */
     private fun updateStates(found: List<Game>) {
         val states = Conversions.states
+        val activeKeys = found.mapTo(HashSet()) { it.stateKey }
+        if (!Conversions.unpacking) {
+            states.keys.filter { (it.startsWith("ipa:") || it.startsWith("ios:")) && it !in activeKeys }.forEach(states::remove)
+        }
         for (game in found) {
-            val state = states[game.packageName]
+            val key = game.stateKey
+            val state = states[key]
             if (state !is CardState.Working && state !is CardState.Failed) {
-                states[game.packageName] = when {
-                    // Nothing to install: it plays from its folder.
-                    game.action == Action.PlayIphone -> CardState.Ready
+                states[key] = when {
+                    // Nothing to install: it plays from its folder (or waits to unpack).
+                    game.action == Action.PlayIphone || game.action == Action.UnpackIphone -> CardState.Ready
                     game.action == Action.Install && Games.isInstalled(this, game.packageName) -> CardState.Done
                     game.action == Action.Install -> CardState.Ready
                     Games.isConverted(this, game.packageName) -> CardState.Done
@@ -280,8 +285,39 @@ class MainActivity : ComponentActivity() {
             refresh()
         }
 
+        // Refresh when an .ipa finishes unpacking (works across screen rotation too).
+        val unpacked = Conversions.unpackedCount
+        var seenUnpacked by remember { mutableStateOf(unpacked) }
+        LaunchedEffect(unpacked) {
+            if (unpacked != seenUnpacked) {
+                seenUnpacked = unpacked
+                // Drop the moved .ipa card right away so it doesn't linger while the scan runs.
+                val movedPath = Conversions.lastUnpackedPath
+                if (movedPath != null) {
+                    games = games?.filterNot { it.action == Action.UnpackIphone && it.file?.path == movedPath }
+                }
+                refresh()
+            }
+        }
+        LaunchedEffect(Conversions.unpackWarning) {
+            Conversions.consumeUnpackWarning()?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
+        }
+
         fun convert(game: Game) =
-            Conversions.convert(this@MainActivity, game, replace = (states[game.packageName] as? CardState.Failed)?.replace == true)
+            Conversions.convert(this@MainActivity, game, replace = (states[game.stateKey] as? CardState.Failed)?.replace == true)
+
+        fun unpack(game: Game) {
+            val problem = when {
+                Backups.status != null -> "Wait for the backup to finish, then unpack."
+                Backups.restoring -> "Wait for the restore to finish, then unpack."
+                else -> null
+            }
+            if (problem != null) {
+                Toast.makeText(this@MainActivity, problem, Toast.LENGTH_LONG).show()
+                return
+            }
+            Conversions.unpack(this@MainActivity, game)
+        }
 
         // The game whose Replace dialog is showing.
         var replacing by remember { mutableStateOf<Game?>(null) }
@@ -358,8 +394,10 @@ class MainActivity : ComponentActivity() {
                 if (spare) {
                     if (fileGone) originals = originals?.filterNot { it.file == game.file }
                 } else {
-                    states.remove(game.packageName)
-                    if (fileGone && !Games.isInstalled(this@MainActivity, game.packageName)) {
+                    states.remove(game.stateKey)
+                    val stillInstalled = game.action != Action.PlayIphone && game.action != Action.UnpackIphone &&
+                        Games.isInstalled(this@MainActivity, game.packageName)
+                    if (fileGone && !stillInstalled) {
                         games = games?.filterNot { it.packageName == game.packageName && it.file == game.file }
                     }
                 }
@@ -368,7 +406,8 @@ class MainActivity : ComponentActivity() {
         }
 
         removing?.let { game ->
-            RemoveDialog(game, installed = Games.isInstalled(this, game.packageName), onDismiss = { removing = null }) { uninstall, deleteFile ->
+            val installed = game.action != Action.PlayIphone && game.action != Action.UnpackIphone && Games.isInstalled(this, game.packageName)
+            RemoveDialog(game, installed = installed, onDismiss = { removing = null }) { uninstall, deleteFile ->
                 removing = null
                 remove(game, uninstall, deleteFile)
             }
@@ -383,9 +422,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // A long backup or restore stops if the phone sleeps and closes the app, so the screen stays on meanwhile.
-        LaunchedEffect(Backups.status != null || Backups.restoring) {
-            if (Backups.status != null || Backups.restoring) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // A long backup, restore or unpack stops if the phone sleeps and closes the app, so the screen stays on meanwhile.
+        LaunchedEffect(Backups.status != null || Backups.restoring || Conversions.unpacking) {
+            if (Backups.status != null || Backups.restoring || Conversions.unpacking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         if (backingUp) BackupSheet(games.orEmpty(), onDismiss = { backingUp = false }, onRestore = { backingUp = false; restoring = true })
@@ -425,7 +464,7 @@ class MainActivity : ComponentActivity() {
                     MoveAllButton(moved?.let { (done, total) -> "Moved $done/$total" } ?: "Move all (${outside.size})", counting = moved != null, enabled = !busy) { move(outside) }
                     Spacer(Modifier.width(8.dp))
                 }
-                BackupButton(enabled = setup == null && !Conversions.moving && !Backups.restoring) { backingUp = true }
+                BackupButton(enabled = setup == null && !Conversions.moving && !Conversions.unpacking && !Backups.restoring) { backingUp = true }
                 Spacer(Modifier.width(8.dp))
                 RefreshButton(enabled = !searching && setup == null, spinning = searching && setup == null, onClick = ::refresh)
             }
@@ -433,7 +472,7 @@ class MainActivity : ComponentActivity() {
             val spares = if (setup == null) originals.orEmpty() else emptyList()
             val onOriginals = showOriginals && spares.isNotEmpty()
             Text(
-                if (onOriginals) "Spare copies kept in ${Games.FOLDER}/Originals." else "Game APKs, XAPKs and data files on this phone.",
+                if (onOriginals) "Spare copies kept in ${Games.FOLDER}/Originals." else "Game APKs, XAPKs, IPAs and data files on this phone.",
                 color = Muted,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(start = 18.dp, bottom = 14.dp),
@@ -454,7 +493,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 games == null -> Message("Looking for games…")
-                games!!.isEmpty() -> Message("No games or game bundles on this phone. Download a game's APK, XAPK, APKM or APKS file, then tap ↻.")
+                games!!.isEmpty() -> Message("No games or game bundles on this phone. Download a game's APK, XAPK, APKM, APKS or IPA file, then tap ↻.")
                 else -> LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
@@ -462,7 +501,13 @@ class MainActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(games!!, key = { it.file?.path ?: it.packageName }) { game ->
-                        GameCard(game, states[game.packageName] ?: CardState.Ready, busy, onConvert = { if (game.action == Action.PlayIphone) IphoneGames.play(this@MainActivity, game) else convert(game) }, onReplace = { replacing = game }, onRemove = { removing = game }, onRename = { renaming = game }, onSettings = { setting = game }, onReset = { undo -> resetting = game to undo }, onMove = { move(listOf(game)) }, onToOriginals = { move(listOf(game), Games::moveToOriginals) }, onOpen = {
+                        GameCard(game, states[game.stateKey] ?: CardState.Ready, busy, onConvert = {
+                            when (game.action) {
+                                Action.PlayIphone -> IphoneGames.play(this@MainActivity, game)
+                                Action.UnpackIphone -> unpack(game)
+                                else -> convert(game)
+                            }
+                        }, onReplace = { replacing = game }, onRemove = { removing = game }, onRename = { renaming = game }, onSettings = { setting = game }, onReset = { undo -> resetting = game to undo }, onMove = { move(listOf(game)) }, onToOriginals = { move(listOf(game), Games::moveToOriginals) }, onOpen = {
                             packageManager.getLaunchIntentForPackage(game.packageName)?.let(::startActivity)
                         })
                     }
@@ -605,7 +650,7 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { why = false },
                 containerColor = CardColor,
-                title = { Text("${game.label} didn't install", color = Color(0xFFE8E8EE)) },
+                title = { Text(if (game.action == Action.UnpackIphone) "${game.label} didn't unpack" else "${game.label} didn't install", color = Color(0xFFE8E8EE)) },
                 text = { Text(state.reason, color = Muted, fontSize = 14.sp) },
                 confirmButton = { TextButton(onClick = { why = false }) { Text("OK", color = AccentText) } },
             )
@@ -642,7 +687,11 @@ class MainActivity : ComponentActivity() {
                     if (GameResets.canUndo(filesDir, game.file!!.nameWithoutExtension)) MenuItem("Undo reset") { close(); onReset(true) }
                     if (!IphoneApps.isInstalled(this@MainActivity, game)) MenuItem("Install app") { close(); installIphoneApp(game) }
                 } else if (game.file != null && !busy) when (state) {
-                    CardState.Ready -> MenuItem(if (game.action == Action.Install) "Install" else "Convert") { close(); onConvert() }
+                    CardState.Ready -> MenuItem(when (game.action) {
+                        Action.UnpackIphone -> "Unpack"
+                        Action.Install -> "Install"
+                        else -> "Convert"
+                    }) { close(); onConvert() }
                     CardState.Done -> if (game.action == Action.Convert) MenuItem("Convert again") { close(); onConvert() }
                     is CardState.Failed -> MenuItem("Try again") { close(); onConvert() }
                     CardState.OtherCopy -> MenuItem("Replace") { close(); onReplace() }
@@ -650,7 +699,8 @@ class MainActivity : ComponentActivity() {
                 }
                 // Only the card's file goes; it then shows under Originals.
                 if (game.file != null && !busy) MenuItem("Move to Originals") { close(); onToOriginals() }
-                val installed = Games.isInstalled(this@MainActivity, game.packageName)
+                val installed = game.action != Action.PlayIphone && game.action != Action.UnpackIphone &&
+                    Games.isInstalled(this@MainActivity, game.packageName)
                 if (game.action != Action.PlayIphone && installed) MenuItem("Reset progress…") { close(); onReset(false) }
                 if (game.action != Action.PlayIphone && (installed || game.file != null)) MenuItem(if (installed) "Remove" else "Delete file", ErrorText) { close(); onRemove() }
             }
@@ -738,7 +788,7 @@ class MainActivity : ComponentActivity() {
                 Text("${game.place} · move first", color = NoticeText, fontSize = 11.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
             } else if (state is CardState.Failed) {
-                Text("Didn't install · tap for why", color = ErrorText, fontSize = 11.sp, maxLines = 1,
+                Text(if (game.action == Action.UnpackIphone) "Didn't unpack · tap for why" else "Didn't install · tap for why", color = ErrorText, fontSize = 11.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
             } else if (state == CardState.OtherCopy) {
                 Text("Already installed · tap to replace", color = NoticeText, fontSize = 11.sp, maxLines = 1,
@@ -748,8 +798,14 @@ class MainActivity : ComponentActivity() {
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
             } else {
                 // Where the game file is until it is installed.
-                Text(if (game.action == Action.PlayIphone) "iPhone game" else if (state == CardState.Done) "Installed" else game.place, color = Muted, fontSize = 11.sp, maxLines = 1,
-                    modifier = Modifier.padding(top = 3.dp))
+                val subtext = when {
+                    game.action == Action.PlayIphone -> "iPhone game"
+                    game.action == Action.UnpackIphone -> if (game.place == "${Games.FOLDER}/iPhone" || game.place.endsWith("/${Games.FOLDER}/iPhone")) "iPhone game" else "${game.place} · iPhone game"
+                    state == CardState.Done -> "Installed"
+                    else -> game.place
+                }
+                Text(subtext, color = Muted, fontSize = 11.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
             }
             Spacer(Modifier.height(10.dp))
             // Every state uses the same 36dp slot, so cards keep their height while converting.
@@ -760,6 +816,7 @@ class MainActivity : ComponentActivity() {
                     CardState.Ready -> when (game.action) {
                         // Playing an iPhone game doesn't wait for a conversion.
                         Action.PlayIphone -> CardButton("Play", play = true, enabled = true, onClick = onConvert)
+                        Action.UnpackIphone -> CardButton("Unpack", play = false, enabled = !busy, onClick = onConvert)
                         Action.Install -> CardButton("Install", play = false, enabled = !busy, onClick = onConvert)
                         Action.Convert -> CardButton("Convert", play = false, enabled = !busy, onClick = onConvert)
                     }
