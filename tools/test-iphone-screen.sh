@@ -1,12 +1,18 @@
 #!/bin/bash
+# Checks the iPhone screen rules (IphoneScreen.kt in the Game Bridge app) on the PC.
+#
+# It compiles a small Kotlin check against IphoneScreen.kt and runs it: for made-up Info.plist settings it must
+# pick the right screen direction, the right Android orientation request, and say when a surface is the right
+# shape.
+#
+# Needs the Kotlin compiler jars from the Gradle cache (kotlinc isn't installed; see tools/kotlin-classpath.sh).
+# Main parts, in order: write the check, compile it with the screen rules, run it.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/iphone-screen-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
-JARS=$HOME/.gradle/caches/modules-2/files-2.1
-jar() { find "$JARS/$1" -name "$2-$3.jar" | head -1; }
-STDLIB=$(jar org.jetbrains.kotlin kotlin-stdlib 2.4.20)
-COMPILER=$(jar org.jetbrains.kotlin kotlin-compiler-embeddable 2.4.20):$(jar org.jetbrains.kotlin kotlin-daemon-embeddable 2.4.20):$STDLIB:$(jar org.jetbrains.kotlin kotlin-script-runtime 2.4.20):$(jar org.jetbrains.kotlin kotlin-build-tools-api 2.4.20):$(find "$JARS/org.jetbrains.kotlin/kotlin-reflect" -name 'kotlin-reflect-*.jar' ! -name '*sources*' | head -1):$(find "$JARS/org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm" -name '*.jar' ! -name '*sources*' | head -1):$(jar org.jetbrains annotations 23.0.0)
+# shellcheck source=/dev/null
+source "$ROOT/tools/kotlin-classpath.sh"
 
 cat > "$WORK/Check.kt" <<'EOF'
 import dev.braxten.gamebridge.IphoneScreen

@@ -1,6 +1,15 @@
-// Self-test for the bridge: each check exercises one part (loader,
-// calling convention, libc stand-ins, guest callbacks, setjmp, C++
-// exceptions, the pretend Java side). run_all() returns the failure count.
+// Self-test for the bridge: one 32-bit ARM library whose checks exercise each part of it.
+//
+// The parts are the loader, the calling convention, the libc stand-ins, guest callbacks, setjmp, C++ exceptions,
+// threads and atomics, the graphics and sound calls, NEON and the other instruction groups, and the pretend Java
+// side. run_all() returns the failure count.
+//
+// Built by tests/guest/build.sh as build/selftest.so, together with libsecond.so and libslowinit.so, which it
+// opens at run time. It is run on the PC or the phone with `arm32-bridge call selftest.so run_all` (see
+// docs/debugging.md); src/wraps.rs has two test entries that this file defines.
+//
+// Main parts, in order: the constants and shared state, the instruction-group tests (each a macro that builds
+// an ARM and a Thumb copy), the C library and thread checks, and run_all() at the end.
 #include <SLES/OpenSLES.h>
 #include <android/log.h>
 #include <jni.h>
@@ -254,8 +263,8 @@ static bool bridge_flag(const char *name) {
     int (*flag)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, name);
     return flag && flag();
 }
-static const int kRaceThreads = 4;
-static int kRaceAdds = 100000;
+static const int RACE_THREADS = 4;
+static int race_adds = 100000;
 static volatile int race_gate;
 static volatile unsigned race32;
 static volatile unsigned long long race64;
@@ -297,7 +306,7 @@ CP15_BARRIERS(thumb)
         kuser_cmpxchg64_fn cmpxchg64 = (kuser_cmpxchg64_fn)0xffff0f60;                                 \
         while (!race_gate) {                                                                           \
         }                                                                                              \
-        for (int i = 0; i < kRaceAdds; i++) {                                                          \
+        for (int i = 0; i < race_adds; i++) {                                                          \
             __atomic_fetch_add(&race32, 1, __ATOMIC_RELAXED);                                          \
             __atomic_fetch_add(&race64, 1, __ATOMIC_RELAXED);                                          \
             int old_value;                                                                             \
@@ -327,12 +336,12 @@ static bool shared_counters_exact(void) {
     race_kuser = 0;
     race_kuser64 = 0;
     race_locked = 0;
-    pthread_t threads[kRaceThreads];
-    for (int i = 0; i < kRaceThreads; i++)
+    pthread_t threads[RACE_THREADS];
+    for (int i = 0; i < RACE_THREADS; i++)
         if (pthread_create(&threads[i], nullptr, i % 2 ? race_adder_thumb : race_adder_arm, nullptr) != 0) return false;
     race_gate = 1;
-    for (int i = 0; i < kRaceThreads; i++) pthread_join(threads[i], nullptr);
-    const unsigned total = kRaceThreads * kRaceAdds;
+    for (int i = 0; i < RACE_THREADS; i++) pthread_join(threads[i], nullptr);
+    const unsigned total = RACE_THREADS * race_adds;
     __android_log_print(ANDROID_LOG_INFO, TAG, "counters: %u %llu kuser %d %lld mutex %d swp %d (want %u)", race32,
                         race64, race_kuser, race_kuser64, race_locked, race_swp, total);
     return race32 == total && race64 == total && race_kuser == (int)total && race_kuser64 == (long long)total &&
@@ -341,18 +350,18 @@ static bool shared_counters_exact(void) {
 
 // 8- and 16-bit atomics: a total that wraps could hide lost adds, so each round
 // stays below 256 and is checked exactly, with untouched bytes on both sides.
-static int kSmallRounds = 1000;
-static const int kSmallAdds = 60;
+static int small_rounds = 1000;
+static const int SMALL_ADDS = 60;
 static struct alignas(8) {
-    unsigned char canary_a, value8, canary_b, canary_c;
-    unsigned short value16, canary_d;
+    unsigned char canary_first, value8, canary_second, canary_third;
+    unsigned short value16, canary_fourth;
 } small;
 static volatile int small_round, small_done;
 #define SMALL_ADDER(mode)                                                                              \
     __attribute__((target(#mode), noinline)) static void *small_adder_##mode(void *) {                 \
-        for (int round = 1; round <= kSmallRounds; round++) {                                          \
+        for (int round = 1; round <= small_rounds; round++) {                                          \
             while (__atomic_load_n(&small_round, __ATOMIC_ACQUIRE) != round) sched_yield();            \
-            for (int i = 0; i < kSmallAdds; i++) {                                                     \
+            for (int i = 0; i < SMALL_ADDS; i++) {                                                     \
                 __atomic_fetch_add(&small.value8, 1, __ATOMIC_RELAXED);                                \
                 __atomic_fetch_add(&small.value16, 1, __ATOMIC_RELAXED);                               \
             }                                                                                          \
@@ -364,25 +373,25 @@ SMALL_ADDER(arm)
 SMALL_ADDER(thumb)
 static bool small_counters_exact(void) {
     small_round = small_done = 0;
-    pthread_t threads[kRaceThreads];
-    for (int i = 0; i < kRaceThreads; i++)
+    pthread_t threads[RACE_THREADS];
+    for (int i = 0; i < RACE_THREADS; i++)
         if (pthread_create(&threads[i], nullptr, i % 2 ? small_adder_thumb : small_adder_arm, nullptr) != 0) return false;
     int bad_rounds = 0;
-    for (int round = 1; round <= kSmallRounds; round++) {
-        small.canary_a = small.canary_b = small.canary_c = 0xA5;
-        small.canary_d = 0x5AA5;
+    for (int round = 1; round <= small_rounds; round++) {
+        small.canary_first = small.canary_second = small.canary_third = 0xA5;
+        small.canary_fourth = 0x5AA5;
         small.value8 = 0;
         small.value16 = 0;
         __atomic_store_n(&small_done, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&small_round, round, __ATOMIC_RELEASE);
-        while (__atomic_load_n(&small_done, __ATOMIC_ACQUIRE) != kRaceThreads) sched_yield();
-        bool ok = small.value8 == kRaceThreads * kSmallAdds && small.value16 == kRaceThreads * kSmallAdds &&
-                  small.canary_a == 0xA5 && small.canary_b == 0xA5 && small.canary_c == 0xA5 && small.canary_d == 0x5AA5;
+        while (__atomic_load_n(&small_done, __ATOMIC_ACQUIRE) != RACE_THREADS) sched_yield();
+        bool ok = small.value8 == RACE_THREADS * SMALL_ADDS && small.value16 == RACE_THREADS * SMALL_ADDS &&
+                  small.canary_first == 0xA5 && small.canary_second == 0xA5 && small.canary_third == 0xA5 && small.canary_fourth == 0x5AA5;
         if (!ok && bad_rounds++ < 3)
             __android_log_print(ANDROID_LOG_INFO, TAG, "small counters round %d: %d %d canaries %x %x %x %x", round,
-                                small.value8, small.value16, small.canary_a, small.canary_b, small.canary_c, small.canary_d);
+                                small.value8, small.value16, small.canary_first, small.canary_second, small.canary_third, small.canary_fourth);
     }
-    for (int i = 0; i < kRaceThreads; i++) pthread_join(threads[i], nullptr);
+    for (int i = 0; i < RACE_THREADS; i++) pthread_join(threads[i], nullptr);
     return bad_rounds == 0;
 }
 
@@ -433,7 +442,7 @@ static bool dlopen_waits_for_start_up(void) {
 }
 
 // Ping-pong between two threads; a lost wake-up shows up as a 5 s timeout.
-static const int kPingRounds = 20000;
+static const int PING_ROUNDS = 20000;
 static pthread_mutex_t ping_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ping_changed = PTHREAD_COND_INITIALIZER;
 static int ping_turn;
@@ -444,7 +453,7 @@ static void deadline_in(struct timespec *deadline, int seconds) {
     deadline->tv_sec += seconds;
 }
 static void *ping_partner(void *) {
-    for (int i = 0; i < kPingRounds && !ping_timeouts; i++) {
+    for (int i = 0; i < PING_ROUNDS && !ping_timeouts; i++) {
         pthread_mutex_lock(&ping_lock);
         while (ping_turn != 1 && !ping_timeouts) {
             struct timespec deadline;
@@ -455,7 +464,7 @@ static void *ping_partner(void *) {
         pthread_cond_signal(&ping_changed);
         pthread_mutex_unlock(&ping_lock);
     }
-    for (int i = 0; i < kPingRounds && !ping_timeouts; i++) {
+    for (int i = 0; i < PING_ROUNDS && !ping_timeouts; i++) {
         struct timespec deadline;
         deadline_in(&deadline, 5);
         if (sem_timedwait(&ping_a, &deadline) != 0) ping_timeouts++;
@@ -470,7 +479,7 @@ static bool ping_pong_without_lost_wakeups(void) {
     sem_init(&ping_b, 0, 0);
     pthread_t partner;
     if (pthread_create(&partner, nullptr, ping_partner, nullptr) != 0) return false;
-    for (int i = 0; i < kPingRounds && !ping_timeouts; i++) {
+    for (int i = 0; i < PING_ROUNDS && !ping_timeouts; i++) {
         pthread_mutex_lock(&ping_lock);
         while (ping_turn != 0 && !ping_timeouts) {
             struct timespec deadline;
@@ -481,7 +490,7 @@ static bool ping_pong_without_lost_wakeups(void) {
         pthread_cond_signal(&ping_changed);
         pthread_mutex_unlock(&ping_lock);
     }
-    for (int i = 0; i < kPingRounds && !ping_timeouts; i++) {
+    for (int i = 0; i < PING_ROUNDS && !ping_timeouts; i++) {
         sem_post(&ping_a);
         struct timespec deadline;
         deadline_in(&deadline, 5);
@@ -509,11 +518,11 @@ static void *race_once_caller(void *) {
 static bool once_from_four_threads(void) {
     race_gate = 0;
     race_once_runs = race_once_finished = race_once_early = 0;
-    pthread_t threads[kRaceThreads];
-    for (int i = 0; i < kRaceThreads; i++)
+    pthread_t threads[RACE_THREADS];
+    for (int i = 0; i < RACE_THREADS; i++)
         if (pthread_create(&threads[i], nullptr, race_once_caller, nullptr) != 0) return false;
     race_gate = 1;
-    for (int i = 0; i < kRaceThreads; i++) pthread_join(threads[i], nullptr);
+    for (int i = 0; i < RACE_THREADS; i++) pthread_join(threads[i], nullptr);
     return race_once_runs == 1 && !race_once_early;
 }
 
@@ -939,20 +948,20 @@ static int gl_state_follows_context(void) {
         __asm__ volatile("umaal %0, %1, %2, %3" : "+r"(lo), "+r"(hi) : "r"(n), "r"(m));                     \
         return (unsigned long long)hi << 32 | lo;                                                    \
     }                                                                                                \
-    __attribute__((target(#mode), noinline)) static int smmul_##mode(int n, int m) {                 \
-        int d;                                                                                       \
-        __asm__ volatile("smmul %0, %1, %2" : "=r"(d) : "r"(n), "r"(m));                              \
-        return d;                                                                                    \
+    __attribute__((target(#mode), noinline)) static int smmul_##mode(int left, int right) {                 \
+        int product;                                                                                       \
+        __asm__ volatile("smmul %0, %1, %2" : "=r"(product) : "r"(left), "r"(right));                              \
+        return product;                                                                                    \
     }                                                                                                \
-    __attribute__((target(#mode), noinline)) static int smmulr_##mode(int n, int m) {                \
-        int d;                                                                                       \
-        __asm__ volatile("smmulr %0, %1, %2" : "=r"(d) : "r"(n), "r"(m));                             \
-        return d;                                                                                    \
+    __attribute__((target(#mode), noinline)) static int smmulr_##mode(int left, int right) {                \
+        int product;                                                                                       \
+        __asm__ volatile("smmulr %0, %1, %2" : "=r"(product) : "r"(left), "r"(right));                             \
+        return product;                                                                                    \
     }                                                                                                \
-    __attribute__((target(#mode), noinline)) static int smmla_##mode(int n, int m, int a) {         \
-        int d;                                                                                       \
-        __asm__ volatile("smmla %0, %1, %2, %3" : "=r"(d) : "r"(n), "r"(m), "r"(a));                  \
-        return d;                                                                                    \
+    __attribute__((target(#mode), noinline)) static int smmla_##mode(int left, int right, int addend) {         \
+        int product;                                                                                       \
+        __asm__ volatile("smmla %0, %1, %2, %3" : "=r"(product) : "r"(left), "r"(right), "r"(addend));                  \
+        return product;                                                                                    \
     }                                                                                                \
     static bool multiplies_##mode(void) {                                                            \
         return umaal_##mode(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu) == 0xFFFFFFFFFFFFFFFFull && \
@@ -966,29 +975,29 @@ MULTIPLY_TESTS(thumb)
 
 // Halfword multiplies; SMLA sets the sticky Q flag when the sum overflows.
 #define HALFWORD_TESTS(mode)                                                                         \
-    __attribute__((target(#mode), noinline)) static unsigned smlatb_##mode(int n, int m, int a, int *result) { \
+    __attribute__((target(#mode), noinline)) static unsigned smlatb_##mode(int left, int right, int addend, int *result) { \
         unsigned flags;                                                                              \
-        int d;                                                                                       \
+        int product;                                                                                       \
         __asm__ volatile("msr APSR_nzcvq, %[zero]\n"                                                \
-                         "smlatb %[d], %[n], %[m], %[a]\n"                                           \
+                         "smlatb %[product], %[left], %[right], %[addend]\n"                                           \
                          "mrs %[f], APSR\n"                                                          \
-                         : [d] "=&r"(d), [f] "=&r"(flags)                                            \
-                         : [n] "r"(n), [m] "r"(m), [a] "r"(a), [zero] "r"(0)                         \
+                         : [product] "=&r"(product), [f] "=&r"(flags)                                            \
+                         : [left] "r"(left), [right] "r"(right), [addend] "r"(addend), [zero] "r"(0)                         \
                          : "cc");                                                                    \
-        *result = d;                                                                                 \
+        *result = product;                                                                                 \
         return (flags >> 27) & 1;                                                                    \
     }                                                                                                \
-    __attribute__((target(#mode), noinline)) static int smulbt_##mode(int n, int m) {               \
-        int d;                                                                                       \
-        __asm__ volatile("smulbt %0, %1, %2" : "=r"(d) : "r"(n), "r"(m));                             \
-        return d;                                                                                    \
+    __attribute__((target(#mode), noinline)) static int smulbt_##mode(int left, int right) {               \
+        int product;                                                                                       \
+        __asm__ volatile("smulbt %0, %1, %2" : "=r"(product) : "r"(left), "r"(right));                             \
+        return product;                                                                                    \
     }                                                                                                \
-    __attribute__((target(#mode), noinline)) static unsigned pack_##mode(unsigned n, unsigned m, unsigned *top) { \
+    __attribute__((target(#mode), noinline)) static unsigned pack_##mode(unsigned left, unsigned right, unsigned *top) { \
         unsigned bottom_top, top_bottom;                                                             \
         __asm__ volatile("pkhbt %0, %2, %3, lsl #16\n"                                              \
                          "pkhtb %1, %2, %3, asr #16\n"                                              \
                          : "=&r"(bottom_top), "=&r"(top_bottom)                                      \
-                         : "r"(n), "r"(m));                                                          \
+                         : "r"(left), "r"(right));                                                          \
         *top = top_bottom;                                                                           \
         return bottom_top;                                                                           \
     }                                                                                                \
@@ -1050,23 +1059,23 @@ static bool saturate_cases(const SaturateCase *cases, int count, const char *mod
                                  0x7FFFFFFF, (int)0x80000000, (int)0x80000001};
     static const unsigned flag_inputs[] = {0, 0x50000000u, 0xA8000000u}; // none; Z V; N C Q
     const int fixed = sizeof inputs / sizeof *inputs;
-    for (int c = 0; c < count; c++) {
-        const SaturateCase &s = cases[c];
+    for (int case_index = 0; case_index < count; case_index++) {
+        const SaturateCase &s = cases[case_index];
         // Just inside and outside the range (each half's range for the pair forms).
         long long low = s.is_signed ? -(1LL << (s.bits - 1)) : 0;
         long long high = s.is_signed ? (1LL << (s.bits - 1)) - 1 : (1LL << s.bits) - 1;
         long long edges[] = {low - 1, low, low + 1, high - 1, high, high + 1};
         int values[fixed + 36];
-        int n = 0;
-        for (int x : inputs) values[n++] = x;
+        int value_count = 0;
+        for (int x : inputs) values[value_count++] = x;
         for (long long top : edges) {
             if (!s.pairs) {
-                values[n++] = (int)top;
+                values[value_count++] = (int)top;
                 continue;
             }
-            for (long long bottom : edges) values[n++] = (int)(((unsigned)top << 16) | ((unsigned)bottom & 0xFFFF));
+            for (long long bottom : edges) values[value_count++] = (int)(((unsigned)top << 16) | ((unsigned)bottom & 0xFFFF));
         }
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < value_count; i++)
             for (unsigned flags_in : flag_inputs)
                 if (!saturate_case_ok(s, values[i], flags_in, mode)) return false;
     }
@@ -1075,12 +1084,12 @@ static bool saturate_cases(const SaturateCase *cases, int count, const char *mod
 #define SATURATE_FN(mode, name, text)                                                                \
     __attribute__((target(#mode), noinline)) static unsigned name##_##mode(int x, unsigned flags_in, int *result) { \
         unsigned flags;                                                                              \
-        int d;                                                                                       \
+        int result_value;                                                                                       \
         __asm__ volatile("msr APSR_nzcvq, %[in]\n" text "\nmrs %[f], APSR\n"                        \
-                         : [d] "=&r"(d), [f] "=&r"(flags)                                            \
+                         : [result_value] "=&r"(result_value), [f] "=&r"(flags)                                            \
                          : [x] "r"(x), [in] "r"(flags_in)                                            \
                          : "cc");                                                                    \
-        *result = d;                                                                                 \
+        *result = result_value;                                                                                 \
         return flags;                                                                                \
     }
 #define SATURATE_WIDTHS_1_15(X, mode)                                                                \
@@ -1089,10 +1098,10 @@ static bool saturate_cases(const SaturateCase *cases, int count, const char *mod
 #define SATURATE_WIDTHS_16_31(X, mode)                                                               \
     X(mode, 16) X(mode, 17) X(mode, 18) X(mode, 19) X(mode, 20) X(mode, 21) X(mode, 22) X(mode, 23)  \
     X(mode, 24) X(mode, 25) X(mode, 26) X(mode, 27) X(mode, 28) X(mode, 29) X(mode, 30) X(mode, 31)
-#define USAT_FN(mode, w) SATURATE_FN(mode, usat##w, "usat %[d], #" #w ", %[x]")
-#define SSAT_FN(mode, w) SATURATE_FN(mode, ssat##w, "ssat %[d], #" #w ", %[x]")
-#define USAT16_FN(mode, w) SATURATE_FN(mode, usat16_##w, "usat16 %[d], #" #w ", %[x]")
-#define SSAT16_FN(mode, w) SATURATE_FN(mode, ssat16_##w, "ssat16 %[d], #" #w ", %[x]")
+#define USAT_FN(mode, w) SATURATE_FN(mode, usat##w, "usat %[result_value], #" #w ", %[x]")
+#define SSAT_FN(mode, w) SATURATE_FN(mode, ssat##w, "ssat %[result_value], #" #w ", %[x]")
+#define USAT16_FN(mode, w) SATURATE_FN(mode, usat16_##w, "usat16 %[result_value], #" #w ", %[x]")
+#define SSAT16_FN(mode, w) SATURATE_FN(mode, ssat16_##w, "ssat16 %[result_value], #" #w ", %[x]")
 #define USAT_CASE(mode, w) {usat##w##_##mode, w, false, false, false, 0, "usat #" #w},
 #define SSAT_CASE(mode, w) {ssat##w##_##mode, w, true, false, false, 0, "ssat #" #w},
 #define USAT16_CASE(mode, w) {usat16_##w##_##mode, w, false, true, false, 0, "usat16 #" #w},
@@ -1101,31 +1110,31 @@ static bool saturate_cases(const SaturateCase *cases, int count, const char *mod
 // A conditional USAT/SSAT (ARM condition, Thumb IT block) runs only when its condition holds.
 __attribute__((target("arm"), noinline)) static unsigned saturate_conditional_arm(int x, unsigned flags_in, int *ne, int *eq) {
     unsigned flags;
-    int d = -7, e = -7;
+    int ne_result = -7, eq_result = -7;
     __asm__ volatile("msr APSR_nzcvq, %[in]\n"
-                     "usatne %[d], #8, %[x]\n"
-                     "ssateq %[e], #8, %[x], asr #1\n"
+                     "usatne %[ne_result], #8, %[x]\n"
+                     "ssateq %[eq_result], #8, %[x], asr #1\n"
                      "mrs %[f], APSR\n"
-                     : [d] "+&r"(d), [e] "+&r"(e), [f] "=&r"(flags)
+                     : [ne_result] "+&r"(ne_result), [eq_result] "+&r"(eq_result), [f] "=&r"(flags)
                      : [x] "r"(x), [in] "r"(flags_in)
                      : "cc");
-    *ne = d;
-    *eq = e;
+    *ne = ne_result;
+    *eq = eq_result;
     return flags;
 }
 __attribute__((target("thumb"), noinline)) static unsigned saturate_conditional_thumb(int x, unsigned flags_in, int *ne, int *eq) {
     unsigned flags;
-    int d = -7, e = -7;
+    int ne_result = -7, eq_result = -7;
     __asm__ volatile("msr APSR_nzcvq, %[in]\n"
                      "ite ne\n"
-                     "usatne %[d], #8, %[x]\n"
-                     "ssateq %[e], #8, %[x], asr #1\n"
+                     "usatne %[ne_result], #8, %[x]\n"
+                     "ssateq %[eq_result], #8, %[x], asr #1\n"
                      "mrs %[f], APSR\n"
-                     : [d] "+&r"(d), [e] "+&r"(e), [f] "=&r"(flags)
+                     : [ne_result] "+&r"(ne_result), [eq_result] "+&r"(eq_result), [f] "=&r"(flags)
                      : [x] "r"(x), [in] "r"(flags_in)
                      : "cc");
-    *ne = d;
-    *eq = e;
+    *ne = ne_result;
+    *eq = eq_result;
     return flags;
 }
 static bool saturate_conditionals(unsigned (*fn)(int, unsigned, int *, int *)) {
@@ -1140,8 +1149,8 @@ static bool saturate_conditionals(unsigned (*fn)(int, unsigned, int *, int *)) {
 }
 
 // ASR #32 exists only in ARM code (Thumb's ASR #0 is the halfword form).
-SATURATE_FN(arm, usat_asr32, "usat %[d], #8, %[x], asr #32")
-SATURATE_FN(arm, ssat_asr32, "ssat %[d], #2, %[x], asr #32")
+SATURATE_FN(arm, usat_asr32, "usat %[result_value], #8, %[x], asr #32")
+SATURATE_FN(arm, ssat_asr32, "ssat %[result_value], #2, %[x], asr #32")
 static bool saturates_asr32_arm(void) {
     static const SaturateCase cases[] = {{usat_asr32_arm, 8, false, false, true, 32, "usat #8, asr #32"},
                                          {ssat_asr32_arm, 2, true, false, true, 32, "ssat #2, asr #32"}};
@@ -1153,15 +1162,15 @@ static bool saturates_asr32_arm(void) {
     SATURATE_WIDTHS_1_15(SSAT_FN, mode) SATURATE_WIDTHS_16_31(SSAT_FN, mode) SSAT_FN(mode, 32)       \
     USAT16_FN(mode, 0) SATURATE_WIDTHS_1_15(USAT16_FN, mode)                                         \
     SATURATE_WIDTHS_1_15(SSAT16_FN, mode) SSAT16_FN(mode, 16)                                        \
-    SATURATE_FN(mode, usat_lsl1, "usat %[d], #8, %[x], lsl #1")                                     \
-    SATURATE_FN(mode, usat_lsl16, "usat %[d], #0, %[x], lsl #16")                                   \
-    SATURATE_FN(mode, usat_lsl31, "usat %[d], #31, %[x], lsl #31")                                  \
-    SATURATE_FN(mode, usat_asr1, "usat %[d], #8, %[x], asr #1")                                     \
-    SATURATE_FN(mode, usat_asr31, "usat %[d], #4, %[x], asr #31")                                   \
-    SATURATE_FN(mode, ssat_lsl4, "ssat %[d], #16, %[x], lsl #4")                                    \
-    SATURATE_FN(mode, ssat_lsl31, "ssat %[d], #32, %[x], lsl #31")                                  \
-    SATURATE_FN(mode, ssat_asr8, "ssat %[d], #8, %[x], asr #8")                                     \
-    SATURATE_FN(mode, ssat_asr31, "ssat %[d], #1, %[x], asr #31")                                   \
+    SATURATE_FN(mode, usat_lsl1, "usat %[result_value], #8, %[x], lsl #1")                                     \
+    SATURATE_FN(mode, usat_lsl16, "usat %[result_value], #0, %[x], lsl #16")                                   \
+    SATURATE_FN(mode, usat_lsl31, "usat %[result_value], #31, %[x], lsl #31")                                  \
+    SATURATE_FN(mode, usat_asr1, "usat %[result_value], #8, %[x], asr #1")                                     \
+    SATURATE_FN(mode, usat_asr31, "usat %[result_value], #4, %[x], asr #31")                                   \
+    SATURATE_FN(mode, ssat_lsl4, "ssat %[result_value], #16, %[x], lsl #4")                                    \
+    SATURATE_FN(mode, ssat_lsl31, "ssat %[result_value], #32, %[x], lsl #31")                                  \
+    SATURATE_FN(mode, ssat_asr8, "ssat %[result_value], #8, %[x], asr #8")                                     \
+    SATURATE_FN(mode, ssat_asr31, "ssat %[result_value], #1, %[x], asr #31")                                   \
     /* Rd = Rn: usat r, #5, r then ssat r, #8, r, lsl #1 */                                          \
     __attribute__((target(#mode), noinline)) static int saturate_in_place_##mode(int x) {           \
         __asm__ volatile("usat %0, #5, %0\n"                                                        \
@@ -1201,10 +1210,10 @@ static void neon_permute_expected(unsigned char *want) {
     for (int i = 0; i < 16; i++) *w++ = (unsigned char)(4 + i);                       // vext.32 #1
     static const int rev[4] = {1, 0, 3, 2};                                              // vrev64.32
     for (int word = 0; word < 4; word++)
-        for (int b = 0; b < 4; b++) *w++ = (unsigned char)(rev[word] * 4 + b);
+        for (int byte_index = 0; byte_index < 4; byte_index++) *w++ = (unsigned char)(rev[word] * 4 + byte_index);
     static const int trn[8] = {0, 4, 2, 6, 1, 5, 3, 7};                                  // vtrn.32
     for (int word = 0; word < 8; word++)
-        for (int b = 0; b < 4; b++) *w++ = (unsigned char)(trn[word] * 4 + b);
+        for (int byte_index = 0; byte_index < 4; byte_index++) *w++ = (unsigned char)(trn[word] * 4 + byte_index);
     for (int half = 0; half < 8; half++) {                                               // vzip.16
         int from = (half % 2 == 0 ? 0 : 16) + (half / 2) * 2;
         w[half * 2] = (unsigned char)from;
@@ -1476,15 +1485,15 @@ NEON_D64_TESTS(thumb)
                          : "d16", "d18", "d19", "d20", "d21", "d22", "d23", "memory");               \
     }                                                                                                \
     static bool fixed_ok_##mode(void) {                                                              \
-        static const float f[4] = {2.75f, -1.5f, 3e9f, 0.25f};                                       \
+        static const float float_values[4] = {2.75f, -1.5f, 3e9f, 0.25f};                                       \
         static const double dbl[1] = {-2.5};                                                         \
         unsigned got[11];                                                                            \
-        vfp_fixed_##mode(f, dbl, 0x00030000, 0xFFFF8000, got);                                       \
+        vfp_fixed_##mode(float_values, dbl, 0x00030000, 0xFFFF8000, got);                                       \
         static const unsigned want[11] = {180224, (unsigned)-3, 0xFFFFFFFF, 0x40400000, 0xC3000000,    \
                                           0x43000000, 0xFFFFFFD8, 0xFFFFFFFF, 0, 0x40080000, 0x40000000}; \
-        for (int k = 0; k < 11; k++)                                                                 \
-            if (got[k] != want[k]) {                                                                 \
-                __android_log_print(ANDROID_LOG_INFO, TAG, #mode " vcvt fixed %d: %x want %x", k, got[k], want[k]); \
+        for (int lane = 0; lane < 11; lane++)                                                                 \
+            if (got[lane] != want[lane]) {                                                                 \
+                __android_log_print(ANDROID_LOG_INFO, TAG, #mode " vcvt fixed %d: %x want %x", lane, got[lane], want[lane]); \
                 return false;                                                                        \
             }                                                                                        \
         static const unsigned char in[8] = {0x81, 0x02, 0xFF, 0x40, 0x7F, 0x80, 0x01, 0xC3};        \
@@ -1496,23 +1505,23 @@ NEON_D64_TESTS(thumb)
         memcpy(h8, wide, 16);                                                                        \
         memcpy(w16, wide + 16, 16);                                                                  \
         memcpy(d32, wide + 32, 16);                                                                  \
-        for (int k = 0; k < 8; k++)                                                                  \
-            if (h8[k] != (unsigned short)(in[k] << 8)) {                                             \
-                __android_log_print(ANDROID_LOG_INFO, TAG, #mode " vshll.i8 lane %d: %x", k, h8[k]);  \
+        for (int lane = 0; lane < 8; lane++)                                                                  \
+            if (h8[lane] != (unsigned short)(in[lane] << 8)) {                                             \
+                __android_log_print(ANDROID_LOG_INFO, TAG, #mode " vshll.i8 lane %d: %x", lane, h8[lane]);  \
                 return false;                                                                        \
             }                                                                                        \
-        for (int k = 0; k < 4; k++) {                                                                \
-            unsigned short half = (unsigned short)(in[2 * k] | in[2 * k + 1] << 8);                  \
-            if (w16[k] != (unsigned)half << 16) {                                                    \
-                __android_log_print(ANDROID_LOG_INFO, TAG, #mode " vshll.i16 lane %d: %x", k, w16[k]); \
+        for (int lane = 0; lane < 4; lane++) {                                                                \
+            unsigned short half = (unsigned short)(in[2 * lane] | in[2 * lane + 1] << 8);                  \
+            if (w16[lane] != (unsigned)half << 16) {                                                    \
+                __android_log_print(ANDROID_LOG_INFO, TAG, #mode " vshll.i16 lane %d: %x", lane, w16[lane]); \
                 return false;                                                                        \
             }                                                                                        \
         }                                                                                            \
-        for (int k = 0; k < 2; k++) {                                                                \
+        for (int lane = 0; lane < 2; lane++) {                                                                \
             unsigned word;                                                                           \
-            memcpy(&word, in + 4 * k, 4);                                                            \
-            if (d32[k] != (unsigned long long)word << 32) {                                          \
-                __android_log_print(ANDROID_LOG_INFO, TAG, #mode " vshll.i32 lane %d: %llx", k, d32[k]); \
+            memcpy(&word, in + 4 * lane, 4);                                                            \
+            if (d32[lane] != (unsigned long long)word << 32) {                                          \
+                __android_log_print(ANDROID_LOG_INFO, TAG, #mode " vshll.i32 lane %d: %llx", lane, d32[lane]); \
                 return false;                                                                        \
             }                                                                                        \
         }                                                                                            \
@@ -1670,13 +1679,13 @@ static bool apsr_ok(void) {
     }
 AB_TESTS(arm)
 AB_TESTS(thumb)
-static int sat32(long long v) { return v > 0x7FFFFFFFll ? 0x7FFFFFFF : v < -0x80000000ll ? (int)0x80000000 : (int)v; }
-static short sat16(int v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (short)v; }
+static int sat32(long long value) { return value > 0x7FFFFFFFll ? 0x7FFFFFFF : value < -0x80000000ll ? (int)0x80000000 : (int)value; }
+static short sat16(int value) { return value > 32767 ? 32767 : value < -32768 ? -32768 : (short)value; }
 static bool angry_birds_extras(void) {
     static const unsigned in[4] = {0x9ABCDEF1, 0x8000F00D, 0xFFFFFFFF, 0x80008000};
     static const unsigned char idx[8] = {0, 7, 8, 15, 23, 24, 31, 200};
     unsigned char tab[32];
-    for (int k = 0; k < 32; k++) tab[k] = (unsigned char)(0x40 + k);
+    for (int lane = 0; lane < 32; lane++) tab[lane] = (unsigned char)(0x40 + lane);
     unsigned long long w[9];
     w[0] = (unsigned long long)in[2] * in[1];
     w[1] = (unsigned long long)in[3] * in[1];
@@ -1687,30 +1696,30 @@ static bool angry_birds_extras(void) {
     short h[4] = {(short)in[2], (short)(in[2] >> 16), (short)in[3], (short)(in[3] >> 16)};
     short top = (short)(in[1] >> 16), low = (short)in[1];
     unsigned q[4];
-    for (int k = 0; k < 4; k++) q[k] = (unsigned)sat32(2ll * h[k] * top);
+    for (int lane = 0; lane < 4; lane++) q[lane] = (unsigned)sat32(2ll * h[lane] * top);
     memcpy(&w[6], q, 16);
     unsigned short m[4];
-    for (int k = 0; k < 4; k++) m[k] = (unsigned short)sat16((int)((2ll * h[k] * low) >> 16));
+    for (int lane = 0; lane < 4; lane++) m[lane] = (unsigned short)sat16((int)((2ll * h[lane] * low) >> 16));
     memcpy(&w[8], m, 8);
     bool ok = true;
     for (int arm = 0; arm < 2; arm++) {
         unsigned long long got[9];
         if (arm) neon_long_scalar_arm(in, got); else neon_long_scalar_thumb(in, got);
-        for (int k = 0; k < 9; k++)
-            if (got[k] != w[k]) {
-                __android_log_print(ANDROID_LOG_INFO, TAG, "long by scalar (%s) %d: %llx want %llx", arm ? "arm" : "thumb", k, got[k], w[k]);
+        for (int lane = 0; lane < 9; lane++)
+            if (got[lane] != w[lane]) {
+                __android_log_print(ANDROID_LOG_INFO, TAG, "long by scalar (%s) %d: %llx want %llx", arm ? "arm" : "thumb", lane, got[lane], w[lane]);
                 ok = false;
             }
         unsigned char t[48];
         if (arm) neon_table_arm(tab, idx, t); else neon_table_thumb(tab, idx, t);
         // (first table register, count, extend) for d6, d7, d16, d17, d18, d19.
         static const int forms[6][3] = {{0, 1, 0}, {0, 2, 0}, {1, 3, 0}, {0, 4, 0}, {1, 1, 1}, {1, 3, 1}};
-        for (int f = 0; f < 6; f++)
-            for (int k = 0; k < 8; k++) {
-                int first = forms[f][0], count = forms[f][1];
-                unsigned char want = idx[k] < 8 * count ? tab[8 * first + idx[k]] : forms[f][2] ? 0xAA : 0;
-                if (t[8 * f + k] != want) {
-                    __android_log_print(ANDROID_LOG_INFO, TAG, "vtbl (%s) form %d byte %d: %x want %x", arm ? "arm" : "thumb", f, k, t[8 * f + k], want);
+        for (int form = 0; form < 6; form++)
+            for (int lane = 0; lane < 8; lane++) {
+                int first = forms[form][0], count = forms[form][1];
+                unsigned char want = idx[lane] < 8 * count ? tab[8 * first + idx[lane]] : forms[form][2] ? 0xAA : 0;
+                if (t[8 * form + lane] != want) {
+                    __android_log_print(ANDROID_LOG_INFO, TAG, "vtbl (%s) form %d byte %d: %x want %x", arm ? "arm" : "thumb", form, lane, t[8 * form + lane], want);
                     ok = false;
                 }
             }
@@ -1730,23 +1739,23 @@ static bool card_wars_extras(void) {
         unsigned r[16];
         if (arm) neon_int_scalar_arm(in, r); else neon_int_scalar_thumb(in, r);
         // q0 = in[0..3], q1 = in[4..7]; d3[1] = 1000, d0[0] = 3, d3[0] = 13.
-        for (int k = 0; k < 4; k++) scalar &= r[k] == in[k] * 1000u;
-        for (int k = 0; k < 4; k++) scalar &= r[4 + k] == in[k] + in[4 + k] * 3u;
-        for (int k = 0; k < 2; k++) scalar &= r[8 + k] == in[2 + k] - in[4 + k] * 13u;
+        for (int lane = 0; lane < 4; lane++) scalar &= r[lane] == in[lane] * 1000u;
+        for (int lane = 0; lane < 4; lane++) scalar &= r[4 + lane] == in[lane] + in[4 + lane] * 3u;
+        for (int lane = 0; lane < 2; lane++) scalar &= r[8 + lane] == in[2 + lane] - in[4 + lane] * 13u;
         // d6 and d7 are zero: the 16-bit forms add / give nothing.
         scalar &= r[10] == in[0] && r[11] == in[1] && r[12] == 0 && r[13] == 0 && r[14] == 0 && r[15] == 0;
         if (!scalar) __android_log_print(ANDROID_LOG_INFO, TAG, "integer by scalar (%s): %x %x %x %x %x", arm ? "arm" : "thumb", r[0], r[4], r[8], r[10], r[12]);
     }
     unsigned frame[16], out[13];
-    for (int k = 0; k < 16; k++) frame[k] = 0x100 * (k + 1);
+    for (int lane = 0; lane < 16; lane++) frame[lane] = 0x100 * (lane + 1);
     ldm_every_register(frame, out);
     bool every = out[0] == 0x100 && out[12] == 0xF00;
-    for (int k = 2; k <= 12; k++) every &= out[k - 1] == 0x100u * (k + 1);
+    for (int lane = 2; lane <= 12; lane++) every &= out[lane - 1] == 0x100u * (lane + 1);
     unsigned saved[10], rest[8];
-    for (int k = 0; k < 8; k++) saved[k] = 0x40 + k;
+    for (int lane = 0; lane < 8; lane++) saved[lane] = 0x40 + lane;
     ldm_sp_and_pc(saved, rest);
     bool sp_pc = true;
-    for (int k = 0; k < 8; k++) sp_pc &= rest[k] == 0x40u + k;
+    for (int lane = 0; lane < 8; lane++) sp_pc &= rest[lane] == 0x40u + lane;
     if (!(taken && skipped && scalar && every && sp_pc))
         __android_log_print(ANDROID_LOG_INFO, TAG, "card wars extras: it-exclusive %d/%d scalar %d ldm-all %d ldm-sp %d", taken, skipped, scalar, every, sp_pc);
     return taken && skipped && scalar && every && sp_pc;
@@ -2526,7 +2535,7 @@ static bool library_code_made_writable() {
     mprotect(page, 8192, PROT_READ | PROT_EXEC);
     return ok;
 }
-static double take_mixed(int a, double b, int c, long long d, float e) { return a + b + c + (double)d + e; }
+static double take_mixed(int first_int, double double_value, int second_int, long long long_value, float float_value) { return first_int + double_value + second_int + (double)long_value + float_value; }
 
 // Old bionic names that today's headers no longer declare.
 extern "C" unsigned int __page_size;
@@ -2557,14 +2566,14 @@ static int print_through_vprintf(const char *format, ...) {
 
 // The bridge wraps these two (src/wraps.rs, its test entries): a caller gets
 // 10 times what the function itself returns, in ARM and in Thumb code.
-extern "C" __attribute__((noinline, target("arm"))) int bridge_wrap_test_arm(int a, int b) {
-    volatile int sum = a;
-    for (int i = 0; i < b; i++) sum = sum + 1;
+extern "C" __attribute__((noinline, target("arm"))) int bridge_wrap_test_arm(int start, int steps) {
+    volatile int sum = start;
+    for (int i = 0; i < steps; i++) sum = sum + 1;
     return sum;
 }
-extern "C" __attribute__((noinline, target("thumb"))) int bridge_wrap_test_thumb(int a, int b) {
-    volatile int sum = a;
-    for (int i = 0; i < b; i++) sum = sum + 1;
+extern "C" __attribute__((noinline, target("thumb"))) int bridge_wrap_test_thumb(int start, int steps) {
+    volatile int sum = start;
+    for (int i = 0; i < steps; i++) sum = sum + 1;
     return sum;
 }
 
@@ -2601,14 +2610,14 @@ extern "C" int run_all() {
         float x = 0, y = 0;
         int r[4] = {0};
         long long big = 0;
-        double d = 0;
+        double parsed_double = 0;
         char word[16] = "", rest[16] = "";
         unsigned char small = 0;
         int got = sscanf("12.5,-3.25", "%f,%f", &x, &y);
         got += sscanf("{1, 2, 30, 400}", "{%d,%d,%d,%d}", &r[0], &r[1], &r[2], &r[3]);
-        got += sscanf("big=12345678901 0x1f 2.5e3 hello [a-b]", "big=%lld %hhx %lf %s %[^]]", &big, &small, &d, word, rest);
+        got += sscanf("big=12345678901 0x1f 2.5e3 hello [a-b]", "big=%lld %hhx %lf %s %[^]]", &big, &small, &parsed_double, word, rest);
         check(got == 11 && x == 12.5f && y == -3.25f && r[0] == 1 && r[3] == 400 && big == 12345678901LL &&
-                  small == 0x1f && d == 2500.0 && strcmp(word, "hello") == 0 && strcmp(rest, "[a-b") == 0 &&
+                  small == 0x1f && parsed_double == 2500.0 && strcmp(word, "hello") == 0 && strcmp(rest, "[a-b") == 0 &&
                   sscanf("", "%d", &r[0]) == EOF && sscanf("abc", "%d", &r[0]) == 0,
               "sscanf with 32-bit sizes");
     }
@@ -2896,8 +2905,8 @@ extern "C" int run_all() {
         if (bridge_flag("arm32_bridge_uses_translator")) {
             // every block runs twice, or every atomic runs in Unicorn: fewer rounds
             if (bridge_flag("arm32_bridge_is_checking") || bridge_flag("arm32_bridge_forces_fallbacks")) {
-                kRaceAdds = 2000;
-                kSmallRounds = 50;
+                race_adds = 2000;
+                small_rounds = 50;
             }
             check(shared_counters_exact(), "four threads on shared counters: atomics (32/64-bit), kuser cmpxchg, mutex, SWP lock, CP15 barriers");
             check(small_counters_exact(), "four threads on 8- and 16-bit atomics, exact per round, neighbours untouched");

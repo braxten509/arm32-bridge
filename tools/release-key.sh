@@ -1,16 +1,18 @@
 #!/bin/bash
-# Makes Game Bridge's release signing key, once. The password is random, goes
-# straight into KDE Wallet (wallet kdewallet, folder GameBridge, entry
-# release-key) and is never printed; the key itself goes to
-# ~/dev/game-bridge-key/gamebridge-release.p12, outside the public repo.
-# tools/build-app.sh --public reads both. Losing the key means people must
-# uninstall Game Bridge to update it, so the key folder and the wallet are in
-# the daily Kopia backup.
+# Makes Game Bridge's release signing key, once.
+#
+# The password is random, goes straight into KDE Wallet (wallet kdewallet, folder GameBridge, entry
+# release-key) and is never printed. The key itself goes to ~/dev/game-bridge-key/gamebridge-release.p12,
+# outside the public repo.
+#
+# tools/build-app.sh --public reads both. Losing the key means people must uninstall Game Bridge to update it,
+# so the key folder and the wallet are in the daily Kopia backup. It uses qdbus6, kwallet-query and keytool.
+# Main parts, in order: refuse if a key exists, store a new password in the wallet, make the key.
 #
 # usage: tools/release-key.sh
 set -euo pipefail
-KEY_DIR=$HOME/dev/game-bridge-key
-KEYSTORE=$KEY_DIR/gamebridge-release.p12
+KEY_FOLDER=$HOME/dev/game-bridge-key
+KEYSTORE=$KEY_FOLDER/gamebridge-release.p12
 WALLET=kdewallet FOLDER=GameBridge ENTRY=release-key
 
 if [ -e "$KEYSTORE" ]; then
@@ -34,8 +36,8 @@ printf %s "$password" | kwallet-query -f "$FOLDER" -w "$ENTRY" "$WALLET"
 # Read back: only build with a password the wallet really holds.
 [ "$(kwallet-query -f "$FOLDER" -r "$ENTRY" "$WALLET")" = "$password" ] || { echo "KDE Wallet didn't keep the password." >&2; exit 1; }
 
-mkdir -p "$KEY_DIR"
-chmod 700 "$KEY_DIR"
+mkdir -p "$KEY_FOLDER"
+chmod 700 "$KEY_FOLDER"
 export GAMEBRIDGE_KEY_PASSWORD=$password
 keytool -genkeypair -keystore "$KEYSTORE" -storetype PKCS12 -alias gamebridge \
     -keyalg RSA -keysize 4096 -validity 10000 \

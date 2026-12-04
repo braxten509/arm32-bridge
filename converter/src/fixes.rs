@@ -1,6 +1,7 @@
-//! Known game fixes: changes for particular games that the bridge can't make
-//! for every game. Each one is tied to one exact 32-bit library by its SHA-256,
-//! so another version of the game (with its code elsewhere) is never touched.
+//! Known game fixes: changes for particular games that the bridge can't make for every game.
+//!
+//! Each one is tied to one exact 32-bit library by its SHA-256, so another version of the game (with its code
+//! elsewhere) is never touched.
 //!
 //! - `patches`: (virtual address, original bytes, new bytes) in that library.
 //!   The original bytes are checked before anything changes.
@@ -9,6 +10,9 @@
 //!   the same setting made on the phone (`adb shell setprop`) wins.
 //!
 //! To add a game: find its fix, get the library's `sha256sum`, add an entry.
+//!
+//! The converter's `convert.rs` and `rewrite.rs` call `apply()` on the game's libraries. Main parts, in order:
+//! the `Fix` table, `apply()`, then the private patch and ELF address helpers.
 
 use sha2::{Digest, Sha256};
 
@@ -49,19 +53,28 @@ pub struct Applied {
 pub fn apply(libraries: &mut [(String, Vec<u8>)]) -> Applied {
     let mut applied = Applied::default();
     for (file, bytes) in libraries.iter_mut() {
-        let Some(fix) = FIXES.iter().find(|fix| fix.library == file && hex(&Sha256::digest(&bytes[..])) == fix.sha256) else {
+        let Some(fix) = FIXES
+            .iter()
+            .find(|fix| fix.library == file && hex(&Sha256::digest(&bytes[..])) == fix.sha256)
+        else {
             continue;
         };
         match patch(bytes, fix.patches) {
-            Ok(()) => applied.report.push(format!("fix {file}: {} ({})", fix.reason, fix.game)),
+            Ok(()) => applied
+                .report
+                .push(format!("fix {file}: {} ({})", fix.reason, fix.game)),
             Err(reason) => {
-                applied.report.push(format!("warn {file}: known fix for {} not applied: {reason}", fix.game));
+                applied
+                    .report
+                    .push(format!("warn {file}: known fix for {} not applied: {reason}", fix.game));
                 continue;
             }
         }
         for (name, value) in fix.settings {
             applied.settings.push_str(&format!("{name}={value}\n"));
-            applied.report.push(format!("fix game settings: {name}={value} ({})", fix.game));
+            applied
+                .report
+                .push(format!("fix game settings: {name}={value} ({})", fix.game));
         }
     }
     applied
@@ -85,15 +98,22 @@ fn patch(library: &mut [u8], patches: &[(u32, &[u8], &[u8])]) -> Result<(), Stri
 
 /// Where a virtual address of a 32-bit ELF library lies in the file (from its loaded segments).
 fn file_offset(elf: &[u8], address: u32) -> Option<usize> {
-    let word = |at: usize| elf.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    let half = |at: usize| elf.get(at..at + 2).map(|b| u16::from_le_bytes(b.try_into().unwrap()));
+    let word = |at: usize| {
+        elf.get(at..at + 4)
+            .map(|slice| u32::from_le_bytes(slice.try_into().unwrap()))
+    };
+    let half = |at: usize| {
+        elf.get(at..at + 2)
+            .map(|slice| u16::from_le_bytes(slice.try_into().unwrap()))
+    };
     if elf.get(..5)? != b"\x7fELF\x01" {
         return None;
     }
     let (table, count) = (word(0x1c)? as usize, half(0x2c)? as usize);
     (0..count).find_map(|index| {
         let header = table + 32 * index;
-        let (kind, offset, virtual_address, size) = (word(header)?, word(header + 4)?, word(header + 8)?, word(header + 16)?);
+        let (kind, offset, virtual_address, size) =
+            (word(header)?, word(header + 4)?, word(header + 8)?, word(header + 16)?);
         (kind == 1 && (virtual_address..virtual_address.checked_add(size)?).contains(&address))
             .then(|| (address - virtual_address + offset) as usize)
     })
@@ -132,7 +152,11 @@ mod tests {
     fn leaves_other_bytes_alone() {
         let mut elf = library();
         let before = elf.clone();
-        assert!(patch(&mut elf, &[(0x8150, &[0x5b, 0x00], &[0x5b, 0x08]), (0x8160, &[0x12], &[0x34])]).is_err());
+        assert!(patch(
+            &mut elf,
+            &[(0x8150, &[0x5b, 0x00], &[0x5b, 0x08]), (0x8160, &[0x12], &[0x34])]
+        )
+        .is_err());
         assert_eq!(elf, before);
         assert!(patch(&mut elf, &[(0x9000, &[0x00], &[0x01])]).is_err());
     }

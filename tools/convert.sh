@@ -1,29 +1,32 @@
 #!/bin/bash
-# Converts a 32-bit-only Android game APK so it runs on 64-bit-only phones,
-# then installs it on the phone (over Wi-Fi ADB). A 64-bit game instead keeps
-# its own code and gets Game Bridge's frame helper (pacer/), which lifts its
-# frame caps.
+# Converts a 32-bit-only Android game APK so it runs on 64-bit-only phones, then installs it on the phone.
+#
+# The install goes over Wi-Fi ADB. A 64-bit game instead keeps its own code and gets Game Bridge's frame helper
+# (pacer/), which lifts its frame caps.
 #
 # - Every 32-bit library lib<name>.so is replaced by the shared stand-in
 #   (tools/standin) and kept next to it as lib<name>-arm32.so. The bridge (the
 #   same build for every game) is added once as libarm32_bridge.so; each
 #   stand-in hands its original to it.
 # - Known Java-side problems are fixed in the dex files.
-# The conversion itself is done by apk-convert (converter/), the same program
-# the phone app uses; this script builds it, signs the result and installs it.
 # - The APK is re-signed with the debug key (the original signature can't survive).
 # - Phone functions the game imports that the bridge has no handler for yet are listed.
 # - A bundle (.xapk, .apkm, .apks) becomes a folder of pieces, all signed with
 #   the same key and installed together; its game data (OBB) is copied to
 #   /sdcard/Android/obb/.
 #
-# usage: tools/convert.sh <game.apk|bundle> [--out <converted.apk|folder>] [--no-install] [--abi x86_64] [--device <serial>] [--min-target-sdk N] [--offline-pack <folder>]
+# The conversion itself is done by apk-convert (converter/), the same program the phone app uses; this script
+# builds it, signs the result and installs it. Main parts, in order: read the options, build the bridge, convert,
+# sign, install.
+#
+# usage: tools/convert.sh <game.apk|bundle> [--out <converted.apk|folder>] [--no-install] [--abi x86_64]
+#                         [--device <serial>] [--min-target-sdk N] [--offline-pack <folder>]
 #   --abi x86_64: a copy for the PC's Android emulator (x86_64 bridge, Unicorn only)
 #   --device: install on this adb device (e.g. emulator-5554) instead of the phone
 #   --min-target-sdk: raise an old game's target Android version to N, as the phone app does
+#     (Android refuses old targets from installers other than adb)
 #   --offline-pack: the game plays offline, its servers answered on the phone from this folder
 #     (recorded server data + mirrored files + pack.txt; docs/offline-plan.md)
-#     (Android refuses old targets from installers other than adb)
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 NDK=${NDK:-$HOME/Android/Sdk/ndk/30.0.16248370}

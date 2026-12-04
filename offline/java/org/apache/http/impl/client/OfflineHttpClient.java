@@ -1,3 +1,12 @@
+/*
+ * OfflineHttpClient: Game Bridge's offline stand-in for Apache's DefaultHttpClient.
+ *
+ * The converter renames the game's DefaultHttpClient to this class (converter/src/dex_http_client.rs), and it
+ * makes an OfflineDirector for every request. It lives in Apache's own package so it can reach the protected
+ * client parts. It is built into offline.dex by tools/build-offline-dex.sh.
+ *
+ * Main parts, in order: the three constructors, then createClientRequestDirector().
+ */
 package org.apache.http.impl.client;
 
 import dev.braxten.gamebridge.OfflineDirector;
@@ -15,10 +24,12 @@ import org.apache.http.protocol.HttpProcessor;
 import org.apache.http.protocol.HttpRequestExecutor;
 
 /**
- * Game Bridge's DefaultHttpClient for games that play offline. The converter renames the
- * game's DefaultHttpClient to this class in place (fix 7, converter/src/dex.rs: the name has
- * the same length), so every client the game makes is one of these. AbstractHttpClient's
- * execute methods are final and all end in the request director made here, which answers
+ * Game Bridge's DefaultHttpClient for games that play offline.
+ *
+ * The converter renames the game's DefaultHttpClient to this class in place (fix 7, converter/src/dex.rs: the
+ * name has the same length), so every client the game makes is one of these.
+ *
+ * AbstractHttpClient's execute methods are final and all end in the request director made here, which answers
  * from the phone instead of the network.
  */
 public class OfflineHttpClient extends DefaultHttpClient {

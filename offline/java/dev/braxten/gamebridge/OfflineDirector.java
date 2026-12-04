@@ -1,3 +1,13 @@
+/*
+ * OfflineDirector: answers an Apache HTTP request from the phone instead of the network.
+ *
+ * Used by OfflineHttpClient, which makes one of these for every request. It calls Offline.answer() and builds
+ * the Apache response the game reads from the bridge's raw HTTP answer. It is built into offline.dex by
+ * tools/build-offline-dex.sh.
+ *
+ * Main parts, in order: execute() (one request), then the helpers that read the answer's status line, headers
+ * and body.
+ */
 package dev.braxten.gamebridge;
 
 import java.io.IOException;

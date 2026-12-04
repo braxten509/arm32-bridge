@@ -1,12 +1,16 @@
 #!/bin/bash
-# Builds the Game Bridge phone app (android/): the bridge, the shared stand-in,
-# the 64-bit frame helper and the converter (apk-convert) go into its library folder, the PC's debug
-# signing key into its assets (so phone and PC conversions replace each other),
-# then Gradle builds the APK. With --install it is installed over ADB.
-# --public is the build for other people: the PC's key is left out (the app makes
-# its own key for games on each phone, in Android's key store) and the app is
-# signed with Game Bridge's release key (tools/release-key.sh; password from KDE
-# Wallet). It is copied to android/GameBridge-<version>.apk.
+# Builds the Game Bridge phone app (android/) and can install it.
+#
+# The bridge, the shared stand-in, the 64-bit frame helper and the converter (apk-convert) go into the app's
+# library folder, and the PC's debug signing key goes into its assets (so phone and PC conversions replace each
+# other). Then Gradle builds the APK. With --install it is installed over ADB.
+#
+# --public is the build for other people: the PC's key is left out (the app makes its own key for games on each
+# phone, in Android's key store) and the app is signed with Game Bridge's release key (tools/release-key.sh;
+# password from KDE Wallet). It is copied to android/GameBridge-<version>.apk.
+#
+# Run by hand. It uses build-phone.sh, tools/build-iphone-launcher.sh and tools/standin/standin.c.
+# Main parts, in order: read the options, build the libraries, pick the signing key, build the app.
 #
 # usage: tools/build-app.sh [--public] [--install]
 set -euo pipefail

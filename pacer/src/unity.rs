@@ -1,10 +1,10 @@
 //! Unity's own frame cap: Application.targetFrameRate.
 //!
-//! On phones Unity runs at 30 fps unless the game sets targetFrameRate. Many
-//! games never do, and Unity then strips the C# setter from the build, so it
-//! can't be called. The engine still has its own setter: Unity's getter (whose
-//! address the engine hands to the scripting runtime as the
-//! `UnityEngine.Application::get_targetFrameRate` internal call) is
+//! On phones Unity runs at 30 fps unless the game sets targetFrameRate. Many games never do, and Unity then
+//! strips the C# setter from the build, so it can't be called.
+//!
+//! The engine still has its own setter. Unity's getter (whose address the engine hands to the scripting runtime
+//! as the `UnityEngine.Application::get_targetFrameRate` internal call) is:
 //!
 //! ```text
 //!     [b getter]
@@ -17,12 +17,15 @@
 //!     adrp xM, page ; str w0, [xM, #offset] ; b apply   (or ret)
 //! ```
 //!
-//! where apply re-reads the value and updates Unity's frame pacing (seen in
-//! Unity 2022.3). The setter is only used when every instruction matches, both
-//! address the same value and all of it lies in libunity's code. It is called
-//! on Unity's main thread: from the first scripting call (il2cpp_runtime_invoke
-//! or mono_runtime_invoke) after the getter is known. After that the value is
-//! checked once a second and set again if something else changed it.
+//! Here `apply` re-reads the value and updates Unity's frame pacing (seen in Unity 2022.3). The setter is only
+//! used when every instruction matches, both address the same value and all of it lies in libunity's code.
+//!
+//! It is called on Unity's main thread: from the first scripting call (il2cpp_runtime_invoke or
+//! mono_runtime_invoke) after the getter is known. After that the value is checked once a second and set again
+//! if something else changed it.
+//!
+//! Used by `hooks.rs`, which finds the getter and calls the check. Main parts, in order: the shared state, the
+//! setter finder (`engine_setter`), and the once-a-second check.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 
@@ -50,7 +53,9 @@ pub fn internal_call(name: &str, function: usize) -> usize {
         crate::log(&format!("Unity: found {GETTER_NAME}"));
     } else if name.starts_with(SETTER_NAME) && crate::pacing::setting().fps.is_some() {
         GAME_SETTER.store(function, Ordering::SeqCst);
-        crate::log(&format!("Unity: the game sets targetFrameRate itself; raising what it asks for"));
+        crate::log(&format!(
+            "Unity: the game sets targetFrameRate itself; raising what it asks for"
+        ));
         return game_set as *const () as usize;
     }
     function
@@ -143,7 +148,10 @@ pub fn on_scripting_call(resolve_icall: Option<extern "C" fn(*const libc::c_char
     let set: extern "C" fn(i32) = unsafe { std::mem::transmute(setter) };
     set(wanted);
     let after = get();
-    crate::log(&format!("Unity: targetFrameRate {current} -> {after} (thread {})", crate::thread_name()));
+    crate::log(&format!(
+        "Unity: targetFrameRate {current} -> {after} (thread {})",
+        crate::thread_name()
+    ));
     if after != wanted {
         crate::log("Unity: the engine didn't keep the new targetFrameRate; giving up");
         GAVE_UP.store(true, Ordering::Relaxed);
@@ -159,9 +167,14 @@ fn monotonic_ns() -> u64 {
 /// The engine's setter next to `getter`, checked against libunity's code segment.
 fn find_setter(getter: usize) -> Result<usize, String> {
     let images = crate::got::images();
-    let image = images.iter().find(|image| image.contains(getter)).ok_or("getter is in no loaded library")?;
+    let image = images
+        .iter()
+        .find(|image| image.contains(getter))
+        .ok_or("getter is in no loaded library")?;
     let read = |address: usize| -> Option<u32> {
-        image.holds_code(address, 4).then(|| unsafe { std::ptr::read_unaligned(address as *const u32) })
+        image
+            .holds_code(address, 4)
+            .then(|| unsafe { std::ptr::read_unaligned(address as *const u32) })
     };
     engine_setter(read, getter).map_err(|why| format!("{why} (getter at {:#x} in {})", getter - image.base, image.name))
 }
@@ -206,15 +219,18 @@ pub fn engine_setter(read: impl Fn(usize) -> Option<u32>, getter: usize) -> Resu
             None => break,
         }
     }
-    let (register, page) = adrp(at, read(at).ok_or("can't read the getter")?).ok_or("getter doesn't start with adrp")?;
-    let (base, offset) = word_access(read(at + 4).ok_or("can't read the getter")?, true).ok_or("getter doesn't load w0")?;
+    let (register, page) =
+        adrp(at, read(at).ok_or("can't read the getter")?).ok_or("getter doesn't start with adrp")?;
+    let (base, offset) =
+        word_access(read(at + 4).ok_or("can't read the getter")?, true).ok_or("getter doesn't load w0")?;
     if base != register || read(at + 8) != Some(RET) {
         return Err("getter isn't adrp + ldr + ret");
     }
     let setter = at + 12;
-    let (setter_register, setter_page) = adrp(setter, read(setter).ok_or("can't read past the getter")?).ok_or("no adrp after the getter")?;
-    let (setter_base, setter_offset) =
-        word_access(read(setter + 4).ok_or("can't read past the getter")?, false).ok_or("no str w0 after the getter")?;
+    let (setter_register, setter_page) =
+        adrp(setter, read(setter).ok_or("can't read past the getter")?).ok_or("no adrp after the getter")?;
+    let (setter_base, setter_offset) = word_access(read(setter + 4).ok_or("can't read past the getter")?, false)
+        .ok_or("no str w0 after the getter")?;
     if setter_base != setter_register || setter_page + setter_offset != page + offset {
         return Err("the function after the getter writes a different value");
     }
@@ -258,14 +274,26 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_setter_for_another_value() {
-        let other = |address| if address == 0x4fee00 { Some(0xb90c_3100) } else { taverns_and_quests(address) };
+    fn refuses_setter_for_another_value() {
+        let other = |address| {
+            if address == 0x4fee00 {
+                Some(0xb90c_3100)
+            } else {
+                taverns_and_quests(address)
+            }
+        };
         assert!(engine_setter(other, 0x3b9154).is_err());
     }
 
     #[test]
     fn refuses_unknown_code() {
-        let other = |address| if address == 0x4fedf4 { Some(0xd503_201f) } else { taverns_and_quests(address) };
+        let other = |address| {
+            if address == 0x4fedf4 {
+                Some(0xd503_201f)
+            } else {
+                taverns_and_quests(address)
+            }
+        };
         assert!(engine_setter(other, 0x3b9154).is_err());
     }
 }

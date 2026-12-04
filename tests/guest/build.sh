@@ -1,5 +1,12 @@
 #!/bin/bash
 # Builds the 32-bit test libraries (and the native 64-bit speed test) with the NDK.
+#
+# The self-test (selftest.cpp) and its two helper libraries (second.c, slowinit.c) are built for 32-bit ARM, and
+# the speed test (bench.c) is built three ways: 32-bit ARM, 64-bit phone and the PC, so the times compare.
+#
+# Run by hand before the self-test runs described in docs/debugging.md. It uses the Android NDK's clang and the
+# PC's cc, and writes everything into tests/guest/build/. Main parts, in order: the 32-bit libraries, then the
+# 64-bit and PC speed tests.
 set -e
 cd "$(dirname "$0")"
 NDK=${NDK:-$HOME/Android/Sdk/ndk/30.0.16248370}

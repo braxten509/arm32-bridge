@@ -1,15 +1,18 @@
 //! Frame limiters and the frame rate games are raised to.
 //!
-//! The same rule as the 32-bit bridge (src/imports/threads.rs, frame_limit):
-//! many games sleep after each frame until a fixed frame time has passed. A
-//! sleep of at most 100 ms on the thread that shows frames, within 100 ms of
-//! its last frame, ends instead one screen refresh after that frame (minus the
-//! work the game still does after its sleep), so the limit becomes the
-//! screen's. The game's own sleep is never made longer. Kept as a copy because
-//! the bridge's version lives inside the translator's state.
+//! The same rule as the 32-bit bridge (src/android/system_calls/threads/pacing.rs): many games sleep after each frame
+//! until a fixed frame time has passed.
+//!
+//! A sleep of at most 100 ms on the thread that shows frames, within 100 ms of its last frame, ends instead one
+//! screen refresh after that frame (minus the work the game still does after its sleep), so the limit becomes
+//! the screen's. The game's own sleep is never made longer. Kept as a copy because the bridge's version lives
+//! inside the translator's state.
 //!
 //! The one per-game setting is the bridge's: `debug.arm32bridge.unlock.<package>`
 //! = 0 keeps the game's own limits, = <fps> caps it there. No setting: 120.
+//!
+//! Used by `hooks.rs` for every sleep and frame swap it sees. Main parts, in order: the constants, the
+//! `Pacing` state per thread, the sleep rule, and the target frame rate.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -65,11 +68,20 @@ fn parse_setting(value: Option<&str>) -> Setting {
             Ok(fps) if fps > 1.0 => {
                 let refreshes = (1.0 / fps / refresh.as_secs_f64() - 0.01).ceil().max(1.0);
                 let frame = refresh.mul_f64(refreshes);
-                Setting { fps: Some((1.0 / frame.as_secs_f64()) as f32), frame: Some(frame) }
+                Setting {
+                    fps: Some((1.0 / frame.as_secs_f64()) as f32),
+                    frame: Some(frame),
+                }
             }
-            _ => Setting { fps: Some(TARGET_REFRESH_RATE), frame: Some(refresh) },
+            _ => Setting {
+                fps: Some(TARGET_REFRESH_RATE),
+                frame: Some(refresh),
+            },
         },
-        None => Setting { fps: Some(TARGET_REFRESH_RATE), frame: Some(refresh) },
+        None => Setting {
+            fps: Some(TARGET_REFRESH_RATE),
+            frame: Some(refresh),
+        },
     }
 }
 
