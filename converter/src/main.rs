@@ -70,6 +70,10 @@ const PACER_FILE: &str = "libgamebridge_pacer.so";
 /// The Java class that loads it (pacer/java, built by tools/build-pacer-dex.sh).
 const PACER_DEX: &[u8] = include_bytes!("../assets/pacer.dex");
 const PACER_CLASS: &str = "dev.braxten.gamebridge.Pacer";
+/// The Java provider that restores an old game's in-process targetSdkVersion when
+/// Game Bridge had to raise the manifest targetSdkVersion (converter/java, tools/build-compat-dex.sh).
+const COMPAT_DEX: &[u8] = include_bytes!("../assets/compat.dex");
+const COMPAT_CLASS: &str = "dev.braxten.gamebridge.LegacyCompat";
 /// 64-bit games' libraries are kept 16 KB aligned: phones with 16 KB memory pages need it.
 const LIBRARY_ALIGNMENT_64: u16 = 16384;
 /// 32-bit ARM library folders, the better one first.
@@ -220,10 +224,49 @@ impl<E: std::fmt::Display> From<E> for Failure {
 }
 
 /// Rewrites an already-converted APK with its manifest's target Android version raised to at least
-/// `minimum` and its old signature files stripped (caller signs the result). Compressed entries are
-/// raw-copied and stored entries streamed with proper alignment so even huge APKs stay fast and low-RAM.
+/// `minimum` and its old signature files stripped (caller signs the result). When targetSdkVersion
+/// is raised from below API 24, adds Game Bridge's LegacyCompat provider (restoring pre-24 in-process
+/// targetSdk checks like implicit service intents) and, when crossing API 23, patches restricted
+/// TelephonyManager hardware-ID calls to return null.
 fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(), Failure> {
     let mut archive = ZipArchive::new(File::open(input)?)?;
+    let has_dex = archive.file_names().any(|n| n == "classes.dex");
+    let dex_contiguous = dex_numbering_contiguous(archive.file_names());
+    let mut next_dex = next_dex_number(archive.file_names());
+    let mut manifest_bytes: Option<Vec<u8>> = None;
+    let mut patch_phone_ids = false;
+    let mut adds_compat = false;
+    if let Ok(mut entry) = archive.by_name("AndroidManifest.xml") {
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        drop(entry);
+        match manifest::raise_target_sdk(&mut bytes, minimum) {
+            Ok(Some((old, new))) => {
+                println!("raised {old} {new}");
+                patch_phone_ids = old < 23 && new >= 23;
+                if old < 24 && new >= 24 && has_dex && manifest::split_name(&bytes).is_none() {
+                    if manifest::has_code_false(&bytes) {
+                        println!("warn AndroidManifest.xml: skipped legacy compatibility helper (android:hasCode is false)");
+                    } else if !dex_contiguous {
+                        println!("warn AndroidManifest.xml: skipped legacy compatibility helper (non-contiguous classesN.dex numbering)");
+                    } else if let Some(package) = manifest::package_name(&bytes) {
+                        match manifest::add_provider(&bytes, COMPAT_CLASS, &format!("{package}.gamebridge.compat.{old}")) {
+                            Ok(changed) if changed != bytes => {
+                                bytes = changed;
+                                adds_compat = true;
+                                println!("fix AndroidManifest.xml: legacy compatibility helper ({COMPAT_CLASS}) added for target {old}");
+                            }
+                            Ok(_) => {}
+                            Err(reason) => println!("warn AndroidManifest.xml: couldn't add legacy compatibility helper: {reason}"),
+                        }
+                    }
+                }
+            }
+            Ok(None) => println!("unchanged"),
+            Err(reason) => println!("warn {reason}"),
+        }
+        manifest_bytes = Some(bytes);
+    }
     let mut writer = ZipWriter::new(File::create(output)?);
     let stored = |alignment: u16| {
         SimpleFileOptions::default().compression_method(CompressionMethod::Stored).with_alignment(alignment)
@@ -238,15 +281,20 @@ fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(), Fai
         if signature_file || entry.is_dir() {
             continue;
         }
+        let is_dex = name.starts_with("classes") && name.ends_with(".dex") && !name.contains('/');
         if name == "AndroidManifest.xml" {
+            let was_stored = entry.compression() == CompressionMethod::Stored;
+            drop(entry);
+            let bytes = manifest_bytes.as_deref().unwrap_or(&[]);
+            writer.start_file(name.as_str(), if was_stored { stored(ENTRY_ALIGNMENT) } else { deflated })?;
+            writer.write_all(bytes)?;
+        } else if is_dex && patch_phone_ids {
             let was_stored = entry.compression() == CompressionMethod::Stored;
             drop(entry);
             let mut bytes = Vec::new();
             archive.by_index(index)?.read_to_end(&mut bytes)?;
-            match manifest::raise_target_sdk(&mut bytes, minimum) {
-                Ok(Some((old, new))) => println!("raised {old} {new}"),
-                Ok(None) => println!("unchanged"),
-                Err(reason) => println!("warn {reason}"),
+            for fix in dex::patch_restricted_phone_ids(&mut bytes) {
+                println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
             }
             writer.start_file(name.as_str(), if was_stored { stored(ENTRY_ALIGNMENT) } else { deflated })?;
             writer.write_all(&bytes)?;
@@ -259,6 +307,14 @@ fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(), Fai
             writer.raw_copy_file(entry)?;
         }
     }
+    if adds_compat {
+        let file = dex_name(next_dex);
+        next_dex += 1;
+        writer.start_file(file.as_str(), deflated)?;
+        writer.write_all(COMPAT_DEX)?;
+        println!("fix {file}: legacy compatibility helper added");
+    }
+    let _ = next_dex;
     writer.finish()?;
     Ok(())
 }
@@ -501,6 +557,7 @@ fn rewrite<R: Read + Seek>(
         println!("warn offline answers need the bridge; this 64-bit game keeps its network");
     }
     let has_code = archive.file_names().any(|name| name == "classes.dex");
+    let dex_contiguous = dex_numbering_contiguous(archive.file_names());
     let offline_pack = match &options.offline_pack {
         Some(folder) if offline && matches!(native, Native::Bridged { bridge: Some(_), .. }) => {
             Some(offline::pack_folder(folder).map_err(|e| Failure::Other(format!("offline pack {}: {e}", folder.display())))?)
@@ -510,19 +567,27 @@ fn rewrite<R: Read + Seek>(
     // The client class is renamed in every dex file or in none (dex.rs fix 7).
     let rename_client = offline && has_code && !dex_files(archive)?.iter().any(|bytes| dex::offline_http_client_refused(bytes));
     let mut offline_client = false;
+    let mut adds_compat = false;
+    let mut next_dex = next_dex_number(archive.file_names());
     let mut writer = ZipWriter::new(File::create(output)?);
     let stored = |alignment: u16| {
         SimpleFileOptions::default().compression_method(CompressionMethod::Stored).with_alignment(alignment)
     };
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    // Full-size home-screen icon (icon.rs): needs the manifest and the resource table together.
+    // Peek manifest up front: needed for round icons (with resources.arsc) and so dex patching
+    // knows whether --min-target-sdk will raise targetSdkVersion across API 23 (fix 8).
     let read = |archive: &mut ZipArchive<R>, name: &str| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         archive.by_name(name).ok()?.read_to_end(&mut bytes).ok()?;
         Some(bytes)
     };
-    let round_icons = match (read(archive, "AndroidManifest.xml"), read(archive, "resources.arsc")) {
-        (Some(manifest), Some(table)) => icon::round_icons(&manifest, &table, tables),
+    let manifest_preview = read(archive, "AndroidManifest.xml");
+    let patch_phone_ids = options
+        .min_target_sdk
+        .zip(manifest_preview.as_deref().and_then(manifest::target_sdk))
+        .is_some_and(|(minimum, old)| old < 23 && minimum >= 23);
+    let round_icons = match (manifest_preview.as_deref(), read(archive, "resources.arsc")) {
+        (Some(manifest), Some(table)) => icon::round_icons(manifest, &table, tables),
         _ => None,
     };
     for index in 0..archive.len() {
@@ -566,7 +631,7 @@ fn rewrite<R: Read + Seek>(
                 if name == "classes.dex" {
                     println!("step Fixing known Java problems");
                 }
-                for fix in dex::patch(&mut bytes, carries_game_data) {
+                for fix in dex::patch(&mut bytes, carries_game_data, patch_phone_ids) {
                     println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
                 }
                 if rename_client {
@@ -596,7 +661,26 @@ fn rewrite<R: Read + Seek>(
                 }
                 if let Some(minimum) = options.min_target_sdk {
                     match manifest::raise_target_sdk(&mut bytes, minimum) {
-                        Ok(Some((old, new))) => println!("fix {name}: target Android version (Android refuses games made for older versions): {old} -> {new}"),
+                        Ok(Some((old, new))) => {
+                            println!("fix {name}: target Android version (Android refuses games made for older versions): {old} -> {new}");
+                            if old < 24 && new >= 24 && has_code && manifest::split_name(&bytes).is_none() {
+                                if manifest::has_code_false(&bytes) {
+                                    println!("warn {name}: skipped legacy compatibility helper (android:hasCode is false)");
+                                } else if !dex_contiguous {
+                                    println!("warn {name}: skipped legacy compatibility helper (non-contiguous classesN.dex numbering)");
+                                } else if let Some(package) = manifest::package_name(&bytes) {
+                                    match manifest::add_provider(&bytes, COMPAT_CLASS, &format!("{package}.gamebridge.compat.{old}")) {
+                                        Ok(changed) if changed != bytes => {
+                                            bytes = changed;
+                                            adds_compat = true;
+                                            println!("fix {name}: legacy compatibility helper ({COMPAT_CLASS}) added for target {old}");
+                                        }
+                                        Ok(_) => {}
+                                        Err(reason) => println!("warn {name}: couldn't add legacy compatibility helper: {reason}"),
+                                    }
+                                }
+                            }
+                        }
                         Ok(None) => {}
                         Err(reason) => println!("warn {name}: can't raise the target Android version: {reason}"),
                     }
@@ -630,7 +714,8 @@ fn rewrite<R: Read + Seek>(
                 writer.write_all(helper)?;
             }
             if loader {
-                let file = next_dex_name(archive.file_names());
+                let file = dex_name(next_dex);
+                next_dex += 1;
                 writer.start_file(file.as_str(), deflated)?;
                 writer.write_all(PACER_DEX)?;
                 println!("fix {file}: frame helper loader added");
@@ -642,11 +727,20 @@ fn rewrite<R: Read + Seek>(
         if !offline_client {
             println!("warn the game doesn't make Apache HTTP clients the offline answers can reach; it keeps its network");
         }
-        let file = next_dex_name(archive.file_names());
+        let file = dex_name(next_dex);
+        next_dex += 1;
         writer.start_file(file.as_str(), deflated)?;
         writer.write_all(offline::OFFLINE_DEX)?;
         println!("fix {file}: offline answer classes added");
     }
+    if adds_compat {
+        let file = dex_name(next_dex);
+        next_dex += 1;
+        writer.start_file(file.as_str(), deflated)?;
+        writer.write_all(COMPAT_DEX)?;
+        println!("fix {file}: legacy compatibility helper added");
+    }
+    let _ = next_dex;
     if let Some(pack) = &offline_pack {
         writer.start_file(target(offline::PACK_FILE), stored(LIBRARY_ALIGNMENT))?;
         writer.write_all(pack)?;
@@ -672,16 +766,33 @@ fn rewrite<R: Read + Seek>(
     Ok(())
 }
 
-/// The next free dex file name: classes.dex, classes2.dex, classes3.dex …
-fn next_dex_name<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let highest = names
+/// The next free dex index (1 = classes.dex, 2 = classes2.dex, …).
+fn next_dex_number<'a>(names: impl Iterator<Item = &'a str>) -> u32 {
+    let highest = dex_numbers(names).into_iter().max();
+    highest.map_or(1, |number| number + 1)
+}
+
+/// Whether top-level `classes*.dex` files form a gap-free `1..=max` sequence.
+/// Android's multidex loader stops at the first missing index, so adding a new
+/// dex after a gap would never be loaded and would crash when instantiated.
+fn dex_numbering_contiguous<'a>(names: impl Iterator<Item = &'a str>) -> bool {
+    let numbers = dex_numbers(names);
+    let Some(&highest) = numbers.iter().max() else {
+        return false;
+    };
+    (1..=highest).all(|n| numbers.contains(&n))
+}
+
+fn dex_numbers<'a>(names: impl Iterator<Item = &'a str>) -> Vec<u32> {
+    names
+        .filter(|name| !name.contains('/'))
         .filter_map(|name| name.strip_prefix("classes")?.strip_suffix(".dex"))
-        .filter_map(|number| if number.is_empty() { Some(1) } else { number.parse::<u32>().ok() })
-        .max();
-    match highest {
-        None => "classes.dex".into(),
-        Some(number) => format!("classes{}.dex", number + 1),
-    }
+        .filter_map(|number| if number.is_empty() { Some(1) } else { number.parse::<u32>().ok().filter(|&n| n >= 2) })
+        .collect()
+}
+
+fn dex_name(number: u32) -> String {
+    if number <= 1 { "classes.dex".into() } else { format!("classes{number}.dex") }
 }
 
 /// `--inspect`: what kind of file it is and what native code it has, and for

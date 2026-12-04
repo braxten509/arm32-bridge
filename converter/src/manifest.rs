@@ -18,6 +18,8 @@
 
 /// Resource ID of the android:extractNativeLibs attribute.
 const EXTRACT_NATIVE_LIBS: u32 = 0x0101_04ea;
+/// Resource ID of the android:hasCode attribute on `<application>`.
+const HAS_CODE: u32 = 0x0101_000c;
 const RES_STRING_POOL_TYPE: u16 = 0x0001;
 const RES_XML_START_NAMESPACE_TYPE: u16 = 0x0100;
 const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
@@ -109,6 +111,33 @@ pub fn extract_native_libs(data: &mut [u8]) -> Option<bool> {
         }
     }
     Some(changed)
+}
+
+/// Whether the manifest explicitly sets `android:hasCode="false"`.
+pub fn has_code_false(data: &[u8]) -> bool {
+    let mut found = false;
+    let _ = attributes(data, |id, value| {
+        if id == HAS_CODE && data[value + 3] == TYPE_INT_BOOLEAN && u32_at(data, value + 4) == Some(0) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// The game's effective target Android version: `android:targetSdkVersion`,
+/// or `android:minSdkVersion` when no target is set (matching Android).
+pub fn target_sdk(data: &[u8]) -> Option<u32> {
+    let (mut target, mut min_sdk) = (None, None);
+    attributes(data, |id, value| match id {
+        TARGET_SDK_VERSION => target = Some(value),
+        MIN_SDK_VERSION => min_sdk = Some(value),
+        _ => {}
+    })?;
+    let value = target.or(min_sdk)?;
+    if ![TYPE_INT_DEC, TYPE_INT_HEX].contains(&data[value + 3]) {
+        return None;
+    }
+    u32_at(data, value + 4)
 }
 
 /// Makes the game target at least `minimum`. Raises android:targetSdkVersion;
