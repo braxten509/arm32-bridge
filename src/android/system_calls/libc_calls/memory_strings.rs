@@ -10,7 +10,7 @@
 use std::sync::atomic::{fence, AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use super::{back, clear_errno, guest_string_in_heap, host_text, set_errno, static_text, sync_errno};
+use super::{back, clear_errno, guest_string_in_heap, host_text, last_errno, set_errno, static_text};
 use crate::engine::log;
 use crate::engine::runtime::{self, call_guest, mem, shared, ArgSource, Args, GuestCpu, Handler, Ret, Uc};
 use crate::handler;
@@ -167,7 +167,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             Ret::U32(unsafe { libc::strnlen(host_text(text), limit as usize) } as u32)
         }),
         // Only the C locale exists, so collating is plain comparing.
-        "strcmp" | "strcoll" => handler!(|uc, args| {
+        "strcmp" | "strcoll" | "strcoll_l" => handler!(|uc, args| {
             let (x, y) = (args.u32(), args.u32());
             Ret::U32(unsafe { libc::strcmp(host_text(x), host_text(y)) } as u32)
         }),
@@ -241,7 +241,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             Ret::U32((start + text.len()) as u32)
         }),
         // C locale: the transformed text is the text itself.
-        "strxfrm" => handler!(|uc, args| {
+        "strxfrm" | "strxfrm_l" => handler!(|uc, args| {
             let (destination, source, size) = (args.u32(), args.u32(), args.u32());
             let text = mem().null_terminated(source).to_bytes().to_vec();
             if (text.len() as u32) < size {
@@ -293,14 +293,30 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "strtol" => handler!(|uc, args| strtol_32(uc, args, true)),
         "strtoul" => handler!(|uc, args| strtol_32(uc, args, false)),
-        "strtoll" | "strtoull" | "strtoll_l" | "strtoull_l" => handler!(|uc, args| {
+        "strtoll" | "strtoll_l" => handler!(|uc, args| {
             let (text, end_out, base) = (args.u32(), args.u32(), args.i32());
             let mut end: *mut libc::c_char = std::ptr::null_mut();
+            clear_errno();
+            let value = unsafe { libc::strtoll(host_text(text), &mut end, base) };
+            if end_out != 0 {
+                mem().write_u32(end_out, mem().guest(end as *const u8));
+            }
+            if last_errno() != 0 {
+                set_errno(uc, last_errno());
+            }
+            Ret::U64(value as u64)
+        }),
+        "strtoull" | "strtoull_l" => handler!(|uc, args| {
+            let (text, end_out, base) = (args.u32(), args.u32(), args.i32());
+            let mut end: *mut libc::c_char = std::ptr::null_mut();
+            clear_errno();
             let value = unsafe { libc::strtoull(host_text(text), &mut end, base) };
             if end_out != 0 {
                 mem().write_u32(end_out, mem().guest(end as *const u8));
             }
-            sync_errno(uc);
+            if last_errno() != 0 {
+                set_errno(uc, last_errno());
+            }
             Ret::U64(value)
         }),
         "strtod" | "strtold" | "strtold_l" => handler!(|uc, args| {
@@ -430,26 +446,45 @@ fn strtol_32(uc: &Uc, args: &mut Args, signed: bool) -> Ret {
         let clamped = value.clamp(i32::MIN as i64, i32::MAX as i64);
         (clamped as u32, clamped != value)
     } else {
+        let negative = starts_with_minus(mem().null_terminated(text).to_bytes());
         let value = unsafe { libc::strtoull(host_text(text), &mut end, base) };
-        // strtoul accepts "-1" and wraps; keep that in 32 bits.
-        let as_signed = value as i64;
-        if as_signed < 0 && as_signed >= i32::MIN as i64 {
-            (as_signed as i32 as u32, false)
-        } else if value > u32::MAX as u64 {
-            (u32::MAX, true)
-        } else {
-            (value as u32, false)
-        }
+        clamp_unsigned_32(value, negative, last_errno() == libc::ERANGE)
     };
     if end_out != 0 {
         mem().write_u32(end_out, mem().guest(end as *const u8));
     }
     if out_of_range {
         set_errno(uc, libc::ERANGE);
-    } else {
-        sync_errno(uc);
+    } else if last_errno() != 0 {
+        set_errno(uc, last_errno());
     }
     Ret::U32(value)
+}
+
+pub(super) fn starts_with_minus(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .find(|&&byte| !byte.is_ascii_whitespace())
+        .is_some_and(|&byte| byte == b'-')
+}
+
+/// Converts a 64-bit `strtoull` result to 32-bit `unsigned long`, preserving C wraparound for `-1..=-UINT_MAX`.
+pub(super) fn clamp_unsigned_32(value: u64, negative: bool, host_overflow: bool) -> (u32, bool) {
+    if host_overflow {
+        return (u32::MAX, true);
+    }
+    if negative {
+        let magnitude = value.wrapping_neg();
+        if magnitude > u32::MAX as u64 {
+            (u32::MAX, true)
+        } else {
+            (value as u32, false)
+        }
+    } else if value > u32::MAX as u64 {
+        (u32::MAX, true)
+    } else {
+        (value as u32, false)
+    }
 }
 
 /// ARM32 C++ EABI static-local guard acquire (32-bit guard word: bit 0 = done, bit 1 = in progress).

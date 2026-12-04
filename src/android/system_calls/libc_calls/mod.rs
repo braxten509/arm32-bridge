@@ -16,14 +16,24 @@ mod files_directories;
 mod linking_memory_map;
 mod memory_strings;
 mod process_time;
+mod stdio_extra;
 mod stdio_streams;
+mod strings_extra;
+mod wide_locale;
+mod wide_stdio_errors;
+mod wide_strings;
 
 use crate::engine::runtime::{self, mem, shared, Handler, Ret, Uc};
 
 pub fn handler(name: &str) -> Option<Handler> {
     memory_strings::handler(name)
+        .or_else(|| strings_extra::handler(name))
         .or_else(|| characters_format::handler(name))
+        .or_else(|| wide_strings::handler(name))
+        .or_else(|| wide_locale::handler(name))
         .or_else(|| stdio_streams::handler(name))
+        .or_else(|| stdio_extra::handler(name))
+        .or_else(|| wide_stdio_errors::handler(name))
         .or_else(|| files_directories::handler(name))
         .or_else(|| process_time::handler(name))
         .or_else(|| linking_memory_map::handler(name))

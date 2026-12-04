@@ -42,6 +42,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "fclose" => handler!(|uc, args| {
             let file = args.u32();
+            super::stdio_extra::forget_stream_state(file);
             let removed = shared().state.files.remove(&file);
             match removed {
                 Some(HostFile::Stream(stream)) => {
@@ -134,13 +135,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "fgets" => handler!(|uc, args| {
             let (buffer, size, file) = (args.u32(), args.i32(), args.u32());
-            match host_file(file) {
-                Some(HostFile::Stream(stream)) => {
-                    let result = unsafe { libc::fgets(host_text(buffer), size, stream as *mut libc::FILE) };
-                    Ret::U32(if result.is_null() { 0 } else { buffer })
-                }
-                _ => Ret::U32(0),
-            }
+            Ret::U32(fgets_into(buffer, size, file))
         }),
         "getc" | "fgetc" => handler!(|uc, args| {
             let file = args.u32();
@@ -158,38 +153,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 _ => Ret::U32(u32::MAX),
             }
         }),
-        // Wide characters in files are UTF-8, like everything else in the C library.
-        "getwc" => handler!(|uc, args| {
-            let Some(HostFile::Stream(stream)) = host_file(args.u32()) else {
-                return Ret::U32(u32::MAX);
-            };
-            let stream = stream as *mut libc::FILE;
-            let first = unsafe { libc::fgetc(stream) };
-            if first < 0 {
-                return Ret::U32(u32::MAX);
-            }
-            let length = match first {
-                0..0x80 => 1,
-                _ if first >> 5 == 0b110 => 2,
-                _ if first >> 4 == 0b1110 => 3,
-                _ if first >> 3 == 0b11110 => 4,
-                _ => 0,
-            };
-            let mut bytes = vec![first as u8];
-            while bytes.len() < length {
-                let next = unsafe { libc::fgetc(stream) };
-                if next < 0 {
-                    break;
-                }
-                bytes.push(next as u8);
-            }
-            match std::str::from_utf8(&bytes).ok().and_then(|text| text.chars().next()) {
-                Some(character) => Ret::U32(character as u32),
-                None => {
-                    set_errno(uc, libc::EILSEQ);
-                    Ret::U32(u32::MAX)
-                }
-            }
+        "getwc" | "fgetwc" => handler!(|uc, args| {
+            Ret::U32(match read_wide_char(uc, args.u32()) {
+                Ok(Some(code)) => code,
+                Ok(None) | Err(()) => u32::MAX,
+            })
         }),
         "ungetwc" => handler!(|uc, args| {
             let (character, file) = (args.u32(), args.u32());
@@ -362,11 +330,104 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     }
 }
 
-fn host_file(guest: u32) -> Option<HostFile> {
+pub(super) fn fgets_into(buffer: u32, size: i32, file: u32) -> u32 {
+    if buffer == 0 || size <= 0 {
+        return 0;
+    }
+    match host_file(file) {
+        Some(HostFile::Stream(stream)) => {
+            let result = unsafe { libc::fgets(host_text(buffer), size, stream as *mut libc::FILE) };
+            if result.is_null() {
+                0
+            } else {
+                buffer
+            }
+        }
+        Some(HostFile::Descriptor(fd)) => {
+            if size == 1 {
+                mem().write_u8(buffer, 0);
+                return buffer;
+            }
+            let mut count = 0usize;
+            while count + 1 < size as usize {
+                let mut byte = 0u8;
+                let got = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
+                if got <= 0 {
+                    break;
+                }
+                mem().write_u8(buffer + count as u32, byte);
+                count += 1;
+                if byte == b'\n' {
+                    break;
+                }
+            }
+            if count == 0 {
+                return 0;
+            }
+            mem().write_u8(buffer + count as u32, 0);
+            buffer
+        }
+        None => 0,
+    }
+}
+
+/// Reads one UTF-8 character from guest stream `file`: `Ok(Some(ch))`, `Ok(None)` on EOF, or `Err(())` on `EILSEQ`.
+pub(super) fn read_wide_char(uc: &Uc, file: u32) -> Result<Option<u32>, ()> {
+    let first = match host_file(file) {
+        Some(HostFile::Stream(stream)) => unsafe { libc::fgetc(stream as *mut libc::FILE) },
+        Some(HostFile::Descriptor(fd)) => {
+            let mut byte = 0u8;
+            if unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) } == 1 {
+                byte as i32
+            } else {
+                -1
+            }
+        }
+        None => -1,
+    };
+    if first < 0 {
+        return Ok(None);
+    }
+    let length = match first {
+        0..0x80 => 1,
+        _ if first >> 5 == 0b110 => 2,
+        _ if first >> 4 == 0b1110 => 3,
+        _ if first >> 3 == 0b11110 => 4,
+        _ => 0,
+    };
+    let mut bytes = vec![first as u8];
+    while bytes.len() < length {
+        let next = match host_file(file) {
+            Some(HostFile::Stream(stream)) => unsafe { libc::fgetc(stream as *mut libc::FILE) },
+            Some(HostFile::Descriptor(fd)) => {
+                let mut byte = 0u8;
+                if unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) } == 1 {
+                    byte as i32
+                } else {
+                    -1
+                }
+            }
+            None => -1,
+        };
+        if next < 0 {
+            break;
+        }
+        bytes.push(next as u8);
+    }
+    match std::str::from_utf8(&bytes).ok().and_then(|text| text.chars().next()) {
+        Some(character) => Ok(Some(character as u32)),
+        None => {
+            set_errno(uc, libc::EILSEQ);
+            Err(())
+        }
+    }
+}
+
+pub(super) fn host_file(guest: u32) -> Option<HostFile> {
     shared().state.files.get(&guest).copied()
 }
 
-fn register_file(uc: &mut Uc, stream: *mut libc::FILE) -> u32 {
+pub(super) fn register_file(uc: &mut Uc, stream: *mut libc::FILE) -> u32 {
     if stream.is_null() {
         sync_errno(uc);
         return 0;

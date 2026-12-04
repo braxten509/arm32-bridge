@@ -21,7 +21,7 @@ const WIDE_CLASSES: [&str; 12] = [
 /// What a multibyte call made of the bytes given after those `kept` from
 /// before (a state's first bytes: the start of a character, zeros after).
 #[derive(Debug, PartialEq)]
-enum Utf8Step {
+pub(super) enum Utf8Step {
     /// A whole character, and how many of the given bytes it took.
     Character(u32, u32),
     /// Not whole yet: every given byte is now kept.
@@ -56,20 +56,26 @@ mod android_log {
 pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
         // ---- character classes, wide text, and locale ----
-        "tolower" => handler!(|uc, args| Ret::U32(unsafe { libc::tolower(args.i32()) } as u32)),
-        "toupper" => handler!(|uc, args| Ret::U32(unsafe { libc::toupper(args.i32()) } as u32)),
-        "isspace" => handler!(|uc, args| Ret::U32((unsafe { libc::isspace(args.i32()) } != 0) as u32)),
-        "isupper" => handler!(|uc, args| Ret::U32((unsafe { libc::isupper(args.i32()) } != 0) as u32)),
-        "isblank" => handler!(|uc, args| Ret::U32((unsafe { libc::isblank(args.i32()) } != 0) as u32)),
-        "isdigit" => handler!(|uc, args| Ret::U32((unsafe { libc::isdigit(args.i32()) } != 0) as u32)),
-        "isxdigit" => handler!(|uc, args| Ret::U32((unsafe { libc::isxdigit(args.i32()) } != 0) as u32)),
-        "isalpha" => handler!(|uc, args| Ret::U32((unsafe { libc::isalpha(args.i32()) } != 0) as u32)),
-        "isalnum" => handler!(|uc, args| Ret::U32((unsafe { libc::isalnum(args.i32()) } != 0) as u32)),
+        "tolower" | "tolower_l" | "_tolower" => {
+            handler!(|uc, args| Ret::U32(unsafe { libc::tolower(args.i32()) } as u32))
+        }
+        "toupper" | "toupper_l" | "_toupper" => {
+            handler!(|uc, args| Ret::U32(unsafe { libc::toupper(args.i32()) } as u32))
+        }
+        "toascii" => handler!(|uc, args| Ret::U32(args.u32() & 0x7F)),
+        "isspace" | "isspace_l" => handler!(|uc, args| Ret::U32((unsafe { libc::isspace(args.i32()) } != 0) as u32)),
+        "isupper" | "isupper_l" => handler!(|uc, args| Ret::U32((unsafe { libc::isupper(args.i32()) } != 0) as u32)),
+        "isblank" | "isblank_l" => handler!(|uc, args| Ret::U32((unsafe { libc::isblank(args.i32()) } != 0) as u32)),
+        "isdigit" | "isdigit_l" => handler!(|uc, args| Ret::U32((unsafe { libc::isdigit(args.i32()) } != 0) as u32)),
+        "isxdigit" | "isxdigit_l" => handler!(|uc, args| Ret::U32((unsafe { libc::isxdigit(args.i32()) } != 0) as u32)),
+        "isalpha" | "isalpha_l" => handler!(|uc, args| Ret::U32((unsafe { libc::isalpha(args.i32()) } != 0) as u32)),
+        "isalnum" | "isalnum_l" => handler!(|uc, args| Ret::U32((unsafe { libc::isalnum(args.i32()) } != 0) as u32)),
         "isascii" => handler!(|uc, args| Ret::U32((args.u32() < 0x80) as u32)),
-        "iscntrl" => handler!(|uc, args| narrow_class(args.i32(), libc::iscntrl)),
-        "isprint" => handler!(|uc, args| narrow_class(args.i32(), libc::isprint)),
-        "ispunct" => handler!(|uc, args| narrow_class(args.i32(), libc::ispunct)),
-        "islower" => handler!(|uc, args| narrow_class(args.i32(), libc::islower)),
+        "iscntrl" | "iscntrl_l" => handler!(|uc, args| narrow_class(args.i32(), libc::iscntrl)),
+        "isgraph" | "isgraph_l" => handler!(|uc, args| narrow_class(args.i32(), libc::isgraph)),
+        "isprint" | "isprint_l" => handler!(|uc, args| narrow_class(args.i32(), libc::isprint)),
+        "ispunct" | "ispunct_l" => handler!(|uc, args| narrow_class(args.i32(), libc::ispunct)),
+        "islower" | "islower_l" => handler!(|uc, args| narrow_class(args.i32(), libc::islower)),
         // Multibyte text is UTF-8 (bionic's only locale). Without `out`, only counts.
         "mbstowcs" => handler!(|uc, args| {
             let (out, text, count) = (args.u32(), args.u32(), args.u32());
@@ -196,7 +202,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
         }),
         // Only the C locale exists, so collating is plain comparing.
-        "wcscmp" | "wcscoll" => handler!(|uc, args| {
+        "wcscmp" | "wcscoll" | "wcscoll_l" => handler!(|uc, args| {
             // wchar_t is 4 bytes on both sides.
             let (x, y) = (args.u32(), args.u32());
             let memory = mem();
@@ -230,7 +236,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             Ret::U32(0)
         }),
         // C locale: the transformed text is the text itself.
-        "wcsxfrm" => handler!(|uc, args| {
+        "wcsxfrm" | "wcsxfrm_l" => handler!(|uc, args| {
             let (destination, source, size) = (args.u32(), args.u32(), args.u32());
             let text = guest_wide_text(source);
             if (text.len() as u32) < size {
@@ -238,13 +244,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::U32(text.len() as u32)
         }),
-        "towlower" | "towupper" => handler!(|uc, args| {
+        "towlower" | "towlower_l" | "towupper" | "towupper_l" => handler!(|uc, args| {
             let character = args.u32();
             let Some(scalar) = char::from_u32(character) else {
                 return Ret::U32(character);
             };
             // Only one-to-one mappings: wide functions can't grow a letter into two.
-            let mapped: Vec<char> = if uc.get_data().current_call == "towlower" {
+            let mapped: Vec<char> = if uc.get_data().current_call.starts_with("towlower") {
                 scalar.to_lowercase().collect()
             } else {
                 scalar.to_uppercase().collect()
@@ -252,7 +258,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             Ret::U32(if mapped.len() == 1 { mapped[0] as u32 } else { character })
         }),
         // wctype(name) -> class number (0 = unknown); iswctype(character, class).
-        "wctype" => handler!(|uc, args| {
+        "wctype" | "wctype_l" => handler!(|uc, args| {
             let name = mem().string(args.u32());
             Ret::U32(
                 WIDE_CLASSES
@@ -261,16 +267,19 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                     .map_or(0, |i| i as u32 + 1),
             )
         }),
-        "iswctype" => handler!(|uc, args| {
+        "iswctype" | "iswctype_l" => handler!(|uc, args| {
             let (character, class) = (args.u32(), args.u32());
             let Some(&name) = (class as usize).checked_sub(1).and_then(|i| WIDE_CLASSES.get(i)) else {
                 return Ret::U32(0);
             };
             Ret::U32(in_wide_class(character, name) as u32)
         }),
-        "iswalnum" | "iswalpha" | "iswblank" | "iswcntrl" | "iswdigit" | "iswgraph" | "iswlower" | "iswprint"
-        | "iswpunct" | "iswspace" | "iswupper" | "iswxdigit" => handler!(|uc, args| {
-            let class = &uc.get_data().current_call[3..];
+        "iswalnum" | "iswalnum_l" | "iswalpha" | "iswalpha_l" | "iswblank" | "iswblank_l" | "iswcntrl"
+        | "iswcntrl_l" | "iswdigit" | "iswdigit_l" | "iswgraph" | "iswgraph_l" | "iswlower" | "iswlower_l"
+        | "iswprint" | "iswprint_l" | "iswpunct" | "iswpunct_l" | "iswspace" | "iswspace_l" | "iswupper"
+        | "iswupper_l" | "iswxdigit" | "iswxdigit_l" => handler!(|uc, args| {
+            let call = uc.get_data().current_call;
+            let class = call[3..].strip_suffix("_l").unwrap_or(&call[3..]);
             Ret::U32(in_wide_class(args.u32(), class) as u32)
         }),
         "wcsncpy" => handler!(|uc, args| {
@@ -404,8 +413,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "syslog" => handler!(|uc, args| {
             let (priority, format) = (args.u32(), args.u32());
-            let text = printf::format(mem(), format, args);
-            log_line(priority & 7, "syslog", &text);
+            if format != 0 && super::wide_stdio_errors::syslog_enabled(priority) {
+                let text = printf::format(mem(), format, args);
+                log_line(priority & 7, "syslog", &text);
+            }
             Ret::Void
         }),
         "__android_log_print" => handler!(|uc, args| {
@@ -494,7 +505,7 @@ fn vsnprintf(buffer: u32, size: u32, format: u32, list: u32) -> Ret {
     Ret::U32(text.len() as u32)
 }
 
-fn utf8_step(kept: &mut [u8; 4], input: &[u8]) -> Utf8Step {
+pub(super) fn utf8_step(kept: &mut [u8; 4], input: &[u8]) -> Utf8Step {
     let held = kept.iter().position(|&byte| byte == 0).unwrap_or(4);
     let mut bytes = kept[..held].to_vec();
     *kept = [0; 4];
@@ -586,7 +597,7 @@ fn locale_handle() -> u32 {
     *HANDLE.get_or_init(|| shared().misc_alloc(16, 4))
 }
 
-fn log_line(priority: u32, tag: &str, message: &[u8]) {
+pub(super) fn log_line(priority: u32, tag: &str, message: &[u8]) {
     let letter = ["?", "?", "V", "D", "I", "W", "E", "F"]
         .get(priority as usize)
         .copied()

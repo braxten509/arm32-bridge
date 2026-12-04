@@ -348,6 +348,18 @@ pub fn handler(name: &str) -> Option<Handler> {
                 (args.i32(), args.u32(), args.u32(), args.i32(), args.u32(), args.u32());
             receive_from(uc, fd, buffer, length, flags, address, address_length)
         }),
+        "__recvfrom_chk" => handler!(|uc, args| {
+            let (fd, buffer, length, _buffer_size, flags, address, address_length) = (
+                args.i32(),
+                args.u32(),
+                args.u32(),
+                args.u32(),
+                args.i32(),
+                args.u32(),
+                args.u32(),
+            );
+            receive_from(uc, fd, buffer, length, flags, address, address_length)
+        }),
         "setsockopt" => handler!(|uc, args| {
             let (fd, level, option, value, length) = (args.i32(), args.i32(), args.i32(), args.u32(), args.u32());
             if is_timeout_option(level, option) && length >= 8 {

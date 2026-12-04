@@ -102,7 +102,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (end, start) = (args.i32(), args.i32());
             Ret::F64(end as f64 - start as f64)
         }),
-        "strftime" => handler!(|uc, args| {
+        "strftime" | "strftime_l" => handler!(|uc, args| {
             let (buffer, size, format, guest_tm) = (args.u32(), args.u32(), args.u32(), args.u32());
             let calendar = read_tm32(mem(), guest_tm);
             Ret::U32(unsafe { libc::strftime(host_text(buffer), size as usize, host_text(format), &calendar) } as u32)

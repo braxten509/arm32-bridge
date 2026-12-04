@@ -17,9 +17,20 @@ use crate::engine::runtime::ArgSource;
 pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut dyn ArgSource) -> i32 {
     let input = mem.null_terminated(input_address).to_bytes();
     let format = mem.null_terminated(format_address).to_bytes();
+    scan_text_consumed(mem, input, format, args).0
+}
+
+/// Parses UTF-8 `input` against UTF-8 `format` and stores conversions into guest pointers.
+pub fn scan_text(mem: GuestMem, input: &[u8], format: &[u8], args: &mut dyn ArgSource) -> i32 {
+    scan_text_consumed(mem, input, format, args).0
+}
+
+/// Like `scan_text`, also returning the number of UTF-8 bytes consumed from `input`.
+pub fn scan_text_consumed(mem: GuestMem, input: &[u8], format: &[u8], args: &mut dyn ArgSource) -> (i32, usize) {
     let (mut i, mut position, mut stored) = (0usize, 0usize, 0i32);
     // -1 when input ends before any conversion was even tried.
-    let input_failure = |stored: i32, tried: bool| if stored == 0 && !tried { -1 } else { stored };
+    let input_failure =
+        |stored: i32, tried: bool, position: usize| (if stored == 0 && !tried { -1 } else { stored }, position);
     let mut tried = false;
     while i < format.len() {
         let byte = format[i];
@@ -38,10 +49,10 @@ pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut d
                 }
             }
             if position >= input.len() {
-                return input_failure(stored, tried);
+                return input_failure(stored, tried, position);
             }
             if input[position] != byte {
-                return stored;
+                return (stored, position);
             }
             position += 1;
             i += 1;
@@ -63,7 +74,7 @@ pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut d
         }
         let length = &format[length_start..i];
         let Some(&conversion) = format.get(i) else {
-            return stored;
+            return (stored, position);
         };
         i += 1;
 
@@ -73,17 +84,18 @@ pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut d
             }
             continue;
         }
-        if !matches!(conversion, b'c' | b'[') {
+        if !matches!(conversion, b'c' | b'C' | b'[') {
             while position < input.len() && input[position].is_ascii_whitespace() {
                 position += 1;
             }
         }
         if position >= input.len() {
-            return input_failure(stored, tried);
+            return input_failure(stored, tried, position);
         }
         tried = true;
         let rest = &input[position..];
         let limit = if width == 0 { rest.len() } else { width.min(rest.len()) };
+        let wide_output = length == b"l" || matches!(conversion, b'S' | b'C');
 
         match conversion as char {
             'd' | 'i' | 'u' | 'o' | 'x' | 'X' | 'p' => {
@@ -93,7 +105,7 @@ pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut d
                     'o' => 8,
                     _ => 16,
                 };
-                let text = CString::new(&rest[..limit]).unwrap();
+                let text = nul_safe_cstring(&rest[..limit]);
                 let mut end: *mut libc::c_char = std::ptr::null_mut();
                 let value = unsafe {
                     if conversion == b'd' || conversion == b'i' {
@@ -104,7 +116,7 @@ pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut d
                 };
                 let used = end as usize - text.as_ptr() as usize;
                 if used == 0 {
-                    return stored;
+                    return (stored, position);
                 }
                 position += used;
                 if !skip {
@@ -114,12 +126,12 @@ pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut d
                 }
             }
             'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => {
-                let text = CString::new(&rest[..limit]).unwrap();
+                let text = nul_safe_cstring(&rest[..limit]);
                 let mut end: *mut libc::c_char = std::ptr::null_mut();
                 let value = unsafe { libc::strtod(text.as_ptr(), &mut end) };
                 let used = end as usize - text.as_ptr() as usize;
                 if used == 0 {
-                    return stored;
+                    return (stored, position);
                 }
                 position += used;
                 if !skip {
@@ -132,28 +144,50 @@ pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut d
                     stored += 1;
                 }
             }
-            's' => {
+            's' | 'S' => {
                 let used = rest[..limit]
                     .iter()
                     .take_while(|byte| !byte.is_ascii_whitespace())
                     .count();
+                if used == 0 {
+                    return (stored, position);
+                }
                 position += used;
                 if !skip {
-                    let target = args.u32();
-                    mem.write_bytes(target, &rest[..used]);
-                    mem.write_u8(target + used as u32, 0);
+                    write_scanned_string(mem, args.u32(), &rest[..used], wide_output);
                     stored += 1;
                 }
             }
-            'c' => {
+            'c' | 'C' => {
                 let count = if width == 0 { 1 } else { width };
-                if rest.len() < count {
-                    return stored;
-                }
-                position += count;
-                if !skip {
-                    mem.write_bytes(args.u32(), &rest[..count]);
-                    stored += 1;
+                if wide_output {
+                    let utf8 = String::from_utf8_lossy(rest);
+                    let mut chars = Vec::with_capacity(count);
+                    let mut bytes_used = 0usize;
+                    for character in utf8.chars().take(count) {
+                        chars.push(character);
+                        bytes_used += character.len_utf8();
+                    }
+                    if chars.len() < count {
+                        return (stored, position);
+                    }
+                    position += bytes_used.min(rest.len());
+                    if !skip {
+                        let target = args.u32();
+                        for (index, character) in chars.into_iter().enumerate() {
+                            mem.write_u32(target + index as u32 * 4, character as u32);
+                        }
+                        stored += 1;
+                    }
+                } else {
+                    if rest.len() < count {
+                        return (stored, position);
+                    }
+                    position += count;
+                    if !skip {
+                        mem.write_bytes(args.u32(), &rest[..count]);
+                        stored += 1;
+                    }
                 }
             }
             '[' => {
@@ -187,20 +221,37 @@ pub fn scan(mem: GuestMem, input_address: u32, format_address: u32, args: &mut d
                 };
                 let used = rest[..limit].iter().take_while(|&&byte| in_set(byte)).count();
                 if used == 0 {
-                    return stored;
+                    return (stored, position);
                 }
                 position += used;
                 if !skip {
-                    let target = args.u32();
-                    mem.write_bytes(target, &rest[..used]);
-                    mem.write_u8(target + used as u32, 0);
+                    write_scanned_string(mem, args.u32(), &rest[..used], wide_output);
                     stored += 1;
                 }
             }
-            _ => return stored,
+            _ => return (stored, position),
         }
     }
-    stored
+    (stored, position)
+}
+
+fn nul_safe_cstring(slice: &[u8]) -> CString {
+    let end = slice.iter().position(|&byte| byte == 0).unwrap_or(slice.len());
+    CString::new(&slice[..end]).unwrap_or_default()
+}
+
+fn write_scanned_string(mem: GuestMem, target: u32, bytes: &[u8], wide: bool) {
+    if wide {
+        let mut index = 0u32;
+        for character in String::from_utf8_lossy(bytes).chars() {
+            mem.write_u32(target + index * 4, character as u32);
+            index += 1;
+        }
+        mem.write_u32(target + index * 4, 0);
+    } else {
+        mem.write_bytes(target, bytes);
+        mem.write_u8(target + bytes.len() as u32, 0);
+    }
 }
 
 fn store_integer(mem: GuestMem, target: u32, length: &[u8], value: u64) {
