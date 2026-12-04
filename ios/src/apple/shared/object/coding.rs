@@ -1,0 +1,472 @@
+//! Key-Value Coding (KVC) accessors, key paths, collection operators, and collection overrides.
+//!
+//! Used by `super` (registered on `NSObject` and re-exported as `register_collection_coding` for
+//! `crate::fw::register`). Uses `super::{fields, observing}`, `crate::apple_objects::runtime`,
+//! and `crate::fw::{collections, exception, geometry, misc, predicate, string}`.
+//!
+//! Getter and setter dispatch follows Apple's search order, boxes/unboxes scalars and geometry
+//! structs using `fields::types_of`, falls back to ivars with automatic KVO notification, and
+//! supports `@count`, `@sum`, `@avg`, `@max`, `@min`, `@unionOfObjects`, and `@distinctUnionOfObjects`.
+//!
+//! Main parts, in order: imports and constants, public `register_collection_coding`, `NSObject`
+//! KVC Objective-C handlers, and private getter/setter/collection helpers.
+
+use std::cmp::Ordering;
+
+use crate::apple_objects::runtime::{self, lock, Id, Sel};
+use crate::fw::collections::{
+    array_from, array_items, dictionary_from, is_number, number_as_f64, number_as_i64, number_bool, number_float,
+    number_int, value_struct, value_with, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE, TRANSFORM_TYPE,
+};
+use crate::fw::geometry::{Point, Rect, Size, Transform};
+
+use super::fields::{field_writable, float_as_double, ivar_for, read_field, type_codes, types_of, write_field};
+use super::observing::{
+    did_change, has_observers, kvo_active, notifies_automatically, observed_setter_key, will_change,
+};
+use super::{capitalized, exception_named, is_kind_of, methods};
+
+/// Index of the first user argument in Objective-C method type encodings (`ret, self, _cmd, arg0`).
+const SETTER_ARGUMENT_INDEX: usize = 3;
+/// Bitmask extracting an Objective-C `BOOL` byte from a register return value.
+const BOOL_BYTE_MASK: usize = 0xFF;
+/// Largest whole-number magnitude boxed as an integer before falling back to float for `@sum`.
+const EXACT_DOUBLE_INTEGER_LIMIT: f64 = 9.0e15;
+
+/// Registers Key-Value Coding overrides on `NSArray` and `NSSet` once those classes exist.
+pub fn register_collection_coding() {
+    let array_class = runtime::class_named("NSArray");
+    methods(
+        array_class,
+        &[
+            ("valueForKey:", array_value_for_key as usize),
+            ("setValue:forKey:", array_set_value_for_key as usize),
+        ],
+    );
+    let set_class = runtime::class_named("NSSet");
+    methods(set_class, &[("valueForKey:", set_members_value_for_key as usize)]);
+}
+
+pub(super) extern "C" fn value_for_key(this: Id, _: Sel, key: Id) -> Id {
+    let name = crate::fw::string::get(key);
+    if let Some(selector) = getter(this, &name) {
+        return boxed_result(this, selector);
+    }
+    match ivar_for(this, &name).and_then(|field| read_field(&field)) {
+        Some(value) => value,
+        None => runtime::send(this, "valueForUndefinedKey:", &[key]),
+    }
+}
+
+pub(super) extern "C" fn set_value_for_key(this: Id, _: Sel, value: Id, key: Id) {
+    let name = crate::fw::string::get(key);
+    let capitalized_key = capitalized(&name);
+    match [format!("set{capitalized_key}:"), format!("_set{capitalized_key}:")]
+        .into_iter()
+        .find(|selector_name| runtime::responds(this, selector_name))
+    {
+        Some(setter) => call_setter(this, runtime::sel(&setter), value, key),
+        None => match ivar_for(this, &name) {
+            Some(field) if value == 0 && !field.kind.starts_with('@') => {
+                runtime::send(this, "setNilValueForKey:", &[key]);
+            }
+            // Matches Apple's `_NSSetValueAndNotifyForKeyInIvar`: notifies observers around direct ivar writes.
+            Some(field) if field_writable(&field) => {
+                let notify = kvo_active() && has_observers(this, &name) && notifies_automatically(this, &name);
+                if notify {
+                    will_change(this, &name);
+                }
+                write_field(&field, value);
+                if notify {
+                    did_change(this, &name);
+                }
+            }
+            _ => {
+                runtime::send(this, "setValue:forUndefinedKey:", &[value, key]);
+            }
+        },
+    }
+}
+
+pub(super) extern "C" fn value_for_key_path(this: Id, _: Sel, path: Id) -> Id {
+    let text = crate::fw::string::get(path);
+    if text.starts_with('@') {
+        if let Some(list) = members(this) {
+            let (operator, rest) = match text.split_once('.') {
+                Some((operator, rest)) => (operator, Some(rest)),
+                None => (text.as_str(), None),
+            };
+            return collection_operator(list, operator, rest);
+        }
+    }
+    match text.split_once('.') {
+        None => runtime::send(this, "valueForKey:", &[path]),
+        Some((first, rest)) => {
+            let value = runtime::send(this, "valueForKey:", &[crate::fw::string::make(first)]);
+            if value == 0 {
+                0
+            } else {
+                runtime::send(value, "valueForKeyPath:", &[crate::fw::string::make(rest)])
+            }
+        }
+    }
+}
+
+pub(super) extern "C" fn set_value_for_key_path(this: Id, _: Sel, value: Id, path: Id) {
+    let text = crate::fw::string::get(path);
+    match text.rsplit_once('.') {
+        None => {
+            runtime::send(this, "setValue:forKey:", &[value, path]);
+        }
+        Some((owner, key)) => {
+            let target = runtime::send(this, "valueForKeyPath:", &[crate::fw::string::make(owner)]);
+            if target != 0 {
+                runtime::send(target, "setValue:forKey:", &[value, crate::fw::string::make(key)]);
+            }
+        }
+    }
+}
+
+/// Returns a dictionary mapping each key in `keys` to its KVC value (substituting `NSNull` for nil).
+pub(super) extern "C" fn dictionary_with_values_for_keys(this: Id, _: Sel, keys: Id) -> Id {
+    let null = runtime::send(runtime::class_named("NSNull"), "null", &[]);
+    let pairs: Vec<(Id, Id)> = array_items(keys)
+        .into_iter()
+        .map(|key| {
+            let value = runtime::send(this, "valueForKey:", &[key]);
+            (key, if value == 0 { null } else { value })
+        })
+        .collect();
+    dictionary_from(&pairs)
+}
+
+pub(super) extern "C" fn value_for_undefined_key(this: Id, _: Sel, key: Id) -> Id {
+    raise_unknown_key(this, "valueForUndefinedKey:", key);
+    0
+}
+
+pub(super) extern "C" fn set_value_for_undefined_key(this: Id, _: Sel, _value: Id, key: Id) {
+    raise_unknown_key(this, "setValue:forUndefinedKey:", key);
+}
+
+/// `NSObject`'s `-setNilValueForKey:` raises `NSInvalidArgumentException`.
+pub(super) extern "C" fn set_nil_value_for_key(this: Id, _: Sel, key: Id) {
+    let class = crate::fw::string::describe_class_of(this);
+    let reason = format!(
+        "[<{class} {this:#x}> setNilValueForKey]: could not set nil as the value for the key {}.",
+        crate::fw::string::get(key)
+    );
+    crate::log!("setValue:forKey: {reason} Raising NSInvalidArgumentException");
+    crate::fw::exception::raise(exception_named("NSInvalidArgumentException", &reason));
+}
+
+/// Calls getter `selector` and boxes scalars or geometry structs by its return type encoding.
+fn boxed_result(receiver: Id, selector: Sel) -> Id {
+    let Some(implementation) = runtime::imp_for(receiver, selector) else {
+        return 0;
+    };
+    let code = types_of(receiver, selector)
+        .and_then(|encoding| type_codes(&encoding).into_iter().next())
+        .unwrap_or_else(|| "@".into());
+    let word =
+        || unsafe { std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> u64>(implementation)(receiver, selector) };
+    match code.as_bytes()[0] {
+        b'c' => number_int(word() as i8 as i64),
+        b'C' => number_int(word() as u8 as i64),
+        b's' => number_int(word() as i16 as i64),
+        b'S' => number_int(word() as u16 as i64),
+        b'i' | b'l' => number_int(word() as i32 as i64),
+        b'I' | b'L' => number_int(word() as u32 as i64),
+        b'q' | b'Q' => number_int(word() as i64),
+        b'B' => number_bool(word() & BOOL_BYTE_MASK as u64 != 0),
+        b'f' => number_float(unsafe {
+            std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> f32>(implementation)(receiver, selector)
+        } as f64),
+        b'd' => number_float(unsafe {
+            std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> f64>(implementation)(receiver, selector)
+        }),
+        b'v' => 0,
+        b'{' => {
+            let call = |kind: &str| -> Id {
+                unsafe {
+                    match kind {
+                        POINT_TYPE => value_with(
+                            kind,
+                            &std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> Point>(implementation)(
+                                receiver, selector,
+                            ),
+                        ),
+                        SIZE_TYPE => value_with(
+                            kind,
+                            &std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> Size>(implementation)(
+                                receiver, selector,
+                            ),
+                        ),
+                        RECT_TYPE => value_with(
+                            kind,
+                            &std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> Rect>(implementation)(
+                                receiver, selector,
+                            ),
+                        ),
+                        TRANSFORM_TYPE => value_with(
+                            kind,
+                            &std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> Transform>(implementation)(
+                                receiver, selector,
+                            ),
+                        ),
+                        _ => value_with(
+                            kind,
+                            &std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> crate::fw::string::Range>(
+                                implementation,
+                            )(receiver, selector),
+                        ),
+                    }
+                }
+            };
+            // Normalize 32-bit float and range spellings to the host struct encodings.
+            let host = float_as_double(&code)
+                .replace("{_NSRange=II}", RANGE_TYPE)
+                .replace("{_NSRange=QQ}", RANGE_TYPE);
+            match host.as_str() {
+                POINT_TYPE | SIZE_TYPE | RECT_TYPE | TRANSFORM_TYPE | RANGE_TYPE => call(&host),
+                _ => {
+                    crate::log!("valueForKey: a {code} result can't be boxed; nil");
+                    0
+                }
+            }
+        }
+        _ => word() as Id,
+    }
+}
+
+/// Finds a getter selector in Apple's KVC order: `get<Key>`, `<key>`, `is<Key>`, `_<key>`.
+fn getter(receiver: Id, key: &str) -> Option<Sel> {
+    let capitalized_key = capitalized(key);
+    [
+        format!("get{capitalized_key}"),
+        key.to_string(),
+        format!("is{capitalized_key}"),
+        format!("_{key}"),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty() && runtime::responds(receiver, name))
+    .map(|name| runtime::sel(&name))
+}
+
+/// Raises Apple's `NSUnknownKeyException` for `key` on `this` from `method`.
+fn raise_unknown_key(this: Id, method: &str, key: Id) {
+    let class = crate::fw::string::describe_class_of(this);
+    let key_text = crate::fw::string::get(key);
+    crate::log!(
+        "{method} {class} has no key {key_text}; raising {}",
+        crate::fw::exception::UNDEFINED_KEY
+    );
+    let reason =
+        format!("[<{class} {this:#x}> {method}]: this class is not key value coding-compliant for the key {key_text}.");
+    let info = dictionary_from(&[
+        (crate::fw::string::make("NSTargetObjectUserInfoKey"), this),
+        (crate::fw::string::make("NSUnknownUserInfoKey"), key),
+    ]);
+    let exception = runtime::send(
+        runtime::class_named("NSException"),
+        "exceptionWithName:reason:userInfo:",
+        &[
+            crate::fw::string::make(crate::fw::exception::UNDEFINED_KEY),
+            crate::fw::string::make(&reason),
+            info,
+        ],
+    );
+    crate::fw::exception::raise(exception);
+}
+
+/// Calls setter `selector` with `value` unboxed to its argument type, notifying KVO if observed.
+fn call_setter(receiver: Id, selector: Sel, value: Id, key: Id) {
+    let Some(implementation) = runtime::imp_for(receiver, selector) else {
+        return;
+    };
+    let code = types_of(receiver, selector)
+        .and_then(|encoding| type_codes(&encoding).get(SETTER_ARGUMENT_INDEX).cloned())
+        .unwrap_or_else(|| "@".into());
+    let first = code.as_bytes()[0];
+    if value == 0 && !matches!(first, b'@' | b'#') {
+        runtime::send(receiver, "setNilValueForKey:", &[key]);
+        return;
+    }
+    // Announce observed keys around the setter call; nil refusals returned above.
+    let setter_name = lock().sel_name(selector);
+    let observed = observed_setter_key(receiver, &setter_name);
+    if let Some(observed_key) = observed.as_deref() {
+        will_change(receiver, observed_key);
+    }
+    let number = |item: Id| {
+        if is_number(item) {
+            number_as_f64(item)
+        } else {
+            crate::fw::string::get(item).trim().parse().unwrap_or(0.0)
+        }
+    };
+    let integer = |item: Id| {
+        if is_number(item) {
+            number_as_i64(item)
+        } else {
+            number(item) as i64
+        }
+    };
+    unsafe {
+        match first {
+            b'f' => std::mem::transmute::<usize, extern "C" fn(Id, Sel, f32)>(implementation)(
+                receiver,
+                selector,
+                number(value) as f32,
+            ),
+            b'd' => std::mem::transmute::<usize, extern "C" fn(Id, Sel, f64)>(implementation)(
+                receiver,
+                selector,
+                number(value),
+            ),
+            b'c' | b'C' | b's' | b'S' | b'i' | b'I' | b'l' | b'L' | b'q' | b'Q' | b'B' => {
+                std::mem::transmute::<usize, extern "C" fn(Id, Sel, i64)>(implementation)(
+                    receiver,
+                    selector,
+                    integer(value),
+                )
+            }
+            b'{' => match float_as_double(&code).as_str() {
+                POINT_TYPE => std::mem::transmute::<usize, extern "C" fn(Id, Sel, Point)>(implementation)(
+                    receiver,
+                    selector,
+                    value_struct(value),
+                ),
+                SIZE_TYPE => std::mem::transmute::<usize, extern "C" fn(Id, Sel, Size)>(implementation)(
+                    receiver,
+                    selector,
+                    value_struct(value),
+                ),
+                RECT_TYPE => std::mem::transmute::<usize, extern "C" fn(Id, Sel, Rect)>(implementation)(
+                    receiver,
+                    selector,
+                    value_struct(value),
+                ),
+                _ => crate::log!("setValue:forKey: a {code} argument can't be unboxed; ignored"),
+            },
+            _ => std::mem::transmute::<usize, extern "C" fn(Id, Sel, Id)>(implementation)(receiver, selector, value),
+        }
+    }
+    if let Some(observed_key) = observed {
+        did_change(receiver, &observed_key);
+    }
+}
+
+/// Returns the members of an `NSArray` or `NSSet`, or `None` for any other object.
+fn members(object: Id) -> Option<Vec<Id>> {
+    if crate::fw::collections::is_array(object) {
+        return Some(array_items(object));
+    }
+    let set_class = runtime::class_named("NSSet");
+    (set_class != 0 && is_kind_of(object, 0, set_class)).then(|| array_items(runtime::send(object, "allObjects", &[])))
+}
+
+/// Evaluates KVC collection operators (`@count`, `@sum`, `@avg`, `@max`, `@min`, unions).
+fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id {
+    let null = runtime::send(runtime::class_named("NSNull"), "null", &[]);
+    let values = || -> Vec<Id> {
+        list.iter()
+            .map(|&item| match rest {
+                Some(path) => runtime::send(item, "valueForKeyPath:", &[crate::fw::string::make(path)]),
+                None => item,
+            })
+            .filter(|&value| value != 0 && value != null)
+            .collect()
+    };
+    let numbers = || -> Vec<f64> {
+        values()
+            .into_iter()
+            .map(|value| {
+                if is_number(value) {
+                    number_as_f64(value)
+                } else {
+                    crate::fw::string::get(value).trim().parse().unwrap_or(0.0)
+                }
+            })
+            .collect()
+    };
+    let whole = |total: f64| {
+        if total.fract() == 0.0 && total.abs() < EXACT_DOUBLE_INTEGER_LIMIT {
+            number_int(total as i64)
+        } else {
+            number_float(total)
+        }
+    };
+    match operator {
+        // Apple ignores any key path after `@count`.
+        "@count" => number_int(list.len() as i64),
+        "@sum" => whole(numbers().iter().sum()),
+        "@avg" => {
+            let all = numbers();
+            if all.is_empty() {
+                0
+            } else {
+                number_float(all.iter().sum::<f64>() / all.len() as f64)
+            }
+        }
+        "@max" | "@min" => {
+            let wanted = if operator == "@max" {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            };
+            values().into_iter().fold(0, |best, candidate| {
+                if best == 0 || crate::fw::predicate::compare_values(candidate, best, 0) == Some(wanted) {
+                    candidate
+                } else {
+                    best
+                }
+            })
+        }
+        "@unionOfObjects" => array_from(&values()),
+        "@distinctUnionOfObjects" => {
+            let mut kept: Vec<Id> = Vec::new();
+            for candidate in values() {
+                if !kept.iter().any(|&existing| {
+                    existing == candidate || runtime::send(existing, "isEqual:", &[candidate]) & BOOL_BYTE_MASK != 0
+                }) {
+                    kept.push(candidate);
+                }
+            }
+            array_from(&kept)
+        }
+        other => {
+            crate::log!("valueForKeyPath: collection operator {other} not known; nil");
+            0
+        }
+    }
+}
+
+/// An array's `-valueForKey:` returns each member's value (substituting `NSNull` for nil).
+extern "C" fn array_value_for_key(this: Id, _: Sel, key: Id) -> Id {
+    let null = runtime::send(runtime::class_named("NSNull"), "null", &[]);
+    let values: Vec<Id> = array_items(this)
+        .into_iter()
+        .map(|item| match runtime::send(item, "valueForKey:", &[key]) {
+            0 => null,
+            value => value,
+        })
+        .collect();
+    array_from(&values)
+}
+
+extern "C" fn array_set_value_for_key(this: Id, _: Sel, value: Id, key: Id) {
+    for item in array_items(this) {
+        runtime::send(item, "setValue:forKey:", &[value, key]);
+    }
+}
+
+/// A set's `-valueForKey:` returns the set of its members' non-nil values.
+extern "C" fn set_members_value_for_key(this: Id, _: Sel, key: Id) -> Id {
+    let values: Vec<Id> = array_items(runtime::send(this, "allObjects", &[]))
+        .into_iter()
+        .map(|item| runtime::send(item, "valueForKey:", &[key]))
+        .filter(|&value| value != 0)
+        .collect();
+    crate::fw::misc::set_from(&values)
+}

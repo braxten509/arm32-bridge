@@ -1,0 +1,95 @@
+//! System services: keyed object archiving, time zones, pasteboard, and motion sensors.
+//!
+//! Used by `crate::fw::register`, `crate::apple::shared::object`, `crate::fw::collections`,
+//! and `crate::guest32::objc::wire` (via `GuestMemory` and `type_size`).
+//!
+//! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`, and
+//! `crate::loader::symbols::Registry`.
+//!
+//! Main parts, in order: submodule declarations and public/crate re-exports, shared coder
+//! constants, `register`, shared coder state helpers, and `NSObject` coder methods.
+
+mod archiver;
+mod encoding;
+mod motion;
+mod pasteboard;
+mod time_zone;
+mod unarchiver;
+
+#[cfg(test)]
+mod archive_tests;
+
+use std::sync::{Mutex, MutexGuard};
+
+use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::symbols::Registry;
+
+pub use encoding::{guest_memory, set_guest_memory, GuestMemory};
+pub(crate) use encoding::{guest_memory_at, type_size};
+
+/// Objects nested deeper than this are treated as runaway recursion.
+pub(super) const MAX_DEPTH: usize = 256;
+
+/// Byte offset of the Rust state pointer inside coder instances.
+const STATE_OFFSET: usize = 8;
+
+/// Registers keyed coders, `NSObject` coding hooks, time zones, pasteboard, and motion sensors.
+pub fn register(_registry: &mut Registry) {
+    if runtime::class_named("NSCoder") == 0 {
+        define_class("NSCoder", "NSObject", 8);
+    }
+    archiver::register();
+    unarchiver::register();
+
+    let object = runtime::class_named("NSObject");
+    methods(
+        object,
+        &[
+            ("classForCoder", class_for_coder as usize),
+            ("classForKeyedArchiver", class_for_keyed_archiver as usize),
+        ],
+    );
+    class_methods(object, &[("version", class_version as usize)]);
+
+    time_zone::register();
+    pasteboard::register();
+    motion::register();
+}
+
+pub(super) fn guard<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(super) fn state_of<T>(coder: Id) -> Option<&'static Mutex<T>> {
+    let state = unsafe { *((coder + STATE_OFFSET) as *const *const Mutex<T>) };
+    (!state.is_null()).then(|| unsafe { &*state })
+}
+
+pub(super) fn set_state<T>(coder: Id, state: T) {
+    unsafe { *((coder + STATE_OFFSET) as *mut *mut Mutex<T>) = Box::into_raw(Box::new(Mutex::new(state))) };
+}
+
+pub(super) fn new_coder(class: &str) -> Id {
+    runtime::alloc_instance(runtime::class_named(class))
+}
+
+pub(super) fn is_kind(object: Id, class: &str) -> bool {
+    let class = runtime::class_named(class);
+    class != 0 && runtime::send(object, "isKindOfClass:", &[class]) & 0xFF != 0
+}
+
+/// `-[NSObject classForCoder]`: returns the receiver's own class.
+extern "C" fn class_for_coder(this: Id, _: Sel) -> Class {
+    runtime::send(this, "class", &[])
+}
+
+/// `-[NSObject classForKeyedArchiver]`: forwards to `-classForCoder`.
+extern "C" fn class_for_keyed_archiver(this: Id, _: Sel) -> Class {
+    runtime::send(this, "classForCoder", &[])
+}
+
+/// `+[NSObject version]`: returns 0 unless overridden by a subclass.
+extern "C" fn class_version(_class: Class, _: Sel) -> isize {
+    0
+}

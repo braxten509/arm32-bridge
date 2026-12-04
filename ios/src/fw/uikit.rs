@@ -6,71 +6,14 @@ use crate::fw::object::{class_methods, define_class, methods};
 use crate::fw::{collections, string};
 use crate::objc::runtime::{self, lock, Class, Id, Sel};
 use crate::symbols::{leak, Registry};
-use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 // ----- simple stored properties -----
 
-// The property table is read on every getter: keyed by (object, key name), so
-// a fast hash (FxHash) is enough and much cheaper than the default SipHash.
-static PROPERTIES: Mutex<Option<FxHashMap<(Id, &'static str), u64>>> = Mutex::new(None);
+pub use crate::apple::shared::properties::{content_stamp, property_get, property_set, property_set_object};
+
 static CONTROLLER_CHILDREN: Mutex<Option<HashMap<Id, Vec<Id>>>> = Mutex::new(None);
-
-pub fn property_get(object: Id, key: &'static str) -> Option<u64> {
-    PROPERTIES.lock().unwrap().as_ref().and_then(|m| m.get(&(object, key)).copied())
-}
-
-pub fn property_set(object: Id, key: &'static str, value: u64) {
-    let mut properties = PROPERTIES.lock().unwrap();
-    let properties = properties.get_or_insert_with(FxHashMap::default);
-    properties.insert((object, key), value);
-    stamp_content(properties, object, key);
-    crate::fw::changes::changed(object);
-}
-
-/// The key of an object's content stamp among its properties (B1+B2).
-const CONTENT: &str = "~content";
-
-/// Keys that only change how a view is put on the screen (faded, hidden,
-/// what takes its touches, its tag, how it is resized, who it reports to),
-/// not what it draws: they leave its content stamp as it was.
-fn compositing_only(key: &str) -> bool {
-    matches!(
-        key,
-        "alpha" | "hidden" | "opacity" | "userInteraction" | "multipleTouch" | "exclusiveTouch" | "tag" | "autoresizing" | "autoresizes" | "delegate" | "viewController"
-    )
-}
-
-/// A new content stamp for `object`, unless `key` only composites it.
-/// Stamps are never reused, so an object made where a freed one was
-/// doesn't match what was kept for the old one.
-fn stamp_content(properties: &mut FxHashMap<(Id, &'static str), u64>, object: Id, key: &'static str) {
-    static STAMPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if !compositing_only(key) {
-        properties.insert((object, CONTENT), STAMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-    }
-}
-
-/// What an object draws was last changed at this stamp (0: never set):
-/// a picture made from its properties stays good while this holds (B1+B2).
-pub fn content_stamp(object: Id) -> u64 {
-    property_get(object, CONTENT).unwrap_or(0)
-}
-
-/// Sets an object property: like UIKit's, it retains what it holds (this
-/// matters for objects with real counts: pictures, fw/counted.rs).
-pub fn property_set_object(object: Id, key: &'static str, value: Id) {
-    let old = {
-        let mut properties = PROPERTIES.lock().unwrap();
-        let properties = properties.get_or_insert_with(FxHashMap::default);
-        let old = properties.insert((object, key), value as u64);
-        stamp_content(properties, object, key);
-        old
-    };
-    crate::fw::counted::replace(old.unwrap_or(0) as Id, value);
-    crate::fw::changes::changed(object);
-}
 
 /// Makes a getter and setter pair that keep a value per object.
 macro_rules! property {
@@ -98,7 +41,11 @@ macro_rules! property {
             property_get(this, $key).map(|v| v as Id).unwrap_or($default)
         }
         extern "C" fn $set(this: Id, _: Sel, value: Id) {
-            let copy = if value == 0 { 0 } else { $crate::objc::runtime::send(value, "copy", &[]) };
+            let copy = if value == 0 {
+                0
+            } else {
+                $crate::objc::runtime::send(value, "copy", &[])
+            };
             $crate::fw::uikit::property_set_object(this, $key, copy);
         }
     };
@@ -158,7 +105,9 @@ fn app_info() -> Option<&'static crate::fw::plist::Value> {
     static INFO: OnceLock<Option<crate::fw::plist::Value>> = OnceLock::new();
     INFO.get_or_init(|| {
         let app_dir = crate::loader::try_app_dir()?;
-        std::fs::read(format!("{app_dir}/Info.plist")).ok().and_then(|bytes| crate::fw::plist::parse(&bytes))
+        std::fs::read(format!("{app_dir}/Info.plist"))
+            .ok()
+            .and_then(|bytes| crate::fw::plist::parse(&bytes))
     })
     .as_ref()
 }
@@ -187,7 +136,11 @@ fn raw_screen_points() -> (f64, f64, f64) {
         if let Ok(text) = std::env::var("IOS_SCREEN") {
             let (size, scale) = text.split_once('@').unwrap_or((&text, "2"));
             let (w, h) = size.split_once('x').unwrap_or(("568", "320"));
-            return (w.parse().unwrap_or(568.0), h.parse().unwrap_or(320.0), scale.parse().unwrap_or(2.0));
+            return (
+                w.parse().unwrap_or(568.0),
+                h.parse().unwrap_or(320.0),
+                scale.parse().unwrap_or(2.0),
+            );
         }
         let Some(display) = display() else {
             return (568.0, 320.0, SCALE);
@@ -200,7 +153,11 @@ fn raw_screen_points() -> (f64, f64, f64) {
         let unreal = std::path::Path::new(&format!("{app_dir}/CookedIPhone")).is_dir();
         let screen = told_screen(display, info, &files, unreal);
         let (w, h, scale) = screen;
-        crate::log!("screen: display {}x{}, told {w}x{h} landscape points at {scale}x", display.0, display.1);
+        crate::log!(
+            "screen: display {}x{}, told {w}x{h} landscape points at {scale}x",
+            display.0,
+            display.1
+        );
         screen
     })
 }
@@ -219,7 +176,12 @@ pub fn display() -> Option<(f64, f64)> {
 /// shape (an iPhone 5's 568x320 for Default-568h), as iOS gives them on
 /// newer iPhones: some only know those exact sizes (TownCraft says "unknown
 /// device" and draws nothing at others). The window stretches the picture.
-fn told_screen(display: (f64, f64), info: Option<&crate::fw::plist::Value>, files: &[String], unreal: bool) -> (f64, f64, f64) {
+fn told_screen(
+    display: (f64, f64),
+    info: Option<&crate::fw::plist::Value>,
+    files: &[String],
+    unreal: bool,
+) -> (f64, f64, f64) {
     let aspect = app_aspect(display, info, files);
     if has_storyboard(info) || unreal {
         let (w, h) = fit_points(display, aspect);
@@ -231,7 +193,9 @@ fn told_screen(display: (f64, f64), info: Option<&crate::fw::plist::Value>, file
         .fold((480.0, 320.0), |best, size| if size.0 > best.0 { size } else { best });
     // The Plus and X iPhones (736 and 812 points long) are 3x screens.
     let scale = if long == 736.0 || long == 812.0 { 3.0 } else { 2.0 };
-    let long = narrower(plist_text(info, "CFBundleIdentifier")).filter(|_| long == 568.0).unwrap_or(long);
+    let long = narrower(plist_text(info, "CFBundleIdentifier"))
+        .filter(|_| long == 568.0)
+        .unwrap_or(long);
     (long, short, scale)
 }
 
@@ -257,7 +221,12 @@ fn plist_text<'a>(info: Option<&'a crate::fw::plist::Value>, key: &str) -> Optio
 }
 
 fn sdk_major(text: &str) -> Option<u32> {
-    text.strip_prefix("iphoneos").unwrap_or(text).split('.').next()?.parse().ok()
+    text.strip_prefix("iphoneos")
+        .unwrap_or(text)
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn legacy_screen(info: Option<&crate::fw::plist::Value>) -> bool {
@@ -274,7 +243,10 @@ struct Interface {
 }
 
 fn interface(info: Option<&crate::fw::plist::Value>, legacy: bool) -> Interface {
-    const LANDSCAPE: Interface = Interface { orientation: 3, mask: (1 << 3) | (1 << 4) };
+    const LANDSCAPE: Interface = Interface {
+        orientation: 3,
+        mask: (1 << 3) | (1 << 4),
+    };
     if !legacy {
         return LANDSCAPE;
     }
@@ -285,11 +257,14 @@ fn interface(info: Option<&crate::fw::plist::Value>, legacy: bool) -> Interface 
         "UIInterfaceOrientationLandscapeLeft" => Some(4),
         _ => None,
     };
-    let declared = ["UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations"].into_iter().find_map(|key| {
-        match info.and_then(|value| value.get(key)) {
-            Some(crate::fw::plist::Value::Array(values)) => Some(values),
-            _ => None,
-        }
+    let declared = [
+        "UISupportedInterfaceOrientations~iphone",
+        "UISupportedInterfaceOrientations",
+    ]
+    .into_iter()
+    .find_map(|key| match info.and_then(|value| value.get(key)) {
+        Some(crate::fw::plist::Value::Array(values)) => Some(values),
+        _ => None,
     });
     let initial = plist_text(info, "UIInterfaceOrientation").and_then(orientation_number);
     let mut orientations: Vec<isize> = declared
@@ -306,8 +281,12 @@ fn interface(info: Option<&crate::fw::plist::Value>, legacy: bool) -> Interface 
     if orientations.is_empty() {
         return LANDSCAPE;
     }
-    let mask = orientations.iter().fold(0, |mask, orientation| mask | (1 << orientation));
-    let orientation = initial.filter(|orientation| orientations.contains(orientation)).unwrap_or(orientations[0]);
+    let mask = orientations
+        .iter()
+        .fold(0, |mask, orientation| mask | (1 << orientation));
+    let orientation = initial
+        .filter(|orientation| orientations.contains(orientation))
+        .unwrap_or(orientations[0]);
     Interface { orientation, mask }
 }
 
@@ -327,7 +306,11 @@ fn oriented_screen(screen: (f64, f64, f64), info: Option<&crate::fw::plist::Valu
 }
 
 fn reported_screen(screen: (f64, f64, f64), info: Option<&crate::fw::plist::Value>) -> (f64, f64, f64) {
-    if legacy_screen(info) { (screen.0.min(screen.1), screen.0.max(screen.1), screen.2) } else { screen }
+    if legacy_screen(info) {
+        (screen.0.min(screen.1), screen.0.max(screen.1), screen.2)
+    } else {
+        screen
+    }
 }
 
 fn screen_pixel_size(screen: (f64, f64, f64)) -> (f64, f64) {
@@ -349,7 +332,12 @@ struct Geometry {
 
 fn geometry_for(screen: (f64, f64, f64), info: Option<&crate::fw::plist::Value>) -> Geometry {
     let oriented = oriented_screen(screen, info);
-    Geometry { oriented, reported: reported_screen(oriented, info), legacy: legacy_screen(info), interface: interface(info, legacy_screen(info)) }
+    Geometry {
+        oriented,
+        reported: reported_screen(oriented, info),
+        legacy: legacy_screen(info),
+        interface: interface(info, legacy_screen(info)),
+    }
 }
 
 fn current_geometry() -> Geometry {
@@ -368,9 +356,23 @@ fn screen_turn(geometry: Geometry) -> Option<Transform> {
     }
     Some(match geometry.interface.orientation {
         // Home button on the left: the window's top edge is the screen's right.
-        4 => Transform { a: 0.0, b: 1.0, c: -1.0, d: 0.0, tx: wide, ty: 0.0 },
+        4 => Transform {
+            a: 0.0,
+            b: 1.0,
+            c: -1.0,
+            d: 0.0,
+            tx: wide,
+            ty: 0.0,
+        },
         // On the right: its top edge is the screen's left.
-        _ => Transform { a: 0.0, b: -1.0, c: 1.0, d: 0.0, tx: 0.0, ty: high },
+        _ => Transform {
+            a: 0.0,
+            b: -1.0,
+            c: 1.0,
+            d: 0.0,
+            tx: 0.0,
+            ty: high,
+        },
     })
 }
 
@@ -394,11 +396,23 @@ fn place_upright_in(geometry: Geometry, window: Id, view: Id) {
         send_rect(view, "setFrame:", Rect::new(0.0, 0.0, wide, high));
         return;
     };
-    let upright = crate::fw::geometry::invert(Transform { tx: 0.0, ty: 0.0, ..turn }).unwrap_or(IDENTITY);
+    let upright = crate::fw::geometry::invert(Transform {
+        tx: 0.0,
+        ty: 0.0,
+        ..turn
+    })
+    .unwrap_or(IDENTITY);
     let window_size = view_state(window).frame.size;
     send_transform(view, "setTransform:", upright);
     send_rect(view, "setBounds:", Rect::new(0.0, 0.0, wide, high));
-    send_point(view, "setCenter:", Point { x: window_size.width / 2.0, y: window_size.height / 2.0 });
+    send_point(
+        view,
+        "setCenter:",
+        Point {
+            x: window_size.width / 2.0,
+            y: window_size.height / 2.0,
+        },
+    );
 }
 
 fn has_storyboard(info: Option<&crate::fw::plist::Value>) -> bool {
@@ -415,7 +429,9 @@ fn launch_sizes(info: Option<&crate::fw::plist::Value>, files: &[String]) -> Vec
     // Default-568h@2x.png style names: the long side in points, iPhones
     // with that height have these short sides.
     for name in files {
-        let Some(rest) = name.strip_prefix("Default-") else { continue };
+        let Some(rest) = name.strip_prefix("Default-") else {
+            continue;
+        };
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         if !rest[digits.len()..].starts_with('h') {
             continue;
@@ -431,9 +447,13 @@ fn launch_sizes(info: Option<&crate::fw::plist::Value>, files: &[String]) -> Vec
     }
     // UILaunchImages: [{UILaunchImageSize: "{320, 568}", ...}, ...]
     for key in ["UILaunchImages", "UILaunchImages~iphone"] {
-        let Some(Value::Array(images)) = info.and_then(|i| i.get(key)) else { continue };
+        let Some(Value::Array(images)) = info.and_then(|i| i.get(key)) else {
+            continue;
+        };
         for image in images {
-            let Some(Value::String(size)) = image.get("UILaunchImageSize") else { continue };
+            let Some(Value::String(size)) = image.get("UILaunchImageSize") else {
+                continue;
+            };
             let numbers: Vec<f64> = size
                 .trim_matches(|c| c == '{' || c == '}')
                 .split(',')
@@ -458,11 +478,22 @@ fn app_aspect(display: (f64, f64), info: Option<&crate::fw::plist::Value>, files
     if has_storyboard(info) {
         return display_aspect;
     }
-    let shapes: Vec<f64> = launch_sizes(info, files).into_iter().map(|(long, short)| long / short).collect();
+    let shapes: Vec<f64> = launch_sizes(info, files)
+        .into_iter()
+        .map(|(long, short)| long / short)
+        .collect();
     // The widest one that fits; on a squarer display, the narrowest one
     // (fitted by width, bars above and below).
-    let fits = shapes.iter().copied().filter(|&s| s <= display_aspect + 0.001).fold(0.0, f64::max);
-    if fits > 0.0 { fits } else { shapes.into_iter().fold(f64::INFINITY, f64::min) }
+    let fits = shapes
+        .iter()
+        .copied()
+        .filter(|&s| s <= display_aspect + 0.001)
+        .fold(0.0, f64::max);
+    if fits > 0.0 {
+        fits
+    } else {
+        shapes.into_iter().fold(f64::INFINITY, f64::min)
+    }
 }
 
 /// The largest size of this shape that fits the display, in points at
@@ -527,7 +558,13 @@ extern "C" fn current_device(_: Class, _: Sel) -> Id {
 
 extern "C" fn device_model(_this: Id, _: Sel) -> Id {
     let model = crate::libsystem::io::device_model();
-    string::make(if model.starts_with("iPad") { "iPad" } else if model.starts_with("iPod") { "iPod touch" } else { "iPhone" })
+    string::make(if model.starts_with("iPad") {
+        "iPad"
+    } else if model.starts_with("iPod") {
+        "iPod touch"
+    } else {
+        "iPhone"
+    })
 }
 
 extern "C" fn device_system_name(_this: Id, _: Sel) -> Id {
@@ -543,8 +580,14 @@ extern "C" fn device_system_version(_this: Id, _: Sel) -> Id {
 /// their iOS 6 or iOS 7+ ways); newer apps get 8.2 (Infinity Blade II needs
 /// an iOS 8 answer).
 fn system_version_for(info: Option<&crate::fw::plist::Value>) -> &'static str {
-    let sdk = plist_text(info, "DTSDKName").and_then(sdk_major).or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major));
-    if sdk.is_some_and(|major| major <= 6) { "6.1" } else { "8.2" }
+    let sdk = plist_text(info, "DTSDKName")
+        .and_then(sdk_major)
+        .or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major));
+    if sdk.is_some_and(|major| major <= 6) {
+        "6.1"
+    } else {
+        "8.2"
+    }
 }
 
 /// The app was built with the iOS 6 SDK or older: it gets iOS 6's look
@@ -558,7 +601,11 @@ extern "C" fn device_name(_this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn device_idiom(_this: Id, _: Sel) -> isize {
-    if crate::libsystem::io::device_model().starts_with("iPad") { 1 } else { 0 }
+    if crate::libsystem::io::device_model().starts_with("iPad") {
+        1
+    } else {
+        0
+    }
 }
 
 /// Landscape, home button on the right (matches UIInterfaceOrientationLandscapeRight).
@@ -676,13 +723,31 @@ extern "C" fn view_set_alpha(this: Id, _: Sel, value: f64) {
     will_change(this, "opacity");
     property_set(this, "alpha", value.to_bits());
 }
-property!(view_user_interaction, view_set_user_interaction, "userInteraction", bool, true);
+property!(
+    view_user_interaction,
+    view_set_user_interaction,
+    "userInteraction",
+    bool,
+    true
+);
 
 extern "C" fn image_view_user_interaction(this: Id, _: Sel) -> bool {
     property_get(this, "userInteraction").is_some_and(|v| v != 0)
 }
-property!(view_multiple_touch, view_set_multiple_touch, "multipleTouch", bool, false);
-property!(view_exclusive_touch, view_set_exclusive_touch, "exclusiveTouch", bool, false);
+property!(
+    view_multiple_touch,
+    view_set_multiple_touch,
+    "multipleTouch",
+    bool,
+    false
+);
+property!(
+    view_exclusive_touch,
+    view_set_exclusive_touch,
+    "exclusiveTouch",
+    bool,
+    false
+);
 property!(view_opaque, view_set_opaque, "opaque", bool, true);
 property!(view_clips, view_set_clips, "clips", bool, false);
 property!(view_tag, view_set_tag, "tag", isize, 0);
@@ -746,9 +811,18 @@ pub(crate) extern "C" fn view_frame(this: Id, _: Sel) -> Rect {
     }
     let (frame, transform) = (state.frame, state.transform);
     let anchor = crate::fw::layers::view_anchor(this);
-    let center = Point { x: frame.origin.x + frame.size.width * anchor.x, y: frame.origin.y + frame.size.height * anchor.y };
+    let center = Point {
+        x: frame.origin.x + frame.size.width * anchor.x,
+        y: frame.origin.y + frame.size.height * anchor.y,
+    };
     let b = crate::fw::layers::transformed_box(frame.size, anchor, transform);
-    Rect { origin: Point { x: center.x + b.origin.x, y: center.y + b.origin.y }, size: b.size }
+    Rect {
+        origin: Point {
+            x: center.x + b.origin.x,
+            y: center.y + b.origin.y,
+        },
+        size: b.size,
+    }
 }
 
 /// A transformed view keeps its transform: the bounds and center change so
@@ -763,7 +837,13 @@ extern "C" fn view_set_frame(this: Id, _: Sel, frame: Rect) {
         state.frame = frame;
     } else {
         let (size, center) = crate::fw::layers::place_in_frame(old, anchor, state.transform, frame);
-        state.frame = Rect { origin: Point { x: center.x - size.width * anchor.x, y: center.y - size.height * anchor.y }, size };
+        state.frame = Rect {
+            origin: Point {
+                x: center.x - size.width * anchor.x,
+                y: center.y - size.height * anchor.y,
+            },
+            size,
+        };
     }
     let new = state.frame.size;
     if old != new {
@@ -805,7 +885,10 @@ pub(crate) fn send_rect(view: Id, name: &str, rect: Rect) {
 
 extern "C" fn view_bounds(this: Id, _: Sel) -> Rect {
     let state = view_state(this);
-    Rect { origin: state.bounds_origin, size: state.frame.size }
+    Rect {
+        origin: state.bounds_origin,
+        size: state.frame.size,
+    }
 }
 
 /// New bounds keep the view's center (its layer's position, at the layer's
@@ -818,7 +901,10 @@ extern "C" fn view_set_bounds(this: Id, _: Sel, bounds: Rect) {
     let old = state.frame.size;
     state.bounds_origin = bounds.origin;
     state.frame.size = bounds.size;
-    state.frame.origin = Point { x: center.x - bounds.size.width * anchor.x, y: center.y - bounds.size.height * anchor.y };
+    state.frame.origin = Point {
+        x: center.x - bounds.size.width * anchor.x,
+        y: center.y - bounds.size.height * anchor.y,
+    };
     if old != bounds.size {
         resized_view(this, old);
         if block_lays_out() {
@@ -832,14 +918,20 @@ extern "C" fn view_set_bounds(this: Id, _: Sel, bounds: Rect) {
 extern "C" fn view_center(this: Id, _: Sel) -> Point {
     let anchor = crate::fw::layers::view_anchor(this);
     let f = view_state(this).frame;
-    Point { x: f.origin.x + f.size.width * anchor.x, y: f.origin.y + f.size.height * anchor.y }
+    Point {
+        x: f.origin.x + f.size.width * anchor.x,
+        y: f.origin.y + f.size.height * anchor.y,
+    }
 }
 
 extern "C" fn view_set_center(this: Id, _: Sel, center: Point) {
     will_change(this, "position");
     let anchor = crate::fw::layers::view_anchor(this);
     let state = view_state_mut(this);
-    state.frame.origin = Point { x: center.x - state.frame.size.width * anchor.x, y: center.y - state.frame.size.height * anchor.y };
+    state.frame.origin = Point {
+        x: center.x - state.frame.size.width * anchor.x,
+        y: center.y - state.frame.size.height * anchor.y,
+    };
 }
 
 extern "C" fn view_transform(this: Id, _: Sel) -> Transform {
@@ -932,8 +1024,20 @@ fn autoresized(frame: Rect, mask: u64, old: Size, new: Size) -> Rect {
         };
         (start + share(0), length + share(1))
     }
-    let (x, width) = axis(frame.origin.x, frame.size.width, old.width, new.width, [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0]);
-    let (y, height) = axis(frame.origin.y, frame.size.height, old.height, new.height, [mask & 8 != 0, mask & 16 != 0, mask & 32 != 0]);
+    let (x, width) = axis(
+        frame.origin.x,
+        frame.size.width,
+        old.width,
+        new.width,
+        [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0],
+    );
+    let (y, height) = axis(
+        frame.origin.y,
+        frame.size.height,
+        old.height,
+        new.height,
+        [mask & 8 != 0, mask & 16 != 0, mask & 32 != 0],
+    );
     Rect::new(x, y, width, height)
 }
 
@@ -1010,7 +1114,8 @@ pub(crate) fn display_tree(view: Id) {
 
 /// Whether a view's class has a -drawRect: of its own (UIView's draws nothing).
 pub(crate) fn draws_itself(view: Id) -> bool {
-    runtime::imp_for(view, runtime::sel("drawRect:")).is_some_and(|imp| imp != view_draw_rect as usize) && !crate::fw::controls::label_draws_plainly(view)
+    runtime::imp_for(view, runtime::sel("drawRect:")).is_some_and(|imp| imp != view_draw_rect as usize)
+        && !crate::fw::controls::label_draws_plainly(view)
 }
 
 fn draw_view(view: Id) {
@@ -1021,7 +1126,9 @@ fn draw_view(view: Id) {
         return;
     }
     let scale = screen_points().2;
-    let picture = crate::fw::graphics::draw_picture(bounds.size, scale, bounds.origin, || send_rect(view, "drawRect:", bounds));
+    let picture = crate::fw::graphics::draw_picture(bounds.size, scale, bounds.origin, || {
+        send_rect(view, "drawRect:", bounds)
+    });
     let set_scale = runtime::sel("setContentsScale:");
     if let Some(imp) = runtime::imp_for(layer, set_scale) {
         let f: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(imp) };
@@ -1092,12 +1199,22 @@ pub(crate) fn detach(view: Id) {
     }
 }
 
-fn controller_child_frame(geometry: Geometry, parent_size: Size, child_frame: Rect, child_transform: Transform, linked: bool) -> Option<Rect> {
+fn controller_child_frame(
+    geometry: Geometry,
+    parent_size: Size,
+    child_frame: Rect,
+    child_transform: Transform,
+    linked: bool,
+) -> Option<Rect> {
     let (wide, high, _) = geometry.oriented;
     let (short, long, _) = geometry.reported;
     let landscape_parent = parent_size.height == high && parent_size.width > high && parent_size.width <= wide;
-    let full_screen_child = child_frame.origin.x == 0.0 && child_frame.origin.y == 0.0 && child_frame.size.width == short && child_frame.size.height == long;
-    if linked && geometry.legacy && wide > high && landscape_parent && full_screen_child && child_transform == IDENTITY {
+    let full_screen_child = child_frame.origin.x == 0.0
+        && child_frame.origin.y == 0.0
+        && child_frame.size.width == short
+        && child_frame.size.height == long;
+    if linked && geometry.legacy && wide > high && landscape_parent && full_screen_child && child_transform == IDENTITY
+    {
         Some(Rect::new(0.0, 0.0, wide, high))
     } else {
         None
@@ -1134,12 +1251,23 @@ fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, geometry: Ge
     // Controllers whose views come on screen or leave it with this one hear
     // it before (will) and after (did), as in UIKit.
     let (was_shown, will_show) = (on_screen(view), on_screen(parent));
-    let leaving = if was_shown && !will_show { disappearing(view) } else { Vec::new() };
-    let arriving = if !was_shown && will_show { appearing(view) } else { Vec::new() };
+    let leaving = if was_shown && !will_show {
+        disappearing(view)
+    } else {
+        Vec::new()
+    };
+    let arriving = if !was_shown && will_show {
+        appearing(view)
+    } else {
+        Vec::new()
+    };
     // The move hooks (a view put back in its own superview only changes place).
     let old_parent = view_state(view).superview;
     let moving = old_parent != parent;
-    let (old_window, new_window) = (if old_parent != 0 { window_of(old_parent) } else { 0 }, window_of(parent));
+    let (old_window, new_window) = (
+        if old_parent != 0 { window_of(old_parent) } else { 0 },
+        window_of(parent),
+    );
     // As UIKit's _addSubview:positioned:relativeTo: (0x59f27): the window
     // hooks for the whole subtree first, then the old superview's
     // willRemoveSubview:, then willMoveToSuperview:.
@@ -1283,9 +1411,23 @@ extern "C" fn view_size_to_fit(this: Id, _: Sel) {
     let size = fits(this, s, view_state(this).frame.size);
     if view_state(this).transform == IDENTITY {
         let frame = view_frame(this, 0);
-        send_rect(this, "setFrame:", Rect { origin: frame.origin, size });
+        send_rect(
+            this,
+            "setFrame:",
+            Rect {
+                origin: frame.origin,
+                size,
+            },
+        );
     } else {
-        send_rect(this, "setBounds:", Rect { origin: view_state(this).bounds_origin, size });
+        send_rect(
+            this,
+            "setBounds:",
+            Rect {
+                origin: view_state(this).bounds_origin,
+                size,
+            },
+        );
     }
 }
 
@@ -1330,10 +1472,19 @@ fn convert_point(t: Transform, p: Point) -> Point {
 
 /// The smallest rectangle holding the rect's converted corners.
 pub(crate) fn convert_rect(t: Transform, r: Rect) -> Rect {
-    let (x0, y0, x1, y1) = (r.origin.x, r.origin.y, r.origin.x + r.size.width, r.origin.y + r.size.height);
+    let (x0, y0, x1, y1) = (
+        r.origin.x,
+        r.origin.y,
+        r.origin.x + r.size.width,
+        r.origin.y + r.size.height,
+    );
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| crate::fw::geometry::apply(t, x, y));
-    let (lx, hx) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| (lo.min(c.0), hi.max(c.0)));
-    let (ly, hy) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| (lo.min(c.1), hi.max(c.1)));
+    let (lx, hx) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+        (lo.min(c.0), hi.max(c.0))
+    });
+    let (ly, hy) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+        (lo.min(c.1), hi.max(c.1))
+    });
     Rect::new(lx, ly, hx - lx, hy - ly)
 }
 
@@ -1422,7 +1573,9 @@ fn model_value(view: Id, key: &str) -> crate::fw::animation::Value {
         "transform" if layer != 0 => Value::Transform(crate::fw::layers::transform(layer)),
         "transform" => Value::Transform(crate::fw::layers::affine_to_3d(view_state(view).transform)),
         "bounds" => Value::Rect(view_bounds(view, 0)),
-        "backgroundColor" => Value::Color(crate::fw::graphics::color_rgba(view_background(view, 0)).unwrap_or([0.0; 4])),
+        "backgroundColor" => {
+            Value::Color(crate::fw::graphics::color_rgba(view_background(view, 0)).unwrap_or([0.0; 4]))
+        }
         _ => Value::Point(view_center(view, 0)),
     }
 }
@@ -1432,7 +1585,12 @@ fn shown_value(view: Id, key: &str) -> crate::fw::animation::Value {
     match view_state(view).layer {
         0 => model_value(view, key),
         // A view's layer's bounds are the view's (not in animation::model_of).
-        layer if key == "bounds" => crate::fw::animation::presented_value_at(layer, key, model_value(view, key), crate::fw::runloop::animation_time()),
+        layer if key == "bounds" => crate::fw::animation::presented_value_at(
+            layer,
+            key,
+            model_value(view, key),
+            crate::fw::runloop::animation_time(),
+        ),
         layer => crate::fw::animation::shown_value(layer, key).unwrap_or_else(|| model_value(view, key)),
     }
 }
@@ -1444,9 +1602,20 @@ pub(crate) fn will_change(view: Id, key: &'static str) {
     if !ANIMATIONS_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let noted = with_open_blocks(|blocks| blocks.last().map(|block| (block.changes.iter().any(|&(v, k, _)| v == view && k == key), block.timing.options)));
+    let noted = with_open_blocks(|blocks| {
+        blocks.last().map(|block| {
+            (
+                block.changes.iter().any(|&(v, k, _)| v == view && k == key),
+                block.timing.options,
+            )
+        })
+    });
     let Some((false, options)) = noted else { return };
-    let before = if options & BEGIN_FROM_CURRENT_STATE != 0 { shown_value(view, key) } else { model_value(view, key) };
+    let before = if options & BEGIN_FROM_CURRENT_STATE != 0 {
+        shown_value(view, key)
+    } else {
+        model_value(view, key)
+    };
     with_open_blocks(|blocks| {
         if let Some(block) = blocks.last_mut() {
             block.changes.push((view, key, before));
@@ -1457,7 +1626,11 @@ pub(crate) fn will_change(view: Id, key: &'static str) {
 /// Whether the innermost open block lays out resized views at once
 /// (UIViewAnimationOptionLayoutSubviews).
 fn block_lays_out() -> bool {
-    with_open_blocks(|blocks| blocks.last().is_some_and(|block| block.timing.options & LAYOUT_SUBVIEWS != 0))
+    with_open_blocks(|blocks| {
+        blocks
+            .last()
+            .is_some_and(|block| block.timing.options & LAYOUT_SUBVIEWS != 0)
+    })
 }
 
 /// UIViewAnimationOptions / UIViewAnimationCurve as a timing curve.
@@ -1502,7 +1675,13 @@ fn inherited(mut timing: BlockTiming) -> BlockTiming {
 }
 
 fn open_block(timing: BlockTiming) {
-    with_open_blocks(|blocks| blocks.push(OpenBlock { timing, changes: Vec::new(), transition: None }));
+    with_open_blocks(|blocks| {
+        blocks.push(OpenBlock {
+            timing,
+            changes: Vec::new(),
+            transition: None,
+        })
+    });
 }
 
 /// Closes the innermost block: each change that left a different value
@@ -1510,13 +1689,20 @@ fn open_block(timing: BlockTiming) {
 /// block's duration and curve as they are now (UIKit's popAnimationState,
 /// 0x48e22). Answers the animations started.
 fn close_block() -> Vec<Id> {
-    let Some(block) = with_open_blocks(|blocks| blocks.pop()) else { return Vec::new() };
+    let Some(block) = with_open_blocks(|blocks| blocks.pop()) else {
+        return Vec::new();
+    };
     if block.timing.duration <= 0.0 {
         return Vec::new();
     }
     let mut started = Vec::new();
     if let Some((view, transition)) = block.transition {
-        let copy = add_view_transition(view_layer(view, 0), transition, block.timing.duration, block.timing.curve);
+        let copy = add_view_transition(
+            view_layer(view, 0),
+            transition,
+            block.timing.duration,
+            block.timing.curve,
+        );
         if copy != 0 {
             started.push(copy);
         }
@@ -1538,7 +1724,11 @@ fn close_block() -> Vec<Id> {
 
 /// Runs `done` (finished = all ended on their own) once every animation in
 /// `started` stops, or through `later` when none started.
-fn when_all_stopped(started: Vec<Id>, done: Box<dyn FnOnce(bool) + Send>, later: impl FnOnce(Box<dyn FnOnce() + Send>)) {
+fn when_all_stopped(
+    started: Vec<Id>,
+    done: Box<dyn FnOnce(bool) + Send>,
+    later: impl FnOnce(Box<dyn FnOnce() + Send>),
+) {
     if started.is_empty() {
         later(Box::new(move || done(true)));
         return;
@@ -1553,7 +1743,11 @@ fn when_all_stopped(started: Vec<Id>, done: Box<dyn FnOnce(bool) + Send>, later:
                     let mut left = left.lock().unwrap_or_else(|e| e.into_inner());
                     left.0 -= 1;
                     left.1 &= finished;
-                    if left.0 == 0 { left.2.take().map(|done| (done, left.1)) } else { None }
+                    if left.0 == 0 {
+                        left.2.take().map(|done| (done, left.1))
+                    } else {
+                        None
+                    }
                 };
                 if let Some((done, finished)) = done {
                     done(finished);
@@ -1565,7 +1759,12 @@ fn when_all_stopped(started: Vec<Id>, done: Box<dyn FnOnce(bool) + Send>, later:
 
 /// Runs `animations` as an animation block and hands the completion call
 /// to `later` when nothing was animated.
-fn animate_with(timing: BlockTiming, animations: usize, completion: usize, later: impl FnOnce(Box<dyn FnOnce() + Send>)) {
+fn animate_with(
+    timing: BlockTiming,
+    animations: usize,
+    completion: usize,
+    later: impl FnOnce(Box<dyn FnOnce() + Send>),
+) {
     open_block(timing);
     if animations != 0 {
         unsafe { crate::libsystem::mach::call_block(animations) };
@@ -1586,7 +1785,9 @@ fn animate_with(timing: BlockTiming, animations: usize, completion: usize, later
 
 /// +animateWithDuration:...: a block (inheriting an outer one's timing).
 fn animate(timing: BlockTiming, animations: usize, completion: usize) {
-    animate_with(inherited(timing), animations, completion, |work| crate::fw::runloop::post(crate::fw::runloop::Work::Native(work)));
+    animate_with(inherited(timing), animations, completion, |work| {
+        crate::fw::runloop::post(crate::fw::runloop::Work::Native(work))
+    });
 }
 
 extern "C" fn animate_simple(_: Class, _: Sel, duration: f64, animations: usize) {
@@ -1597,7 +1798,15 @@ extern "C" fn animate_completion(_: Class, _: Sel, duration: f64, animations: us
     animate(view_timing(duration, 0.0, 0), animations, completion);
 }
 
-extern "C" fn animate_delay(_: Class, _: Sel, duration: f64, delay: f64, options: usize, animations: usize, completion: usize) {
+extern "C" fn animate_delay(
+    _: Class,
+    _: Sel,
+    duration: f64,
+    delay: f64,
+    options: usize,
+    animations: usize,
+    completion: usize,
+) {
     animate(view_timing(duration, delay, options), animations, completion);
 }
 
@@ -1636,13 +1845,23 @@ fn with_open_timing(change: impl FnOnce(&mut BlockTiming)) {
 
 extern "C" fn set_animation_begins_from_current_state(_: Class, _: Sel, value: u8) {
     with_open_timing(|timing| {
-        timing.options = if value != 0 { timing.options | BEGIN_FROM_CURRENT_STATE } else { timing.options & !BEGIN_FROM_CURRENT_STATE };
+        timing.options = if value != 0 {
+            timing.options | BEGIN_FROM_CURRENT_STATE
+        } else {
+            timing.options & !BEGIN_FROM_CURRENT_STATE
+        };
     });
 }
 
 extern "C" fn begin_animations(_: Class, _: Sel, id: Id, context: usize) {
     runtime::send(id, "retain", &[]);
-    let open = OldAnimation { id, context, delegate: 0, will_start: 0, did_stop: 0 };
+    let open = OldAnimation {
+        id,
+        context,
+        delegate: 0,
+        will_start: 0,
+        did_stop: 0,
+    };
     OLD_ANIMATIONS.lock().unwrap_or_else(|e| e.into_inner()).push(open);
     open_block(view_timing(0.2, 0.0, 0));
 }
@@ -1704,7 +1923,10 @@ fn delegate_selector(delegate: Id, set: Sel, defaults: &[&str]) -> Sel {
     if set != 0 {
         return set;
     }
-    defaults.iter().find(|name| runtime::responds(delegate, name)).map_or(0, |name| runtime::sel(name))
+    defaults
+        .iter()
+        .find(|name| runtime::responds(delegate, name))
+        .map_or(0, |name| runtime::sel(name))
 }
 
 /// +commitAnimations: closes the innermost block. As UIKit's
@@ -1712,13 +1934,27 @@ fn delegate_selector(delegate: Id, set: Sel, defaults: &[&str]) -> Sel {
 /// made inside the commit and will-start never comes; else will-start comes
 /// on the next run-loop turn (`later`) and did-stop when they end.
 fn commit_old_animation(mut later: impl FnMut(Box<dyn FnOnce() + Send>)) {
-    let Some(mut done) = OLD_ANIMATIONS.lock().unwrap_or_else(|e| e.into_inner()).pop() else { return };
+    let Some(mut done) = OLD_ANIMATIONS.lock().unwrap_or_else(|e| e.into_inner()).pop() else {
+        return;
+    };
     // An iOS 3 block's animations begin at its commit, not its begin.
     with_open_timing(|timing| timing.asked = crate::fw::runloop::animation_time());
     let started = close_block();
     if done.delegate != 0 {
-        done.will_start = delegate_selector(done.delegate, done.will_start, &["animationWillStart:context:", "animationWillStart:"]);
-        done.did_stop = delegate_selector(done.delegate, done.did_stop, &["animationDidStop:finished:context:", "animationDidStop:finished:", "animationDidStop:"]);
+        done.will_start = delegate_selector(
+            done.delegate,
+            done.will_start,
+            &["animationWillStart:context:", "animationWillStart:"],
+        );
+        done.did_stop = delegate_selector(
+            done.delegate,
+            done.did_stop,
+            &[
+                "animationDidStop:finished:context:",
+                "animationDidStop:finished:",
+                "animationDidStop:",
+            ],
+        );
     }
     if done.delegate == 0 || (done.will_start == 0 && done.did_stop == 0) {
         runtime::send(done.id, "release", &[]);
@@ -1726,14 +1962,24 @@ fn commit_old_animation(mut later: impl FnMut(Box<dyn FnOnce() + Send>)) {
     }
     runtime::send(done.delegate, "retain", &[]);
     if started.is_empty() {
-        send_to_delegate(done.delegate, done.did_stop, &[done.id, collections::number_bool(true), done.context]);
+        send_to_delegate(
+            done.delegate,
+            done.did_stop,
+            &[done.id, collections::number_bool(true), done.context],
+        );
         runtime::send(done.delegate, "release", &[]);
         runtime::send(done.id, "release", &[]);
         return;
     }
-    later(Box::new(move || send_to_delegate(done.delegate, done.will_start, &[done.id, done.context])));
+    later(Box::new(move || {
+        send_to_delegate(done.delegate, done.will_start, &[done.id, done.context])
+    }));
     let stop = Box::new(move |finished: bool| {
-        send_to_delegate(done.delegate, done.did_stop, &[done.id, collections::number_bool(finished), done.context]);
+        send_to_delegate(
+            done.delegate,
+            done.did_stop,
+            &[done.id, collections::number_bool(finished), done.context],
+        );
         runtime::send(done.delegate, "release", &[]);
         runtime::send(done.id, "release", &[]);
     });
@@ -1771,22 +2017,41 @@ extern "C" fn animate_spring(
     completion: usize,
 ) {
     // A spring settles fast and slows into place: ease-out, unless the options pick a curve.
-    let options = if options >> 16 & 3 == 0 { options | 2 << 16 } else { options };
+    let options = if options >> 16 & 3 == 0 {
+        options | 2 << 16
+    } else {
+        options
+    };
     animate(view_timing(duration, delay, options), animations, completion);
 }
 
 /// As UIKit: the animations block's changes aren't animated one by one
 /// (the view's contents cross-fade or flip as a whole: a transition on its
 /// layer); the completion comes after the duration.
-extern "C" fn transition_with_view(_: Class, _: Sel, view: Id, duration: f64, options: usize, animations: usize, completion: usize) {
+extern "C" fn transition_with_view(
+    _: Class,
+    _: Sel,
+    view: Id,
+    duration: f64,
+    options: usize,
+    animations: usize,
+    completion: usize,
+) {
     add_options_transition(view_layer(view, 0), duration, options);
-    animate_with(view_timing(0.0, 0.0, 0), animations, completion, |work| crate::fw::runloop::post_after(duration.max(0.0), work));
+    animate_with(view_timing(0.0, 0.0, 0), animations, completion, |work| {
+        crate::fw::runloop::post_after(duration.max(0.0), work)
+    });
 }
 
 /// The transition a view or controller transition's options ask for
 /// (UIViewAnimationOptionTransition*, bits 20-22, along their curve) on `layer`.
 fn add_options_transition(layer: Id, duration: f64, options: usize) {
-    add_view_transition(layer, (options >> 20) & 7, duration, view_timing(duration, 0.0, options).timing.curve);
+    add_view_transition(
+        layer,
+        (options >> 20) & 7,
+        duration,
+        view_timing(duration, 0.0, options).timing.curve,
+    );
 }
 
 /// As UIKit's +[UIViewAnimationState popAnimationState] (0x48e22, its table
@@ -1796,7 +2061,12 @@ fn add_options_transition(layer: Id, duration: f64, options: usize) {
 /// curl down "pageUnCurl", 5 the cross-dissolve "fade"), with the duration
 /// and curve given, filling both ways. Answers the layer's running copy (0:
 /// nothing, for no transition or no time).
-pub(crate) fn add_view_transition(layer: Id, transition: usize, duration: f64, curve: crate::fw::animation::Curve) -> Id {
+pub(crate) fn add_view_transition(
+    layer: Id,
+    transition: usize,
+    duration: f64,
+    curve: crate::fw::animation::Curve,
+) -> Id {
     let (kind, subtype) = match transition {
         1 => ("oglFlip", "fromLeft"),
         2 => ("oglFlip", "fromRight"),
@@ -1816,7 +2086,11 @@ pub(crate) fn add_view_transition(layer: Id, transition: usize, duration: f64, c
         runtime::send(animation, "setSubtype:", &[string::make(subtype)]);
     }
     property_set(animation, "duration", duration.to_bits());
-    runtime::send(animation, "setTimingFunction:", &[crate::fw::animation::timing_function(curve)]);
+    runtime::send(
+        animation,
+        "setTimingFunction:",
+        &[crate::fw::animation::timing_function(curve)],
+    );
     runtime::send(animation, "setFillMode:", &[string::make("both")]);
     crate::fw::animation::add(layer, animation, string::make("transition"))
 }
@@ -1830,7 +2104,15 @@ const SHOW_HIDE_TRANSITION_VIEWS: usize = 1 << 8;
 /// fromView's superview (with ShowHideTransitionViews, shown); fromView
 /// leaves (or hides) at once with a transition style, else when the
 /// transition ends; the completion comes after `duration`.
-extern "C" fn transition_from_view(_: Class, _: Sel, from: Id, to: Id, duration: f64, options: usize, completion: usize) {
+extern "C" fn transition_from_view(
+    _: Class,
+    _: Sel,
+    from: Id,
+    to: Id,
+    duration: f64,
+    options: usize,
+    completion: usize,
+) {
     // The transition runs on the views' superview's layer.
     let parent = if from == 0 { 0 } else { view_state(from).superview };
     if parent != 0 {
@@ -1855,7 +2137,11 @@ extern "C" fn transition_from_view(_: Class, _: Sel, from: Id, to: Id, duration:
     if styled {
         take_away();
     }
-    let completion = if completion == 0 { 0 } else { crate::libsystem::mach::block_copy(completion as *mut _) as usize };
+    let completion = if completion == 0 {
+        0
+    } else {
+        crate::libsystem::mach::block_copy(completion as *mut _) as usize
+    };
     crate::fw::runloop::post_after(
         duration.max(0.0),
         Box::new(move || {
@@ -1908,7 +2194,9 @@ pub fn ignoring_touches() -> bool {
     let mut ignoring = IGNORING.lock().unwrap_or_else(|e| e.into_inner());
     match ignoring.1 {
         Some(since) if ignoring.0 > 0 && since.elapsed().as_secs_f64() > 3.0 => {
-            crate::log!("touches were ignored for 3 s (beginIgnoringInteractionEvents without its end): taking them again");
+            crate::log!(
+                "touches were ignored for 3 s (beginIgnoringInteractionEvents without its end): taking them again"
+            );
             *ignoring = (0, None);
             false
         }
@@ -1975,7 +2263,10 @@ fn tell_appearance(controller: Id, name: &str, animated: bool) {
 /// way ("appearing": whoever sent viewWillAppear: sends viewDidAppear:);
 /// whether it was sent.
 fn will_appear(controller: Id, animated: bool) -> bool {
-    if controller == 0 || property_get(controller, "appeared") == Some(1) || property_get(controller, "appearing") == Some(1) {
+    if controller == 0
+        || property_get(controller, "appeared") == Some(1)
+        || property_get(controller, "appearing") == Some(1)
+    {
         return false;
     }
     property_set(controller, "appearing", 1);
@@ -2000,13 +2291,19 @@ fn did_appear(controller: Id, animated: bool) {
     }
     tell_appearance(controller, "viewDidAppear:", animated);
     // Tests tap on this line (IOS_TAPS "on=screen shown: <class>"), once it is drawn.
-    crate::fw::pictures::on_next_draw(format!("screen shown: {}", crate::fw::string::describe_class_of(controller)));
+    crate::fw::pictures::on_next_draw(format!(
+        "screen shown: {}",
+        crate::fw::string::describe_class_of(controller)
+    ));
 }
 
 /// viewWillDisappear: if the controller is on screen and not already on its
 /// way out; whether it was sent.
 fn will_disappear(controller: Id, animated: bool) -> bool {
-    if controller == 0 || property_get(controller, "appeared") != Some(1) || property_get(controller, "disappearing") == Some(1) {
+    if controller == 0
+        || property_get(controller, "appeared") != Some(1)
+        || property_get(controller, "disappearing") == Some(1)
+    {
         return false;
     }
     property_set(controller, "disappearing", 1);
@@ -2038,9 +2335,12 @@ pub(crate) fn window_shown(window: Id) -> bool {
 /// automaticallyForwardAppearanceAndRotationMethodsToChildViewControllers,
 /// iOS 6's shouldAutomaticallyForwardAppearanceMethods; yes unless it says NO).
 fn forwards_to_children(controller: Id) -> bool {
-    ["automaticallyForwardAppearanceAndRotationMethodsToChildViewControllers", "shouldAutomaticallyForwardAppearanceMethods"]
-        .iter()
-        .all(|name| !runtime::responds(controller, name) || runtime::send(controller, name, &[]) & 0xFF != 0)
+    [
+        "automaticallyForwardAppearanceAndRotationMethodsToChildViewControllers",
+        "shouldAutomaticallyForwardAppearanceMethods",
+    ]
+    .iter()
+    .all(|name| !runtime::responds(controller, name) || runtime::send(controller, name, &[]) & 0xFF != 0)
 }
 
 /// The controller whose own view `view` is (0 if none).
@@ -2112,7 +2412,10 @@ fn controllers_in(view: Id) -> Vec<Id> {
 /// in it (not those already told by whoever is showing them); the ones told,
 /// for `appeared` once it is there.
 fn appearing(view: Id) -> Vec<Id> {
-    controllers_in(view).into_iter().filter(|&controller| will_appear(controller, false)).collect()
+    controllers_in(view)
+        .into_iter()
+        .filter(|&controller| will_appear(controller, false))
+        .collect()
 }
 
 fn appeared(controllers: Vec<Id>) {
@@ -2123,7 +2426,10 @@ fn appeared(controllers: Vec<Id>) {
 
 /// `view` is about to leave the screen: viewWillDisappear: to the controllers in it.
 fn disappearing(view: Id) -> Vec<Id> {
-    controllers_in(view).into_iter().filter(|&controller| will_disappear(controller, false)).collect()
+    controllers_in(view)
+        .into_iter()
+        .filter(|&controller| will_disappear(controller, false))
+        .collect()
 }
 
 fn disappeared(controllers: Vec<Id>) {
@@ -2145,7 +2451,11 @@ fn take_out(view: Id) {
     if window != 0 {
         tell_window_move(view, Some(0));
     }
-    let leaving = if on_screen(view) { disappearing(view) } else { Vec::new() };
+    let leaving = if on_screen(view) {
+        disappearing(view)
+    } else {
+        Vec::new()
+    };
     detach(view);
     if window != 0 {
         tell_window_move(view, None);
@@ -2192,7 +2502,10 @@ extern "C" fn window_set_root_controller(this: Id, _: Sel, controller: Id) {
         // would put the old root's view back over the new one).
         close_presented(old, false, false);
         let hiding = shown && will_disappear(old, false);
-        if let Some(view) = property_get(old, "view").map(|view| view as Id).filter(|&view| view != 0 && view_state(view).superview == this) {
+        if let Some(view) = property_get(old, "view")
+            .map(|view| view as Id)
+            .filter(|&view| view != 0 && view_state(view).superview == this)
+        {
             take_out(view);
         }
         if hiding {
@@ -2367,7 +2680,12 @@ extern "C" fn controller_set_view(this: Id, _: Sel, view: Id) {
 /// it): it lets go of its view and its child controllers, as UIKit's.
 extern "C" fn controller_dealloc(this: Id, _: Sel) {
     controller_set_view(this, 0, 0);
-    let children = CONTROLLER_CHILDREN.lock().unwrap().as_mut().and_then(|all| all.remove(&this)).unwrap_or_default();
+    let children = CONTROLLER_CHILDREN
+        .lock()
+        .unwrap()
+        .as_mut()
+        .and_then(|all| all.remove(&this))
+        .unwrap_or_default();
     for child in children {
         if property_get(child, "parentController") == Some(this as u64) {
             property_set(child, "parentController", 0);
@@ -2451,7 +2769,9 @@ static MODAL_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 fn modal_begin(controller: Id) {
     let older: Vec<ModalEnd> = {
         let mut ends = MODAL_ENDS.lock().unwrap_or_else(|e| e.into_inner());
-        let (older, rest) = std::mem::take(&mut *ends).into_iter().partition(|end| end.controller == controller);
+        let (older, rest) = std::mem::take(&mut *ends)
+            .into_iter()
+            .partition(|end| end.controller == controller);
         *ends = rest;
         older
     };
@@ -2464,13 +2784,21 @@ fn modal_begin(controller: Id) {
 /// first; until then `owner` is busy and `window` takes no new touches.
 fn modal_end_after(controller: Id, owner: Id, window: Id, seconds: f64, end: Box<dyn FnOnce() + Send>) {
     let number = MODAL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    MODAL_ENDS.lock().unwrap_or_else(|e| e.into_inner()).push(ModalEnd { controller, owner, window, number, end });
+    MODAL_ENDS.lock().unwrap_or_else(|e| e.into_inner()).push(ModalEnd {
+        controller,
+        owner,
+        window,
+        number,
+        end,
+    });
     crate::fw::runloop::post_after(
         seconds,
         Box::new(move || {
             let end = {
                 let mut ends = MODAL_ENDS.lock().unwrap_or_else(|e| e.into_inner());
-                ends.iter().position(|end| end.number == number).map(|i| ends.remove(i).end)
+                ends.iter()
+                    .position(|end| end.number == number)
+                    .map(|i| ends.remove(i).end)
             };
             if let Some(end) = end {
                 end();
@@ -2482,14 +2810,22 @@ fn modal_end_after(controller: Id, owner: Id, window: Id, seconds: f64, end: Box
 /// Whether a modal transition `owner` presents or dismisses still runs
 /// (UIKit's currentAction): it presents and dismisses nothing more until then.
 fn modal_busy(owner: Id) -> bool {
-    MODAL_ENDS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|end| end.owner == owner)
+    MODAL_ENDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|end| end.owner == owner)
 }
 
 /// Whether a modal transition runs in `window`. UIKit's transition view
 /// ignores interaction events while it runs (UITransitionView sets that up
 /// in initWithFrame:, 0xcb144): new touches there go nowhere.
 pub fn modal_transition_running(window: Id) -> bool {
-    MODAL_ENDS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|end| end.window == window)
+    MODAL_ENDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|end| end.window == window)
 }
 
 /// How long UIKit's modal transition runs for a controller's
@@ -2536,7 +2872,10 @@ fn modal_motion(controller: Id, view: Id, seconds: f64, off: bool) {
     let (x0, y0) = crate::fw::geometry::apply(back, 0.0, 0.0);
     let (x1, y1) = crate::fw::geometry::apply(back, 0.0, high);
     let center = view_center(view, 0);
-    let below = Point { x: center.x + x1 - x0, y: center.y + y1 - y0 };
+    let below = Point {
+        x: center.x + x1 - x0,
+        y: center.y + y1 - y0,
+    };
     let from = if off {
         view_set_center(view, 0, below);
         center
@@ -2544,7 +2883,12 @@ fn modal_motion(controller: Id, view: Id, seconds: f64, off: bool) {
         below
     };
     let layer = view_layer(view, 0);
-    crate::fw::animation::animate_view_change(layer, "position", crate::fw::animation::Value::Point(from), view_timing(seconds, 0.0, 0).timing);
+    crate::fw::animation::animate_view_change(
+        layer,
+        "position",
+        crate::fw::animation::Value::Point(from),
+        view_timing(seconds, 0.0, 0).timing,
+    );
 }
 
 /// Links `controller` as shown by `this`, and puts its view in the window;
@@ -2560,7 +2904,10 @@ fn present(this: Id, controller: Id, animated: bool) -> Option<f64> {
         crate::log!("Warning: Attempt to present {controller:#x} on {this:#x} while a presentation is in progress!");
         return None;
     }
-    crate::log!("view controller {this:#x} shows {} {controller:#x} on top", crate::fw::string::describe_class_of(controller));
+    crate::log!(
+        "view controller {this:#x} shows {} {controller:#x} on top",
+        crate::fw::string::describe_class_of(controller)
+    );
     // Held until its dismissal has finished (UIKit's presenting controller
     // retains what it presents).
     crate::fw::counted::retain(controller);
@@ -2585,7 +2932,11 @@ fn present(this: Id, controller: Id, animated: bool) -> Option<f64> {
 /// for that too. Answers how long it runs.
 fn show_presented(presenter: Id, controller: Id, animated: bool) -> f64 {
     let presenter_view = property_get(presenter, "view").unwrap_or(0) as Id;
-    let window = match if presenter_view != 0 { window_of(presenter_view) } else { 0 } {
+    let window = match if presenter_view != 0 {
+        window_of(presenter_view)
+    } else {
+        0
+    } {
         0 => key_window(),
         window => window,
     };
@@ -2593,7 +2944,11 @@ fn show_presented(presenter: Id, controller: Id, animated: bool) -> f64 {
         return 0.0; // nothing is on screen yet: only linked
     }
     modal_begin(controller);
-    let covered = if presenter_view != 0 && view_state(presenter_view).superview == window { presenter_view } else { 0 };
+    let covered = if presenter_view != 0 && view_state(presenter_view).superview == window {
+        presenter_view
+    } else {
+        0
+    };
     let view = runtime::send(controller, "view", &[]);
     if view == 0 {
         return 0.0;
@@ -2637,7 +2992,10 @@ fn show_presented(presenter: Id, controller: Id, animated: bool) -> f64 {
 /// when that is done. Answers how long it runs.
 fn hide_presented(controller: Id, bottom: Id, uncovered: Id, animated: bool, restore: bool) -> f64 {
     modal_begin(controller);
-    let Some(window) = property_get(controller, "presentedInWindow").map(|window| window as Id).filter(|&window| window != 0) else {
+    let Some(window) = property_get(controller, "presentedInWindow")
+        .map(|window| window as Id)
+        .filter(|&window| window != 0)
+    else {
         return 0.0;
     };
     let view = property_get(controller, "view").unwrap_or(0) as Id;
@@ -2652,8 +3010,16 @@ fn hide_presented(controller: Id, bottom: Id, uncovered: Id, animated: bool, res
     property_set(controller, "presentedInWindow", 0);
     property_set(controller, "coveredView", 0);
     let in_window = view != 0 && view_state(view).superview == window;
-    let seconds = if animated && in_window { modal_seconds(controller) } else { 0.0 };
-    let center = if view != 0 { view_center(view, 0) } else { Point::default() };
+    let seconds = if animated && in_window {
+        modal_seconds(controller)
+    } else {
+        0.0
+    };
+    let center = if view != 0 {
+        view_center(view, 0)
+    } else {
+        Point::default()
+    };
     let finish = move || {
         if view != 0 && view_state(view).superview == window {
             take_out(view);
@@ -2719,7 +3085,11 @@ fn dismiss(this: Id, animated: bool) -> Option<f64> {
         crate::log!("Warning: Attempt to dismiss from view controller {this:#x} while a presentation or dismiss is in progress!");
         return None;
     }
-    Some(if owner != 0 { close_presented(owner, animated, true) } else { 0.0 })
+    Some(if owner != 0 {
+        close_presented(owner, animated, true)
+    } else {
+        0.0
+    })
 }
 
 /// Closes everything `owner` presents, top first, and unlinks it. With
@@ -2747,7 +3117,13 @@ fn close_presented(owner: Id, animated: bool, restore: bool) -> f64 {
     let bottom = closed.first().copied().unwrap_or(0);
     for (index, &controller) in closed.iter().enumerate().rev() {
         let top = index + 1 == closed.len();
-        seconds = seconds.max(hide_presented(controller, if top { bottom } else { controller }, if top { owner } else { 0 }, animated && top, restore && top));
+        seconds = seconds.max(hide_presented(
+            controller,
+            if top { bottom } else { controller },
+            if top { owner } else { 0 },
+            animated && top,
+            restore && top,
+        ));
     }
     for &shown in &closed {
         property_set(shown, "presenting", 0);
@@ -2757,7 +3133,11 @@ fn close_presented(owner: Id, animated: bool, restore: bool) -> f64 {
     // The presenters let go once the dismissal has finished: autoreleased
     // then, so the controllers outlive the turn (a controller that dismissed
     // itself is still running).
-    let let_go = move || closed.iter().for_each(|&shown| _ = crate::fw::counted::autorelease(shown));
+    let let_go = move || {
+        closed
+            .iter()
+            .for_each(|&shown| _ = crate::fw::counted::autorelease(shown))
+    };
     if seconds > 0.0 {
         crate::fw::runloop::post_after(seconds, Box::new(let_go));
     } else {
@@ -2786,7 +3166,13 @@ extern "C" fn controller_navigation(this: Id, _: Sel) -> Id {
 property!(controller_presented, controller_set_presented, "presented", id, 0);
 
 fn controller_children_list(parent: Id) -> Vec<Id> {
-    CONTROLLER_CHILDREN.lock().unwrap().as_ref().and_then(|children| children.get(&parent)).cloned().unwrap_or_default()
+    CONTROLLER_CHILDREN
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|children| children.get(&parent))
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn controller_owns_view(controller: Id, view: Id) -> bool {
@@ -2794,7 +3180,11 @@ fn controller_owns_view(controller: Id, view: Id) -> bool {
         return false;
     }
     let owned = property_get(controller, "view").unwrap_or(0) as Id;
-    let owned = if owned == 0 { runtime::send(controller, "view", &[]) } else { owned };
+    let owned = if owned == 0 {
+        runtime::send(controller, "view", &[])
+    } else {
+        owned
+    };
     owned == view
 }
 
@@ -2867,7 +3257,12 @@ extern "C" fn controller_remove_from_parent(this: Id, _: Sel) {
     let parent = property_get(this, "parentController").unwrap_or(0) as Id;
     let mut left = 0;
     if parent != 0 {
-        if let Some(children) = CONTROLLER_CHILDREN.lock().unwrap().as_mut().and_then(|all| all.get_mut(&parent)) {
+        if let Some(children) = CONTROLLER_CHILDREN
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|all| all.get_mut(&parent))
+        {
             left = take_child(children, this);
         }
     }
@@ -2891,12 +3286,31 @@ extern "C" fn controller_children(this: Id, _: Sel) -> Id {
 /// run loop's layout pass does, after viewWillAppear:. With
 /// ShowHideTransitionViews the views are hidden and shown instead.
 #[allow(clippy::too_many_arguments)]
-pub(crate) extern "C" fn controller_transition(_this: Id, _: Sel, from: Id, to: Id, duration: f64, options: usize, animations: usize, completion: usize) {
-    transition_controllers(from, to, duration, options, animations, completion, |seconds, work| crate::fw::runloop::post_after(seconds, work));
+pub(crate) extern "C" fn controller_transition(
+    _this: Id,
+    _: Sel,
+    from: Id,
+    to: Id,
+    duration: f64,
+    options: usize,
+    animations: usize,
+    completion: usize,
+) {
+    transition_controllers(from, to, duration, options, animations, completion, |seconds, work| {
+        crate::fw::runloop::post_after(seconds, work)
+    });
 }
 
 /// The transition, its end handed to `later` (with the seconds to wait).
-fn transition_controllers(from: Id, to: Id, duration: f64, options: usize, animations: usize, completion: usize, later: impl FnOnce(f64, Box<dyn FnOnce() + Send>)) {
+fn transition_controllers(
+    from: Id,
+    to: Id,
+    duration: f64,
+    options: usize,
+    animations: usize,
+    completion: usize,
+    later: impl FnOnce(f64, Box<dyn FnOnce() + Send>),
+) {
     let from_view = if from == 0 { 0 } else { runtime::send(from, "view", &[]) };
     let to_view = if to == 0 { 0 } else { runtime::send(to, "view", &[]) };
     let on_screen = from != 0 && property_get(from, "appeared") == Some(1);
@@ -2909,12 +3323,30 @@ fn transition_controllers(from: Id, to: Id, duration: f64, options: usize, anima
         }
         list
     };
-    let hiding: Vec<Id> = if on_screen { with_inside(from, from_view).into_iter().filter(|&c| will_disappear(c, true)).collect() } else { Vec::new() };
-    let showing: Vec<Id> = if on_screen { with_inside(to, to_view).into_iter().filter(|&c| will_appear(c, true)).collect() } else { Vec::new() };
+    let hiding: Vec<Id> = if on_screen {
+        with_inside(from, from_view)
+            .into_iter()
+            .filter(|&c| will_disappear(c, true))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let showing: Vec<Id> = if on_screen {
+        with_inside(to, to_view)
+            .into_iter()
+            .filter(|&c| will_appear(c, true))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let show_hide = options & SHOW_HIDE_TRANSITION_VIEWS != 0;
     let styled = (options >> 20) & 7 != 0;
     let differ = from_view != 0 && from_view != to_view;
-    let parent = if from_view == 0 { 0 } else { view_state(from_view).superview };
+    let parent = if from_view == 0 {
+        0
+    } else {
+        view_state(from_view).superview
+    };
     if show_hide {
         property_set(to_view, "hidden", 0);
     } else if parent != 0 && to_view != 0 {
@@ -2924,10 +3356,18 @@ fn transition_controllers(from: Id, to: Id, duration: f64, options: usize, anima
     if parent != 0 {
         add_options_transition(view_layer(parent, 0), duration, options);
     }
-    let completion = if completion == 0 { 0 } else { crate::libsystem::mach::block_copy(completion as *mut _) as usize };
+    let completion = if completion == 0 {
+        0
+    } else {
+        crate::libsystem::mach::block_copy(completion as *mut _) as usize
+    };
     // What the end works with is held until it ran, as UIKit's transition
     // block captures (retains) the controllers and their views.
-    let held: Vec<Id> = [from, to, from_view, to_view].into_iter().chain(hiding.iter().copied()).chain(showing.iter().copied()).collect();
+    let held: Vec<Id> = [from, to, from_view, to_view]
+        .into_iter()
+        .chain(hiding.iter().copied())
+        .chain(showing.iter().copied())
+        .collect();
     held.iter().for_each(|&object| {
         crate::fw::counted::retain(object);
     });
@@ -2974,8 +3414,20 @@ extern "C" fn layer_init(this: Id, _: Sel) -> Id {
 }
 
 property!(layer_opaque, layer_set_opaque, "opaque", bool, false);
-property!(layer_drawable_properties, layer_set_drawable_properties, "drawableProperties", id, 0);
-property!(layer_contents_scale, layer_set_contents_scale, "contentsScale", f64, 1.0);
+property!(
+    layer_drawable_properties,
+    layer_set_drawable_properties,
+    "drawableProperties",
+    id,
+    0
+);
+property!(
+    layer_contents_scale,
+    layer_set_contents_scale,
+    "contentsScale",
+    f64,
+    1.0
+);
 property!(layer_delegate, layer_set_delegate, "delegate", assign, 0);
 
 // ----- colours: { isa, r, g, b, a } -----
@@ -3069,7 +3521,9 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 fn image_dimensions_bytes(path: &str, bytes: &[u8]) -> Option<(u32, u32)> {
     let ext = std::path::Path::new(path).extension()?.to_str()?;
     let format = image::ImageFormat::from_extension(ext)?;
-    image::ImageReader::with_format(std::io::Cursor::new(bytes), format).into_dimensions().ok()
+    image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .ok()
 }
 
 fn image_from_path(path: &str) -> Id {
@@ -3092,7 +3546,14 @@ fn image_from_path(path: &str) -> Id {
     };
     // A photo's EXIF tag turns it, as UIImage reads it (the size is then swapped).
     let orientation = crate::fw::graphics::file_orientation(&bytes);
-    make_image(ImageInfo { path: path.into(), bytes: Mutex::new(Some(std::sync::Arc::new(bytes))), pixels, scale, orientation, ..Default::default() })
+    make_image(ImageInfo {
+        path: path.into(),
+        bytes: Mutex::new(Some(std::sync::Arc::new(bytes))),
+        pixels,
+        scale,
+        orientation,
+        ..Default::default()
+    })
 }
 
 /// A new UIImage with one reference (the caller's); it counts references (fw/counted.rs).
@@ -3188,7 +3649,12 @@ extern "C" fn image_named(_: Class, _: Sel, name: Id) -> Id {
     // One picture per file, whichever name found it.
     static BY_FILE: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
     let key = (dir, name);
-    if let Some(&image) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&key) {
+    if let Some(&image) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .get(&key)
+    {
         return image;
     }
     let (dir, name) = &key;
@@ -3196,7 +3662,11 @@ extern "C" fn image_named(_: Class, _: Sel, name: Id) -> Id {
         Some((s, e)) if !s.is_empty() => (s.to_string(), e.to_string()),
         _ => (name.clone(), "png".to_string()),
     };
-    let candidates = [format!("{dir}/{stem}@2x.{ext}"), format!("{dir}/{stem}.{ext}"), format!("{dir}/{name}")];
+    let candidates = [
+        format!("{dir}/{stem}@2x.{ext}"),
+        format!("{dir}/{stem}.{ext}"),
+        format!("{dir}/{name}"),
+    ];
     // A file only: an empty name would otherwise find the app's folder.
     let image = match candidates.iter().find(|candidate| app_has_file(dir, candidate)) {
         Some(path) => {
@@ -3218,7 +3688,11 @@ extern "C" fn image_named(_: Class, _: Sel, name: Id) -> Id {
             0
         }
     };
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, image);
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(key, image);
     image
 }
 
@@ -3245,7 +3719,17 @@ fn image_with_caps(image: Id, caps: [f64; 4], tile: bool) -> Id {
         crate::fw::counted::retain(picture);
         let _ = cg.set(picture);
     }
-    let copy = ImageInfo { path: info.path.clone(), bytes: Mutex::new(bytes), pixels: info.pixels, scale: info.scale, orientation: info.orientation, caps: Some(caps), tile, cg, ..Default::default() };
+    let copy = ImageInfo {
+        path: info.path.clone(),
+        bytes: Mutex::new(bytes),
+        pixels: info.pixels,
+        scale: info.scale,
+        orientation: info.orientation,
+        caps: Some(caps),
+        tile,
+        cg,
+        ..Default::default()
+    };
     crate::fw::counted::autorelease(make_image(copy))
 }
 
@@ -3264,23 +3748,40 @@ extern "C" fn image_resizable_mode(this: Id, _: Sel, top: f64, left: f64, bottom
 extern "C" fn image_stretchable(this: Id, _: Sel, left: isize, top: isize) -> Id {
     let size = image_points(this);
     let (left, top) = (left.max(0) as f64, top.max(0) as f64);
-    let right = if left > 0.0 { (size.width - left - 1.0).max(0.0) } else { 0.0 };
-    let bottom = if top > 0.0 { (size.height - top - 1.0).max(0.0) } else { 0.0 };
+    let right = if left > 0.0 {
+        (size.width - left - 1.0).max(0.0)
+    } else {
+        0.0
+    };
+    let bottom = if top > 0.0 {
+        (size.height - top - 1.0).max(0.0)
+    } else {
+        0.0
+    };
     image_with_caps(this, [top, left, bottom, right], false)
 }
 
 extern "C" fn image_left_cap_width(this: Id, _: Sel) -> isize {
-    image_info(this).and_then(|info| info.caps).map_or(0, |caps| caps[1] as isize)
+    image_info(this)
+        .and_then(|info| info.caps)
+        .map_or(0, |caps| caps[1] as isize)
 }
 
 extern "C" fn image_top_cap_height(this: Id, _: Sel) -> isize {
-    image_info(this).and_then(|info| info.caps).map_or(0, |caps| caps[0] as isize)
+    image_info(this)
+        .and_then(|info| info.caps)
+        .map_or(0, |caps| caps[0] as isize)
 }
 
 /// -capInsets (UIEdgeInsets: top, left, bottom, right; zero when not stretchable).
 extern "C" fn image_cap_insets(this: Id, _: Sel) -> crate::fw::controls::Insets {
     let [top, left, bottom, right] = image_info(this).and_then(|info| info.caps).unwrap_or([0.0; 4]);
-    crate::fw::controls::Insets { top, left, bottom, right }
+    crate::fw::controls::Insets {
+        top,
+        left,
+        bottom,
+        right,
+    }
 }
 
 extern "C" fn image_size(this: Id, _: Sel) -> Size {
@@ -3292,14 +3793,31 @@ extern "C" fn image_scale(this: Id, _: Sel) -> f64 {
 }
 
 extern "C" fn image_view_init_with_image(this: Id, _: Sel, image: Id) -> Id {
-    let size = if image != 0 { image_size(image, 0) } else { Size::default() };
-    view_init_with_frame(this, 0, Rect { origin: Point::default(), size });
+    let size = if image != 0 {
+        image_size(image, 0)
+    } else {
+        Size::default()
+    };
+    view_init_with_frame(
+        this,
+        0,
+        Rect {
+            origin: Point::default(),
+            size,
+        },
+    );
     property_set_object(this, "image", image);
     this
 }
 
 property!(image_view_image, image_view_set_image, "image", id, 0);
-property!(image_view_highlighted, image_view_set_highlighted, "highlighted", bool, false);
+property!(
+    image_view_highlighted,
+    image_view_set_highlighted,
+    "highlighted",
+    bool,
+    false
+);
 // UIKit's private -setDrawMode: (a button's parts: 1 dimmed when disabled,
 // 2 darker when pressed); drawn as `image_view_drawn`.
 property!(image_view_draw_mode, image_view_set_draw_mode, "drawMode", isize, 0);
@@ -3326,8 +3844,20 @@ pub fn image_view_shown(view: Id) -> Id {
     property_get(view, "image").unwrap_or(0) as Id
 }
 
-property!(image_view_animation_images, image_view_set_animation_images_kept, "animationImages", id, 0);
-property!(image_view_highlighted_animation_images, image_view_set_highlighted_animation_images_kept, "highlightedAnimationImages", id, 0);
+property!(
+    image_view_animation_images,
+    image_view_set_animation_images_kept,
+    "animationImages",
+    id,
+    0
+);
+property!(
+    image_view_highlighted_animation_images,
+    image_view_set_highlighted_animation_images_kept,
+    "highlightedAnimationImages",
+    id,
+    0
+);
 
 /// Keeps a copy of `list` (nil stays nil) with `keep`: the animation lists
 /// are `copy` properties.
@@ -3344,8 +3874,20 @@ extern "C" fn image_view_set_animation_images(this: Id, s: Sel, list: Id) {
 extern "C" fn image_view_set_highlighted_animation_images(this: Id, s: Sel, list: Id) {
     keep_copy(this, s, list, image_view_set_highlighted_animation_images_kept);
 }
-property!(image_view_animation_duration, image_view_set_animation_duration, "animationDuration", f64, 0.0);
-property!(image_view_animation_repeat_count, image_view_set_animation_repeat_count, "animationRepeatCount", isize, 0);
+property!(
+    image_view_animation_duration,
+    image_view_set_animation_duration,
+    "animationDuration",
+    f64,
+    0.0
+);
+property!(
+    image_view_animation_repeat_count,
+    image_view_set_animation_repeat_count,
+    "animationRepeatCount",
+    isize,
+    0
+);
 
 /// The key (and key path) of an image view's picture-by-picture animation.
 const IMAGE_ANIMATION: &str = "contents";
@@ -3354,8 +3896,16 @@ const IMAGE_ANIMATION: &str = "contents";
 /// highlighted (when it has them), else animationImages.
 fn image_view_animation_list(view: Id) -> Vec<Id> {
     let highlighted = image_view_highlighted_animation_images(view, 0);
-    let list = if image_view_highlighted(view, 0) && highlighted != 0 { highlighted } else { image_view_animation_images(view, 0) };
-    if list == 0 { Vec::new() } else { collections::array_items(list) }
+    let list = if image_view_highlighted(view, 0) && highlighted != 0 {
+        highlighted
+    } else {
+        image_view_animation_images(view, 0)
+    };
+    if list == 0 {
+        Vec::new()
+    } else {
+        collections::array_items(list)
+    }
 }
 
 /// -[UIImageView startAnimating], as UIKit does it: a discrete key frame
@@ -3367,29 +3917,63 @@ extern "C" fn image_view_start_animating(this: Id, _: Sel) {
     if pictures.is_empty() || image_view_is_animating(this, 0) {
         return;
     }
-    let values: Vec<Id> = pictures.iter().map(|&p| crate::fw::graphics::image_cg(p)).filter(|&cg| cg != 0).collect();
-    let animation = runtime::send(runtime::send(runtime::class_named("CAKeyframeAnimation"), "alloc", &[]), "init", &[]);
+    let values: Vec<Id> = pictures
+        .iter()
+        .map(|&p| crate::fw::graphics::image_cg(p))
+        .filter(|&cg| cg != 0)
+        .collect();
+    let animation = runtime::send(
+        runtime::send(runtime::class_named("CAKeyframeAnimation"), "alloc", &[]),
+        "init",
+        &[],
+    );
     let set = |key: &str, value: Id| runtime::send(animation, "setValue:forKey:", &[value, string::make(key)]);
     set("keyPath", string::make(IMAGE_ANIMATION));
     set("values", collections::array_from(&values));
     set("calculationMode", string::make("discrete"));
     let repeats = image_view_animation_repeat_count(this, 0);
-    set("repeatCount", collections::number_float(if repeats > 0 { repeats as f64 } else { f32::INFINITY as f64 }));
+    set(
+        "repeatCount",
+        collections::number_float(if repeats > 0 {
+            repeats as f64
+        } else {
+            f32::INFINITY as f64
+        }),
+    );
     let duration = image_view_animation_duration(this, 0);
-    set("duration", collections::number_float(if duration != 0.0 { duration } else { pictures.len() as f64 / 30.0 }));
+    set(
+        "duration",
+        collections::number_float(if duration != 0.0 {
+            duration
+        } else {
+            pictures.len() as f64 / 30.0
+        }),
+    );
     set("removedOnCompletion", collections::number_bool(repeats > 0));
     let layer = runtime::send(this, "layer", &[]);
-    runtime::send(layer, "addAnimation:forKey:", &[animation, string::make(IMAGE_ANIMATION)]);
+    runtime::send(
+        layer,
+        "addAnimation:forKey:",
+        &[animation, string::make(IMAGE_ANIMATION)],
+    );
 }
 
 extern "C" fn image_view_stop_animating(this: Id, _: Sel) {
     if image_view_is_animating(this, 0) {
-        runtime::send(runtime::send(this, "layer", &[]), "removeAnimationForKey:", &[string::make(IMAGE_ANIMATION)]);
+        runtime::send(
+            runtime::send(this, "layer", &[]),
+            "removeAnimationForKey:",
+            &[string::make(IMAGE_ANIMATION)],
+        );
     }
 }
 
 extern "C" fn image_view_is_animating(this: Id, _: Sel) -> bool {
-    runtime::send(runtime::send(this, "layer", &[]), "animationForKey:", &[string::make(IMAGE_ANIMATION)]) != 0
+    runtime::send(
+        runtime::send(this, "layer", &[]),
+        "animationForKey:",
+        &[string::make(IMAGE_ANIMATION)],
+    ) != 0
 }
 
 /// The UIImage of its animation pictures an image view's running animation
@@ -3397,12 +3981,20 @@ extern "C" fn image_view_is_animating(this: Id, _: Sel) -> bool {
 pub fn image_view_animating_at(view: Id, now: f64) -> Option<Id> {
     let layer = view_state(view).layer;
     let shown = crate::fw::animation::presented_contents_at(layer, now)?;
-    image_view_animation_list(view).into_iter().find(|&p| crate::fw::graphics::image_cg(p) == shown)
+    image_view_animation_list(view)
+        .into_iter()
+        .find(|&p| crate::fw::graphics::image_cg(p) == shown)
 }
 
 // ----- the application object (more of it) -----
 
-property!(app_idle_timer_disabled, app_set_idle_timer_disabled, "idleTimerDisabled", bool, false);
+property!(
+    app_idle_timer_disabled,
+    app_set_idle_timer_disabled,
+    "idleTimerDisabled",
+    bool,
+    false
+);
 property!(app_badge, app_set_badge, "badge", isize, 0);
 
 extern "C" fn app_key_window(_this: Id, _: Sel) -> Id {
@@ -3440,14 +4032,30 @@ extern "C" fn spinner_init_with_style(this: Id, _: Sel, style: isize) -> Id {
     // UIActivityIndicatorViewStyleWhiteLarge (0) is 37 points, the others 20.
     let side = if style == 0 { 37.0 } else { 20.0 };
     property_set(this, "style", style as u64);
-    view_init_with_frame(this, 0, Rect { origin: Point { x: 0.0, y: 0.0 }, size: Size { width: side, height: side } })
+    view_init_with_frame(
+        this,
+        0,
+        Rect {
+            origin: Point { x: 0.0, y: 0.0 },
+            size: Size {
+                width: side,
+                height: side,
+            },
+        },
+    )
 }
 
 extern "C" fn spinner_animating(this: Id, _: Sel) -> bool {
     property_get(this, "animating").is_some_and(|v| v != 0)
 }
 
-property!(spinner_hides_when_stopped, spinner_set_hides_when_stopped, "hidesWhenStopped", bool, true);
+property!(
+    spinner_hides_when_stopped,
+    spinner_set_hides_when_stopped,
+    "hidesWhenStopped",
+    bool,
+    true
+);
 property!(spinner_style, spinner_set_style, "style", isize, 0);
 property!(spinner_color, spinner_set_color, "color", id, 0);
 
@@ -3466,8 +4074,20 @@ extern "C" fn accelerometer_shared(_: Class, _: Sel) -> Id {
     *SHARED.get_or_init(|| runtime::alloc_instance(runtime::class_named("UIAccelerometer")) as usize) as Id
 }
 
-property!(accelerometer_delegate, accelerometer_set_delegate, "delegate", assign, 0);
-property!(accelerometer_interval, accelerometer_set_interval, "updateInterval", f64, 0.0);
+property!(
+    accelerometer_delegate,
+    accelerometer_set_delegate,
+    "delegate",
+    assign,
+    0
+);
+property!(
+    accelerometer_interval,
+    accelerometer_set_interval,
+    "updateInterval",
+    f64,
+    0.0
+);
 
 extern "C" fn app_scheduled_notifications(_this: Id, _: Sel) -> Id {
     collections::array_from(&[])
@@ -3478,13 +4098,37 @@ extern "C" fn app_scheduled_notifications(_this: Id, _: Sel) -> Id {
 property!(notification_fire_date, notification_set_fire_date, "fireDate", id, 0);
 property!(notification_time_zone, notification_set_time_zone, "timeZone", id, 0);
 property!(notification_alert_body, notification_set_alert_body, "alertBody", id, 0);
-property!(notification_alert_action, notification_set_alert_action, "alertAction", id, 0);
+property!(
+    notification_alert_action,
+    notification_set_alert_action,
+    "alertAction",
+    id,
+    0
+);
 property!(notification_sound_name, notification_set_sound_name, "soundName", id, 0);
 property!(notification_user_info, notification_set_user_info, "userInfo", id, 0);
 property!(notification_category, notification_set_category, "category", id, 0);
-property!(notification_badge, notification_set_badge, "applicationIconBadgeNumber", isize, 0);
-property!(notification_repeat_interval, notification_set_repeat_interval, "repeatInterval", isize, 0);
-property!(notification_has_action, notification_set_has_action, "hasAction", bool, true);
+property!(
+    notification_badge,
+    notification_set_badge,
+    "applicationIconBadgeNumber",
+    isize,
+    0
+);
+property!(
+    notification_repeat_interval,
+    notification_set_repeat_interval,
+    "repeatInterval",
+    isize,
+    0
+);
+property!(
+    notification_has_action,
+    notification_set_has_action,
+    "hasAction",
+    bool,
+    true
+);
 
 pub fn register(r: &mut Registry) {
     crate::fw::geometry::register(r);
@@ -3517,7 +4161,10 @@ pub fn register(r: &mut Registry) {
     );
 
     let screen = define_class("UIScreen", "NSObject", 8);
-    class_methods(screen, &[("mainScreen", main_screen as usize), ("screens", screens as usize)]);
+    class_methods(
+        screen,
+        &[("mainScreen", main_screen as usize), ("screens", screens as usize)],
+    );
     methods(
         screen,
         &[
@@ -3537,7 +4184,13 @@ pub fn register(r: &mut Registry) {
         ],
     );
     let mode = define_class("UIScreenMode", "NSObject", 8);
-    methods(mode, &[("size", screen_mode_size as usize), ("pixelAspectRatio", screen_scale_one as usize)]);
+    methods(
+        mode,
+        &[
+            ("size", screen_mode_size as usize),
+            ("pixelAspectRatio", screen_scale_one as usize),
+        ],
+    );
 
     let device = define_class("UIDevice", "NSObject", 8);
     class_methods(device, &[("currentDevice", current_device as usize)]);
@@ -3587,15 +4240,30 @@ pub fn register(r: &mut Registry) {
         &[
             ("layerClass", layer_class as usize),
             ("animateWithDuration:animations:", animate_simple as usize),
-            ("animateWithDuration:animations:completion:", animate_completion as usize),
-            ("animateWithDuration:delay:options:animations:completion:", animate_delay as usize),
-            ("animateKeyframesWithDuration:delay:options:animations:completion:", animate_delay as usize),
+            (
+                "animateWithDuration:animations:completion:",
+                animate_completion as usize,
+            ),
+            (
+                "animateWithDuration:delay:options:animations:completion:",
+                animate_delay as usize,
+            ),
+            (
+                "animateKeyframesWithDuration:delay:options:animations:completion:",
+                animate_delay as usize,
+            ),
             (
                 "animateWithDuration:delay:usingSpringWithDamping:initialSpringVelocity:options:animations:completion:",
                 animate_spring as usize,
             ),
-            ("transitionWithView:duration:options:animations:completion:", transition_with_view as usize),
-            ("transitionFromView:toView:duration:options:completion:", transition_from_view as usize),
+            (
+                "transitionWithView:duration:options:animations:completion:",
+                transition_with_view as usize,
+            ),
+            (
+                "transitionFromView:toView:duration:options:completion:",
+                transition_from_view as usize,
+            ),
             ("performWithoutAnimation:", perform_without_animation as usize),
             ("beginAnimations:context:", begin_animations as usize),
             ("commitAnimations", commit_animations as usize),
@@ -3607,9 +4275,18 @@ pub fn register(r: &mut Registry) {
             ("setAnimationStartDate:", ignore_class_word as usize),
             ("setAnimationCurve:", set_animation_curve as usize),
             ("setAnimationRepeatCount:", set_animation_repeat_count as usize),
-            ("setAnimationRepeatAutoreverses:", set_animation_repeat_autoreverses as usize),
-            ("setAnimationBeginsFromCurrentState:", set_animation_begins_from_current_state as usize),
-            ("setAnimationTransition:forView:cache:", set_animation_transition as usize),
+            (
+                "setAnimationRepeatAutoreverses:",
+                set_animation_repeat_autoreverses as usize,
+            ),
+            (
+                "setAnimationBeginsFromCurrentState:",
+                set_animation_begins_from_current_state as usize,
+            ),
+            (
+                "setAnimationTransition:forView:cache:",
+                set_animation_transition as usize,
+            ),
             ("setAnimationsEnabled:", set_animations_enabled as usize),
             ("areAnimationsEnabled", animations_enabled as usize),
         ],
@@ -3717,7 +4394,10 @@ pub fn register(r: &mut Registry) {
         controller,
         &[
             ("init", controller_init as usize),
-            ("initWithNibName:bundle:", crate::fw::storyboard::controller_init_with_nib as usize),
+            (
+                "initWithNibName:bundle:",
+                crate::fw::storyboard::controller_init_with_nib as usize,
+            ),
             ("view", controller_view as usize),
             ("setView:", controller_set_view as usize),
             ("dealloc", controller_dealloc as usize),
@@ -3732,28 +4412,49 @@ pub fn register(r: &mut Registry) {
             ("viewDidDisappear:", ignore_bool as usize),
             ("didReceiveMemoryWarning", nothing as usize),
             ("interfaceOrientation", controller_orientation as usize),
-            ("supportedInterfaceOrientations", controller_supported_orientations as usize),
+            (
+                "supportedInterfaceOrientations",
+                controller_supported_orientations as usize,
+            ),
             ("shouldAutorotate", yes as usize),
-            ("shouldAutorotateToInterfaceOrientation:", controller_should_autorotate_to as usize),
+            (
+                "shouldAutorotateToInterfaceOrientation:",
+                controller_should_autorotate_to as usize,
+            ),
             ("prefersStatusBarHidden", yes as usize),
             ("setWantsFullScreenLayout:", ignore_bool as usize),
             ("wantsFullScreenLayout", yes as usize),
             ("presentModalViewController:animated:", controller_present as usize),
-            ("presentViewController:animated:completion:", controller_present_completion as usize),
+            (
+                "presentViewController:animated:completion:",
+                controller_present_completion as usize,
+            ),
             ("dismissModalViewControllerAnimated:", controller_dismiss as usize),
-            ("dismissViewControllerAnimated:completion:", controller_dismiss_completion as usize),
+            (
+                "dismissViewControllerAnimated:completion:",
+                controller_dismiss_completion as usize,
+            ),
             ("presentedViewController", controller_presented as usize),
             ("modalViewController", controller_presented as usize),
             ("setModalPresentationStyle:", ignore_int as usize),
-            ("modalTransitionStyle", crate::fw::storyboard::controller_modal_transition_style as usize),
-            ("setModalTransitionStyle:", crate::fw::storyboard::controller_set_modal_transition_style as usize),
+            (
+                "modalTransitionStyle",
+                crate::fw::storyboard::controller_modal_transition_style as usize,
+            ),
+            (
+                "setModalTransitionStyle:",
+                crate::fw::storyboard::controller_set_modal_transition_style as usize,
+            ),
             ("setEdgesForExtendedLayout:", ignore_int as usize),
             ("setExtendedLayoutIncludesOpaqueBars:", ignore_bool as usize),
             ("setAutomaticallyAdjustsScrollViewInsets:", ignore_bool as usize),
             ("setNeedsStatusBarAppearanceUpdate", nothing as usize),
             ("preferredStatusBarStyle", zero as usize),
             ("childViewControllers", controller_children as usize),
-            ("transitionFromViewController:toViewController:duration:options:animations:completion:", controller_transition as usize),
+            (
+                "transitionFromViewController:toViewController:duration:options:animations:completion:",
+                controller_transition as usize,
+            ),
             ("addChildViewController:", controller_add_child as usize),
             ("removeFromParentViewController", controller_remove_from_parent as usize),
             ("didMoveToParentViewController:", ignore_id as usize),
@@ -3795,7 +4496,10 @@ pub fn register(r: &mut Registry) {
     let color_class = define_class("UIColor", "NSObject", 40);
     class_methods(
         color_class,
-        &[("colorWithRed:green:blue:alpha:", color_rgba as usize), ("colorWithWhite:alpha:", color_white_alpha as usize)],
+        &[
+            ("colorWithRed:green:blue:alpha:", color_rgba as usize),
+            ("colorWithWhite:alpha:", color_white_alpha as usize),
+        ],
     );
     class_methods(color_class, &named_colors());
     methods(color_class, &[("CGColor", color_cg as usize)]);
@@ -3803,7 +4507,10 @@ pub fn register(r: &mut Registry) {
     let image = define_class("UIImage", "NSObject", 16);
     class_methods(
         image,
-        &[("imageNamed:", image_named as usize), ("imageWithContentsOfFile:", image_with_contents_of_file as usize)],
+        &[
+            ("imageNamed:", image_named as usize),
+            ("imageWithContentsOfFile:", image_with_contents_of_file as usize),
+        ],
     );
     methods(
         image,
@@ -3812,8 +4519,14 @@ pub fn register(r: &mut Registry) {
             ("size", image_size as usize),
             ("scale", image_scale as usize),
             ("resizableImageWithCapInsets:", image_resizable as usize),
-            ("resizableImageWithCapInsets:resizingMode:", image_resizable_mode as usize),
-            ("stretchableImageWithLeftCapWidth:topCapHeight:", image_stretchable as usize),
+            (
+                "resizableImageWithCapInsets:resizingMode:",
+                image_resizable_mode as usize,
+            ),
+            (
+                "stretchableImageWithLeftCapWidth:topCapHeight:",
+                image_stretchable as usize,
+            ),
             ("leftCapWidth", image_left_cap_width as usize),
             ("topCapHeight", image_top_cap_height as usize),
             ("capInsets", image_cap_insets as usize),
@@ -3860,12 +4573,21 @@ pub fn register(r: &mut Registry) {
             ("setDrawMode:", image_view_set_draw_mode as usize),
             ("animationImages", image_view_animation_images as usize),
             ("setAnimationImages:", image_view_set_animation_images as usize),
-            ("highlightedAnimationImages", image_view_highlighted_animation_images as usize),
-            ("setHighlightedAnimationImages:", image_view_set_highlighted_animation_images as usize),
+            (
+                "highlightedAnimationImages",
+                image_view_highlighted_animation_images as usize,
+            ),
+            (
+                "setHighlightedAnimationImages:",
+                image_view_set_highlighted_animation_images as usize,
+            ),
             ("animationDuration", image_view_animation_duration as usize),
             ("setAnimationDuration:", image_view_set_animation_duration as usize),
             ("animationRepeatCount", image_view_animation_repeat_count as usize),
-            ("setAnimationRepeatCount:", image_view_set_animation_repeat_count as usize),
+            (
+                "setAnimationRepeatCount:",
+                image_view_set_animation_repeat_count as usize,
+            ),
             ("startAnimating", image_view_start_animating as usize),
             ("stopAnimating", image_view_stop_animating as usize),
             ("isAnimating", image_view_is_animating as usize),
@@ -3880,7 +4602,10 @@ pub fn register(r: &mut Registry) {
             ("windows", app_windows as usize),
             ("applicationState", app_state as usize),
             ("statusBarOrientation", app_status_bar_orientation as usize),
-            ("supportedInterfaceOrientationsForWindow:", app_supported_orientations as usize),
+            (
+                "supportedInterfaceOrientationsForWindow:",
+                app_supported_orientations as usize,
+            ),
             ("statusBarFrame", app_status_bar_frame as usize),
             ("setStatusBarOrientation:", ignore_int as usize),
             ("setStatusBarOrientation:animated:", ignore_int_bool as usize),
@@ -3895,11 +4620,20 @@ pub fn register(r: &mut Registry) {
             ("setApplicationIconBadgeNumber:", app_set_badge as usize),
             ("setApplicationSupportsShakeToEdit:", ignore_bool as usize),
             ("setNetworkActivityIndicatorVisible:", ignore_bool as usize),
-            ("beginBackgroundTaskWithExpirationHandler:", app_begin_background_task as usize),
+            (
+                "beginBackgroundTaskWithExpirationHandler:",
+                app_begin_background_task as usize,
+            ),
             ("endBackgroundTask:", ignore_int as usize),
             ("registerForRemoteNotificationTypes:", ignore_int as usize),
-            ("registerUserNotificationSettings:", crate::fw::controls::app_register_user_notification_settings as usize),
-            ("currentUserNotificationSettings", crate::fw::controls::app_current_notification_settings as usize),
+            (
+                "registerUserNotificationSettings:",
+                crate::fw::controls::app_register_user_notification_settings as usize,
+            ),
+            (
+                "currentUserNotificationSettings",
+                crate::fw::controls::app_current_notification_settings as usize,
+            ),
             ("registerForRemoteNotifications", nothing as usize),
             ("unregisterForRemoteNotifications", nothing as usize),
             ("openURL:", app_open_url as usize),
@@ -3962,7 +4696,10 @@ mod tests {
             assert_eq!(row, Some(encoding), "{selector}");
         }
         let view_class = table.get_for("setAnimationRepeatCount:", |_| false).unwrap();
-        assert!(view_class.real_float && view_class.encoding == "v@:f", "UIView's class method keeps its C float");
+        assert!(
+            view_class.real_float && view_class.encoding == "v@:f",
+            "UIView's class method keeps its C float"
+        );
     }
 
     /// animationImages and highlightedAnimationImages are copied when set
@@ -3974,12 +4711,19 @@ mod tests {
         ONCE.call_once(crate::run::setup);
         let view = runtime::send(runtime::class_named("UIImageView"), "alloc", &[]);
         send_rect(view, "initWithFrame:", Rect::new(0.0, 0.0, 4.0, 4.0));
-        for (set, get) in [("setAnimationImages:", "animationImages"), ("setHighlightedAnimationImages:", "highlightedAnimationImages")] {
+        for (set, get) in [
+            ("setAnimationImages:", "animationImages"),
+            ("setHighlightedAnimationImages:", "highlightedAnimationImages"),
+        ] {
             let list = runtime::send(runtime::class_named("NSMutableArray"), "array", &[]);
             runtime::send(list, "addObject:", &[string::make("one")]);
             runtime::send(view, set, &[list]);
             runtime::send(list, "addObject:", &[string::make("two")]);
-            assert_eq!(collections::array_items(runtime::send(view, get, &[])).len(), 1, "{get} kept the game's array");
+            assert_eq!(
+                collections::array_items(runtime::send(view, get, &[])).len(),
+                1,
+                "{get} kept the game's array"
+            );
         }
     }
 
@@ -4009,33 +4753,86 @@ mod tests {
         runtime::send(first, "addSubview:", &[scaled]);
         runtime::send(second, "addSubview:", &[other]);
         send_rect(b, "setBounds:", Rect::new(10.0, 0.0, 50.0, 50.0));
-        view_set_transform(scaled, 0, Transform { a: 2.0, b: 0.0, c: 0.0, d: 2.0, tx: 0.0, ty: 0.0 });
+        view_set_transform(
+            scaled,
+            0,
+            Transform {
+                a: 2.0,
+                b: 0.0,
+                c: 0.0,
+                d: 2.0,
+                tx: 0.0,
+                ty: 0.0,
+            },
+        );
 
-        assert_eq!(view_convert_point_to(a, 0, p(0.0, 0.0), 0), p(10.0, 20.0), "nil: the window");
-        assert_eq!(view_convert_point_to(b, 0, p(10.0, 0.0), 0), p(15.0, 25.0), "bounds origin");
+        assert_eq!(
+            view_convert_point_to(a, 0, p(0.0, 0.0), 0),
+            p(10.0, 20.0),
+            "nil: the window"
+        );
+        assert_eq!(
+            view_convert_point_to(b, 0, p(10.0, 0.0), 0),
+            p(15.0, 25.0),
+            "bounds origin"
+        );
         assert_eq!(view_convert_point_from(a, 0, p(10.0, 20.0), 0), p(0.0, 0.0));
         assert_eq!(view_convert_point_from(a, 0, p(10.0, 0.0), b), p(5.0, 5.0));
         assert_eq!(view_convert_point_to(b, 0, p(10.0, 0.0), a), p(5.0, 5.0));
-        assert!(near(view_convert_point_to(scaled, 0, p(0.0, 0.0), 0), p(-50.0, -50.0)), "scaled around its center");
-        assert!(near(view_convert_point_from(scaled, 0, p(50.0, 50.0), 0), p(50.0, 50.0)));
-        assert!(near(view_convert_point_to(other, 0, p(0.0, 0.0), a), p(90.0, -20.0)), "another window: through the screen");
+        assert!(
+            near(view_convert_point_to(scaled, 0, p(0.0, 0.0), 0), p(-50.0, -50.0)),
+            "scaled around its center"
+        );
+        assert!(near(
+            view_convert_point_from(scaled, 0, p(50.0, 50.0), 0),
+            p(50.0, 50.0)
+        ));
+        assert!(
+            near(view_convert_point_to(other, 0, p(0.0, 0.0), a), p(90.0, -20.0)),
+            "another window: through the screen"
+        );
         let r = view_convert_rect_to(scaled, 0, Rect::new(0.0, 0.0, 100.0, 100.0), 0);
-        assert!(near(r.origin, p(-50.0, -50.0)) && (r.size.width - 200.0).abs() < 1e-9, "{r:?}");
+        assert!(
+            near(r.origin, p(-50.0, -50.0)) && (r.size.width - 200.0).abs() < 1e-9,
+            "{r:?}"
+        );
         let r = view_convert_rect_from(b, 0, Rect::new(0.0, 0.0, 10.0, 10.0), a);
         assert_eq!(r, Rect::new(5.0, -5.0, 10.0, 10.0));
         // nil is the receiver's window's own coordinates, not the screen: the
         // second window is 100 points to the right.
-        assert!(near(view_convert_point_to(other, 0, p(0.0, 0.0), 0), p(0.0, 0.0)), "nil: its window, not the screen");
+        assert!(
+            near(view_convert_point_to(other, 0, p(0.0, 0.0), 0), p(0.0, 0.0)),
+            "nil: its window, not the screen"
+        );
         assert!(near(view_convert_point_from(other, 0, p(5.0, 5.0), 0), p(5.0, 5.0)));
-        assert!(near(view_convert_point_to(second, 0, p(1.0, 2.0), 0), p(1.0, 2.0)), "a window to nil: itself");
+        assert!(
+            near(view_convert_point_to(second, 0, p(1.0, 2.0), 0), p(1.0, 2.0)),
+            "a window to nil: itself"
+        );
         // Turned 45 degrees: the box around all four turned corners.
         let turned = make("UIView", Rect::new(0.0, 0.0, 100.0, 50.0));
         runtime::send(first, "addSubview:", &[turned]);
         let (s, c) = std::f64::consts::FRAC_PI_4.sin_cos();
-        view_set_transform(turned, 0, Transform { a: c, b: s, c: -s, d: c, tx: 0.0, ty: 0.0 });
+        view_set_transform(
+            turned,
+            0,
+            Transform {
+                a: c,
+                b: s,
+                c: -s,
+                d: c,
+                tx: 0.0,
+                ty: 0.0,
+            },
+        );
         let r = view_convert_rect_to(turned, 0, Rect::new(0.0, 0.0, 100.0, 50.0), 0);
         let side = 150.0 / 2f64.sqrt();
-        assert!(near(r.origin, p(50.0 - side / 2.0, 25.0 - side / 2.0)) && (r.size.width - side).abs() < 1e-9 && (r.size.height - side).abs() < 1e-9, "{r:?}");
+        assert!(
+            near(r.origin, p(50.0 - side / 2.0, 25.0 - side / 2.0))
+                && (r.size.width - side).abs() < 1e-9
+                && (r.size.height - side).abs() < 1e-9,
+            "{r:?}"
+        );
     }
 
     /// Asking to rotate to the device's orientation is fine; the interface is already there.
@@ -4044,11 +4841,17 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
         let class = runtime::class_named("UIViewController");
-        assert!(runtime::responds(class, "attemptRotationToDeviceOrientation"), "+[UIViewController attemptRotationToDeviceOrientation] is missing");
+        assert!(
+            runtime::responds(class, "attemptRotationToDeviceOrientation"),
+            "+[UIViewController attemptRotationToDeviceOrientation] is missing"
+        );
         runtime::send(class, "attemptRotationToDeviceOrientation", &[]);
         let controller = runtime::send(runtime::alloc_instance(class), "init", &[]);
         let device = runtime::send(runtime::class_named("UIDevice"), "currentDevice", &[]);
-        assert_eq!(runtime::send(controller, "interfaceOrientation", &[]), runtime::send(device, "orientation", &[]));
+        assert_eq!(
+            runtime::send(controller, "interfaceOrientation", &[]),
+            runtime::send(device, "orientation", &[])
+        );
     }
 
     /// UIKit's named colours, with Apple's values. A missing one stops the
@@ -4082,7 +4885,10 @@ mod tests {
             assert!(runtime::responds(class, name), "+[UIColor {name}] is missing");
             assert!(table.get(name).is_some(), "no framework_selectors.tsv row for {name}");
             let got = crate::fw::graphics::color_rgba(runtime::send(class, name, &[])).unwrap();
-            assert!(got.iter().zip(rgba).all(|(a, b)| (a - b).abs() < 1e-9), "{name}: {got:?}, Apple's is {rgba:?}");
+            assert!(
+                got.iter().zip(rgba).all(|(a, b)| (a - b).abs() < 1e-9),
+                "{name}: {got:?}, Apple's is {rgba:?}"
+            );
         }
     }
 
@@ -4107,37 +4913,73 @@ mod tests {
         let resizable: extern "C" fn(Id, Sel, f64, f64, f64, f64) -> Id = unsafe { std::mem::transmute(imp) };
         let stretched = resizable(image, sel, 1.0, 2.0, 1.0, 2.0);
         assert!(stretched != 0 && stretched != image);
-        assert_eq!(image_points(stretched), Size { width: 6.0, height: 4.0 });
-        assert_eq!(image_info(stretched).map(|info| info.path.clone()), Some(path.to_string_lossy().into_owned()));
+        assert_eq!(
+            image_points(stretched),
+            Size {
+                width: 6.0,
+                height: 4.0
+            }
+        );
+        assert_eq!(
+            image_info(stretched).map(|info| info.path.clone()),
+            Some(path.to_string_lossy().into_owned())
+        );
         assert_eq!(image_info(stretched).unwrap().caps, Some([1.0, 2.0, 1.0, 2.0]));
         assert_eq!(image_info(image).unwrap().caps, None);
         let sel = runtime::sel("resizableImageWithCapInsets:resizingMode:");
-        let imp = runtime::imp_for(image, sel).expect("-[UIImage resizableImageWithCapInsets:resizingMode:] is missing");
+        let imp =
+            runtime::imp_for(image, sel).expect("-[UIImage resizableImageWithCapInsets:resizingMode:] is missing");
         let with_mode: extern "C" fn(Id, Sel, f64, f64, f64, f64, isize) -> Id = unsafe { std::mem::transmute(imp) };
-        assert_eq!(image_info(with_mode(image, sel, 1.0, 1.0, 1.0, 1.0, 1)).unwrap().caps, Some([1.0; 4]));
+        assert_eq!(
+            image_info(with_mode(image, sel, 1.0, 1.0, 1.0, 1.0, 1)).unwrap().caps,
+            Some([1.0; 4])
+        );
         // UIImageResizingModeTile 0, Stretch 1.
-        let tiles = |mode| image_info(with_mode(image, sel, 1.0, 1.0, 1.0, 1.0, mode)).unwrap().tile;
+        let tiles = |mode| {
+            image_info(with_mode(image, sel, 1.0, 1.0, 1.0, 1.0, mode))
+                .unwrap()
+                .tile
+        };
         assert_eq!((tiles(0), tiles(1)), (true, false));
         let sel = runtime::sel("stretchableImageWithLeftCapWidth:topCapHeight:");
-        let imp = runtime::imp_for(image, sel).expect("-[UIImage stretchableImageWithLeftCapWidth:topCapHeight:] is missing");
+        let imp =
+            runtime::imp_for(image, sel).expect("-[UIImage stretchableImageWithLeftCapWidth:topCapHeight:] is missing");
         let stretchable: extern "C" fn(Id, Sel, isize, isize) -> Id = unsafe { std::mem::transmute(imp) };
         let old_style = stretchable(image, sel, 2, 1);
         assert_eq!(image_info(old_style).unwrap().caps, Some([1.0, 2.0, 2.0, 3.0]));
-        assert_eq!((runtime::send(old_style, "leftCapWidth", &[]), runtime::send(old_style, "topCapHeight", &[])), (2, 1));
+        assert_eq!(
+            (
+                runtime::send(old_style, "leftCapWidth", &[]),
+                runtime::send(old_style, "topCapHeight", &[])
+            ),
+            (2, 1)
+        );
         // No left cap: stretched whole across.
-        assert_eq!(image_info(stretchable(image, sel, 0, 1)).unwrap().caps, Some([1.0, 0.0, 2.0, 0.0]));
+        assert_eq!(
+            image_info(stretchable(image, sel, 0, 1)).unwrap().caps,
+            Some([1.0, 0.0, 2.0, 0.0])
+        );
         // The parts: corners 2x1, the middle 2x2 holding columns 2 and 3.
         let mut parts = Vec::new();
         for _ in 0..500 {
-            parts = (0..9).map(|n| crate::fw::graphics::picture_part_file(stretched, n)).collect();
+            parts = (0..9)
+                .map(|n| crate::fw::graphics::picture_part_file(stretched, n))
+                .collect();
             if parts.iter().all(|p| p.is_some()) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let read = |n: usize| image::open(parts[n].as_ref().expect("part file made")).unwrap().to_rgba8();
+        let read = |n: usize| {
+            image::open(parts[n].as_ref().expect("part file made"))
+                .unwrap()
+                .to_rgba8()
+        };
         let sizes: Vec<(u32, u32)> = (0..9).map(|n| read(n).dimensions()).collect();
-        assert_eq!(sizes, [(2, 1), (2, 1), (2, 1), (2, 2), (2, 2), (2, 2), (2, 1), (2, 1), (2, 1)]);
+        assert_eq!(
+            sizes,
+            [(2, 1), (2, 1), (2, 1), (2, 2), (2, 2), (2, 2), (2, 1), (2, 1), (2, 1)]
+        );
         let middle = read(4);
         assert_eq!((middle.get_pixel(0, 0)[0], middle.get_pixel(1, 1)[0]), (80, 120));
         std::fs::remove_dir_all(&folder).unwrap();
@@ -4156,7 +4998,11 @@ mod tests {
             std::fs::write(&path, crate::fw::png::encode(6, 4, &pixels, false)).unwrap();
             let source = image_from_path(&path.to_string_lossy());
             assert_ne!(source, 0);
-            let source_cg = if source_decoded { crate::fw::graphics::image_cg(source) } else { 0 };
+            let source_cg = if source_decoded {
+                crate::fw::graphics::image_cg(source)
+            } else {
+                0
+            };
             std::fs::remove_file(&path).unwrap();
             let imp = runtime::imp_for(source, sel).expect("-[UIImage resizableImageWithCapInsets:] is missing");
             let resizable: extern "C" fn(Id, Sel, f64, f64, f64, f64) -> Id = unsafe { std::mem::transmute(imp) };
@@ -4165,7 +5011,10 @@ mod tests {
             crate::fw::counted::release(source);
             let copy_cg = crate::fw::graphics::image_cg(copy);
             assert_ne!(copy_cg, 0, "source_decoded={source_decoded}");
-            assert_eq!(crate::fw::graphics::straight_pixels(copy_cg).map(|pixels| pixels.len()), Some(6 * 4 * 4));
+            assert_eq!(
+                crate::fw::graphics::straight_pixels(copy_cg).map(|pixels| pixels.len()),
+                Some(6 * 4 * 4)
+            );
             if source_decoded {
                 assert_eq!(copy_cg, source_cg);
             }
@@ -4189,23 +5038,52 @@ mod tests {
             counted::retain(resizable(image, sel, 2.0, 2.0, 2.0, 2.0))
         };
         // From a file.
-        let source = make_image(ImageInfo { path: "/nowhere/frame.png".into(), pixels: (8, 8), scale: 1.0, ..Default::default() });
+        let source = make_image(ImageInfo {
+            path: "/nowhere/frame.png".into(),
+            pixels: (8, 8),
+            scale: 1.0,
+            ..Default::default()
+        });
         let stretched = stretch(source);
         counted::release(source);
         assert_eq!(counted::count(source), None, "the source is gone");
         assert!(counted::count(stretched).is_some(), "the copy is still alive");
-        assert_eq!(image_info(stretched).map(|info| (info.path.as_str(), info.caps)), Some(("/nowhere/frame.png", Some([2.0; 4]))));
+        assert_eq!(
+            image_info(stretched).map(|info| (info.path.as_str(), info.caps)),
+            Some(("/nowhere/frame.png", Some([2.0; 4])))
+        );
         // Made in memory: the copy keeps the pixels.
-        let bitmap = Bitmap { width: 8, height: 6, bits_per_pixel: 32, bytes_per_row: 32, info: PREMULTIPLIED_LAST, space: Space::Rgb, data: vec![255; 8 * 6 * 4] };
+        let bitmap = Bitmap {
+            width: 8,
+            height: 6,
+            bits_per_pixel: 32,
+            bytes_per_row: 32,
+            info: PREMULTIPLIED_LAST,
+            space: Space::Rgb,
+            data: vec![255; 8 * 6 * 4],
+        };
         let pixels = crate::fw::graphics::make_image(bitmap);
-        let source = runtime::send(runtime::send(runtime::class_named("UIImage"), "alloc", &[]), "initWithCGImage:", &[pixels]);
+        let source = runtime::send(
+            runtime::send(runtime::class_named("UIImage"), "alloc", &[]),
+            "initWithCGImage:",
+            &[pixels],
+        );
         counted::release(pixels);
         let stretched = stretch(source);
         counted::release(source);
         assert_eq!(counted::count(source), None, "the source is gone");
         let kept = crate::fw::graphics::image_cg(stretched);
-        assert!(kept != 0 && counted::count(kept).is_some(), "the copy still holds the pixels");
-        assert_eq!(image_points(stretched), Size { width: 8.0, height: 6.0 });
+        assert!(
+            kept != 0 && counted::count(kept).is_some(),
+            "the copy still holds the pixels"
+        );
+        assert_eq!(
+            image_points(stretched),
+            Size {
+                width: 8.0,
+                height: 6.0
+            }
+        );
     }
 
     /// The screen takes one of its own modes back, and keeps its overscan setting.
@@ -4215,7 +5093,10 @@ mod tests {
         ONCE.call_once(crate::run::setup);
         let screen = runtime::send(runtime::class_named("UIScreen"), "mainScreen", &[]);
         let mode = runtime::send(screen, "preferredMode", &[]);
-        assert!(runtime::responds(screen, "setCurrentMode:"), "-[UIScreen setCurrentMode:] is missing");
+        assert!(
+            runtime::responds(screen, "setCurrentMode:"),
+            "-[UIScreen setCurrentMode:] is missing"
+        );
         runtime::send(screen, "setCurrentMode:", &[mode]);
         assert_eq!(runtime::send(screen, "currentMode", &[]), mode);
         assert_eq!(runtime::send(screen, "overscanCompensation", &[]), 0);
@@ -4256,7 +5137,10 @@ mod tests {
         property_set(b, "presented", c as u64);
         property_set(c, "presenting", b as u64);
         dismiss(c, false);
-        assert_eq!((property_get(b, "presented"), property_get(a, "presented")), (Some(0), Some(b as u64)));
+        assert_eq!(
+            (property_get(b, "presented"), property_get(a, "presented")),
+            (Some(0), Some(b as u64))
+        );
 
         // Block animations: the changes apply at once; completion(YES) waits
         // for the next run-loop turn.
@@ -4283,11 +5167,25 @@ mod tests {
             descriptor: DESCRIPTOR.as_ptr() as usize,
         });
         let mut queued: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
-        animate_with(view_timing(0.3, 0.0, 0), animations, completion, |work| queued.push(work));
-        assert_eq!(RAN.load(std::sync::atomic::Ordering::SeqCst), 5, "animations block runs at once");
-        assert_eq!((FINISHED.load(std::sync::atomic::Ordering::SeqCst), queued.len()), (0, 1), "completion waits");
+        animate_with(view_timing(0.3, 0.0, 0), animations, completion, |work| {
+            queued.push(work)
+        });
+        assert_eq!(
+            RAN.load(std::sync::atomic::Ordering::SeqCst),
+            5,
+            "animations block runs at once"
+        );
+        assert_eq!(
+            (FINISHED.load(std::sync::atomic::Ordering::SeqCst), queued.len()),
+            (0, 1),
+            "completion waits"
+        );
         queued.pop().unwrap()();
-        assert_eq!(FINISHED.load(std::sync::atomic::Ordering::SeqCst), 2, "completion told finished = YES");
+        assert_eq!(
+            FINISHED.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "completion told finished = YES"
+        );
     }
 
     /// iOS 3 style animations (+beginAnimations:context: ... +commitAnimations):
@@ -4300,7 +5198,12 @@ mod tests {
         ONCE.call_once(crate::run::setup);
         static HEARD: Mutex<Vec<(&'static str, Id, Option<bool>, usize)>> = Mutex::new(Vec::new());
         extern "C" fn stopped(_: Id, _: Sel, id: Id, finished: Id, context: usize) {
-            HEARD.lock().unwrap().push(("stopped", id, Some(collections::number_as_f64(finished) != 0.0), context));
+            HEARD.lock().unwrap().push((
+                "stopped",
+                id,
+                Some(collections::number_as_f64(finished) != 0.0),
+                context,
+            ));
         }
         extern "C" fn reel_stopped(_: Id, _: Sel, id: Id) {
             HEARD.lock().unwrap().push(("reel", id, None, 0));
@@ -4325,8 +5228,14 @@ mod tests {
 
         send("beginAnimations:context:", &[outer, 0x1234]);
         send("setAnimationDelegate:", &[delegate]);
-        send("setAnimationWillStartSelector:", &[runtime::sel("animationWillStart:context:")]);
-        send("setAnimationDidStopSelector:", &[runtime::sel("animationDidStop:finished:context:")]);
+        send(
+            "setAnimationWillStartSelector:",
+            &[runtime::sel("animationWillStart:context:")],
+        );
+        send(
+            "setAnimationDidStopSelector:",
+            &[runtime::sel("animationDidStop:finished:context:")],
+        );
         send("beginAnimations:context:", &[inner, 0]);
         send("setAnimationDelegate:", &[delegate]);
         send("setAnimationDidStopSelector:", &[runtime::sel("reelStopped:")]);
@@ -4334,7 +5243,11 @@ mod tests {
         commit_old_animation(|work| queued.push(work));
         // Nothing animated: did-stop inside each commit, no will-start (UIKit's popAnimationState).
         assert!(queued.is_empty());
-        assert_eq!(*HEARD.lock().unwrap(), [("reel", inner, None, 0), ("stopped", outer, Some(true), 0x1234)], "each block keeps its own delegate selectors");
+        assert_eq!(
+            *HEARD.lock().unwrap(),
+            [("reel", inner, None, 0), ("stopped", outer, Some(true), 0x1234)],
+            "each block keeps its own delegate selectors"
+        );
         // No delegate: nothing to tell; a commit with no begin is ignored.
         send("beginAnimations:context:", &[0, 0]);
         commit_old_animation(|work| queued.push(work));
@@ -4358,7 +5271,12 @@ mod tests {
         send_rect(view, "initWithFrame:", Rect::new(0.0, 0.0, 100.0, 100.0));
         let layer = view_state(view).layer;
         let shown = |t: f64| {
-            let model = crate::fw::animation::Shown::new(view_alpha(view, 0), view_center(view, 0), crate::fw::layers::transform(layer), None);
+            let model = crate::fw::animation::Shown::new(
+                view_alpha(view, 0),
+                view_center(view, 0),
+                crate::fw::layers::transform(layer),
+                None,
+            );
             crate::fw::animation::presented_at(layer, model, t)
         };
         #[repr(C)]
@@ -4373,7 +5291,13 @@ mod tests {
             FINISHED.store(1 + finished as usize, SeqCst);
         }
         static DESCRIPTOR: [usize; 2] = [0, std::mem::size_of::<Completion>()];
-        let completion = leak(Completion { isa: 0, flags: 1 << 28, reserved: 0, invoke: completion_invoke as usize, descriptor: DESCRIPTOR.as_ptr() as usize });
+        let completion = leak(Completion {
+            isa: 0,
+            flags: 1 << 28,
+            reserved: 0,
+            invoke: completion_invoke as usize,
+            descriptor: DESCRIPTOR.as_ptr() as usize,
+        });
         let animations = crate::fw::media::make_callback(view, |v| {
             view_set_center(v, 0, Point { x: 250.0, y: 50.0 });
             view_set_alpha(v, 0, 0.0);
@@ -4381,16 +5305,30 @@ mod tests {
         const LINEAR: usize = 3 << 16;
         let start = crate::fw::runloop::media_time();
         animate_delay(0, 0, 0.4, 0.1, LINEAR, animations, completion);
-        assert_eq!((view_center(view, 0), view_alpha(view, 0)), (Point { x: 250.0, y: 50.0 }, 0.0), "the view takes its new values at once");
+        assert_eq!(
+            (view_center(view, 0), view_alpha(view, 0)),
+            (Point { x: 250.0, y: 50.0 }, 0.0),
+            "the view takes its new values at once"
+        );
         let waiting = shown(start + 0.05);
-        assert!((waiting.position.x - 50.0).abs() < 1.0 && waiting.opacity > 0.99, "the old values show during the delay: {waiting:?}");
+        assert!(
+            (waiting.position.x - 50.0).abs() < 1.0 && waiting.opacity > 0.99,
+            "the old values show during the delay: {waiting:?}"
+        );
         let half = shown(start + 0.3);
-        assert!((half.position.x - 150.0).abs() < 2.0 && (half.opacity - 0.5).abs() < 0.02, "halfway along a straight curve: {half:?}");
+        assert!(
+            (half.position.x - 150.0).abs() < 2.0 && (half.opacity - 0.5).abs() < 0.02,
+            "halfway along a straight curve: {half:?}"
+        );
         crate::fw::animation::tick_at(Some(layer), start + 0.3);
         assert_eq!(FINISHED.load(SeqCst), 0, "not finished halfway");
         crate::fw::animation::tick_at(Some(layer), start + 0.55);
         assert_eq!(FINISHED.load(SeqCst), 2, "finished = YES once they end");
-        assert_eq!(shown(start + 0.6).position.x, 250.0, "the new values show after the end");
+        assert_eq!(
+            shown(start + 0.6).position.x,
+            250.0,
+            "the new values show after the end"
+        );
 
         // iOS 3 style: the block's own duration and curve; its delegate hears did-stop at the end.
         extern "C" fn stopped(_: Id, _: Sel, _id: Id, finished: Id, _context: usize) {
@@ -4410,7 +5348,11 @@ mod tests {
         send_f64("setAnimationDuration:", 0.3);
         runtime::send(uiview, "setAnimationCurve:", &[3]);
         runtime::send(uiview, "setAnimationDelegate:", &[delegate]);
-        runtime::send(uiview, "setAnimationDidStopSelector:", &[runtime::sel("animationDidStop:finished:context:")]);
+        runtime::send(
+            uiview,
+            "setAnimationDidStopSelector:",
+            &[runtime::sel("animationDidStop:finished:context:")],
+        );
         view_set_center(view, 0, Point { x: 50.0, y: 50.0 });
         let start = crate::fw::runloop::media_time();
         runtime::send(uiview, "commitAnimations", &[]);
@@ -4422,10 +5364,14 @@ mod tests {
         assert_eq!(STOPPED.load(SeqCst), 2, "did-stop with finished = YES at the end");
 
         // A view resized as it moves slides there (its size animates too).
-        let resize = crate::fw::media::make_callback(view, |v| send_rect(v, "setFrame:", Rect::new(300.0, 0.0, 40.0, 100.0)));
+        let resize =
+            crate::fw::media::make_callback(view, |v| send_rect(v, "setFrame:", Rect::new(300.0, 0.0, 40.0, 100.0)));
         let start = crate::fw::runloop::media_time();
         animate_delay(0, 0, 0.4, 0.0, LINEAR, resize, 0);
-        assert!((shown(start + 0.2).position.x - 185.0).abs() < 2.0, "resized: slides halfway too");
+        assert!(
+            (shown(start + 0.2).position.x - 185.0).abs() < 2.0,
+            "resized: slides halfway too"
+        );
 
         // While the app ignores interaction events, new touches go nowhere.
         // (UIApplication's methods; no shared application in a test. The
@@ -4455,9 +5401,13 @@ mod tests {
             let (uiview, sel) = (runtime::class_named("UIView"), runtime::sel(name));
             let found = lock().lookup(uiview, sel);
             // UIView lacking it is noted (a panic can't leave this C function).
-            let Some(imp) = found else { return note(this, &format!("no super {name}"), 0) };
+            let Some(imp) = found else {
+                return note(this, &format!("no super {name}"), 0);
+            };
             match argument {
-                Some(other) => unsafe { std::mem::transmute::<usize, extern "C" fn(Id, Sel, Id)>(imp)(this, sel, other) },
+                Some(other) => unsafe {
+                    std::mem::transmute::<usize, extern "C" fn(Id, Sel, Id)>(imp)(this, sel, other)
+                },
                 None => unsafe { std::mem::transmute::<usize, extern "C" fn(Id, Sel)>(imp)(this, sel) },
             }
         }
@@ -4497,7 +5447,8 @@ mod tests {
                 ("willRemoveSubview:", will_remove as usize),
             ],
         );
-        let new_view = |class: Class| view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 10.0, 10.0));
+        let new_view =
+            |class: Class| view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 10.0, 10.0));
         let take = || std::mem::take(&mut *EVENTS.lock().unwrap());
         let window = new_view(runtime::class_named("UIWindow"));
         let parent = new_view(class);
@@ -4554,18 +5505,33 @@ mod tests {
         CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
         runtime::send(parent, "layoutIfNeeded", &[]);
         runtime::send(parent, "layoutIfNeeded", &[]);
-        assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 1, "adding the child already on top must not keep layout running");
+        assert_eq!(
+            CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "adding the child already on top must not keep layout running"
+        );
         assert_eq!(view_state(parent).subviews, [child]);
         runtime::send(parent, "setNeedsLayout", &[]);
         runtime::send(parent, "layoutIfNeeded", &[]);
-        assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 2, "an explicit request still lays out again");
+        assert_eq!(
+            CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "an explicit request still lays out again"
+        );
         runtime::send(child, "setNeedsLayout", &[]);
         runtime::send(parent, "addSubview:", &[child]);
-        assert!(view_state(child).needs_layout, "a child's existing layout request is preserved");
+        assert!(
+            view_state(child).needs_layout,
+            "a child's existing layout request is preserved"
+        );
         let sibling = runtime::send(runtime::alloc_instance(runtime::class_named("UIView")), "init", &[]);
         runtime::send(parent, "addSubview:", &[sibling]);
         runtime::send(parent, "addSubview:", &[child]);
-        assert_eq!(view_state(parent).subviews, [sibling, child], "a lower child still moves to the front");
+        assert_eq!(
+            view_state(parent).subviews,
+            [sibling, child],
+            "a lower child still moves to the front"
+        );
     }
 
     #[test]
@@ -4578,11 +5544,23 @@ mod tests {
             runtime::send(parent, "addSubview:", &[view]);
         }
         runtime::send(parent, "insertSubview:aboveSubview:", &[a, b]);
-        assert_eq!(view_state(parent).subviews, [b, a, c], "a lower subview moved above a sibling goes just above it");
+        assert_eq!(
+            view_state(parent).subviews,
+            [b, a, c],
+            "a lower subview moved above a sibling goes just above it"
+        );
         runtime::send(parent, "insertSubview:belowSubview:", &[b, c]);
-        assert_eq!(view_state(parent).subviews, [a, b, c], "a lower subview moved below a sibling goes just below it");
+        assert_eq!(
+            view_state(parent).subviews,
+            [a, b, c],
+            "a lower subview moved below a sibling goes just below it"
+        );
         runtime::send(parent, "insertSubview:belowSubview:", &[c, a]);
-        assert_eq!(view_state(parent).subviews, [c, a, b], "a higher subview moved below a sibling goes just below it");
+        assert_eq!(
+            view_state(parent).subviews,
+            [c, a, b],
+            "a higher subview moved below a sibling goes just below it"
+        );
     }
 
     #[test]
@@ -4600,7 +5578,11 @@ mod tests {
         }
         extern "C" fn did_layout(this: Id, _: Sel) {
             let root = runtime::send(this, "view", &[]);
-            let child = runtime::send(runtime::alloc_instance(runtime::class_named("AddedDuringLayoutChild")), "init", &[]);
+            let child = runtime::send(
+                runtime::alloc_instance(runtime::class_named("AddedDuringLayoutChild")),
+                "init",
+                &[],
+            );
             runtime::send(root, "addSubview:", &[child]);
             if property_get(this, "requestAgain") == Some(1) {
                 property_set(this, "requestAgain", 0);
@@ -4618,22 +5600,44 @@ mod tests {
         runtime::send(root, "setNeedsLayout", &[]);
         runtime::send(root, "layoutIfNeeded", &[]);
         runtime::send(root, "layoutIfNeeded", &[]);
-        assert_eq!(view_state(root).subviews.len(), 1, "adding a child during layout must not keep creating children");
+        assert_eq!(
+            view_state(root).subviews.len(),
+            1,
+            "adding a child during layout must not keep creating children"
+        );
         let child = view_state(root).subviews[0];
-        assert_eq!(property_get(child, "layoutCount"), Some(1), "the added child is laid out in this pass, without resizing restarting it");
+        assert_eq!(
+            property_get(child, "layoutCount"),
+            Some(1),
+            "the added child is laid out in this pass, without resizing restarting it"
+        );
         property_set(controller, "requestAgain", 1);
         runtime::send(root, "setNeedsLayout", &[]);
         runtime::send(root, "layoutIfNeeded", &[]);
-        assert!(view_state(root).needs_layout, "an explicit request from inside the callback survives");
+        assert!(
+            view_state(root).needs_layout,
+            "an explicit request from inside the callback survives"
+        );
         runtime::send(root, "layoutIfNeeded", &[]);
         runtime::send(root, "layoutIfNeeded", &[]);
-        assert_eq!(view_state(root).subviews.len(), 3, "the explicit request runs exactly once more");
+        assert_eq!(
+            view_state(root).subviews.len(),
+            3,
+            "the explicit request runs exactly once more"
+        );
         let external = runtime::send(runtime::alloc_instance(runtime::class_named("UIView")), "init", &[]);
         runtime::send(root, "addSubview:", &[external]);
         runtime::send(root, "layoutIfNeeded", &[]);
-        assert_eq!(view_state(root).subviews.len(), 5, "outside attachment still schedules parent layout");
+        assert_eq!(
+            view_state(root).subviews.len(),
+            5,
+            "outside attachment still schedules parent layout"
+        );
         view_set_frame(child, 0, Rect::new(0.0, 0.0, 20.0, 20.0));
-        assert!(view_state(root).needs_layout, "outside resizing still schedules parent layout");
+        assert!(
+            view_state(root).needs_layout,
+            "outside resizing still schedules parent layout"
+        );
         let clean_parent = runtime::send(runtime::alloc_instance(runtime::class_named("UIView")), "init", &[]);
         let dirty_child = runtime::send(runtime::alloc_instance(child_class), "init", &[]);
         runtime::send(clean_parent, "addSubview:", &[dirty_child]);
@@ -4642,7 +5646,10 @@ mod tests {
         property_set(dirty_child, "resizeParent", 1);
         runtime::send(dirty_child, "setNeedsLayout", &[]);
         runtime::send(clean_parent, "layoutIfNeeded", &[]);
-        assert!(view_state(clean_parent).needs_layout, "a clean parent traversed for a dirty child still accepts size changes");
+        assert!(
+            view_state(clean_parent).needs_layout,
+            "a clean parent traversed for a dirty child still accepts size changes"
+        );
         runtime::send(clean_parent, "layoutIfNeeded", &[]);
         assert!(!view_state(clean_parent).needs_layout);
     }
@@ -4668,7 +5675,13 @@ mod tests {
         let view_class = define_class("G32LayoutTestView", "UIView", 16);
         methods(view_class, &[("layoutSubviews", layout as usize)]);
         let controller_class = define_class("G32LayoutTestController", "UIViewController", 8);
-        methods(controller_class, &[("viewWillLayoutSubviews", will_layout as usize), ("viewDidLayoutSubviews", did_layout as usize)]);
+        methods(
+            controller_class,
+            &[
+                ("viewWillLayoutSubviews", will_layout as usize),
+                ("viewDidLayoutSubviews", did_layout as usize),
+            ],
+        );
         let new_view = |class: Class, frame: Rect| view_init_with_frame(runtime::send(class, "alloc", &[]), 0, frame);
         let take = || std::mem::take(&mut *EVENTS.lock().unwrap());
 
@@ -4680,7 +5693,11 @@ mod tests {
         window_make_key_and_visible(window, 0);
         assert_eq!(
             take(),
-            [(controller, "viewWillLayoutSubviews"), (root, "layoutSubviews"), (controller, "viewDidLayoutSubviews")],
+            [
+                (controller, "viewWillLayoutSubviews"),
+                (root, "layoutSubviews"),
+                (controller, "viewDidLayoutSubviews")
+            ],
             "the root is laid out before it appears, as on UIKit"
         );
         let child = new_view(view_class, Rect::new(0.0, 0.0, 10.0, 10.0));
@@ -4689,7 +5706,12 @@ mod tests {
         layout_pass();
         assert_eq!(
             take(),
-            [(controller, "viewWillLayoutSubviews"), (root, "layoutSubviews"), (controller, "viewDidLayoutSubviews"), (child, "layoutSubviews")]
+            [
+                (controller, "viewWillLayoutSubviews"),
+                (root, "layoutSubviews"),
+                (controller, "viewDidLayoutSubviews"),
+                (child, "layoutSubviews")
+            ]
         );
         layout_pass();
         assert!(take().is_empty(), "nothing changed: no layout");
@@ -4700,8 +5722,16 @@ mod tests {
         view_set_frame(child, 0, Rect::new(5.0, 5.0, 20.0, 10.0));
         layout_pass();
         let events = take();
-        assert_eq!(events.iter().filter(|e| *e == &(child, "layoutSubviews")).count(), 1, "{events:x?}");
-        assert!(events.iter().position(|e| e == &(root, "layoutSubviews")) < events.iter().position(|e| e == &(child, "layoutSubviews")), "{events:x?}");
+        assert_eq!(
+            events.iter().filter(|e| *e == &(child, "layoutSubviews")).count(),
+            1,
+            "{events:x?}"
+        );
+        assert!(
+            events.iter().position(|e| e == &(root, "layoutSubviews"))
+                < events.iter().position(|e| e == &(child, "layoutSubviews")),
+            "{events:x?}"
+        );
         // setNeedsLayout waits for the pass; layoutIfNeeded doesn't.
         runtime::send(child, "setNeedsLayout", &[]);
         assert!(take().is_empty());
@@ -4712,7 +5742,14 @@ mod tests {
         // Removing a subview lays out the view it left.
         runtime::send(child, "removeFromSuperview", &[]);
         layout_pass();
-        assert_eq!(take(), [(controller, "viewWillLayoutSubviews"), (root, "layoutSubviews"), (controller, "viewDidLayoutSubviews")]);
+        assert_eq!(
+            take(),
+            [
+                (controller, "viewWillLayoutSubviews"),
+                (root, "layoutSubviews"),
+                (controller, "viewDidLayoutSubviews")
+            ]
+        );
     }
 
     /// Layout belongs to Core Animation's commit, at the end of the run loop
@@ -4733,16 +5770,31 @@ mod tests {
             runtime::send(view, "setNeedsLayout", &[]);
         }
         let view_class = define_class("TurnLayoutTestView", "UIView", 16);
-        methods(view_class, &[("layoutSubviews", layout as usize), ("addNow:", add_now as usize)]);
-        let window = view_init_with_frame(runtime::send(runtime::class_named("UIWindow"), "alloc", &[]), 0, screen_bounds());
+        methods(
+            view_class,
+            &[("layoutSubviews", layout as usize), ("addNow:", add_now as usize)],
+        );
+        let window = view_init_with_frame(
+            runtime::send(runtime::class_named("UIWindow"), "alloc", &[]),
+            0,
+            screen_bounds(),
+        );
         window_make_key_and_visible(window, 0);
-        let view = view_init_with_frame(runtime::send(view_class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 10.0, 10.0));
+        let view = view_init_with_frame(
+            runtime::send(view_class, "alloc", &[]),
+            0,
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+        );
         *PARTS.lock().unwrap() = Some((window, view));
         let s = runtime::sel("performSelector:withObject:afterDelay:");
-        let perform: extern "C" fn(Id, Sel, Sel, Id, f64) = unsafe { std::mem::transmute(runtime::imp_for(view, s).unwrap()) };
+        let perform: extern "C" fn(Id, Sel, Sel, Id, f64) =
+            unsafe { std::mem::transmute(runtime::imp_for(view, s).unwrap()) };
         perform(view, s, runtime::sel("addNow:"), 0, 0.0);
         crate::fw::runloop::run_main_loop_briefly();
-        assert!(LAID_OUT.lock().unwrap().contains(&view), "not laid out in the turn its timer added it");
+        assert!(
+            LAID_OUT.lock().unwrap().contains(&view),
+            "not laid out in the turn its timer added it"
+        );
     }
 
     /// -renderInContext: lays the layer tree out first, as Core Animation
@@ -4754,8 +5806,16 @@ mod tests {
         ONCE.call_once(crate::run::setup);
         extern "C" fn layout(this: Id, _: Sel) {
             if view_state(this).subviews.is_empty() {
-                let part = view_init_with_frame(runtime::send(runtime::class_named("UIView"), "alloc", &[]), 0, Rect::new(0.0, 0.0, 4.0, 4.0));
-                runtime::send(part, "setBackgroundColor:", &[crate::fw::graphics::make_color([1.0, 0.0, 0.0, 1.0])]);
+                let part = view_init_with_frame(
+                    runtime::send(runtime::class_named("UIView"), "alloc", &[]),
+                    0,
+                    Rect::new(0.0, 0.0, 4.0, 4.0),
+                );
+                runtime::send(
+                    part,
+                    "setBackgroundColor:",
+                    &[crate::fw::graphics::make_color([1.0, 0.0, 0.0, 1.0])],
+                );
                 runtime::send(this, "addSubview:", &[part]);
             }
         }
@@ -4767,7 +5827,11 @@ mod tests {
         let context = crate::fw::graphics::test_begin_context(4.0, 4.0);
         runtime::send(runtime::send(card, "layer", &[]), "renderInContext:", &[context]);
         let pixels = crate::fw::graphics::test_end_context();
-        assert_eq!(pixels.get(..4), Some(&[255, 0, 0, 255][..]), "the part added during layout is drawn");
+        assert_eq!(
+            pixels.get(..4),
+            Some(&[255, 0, 0, 255][..]),
+            "the part added during layout is drawn"
+        );
     }
 
     /// -renderInContext: places a picture by its view's content mode and cuts
@@ -4778,8 +5842,16 @@ mod tests {
     fn a_picture_of_a_view_keeps_a_clipped_bottom_picture_inside() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
-        let holder = view_init_with_frame(runtime::send(runtime::class_named("UIView"), "alloc", &[]), 0, Rect::new(0.0, 0.0, 4.0, 8.0));
-        let fill = view_init_with_frame(runtime::send(runtime::class_named("UIImageView"), "alloc", &[]), 0, Rect::new(0.0, 4.0, 4.0, 2.0));
+        let holder = view_init_with_frame(
+            runtime::send(runtime::class_named("UIView"), "alloc", &[]),
+            0,
+            Rect::new(0.0, 0.0, 4.0, 8.0),
+        );
+        let fill = view_init_with_frame(
+            runtime::send(runtime::class_named("UIImageView"), "alloc", &[]),
+            0,
+            Rect::new(0.0, 4.0, 4.0, 2.0),
+        );
         let red = crate::fw::graphics::test_solid_image(4.0, 4.0, [1.0, 0.0, 0.0, 1.0]);
         runtime::send(fill, "setImage:", &[red]);
         runtime::send(fill, "setContentMode:", &[6]);
@@ -4788,7 +5860,9 @@ mod tests {
         let context = crate::fw::graphics::test_begin_context(4.0, 8.0);
         runtime::send(runtime::send(holder, "layer", &[]), "renderInContext:", &[context]);
         let pixels = crate::fw::graphics::test_end_context();
-        let red_rows: Vec<usize> = (0..8).filter(|row| pixels[row * 16..row * 16 + 4] == [255, 0, 0, 255]).collect();
+        let red_rows: Vec<usize> = (0..8)
+            .filter(|row| pixels[row * 16..row * 16 + 4] == [255, 0, 0, 255])
+            .collect();
         assert_eq!(red_rows, [4, 5], "only the fill view's own rows are red");
     }
 
@@ -4805,26 +5879,48 @@ mod tests {
         extern "C" fn draw(_: Id, _: Sel, rect: Rect) {
             DRAWN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let green = GREEN.load(std::sync::atomic::Ordering::SeqCst);
-            crate::fw::graphics::test_fill(rect, if green { [0.0, 1.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] });
+            crate::fw::graphics::test_fill(
+                rect,
+                if green {
+                    [0.0, 1.0, 0.0, 1.0]
+                } else {
+                    [1.0, 0.0, 0.0, 1.0]
+                },
+            );
         }
         let class = define_class("G32SelfDrawnBar", "UIView", 16);
         methods(class, &[("drawRect:", draw as usize)]);
         let bar = view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(5.0, 5.0, 10.0, 4.0));
-        let plain = view_init_with_frame(runtime::send(runtime::class_named("UIView"), "alloc", &[]), 0, Rect::new(0.0, 0.0, 30.0, 30.0));
+        let plain = view_init_with_frame(
+            runtime::send(runtime::class_named("UIView"), "alloc", &[]),
+            0,
+            Rect::new(0.0, 0.0, 30.0, 30.0),
+        );
         runtime::send(plain, "addSubview:", &[bar]);
         let scale = screen_points().2;
         let first_pixel = |view: Id| {
             let contents = crate::fw::layers::contents(runtime::send(view, "layer", &[]));
             assert_ne!(contents, 0, "the drawing is the layer's contents");
-            assert_eq!(crate::fw::graphics::cg_size(contents), Some(((10.0 * scale) as usize, (4.0 * scale) as usize)));
+            assert_eq!(
+                crate::fw::graphics::cg_size(contents),
+                Some(((10.0 * scale) as usize, (4.0 * scale) as usize))
+            );
             crate::fw::graphics::straight_pixels(contents).unwrap()[..4].to_vec()
         };
         display_tree(plain);
         assert_eq!(DRAWN.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(first_pixel(bar), [255, 0, 0, 255]);
-        assert_eq!(crate::fw::layers::contents(runtime::send(plain, "layer", &[])), 0, "a view without drawRect: draws nothing");
+        assert_eq!(
+            crate::fw::layers::contents(runtime::send(plain, "layer", &[])),
+            0,
+            "a view without drawRect: draws nothing"
+        );
         display_tree(plain);
-        assert_eq!(DRAWN.load(std::sync::atomic::Ordering::SeqCst), 1, "not drawn again unless asked");
+        assert_eq!(
+            DRAWN.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "not drawn again unless asked"
+        );
         GREEN.store(true, std::sync::atomic::Ordering::SeqCst);
         runtime::send(bar, "setNeedsDisplay", &[]);
         display_tree(plain);
@@ -4845,14 +5941,34 @@ mod tests {
             let f: extern "C" fn(Id, Sel) -> Rect = unsafe { std::mem::transmute(runtime::imp_for(view, s).unwrap()) };
             f(view, s)
         };
-        let card = view_init_with_frame(runtime::send(runtime::class_named("UIView"), "alloc", &[]), 0, Rect::new(0.0, 0.0, 160.0, 200.0));
-        send_transform(card, "setTransform:", Transform { a: 0.5, d: 0.5, ..IDENTITY });
+        let card = view_init_with_frame(
+            runtime::send(runtime::class_named("UIView"), "alloc", &[]),
+            0,
+            Rect::new(0.0, 0.0, 160.0, 200.0),
+        );
+        send_transform(
+            card,
+            "setTransform:",
+            Transform {
+                a: 0.5,
+                d: 0.5,
+                ..IDENTITY
+            },
+        );
         assert_eq!(rect(card, "frame"), Rect::new(40.0, 50.0, 80.0, 100.0));
         send_rect(card, "setFrame:", Rect::new(10.0, 0.0, 80.0, 100.0));
         assert_eq!(rect(card, "frame"), Rect::new(10.0, 0.0, 80.0, 100.0));
-        assert_eq!(rect(card, "bounds"), Rect::new(0.0, 0.0, 160.0, 200.0), "bounds keep the card's own size");
+        assert_eq!(
+            rect(card, "bounds"),
+            Rect::new(0.0, 0.0, 160.0, 200.0),
+            "bounds keep the card's own size"
+        );
         assert_eq!(view_center(card, 0), Point { x: 50.0, y: 50.0 });
-        assert_eq!(rect(runtime::send(card, "layer", &[]), "frame"), Rect::new(10.0, 0.0, 80.0, 100.0), "the layer's frame too");
+        assert_eq!(
+            rect(runtime::send(card, "layer", &[]), "frame"),
+            Rect::new(10.0, 0.0, 80.0, 100.0),
+            "the layer's frame too"
+        );
     }
 
     /// UIKit's autoresizing: a view's new size moves and sizes its subviews
@@ -4881,10 +5997,17 @@ mod tests {
         send_rect(root, "setFrame:", Rect::new(0.0, 0.0, 568.0, 320.0));
         let frame = |view: Id| view_state(view).frame;
         assert_eq!(frame(background), Rect::new(0.0, 0.0, 568.0, 320.0));
-        assert_eq!(frame(inside), Rect::new(10.0, 10.0, 548.0, 20.0), "grandchildren follow");
+        assert_eq!(
+            frame(inside),
+            Rect::new(10.0, 10.0, 548.0, 20.0),
+            "grandchildren follow"
+        );
         // 88 more points: left margin 100 of the 408 flexible takes its share.
         let moved = frame(centred);
-        assert!((moved.origin.x - (100.0 + 88.0 * 100.0 / 408.0)).abs() < 1e-9 && moved.size.width == 72.0, "{moved:?}");
+        assert!(
+            (moved.origin.x - (100.0 + 88.0 * 100.0 / 408.0)).abs() < 1e-9 && moved.size.width == 72.0,
+            "{moved:?}"
+        );
         assert_eq!(moved.origin.y, 200.0, "same height: nothing moves down");
         assert_eq!(frame(fixed), Rect::new(10.0, 10.0, 20.0, 20.0));
         assert_eq!(frame(right), Rect::new(488.0, 10.0, 50.0, 20.0));
@@ -4917,8 +6040,14 @@ mod tests {
         assert_eq!(told_screen(display, Some(&info), &[], false), (1212.0, 540.0, 2.0));
         // SpellCraft's fight backgrounds are drawn about 557 points wide: it gets a screen that
         // wide, so no dark band shows at the sides (it lays itself out to any width).
-        let spellcraft = Value::Dict(vec![("CFBundleIdentifier".into(), Value::String("com.appyentertainment.spellcraft".into()))]);
-        assert_eq!(told_screen(display, Some(&spellcraft), &tall, false), (557.0, 320.0, 2.0));
+        let spellcraft = Value::Dict(vec![(
+            "CFBundleIdentifier".into(),
+            Value::String("com.appyentertainment.spellcraft".into()),
+        )]);
+        assert_eq!(
+            told_screen(display, Some(&spellcraft), &tall, false),
+            (557.0, 320.0, 2.0)
+        );
     }
 
     #[test]
@@ -4946,9 +6075,21 @@ mod tests {
 
     #[test]
     fn old_landscape_apps_report_portrait_but_keep_landscape_game_geometry() {
-        let info = screen_info("iphoneos6.1", &["UIInterfaceOrientationLandscapeRight", "UIInterfaceOrientationLandscapeLeft"]);
+        let info = screen_info(
+            "iphoneos6.1",
+            &[
+                "UIInterfaceOrientationLandscapeRight",
+                "UIInterfaceOrientationLandscapeLeft",
+            ],
+        );
         assert!(legacy_screen(Some(&info)));
-        assert_eq!(interface(Some(&info), true), Interface { orientation: 3, mask: (1 << 3) | (1 << 4) });
+        assert_eq!(
+            interface(Some(&info), true),
+            Interface {
+                orientation: 3,
+                mask: (1 << 3) | (1 << 4)
+            }
+        );
         assert_eq!(oriented_screen((568.0, 320.0, 2.0), Some(&info)), (568.0, 320.0, 2.0));
         assert_eq!(reported_screen((568.0, 320.0, 2.0), Some(&info)), (320.0, 568.0, 2.0));
         assert_eq!(screen_pixel_size((568.0, 320.0, 2.0)), (640.0, 1136.0));
@@ -4957,15 +6098,36 @@ mod tests {
     #[test]
     fn old_portrait_apps_stay_portrait_and_newer_apps_keep_the_new_rules() {
         let portrait = screen_info("iphoneos7.1", &["UIInterfaceOrientationPortrait"]);
-        assert_eq!(interface(Some(&portrait), true), Interface { orientation: 1, mask: 1 << 1 });
-        assert_eq!(oriented_screen((568.0, 320.0, 2.0), Some(&portrait)), (320.0, 568.0, 2.0));
-        assert_eq!(reported_screen((320.0, 568.0, 2.0), Some(&portrait)), (320.0, 568.0, 2.0));
+        assert_eq!(
+            interface(Some(&portrait), true),
+            Interface {
+                orientation: 1,
+                mask: 1 << 1
+            }
+        );
+        assert_eq!(
+            oriented_screen((568.0, 320.0, 2.0), Some(&portrait)),
+            (320.0, 568.0, 2.0)
+        );
+        assert_eq!(
+            reported_screen((320.0, 568.0, 2.0), Some(&portrait)),
+            (320.0, 568.0, 2.0)
+        );
         assert_eq!(screen_pixel_size((320.0, 568.0, 2.0)), (640.0, 1136.0));
         let initial_only = Value::Dict(vec![
             ("DTSDKName".into(), Value::String("iphoneos5.0".into())),
-            ("UIInterfaceOrientation".into(), Value::String("UIInterfaceOrientationPortrait".into())),
+            (
+                "UIInterfaceOrientation".into(),
+                Value::String("UIInterfaceOrientationPortrait".into()),
+            ),
         ]);
-        assert_eq!(interface(Some(&initial_only), true), Interface { orientation: 1, mask: 1 << 1 });
+        assert_eq!(
+            interface(Some(&initial_only), true),
+            Interface {
+                orientation: 1,
+                mask: 1 << 1
+            }
+        );
 
         let mut newer_entries = match screen_info("iphoneos8.2", &["UIInterfaceOrientationPortrait"]) {
             Value::Dict(entries) => entries,
@@ -4976,7 +6138,13 @@ mod tests {
         assert!(!legacy_screen(Some(&newer)));
         assert_eq!(oriented_screen((568.0, 320.0, 2.0), Some(&newer)), (568.0, 320.0, 2.0));
         assert_eq!(reported_screen((568.0, 320.0, 2.0), Some(&newer)), (568.0, 320.0, 2.0));
-        assert_eq!(interface(Some(&newer), false), Interface { orientation: 3, mask: (1 << 3) | (1 << 4) });
+        assert_eq!(
+            interface(Some(&newer), false),
+            Interface {
+                orientation: 3,
+                mask: (1 << 3) | (1 << 4)
+            }
+        );
         assert!(!legacy_screen(None));
     }
 
@@ -5012,9 +6180,15 @@ mod tests {
         let left = screen_turn(old_landscape("UIInterfaceOrientationLandscapeLeft")).unwrap();
         assert!(near(apply(left, 0.0, 0.0), (568.0, 0.0)));
         assert!(near(apply(left, 320.0, 568.0), (0.0, 320.0)));
-        let newer = geometry_for((568.0, 320.0, 2.0), Some(&screen_info("iphoneos8.0", &["UIInterfaceOrientationLandscapeRight"])));
+        let newer = geometry_for(
+            (568.0, 320.0, 2.0),
+            Some(&screen_info("iphoneos8.0", &["UIInterfaceOrientationLandscapeRight"])),
+        );
         assert_eq!(screen_turn(newer), None);
-        let portrait = geometry_for((568.0, 320.0, 2.0), Some(&screen_info("iphoneos6.1", &["UIInterfaceOrientationPortrait"])));
+        let portrait = geometry_for(
+            (568.0, 320.0, 2.0),
+            Some(&screen_info("iphoneos6.1", &["UIInterfaceOrientationPortrait"])),
+        );
         assert_eq!(screen_turn(portrait), None);
         assert_eq!(screen_turn(geometry_for((568.0, 320.0, 2.0), None)), None);
     }
@@ -5030,20 +6204,36 @@ mod tests {
     fn old_apps_controller_views_are_turned_upright() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
-        for name in ["UIInterfaceOrientationLandscapeRight", "UIInterfaceOrientationLandscapeLeft"] {
+        for name in [
+            "UIInterfaceOrientationLandscapeRight",
+            "UIInterfaceOrientationLandscapeLeft",
+        ] {
             let geometry = old_landscape(name);
             let window = new_test_view("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
             let view = new_test_view("UIView", Rect::new(0.0, 0.0, 320.0, 568.0));
             attach(window, view, None);
             place_upright_in(geometry, window, view);
-            assert_eq!(view_bounds(view, 0).size, Size { width: 568.0, height: 320.0 }, "{name}");
+            assert_eq!(
+                view_bounds(view, 0).size,
+                Size {
+                    width: 568.0,
+                    height: 320.0
+                },
+                "{name}"
+            );
             assert_eq!(view_center(view, 0), Point { x: 160.0, y: 284.0 }, "{name}");
             let to_screen = concat(crate::fw::touch::view_to_window(view), screen_turn(geometry).unwrap());
             assert!(near(apply(to_screen, 0.0, 0.0), (0.0, 0.0)), "{name}: {to_screen:?}");
-            assert!(near(apply(to_screen, 568.0, 320.0), (568.0, 320.0)), "{name}: {to_screen:?}");
+            assert!(
+                near(apply(to_screen, 568.0, 320.0), (568.0, 320.0)),
+                "{name}: {to_screen:?}"
+            );
         }
         // Newer apps: the view just fills the window, unturned.
-        let newer = geometry_for((568.0, 320.0, 2.0), Some(&screen_info("iphoneos8.0", &["UIInterfaceOrientationLandscapeRight"])));
+        let newer = geometry_for(
+            (568.0, 320.0, 2.0),
+            Some(&screen_info("iphoneos8.0", &["UIInterfaceOrientationLandscapeRight"])),
+        );
         let window = new_test_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
         let view = new_test_view("UIView", Rect::new(0.0, 0.0, 10.0, 10.0));
         attach(window, view, None);
@@ -5067,10 +6257,27 @@ mod tests {
         attach(window, back, None);
         attach(back, alert, None);
         view_set_center(alert, 0, Point { x: 160.0, y: 284.0 });
-        view_set_transform(alert, 0, Transform { a: 0.0, b: 1.0, c: -1.0, d: 0.0, tx: 0.0, ty: 0.0 });
+        view_set_transform(
+            alert,
+            0,
+            Transform {
+                a: 0.0,
+                b: 1.0,
+                c: -1.0,
+                d: 0.0,
+                tx: 0.0,
+                ty: 0.0,
+            },
+        );
         let to_screen = concat(crate::fw::touch::view_to_window(alert), screen_turn(geometry).unwrap());
-        assert!(near((to_screen.a, to_screen.d), (1.0, 1.0)) && near((to_screen.b, to_screen.c), (0.0, 0.0)), "upright: {to_screen:?}");
-        assert!(near(apply(to_screen, 0.0, 0.0), (184.0, 110.0)), "centred: {to_screen:?}");
+        assert!(
+            near((to_screen.a, to_screen.d), (1.0, 1.0)) && near((to_screen.b, to_screen.c), (0.0, 0.0)),
+            "upright: {to_screen:?}"
+        );
+        assert!(
+            near(apply(to_screen, 0.0, 0.0), (184.0, 110.0)),
+            "centred: {to_screen:?}"
+        );
     }
 
     /// Touches follow each view's transform, as UIKit's hit-testing and
@@ -5097,7 +6304,18 @@ mod tests {
         let plain = new_test_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
         let scaled = new_test_view("UIView", Rect::new(100.0, 100.0, 100.0, 100.0));
         attach(plain, scaled, None);
-        view_set_transform(scaled, 0, Transform { a: 2.0, b: 0.0, c: 0.0, d: 2.0, tx: 0.0, ty: 0.0 });
+        view_set_transform(
+            scaled,
+            0,
+            Transform {
+                a: 2.0,
+                b: 0.0,
+                c: 0.0,
+                d: 2.0,
+                tx: 0.0,
+                ty: 0.0,
+            },
+        );
         // Scaled about its centre (150, 150): it covers 50..250.
         let at = Point { x: 60.0, y: 60.0 };
         assert_eq!(crate::fw::touch::hit_test(plain, at), scaled);
@@ -5129,7 +6347,8 @@ mod tests {
         let geometry = geometry_for((568.0, 320.0, 2.0), Some(&info));
         let portrait = Rect::new(0.0, 0.0, 320.0, 568.0);
         let landscape = Rect::new(0.0, 0.0, 568.0, 320.0);
-        let new_view = |frame| view_init_with_frame(runtime::send(runtime::class_named("UIView"), "alloc", &[]), 0, frame);
+        let new_view =
+            |frame| view_init_with_frame(runtime::send(runtime::class_named("UIView"), "alloc", &[]), 0, frame);
         let new_controller = |class| runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
         let parent = new_controller(runtime::class_named("UIViewController"));
         let child = new_controller(overriding_controller_class());
@@ -5162,7 +6381,11 @@ mod tests {
         assert_eq!(view_state(late_view).frame, portrait, "not linked to the parent yet");
         controller_add_child(parent, 0, late_controller);
         attach_with_geometry(parent_view, late_view, None, geometry);
-        assert_eq!(view_state(late_view).frame, landscape, "re-adding an unchanged top child still corrects a late controller link");
+        assert_eq!(
+            view_state(late_view).frame,
+            landscape,
+            "re-adding an unchanged top child still corrects a late controller link"
+        );
     }
 
     #[test]
@@ -5170,7 +6393,13 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
         // Real controllers: adding a child sends it willMoveToParentViewController:.
-        let new_controller = || runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+        let new_controller = || {
+            runtime::send(
+                runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+                "init",
+                &[],
+            )
+        };
         let (parent, child) = (new_controller(), new_controller());
         let parent_view = 0x3130;
         let child_view = 0x4140;
@@ -5189,29 +6418,113 @@ mod tests {
     fn only_a_linked_controller_view_gets_an_old_landscape_frame() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
-        let new_controller = || runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+        let new_controller = || {
+            runtime::send(
+                runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+                "init",
+                &[],
+            )
+        };
         let (parent, child) = (new_controller(), new_controller());
         controller_add_child(parent, 0, child);
         assert_eq!(property_get(child, "parentController"), Some(parent as u64));
         let info = screen_info("iphoneos7.0", &["UIInterfaceOrientationLandscapeRight"]);
         let geometry = geometry_for((568.0, 320.0, 2.0), Some(&info));
-        let parent_size = Size { width: 568.0, height: 320.0 };
+        let parent_size = Size {
+            width: 568.0,
+            height: 320.0,
+        };
         let portrait = Rect::new(0.0, 0.0, 320.0, 568.0);
         let landscape = Rect::new(0.0, 0.0, 568.0, 320.0);
-        assert_eq!(controller_child_frame(geometry, parent_size, portrait, IDENTITY, true), Some(landscape));
-        assert_eq!(controller_child_frame(geometry, parent_size, landscape, IDENTITY, true), None);
-        assert_eq!(controller_child_frame(geometry, parent_size, portrait, IDENTITY, false), None);
-        assert_eq!(controller_child_frame(geometry, parent_size, Rect::new(1.0, 0.0, 320.0, 568.0), IDENTITY, true), None);
+        assert_eq!(
+            controller_child_frame(geometry, parent_size, portrait, IDENTITY, true),
+            Some(landscape)
+        );
+        assert_eq!(
+            controller_child_frame(geometry, parent_size, landscape, IDENTITY, true),
+            None
+        );
+        assert_eq!(
+            controller_child_frame(geometry, parent_size, portrait, IDENTITY, false),
+            None
+        );
+        assert_eq!(
+            controller_child_frame(geometry, parent_size, Rect::new(1.0, 0.0, 320.0, 568.0), IDENTITY, true),
+            None
+        );
         let mut rotated = IDENTITY;
         rotated.b = 1.0;
-        assert_eq!(controller_child_frame(geometry, parent_size, portrait, rotated, true), None);
-        assert_eq!(controller_child_frame(geometry, Size { width: 480.0, height: 320.0 }, portrait, IDENTITY, true), Some(landscape));
-        assert_eq!(controller_child_frame(geometry, Size { width: 500.0, height: 320.0 }, portrait, IDENTITY, true), Some(landscape));
-        assert_eq!(controller_child_frame(geometry, Size { width: 300.0, height: 320.0 }, portrait, IDENTITY, true), None);
-        assert_eq!(controller_child_frame(geometry, Size { width: 500.0, height: 300.0 }, portrait, IDENTITY, true), None);
+        assert_eq!(
+            controller_child_frame(geometry, parent_size, portrait, rotated, true),
+            None
+        );
+        assert_eq!(
+            controller_child_frame(
+                geometry,
+                Size {
+                    width: 480.0,
+                    height: 320.0
+                },
+                portrait,
+                IDENTITY,
+                true
+            ),
+            Some(landscape)
+        );
+        assert_eq!(
+            controller_child_frame(
+                geometry,
+                Size {
+                    width: 500.0,
+                    height: 320.0
+                },
+                portrait,
+                IDENTITY,
+                true
+            ),
+            Some(landscape)
+        );
+        assert_eq!(
+            controller_child_frame(
+                geometry,
+                Size {
+                    width: 300.0,
+                    height: 320.0
+                },
+                portrait,
+                IDENTITY,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            controller_child_frame(
+                geometry,
+                Size {
+                    width: 500.0,
+                    height: 300.0
+                },
+                portrait,
+                IDENTITY,
+                true
+            ),
+            None
+        );
         let portrait_info = screen_info("iphoneos7.0", &["UIInterfaceOrientationPortrait"]);
         let portrait_geometry = geometry_for((320.0, 568.0, 2.0), Some(&portrait_info));
-        assert_eq!(controller_child_frame(portrait_geometry, Size { width: 320.0, height: 568.0 }, portrait, IDENTITY, true), None);
+        assert_eq!(
+            controller_child_frame(
+                portrait_geometry,
+                Size {
+                    width: 320.0,
+                    height: 568.0
+                },
+                portrait,
+                IDENTITY,
+                true
+            ),
+            None
+        );
         controller_remove_from_parent(child, 0);
         assert_eq!(property_get(child, "parentController"), Some(0));
         let plain = || runtime::alloc_instance(runtime::class_named("NSObject"));
@@ -5232,7 +6545,13 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
         let new_view = |class: Class, frame: Rect| view_init_with_frame(runtime::send(class, "alloc", &[]), 0, frame);
-        let new_controller = || runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+        let new_controller = || {
+            runtime::send(
+                runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+                "init",
+                &[],
+            )
+        };
         let presenter = new_controller();
         let presenter_view = new_view(runtime::class_named("UIView"), Rect::new(0.0, 0.0, 320.0, 568.0));
         runtime::send(presenter, "setView:", &[presenter_view]);
@@ -5255,15 +6574,31 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
         let new_view = |class: Class, frame: Rect| view_init_with_frame(runtime::send(class, "alloc", &[]), 0, frame);
-        let controller = runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+        let controller = runtime::send(
+            runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+            "init",
+            &[],
+        );
         let view = runtime::send(controller, "view", &[]);
         let child = new_view(runtime::class_named("UIView"), Rect::new(10.0, 10.0, 50.0, 50.0));
         let window = new_view(runtime::class_named("UIWindow"), Rect::new(0.0, 0.0, 568.0, 320.0));
         runtime::send(window, "addSubview:", &[view]);
         runtime::send(view, "addSubview:", &[child]);
-        assert_eq!(runtime::send(view, "nextResponder", &[]), controller, "a controller's view answers its controller");
-        assert_eq!(runtime::send(child, "nextResponder", &[]), view, "a plain subview answers its superview");
-        assert_eq!(runtime::send(controller, "nextResponder", &[]), window, "the controller answers its view's superview");
+        assert_eq!(
+            runtime::send(view, "nextResponder", &[]),
+            controller,
+            "a controller's view answers its controller"
+        );
+        assert_eq!(
+            runtime::send(child, "nextResponder", &[]),
+            view,
+            "a plain subview answers its superview"
+        );
+        assert_eq!(
+            runtime::send(controller, "nextResponder", &[]),
+            window,
+            "the controller answers its view's superview"
+        );
     }
 
     /// A plain view (UIScrollView included) without a touch method of its
@@ -5289,24 +6624,47 @@ mod tests {
         );
         let new_view = |class: Class, frame: Rect| view_init_with_frame(runtime::send(class, "alloc", &[]), 0, frame);
         let parent = new_view(parent_class, Rect::new(0.0, 0.0, 568.0, 320.0));
-        let scroll = new_view(runtime::class_named("UIScrollView"), Rect::new(10.0, 10.0, 100.0, 100.0));
+        let scroll = new_view(
+            runtime::class_named("UIScrollView"),
+            Rect::new(10.0, 10.0, 100.0, 100.0),
+        );
         let child = new_view(runtime::class_named("UIView"), Rect::new(0.0, 0.0, 50.0, 50.0));
         runtime::send(parent, "addSubview:", &[scroll]);
         runtime::send(scroll, "addSubview:", &[child]);
-        for name in ["touchesBegan:withEvent:", "touchesMoved:withEvent:", "touchesEnded:withEvent:", "touchesCancelled:withEvent:"] {
+        for name in [
+            "touchesBegan:withEvent:",
+            "touchesMoved:withEvent:",
+            "touchesEnded:withEvent:",
+            "touchesCancelled:withEvent:",
+        ] {
             runtime::send(scroll, name, &[0, 0]);
         }
         assert_eq!(
             std::mem::take(&mut *HEARD.lock().unwrap()),
-            ["touchesBegan:withEvent:", "touchesMoved:withEvent:", "touchesEnded:withEvent:", "touchesCancelled:withEvent:"],
+            [
+                "touchesBegan:withEvent:",
+                "touchesMoved:withEvent:",
+                "touchesEnded:withEvent:",
+                "touchesCancelled:withEvent:"
+            ],
             "the scroll view passed each touch on"
         );
-        for name in ["touchesBegan:withEvent:", "touchesMoved:withEvent:", "touchesEnded:withEvent:", "touchesCancelled:withEvent:"] {
+        for name in [
+            "touchesBegan:withEvent:",
+            "touchesMoved:withEvent:",
+            "touchesEnded:withEvent:",
+            "touchesCancelled:withEvent:",
+        ] {
             runtime::send(child, name, &[0, 0]);
         }
         assert_eq!(
             std::mem::take(&mut *HEARD.lock().unwrap()),
-            ["touchesBegan:withEvent:", "touchesMoved:withEvent:", "touchesEnded:withEvent:", "touchesCancelled:withEvent:"],
+            [
+                "touchesBegan:withEvent:",
+                "touchesMoved:withEvent:",
+                "touchesEnded:withEvent:",
+                "touchesCancelled:withEvent:"
+            ],
             "a plain child passes through its scroll view (and parent) once each"
         );
     }
@@ -5322,7 +6680,13 @@ mod tests {
             descriptor: usize,
         }
         static DESCRIPTOR: [usize; 2] = [0, std::mem::size_of::<Completion>()];
-        leak(Completion { isa: 0, flags: 1 << 28, reserved: 0, invoke: invoke as usize, descriptor: DESCRIPTOR.as_ptr() as usize })
+        leak(Completion {
+            isa: 0,
+            flags: 1 << 28,
+            reserved: 0,
+            invoke: invoke as usize,
+            descriptor: DESCRIPTOR.as_ptr() as usize,
+        })
     }
 
     /// As UIKit's hitTest:withEvent: (0x4eb01): each view is asked through
@@ -5342,9 +6706,16 @@ mod tests {
         let cover = view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 568.0, 320.0));
         attach(window, below, None);
         attach(window, cover, None);
-        assert_eq!(crate::fw::touch::hit_test(window, Point { x: 100.0, y: 100.0 }), below, "the cover said no");
+        assert_eq!(
+            crate::fw::touch::hit_test(window, Point { x: 100.0, y: 100.0 }),
+            below,
+            "the cover said no"
+        );
         for name in ["pointInside:withEvent:", "hitTest:withEvent:"] {
-            assert!(runtime::imp_for(below, runtime::sel(name)).is_some(), "UIView answers {name} (games call it, or super)");
+            assert!(
+                runtime::imp_for(below, runtime::sel(name)).is_some(),
+                "UIView answers {name} (games call it, or super)"
+            );
         }
     }
 
@@ -5380,11 +6751,18 @@ mod tests {
         );
         let new_controller = || {
             let controller = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
-            runtime::send(controller, "setView:", &[new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0))]);
+            runtime::send(
+                controller,
+                "setView:",
+                &[new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0))],
+            );
             controller
         };
         let (from, to) = (new_controller(), new_controller());
-        let (from_view, to_view) = (property_get(from, "view").unwrap() as Id, property_get(to, "view").unwrap() as Id);
+        let (from_view, to_view) = (
+            property_get(from, "view").unwrap() as Id,
+            property_get(to, "view").unwrap() as Id,
+        );
         let root = new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
         let hud = new_test_view("UIView", Rect::new(0.0, 0.0, 50.0, 50.0));
         attach(root, from_view, None);
@@ -5393,15 +6771,41 @@ mod tests {
         EVENTS.lock().unwrap().clear();
         const CROSS_DISSOLVE: usize = 0x500000;
         let mut ending: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
-        transition_controllers(from, to, 0.5, CROSS_DISSOLVE, 0, test_completion(completed), |seconds, work| {
-            assert_eq!(seconds, 0.5);
-            ending.push(work)
-        });
-        assert_eq!(view_state(root).subviews, [hud, to_view], "the new view on top, the old one gone at once");
+        transition_controllers(
+            from,
+            to,
+            0.5,
+            CROSS_DISSOLVE,
+            0,
+            test_completion(completed),
+            |seconds, work| {
+                assert_eq!(seconds, 0.5);
+                ending.push(work)
+            },
+        );
+        assert_eq!(
+            view_state(root).subviews,
+            [hud, to_view],
+            "the new view on top, the old one gone at once"
+        );
         let take = || std::mem::take(&mut *EVENTS.lock().unwrap());
-        assert_eq!(take(), [(from, "viewWillDisappear:".to_string()), (to, "viewWillAppear:".to_string())], "no layout before viewWillAppear:");
+        assert_eq!(
+            take(),
+            [
+                (from, "viewWillDisappear:".to_string()),
+                (to, "viewWillAppear:".to_string())
+            ],
+            "no layout before viewWillAppear:"
+        );
         ending.pop().unwrap()();
-        assert_eq!(take(), [(from, "viewDidDisappear:".to_string()), (to, "viewDidAppear:".to_string()), (0, "completion 1".to_string())]);
+        assert_eq!(
+            take(),
+            [
+                (from, "viewDidDisappear:".to_string()),
+                (to, "viewDidAppear:".to_string()),
+                (0, "completion 1".to_string())
+            ]
+        );
     }
 
     /// transitionFromView:toView: (0x572e0): toView added on top; fromView
@@ -5411,14 +6815,26 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
         let parent = new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
-        let (from, hud, to) = (new_test_view("UIView", Rect::default()), new_test_view("UIView", Rect::default()), new_test_view("UIView", Rect::default()));
+        let (from, hud, to) = (
+            new_test_view("UIView", Rect::default()),
+            new_test_view("UIView", Rect::default()),
+            new_test_view("UIView", Rect::default()),
+        );
         attach(parent, from, None);
         attach(parent, hud, None);
         transition_from_view(0, 0, from, to, 0.5, 0x500000, 0);
-        assert_eq!(view_state(parent).subviews, [hud, to], "with a style: on top, the old view gone at once");
+        assert_eq!(
+            view_state(parent).subviews,
+            [hud, to],
+            "with a style: on top, the old view gone at once"
+        );
         let other = new_test_view("UIView", Rect::default());
         transition_from_view(0, 0, to, other, 0.5, 0, 0);
-        assert_eq!(view_state(parent).subviews, [hud, to, other], "no style: the old view stays until the end");
+        assert_eq!(
+            view_state(parent).subviews,
+            [hud, to, other],
+            "no style: the old view stays until the end"
+        );
     }
 
     /// UIKit lets go of its copy of a completion block once it ran
@@ -5433,12 +6849,19 @@ mod tests {
         let mut queued: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
         animate_with(view_timing(0.2, 0.0, 0), 0, counting(counts), |work| queued.push(work));
         queued.pop().unwrap()();
-        assert_eq!(counts.get(), (1, 1), "(copies, disposals): an animation block's completion");
+        assert_eq!(
+            counts.get(),
+            (1, 1),
+            "(copies, disposals): an animation block's completion"
+        );
         transition_controllers(0, 0, 0.0, 0, 0, counting(counts), |_, work| queued.push(work));
         queued.pop().unwrap()();
         assert_eq!(counts.get(), (2, 2), "transitionFromViewController:'s");
         let parent = new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
-        let (from, to) = (new_test_view("UIView", Rect::default()), new_test_view("UIView", Rect::default()));
+        let (from, to) = (
+            new_test_view("UIView", Rect::default()),
+            new_test_view("UIView", Rect::default()),
+        );
         attach(parent, from, None);
         transition_from_view(0, 0, from, to, 0.0, 0, counting(counts));
         complete_after(0.0, counting(counts));
@@ -5459,13 +6882,24 @@ mod tests {
         ONCE.call_once(crate::run::setup);
         static HEARD: Mutex<Vec<(&'static str, Id, Option<bool>, usize)>> = Mutex::new(Vec::new());
         extern "C" fn stopped(_: Id, _: Sel, id: Id, finished: Id, context: usize) {
-            HEARD.lock().unwrap().push(("stopped", id, Some(collections::number_as_f64(finished) != 0.0), context));
+            HEARD.lock().unwrap().push((
+                "stopped",
+                id,
+                Some(collections::number_as_f64(finished) != 0.0),
+                context,
+            ));
         }
         extern "C" fn starting(_: Id, _: Sel, id: Id, context: usize) {
             HEARD.lock().unwrap().push(("starting", id, None, context));
         }
         let class = define_class("UIKitTestEmptyCommitDelegate", "NSObject", 8);
-        methods(class, &[("animationDidStop:finished:context:", stopped as usize), ("animationWillStart:context:", starting as usize)]);
+        methods(
+            class,
+            &[
+                ("animationDidStop:finished:context:", stopped as usize),
+                ("animationWillStart:context:", starting as usize),
+            ],
+        );
         let delegate = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
         let uiview = runtime::class_named("UIView");
         let send = |name: &str, args: &[usize]| runtime::send(uiview, name, args);
@@ -5473,15 +6907,29 @@ mod tests {
         let mut queued: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
         send("beginAnimations:context:", &[outer, 0x1234]);
         send("setAnimationDelegate:", &[delegate]);
-        send("setAnimationWillStartSelector:", &[runtime::sel("animationWillStart:context:")]);
-        send("setAnimationDidStopSelector:", &[runtime::sel("animationDidStop:finished:context:")]);
+        send(
+            "setAnimationWillStartSelector:",
+            &[runtime::sel("animationWillStart:context:")],
+        );
+        send(
+            "setAnimationDidStopSelector:",
+            &[runtime::sel("animationDidStop:finished:context:")],
+        );
         commit_old_animation(|work| queued.push(work));
-        assert_eq!(*HEARD.lock().unwrap(), [("stopped", outer, Some(true), 0x1234)], "nothing animated: did-stop inside the commit, no will-start");
+        assert_eq!(
+            *HEARD.lock().unwrap(),
+            [("stopped", outer, Some(true), 0x1234)],
+            "nothing animated: did-stop inside the commit, no will-start"
+        );
         HEARD.lock().unwrap().clear();
         send("beginAnimations:context:", &[inner, 7]);
         send("setAnimationDelegate:", &[delegate]);
         commit_old_animation(|work| queued.push(work));
-        assert_eq!(*HEARD.lock().unwrap(), [("stopped", inner, Some(true), 7)], "the delegate's own animationDidStop:finished:context:");
+        assert_eq!(
+            *HEARD.lock().unwrap(),
+            [("stopped", inner, Some(true), 7)],
+            "the delegate's own animationDidStop:finished:context:"
+        );
         assert!(queued.is_empty());
     }
 
@@ -5508,9 +6956,23 @@ mod tests {
         let fade_out = crate::fw::media::make_callback(view, |v| view_set_alpha(v, 0, 0.0));
         let start = crate::fw::runloop::media_time();
         let mut queued: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
-        animate_with(view_timing(0.4, 0.0, LINEAR), fade_out, test_completion(first), |work| queued.push(work));
-        animate_with(view_timing(0.4, 0.0, LINEAR), fade_out, test_completion(second), |work| queued.push(work));
-        assert_eq!(queued.len(), 1, "the same value again animates nothing (its completion waits a turn)");
+        animate_with(
+            view_timing(0.4, 0.0, LINEAR),
+            fade_out,
+            test_completion(first),
+            |work| queued.push(work),
+        );
+        animate_with(
+            view_timing(0.4, 0.0, LINEAR),
+            fade_out,
+            test_completion(second),
+            |work| queued.push(work),
+        );
+        assert_eq!(
+            queued.len(),
+            1,
+            "the same value again animates nothing (its completion waits a turn)"
+        );
         crate::fw::animation::tick_at(Some(layer), start + 0.45);
         assert_eq!(FIRST.load(SeqCst), 2, "the first fade was not replaced: finished = YES");
         queued.pop().unwrap()();
@@ -5530,7 +6992,9 @@ mod tests {
             animate_with(half_done, fade_out, 0, |_| {});
             animate_with(view_timing(0.4, 0.0, options), fade_in, 0, |_| {});
             match from_value() {
-                Some(crate::fw::animation::Value::Number(v)) => assert!((v - expected).abs() < 0.05, "options {options:#x}: from {v}"),
+                Some(crate::fw::animation::Value::Number(v)) => {
+                    assert!((v - expected).abs() < 0.05, "options {options:#x}: from {v}")
+                }
                 other => panic!("options {options:#x}: {other:?}"),
             }
         }
@@ -5552,9 +7016,17 @@ mod tests {
         const LINEAR: usize = 3 << 16;
         let start = crate::fw::runloop::media_time();
         animate_delay(0, 0, 1.0, 0.0, LINEAR, inner, 0);
-        let model = crate::fw::animation::Shown::new(1.0, view_center(view, 0), crate::fw::layers::affine_to_3d(IDENTITY), None);
+        let model = crate::fw::animation::Shown::new(
+            1.0,
+            view_center(view, 0),
+            crate::fw::layers::affine_to_3d(IDENTITY),
+            None,
+        );
         let half = crate::fw::animation::presented_at(layer, model, start + 0.5);
-        assert!((half.position.x - 100.0).abs() < 2.0, "halfway at 0.5 s of the outer 1 s: {half:?}");
+        assert!(
+            (half.position.x - 100.0).abs() < 2.0,
+            "halfway at 0.5 s of the outer 1 s: {half:?}"
+        );
 
         static LAYOUTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         extern "C" fn layout(_: Id, _: Sel) {
@@ -5563,10 +7035,15 @@ mod tests {
         let class = define_class("UIKitTestLayoutInBlockView", "UIView", 16);
         methods(class, &[("layoutSubviews", layout as usize)]);
         let laid = view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 10.0, 10.0));
-        let grow = crate::fw::media::make_callback(laid, |v| send_rect(v, "setFrame:", Rect::new(0.0, 0.0, 40.0, 40.0)));
+        let grow =
+            crate::fw::media::make_callback(laid, |v| send_rect(v, "setFrame:", Rect::new(0.0, 0.0, 40.0, 40.0)));
         const LAYOUT_SUBVIEWS: usize = 1;
         animate_delay(0, 0, 0.3, 0.0, LAYOUT_SUBVIEWS, grow, 0);
-        assert_eq!(LAYOUTS.load(std::sync::atomic::Ordering::SeqCst), 1, "laid out inside the block");
+        assert_eq!(
+            LAYOUTS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "laid out inside the block"
+        );
     }
 
     /// Size and background colour animate in a block, as UIKit's
@@ -5580,17 +7057,33 @@ mod tests {
         view_set_background(view, 0, crate::fw::graphics::make_color([0.0, 0.0, 0.0, 1.0]));
         let change = crate::fw::media::make_callback(view, |v| {
             send_rect(v, "setFrame:", Rect::new(300.0, 0.0, 40.0, 100.0));
-            runtime::send(v, "setBackgroundColor:", &[crate::fw::graphics::make_color([1.0, 1.0, 1.0, 1.0])]);
+            runtime::send(
+                v,
+                "setBackgroundColor:",
+                &[crate::fw::graphics::make_color([1.0, 1.0, 1.0, 1.0])],
+            );
         });
         const LINEAR: usize = 3 << 16;
         let start = crate::fw::runloop::media_time();
         animate_delay(0, 0, 0.4, 0.0, LINEAR, change, 0);
         for key in ["bounds", "position", "backgroundColor"] {
-            assert_ne!(runtime::send(layer, "animationForKey:", &[string::make(key)]), 0, "{key} animates");
+            assert_ne!(
+                runtime::send(layer, "animationForKey:", &[string::make(key)]),
+                0,
+                "{key} animates"
+            );
         }
-        let model = crate::fw::animation::Shown::new(1.0, view_center(view, 0), crate::fw::layers::affine_to_3d(IDENTITY), None);
+        let model = crate::fw::animation::Shown::new(
+            1.0,
+            view_center(view, 0),
+            crate::fw::layers::affine_to_3d(IDENTITY),
+            None,
+        );
         let half = crate::fw::animation::presented_at(layer, model, start + 0.2);
-        assert!((half.position.x - 185.0).abs() < 2.0, "the centre halfway too: {half:?}");
+        assert!(
+            (half.position.x - 185.0).abs() < 2.0,
+            "the centre halfway too: {half:?}"
+        );
     }
 
     /// UIViewController's loadView without a nib (0xecc9a): a view the
@@ -5599,7 +7092,11 @@ mod tests {
     fn a_default_controller_view_fills_the_screen_and_resizes() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
-        let controller = runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+        let controller = runtime::send(
+            runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+            "init",
+            &[],
+        );
         let view = runtime::send(controller, "view", &[]);
         assert_eq!(view_state(view).frame, screen_bounds());
         assert_eq!(view_autoresizing(view, 0), 18, "flexible width and height");
@@ -5618,7 +7115,11 @@ mod tests {
         let class = define_class("UIKitTestMovingChildController", "UIViewController", 8);
         methods(class, &[("willMoveToParentViewController:", will_move as usize)]);
         let new = |class: Class| runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
-        let (first, second, child) = (new(runtime::class_named("UIViewController")), new(runtime::class_named("UIViewController")), new(class));
+        let (first, second, child) = (
+            new(runtime::class_named("UIViewController")),
+            new(runtime::class_named("UIViewController")),
+            new(class),
+        );
         runtime::send(first, "addChildViewController:", &[child]);
         runtime::send(second, "addChildViewController:", &[child]);
         assert_eq!(*HEARD.lock().unwrap(), [(child, first), (child, 0), (child, second)]);
@@ -5639,17 +7140,36 @@ mod tests {
         let class = define_class("UIKitTestKeyWindow", "UIWindow", 16);
         methods(class, &[("makeKeyWindow", make_key as usize)]);
         let window = view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 320.0, 568.0));
-        let controller = runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+        let controller = runtime::send(
+            runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+            "init",
+            &[],
+        );
         runtime::send(window, "setRootViewController:", &[controller]);
-        assert_eq!(runtime::send(controller, "isViewLoaded", &[]) & 0xFF, 0, "not loaded while the window is hidden");
+        assert_eq!(
+            runtime::send(controller, "isViewLoaded", &[]) & 0xFF,
+            0,
+            "not loaded while the window is hidden"
+        );
         let other = new_test_view("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
         let previous_key = key_window();
         runtime::send(window, "makeKeyAndVisible", &[]);
         let view = property_get(controller, "view").unwrap_or(0) as Id;
-        assert!(view != 0 && view_state(view).superview == window, "added as the window shows");
-        assert_eq!(MADE_KEY.load(std::sync::atomic::Ordering::SeqCst), 1, "makeKeyWindow sent");
+        assert!(
+            view != 0 && view_state(view).superview == window,
+            "added as the window shows"
+        );
+        assert_eq!(
+            MADE_KEY.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "makeKeyWindow sent"
+        );
         assert_ne!(runtime::send(window, "isKeyWindow", &[]) & 0xFF, 0);
-        assert_eq!(runtime::send(other, "isKeyWindow", &[]) & 0xFF, 0, "another window isn't key");
+        assert_eq!(
+            runtime::send(other, "isKeyWindow", &[]) & 0xFF,
+            0,
+            "another window isn't key"
+        );
         runtime::send(window, "setHidden:", &[1]);
         WINDOWS.lock().unwrap().retain(|&w| w != window);
         *KEY_WINDOW.lock().unwrap() = previous_key;
@@ -5663,7 +7183,11 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
         let new_controller = |view: Id| {
-            let controller = runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+            let controller = runtime::send(
+                runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+                "init",
+                &[],
+            );
             runtime::send(controller, "setView:", &[view]);
             controller
         };
@@ -5674,8 +7198,20 @@ mod tests {
         let shown_view = new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
         let shown = new_controller(shown_view);
         runtime::send(presenter, "presentViewController:animated:completion:", &[shown, 1, 0]);
-        assert_eq!(view_state(window).subviews, [presenter_view, shown_view], "the presenter's view stays under it while it slides");
-        assert_ne!(runtime::send(view_state(shown_view).layer, "animationForKey:", &[string::make("position")]), 0, "it slides");
+        assert_eq!(
+            view_state(window).subviews,
+            [presenter_view, shown_view],
+            "the presenter's view stays under it while it slides"
+        );
+        assert_ne!(
+            runtime::send(
+                view_state(shown_view).layer,
+                "animationForKey:",
+                &[string::make("position")]
+            ),
+            0,
+            "it slides"
+        );
     }
 
     /// A modal transition's late end belongs to it alone: presenting the
@@ -5686,7 +7222,11 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
         let new_controller = |view: Id| {
-            let controller = runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+            let controller = runtime::send(
+                runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+                "init",
+                &[],
+            );
             runtime::send(controller, "setView:", &[view]);
             controller
         };
@@ -5703,7 +7243,11 @@ mod tests {
         while crate::fw::runloop::media_time() < end {
             crate::fw::runloop::run_main_loop_briefly();
         }
-        assert_eq!(view_state(window).subviews, [shown_view], "the new view stays; the presenter's left when the new slide ended");
+        assert_eq!(
+            view_state(window).subviews,
+            [shown_view],
+            "the new view stays; the presenter's left when the new slide ended"
+        );
         assert_eq!(property_get(shown, "appeared"), Some(1), "on screen");
         assert_eq!(view_center(shown_view, 0), Point { x: 284.0, y: 160.0 });
     }
@@ -5728,7 +7272,11 @@ mod tests {
         methods(class, &[("hitTest:withEvent:", hit as usize)]);
         let window = view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 568.0, 320.0));
         let new_controller = |view: Id| {
-            let controller = runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+            let controller = runtime::send(
+                runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+                "init",
+                &[],
+            );
             runtime::send(controller, "setView:", &[view]);
             controller
         };
@@ -5746,22 +7294,42 @@ mod tests {
         runtime::send(presenter, "presentViewController:animated:completion:", &[shown, 1, 0]);
         runtime::send(presenter, "presentViewController:animated:completion:", &[other, 0, 0]);
         runtime::send(presenter, "dismissViewControllerAnimated:completion:", &[1, 0]);
-        assert_eq!(property_get(presenter, "presented"), Some(shown as u64), "the second present and the dismiss were refused");
+        assert_eq!(
+            property_get(presenter, "presented"),
+            Some(shown as u64),
+            "the second present and the dismiss were refused"
+        );
         assert_eq!(view_state(other_view).superview, 0);
         tap(9801);
-        assert_eq!(HITS.load(std::sync::atomic::Ordering::SeqCst), 0, "no new touch while it slides");
+        assert_eq!(
+            HITS.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no new touch while it slides"
+        );
         let end = crate::fw::runloop::media_time() + 0.5;
         while crate::fw::runloop::media_time() < end {
             crate::fw::runloop::run_main_loop_briefly();
         }
         tap(9802);
-        assert_eq!(HITS.load(std::sync::atomic::Ordering::SeqCst), 1, "touches again once it is done");
+        assert_eq!(
+            HITS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "touches again once it is done"
+        );
         // Done, but still presenting: another present is refused.
         runtime::send(presenter, "presentViewController:animated:completion:", &[other, 0, 0]);
-        assert_eq!(property_get(presenter, "presented"), Some(shown as u64), "already presenting");
+        assert_eq!(
+            property_get(presenter, "presented"),
+            Some(shown as u64),
+            "already presenting"
+        );
         assert_eq!(view_state(window).subviews, [shown_view]);
         runtime::send(presenter, "dismissViewControllerAnimated:completion:", &[0, 0]);
-        assert_eq!(view_state(window).subviews, [presenter_view], "a dismiss once it is done goes");
+        assert_eq!(
+            view_state(window).subviews,
+            [presenter_view],
+            "a dismiss once it is done goes"
+        );
     }
 
     /// As UIKit's +[UIViewAnimationState popAnimationState] (0x48e22): an iOS
@@ -5788,14 +7356,30 @@ mod tests {
         set_animation_duration(ui_view, 0, 0.6);
         set_animation_curve(ui_view, 0, 3);
         runtime::send(ui_view, "setAnimationDelegate:", &[delegate]);
-        assert_eq!(runtime::send(layer, "animationForKey:", &[string::make("transition")]), 0, "nothing before the commit");
+        assert_eq!(
+            runtime::send(layer, "animationForKey:", &[string::make("transition")]),
+            0,
+            "nothing before the commit"
+        );
         let mut queued: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
         commit_old_animation(|work| queued.push(work));
         let transition = runtime::send(layer, "animationForKey:", &[string::make("transition")]);
         assert_ne!(transition, 0, "made at the commit");
-        assert_eq!(property_get(transition, "duration").map(f64::from_bits), Some(0.6), "the block's duration then");
-        assert_eq!(crate::fw::animation::curve_of(runtime::send(transition, "timingFunction", &[])).map(|c| c.0), Some([0.0, 0.0, 1.0, 1.0]), "and its curve");
-        assert_eq!(STOPS.load(std::sync::atomic::Ordering::SeqCst), 0, "did-stop waits for the transition");
+        assert_eq!(
+            property_get(transition, "duration").map(f64::from_bits),
+            Some(0.6),
+            "the block's duration then"
+        );
+        assert_eq!(
+            crate::fw::animation::curve_of(runtime::send(transition, "timingFunction", &[])).map(|c| c.0),
+            Some([0.0, 0.0, 1.0, 1.0]),
+            "and its curve"
+        );
+        assert_eq!(
+            STOPS.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "did-stop waits for the transition"
+        );
         runtime::send(layer, "removeAllAnimations", &[]);
     }
 
@@ -5821,9 +7405,19 @@ mod tests {
             DONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         static DESCRIPTOR: [usize; 2] = [0, std::mem::size_of::<Completion>()];
-        let completion = leak(Completion { isa: 0, flags: 1 << 28, reserved: 0, invoke: completion_invoke as usize, descriptor: DESCRIPTOR.as_ptr() as usize });
+        let completion = leak(Completion {
+            isa: 0,
+            flags: 1 << 28,
+            reserved: 0,
+            invoke: completion_invoke as usize,
+            descriptor: DESCRIPTOR.as_ptr() as usize,
+        });
         let new_controller = |view: Id| {
-            let controller = runtime::send(runtime::send(runtime::class_named("UIViewController"), "alloc", &[]), "init", &[]);
+            let controller = runtime::send(
+                runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+                "init",
+                &[],
+            );
             runtime::send(controller, "setView:", &[view]);
             controller
         };
@@ -5834,8 +7428,14 @@ mod tests {
             }
         };
         let window = new_test_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
-        let views: Vec<Id> = (0..3).map(|_| new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0))).collect();
-        let [a, b, c] = [new_controller(views[0]), new_controller(views[1]), new_controller(views[2])];
+        let views: Vec<Id> = (0..3)
+            .map(|_| new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0)))
+            .collect();
+        let [a, b, c] = [
+            new_controller(views[0]),
+            new_controller(views[1]),
+            new_controller(views[2]),
+        ];
         runtime::send(window, "addSubview:", &[views[0]]);
         runtime::send(a, "presentViewController:animated:completion:", &[b, 1, 0]);
         settle();
@@ -5843,14 +7443,34 @@ mod tests {
         settle();
         assert_eq!(view_state(window).subviews, [views[2]]);
         runtime::send(a, "dismissViewControllerAnimated:completion:", &[1, completion]);
-        assert_eq!(view_state(window).subviews, [views[0], views[2]], "the top screen slides off over A's; B's is gone");
-        assert_ne!(runtime::send(view_state(views[2]).layer, "animationForKey:", &[string::make("position")]), 0, "it slides");
-        assert_eq!(DONE.load(std::sync::atomic::Ordering::SeqCst), 0, "the completion waits for the slide");
+        assert_eq!(
+            view_state(window).subviews,
+            [views[0], views[2]],
+            "the top screen slides off over A's; B's is gone"
+        );
+        assert_ne!(
+            runtime::send(
+                view_state(views[2]).layer,
+                "animationForKey:",
+                &[string::make("position")]
+            ),
+            0,
+            "it slides"
+        );
+        assert_eq!(
+            DONE.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the completion waits for the slide"
+        );
         settle();
         assert_eq!(view_state(window).subviews, [views[0]]);
         assert_eq!(DONE.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(property_get(a, "appeared"), Some(1), "A is on screen again");
-        assert_eq!(view_center(views[2], 0), Point { x: 284.0, y: 160.0 }, "the top view is back where it was");
+        assert_eq!(
+            view_center(views[2], 0),
+            Point { x: 284.0, y: 160.0 },
+            "the top view is back where it was"
+        );
     }
 
     /// sizeToFit sets the frame's size to sizeThatFits: (the view's own, for UIView).
@@ -5859,7 +7479,10 @@ mod tests {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::run::setup);
         extern "C" fn fits(_: Id, _: Sel, _size: Size) -> Size {
-            Size { width: 30.0, height: 12.0 }
+            Size {
+                width: 30.0,
+                height: 12.0,
+            }
         }
         let class = define_class("UIKitTestFittingView", "UIView", 16);
         methods(class, &[("sizeThatFits:", fits as usize)]);

@@ -1,8 +1,14 @@
-//! Shared Apple framework helpers used across multiple feature folders.
+//! Shared Apple framework base classes, reference counting, properties, and stubs.
 //!
-//! Used by Apple framework modules to avoid repeating boilerplate stubs and
-//! direct dependencies on the 32-bit adapter. Main parts, in order: shared
-//! Objective-C no-op stubs (`stubs`) and 32-bit bridge hooks (`bridge_hooks`).
+//! Used across all Apple framework folders so object roots, reference counts, property storage,
+//! common no-op method handlers, and 32-bit bridge hooks live in one place. Uses `apple_objects`,
+//! `apple_system`, and `loader`.
+//!
+//! Main parts, in order: 32-bit bridge hooks (`bridge_hooks`), reference counting (`counted`),
+//! `NSObject` root (`object`), shared property storage (`properties`), and no-op stubs (`stubs`).
 
 pub mod bridge_hooks;
+pub mod counted;
+pub mod object;
+pub mod properties;
 pub mod stubs;

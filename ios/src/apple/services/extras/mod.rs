@@ -1,0 +1,100 @@
+//! Core Foundation and Foundation value types: sets, UUIDs, dates, errors, URLs, and NSNull.
+//!
+//! Used by `crate::fw::register`, `crate::apple::shared::object`, `crate::fw` frameworks,
+//! `crate::apple::audio`, `crate::apple::media`, and sibling `services` modules.
+//!
+//! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`,
+//! `crate::fw::{collections, string}`, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: submodule declarations and public re-exports, `NSNull` singleton,
+//! `register`, and Objective-C class/selector name C functions.
+
+mod dates;
+mod errors;
+mod sets;
+mod urls;
+mod uuids;
+
+#[cfg(test)]
+mod extras_tests;
+
+use std::sync::OnceLock;
+
+use crate::apple::shared::object::{class_methods, define_class};
+use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::fw::{collections, string};
+use crate::loader::symbols::{leak, Registry};
+
+pub use dates::{date, date_value, now_since_2001};
+pub use errors::{error, error_in};
+pub use sets::set_from;
+pub use uuids::{uuid_from_string, UuidBytes};
+
+static NULL: OnceLock<Id> = OnceLock::new();
+
+/// Registers Foundation set, UUID, null, date, error, URL, and class/selector lookup symbols.
+pub fn register(registry: &mut Registry) {
+    sets::register();
+    uuids::register(registry);
+
+    let null = define_class("NSNull", "NSObject", 8);
+    class_methods(null, &[("null", null_object as usize)]);
+    // kCFNull is the one NSNull (toll-free bridged).
+    registry.data("kCFNull", leak(null_object(0, 0)));
+
+    dates::register(registry);
+    errors::register();
+    urls::register();
+
+    registry.function("NSClassFromString", class_from_string as usize);
+    registry.function("NSStringFromClass", string_from_class as usize);
+    registry.function("NSSelectorFromString", selector_from_string as usize);
+    registry.function("NSStringFromSelector", string_from_selector as usize);
+    registry.data("kCFBooleanTrue", leak(collections::number_bool(true)));
+    registry.data("kCFBooleanFalse", leak(collections::number_bool(false)));
+    registry.data("kCFAllocatorDefault", leak(0usize));
+}
+
+extern "C" fn null_object(_: Class, _: Sel) -> Id {
+    *NULL.get_or_init(|| runtime::alloc_instance(runtime::class_named("NSNull")))
+}
+
+extern "C" fn class_from_string(name: Id) -> Class {
+    if name == 0 {
+        return 0;
+    }
+    let class = runtime::class_named(&string::get(name));
+    if class != 0
+        && lock()
+            .classes
+            .get(&class)
+            .map(|record| record.placeholder)
+            .unwrap_or(false)
+    {
+        return 0;
+    }
+    class
+}
+
+extern "C" fn string_from_class(class: Class) -> Id {
+    if class == 0 {
+        return 0;
+    }
+    let name = lock().class_name(class);
+    string::make(&name)
+}
+
+extern "C" fn selector_from_string(name: Id) -> Sel {
+    if name == 0 {
+        return 0;
+    }
+    runtime::sel(&string::get(name))
+}
+
+extern "C" fn string_from_selector(selector: Sel) -> Id {
+    if selector == 0 {
+        return 0;
+    }
+    let name = lock().sel_name(selector);
+    string::make(&name)
+}

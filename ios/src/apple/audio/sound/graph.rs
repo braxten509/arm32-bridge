@@ -1,0 +1,428 @@
+//! Audio graph (`AUGraph`) and `AudioComponent` state, lifecycle, and symbol registration.
+//!
+//! Used by `sound::register`, `sound::unit_controls`, and `sound::graph_render` to track graphs,
+//! mixer/output units, per-bus input formats, and render-thread synchronization. Uses
+//! `loader::symbols` and `sound::{four_cc, start}`.
+//!
+//! Main parts, in order: property/status constants and graph statics, `Kind`/`Input`/`Unit`/`Graph`
+//! types, `register()`, shared graph helpers, and C ABI graph and component functions.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use super::{four_cc, start, unit_controls};
+use crate::loader::symbols::{leak, Registry};
+
+/// iOS's default maximum frames per render call.
+pub(super) const DEFAULT_MAX_FRAMES: u32 = 1156;
+pub(super) const MAX_CHANNELS: usize = 8;
+pub(super) const OUTPUT_IS_SILENCE: u32 = 1 << 4;
+
+pub(super) const STREAM_FORMAT: u32 = 8;
+pub(super) const ELEMENT_COUNT: u32 = 11;
+pub(super) const MAXIMUM_FRAMES_PER_SLICE: u32 = 14;
+pub(super) const SET_RENDER_CALLBACK: u32 = 23;
+pub(super) const INPUT_SCOPE: u32 = 1;
+pub(super) const OUTPUT_SCOPE: u32 = 2;
+
+pub(super) const PARAMETER_ERROR: i32 = -50;
+pub(super) const NODE_NOT_FOUND: i32 = -10866;
+pub(super) const FORMAT_NOT_SUPPORTED: i32 = -10868;
+pub(super) const INVALID_PROPERTY: i32 = -10879;
+
+pub(super) const FLAG_FLOAT: u32 = 0x1;
+pub(super) const FLAG_BIG_ENDIAN: u32 = 0x2;
+pub(super) const FLAG_SIGNED: u32 = 0x4;
+pub(super) const FLAG_NON_INTERLEAVED: u32 = 0x20;
+
+static GRAPH: Mutex<Option<Graph>> = Mutex::new(None);
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Held by the sound thread while calling into game render callbacks.
+///
+/// Stopping or disposing a graph waits on this lock so no callback executes after return.
+pub(super) static RENDERING: Mutex<()> = Mutex::new(());
+pub(super) static RENDER_THREAD: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Kind {
+    Output,
+    Mixer3D,
+    MixerMulti,
+    Other,
+}
+
+/// One input of a unit: a mixer bus, or the output unit's own input.
+#[derive(Clone, Debug)]
+pub(super) struct Input {
+    pub(super) callback: usize,
+    pub(super) data: usize,
+    pub(super) rate: f64,
+    pub(super) channels: u32,
+    pub(super) bits: u32,
+    pub(super) flags: u32,
+    /// Bytes from one frame to the next (in one buffer).
+    pub(super) stride: u32,
+    pub(super) enabled: bool,
+    /// Linear volume.
+    pub(super) gain: f32,
+    /// 3D mixer: direction in degrees (0 ahead, 90 right) and distance.
+    pub(super) azimuth: f32,
+    pub(super) distance: f32,
+    /// Multichannel mixer: `-1.0` (left) to `1.0` (right).
+    pub(super) pan: f32,
+    /// Playback speed (3D mixer's playback rate).
+    pub(super) speed: f32,
+    /// Changes when the sound on this input is replaced so stale buffered samples drop.
+    pub(super) generation: u64,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Input {
+            callback: 0,
+            data: 0,
+            rate: 44100.0,
+            channels: 2,
+            bits: 16,
+            flags: 0xC,
+            stride: 4,
+            enabled: true,
+            gain: 1.0,
+            azimuth: 0.0,
+            distance: 0.0,
+            pan: 0.0,
+            speed: 1.0,
+            generation: 0,
+        }
+    }
+}
+
+impl Input {
+    /// Left/right placement (`-1.0..=1.0`) and linear volume for `kind`.
+    pub(super) fn placement(&self, kind: Kind) -> (f32, f32) {
+        match kind {
+            Kind::Mixer3D => {
+                // Apple's default "inverse" distance curve, reference distance 1.
+                let distance = if self.distance > 1.0 { 1.0 / self.distance } else { 1.0 };
+                (self.azimuth.to_radians().sin().clamp(-1.0, 1.0), self.gain * distance)
+            }
+            Kind::MixerMulti => (self.pan, self.gain),
+            _ => (0.0, self.gain),
+        }
+    }
+}
+
+pub(super) struct Unit {
+    pub(super) kind: Kind,
+    pub(super) graph: usize,
+    pub(super) description: [u32; 5],
+    pub(super) inputs: BTreeMap<u32, Input>,
+    pub(super) master: f32,
+    /// Maximum frames requested in one render call (`kAudioUnitProperty_MaximumFramesPerSlice`).
+    pub(super) max_frames: u32,
+}
+
+#[derive(Default)]
+pub(super) struct Graph {
+    pub(super) units: HashMap<usize, Unit>,
+    pub(super) nodes: HashMap<i32, usize>,
+    /// Graphs keyed by handle and whether each is currently running.
+    pub(super) running: HashMap<usize, bool>,
+}
+
+/// Registers all `AUGraph*`, `AudioUnit*`, `AudioComponent*`, `AudioOutputUnit*`, and `CAShow` symbols.
+pub(super) fn register(registry: &mut Registry) {
+    registry.function("NewAUGraph", new_graph as usize);
+    registry.function("AUGraphAddNode", graph_add_node as usize);
+    registry.function("AUGraphNodeInfo", graph_node_info as usize);
+    registry.function("AUGraphOpen", return_ok as usize);
+    registry.function("AUGraphInitialize", return_ok as usize);
+    registry.function("AUGraphUpdate", return_ok as usize);
+    registry.function("AUGraphStart", graph_start as usize);
+    registry.function("AUGraphStop", graph_stop as usize);
+    registry.function("AUGraphIsRunning", graph_is_running as usize);
+    registry.function("AUGraphUninitialize", return_ok as usize);
+    registry.function("AUGraphClose", return_ok as usize);
+    registry.function("DisposeAUGraph", graph_dispose as usize);
+    registry.function("AUGraphConnectNodeInput", graph_connect as usize);
+    registry.function("AUGraphSetNodeInputCallback", graph_set_node_input_callback as usize);
+    registry.function("AudioUnitSetProperty", unit_controls::unit_set_property as usize);
+    registry.function("AudioUnitGetProperty", unit_controls::unit_get_property as usize);
+    registry.function("AudioUnitSetParameter", unit_controls::unit_set_parameter as usize);
+    registry.function("AudioUnitGetParameter", unit_controls::unit_get_parameter as usize);
+    registry.function("AudioUnitInitialize", return_ok as usize);
+    registry.function("AudioUnitUninitialize", return_ok as usize);
+    registry.function("AudioUnitRender", unit_controls::unit_render as usize);
+    registry.function("AudioComponentFindNext", component_find_next as usize);
+    registry.function("AudioComponentGetDescription", component_get_description as usize);
+    registry.function("AudioComponentInstanceNew", component_instance_new as usize);
+    registry.function("AudioComponentInstanceDispose", component_instance_dispose as usize);
+    registry.function("AudioOutputUnitStart", unit_start as usize);
+    registry.function("AudioOutputUnitStop", unit_stop as usize);
+    registry.function("CAShow", return_ok as usize);
+}
+
+pub(super) fn with_graph<Output>(work: impl FnOnce(&mut Graph) -> Output) -> Output {
+    let mut guard = GRAPH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    work(guard.get_or_insert_with(Graph::default))
+}
+
+pub(super) fn with_input<Output>(unit: usize, element: u32, work: impl FnOnce(&mut Input) -> Output) -> Option<Output> {
+    with_graph(|graph| {
+        graph
+            .units
+            .get_mut(&unit)
+            .map(|unit_entry| work(unit_entry.inputs.entry(element).or_default()))
+    })
+}
+
+pub(super) fn next_generation() -> u64 {
+    GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(super) extern "C" fn new_graph(graph: *mut usize) -> i32 {
+    if graph.is_null() {
+        return PARAMETER_ERROR;
+    }
+    let handle = leak([0usize; 8]);
+    with_graph(|state| state.running.insert(handle, false));
+    unsafe { *graph = handle };
+    0
+}
+
+pub(super) extern "C" fn graph_add_node(graph: usize, description: *const u32, node: *mut i32) -> i32 {
+    if node.is_null() || description.is_null() {
+        return PARAMETER_ERROR;
+    }
+    let mut words = [0u32; 5];
+    words.copy_from_slice(unsafe { std::slice::from_raw_parts(description, 5) });
+    let (_, id) = add_unit(Some(graph), words);
+    unsafe { *node = id };
+    0
+}
+
+pub(super) extern "C" fn graph_node_info(_graph: usize, node: i32, description: *mut u32, unit: *mut usize) -> i32 {
+    let Some((found, words)) = with_graph(|state| {
+        state
+            .nodes
+            .get(&node)
+            .map(|&unit_id| (unit_id, state.units[&unit_id].description))
+    }) else {
+        return NODE_NOT_FOUND;
+    };
+    if !description.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), description, 5) };
+    }
+    if !unit.is_null() {
+        unsafe { *unit = found };
+    }
+    0
+}
+
+pub(super) extern "C" fn graph_set_node_input_callback(
+    _graph: usize,
+    node: i32,
+    bus: u32,
+    callback: *const usize,
+) -> i32 {
+    let (function, data) = if callback.is_null() {
+        (0, 0)
+    } else {
+        unsafe { (*callback, *callback.add(1)) }
+    };
+    let Some(unit) = with_graph(|state| state.nodes.get(&node).copied()) else {
+        return NODE_NOT_FOUND;
+    };
+    with_input(unit, bus, |input| {
+        input.callback = function;
+        input.data = data;
+        input.generation = next_generation();
+    });
+    0
+}
+
+pub(super) extern "C" fn graph_start(graph: usize) -> i32 {
+    with_graph(|state| state.running.insert(graph, true));
+    crate::log!("audio: graph started");
+    start();
+    0
+}
+
+/// `DisposeAUGraph`: removes the graph's units and waits so no callback runs afterward.
+pub(super) extern "C" fn graph_dispose(graph: usize) -> i32 {
+    with_graph(|state| {
+        state.running.remove(&graph);
+        let gone: Vec<usize> = state
+            .units
+            .iter()
+            .filter(|(_, unit_entry)| unit_entry.graph == graph)
+            .map(|(&unit_id, _)| unit_id)
+            .collect();
+        for unit in &gone {
+            state.units.remove(unit);
+        }
+        state.nodes.retain(|_, unit| !gone.contains(unit));
+    });
+    // Their streams go on the sound thread's next turn (this may be running
+    // inside one of its callbacks, which holds the mixer).
+    wait_for_render();
+    0
+}
+
+fn wait_for_render() {
+    let me = unsafe { libc::gettid() } as u32;
+    if RENDER_THREAD.load(Ordering::Relaxed) != me {
+        drop(RENDERING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    }
+}
+
+fn kind_of(description: &[u32; 5]) -> Kind {
+    match (&four_cc(description[0])[..], &four_cc(description[1])[..]) {
+        ("auou", _) => Kind::Output,
+        ("aumx", "3dem") => Kind::Mixer3D,
+        ("aumx", "mcmx") => Kind::MixerMulti,
+        _ => Kind::Other,
+    }
+}
+
+/// Creates a unit in `graph` (`None` creates a standalone unit) and returns `(unit, node_id)`.
+fn add_unit(graph: Option<usize>, description: [u32; 5]) -> (usize, i32) {
+    static NEXT: AtomicI32 = AtomicI32::new(1);
+    let kind = kind_of(&description);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let unit = leak([0usize; 4]);
+    let graph = graph.unwrap_or(unit);
+    with_graph(|state| {
+        state.units.insert(
+            unit,
+            Unit {
+                kind,
+                graph,
+                description,
+                inputs: BTreeMap::new(),
+                master: 1.0,
+                max_frames: DEFAULT_MAX_FRAMES,
+            },
+        );
+        state.nodes.insert(id, unit);
+        if graph == unit {
+            state.running.insert(unit, false);
+        }
+    });
+    if kind == Kind::Other {
+        crate::log!(
+            "audio: a {}/{} unit isn't supported; it stays silent",
+            four_cc(description[0]),
+            four_cc(description[1])
+        );
+    }
+    (unit, id)
+}
+
+/// Returns the supported AudioComponent descriptors (RemoteIO, VoiceProcessingIO, 3D/Multi mixers).
+fn components() -> &'static [usize] {
+    static MADE: OnceLock<Vec<usize>> = OnceLock::new();
+    MADE.get_or_init(|| {
+        let appl = u32::from_be_bytes(*b"appl");
+        [
+            (b"auou", b"rioc"),
+            (b"auou", b"vpio"),
+            (b"aumx", b"3dem"),
+            (b"aumx", b"mcmx"),
+        ]
+        .iter()
+        .map(|(kind, sub)| leak([u32::from_be_bytes(**kind), u32::from_be_bytes(**sub), appl, 0u32, 0u32]))
+        .collect()
+    })
+}
+
+/// `AudioComponentFindNext(after, description)`: zero fields match any component field.
+extern "C" fn component_find_next(after: usize, description: *const u32) -> usize {
+    if description.is_null() {
+        return 0;
+    }
+    let want = unsafe { std::slice::from_raw_parts(description, 3) };
+    let list = components();
+    let from = if after == 0 {
+        0
+    } else {
+        list.iter()
+            .position(|&component| component == after)
+            .map_or(list.len(), |i| i + 1)
+    };
+    for &component in &list[from..] {
+        let words = unsafe { &*(component as *const [u32; 5]) };
+        if (0..3).all(|i| want[i] == 0 || want[i] == words[i]) {
+            return component;
+        }
+    }
+    crate::log!(
+        "AudioComponentFindNext: no {}/{} unit here",
+        four_cc(want[0]),
+        four_cc(want[1])
+    );
+    0
+}
+
+extern "C" fn component_get_description(component: usize, description: *mut u32) -> i32 {
+    if component == 0 || description.is_null() || !components().contains(&component) {
+        return PARAMETER_ERROR;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(component as *const u32, description, 5) };
+    0
+}
+
+/// `AudioComponentInstanceNew(component, *unit)`.
+extern "C" fn component_instance_new(component: usize, unit: *mut usize) -> i32 {
+    if unit.is_null() || !components().contains(&component) {
+        return PARAMETER_ERROR;
+    }
+    let words = unsafe { *(component as *const [u32; 5]) };
+    unsafe { *unit = add_unit(None, words).0 };
+    0
+}
+
+/// `AudioComponentInstanceDispose(unit)`: no callback runs after this returns.
+extern "C" fn component_instance_dispose(unit: usize) -> i32 {
+    let graph = with_graph(|state| state.units.get(&unit).map(|unit_entry| unit_entry.graph));
+    match graph {
+        Some(graph) if graph == unit => graph_dispose(graph),
+        Some(_) => 0,
+        None => PARAMETER_ERROR,
+    }
+}
+
+extern "C" fn graph_stop(graph: usize) -> i32 {
+    with_graph(|state| state.running.insert(graph, false));
+    wait_for_render();
+    0
+}
+
+extern "C" fn graph_is_running(graph: usize, running: *mut u8) -> i32 {
+    if !running.is_null() {
+        unsafe { *running = with_graph(|state| state.running.get(&graph).copied().unwrap_or(false)) as u8 };
+    }
+    0
+}
+
+/// `AudioOutputUnitStart` on a unit used without a graph.
+extern "C" fn unit_start(unit: usize) -> i32 {
+    let graph = with_graph(|state| state.units.get(&unit).map(|unit_entry| unit_entry.graph)).unwrap_or(0);
+    graph_start(graph)
+}
+
+/// `AudioOutputUnitStop` on a unit used without a graph.
+extern "C" fn unit_stop(unit: usize) -> i32 {
+    let graph = with_graph(|state| state.units.get(&unit).map(|unit_entry| unit_entry.graph)).unwrap_or(0);
+    graph_stop(graph)
+}
+
+extern "C" fn return_ok(_handle: usize) -> i32 {
+    0
+}
+
+extern "C" fn graph_connect(_graph: usize, _from: i32, _from_output: u32, _to: i32, _to_input: u32) -> i32 {
+    0
+}

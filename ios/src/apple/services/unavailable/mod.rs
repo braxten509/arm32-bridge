@@ -1,0 +1,40 @@
+//! Stand-ins for iOS services unavailable on this device (ads, mail, location, Safari, accounts).
+//!
+//! Used by `crate::fw::register`. Each framework answers the same way an iPhone does when
+//! the service is unavailable or the user cancels: ads fail to load, mail/message/tweet sheets
+//! cancel, location services report denied, Safari sheets close, and no accounts exist.
+//!
+//! Uses `crate::apple::shared::properties`, `crate::apple_objects::runtime`, and
+//! `crate::loader::symbols::Registry`.
+//!
+//! Main parts, in order: submodule declarations, `register`, and shared delegate/property helpers.
+
+mod accounts;
+mod ads;
+mod location;
+mod messaging;
+mod safari;
+
+#[cfg(test)]
+mod unavailable_tests;
+
+use crate::apple::shared::properties::property_get;
+use crate::apple_objects::runtime::{Id, Sel};
+use crate::loader::symbols::Registry;
+
+/// Registers Accounts, AdSupport, Twitter, CoreLocation, iAd, MessageUI, and SafariServices classes.
+pub fn register(registry: &mut Registry) {
+    accounts::register();
+    ads::register();
+    messaging::register();
+    location::register(registry);
+    safari::register();
+}
+
+pub(super) fn get_id(this: Id, key: &'static str) -> Id {
+    property_get(this, key).unwrap_or(0) as Id
+}
+
+pub(super) extern "C" fn delegate(this: Id, _: Sel) -> Id {
+    get_id(this, "delegate")
+}

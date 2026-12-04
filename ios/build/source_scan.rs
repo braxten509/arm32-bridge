@@ -34,9 +34,14 @@ pub struct Registration {
     pub function: String,
 }
 
-/// Strips comments and expands simple `macro_rules!` definitions so generated functions are visible.
-pub fn prepare_source(source: &str) -> String {
-    expand_macros(&strip_comments(source))
+/// Parsed `macro_rules!` definitions `(macro name, list of (pattern tokens, body text))`.
+pub type MacroList = Vec<(String, Vec<(Vec<String>, String)>)>;
+
+/// Expands both file-local and shared `macro_rules!` definitions so generated functions are visible.
+pub fn expand_with_macros(text: &str, shared_macros: &MacroList) -> String {
+    let mut macros = collect_macros(text);
+    macros.extend(shared_macros.iter().cloned());
+    expand_macro_list(text, &macros)
 }
 
 /// Every `extern "C" fn` in the text, plus the variadic trampolines (their
@@ -244,7 +249,7 @@ pub fn registrations(file_name: &str, text: &str) -> Vec<Registration> {
 }
 
 /// Replaces comments with spaces, leaving strings and characters alone.
-fn strip_comments(source: &str) -> String {
+pub fn strip_comments(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut output = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -302,12 +307,10 @@ fn strip_comments(source: &str) -> String {
     String::from_utf8_lossy(&output).into_owned()
 }
 
-/// Expands simple `macro_rules!` macros (fixed argument lists, no repetition),
-/// appending each expansion to the text so the functions they make are seen.
-fn expand_macros(text: &str) -> String {
-    let mut output = text.to_string();
+/// Collects simple `macro_rules!` definitions (fixed argument lists, no repetition).
+pub fn collect_macros(text: &str) -> MacroList {
     let mut offset = 0;
-    let mut macros: Vec<(String, Vec<(Vec<String>, String)>)> = Vec::new();
+    let mut macros: MacroList = Vec::new();
     while let Some(start) = text[offset..].find(MACRO_RULES_KEY).map(|index| index + offset) {
         let name_start = start + MACRO_RULES_KEY.len();
         let brace_index = match text[name_start..].find('{') {
@@ -342,7 +345,13 @@ fn expand_macros(text: &str) -> String {
         macros.push((name, arms));
         offset = end_index;
     }
-    for (name, arms) in &macros {
+    macros
+}
+
+/// Appends expansions of `macros` found in `text` so generated `extern "C" fn` signatures are visible.
+fn expand_macro_list(text: &str, macros: &MacroList) -> String {
+    let mut output = text.to_string();
+    for (name, arms) in macros {
         let call_prefix = format!("{name}!(");
         let mut from = 0;
         while let Some(found) = find_word(text, &call_prefix, from) {

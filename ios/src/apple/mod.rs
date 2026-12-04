@@ -1,7 +1,12 @@
-//! Apple framework layers reorganized by feature.
+//! Apple framework stand-ins organized by feature.
 //!
-//! Used by the iOS library root and gradually absorbing modules from `fw/` into
-//! plain feature folders (`shared`, `core_data`, `screens`, `graphics`, `audio`,
-//! `media`, `services`). Main part: shared helpers and hooks in `shared`.
+//! Used by the iOS library root and `fw/` compatibility re-exports while the remaining framework
+//! modules finish moving into feature folders. Uses `apple_objects`, `apple_system`, and `loader`.
+//!
+//! Main parts, in order: shared object and property helpers (`shared`), audio (`audio`), media
+//! (`media`), and system/platform services (`services`).
 
+pub mod audio;
+pub mod media;
+pub mod services;
 pub mod shared;

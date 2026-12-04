@@ -1,0 +1,146 @@
+//! MessageUI mail/SMS compose screens and Twitter compose sheet stand-ins.
+//!
+//! Used by `super::register`. Reports `canSendMail`, `canSendText`, and `canSendTweet` as
+//! `NO`, and cancels any compose screen that a game presents anyway.
+//!
+//! Uses `super::get_id`, `crate::apple::shared::{object, properties, stubs}`,
+//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::fw::controls`.
+//!
+//! Main parts, in order: `register`, `define_property!` delegate accessors, MessageUI
+//! handlers, and `TWTweetComposeViewController` handlers.
+
+use super::get_id;
+use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::stubs;
+use crate::apple_objects::runtime::{Id, Sel};
+use crate::apple_system::mach;
+use crate::fw::controls::{call_block_later, tell};
+
+/// Registers `TWTweetComposeViewController`, `MFMailComposeViewController`, and
+/// `MFMessageComposeViewController`.
+pub(super) fn register() {
+    let tweet = define_class("TWTweetComposeViewController", "UIViewController", 8);
+    class_methods(tweet, &[("canSendTweet", stubs::class_return_false as usize)]);
+    methods(
+        tweet,
+        &[
+            ("setInitialText:", yes_with_id as usize),
+            ("addURL:", yes_with_id as usize),
+            ("addImage:", yes_with_id as usize),
+            ("removeAllURLs", stubs::return_true as usize),
+            ("removeAllImages", stubs::return_true as usize),
+            ("completionHandler", tweet_completion as usize),
+            ("setCompletionHandler:", tweet_set_completion as usize),
+            ("gamebridgeAnswerShown", tweet_answer_shown as usize),
+        ],
+    );
+
+    let mail = define_class("MFMailComposeViewController", "UINavigationController", 8);
+    class_methods(mail, &[("canSendMail", stubs::class_return_false as usize)]);
+    methods(
+        mail,
+        &[
+            ("mailComposeDelegate", mail_delegate as usize),
+            ("setMailComposeDelegate:", mail_set_delegate as usize),
+            ("setSubject:", stubs::ignore_object as usize),
+            ("setToRecipients:", stubs::ignore_object as usize),
+            ("setCcRecipients:", stubs::ignore_object as usize),
+            ("setBccRecipients:", stubs::ignore_object as usize),
+            ("setMessageBody:isHTML:", ignore_body_html as usize),
+            (
+                "addAttachmentData:mimeType:fileName:",
+                stubs::ignore_three_objects as usize,
+            ),
+            ("gamebridgeAnswerShown", mail_answer_shown as usize),
+        ],
+    );
+
+    let message = define_class("MFMessageComposeViewController", "UINavigationController", 8);
+    class_methods(
+        message,
+        &[
+            ("canSendText", stubs::class_return_false as usize),
+            ("canSendSubject", stubs::class_return_false as usize),
+            ("canSendAttachments", stubs::class_return_false as usize),
+        ],
+    );
+    methods(
+        message,
+        &[
+            ("messageComposeDelegate", message_delegate as usize),
+            ("setMessageComposeDelegate:", message_set_delegate as usize),
+            ("setBody:", stubs::ignore_object as usize),
+            ("setRecipients:", stubs::ignore_object as usize),
+            ("setSubject:", stubs::ignore_object as usize),
+            ("gamebridgeAnswerShown", message_answer_shown as usize),
+        ],
+    );
+}
+
+define_property!(mail_delegate, mail_set_delegate, "mailComposeDelegate", assign, 0);
+define_property!(
+    message_delegate,
+    message_set_delegate,
+    "messageComposeDelegate",
+    assign,
+    0
+);
+
+/// Notifies the mail delegate with `MFMailComposeResultCancelled` when presented.
+extern "C" fn mail_answer_shown(this: Id, _: Sel) {
+    crate::log!("mail screen shown: no mail here, telling the game the user cancelled");
+    // MFMailComposeResultCancelled, no error.
+    tell(
+        get_id(this, "mailComposeDelegate"),
+        "mailComposeController:didFinishWithResult:error:",
+        &[this, 0, 0],
+    );
+}
+
+/// Notifies the message delegate with `MessageComposeResultCancelled` when presented.
+extern "C" fn message_answer_shown(this: Id, _: Sel) {
+    crate::log!("text message screen shown: no messages here, telling the game the user cancelled");
+    // MessageComposeResultCancelled.
+    tell(
+        get_id(this, "messageComposeDelegate"),
+        "messageComposeViewController:didFinishWithResult:",
+        &[this, 0],
+    );
+}
+
+extern "C" fn ignore_body_html(_this: Id, _: Sel, _body: Id, _html: u8) {}
+
+extern "C" fn yes_with_id(_this: Id, _: Sel, _value: Id) -> bool {
+    true
+}
+
+extern "C" fn tweet_completion(this: Id, _: Sel) -> usize {
+    property_get(this, "completionHandler").unwrap_or(0) as usize
+}
+
+extern "C" fn tweet_set_completion(this: Id, _: Sel, handler: usize) {
+    let handler = if handler == 0 {
+        0
+    } else {
+        mach::block_copy(handler as *mut _) as usize
+    };
+    let old = property_get(this, "completionHandler").unwrap_or(0) as usize;
+    property_set(this, "completionHandler", handler as u64);
+    // A copy property: the handler it replaces is let go of.
+    if old != 0 {
+        mach::block_release(old as *mut _);
+    }
+}
+
+/// Cancels a presented Twitter sheet via its completion handler or self-dismissal.
+extern "C" fn tweet_answer_shown(this: Id, _: Sel) {
+    crate::log!("tweet sheet shown: no Twitter account here, telling the game it was cancelled");
+    match property_get(this, "completionHandler").unwrap_or(0) as usize {
+        // TWTweetComposeViewControllerResultCancelled.
+        0 => {
+            tell(this, "dismissViewControllerAnimated:completion:", &[1, 0]);
+        }
+        handler => call_block_later(handler, [0, 0, 0]),
+    }
+}

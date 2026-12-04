@@ -1,0 +1,177 @@
+//! In-memory `UIPasteboard` clipboard stand-in for the duration of a game run.
+//!
+//! Used by `super::register`. Supports the general pasteboard, named pasteboards, unique
+//! pasteboards, typed item dictionaries, strings, and change counts.
+//!
+//! Uses `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`,
+//! and `crate::fw::{collections, string}`.
+//!
+//! Main parts, in order: named pasteboard registry, `register`, internal item helpers,
+//! and Objective-C `UIPasteboard` class and instance methods.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::stubs;
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::fw::{collections, string};
+
+static BOARDS: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
+
+/// Registers the `UIPasteboard` class and its methods.
+pub(super) fn register() {
+    let pasteboard = define_class("UIPasteboard", "NSObject", 8);
+    class_methods(
+        pasteboard,
+        &[
+            ("generalPasteboard", pasteboard_general as usize),
+            ("pasteboardWithName:create:", pasteboard_with_name as usize),
+            ("pasteboardWithUniqueName", pasteboard_with_unique_name as usize),
+            ("removePasteboardWithName:", pasteboard_remove as usize),
+        ],
+    );
+    methods(
+        pasteboard,
+        &[
+            ("name", pasteboard_name as usize),
+            ("items", pasteboard_items as usize),
+            ("setItems:", pasteboard_set_items as usize),
+            ("string", pasteboard_string as usize),
+            ("setString:", pasteboard_set_string as usize),
+            ("dataForPasteboardType:", pasteboard_data_for_type as usize),
+            ("valueForPasteboardType:", pasteboard_data_for_type as usize),
+            ("setData:forPasteboardType:", pasteboard_set_data as usize),
+            ("setValue:forPasteboardType:", pasteboard_set_data as usize),
+            ("changeCount", pasteboard_change_count as usize),
+            ("numberOfItems", pasteboard_number_of_items as usize),
+            ("setPersistent:", stubs::ignore_bool as usize),
+            ("isPersistent", stubs::return_false as usize),
+        ],
+    );
+}
+
+fn board(class: Class, name: &str, create: bool) -> Id {
+    let mut boards = BOARDS.lock().unwrap();
+    let boards = boards.get_or_insert_with(HashMap::new);
+    if let Some(&found) = boards.get(name) {
+        return found;
+    }
+    if !create {
+        return 0;
+    }
+    let made = runtime::alloc_instance(class);
+    property_set(made, "name", string::make(name) as u64);
+    boards.insert(name.to_string(), made);
+    made
+}
+
+/// Items: an array of dictionaries (type -> value).
+fn items(this: Id) -> Id {
+    property_get(this, "items").unwrap_or(0) as Id
+}
+
+fn set_items(this: Id, list: Id) {
+    property_set(this, "items", list as u64);
+    let count = property_get(this, "changeCount").unwrap_or(0) + 1;
+    property_set(this, "changeCount", count);
+}
+
+fn first_value(this: Id, kind: Option<&str>) -> Id {
+    let list = items(this);
+    for item in collections::array_items(list) {
+        for (key, value) in collections::dictionary_pairs(item) {
+            if kind.is_none_or(|expected| string::get(key) == expected) {
+                return value;
+            }
+        }
+    }
+    0
+}
+
+fn single(kind: &str, value: Id) -> Id {
+    let entry = collections::dictionary_from(&[(string::make(kind), value)]);
+    collections::array_from(&[entry])
+}
+
+extern "C" fn pasteboard_general(class: Class, _: Sel) -> Id {
+    board(class, "com.apple.UIKit.pboard.general", true)
+}
+
+extern "C" fn pasteboard_with_name(class: Class, _: Sel, name: Id, create: u8) -> Id {
+    board(class, &string::get(name), create != 0)
+}
+
+extern "C" fn pasteboard_with_unique_name(class: Class, _: Sel) -> Id {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let name = format!("com.apple.UIKit.pboard.unique.{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    board(class, &name, true)
+}
+
+extern "C" fn pasteboard_remove(_: Class, _: Sel, name: Id) {
+    if let Some(boards) = BOARDS.lock().unwrap().as_mut() {
+        boards.remove(&string::get(name));
+    }
+}
+
+extern "C" fn pasteboard_name(this: Id, _: Sel) -> Id {
+    property_get(this, "name").unwrap_or(0) as Id
+}
+
+extern "C" fn pasteboard_items(this: Id, _: Sel) -> Id {
+    let list = items(this);
+    if list == 0 {
+        collections::array_from(&[])
+    } else {
+        list
+    }
+}
+
+extern "C" fn pasteboard_set_items(this: Id, _: Sel, list: Id) {
+    set_items(this, list);
+}
+
+extern "C" fn pasteboard_string(this: Id, _: Sel) -> Id {
+    let value = first_value(this, Some("public.utf8-plain-text"));
+    if value != 0 && string::is_string(value) {
+        value
+    } else {
+        0
+    }
+}
+
+extern "C" fn pasteboard_set_string(this: Id, _: Sel, text: Id) {
+    set_items(
+        this,
+        if text == 0 {
+            0
+        } else {
+            single("public.utf8-plain-text", runtime::send(text, "copy", &[]))
+        },
+    );
+}
+
+extern "C" fn pasteboard_data_for_type(this: Id, _: Sel, kind: Id) -> Id {
+    first_value(this, Some(&string::get(kind)))
+}
+
+extern "C" fn pasteboard_set_data(this: Id, _: Sel, value: Id, kind: Id) {
+    set_items(
+        this,
+        if value == 0 {
+            0
+        } else {
+            single(&string::get(kind), value)
+        },
+    );
+}
+
+extern "C" fn pasteboard_change_count(this: Id, _: Sel) -> isize {
+    property_get(this, "changeCount").unwrap_or(0) as isize
+}
+
+extern "C" fn pasteboard_number_of_items(this: Id, _: Sel) -> isize {
+    collections::array_items(items(this)).len() as isize
+}

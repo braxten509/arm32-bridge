@@ -1,0 +1,397 @@
+//! The UIApplication lifecycle, UIApplicationMain, autorelease pools, and block classes.
+//!
+//! Used by `crate::fw::register`, `crate::loader::android` (foreground/background transitions),
+//! and `crate::fw::uikit` (reading `STATE`).
+//!
+//! Uses `crate::apple::shared::{bridge_hooks, counted, object}`, `crate::apple_objects::runtime`,
+//! `crate::apple_system::mach`, `super::game_center`, `crate::fw` UIKit/Foundation modules,
+//! and `crate::loader::{describe_address, report, symbols, try_loaded}`.
+//!
+//! Main parts, in order: application state constants and statics, public lifecycle helpers
+//! (`settled`, `change_state`, `register`), private UIApplication/pool/block entry points,
+//! launch helpers, and lifecycle unit tests.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use super::game_center;
+use crate::apple::shared::bridge_hooks;
+use crate::apple::shared::counted;
+use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_system::mach;
+use crate::fw::{foundation, nib, runloop, storyboard, string, texture_cache, touch, typing};
+use crate::loader::symbols::Registry;
+use crate::loader::{describe_address, report, try_loaded};
+
+/// `UIApplicationStateActive`.
+const STATE_ACTIVE: usize = 0;
+/// `UIApplicationStateInactive`.
+const STATE_INACTIVE: usize = 1;
+/// `UIApplicationStateBackground`.
+const STATE_BACKGROUND: usize = 2;
+
+const STATE_CHANGE_TIMEOUT_SECONDS: u64 = 2;
+const BACKGROUND_SETTLE_MAX_STEPS: usize = 60;
+const BACKGROUND_SETTLE_MIN_STEPS: usize = 20;
+const BACKGROUND_SETTLE_STEP_SECONDS: f64 = 0.5;
+const NANOSECONDS_PER_SECOND: f64 = 1e9;
+
+/// UIApplicationState: 0 active, 1 inactive, 2 background.
+pub static STATE: AtomicUsize = AtomicUsize::new(STATE_ACTIVE);
+
+static APPLICATION: AtomicUsize = AtomicUsize::new(0);
+static DELEGATE: AtomicUsize = AtomicUsize::new(0);
+
+/// Changes of state the game hasn't finished answering (on its own thread;
+/// `change_state` stops waiting after two seconds).
+static UNANSWERED: AtomicUsize = AtomicUsize::new(0);
+
+/// Reports whether the game has finished answering every state transition.
+///
+/// Going to the background is when games save their progress.
+pub fn settled() -> bool {
+    UNANSWERED.load(Ordering::SeqCst) == 0
+}
+
+/// Sends iOS background or foreground lifecycle messages to the app delegate.
+///
+/// Runs on the main thread like iOS and waits up to two seconds for the game
+/// to finish answering.
+pub fn change_state(to_background: bool) {
+    let steps: &[(&str, &str, usize)] = if to_background {
+        &[
+            (
+                "applicationWillResignActive:",
+                "UIApplicationWillResignActiveNotification",
+                STATE_INACTIVE,
+            ),
+            (
+                "applicationDidEnterBackground:",
+                "UIApplicationDidEnterBackgroundNotification",
+                STATE_BACKGROUND,
+            ),
+        ]
+    } else {
+        &[
+            (
+                "applicationWillEnterForeground:",
+                "UIApplicationWillEnterForegroundNotification",
+                STATE_INACTIVE,
+            ),
+            (
+                "applicationDidBecomeActive:",
+                "UIApplicationDidBecomeActiveNotification",
+                STATE_ACTIVE,
+            ),
+        ]
+    };
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let signal = done.clone();
+    UNANSWERED.fetch_add(1, Ordering::SeqCst);
+    runloop::post(runloop::Work::Native(Box::new(move || {
+        let app = APPLICATION.load(Ordering::Relaxed);
+        let delegate_object = DELEGATE.load(Ordering::Relaxed);
+        for &(method, notification, state) in steps {
+            // iOS changes the state just before "did" messages and just
+            // after "will" ones.
+            if method.contains("Did") {
+                STATE.store(state, Ordering::SeqCst);
+            }
+            if delegate_object != 0 && runtime::responds(delegate_object, method) {
+                crate::log!("calling {method}");
+                runtime::send(delegate_object, method, &[app]);
+            }
+            foundation::post(notification, app, 0);
+            STATE.store(state, Ordering::SeqCst);
+        }
+        if !to_background {
+            // Game Center asks its sign-in handler again, queued after these
+            // messages and whatever work they queued.
+            game_center::ask_authenticate_handler_again();
+        }
+        UNANSWERED.fetch_sub(1, Ordering::SeqCst);
+        *signal.0.lock().unwrap() = true;
+        signal.1.notify_all();
+    })));
+    let (finished, wake) = &*done;
+    let guard = finished.lock().unwrap();
+    let _ = wake.wait_timeout_while(guard, Duration::from_secs(STATE_CHANGE_TIMEOUT_SECONDS), |done| !*done);
+}
+
+/// Registers UIApplication, UIResponder, NSAutoreleasePool, NSBlock classes, and UIApplicationMain.
+pub fn register(registry: &mut Registry) {
+    let responder = define_class("UIResponder", "NSObject", 8);
+    let application = define_class("UIApplication", "UIResponder", 8);
+    class_methods(application, &[("sharedApplication", shared_application as usize)]);
+    methods(
+        application,
+        &[("delegate", delegate as usize), ("setDelegate:", set_delegate as usize)],
+    );
+    let _ = responder;
+    registry.function("UIApplicationMain", ui_application_main as usize);
+
+    let pool = define_class("NSAutoreleasePool", "NSObject", 8);
+    methods(
+        pool,
+        &[
+            ("init", pool_init as usize),
+            ("drain", pool_drain as usize),
+            ("release", pool_drain as usize),
+        ],
+    );
+
+    let block = define_class("NSBlock", "NSObject", 8);
+    methods(
+        block,
+        &[
+            ("copy", block_copy_method as usize),
+            ("copyWithZone:", block_copy_method as usize),
+        ],
+    );
+    let stack = define_class("__NSStackBlock__", "NSBlock", 8);
+    let malloc = define_class("__NSMallocBlock__", "NSBlock", 8);
+    let global = define_class("__NSGlobalBlock__", "NSBlock", 8);
+    mach::MALLOC_BLOCK_CLASS.store(malloc, Ordering::Relaxed);
+    registry.data("_NSConcreteStackBlock", stack);
+    registry.data("_NSConcreteMallocBlock", malloc);
+    registry.data("_NSConcreteGlobalBlock", global);
+}
+
+extern "C" fn shared_application(_: Class, _: Sel) -> Id {
+    APPLICATION.load(Ordering::Relaxed)
+}
+
+extern "C" fn delegate(_this: Id, _: Sel) -> Id {
+    DELEGATE.load(Ordering::Relaxed)
+}
+
+extern "C" fn set_delegate(_this: Id, _: Sel, value: Id) {
+    DELEGATE.store(value, Ordering::Relaxed);
+}
+
+extern "C" fn pool_init(this: Id, _: Sel) -> Id {
+    counted::pool_object_open(this);
+    this
+}
+
+extern "C" fn pool_drain(this: Id, _: Sel) {
+    counted::pool_object_close(this);
+}
+
+extern "C" fn block_copy_method(this: Id, _: Sel) -> Id {
+    mach::block_copy(this as *mut _) as Id
+}
+
+fn class_for_name(name: Id, fallback: &str) -> Class {
+    let name = if name == 0 {
+        fallback.to_string()
+    } else {
+        string::get(name)
+    };
+    let class = runtime::class_named(&name);
+    if class == 0 {
+        crate::log!("STOP: UIApplicationMain was asked for class {name}, which does not exist");
+        report::finish(1);
+    }
+    class
+}
+
+fn monotonic_seconds() -> f64 {
+    let mut clock_time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock_time) };
+    clock_time.tv_sec as f64 + clock_time.tv_nsec as f64 / NANOSECONDS_PER_SECOND
+}
+
+/// UIApplicationMain(argc, argv, principal class name, delegate class name).
+extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, delegate_name: Id) -> i32 {
+    runloop::mark_main_thread();
+    texture_cache::start();
+    // Before anything is shown: the first screen's line must find its tap.
+    touch::schedule_test_taps();
+    report::stop_when_line_appears();
+    let app = make_app(class_for_name(principal, "UIApplication"));
+    APPLICATION.store(app, Ordering::Relaxed);
+    if delegate_name != 0 {
+        let delegate_class = class_for_name(delegate_name, "");
+        let delegate_object = runtime::send(runtime::send(delegate_class, "alloc", &[]), "init", &[]);
+        DELEGATE.store(delegate_object, Ordering::Relaxed);
+    }
+    // Older apps name their delegate in the main nib (owner: the app), not here.
+    nib::load_main_nib(app);
+    let delegate_object = DELEGATE.load(Ordering::Relaxed);
+    if delegate_object == 0 {
+        crate::log!("STOP: UIApplicationMain without a delegate (no delegate class, and no main nib gave one)");
+        report::finish(1);
+    }
+    let class_name = {
+        let runtime_state = lock();
+        runtime_state.class_name(runtime_state.class_of(delegate_object))
+    };
+    crate::log!("UIApplicationMain: app {app:#x}, delegate {class_name} {delegate_object:#x}");
+
+    // Apple's launch order: the main storyboard (window, root view
+    // controller) first, then willFinish..., didFinish..., and the window
+    // is shown after them unless the app showed one.
+    let storyboard_window = storyboard::load_main_interface(delegate_object);
+    finish_launching(app, delegate_object, &class_name, storyboard_window);
+    let seconds: f64 = std::env::var("IOS_RUN_SECONDS")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0.0);
+    report::reached_run_loop();
+    typing::schedule_test_typing();
+    if seconds > 0.0 {
+        crate::log!("run loop running for {seconds} s");
+        let end = monotonic_seconds() + seconds;
+        runloop::run_main_loop(Some(end));
+        crate::log!("run loop time is up ({} timer calls)", runloop::timers_fired());
+        // Test switch IOS_HOME_AT_END: leave as through the Home button first
+        // (games save then), so a later run can start from the saved game.
+        if std::env::var_os("IOS_HOME_AT_END").is_some() {
+            crate::log!("going to the background (IOS_HOME_AT_END)");
+            std::thread::spawn(|| change_state(true));
+            let start = monotonic_seconds();
+            // Until the game has answered (or 30 s on a slow PC run), and at
+            // least 10 s: games often save on their next update, not in the call.
+            for step in 1..=BACKGROUND_SETTLE_MAX_STEPS {
+                runloop::run_main_loop(Some(start + step as f64 * BACKGROUND_SETTLE_STEP_SECONDS));
+                if step >= BACKGROUND_SETTLE_MIN_STEPS && settled() {
+                    break;
+                }
+            }
+            crate::log!(
+                "in the background; the game {}",
+                if settled() {
+                    "has answered"
+                } else {
+                    "is still answering"
+                }
+            );
+        }
+        report::finish(0);
+    }
+    crate::log!("run loop running");
+    runloop::run_main_loop(None);
+    report::finish(0);
+}
+
+/// Creates the application object in the inactive state, matching iOS launch.
+///
+/// The app stays inactive while the main nib or storyboard loads until
+/// `finish_launching` marks it active.
+fn make_app(app_class: Class) -> Id {
+    STATE.store(STATE_INACTIVE, Ordering::SeqCst);
+    runtime::send(runtime::send(app_class, "alloc", &[]), "init", &[])
+}
+
+/// Sends delegate launch messages after the main nib or storyboard loads.
+///
+/// Delivers willFinish, didFinish (or legacy applicationDidFinishLaunching:),
+/// shows the window, then marks the app active before applicationDidBecomeActive:.
+fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_window: Id) {
+    STATE.store(STATE_INACTIVE, Ordering::SeqCst);
+    for name in [
+        "application:willFinishLaunchingWithOptions:",
+        "application:didFinishLaunchingWithOptions:",
+    ] {
+        if let Some(implementation) = runtime::imp_for(delegate_object, runtime::sel(name)) {
+            let place = describe_address(implementation);
+            // A 32-bit game's methods all start at the mirror trampoline.
+            let in_game = try_loaded()
+                .map(|loaded| implementation >= loaded.start && implementation < loaded.end)
+                .unwrap_or(false)
+                || bridge_hooks::is_trampoline(implementation);
+            crate::log!("calling -[{class_name} {name}] at {place}");
+            if name.starts_with("application:didFinish") {
+                report::reached_did_finish(in_game, &place);
+            }
+            let result = runtime::send(delegate_object, name, &[app, 0]);
+            crate::log!("-[{class_name} {name}] returned {}", result & 0xFF);
+        }
+    }
+    if runtime::imp_for(
+        delegate_object,
+        runtime::sel("application:didFinishLaunchingWithOptions:"),
+    )
+    .is_none()
+        && runtime::responds(delegate_object, "applicationDidFinishLaunching:")
+    {
+        let implementation = runtime::imp_for(delegate_object, runtime::sel("applicationDidFinishLaunching:")).unwrap();
+        let place = describe_address(implementation);
+        report::reached_did_finish(true, &place);
+        runtime::send(delegate_object, "applicationDidFinishLaunching:", &[app]);
+    }
+    storyboard::show_main_window(delegate_object, storyboard_window);
+    foundation::post("UIApplicationDidFinishLaunchingNotification", app, 0);
+    STATE.store(STATE_ACTIVE, Ordering::SeqCst);
+    if runtime::responds(delegate_object, "applicationDidBecomeActive:") {
+        crate::log!("calling -[{class_name} applicationDidBecomeActive:]");
+        runtime::send(delegate_object, "applicationDidBecomeActive:", &[app]);
+    }
+    foundation::post("UIApplicationDidBecomeActiveNotification", app, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The app's state each launch message saw.
+    static SEEN: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
+
+    fn note(message: &'static str) {
+        // What -[UIApplication applicationState] answers (fw/uikit.rs).
+        SEEN.lock().unwrap().push((message, STATE.load(Ordering::SeqCst)));
+    }
+
+    extern "C" fn will_finish(_this: Id, _: Sel, _app: Id, _options: Id) -> bool {
+        note("willFinish");
+        true
+    }
+
+    extern "C" fn did_finish(_this: Id, _: Sel, _app: Id, _options: Id) -> bool {
+        note("didFinish");
+        true
+    }
+
+    extern "C" fn did_become_active(_this: Id, _: Sel, _app: Id) {
+        note("didBecomeActive");
+    }
+
+    /// Verifies iOS launch state order: inactive through launch, then active.
+    #[test]
+    fn app_is_inactive_until_it_becomes_active() {
+        crate::loader::run::setup();
+        let delegate_class = define_class("AppTestLaunchDelegate", "NSObject", 8);
+        methods(
+            delegate_class,
+            &[
+                ("application:willFinishLaunchingWithOptions:", will_finish as usize),
+                ("application:didFinishLaunchingWithOptions:", did_finish as usize),
+                ("applicationDidBecomeActive:", did_become_active as usize),
+            ],
+        );
+        let delegate_object = runtime::send(runtime::send(delegate_class, "alloc", &[]), "init", &[]);
+        // The shared app object (+sharedApplication) is left alone: other
+        // tests running at the same time follow the responder chain to it.
+        // The state is read only by this test.
+        let app = make_app(runtime::class_named("UIApplication"));
+        assert_eq!(
+            STATE.load(Ordering::SeqCst),
+            STATE_INACTIVE,
+            "inactive while the main nib or storyboard loads"
+        );
+        finish_launching(app, delegate_object, "AppTestLaunchDelegate", 0);
+        assert_eq!(
+            *SEEN.lock().unwrap(),
+            [
+                ("willFinish", STATE_INACTIVE),
+                ("didFinish", STATE_INACTIVE),
+                ("didBecomeActive", STATE_ACTIVE),
+            ]
+        );
+        assert_eq!(STATE.load(Ordering::SeqCst), STATE_ACTIVE);
+    }
+}

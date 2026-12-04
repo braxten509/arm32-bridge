@@ -1,0 +1,452 @@
+//! Root Objective-C classes (`NSObject` and `NSProxy`), class helpers, and exception builders.
+//!
+//! Used by `crate::fw::register` at startup and by every Apple framework module to define classes,
+//! attach instance/class methods, observe key paths (KVO), and access keys/ivars (KVC). Uses
+//! `crate::apple_objects::runtime`, `crate::loader::symbols`, `super::counted`, and `crate::fw`.
+//!
+//! Submodules own Key-Value Observing (`observing`), Key-Value Coding (`coding`), and method type
+//! encodings plus direct instance-variable access (`fields`), re-exported here so callers use one
+//! shared `object` path.
+//!
+//! Main parts, in order: submodules and public re-exports, imports and constants, public class and
+//! exception entry points, shared submodule helpers, and private `NSObject`/`NSProxy` methods.
+
+mod coding;
+mod fields;
+mod observing;
+
+#[cfg(test)]
+mod object_tests;
+#[cfg(test)]
+mod observing_tests;
+
+pub use coding::register_collection_coding;
+pub use fields::{float_as_double, set_extra_fields, set_extra_method_types, type_codes, Field};
+pub use observing::{
+    did_change, is_observed_setter, kvo_active, kvo_notify, kvo_object_gone, kvo_registrations_naming,
+    observed_setter_key, will_change, SETTERS_ADDED,
+};
+
+use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::loader::symbols::Registry;
+
+/// Instance size (8-byte `isa` pointer only) for root classes `NSObject` and `NSProxy`.
+const ROOT_INSTANCE_SIZE: usize = 8;
+/// Default placeholder reference count reported by `-[NSObject retainCount]`.
+const DEFAULT_RETAIN_COUNT: usize = 1;
+
+/// Defines `NSObject` and registers its core, KVO, and KVC instance and class methods.
+pub fn define(_: &mut Registry) -> Class {
+    let object_class = lock().define_class("NSObject", 0, ROOT_INSTANCE_SIZE);
+    methods(
+        object_class,
+        &[
+            ("init", return_self as usize),
+            ("self", return_self as usize),
+            ("retain", retain as usize),
+            ("autorelease", autorelease as usize),
+            ("release", release as usize),
+            ("dealloc", dealloc as usize),
+            ("retainCount", retain_count as usize),
+            ("class", class_of_instance as usize),
+            ("superclass", superclass_of_instance as usize),
+            ("isKindOfClass:", is_kind_of as usize),
+            ("isMemberOfClass:", is_member_of as usize),
+            ("respondsToSelector:", responds_to as usize),
+            ("conformsToProtocol:", conforms_to as usize),
+            ("hash", hash as usize),
+            ("isEqual:", is_equal as usize),
+            ("description", description as usize),
+            ("debugDescription", description as usize),
+            ("copy", copy as usize),
+            ("setValuesForKeysWithDictionary:", set_values_for_keys as usize),
+            ("mutableCopy", mutable_copy as usize),
+            ("performSelector:", perform as usize),
+            ("performSelector:withObject:", perform_with as usize),
+            ("performSelector:withObject:withObject:", perform_with_with as usize),
+            ("zone", hash_zero as usize),
+            (
+                "addObserver:forKeyPath:options:context:",
+                observing::add_key_observer as usize,
+            ),
+            ("removeObserver:forKeyPath:", observing::remove_key_observer as usize),
+            (
+                "removeObserver:forKeyPath:context:",
+                observing::remove_key_observer_context as usize,
+            ),
+            ("willChangeValueForKey:", observing::will_change_value_for_key as usize),
+            ("didChangeValueForKey:", observing::did_change_value_for_key as usize),
+            ("valueForKey:", coding::value_for_key as usize),
+            ("setValue:forKey:", coding::set_value_for_key as usize),
+            ("valueForKeyPath:", coding::value_for_key_path as usize),
+            ("setValue:forKeyPath:", coding::set_value_for_key_path as usize),
+            (
+                "dictionaryWithValuesForKeys:",
+                coding::dictionary_with_values_for_keys as usize,
+            ),
+            ("valueForUndefinedKey:", coding::value_for_undefined_key as usize),
+            (
+                "setValue:forUndefinedKey:",
+                coding::set_value_for_undefined_key as usize,
+            ),
+            ("setNilValueForKey:", coding::set_nil_value_for_key as usize),
+            ("doesNotRecognizeSelector:", does_not_recognize as usize),
+            ("isProxy", answer_no as usize),
+            ("forwardingTargetForSelector:", no_forwarding_target as usize),
+            ("forwardInvocation:", forward_invocation as usize),
+        ],
+    );
+    class_methods(
+        object_class,
+        &[
+            ("alloc", alloc as usize),
+            ("allocWithZone:", alloc_with_zone as usize),
+            ("new", new as usize),
+            ("class", return_self as usize),
+            ("superclass", superclass_of_class as usize),
+            ("initialize", nothing as usize),
+            ("load", nothing as usize),
+            ("isSubclassOfClass:", is_subclass_of as usize),
+            ("instancesRespondToSelector:", instances_respond_to as usize),
+            ("conformsToProtocol:", class_conforms_to as usize),
+            ("description", class_description as usize),
+            ("copyWithZone:", return_self_with as usize),
+            ("resolveInstanceMethod:", resolve_nothing as usize),
+            ("resolveClassMethod:", resolve_nothing as usize),
+            (
+                "automaticallyNotifiesObserversForKey:",
+                observing::automatically_notifies as usize,
+            ),
+            (
+                "keyPathsForValuesAffectingValueForKey:",
+                observing::key_paths_affecting as usize,
+            ),
+            ("accessInstanceVariablesDirectly", class_answer_yes as usize),
+        ],
+    );
+    object_class
+}
+
+/// Defines `NSProxy`, the alternate root class that forwards everything outside `NSObject` bookkeeping.
+///
+/// Subclasses override `-methodSignatureForSelector:` and `-forwardInvocation:` to handle forwarded
+/// messages; the default implementations throw `NSInvalidArgumentException`.
+pub fn define_proxy() -> Class {
+    let proxy_class = lock().define_class("NSProxy", 0, ROOT_INSTANCE_SIZE);
+    methods(
+        proxy_class,
+        &[
+            ("retain", retain as usize),
+            ("autorelease", autorelease as usize),
+            ("release", release as usize),
+            ("dealloc", dealloc as usize),
+            ("finalize", nothing as usize),
+            ("retainCount", retain_count as usize),
+            ("zone", hash_zero as usize),
+            ("self", return_self as usize),
+            ("class", class_of_instance as usize),
+            ("superclass", superclass_of_instance as usize),
+            ("hash", hash as usize),
+            ("isEqual:", is_equal as usize),
+            ("description", description as usize),
+            ("debugDescription", description as usize),
+            ("isProxy", answer_yes as usize),
+            ("performSelector:", perform as usize),
+            ("performSelector:withObject:", perform_with as usize),
+            ("performSelector:withObject:withObject:", perform_with_with as usize),
+            ("doesNotRecognizeSelector:", does_not_recognize as usize),
+            ("methodSignatureForSelector:", proxy_method_signature as usize),
+            ("forwardInvocation:", proxy_forward_invocation as usize),
+        ],
+    );
+    class_methods(
+        proxy_class,
+        &[
+            ("alloc", alloc as usize),
+            ("allocWithZone:", alloc_with_zone as usize),
+            ("class", return_self as usize),
+            ("superclass", superclass_of_class as usize),
+            ("initialize", nothing as usize),
+            ("load", nothing as usize),
+            ("respondsToSelector:", responds_to as usize),
+            ("instancesRespondToSelector:", instances_respond_to as usize),
+            ("isSubclassOfClass:", is_subclass_of as usize),
+            ("conformsToProtocol:", class_conforms_to as usize),
+            ("description", class_description as usize),
+            ("resolveInstanceMethod:", resolve_nothing as usize),
+            ("resolveClassMethod:", resolve_nothing as usize),
+        ],
+    );
+    proxy_class
+}
+
+/// Defines a new Objective-C subclass of `parent` with the given `instance_size`.
+pub fn define_class(name: &str, parent: &str, instance_size: usize) -> Class {
+    let mut state = lock();
+    let parent_class = state
+        .by_name
+        .get(parent)
+        .copied()
+        .unwrap_or_else(|| panic!("parent class {parent} not defined yet"));
+    state.define_class(name, parent_class, instance_size)
+}
+
+/// Adds instance methods to one of our classes.
+pub fn methods(class: Class, list: &[(&str, usize)]) {
+    let mut state = lock();
+    for (name, implementation) in list {
+        let selector = state.sel(name);
+        state.add_method(class, selector, *implementation);
+    }
+}
+
+/// Adds class methods to one of our classes.
+pub fn class_methods(class: Class, list: &[(&str, usize)]) {
+    let mut state = lock();
+    let metaclass = state.classes[&class].partner;
+    for (name, implementation) in list {
+        let selector = state.sel(name);
+        state.add_method(metaclass, selector, *implementation);
+    }
+}
+
+/// Builds the `NSInvalidArgumentException` Apple's `NSProxy` raises for an unimplemented method.
+pub fn proxy_abstract_exception(selector: &str) -> Id {
+    let reason = format!("-[NSProxy {selector}] called!");
+    exception_named("NSInvalidArgumentException", &reason)
+}
+
+/// Builds the `NSInvalidArgumentException` Apple raises when `selector` is unrecognized on `this`.
+pub fn unrecognized_selector_exception(this: Id, selector: &str) -> Id {
+    let (class_name, is_meta) = {
+        let state = lock();
+        let class = state.class_of(this);
+        (
+            state.class_name(class),
+            state.classes.get(&class).is_some_and(|record| record.meta),
+        )
+    };
+    let reason = format!(
+        "{}[{class_name} {selector}]: unrecognized selector sent to {} {this:#x}",
+        if is_meta { "+" } else { "-" },
+        if is_meta { "class" } else { "instance" }
+    );
+    exception_named("NSInvalidArgumentException", &reason)
+}
+
+pub(super) fn capitalized(key: &str) -> String {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+pub(super) fn exception_named(name: &str, reason: &str) -> Id {
+    runtime::send(
+        runtime::class_named("NSException"),
+        "exceptionWithName:reason:userInfo:",
+        &[crate::fw::string::make(name), crate::fw::string::make(reason), 0],
+    )
+}
+
+pub(super) extern "C" fn is_kind_of(this: Id, _: Sel, class: Class) -> bool {
+    let state = lock();
+    state.is_subclass(state.class_of(this), class)
+}
+
+/// Like Apple's `_objc_rootAlloc`: a class with its own `+allocWithZone:` is asked through it.
+extern "C" fn alloc(class: Class, _: Sel) -> Id {
+    match runtime::imp_for(class, runtime::sel("allocWithZone:")) {
+        Some(implementation) if implementation as usize != alloc_with_zone as usize => {
+            runtime::send(class, "allocWithZone:", &[0])
+        }
+        _ => runtime::alloc_instance(class),
+    }
+}
+
+extern "C" fn alloc_with_zone(class: Class, _: Sel, _zone: usize) -> Id {
+    runtime::alloc_instance(class)
+}
+
+extern "C" fn new(class: Class, _: Sel) -> Id {
+    let object = runtime::send(class, "alloc", &[]);
+    runtime::send(object, "init", &[])
+}
+
+extern "C" fn return_self(this: Id, _: Sel) -> Id {
+    this
+}
+
+extern "C" fn return_self_with(this: Id, _: Sel, _zone: usize) -> Id {
+    this
+}
+
+extern "C" fn nothing(_this: Id, _: Sel) {}
+
+// Reference counting: host objects stay allocated, while 32-bit game objects are counted (`counted.rs`).
+extern "C" fn retain(this: Id, _: Sel) -> Id {
+    super::counted::game_retain(this);
+    this
+}
+
+extern "C" fn release(this: Id, _: Sel) {
+    super::counted::game_release(this);
+}
+
+extern "C" fn autorelease(this: Id, _: Sel) -> Id {
+    super::counted::game_autorelease(this);
+    this
+}
+
+extern "C" fn dealloc(this: Id, _: Sel) {
+    let _ = this;
+}
+
+extern "C" fn retain_count(_this: Id, _: Sel) -> usize {
+    DEFAULT_RETAIN_COUNT
+}
+
+extern "C" fn class_of_instance(this: Id, _: Sel) -> Class {
+    lock().class_of(this)
+}
+
+extern "C" fn superclass_of_instance(this: Id, _: Sel) -> Class {
+    let state = lock();
+    let class = state.class_of(this);
+    state.classes.get(&class).map(|record| record.superclass).unwrap_or(0)
+}
+
+extern "C" fn superclass_of_class(this: Class, _: Sel) -> Class {
+    lock().classes.get(&this).map(|record| record.superclass).unwrap_or(0)
+}
+
+extern "C" fn is_member_of(this: Id, _: Sel, class: Class) -> bool {
+    lock().class_of(this) == class
+}
+
+extern "C" fn is_subclass_of(this: Class, _: Sel, class: Class) -> bool {
+    lock().is_subclass(this, class)
+}
+
+extern "C" fn responds_to(this: Id, _: Sel, selector: Sel) -> bool {
+    let class = lock().class_of(this);
+    lock().lookup(class, selector).is_some()
+}
+
+extern "C" fn instances_respond_to(this: Class, _: Sel, selector: Sel) -> bool {
+    lock().lookup(this, selector).is_some()
+}
+
+extern "C" fn conforms_to(this: Id, _: Sel, protocol: usize) -> bool {
+    let class = lock().class_of(this);
+    let target_class = if lock().classes.get(&class).map(|record| record.meta).unwrap_or(false) {
+        this
+    } else {
+        class
+    };
+    runtime::conforms(target_class, protocol)
+}
+
+extern "C" fn class_conforms_to(this: Class, _: Sel, protocol: usize) -> bool {
+    runtime::conforms(this, protocol)
+}
+
+extern "C" fn hash(this: Id, _: Sel) -> usize {
+    this
+}
+
+extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
+    this == other
+}
+
+extern "C" fn description(this: Id, _: Sel) -> Id {
+    let name = {
+        let state = lock();
+        let class = state.class_of(this);
+        state.class_name(class)
+    };
+    crate::fw::string::make(&format!("<{name}: {this:#x}>"))
+}
+
+extern "C" fn class_description(this: Class, _: Sel) -> Id {
+    let name = lock().class_name(this);
+    crate::fw::string::make(&name)
+}
+
+/// Sends `setValue:forKey:` for each entry; `NSNull` stands for nil, as on Apple.
+extern "C" fn set_values_for_keys(this: Id, _: Sel, values: Id) {
+    let null = runtime::send(runtime::class_named("NSNull"), "null", &[]);
+    for (key, value) in crate::fw::collections::dictionary_pairs(values) {
+        let value = if value == null { 0 } else { value };
+        runtime::send(this, "setValue:forKey:", &[value, key]);
+    }
+}
+
+extern "C" fn copy(this: Id, _: Sel) -> Id {
+    runtime::send(this, "copyWithZone:", &[0])
+}
+
+extern "C" fn mutable_copy(this: Id, _: Sel) -> Id {
+    runtime::send(this, "mutableCopyWithZone:", &[0])
+}
+
+extern "C" fn perform(this: Id, _: Sel, selector: Sel) -> Id {
+    // Goes through `runtime::send` so observed setters announce changes.
+    let name = lock().sel_name(selector);
+    runtime::send(this, &name, &[])
+}
+
+extern "C" fn perform_with(this: Id, _: Sel, selector: Sel, object: Id) -> Id {
+    let name = lock().sel_name(selector);
+    runtime::send(this, &name, &[object])
+}
+
+extern "C" fn perform_with_with(this: Id, _: Sel, selector: Sel, first_object: Id, second_object: Id) -> Id {
+    let name = lock().sel_name(selector);
+    runtime::send(this, &name, &[first_object, second_object])
+}
+
+extern "C" fn hash_zero(_this: Id, _: Sel) -> usize {
+    0
+}
+
+extern "C" fn answer_no(_this: Id, _: Sel) -> bool {
+    false
+}
+
+extern "C" fn answer_yes(_this: Id, _: Sel) -> bool {
+    true
+}
+
+extern "C" fn class_answer_yes(_class: Class, _: Sel) -> bool {
+    true
+}
+
+extern "C" fn resolve_nothing(_class: Class, _: Sel, _selector: Sel) -> bool {
+    false
+}
+
+extern "C" fn no_forwarding_target(_this: Id, _: Sel, _selector: Sel) -> Id {
+    0
+}
+
+/// `NSObject`'s `-forwardInvocation:` gives up by sending `-doesNotRecognizeSelector:`.
+extern "C" fn forward_invocation(this: Id, _: Sel, invocation: Id) {
+    let selector = runtime::send(invocation, "selector", &[]);
+    runtime::send(this, "doesNotRecognizeSelector:", &[selector]);
+}
+
+/// `-doesNotRecognizeSelector:` raises `NSInvalidArgumentException`, as on Apple.
+extern "C" fn does_not_recognize(this: Id, _: Sel, selector: Sel) {
+    let name = lock().sel_name(selector);
+    crate::fw::exception::raise(unrecognized_selector_exception(this, &name));
+}
+
+extern "C" fn proxy_method_signature(_this: Id, _: Sel, _selector: Sel) -> Id {
+    crate::fw::exception::throw(proxy_abstract_exception("methodSignatureForSelector:"))
+}
+
+extern "C" fn proxy_forward_invocation(_this: Id, _: Sel, _invocation: Id) {
+    crate::fw::exception::throw(proxy_abstract_exception("forwardInvocation:"))
+}

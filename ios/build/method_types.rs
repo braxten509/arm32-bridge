@@ -12,11 +12,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::source_scan::{self, Registration, Signature};
 
-const SOURCE_FOLDERS: &[&str] = &["src/fw", "src/apple_objects"];
+const SOURCE_FOLDERS: &[&str] = &["src/apple", "src/apple_objects", "src/fw"];
 
 /// Words that name a count, index or option (`NSInteger`/`NSUInteger`).
 const INTEGER_WORDS: &[&str] = &[
@@ -70,25 +70,26 @@ pub fn generate() {
     let mut entries: Vec<(String, bool, String, String)> = Vec::new();
     let mut files = Vec::new();
     for folder in SOURCE_FOLDERS {
-        println!("cargo:rerun-if-changed={folder}");
-        let mut list: Vec<_> = std::fs::read_dir(folder)
-            .unwrap()
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .collect();
-        list.sort();
-        files.extend(
-            list.into_iter()
-                .filter(|path| path.extension().is_some_and(|extension| extension == "rs")),
-        );
+        collect_rust_files(Path::new(folder), &mut files);
     }
-    let sources: Vec<(String, String)> = files
+    files.sort();
+    let stripped: Vec<(String, String)> = files
         .iter()
         .map(|path| {
             (
                 path.file_name().unwrap().to_string_lossy().into_owned(),
-                source_scan::prepare_source(&std::fs::read_to_string(path).unwrap()),
+                source_scan::strip_comments(&std::fs::read_to_string(path).unwrap()),
             )
         })
+        .collect();
+    let shared_macros: source_scan::MacroList = stripped
+        .iter()
+        .filter(|(file_name, _)| file_name == "properties.rs")
+        .flat_map(|(_, text)| source_scan::collect_macros(text))
+        .collect();
+    let sources: Vec<(String, String)> = stripped
+        .into_iter()
+        .map(|(file_name, text)| (file_name, source_scan::expand_with_macros(&text, &shared_macros)))
         .collect();
     // Every extern "C" fn by name, per file and over all files (when unique).
     let mut all_signatures: HashMap<String, Vec<Signature>> = HashMap::new();
@@ -288,4 +289,24 @@ fn has_word(list: &[String], wanted: &[&str]) -> bool {
 
 fn last_segment(rust_type: &str) -> &str {
     rust_type.rsplit("::").next().unwrap()
+}
+
+/// Recursively collects `.rs` files under `folder`, emitting Cargo rerun hints for every folder.
+fn collect_rust_files(folder: &Path, files: &mut Vec<PathBuf>) {
+    if !folder.exists() {
+        return;
+    }
+    println!("cargo:rerun-if-changed={}", folder.display());
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(folder)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_rust_files(&path, files);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
 }
