@@ -1,0 +1,6 @@
+#!/bin/sh
+# The git hook run before every commit: it runs the structure check (tools/structure/check_structure.py),
+# which refuses the commit when a file breaks STRUCTURE.md. Turned on once per checkout with:
+# git config core.hooksPath tools/githooks
+# To change the structure, change STRUCTURE.md first; never skip this hook with --no-verify.
+exec python3 "$(git rev-parse --show-toplevel)/tools/structure/check_structure.py" --hook

@@ -13,3 +13,6 @@
 /.crush
 # qemu crash dumps from PC test runs.
 *.core
+# Python bytecode caches.
+__pycache__/
+*.pyc
