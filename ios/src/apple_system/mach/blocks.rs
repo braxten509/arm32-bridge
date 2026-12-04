@@ -1,0 +1,189 @@
+//! Apple Blocks runtime (`_Block_copy`, `_Block_release`, and captured-object helpers).
+//!
+//! Used by `super::{dispatch, queues, test_blocks}`, `crate::apple_system::{groups, timers}`,
+//! `crate::apple_objects`, `crate::fw/`, and `crate::guest32/`. Uses `crate::fw::counted` for
+//! retaining and releasing captured Objective-C objects and `crate::loader::symbols` for registration.
+//!
+//! Main parts, in order: block flag constants, `BlockHeader` and `MALLOC_BLOCK_CLASS`, public
+//! block copy/release/invoke functions, `register`, and private reference-count and byref helpers.
+
+use crate::loader::symbols::Registry;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+pub(super) const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
+pub(super) const BLOCK_IS_GLOBAL: i32 = 1 << 28;
+
+const BLOCK_REFCOUNT_MASK: i32 = 0xfffe;
+const BLOCK_REFCOUNT_STEP: i32 = 2;
+const BLOCK_BYREF_INITIAL_REFCOUNT: i32 = 4;
+const BLOCK_LOW_FLAGS_MASK: i32 = 0xffff;
+const BLOCK_NEEDS_FREE: i32 = 1 << 24;
+const BLOCK_FIELD_MASK: i32 = 0xff;
+const BLOCK_FIELD_IS_OBJECT: i32 = 3;
+const BLOCK_FIELD_IS_BLOCK: i32 = 7;
+const BLOCK_FIELD_IS_BYREF: i32 = 8;
+const BLOCK_FIELD_IS_WEAK_BYREF: i32 = 24;
+const BYREF_MIN_SIZE: usize = 24;
+
+pub static MALLOC_BLOCK_CLASS: AtomicUsize = AtomicUsize::new(0);
+
+#[repr(C)]
+pub struct BlockHeader {
+    pub isa: usize,
+    pub flags: i32,
+    pub reserved: i32,
+    pub invoke: usize,
+    pub descriptor: *const [usize; 4],
+}
+
+#[repr(C)]
+struct Byref {
+    isa: usize,
+    forwarding: *mut Byref,
+    flags: i32,
+    size: i32,
+    keep: usize,
+    destroy: usize,
+    layout: usize,
+}
+
+/// Registers the four Apple block runtime entry points.
+pub(super) fn register(registry: &mut Registry) {
+    registry.function("_Block_copy", block_copy as usize);
+    registry.function("_Block_release", block_release as usize);
+    registry.function("_Block_object_assign", block_object_assign as usize);
+    registry.function("_Block_object_dispose", block_object_dispose as usize);
+}
+
+/// `_Block_copy`: copies a stack block to the heap, retains a heap block, and leaves global blocks alone.
+pub extern "C" fn block_copy(block: *mut BlockHeader) -> *mut BlockHeader {
+    if block.is_null() {
+        return block;
+    }
+    unsafe {
+        let flags = (*block).flags;
+        if flags & BLOCK_IS_GLOBAL != 0 {
+            return block;
+        }
+        if flags & BLOCK_NEEDS_FREE != 0 {
+            count_retain(std::ptr::addr_of_mut!((*block).flags));
+            return block;
+        }
+        let descriptor = &*(*block).descriptor;
+        let size = descriptor[1];
+        let copy = libc::malloc(size) as *mut BlockHeader;
+        std::ptr::copy_nonoverlapping(block as *const u8, copy as *mut u8, size);
+        (*copy).isa = MALLOC_BLOCK_CLASS.load(Ordering::Relaxed);
+        (*copy).flags = (flags & !BLOCK_LOW_FLAGS_MASK) | BLOCK_NEEDS_FREE | BLOCK_REFCOUNT_STEP;
+        if flags & BLOCK_HAS_COPY_DISPOSE != 0 {
+            let helper: extern "C" fn(*mut BlockHeader, *mut BlockHeader) = std::mem::transmute(descriptor[2]);
+            helper(copy, block);
+        }
+        copy
+    }
+}
+
+/// `_Block_release`: disposes and frees a heap block when its last reference drops.
+pub extern "C" fn block_release(block: *mut BlockHeader) {
+    if block.is_null() {
+        return;
+    }
+    unsafe {
+        let flags = (*block).flags;
+        if flags & BLOCK_NEEDS_FREE == 0 || !count_release(std::ptr::addr_of_mut!((*block).flags)) {
+            return;
+        }
+        if flags & BLOCK_HAS_COPY_DISPOSE != 0 {
+            let dispose: extern "C" fn(*mut BlockHeader) = std::mem::transmute((*(*block).descriptor)[3]);
+            dispose(block);
+        }
+        libc::free(block as *mut libc::c_void);
+    }
+}
+
+/// Invokes a zero-argument Apple block by calling its `invoke` function pointer.
+pub unsafe fn call_block(block: usize) {
+    let header = block as *const BlockHeader;
+    let invoke: extern "C" fn(usize) = std::mem::transmute((*header).invoke);
+    invoke(block);
+}
+
+/// The flags word of a heap block or `__block` variable as an atomic, since counts change across threads.
+unsafe fn flags_word<'a>(flags: *mut i32) -> &'a AtomicI32 {
+    &*(flags as *const AtomicI32)
+}
+
+/// Adds one reference (libclosure's latching increment); a saturated count stays saturated.
+unsafe fn count_retain(flags: *mut i32) {
+    let _ = flags_word(flags).fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        (current & BLOCK_REFCOUNT_MASK != BLOCK_REFCOUNT_MASK).then_some(current + BLOCK_REFCOUNT_STEP)
+    });
+}
+
+/// Removes one reference and reports whether it was the last; saturated and zero counts stay.
+unsafe fn count_release(flags: *mut i32) -> bool {
+    let before = flags_word(flags).fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        let count = current & BLOCK_REFCOUNT_MASK;
+        (count != BLOCK_REFCOUNT_MASK && count != 0).then_some(current - BLOCK_REFCOUNT_STEP)
+    });
+    before.is_ok_and(|current| current & BLOCK_REFCOUNT_MASK == BLOCK_REFCOUNT_STEP)
+}
+
+unsafe fn byref_copy(source: *mut Byref) -> *mut Byref {
+    let source = (*source).forwarding;
+    if (*source).flags & BLOCK_NEEDS_FREE != 0 {
+        count_retain(std::ptr::addr_of_mut!((*source).flags));
+        return source;
+    }
+    let size = ((*source).size as usize).max(BYREF_MIN_SIZE);
+    let copy = libc::malloc(size) as *mut Byref;
+    std::ptr::copy_nonoverlapping(source as *const u8, copy as *mut u8, size);
+    (*copy).isa = 0;
+    (*copy).flags = (*source).flags | BLOCK_NEEDS_FREE | BLOCK_BYREF_INITIAL_REFCOUNT;
+    (*copy).forwarding = copy;
+    (*source).forwarding = copy;
+    if (*source).flags & BLOCK_HAS_COPY_DISPOSE != 0 {
+        let keep: extern "C" fn(*mut Byref, *mut Byref) = std::mem::transmute((*source).keep);
+        keep(copy, source);
+    }
+    copy
+}
+
+/// Runs a `__block` variable's destroy helper and frees it on its last reference.
+unsafe fn byref_release(byref: *mut Byref) {
+    let byref = (*byref).forwarding;
+    let flags = (*byref).flags;
+    if flags & BLOCK_NEEDS_FREE == 0 || !count_release(std::ptr::addr_of_mut!((*byref).flags)) {
+        return;
+    }
+    if flags & BLOCK_HAS_COPY_DISPOSE != 0 {
+        let destroy: extern "C" fn(*mut Byref) = std::mem::transmute((*byref).destroy);
+        destroy(byref);
+    }
+    libc::free(byref as *mut libc::c_void);
+}
+
+extern "C" fn block_object_assign(destination: *mut usize, object: usize, flags: i32) {
+    unsafe {
+        match flags & BLOCK_FIELD_MASK {
+            BLOCK_FIELD_IS_BLOCK => *destination = block_copy(object as *mut BlockHeader) as usize,
+            BLOCK_FIELD_IS_BYREF | BLOCK_FIELD_IS_WEAK_BYREF => {
+                *destination = byref_copy(object as *mut Byref) as usize
+            }
+            // A captured object: copying the block retains it (counted objects only).
+            BLOCK_FIELD_IS_OBJECT => *destination = crate::fw::counted::retain(object),
+            // Also BLOCK_BYREF_CALLER (0x80: 131, 135): a __block variable's own value, assigned as it is.
+            _ => *destination = object,
+        }
+    }
+}
+
+extern "C" fn block_object_dispose(object: usize, flags: i32) {
+    match flags & BLOCK_FIELD_MASK {
+        BLOCK_FIELD_IS_OBJECT => crate::fw::counted::release(object),
+        BLOCK_FIELD_IS_BLOCK => block_release(object as *mut BlockHeader),
+        BLOCK_FIELD_IS_BYREF | BLOCK_FIELD_IS_WEAK_BYREF => unsafe { byref_release(object as *mut Byref) },
+        // BLOCK_BYREF_CALLER: a __block variable's own value, never held.
+        _ => {}
+    }
+}

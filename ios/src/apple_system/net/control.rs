@@ -1,0 +1,135 @@
+//! Apple descriptor control and readiness waiting (`ioctl`, `pipe`, `select`, `poll`).
+//!
+//! Used by `super::register` and `crate::guest32::net`. Uses `super::addresses::set_errno`,
+//! `crate::apple_system::libc::variadic!` for the variadic `ioctl` trampoline,
+//! `crate::apple_system::threads::blocking` for cancellable waits, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: `ioctl` and poll bit constants, variadic `ioctl` trampoline, `register`,
+//! crate-internal `ios_select` and `ios_poll`, and private conversion helpers.
+
+use super::addresses::set_errno;
+use crate::apple_system::threads::blocking;
+use crate::loader::symbols::Registry;
+use std::time::{Duration, Instant};
+
+const APPLE_FIONBIO: u64 = 0x8004_667E;
+const APPLE_FIONREAD: u64 = 0x4004_667F;
+const APPLE_FIOASYNC: u64 = 0x8004_667D;
+const HOST_FIOASYNC: u64 = 0x5452;
+const APPLE_FIOCLEX: u64 = 0x2000_6601;
+const APPLE_FIONCLEX: u64 = 0x2000_6602;
+const APPLE_FD_SETSIZE: i32 = 1024;
+const APPLE_POLL_WRNORM: i16 = 0x4;
+
+/// Poll event bits that differ between Apple and Linux: Apple `POLLWRNORM` is `POLLOUT` (4), `POLLWRBAND` is `0x100`.
+const APPLE_POLL_EVENTS: [(i16, i16); 9] = [
+    (0x1, libc::POLLIN),
+    (0x2, libc::POLLPRI),
+    (0x4, libc::POLLOUT),
+    (0x8, libc::POLLERR),
+    (0x10, libc::POLLHUP),
+    (0x20, libc::POLLNVAL),
+    (0x40, libc::POLLRDNORM),
+    (0x80, libc::POLLRDBAND),
+    (0x100, libc::POLLWRBAND),
+];
+
+crate::apple_system::libc::variadic!(ios_ioctl, 2, ios_ioctl_handler);
+
+/// Registers `ioctl`, `pipe`, `select`, and `poll`.
+pub(super) fn register(registry: &mut Registry) {
+    registry.function("ioctl", ios_ioctl as usize);
+    registry.function("pipe", libc::pipe as usize);
+    registry.function("select", ios_select as usize);
+    registry.function("poll", ios_poll as usize);
+}
+
+/// Waits for descriptor readiness; Apple's `fd_set` bit layout matches the host's.
+pub(crate) extern "C" fn ios_select(
+    count: i32,
+    read: *mut libc::fd_set,
+    write: *mut libc::fd_set,
+    error: *mut libc::fd_set,
+    timeout: *const u8,
+) -> i32 {
+    // Darwin's fd_set holds 1024 descriptors; a count outside that returns EINVAL before touching sets.
+    if count < 0 || count > APPLE_FD_SETSIZE {
+        set_errno(libc::EINVAL);
+        return -1;
+    }
+    let mut time = unsafe { host_time(timeout) };
+    let time_pointer = time.as_mut().map_or(std::ptr::null_mut(), |value| value as *mut _);
+    blocking(|| unsafe { libc::select(count, read, write, error, time_pointer) })
+}
+
+pub(crate) extern "C" fn ios_poll(descriptors: *mut libc::pollfd, count: u32, timeout: i32) -> i32 {
+    let entries = if descriptors.is_null() {
+        &mut [][..]
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(descriptors, count as usize) }
+    };
+    let mut host: Vec<libc::pollfd> = entries
+        .iter()
+        .map(|entry| libc::pollfd {
+            fd: entry.fd,
+            events: host_poll_events(entry.events),
+            revents: 0,
+        })
+        .collect();
+    // A retry after our cancellation wake waits only for what remains of the timeout.
+    let deadline = (timeout > 0).then(|| Instant::now() + Duration::from_millis(timeout as u64));
+    let result = blocking(|| {
+        let remaining = deadline.map_or(timeout, |limit| {
+            limit.saturating_duration_since(Instant::now()).as_millis() as i32
+        });
+        unsafe { libc::poll(host.as_mut_ptr(), host.len() as _, remaining) }
+    });
+    for (entry, done) in entries.iter_mut().zip(&host) {
+        entry.revents = apple_poll_events(done.revents);
+    }
+    result
+}
+
+#[no_mangle]
+unsafe extern "C" fn ios_ioctl_handler(descriptor: i32, request: u64, variadic_arguments: *const u64) -> i32 {
+    let argument = *variadic_arguments as usize;
+    let host = match request {
+        APPLE_FIONBIO => libc::FIONBIO as u64,
+        APPLE_FIONREAD => libc::FIONREAD as u64,
+        APPLE_FIOASYNC => HOST_FIOASYNC,
+        APPLE_FIOCLEX => libc::FIOCLEX as u64,
+        APPLE_FIONCLEX => libc::FIONCLEX as u64,
+        _ => {
+            crate::log!("ioctl request {request:#x}: not translated, refusing");
+            set_errno(libc::ENOTTY);
+            return -1;
+        }
+    };
+    libc::ioctl(descriptor, host as _, argument)
+}
+
+/// Converts Apple's `timeval` (32-bit microseconds) into the host's `libc::timeval`.
+unsafe fn host_time(apple: *const u8) -> Option<libc::timeval> {
+    (!apple.is_null()).then(|| libc::timeval {
+        tv_sec: (apple as *const i64).read_unaligned(),
+        tv_usec: (apple.add(8) as *const i32).read_unaligned() as _,
+    })
+}
+
+fn host_poll_events(apple: i16) -> i16 {
+    APPLE_POLL_EVENTS
+        .iter()
+        .filter(|(apple_bit, _)| apple & apple_bit != 0)
+        .fold(0, |events, (_, host_bit)| events | host_bit)
+}
+
+fn apple_poll_events(host: i16) -> i16 {
+    let mut apple = APPLE_POLL_EVENTS
+        .iter()
+        .filter(|(_, host_bit)| host & host_bit != 0)
+        .fold(0, |events, (apple_bit, _)| events | apple_bit);
+    if host & libc::POLLWRNORM != 0 {
+        apple |= APPLE_POLL_WRNORM;
+    }
+    apple
+}

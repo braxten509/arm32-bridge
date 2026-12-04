@@ -1,0 +1,295 @@
+//! Apple thread creation, attributes, cancellable `pthread_join`, and Mach thread numbers.
+//!
+//! Used by `super::{mod, threads_tests}`, `crate::loader::run`, and `crate::fw::runloop`. Uses
+//! `super::cancellation` for cancellable joins and thread-end cleanup, `crate::apple_system::host`
+//! for scheduling parameter helpers, and `crate::loader::symbols` for registration.
+//!
+//! Main parts, in order: host C imports, Apple thread constants, join and thread-start state
+//! types, `register`, public `note_this_thread`, super-visible wrappers, and private helpers.
+
+use super::cancellation::{blocking, forget_cancel, register_thread_end};
+use crate::apple_system::host;
+use crate::loader::symbols::Registry;
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+extern "C" {
+    fn pthread_attr_setschedpolicy(attr: *mut libc::pthread_attr_t, policy: i32) -> i32;
+    fn pthread_atfork(prepare: usize, parent: usize, child: usize) -> i32;
+    fn pthread_getattr_np(thread: libc::pthread_t, attr: *mut libc::pthread_attr_t) -> i32;
+}
+
+const APPLE_PTHREAD_CREATE_DETACHED: i32 = 2;
+const APPLE_PAGE_SIZE: usize = 16384;
+const HOST_MIN_STACK_SIZE: usize = 128 * 1024;
+const APPLE_SCHED_OTHER: i32 = 1;
+const APPLE_SCHED_RR: i32 = 2;
+const APPLE_SCHED_FIFO: i32 = 4;
+const HOST_SCHED_OTHER: i32 = 0;
+const HOST_THREAD_NAME_MAX_BYTES: usize = 15;
+const FUTEX_WAIT_PRIVATE: i32 = 128;
+const FUTEX_WAKE_PRIVATE: i32 = 129;
+const FALLBACK_THREAD_ID_TAG: u32 = 0x4000_0000;
+
+/// Shared state for a helper-driven `pthread_join` so callers can cancel while waiting.
+#[derive(Default)]
+struct JoinState {
+    /// Set to `1` once the helper thread's host `pthread_join` returns.
+    done: AtomicU32,
+    result: AtomicI32,
+    value: AtomicUsize,
+}
+
+/// Startup envelope passed to `thread_entry` so the child registers its thread ID before running.
+struct ThreadStart {
+    entry: usize,
+    argument: usize,
+    noted: Arc<(Mutex<bool>, Condvar)>,
+}
+
+static JOINS: Mutex<Option<HashMap<usize, Arc<JoinState>>>> = Mutex::new(None);
+
+/// Maps each thread's `pthread_t` to its Mach thread port number (its Linux thread ID).
+///
+/// Games compare these numbers to tell threads apart, so another thread's number must never
+/// collide with the calling thread's own ID.
+static THREAD_IDS: Mutex<Option<HashMap<usize, u32>>> = Mutex::new(None);
+
+/// Records the calling thread's Linux thread ID under its `pthread_t` and returns that ID.
+pub fn note_this_thread() -> u32 {
+    let thread_id = unsafe { libc::gettid() as u32 };
+    let current = unsafe { libc::pthread_self() } as usize;
+    THREAD_IDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(current, thread_id);
+    thread_id
+}
+
+/// Registers pthread creation, join, attribute, thread-local key, and scheduling symbols.
+pub(super) fn register(registry: &mut Registry) {
+    macro_rules! passthrough {
+        ($($name:ident),* $(,)?) => { $( registry.function(stringify!($name), libc::$name as usize); )* };
+    }
+    passthrough!(
+        pthread_attr_init,
+        pthread_attr_destroy,
+        pthread_attr_getstacksize,
+        pthread_detach,
+        pthread_self,
+        pthread_equal,
+        pthread_key_create,
+        pthread_key_delete,
+        pthread_getspecific,
+        pthread_setspecific,
+        pthread_kill,
+        pthread_exit,
+        pthread_setschedparam,
+        pthread_getschedparam,
+        sched_get_priority_max,
+        sched_get_priority_min,
+    );
+    registry.function("pthread_join", ios_pthread_join as usize);
+    registry.function("pthread_attr_setschedpolicy", attributes_set_schedule_policy as usize);
+    registry.function("pthread_attr_setstacksize", attributes_set_stack_size as usize);
+    registry.function("pthread_atfork", pthread_atfork as usize);
+    registry.function("pthread_setname_np", set_thread_name as usize);
+    registry.function("pthread_get_stackaddr_np", get_stack_address as usize);
+    registry.function("pthread_attr_setschedparam", host::pthread_attr_setschedparam as usize);
+    registry.function("pthread_attr_getschedparam", host::pthread_attr_getschedparam as usize);
+    registry.function("pthread_create", ios_pthread_create as usize);
+    registry.function("pthread_attr_setdetachstate", attributes_set_detach_state as usize);
+    registry.function("pthread_mach_thread_np", pthread_mach_thread_number as usize);
+}
+
+/// Translates Apple scheduling policies (`SCHED_OTHER` 1, `SCHED_RR` 2, `SCHED_FIFO` 4).
+pub(super) extern "C" fn attributes_set_schedule_policy(
+    attributes: *mut libc::pthread_attr_t,
+    apple_policy: i32,
+) -> i32 {
+    let policy = match apple_policy {
+        APPLE_SCHED_OTHER => HOST_SCHED_OTHER,
+        APPLE_SCHED_RR => libc::SCHED_RR,
+        APPLE_SCHED_FIFO => libc::SCHED_FIFO,
+        _ => return libc::EINVAL,
+    };
+    unsafe { pthread_attr_setschedpolicy(attributes, policy) }
+}
+
+/// Joins `thread` through a helper thread and futex so the wait stays cancellable.
+///
+/// If the caller is cancelled before `thread` exits, the helper finishes joining and preserves
+/// the exit value for any later join on the same handle.
+pub(super) extern "C" fn ios_pthread_join(thread: libc::pthread_t, value: *mut *mut libc::c_void) -> i32 {
+    if unsafe { libc::pthread_equal(thread, libc::pthread_self()) } != 0 {
+        return libc::EDEADLK;
+    }
+    let (join, start_helper) = {
+        let mut joins = JOINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let joins = joins.get_or_insert_with(Default::default);
+        match joins.get(&(thread as usize)) {
+            Some(join) => (join.clone(), false),
+            None => {
+                let join = Arc::new(JoinState::default());
+                joins.insert(thread as usize, join.clone());
+                (join, true)
+            }
+        }
+    };
+    if start_helper {
+        let helper = join.clone();
+        std::thread::spawn(move || {
+            let mut output: *mut libc::c_void = std::ptr::null_mut();
+            let result = unsafe { libc::pthread_join(thread, &mut output) };
+            helper.value.store(output as usize, Ordering::SeqCst);
+            helper.result.store(result, Ordering::SeqCst);
+            helper.done.store(1, Ordering::SeqCst);
+            unsafe { libc::syscall(libc::SYS_futex, helper.done.as_ptr(), FUTEX_WAKE_PRIVATE, i32::MAX) };
+        });
+    }
+    while join.done.load(Ordering::SeqCst) == 0 {
+        blocking(|| unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                join.done.as_ptr(),
+                FUTEX_WAIT_PRIVATE,
+                0,
+                std::ptr::null::<libc::timespec>(),
+            )
+        });
+    }
+    JOINS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .map(|table| table.remove(&(thread as usize)));
+    if !value.is_null() {
+        unsafe { *value = join.value.load(Ordering::SeqCst) as *mut libc::c_void };
+    }
+    join.result.load(Ordering::SeqCst)
+}
+
+pub(super) extern "C" fn pthread_mach_thread_number(thread: libc::pthread_t) -> u32 {
+    if unsafe { libc::pthread_equal(thread, libc::pthread_self()) } != 0 {
+        return note_this_thread();
+    }
+    if let Some(&thread_id) = THREAD_IDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&(thread as usize)))
+    {
+        return thread_id;
+    }
+    crate::log!(
+        "pthread_mach_thread_np: thread {:#x} was not started through this layer; giving a made-up number",
+        thread as usize
+    );
+    FALLBACK_THREAD_ID_TAG | (thread as usize as u32 >> 4)
+}
+
+pub(super) extern "C" fn ios_pthread_create(
+    thread: *mut libc::pthread_t,
+    attributes: *const libc::pthread_attr_t,
+    entry: usize,
+    argument: usize,
+) -> i32 {
+    let noted = Arc::new((Mutex::new(false), Condvar::new()));
+    let boxed = Box::into_raw(Box::new(ThreadStart {
+        entry,
+        argument,
+        noted: noted.clone(),
+    }));
+    let mut result = unsafe { libc::pthread_create(thread, attributes, thread_entry, boxed as *mut _) };
+    if result == libc::EPERM && !attributes.is_null() {
+        // Android refuses real-time scheduling to apps; retry with normal priority on a copy.
+        let mut normal = unsafe { *attributes };
+        let priority = libc::sched_param { sched_priority: 0 };
+        unsafe {
+            pthread_attr_setschedpolicy(&mut normal, HOST_SCHED_OTHER);
+            host::pthread_attr_setschedparam(&mut normal, &priority);
+        }
+        result = unsafe { libc::pthread_create(thread, &normal, thread_entry, boxed as *mut _) };
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        if result == 0 && !LOGGED.swap(true, Ordering::Relaxed) {
+            crate::log!(
+                "threads: a game thread asked for real-time priority, which Android keeps from apps; it runs at normal priority"
+            );
+        }
+    }
+    if result != 0 {
+        drop(unsafe { Box::from_raw(boxed) });
+    } else {
+        let mut done = noted.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*done {
+            done = noted.1.wait(done).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+    crate::log!("game started a thread (result {result})");
+    result
+}
+
+extern "C" fn attributes_set_detach_state(attributes: *mut libc::pthread_attr_t, apple_state: i32) -> i32 {
+    let state = if apple_state == APPLE_PTHREAD_CREATE_DETACHED {
+        libc::PTHREAD_CREATE_DETACHED
+    } else {
+        libc::PTHREAD_CREATE_JOINABLE
+    };
+    unsafe { libc::pthread_attr_setdetachstate(attributes, state) }
+}
+
+/// Accepts whole 16 KiB Apple pages from 16 KiB up, raising to the host minimum when needed.
+extern "C" fn attributes_set_stack_size(attributes: *mut libc::pthread_attr_t, size: usize) -> i32 {
+    if size < APPLE_PAGE_SIZE || size % APPLE_PAGE_SIZE != 0 {
+        return libc::EINVAL;
+    }
+    match unsafe { libc::pthread_attr_setstacksize(attributes, size) } {
+        0 => 0,
+        _ => unsafe { libc::pthread_attr_setstacksize(attributes, size.max(HOST_MIN_STACK_SIZE)) },
+    }
+}
+
+/// Apple's `pthread_setname_np` names the calling thread (Linux keeps up to 15 UTF-8 bytes).
+extern "C" fn set_thread_name(name: *const libc::c_char) -> i32 {
+    if name.is_null() {
+        return libc::EINVAL;
+    }
+    let mut short = unsafe { CStr::from_ptr(name) }.to_bytes().to_vec();
+    short.truncate(HOST_THREAD_NAME_MAX_BYTES);
+    while std::str::from_utf8(&short).is_err() {
+        short.pop();
+    }
+    let short = CString::new(short).unwrap_or_default();
+    unsafe { libc::pthread_setname_np(libc::pthread_self(), short.as_ptr()) };
+    0
+}
+
+/// `pthread_get_stackaddr_np`: returns the top (highest address) of `thread`'s stack.
+extern "C" fn get_stack_address(thread: libc::pthread_t) -> usize {
+    unsafe {
+        let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
+        if pthread_getattr_np(thread, &mut attributes) != 0 {
+            return 0;
+        }
+        let mut low = std::ptr::null_mut();
+        let mut size = 0usize;
+        libc::pthread_attr_getstack(&attributes, &mut low, &mut size);
+        libc::pthread_attr_destroy(&mut attributes);
+        low as usize + size
+    }
+}
+
+extern "C" fn thread_entry(start: *mut libc::c_void) -> *mut libc::c_void {
+    let start = unsafe { Box::from_raw(start as *mut ThreadStart) };
+    note_this_thread();
+    let current = unsafe { libc::pthread_self() } as usize;
+    forget_cancel(current);
+    register_thread_end(current);
+    *start.noted.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+    start.noted.1.notify_all();
+    let game_entry: extern "C" fn(*mut libc::c_void) -> *mut libc::c_void = unsafe { std::mem::transmute(start.entry) };
+    game_entry(start.argument as *mut _)
+}

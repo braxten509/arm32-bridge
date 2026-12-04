@@ -1,5 +1,14 @@
-use gamebridge_ios::macho::{BindKind, Image};
+//! Command-line runner for inspecting Mach-O fixups and launching 64-bit iOS app bundles.
+//!
+//! Used by PC test scripts (`ios/tools/run-pc.sh`, `ios/tools/check-fixups.sh`) and developer
+//! runs under QEMU. Uses `gamebridge_ios::loader::{macho, run, trap}`.
+//!
+//! Main parts, in order: usage message, `main` argument dispatch, `run` launcher, and
+//! `print_fixups` Mach-O inspector.
+
 use std::process::ExitCode;
+
+use gamebridge_ios::loader::macho::{BindKind, Image};
 
 fn usage() -> ExitCode {
     eprintln!("usage: ios-run fixups <program>          print the program's fix-up lists");
@@ -11,15 +20,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("fixups") if args.len() == 3 => print_fixups(&args[2]),
-        Some("run") if args.len() >= 3 => run(&args[2], args[3..].iter().any(|a| a == "--keep-going")),
+        Some("run") if args.len() >= 3 => run(&args[2], args[3..].iter().any(|arg| arg == "--keep-going")),
         _ => usage(),
     }
 }
 
 #[cfg(target_arch = "aarch64")]
 fn run(app: &str, keep_going: bool) -> ExitCode {
-    gamebridge_ios::trap::KEEP_GOING.store(keep_going, std::sync::atomic::Ordering::Relaxed);
-    match gamebridge_ios::run::run(app) {
+    gamebridge_ios::loader::trap::KEEP_GOING.store(keep_going, std::sync::atomic::Ordering::Relaxed);
+    match gamebridge_ios::loader::run::run(app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("can't start {app}: {error}");
@@ -58,7 +67,13 @@ fn print_fixups(path: &str) -> ExitCode {
             BindKind::Lazy => "lazy",
             BindKind::Weak => "weak",
         };
-        println!("{kind} {:#x} {} {} {}", bind.address, bind.addend, image.library_name(bind.library_ordinal), bind.symbol);
+        println!(
+            "{kind} {:#x} {} {} {}",
+            bind.address,
+            bind.addend,
+            image.library_name(bind.library_ordinal),
+            bind.symbol
+        );
     }
     ExitCode::SUCCESS
 }

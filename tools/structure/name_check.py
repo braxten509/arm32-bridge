@@ -43,11 +43,15 @@ FAMILY_PATTERNS = {
         re.compile(r"\bfunc\s*\((?P<params>[^)]*)\)"),
     ],
     "rust": [
-        # not the const in a *const pointer type, the static in 'static, or enum patterns like `if let Err(error)`
-        re.compile(r"(?<![*'])\b(?:let|const|static)\s+(?:mut\s+)?(?P<names>" + IDENTIFIER + r")\b(?!\s*(?:\(|::|\{))"),
+        # skip *const pointers, `const fn`, `'static`, and enum patterns like `if let Err(error)`
+        re.compile(
+            r"(?<![*'])\b(?:let|const|static)\s+(?:mut\s+)?(?!fn\b|unsafe\b)(?P<names>"
+            + IDENTIFIER
+            + r")\b(?!\s*(?:\(|::|\{))"
+        ),
         re.compile(r"\blet\s+[A-Z]\w*(?:::[A-Z]\w*)*\s*\((?P<names>[^)]*)\)"),
         re.compile(r"\blet\s+(?:mut\s+)?\((?P<names>[^)]*)\)"),
-        re.compile(r"(?:^|[=(,\s])(?:move\s+)?\|(?P<params>[^|]*)\|"),
+        re.compile(r"(?:^|[=(,\[{:;]|\b(?:move|return)\b|=>)\s*(?:move\s+)?\|(?P<params>[^|]*)\|(?!\s*=>)"),
     ],
     "js": [
         re.compile(r"\b(?:const|let|var)\s+(?P<names>" + IDENTIFIER + ")"),

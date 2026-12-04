@@ -1,0 +1,40 @@
+//! Apple sockets, socket options, polling, and offline-first name lookups.
+//!
+//! Used by `crate::apple_system::register`, `crate::guest32::net`, and `net_tests`. Translates
+//! Apple's socket address layout, IPv6 family number, option/flag/poll bits, and lookup errors
+//! to and from Linux/Android while keeping all non-loopback network traffic offline.
+//!
+//! Main parts, in order: job submodules (`addresses`, `control`, `lookup`, `options`, `sockets`),
+//! crate-internal re-exports for the 32-bit bridge, companion tests, and `register`.
+
+mod addresses;
+mod control;
+mod lookup;
+mod options;
+mod sockets;
+
+#[cfg(test)]
+mod net_tests;
+
+use crate::loader::symbols::Registry;
+
+pub(crate) use control::ios_select;
+pub(crate) use lookup::{
+    apple_lookup_error, find_addresses, ios_gethostbyname, ios_getnameinfo, ios_inet_ntop, ios_inet_pton, AddressEntry,
+    Hints,
+};
+#[cfg(test)]
+pub(crate) use lookup::{ios_getaddrinfo, AppleAddrinfo};
+pub(crate) use options::{ios_getsockopt, ios_setsockopt};
+pub(crate) use sockets::{
+    ios_accept, ios_bind, ios_connect, ios_getpeername, ios_getsockname, ios_listen, ios_recv, ios_recvfrom, ios_send,
+    ios_sendto, ios_socket,
+};
+
+/// Registers all Apple networking, polling, and name-lookup stand-in functions.
+pub fn register(registry: &mut Registry) {
+    sockets::register(registry);
+    options::register(registry);
+    control::register(registry);
+    lookup::register(registry);
+}

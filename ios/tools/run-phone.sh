@@ -1,11 +1,19 @@
 #!/bin/bash
-# Runs a game on the phone over adb with no window (nothing appears on the
-# screen): frames are saved as pictures and copied back with the log.
-# usage: run-phone.sh <App.app> [ios-run options...]
-#   env: ANDROID_SERIAL (which phone), IOS_RUN_SECONDS, IOS_FRAME_EVERY, IOS_TAPS,
-#        IOS_SOUND=1 (save the sound as sound.wav instead of playing it),
-#        OUT (where log and frames go, default ~/.cache/ios-phone), TIMEOUT (default 600)
-# The game folder is copied once to /sdcard/Download/ios/<name>.app (only changed files after).
+# Runs a game headless on an Android phone over adb, capturing frames and logs.
+#
+# Run by developers to test iPhone apps on real ARM64 hardware without a window. Uses
+# ./build-phone.sh, adb, and the built ios-run binary on the device.
+#
+# Usage: run-phone.sh <App.app> [ios-run options...]
+#
+# Environment variables:
+#  - ANDROID_SERIAL (target device), ADB (adb binary path), TIMEOUT (seconds, default 600),
+#    TAIL (log lines shown, default 25);
+#  - IOS_RUN_SECONDS, IOS_FRAME_EVERY, IOS_TAPS, IOS_SOUND=1 (save sound.wav instead of playing),
+#    OUT (local folder for log and frames, default ~/.cache/ios-phone).
+#
+# Main parts, in order: building ios-run for Android, syncing the app bundle to
+# /sdcard/Download/ios/<name>.app, running headless on the device, and pulling logs and frames back.
 set -e
 APP=$(realpath "$1"); shift
 NAME=$(basename "$APP")

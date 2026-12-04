@@ -1,0 +1,537 @@
+//! Android JNI entry points that connect the Game Bridge phone app to the iOS runtime.
+//!
+//! Used by `IosGameActivity` in the Android phone app to start, pause, resume, resize, and send
+//! touches or callbacks into a running iPhone game. Uses `loader::{report, run, trap}`, `jni_sys`,
+//! `libc`, and iOS framework hooks (`eagl`, `media`, `pictures`, `runloop`, `sound`, `touch`,
+//! `typing`, `app`).
+//!
+//! Main parts, in order: shared Java and window statics, the thread-detach guard, exported JNI
+//! entry points, and private helpers for calling back into the Android activity.
+
+use jni_sys::*;
+use std::ffi::{c_char, CStr};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+/// The Java side, for calls back into the game screen: `(JavaVM, activity)`.
+/// The screen reference is replaced when a new activity opens.
+static JAVA: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
+
+static WINDOW_WIDTH: AtomicU32 = AtomicU32::new(1);
+static WINDOW_HEIGHT: AtomicU32 = AtomicU32::new(1);
+
+/// The game's settings as `nativeSetSettings` received them, for `nativeStart`'s log.
+static SETTINGS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The Android window the game's frames go to, kept so it can be released on pause.
+static NATIVE_WINDOW: AtomicUsize = AtomicUsize::new(0);
+
+/// Detaches a thread this bridge attached to Java when the thread exits.
+struct Attached(*mut JavaVM);
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        unsafe { ((**self.0).DetachCurrentThread.unwrap())(self.0) };
+    }
+}
+
+thread_local! {
+    static ATTACHED: std::cell::RefCell<Option<Attached>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts an iPhone game with its Android surface, app folder, home folder, and window size.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart(
+    environment: *mut JNIEnv,
+    activity_object: jobject,
+    surface: jobject,
+    app_path: jstring,
+    home_path: jstring,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    let app = java_string(environment, app_path);
+    let home = java_string(environment, home_path);
+    let _ = std::fs::create_dir_all(&home);
+    std::env::set_var("IOS_HOME", &home);
+    if std::env::var_os("IOS_LOG_FILE").is_none() {
+        // Each start writes a new log; the one before is kept beside it.
+        let _ = std::fs::rename(format!("{home}/ios-run.log"), format!("{home}/ios-run.prev.log"));
+        std::env::set_var("IOS_LOG_FILE", format!("{home}/ios-run.log"));
+    }
+    // An Apple feature we do not have yet answers 0, as asking a missing object does on iOS.
+    super::trap::KEEP_GOING.store(true, Ordering::Relaxed);
+    // Test switches for the game screen override the defaults above (each property holds 91 chars).
+    for name in [c"debug.gamebridge.ios.env", c"debug.gamebridge.ios.env2"] {
+        let mut extra = [0u8; 128];
+        if libc::__system_property_get(name.as_ptr(), extra.as_mut_ptr() as *mut c_char) > 0 {
+            let extra = CStr::from_ptr(extra.as_ptr() as *const c_char)
+                .to_string_lossy()
+                .into_owned();
+            for pair in extra.split(';') {
+                if let Some((key, value)) = pair.split_once('=') {
+                    std::env::set_var(key.trim(), value.trim());
+                }
+            }
+        }
+    }
+    // The game's screen is sized from the real display (see screen_points).
+    if std::env::var_os("IOS_DISPLAY").is_none() && width > 0 && height > 0 {
+        std::env::set_var("IOS_DISPLAY", format!("{width}x{height}"));
+    }
+    WINDOW_WIDTH.store(width.max(1) as u32, Ordering::Relaxed);
+    WINDOW_HEIGHT.store(height.max(1) as u32, Ordering::Relaxed);
+    let window = native_window(environment, surface);
+    if window == 0 {
+        crate::log!("phone app: no window to draw in");
+        return JNI_FALSE;
+    }
+    crate::fw::eagl::set_native_window(window);
+    NATIVE_WINDOW.store(window, Ordering::SeqCst);
+    let functions = &**environment;
+    let mut virtual_machine: *mut JavaVM = std::ptr::null_mut();
+    if (functions.GetJavaVM.unwrap())(environment, &mut virtual_machine) == 0 {
+        let activity = (functions.NewGlobalRef.unwrap())(environment, activity_object);
+        *JAVA.lock().unwrap() = Some((virtual_machine as usize, activity as usize));
+        crate::fw::media::set_video_screen(crate::fw::media::VideoScreen {
+            show: show_video,
+            pause: pause_video,
+            resume: resume_video,
+            stop: stop_video,
+        });
+        crate::fw::pictures::set_picture_screen(crate::fw::pictures::PictureScreen {
+            show: show_pictures,
+            says_when_up: true,
+        });
+        crate::fw::typing::set_keyboard_screen(show_keyboard);
+    }
+    crate::log!("phone app: starting {app} ({width}x{height} window)");
+    crate::log!(
+        "phone app: game settings: {:?}",
+        *SETTINGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    );
+    let started = std::thread::Builder::new()
+        .name("ios-main".into())
+        .stack_size(16 << 20)
+        .spawn(move || {
+            if let Err(error) = super::run::run(&app) {
+                crate::log!("STOP: can't start {app}: {error}");
+                super::report::finish(1);
+            }
+        });
+    if started.is_ok() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+/// Sets the game name and folder where crash reports are saved (`IOS_GAME_NAME`, `IOS_REPORT_DIR`).
+///
+/// Set here rather than from Java because under ARM translation the native C library keeps its
+/// own copy of the process environment.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSetReport(
+    environment: *mut JNIEnv,
+    _activity: jobject,
+    name: jstring,
+    folder: jstring,
+) {
+    std::env::set_var("IOS_GAME_NAME", java_string(environment, name));
+    std::env::set_var("IOS_REPORT_DIR", java_string(environment, folder));
+}
+
+/// Applies `"NAME=VALUE;..."` per-game switches before `nativeStart` runs.
+///
+/// Called ahead of `nativeStart` so debug `setprop` test switches still take precedence.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSetSettings(
+    environment: *mut JNIEnv,
+    _activity: jobject,
+    settings: jstring,
+) {
+    let settings = java_string(environment, settings);
+    for pair in settings.split(';') {
+        if let Some((key, value)) = pair.split_once('=') {
+            std::env::set_var(key.trim(), value.trim());
+        }
+    }
+    *SETTINGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
+}
+
+/// Records that the phone drew picture list `number` on screen.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePicturesUp(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    number: jlong,
+) {
+    crate::fw::pictures::phone_put_up(number as u64);
+}
+
+/// Renders one live-scene frame into a direct `ByteBuffer` on the UI thread.
+///
+/// Returns the byte length written, `-1` when the scene is gone or cannot draw, or `-2` when the
+/// provided buffer is too small.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeLiveFrame(
+    environment: *mut JNIEnv,
+    _activity: jobject,
+    scene: jlong,
+    time: jlong,
+    buffer: jobject,
+) -> jint {
+    thread_local! {
+        static FRAME_BYTES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let functions = &**environment;
+    let address = (functions.GetDirectBufferAddress.unwrap())(environment, buffer) as *mut u8;
+    let capacity = (functions.GetDirectBufferCapacity.unwrap())(environment, buffer);
+    if address.is_null() || capacity < 0 {
+        return -1;
+    }
+    FRAME_BYTES.with(|frame_bytes| {
+        let mut frame_bytes = frame_bytes.borrow_mut();
+        if !crate::fw::pictures::live::frame(scene as u64, time as f64 / 1e9, &mut frame_bytes) {
+            return -1;
+        }
+        if frame_bytes.len() > capacity as usize {
+            return -2;
+        }
+        std::ptr::copy_nonoverlapping(frame_bytes.as_ptr(), address, frame_bytes.len());
+        frame_bytes.len() as jint
+    })
+}
+
+/// Releases a live scene once the phone screen no longer displays it.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeLiveRelease(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    scene: jlong,
+) {
+    crate::fw::pictures::live::release(scene as u64);
+}
+
+/// Supplies how far ahead of presentation the phone draws a frame, in nanoseconds.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAnimationLead(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    nanoseconds: jlong,
+) {
+    crate::fw::runloop::set_animation_lead(nanoseconds as f64 / 1e9);
+}
+
+/// Sets the screen's top refresh rate (`IOS_SCREEN_HZ`) so frame caps can unlock up to it.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSetScreenRate(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    refresh_rate: jint,
+) {
+    if refresh_rate > 0 {
+        std::env::set_var("IOS_SCREEN_HZ", refresh_rate.to_string());
+    }
+}
+
+/// Delivers an Android audio focus loss or gain as an iOS audio session interruption.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAudioInterruption(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    began: jboolean,
+    should_resume: jboolean,
+) {
+    crate::fw::media::audio_interruption(began != 0, should_resume != 0);
+}
+
+/// Returns the readable end of the game-stopped notification pipe, or `-1`.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeNoticeFd(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+) -> jint {
+    super::report::notice_pipe()
+}
+
+/// Releases the Android window, silences sound, and moves the iOS app to the background.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePause(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+) {
+    crate::log!("phone app: left the game");
+    crate::fw::eagl::release_window();
+    release_native_window(NATIVE_WINDOW.swap(0, Ordering::SeqCst));
+    crate::fw::sound::set_away(true);
+    crate::fw::app::change_state(true);
+}
+
+/// Reports whether the game finished handling its last background state transition.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSettled(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+) -> jboolean {
+    crate::fw::app::settled() as jboolean
+}
+
+/// Reattaches a fresh Android window when the player returns to the game.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResume(
+    environment: *mut JNIEnv,
+    activity_object: jobject,
+    surface: jobject,
+    width: jint,
+    height: jint,
+) {
+    crate::log!("phone app: back in the game ({width}x{height} window)");
+    WINDOW_WIDTH.store(width.max(1) as u32, Ordering::Relaxed);
+    WINDOW_HEIGHT.store(height.max(1) as u32, Ordering::Relaxed);
+    // Replace the Java activity reference because Android may have created a new activity.
+    let mut java = JAVA.lock().unwrap();
+    if let Some((virtual_machine, _)) = *java {
+        let activity = ((**environment).NewGlobalRef.unwrap())(environment, activity_object);
+        *java = Some((virtual_machine, activity as usize));
+    }
+    drop(java);
+    let window = native_window(environment, surface);
+    NATIVE_WINDOW.store(window, Ordering::SeqCst);
+    crate::fw::eagl::attach_window(window);
+    crate::fw::sound::set_away(false);
+    crate::fw::app::change_state(false);
+}
+
+/// Updates the stored window size used to map touch coordinates.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResize(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    width: jint,
+    height: jint,
+) {
+    WINDOW_WIDTH.store(width.max(1) as u32, Ordering::Relaxed);
+    WINDOW_HEIGHT.store(height.max(1) as u32, Ordering::Relaxed);
+}
+
+/// Delivers one finger touch event (phase 0 began, 1 moved, 3 ended, 4 cancelled) in window pixels.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    finger: jint,
+    phase: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    use crate::fw::touch::Phase;
+    let phase = match phase {
+        0 => Phase::Began,
+        1 => Phase::Moved,
+        3 => Phase::Ended,
+        _ => Phase::Cancelled,
+    };
+    let window_width = WINDOW_WIDTH.load(Ordering::Relaxed) as f32;
+    let window_height = WINDOW_HEIGHT.load(Ordering::Relaxed) as f32;
+    crate::fw::touch::deliver(finger, phase, x, y, window_width, window_height);
+}
+
+/// Notifies the iOS video layer that playback for `token` ended or failed.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoEnded(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    token: jlong,
+) {
+    crate::fw::media::video_ended(token as u64);
+}
+
+unsafe fn java_string(environment: *mut JNIEnv, value: jstring) -> String {
+    let functions = &**environment;
+    let chars = (functions.GetStringUTFChars.unwrap())(environment, value, std::ptr::null_mut());
+    let result = CStr::from_ptr(chars as *const c_char).to_string_lossy().into_owned();
+    (functions.ReleaseStringUTFChars.unwrap())(environment, value, chars);
+    result
+}
+
+/// Resolves `ANativeWindow_fromSurface` from Android's `libandroid.so`.
+unsafe fn native_window(environment: *mut JNIEnv, surface: jobject) -> usize {
+    let library = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
+    let function = libc::dlsym(library, c"ANativeWindow_fromSurface".as_ptr());
+    if function.is_null() {
+        return 0;
+    }
+    let from_surface: unsafe extern "C" fn(*mut JNIEnv, jobject) -> usize = std::mem::transmute(function);
+    from_surface(environment, surface)
+}
+
+/// Resolves and calls `ANativeWindow_release` from Android's `libandroid.so`.
+unsafe fn release_native_window(window: usize) {
+    let library = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW);
+    let function = libc::dlsym(library, c"ANativeWindow_release".as_ptr());
+    if window != 0 && !function.is_null() {
+        let release: unsafe extern "C" fn(usize) = std::mem::transmute(function);
+        release(window);
+    }
+}
+
+/// Shows or hides the Android soft keyboard when the game starts or stops editing text.
+fn show_keyboard(visible: bool) {
+    unsafe {
+        call_activity(c"showKeyboard", c"(Z)V", &[jvalue { z: visible as jboolean }]);
+    }
+}
+
+/// Returns this thread's JNI environment, attaching and registering auto-detach if needed.
+unsafe fn current_java_environment() -> Option<(*mut JNIEnv, jobject)> {
+    let (virtual_machine, activity) = (*JAVA.lock().unwrap())?;
+    let virtual_machine = virtual_machine as *mut JavaVM;
+    let mut environment: *mut JNIEnv = std::ptr::null_mut();
+    let environment_out = &mut environment as *mut *mut JNIEnv as *mut *mut std::ffi::c_void;
+    match ((**virtual_machine).GetEnv.unwrap())(virtual_machine, environment_out, JNI_VERSION_1_6) {
+        JNI_OK => {}
+        JNI_EDETACHED => {
+            if ((**virtual_machine).AttachCurrentThread.unwrap())(
+                virtual_machine,
+                environment_out,
+                std::ptr::null_mut(),
+            ) != JNI_OK
+            {
+                return None;
+            }
+            ATTACHED.with(|slot| *slot.borrow_mut() = Some(Attached(virtual_machine)));
+        }
+        _ => return None,
+    }
+    Some((environment, activity as jobject))
+}
+
+/// Calls a void method of the Android game activity with the given arguments.
+unsafe fn call_activity(name: &CStr, signature: &CStr, arguments: &[jvalue]) -> bool {
+    let Some((environment, activity)) = current_java_environment() else {
+        return false;
+    };
+    let functions = &**environment;
+    let class = (functions.GetObjectClass.unwrap())(environment, activity);
+    let method = (functions.GetMethodID.unwrap())(environment, class, name.as_ptr(), signature.as_ptr());
+    (functions.DeleteLocalRef.unwrap())(environment, class);
+    if method.is_null() {
+        (functions.ExceptionClear.unwrap())(environment);
+        return false;
+    }
+    (functions.CallVoidMethodA.unwrap())(environment, activity, method, arguments.as_ptr());
+    if (functions.ExceptionCheck.unwrap())(environment) != 0 {
+        (functions.ExceptionClear.unwrap())(environment);
+        return false;
+    }
+    true
+}
+
+fn show_video(path: &str, token: u64) -> bool {
+    unsafe {
+        let Some((environment, _)) = current_java_environment() else {
+            return false;
+        };
+        let Ok(text) = std::ffi::CString::new(path) else {
+            return false;
+        };
+        let functions = &**environment;
+        let string = (functions.NewStringUTF.unwrap())(environment, text.as_ptr());
+        let shown = call_activity(
+            c"playVideo",
+            c"(Ljava/lang/String;J)V",
+            &[jvalue { l: string }, jvalue { j: token as jlong }],
+        );
+        (functions.DeleteLocalRef.unwrap())(environment, string);
+        shown
+    }
+}
+
+/// Hands an encoded UIKit picture list to the phone app from a dedicated sender thread.
+///
+/// Building a Java string for a large picture list took ~0.5 ms on the game's main GL thread,
+/// so lists are sent asynchronously in creation order and acknowledged via `nativePicturesUp`.
+fn show_pictures(list: &str, number: u64) {
+    use std::sync::mpsc::{channel, Sender};
+    static SENDER: std::sync::Mutex<Option<Sender<(String, u64)>>> = std::sync::Mutex::new(None);
+    let mut sender = SENDER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let send = sender.get_or_insert_with(|| {
+        let (send, receive) = channel::<(String, u64)>();
+        let started = std::thread::Builder::new().name("ios-list-send".into()).spawn(move || {
+            let mut counted = (std::time::Instant::now(), 0usize, 0usize, 0usize);
+            while let Ok((list, number)) = receive.recv() {
+                counted.1 += 1;
+                counted.2 += list.len();
+                counted.3 = counted.3.max(list.len());
+                show_pictures_now(&list, number);
+                // Test switch IOS_TRACE_LISTS=N saves every Nth list in `<home>/lists`.
+                static EVERY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                let every = *EVERY.get_or_init(|| {
+                    std::env::var("IOS_TRACE_LISTS")
+                        .ok()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0)
+                });
+                static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                if every > 0 && SENT.fetch_add(1, Ordering::Relaxed) % every == 0 {
+                    crate::fw::pictures::save_list_in(&format!("{}/lists", crate::fw::foundation::home()), &list);
+                }
+                if counted.0.elapsed().as_secs() >= 60 {
+                    let seconds = counted.0.elapsed().as_secs_f64();
+                    crate::log!(
+                        "pictures: {} lists in {seconds:.0} s, {:.0} KB/s, largest {} KB",
+                        counted.1,
+                        counted.2 as f64 / 1024.0 / seconds,
+                        counted.3 / 1024
+                    );
+                    counted = (std::time::Instant::now(), 0, 0, 0);
+                }
+            }
+        });
+        if started.is_err() {
+            crate::log!("pictures: no list thread; lists go from the game's thread");
+        }
+        send
+    });
+    if let Err(unsent) = send.send((list.to_owned(), number)) {
+        let (list, number) = unsent.0;
+        show_pictures_now(&list, number);
+    }
+}
+
+fn show_pictures_now(list: &str, number: u64) {
+    unsafe {
+        let Some((environment, _)) = current_java_environment() else {
+            return;
+        };
+        let Ok(text) = std::ffi::CString::new(list) else {
+            return;
+        };
+        let functions = &**environment;
+        let string = (functions.NewStringUTF.unwrap())(environment, text.as_ptr());
+        call_activity(
+            c"showPictures",
+            c"(Ljava/lang/String;J)V",
+            &[jvalue { l: string }, jvalue { j: number as jlong }],
+        );
+        (functions.DeleteLocalRef.unwrap())(environment, string);
+    }
+}
+
+fn video_call(name: &CStr, token: u64) {
+    unsafe {
+        call_activity(name, c"(J)V", &[jvalue { j: token as jlong }]);
+    }
+}
+
+fn pause_video(token: u64) {
+    video_call(c"pauseVideo", token);
+}
+
+fn resume_video(token: u64) {
+    video_call(c"resumeVideo", token);
+}
+
+fn stop_video(token: u64) {
+    video_call(c"stopVideo", token);
+}

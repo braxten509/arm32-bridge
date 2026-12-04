@@ -1,9 +1,5 @@
 # Files that do not follow STRUCTURE.md yet (made 2026-12-03). This list may only get shorter:
 # take a file off when it is moved, split or fixed. Never add a line.
-ios/DEBUGGING.md
-ios/SPELLCRAFT-DEBUGGING.md
-ios/build.rs
-ios/build/method_types.rs
 ios/guest32-image/.gitignore
 ios/guest32-image/Cargo.lock
 ios/guest32-image/Cargo.toml
@@ -20,8 +16,6 @@ ios/guest32-image/tests/image_and_plan.rs
 ios/guest32-image/tests/objc_metadata.rs
 ios/guest32-image/tools/compare-llvm.sh
 ios/guest32-image/tools/run-checks.sh
-ios/src/android.rs
-ios/src/cxx.rs
 ios/src/fw/addressbook.rs
 ios/src/fw/animation.rs
 ios/src/fw/app.rs
@@ -145,36 +139,3 @@ ios/src/guest32/signals.rs
 ios/src/guest32/system_tests.rs
 ios/src/guest32/tests.rs
 ios/src/guest32/zlib.rs
-ios/src/java_text.rs
-ios/src/lib.rs
-ios/src/libsystem/extra.rs
-ios/src/libsystem/groups.rs
-ios/src/libsystem/heap.rs
-ios/src/libsystem/io.rs
-ios/src/libsystem/libc.rs
-ios/src/libsystem/mach.rs
-ios/src/libsystem/mod.rs
-ios/src/libsystem/near.rs
-ios/src/libsystem/net.rs
-ios/src/libsystem/suspend.rs
-ios/src/libsystem/threads.rs
-ios/src/libsystem/timers.rs
-ios/src/loader.rs
-ios/src/macho.rs
-ios/src/main.rs
-ios/src/objc/forward.rs
-ios/src/objc/mod.rs
-ios/src/objc/reflect.rs
-ios/src/objc/runtime.rs
-ios/src/output.rs
-ios/src/report.rs
-ios/src/run.rs
-ios/src/symbols.rs
-ios/src/trap.rs
-ios/src/varargs.rs
-ios/tools/build-cxx-test.sh
-ios/tools/check-fixups.sh
-ios/tools/cxxrt-exports.sh
-ios/tools/patch-test-unwind.py
-ios/tools/run-pc.sh
-ios/tools/run-phone.sh

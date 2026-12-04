@@ -82,8 +82,12 @@ SINGLE = r"'(?:[^'\\\n]|\\.)*'"
 STRING_KINDS = {
     "python": [r'"""[\s\S]*?"""', r"'''[\s\S]*?'''", DOUBLE, SINGLE],
     "gdscript": [r'"""[\s\S]*?"""', DOUBLE, SINGLE],
-    # Rust and Swift use ' for lifetimes and single characters only, and Rust has raw strings: r#"..."#.
-    "rust": [r'r(#*)"[\s\S]*?"\1', DOUBLE, r"'(?:\\.|[^\\'\n])'"],
+    # Rust uses ' for lifetimes and single characters, plus b/c/r prefixes on strings and byte literals.
+    "rust": [
+        r'(?<![A-Za-z0-9_])[bc]?r(#*)"[\s\S]*?"\1',
+        r"(?<![A-Za-z0-9_])[bc]?" + DOUBLE,
+        r"(?<![A-Za-z0-9_])b?'(?:\\.|[^\\'\n])'",
+    ],
     "swift": [r'"""[\s\S]*?"""', DOUBLE, r"'(?:\\.|[^\\'\n])'"],
     "js": [r"`(?:[^`\\]|\\.)*`", DOUBLE, SINGLE],
     "kotlin": [r'"""[\s\S]*?"""', DOUBLE, SINGLE],

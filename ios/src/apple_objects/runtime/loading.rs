@@ -1,0 +1,421 @@
+//! Reading compiled Objective-C classes, categories, `+load` hooks, and protocols from Mach-O.
+//!
+//! Re-exported by `apple_objects::runtime` for `loader::load`, `loader::run`, `reflect`, and
+//! framework protocol checks. Uses `crate::loader::Loaded` and `super` runtime tables.
+//!
+//! Main parts, in order: Mach-O layout constants and image/load statics, public image and
+//! class-pair loaders (`read_class_pair`, `load_image`, `run_load_methods`, `game_method_names`),
+//! protocol lookup and conformance helpers, and private section/class-realization helpers.
+
+use std::sync::Mutex;
+
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+
+use crate::loader::Loaded;
+
+use super::{cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel};
+
+const DATA_SEGMENTS: &[&str] = &["__DATA", "__DATA_CONST", "__DATA_DIRTY"];
+const POINTER_BYTES: usize = 8;
+const LIST_COUNT_OFFSET: usize = 4;
+const LIST_HEADER_BYTES: usize = 8;
+const METHOD_LIST_ENTRY_SIZE_MASK: u32 = !3;
+const METHOD_ENTRY_IMP_OFFSET: usize = 16;
+const CLASS_DATA_MASK: usize = !7;
+const CLASS_FLAG_ROOT: u32 = 2;
+const CLASS_RO_INSTANCE_START_OFFSET: usize = 4;
+const CLASS_RO_INSTANCE_SIZE_OFFSET: usize = 8;
+const CLASS_RO_NAME_OFFSET: usize = 24;
+const CLASS_RO_METHODS_OFFSET: usize = 32;
+const CLASS_RO_PROTOCOLS_OFFSET: usize = 40;
+const CLASS_RO_IVARS_OFFSET: usize = 48;
+const WORD_ALIGN_ROUND: usize = 7;
+const WORD_ALIGN_MASK: usize = !7;
+const METACLASS_INSTANCE_SIZE: usize = 40;
+const PROTOCOL_NAME_OFFSET: usize = 8;
+const PROTOCOL_INCLUDED_OFFSET: usize = 16;
+const PROTOCOL_MAX_DEPTH: usize = 16;
+const CATEGORY_CLASS_OFFSET: usize = 8;
+const CATEGORY_INSTANCE_METHODS_OFFSET: usize = 16;
+const CATEGORY_CLASS_METHODS_OFFSET: usize = 24;
+const CATEGORY_PROTOCOLS_OFFSET: usize = 32;
+
+/// The game's classes, in the order its class list gives them.
+static IMAGE_CLASSES: Mutex<Vec<Class>> = Mutex::new(Vec::new());
+static LOAD_CALLS: Mutex<Vec<(Class, Imp, String)>> = Mutex::new(Vec::new());
+
+/// Each game class's own +load (categories may add another one).
+static BASE_LOAD: Mutex<Option<HashMap<Class, Imp>>> = Mutex::new(None);
+
+/// objc_readClassPair: takes in one class laid out the way the compiler
+/// writes it. Gives 0 if its parent is unknown (and it is not a root class).
+pub fn read_class_pair(class: Class) -> Class {
+    let mut runtime = lock();
+    if runtime.classes.contains_key(&class) {
+        return class;
+    }
+    let (superclass, root) = unsafe {
+        let object = &*(class as *const ClassObject);
+        (
+            object.superclass,
+            read::<u32>(object.data & CLASS_DATA_MASK) & CLASS_FLAG_ROOT != 0,
+        )
+    };
+    let parent_ok = match superclass {
+        0 => root,
+        _ => runtime
+            .classes
+            .get(&superclass)
+            .map(|record| !record.meta)
+            .unwrap_or(false),
+    };
+    if !parent_ok {
+        crate::log!("objc_readClassPair: class at {class:#x} has an unknown parent {superclass:#x}");
+        return 0;
+    }
+    match realize(&mut runtime, class, &HashSet::default()) {
+        Ok(()) => class,
+        Err(error) => {
+            crate::log!("objc_readClassPair: {error}");
+            0
+        }
+    }
+}
+
+pub fn image_classes() -> Vec<Class> {
+    IMAGE_CLASSES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub fn load_image(loaded: &Loaded) -> Result<(), String> {
+    let mut runtime = lock();
+    // Selector references: make every name point at one shared selector.
+    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_selrefs") {
+        unsafe {
+            let name = cstr(read::<usize>(cell));
+            let selector = runtime.sel(&name);
+            std::ptr::write_unaligned(cell as *mut usize, selector);
+        }
+    }
+    // Protocols.
+    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_protolist") {
+        unsafe {
+            let protocol = read::<usize>(cell);
+            let name = cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET));
+            runtime.protocols.entry(name).or_insert(protocol);
+        }
+    }
+    // Classes, parents first.
+    let class_cells = section_words(loaded, DATA_SEGMENTS, "__objc_classlist");
+    let game_classes: HashSet<Class> = class_cells.iter().map(|&cell| unsafe { read::<usize>(cell) }).collect();
+    for &class in &game_classes {
+        realize(&mut runtime, class, &game_classes)?;
+    }
+    IMAGE_CLASSES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .extend(class_cells.iter().map(|&cell| unsafe { read::<usize>(cell) }));
+    // Categories add methods to existing classes (ours or the game's).
+    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_catlist") {
+        unsafe {
+            let category = read::<usize>(cell);
+            let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
+            if !runtime.classes.contains_key(&class) {
+                crate::log!(
+                    "category {} is for an unknown class {class:#x}",
+                    cstr(read::<usize>(category))
+                );
+                continue;
+            }
+            let meta = runtime.classes[&class].partner;
+            for (selector, implementation) in
+                method_list(&mut runtime, read::<usize>(category + CATEGORY_INSTANCE_METHODS_OFFSET))
+            {
+                runtime.add_method(class, selector, implementation);
+            }
+            for (selector, implementation) in
+                method_list(&mut runtime, read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET))
+            {
+                runtime.add_method(meta, selector, implementation);
+            }
+            let protocols = protocol_list(read::<usize>(category + CATEGORY_PROTOCOLS_OFFSET));
+            runtime.classes.get_mut(&class).unwrap().protocols.extend(protocols);
+        }
+    }
+    // +load methods of classes that ask for them, parents first.
+    let load = runtime.sel("load");
+    let mut order: Vec<Class> = Vec::new();
+    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_nlclslist") {
+        let class = unsafe { read::<usize>(cell) };
+        let mut chain = Vec::new();
+        let mut current = class;
+        while current != 0
+            && runtime
+                .classes
+                .get(&current)
+                .map(|record| record.from_game)
+                .unwrap_or(false)
+        {
+            chain.push(current);
+            current = runtime.classes[&current].superclass;
+        }
+        for entry in chain.into_iter().rev() {
+            if !order.contains(&entry) {
+                order.push(entry);
+            }
+        }
+    }
+    let mut calls = LOAD_CALLS.lock().unwrap();
+    let base_load = BASE_LOAD.lock().unwrap().clone().unwrap_or_default();
+    for class in order {
+        if let Some(&implementation) = base_load.get(&class) {
+            calls.push((class, implementation, runtime.classes[&class].name.clone()));
+        }
+    }
+    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_nlcatlist") {
+        unsafe {
+            let category = read::<usize>(cell);
+            let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
+            for (selector, implementation) in
+                method_list(&mut runtime, read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET))
+            {
+                if selector == load {
+                    calls.push((
+                        class,
+                        implementation,
+                        format!("category {}", cstr(read::<usize>(category))),
+                    ));
+                }
+            }
+        }
+    }
+    crate::log!(
+        "Objective-C: {} game classes, {} selectors, {} protocols, {} +load calls",
+        game_classes.len(),
+        runtime.selectors.len(),
+        runtime.protocols.len(),
+        calls.len()
+    );
+    Ok(())
+}
+
+pub fn run_load_methods() {
+    let calls: Vec<_> = LOAD_CALLS.lock().unwrap().drain(..).collect();
+    let load = sel("load");
+    for (class, implementation, name) in calls {
+        crate::log!("+load {name}");
+        let load_method: extern "C" fn(Id, Sel) -> Id = unsafe { std::mem::transmute(implementation) };
+        load_method(class, load);
+    }
+}
+
+/// "-[Class selector]" for each method the game's own classes define, by address.
+pub fn game_method_names() -> Vec<(usize, String)> {
+    let runtime = lock();
+    let mut output = Vec::new();
+    for record in runtime.classes.values().filter(|record| record.from_game) {
+        let sign = if record.meta { '+' } else { '-' };
+        for (&selector, &implementation) in &record.methods {
+            output.push((
+                implementation,
+                format!("{sign}[{} {}]", record.name, runtime.sel_name(selector)),
+            ));
+        }
+    }
+    output.sort();
+    output
+}
+
+pub fn protocol_named(name: &str) -> usize {
+    lock().protocols.get(name).copied().unwrap_or(0)
+}
+
+/// Makes `protocol` (a protocol_t) known by its name, unless one of that
+/// name is known already; the one kept.
+pub fn register_protocol(name: &str, protocol: usize) -> usize {
+    *lock().protocols.entry(name.to_string()).or_insert(protocol)
+}
+
+/// Adds protocols to the ones `class` adopts (a protocol already there is not repeated).
+pub fn add_protocols(class: Class, protocols: &[usize]) {
+    let mut runtime = lock();
+    if let Some(record) = runtime.classes.get_mut(&class) {
+        for &protocol in protocols {
+            if protocol != 0 && !record.protocols.contains(&protocol) {
+                record.protocols.push(protocol);
+            }
+        }
+    }
+}
+
+pub fn conforms(class: Class, protocol: usize) -> bool {
+    let runtime = lock();
+    let target = unsafe { cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) };
+    let mut current = class;
+    while current != 0 {
+        let Some(record) = runtime.classes.get(&current) else {
+            break;
+        };
+        for &adopted in &record.protocols {
+            if protocol_matches(adopted, &target, 0) {
+                return true;
+            }
+        }
+        current = record.superclass;
+    }
+    false
+}
+
+pub fn protocol_matches(protocol: usize, target: &str, depth: usize) -> bool {
+    if protocol == 0 || depth > PROTOCOL_MAX_DEPTH {
+        return false;
+    }
+    unsafe {
+        if cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) == target {
+            return true;
+        }
+        protocol_list(read::<usize>(protocol + PROTOCOL_INCLUDED_OFFSET))
+            .into_iter()
+            .any(|adopted| protocol_matches(adopted, target, depth + 1))
+    }
+}
+
+fn section_words(loaded: &Loaded, segment_names: &[&str], name: &str) -> Vec<usize> {
+    let mut output = Vec::new();
+    for segment in segment_names {
+        if let Some(section) = loaded.image.section(segment, name) {
+            let start = section.address.wrapping_add(loaded.slide) as usize;
+            for index in 0..(section.size as usize / POINTER_BYTES) {
+                output.push(start + index * POINTER_BYTES);
+            }
+        }
+    }
+    output
+}
+
+unsafe fn method_list(runtime: &mut Runtime, list: usize) -> Vec<(Sel, Imp)> {
+    if list == 0 {
+        return Vec::new();
+    }
+    let entry_size = (read::<u32>(list) & METHOD_LIST_ENTRY_SIZE_MASK) as usize;
+    let count = read::<u32>(list + LIST_COUNT_OFFSET) as usize;
+    let mut output = Vec::with_capacity(count);
+    for index in 0..count {
+        let entry = list + LIST_HEADER_BYTES + index * entry_size;
+        let name = cstr(read::<usize>(entry));
+        let implementation = read::<usize>(entry + METHOD_ENTRY_IMP_OFFSET);
+        output.push((runtime.sel(&name), implementation));
+    }
+    output
+}
+
+unsafe fn protocol_list(list: usize) -> Vec<usize> {
+    if list == 0 {
+        return Vec::new();
+    }
+    let count = read::<u64>(list) as usize;
+    (0..count)
+        .map(|i| read::<usize>(list + LIST_HEADER_BYTES + i * POINTER_BYTES))
+        .collect()
+}
+
+fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -> Result<(), String> {
+    if runtime.classes.contains_key(&class) {
+        return Ok(());
+    }
+    unsafe {
+        let object = &*(class as *const ClassObject);
+        let superclass = object.superclass;
+        if superclass != 0 && !runtime.classes.contains_key(&superclass) {
+            if game_classes.contains(&superclass) {
+                realize(runtime, superclass, game_classes)?;
+            } else {
+                return Err(format!("class at {class:#x} has an unknown parent {superclass:#x}"));
+            }
+        }
+        let read_only = object.data & CLASS_DATA_MASK;
+        let meta = object.isa;
+        let meta_read_only = (*(meta as *const ClassObject)).data & CLASS_DATA_MASK;
+        let name = cstr(read::<usize>(read_only + CLASS_RO_NAME_OFFSET));
+        let mut instance_start = read::<u32>(read_only + CLASS_RO_INSTANCE_START_OFFSET) as usize;
+        let mut instance_size = read::<u32>(read_only + CLASS_RO_INSTANCE_SIZE_OFFSET) as usize;
+        let super_size = runtime
+            .classes
+            .get(&superclass)
+            .map(|record| record.instance_size)
+            .unwrap_or(0);
+        if superclass != 0 && super_size > instance_start {
+            // Our parent class is bigger than the game expected: move the
+            // game's fields up, as Apple's runtime does.
+            let delta = (super_size - instance_start + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK;
+            let ivars = read::<usize>(read_only + CLASS_RO_IVARS_OFFSET);
+            if ivars != 0 {
+                let entry_size = read::<u32>(ivars) as usize;
+                let count = read::<u32>(ivars + LIST_COUNT_OFFSET) as usize;
+                for index in 0..count {
+                    let offset_cell = read::<usize>(ivars + LIST_HEADER_BYTES + index * entry_size);
+                    if offset_cell != 0 {
+                        let value = read::<u32>(offset_cell);
+                        std::ptr::write_unaligned(offset_cell as *mut u32, value + delta as u32);
+                    }
+                }
+            }
+            crate::log!("class {name}: fields moved up by {delta} bytes for a bigger parent");
+            instance_start += delta;
+            instance_size += delta;
+        }
+        let _ = instance_start;
+        let methods = method_list(runtime, read::<usize>(read_only + CLASS_RO_METHODS_OFFSET));
+        let class_methods = method_list(runtime, read::<usize>(meta_read_only + CLASS_RO_METHODS_OFFSET));
+        let load = runtime.sel("load");
+        if let Some(&(_, implementation)) = class_methods.iter().find(|(selector, _)| *selector == load) {
+            BASE_LOAD
+                .lock()
+                .unwrap()
+                .get_or_insert_with(HashMap::default)
+                .insert(class, implementation);
+        }
+        let protocols = protocol_list(read::<usize>(read_only + CLASS_RO_PROTOCOLS_OFFSET));
+        let meta_super = (*(meta as *const ClassObject)).superclass;
+        // A root metaclass's parent is its own class, recorded just below.
+        if meta_super != 0 && meta_super != class && !runtime.classes.contains_key(&meta_super) {
+            return Err(format!("metaclass of {name} has an unknown parent {meta_super:#x}"));
+        }
+        runtime.classes.insert(
+            class,
+            ClassRec {
+                name: name.clone(),
+                superclass,
+                meta: false,
+                partner: meta,
+                methods: methods.into_iter().collect(),
+                instance_size,
+                protocols,
+                from_game: true,
+                placeholder: false,
+                init: Init::No,
+            },
+        );
+        runtime.classes.insert(
+            meta,
+            ClassRec {
+                name: name.clone(),
+                superclass: meta_super,
+                meta: true,
+                partner: class,
+                methods: class_methods.into_iter().collect(),
+                instance_size: METACLASS_INSTANCE_SIZE,
+                protocols: Vec::new(),
+                from_game: true,
+                placeholder: false,
+                init: Init::No,
+            },
+        );
+        if let Some(old) = runtime.by_name.insert(name.clone(), class) {
+            crate::log!("class {name} from the game replaces our own version ({old:#x})");
+        }
+    }
+    Ok(())
+}

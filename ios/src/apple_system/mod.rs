@@ -1,0 +1,57 @@
+//! Apple's low-level C system layer (`libSystem`) for 64-bit and 32-bit iPhone games.
+//!
+//! Used by `crate::loader::run` during startup registration, `crate::apple_objects`,
+//! `crate::fw`, and `crate::guest32`. Uses `crate::loader::symbols::Registry` and host `libc`.
+//!
+//! Main parts, in order: public submodules for each system area, `register` to bind all
+//! exported symbols, `host_errno` for host error access, and raw `host` C declarations.
+
+pub mod extra;
+pub mod groups;
+pub mod heap;
+pub mod io;
+pub mod libc;
+pub mod mach;
+pub mod near;
+pub mod net;
+pub mod suspend;
+pub mod threads;
+pub mod timers;
+
+use crate::loader::symbols::Registry;
+
+pub fn register(registry: &mut Registry) {
+    libc::register(registry);
+    heap::register(registry);
+    io::register(registry);
+    threads::register(registry);
+    mach::register(registry);
+    suspend::register(registry);
+    extra::register(registry);
+    net::register(registry);
+    timers::register(registry);
+    groups::register(registry);
+}
+
+/// The system's own error number for this thread (named differently on Android).
+pub fn host_errno() -> *mut i32 {
+    #[cfg(target_os = "android")]
+    unsafe {
+        ::libc::__errno()
+    }
+    #[cfg(not(target_os = "android"))]
+    unsafe {
+        ::libc::__errno_location()
+    }
+}
+
+/// System functions the libc crate doesn't declare on every system.
+pub mod host {
+    extern "C" {
+        pub fn rand() -> i32;
+        pub fn srand(seed: u32);
+        pub fn pthread_attr_setschedparam(attr: *mut ::libc::pthread_attr_t, param: *const ::libc::sched_param) -> i32;
+        pub fn pthread_attr_getschedparam(attr: *const ::libc::pthread_attr_t, param: *mut ::libc::sched_param) -> i32;
+        pub fn pthread_attr_getschedpolicy(attr: *const ::libc::pthread_attr_t, policy: *mut i32) -> i32;
+    }
+}

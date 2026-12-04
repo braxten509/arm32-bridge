@@ -1,0 +1,118 @@
+//! Startup runner for an iPhone app bundle: registers stand-ins, loads binary, and calls `main`.
+//!
+//! Used by `ios/src/main.rs` (PC runner) and `super::android` (phone launcher). Uses
+//! `super::{cxx, load, report, symbols}`, `crate::apple_objects`, `crate::apple_system`,
+//! `crate::fw`, and `crate::guest32` (when launching a 32-bit iPhone program).
+//!
+//! Main parts, in order: `setup` symbol registration, `run` launcher, and `find_program`.
+
+use std::ffi::CString;
+
+pub fn setup() {
+    super::symbols::with(|registry| {
+        crate::fw::register(registry);
+        crate::apple_objects::register(registry);
+        crate::apple_system::register(registry);
+        super::cxx::register(registry);
+    });
+    crate::log!(
+        "{} stand-in symbols ready",
+        super::symbols::with(|registry| registry.len())
+    );
+}
+
+pub fn run(app_folder: &str) -> Result<(), String> {
+    let app_folder = std::fs::canonicalize(app_folder).map_err(|error| format!("{app_folder}: {error}"))?;
+    let app_folder = app_folder.to_string_lossy().into_owned();
+    super::report::seconds_since_start();
+    super::report::install_crash_handler();
+    super::report::schedule_stack_dump();
+    super::report::schedule_test_crash();
+    crate::apple_system::threads::note_this_thread();
+    setup();
+    let program = find_program(&app_folder)?;
+    // armv7-only programs run on the translator; the window, run loop and the rest stay ours.
+    let file = std::fs::read(&program).map_err(|error| format!("can't read {program}: {error}"))?;
+    if crate::guest32::is_guest32_program(&file) {
+        drop(file);
+        crate::log!("loading {program} (32-bit: runs on the translator)");
+        return crate::guest32::run(&app_folder, &program);
+    }
+    drop(file);
+    crate::log!("loading {program}");
+    let loaded = super::load::load(&app_folder, &program)?;
+    crate::log!(
+        "loaded at {:#x}..{:#x} (moved by {:#x}), {} rebases, {} binds",
+        loaded.start,
+        loaded.end,
+        loaded.slide,
+        loaded.image.rebases.len(),
+        loaded.image.binds.len()
+    );
+    crate::apple_objects::runtime::run_load_methods();
+
+    let argv_strings = [CString::new(program.clone()).unwrap()];
+    let argv: Vec<usize> = argv_strings
+        .iter()
+        .map(|text| text.as_ptr() as usize)
+        .chain([0])
+        .collect();
+    let envp: Vec<usize> = vec![0];
+    let apple_strings = [CString::new(format!("executable_path={program}")).unwrap()];
+    let apple: Vec<usize> = apple_strings
+        .iter()
+        .map(|text| text.as_ptr() as usize)
+        .chain([0])
+        .collect();
+    let program_vars = [loaded.start, 0, 0, 0, 0];
+
+    if let Some(section) = loaded.image.section("__DATA", "__mod_init_func") {
+        let start = section.address.wrapping_add(loaded.slide) as usize;
+        let count = section.size as usize / 8;
+        crate::log!("running {count} start-up functions");
+        for index in 0..count {
+            let function = unsafe { *((start + index * 8) as *const usize) };
+            let initializer: extern "C" fn(i32, usize, usize, usize, usize) = unsafe { std::mem::transmute(function) };
+            initializer(
+                1,
+                argv.as_ptr() as usize,
+                envp.as_ptr() as usize,
+                apple.as_ptr() as usize,
+                program_vars.as_ptr() as usize,
+            );
+        }
+        crate::log!("start-up functions done");
+    }
+
+    let entry = loaded.image.entry_offset.ok_or("program has no main entry point")?;
+    let main_address = loaded.start + entry as usize;
+    crate::log!("calling main at {}", super::load::describe_address(main_address));
+    let main: extern "C" fn(i32, usize, usize, usize) -> i32 = unsafe { std::mem::transmute(main_address) };
+    let code = main(
+        1,
+        argv.as_ptr() as usize,
+        envp.as_ptr() as usize,
+        apple.as_ptr() as usize,
+    );
+    crate::log!("main returned {code}");
+    super::report::finish(code);
+}
+
+fn find_program(app_folder: &str) -> Result<String, String> {
+    let info = std::path::Path::new(app_folder).join("Info.plist");
+    if let Ok(bytes) = std::fs::read(&info) {
+        let text = String::from_utf8_lossy(&bytes);
+        // XML property list: <key>CFBundleExecutable</key><string>NAME</string>
+        if let Some(at) = text.find("<key>CFBundleExecutable</key>") {
+            let rest = &text[at..];
+            if let (Some(start), Some(end)) = (rest.find("<string>"), rest.find("</string>")) {
+                return Ok(format!("{app_folder}/{}", &rest[start + 8..end]));
+            }
+        }
+    }
+    let name = std::path::Path::new(app_folder)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or("can't tell the program name")?;
+    Ok(format!("{app_folder}/{name}"))
+}
