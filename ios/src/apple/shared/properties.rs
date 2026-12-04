@@ -171,7 +171,7 @@ pub fn property_set(object: Id, key: &'static str, value: u64) {
     let properties = properties.get_or_insert_with(FxHashMap::default);
     properties.insert((object, key), value);
     stamp_content(properties, object, key);
-    crate::fw::changes::changed(object);
+    crate::apple::core_data::changes::changed(object);
 }
 
 /// Returns the drawing-content version stamp for `object`, or `0` if never updated.
@@ -188,8 +188,8 @@ pub fn property_set_object(object: Id, key: &'static str, value: Id) {
         stamp_content(properties, object, key);
         previous
     };
-    crate::fw::counted::replace(previous.unwrap_or(0) as Id, value);
-    crate::fw::changes::changed(object);
+    super::counted::replace(previous.unwrap_or(0) as Id, value);
+    crate::apple::core_data::changes::changed(object);
 }
 
 /// Reports whether `key` only affects view compositing and not its rendered contents.

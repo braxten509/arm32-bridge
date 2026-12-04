@@ -1,0 +1,358 @@
+//! Objective-C constructors, property accessors, and formatters for predicates and expressions.
+//!
+//! Used by `super::register` at startup and `super::predicate_tests` (via `predicate_text`).
+//! Uses `super::{evaluate, ...}` AST helpers, `crate::apple::core_data::{collections, string}`,
+//! `crate::apple::shared::object`, and `crate::apple_objects::runtime`.
+//!
+//! Main parts, in order: `register`, `predicate_text` formatter, `NSComparisonPredicate` and
+//! `NSCompoundPredicate` Objective-C methods, and `NSExpression` Objective-C methods.
+
+use super::evaluate::value_of;
+use super::{
+    expression_of, fill_predicate, make_expression, make_predicate, predicate_of, return_self, Expression, Predicate,
+    AGGREGATE_TYPE, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE, CONSTANT_TYPE, CONTAINS,
+    DIACRITIC_INSENSITIVE, ENDS_WITH, EQUAL, EVALUATED_OBJECT_TYPE, GREATER, GREATER_OR_EQUAL, IN, KEY_PATH_TYPE, LESS,
+    LESS_OR_EQUAL, LIKE, MATCHES, NOT, NOT_EQUAL, OR, VARIABLE_TYPE,
+};
+use crate::apple::core_data::{collections, string};
+use crate::apple::shared::object::{class_methods, methods};
+use crate::apple_objects::runtime::{Class, Id, Sel};
+
+/// Registers formatting, copying, constructor, and property-accessor methods on predicate classes.
+pub(super) fn register(
+    predicate_class: Class,
+    comparison_class: Class,
+    compound_class: Class,
+    expression_class: Class,
+) {
+    methods(
+        predicate_class,
+        &[
+            ("predicateFormat", predicate_format as usize),
+            ("description", predicate_format as usize),
+            ("copyWithZone:", return_self as usize),
+        ],
+    );
+    class_methods(
+        comparison_class,
+        &[(
+            "predicateWithLeftExpression:rightExpression:modifier:type:options:",
+            comparison_with as usize,
+        )],
+    );
+    methods(
+        comparison_class,
+        &[
+            (
+                "initWithLeftExpression:rightExpression:modifier:type:options:",
+                comparison_init as usize,
+            ),
+            ("leftExpression", left_expression as usize),
+            ("rightExpression", right_expression as usize),
+            ("predicateOperatorType", operator_type as usize),
+            ("comparisonPredicateModifier", comparison_modifier as usize),
+            ("options", comparison_options as usize),
+        ],
+    );
+    class_methods(
+        compound_class,
+        &[
+            ("andPredicateWithSubpredicates:", compound_and as usize),
+            ("orPredicateWithSubpredicates:", compound_or as usize),
+            ("notPredicateWithSubpredicate:", compound_not as usize),
+        ],
+    );
+    methods(
+        compound_class,
+        &[
+            ("initWithType:subpredicates:", compound_init as usize),
+            ("compoundPredicateType", compound_type as usize),
+            ("subpredicates", subpredicates as usize),
+        ],
+    );
+    class_methods(
+        expression_class,
+        &[
+            ("expressionForConstantValue:", expression_for_constant as usize),
+            ("expressionForKeyPath:", expression_for_key_path as usize),
+            ("expressionForEvaluatedObject", expression_for_evaluated as usize),
+            ("expressionForVariable:", expression_for_variable as usize),
+        ],
+    );
+    methods(
+        expression_class,
+        &[
+            ("expressionType", expression_type as usize),
+            ("constantValue", expression_constant as usize),
+            ("keyPath", expression_key_path as usize),
+            ("variable", expression_variable as usize),
+            ("expressionValueWithObject:context:", expression_value as usize),
+            ("description", expression_description as usize),
+            ("copyWithZone:", return_self as usize),
+        ],
+    );
+}
+
+/// Formats an `NSPredicate` back into Apple's predicate format string syntax.
+pub(super) fn predicate_text(predicate_id: Id) -> String {
+    match predicate_of(predicate_id) {
+        Some(Predicate::Value(true)) => "TRUEPREDICATE".into(),
+        Some(Predicate::Value(false)) => "FALSEPREDICATE".into(),
+        Some(Predicate::Compound { kind, subpredicates }) => {
+            let parts: Vec<String> = subpredicates
+                .iter()
+                .map(|&subpredicate| {
+                    if matches!(predicate_of(subpredicate), Some(Predicate::Compound { .. })) {
+                        format!("({})", predicate_text(subpredicate))
+                    } else {
+                        predicate_text(subpredicate)
+                    }
+                })
+                .collect();
+            match *kind {
+                AND => parts.join(" AND "),
+                OR => parts.join(" OR "),
+                _ => format!("NOT {}", parts.first().cloned().unwrap_or_default()),
+            }
+        }
+        Some(Predicate::Comparison {
+            left,
+            right,
+            operator,
+            modifier,
+            options,
+        }) => {
+            let name = match *operator {
+                LESS => "<",
+                LESS_OR_EQUAL => "<=",
+                GREATER => ">",
+                GREATER_OR_EQUAL => ">=",
+                EQUAL => "==",
+                NOT_EQUAL => "!=",
+                MATCHES => "MATCHES",
+                LIKE => "LIKE",
+                BEGINS_WITH => "BEGINSWITH",
+                ENDS_WITH => "ENDSWITH",
+                IN => "IN",
+                CONTAINS => "CONTAINS",
+                BETWEEN => "BETWEEN",
+                _ => "?",
+            };
+            let flags = match *options & 3 {
+                0 => "",
+                CASE_INSENSITIVE => "[c]",
+                DIACRITIC_INSENSITIVE => "[d]",
+                _ => "[cd]",
+            };
+            let prefix = match *modifier {
+                ANY => "ANY ",
+                ALL => "ALL ",
+                _ => "",
+            };
+            format!(
+                "{prefix}{} {name}{flags} {}",
+                expression_text(*left),
+                expression_text(*right)
+            )
+        }
+        None => string::describe(predicate_id),
+    }
+}
+
+fn expression_text(expression_id: Id) -> String {
+    match expression_of(expression_id) {
+        Some(Expression::Constant(value)) if string::is_string(*value) => format!("{:?}", string::get(*value)),
+        Some(Expression::Constant(0)) => "nil".into(),
+        Some(Expression::Constant(value)) => string::describe(*value),
+        Some(Expression::Evaluated) => "SELF".into(),
+        Some(Expression::Variable(name)) => format!("${name}"),
+        Some(Expression::KeyPath(path)) => path.clone(),
+        Some(Expression::Aggregate(list)) => format!(
+            "{{{}}}",
+            list.iter()
+                .map(|&item| expression_text(item))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None => string::describe(expression_id),
+    }
+}
+
+extern "C" fn left_expression(this: Id, _selector: Sel) -> Id {
+    match predicate_of(this) {
+        Some(Predicate::Comparison { left, .. }) => *left,
+        _ => 0,
+    }
+}
+
+extern "C" fn right_expression(this: Id, _selector: Sel) -> Id {
+    match predicate_of(this) {
+        Some(Predicate::Comparison { right, .. }) => *right,
+        _ => 0,
+    }
+}
+
+extern "C" fn operator_type(this: Id, _selector: Sel) -> usize {
+    match predicate_of(this) {
+        Some(Predicate::Comparison { operator, .. }) => *operator,
+        _ => 0,
+    }
+}
+
+extern "C" fn comparison_modifier(this: Id, _selector: Sel) -> usize {
+    match predicate_of(this) {
+        Some(Predicate::Comparison { modifier, .. }) => *modifier,
+        _ => 0,
+    }
+}
+
+extern "C" fn comparison_options(this: Id, _selector: Sel) -> usize {
+    match predicate_of(this) {
+        Some(Predicate::Comparison { options, .. }) => *options,
+        _ => 0,
+    }
+}
+
+extern "C" fn compound_type(this: Id, _selector: Sel) -> usize {
+    match predicate_of(this) {
+        Some(Predicate::Compound { kind, .. }) => *kind,
+        _ => 0,
+    }
+}
+
+extern "C" fn subpredicates(this: Id, _selector: Sel) -> Id {
+    match predicate_of(this) {
+        Some(Predicate::Compound { subpredicates, .. }) => collections::array_from(subpredicates),
+        _ => 0,
+    }
+}
+
+extern "C" fn comparison_init(
+    this: Id,
+    _selector: Sel,
+    left: Id,
+    right: Id,
+    modifier: usize,
+    operator: usize,
+    options: usize,
+) -> Id {
+    fill_predicate(
+        this,
+        Predicate::Comparison {
+            left,
+            right,
+            operator,
+            modifier,
+            options,
+        },
+    )
+}
+
+extern "C" fn comparison_with(
+    _class: Class,
+    _selector: Sel,
+    left: Id,
+    right: Id,
+    modifier: usize,
+    operator: usize,
+    options: usize,
+) -> Id {
+    make_predicate(Predicate::Comparison {
+        left,
+        right,
+        operator,
+        modifier,
+        options,
+    })
+}
+
+extern "C" fn compound_init(this: Id, _selector: Sel, kind: usize, list: Id) -> Id {
+    fill_predicate(
+        this,
+        Predicate::Compound {
+            kind,
+            subpredicates: collections::array_items(list),
+        },
+    )
+}
+
+extern "C" fn compound_and(_class: Class, _selector: Sel, list: Id) -> Id {
+    make_predicate(Predicate::Compound {
+        kind: AND,
+        subpredicates: collections::array_items(list),
+    })
+}
+
+extern "C" fn compound_or(_class: Class, _selector: Sel, list: Id) -> Id {
+    make_predicate(Predicate::Compound {
+        kind: OR,
+        subpredicates: collections::array_items(list),
+    })
+}
+
+extern "C" fn compound_not(_class: Class, _selector: Sel, inner: Id) -> Id {
+    make_predicate(Predicate::Compound {
+        kind: NOT,
+        subpredicates: vec![inner],
+    })
+}
+
+extern "C" fn expression_type(this: Id, _selector: Sel) -> usize {
+    match expression_of(this) {
+        Some(Expression::Constant(_)) | None => CONSTANT_TYPE,
+        Some(Expression::Evaluated) => EVALUATED_OBJECT_TYPE,
+        Some(Expression::Variable(_)) => VARIABLE_TYPE,
+        Some(Expression::KeyPath(_)) => KEY_PATH_TYPE,
+        Some(Expression::Aggregate(_)) => AGGREGATE_TYPE,
+    }
+}
+
+extern "C" fn expression_constant(this: Id, _selector: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Constant(value)) => *value,
+        Some(Expression::Aggregate(list)) => collections::array_from(list),
+        _ => 0,
+    }
+}
+
+extern "C" fn expression_key_path(this: Id, _selector: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::KeyPath(path)) => string::make(path),
+        _ => 0,
+    }
+}
+
+extern "C" fn expression_variable(this: Id, _selector: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Variable(name)) => string::make(name),
+        _ => 0,
+    }
+}
+
+extern "C" fn expression_value(this: Id, _selector: Sel, object: Id, _context: Id) -> Id {
+    value_of(this, object, 0)
+}
+
+extern "C" fn expression_for_constant(_class: Class, _selector: Sel, value: Id) -> Id {
+    make_expression(Expression::Constant(value))
+}
+
+extern "C" fn expression_for_key_path(_class: Class, _selector: Sel, path: Id) -> Id {
+    make_expression(Expression::KeyPath(string::get(path)))
+}
+
+extern "C" fn expression_for_evaluated(_class: Class, _selector: Sel) -> Id {
+    make_expression(Expression::Evaluated)
+}
+
+extern "C" fn expression_for_variable(_class: Class, _selector: Sel, name: Id) -> Id {
+    make_expression(Expression::Variable(string::get(name)))
+}
+
+extern "C" fn predicate_format(this: Id, _selector: Sel) -> Id {
+    string::make(&predicate_text(this))
+}
+
+extern "C" fn expression_description(this: Id, _selector: Sel) -> Id {
+    string::make(&expression_text(this))
+}

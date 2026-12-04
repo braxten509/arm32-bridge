@@ -1,0 +1,130 @@
+//! Apple Foundation core services: `NSBundle`, `NSUserDefaults`, `NSNotificationCenter`, and `NSProcessInfo`.
+//!
+//! Used by `crate::fw::register`, `crate::loader::android`, `crate::apple_system::extra`,
+//! `crate::apple::core_data::keychain`, and UIKit modules (`typing`, `uikit`).
+//!
+//! Uses `crate::apple::core_data::{collections, plist, run_loop, string}`, `crate::apple::shared::object`,
+//! `crate::apple_objects::runtime`, `crate::apple_system::{io, libc, mach}`, `crate::fw::typing`,
+//! and `crate::loader`.
+//!
+//! Main parts, in order: submodule declarations (`bundle`, `defaults`, `notifications`, `process`,
+//! and tests), public re-exports, Foundation string constant tables, and `register`.
+
+mod bundle;
+mod defaults;
+mod notifications;
+mod process;
+
+#[cfg(test)]
+mod foundation_tests;
+
+use crate::apple::core_data::string;
+use crate::loader::symbols::{leak, Registry};
+
+pub use bundle::{bundle_identifier, home, pick_localization};
+pub use defaults::save_changed_defaults;
+pub use notifications::{notification_registrations_naming, post};
+pub use process::UNCAUGHT_EXCEPTION_HANDLER;
+
+const SELF_NAMED_CONSTANTS: &[&str] = &[
+    "UIApplicationDidBecomeActiveNotification",
+    "UIApplicationDidEnterBackgroundNotification",
+    "UIApplicationDidFinishLaunchingNotification",
+    "UIApplicationWillEnterForegroundNotification",
+    "UIApplicationWillResignActiveNotification",
+    "UIApplicationWillTerminateNotification",
+    "UIApplicationDidReceiveMemoryWarningNotification",
+    "UIApplicationWillChangeStatusBarOrientationNotification",
+    "UIApplicationDidChangeStatusBarOrientationNotification",
+    "UIApplicationDidChangeStatusBarFrameNotification",
+    "UIApplicationStatusBarOrientationUserInfoKey",
+    "UILocalNotificationDefaultSoundName",
+    "UITrackingRunLoopMode",
+    "UIApplicationLaunchOptionsLocalNotificationKey",
+    "UIApplicationLaunchOptionsRemoteNotificationKey",
+    "UIApplicationLaunchOptionsSourceApplicationKey",
+    "UIApplicationLaunchOptionsURLKey",
+    "UIDeviceOrientationDidChangeNotification",
+    "UIScreenDidConnectNotification",
+    "UIScreenDidDisconnectNotification",
+    "NSInternalInconsistencyException",
+    "NSInvalidArgumentException",
+    "NSPOSIXErrorDomain",
+    "NSMachErrorDomain",
+    "NSURLErrorDomain",
+    "NSFilePosixPermissions",
+    "NSFileSystemFreeSize",
+    "NSFileSystemSize",
+    "UIKeyboardWillShowNotification",
+    "UIKeyboardDidShowNotification",
+    "UIKeyboardWillHideNotification",
+    "UIKeyboardDidHideNotification",
+    "UIKeyboardWillChangeFrameNotification",
+    "UIKeyboardDidChangeFrameNotification",
+    "UIKeyboardFrameBeginUserInfoKey",
+    "UIKeyboardFrameEndUserInfoKey",
+    "UIKeyboardAnimationDurationUserInfoKey",
+    "UIKeyboardAnimationCurveUserInfoKey",
+    "NSMetadataQueryDidFinishGatheringNotification",
+    "NSMetadataQueryDidUpdateNotification",
+    "NSMetadataQueryUbiquitousDocumentsScope",
+    "NSMetadataQueryUbiquitousDataScope",
+    "NSURLUbiquitousItemIsDownloadedKey",
+];
+
+const MAPPED_CONSTANTS: &[(&str, &str)] = &[
+    ("NSMetadataItemFSNameKey", "kMDItemFSName"),
+    ("NSMetadataItemFSCreationDateKey", "kMDItemFSCreationDate"),
+    ("NSMetadataItemURLKey", "kMDItemURL"),
+    ("NSMetadataItemPathKey", "kMDItemPath"),
+    ("ACAccountTypeIdentifierTwitter", "com.apple.twitter"),
+    ("ACAccountTypeIdentifierFacebook", "com.apple.facebook"),
+    ("ACFacebookAppIdKey", "ACFacebookAppIdKey"),
+    ("ACFacebookPermissionsKey", "ACFacebookPermissionsKey"),
+    ("ACFacebookAudienceKey", "ACFacebookAudienceKey"),
+    ("ACFacebookAudienceEveryone", "everyone"),
+    ("ACFacebookAudienceFriends", "friends"),
+    ("ACFacebookAudienceOnlyMe", "me"),
+    ("NSLocalizedDescriptionKey", "NSLocalizedDescription"),
+    ("NSLocalizedFailureReasonErrorKey", "NSLocalizedFailureReason"),
+    ("NSUnderlyingErrorKey", "NSUnderlyingError"),
+    ("NSKeyValueChangeKindKey", "kind"),
+    ("NSKeyValueChangeNewKey", "new"),
+    ("NSKeyValueChangeOldKey", "old"),
+    ("NSKeyValueChangeIndexesKey", "indexes"),
+    ("NSKeyValueChangeNotificationIsPriorKey", "notificationIsPrior"),
+    ("NSDefaultRunLoopMode", "kCFRunLoopDefaultMode"),
+    ("kCFRunLoopDefaultMode", "kCFRunLoopDefaultMode"),
+    ("kCFBundleIdentifierKey", "CFBundleIdentifier"),
+    ("kCFBundleVersionKey", "CFBundleVersion"),
+    ("NSLocaleCountryCode", "kCFLocaleCountryCodeKey"),
+    ("NSLocaleLanguageCode", "kCFLocaleLanguageCodeKey"),
+    ("NSLocaleCurrencyCode", "currency"),
+    ("NSLocaleVariantCode", "kCFLocaleVariantCodeKey"),
+    ("NSLocaleIdentifier", "kCFLocaleIdentifierKey"),
+    ("NSLocaleScriptCode", "kCFLocaleScriptCodeKey"),
+];
+
+/// Registers Foundation folders, bundles, defaults, notifications, process info, and constants.
+pub fn register(registry: &mut Registry) {
+    bundle::register(registry);
+    defaults::register();
+    notifications::register();
+    process::register(registry);
+
+    for name in SELF_NAMED_CONSTANTS
+        .iter()
+        .copied()
+        .chain(crate::fw::typing::NOTIFICATIONS)
+    {
+        named_constant(registry, name);
+    }
+    for &(name, value) in MAPPED_CONSTANTS {
+        registry.data(name, leak(string::make(value)));
+    }
+}
+
+/// Registers an `NSString` constant whose text is its own symbol name.
+fn named_constant(registry: &mut Registry, name: &str) {
+    registry.data(name, leak(string::make(name)));
+}

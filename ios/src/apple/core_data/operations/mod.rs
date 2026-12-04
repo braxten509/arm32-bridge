@@ -1,0 +1,31 @@
+//! Apple `NSOperation`, `NSBlockOperation`, and `NSOperationQueue` stand-ins.
+//!
+//! Used by `crate::fw::register`, `super::foundation::notifications` (for queued block observers),
+//! and games scheduling concurrent or main-thread work. Uses `crate::apple::shared::{counted,
+//! object, stubs}`, `super::{collections, run_loop, string}`, `crate::apple_objects::runtime`,
+//! `crate::apple_system::mach`, and `crate::loader::symbols::Registry`.
+//!
+//! Main parts, in order: submodule declarations (`operation`, `queue`, and tests), shared timing
+//! and layout constants, and `register`.
+
+mod operation;
+mod queue;
+
+#[cfg(test)]
+mod operations_tests;
+
+use std::time::Duration;
+
+use crate::loader::symbols::Registry;
+
+/// `NSOperationQueueDefaultMaxConcurrentOperationCount`.
+pub(super) const NO_LIMIT: isize = -1;
+pub(super) const POLL: Duration = Duration::from_millis(20);
+pub(super) const INSTANCE_SIZE: usize = 16;
+pub(super) const STATE_OFFSET: usize = 8;
+
+/// Registers `NSOperation`, `NSBlockOperation`, and `NSOperationQueue`.
+pub fn register(_registry: &mut Registry) {
+    operation::register();
+    queue::register();
+}

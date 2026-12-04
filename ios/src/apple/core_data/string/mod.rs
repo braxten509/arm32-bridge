@@ -1,0 +1,320 @@
+//! `NSString`, `NSMutableString`, and `__NSCFConstantString` storage, hashing, and dispatch.
+//!
+//! Used by `crate::fw::register` and nearly every Apple framework module to create, read, format,
+//! and hash strings. Compiled-in constant strings use `{ isa, flags, characters, length }`, while
+//! our allocated strings store `{ isa, *mut Text }`.
+//!
+//! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`, and
+//! `crate::loader::symbols`, delegating method groups to `creation`, `encoding`, `formatting`,
+//! `operations`, and `paths`.
+//!
+//! Main parts, in order: submodule declarations and re-exports, layout and hash constants, `Text`
+//! and `Range` types, `register`, public string inspection and hashing functions, and sibling
+//! helpers.
+
+mod creation;
+mod encoding;
+mod formatting;
+mod operations;
+mod paths;
+
+#[cfg(test)]
+mod string_tests;
+
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::sync::{Mutex, OnceLock};
+
+use crate::apple::shared::object::define_class;
+use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::loader::symbols::Registry;
+
+pub use encoding::encode;
+pub use formatting::format_object;
+
+const STRING_INSTANCE_SIZE: usize = 16;
+const CONSTANT_STRING_INSTANCE_SIZE: usize = 32;
+const PAYLOAD_OFFSET: usize = 8;
+const CONSTANT_FLAGS_OFFSET: usize = 8;
+const CONSTANT_CHARS_OFFSET: usize = 16;
+const CONSTANT_LENGTH_OFFSET: usize = 24;
+const CONSTANT_UTF16_FLAG: u64 = 0x10;
+
+// Apple's `__CFStringHash` constants (CoreFoundation 6.1).
+const LONG_HASH_THRESHOLD: usize = 96;
+const HASH_EDGE_WINDOW: usize = 32;
+const HASH_MIDDLE_HALF: usize = 16;
+const HASH_STEP_MULTIPLIER: u32 = 257;
+const HASH_GROUP_MULTIPLIER: u32 = 67_503_105;
+const HASH_FIRST_MULTIPLIER: u32 = 16_974_593;
+const HASH_SECOND_MULTIPLIER: u32 = 66_049;
+
+static CLASSES: OnceLock<[Class; 3]> = OnceLock::new();
+static CONSTANT_TEXT: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+
+/// Backing UTF-16 storage and cached UTF-8 C string for an `NSString` instance.
+pub struct Text {
+    pub units: Vec<u16>,
+    pub(super) utf8: Option<CString>,
+}
+
+impl Text {
+    fn new(text: &str) -> Text {
+        Text {
+            units: text.encode_utf16().collect(),
+            utf8: None,
+        }
+    }
+
+    /// Decodes the UTF-16 code units lossily into a Rust `String`.
+    pub fn string(&self) -> String {
+        String::from_utf16_lossy(&self.units)
+    }
+}
+
+/// Objective-C `NSRange` (`location` and `length` in UTF-16 units or collection indices).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Range {
+    pub location: usize,
+    pub length: usize,
+}
+
+/// Registers `NSString`, `NSMutableString`, `__NSCFConstantString`, and all string methods.
+pub fn register(registry: &mut Registry) {
+    let string = define_class("NSString", "NSObject", STRING_INSTANCE_SIZE);
+    let mutable = define_class("NSMutableString", "NSString", STRING_INSTANCE_SIZE);
+    let constant = define_class("__NSCFConstantString", "NSString", CONSTANT_STRING_INSTANCE_SIZE);
+    CLASSES.set([string, mutable, constant]).ok();
+    registry.data("__CFConstantStringClassReference", constant);
+
+    creation::register_methods(string, mutable);
+    encoding::register_methods(string);
+    formatting::register_methods(string, mutable);
+    operations::register_methods(string);
+    paths::register_methods(string);
+}
+
+/// Reports whether `object` is an instance of `NSString` or any subclass.
+pub fn is_string(object: Id) -> bool {
+    if object == 0 || CLASSES.get().is_none() {
+        return false;
+    }
+    let runtime_state = lock();
+    let class = runtime_state.class_of(object);
+    runtime_state.is_subclass(class, string_class())
+}
+
+/// Returns the mutable `Text` storage behind any string object (ours or compiled-in constant).
+pub fn text(object: Id) -> *mut Text {
+    // The class pointer is the object's first word (no runtime lock needed).
+    let class = if object == 0 {
+        0
+    } else {
+        unsafe { *(object as *const usize) }
+    };
+    if class == constant_class() {
+        let mut cache = CONSTANT_TEXT.lock().unwrap();
+        let cache = cache.get_or_insert_with(HashMap::new);
+        if let Some(&cached) = cache.get(&object) {
+            return cached as *mut Text;
+        }
+        let decoded = unsafe {
+            let flags = *((object + CONSTANT_FLAGS_OFFSET) as *const u64);
+            let characters = *((object + CONSTANT_CHARS_OFFSET) as *const usize);
+            let length = *((object + CONSTANT_LENGTH_OFFSET) as *const usize);
+            let units = if flags & CONSTANT_UTF16_FLAG != 0 {
+                std::slice::from_raw_parts(characters as *const u16, length).to_vec()
+            } else {
+                let bytes = std::slice::from_raw_parts(characters as *const u8, length);
+                String::from_utf8_lossy(bytes).encode_utf16().collect()
+            };
+            Box::into_raw(Box::new(Text { units, utf8: None }))
+        };
+        cache.insert(object, decoded as usize);
+        return decoded;
+    }
+    let slot = unsafe { *((object + PAYLOAD_OFFSET) as *const *mut Text) };
+    if slot.is_null() {
+        let empty = Box::into_raw(Box::new(Text::new("")));
+        unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut Text) = empty };
+        return empty;
+    }
+    slot
+}
+
+/// Reads an Objective-C string (or another object's description) as a Rust `String`.
+pub fn get(object: Id) -> String {
+    if object == 0 {
+        return String::new();
+    }
+    if !is_string(object) {
+        return describe(object);
+    }
+    unsafe { (*text(object)).string() }
+}
+
+/// Formats an object for `%@` and logs: strings directly, other objects via `-description`.
+pub fn describe(object: Id) -> String {
+    if object == 0 {
+        return "(null)".into();
+    }
+    if is_string(object) {
+        return unsafe { (*text(object)).string() };
+    }
+    if runtime::responds(object, "description") {
+        let described = runtime::send(object, "description", &[]);
+        if described != object && is_string(described) {
+            return get(described);
+        }
+    }
+    let runtime_state = lock();
+    format!(
+        "<{} {object:#x}>",
+        runtime_state.class_name(runtime_state.class_of(object))
+    )
+}
+
+/// Returns the class name of an object (or class object) for diagnostic logs.
+pub fn describe_class_of(object: Id) -> String {
+    if object == 0 {
+        return "nil".into();
+    }
+    let runtime_state = lock();
+    let class = runtime_state.class_of(object);
+    let name = runtime_state.class_name(class);
+    if runtime_state
+        .classes
+        .get(&class)
+        .map(|record| record.meta)
+        .unwrap_or(false)
+    {
+        format!("class {name}")
+    } else {
+        name
+    }
+}
+
+/// Allocates a new immutable `NSString` containing `value`.
+pub fn make(value: &str) -> Id {
+    make_in(string_class(), value)
+}
+
+/// Returns a direct slice pointer to a plain `NSString`'s UTF-16 units when equality is ours.
+///
+/// Subclasses that override `-isEqual:` return `None` so dictionary lookups still dispatch through
+/// their custom equality implementation.
+pub fn plain_units(object: Id) -> Option<*const [u16]> {
+    if object == 0 || CLASSES.get().is_none() {
+        return None;
+    }
+    static IS_EQUAL: OnceLock<Sel> = OnceLock::new();
+    let selector = *IS_EQUAL.get_or_init(|| runtime::sel("isEqual:"));
+    let is_string_subclass = {
+        let runtime_state = lock();
+        runtime_state.is_subclass(runtime_state.class_of(object), string_class())
+    };
+    // Through imp_for, so a subclass's +initialize has run (it may add its own -isEqual:).
+    let plain = is_string_subclass && runtime::imp_for(object, selector) == Some(operations::is_equal as usize);
+    plain.then(|| unsafe { (*text(object)).units.as_slice() as *const [u16] })
+}
+
+/// Memoized `plain_units` for repeated dictionary key lookups across the same key classes.
+pub fn plain_units_memo(object: Id, memo: &mut Vec<(usize, bool)>) -> Option<*const [u16]> {
+    if object == 0 || CLASSES.get().is_none() {
+        return None;
+    }
+    let class = unsafe { *(object as *const usize) };
+    let plain = match memo.iter().find(|(cached_class, _)| *cached_class == class) {
+        Some(&(_, plain)) => plain,
+        None => {
+            let plain = plain_units(object).is_some();
+            memo.push((class, plain));
+            plain
+        }
+    };
+    plain.then(|| unsafe { (*text(object)).units.as_slice() as *const [u16] })
+}
+
+/// Computes Apple's `__CFStringHash` (CoreFoundation 6.1) for an `NSString`.
+///
+/// Starts from the length, hashes four UTF-16 units at a time with fixed multipliers, processes any
+/// tail units, and folds the length-shifted hash back in.
+///
+/// Strings longer than 96 characters hash only their first 32, middle 32, and last 32 units so cost
+/// stays bounded and dictionary enumeration order matches Apple's `CFBasicHash`.
+pub fn cf_hash(object: Id) -> u32 {
+    let units = units(object);
+    let length = units.len();
+    let mut hash = length as u32;
+    if length > LONG_HASH_THRESHOLD {
+        let middle = length / 2;
+        for part in [
+            &units[..HASH_EDGE_WINDOW],
+            &units[middle - HASH_MIDDLE_HALF..middle + HASH_MIDDLE_HALF],
+            &units[length - HASH_EDGE_WINDOW..],
+        ] {
+            hash = hash_fours(hash, part);
+        }
+    } else {
+        hash = hash_fours(hash, &units[..length - length % 4]);
+        for &unit in &units[length - length % 4..] {
+            hash = hash.wrapping_mul(HASH_STEP_MULTIPLIER).wrapping_add(unit as u32);
+        }
+    }
+    hash.wrapping_add(hash << (length & 31))
+}
+
+pub(super) fn string_class() -> Class {
+    CLASSES.get().unwrap()[0]
+}
+
+pub(super) fn mutable_class() -> Class {
+    CLASSES.get().unwrap()[1]
+}
+
+pub(super) fn constant_class() -> Class {
+    CLASSES.get().unwrap()[2]
+}
+
+pub(super) fn string_class_for(class: Class) -> Class {
+    if lock().is_subclass(class, mutable_class()) {
+        mutable_class()
+    } else {
+        string_class()
+    }
+}
+
+pub(super) fn make_in(class: Class, value: &str) -> Id {
+    let object = runtime::alloc_instance(class);
+    unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut Text) = Box::into_raw(Box::new(Text::new(value))) };
+    object
+}
+
+pub(super) fn set(object: Id, value: Vec<u16>) {
+    unsafe {
+        let storage = text(object);
+        (*storage).units = value;
+        (*storage).utf8 = None;
+    }
+}
+
+pub(super) fn units(object: Id) -> Vec<u16> {
+    if object == 0 {
+        return Vec::new();
+    }
+    unsafe { (*text(object)).units.clone() }
+}
+
+/// Hashes groups of four UTF-16 code units, continuing from `hash`.
+fn hash_fours(mut hash: u32, units: &[u16]) -> u32 {
+    for group in units.chunks_exact(4) {
+        hash = hash
+            .wrapping_mul(HASH_GROUP_MULTIPLIER)
+            .wrapping_add((group[0] as u32).wrapping_mul(HASH_FIRST_MULTIPLIER))
+            .wrapping_add((group[1] as u32).wrapping_mul(HASH_SECOND_MULTIPLIER))
+            .wrapping_add((group[2] as u32).wrapping_mul(HASH_STEP_MULTIPLIER))
+            .wrapping_add(group[3] as u32);
+    }
+    hash
+}

@@ -1,0 +1,417 @@
+//! `NSValue` boxing for raw pointers, CoreGraphics/CoreAnimation structs, ranges, and typed bytes.
+//!
+//! Used by `super::register`, Key-Value Coding (`apple::shared::object::coding`), and keyed
+//! archiving (`apple::services::system`) via `value_with`, `value_with_bytes`, `value_struct`,
+//! and the exported Objective-C struct type-encoding constants.
+//!
+//! Uses `super::return_self_copy`, `crate::apple::core_data::string`,
+//! `crate::apple::services::system`, `crate::apple::shared::object`,
+//! `crate::apple_objects::runtime`, and `crate::fw::geometry`.
+//!
+//! Main parts, in order: layout/type-encoding constants, `Boxed` struct payload, public value
+//! constructors/readers, sibling `register_methods`, and Objective-C `NSValue` methods.
+
+use std::ffi::{c_char, CString};
+
+use super::{return_self_copy, PAYLOAD_OFFSET, SECOND_WORD_OFFSET};
+use crate::apple::core_data::string::{self, Range};
+use crate::apple::services::system;
+use crate::apple::shared::object::{class_methods, methods};
+use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::fw::geometry::{self, Point, Rect, Size, Transform, Transform3D};
+
+pub const POINT_TYPE: &str = "{CGPoint=dd}";
+pub const SIZE_TYPE: &str = "{CGSize=dd}";
+pub const RECT_TYPE: &str = "{CGRect={CGPoint=dd}{CGSize=dd}}";
+pub const TRANSFORM_TYPE: &str = "{CGAffineTransform=dddddd}";
+pub const THREE_DIMENSIONAL_TRANSFORM_TYPE: &str = "{CATransform3D=dddddddddddddddd}";
+pub const RANGE_TYPE: &str = "{_NSRange=QQ}";
+
+const KIND_POINTER: usize = 3;
+const KIND_STRUCT: usize = 4;
+const RANGE_BYTE_SIZE: usize = 16;
+const FNV_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
+const ARCHIVE_SPECIAL_POINT: i64 = 1;
+const ARCHIVE_SPECIAL_SIZE: i64 = 2;
+const ARCHIVE_SPECIAL_RECT: i64 = 3;
+const ARCHIVE_SPECIAL_RANGE: i64 = 4;
+
+/// A struct held by value: its Objective-C type encoding and raw bytes.
+struct Boxed {
+    kind: CString,
+    bytes: Vec<u8>,
+}
+
+/// Allocates a new `NSValue` of `class` holding a copy of `bytes` tagged with `kind`.
+pub fn value_with_bytes(class: Class, kind: &str, bytes: &[u8]) -> Id {
+    let object = runtime::alloc_instance(class);
+    hold_struct(object, kind, bytes);
+    object
+}
+
+/// Reads the boxed struct value out of an `NSValue` when its byte length matches `T`.
+pub fn value_struct<T: Copy + Default>(object: Id) -> T {
+    match boxed(object) {
+        Some(held) if held.bytes.len() == std::mem::size_of::<T>() => unsafe {
+            (held.bytes.as_ptr() as *const T).read_unaligned()
+        },
+        _ => T::default(),
+    }
+}
+
+/// Allocates a new `NSValue` boxing `value` under the Objective-C type encoding `kind`.
+pub fn value_with<T>(kind: &str, value: &T) -> Id {
+    value_with_bytes(runtime::class_named("NSValue"), kind, bytes_of(value))
+}
+
+pub(super) fn register_methods(value_class: Class) {
+    class_methods(
+        value_class,
+        &[
+            ("valueWithPointer:", value_with_pointer as usize),
+            ("valueWithNonretainedObject:", value_with_pointer as usize),
+            ("valueWithCGPoint:", value_with_point as usize),
+            ("valueWithCGSize:", value_with_size as usize),
+            ("valueWithCGRect:", value_with_rect as usize),
+            ("valueWithCGAffineTransform:", value_with_transform as usize),
+            ("valueWithCATransform3D:", value_with_transform_3d as usize),
+            ("valueWithRange:", value_with_range as usize),
+            ("valueWithBytes:objCType:", value_with_bytes_type as usize),
+            ("value:withObjCType:", value_with_bytes_type as usize),
+        ],
+    );
+    methods(
+        value_class,
+        &[
+            ("pointerValue", value_pointer as usize),
+            ("nonretainedObjectValue", value_pointer as usize),
+            ("getValue:", value_get as usize),
+            ("initWithBytes:objCType:", value_init_with_bytes_type as usize),
+            ("objCType", value_objc_type as usize),
+            ("CGPointValue", value_point as usize),
+            ("CGSizeValue", value_size as usize),
+            ("CGRectValue", value_rect as usize),
+            ("CGAffineTransformValue", value_transform as usize),
+            ("CATransform3DValue", value_transform_3d as usize),
+            ("rangeValue", value_range as usize),
+            ("isEqual:", value_is_equal as usize),
+            ("isEqualToValue:", value_is_equal as usize),
+            ("hash", value_hash as usize),
+            ("description", value_description as usize),
+            ("copyWithZone:", return_self_copy as usize),
+            ("encodeWithCoder:", value_encode_with_coder as usize),
+            ("initWithCoder:", value_init_with_coder as usize),
+        ],
+    );
+}
+
+fn value_kind(object: Id) -> usize {
+    unsafe { *((object + PAYLOAD_OFFSET) as *const usize) }
+}
+
+fn boxed(object: Id) -> Option<&'static Boxed> {
+    if object == 0 || value_kind(object) != KIND_STRUCT {
+        return None;
+    }
+    unsafe { (*((object + SECOND_WORD_OFFSET) as *const *const Boxed)).as_ref() }
+}
+
+fn hold_struct(object: Id, kind: &str, bytes: &[u8]) {
+    let held = Boxed {
+        kind: CString::new(kind).unwrap_or_default(),
+        bytes: bytes.to_vec(),
+    };
+    unsafe {
+        *((object + PAYLOAD_OFFSET) as *mut usize) = KIND_STRUCT;
+        *((object + SECOND_WORD_OFFSET) as *mut *mut Boxed) = Box::into_raw(Box::new(held));
+    }
+}
+
+fn bytes_of<T>(value: &T) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(value as *const T as *const u8, std::mem::size_of::<T>()) }
+}
+
+extern "C" fn value_with_point(class: Class, _: Sel, value: Point) -> Id {
+    value_with_bytes(class, POINT_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_size(class: Class, _: Sel, value: Size) -> Id {
+    value_with_bytes(class, SIZE_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_rect(class: Class, _: Sel, value: Rect) -> Id {
+    value_with_bytes(class, RECT_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_transform(class: Class, _: Sel, value: Transform) -> Id {
+    value_with_bytes(class, TRANSFORM_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_transform_3d(class: Class, _: Sel, value: Transform3D) -> Id {
+    value_with_bytes(class, THREE_DIMENSIONAL_TRANSFORM_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_range(class: Class, _: Sel, value: Range) -> Id {
+    value_with_bytes(class, RANGE_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_point(this: Id, _: Sel) -> Point {
+    value_struct(this)
+}
+
+extern "C" fn value_size(this: Id, _: Sel) -> Size {
+    value_struct(this)
+}
+
+extern "C" fn value_rect(this: Id, _: Sel) -> Rect {
+    value_struct(this)
+}
+
+extern "C" fn value_transform(this: Id, _: Sel) -> Transform {
+    match boxed(this) {
+        Some(held) if held.bytes.len() == std::mem::size_of::<Transform>() => unsafe {
+            (held.bytes.as_ptr() as *const Transform).read_unaligned()
+        },
+        _ => geometry::IDENTITY,
+    }
+}
+
+extern "C" fn value_transform_3d(this: Id, _: Sel) -> Transform3D {
+    match boxed(this) {
+        Some(held) if held.bytes.len() == std::mem::size_of::<Transform3D>() => unsafe {
+            (held.bytes.as_ptr() as *const Transform3D).read_unaligned()
+        },
+        _ => geometry::IDENTITY_3D,
+    }
+}
+
+extern "C" fn value_range(this: Id, _: Sel) -> Range {
+    match boxed(this) {
+        Some(held) if held.bytes.len() == RANGE_BYTE_SIZE => unsafe {
+            (held.bytes.as_ptr() as *const Range).read_unaligned()
+        },
+        _ => Range { location: 0, length: 0 },
+    }
+}
+
+/// Reads `bytes` according to C type encoding `kind`, respecting 32-bit guest pointer/long sizes.
+fn bytes_of_type(bytes: *const u8, kind: *const c_char) -> (String, Vec<u8>) {
+    let kind_text = if kind.is_null() {
+        String::new()
+    } else {
+        unsafe { runtime::cstr(kind as usize) }.to_string()
+    };
+    let size = system::type_size(&kind_text, system::guest_memory_at(bytes as usize).is_some()).0;
+    let held = if bytes.is_null() {
+        vec![0; size]
+    } else {
+        unsafe { std::slice::from_raw_parts(bytes, size) }.to_vec()
+    };
+    (kind_text, held)
+}
+
+/// `+valueWithBytes:objCType:` and `+value:withObjCType:`.
+extern "C" fn value_with_bytes_type(class: Class, _: Sel, bytes: *const u8, kind: *const c_char) -> Id {
+    let (kind_text, held) = bytes_of_type(bytes, kind);
+    value_with_bytes(class, &kind_text, &held)
+}
+
+extern "C" fn value_init_with_bytes_type(this: Id, _: Sel, bytes: *const u8, kind: *const c_char) -> Id {
+    let (kind_text, held) = bytes_of_type(bytes, kind);
+    hold_struct(this, &kind_text, &held);
+    this
+}
+
+extern "C" fn value_with_pointer(class: Class, _: Sel, pointer: usize) -> Id {
+    let object = runtime::alloc_instance(class);
+    unsafe {
+        *((object + PAYLOAD_OFFSET) as *mut usize) = KIND_POINTER;
+        *((object + SECOND_WORD_OFFSET) as *mut usize) = pointer;
+    }
+    object
+}
+
+extern "C" fn value_pointer(this: Id, _: Sel) -> usize {
+    if boxed(this).is_some() {
+        return 0;
+    }
+    unsafe { *((this + SECOND_WORD_OFFSET) as *const usize) }
+}
+
+/// Copies the boxed value out to `out`: struct bytes as stored, or 4/8-byte pointer by memory space.
+extern "C" fn value_get(this: Id, selector: Sel, out: *mut usize) {
+    if out.is_null() {
+        return;
+    }
+    match boxed(this) {
+        Some(held) => unsafe { std::ptr::copy_nonoverlapping(held.bytes.as_ptr(), out as *mut u8, held.bytes.len()) },
+        // A 32-bit game's pointer is 4 bytes.
+        None if system::guest_memory_at(out as usize).is_some() => unsafe {
+            (out as *mut u32).write_unaligned(value_pointer(this, selector) as u32)
+        },
+        None => unsafe { out.write_unaligned(value_pointer(this, selector)) },
+    }
+}
+
+extern "C" fn value_objc_type(this: Id, _: Sel) -> *const c_char {
+    match boxed(this) {
+        Some(held) => held.kind.as_ptr(),
+        None => c"^v".as_ptr(),
+    }
+}
+
+extern "C" fn value_is_equal(this: Id, selector: Sel, other: Id) -> bool {
+    let same_class = {
+        let runtime_state = lock();
+        other != 0 && runtime_state.class_of(other) == runtime_state.class_of(this)
+    };
+    if !same_class {
+        return false;
+    }
+    match (boxed(this), boxed(other)) {
+        (Some(first), Some(second)) => first.kind == second.kind && first.bytes == second.bytes,
+        (None, None) => value_pointer(this, selector) == value_pointer(other, selector),
+        _ => false,
+    }
+}
+
+extern "C" fn value_hash(this: Id, selector: Sel) -> usize {
+    match boxed(this) {
+        Some(held) => held.bytes.iter().fold(FNV_OFFSET_BASIS, |hash, &byte| {
+            (hash ^ byte as u64).wrapping_mul(FNV_PRIME)
+        }) as usize,
+        None => value_pointer(this, selector),
+    }
+}
+
+extern "C" fn value_description(this: Id, _: Sel) -> Id {
+    let text = match boxed(this) {
+        Some(held) => match held.kind.to_str().unwrap_or("") {
+            POINT_TYPE => {
+                let point: Point = value_struct(this);
+                format!("NSPoint: {{{}, {}}}", point.x, point.y)
+            }
+            SIZE_TYPE => {
+                let size: Size = value_struct(this);
+                format!("NSSize: {{{}, {}}}", size.width, size.height)
+            }
+            RECT_TYPE => {
+                let rect: Rect = value_struct(this);
+                format!(
+                    "NSRect: {{{{{}, {}}}, {{{}, {}}}}}",
+                    rect.origin.x, rect.origin.y, rect.size.width, rect.size.height
+                )
+            }
+            _ => format!(
+                "<{}>",
+                held.bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            ),
+        },
+        None => format!("<{:x}>", value_pointer(this, 0)),
+    };
+    string::make(&text)
+}
+
+/// Encodes `NSValue` into a keyed archive using Foundation's `NS.special` tags or `NS.objctype`.
+///
+/// Points, sizes, rects, and ranges write tags 1..=4 with text or integer fields; other structs
+/// write their Objective-C type encoding and raw value; raw pointers write nothing and decode as 0.
+extern "C" fn value_encode_with_coder(this: Id, _: Sel, coder: Id) {
+    let Some(held) = boxed(this) else { return };
+    let key = string::make;
+    let put_text = |name: &str, text: String| {
+        runtime::send(coder, "encodeObject:forKey:", &[string::make(&text), key(name)]);
+    };
+    let put_number = |name: &str, number: i64| {
+        runtime::send(coder, "encodeInt64:forKey:", &[number as usize, key(name)]);
+    };
+    match held.kind.to_str().unwrap_or("") {
+        POINT_TYPE => {
+            let point: Point = value_struct(this);
+            put_number("NS.special", ARCHIVE_SPECIAL_POINT);
+            put_text("NS.pointval", format!("{{{}, {}}}", point.x, point.y));
+        }
+        SIZE_TYPE => {
+            let size: Size = value_struct(this);
+            put_number("NS.special", ARCHIVE_SPECIAL_SIZE);
+            put_text("NS.sizeval", format!("{{{}, {}}}", size.width, size.height));
+        }
+        RECT_TYPE => {
+            let rect: Rect = value_struct(this);
+            put_number("NS.special", ARCHIVE_SPECIAL_RECT);
+            put_text(
+                "NS.rectval",
+                format!(
+                    "{{{{{}, {}}}, {{{}, {}}}}}",
+                    rect.origin.x, rect.origin.y, rect.size.width, rect.size.height
+                ),
+            );
+        }
+        RANGE_TYPE => {
+            let range = value_range(this, 0);
+            put_number("NS.special", ARCHIVE_SPECIAL_RANGE);
+            put_number("NS.rangeval.location", range.location as i64);
+            put_number("NS.rangeval.length", range.length as i64);
+        }
+        kind => {
+            put_text("NS.objctype", kind.to_string());
+            runtime::send(
+                coder,
+                "encodeValueOfObjCType:at:",
+                &[held.kind.as_ptr() as usize, held.bytes.as_ptr() as usize],
+            );
+        }
+    }
+}
+
+extern "C" fn value_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let key = string::make;
+    let text = |name: &str| {
+        let object = runtime::send(coder, "decodeObjectForKey:", &[key(name)]);
+        if string::is_string(object) {
+            string::get(object)
+        } else {
+            String::new()
+        }
+    };
+    let number = |name: &str| runtime::send(coder, "decodeInt64ForKey:", &[key(name)]) as i64;
+    match number("NS.special") {
+        ARCHIVE_SPECIAL_POINT => {
+            let [x, y] = geometry::numbers(&text("NS.pointval"));
+            hold_struct(this, POINT_TYPE, bytes_of(&Point { x, y }));
+        }
+        ARCHIVE_SPECIAL_SIZE => {
+            let [width, height] = geometry::numbers(&text("NS.sizeval"));
+            hold_struct(this, SIZE_TYPE, bytes_of(&Size { width, height }));
+        }
+        ARCHIVE_SPECIAL_RECT => {
+            let [x, y, width, height] = geometry::numbers(&text("NS.rectval"));
+            hold_struct(this, RECT_TYPE, bytes_of(&Rect::new(x, y, width, height)));
+        }
+        ARCHIVE_SPECIAL_RANGE => {
+            let range = Range {
+                location: number("NS.rangeval.location") as usize,
+                length: number("NS.rangeval.length") as usize,
+            };
+            hold_struct(this, RANGE_TYPE, bytes_of(&range));
+        }
+        _ => match text("NS.objctype") {
+            kind if !kind.is_empty() => {
+                let mut bytes = vec![0u8; system::type_size(&kind, false).0];
+                let code = CString::new(kind.as_str()).unwrap_or_default();
+                runtime::send(
+                    coder,
+                    "decodeValueOfObjCType:at:",
+                    &[code.as_ptr() as usize, bytes.as_mut_ptr() as usize],
+                );
+                hold_struct(this, &kind, &bytes);
+            }
+            _ => unsafe {
+                *((this + PAYLOAD_OFFSET) as *mut usize) = KIND_POINTER;
+                *((this + SECOND_WORD_OFFSET) as *mut usize) = 0;
+            },
+        },
+    }
+    this
+}

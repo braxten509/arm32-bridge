@@ -1,0 +1,489 @@
+//! Core `NSArray` and `NSMutableArray` storage, construction, indexing, mutation, and enumeration.
+//!
+//! Used by `super::register` and across Apple framework modules (via `array_from`, `array_items`,
+//! `array_autoreleased`, `set_array_items`, and `is_array`). Foreign class-cluster subclasses are
+//! accessed through their primitive methods.
+//!
+//! Uses `super` helpers, `crate::apple::core_data::string`,
+//! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`, and
+//! `crate::apple_system::libc::variadic`.
+//!
+//! Main parts, in order: constants and variadic trampolines, public array helpers, sibling storage
+//! and mutation helpers, `register_methods`, and Objective-C `NSArray`/`NSMutableArray` methods.
+
+use std::sync::{Once, OnceLock};
+
+use super::{
+    answers, classes, count_of, isa, keep_all, keeps_our_storage, keys_equal, let_go_all, nil_entry, nil_terminated,
+    out_of_range, raise_named, PrimitiveSelector, COUNT_SELECTOR, NOT_FOUND, PAYLOAD_OFFSET,
+};
+use crate::apple::core_data::string::{self, Range};
+use crate::apple::shared::counted;
+use crate::apple::shared::object::{class_methods, methods};
+use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+
+/// Maximum entries read from a foreign collection via its primitive `count` / `objectAtIndex:`.
+const MAX_FOREIGN_ITEMS: usize = 16 * 1024 * 1024;
+
+static OBJECT_AT_SELECTOR: PrimitiveSelector = PrimitiveSelector("objectAtIndex:", OnceLock::new());
+
+crate::apple_system::libc::variadic!(ios_array_with_objects, 3, ios_array_with_objects_impl);
+crate::apple_system::libc::variadic!(ios_array_init_with_objects, 3, ios_array_init_with_objects_impl);
+
+/// Creates a new immutable `NSArray` holding and retaining every element in `list`.
+pub fn array_from(list: &[Id]) -> Id {
+    let object = runtime::alloc_instance(classes().array);
+    keep_all(list);
+    *items(object) = list.to_vec();
+    object
+}
+
+/// Creates a new `NSArray` whose retained 32-bit game entries are autoreleased for the current pool.
+pub fn array_autoreleased(list: &[Id]) -> Id {
+    let object = array_from(list);
+    list.iter().for_each(|&object| counted::game_autorelease(object));
+    object
+}
+
+/// Reads every entry of an `NSArray` (or foreign array subclass via its primitive methods).
+pub fn array_items(object: Id) -> Vec<Id> {
+    if object == 0 {
+        return Vec::new();
+    }
+    if !our_list(object) && answers(object, "objectAtIndex:") {
+        let count = runtime::send(object, "count", &[]);
+        // A foreign count is the game's word: guard against absurd values before iterating.
+        if count > MAX_FOREIGN_ITEMS {
+            static WARNED: Once = Once::new();
+            WARNED.call_once(|| {
+                crate::log!(
+                    "a foreign collection says it has {count} entries; reading none (more than {MAX_FOREIGN_ITEMS})"
+                )
+            });
+            return Vec::new();
+        }
+        return (0..count)
+            .map(|index| runtime::send(object, "objectAtIndex:", &[index]))
+            .collect();
+    }
+    items(object).clone()
+}
+
+/// Replaces a mutable array's items with `list`, retaining every new entry.
+pub fn set_array_items(object: Id, list: Vec<Id>) {
+    keep_all(&list);
+    *items(object) = list;
+}
+
+/// Reports whether `object` is an instance of `NSArray` or any subclass.
+pub fn is_array(object: Id) -> bool {
+    let runtime_state = lock();
+    object != 0 && runtime_state.is_subclass(runtime_state.class_of(object), classes().array)
+}
+
+pub(super) fn items(object: Id) -> &'static mut Vec<Id> {
+    unsafe {
+        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Vec<Id>;
+        if (*slot).is_null() {
+            *slot = Box::into_raw(Box::new(Vec::new()));
+        }
+        &mut **slot
+    }
+}
+
+/// Reports whether an array stores entries in our backing vector rather than custom primitives.
+///
+/// Our own classes match by class pointer without locking; subclasses stay on the fast path only
+/// while both `count` and `objectAtIndex:` still point to our implementations.
+pub(super) fn our_list(object: Id) -> bool {
+    let class = isa(object);
+    let ours = classes();
+    class == ours.array
+        || class == ours.mutable_array
+        || (keeps_our_storage(object, &COUNT_SELECTOR, array_count as usize)
+            && keeps_our_storage(object, &OBJECT_AT_SELECTOR, array_object_at as usize))
+}
+
+/// Removes entries selected by `gone`, dispatching through `removeObjectAtIndex:` for foreign arrays.
+pub(super) fn remove_where(this: Id, mut gone: impl FnMut(usize, Id) -> bool) {
+    if our_list(this) {
+        // Read by index instead of holding a borrow: `gone` may run game code (`-isEqual:`).
+        let (mut kept, mut removed) = (Vec::new(), Vec::new());
+        let mut index = 0;
+        while let Some(&item) = items(this).get(index) {
+            if gone(index, item) {
+                removed.push(item);
+            } else {
+                kept.push(item);
+            }
+            index += 1;
+        }
+        *items(this) = kept;
+        let_go_all(&removed);
+    } else {
+        let list = array_items(this);
+        let doomed: Vec<usize> = list
+            .iter()
+            .enumerate()
+            .filter(|&(index, &item)| gone(index, item))
+            .map(|(index, _)| index)
+            .collect();
+        for index in doomed.into_iter().rev() {
+            runtime::send(this, "removeObjectAtIndex:", &[index]);
+        }
+    }
+}
+
+/// Appends entries, dispatching through `insertObject:atIndex:` for foreign mutable arrays.
+pub(super) fn append_all(this: Id, extra: Vec<Id>) {
+    if our_list(this) {
+        keep_all(&extra);
+        items(this).extend(extra);
+    } else {
+        for item in extra {
+            runtime::send(this, "insertObject:atIndex:", &[item, count_of(this)]);
+        }
+    }
+}
+
+/// Writes `list` back into an array in order (used after in-place sorting).
+pub(super) fn put_back(this: Id, list: Vec<Id>) {
+    if our_list(this) {
+        *items(this) = list;
+    } else {
+        for (index, item) in list.into_iter().enumerate() {
+            runtime::send(this, "replaceObjectAtIndex:withObject:", &[index, item]);
+        }
+    }
+}
+
+/// Returns the first index whose entry satisfies `hit`, or `NOT_FOUND`.
+pub(super) fn position_of(this: Id, mut hit: impl FnMut(Id) -> bool) -> usize {
+    if !our_list(this) {
+        return array_items(this).into_iter().position(hit).unwrap_or(NOT_FOUND);
+    }
+    let mut index = 0;
+    while let Some(&entry) = items(this).get(index) {
+        if hit(entry) {
+            return index;
+        }
+        index += 1;
+    }
+    NOT_FOUND
+}
+
+pub(super) fn register_methods(array: Class, mutable_array: Class) {
+    methods(
+        array,
+        &[
+            ("init", array_init as usize),
+            ("initWithObjects:count:", array_init_with_objects_count as usize),
+            ("initWithObjects:", ios_array_init_with_objects as usize),
+            ("initWithArray:", array_init_with_array as usize),
+            ("count", array_count as usize),
+            ("objectAtIndex:", array_object_at as usize),
+            ("objectAtIndexedSubscript:", array_object_at as usize),
+            ("firstObject", array_first as usize),
+            ("lastObject", array_last as usize),
+            ("containsObject:", array_contains as usize),
+            ("indexOfObject:", array_index_of as usize),
+            ("copyWithZone:", array_copy as usize),
+            ("mutableCopyWithZone:", array_mutable_copy as usize),
+            ("countByEnumeratingWithState:objects:count:", array_enumerate as usize),
+            ("getObjects:range:", array_get_objects as usize),
+            ("description", array_description as usize),
+        ],
+    );
+    class_methods(
+        array,
+        &[
+            ("array", array_empty as usize),
+            ("arrayWithObject:", array_with_object as usize),
+            ("arrayWithObjects:count:", array_with_objects_count as usize),
+            ("arrayWithObjects:", ios_array_with_objects as usize),
+            ("arrayWithArray:", array_with_array as usize),
+        ],
+    );
+    methods(
+        mutable_array,
+        &[
+            ("addObject:", array_add as usize),
+            ("insertObject:atIndex:", array_insert as usize),
+            ("removeObjectAtIndex:", array_remove_at as usize),
+            ("removeObject:", array_remove_object as usize),
+            ("removeAllObjects", array_remove_all as usize),
+            ("removeLastObject", array_remove_last as usize),
+            ("replaceObjectAtIndex:withObject:", array_replace as usize),
+            ("setObject:atIndexedSubscript:", array_set_subscript as usize),
+            ("addObjectsFromArray:", array_add_all as usize),
+            ("initWithCapacity:", array_init_capacity as usize),
+        ],
+    );
+    class_methods(mutable_array, &[("arrayWithCapacity:", array_with_capacity as usize)]);
+}
+
+#[no_mangle]
+pub(super) extern "C" fn ios_array_with_objects_impl(class: Class, _: Sel, first: Id, arguments: *const u64) -> Id {
+    let object = runtime::alloc_instance(class);
+    *items(object) = nil_terminated(first, arguments);
+    keep_all(items(object));
+    object
+}
+
+#[no_mangle]
+pub(super) extern "C" fn ios_array_init_with_objects_impl(this: Id, _: Sel, first: Id, arguments: *const u64) -> Id {
+    *items(this) = nil_terminated(first, arguments);
+    keep_all(items(this));
+    this
+}
+
+pub(super) extern "C" fn array_remove_all(this: Id, _: Sel) {
+    if our_list(this) {
+        let removed = std::mem::take(items(this));
+        let_go_all(&removed);
+    } else {
+        remove_where(this, |_, _| true);
+    }
+}
+
+extern "C" fn array_init(this: Id, _: Sel) -> Id {
+    items(this);
+    this
+}
+
+extern "C" fn array_empty(class: Class, _: Sel) -> Id {
+    let object = runtime::alloc_instance(class);
+    items(object);
+    object
+}
+
+extern "C" fn array_with_object(class: Class, _: Sel, item: Id) -> Id {
+    let object = runtime::alloc_instance(class);
+    counted::keep(item);
+    items(object).push(item);
+    object
+}
+
+extern "C" fn array_with_objects_count(class: Class, selector: Sel, list: *const Id, count: usize) -> Id {
+    array_init_with_objects_count(runtime::alloc_instance(class), selector, list, count)
+}
+
+/// Initializes an array from `count` pointers, raising `NSInvalidArgumentException` on nil.
+extern "C" fn array_init_with_objects_count(this: Id, _: Sel, list: *const Id, count: usize) -> Id {
+    let entries = if count == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(list, count) }.to_vec()
+    };
+    if let Some(index) = entries.iter().position(|&item| item == 0) {
+        raise_named(
+            "NSInvalidArgumentException",
+            format!("*** -[NSArray initWithObjects:count:]: attempt to insert nil object from objects[{index}]"),
+        );
+        return 0;
+    }
+    keep_all(&entries);
+    *items(this) = entries;
+    this
+}
+
+extern "C" fn array_with_array(class: Class, _: Sel, other: Id) -> Id {
+    let object = runtime::alloc_instance(class);
+    *items(object) = array_items(other);
+    keep_all(items(object));
+    object
+}
+
+extern "C" fn array_init_with_array(this: Id, _: Sel, other: Id) -> Id {
+    *items(this) = array_items(other);
+    keep_all(items(this));
+    this
+}
+
+extern "C" fn array_count(this: Id, _: Sel) -> usize {
+    items(this).len()
+}
+
+/// Reads an array entry, raising `NSRangeException` when `index` is out of bounds.
+extern "C" fn array_object_at(this: Id, _: Sel, index: usize) -> Id {
+    match items(this).get(index) {
+        Some(&item) => item,
+        None => {
+            out_of_range("objectAtIndex:", index, items(this).len());
+            0
+        }
+    }
+}
+
+/// Returns the first or last entry of an array, or nil when empty.
+fn end_entry(this: Id, last: bool) -> Id {
+    if our_list(this) {
+        let list = items(this);
+        return if last { list.last() } else { list.first() }.copied().unwrap_or(0);
+    }
+    match count_of(this) {
+        0 => 0,
+        count => runtime::send(this, "objectAtIndex:", &[if last { count - 1 } else { 0 }]),
+    }
+}
+
+extern "C" fn array_first(this: Id, _: Sel) -> Id {
+    end_entry(this, false)
+}
+
+extern "C" fn array_last(this: Id, _: Sel) -> Id {
+    end_entry(this, true)
+}
+
+extern "C" fn array_contains(this: Id, selector: Sel, item: Id) -> bool {
+    array_index_of(this, selector, item) != NOT_FOUND
+}
+
+extern "C" fn array_index_of(this: Id, _: Sel, item: Id) -> usize {
+    position_of(this, |entry| keys_equal(entry, item))
+}
+
+/// Returns a retained self for immutable `NSArray` and an immutable copy for mutable subclasses.
+extern "C" fn array_copy(this: Id, _: Sel, _zone: usize) -> Id {
+    if runtime::lock().class_of(this) == classes().array {
+        return counted::retain(this);
+    }
+    array_from(&array_items(this))
+}
+
+extern "C" fn array_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
+    let object = runtime::alloc_instance(classes().mutable_array);
+    let list = array_items(this);
+    keep_all(&list);
+    *items(object) = list;
+    object
+}
+
+/// Fast enumeration over `{ state, itemsPtr, mutationsPtr, extra[5] }`.
+extern "C" fn array_enumerate(this: Id, _: Sel, state: *mut [usize; 8], buffer: *mut Id, length: usize) -> usize {
+    unsafe {
+        let start = (*state)[0];
+        let ours = our_list(this);
+        let total = if ours { items(this).len() } else { count_of(this) };
+        if start >= total {
+            return 0;
+        }
+        let count = (total - start).min(length.max(1));
+        for index in 0..count {
+            *buffer.add(index) = if ours {
+                items(this)[start + index]
+            } else {
+                runtime::send(this, "objectAtIndex:", &[start + index])
+            };
+        }
+        (*state)[0] = start + count;
+        (*state)[1] = buffer as usize;
+        (*state)[2] = (&(*state)[3]) as *const usize as usize;
+        count
+    }
+}
+
+/// Copies a range of entries into `out`, raising `NSRangeException` if past the end.
+extern "C" fn array_get_objects(this: Id, _: Sel, out: *mut Id, range: Range) {
+    let list = array_items(this);
+    let end = range.location.saturating_add(range.length);
+    if end > list.len() {
+        out_of_range("getObjects:range:", end.saturating_sub(1), list.len());
+        return;
+    }
+    if !out.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(list[range.location..end].as_ptr(), out, range.length) };
+    }
+}
+
+extern "C" fn array_add(this: Id, _: Sel, item: Id) {
+    if item == 0 {
+        return nil_entry("-[NSMutableArray addObject:]");
+    }
+    if our_list(this) {
+        counted::keep(item);
+        items(this).push(item);
+    } else {
+        runtime::send(this, "insertObject:atIndex:", &[item, count_of(this)]);
+    }
+}
+
+extern "C" fn array_insert(this: Id, _: Sel, item: Id, index: usize) {
+    if item == 0 {
+        return nil_entry("-[NSMutableArray insertObject:atIndex:]");
+    }
+    let list = items(this);
+    if index > list.len() {
+        return out_of_range("insertObject:atIndex:", index, list.len());
+    }
+    counted::keep(item);
+    list.insert(index, item);
+}
+
+extern "C" fn array_remove_at(this: Id, _: Sel, index: usize) {
+    let list = items(this);
+    if index >= list.len() {
+        return out_of_range("removeObjectAtIndex:", index, list.len());
+    }
+    let removed = list.remove(index);
+    let_go_all(&[removed]);
+}
+
+/// Removes every entry equal to `item`.
+extern "C" fn array_remove_object(this: Id, _: Sel, item: Id) {
+    remove_where(this, |_, entry| keys_equal(entry, item));
+}
+
+extern "C" fn array_remove_last(this: Id, _: Sel) {
+    if our_list(this) {
+        let removed = items(this).pop();
+        let_go_all(removed.as_slice());
+    } else if let Some(last) = count_of(this).checked_sub(1) {
+        runtime::send(this, "removeObjectAtIndex:", &[last]);
+    }
+}
+
+extern "C" fn array_replace(this: Id, _: Sel, index: usize, item: Id) {
+    if item == 0 {
+        return nil_entry("-[NSMutableArray replaceObjectAtIndex:withObject:]");
+    }
+    let list = items(this);
+    match list.get_mut(index) {
+        Some(slot) => {
+            counted::keep(item);
+            let old = std::mem::replace(slot, item);
+            let_go_all(&[old]);
+        }
+        None => out_of_range("replaceObjectAtIndex:withObject:", index, list.len()),
+    }
+}
+
+/// Replaces the entry at `index`, or appends when `index == count`.
+extern "C" fn array_set_subscript(this: Id, selector: Sel, item: Id, index: usize) {
+    if index == count_of(this) {
+        array_add(this, selector, item);
+    } else {
+        runtime::send(this, "replaceObjectAtIndex:withObject:", &[index, item]);
+    }
+}
+
+/// Appends and retains every entry of another array.
+extern "C" fn array_add_all(this: Id, _: Sel, other: Id) {
+    append_all(this, array_items(other));
+}
+
+extern "C" fn array_init_capacity(this: Id, _: Sel, _capacity: usize) -> Id {
+    items(this);
+    this
+}
+
+extern "C" fn array_with_capacity(class: Class, _: Sel, _capacity: usize) -> Id {
+    let object = runtime::alloc_instance(class);
+    items(object);
+    object
+}
+
+extern "C" fn array_description(this: Id, _: Sel) -> Id {
+    let parts: Vec<String> = array_items(this).into_iter().map(string::describe).collect();
+    string::make(&format!("({})", parts.join(", ")))
+}

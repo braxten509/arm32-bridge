@@ -1,0 +1,148 @@
+//! Unit tests for display-link frame rates, delayed native work, main-queue draining, and commits.
+//!
+//! Run under `cargo test` for `crate::apple::core_data::run_loop`. Uses `super::{clock, loop_core,
+//! timer}`, `crate::apple::shared::counted`, `crate::apple_objects::runtime`,
+//! `crate::apple_system::mach::test_blocks`, and `crate::loader::{run, symbols}`.
+//!
+//! Main parts, in order: display-link refresh/interval and delayed work tests, followed by
+//! main-queue turn isolation, unwind recovery, and autorelease pool commit-order tests.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Once};
+
+use super::clock::now;
+use super::loop_core::{post_after, run_loop_until, run_main_loop, Loop, Work, AT_COMMIT};
+use super::timer::{link_interval, refresh_hz};
+use super::DEFAULT_MODE;
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime;
+use crate::apple_system::mach::test_blocks::running;
+use crate::loader::{run, symbols};
+
+static MAIN_QUEUE_RAN: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+fn record_main_queue(label: &'static str) {
+    MAIN_QUEUE_RAN.lock().unwrap().push(label);
+}
+
+#[test]
+fn display_link_runs_at_the_screens_top_rate() {
+    assert_eq!(refresh_hz(None, Some("120")), 120.0);
+    assert_eq!(refresh_hz(Some("90"), Some("120")), 90.0, "the test switch wins");
+    assert_eq!(refresh_hz(None, None), 60.0);
+    assert_eq!(refresh_hz(Some("x"), Some("0")), 60.0);
+}
+
+#[test]
+fn asking_for_every_second_frame_does_not_slow_the_game() {
+    let refresh = 1.0 / 120.0;
+    assert_eq!(link_interval(refresh, 2, false), refresh);
+    assert_eq!(
+        link_interval(refresh, 2, true),
+        2.0 * refresh,
+        "IOS_FRAME_INTERVAL=1 keeps the game's choice"
+    );
+}
+
+/// Work posted for later runs on the main loop once its time has come, earliest first.
+#[test]
+fn work_posted_for_later_waits_for_its_time() {
+    static ORDER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let posted = now();
+    post_after(0.15, Box::new(|| ORDER.lock().unwrap().push(2)));
+    post_after(0.05, Box::new(|| ORDER.lock().unwrap().push(1)));
+    run_main_loop(Some(now() + 0.02));
+    if now() - posted < 0.05 {
+        assert!(ORDER.lock().unwrap().is_empty(), "nothing runs before its time");
+    }
+    let end = now() + 0.5;
+    while ORDER.lock().unwrap().len() < 2 && now() < end {
+        run_main_loop(Some(now() + 0.05));
+    }
+    assert_eq!(*ORDER.lock().unwrap(), [1, 2]);
+}
+
+/// A timer created with plain `alloc`/`init` answers like an invalidated timer.
+#[test]
+fn plain_alloc_init_timer_can_be_invalidated() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    let class = runtime::class_named("NSTimer");
+    let timer = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
+    runtime::send(timer, "invalidate", &[]);
+    assert_eq!(runtime::send(timer, "isValid", &[]) as u8, 0);
+    assert_eq!(runtime::send(timer, "userInfo", &[]), 0);
+}
+
+/// Each turn drains only main-queue blocks queued before it, skipping private modes and nesting.
+#[test]
+fn turn_runs_only_main_queue_blocks_queued_before_it() {
+    let run_loop: &'static Loop = Box::leak(Box::new(Loop::new()));
+    let turn = |mode: &str| run_loop_until(run_loop, Some(now() + 0.02), true, mode);
+    let second = running(|| record_main_queue("b"));
+    run_loop.push(Work::Block(running(move || {
+        record_main_queue("a");
+        run_loop.push(Work::Block(second));
+    })));
+    turn("custom");
+    assert!(
+        MAIN_QUEUE_RAN.lock().unwrap().is_empty(),
+        "a main-queue block ran in a private mode"
+    );
+    turn(DEFAULT_MODE);
+    assert_eq!(
+        *MAIN_QUEUE_RAN.lock().unwrap(),
+        ["a"],
+        "the block queued during the drain waits for the next turn"
+    );
+    turn(DEFAULT_MODE);
+    assert_eq!(*MAIN_QUEUE_RAN.lock().unwrap(), ["a", "b"]);
+    MAIN_QUEUE_RAN.lock().unwrap().clear();
+    run_loop.push(Work::Block(running(move || {
+        record_main_queue("c");
+        run_loop.push(Work::Native(Box::new(|| record_main_queue("other work"))));
+        run_loop_until(run_loop, Some(now() + 0.02), false, DEFAULT_MODE);
+        record_main_queue("c ends");
+    })));
+    run_loop.push(Work::Block(running(|| record_main_queue("d"))));
+    turn(DEFAULT_MODE);
+    assert_eq!(*MAIN_QUEUE_RAN.lock().unwrap(), ["c", "other work", "c ends", "d"]);
+}
+
+/// A main-queue block that unwinds still clears the draining flag so later blocks execute.
+#[test]
+fn main_queue_block_that_unwinds_leaves_queue_running() {
+    static RAN: AtomicBool = AtomicBool::new(false);
+    let run_loop: &'static Loop = Box::leak(Box::new(Loop::new()));
+    run_loop.push(Work::Queue(Box::new(|| panic!("a block that unwinds"))));
+    let turn = || run_loop_until(run_loop, Some(now() + 0.02), true, DEFAULT_MODE);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(turn)).is_err());
+    run_loop.push(Work::Queue(Box::new(|| RAN.store(true, Ordering::SeqCst))));
+    turn();
+    assert!(RAN.load(Ordering::SeqCst), "the main queue stayed marked as draining");
+}
+
+/// The turn's autorelease pool drains after the commit so autoreleased objects live through it.
+#[test]
+fn turn_autoreleased_object_lives_through_commit() {
+    const ISA: usize = 0x7000_0000;
+    counted::count_class(ISA);
+    let object = symbols::leak([ISA, 0]);
+    static ALIVE_AT_COMMIT: AtomicBool = AtomicBool::new(false);
+    let run_loop: &'static Loop = Box::leak(Box::new(Loop::new()));
+    run_loop.push(Work::Native(Box::new(move || {
+        counted::track(object, |_| {});
+        counted::autorelease(object);
+        AT_COMMIT.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(move || {
+                ALIVE_AT_COMMIT.store(counted::count(object).is_some(), Ordering::SeqCst)
+            }))
+        });
+    })));
+    run_loop_until(run_loop, Some(now() + 0.02), false, DEFAULT_MODE);
+    assert!(
+        ALIVE_AT_COMMIT.load(Ordering::SeqCst),
+        "the pool let go before the commit"
+    );
+    assert_eq!(counted::count(object), None, "the pool let go after it");
+}

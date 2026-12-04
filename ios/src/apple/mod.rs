@@ -3,10 +3,11 @@
 //! Used by the iOS library root and `fw/` compatibility re-exports while the remaining framework
 //! modules finish moving into feature folders. Uses `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: shared object and property helpers (`shared`), audio (`audio`), media
-//! (`media`), and system/platform services (`services`).
+//! Main parts, in order: shared helpers (`shared`), core data types (`core_data`), audio
+//! (`audio`), media (`media`), and system/platform services (`services`).
 
 pub mod audio;
+pub mod core_data;
 pub mod media;
 pub mod services;
 pub mod shared;

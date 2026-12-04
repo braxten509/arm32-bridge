@@ -1,0 +1,36 @@
+//! Apple Foundation and CoreFoundation data types, collections, files, run loop, and security.
+//!
+//! Used by `fw::register` and every higher Apple framework (`screens`, `graphics`, `audio`,
+//! `media`, `services`). Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
+//!
+//! Main parts, in order: text and collections, dates/numbers/data formats, run loop and async
+//! primitives, and predicates/CoreFoundation/files/security modules.
+
+pub mod attributed;
+pub mod changes;
+pub mod coalesced;
+pub mod collections;
+pub mod core_foundation;
+pub mod crypto;
+pub mod data;
+pub mod dates;
+pub mod exception;
+pub mod files;
+pub mod foundation;
+pub mod invocation;
+pub mod json;
+pub mod keychain;
+pub mod locks;
+pub mod numbers;
+pub mod operations;
+pub mod plist;
+pub mod predicate;
+pub mod progress;
+pub mod regex;
+pub mod run_loop;
+pub mod scanner;
+pub mod security_key;
+pub mod sqlite;
+pub mod string;
+pub mod workers;
+pub mod xml;
