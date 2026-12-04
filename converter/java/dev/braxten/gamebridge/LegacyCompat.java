@@ -6,6 +6,7 @@ import android.content.ComponentCallbacks;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
 import android.content.res.Configuration;
@@ -16,26 +17,38 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.StrictMode;
 
+import java.io.File;
+
 /**
- * Restores an old game's original in-process targetSdkVersion when Game Bridge had to raise
- * the manifest's targetSdkVersion so modern Android would install it. Android runs providers
- * before Application.onCreate and the first Activity, so legacy framework checks in ContextImpl
- * (implicit service intents before API 21, MODE_WORLD_READABLE and file:// URIs before API 24)
- * keep behaving as the game expects. Also re-applies the lowered targetSdkVersion if Android
- * refreshes ApplicationInfo later (e.g. theme/overlay updates) and relaxes main-thread network
- * StrictMode when the original target was below API 11. The original SDK version is encoded
- * after the last dot in the provider's authority (<package>.gamebridge.compat.<sdk>).
+ * Startup compatibility helper injected by Game Bridge into old games. Android runs content
+ * providers before Application.onCreate and the first Activity.
+ *
+ * Authority format: `<package>.gamebridge.compat.<sdk>[.obb]`
+ * - `<sdk>` > 0: restores the game's original in-process ApplicationInfo.targetSdkVersion so
+ *   legacy framework checks in ContextImpl (implicit service intents before API 21,
+ *   MODE_WORLD_READABLE and file:// URIs before API 24) keep behaving as expected after raising
+ *   the manifest targetSdkVersion for modern Android. Also re-applies on Activity lifecycle and
+ *   configuration updates, and relaxes main-thread StrictMode when `<sdk>` < 11.
+ * - `.obb` suffix: for games that read OBB filenames from Gameloft's `ExpansionPrefs`
+ *   (`mainFileName`/`patchFileName`), seeds missing or stale entries from the app's own OBB
+ *   folder so fresh installs and restores work without Google Play Licensing.
  */
 public final class LegacyCompat extends ContentProvider {
+    private static final String AUTHORITY_MARKER = ".gamebridge.compat.";
     private static boolean registered;
+    private boolean seedExpansionObb;
 
     @Override
     public void attachInfo(Context context, ProviderInfo info) {
         if (context != null && info != null && info.authority != null) {
-            int dot = info.authority.lastIndexOf('.');
-            if (dot >= 0 && dot + 1 < info.authority.length()) {
+            int marker = info.authority.lastIndexOf(AUTHORITY_MARKER);
+            if (marker >= 0) {
+                String tail = info.authority.substring(marker + AUTHORITY_MARKER.length());
+                boolean obb = tail.endsWith(".obb");
+                String sdkText = obb ? tail.substring(0, tail.length() - 4) : tail;
+                this.seedExpansionObb = obb;
                 try {
-                    int original = Integer.parseInt(info.authority.substring(dot + 1));
+                    int original = Integer.parseInt(sdkText);
                     if (original > 0) {
                         lowerTarget(context.getApplicationInfo(), original);
                         Context appContext = context.getApplicationContext();
@@ -75,6 +88,93 @@ public final class LegacyCompat extends ContentProvider {
         if (app != null && original < app.targetSdkVersion) {
             app.targetSdkVersion = original;
         }
+    }
+
+    private static void seedExpansionPrefs(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            File obbDir = context.getObbDir();
+            if (obbDir == null || !obbDir.isDirectory()) {
+                return;
+            }
+            File[] files = obbDir.listFiles();
+            if (files == null || files.length == 0) {
+                return;
+            }
+            String suffix = "." + context.getPackageName() + ".obb";
+            String mainFile = latestObb(files, "main.", suffix);
+            String patchFile = latestObb(files, "patch.", suffix);
+            if (mainFile == null && patchFile == null) {
+                return;
+            }
+            SharedPreferences prefs = context.getSharedPreferences("ExpansionPrefs", Context.MODE_PRIVATE);
+            SharedPreferences.Editor edit = null;
+            if (mainFile != null) {
+                String current = prefs.getString("mainFileName", "");
+                if (needsObbUpdate(obbDir, current, mainFile, "main.", suffix)) {
+                    edit = prefs.edit();
+                    edit.putString("mainFileName", mainFile);
+                }
+            }
+            if (patchFile != null) {
+                String current = prefs.getString("patchFileName", "");
+                if (needsObbUpdate(obbDir, current, patchFile, "patch.", suffix)) {
+                    if (edit == null) {
+                        edit = prefs.edit();
+                    }
+                    edit.putString("patchFileName", patchFile);
+                }
+            }
+            if (edit != null) {
+                if (!prefs.contains("TimeStamp")) {
+                    edit.putLong("TimeStamp", System.currentTimeMillis() / 1000L);
+                }
+                edit.commit();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean needsObbUpdate(File obbDir, String current, String latest, String prefix, String suffix) {
+        if (current == null || current.isEmpty() || !new File(obbDir, current).isFile()) {
+            return true;
+        }
+        long currentVersion = obbVersion(current, prefix, suffix);
+        long latestVersion = obbVersion(latest, prefix, suffix);
+        return currentVersion >= 0 && latestVersion > currentVersion;
+    }
+
+    private static long obbVersion(String name, String prefix, String suffix) {
+        if (name == null || !name.startsWith(prefix) || !name.endsWith(suffix)
+                || name.length() <= prefix.length() + suffix.length()) {
+            return -1;
+        }
+        String middle = name.substring(prefix.length(), name.length() - suffix.length());
+        try {
+            long version = Long.parseLong(middle);
+            return version >= 0 ? version : -1;
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    private static String latestObb(File[] files, String prefix, String suffix) {
+        String best = null;
+        long bestVersion = -1;
+        for (File file : files) {
+            if (file == null || !file.isFile()) {
+                continue;
+            }
+            String name = file.getName();
+            long version = obbVersion(name, prefix, suffix);
+            if (version >= 0 && version >= bestVersion) {
+                bestVersion = version;
+                best = name;
+            }
+        }
+        return best;
     }
 
     private static final class Reapplier implements Application.ActivityLifecycleCallbacks, ComponentCallbacks {
@@ -141,6 +241,9 @@ public final class LegacyCompat extends ContentProvider {
 
     @Override
     public boolean onCreate() {
+        if (seedExpansionObb) {
+            seedExpansionPrefs(getContext());
+        }
         return true;
     }
 

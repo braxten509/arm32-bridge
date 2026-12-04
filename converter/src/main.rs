@@ -233,6 +233,7 @@ fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(), Fai
     let has_dex = archive.file_names().any(|n| n == "classes.dex");
     let dex_contiguous = dex_numbering_contiguous(archive.file_names());
     let mut next_dex = next_dex_number(archive.file_names());
+    let seed_obb = has_dex && dex::uses_expansion_prefs(&dex_files(&mut archive)?);
     let mut manifest_bytes: Option<Vec<u8>> = None;
     let mut patch_phone_ids = false;
     let mut adds_compat = false;
@@ -244,23 +245,8 @@ fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(), Fai
             Ok(Some((old, new))) => {
                 println!("raised {old} {new}");
                 patch_phone_ids = old < 23 && new >= 23;
-                if old < 24 && new >= 24 && has_dex && manifest::split_name(&bytes).is_none() {
-                    if manifest::has_code_false(&bytes) {
-                        println!("warn AndroidManifest.xml: skipped legacy compatibility helper (android:hasCode is false)");
-                    } else if !dex_contiguous {
-                        println!("warn AndroidManifest.xml: skipped legacy compatibility helper (non-contiguous classesN.dex numbering)");
-                    } else if let Some(package) = manifest::package_name(&bytes) {
-                        match manifest::add_provider(&bytes, COMPAT_CLASS, &format!("{package}.gamebridge.compat.{old}")) {
-                            Ok(changed) if changed != bytes => {
-                                bytes = changed;
-                                adds_compat = true;
-                                println!("fix AndroidManifest.xml: legacy compatibility helper ({COMPAT_CLASS}) added for target {old}");
-                            }
-                            Ok(_) => {}
-                            Err(reason) => println!("warn AndroidManifest.xml: couldn't add legacy compatibility helper: {reason}"),
-                        }
-                    }
-                }
+                let lower_sdk = (old < 24 && new >= 24).then_some(old);
+                adds_compat = maybe_add_compat_provider(&mut bytes, lower_sdk, seed_obb, has_dex, dex_contiguous);
             }
             Ok(None) => println!("unchanged"),
             Err(reason) => println!("warn {reason}"),
@@ -564,8 +550,11 @@ fn rewrite<R: Read + Seek>(
         }
         _ => None,
     };
+    let dex_preview = if has_code { dex_files(archive)? } else { Vec::new() };
     // The client class is renamed in every dex file or in none (dex.rs fix 7).
-    let rename_client = offline && has_code && !dex_files(archive)?.iter().any(|bytes| dex::offline_http_client_refused(bytes));
+    let rename_client = offline && has_code && !dex_preview.iter().any(|bytes| dex::offline_http_client_refused(bytes));
+    let seed_obb = dex::uses_expansion_prefs(&dex_preview);
+    drop(dex_preview);
     let mut offline_client = false;
     let mut adds_compat = false;
     let mut next_dex = next_dex_number(archive.file_names());
@@ -659,32 +648,20 @@ fn rewrite<R: Read + Seek>(
                 if !paced && manifest::extract_native_libs(&mut bytes) == Some(true) {
                     println!("fix {name}: extractNativeLibs (the bridge reads the 32-bit parts as files): false -> true");
                 }
+                let mut lower_sdk = None;
                 if let Some(minimum) = options.min_target_sdk {
                     match manifest::raise_target_sdk(&mut bytes, minimum) {
                         Ok(Some((old, new))) => {
                             println!("fix {name}: target Android version (Android refuses games made for older versions): {old} -> {new}");
-                            if old < 24 && new >= 24 && has_code && manifest::split_name(&bytes).is_none() {
-                                if manifest::has_code_false(&bytes) {
-                                    println!("warn {name}: skipped legacy compatibility helper (android:hasCode is false)");
-                                } else if !dex_contiguous {
-                                    println!("warn {name}: skipped legacy compatibility helper (non-contiguous classesN.dex numbering)");
-                                } else if let Some(package) = manifest::package_name(&bytes) {
-                                    match manifest::add_provider(&bytes, COMPAT_CLASS, &format!("{package}.gamebridge.compat.{old}")) {
-                                        Ok(changed) if changed != bytes => {
-                                            bytes = changed;
-                                            adds_compat = true;
-                                            println!("fix {name}: legacy compatibility helper ({COMPAT_CLASS}) added for target {old}");
-                                        }
-                                        Ok(_) => {}
-                                        Err(reason) => println!("warn {name}: couldn't add legacy compatibility helper: {reason}"),
-                                    }
-                                }
+                            if old < 24 && new >= 24 {
+                                lower_sdk = Some(old);
                             }
                         }
                         Ok(None) => {}
                         Err(reason) => println!("warn {name}: can't raise the target Android version: {reason}"),
                     }
                 }
+                adds_compat = maybe_add_compat_provider(&mut bytes, lower_sdk, seed_obb, has_code, dex_contiguous);
                 if let Some(icons) = &round_icons {
                     if icon::switch_icons(&mut bytes, &icons.switched) > 0 {
                         println!("fix {name}: full-size home-screen icon (the game's own picture filling the phone's icon shape)");
@@ -764,6 +741,59 @@ fn rewrite<R: Read + Seek>(
     }
     writer.finish()?;
     Ok(())
+}
+
+/// Adds `LegacyCompat` to `AndroidManifest.xml` when the game needs either targetSdk
+/// compatibility (raised from < 24 to >= 24) or `ExpansionPrefs` OBB discovery (`seed_obb`).
+/// Returns true if the provider was newly added (so the caller should also add `COMPAT_DEX`).
+fn maybe_add_compat_provider(
+    bytes: &mut Vec<u8>,
+    lower_sdk: Option<u32>,
+    seed_obb: bool,
+    has_code: bool,
+    dex_contiguous: bool,
+) -> bool {
+    if lower_sdk.is_none() && !seed_obb {
+        return false;
+    }
+    if !has_code || manifest::split_name(bytes).is_some() {
+        return false;
+    }
+    if manifest::has_code_false(bytes) {
+        println!("warn AndroidManifest.xml: skipped legacy compatibility helper (android:hasCode is false)");
+        return false;
+    }
+    if !dex_contiguous {
+        println!("warn AndroidManifest.xml: skipped legacy compatibility helper (non-contiguous classesN.dex numbering)");
+        return false;
+    }
+    let Some(package) = manifest::package_name(bytes) else {
+        return false;
+    };
+    let sdk = lower_sdk.unwrap_or(0);
+    let authority = if seed_obb {
+        format!("{package}.gamebridge.compat.{sdk}.obb")
+    } else {
+        format!("{package}.gamebridge.compat.{sdk}")
+    };
+    match manifest::add_provider(bytes, COMPAT_CLASS, &authority) {
+        Ok(changed) if changed != *bytes => {
+            *bytes = changed;
+            let detail = match (lower_sdk, seed_obb) {
+                (Some(old), true) => format!("target {old} + OBB prefs"),
+                (Some(old), false) => format!("target {old}"),
+                (None, true) => "OBB prefs".into(),
+                (None, false) => unreachable!(),
+            };
+            println!("fix AndroidManifest.xml: legacy compatibility helper ({COMPAT_CLASS}) added ({detail})");
+            true
+        }
+        Ok(_) => false,
+        Err(reason) => {
+            println!("warn AndroidManifest.xml: couldn't add legacy compatibility helper: {reason}");
+            false
+        }
+    }
 }
 
 /// The next free dex index (1 = classes.dex, 2 = classes2.dex, …).

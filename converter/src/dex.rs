@@ -308,6 +308,64 @@ pub fn fetches_own_data(data: &[u8]) -> bool {
     })
 }
 
+/// True when the game's dex files use Gameloft's `ExpansionPrefs` SharedPreferences for OBB
+/// filenames (`mainFileName` / `patchFileName`). Those games normally rely on Google Play
+/// Licensing to populate `ExpansionPrefs`; on a fresh install or restore without Play Licensing,
+/// `LegacyCompat` seeds those keys from the app's own OBB folder so the game finds its data.
+/// Skips Game Bridge's own `LegacyCompat` helper dex so re-runs don't self-trigger.
+pub fn uses_expansion_prefs(dexes: &[Vec<u8>]) -> bool {
+    let (mut has_prefs, mut has_main) = (false, false);
+    for data in dexes {
+        if data.len() < 0x70 || !data.starts_with(b"dex\n") {
+            continue;
+        }
+        let dex = Dex { data };
+        let count = dex.u32(0x38) as usize;
+        let off = dex.u32(0x3C) as usize;
+        if count.checked_mul(4).and_then(|bytes| off.checked_add(bytes)).is_none_or(|end| end > data.len()) {
+            continue;
+        }
+        let (mut dex_prefs, mut dex_main, mut is_helper) = (false, false, false);
+        for index in 0..count {
+            let entry = off + index * 4;
+            let Some(bytes) = checked_string_bytes(data, dex.u32(entry) as usize) else {
+                continue;
+            };
+            match bytes {
+                b"Ldev/braxten/gamebridge/LegacyCompat;" => {
+                    is_helper = true;
+                    break;
+                }
+                b"ExpansionPrefs" => dex_prefs = true,
+                b"mainFileName" => dex_main = true,
+                _ => {}
+            }
+        }
+        if !is_helper {
+            has_prefs |= dex_prefs;
+            has_main |= dex_main;
+            if has_prefs && has_main {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Bounds-checked read of one MUTF-8 string entry at `offset` in a dex file.
+fn checked_string_bytes(data: &[u8], mut at: usize) -> Option<&[u8]> {
+    for _ in 0..5 {
+        let byte = *data.get(at)?;
+        at += 1;
+        if byte & 0x80 == 0 {
+            let rest = data.get(at..)?;
+            let end = rest.iter().position(|&b| b == 0)?;
+            return Some(&rest[..end]);
+        }
+    }
+    None
+}
+
 /// Finds every fix to make in a dex file. `carries_game_data`: the APK is too big to rely on
 /// expansion files, so their download screen can be skipped (fix 4).
 pub fn find_fixes(data: &[u8], carries_game_data: bool) -> Vec<Fix> {
