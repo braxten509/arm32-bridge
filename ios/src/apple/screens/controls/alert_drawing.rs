@@ -1,0 +1,479 @@
+//! Visual view hierarchy builders for `UIAlertView` and `UIActionSheet` in iOS 7 and iOS 6 styles.
+//!
+//! Used by sibling `alerts` (`alert_draw`) when presenting an alert or action sheet over the key
+//! window, and by `alerts_tests` (`set_ios6_look`) to test legacy iOS 6 glossy rendering.
+//!
+//! Uses `super::{alerts, control, fonts, helpers}`, `core_data::{collections, string}`,
+//! `graphics::{drawing, geometry}`, `screens::views`, `shared::properties`, and
+//! `apple_objects::runtime`.
+//!
+//! Main parts, in order: iOS 7 and iOS 6 appearance constants, test look override, `alert_draw`,
+//! shared view/label builders, and iOS 6 glossy button and box rendering.
+
+use super::alerts::{alert_update_first_other, with_buttons};
+use super::control::TOUCH_UP_INSIDE;
+use super::fonts::{font, font_size, text_size, BOLD_FONT, SYSTEM_FONT};
+use super::helpers::{colored, get_id, new_view_named, set_frame, text_of};
+use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::drawing::{glossy_image, Gloss};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::views::{built_for_ios6, key_window, place_upright, view_state};
+use crate::apple::shared::properties::property_set;
+use crate::apple_objects::runtime::{self, Id};
+
+const ALERT_WIDTH: f64 = 270.0;
+const ALERT_MARGIN: f64 = 16.0;
+const ALERT_BUTTON_HEIGHT: f64 = 44.0;
+const ALERT_FIELD_HEIGHT: f64 = 24.0;
+const ALERT_MAX_SHEET_WIDTH: f64 = 400.0;
+const EDITING_CHANGED: usize = 1 << 17;
+const EDITING_DID_END_ON_EXIT: usize = 1 << 19;
+
+/// iOS 7 system blue tint for alert buttons.
+const TINT: [f64; 4] = [0.0, 0.478, 1.0, 1.0];
+const DESTRUCTIVE: [f64; 4] = [1.0, 0.231, 0.188, 1.0];
+const DISABLED_TITLE: [f64; 4] = [0.6, 0.6, 0.6, 1.0];
+const LINE: [f64; 4] = [0.8, 0.8, 0.8, 1.0];
+const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+const BACKDROP: [f64; 4] = [0.0, 0.0, 0.0, 0.4];
+const PANEL_BACKGROUND: [f64; 4] = [0.97, 0.97, 0.97, 1.0];
+const SHEET_TITLE_COLOR: [f64; 4] = [0.56, 0.56, 0.58, 1.0];
+
+const IOS6_ALERT_WIDTH: f64 = 284.0;
+const IOS6_ALERT_MARGIN: f64 = 11.0;
+const IOS6_BUTTON_HEIGHT: f64 = 43.0;
+const IOS6_BUTTON_GAP: f64 = 8.0;
+const IOS6_SHEET_BUTTON_WIDTH: f64 = 280.0;
+const IOS6_SHEET_BUTTON_HEIGHT: f64 = 44.0;
+const IOS6_FIELD_HEIGHT: f64 = 29.0;
+const IOS6_SHEET_TITLE_COLOR: [f64; 4] = [0.85, 0.85, 0.87, 1.0];
+
+/// Dark blue glossy box style used for alerts in apps linked against the iOS 6 SDK or older.
+const IOS6_ALERT_BOX: Gloss = Gloss {
+    top: [0.16, 0.24, 0.46, 0.92],
+    bottom: [0.03, 0.08, 0.26, 0.92],
+    shine: 0.22,
+    shine_depth: 0.18,
+    edge: [0.86, 0.89, 0.96, 0.9],
+    edge_width: 2.0,
+    radius: 9.0,
+};
+
+/// Dark translucent glossy sheet background used for action sheets in iOS 6 style.
+const IOS6_SHEET_BOX: Gloss = Gloss {
+    top: [0.36, 0.38, 0.43, 0.9],
+    bottom: [0.07, 0.08, 0.11, 0.9],
+    shine: 0.12,
+    shine_depth: 0.06,
+    edge: [0.0, 0.0, 0.0, 0.0],
+    edge_width: 0.0,
+    radius: 0.0,
+};
+
+#[cfg(test)]
+thread_local! {
+    /// Forces iOS 6 alert styling (`Some(true)`), iOS 7 (`Some(false)`), or app SDK default (`None`).
+    static IOS6_LOOK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Overrides iOS 6 alert rendering on the current thread during unit tests.
+#[cfg(test)]
+pub(super) fn set_ios6_look(enabled: Option<bool>) {
+    IOS6_LOOK.with(|cell| cell.set(enabled));
+}
+
+/// Builds the alert or action sheet subviews over the key window, returning `false` if no window exists.
+///
+/// Renders a dimmed backdrop blocking game touches plus a centered alert box (or bottom sheet)
+/// with title, message, text fields, and interactive buttons in iOS 7 or iOS 6 style.
+pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
+    let window = key_window();
+    if window == 0 {
+        return false;
+    }
+    for child in view_state(this).subviews.clone() {
+        runtime::send(child, "removeFromSuperview", &[]);
+    }
+    place_upright(window, this);
+    let area = view_state(this).frame.size;
+    runtime::send(this, "setBackgroundColor:", &[colored(BACKDROP)]);
+    if ios6_look() {
+        ios6_alert_draw(this, sheet, window, area);
+        return true;
+    }
+    let width = if sheet {
+        (area.width - ALERT_MARGIN).min(ALERT_MAX_SHEET_WIDTH)
+    } else {
+        ALERT_WIDTH
+    };
+    let inner = width - 2.0 * ALERT_MARGIN;
+    let panel = add_view(this, "UIView", Rect::default(), Some(PANEL_BACKGROUND));
+
+    let (title, message) = (text_of(get_id(this, "title")), text_of(get_id(this, "message")));
+    let mut y = if title.is_empty() && message.is_empty() {
+        0.0
+    } else {
+        20.0
+    };
+    let (title_font, title_color) = if sheet {
+        (font(SYSTEM_FONT, 13.0), SHEET_TITLE_COLOR)
+    } else {
+        (font(BOLD_FONT, 17.0), BLACK)
+    };
+    y += add_alert_label(panel, &title, title_font, title_color, y, inner);
+    if !title.is_empty() && !message.is_empty() {
+        y += 4.0;
+    }
+    y += add_alert_label(panel, &message, font(SYSTEM_FONT, 13.0), BLACK, y, inner);
+    let fields = collections::array_items(get_id(this, "textFields"));
+    for (index, &field) in fields.iter().enumerate() {
+        y += if index == 0 { 14.0 } else { 0.0 };
+        let frame = Rect::new(ALERT_MARGIN, y, inner, ALERT_FIELD_HEIGHT);
+        add_view(
+            panel,
+            "UIView",
+            Rect::new(frame.origin.x - 0.5, y - 0.5, inner + 1.0, ALERT_FIELD_HEIGHT + 1.0),
+            Some(LINE),
+        );
+        set_frame(field, frame);
+        runtime::send(field, "setBackgroundColor:", &[colored(WHITE)]);
+        runtime::send(field, "setBorderStyle:", &[3]);
+        if get_id(field, "font") == 0 {
+            runtime::send(field, "setFont:", &[font(SYSTEM_FONT, 13.0)]);
+        }
+        runtime::send(panel, "addSubview:", &[field]);
+        wire_alert_field(this, field);
+        y += ALERT_FIELD_HEIGHT;
+    }
+    if y > 0.0 {
+        y += 20.0;
+    }
+
+    let buttons = with_buttons(this, |buttons| buttons.clone());
+    let side_by_side = !sheet && buttons.titles.len() == 2;
+    let mut made = Vec::new();
+    for (index, title) in buttons.titles.iter().enumerate() {
+        let frame = if side_by_side {
+            Rect::new(index as f64 * width / 2.0, y, width / 2.0, ALERT_BUTTON_HEIGHT)
+        } else {
+            Rect::new(0.0, y + index as f64 * ALERT_BUTTON_HEIGHT, width, ALERT_BUTTON_HEIGHT)
+        };
+        add_view(
+            panel,
+            "UIView",
+            Rect::new(frame.origin.x, frame.origin.y, frame.size.width, 0.5),
+            Some(LINE),
+        );
+        if side_by_side && index == 1 {
+            add_view(
+                panel,
+                "UIView",
+                Rect::new(frame.origin.x, frame.origin.y, 0.5, frame.size.height),
+                Some(LINE),
+            );
+        }
+        let button = runtime::send(runtime::class_named("UIButton"), "buttonWithType:", &[0]);
+        set_frame(button, frame);
+        runtime::send(button, "setTitle:forState:", &[string::make(title), 0]);
+        let signed_index = index as isize;
+        let color = if signed_index == buttons.destructive {
+            DESTRUCTIVE
+        } else {
+            TINT
+        };
+        runtime::send(button, "setTitleColor:forState:", &[colored(color), 0]);
+        runtime::send(button, "setTitleColor:forState:", &[colored(DISABLED_TITLE), 2]);
+        let bold = signed_index == buttons.cancel && !sheet;
+        runtime::send(
+            runtime::send(button, "titleLabel", &[]),
+            "setFont:",
+            &[font(if bold { BOLD_FONT } else { SYSTEM_FONT }, 17.0)],
+        );
+        runtime::send(button, "setTag:", &[signed_index as usize]);
+        runtime::send(
+            button,
+            "addTarget:action:forControlEvents:",
+            &[this, runtime::sel("gamebridgeAlertButton:"), TOUCH_UP_INSIDE],
+        );
+        runtime::send(panel, "addSubview:", &[button]);
+        made.push(button);
+    }
+    let rows = if side_by_side { 1 } else { made.len() };
+    let height = y + rows as f64 * ALERT_BUTTON_HEIGHT;
+    let top = if sheet {
+        area.height - height - 8.0
+    } else {
+        ((area.height - height) / 2.0).max(0.0)
+    };
+    set_frame(
+        panel,
+        Rect::new(((area.width - width) / 2.0).round(), top.round(), width, height),
+    );
+    finish_alert_attach(this, window, sheet, &made, &fields);
+    true
+}
+
+fn wire_alert_field(this: Id, field: Id) {
+    runtime::send(
+        field,
+        "addTarget:action:forControlEvents:",
+        &[this, runtime::sel("gamebridgeAlertTextChanged:"), EDITING_CHANGED],
+    );
+    runtime::send(
+        field,
+        "addTarget:action:forControlEvents:",
+        &[this, runtime::sel("gamebridgeAlertReturn:"), EDITING_DID_END_ON_EXIT],
+    );
+}
+
+fn finish_alert_attach(this: Id, window: Id, sheet: bool, made: &[Id], fields: &[Id]) {
+    property_set(this, "shownButtons", collections::array_from(made) as u64);
+    runtime::send(window, "addSubview:", &[this]);
+    if !sheet {
+        alert_update_first_other(this);
+    }
+    if let Some(&first) = fields.first() {
+        runtime::send(first, "becomeFirstResponder", &[]);
+    }
+}
+
+fn add_view(parent: Id, class: &str, frame: Rect, background: Option<[f64; 4]>) -> Id {
+    let view = new_view_named(class, frame);
+    if let Some(rgba) = background {
+        runtime::send(view, "setBackgroundColor:", &[colored(rgba)]);
+    }
+    runtime::send(parent, "addSubview:", &[view]);
+    view
+}
+
+/// Adds a centered multi-line `UILabel` of `text` at `y` and returns its height.
+fn add_alert_label(parent: Id, text: &str, label_font: Id, color: [f64; 4], y: f64, width: f64) -> f64 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let height = text_size(text, font_size(label_font), width, 0).height;
+    let label = add_view(parent, "UILabel", Rect::new(ALERT_MARGIN, y, width, height), None);
+    runtime::send(label, "setText:", &[string::make(text)]);
+    runtime::send(label, "setFont:", &[label_font]);
+    runtime::send(label, "setTextColor:", &[colored(color)]);
+    runtime::send(label, "setTextAlignment:", &[1]);
+    runtime::send(label, "setNumberOfLines:", &[0]);
+    height
+}
+
+fn ios6_look() -> bool {
+    #[cfg(test)]
+    if let Some(look) = IOS6_LOOK.with(|cell| cell.get()) {
+        return look;
+    }
+    built_for_ios6()
+}
+
+fn ios6_alert_button_look(cancel: bool, pressed: bool) -> Gloss {
+    let (top, bottom) = match (cancel, pressed) {
+        (_, true) => ([0.55, 0.66, 0.92, 0.95], [0.27, 0.38, 0.76, 0.95]),
+        (true, false) => ([0.30, 0.34, 0.47, 0.85], [0.11, 0.14, 0.27, 0.85]),
+        (false, false) => ([0.46, 0.51, 0.63, 0.85], [0.21, 0.25, 0.40, 0.85]),
+    };
+    Gloss {
+        top,
+        bottom,
+        shine: 0.3,
+        shine_depth: 0.5,
+        edge: [0.04, 0.07, 0.18, 0.9],
+        edge_width: 1.0,
+        radius: 5.0,
+    }
+}
+
+fn ios6_sheet_button_look(destructive: bool, cancel: bool, pressed: bool) -> (Gloss, [f64; 4]) {
+    let (top, bottom, title) = if pressed {
+        ([0.40, 0.55, 0.95, 1.0], [0.15, 0.32, 0.82, 1.0], WHITE)
+    } else if destructive {
+        ([0.96, 0.38, 0.33, 1.0], [0.74, 0.07, 0.05, 1.0], WHITE)
+    } else if cancel {
+        ([0.36, 0.36, 0.39, 1.0], [0.14, 0.14, 0.17, 1.0], WHITE)
+    } else {
+        (WHITE, [0.84, 0.84, 0.86, 1.0], BLACK)
+    };
+    (
+        Gloss {
+            top,
+            bottom,
+            shine: 0.25,
+            shine_depth: 0.5,
+            edge: [0.0, 0.0, 0.0, 0.6],
+            edge_width: 1.0,
+            radius: 6.0,
+        },
+        title,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ios6_button(
+    this: Id,
+    panel: Id,
+    frame: Rect,
+    title: &str,
+    index: isize,
+    looks: [Gloss; 2],
+    title_color: [f64; 4],
+    size: f64,
+) -> Id {
+    let button = runtime::send(runtime::class_named("UIButton"), "buttonWithType:", &[0]);
+    set_frame(button, frame);
+    for (look, state) in looks.iter().zip([0usize, 1]) {
+        let picture = glossy_image(frame.size.width, frame.size.height, look);
+        runtime::send(button, "setBackgroundImage:forState:", &[picture, state]);
+    }
+    runtime::send(button, "setAdjustsImageWhenHighlighted:", &[0]);
+    runtime::send(button, "setTitle:forState:", &[string::make(title), 0]);
+    runtime::send(button, "setTitleColor:forState:", &[colored(title_color), 0]);
+    runtime::send(button, "setTitleColor:forState:", &[colored(WHITE), 1]);
+    runtime::send(button, "setTitleColor:forState:", &[colored(DISABLED_TITLE), 2]);
+    runtime::send(
+        runtime::send(button, "titleLabel", &[]),
+        "setFont:",
+        &[font(BOLD_FONT, size)],
+    );
+    runtime::send(button, "setTag:", &[index as usize]);
+    runtime::send(
+        button,
+        "addTarget:action:forControlEvents:",
+        &[this, runtime::sel("gamebridgeAlertButton:"), TOUCH_UP_INSIDE],
+    );
+    runtime::send(panel, "addSubview:", &[button]);
+    button
+}
+
+/// Builds an iOS 6 glossy alert box or dark translucent action sheet inside `window`.
+fn ios6_alert_draw(this: Id, sheet: bool, window: Id, area: Size) {
+    let width = if sheet { area.width } else { IOS6_ALERT_WIDTH };
+    let inner = width - 2.0 * ALERT_MARGIN;
+    let panel = add_view(this, "UIImageView", Rect::default(), None);
+    runtime::send(panel, "setUserInteractionEnabled:", &[1]);
+
+    let (title, message) = (text_of(get_id(this, "title")), text_of(get_id(this, "message")));
+    let mut y = if title.is_empty() && message.is_empty() {
+        8.0
+    } else {
+        16.0
+    };
+    let (title_font, title_color) = if sheet {
+        (font(SYSTEM_FONT, 13.0), IOS6_SHEET_TITLE_COLOR)
+    } else {
+        (font(BOLD_FONT, 18.0), WHITE)
+    };
+    y += add_alert_label(panel, &title, title_font, title_color, y, inner);
+    if !title.is_empty() && !message.is_empty() {
+        y += 6.0;
+    }
+    y += add_alert_label(
+        panel,
+        &message,
+        font(SYSTEM_FONT, 16.0),
+        if sheet { title_color } else { WHITE },
+        y,
+        inner,
+    );
+    let fields = collections::array_items(get_id(this, "textFields"));
+    for (index, &field) in fields.iter().enumerate() {
+        y += if index == 0 { 12.0 } else { 6.0 };
+        set_frame(
+            field,
+            Rect::new(
+                IOS6_ALERT_MARGIN + 2.0,
+                y,
+                width - 2.0 * (IOS6_ALERT_MARGIN + 2.0),
+                IOS6_FIELD_HEIGHT,
+            ),
+        );
+        runtime::send(field, "setBackgroundColor:", &[colored(WHITE)]);
+        runtime::send(field, "setBorderStyle:", &[2]);
+        if get_id(field, "font") == 0 {
+            runtime::send(field, "setFont:", &[font(SYSTEM_FONT, 16.0)]);
+        }
+        runtime::send(panel, "addSubview:", &[field]);
+        wire_alert_field(this, field);
+        y += IOS6_FIELD_HEIGHT;
+    }
+    y += if y > 16.0 { 14.0 } else { 0.0 };
+
+    let buttons = with_buttons(this, |buttons| buttons.clone());
+    let side_by_side = !sheet && buttons.titles.len() == 2;
+    let mut made = Vec::new();
+    for (index, title) in buttons.titles.iter().enumerate() {
+        let signed_index = index as isize;
+        let button = if sheet {
+            let x = ((width - IOS6_SHEET_BUTTON_WIDTH) / 2.0).max(IOS6_ALERT_MARGIN);
+            let frame = Rect::new(x, y, width - 2.0 * x, IOS6_SHEET_BUTTON_HEIGHT);
+            let frame = if signed_index == buttons.cancel && index > 0 {
+                Rect {
+                    origin: Point { x, y: y + 6.0 },
+                    ..frame
+                }
+            } else {
+                frame
+            };
+            y = frame.origin.y + IOS6_SHEET_BUTTON_HEIGHT + IOS6_BUTTON_GAP;
+            let destructive = signed_index == buttons.destructive;
+            let cancel = signed_index == buttons.cancel;
+            let (look, title_color) = ios6_sheet_button_look(destructive, cancel, false);
+            let (pressed, _) = ios6_sheet_button_look(destructive, cancel, true);
+            ios6_button(
+                this,
+                panel,
+                frame,
+                title,
+                signed_index,
+                [look, pressed],
+                title_color,
+                19.0,
+            )
+        } else {
+            let frame = if side_by_side {
+                let half = (width - 2.0 * IOS6_ALERT_MARGIN - IOS6_BUTTON_GAP) / 2.0;
+                Rect::new(
+                    IOS6_ALERT_MARGIN + index as f64 * (half + IOS6_BUTTON_GAP),
+                    y,
+                    half,
+                    IOS6_BUTTON_HEIGHT,
+                )
+            } else {
+                Rect::new(
+                    IOS6_ALERT_MARGIN,
+                    y + index as f64 * (IOS6_BUTTON_HEIGHT + IOS6_BUTTON_GAP),
+                    width - 2.0 * IOS6_ALERT_MARGIN,
+                    IOS6_BUTTON_HEIGHT,
+                )
+            };
+            let cancel = signed_index == buttons.cancel;
+            let looks = [
+                ios6_alert_button_look(cancel, false),
+                ios6_alert_button_look(cancel, true),
+            ];
+            ios6_button(this, panel, frame, title, signed_index, looks, WHITE, 18.0)
+        };
+        made.push(button);
+    }
+    let height = if sheet {
+        y + 12.0
+    } else {
+        let rows = if side_by_side { 1 } else { made.len() } as f64;
+        y + rows * IOS6_BUTTON_HEIGHT + (rows - 1.0).max(0.0) * IOS6_BUTTON_GAP + 15.0
+    };
+    let look = if sheet { IOS6_SHEET_BOX } else { IOS6_ALERT_BOX };
+    runtime::send(panel, "setImage:", &[glossy_image(width, height, &look)]);
+    let top = if sheet {
+        area.height - height
+    } else {
+        ((area.height - height) / 2.0).max(0.0)
+    };
+    set_frame(
+        panel,
+        Rect::new(((area.width - width) / 2.0).round(), top.round(), width, height),
+    );
+    finish_alert_attach(this, window, sheet, &made, &fields);
+}

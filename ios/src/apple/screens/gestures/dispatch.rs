@@ -1,0 +1,466 @@
+//! Touch-to-recognizer dispatch, failure dependencies, long-press timers, and view touch holds.
+//!
+//! Used by `screens::touch` (via `touch_changed_in`, `held`, `tap_gap_passed`) and sibling
+//! `methods` (`fire`, `turn_on_or_off`). Uses `super::{methods, rules, state}`, `screens::{touch,
+//! views}`, `core_data::run_loop`, `graphics::geometry`, `services::extras`, and
+//! `apple_objects::runtime`.
+//!
+//! Main parts, in order: loop-bound constants, `Verdict`, public and crate-internal entry points,
+//! shared dispatch helpers (`fire`, `turn_on_or_off`), and private recognition/resolution logic.
+
+use std::collections::HashMap;
+
+use super::super::touch::{self, Phase};
+use super::super::views::view_state;
+use super::methods::{recognizers_of, remove_hysteresis};
+use super::rules::{step, Step};
+use super::state::{
+    allowed_movement_of, cancels_touches_in_view, delays_touches_began, delays_touches_ended, delegate_of, holding,
+    is_enabled, kind_of, on_main, set_enabled_flag, settings_of, with, Kind, BEGAN, CANCELLED, ENDED, FAILED, FINGERS,
+    HOLDS, POSSIBLE, RECOGNIZERS, TAP_GAP,
+};
+use crate::apple::core_data::run_loop;
+use crate::apple::graphics::geometry::Point;
+use crate::apple::services::extras;
+use crate::apple_objects::runtime::{self, lock, Id, Sel};
+
+const MAX_VIEW_ANCESTORS: usize = 256;
+const MAX_RESOLVE_PASSES: usize = 16;
+
+/// What `screens::touch` does with a view's touch once recognizers inspect a change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Verdict {
+    /// Deliver the touch to the view.
+    Pass,
+    /// A recognizer claimed the touch (`cancelsTouchesInView`); cancel the view's touch.
+    Took,
+    /// Hold the touch back until delaying recognizers decide, then release via `touch::release`.
+    Hold,
+}
+
+/// Feeds a finger change without a `UIEvent` to recognizers attached along `view`'s hierarchy.
+pub fn touch_changed(view: Id, active_touch: Id, finger: i32, phase: Phase, point: Point) -> Verdict {
+    touch_changed_in(view, active_touch, 0, finger, phase, point)
+}
+
+/// Feeds a finger change and its `UIEvent` to recognizers before the hit view receives it.
+pub fn touch_changed_in(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase, point: Point) -> Verdict {
+    on_main(|| decide_touch(view, active_touch, event, finger, phase, point))
+}
+
+/// Fails a multi-tap recognizer whose inter-tap window expired and unblocks dependent waiters.
+pub(crate) fn tap_gap_passed(recognizer: Id) {
+    on_main(|| {
+        with(recognizer, |record| {
+            if record.taps > 0 && record.fingers.is_empty() && record.waiting.is_none() {
+                record.taps = 0;
+            }
+        });
+        resolve();
+    })
+}
+
+/// Completes a long-press timer check if the finger is still down within `allowableMovement`.
+pub(crate) fn held(recognizer: Id, finger: i32) {
+    on_main(|| hold_check(recognizer, finger))
+}
+
+/// Sends each registered `(target, action)` pair on `recognizer`.
+pub(super) fn fire(recognizer: Id) {
+    let targets = with(recognizer, |record| record.targets.clone()).unwrap_or_default();
+    for (target, action) in targets {
+        let name = lock().sel_name(action);
+        let args: &[usize] = if name.contains(':') { &[recognizer] } else { &[] };
+        runtime::send(target, &name, args);
+    }
+}
+
+/// Toggles `enabled`; disabling detaches active fingers and cancels any active gesture.
+pub(super) fn turn_on_or_off(this: Id, selector: Sel, value: u8) {
+    set_enabled_flag(this, selector, value);
+    if value == 0 {
+        if let Some(fingers) = FINGERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+            for list in fingers.values_mut() {
+                list.retain(|&candidate| candidate != this);
+            }
+        }
+        let was_active = with(this, |record| {
+            let active = record.active();
+            record.state = if active { CANCELLED } else { POSSIBLE };
+            record.fingers.clear();
+            (record.taps, record.waiting) = (0, None);
+            active
+        });
+        if was_active == Some(true) {
+            fire(this);
+            with(this, |record| record.state = POSSIBLE);
+        }
+    }
+}
+
+fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase, point: Point) -> Verdict {
+    let now = run_loop::media_time();
+    if phase == Phase::Began {
+        let list: Vec<Id> = recognizers_for(view)
+            .into_iter()
+            .filter(|&candidate| may_receive(candidate, active_touch))
+            .collect();
+        if list.is_empty() {
+            return if holding(finger) { Verdict::Hold } else { Verdict::Pass };
+        }
+        for &recognizer in &list {
+            with(recognizer, |record| {
+                if !record.touch_views.contains(&view) {
+                    record.touch_views.push(view);
+                }
+            });
+        }
+        FINGERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(finger, list);
+    }
+    let list = FINGERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|fingers| fingers.get(&finger))
+        .cloned()
+        .unwrap_or_default();
+    tell_recognizers(&list, active_touch, event, phase);
+    let mut took = false;
+    for &recognizer in &list {
+        let settings = settings_of(recognizer);
+        let Some(mut outcome) = with(recognizer, |record| step(record, &settings, finger, phase, point, now)) else {
+            continue;
+        };
+        if outcome.recognized && !may_begin(recognizer) {
+            with(recognizer, |record| record.state = FAILED);
+            outcome = Step::default();
+        }
+        if outcome.recognized && kind_of(recognizer) == Kind::Pan {
+            remove_hysteresis(recognizer);
+        }
+        if outcome.recognized && with(recognizer, |record| !record.requires.is_empty()).unwrap_or(false) {
+            // Defer recognition until required recognizers fail (checked in `resolve`).
+            with(recognizer, |record| {
+                record.waiting = Some(record.state);
+                (record.state, record.wait_since, record.recognized_at) =
+                    (POSSIBLE, record.began_at, f64::NEG_INFINITY);
+            });
+            (outcome.recognized, outcome.tell) = (false, false);
+        }
+        if outcome.recognized {
+            took |= take_touch(recognizer, &[finger]);
+        }
+        if outcome.tell {
+            fire(recognizer);
+        }
+        if outcome.tap_gap {
+            let stamp = with(recognizer, |record| record.last_tap).unwrap_or(0.0);
+            run_loop::post_after(
+                TAP_GAP,
+                Box::new(move || {
+                    if with(recognizer, |record| record.last_tap == stamp) == Some(true) {
+                        tap_gap_passed(recognizer);
+                    }
+                }),
+            );
+        }
+        if let Some(seconds) = outcome.hold_check {
+            run_loop::post_after(seconds, Box::new(move || held(recognizer, finger)));
+        }
+    }
+    if matches!(phase, Phase::Ended | Phase::Cancelled) {
+        if let Some(fingers) = FINGERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+            fingers.remove(&finger);
+        }
+        for &recognizer in &list {
+            settle(recognizer);
+        }
+    }
+    resolve();
+    if took {
+        return Verdict::Took;
+    }
+    let delays = |candidate: Id| {
+        if matches!(phase, Phase::Began | Phase::Moved) {
+            delays_touches_began(candidate)
+        } else {
+            delays_touches_ended(candidate)
+        }
+    };
+    if holding(finger)
+        || list
+            .iter()
+            .any(|&candidate| delays(candidate) && with(candidate, |record| record.undecided()).unwrap_or(false))
+    {
+        HOLDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .entry(finger)
+            .or_insert((list, now));
+        Verdict::Hold
+    } else {
+        Verdict::Pass
+    }
+}
+
+/// Forwards touch callbacks (`touchesBegan:withEvent:` etc.) to every recognizer following a finger.
+fn tell_recognizers(list: &[Id], active_touch: Id, event: Id, phase: Phase) {
+    if active_touch == 0 {
+        return;
+    }
+    let name = match phase {
+        Phase::Began => "touchesBegan:withEvent:",
+        Phase::Moved => "touchesMoved:withEvent:",
+        Phase::Ended => "touchesEnded:withEvent:",
+        Phase::Cancelled => "touchesCancelled:withEvent:",
+    };
+    let touches = extras::set_from(&[active_touch]);
+    for &recognizer in list {
+        runtime::send(recognizer, name, &[touches, event]);
+    }
+}
+
+/// Collects enabled recognizers on `view` and each of its superviews, deepest first.
+fn recognizers_for(view: Id) -> Vec<Id> {
+    let mut list = Vec::new();
+    let mut current = view;
+    for _ in 0..MAX_VIEW_ANCESTORS {
+        if current == 0 {
+            break;
+        }
+        list.extend(
+            recognizers_of(current)
+                .into_iter()
+                .filter(|&candidate| is_enabled(candidate)),
+        );
+        current = view_state(current).superview;
+    }
+    list
+}
+
+/// Asks touched views and then the delegate whether `recognizer` is permitted to begin.
+fn may_begin(recognizer: Id) -> bool {
+    let views = with(recognizer, |record| record.touch_views.clone()).unwrap_or_default();
+    for view in views {
+        if runtime::responds(view, "gestureRecognizerShouldBegin:")
+            && runtime::send(view, "gestureRecognizerShouldBegin:", &[recognizer]) & 0xFF == 0
+        {
+            return false;
+        }
+    }
+    let delegate = delegate_of(recognizer);
+    if delegate == 0 || !runtime::responds(delegate, "gestureRecognizerShouldBegin:") {
+        return true;
+    }
+    runtime::send(delegate, "gestureRecognizerShouldBegin:", &[recognizer]) & 0xFF != 0
+}
+
+fn may_receive(recognizer: Id, active_touch: Id) -> bool {
+    let delegate = delegate_of(recognizer);
+    if delegate == 0 || active_touch == 0 || !runtime::responds(delegate, "gestureRecognizer:shouldReceiveTouch:") {
+        return true;
+    }
+    runtime::send(
+        delegate,
+        "gestureRecognizer:shouldReceiveTouch:",
+        &[recognizer, active_touch],
+    ) & 0xFF
+        != 0
+}
+
+fn simultaneous(first: Id, second: Id) -> bool {
+    [(first, second), (second, first)].into_iter().any(|(left, right)| {
+        let delegate = delegate_of(left);
+        delegate != 0
+            && runtime::responds(
+                delegate,
+                "gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:",
+            )
+            && runtime::send(
+                delegate,
+                "gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:",
+                &[left, right],
+            ) & 0xFF
+                != 0
+    })
+}
+
+/// Fails competing recognizers on `fingers` and reports whether `recognizer` cancels view touches.
+fn take_touch(recognizer: Id, fingers: &[i32]) -> bool {
+    let competing: Vec<Id> = {
+        let all = FINGERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        fingers
+            .iter()
+            .filter_map(|finger| all.as_ref().and_then(|map| map.get(finger)).cloned())
+            .flatten()
+            .collect()
+    };
+    for other in competing {
+        if other != recognizer && !simultaneous(recognizer, other) {
+            with(other, |record| {
+                if record.state == POSSIBLE {
+                    (record.state, record.waiting) = (FAILED, None);
+                }
+            });
+            settle(other);
+        }
+    }
+    cancels_touches_in_view(recognizer)
+}
+
+/// Resets a finished, failed, or cancelled recognizer back to `POSSIBLE` once all fingers lift.
+fn settle(recognizer: Id) {
+    let done = with(recognizer, |record| {
+        record.fingers.is_empty() && record.waiting.is_none() && matches!(record.state, ENDED | FAILED | CANCELLED)
+    })
+    .unwrap_or(false);
+    if done {
+        with(recognizer, |record| {
+            (record.state, record.taps) = (POSSIBLE, 0);
+            record.touch_views.clear();
+            // Start each new pinch at scale 1 and each new rotation at 0, matching UIKit.
+            (record.start_spread, record.spread_base, record.scale, record.rotation) = (None, 1.0, 1.0, 0.0);
+        });
+        if runtime::responds(recognizer, "reset") {
+            runtime::send(recognizer, "reset", &[]);
+        }
+    }
+}
+
+/// Resolves deferred failure-requirement waiters and then releases or cancels held view touches.
+fn resolve() {
+    for _ in 0..MAX_RESOLVE_PASSES {
+        let waiters: Vec<Id> = RECOGNIZERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|all| {
+                all.iter()
+                    .filter(|(_, record)| record.waiting.is_some())
+                    .map(|(&identifier, _)| identifier)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut changed = false;
+        for waiter in waiters {
+            // Re-check that the waiter is still pending: an earlier action may have disabled it.
+            let Some((others, since)) = with(waiter, |record| {
+                record.waiting.map(|_| (record.requires.clone(), record.wait_since))
+            })
+            .flatten() else {
+                continue;
+            };
+            let beaten = others
+                .iter()
+                .any(|&other| with(other, |record| record.recognized_at >= since).unwrap_or(false));
+            let deciding = others
+                .iter()
+                .any(|&other| is_enabled(other) && with(other, |record| record.pending()).unwrap_or(false));
+            if beaten {
+                if with(waiter, |record| record.waiting.take().map(|_| record.state = FAILED))
+                    .flatten()
+                    .is_some()
+                {
+                    settle(waiter);
+                    changed = true;
+                }
+            } else if !deciding {
+                let now = run_loop::media_time();
+                let Some((state, fingers)) = with(waiter, |record| {
+                    let target_state = record.waiting.take()?;
+                    (record.state, record.recognized_at) = (target_state, now);
+                    Some((target_state, record.fingers.keys().copied().collect::<Vec<i32>>()))
+                })
+                .flatten() else {
+                    continue;
+                };
+                if take_touch(waiter, &fingers) {
+                    for &finger in &fingers {
+                        touch::take_from_view(finger);
+                    }
+                }
+                fire(waiter);
+                if fingers.is_empty() {
+                    // Fingers lifted while waiting: continuous recognizers also end now.
+                    if state == BEGAN {
+                        with(waiter, |record| record.state = ENDED);
+                        fire(waiter);
+                    }
+                    settle(waiter);
+                }
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    release_holds();
+}
+
+/// Releases or cancels held touches whose delaying recognizers have finished deciding.
+fn release_holds() {
+    let holds: Vec<(i32, (Vec<Id>, f64))> = HOLDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|table| table.iter().map(|(&finger, value)| (finger, value.clone())).collect())
+        .unwrap_or_default();
+    for (finger, (list, since)) in holds {
+        let taken = list.iter().any(|&candidate| {
+            with(candidate, |record| record.recognized_at >= since).unwrap_or(false)
+                && cancels_touches_in_view(candidate)
+        });
+        let deciding = list.iter().any(|&candidate| {
+            (delays_touches_began(candidate) || delays_touches_ended(candidate))
+                && with(candidate, |record| record.undecided()).unwrap_or(false)
+        });
+        if taken || !deciding {
+            if let Some(table) = HOLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+                table.remove(&finger);
+            }
+            touch::release(finger, taken);
+        }
+    }
+}
+
+fn hold_check(recognizer: Id, finger: i32) {
+    let movement = allowed_movement_of(recognizer);
+    let now = run_loop::media_time();
+    let ready = with(recognizer, |record| {
+        record.state == POSSIBLE
+            && record.waiting.is_none()
+            && record.fingers.contains_key(&finger)
+            && record.farthest_move() <= movement
+    })
+    .unwrap_or(false);
+    if !ready {
+        return;
+    }
+    if !may_begin(recognizer) {
+        with(recognizer, |record| record.state = FAILED);
+        return;
+    }
+    let waits = with(recognizer, |record| {
+        if record.requires.is_empty() {
+            (record.state, record.recognized_at) = (BEGAN, now);
+            false
+        } else {
+            (record.waiting, record.wait_since) = (Some(BEGAN), record.began_at);
+            true
+        }
+    })
+    .unwrap_or(false);
+    if !waits {
+        if take_touch(recognizer, &[finger]) {
+            touch::take_from_view(finger);
+        }
+        fire(recognizer);
+    }
+    resolve();
+}

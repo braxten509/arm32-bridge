@@ -1,14 +1,112 @@
-//! Apple framework stand-ins organized by feature.
+//! Apple framework stand-ins organized by feature and registered in dependency order.
 //!
-//! Used by the iOS library root and `fw/` compatibility re-exports while the remaining framework
-//! modules finish moving into feature folders. Uses `apple_objects`, `apple_system`, and `loader`.
+//! Used by `loader::run` (via `apple::register`) and the temporary `crate::fw` compatibility
+//! re-export in `ios/src/lib.rs`. Uses `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: shared helpers (`shared`), core data types (`core_data`), graphics
-//! (`graphics`), audio (`audio`), media (`media`), and system/platform services (`services`).
+//! Main parts, in order: feature submodules (`audio`, `core_data`, `graphics`, `media`, `screens`,
+//! `services`, `shared`), public `register`, and `immutable_copies` for value-like classes.
 
 pub mod audio;
 pub mod core_data;
 pub mod graphics;
 pub mod media;
+pub mod screens;
 pub mod services;
 pub mod shared;
+
+use crate::apple_objects::runtime::{class_named, Id, Sel};
+use crate::loader::symbols::Registry;
+
+const IMMUTABLE_COPY_CLASSES: &[&str] = &[
+    "NSRegularExpression",
+    "NSTextCheckingResult",
+    "NSDate",
+    "NSURL",
+    "NSUUID",
+    "NSNull",
+    "NSError",
+    "NSLocale",
+    "UIColor",
+    "UIImage",
+    "NSURLRequest",
+];
+
+/// Registers every Apple framework class, selector, and C symbol in dependency order.
+pub fn register(registry: &mut Registry) {
+    shared::object::define(registry);
+    shared::object::define_proxy();
+    core_data::string::register(registry);
+    services::contacts::register(registry);
+    core_data::attributed::register(registry);
+    core_data::collections::register(registry);
+    core_data::data::register(registry);
+    core_data::plist::register(registry);
+    services::extras::register(registry);
+    shared::object::register_collection_coding();
+    core_data::predicate::register(registry);
+    core_data::foundation::register(registry);
+    services::app::register(registry);
+    screens::views::register(registry);
+    graphics::layers::register();
+    graphics::animation::register(registry);
+    screens::controls::register(registry);
+    screens::pickers::register();
+    core_data::progress::register(registry);
+    screens::typing::register(registry);
+    screens::tables::register(registry);
+    screens::nib::register(registry);
+    services::unavailable::register(registry);
+    screens::storyboard::register(registry);
+    graphics::drawing::register(registry);
+    graphics::bezier::register();
+    core_data::run_loop::register(registry);
+    media::media::register(registry);
+    core_data::keychain::register(registry);
+    core_data::security_key::register(registry);
+    graphics::opengl::register(registry);
+    graphics::eagl::register(registry);
+    core_data::files::register(registry);
+    services::services::register(registry);
+    media::web::register(registry);
+    core_data::xml::register(registry);
+    core_data::sqlite::register(registry);
+    core_data::regex::register(registry);
+    core_data::locks::register(registry);
+    core_data::crypto::register(registry);
+    core_data::json::register(registry);
+    services::system::register(registry);
+    screens::touch::register(registry);
+    screens::gestures::register();
+    audio::sound::register(registry);
+    services::game_center::register(registry);
+    audio::openal::register(registry);
+    services::store_kit::register(registry);
+    core_data::dates::register(registry);
+    core_data::numbers::register(registry);
+    core_data::scanner::register(registry);
+    core_data::core_foundation::register(registry);
+    core_data::invocation::register(registry);
+    core_data::operations::register(registry);
+    services::small_classes::register(registry);
+    core_data::exception::register(registry);
+    audio::audio_file::register(registry);
+    audio::extended_audio_file::register(registry);
+    audio::audio_queue::register(registry);
+    media::core_video::register(registry);
+    media::video_assets::register(registry);
+    media::photos::register(registry);
+    immutable_copies();
+}
+
+/// Installs retain-self `-copyWithZone:` handlers on immutable Apple value classes.
+fn immutable_copies() {
+    extern "C" fn same_object(this: Id, _: Sel, _zone: usize) -> Id {
+        shared::counted::retain(this)
+    }
+    for name in IMMUTABLE_COPY_CLASSES {
+        let class = class_named(name);
+        if class != 0 {
+            shared::object::methods(class, &[("copyWithZone:", same_object as usize)]);
+        }
+    }
+}

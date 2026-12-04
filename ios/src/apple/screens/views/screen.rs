@@ -1,0 +1,542 @@
+//! `UIScreen`, `UIScreenMode`, screen geometry, launch-image sizing, and legacy window turning.
+//!
+//! Used by `views::mod` (`register` and public re-exports), `views::device`, `views::hierarchy`,
+//! `views::window`, `views::controller`, `views::presentation`, `graphics::drawing`,
+//! `graphics::pictures`, `screens::{controls, storyboard, touch, typing}`, and `services::unavailable`.
+//!
+//! Uses `super::view`, `crate::apple::core_data::{collections, plist}`,
+//! `crate::apple::graphics::geometry`, `crate::apple::shared::{object, properties, stubs}`,
+//! `crate::apple_objects::runtime`, and `crate::loader`.
+//!
+//! Main parts, in order: screen constants and types, public screen-size and turning helpers,
+//! internal geometry/orientation/launch-image helpers, Objective-C methods, and `register`.
+
+use std::sync::OnceLock;
+
+use super::view::{send_point, send_rect, send_transform, view_state};
+use crate::apple::core_data::{collections, plist};
+use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
+use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::properties::define_property;
+use crate::apple::shared::stubs::{ignore_object, return_nil};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::{app_folder, try_app_folder};
+
+/// Scale reported when a screen fills the real display (matching an iPhone 5s).
+const DEFAULT_DISPLAY_SCALE: f64 = 2.0;
+const RETINA_3X_SCALE: f64 = 3.0;
+const DEFAULT_SCREEN_WIDTH: f64 = 568.0;
+const DEFAULT_SCREEN_HEIGHT: f64 = 320.0;
+const CLASSIC_SCREEN_WIDTH: f64 = 480.0;
+const CLASSIC_SCREEN_HEIGHT: f64 = 320.0;
+const SPELLCRAFT_SCREEN_WIDTH: f64 = 557.0;
+const PLUS_LONG_SIDE: f64 = 736.0;
+const X_LONG_SIDE: f64 = 812.0;
+const ASPECT_MATCH_TOLERANCE: f64 = 1e-9;
+const ASPECT_FIT_TOLERANCE: f64 = 0.001;
+const LEGACY_SDK_MAX_MAJOR: u32 = 7;
+const OBJECT_INSTANCE_SIZE: usize = 8;
+
+const ORIENTATION_PORTRAIT: isize = 1;
+const ORIENTATION_PORTRAIT_UPSIDE_DOWN: isize = 2;
+const ORIENTATION_LANDSCAPE_RIGHT: isize = 3;
+const ORIENTATION_LANDSCAPE_LEFT: isize = 4;
+
+static MAIN_SCREEN: OnceLock<Id> = OnceLock::new();
+
+/// Interface orientation and supported-orientations bitmask derived from `Info.plist`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Interface {
+    pub(super) orientation: isize,
+    pub(super) mask: usize,
+}
+
+/// A game's screen shapes and orientation, decided from its `Info.plist` and display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Geometry {
+    /// What the game draws and touches: the screen in the interface's orientation.
+    pub(super) oriented: (f64, f64, f64),
+    /// What `UIScreen` reports; old iPhones always gave portrait even in landscape games.
+    pub(super) reported: (f64, f64, f64),
+    pub(super) legacy: bool,
+    pub(super) interface: Interface,
+}
+
+/// Returns the screen size in points and scale in the interface's orientation.
+///
+/// `IOS_SCREEN=568x320@2` sets the size outright (an old portrait app still gets turned
+/// upright by the old-iPhone rule). Otherwise, when `IOS_DISPLAY` is set by the phone app,
+/// the game gets the shape iOS would give it there at the display's pixels.
+///
+/// When neither environment variable is set, defaults to an iPhone 5s (`568x320` at `2x`).
+pub fn screen_points() -> (f64, f64, f64) {
+    geometry_for(raw_screen_points(), app_info()).oriented
+}
+
+/// Returns `UIScreen` bounds as the game reads them (portrait for an iOS 6 era app).
+pub fn reported_screen_points() -> (f64, f64, f64) {
+    geometry_for(raw_screen_points(), app_info()).reported
+}
+
+/// Returns the real display's size in pixels from `IOS_DISPLAY`, set by the phone app.
+pub fn display() -> Option<(f64, f64)> {
+    let text = std::env::var("IOS_DISPLAY").ok()?;
+    let (width_text, height_text) = text.split_once('x')?;
+    Some((
+        width_text.trim().parse::<f64>().ok()?,
+        height_text.trim().parse::<f64>().ok()?,
+    ))
+    .filter(|&(w, h)| w >= 1.0 && h >= 1.0)
+}
+
+/// Returns this app's window-to-screen rotation transform for legacy landscape apps.
+pub(crate) fn window_turn() -> Option<Transform> {
+    screen_turn(current_geometry())
+}
+
+/// Places a controller's view or alert straight inside `window` in the interface's orientation.
+///
+/// In a turned window (iOS 6 and older), sets landscape bounds centered in the window and
+/// rotated back against the screen's turn so it appears upright on screen.
+pub(crate) fn place_upright(window: Id, view: Id) {
+    place_upright_in(current_geometry(), window, view);
+}
+
+/// Registers `UIScreen` and `UIScreenMode` with their Objective-C methods.
+pub(super) fn register() {
+    let screen = define_class("UIScreen", "NSObject", OBJECT_INSTANCE_SIZE);
+    class_methods(
+        screen,
+        &[("mainScreen", main_screen as usize), ("screens", screens as usize)],
+    );
+    methods(
+        screen,
+        &[
+            ("bounds", screen_bounds_method as usize),
+            ("applicationFrame", screen_bounds_method as usize),
+            ("nativeBounds", screen_native_bounds as usize),
+            ("scale", screen_scale as usize),
+            ("nativeScale", screen_scale as usize),
+            ("currentMode", screen_current_mode as usize),
+            ("preferredMode", screen_current_mode as usize),
+            ("availableModes", screen_available_modes as usize),
+            // The only mode there is (availableModes) stays the current one.
+            ("setCurrentMode:", ignore_object as usize),
+            ("overscanCompensation", screen_overscan as usize),
+            ("setOverscanCompensation:", screen_set_overscan as usize),
+            ("mirroredScreen", return_nil as usize),
+        ],
+    );
+    let mode = define_class("UIScreenMode", "NSObject", OBJECT_INSTANCE_SIZE);
+    methods(
+        mode,
+        &[
+            ("size", screen_mode_size as usize),
+            ("pixelAspectRatio", screen_scale_one as usize),
+        ],
+    );
+}
+
+pub(super) fn app_info() -> Option<&'static plist::Value> {
+    static INFO: OnceLock<Option<plist::Value>> = OnceLock::new();
+    INFO.get_or_init(|| {
+        let folder = try_app_folder()?;
+        std::fs::read(format!("{folder}/Info.plist"))
+            .ok()
+            .and_then(|bytes| plist::parse(&bytes))
+    })
+    .as_ref()
+}
+
+pub(super) fn plist_text<'a>(info: Option<&'a plist::Value>, key: &str) -> Option<&'a str> {
+    match info.and_then(|value| value.get(key)) {
+        Some(plist::Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+pub(super) fn sdk_major(text: &str) -> Option<u32> {
+    text.strip_prefix("iphoneos")
+        .unwrap_or(text)
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
+pub(super) fn legacy_screen(info: Option<&plist::Value>) -> bool {
+    plist_text(info, "DTSDKName")
+        .and_then(sdk_major)
+        .or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major))
+        .is_some_and(|major| major <= LEGACY_SDK_MAX_MAJOR)
+}
+
+pub(super) fn interface(info: Option<&plist::Value>, legacy: bool) -> Interface {
+    const LANDSCAPE: Interface = Interface {
+        orientation: ORIENTATION_LANDSCAPE_RIGHT,
+        mask: (1 << ORIENTATION_LANDSCAPE_RIGHT) | (1 << ORIENTATION_LANDSCAPE_LEFT),
+    };
+    if !legacy {
+        return LANDSCAPE;
+    }
+    let orientation_number = |name: &str| match name {
+        "UIInterfaceOrientationPortrait" => Some(ORIENTATION_PORTRAIT),
+        "UIInterfaceOrientationPortraitUpsideDown" => Some(ORIENTATION_PORTRAIT_UPSIDE_DOWN),
+        "UIInterfaceOrientationLandscapeRight" => Some(ORIENTATION_LANDSCAPE_RIGHT),
+        "UIInterfaceOrientationLandscapeLeft" => Some(ORIENTATION_LANDSCAPE_LEFT),
+        _ => None,
+    };
+    let declared = [
+        "UISupportedInterfaceOrientations~iphone",
+        "UISupportedInterfaceOrientations",
+    ]
+    .into_iter()
+    .find_map(|key| match info.and_then(|value| value.get(key)) {
+        Some(plist::Value::Array(values)) => Some(values),
+        _ => None,
+    });
+    let initial = plist_text(info, "UIInterfaceOrientation").and_then(orientation_number);
+    let mut orientations: Vec<isize> = declared
+        .into_iter()
+        .flatten()
+        .filter_map(|value| match value {
+            plist::Value::String(name) => orientation_number(name),
+            _ => None,
+        })
+        .collect();
+    if orientations.is_empty() {
+        orientations.extend(initial);
+    }
+    if orientations.is_empty() {
+        return LANDSCAPE;
+    }
+    let mask = orientations
+        .iter()
+        .fold(0, |mask, orientation| mask | (1 << orientation));
+    let orientation = initial
+        .filter(|orientation| orientations.contains(orientation))
+        .unwrap_or(orientations[0]);
+    Interface { orientation, mask }
+}
+
+pub(super) fn current_interface() -> Interface {
+    current_geometry().interface
+}
+
+pub(super) fn oriented_screen(screen: (f64, f64, f64), info: Option<&plist::Value>) -> (f64, f64, f64) {
+    if !legacy_screen(info) {
+        return screen;
+    }
+    let (long, short) = (screen.0.max(screen.1), screen.0.min(screen.1));
+    match interface(info, true).orientation {
+        ORIENTATION_PORTRAIT | ORIENTATION_PORTRAIT_UPSIDE_DOWN => (short, long, screen.2),
+        _ => (long, short, screen.2),
+    }
+}
+
+pub(super) fn reported_screen(screen: (f64, f64, f64), info: Option<&plist::Value>) -> (f64, f64, f64) {
+    if legacy_screen(info) {
+        (screen.0.min(screen.1), screen.0.max(screen.1), screen.2)
+    } else {
+        screen
+    }
+}
+
+pub(super) fn screen_pixel_size(screen: (f64, f64, f64)) -> (f64, f64) {
+    (screen.0.min(screen.1) * screen.2, screen.0.max(screen.1) * screen.2)
+}
+
+pub(super) fn geometry_for(screen: (f64, f64, f64), info: Option<&plist::Value>) -> Geometry {
+    let oriented = oriented_screen(screen, info);
+    let legacy = legacy_screen(info);
+    Geometry {
+        oriented,
+        reported: reported_screen(oriented, info),
+        legacy,
+        interface: interface(info, legacy),
+    }
+}
+
+pub(super) fn current_geometry() -> Geometry {
+    static GEOMETRY: OnceLock<Geometry> = OnceLock::new();
+    *GEOMETRY.get_or_init(|| geometry_for(raw_screen_points(), app_info()))
+}
+
+/// Computes window-to-screen rotation for iOS 6 and older landscape apps.
+///
+/// Legacy landscape apps keep their window upright (portrait, matching `UIScreen` bounds) and
+/// display it rotated to the interface orientation; newer and portrait apps return `None`.
+pub(super) fn screen_turn(geometry: Geometry) -> Option<Transform> {
+    let (wide, high, _) = geometry.oriented;
+    if !geometry.legacy || wide <= high {
+        return None;
+    }
+    Some(match geometry.interface.orientation {
+        // Home button on the left: the window's top edge is the screen's right.
+        ORIENTATION_LANDSCAPE_LEFT => Transform {
+            a: 0.0,
+            b: 1.0,
+            c: -1.0,
+            d: 0.0,
+            tx: wide,
+            ty: 0.0,
+        },
+        // On the right: its top edge is the screen's left.
+        _ => Transform {
+            a: 0.0,
+            b: -1.0,
+            c: 1.0,
+            d: 0.0,
+            tx: 0.0,
+            ty: high,
+        },
+    })
+}
+
+pub(super) fn place_upright_in(geometry: Geometry, window: Id, view: Id) {
+    let (wide, high, _) = geometry.oriented;
+    let Some(turn) = screen_turn(geometry) else {
+        send_rect(view, "setFrame:", Rect::new(0.0, 0.0, wide, high));
+        return;
+    };
+    let upright = geometry::invert(Transform {
+        tx: 0.0,
+        ty: 0.0,
+        ..turn
+    })
+    .unwrap_or(IDENTITY);
+    let window_size = view_state(window).frame.size;
+    send_transform(view, "setTransform:", upright);
+    send_rect(view, "setBounds:", Rect::new(0.0, 0.0, wide, high));
+    send_point(
+        view,
+        "setCenter:",
+        Point {
+            x: window_size.width / 2.0,
+            y: window_size.height / 2.0,
+        },
+    );
+}
+
+/// Computes the screen points and scale an app is told it has on `display`.
+///
+/// Apps with a launch storyboard or Unreal's `CookedIPhone/` fill the display at its pixels.
+/// Other old apps get the screen of a real iPhone matching their launch-image aspect ratio,
+/// because some games reject unrecognized dimensions.
+pub(super) fn told_screen(
+    display: (f64, f64),
+    info: Option<&plist::Value>,
+    files: &[String],
+    unreal: bool,
+) -> (f64, f64, f64) {
+    let aspect = app_aspect(display, info, files);
+    if has_storyboard(info) || unreal {
+        let (w, h) = fit_points(display, aspect);
+        return (w, h, DEFAULT_DISPLAY_SCALE);
+    }
+    let (long, short) = launch_sizes(info, files)
+        .into_iter()
+        .filter(|&(long, short)| (long / short - aspect).abs() < ASPECT_MATCH_TOLERANCE)
+        .fold((CLASSIC_SCREEN_WIDTH, CLASSIC_SCREEN_HEIGHT), |best, size| {
+            if size.0 > best.0 {
+                size
+            } else {
+                best
+            }
+        });
+    // The Plus and X iPhones (736 and 812 points long) are 3x screens.
+    let scale = if long == PLUS_LONG_SIDE || long == X_LONG_SIDE {
+        RETINA_3X_SCALE
+    } else {
+        DEFAULT_DISPLAY_SCALE
+    };
+    let long = narrower(plist_text(info, "CFBundleIdentifier"))
+        .filter(|_| long == DEFAULT_SCREEN_WIDTH)
+        .unwrap_or(long);
+    (long, short, scale)
+}
+
+/// Computes the widest landscape aspect ratio this app declared it can fill.
+///
+/// Apps with a launch storyboard fill any screen; otherwise they receive the tallest iPhone
+/// launch image they ship, or a 3:2 classic iPhone screen when none is declared.
+pub(super) fn app_aspect(display: (f64, f64), info: Option<&plist::Value>, files: &[String]) -> f64 {
+    let display_aspect = display.0.max(display.1) / display.0.min(display.1);
+    if has_storyboard(info) {
+        return display_aspect;
+    }
+    let shapes: Vec<f64> = launch_sizes(info, files)
+        .into_iter()
+        .map(|(long, short)| long / short)
+        .collect();
+    // The widest one that fits; on a squarer display, the narrowest one
+    // (fitted by width, bars above and below).
+    let fits = shapes
+        .iter()
+        .copied()
+        .filter(|&shape| shape <= display_aspect + ASPECT_FIT_TOLERANCE)
+        .fold(0.0, f64::max);
+    if fits > 0.0 {
+        fits
+    } else {
+        shapes.into_iter().fold(f64::INFINITY, f64::min)
+    }
+}
+
+/// Returns the largest size of `aspect` fitting `display`, in points at `DEFAULT_DISPLAY_SCALE`.
+pub(super) fn fit_points(display: (f64, f64), aspect: f64) -> (f64, f64) {
+    let (long, short) = (
+        display.0.max(display.1) / DEFAULT_DISPLAY_SCALE,
+        display.0.min(display.1) / DEFAULT_DISPLAY_SCALE,
+    );
+    if long / short >= aspect {
+        ((short * aspect).floor(), short.floor())
+    } else {
+        (long.floor(), (long / aspect).floor())
+    }
+}
+
+pub(super) fn screen_bounds() -> Rect {
+    let (w, h, _) = current_geometry().reported;
+    Rect::new(0.0, 0.0, w, h)
+}
+
+pub(super) extern "C" fn main_screen(_class: Class, _selector: Sel) -> Id {
+    *MAIN_SCREEN.get_or_init(|| runtime::alloc_instance(runtime::class_named("UIScreen")))
+}
+
+/// Returns the screen the app would get in landscape before orientation rules turn it.
+fn raw_screen_points() -> (f64, f64, f64) {
+    static SCREEN: OnceLock<(f64, f64, f64)> = OnceLock::new();
+    *SCREEN.get_or_init(|| {
+        if let Ok(text) = std::env::var("IOS_SCREEN") {
+            let (size, scale) = text.split_once('@').unwrap_or((&text, "2"));
+            let (w, h) = size.split_once('x').unwrap_or(("568", "320"));
+            return (
+                w.parse().unwrap_or(DEFAULT_SCREEN_WIDTH),
+                h.parse().unwrap_or(DEFAULT_SCREEN_HEIGHT),
+                scale.parse().unwrap_or(DEFAULT_DISPLAY_SCALE),
+            );
+        }
+        let Some(display) = display() else {
+            return (DEFAULT_SCREEN_WIDTH, DEFAULT_SCREEN_HEIGHT, DEFAULT_DISPLAY_SCALE);
+        };
+        let folder = app_folder();
+        let info = app_info();
+        let files: Vec<String> = std::fs::read_dir(&folder)
+            .map(|list| {
+                list.filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let unreal = std::path::Path::new(&format!("{folder}/CookedIPhone")).is_dir();
+        let screen = told_screen(display, info, &files, unreal);
+        let (w, h, scale) = screen;
+        crate::log!(
+            "screen: display {}x{}, told {w}x{h} landscape points at {scale}x",
+            display.0,
+            display.1
+        );
+        screen
+    })
+}
+
+/// Returns a narrower width for 568-point apps whose own art ends short of the screen edges.
+fn narrower(bundle: Option<&str>) -> Option<f64> {
+    match bundle? {
+        "com.appyentertainment.spellcraft" => Some(SPELLCRAFT_SCREEN_WIDTH),
+        _ => None,
+    }
+}
+
+fn has_storyboard(info: Option<&plist::Value>) -> bool {
+    let has = |key: &str| info.and_then(|value| value.get(key)).is_some();
+    has("UILaunchStoryboardName") || has("UILaunchStoryboardName~iphone")
+}
+
+/// Lists the iPhone screen point sizes an old app ships launch images for, plus `480x320`.
+fn launch_sizes(info: Option<&plist::Value>, files: &[String]) -> Vec<(f64, f64)> {
+    use plist::Value;
+    let mut sizes: Vec<(f64, f64)> = vec![(CLASSIC_SCREEN_WIDTH, CLASSIC_SCREEN_HEIGHT)];
+    // Default-568h@2x.png style names: the long side in points, iPhones
+    // with that height have these short sides.
+    for name in files {
+        let Some(rest) = name.strip_prefix("Default-") else {
+            continue;
+        };
+        let digits: String = rest
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect();
+        if !rest[digits.len()..].starts_with('h') {
+            continue;
+        }
+        let long: f64 = digits.parse().unwrap_or(0.0);
+        let short = match long as u32 {
+            568 => 320.0,
+            667 | 812 => 375.0,
+            736 | 896 => 414.0,
+            _ => continue,
+        };
+        sizes.push((long, short));
+    }
+    // UILaunchImages: [{UILaunchImageSize: "{320, 568}", ...}, ...]
+    for key in ["UILaunchImages", "UILaunchImages~iphone"] {
+        let Some(Value::Array(images)) = info.and_then(|value| value.get(key)) else {
+            continue;
+        };
+        for image in images {
+            let Some(Value::String(size)) = image.get("UILaunchImageSize") else {
+                continue;
+            };
+            let numbers: Vec<f64> = size
+                .trim_matches(|character| character == '{' || character == '}')
+                .split(',')
+                .filter_map(|part| part.trim().parse().ok())
+                .collect();
+            if let [first, second] = numbers[..] {
+                if first > 0.0 && second > 0.0 {
+                    sizes.push((first.max(second), first.min(second)));
+                }
+            }
+        }
+    }
+    sizes
+}
+
+extern "C" fn screens(class: Class, selector: Sel) -> Id {
+    collections::array_from(&[main_screen(class, selector)])
+}
+
+extern "C" fn screen_bounds_method(_this: Id, _selector: Sel) -> Rect {
+    screen_bounds()
+}
+
+extern "C" fn screen_native_bounds(_this: Id, _selector: Sel) -> Rect {
+    let (w, h) = screen_pixel_size(screen_points());
+    Rect::new(0.0, 0.0, w, h)
+}
+
+extern "C" fn screen_scale(_this: Id, _selector: Sel) -> f64 {
+    screen_points().2
+}
+
+extern "C" fn screen_scale_one(_this: Id, _selector: Sel) -> f64 {
+    1.0
+}
+
+extern "C" fn screen_current_mode(_this: Id, _selector: Sel) -> Id {
+    static MODE: OnceLock<Id> = OnceLock::new();
+    *MODE.get_or_init(|| runtime::alloc_instance(runtime::class_named("UIScreenMode")))
+}
+
+extern "C" fn screen_mode_size(_this: Id, _selector: Sel) -> Size {
+    let (width, height) = screen_pixel_size(screen_points());
+    Size { width, height }
+}
+
+extern "C" fn screen_available_modes(this: Id, selector: Sel) -> Id {
+    collections::array_from(&[screen_current_mode(this, selector)])
+}
+
+define_property!(screen_overscan, screen_set_overscan, "overscanCompensation", isize, 0);

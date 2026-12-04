@@ -1,0 +1,366 @@
+//! Scripted PC tap, swipe, and hold automation driven by `IOS_TAPS` and log/screen hooks.
+//!
+//! Used by `loader::run` (`schedule_test_taps`), `loader::report` (`line_logged`),
+//! `graphics::pictures` (`screen_settled`), sibling `delivery` (`taps_armed`), and
+//! `test_taps_tests`.
+//!
+//! Uses `super::{delivery, hit_test, objects}`, `screens::views::{key_window, view_state}`,
+//! `core_data::run_loop`, `graphics::{eagl, geometry, pictures}`, and `apple_objects::runtime`.
+//!
+//! Main parts, in order: timing constants and shared tap queues, `Trigger`/`TestTap` types,
+//! public hooks (`schedule_test_taps`, `line_logged`, `screen_settled`), and private parsers/runners.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::super::views::{key_window, view_state};
+use super::delivery::deliver_now;
+use super::hit_test::hit_test;
+use super::objects::Phase;
+use crate::apple::core_data::run_loop;
+use crate::apple::graphics::geometry::Point;
+use crate::apple::graphics::{eagl, pictures};
+use crate::apple_objects::runtime;
+
+const SWIPE_STEPS: usize = 6;
+const SWIPE_STEP_MILLIS: u64 = 25;
+const TAP_HOLD_MILLIS: u64 = 80;
+const FRAME_POLL_MILLIS: u64 = 20;
+const MAX_FRAME_POLL_ATTEMPTS: usize = 1500;
+
+static TEST_TAPS: Mutex<VecDeque<TestTap>> = Mutex::new(VecDeque::new());
+static TEST_TAP_SENDER: Mutex<fn(TestTap)> = Mutex::new(send_test_tap);
+static TAPS_ARMED: AtomicBool = AtomicBool::new(false);
+static TEST_FINGER: AtomicI32 = AtomicI32::new(0);
+/// Fingers held down via `until`: `(lift_line, finger_id, location)`.
+static TEST_HOLDS: Mutex<Vec<(String, i32, Point)>> = Mutex::new(Vec::new());
+
+/// Condition that fires one scripted test tap step.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Trigger {
+    /// Fires when any logged line contains this plain substring.
+    Line(String),
+    /// Fires on the first settled screen where a touchable view sits at the target point.
+    Ready,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TestTap {
+    pub(super) on: Trigger,
+    pub(super) from: Point,
+    pub(super) to: Point,
+    /// `jump=`: triggers immediately when its line arrives, dropping earlier queued steps.
+    pub(super) jump: bool,
+    /// `x,y until <text>`: holds the finger down until a logged line contains `<text>`.
+    pub(super) until: Option<String>,
+    /// `every=`: fires out-of-order each time its line arrives after its previous screen draws.
+    pub(super) every: bool,
+    pub(super) armed: bool,
+    /// `settled x,y` (with `every=`): waits after its line for the next settled touchable screen.
+    pub(super) settled: bool,
+    pub(super) due: bool,
+}
+
+/// Arms scripted PC test taps from the `IOS_TAPS` environment variable when present.
+pub fn schedule_test_taps() {
+    let Ok(text) = std::env::var("IOS_TAPS") else { return };
+    let taps = parse_test_taps(&text);
+    crate::log!(
+        "test taps: {} steps, each sent the moment its line is logged",
+        taps.len()
+    );
+    arm_test_taps(taps, send_test_tap);
+}
+
+/// Observes each logged line and immediately fires matching `IOS_TAPS` steps or hold releases.
+pub fn line_logged(text: &str) {
+    if !TAPS_ARMED.load(Ordering::Relaxed)
+        || text.starts_with("test tap")
+        || text.starts_with("test swipe")
+        || text.starts_with("test hold")
+    {
+        return;
+    }
+    for (finger, location) in lifted(
+        &mut TEST_HOLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+        text,
+    ) {
+        run_loop::post(run_loop::Work::Native(Box::new(move || {
+            deliver_now(finger, Phase::Ended, location);
+            pictures::on_next_draw(format!(
+                "screen drawn after hold at {:.0},{:.0}",
+                location.x, location.y
+            ));
+        })));
+    }
+    let tap = next_test_tap(
+        &mut TEST_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+        text,
+    );
+    if let Some(tap) = tap {
+        let sender = *TEST_TAP_SENDER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        sender(tap);
+    }
+}
+
+/// Fires the next `ready` or due `settled` test tap when the settled screen accepts touches there.
+pub fn screen_settled() {
+    screen_settled_with(|location| {
+        let window = key_window();
+        let mut handler = if window == 0 { 0 } else { hit_test(window, location) };
+        while handler != 0 && !runtime::responds(handler, "touchesBegan:withEvent:") {
+            handler = view_state(handler).superview;
+        }
+        handler != 0
+    });
+}
+
+pub(super) fn taps_armed() -> bool {
+    TAPS_ARMED.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(super) fn disarm_test_taps() {
+    TAPS_ARMED.store(false, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(super) fn taps_lock_available() -> bool {
+    TEST_TAPS.try_lock().is_ok()
+}
+
+/// Parses an `IOS_TAPS` specification string into ordered and repeating `TestTap` steps.
+///
+/// Steps are separated by `;` and formatted as `<trigger>=><place>`. Triggers support `on=`,
+/// `after=`, `jump=`, `every=`, and `ready`; places support swipes (`x,y>x2,y2`), holds
+/// (`x,y until <text>`), and `settled x,y` with `every=`. Malformed steps are skipped.
+pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
+    let parse_point = |coords: &str| -> Option<Point> {
+        let (x, y) = coords.split_once(',')?;
+        Some(Point {
+            x: x.trim().parse().ok()?,
+            y: y.trim().parse().ok()?,
+        })
+    };
+    text.split(';')
+        .filter_map(|step| {
+            let (when, place) = step.split_once("=>")?;
+            let when = when.trim();
+            let jump = when.starts_with("jump=");
+            let every = when.starts_with("every=");
+            let on = match when {
+                "ready" => Trigger::Ready,
+                _ => Trigger::Line(
+                    ["on=", "after=", "jump=", "every="]
+                        .iter()
+                        .find_map(|prefix| when.strip_prefix(prefix))
+                        .filter(|line| !line.is_empty())?
+                        .to_string(),
+                ),
+            };
+            let (place, until) = match place.split_once(" until ") {
+                Some((place, line)) => (place, Some(line.trim().to_string()).filter(|line| !line.is_empty())),
+                None => (place, None),
+            };
+            let place = place.trim();
+            let (settled, place) = match place.strip_prefix("settled ") {
+                Some(rest) if every => (true, rest.trim()),
+                _ => (false, place),
+            };
+            let (from, to) = match place.split_once('>') {
+                Some((from, to)) => (parse_point(from)?, parse_point(to)?),
+                None => (parse_point(place)?, parse_point(place)?),
+            };
+            Some(TestTap {
+                on,
+                from,
+                to,
+                jump,
+                until,
+                every,
+                armed: true,
+                settled,
+                due: false,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn arm_test_taps(taps: Vec<TestTap>, sender: fn(TestTap)) {
+    *TEST_TAP_SENDER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = sender;
+    *TEST_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = taps.into();
+    TAPS_ARMED.store(true, Ordering::SeqCst);
+}
+
+/// Removes and returns every held finger whose release substring appears in `text`.
+pub(super) fn lifted(held: &mut Vec<(String, i32, Point)>, text: &str) -> Vec<(i32, Point)> {
+    let mut released = Vec::new();
+    held.retain(|(line, finger, location)| {
+        let lifts = text.contains(line.as_str());
+        if lifts {
+            released.push((*finger, *location));
+        }
+        !lifts
+    });
+    released
+}
+
+/// Picks the next tap triggered by `text`: an armed `every=`, the front ordered step, or a `jump=`.
+pub(super) fn next_test_tap(taps: &mut VecDeque<TestTap>, text: &str) -> Option<TestTap> {
+    let holds = |tap: &TestTap| matches!(&tap.on, Trigger::Line(line) if text.contains(line.as_str()));
+    for tap in taps.iter_mut().filter(|tap| tap.every && !tap.armed) {
+        tap.armed = text.contains(&drawn_after(tap.to));
+    }
+    // Mark due settled steps even before re-arming so a second dialog opening meanwhile still queues.
+    for tap in taps.iter_mut().filter(|tap| tap.every && tap.settled && holds(tap)) {
+        tap.due = true;
+    }
+    if let Some(tap) = taps
+        .iter_mut()
+        .find(|tap| tap.every && !tap.settled && tap.armed && holds(tap))
+    {
+        tap.armed = false;
+        return Some(tap.clone());
+    }
+    let ordered: Vec<usize> = (0..taps.len()).filter(|&i| !taps[i].every).collect();
+    let position = ordered
+        .iter()
+        .enumerate()
+        .position(|(index, &i)| (index == 0 || taps[i].jump) && holds(&taps[i]))?;
+    let chosen = taps[ordered[position]].clone();
+    for &i in ordered[..=position].iter().rev() {
+        taps.remove(i);
+    }
+    Some(chosen)
+}
+
+pub(super) fn screen_settled_with(takes_touches: impl Fn(Point) -> bool) {
+    if !TAPS_ARMED.load(Ordering::Relaxed) {
+        return;
+    }
+    // Copy candidate points and drop the queue lock before hit-testing, which may log re-entrantly.
+    let (due, next) = {
+        let taps = TEST_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let due: Vec<Point> = taps
+            .iter()
+            .filter(|tap| tap.due && tap.armed)
+            .map(|tap| tap.from)
+            .collect();
+        let next = taps
+            .iter()
+            .find(|tap| !tap.every)
+            .filter(|tap| tap.on == Trigger::Ready)
+            .map(|tap| tap.from);
+        (due, next)
+    };
+    let due_location = due.into_iter().find(|&location| takes_touches(location));
+    let ready_location = if due_location.is_none() {
+        next.filter(|&location| takes_touches(location))
+    } else {
+        None
+    };
+    let tap = {
+        let mut taps = TEST_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(location) = due_location {
+            taps.iter_mut()
+                .find(|tap| tap.due && tap.armed && tap.from == location)
+                .map(|tap| {
+                    (tap.due, tap.armed) = (false, false);
+                    tap.clone()
+                })
+        } else if let Some(location) = ready_location {
+            match taps.iter().position(|tap| !tap.every) {
+                Some(next) if taps[next].on == Trigger::Ready && taps[next].from == location => taps.remove(next),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(tap) = tap {
+        let sender = *TEST_TAP_SENDER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        sender(tap);
+    }
+}
+
+/// Reports whether a test finger pressed at GL frame `pressed` may lift at current frame `now`.
+pub(super) fn tap_can_lift(pressed: usize, now: usize) -> bool {
+    now == 0 || now > pressed
+}
+
+fn drawn_after(to: Point) -> String {
+    format!("screen drawn after tap at {:.0},{:.0}", to.x, to.y)
+}
+
+/// Synthesizes a finger tap, swipe, or held press on the run loop like a real touch sequence.
+fn send_test_tap(tap: TestTap) {
+    let (from, to) = (tap.from, tap.to);
+    let swipe = from.x != to.x || from.y != to.y;
+    let reason = match &tap.on {
+        Trigger::Line(line) => format!("on the line \"{line}\""),
+        Trigger::Ready => "something there takes it now".to_string(),
+    };
+    let finger = TEST_FINGER.fetch_add(1, Ordering::Relaxed);
+    let send = move |phase: Phase, location: Point| {
+        run_loop::post(run_loop::Work::Native(Box::new(move || {
+            deliver_now(finger, phase, location)
+        })));
+    };
+    if let Some(line) = tap.until {
+        crate::log!("test hold at {:.0},{:.0} ({reason}) until \"{line}\"", from.x, from.y);
+        TEST_HOLDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((line, finger, from));
+        send(Phase::Began, from);
+        return;
+    }
+    crate::log!(
+        "test {} at {:.0},{:.0} ({reason})",
+        if swipe { "swipe" } else { "tap" },
+        from.x,
+        from.y
+    );
+    let ended = move || {
+        run_loop::post(run_loop::Work::Native(Box::new(move || {
+            deliver_now(finger, Phase::Ended, to);
+            pictures::on_next_draw(drawn_after(to));
+        })));
+    };
+    // Track the GL frame count when the finger went down (`usize::MAX` until pressed).
+    let pressed = Arc::new(AtomicUsize::new(usize::MAX));
+    let pressed_at = pressed.clone();
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        deliver_now(finger, Phase::Began, from);
+        pressed_at.store(eagl::frames_shown(), Ordering::SeqCst);
+    })));
+    std::thread::spawn(move || {
+        if swipe {
+            for step in 1..=SWIPE_STEPS {
+                std::thread::sleep(Duration::from_millis(SWIPE_STEP_MILLIS));
+                let fraction = step as f64 / SWIPE_STEPS as f64;
+                send(
+                    Phase::Moved,
+                    Point {
+                        x: from.x + (to.x - from.x) * fraction,
+                        y: from.y + (to.y - from.y) * fraction,
+                    },
+                );
+            }
+            std::thread::sleep(Duration::from_millis(SWIPE_STEP_MILLIS));
+        } else {
+            std::thread::sleep(Duration::from_millis(TAP_HOLD_MILLIS));
+        }
+        // Wait for at least one rendered GL frame (up to 30 s) so frame-polled games see the press.
+        for _ in 0..MAX_FRAME_POLL_ATTEMPTS {
+            let pressed_frame = pressed.load(Ordering::SeqCst);
+            if pressed_frame != usize::MAX && tap_can_lift(pressed_frame, eagl::frames_shown()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(FRAME_POLL_MILLIS));
+        }
+        ended();
+    });
+}

@@ -1,0 +1,87 @@
+//! Core UIKit views, windows, view controllers, screens, colors, images, and animations.
+//!
+//! Used by `apple::register`, sibling `screens` modules (`controls`, `gestures`, `nib`,
+//! `pickers`, `storyboard`, `tables`, `touch`, `typing`), `graphics::{animation, drawing,
+//! layers, pictures}`, `core_data::run_loop`, `media`, and `services::unavailable`.
+//!
+//! Uses `crate::apple::graphics::geometry`, `crate::apple::shared::properties`, and
+//! `crate::loader::symbols`.
+//!
+//! Main parts, in order: submodule declarations, public and crate re-exports preserving the
+//! `views` surface, and `register` wiring every UIKit class in dependency order.
+
+mod animations;
+mod application;
+mod color;
+mod controller;
+mod device;
+mod hierarchy;
+mod image;
+mod image_view;
+mod layer;
+mod layout;
+mod presentation;
+mod screen;
+mod transitions;
+mod view;
+mod window;
+
+#[cfg(test)]
+mod animation_tests;
+#[cfg(test)]
+mod controller_tests;
+#[cfg(test)]
+mod image_and_color_tests;
+#[cfg(test)]
+mod layout_tests;
+#[cfg(test)]
+mod presentation_tests;
+#[cfg(test)]
+mod screen_tests;
+#[cfg(test)]
+mod view_tests;
+
+use crate::apple::graphics::geometry;
+use crate::loader::symbols::Registry;
+
+pub use crate::apple::shared::properties::{content_stamp, property_get, property_set, property_set_object};
+pub(crate) use animations::will_change;
+pub use application::ignoring_touches;
+#[cfg(test)]
+pub(crate) use controller::controller_transition;
+pub(crate) use controller::{load_default_view, next_responder, pass_touch};
+pub(crate) use device::built_for_ios6;
+pub(crate) use hierarchy::{convert_rect, detach, window_of};
+#[cfg(test)]
+pub use image::clear_app_files;
+pub use image::{image_info, image_points, make_image, ImageInfo};
+pub use image_view::{image_view_animating_at, image_view_drawn, image_view_shown};
+pub use layout::{display_pass, layout_pass};
+pub(crate) use layout::{display_tree, draws_itself};
+pub use presentation::modal_transition_running;
+pub use screen::{display, reported_screen_points, screen_points};
+pub(crate) use screen::{place_upright, window_turn};
+#[cfg(test)]
+pub(crate) use transitions::add_view_transition;
+pub(crate) use view::{send_rect, view_frame};
+pub use view::{view_state, view_state_mut, ViewState};
+#[cfg(test)]
+pub(crate) use window::window_shown;
+pub use window::{key_window, windows};
+
+/// Registers all core UIKit classes, selectors, and exported constants in dependency order.
+pub fn register(registry: &mut Registry) {
+    geometry::register(registry);
+    application::register_notifications();
+    screen::register();
+    device::register();
+    controller::register_responder();
+    view::register();
+    window::register(registry);
+    controller::register();
+    layer::register();
+    color::register();
+    image::register();
+    image_view::register();
+    application::register(registry);
+}

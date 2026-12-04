@@ -1,0 +1,49 @@
+//! UIKit `-initWithCoder:` decoders, `UIStoryboard` scene loading, segues, and main storyboard launch.
+//!
+//! Used by `crate::apple::register` (via `register`), `crate::apple::screens::views` (via
+//! `UIViewController` nib and modal transition handlers), and `crate::apple::services::app` (via
+//! `load_main_interface` and `show_main_window`).
+//!
+//! Uses only standard `NSCoder` and `UINib` Objective-C messages to talk to `super::nib`, keeping
+//! nib archive decoding decoupled from storyboard control flow.
+//!
+//! Main parts, in order: submodule declarations and companion test suites, public re-exports,
+//! test nib stand-in constant, and `register`.
+
+mod coder;
+mod control_decoders;
+mod launch;
+mod scenes;
+mod segues;
+mod view_decoders;
+
+#[cfg(test)]
+mod control_decoder_tests;
+#[cfg(test)]
+mod lifecycle_and_bridge_tests;
+#[cfg(test)]
+mod scene_and_segue_tests;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod view_decoder_tests;
+
+use crate::loader::symbols::Registry;
+
+pub use launch::{load_main_interface, load_main_interface_from, main_storyboard_name, show_main_window};
+pub use scenes::{
+    controller_init_with_nib, controller_load_view, controller_modal_transition_style,
+    controller_set_modal_transition_style,
+};
+
+/// Stand-in `UINib` class name registered by storyboard unit tests.
+#[cfg(test)]
+pub(super) const TEST_NIB_CLASS: &str = "StoryboardTestNib";
+
+/// Registers UIKit `-initWithCoder:` handlers, `UIStoryboard`, scenes, segues, and templates.
+pub fn register(_registry: &mut Registry) {
+    view_decoders::register();
+    control_decoders::register();
+    scenes::register();
+    segues::register();
+}

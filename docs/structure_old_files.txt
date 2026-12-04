@@ -16,17 +16,6 @@ ios/guest32-image/tests/image_and_plan.rs
 ios/guest32-image/tests/objc_metadata.rs
 ios/guest32-image/tools/compare-llvm.sh
 ios/guest32-image/tools/run-checks.sh
-ios/src/fw/controls.rs
-ios/src/fw/gestures.rs
-ios/src/fw/mod.rs
-ios/src/fw/nib.rs
-ios/src/fw/pickers.rs
-ios/src/fw/storyboard.rs
-ios/src/fw/storyboard_tests.rs
-ios/src/fw/tables.rs
-ios/src/fw/touch.rs
-ios/src/fw/typing.rs
-ios/src/fw/uikit.rs
 ios/src/guest32/crypto.rs
 ios/src/guest32/fw/addressbook.rs
 ios/src/guest32/fw/audio.rs

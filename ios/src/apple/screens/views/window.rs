@@ -1,0 +1,383 @@
+//! `UIWindow` management, window levels, and view-controller appearance lifecycle tracking.
+//!
+//! Used by `views::mod` (re-exporting `windows`, `key_window`, `window_shown`),
+//! `views::{layout, hierarchy, controller, presentation, application}`, `graphics::pictures`,
+//! and `screens::{controls, storyboard, touch}`.
+//!
+//! Uses `super::{hierarchy, layout, presentation, screen, view}`,
+//! `crate::apple::core_data::{changes, string}`, `crate::apple::graphics::pictures`,
+//! `crate::apple::shared::{counted, object, properties, stubs}`, `crate::apple_objects::runtime`,
+//! and `crate::loader::symbols`.
+//!
+//! Main parts, in order: window constants and state, public window queries (`windows`,
+//! `key_window`, `window_shown`), `register`, controller appearance lifecycle helpers,
+//! view removal with appearance hooks, and `UIWindow` Objective-C methods.
+
+use std::sync::Mutex;
+
+use super::hierarchy::{attach, detach, tell_window_move, window_of};
+use super::layout::{lay_out_tree, set_needs_layout};
+use super::presentation::close_presented;
+use super::screen::{main_screen, place_upright};
+use super::view::{view_set_hidden, view_state};
+use crate::apple::core_data::{changes, string};
+use crate::apple::graphics::pictures;
+use crate::apple::shared::counted;
+use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::stubs::ignore_object;
+use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::loader::symbols::{leak, Registry};
+
+const WINDOW_INSTANCE_SIZE: usize = 16;
+const WINDOW_LEVEL_NORMAL: f64 = 0.0;
+const WINDOW_LEVEL_STATUS_BAR: f64 = 1000.0;
+const WINDOW_LEVEL_ALERT: f64 = 2000.0;
+const MAX_PARENT_DEPTH: usize = 64;
+const MAX_TREE_DEPTH: usize = 256;
+
+pub(super) static KEY_WINDOW: Mutex<Id> = Mutex::new(0);
+pub(super) static WINDOWS: Mutex<Vec<Id>> = Mutex::new(Vec::new());
+
+/// Returns all currently shown windows in back-to-front order.
+pub fn windows() -> Vec<Id> {
+    WINDOWS.lock().unwrap().clone()
+}
+
+/// Returns the current key `UIWindow`, or `0` if none has been made key.
+pub fn key_window() -> Id {
+    *KEY_WINDOW.lock().unwrap()
+}
+
+/// Reports whether `window` is in the shown list and not hidden.
+pub(crate) fn window_shown(window: Id) -> bool {
+    window != 0 && property_get(window, "hidden").unwrap_or(0) == 0 && WINDOWS.lock().unwrap().contains(&window)
+}
+
+/// Registers `UIWindow` and exports Apple's `UIWindowLevel*` constants.
+pub(super) fn register(registry: &mut Registry) {
+    let window = define_class("UIWindow", "UIView", WINDOW_INSTANCE_SIZE);
+    methods(
+        window,
+        &[
+            ("makeKeyAndVisible", window_make_key_and_visible as usize),
+            ("setHidden:", window_set_hidden as usize),
+            ("makeKeyWindow", window_make_key as usize),
+            ("rootViewController", window_root_controller as usize),
+            ("setRootViewController:", window_set_root_controller as usize),
+            ("screen", window_screen as usize),
+            ("setScreen:", ignore_object as usize),
+            ("windowLevel", window_level as usize),
+            ("setWindowLevel:", window_set_level as usize),
+            ("isKeyWindow", window_is_key as usize),
+        ],
+    );
+    registry.data("UIWindowLevelNormal", leak(WINDOW_LEVEL_NORMAL));
+    registry.data("UIWindowLevelStatusBar", leak(WINDOW_LEVEL_STATUS_BAR));
+    registry.data("UIWindowLevelAlert", leak(WINDOW_LEVEL_ALERT));
+}
+
+/// Sends `-viewWillAppear:` unless `controller` is already shown or appearing; returns whether sent.
+pub(super) fn will_appear(controller: Id, animated: bool) -> bool {
+    if controller == 0
+        || property_get(controller, "appeared") == Some(1)
+        || property_get(controller, "appearing") == Some(1)
+    {
+        return false;
+    }
+    property_set(controller, "appearing", 1);
+    tell_appearance(controller, "viewWillAppear:", animated);
+    true
+}
+
+/// Marks `controller` appeared, lays out its window first as UIKit does, and sends `-viewDidAppear:`.
+pub(super) fn did_appear(controller: Id, animated: bool) {
+    property_set(controller, "appearing", 0);
+    if property_get(controller, "appeared") == Some(1) {
+        return;
+    }
+    property_set(controller, "appeared", 1);
+    // As UIKit, the view is laid out before viewDidAppear: (SpellCraft adds
+    // its drawer in -viewDidLayoutSubviews and opens a tutorial box in
+    // -viewDidAppear:; laid out later, the drawer covered the box).
+    if runtime::send(controller, "isViewLoaded", &[]) & 0xFF != 0 {
+        let window = window_of(runtime::send(controller, "view", &[]));
+        if window != 0 {
+            lay_out_tree(window, 0);
+        }
+    }
+    tell_appearance(controller, "viewDidAppear:", animated);
+    // Tests tap on this line (IOS_TAPS "on=screen shown: <class>"), once it is drawn.
+    pictures::on_next_draw(format!("screen shown: {}", string::describe_class_of(controller)));
+}
+
+/// Sends `-viewWillDisappear:` if `controller` is shown and not already leaving; returns whether sent.
+pub(super) fn will_disappear(controller: Id, animated: bool) -> bool {
+    if controller == 0
+        || property_get(controller, "appeared") != Some(1)
+        || property_get(controller, "disappearing") == Some(1)
+    {
+        return false;
+    }
+    property_set(controller, "disappearing", 1);
+    tell_appearance(controller, "viewWillDisappear:", animated);
+    true
+}
+
+pub(super) fn did_disappear(controller: Id, animated: bool) {
+    property_set(controller, "disappearing", 0);
+    if property_get(controller, "appeared") != Some(1) {
+        return;
+    }
+    property_set(controller, "appeared", 0);
+    tell_appearance(controller, "viewDidDisappear:", animated);
+}
+
+/// Reports whether `view` lives inside a shown window.
+pub(super) fn on_screen(view: Id) -> bool {
+    let window = window_of(view);
+    window != 0 && window_shown(window)
+}
+
+/// Lists controllers owning views in `view`'s subtree that should receive automatic appearance calls.
+pub(super) fn controllers_in(view: Id) -> Vec<Id> {
+    fn walk(view: Id, forward: bool, collected: &mut Vec<Id>, depth: usize) {
+        if view == 0 || depth > MAX_TREE_DEPTH {
+            return;
+        }
+        let mut forward_inside = forward;
+        let controller = owner_of(view);
+        if controller != 0 {
+            if forward && parents_forward(controller) {
+                collected.push(controller);
+            }
+            forward_inside = forward && forwards_to_children(controller);
+        }
+        for child in view_state(view).subviews.clone() {
+            walk(child, forward_inside, collected, depth + 1);
+        }
+    }
+    // A container that passes nothing on, around the view, keeps it all.
+    let mut above = if view == 0 { 0 } else { view_state(view).superview };
+    let mut forward = true;
+    for _ in 0..MAX_TREE_DEPTH {
+        if above == 0 {
+            break;
+        }
+        let controller = owner_of(above);
+        if controller != 0 && !forwards_to_children(controller) {
+            forward = false;
+            break;
+        }
+        above = view_state(above).superview;
+    }
+    let mut collected = Vec::new();
+    walk(view, forward, &mut collected, 0);
+    collected
+}
+
+/// Sends `-viewWillAppear:` to controllers entering the screen with `view` and returns those notified.
+pub(super) fn appearing(view: Id) -> Vec<Id> {
+    controllers_in(view)
+        .into_iter()
+        .filter(|&controller| will_appear(controller, false))
+        .collect()
+}
+
+pub(super) fn appeared(controllers: Vec<Id>) {
+    for controller in controllers {
+        did_appear(controller, false);
+    }
+}
+
+/// Sends `-viewWillDisappear:` to controllers leaving the screen with `view` and returns those notified.
+pub(super) fn disappearing(view: Id) -> Vec<Id> {
+    controllers_in(view)
+        .into_iter()
+        .filter(|&controller| will_disappear(controller, false))
+        .collect()
+}
+
+pub(super) fn disappeared(controllers: Vec<Id>) {
+    for controller in controllers {
+        did_disappear(controller, false);
+    }
+}
+
+/// Removes `view` from its superview while delivering UIKit move and appearance callbacks.
+pub(super) fn take_out(view: Id) {
+    let parent = view_state(view).superview;
+    if parent == 0 {
+        return;
+    }
+    let window = window_of(parent);
+    runtime::send(parent, "willRemoveSubview:", &[view]);
+    runtime::send(view, "willMoveToSuperview:", &[0]);
+    if window != 0 {
+        tell_window_move(view, Some(0));
+    }
+    let leaving = if on_screen(view) {
+        disappearing(view)
+    } else {
+        Vec::new()
+    };
+    detach(view);
+    if window != 0 {
+        tell_window_move(view, None);
+    }
+    runtime::send(view, "didMoveToSuperview", &[]);
+    disappeared(leaving);
+}
+
+/// Notifies internal container controllers (such as navigation controllers) that they are shown.
+pub(super) fn put_on_screen(controller: Id) {
+    if controller != 0 && runtime::responds(controller, "gamebridgeShown") {
+        runtime::send(controller, "gamebridgeShown", &[]);
+    }
+}
+
+/// Shows `this`, attaches its root controller's view if needed, and makes it the key window.
+pub(super) extern "C" fn window_make_key_and_visible(this: Id, _selector: Sel) {
+    let was_shown = on_screen(this);
+    let root = property_get(this, "rootViewController").unwrap_or(0) as Id;
+    if !was_shown && root != 0 {
+        let view = runtime::send(root, "view", &[]);
+        if view != 0 && view_state(view).superview != this {
+            place_upright(this, view);
+            attach(this, view, None);
+        }
+        put_on_screen(root);
+    }
+    let mut list = WINDOWS.lock().unwrap();
+    if !list.contains(&this) {
+        list.push(this);
+        changes::changed(this);
+    }
+    drop(list);
+    set_needs_layout(this);
+    property_set(this, "hidden", 0);
+    crate::log!("window {this:#x} shown");
+    runtime::send(this, "makeKeyWindow", &[]);
+    let showing_root = will_appear(root, false);
+    // The other controllers whose views are in the window come on screen with it.
+    let arriving = if was_shown { Vec::new() } else { appearing(this) };
+    appeared(arriving);
+    if showing_root {
+        did_appear(root, false);
+    }
+}
+
+pub(super) extern "C" fn window_make_key(this: Id, _selector: Sel) {
+    *KEY_WINDOW.lock().unwrap() = this;
+}
+
+/// Sets and retains the window's root view controller, swapping its view when the window is shown.
+pub(super) extern "C" fn window_set_root_controller(this: Id, _selector: Sel, controller: Id) {
+    let old = property_get(this, "rootViewController").unwrap_or(0) as Id;
+    counted::retain(controller);
+    property_set(this, "rootViewController", controller as u64);
+    // A new root takes the old one's place: its view leaves the window.
+    let shown = WINDOWS.lock().unwrap().contains(&this);
+    if old != 0 && old != controller {
+        // What the old root presented goes with it (else dismissing it later
+        // would put the old root's view back over the new one).
+        close_presented(old, false, false);
+        let hiding = shown && will_disappear(old, false);
+        if let Some(view) = property_get(old, "view")
+            .map(|view| view as Id)
+            .filter(|&view| view != 0 && view_state(view).superview == this)
+        {
+            take_out(view);
+        }
+        if hiding {
+            did_disappear(old, false);
+        }
+    }
+    // As UIKit (0x3c95e): the new root's view joins the window only while it
+    // shows; a hidden window adds it in -makeKeyAndVisible.
+    if controller != 0 && shown {
+        // As UIKit: the view is loaded (viewDidLoad) before viewWillAppear:.
+        let view = runtime::send(controller, "view", &[]);
+        let showing = will_appear(controller, false);
+        if view != 0 {
+            place_upright(this, view);
+            attach(this, view, None);
+        }
+        put_on_screen(controller);
+        if showing {
+            did_appear(controller, false);
+        }
+    }
+    counted::release(old);
+}
+
+fn tell_appearance(controller: Id, name: &str, animated: bool) {
+    let selector = runtime::sel(name);
+    if let Some(implementation) = runtime::imp_for(controller, selector) {
+        let function: extern "C" fn(Id, Sel, bool) = unsafe { std::mem::transmute(implementation) };
+        function(controller, selector, animated);
+    }
+}
+
+/// Checks whether a container controller automatically forwards appearance methods to children.
+fn forwards_to_children(controller: Id) -> bool {
+    [
+        "automaticallyForwardAppearanceAndRotationMethodsToChildViewControllers",
+        "shouldAutomaticallyForwardAppearanceMethods",
+    ]
+    .iter()
+    .all(|name| !runtime::responds(controller, name) || runtime::send(controller, name, &[]) & 0xFF != 0)
+}
+
+/// Returns the controller whose own `view` is `view`, or `0` if none.
+fn owner_of(view: Id) -> Id {
+    let controller = property_get(view, "viewController").unwrap_or(0) as Id;
+    if controller != 0 && property_get(controller, "view") == Some(view as u64) {
+        controller
+    } else {
+        0
+    }
+}
+
+/// Checks whether every parent controller above `controller` forwards appearance calls.
+fn parents_forward(controller: Id) -> bool {
+    let mut parent = property_get(controller, "parentController").unwrap_or(0) as Id;
+    for _ in 0..MAX_PARENT_DEPTH {
+        if parent == 0 {
+            return true;
+        }
+        if !forwards_to_children(parent) {
+            return false;
+        }
+        parent = property_get(parent, "parentController").unwrap_or(0) as Id;
+    }
+    true
+}
+
+/// Hides or unhides a shown window while sending appearance calls to controllers inside it.
+extern "C" fn window_set_hidden(this: Id, selector: Sel, hidden: u8) {
+    let listed = WINDOWS.lock().unwrap().contains(&this);
+    let was_shown = listed && property_get(this, "hidden").unwrap_or(0) == 0;
+    let (leaving, arriving) = match (listed, was_shown, hidden != 0) {
+        (true, true, true) => (disappearing(this), Vec::new()),
+        (true, false, false) => (Vec::new(), appearing(this)),
+        _ => (Vec::new(), Vec::new()),
+    };
+    view_set_hidden(this, selector, hidden);
+    disappeared(leaving);
+    appeared(arriving);
+}
+
+extern "C" fn window_is_key(this: Id, _selector: Sel) -> bool {
+    this == key_window()
+}
+
+extern "C" fn window_root_controller(this: Id, _selector: Sel) -> Id {
+    property_get(this, "rootViewController").unwrap_or(0) as Id
+}
+
+extern "C" fn window_screen(this: Id, _selector: Sel) -> Id {
+    main_screen(this, 0)
+}
+
+define_property!(window_level, window_set_level, "windowLevel", f64, 0.0);

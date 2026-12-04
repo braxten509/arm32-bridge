@@ -1,0 +1,254 @@
+//! Deferred `UIView` layout passes, autoresizing masks, and `-drawRect:` display passes.
+//!
+//! Used by `views::mod` (re-exporting `layout_pass`, `display_pass`, `display_tree`,
+//! `draws_itself`), `views::{view, hierarchy, window}`, `core_data::run_loop`, and
+//! `graphics::pictures`.
+//!
+//! Uses `super::{screen, view, window}`, `crate::apple::graphics::{drawing, geometry}`,
+//! `crate::apple::screens::controls`, `crate::apple::shared::{counted, object, properties, stubs}`,
+//! and `crate::apple_objects::runtime`.
+//!
+//! Main parts, in order: layout/display flags and guard type, public pass entry points,
+//! submodule layout helpers, autoresizing math, display rendering, and `UIView` method registration.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::screen::screen_points;
+use super::view::{send_rect, view_bounds, view_content_mode, view_hidden, view_layer, view_state, view_state_raw};
+use super::window::windows;
+use crate::apple::graphics::drawing;
+use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::screens::controls;
+use crate::apple::shared::counted;
+use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::property_get;
+use crate::apple::shared::stubs::return_nothing;
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+
+const MAX_LAYOUT_DEPTH: usize = 256;
+const CONTENT_MODE_REDRAW: isize = 3;
+const AUTORESIZE_FLEXIBLE_LEFT: u64 = 1;
+const AUTORESIZE_FLEXIBLE_WIDTH: u64 = 2;
+const AUTORESIZE_FLEXIBLE_RIGHT: u64 = 4;
+const AUTORESIZE_FLEXIBLE_TOP: u64 = 8;
+const AUTORESIZE_FLEXIBLE_HEIGHT: u64 = 16;
+const AUTORESIZE_FLEXIBLE_BOTTOM: u64 = 32;
+
+/// Some view was marked for layout since the last layout pass.
+static LAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
+/// Some view was marked for drawing since the last display pass.
+static DISPLAY_PENDING: AtomicBool = AtomicBool::new(true);
+
+struct ActiveLayout(Id);
+
+impl Drop for ActiveLayout {
+    fn drop(&mut self) {
+        view_state_raw(self.0).layout_active = false;
+    }
+}
+
+/// Runs the main run loop's deferred layout pass over all shown windows.
+pub fn layout_pass() {
+    if LAYOUT_PENDING.swap(false, Ordering::SeqCst) {
+        for window in windows() {
+            lay_out_tree(window, 0);
+        }
+    }
+}
+
+/// Runs the display pass over all shown windows so marked views draw into their layers.
+pub fn display_pass() {
+    if DISPLAY_PENDING.swap(false, Ordering::SeqCst) {
+        for window in windows() {
+            display_tree(window);
+        }
+    }
+}
+
+/// Draws every visible view marked for display whose class overrides `-drawRect:`.
+///
+/// Hidden views keep their display mark until shown again.
+pub(crate) fn display_tree(view: Id) {
+    if view_hidden(view, 0) {
+        return;
+    }
+    if std::mem::replace(&mut view_state_raw(view).needs_display, false) && draws_itself(view) {
+        draw_view(view);
+    }
+    for child in view_state(view).subviews.clone() {
+        display_tree(child);
+    }
+}
+
+/// Reports whether `view`'s class overrides `-drawRect:` (plain `UIView` draws nothing).
+pub(crate) fn draws_itself(view: Id) -> bool {
+    runtime::imp_for(view, runtime::sel("drawRect:")).is_some_and(|imp| imp != view_draw_rect as usize)
+        && !controls::label_draws_plainly(view)
+}
+
+/// Registers layout and display Objective-C methods on `UIView`.
+pub(super) fn register_methods(view_class: Class) {
+    methods(
+        view_class,
+        &[
+            ("setNeedsDisplay", view_set_needs_display as usize),
+            ("setNeedsDisplayInRect:", view_set_needs_display_in_rect as usize),
+            ("drawRect:", view_draw_rect as usize),
+            ("setNeedsLayout", view_set_needs_layout as usize),
+            ("layoutIfNeeded", view_layout_if_needed as usize),
+            ("layoutSubviews", return_nothing as usize),
+        ],
+    );
+}
+
+pub(super) fn mark_display_pending() {
+    DISPLAY_PENDING.store(true, Ordering::SeqCst);
+}
+
+pub(super) fn set_needs_layout(view: Id) {
+    if view != 0 {
+        view_state_raw(view).needs_layout = true;
+        LAYOUT_PENDING.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Requests layout after a hierarchy or size change unless `view` is already mid-layout.
+pub(super) fn request_layout_for_change(view: Id) {
+    if view != 0 && !view_state(view).layout_active {
+        set_needs_layout(view);
+    }
+}
+
+/// Handles a view resize: marks display if redraw-mode, requests layout, and autoresizing subviews.
+pub(super) fn resized_view(view: Id, old: Size) {
+    if view_content_mode(view, 0) == CONTENT_MODE_REDRAW {
+        view_set_needs_display(view, 0);
+    }
+    request_layout_for_change(view);
+    request_layout_for_change(view_state(view).superview);
+    if property_get(view, "autoresizes").is_none_or(|value| value != 0) {
+        let new = view_state(view).frame.size;
+        for child in view_state(view).subviews.clone() {
+            let mask = property_get(child, "autoresizing").unwrap_or(0);
+            if mask != 0 {
+                let frame = autoresized(view_state(child).frame, mask, old, new);
+                send_rect(child, "setFrame:", frame);
+            }
+        }
+    }
+}
+
+/// Lays out marked views in `view`'s subtree, each superview before its subviews.
+pub(super) fn lay_out_tree(view: Id, depth: usize) {
+    if view == 0 || depth > MAX_LAYOUT_DEPTH || view_state(view).layout_active {
+        return;
+    }
+    // Keep the guard through child layout, since child sizing can invalidate
+    // its parent. Clean parents stay inactive and still accept those changes.
+    let _active = if std::mem::take(&mut view_state_raw(view).needs_layout) {
+        view_state_raw(view).layout_active = true;
+        let active = ActiveLayout(view);
+        lay_out(view);
+        Some(active)
+    } else {
+        None
+    };
+    for child in view_state(view).subviews.clone() {
+        lay_out_tree(child, depth + 1);
+    }
+}
+
+/// Computes a subview's resized frame from its `UIViewAutoresizing` mask.
+///
+/// Flexible margins and dimensions on each axis share the superview size delta proportionally
+/// to their previous sizes (or evenly when all flexible parts are zero).
+fn autoresized(frame: Rect, mask: u64, old: Size, new: Size) -> Rect {
+    fn axis(start: f64, length: f64, old: f64, new: f64, flexible: [bool; 3]) -> (f64, f64) {
+        let parts = [start, length, old - start - length];
+        let flexible_total: f64 = (0..3).filter(|&i| flexible[i]).map(|i| parts[i]).sum();
+        let count = flexible.iter().filter(|&&flag| flag).count() as f64;
+        if count == 0.0 {
+            return (start, length);
+        }
+        let change = new - old;
+        let share = |i: usize| match (flexible[i], flexible_total != 0.0) {
+            (false, _) => 0.0,
+            (true, true) => change * parts[i] / flexible_total,
+            (true, false) => change / count,
+        };
+        (start + share(0), length + share(1))
+    }
+    let (x, width) = axis(
+        frame.origin.x,
+        frame.size.width,
+        old.width,
+        new.width,
+        [
+            mask & AUTORESIZE_FLEXIBLE_LEFT != 0,
+            mask & AUTORESIZE_FLEXIBLE_WIDTH != 0,
+            mask & AUTORESIZE_FLEXIBLE_RIGHT != 0,
+        ],
+    );
+    let (y, height) = axis(
+        frame.origin.y,
+        frame.size.height,
+        old.height,
+        new.height,
+        [
+            mask & AUTORESIZE_FLEXIBLE_TOP != 0,
+            mask & AUTORESIZE_FLEXIBLE_HEIGHT != 0,
+            mask & AUTORESIZE_FLEXIBLE_BOTTOM != 0,
+        ],
+    );
+    Rect::new(x, y, width, height)
+}
+
+fn lay_out(view: Id) {
+    let controller = property_get(view, "viewController").unwrap_or(0) as Id;
+    if controller != 0 {
+        runtime::send(controller, "viewWillLayoutSubviews", &[]);
+    }
+    runtime::send(view, "layoutSubviews", &[]);
+    if controller != 0 {
+        runtime::send(controller, "viewDidLayoutSubviews", &[]);
+    }
+}
+
+fn draw_view(view: Id) {
+    let bounds = view_bounds(view, 0);
+    let layer = view_layer(view, 0);
+    if !(bounds.size.width > 0.0 && bounds.size.height > 0.0) {
+        runtime::send(layer, "setContents:", &[0]);
+        return;
+    }
+    let scale = screen_points().2;
+    let picture = drawing::draw_picture(bounds.size, scale, bounds.origin, || {
+        send_rect(view, "drawRect:", bounds)
+    });
+    let set_scale = runtime::sel("setContentsScale:");
+    if let Some(implementation) = runtime::imp_for(layer, set_scale) {
+        let function: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(implementation) };
+        function(layer, set_scale, scale);
+    }
+    runtime::send(layer, "setContents:", &[picture]);
+    counted::release(picture);
+}
+
+extern "C" fn view_draw_rect(_this: Id, _selector: Sel, _rect: Rect) {}
+
+extern "C" fn view_set_needs_display(this: Id, _selector: Sel) {
+    view_state_raw(this).needs_display = true;
+    mark_display_pending();
+}
+
+extern "C" fn view_set_needs_display_in_rect(this: Id, _selector: Sel, _rect: Rect) {
+    view_set_needs_display(this, 0);
+}
+
+extern "C" fn view_set_needs_layout(this: Id, _selector: Sel) {
+    set_needs_layout(this);
+}
+
+extern "C" fn view_layout_if_needed(this: Id, _selector: Sel) {
+    lay_out_tree(this, 0);
+}

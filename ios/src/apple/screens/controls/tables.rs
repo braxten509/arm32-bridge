@@ -1,0 +1,519 @@
+//! `UITableView`, `UITableViewController`, `UITableViewCell`, reuse registry, and selection state.
+//!
+//! Used by `screens::tables` (`registered_class`, `selected`, `same_path`, `select_path`,
+//! `deselect_path`, `clear_selection`), sibling `collections`, and table tests.
+//!
+//! Uses `super::{control, helpers, labels, scroll}`, `core_data::collections`,
+//! `graphics::geometry`, `screens::views`, `shared::{object, properties, stubs}`, and
+//! `apple_objects::runtime`.
+//!
+//! Main parts, in order: default dimensions and tables, crate-internal reuse/selection queries,
+//! `register`, sibling cell/controller helpers, and table/controller/cell Objective-C methods.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use super::control;
+use super::helpers::{
+    call_rect, class_is, copied, frame_of, get_flag, get_id, ignore_object_integer, new_view_named, screen_rect, tell,
+    text_of, view_class, OBJECT_INSTANCE_SIZE,
+};
+use super::labels;
+use super::scroll::scroll_init_with_frame;
+use crate::apple::core_data::collections;
+use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::screens::views::screen_points;
+use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::stubs;
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+
+const DEFAULT_ROW_HEIGHT: f64 = 44.0;
+const DEFAULT_SECTION_HEIGHT: f64 = 22.0;
+
+/// Classes registered for reuse identifiers by tables and collections.
+static REGISTERED: Mutex<Option<HashMap<(Id, String), Class>>> = Mutex::new(None);
+/// Selected index paths per table or collection view.
+static SELECTED: Mutex<Option<HashMap<Id, Vec<Id>>>> = Mutex::new(None);
+
+/// Looks up a cell or supplementary view class previously registered under `key`.
+pub(crate) fn registered_class(view: Id, key: &str) -> Option<Class> {
+    REGISTERED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|table| table.get(&(view, key.to_string())).copied())
+}
+
+/// Returns the currently selected index paths for `view`.
+pub(crate) fn selected(view: Id) -> Vec<Id> {
+    SELECTED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|table| table.get(&view).cloned())
+        .unwrap_or_default()
+}
+
+/// Reports whether two `NSIndexPath` objects address the same section and row/item.
+///
+/// Compares `(length, section, row)` across any `NSIndexPath` subclass and falls back to
+/// `-isEqual:` when those selectors are unavailable.
+pub(crate) fn same_path(first: Id, second: Id) -> bool {
+    if first == second {
+        return true;
+    }
+    if first == 0 || second == 0 {
+        return false;
+    }
+    let parts = |path: Id| -> Option<(usize, usize, usize)> {
+        let length = if runtime::responds(path, "length") {
+            runtime::send(path, "length", &[])
+        } else {
+            2
+        };
+        if runtime::responds(path, "section") && runtime::responds(path, "row") {
+            Some((
+                length,
+                runtime::send(path, "section", &[]),
+                runtime::send(path, "row", &[]),
+            ))
+        } else {
+            None
+        }
+    };
+    match (parts(first), parts(second)) {
+        (Some(left), Some(right)) => left == right,
+        _ => runtime::send(first, "isEqual:", &[second]) & 0xFF != 0,
+    }
+}
+
+/// Selects `path` on `view`, honoring `allowsMultipleSelection` and clearing on nil.
+pub(crate) fn select_path(view: Id, path: Id) {
+    let mut list = selected(view);
+    select_in(
+        &mut list,
+        path,
+        get_flag(view, "allowsMultipleSelection", false),
+        &same_path,
+    );
+    SELECTED
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(view, list);
+}
+
+/// Removes `path` from `view`'s selected index paths.
+pub(crate) fn deselect_path(view: Id, path: Id) {
+    let mut list = selected(view);
+    deselect_in(&mut list, path, &same_path);
+    SELECTED
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(view, list);
+}
+
+/// Clears all selected rows or items for `view` (called on `-reloadData`).
+pub(crate) fn clear_selection(view: Id) {
+    if let Some(table) = SELECTED.lock().unwrap().as_mut() {
+        table.remove(&view);
+    }
+}
+
+/// Registers `UITableView`, `UITableViewController`, and `UITableViewCell`.
+pub(super) fn register() {
+    let table = view_class("UITableView", "UIScrollView");
+    methods(
+        table,
+        &[
+            ("initWithFrame:", table_init_with_frame as usize),
+            ("initWithFrame:style:", table_init_with_style as usize),
+            ("style", table_style as usize),
+            ("dataSource", table_data_source as usize),
+            ("tableHeaderView", table_header as usize),
+            ("setTableHeaderView:", table_set_header as usize),
+            ("tableFooterView", table_footer as usize),
+            ("setTableFooterView:", table_set_footer as usize),
+            ("rowHeight", table_row_height as usize),
+            ("setRowHeight:", table_set_row_height as usize),
+            ("sectionHeaderHeight", table_section_header_height as usize),
+            ("setSectionHeaderHeight:", table_set_section_header_height as usize),
+            ("sectionFooterHeight", table_section_footer_height as usize),
+            ("setSectionFooterHeight:", table_set_section_footer_height as usize),
+            ("separatorStyle", table_separator_style as usize),
+            ("setSeparatorStyle:", table_set_separator_style as usize),
+            ("separatorColor", table_separator_color as usize),
+            ("setSeparatorColor:", table_set_separator_color as usize),
+            ("allowsSelection", table_allows_selection as usize),
+            ("setAllowsSelection:", table_set_allows_selection as usize),
+            ("allowsMultipleSelection", table_allows_multiple as usize),
+            ("setAllowsMultipleSelection:", table_set_allows_multiple as usize),
+            ("backgroundView", table_background_view as usize),
+            ("setBackgroundView:", table_set_background_view as usize),
+            ("isEditing", table_editing as usize),
+            ("setEditing:", table_set_editing as usize),
+            ("setEditing:animated:", table_set_editing_animated as usize),
+            ("registerClass:forCellReuseIdentifier:", table_register_class as usize),
+            (
+                "reloadRowsAtIndexPaths:withRowAnimation:",
+                ignore_object_integer as usize,
+            ),
+            ("reloadSections:withRowAnimation:", ignore_object_integer as usize),
+            (
+                "insertRowsAtIndexPaths:withRowAnimation:",
+                ignore_object_integer as usize,
+            ),
+            (
+                "deleteRowsAtIndexPaths:withRowAnimation:",
+                ignore_object_integer as usize,
+            ),
+            ("insertSections:withRowAnimation:", ignore_object_integer as usize),
+            ("deleteSections:withRowAnimation:", ignore_object_integer as usize),
+            ("beginUpdates", stubs::return_nothing as usize),
+            ("endUpdates", stubs::return_nothing as usize),
+            ("numberOfSections", table_number_of_sections as usize),
+            ("numberOfRowsInSection:", table_rows_in_section as usize),
+            ("indexPathForSelectedRow", table_selected_row as usize),
+            ("indexPathsForSelectedRows", table_selected_rows as usize),
+            (
+                "scrollToRowAtIndexPath:atScrollPosition:animated:",
+                table_scroll_to as usize,
+            ),
+        ],
+    );
+    // Rows, cells, selection, and taps live in screens::tables.
+    let _ = (table_set_style_unused, table_set_data_source);
+
+    let table_controller = define_class("UITableViewController", "UIViewController", OBJECT_INSTANCE_SIZE);
+    methods(
+        table_controller,
+        &[
+            ("init", table_controller_init as usize),
+            ("initWithStyle:", table_controller_init_style as usize),
+            ("loadView", table_controller_load_view as usize),
+            ("tableView", table_controller_table as usize),
+            ("setTableView:", table_controller_set_table as usize),
+            ("clearsSelectionOnViewWillAppear", controller_clears_selection as usize),
+            (
+                "setClearsSelectionOnViewWillAppear:",
+                controller_set_clears_selection as usize,
+            ),
+            ("refreshControl", stubs::return_nil as usize),
+            ("setRefreshControl:", stubs::ignore_object as usize),
+        ],
+    );
+
+    let cell = view_class("UITableViewCell", "UIView");
+    methods(
+        cell,
+        &[
+            ("initWithStyle:reuseIdentifier:", cell_init_with_style as usize),
+            ("reuseIdentifier", cell_reuse_identifier as usize),
+            ("contentView", cell_content as usize),
+            ("textLabel", cell_text_label as usize),
+            ("detailTextLabel", cell_detail_label as usize),
+            ("imageView", cell_image_view as usize),
+            ("accessoryType", cell_accessory_type as usize),
+            ("setAccessoryType:", cell_set_accessory_type as usize),
+            ("accessoryView", cell_accessory_view as usize),
+            ("setAccessoryView:", cell_set_accessory_view as usize),
+            ("selectionStyle", cell_selection_style as usize),
+            ("setSelectionStyle:", cell_set_selection_style as usize),
+            ("backgroundView", cell_background_view as usize),
+            ("setBackgroundView:", cell_set_background_view as usize),
+            ("selectedBackgroundView", cell_selected_background_view as usize),
+            ("setSelectedBackgroundView:", cell_set_selected_background_view as usize),
+            ("indentationLevel", cell_indentation as usize),
+            ("setIndentationLevel:", cell_set_indentation as usize),
+            ("isSelected", control::selected_getter()),
+            ("isHighlighted", labels::highlighted_getter()),
+            ("prepareForReuse", stubs::return_nothing as usize),
+        ],
+    );
+    let _ = cell_set_reuse_identifier_unused;
+}
+
+/// Associates a reuse key on `view` with `class` for dequeuing cells or supplementary views.
+pub(super) fn register_class(view: Id, key: String, class: Class) {
+    REGISTERED
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert((view, key), class);
+}
+
+/// Pure selection helper used by `select_path` and unit tests.
+pub(super) fn select_in(list: &mut Vec<Id>, path: Id, multiple: bool, same: &dyn Fn(Id, Id) -> bool) {
+    if path == 0 {
+        list.clear();
+    } else if !list.iter().any(|&existing| same(existing, path)) {
+        if !multiple {
+            list.clear();
+        }
+        list.push(path);
+    }
+}
+
+/// Pure deselection helper used by `deselect_path` and unit tests.
+pub(super) fn deselect_in(list: &mut Vec<Id>, path: Id, same: &dyn Fn(Id, Id) -> bool) {
+    list.retain(|&existing| !same(existing, path));
+}
+
+/// Lazily creates and attaches a cell's `contentView` subview.
+pub(super) fn cell_content_view(this: Id) -> Id {
+    if let Some(view) = property_get(this, "contentView") {
+        return view as Id;
+    }
+    let size = frame_of(this).size;
+    let view = new_view_named(
+        "UIView",
+        Rect {
+            origin: Point::default(),
+            size,
+        },
+    );
+    property_set(this, "contentView", view as u64);
+    runtime::send(this, "addSubview:", &[view]);
+    view
+}
+
+/// Returns the shared `reuseIdentifier` getter pointer for collection reusable views.
+pub(super) fn reuse_identifier_getter() -> usize {
+    cell_reuse_identifier as usize
+}
+
+/// Returns the shared `backgroundView` and `selectedBackgroundView` methods for collection cells.
+pub(super) fn cell_background_methods() -> [(&'static str, usize); 4] {
+    [
+        ("backgroundView", cell_background_view as usize),
+        ("setBackgroundView:", cell_set_background_view as usize),
+        ("selectedBackgroundView", cell_selected_background_view as usize),
+        ("setSelectedBackgroundView:", cell_set_selected_background_view as usize),
+    ]
+}
+
+/// Returns the shared `clearsSelectionOnViewWillAppear` methods for collection view controllers.
+pub(super) fn clears_selection_methods() -> [(&'static str, usize); 2] {
+    [
+        ("clearsSelectionOnViewWillAppear", controller_clears_selection as usize),
+        (
+            "setClearsSelectionOnViewWillAppear:",
+            controller_set_clears_selection as usize,
+        ),
+    ]
+}
+
+define_property!(table_style, table_set_style_unused, "style", isize, 0);
+define_property!(table_data_source, table_set_data_source, "dataSource", assign, 0);
+define_property!(table_header, table_set_header, "tableHeaderView", id, 0);
+define_property!(table_footer, table_set_footer, "tableFooterView", id, 0);
+define_property!(
+    table_row_height,
+    table_set_row_height,
+    "rowHeight",
+    f64,
+    DEFAULT_ROW_HEIGHT
+);
+define_property!(
+    table_section_header_height,
+    table_set_section_header_height,
+    "sectionHeaderHeight",
+    f64,
+    DEFAULT_SECTION_HEIGHT
+);
+define_property!(
+    table_section_footer_height,
+    table_set_section_footer_height,
+    "sectionFooterHeight",
+    f64,
+    DEFAULT_SECTION_HEIGHT
+);
+define_property!(
+    table_separator_style,
+    table_set_separator_style,
+    "separatorStyle",
+    isize,
+    1
+);
+define_property!(
+    table_separator_color,
+    table_set_separator_color,
+    "separatorColor",
+    id,
+    0
+);
+define_property!(
+    table_allows_selection,
+    table_set_allows_selection,
+    "allowsSelection",
+    bool,
+    true
+);
+define_property!(
+    table_allows_multiple,
+    table_set_allows_multiple,
+    "allowsMultipleSelection",
+    bool,
+    false
+);
+define_property!(
+    table_background_view,
+    table_set_background_view,
+    "backgroundView",
+    id,
+    0
+);
+define_property!(table_editing, table_set_editing, "editing", bool, false);
+define_property!(
+    controller_clears_selection,
+    controller_set_clears_selection,
+    "clearsSelectionOnViewWillAppear",
+    bool,
+    true
+);
+define_property!(
+    cell_reuse_identifier,
+    cell_set_reuse_identifier_unused,
+    "reuseIdentifier",
+    id,
+    0
+);
+define_property!(cell_accessory_type, cell_set_accessory_type, "accessoryType", isize, 0);
+define_property!(cell_accessory_view, cell_set_accessory_view, "accessoryView", id, 0);
+define_property!(
+    cell_selection_style,
+    cell_set_selection_style,
+    "selectionStyle",
+    isize,
+    1
+);
+define_property!(cell_background_view, cell_set_background_view, "backgroundView", id, 0);
+define_property!(
+    cell_selected_background_view,
+    cell_set_selected_background_view,
+    "selectedBackgroundView",
+    id,
+    0
+);
+define_property!(cell_indentation, cell_set_indentation, "indentationLevel", isize, 0);
+
+extern "C" fn table_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
+    scroll_init_with_frame(this, 0, frame)
+}
+
+extern "C" fn table_init_with_style(this: Id, _: Sel, frame: Rect, style: isize) -> Id {
+    property_set(this, "style", style as u64);
+    call_rect(this, "initWithFrame:", frame)
+}
+
+extern "C" fn table_set_editing_animated(this: Id, _: Sel, editing: u8, _animated: u8) {
+    property_set(this, "editing", (editing != 0) as u64);
+}
+
+extern "C" fn table_register_class(this: Id, _: Sel, class: Class, identifier: Id) {
+    register_class(this, format!("cell:{}", text_of(identifier)), class);
+}
+
+extern "C" fn table_number_of_sections(this: Id, _: Sel) -> isize {
+    let source = get_id(this, "dataSource");
+    tell(source, "numberOfSectionsInTableView:", &[this])
+        .map(|count| count as isize)
+        .unwrap_or(1)
+}
+
+extern "C" fn table_rows_in_section(this: Id, _: Sel, section: isize) -> isize {
+    let source = get_id(this, "dataSource");
+    tell(source, "tableView:numberOfRowsInSection:", &[this, section as usize])
+        .map(|count| count as isize)
+        .unwrap_or(0)
+}
+
+extern "C" fn table_selected_row(this: Id, _: Sel) -> Id {
+    selected(this).first().copied().unwrap_or(0)
+}
+
+/// Returns the selected rows array, or nil when nothing is selected (matching `UITableView`).
+extern "C" fn table_selected_rows(this: Id, _: Sel) -> Id {
+    let list = selected(this);
+    if list.is_empty() {
+        0
+    } else {
+        collections::array_from(&list)
+    }
+}
+
+extern "C" fn table_scroll_to(_this: Id, _: Sel, _path: Id, _position: isize, _animated: u8) {}
+
+extern "C" fn table_controller_init(this: Id, _: Sel) -> Id {
+    property_set(this, "tableStyle", 0);
+    this
+}
+
+extern "C" fn table_controller_init_style(this: Id, _: Sel, style: isize) -> Id {
+    property_set(this, "tableStyle", style as u64);
+    this
+}
+
+extern "C" fn table_controller_load_view(this: Id, _: Sel) {
+    let style = property_get(this, "tableStyle").unwrap_or(0) as usize;
+    let table = runtime::send(runtime::class_named("UITableView"), "alloc", &[]);
+    let selector = runtime::sel("initWithFrame:style:");
+    let imp = runtime::imp_for(table, selector).expect("UITableView initWithFrame:style:");
+    let function: extern "C" fn(Id, Sel, Rect, usize) -> Id = unsafe { std::mem::transmute(imp) };
+    let table = function(table, selector, screen_rect(), style);
+    property_set(table, "dataSource", this as u64);
+    property_set(table, "delegate", this as u64);
+    runtime::send(this, "setView:", &[table]);
+}
+
+extern "C" fn table_controller_table(this: Id, _: Sel) -> Id {
+    let view = runtime::send(this, "view", &[]);
+    if class_is(view, "UITableView") {
+        view
+    } else {
+        0
+    }
+}
+
+extern "C" fn table_controller_set_table(this: Id, _: Sel, table: Id) {
+    runtime::send(this, "setView:", &[table]);
+}
+
+extern "C" fn cell_init_with_style(this: Id, _: Sel, style: isize, identifier: Id) -> Id {
+    property_set(this, "cellStyle", style as u64);
+    property_set(this, "reuseIdentifier", copied(identifier) as u64);
+    let (w, _, _) = screen_points();
+    call_rect(this, "initWithFrame:", Rect::new(0.0, 0.0, w, DEFAULT_ROW_HEIGHT))
+}
+
+extern "C" fn cell_content(this: Id, _: Sel) -> Id {
+    cell_content_view(this)
+}
+
+fn cell_child(this: Id, key: &'static str, class: &str) -> Id {
+    if let Some(view) = property_get(this, key) {
+        return view as Id;
+    }
+    let view = new_view_named(class, Rect::default());
+    property_set(this, key, view as u64);
+    runtime::send(cell_content_view(this), "addSubview:", &[view]);
+    view
+}
+
+extern "C" fn cell_text_label(this: Id, _: Sel) -> Id {
+    cell_child(this, "textLabel", "UILabel")
+}
+
+/// Returns `detailTextLabel`, or nil for default cell style (`0`), matching UIKit.
+extern "C" fn cell_detail_label(this: Id, _: Sel) -> Id {
+    if property_get(this, "cellStyle").unwrap_or(0) == 0 {
+        return 0;
+    }
+    cell_child(this, "detailTextLabel", "UILabel")
+}
+
+extern "C" fn cell_image_view(this: Id, _: Sel) -> Id {
+    cell_child(this, "imageView", "UIImageView")
+}

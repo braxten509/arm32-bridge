@@ -1,0 +1,46 @@
+//! `UITouch` and `UIEvent` objects, view hit-testing, touch delivery, and scripted PC taps.
+//!
+//! Used by `apple::register`, `loader::{android, report}`, `graphics::{layers, pictures}`, and
+//! sibling `screens::{controls, gestures, pickers, tables, typing, views}`.
+//!
+//! Uses sibling `controls`, `gestures`, and `views`, along with `core_data::{collections,
+//! exception, run_loop, string}`, `graphics::{eagl, geometry, layers, pictures}`,
+//! `services::extras`, `shared::{counted, object, properties}`, `apple_objects::{forward,
+//! runtime}`, and `loader::symbols`.
+//!
+//! Main parts, in order: job submodules (`delivery`, `geometry`, `hit_test`, `objects`,
+//! `test_taps`, and split companion tests), public and crate-internal re-exports, and `register`.
+
+mod delivery;
+mod geometry;
+mod hit_test;
+mod objects;
+mod test_taps;
+
+#[cfg(test)]
+mod delivery_tests;
+#[cfg(test)]
+mod hit_test_tests;
+#[cfg(test)]
+mod test_taps_tests;
+
+use crate::loader::symbols::Registry;
+
+#[cfg(test)]
+pub(crate) use delivery::{content_delay_passed, deliver_in, touch_seq};
+pub use delivery::{deliver, fingers_down};
+pub(crate) use delivery::{release, take_from_view};
+pub use geometry::window_to_points;
+#[cfg(test)]
+pub(crate) use geometry::{origin_in_window, screen_to_window_with};
+pub(crate) use geometry::{point_in_view, view_step, view_to_screen, view_to_window, window_to_screen};
+#[cfg(test)]
+pub(crate) use hit_test::hit_test;
+pub(crate) use hit_test::{view_hit_test, view_point_inside};
+pub use objects::{location_in, Phase};
+pub use test_taps::{line_logged, schedule_test_taps, screen_settled};
+
+/// Registers the `UITouch` and `UIEvent` Objective-C classes and their methods.
+pub fn register(_: &mut Registry) {
+    objects::register_classes();
+}

@@ -1,0 +1,83 @@
+//! UIKit controls, text, scrolling, navigation, tables, collections, alerts, and pickers.
+//!
+//! Used by `apple::register` (`register`), `graphics::{drawing, pictures}`, `core_data::run_loop`,
+//! `screens::{nib, pickers, storyboard, tables, touch, typing, views}`, and
+//! `services::{game_center, store_kit, unavailable}`.
+//!
+//! Uses `core_data`, `graphics`, `screens::{touch, views}`, `services::extras`, `shared`,
+//! `apple_objects`, `apple_system`, and `loader`.
+//!
+//! Main parts, in order: job submodules, companion test modules, public and crate-internal
+//! re-exports, and `register` in class-inheritance order.
+
+mod accessibility;
+mod alert_drawing;
+mod alerts;
+mod bars;
+mod button_layout;
+mod buttons;
+mod collections;
+mod control;
+mod fonts;
+mod helpers;
+mod labels;
+mod navigation;
+mod notifications;
+mod popovers;
+mod scroll;
+mod scroll_drag;
+mod scroll_motion;
+mod sliders;
+mod tables;
+mod text_inputs;
+mod web_views;
+
+#[cfg(test)]
+mod alerts_tests;
+#[cfg(test)]
+mod buttons_tests;
+#[cfg(test)]
+mod scroll_drag_tests;
+#[cfg(test)]
+mod scroll_motion_tests;
+#[cfg(test)]
+mod tables_and_system_tests;
+
+use crate::loader::symbols::Registry;
+
+pub use alerts::Buttons;
+pub use button_layout::button_press_pictures;
+pub(crate) use button_layout::button_title_view;
+pub(crate) use buttons::button_take_content;
+pub(crate) use control::{control_touches_ended, listens_for, send_actions};
+pub use fonts::{font, font_name_and_size, system_font, text_size};
+pub use helpers::{call_block_later, later, not_drawn, tell, Insets};
+pub(crate) use labels::label_draws_plainly;
+pub use labels::label_look;
+pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
+#[cfg(test)]
+pub(crate) use scroll::set_test_tracking;
+pub(crate) use scroll::{scrolling, tracking};
+pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
+pub(crate) use tables::{clear_selection, deselect_path, registered_class, same_path, select_path, selected};
+
+/// Registers all UIKit control, text, scrolling, navigation, table, collection, alert, and picker classes.
+pub fn register(registry: &mut Registry) {
+    accessibility::register(registry);
+    fonts::register();
+    labels::register();
+    control::register();
+    sliders::register();
+    buttons::register();
+    text_inputs::register_text_field();
+    scroll::register();
+    text_inputs::register_text_view();
+    web_views::register();
+    bars::register();
+    navigation::register();
+    tables::register();
+    collections::register(registry);
+    alerts::register();
+    popovers::register(registry);
+    notifications::register();
+}
