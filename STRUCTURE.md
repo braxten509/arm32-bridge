@@ -81,7 +81,9 @@ It runs by itself before every commit (git hook `tools/githooks/pre-commit`, tur
    goes over, split it by job in the same change, or add an exception.
    **Every agent may add an exception, for any reason it judges right**: add the file's row to the table with the
    reason. A row without a reason is refused by the check, and so is a row for a file that is short again.
-5. **One-way layers:** `src/translator/` and `src/engine/` never import `src/android/` or `src/game_tweaks/`.
+5. **One-way layers:** `src/translator/` never imports `src/android/` or `src/game_tweaks/`.
+   `src/engine/` never imports `src/android/app` or individual game tweaks (only default
+   system-call hooks in `src/android/system_calls/` and the generic hook table in `src/game_tweaks/wraps`).
    `ios/src/apple/` never reaches directly into `ios/src/iphone_32bit/` (use one shared hook instead). The phone app
    (`android/`) never duplicates APK parsing that belongs in `converter/`.
 6. **No bare magic numbers.** A number that means something gets a name (a constant at the top, or a setting).
@@ -150,8 +152,8 @@ capital_names: **/*.md LICENSE* **/*.kt **/*.java **/Cargo.toml **/Cargo.lock **
 companion_endings:
 # Code files the per-file code rules skip (third-party code and generated tables):
 skip_code_rules: vendor/** ios/cxxrt/** ios/guest32-cxx/** src/imports/gles_generated.rs src/android/system_calls/gles_generated.rs
-# Words that may be short in names, and cut-down words that are not allowed:
-short_words: i j x y z w h _
+# Words that may be short in names (loop counters, coordinates, and Rust's built-in number widths), and cut-down words that are not allowed:
+short_words: i j x y z w h _ u8 u16 u32 u64 i8 i16 i32 i64 f32 f64
 more_cut_words:
 ```
 

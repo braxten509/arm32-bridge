@@ -43,8 +43,9 @@ FAMILY_PATTERNS = {
         re.compile(r"\bfunc\s*\((?P<params>[^)]*)\)"),
     ],
     "rust": [
-        # not the const in a *const pointer type, nor the static in a 'static lifetime
-        re.compile(r"(?<![*'])\b(?:let|const|static)\s+(?:mut\s+)?(?P<names>" + IDENTIFIER + ")"),
+        # not the const in a *const pointer type, the static in 'static, or enum patterns like `if let Err(error)`
+        re.compile(r"(?<![*'])\b(?:let|const|static)\s+(?:mut\s+)?(?P<names>" + IDENTIFIER + r")\b(?!\s*(?:\(|::|\{))"),
+        re.compile(r"\blet\s+[A-Z]\w*(?:::[A-Z]\w*)*\s*\((?P<names>[^)]*)\)"),
         re.compile(r"\blet\s+(?:mut\s+)?\((?P<names>[^)]*)\)"),
         re.compile(r"(?:^|[=(,\s])(?:move\s+)?\|(?P<params>[^|]*)\|"),
     ],
@@ -94,6 +95,8 @@ def name_words(name: str) -> list[str]:
 
 def word_problem(word: str, short_words: set[str], cut_words: set[str]) -> bool:
     """Whether one word of a name is too short or a cut-down word (like msg for message)."""
+    if word in short_words:
+        return False
     plain = word.rstrip("0123456789")
     if not plain or plain in short_words:
         return False
@@ -115,7 +118,7 @@ def _split_params(params: str, name_first: bool) -> list[str]:
         if character == "," and depth <= 0:
             piece = re.split(r"=(?!>)", piece, maxsplit=1)[0].strip().lstrip("*&").strip()
             piece = re.sub(r"^(?:mut|ref|const|final|readonly|public|private|vararg|inout|out)\s+", "", piece)
-            words = re.findall(IDENTIFIER, re.split(r":", piece, maxsplit=1)[0] if name_first else piece)
+            words = re.findall(r"\b" + IDENTIFIER, re.split(r":", piece, maxsplit=1)[0] if name_first else piece)
             if words and not piece.startswith(("{", "[", "(")):
                 names.append(words[0] if name_first else words[-1])
             piece = ""
@@ -162,7 +165,18 @@ def declared_names(path: Path, language: Language) -> list[tuple[int, str]]:
     patterns = COMMON + FAMILY_PATTERNS.get(language.family, [])
     name_first = language.family in NAME_FIRST
     found = []
+    extern_depth: int | None = None
     for number, line, depth in _joined_lines(lines):
+        if language.family == "rust":
+            if extern_depth is not None:
+                if depth <= extern_depth:
+                    extern_depth = None
+                else:
+                    continue
+            if re.search(r'\bextern(?:\s+"[^"]*")?\s*\{', line):
+                if line.count("{") > line.count("}"):
+                    extern_depth = depth
+                continue
         for pattern in patterns:
             if depth > 0 and pattern.pattern.startswith("^"):
                 continue

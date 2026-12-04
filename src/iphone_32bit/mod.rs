@@ -1,0 +1,260 @@
+//! 32-bit iPhone program host inside the shared 32-bit translator engine.
+//!
+//! Used by `gamebridge-ios`, `src/main.rs`, and `tests/ios32_layout.rs`. Uses `crate::engine::runtime`,
+//! `crate::android::system_calls` (for bionic-built guest helper libraries), and its submodules
+//! `loader` and `syscalls`.
+//!
+//! Main parts, in order: `APPLE32` platform hooks, the C function/data import registry
+//! (`register_function`, `register_data`, `data_address`, `unknown_data`), missing-call tracking,
+//! and stub/library import resolution (`resolve_stub`, `bionic_call`, `library_import`).
+
+mod loader;
+mod syscalls;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::android::system_calls;
+use crate::engine::log;
+use crate::engine::runtime::{self, Args, GuestCpu, Handler, PlatformHooks, Ret, Uc};
+
+pub use loader::{
+    bind_target, initializers, load, prepare, run_initializers, slice_choice, start_block, start_state, startup_words,
+    BindTarget, Loaded, Program, Provided, Start,
+};
+pub use syscalls::{darwin_errno, decode_syscall, linux_errno_from_darwin, syscall_return, with_carry, AppleCall};
+
+/// Where 32-bit iPhone programs keep stand-ins and return traps: above runtime data, below the stack.
+pub const STUB_BASE: u32 = 0xD000_0000;
+
+/// Stand-ins for ELF guest libraries that call Android's bionic handlers use this prefix.
+const BIONIC_PREFIX: &str = "bionic:";
+
+pub static APPLE32: PlatformHooks = PlatformHooks {
+    name: "iPhone (32-bit)",
+    resolve_stub,
+    syscall: syscalls::apple_syscall,
+    thread_pointer,
+    unicorn_allowed: false,
+    packed_pairs: true,
+    errno_from_host: darwin_errno,
+    library_import: Some(library_import),
+};
+
+/// Makes a data import's guest object once and returns its guest address.
+pub type DataMaker = Box<dyn Fn() -> u32 + Send + Sync>;
+
+#[derive(Default)]
+struct Registry {
+    functions: HashMap<String, Handler>,
+    data: HashMap<String, Arc<DataMaker>>,
+    /// Data made so far: name -> guest address.
+    made: HashMap<String, u32>,
+}
+
+static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
+static KEEP_GOING: AtomicBool = AtomicBool::new(false);
+/// Functions no one provides that the program called, in order: `(name, r0-r3, return address)`.
+static CALLED_MISSING: Mutex<Vec<(String, [u32; 4], u32)>> = Mutex::new(Vec::new());
+/// Imports of Apple-ABI guest libraries that nothing provided at load time.
+static LIBRARY_MISSING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Returns the C name of a Mach-O symbol without its one leading underscore.
+pub fn plain_symbol_name(symbol: &str) -> &str {
+    symbol.strip_prefix('_').unwrap_or(symbol)
+}
+
+/// Compatibility alias while `ios/` and `tests/` migrate to `plain_symbol_name`.
+pub use plain_symbol_name as c_name;
+
+/// Provides C function `name` (without its Mach-O leading underscore).
+///
+/// A later registration of the same name replaces an earlier one for stand-ins made afterward.
+pub fn register_function(name: &str, handler: Handler) {
+    with_registry(|registry| registry.functions.insert(name.to_string(), handler));
+}
+
+/// Provides data import `name` via a lazy guest-object constructor.
+///
+/// `make` builds the guest object once on the first bind or `data_address` call and returns its address.
+pub fn register_data(name: &str, make: DataMaker) {
+    with_registry(|registry| registry.data.insert(name.to_string(), Arc::new(make)));
+}
+
+/// The registered handler for function `name`.
+pub fn function(name: &str) -> Option<Handler> {
+    with_registry(|registry| registry.functions.get(name).copied())
+}
+
+pub fn provides_function(name: &str) -> bool {
+    with_registry(|registry| registry.functions.contains_key(name))
+}
+
+pub fn provides_data(name: &str) -> bool {
+    with_registry(|registry| registry.data.contains_key(name))
+}
+
+/// Returns the guest address of registered data `name`, creating it on first use.
+pub fn data_address(name: &str) -> Option<u32> {
+    let maker = with_registry(|registry| match registry.made.get(name) {
+        Some(&address) => Err(address),
+        None => Ok(registry.data.get(name).cloned()),
+    });
+    let maker = match maker {
+        Err(address) => return Some(address),
+        Ok(maker) => maker?,
+    };
+    // Made outside the registry lock: a maker may ask for other data.
+    let address = maker();
+    Some(with_registry(|registry| {
+        *registry.made.entry(name.to_string()).or_insert(address)
+    }))
+}
+
+/// Reports whether registered data `name` has already been created in guest memory.
+pub fn data_made(name: &str) -> bool {
+    with_registry(|registry| registry.made.contains_key(name))
+}
+
+/// Allocates 64 zero bytes of stand-in slots for an unknown pointer-only data import.
+///
+/// Because the block is made of stand-in slots, calling it by mistake stops and names the import.
+pub fn unknown_data(name: &str) -> u32 {
+    if let Some(&address) = runtime::shared().state.data_imports.get(name) {
+        return address;
+    }
+    let address = runtime::stub_block(name, 8);
+    let mut shared = runtime::shared();
+    if !shared.state.data_imports.contains_key(name) {
+        shared.state.unknown_data.push(name.to_string());
+    }
+    *shared.state.data_imports.entry(name.to_string()).or_insert(address)
+}
+
+/// Missing functions return 0 and the program goes on (for exploring), instead of stopping.
+pub fn set_keep_going(keep_going: bool) {
+    KEEP_GOING.store(keep_going, Ordering::Relaxed);
+}
+
+/// The first function the program called that no one provides.
+pub fn first_missing_call() -> Option<(String, [u32; 4], u32)> {
+    CALLED_MISSING
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .first()
+        .cloned()
+}
+
+/// Every function the program called that no one provides, in the order first called.
+pub fn missing_calls() -> Vec<String> {
+    CALLED_MISSING
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .iter()
+        .map(|(name, _, _)| name.clone())
+        .collect()
+}
+
+/// Imports of Apple-ABI guest libraries (libc++) that nothing provides, in load order.
+pub fn missing_library_imports() -> Vec<String> {
+    LIBRARY_MISSING
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
+fn with_registry<ResultValue>(work: impl FnOnce(&mut Registry) -> ResultValue) -> ResultValue {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|poison| poison.into_inner());
+    work(registry.get_or_insert_with(Registry::default))
+}
+
+/// Apple's libSystem masks the low 2 bits of TPIDRURO; the 8-aligned block already matches.
+fn thread_pointer(tls_block: u32) -> u32 {
+    tls_block & !3
+}
+
+fn resolve_stub(name: &str) -> Option<Handler> {
+    if name.starts_with(BIONIC_PREFIX) {
+        return Some(bionic_call);
+    }
+    Some(with_registry(|registry| registry.functions.get(name).copied()).unwrap_or(missing_function))
+}
+
+/// Dispatches a bionic-built guest library call under Android's EABI and errno rules.
+fn bionic_call(uc: &mut Uc, args: &mut Args) -> Ret {
+    let stand_in = uc.get_data().current_call;
+    let name = stand_in.strip_prefix(BIONIC_PREFIX).unwrap_or(stand_in);
+    let handler = system_calls::handler_for(name).unwrap_or(missing_function);
+    uc.get_data_mut().current_call = name;
+    let result = runtime::with_android_rules(|| handler(uc, args));
+    uc.get_data_mut().current_call = stand_in;
+    result
+}
+
+/// Stops the program (or returns 0 when keeping going) when an unimplemented import is called.
+fn missing_function(uc: &mut Uc, args: &mut Args) -> Ret {
+    let name = uc.get_data().current_call.to_string();
+    let lr = uc.reg(runtime::LR);
+    let first_time = {
+        let mut called = CALLED_MISSING.lock().unwrap_or_else(|poison| poison.into_inner());
+        let first_time = !called.iter().any(|(called_name, _, _)| *called_name == name);
+        if first_time {
+            called.push((name.clone(), args.registers, lr));
+        }
+        first_time
+    };
+    if KEEP_GOING.load(Ordering::Relaxed) {
+        if first_time {
+            log::line(&format!(
+                "[ios32] {name} is provided by nothing yet; returning 0 (lr {lr:#010x})"
+            ));
+        }
+        return Ret::U32(0);
+    }
+    log::line(&format!(
+        "[ios32] {name} is provided by nothing yet (called from {lr:#010x})"
+    ));
+    syscalls::stop(
+        uc,
+        format!("the program called {name}, which nothing provides yet (from {lr:#010x})"),
+    );
+    Ret::Void
+}
+
+/// Resolves imports for 32-bit ELF guest libraries loaded into an iPhone program.
+///
+/// Apple-ABI libraries (`apple = true`, such as libc++) route directly to registered embedder
+/// handlers, with unprovided non-weak names recorded in `missing_library_imports`.
+///
+/// Bionic-built libraries (`apple = false`, such as libz) route C-library symbols to Android's
+/// bionic handlers (`bionic:name`) so their open flags, `struct stat`, and errnos match.
+fn library_import(name: &str, object: bool, weak: bool, apple: bool) -> u32 {
+    if !apple {
+        if system_calls::known_data_import(name) {
+            return system_calls::data_import(name);
+        }
+        if !object && system_calls::handler_for(name).is_some() {
+            return runtime::stub_for(&format!("{BIONIC_PREFIX}{name}"));
+        }
+    }
+    if let Some(address) = data_address(name) {
+        return address;
+    }
+    if provides_function(name) {
+        return runtime::stub_for(name);
+    }
+    if weak {
+        return 0;
+    }
+    if apple {
+        let mut missing = LIBRARY_MISSING.lock().unwrap_or_else(|poison| poison.into_inner());
+        if !missing.iter().any(|known| known == name) {
+            missing.push(name.to_string());
+        }
+    }
+    if object {
+        return unknown_data(name);
+    }
+    runtime::stub_for(name)
+}

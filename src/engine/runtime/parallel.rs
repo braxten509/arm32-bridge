@@ -1,0 +1,326 @@
+//! Multi-threaded guest coordination: safe points, stopping the world, and signal-helper borrowing.
+//!
+//! Re-exported from `crate::engine::runtime`. Used by `call_guest`, `stubs`, `translator`, and
+//! `crate::android::system_calls::{signals, threads}`. Uses `super::{engines, guest_lock, platform}`.
+//!
+//! In translator mode, guest threads run concurrently without a global guest lock. Each runner
+//! tracks whether it is in guest code, outside, waiting, or parked so rare world-stops and
+//! signal-helper deliveries synchronize safely.
+//!
+//! Main parts, in order: `parallel()` toggle, `Runner` registry, guest entry/exit and register
+//! parking, signal-helper borrowing (`deliver_for`), `stop_world`, and `check_in`/`safe_point`.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use unicorn_engine::RegisterARM;
+
+use crate::android::system_calls::threads::Identity;
+use crate::engine::log;
+
+use super::engines::engine;
+use super::guest_lock::{preempt_flag_address, preempt_requested, share_gil, HELPER};
+use super::platform::platform;
+use super::stubs::clear_exclusive;
+use super::{assert_no_bridge_locks, live_native, GuestCpu, Uc};
+
+/// Host thread is currently executing translated guest code.
+pub const IN_GUEST: u32 = 0;
+/// Host thread is in a phone function, host code, or idle.
+pub const OUTSIDE: u32 = 1;
+/// Host thread is asleep in a bridge wait (wakes itself for signals).
+pub const WAITING: u32 = 2;
+/// Host thread is parked at a safe point during `stop_world`.
+pub const PARKED: u32 = 3;
+
+/// Times the world was stopped (reported with translator statistics).
+pub static STOPS: AtomicU64 = AtomicU64::new(0);
+
+static RUNNERS: Mutex<Vec<Arc<Runner>>> = Mutex::new(Vec::new());
+static STOP: AtomicBool = AtomicBool::new(false);
+static STOPPER: Mutex<()> = Mutex::new(());
+static RELEASED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+/// Per-engine coordination block for parallel execution, world-stops, and signal helpers.
+pub struct Runner {
+    pub state: AtomicU32,
+    /// Non-zero requests translated code to exit to the dispatcher at the next block boundary.
+    pub attention: AtomicU32,
+    /// Helper thread number (`signals.rs`), or 0 for normal guest threads.
+    pub helper: u32,
+    /// Saved r0-r14 plus resume address while parked inside a phone function.
+    pub parked: [AtomicU32; 16],
+    pub parked_valid: AtomicBool,
+    pub thread_id: u32,
+    pub errno_slot: u32,
+    pub tls_block: u32,
+    /// Top of the thread's guest stack (0 for an idle pooled engine).
+    pub stack_top: u32,
+}
+
+/// Reports whether guest threads execute concurrently (translator mode without checker).
+///
+/// Set `ARM32_PARALLEL=0` or `debug.arm32bridge.parallel=0` to force single-threaded GIL mode.
+pub fn parallel() -> bool {
+    static PARALLEL: OnceLock<bool> = OnceLock::new();
+    *PARALLEL.get_or_init(|| {
+        let setting = std::env::var("ARM32_PARALLEL")
+            .ok()
+            .or_else(|| crate::translator::property("debug.arm32bridge.parallel"));
+        crate::translator::enabled() && !crate::translator::check::enabled() && setting.as_deref() != Some("0")
+    })
+}
+
+/// Marks this thread as leaving guest code for a phone function or host code.
+pub fn leave_guest(uc: &Uc) {
+    if parallel() {
+        uc.get_data().runner.state.store(OUTSIDE, Ordering::SeqCst);
+    }
+}
+
+/// Transitions back into guest code, waiting if a world-stop or signal helper is active.
+///
+/// Pairs `SeqCst` stores of `runner.state` with `stop_world`'s `STOP` store and signal-helper
+/// `borrower` stores so neither side misses the other.
+pub fn enter_guest(uc: &Uc) {
+    if !parallel() {
+        return;
+    }
+    let (runner, identity) = (&uc.get_data().runner, &uc.get_data().identity);
+    loop {
+        runner.state.store(IN_GUEST, Ordering::SeqCst);
+        let stop = STOP.load(Ordering::SeqCst);
+        if !stop && !borrowed_from(runner, identity) {
+            return;
+        }
+        runner
+            .state
+            .store(if stop { PARKED } else { OUTSIDE }, Ordering::SeqCst);
+        let (lock, released) = &RELEASED;
+        let mut guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        while STOP.load(Ordering::SeqCst) || borrowed_from(runner, identity) {
+            guard = released.wait(guard).unwrap_or_else(|poison| poison.into_inner());
+        }
+    }
+}
+
+/// Ends a signal helper's borrow of `identity` and wakes its thread if waiting to re-enter guest code.
+pub fn clear_borrower(identity: &Identity) {
+    let (lock, released) = &RELEASED;
+    let _guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    identity.borrower.store(0, Ordering::SeqCst);
+    released.notify_all();
+}
+
+/// Waits until no signal helper is borrowing `identity` before tearing down a finishing thread.
+pub fn wait_for_borrow_end(identity: &Identity) {
+    let started = Instant::now();
+    let mut warned = false;
+    let (lock, released) = &RELEASED;
+    let mut guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    while identity.borrower.load(Ordering::SeqCst) != 0 {
+        guard = released
+            .wait_timeout(guard, Duration::from_millis(100))
+            .unwrap_or_else(|poison| poison.into_inner())
+            .0;
+        if !warned && started.elapsed() > Duration::from_secs(5) {
+            warned = true;
+            log::line(&format!(
+                "[bridge] thread {:#x} is finishing but a signal handler still runs for it after 5 s",
+                identity.handle
+            ));
+        }
+    }
+}
+
+/// Runs a thread's pending signal handlers on a signal helper using `target`'s parked registers.
+pub fn deliver_for(identity: &Arc<Identity>, target: &Runner) {
+    crate::android::system_calls::threads::adopt_identity(Some(Arc::clone(identity)));
+    let uc = engine();
+    {
+        let flag = attention_flag_address(uc);
+        let thread = uc.get_data_mut();
+        thread.identity = Arc::clone(identity);
+        thread.id = target.thread_id;
+        thread.errno_slot = target.errno_slot;
+        thread.tls_block = target.tls_block;
+        thread.depth = 1;
+        let pointer = (platform().thread_pointer)(target.tls_block);
+        let native = thread
+            .native
+            .get_or_insert_with(|| Box::new(crate::translator::Native::new(pointer, flag)));
+        native.state.tls = pointer;
+        for register in 0..15 {
+            native.state.r[register] = target.parked[register].load(Ordering::Relaxed);
+        }
+        native.state.clear_exclusive();
+        native.active = true;
+    }
+    let _ = uc.reg_write(
+        RegisterARM::C13_C0_3,
+        (platform().thread_pointer)(target.tls_block) as u64,
+    );
+    // Signals sent meanwhile poke this helper too.
+    *identity
+        .helper_runner
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::clone(&uc.get_data().runner));
+    let resume_before = std::mem::replace(
+        &mut uc.get_data_mut().resume_at,
+        Some(target.parked[15].load(Ordering::Relaxed)),
+    );
+    enter_guest(uc);
+    crate::android::system_calls::signals::deliver_pending_on(uc);
+    leave_guest(uc);
+    uc.get_data_mut().resume_at = resume_before;
+    let thread = uc.get_data_mut();
+    thread.depth = 0;
+    thread.fault = None;
+    thread.exit_code = None;
+    if let Some(native) = thread.native.as_mut() {
+        native.active = false;
+    }
+    crate::android::system_calls::threads::adopt_identity(None);
+}
+
+/// Pauses every other guest thread at a safe point, runs `work`, and resumes them.
+///
+/// Used for rare changes no guest code may observe half-done (such as invalidating translated code).
+/// Callers must hold no bridge locks; concurrent stoppers serialize on `STOPPER`.
+pub fn stop_world<ResultValue>(uc: &Uc, work: impl FnOnce() -> ResultValue) -> ResultValue {
+    if !parallel() {
+        return work();
+    }
+    assert_no_bridge_locks("stopping every thread");
+    let me = &uc.get_data().runner;
+    let was = me.state.swap(PARKED, Ordering::SeqCst);
+    let stopper = STOPPER.lock().unwrap_or_else(|poison| poison.into_inner());
+    STOP.store(true, Ordering::SeqCst);
+    let runners: Vec<Arc<Runner>> = RUNNERS.lock().unwrap_or_else(|poison| poison.into_inner()).clone();
+    for runner in &runners {
+        runner.attention.store(1, Ordering::SeqCst);
+    }
+    let started = Instant::now();
+    let mut warned = false;
+    for runner in runners.iter().filter(|runner| !Arc::ptr_eq(runner, me)) {
+        while runner.state.load(Ordering::SeqCst) == IN_GUEST {
+            std::thread::yield_now();
+            if !warned && started.elapsed() > Duration::from_secs(2) {
+                warned = true;
+                log::line("[bridge] stopping the world: a thread has not reached a safe point after 2 s");
+            }
+        }
+    }
+    STOPS.fetch_add(1, Ordering::Relaxed);
+    let result = work();
+    {
+        let (lock, released) = &RELEASED;
+        let _guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        STOP.store(false, Ordering::SeqCst);
+        released.notify_all();
+    }
+    drop(stopper);
+    me.state.store(was, Ordering::SeqCst);
+    if was == IN_GUEST {
+        enter_guest(uc);
+    }
+    result
+}
+
+/// Address of the flag checked at linked exits: per-runner attention in parallel mode, or `PREEMPT`.
+pub fn attention_flag_address(uc: &Uc) -> u64 {
+    if parallel() {
+        uc.get_data().runner.attention.as_ptr() as u64
+    } else {
+        preempt_flag_address()
+    }
+}
+
+/// Dispatcher hook between translated blocks: handles safe points (parallel) or GIL handoff.
+pub fn check_in(uc: &mut Uc, resume: u32) {
+    if parallel() {
+        if uc.get_data().runner.attention.load(Ordering::Relaxed) != 0 {
+            safe_point(uc, resume);
+        }
+    } else if preempt_requested() {
+        share_gil(uc, resume);
+    }
+}
+
+/// Clears this runner's attention flag, waits out any world-stop, and delivers pending signals.
+pub fn safe_point(uc: &mut Uc, resume: u32) {
+    let runner = Arc::clone(&uc.get_data().runner);
+    runner.attention.store(0, Ordering::SeqCst);
+    std::sync::atomic::fence(Ordering::SeqCst);
+    if STOP.load(Ordering::SeqCst) {
+        runner.state.store(PARKED, Ordering::SeqCst);
+        enter_guest(uc);
+        // Stopped like an interrupt: clear any outstanding LDREX so STREX retries.
+        clear_exclusive(uc);
+    }
+    let resume_before = std::mem::replace(&mut uc.get_data_mut().resume_at, Some(resume));
+    crate::android::system_calls::signals::deliver_pending_on(uc);
+    uc.get_data_mut().resume_at = resume_before;
+}
+
+pub(super) fn new_runner(thread_id: u32, errno_slot: u32, tls_block: u32, stack_top: u32) -> Arc<Runner> {
+    let runner = make_runner(thread_id, errno_slot, tls_block, stack_top);
+    RUNNERS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .push(Arc::clone(&runner));
+    runner
+}
+
+pub(super) fn make_runner(thread_id: u32, errno_slot: u32, tls_block: u32, stack_top: u32) -> Arc<Runner> {
+    Arc::new(Runner {
+        state: AtomicU32::new(OUTSIDE),
+        attention: AtomicU32::new(0),
+        helper: HELPER.with(std::cell::Cell::get),
+        parked: std::array::from_fn(|_| AtomicU32::new(0)),
+        parked_valid: AtomicBool::new(false),
+        thread_id,
+        errno_slot,
+        tls_block,
+        stack_top,
+    })
+}
+
+pub(super) fn forget_runner(runner: &Arc<Runner>) {
+    RUNNERS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .retain(|other| !Arc::ptr_eq(other, runner));
+}
+
+pub(super) fn park_registers(uc: &Uc, resume: u32) {
+    if parallel() {
+        park(uc, &core_registers(uc), resume);
+    }
+}
+
+pub(super) fn park(uc: &Uc, registers: &[u32; 16], resume: u32) {
+    if !parallel() {
+        return;
+    }
+    let runner = &uc.get_data().runner;
+    for register in 0..15 {
+        runner.parked[register].store(registers[register], Ordering::Relaxed);
+    }
+    runner.parked[15].store(resume, Ordering::Relaxed);
+    runner.parked_valid.store(true, Ordering::Relaxed);
+}
+
+/// Reads r0-r15 once from whichever engine (translator or Unicorn) is live.
+pub(super) fn core_registers(uc: &Uc) -> [u32; 16] {
+    match live_native(uc) {
+        Some(state) => state.r,
+        None => std::array::from_fn(|index| uc.reg(index)),
+    }
+}
+
+fn borrowed_from(runner: &Runner, identity: &Identity) -> bool {
+    let borrower = identity.borrower.load(Ordering::SeqCst);
+    borrower != 0 && borrower != runner.helper
+}

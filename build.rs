@@ -7,9 +7,9 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=NDK");
     println!("cargo:rerun-if-changed=build.rs");
-    let ndk = std::env::var("NDK").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(std::env::var("HOME").unwrap()).join("Android/Sdk/ndk/30.0.16248370")
-    });
+    let ndk = std::env::var("NDK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap()).join("Android/Sdk/ndk/30.0.16248370"));
     let toolchain = ndk.join("toolchains/llvm/prebuilt/linux-x86_64");
     let clang = toolchain.join("bin/armv7a-linux-androideabi21-clang");
     let static_libraries = toolchain.join("sysroot/usr/lib/arm-linux-androideabi");

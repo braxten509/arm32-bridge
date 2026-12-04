@@ -1,0 +1,111 @@
+//! `libc`, `libdl`, and `liblog` host implementations for 32-bit ARM Android callers.
+//!
+//! Used by `super::handler_for` and `ios/src/guest32/`. Uses `crate::engine::runtime` and splits
+//! handlers by domain across `memory_strings`, `characters_format`, `stdio_streams`,
+//! `files_directories`, `process_time`, and `linking_memory_map`.
+//!
+//! Guest pointers are 32-bit addresses mapped to host pointers via `mem().host`; `long`, `size_t`,
+//! `time_t`, and `off_t` are 32-bit, and structs containing longs or pointers are converted field
+//! by field.
+//!
+//! Main parts, in order: domain submodules, `handler` dispatch chain, and shared errno/memory/text
+//! helpers used across the submodules.
+
+mod characters_format;
+mod files_directories;
+mod linking_memory_map;
+mod memory_strings;
+mod process_time;
+mod stdio_streams;
+
+use crate::engine::runtime::{self, mem, shared, Handler, Ret, Uc};
+
+pub fn handler(name: &str) -> Option<Handler> {
+    memory_strings::handler(name)
+        .or_else(|| characters_format::handler(name))
+        .or_else(|| stdio_streams::handler(name))
+        .or_else(|| files_directories::handler(name))
+        .or_else(|| process_time::handler(name))
+        .or_else(|| linking_memory_map::handler(name))
+}
+
+pub(super) fn host_text(guest: u32) -> *mut libc::c_char {
+    mem().host_or_null(guest) as *mut libc::c_char
+}
+
+pub(super) fn last_errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// Copies the host errno into the guest's errno slot (in the guest's numbering).
+pub(super) fn sync_errno(uc: &Uc) {
+    let slot = uc.get_data().errno_slot;
+    mem().write_u32(slot, runtime::guest_errno(last_errno()) as u32);
+}
+
+pub(super) fn set_errno(uc: &Uc, value: i32) {
+    let slot = uc.get_data().errno_slot;
+    mem().write_u32(slot, runtime::guest_errno(value) as u32);
+}
+
+pub(super) fn clear_errno() {
+    #[cfg(target_os = "android")]
+    unsafe {
+        *libc::__errno() = 0
+    };
+    #[cfg(not(target_os = "android"))]
+    unsafe {
+        *libc::__errno_location() = 0
+    };
+}
+
+/// Result of a host call that returns -1 and sets errno on failure.
+pub(super) fn checked(uc: &Uc, result: i64) -> Ret {
+    if result < 0 {
+        sync_errno(uc);
+    }
+    Ret::U32(result as i32 as u32)
+}
+
+/// Guest pointer for a host pointer that points into guest memory.
+pub(super) fn back(host: *const libc::c_char) -> Ret {
+    Ret::U32(mem().guest(host as *const u8))
+}
+
+pub(super) fn guest_string_in_heap(text: &[u8]) -> u32 {
+    runtime::heap().strdup(text)
+}
+
+/// A shared 1 KiB scratch copy for host results like strerror().
+pub(super) fn static_text(text: &[u8]) -> u32 {
+    if shared().state.static_text == 0 {
+        let area = shared().misc_alloc(1024, 8);
+        shared().state.static_text = area;
+    }
+    let area = shared().state.static_text;
+    let length = text.len().min(1023);
+    mem().write_bytes(area, &text[..length]);
+    mem().write_u8(area + length as u32, 0);
+    area
+}
+
+/// A guest wchar_t string (4-byte characters), without its end mark.
+/// Characters that aren't valid become U+FFFD.
+pub(super) fn guest_wide_text(guest: u32) -> Vec<char> {
+    let mut text = Vec::new();
+    loop {
+        let code = mem().read_u32(guest + text.len() as u32 * 4);
+        if code == 0 {
+            return text;
+        }
+        text.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+    }
+}
+
+/// Writes `text` and an end mark as a guest wchar_t string.
+pub(super) fn write_wide_text(guest: u32, text: &[char]) {
+    for (i, &character) in text.iter().enumerate() {
+        mem().write_u32(guest + i as u32 * 4, character as u32);
+    }
+    mem().write_u32(guest + text.len() as u32 * 4, 0);
+}
