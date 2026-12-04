@@ -1,15 +1,19 @@
-// A 64-bit stand-in for each of a game's 32-bit libraries. One prebuilt copy
-// serves every game: it is packed as lib<name>.so, with the original 32-bit
-// library next to it as lib<name>-arm32.so and the bridge as
-// libarm32_bridge.so.
+// A 64-bit stand-in for each of a game's 32-bit libraries.
+//
+// One prebuilt copy serves every game: it is packed as lib<name>.so, with the original 32-bit library next to it
+// as lib<name>-arm32.so and the bridge as libarm32_bridge.so.
 //
 // When Java loads it, it hands its original to the bridge, which runs it.
-// If the bridge can't, it falls back to switching the library off: it reads
-// the class names the original library mentions, finds those classes' native
-// methods through reflection, and registers a "do nothing" implementation
-// (returns 0 / false / null) for each, so Java code that calls them keeps
-// working with that feature off. Methods the bridge already connected to real
-// 32-bit code are left alone.
+//
+// If the bridge can't, it falls back to switching the library off. It reads the class names the original library
+// mentions, finds those classes' native methods through reflection, and registers a "do nothing" implementation
+// (returns 0 / false / null) for each, so Java code that calls them keeps working with that feature off.
+// Methods the bridge already connected to real 32-bit code are left alone.
+//
+// Built by tools/build-app.sh (for the phone app) and tools/convert.sh (for converted games), and added to games
+// by converter/src/rewrite.rs. It uses Android's logging and JNI, and the bridge (src/android). Main parts, in
+// order: the zero-return stand-in, the reflection walk that registers it, the lookup of the original and the
+// bridge, and JNI_OnLoad.
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -148,9 +152,9 @@ done:
     return count;
 }
 
-static int is_class_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' ||
-           c == '/';
+static int is_class_char(char character) {
+    return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+           (character >= '0' && character <= '9') || character == '_' || character == '$' || character == '/';
 }
 
 // This library's original (lib<name>-arm32.so) and the bridge, both next to it.

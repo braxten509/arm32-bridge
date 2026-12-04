@@ -1,5 +1,10 @@
-// A test library whose start-up code takes a while: a thread that opens it
-// while another thread is still running that code must wait for it (dlopen).
+// A test library whose start-up code takes a while.
+//
+// A thread that opens it while another thread is still running that code must wait for it (dlopen). Built by
+// tests/guest/build.sh as build/libslowinit.so and opened by selftest.cpp from two threads.
+//
+// Main parts, in order: the slow constructor (which also opens the library again from itself), then the
+// functions the self-test reads.
 #include <dlfcn.h>
 #include <unistd.h>
 

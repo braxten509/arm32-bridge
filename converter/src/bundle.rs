@@ -1,11 +1,15 @@
-//! Bundles: one game split over several APKs in one zip file. Covers .xapk
-//! (APKPure), .apkm (APKMirror) and .apks (SAI and bundletool): each holds a
-//! base APK, split APKs (config.armeabi_v7a.apk and the like, asset packs)
-//! and sometimes game data (OBB files) under Android/obb/. Android installs
-//! the pieces together, and they must all carry the same signature.
+//! Bundles: one game split over several APKs in one zip file.
 //!
-//! Pieces are read in place when the bundle stores them uncompressed (the
-//! usual case), so a large asset pack isn't copied just to look inside it.
+//! Covers .xapk (APKPure), .apkm (APKMirror) and .apks (SAI and bundletool). Each holds a base APK, split APKs
+//! (config.armeabi_v7a.apk and the like, asset packs) and sometimes game data (OBB files) under Android/obb/.
+//! Android installs the pieces together, and they must all carry the same signature.
+//!
+//! Pieces are read in place when the bundle stores them uncompressed (the usual case), so a large asset pack
+//! isn't copied just to look inside it.
+//!
+//! The converter's `main.rs` opens bundles here and reads each piece's manifest through `manifest.rs`. Main parts,
+//! in order: `Window` (a byte range read as a file), `Piece` (one APK inside the bundle), `Bundle`, `open()` and
+//! `save()`.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -59,7 +63,9 @@ impl Piece {
 
     /// Whether it holds Java code (the base APK does; config splits and asset packs don't).
     pub fn has_code(&self) -> bool {
-        self.archive.file_names().any(|name| name.starts_with("classes") && name.ends_with(".dex") && !name.contains('/'))
+        self.archive
+            .file_names()
+            .any(|name| name.starts_with("classes") && name.ends_with(".dex") && !name.contains('/'))
     }
 
     /// Whether it is the base APK: it has Java code and its manifest names no
@@ -69,7 +75,11 @@ impl Piece {
             return false;
         }
         let mut manifest = Vec::new();
-        let read = self.archive.by_name("AndroidManifest.xml").ok().and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut manifest).ok());
+        let read = self
+            .archive
+            .by_name("AndroidManifest.xml")
+            .ok()
+            .and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut manifest).ok());
         read.is_some() && crate::manifest::split_name(&manifest).is_none()
     }
 }
@@ -83,8 +93,8 @@ pub struct Bundle {
 /// Opens `path` as a bundle; None when it is a plain APK (or not a bundle at
 /// all). Compressed pieces are unpacked into `work` first.
 pub fn open(path: &Path, work: &Path) -> Result<Option<Bundle>, String> {
-    let file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-    let mut outer = ZipArchive::new(file).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = File::open(path).map_err(|problem| format!("open {}: {problem}", path.display()))?;
+    let mut outer = ZipArchive::new(file).map_err(|problem| format!("{}: {problem}", path.display()))?;
     if outer.index_for_name("AndroidManifest.xml").is_some() {
         return Ok(None);
     }
@@ -112,9 +122,14 @@ pub fn open(path: &Path, work: &Path) -> Result<Option<Bundle>, String> {
             copy += 1;
         }
         let bytes = piece_window(&mut outer, path, index, work, &name)?;
-        let window = Window { file: bytes.file.try_clone().map_err(|e| e.to_string())?, ..bytes };
-        let archive = ZipArchive::new(window).map_err(|e| {
-            format!("{entry_name} inside the bundle can't be read ({e}); it may be locked by the site it came from")
+        let window = Window {
+            file: bytes.file.try_clone().map_err(|problem| problem.to_string())?,
+            ..bytes
+        };
+        let archive = ZipArchive::new(window).map_err(|problem| {
+            format!(
+                "{entry_name} inside the bundle can't be read ({problem}); it may be locked by the site it came from"
+            )
         })?;
         pieces.push(Piece { name, archive, bytes });
     }
@@ -129,26 +144,43 @@ pub fn open(path: &Path, work: &Path) -> Result<Option<Bundle>, String> {
 }
 
 /// The piece's bytes: straight from the bundle when stored, else unpacked into `work`.
-fn piece_window(outer: &mut ZipArchive<File>, path: &Path, index: usize, work: &Path, name: &str) -> Result<Window, String> {
-    let error = |e: &dyn std::fmt::Display| format!("read {name} from the bundle: {e}");
-    let entry = outer.by_index_raw(index).map_err(|e| error(&e))?;
+fn piece_window(
+    outer: &mut ZipArchive<File>,
+    path: &Path,
+    index: usize,
+    work: &Path,
+    name: &str,
+) -> Result<Window, String> {
+    let error = |problem: &dyn std::fmt::Display| format!("read {name} from the bundle: {problem}");
+    let entry = outer.by_index_raw(index).map_err(|problem| error(&problem))?;
     if entry.compression() == CompressionMethod::Stored {
         if let Some(start) = entry.data_start() {
             let len = entry.compressed_size();
             drop(entry);
-            return Ok(Window { file: File::open(path).map_err(|e| error(&e))?, start, len, at: 0 });
+            return Ok(Window {
+                file: File::open(path).map_err(|problem| error(&problem))?,
+                start,
+                len,
+                at: 0,
+            });
         }
     }
     drop(entry);
-    std::fs::create_dir_all(work).map_err(|e| error(&e))?;
+    std::fs::create_dir_all(work).map_err(|problem| error(&problem))?;
     let unpacked = work.join(format!("piece-{index}-{name}"));
-    let mut out = File::create(&unpacked).map_err(|e| error(&e))?;
-    std::io::copy(&mut outer.by_index(index).map_err(|e| error(&e))?, &mut out).map_err(|e| error(&e))?;
-    let file = File::open(&unpacked).map_err(|e| error(&e))?;
+    let mut out = File::create(&unpacked).map_err(|problem| error(&problem))?;
+    std::io::copy(&mut outer.by_index(index).map_err(|problem| error(&problem))?, &mut out)
+        .map_err(|problem| error(&problem))?;
+    let file = File::open(&unpacked).map_err(|problem| error(&problem))?;
     // Unlinked now; the open file keeps the bytes until the converter is done.
     let _ = std::fs::remove_file(&unpacked);
-    let len = file.metadata().map_err(|e| error(&e))?.len();
-    Ok(Window { file, start: 0, len, at: 0 })
+    let len = file.metadata().map_err(|problem| error(&problem))?.len();
+    Ok(Window {
+        file,
+        start: 0,
+        len,
+        at: 0,
+    })
 }
 
 /// Copies a whole piece out unchanged.

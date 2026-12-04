@@ -1,20 +1,23 @@
 //! Finds and rewrites a loaded library's import slots.
 //!
-//! A library calls functions from other libraries through a table of
-//! addresses (the GOT), filled in by Android's loader. Writing our own
-//! function's address into a slot makes that library call ours instead. Slots
-//! come from the library's relocations: JUMP_SLOT (calls), GLOB_DAT and ABS64
-//! (addresses taken), including Android's packed relocation format (APS2).
-//! Only the in-memory image is read; files on disk are never opened.
+//! A library calls functions from other libraries through a table of addresses (the GOT), filled in by Android's
+//! loader. Writing our own function's address into a slot makes that library call ours instead.
+//!
+//! Slots come from the library's relocations: JUMP_SLOT (calls), GLOB_DAT and ABS64 (addresses taken),
+//! including Android's packed relocation format (APS2). Only the in-memory image is read; files on disk are
+//! never opened.
+//!
+//! Used by `hooks.rs`, which decides what to put in each slot. It uses only the standard library. Main parts, in
+//! order: the ELF constants, the image reader (`Image`), the relocation walkers, and the slot writer.
 
 use std::ffi::CStr;
 
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_GNU_RELRO: u32 = 0x6474_e552;
-const PF_X: u32 = 1;
-const PF_W: u32 = 2;
-const PF_R: u32 = 4;
+const SEGMENT_EXECUTE: u32 = 1;
+const SEGMENT_WRITE: u32 = 2;
+const SEGMENT_READ: u32 = 4;
 
 const DT_NULL: i64 = 0;
 const DT_PLTRELSZ: i64 = 2;
@@ -110,13 +113,21 @@ pub fn with_each_image(mut visit: impl FnMut(&Image)) {
     unsafe extern "C" fn each(info: *mut PhdrInfo, _size: usize, data: *mut libc::c_void) -> libc::c_int {
         let info = &*info;
         let visit = &mut *(data as *mut &mut dyn FnMut(&Image));
-        let name = if info.name.is_null() { String::new() } else { CStr::from_ptr(info.name).to_string_lossy().into_owned() };
+        let name = if info.name.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(info.name).to_string_lossy().into_owned()
+        };
         let headers = if info.headers.is_null() {
             Vec::new()
         } else {
             std::slice::from_raw_parts(info.headers, info.header_count as usize).to_vec()
         };
-        visit(&Image { name, base: info.address, headers });
+        visit(&Image {
+            name,
+            base: info.address,
+            headers,
+        });
         0
     }
     let mut visit: &mut dyn FnMut(&Image) = &mut visit;
@@ -143,7 +154,7 @@ impl Image {
         self.headers.iter().any(|header| {
             let start = self.base + header.address as usize;
             header.kind == PT_LOAD
-                && header.flags & (PF_X | PF_R) == (PF_X | PF_R)
+                && header.flags & (SEGMENT_EXECUTE | SEGMENT_READ) == (SEGMENT_EXECUTE | SEGMENT_READ)
                 && address >= start
                 && address + length <= start + header.memory_size as usize
         })
@@ -165,11 +176,20 @@ impl Image {
     /// The library's imported-function slots: (name, slot address) for each
     /// relocation that writes the address of a symbol `wanted` accepts.
     pub fn import_slots(&self, wanted: &dyn Fn(&str) -> bool) -> Vec<(String, usize)> {
-        let Some(mut entry) = self.dynamic() else { return Vec::new() };
+        let Some(mut entry) = self.dynamic() else {
+            return Vec::new();
+        };
         let (mut symbols, mut strings) = (0usize, 0usize);
-        let (mut plt, mut plt_size, mut rela, mut rela_size, mut packed, mut packed_size) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        let (mut plt, mut plt_size, mut rela, mut rela_size, mut packed, mut packed_size) =
+            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         // Android doesn't relocate the dynamic section's addresses; other loaders do.
-        let at = |value: u64| if (value as usize) < self.base { self.base + value as usize } else { value as usize };
+        let at = |value: u64| {
+            if (value as usize) < self.base {
+                self.base + value as usize
+            } else {
+                value as usize
+            }
+        };
         unsafe {
             while (*entry).tag != DT_NULL {
                 let value = (*entry).value;
@@ -193,7 +213,8 @@ impl Image {
         let mut relocations: Vec<(u64, u64)> = Vec::new();
         for (table, size) in [(plt, plt_size), (rela, rela_size)] {
             if table != 0 && size != 0 {
-                let entries = unsafe { std::slice::from_raw_parts(table as *const Rela, size / std::mem::size_of::<Rela>()) };
+                let entries =
+                    unsafe { std::slice::from_raw_parts(table as *const Rela, size / std::mem::size_of::<Rela>()) };
                 relocations.extend(entries.iter().map(|entry| (entry.offset, entry.info)));
             }
         }
@@ -233,24 +254,27 @@ impl Image {
         });
         let segment_flags = self.headers.iter().find_map(|header| {
             let begin = self.base + header.address as usize;
-            (header.kind == PT_LOAD && slot >= begin && slot + 8 <= begin + header.memory_size as usize).then_some(header.flags)
+            (header.kind == PT_LOAD && slot >= begin && slot + 8 <= begin + header.memory_size as usize)
+                .then_some(header.flags)
         });
         let Some(flags) = segment_flags else { return false };
-        let writable_already = flags & PF_W != 0 && !in_relro;
+        let writable_already = flags & SEGMENT_WRITE != 0 && !in_relro;
         unsafe {
-            if !writable_already && libc::mprotect(start as *mut libc::c_void, page, libc::PROT_READ | libc::PROT_WRITE) != 0 {
+            if !writable_already
+                && libc::mprotect(start as *mut libc::c_void, page, libc::PROT_READ | libc::PROT_WRITE) != 0
+            {
                 return false;
             }
             (*(slot as *const std::sync::atomic::AtomicUsize)).store(value, std::sync::atomic::Ordering::SeqCst);
             if !writable_already {
                 let mut protection = 0;
-                if flags & PF_R != 0 || in_relro {
+                if flags & SEGMENT_READ != 0 || in_relro {
                     protection |= libc::PROT_READ;
                 }
-                if flags & PF_W != 0 && !in_relro {
+                if flags & SEGMENT_WRITE != 0 && !in_relro {
                     protection |= libc::PROT_WRITE;
                 }
-                if flags & PF_X != 0 {
+                if flags & SEGMENT_EXECUTE != 0 {
                     protection |= libc::PROT_EXEC;
                 }
                 libc::mprotect(start as *mut libc::c_void, page, protection);
@@ -302,13 +326,25 @@ pub fn unpack_relocations(data: &[u8]) -> Option<Vec<(u64, u64)>> {
         if size <= 0 {
             return None;
         }
-        let offset_delta = if flags & GROUPED_BY_OFFSET_DELTA != 0 { next()? } else { 0 };
-        let mut info = if flags & GROUPED_BY_INFO != 0 { next()? as u64 } else { 0 };
+        let offset_delta = if flags & GROUPED_BY_OFFSET_DELTA != 0 {
+            next()?
+        } else {
+            0
+        };
+        let mut info = if flags & GROUPED_BY_INFO != 0 {
+            next()? as u64
+        } else {
+            0
+        };
         if flags & GROUP_HAS_ADDEND != 0 && flags & GROUPED_BY_ADDEND != 0 {
             next()?;
         }
         for _ in 0..size {
-            offset = offset.wrapping_add(if flags & GROUPED_BY_OFFSET_DELTA != 0 { offset_delta } else { next()? } as u64);
+            offset = offset.wrapping_add(if flags & GROUPED_BY_OFFSET_DELTA != 0 {
+                offset_delta
+            } else {
+                next()?
+            } as u64);
             if flags & GROUPED_BY_INFO == 0 {
                 info = next()? as u64;
             }
@@ -342,17 +378,32 @@ mod tests {
     fn packed_relocations_grouped_and_ungrouped() {
         let mut data = b"APS2".to_vec();
         for value in [
-            4, 0x1000, // count, start offset
-            2, 2 | 1, 8, (5 << 32) | 1026, // group of 2: same offset step 8, same info
-            2, 8, // group of 2 with addends, offsets and infos one by one
-            16, (7 << 32) | 1025, 0, 8, 1027, -4,
+            4,
+            0x1000, // count, start offset
+            2,
+            2 | 1,
+            8,
+            (5 << 32) | 1026, // group of 2: same offset step 8, same info
+            2,
+            8, // group of 2 with addends, offsets and infos one by one
+            16,
+            (7 << 32) | 1025,
+            0,
+            8,
+            1027,
+            -4,
         ] {
             leb(value, &mut data);
         }
         let list = unpack_relocations(&data).unwrap();
         assert_eq!(
             list,
-            vec![(0x1008, (5 << 32) | 1026), (0x1010, (5 << 32) | 1026), (0x1020, (7 << 32) | 1025), (0x1028, 1027)]
+            vec![
+                (0x1008, (5 << 32) | 1026),
+                (0x1010, (5 << 32) | 1026),
+                (0x1020, (7 << 32) | 1025),
+                (0x1028, 1027)
+            ]
         );
     }
 
@@ -368,7 +419,9 @@ mod tests {
         let images = images();
         assert!(!images.is_empty());
         assert!(load_count() > 0);
-        let any = images.iter().any(|image| !image.import_slots(&|name| name == "malloc").is_empty());
+        let any = images
+            .iter()
+            .any(|image| !image.import_slots(&|name| name == "malloc").is_empty());
         assert!(any, "some loaded library imports malloc");
     }
 }

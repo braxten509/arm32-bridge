@@ -1,9 +1,12 @@
-//! Offline answers (docs/offline-plan.md): `--offline-pack <folder>` makes a game play
-//! without its servers. The folder (the game's recorded server data and mirrored files, with
-//! a `pack.txt` saying which host is answered how; see the bridge's src/offline/mod.rs) goes
-//! next to the bridge as one file, the game's Apache HTTP client becomes Game Bridge's
-//! (dex.rs fix 7) and Game Bridge's HTTP classes are added as the next classesN.dex.
-//! Packs hold the game maker's data, so they live outside this repository.
+//! Offline answers (docs/offline-plan.md): `--offline-pack <folder>` makes a game play without its servers.
+//!
+//! The folder holds the game's recorded server data and mirrored files, with a `pack.txt` saying which host is
+//! answered how (see the bridge's src/offline/mod.rs). It goes next to the bridge as one file.
+//!
+//! The game's Apache HTTP client becomes Game Bridge's (dex.rs fix 7), and Game Bridge's HTTP classes are added as
+//! the next classesN.dex. Packs hold the game maker's data, so they live outside this repository.
+//!
+//! The converter's `main.rs` calls `pack_folder()` and adds `OFFLINE_DEX`. It uses only the standard library.
 
 use std::path::Path;
 
@@ -46,7 +49,13 @@ fn collect(root: &Path, folder: &Path, files: &mut Vec<(String, std::path::PathB
         if path.is_dir() {
             collect(root, &path, files)?;
         } else {
-            let name = path.strip_prefix(root).unwrap().components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             files.push((name, path));
         }
     }
@@ -77,7 +86,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_needs_its_host_list() {
+    fn folder_needs_its_host_list() {
         let folder = std::env::temp_dir().join(format!("gb-offline-empty-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let result = super::pack_folder(&folder);

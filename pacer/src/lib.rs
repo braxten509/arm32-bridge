@@ -1,12 +1,14 @@
 //! Game Bridge's frame helper for 64-bit games.
 //!
-//! 64-bit games run directly on the phone, not through the bridge, so the
-//! converter puts this library inside them, loaded by a small Java content
-//! provider before the game's own code starts. It lifts frame caps the way the
-//! bridge does for 32-bit games: asks for 120 Hz on the game's window, ends
-//! frame-limiter sleeps one refresh after the last frame, turns swap intervals
-//! above 1 into 1, and raises Unity's targetFrameRate. Everything it does is
-//! logged under the tag "gamebridge".
+//! 64-bit games run directly on the phone, not through the bridge, so the converter puts this library inside
+//! them, loaded by a small Java content provider (Pacer.java) before the game's own code starts.
+//!
+//! It lifts frame caps the way the bridge does for 32-bit games: asks for 120 Hz on the game's window, ends
+//! frame-limiter sleeps one refresh after the last frame, turns swap intervals above 1 into 1, and raises
+//! Unity's targetFrameRate. Everything it does is logged under the tag "gamebridge".
+//!
+//! Main parts, in order: the modules (`got`, `hooks`, `pacing`, `unity`), then `JNI_OnLoad` and `start()`, which
+//! install the hooks once.
 
 mod got;
 mod hooks;
@@ -31,8 +33,16 @@ fn start() {
         log(&format!(
             "started in {}{}{}",
             package(),
-            if unsafe { hooks::gamebridge_loader_passes_caller() } != 0 { "" } else { " (loader calls without caller address)" },
-            if early.is_empty() { String::new() } else { format!("; game libraries already loaded: {}", early.join(", ")) }
+            if unsafe { hooks::gamebridge_loader_passes_caller() } != 0 {
+                ""
+            } else {
+                " (loader calls without caller address)"
+            },
+            if early.is_empty() {
+                String::new()
+            } else {
+                format!("; game libraries already loaded: {}", early.join(", "))
+            }
         ));
         pacing::setting();
         hooks::patch_new("start");
@@ -44,7 +54,11 @@ fn start() {
 pub fn package() -> String {
     std::fs::read("/proc/self/cmdline")
         .ok()
-        .and_then(|line| line.split(|&byte| byte == 0).next().map(|name| String::from_utf8_lossy(name).into_owned()))
+        .and_then(|line| {
+            line.split(|&byte| byte == 0)
+                .next()
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        })
         .map(|name| name.split(':').next().unwrap_or_default().to_string())
         .unwrap_or_default()
 }
@@ -58,7 +72,11 @@ pub fn property(name: &str) -> Option<String> {
     let name = std::ffi::CString::new(name).ok()?;
     let mut value = [0 as libc::c_char; 92];
     let length = unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr()) };
-    (length > 0).then(|| unsafe { std::ffi::CStr::from_ptr(value.as_ptr()) }.to_string_lossy().into_owned())
+    (length > 0).then(|| {
+        unsafe { std::ffi::CStr::from_ptr(value.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    })
 }
 
 #[cfg(not(target_os = "android"))]

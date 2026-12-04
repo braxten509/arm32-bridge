@@ -1,6 +1,5 @@
 # Files that do not follow STRUCTURE.md yet (made 2026-12-03). This list may only get shorter:
 # take a file off when it is moved, split or fixed. Never add a line.
-DEBUGGING.md
 android/app/src/main/java/dev/braxten/gamebridge/ApplePng.kt
 android/app/src/main/java/dev/braxten/gamebridge/AutoBackupJob.kt
 android/app/src/main/java/dev/braxten/gamebridge/Backups.kt
@@ -26,16 +25,6 @@ android/build.gradle.kts
 android/iphone-launcher/java/dev/braxten/gamebridge/launcher/Launcher.java
 android/settings.gradle.kts
 build.rs
-converter/java/dev/braxten/gamebridge/LegacyCompat.java
-converter/src/bundle.rs
-converter/src/dex.rs
-converter/src/fixes.rs
-converter/src/icon.rs
-converter/src/main.rs
-converter/src/manifest.rs
-converter/src/needed.rs
-converter/src/offline.rs
-converter/src/testdata/make-axml.sh
 ios/DEBUGGING.md
 ios/SPELLCRAFT-DEBUGGING.md
 ios/build.rs
@@ -214,17 +203,6 @@ ios/tools/cxxrt-exports.sh
 ios/tools/patch-test-unwind.py
 ios/tools/run-pc.sh
 ios/tools/run-phone.sh
-offline/java/dev/braxten/gamebridge/Offline.java
-offline/java/dev/braxten/gamebridge/OfflineDirector.java
-offline/java/org/apache/http/impl/client/OfflineHttpClient.java
-pacer/build.rs
-pacer/java/dev/braxten/gamebridge/Pacer.java
-pacer/src/got.rs
-pacer/src/hooks.rs
-pacer/src/lib.rs
-pacer/src/loader.c
-pacer/src/pacing.rs
-pacer/src/unity.rs
 src/app.rs
 src/dynarec/arm.rs
 src/dynarec/check.rs
@@ -276,21 +254,3 @@ src/runtime.rs
 src/sound_preload.rs
 src/texture_pack.rs
 src/wraps.rs
-tests/guest/bench.c
-tests/guest/bench_main.c
-tests/guest/build.sh
-tests/guest/second.c
-tests/guest/selftest.cpp
-tests/guest/slowinit.c
-tests/ios32_layout.rs
-tools/build-app.sh
-tools/build-compat-dex.sh
-tools/build-iphone-launcher.sh
-tools/build-offline-dex.sh
-tools/convert.sh
-tools/gen_gles.py
-tools/merge-unreal-textures.py
-tools/release-key.sh
-tools/standin/standin.c
-tools/test-crushed-png.sh
-tools/test-iphone-screen.sh

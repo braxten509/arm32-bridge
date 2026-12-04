@@ -1,3 +1,14 @@
+/*
+ * LegacyCompat: the startup helper Game Bridge adds to old games it converted.
+ *
+ * The converter (converter/src/rewrite.rs and raise_target.rs) adds this class to the game's manifest as a
+ * content provider and packs it as the next classesN.dex (assets/compat.dex, built by tools/build-compat-dex.sh).
+ * Android runs content providers before Application.onCreate and the first Activity, so the game starts with the
+ * fixes already in place. It uses only Android's own framework classes.
+ *
+ * Main parts, in order: the provider's start-up (attachInfo), the targetSdkVersion lowering and its re-apply
+ * hooks, the Gameloft OBB name seeding, and the empty ContentProvider methods.
+ */
 package dev.braxten.gamebridge;
 
 import android.app.Activity;
@@ -20,8 +31,9 @@ import android.os.StrictMode;
 import java.io.File;
 
 /**
- * Startup compatibility helper injected by Game Bridge into old games. Android runs content
- * providers before Application.onCreate and the first Activity.
+ * Startup compatibility helper injected by Game Bridge into old games.
+ *
+ * Android runs content providers before Application.onCreate and the first Activity.
  *
  * Authority format: `<package>.gamebridge.compat.<sdk>[.obb]`
  * - `<sdk>` > 0: restores the game's original in-process ApplicationInfo.targetSdkVersion so

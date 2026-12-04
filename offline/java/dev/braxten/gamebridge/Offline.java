@@ -1,3 +1,12 @@
+/*
+ * Offline: the Java door to the bridge's offline answers.
+ *
+ * Used by OfflineDirector, which hands each Apache HTTP request here. The class loads libarm32_bridge.so (the
+ * bridge, src/offline_servers) and calls its native method `nativeAnswer`. It is built into offline.dex by
+ * tools/build-offline-dex.sh and added to converted games by converter/src/rewrite.rs.
+ *
+ * Main parts, in order: the one-time bridge load, answer() (the public call), and the native method.
+ */
 package dev.braxten.gamebridge;
 
 import android.util.Log;

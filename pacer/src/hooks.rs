@@ -1,11 +1,15 @@
 //! The game's calls the helper takes over, and putting them in place.
 //!
-//! Only the game's own libraries (in its install folder or data folder) are
-//! changed, never Android's, with one exception: libnativeloader's
-//! android_dlopen_ext, the call behind Java's System.loadLibrary, so libraries
-//! the game loads from Java are seen at once. A safety-net thread watches the
-//! loader's library count for loads that came another way (on the emulator's
+//! Only the game's own libraries (in its install folder or data folder) are changed, never Android's, with one
+//! exception: libnativeloader's android_dlopen_ext, the call behind Java's System.loadLibrary, so libraries the
+//! game loads from Java are seen at once.
+//!
+//! A safety-net thread watches the loader's library count for loads that came another way (on the emulator's
 //! ARM translator, System.loadLibrary doesn't go through ARM code at all).
+//!
+//! Used by `lib.rs`. It uses `got.rs` to rewrite slots, `pacing.rs` for the frame rules and `unity.rs` for
+//! Unity's frame cap. Main parts, in order: the call table, the stand-in functions, and the passes that find new
+//! libraries and patch them.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -108,7 +112,11 @@ fn ours(index: usize) -> usize {
 }
 
 fn add_internal_call_for(index: usize) -> usize {
-    if index == IL2CPP_ADD_INTERNAL_CALL { il2cpp_add_internal_call as *const () as usize } else { mono_add_internal_call as *const () as usize }
+    if index == IL2CPP_ADD_INTERNAL_CALL {
+        il2cpp_add_internal_call as *const () as usize
+    } else {
+        mono_add_internal_call as *const () as usize
+    }
 }
 
 /// Remembers `found` as the game's function for call `index`. False when a
@@ -140,9 +148,15 @@ fn real<T: Copy>(index: usize) -> T {
 /// vkGet*ProcAddr): its stand-in when there is one.
 #[no_mangle]
 pub extern "C" fn gamebridge_swap_symbol(name: *const c_char, found: *mut c_void) -> *mut c_void {
-    let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else { return found };
+    let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
+        return found;
+    };
     let Some(index) = index(name) else { return found };
-    if remember(index, found as usize) { ours(index) as *mut c_void } else { found }
+    if remember(index, found as usize) {
+        ours(index) as *mut c_void
+    } else {
+        found
+    }
 }
 
 /// Folders holding the game's own libraries.
@@ -179,7 +193,9 @@ fn own_image() -> Option<Image> {
 }
 
 fn is_game_library(image: &Image) -> bool {
-    game_folders().iter().any(|folder| image.name.starts_with(folder.as_str()))
+    game_folders()
+        .iter()
+        .any(|folder| image.name.starts_with(folder.as_str()))
 }
 
 fn short(name: &str) -> &str {
@@ -195,8 +211,9 @@ static DONE: Mutex<Option<Done>> = Mutex::new(None);
 /// A pass was asked for while another thread was running one.
 static PENDING: AtomicBool = AtomicBool::new(false);
 
-/// Puts the stand-ins into every library loaded since the last time. `by`
-/// says what noticed the new libraries (for the log).
+/// Puts the stand-ins into every library loaded since the last time.
+///
+/// `by` says what noticed the new libraries (for the log).
 ///
 /// Never waits for another thread's pass: a library's start-up code runs with
 /// Android's loader lock held and may load more libraries, while the thread in
@@ -227,7 +244,8 @@ fn patch_pass(done: &mut Done, own: Option<usize>, by: &str) {
         let key = (image.base, image.name.clone());
         present.insert(key.clone());
         if let Some(record) = done.get(&key) {
-            let still_ours = record.is_none_or(|(slot, value)| unsafe { (*(slot as *const AtomicUsize)).load(Ordering::SeqCst) } == value);
+            let still_ours = record
+                .is_none_or(|(slot, value)| unsafe { (*(slot as *const AtomicUsize)).load(Ordering::SeqCst) } == value);
             if still_ours {
                 return;
             }
@@ -249,7 +267,13 @@ fn patch_image(image: &Image, own: Option<usize>, by: &str) -> Option<(usize, us
     if !game && !loader {
         return None;
     }
-    let wanted = |name: &str| if game { index(name).is_some() } else { name == "android_dlopen_ext" };
+    let wanted = |name: &str| {
+        if game {
+            index(name).is_some()
+        } else {
+            name == "android_dlopen_ext"
+        }
+    };
     let mut hooked = Vec::new();
     let mut record = None;
     for (name, slot) in image.import_slots(&wanted) {
@@ -259,7 +283,10 @@ fn patch_image(image: &Image, own: Option<usize>, by: &str) -> Option<(usize, us
             continue;
         }
         if !remember(index, current) {
-            crate::log(&format!("{} calls another {name} ({current:#x}); left alone", short(&image.name)));
+            crate::log(&format!(
+                "{} calls another {name} ({current:#x}); left alone",
+                short(&image.name)
+            ));
             continue;
         }
         if image.write_slot(slot, ours(index)) {
@@ -272,7 +299,15 @@ fn patch_image(image: &Image, own: Option<usize>, by: &str) -> Option<(usize, us
     if game {
         hooked.sort();
         hooked.dedup();
-        crate::log(&format!("{} ({by}): {}", short(&image.name), if hooked.is_empty() { "nothing to change".to_string() } else { hooked.join(", ") }));
+        crate::log(&format!(
+            "{} ({by}): {}",
+            short(&image.name),
+            if hooked.is_empty() {
+                "nothing to change".to_string()
+            } else {
+                hooked.join(", ")
+            }
+        ));
     }
     record
 }
@@ -341,7 +376,10 @@ fn shortened(request: *const libc::timespec) -> Option<libc::timespec> {
     if limited < wait {
         first(1, &format!("frame-limiter sleep shortened ({wait:?} -> {limited:?})"));
     }
-    (limited < wait).then(|| libc::timespec { tv_sec: limited.as_secs() as _, tv_nsec: limited.subsec_nanos() as _ })
+    (limited < wait).then(|| libc::timespec {
+        tv_sec: limited.as_secs() as _,
+        tv_nsec: limited.subsec_nanos() as _,
+    })
 }
 
 extern "C" fn nanosleep(request: *const libc::timespec, remaining: *mut libc::timespec) -> c_int {
@@ -352,8 +390,14 @@ extern "C" fn nanosleep(request: *const libc::timespec, remaining: *mut libc::ti
     }
 }
 
-extern "C" fn clock_nanosleep(clock: libc::clockid_t, flags: c_int, request: *const libc::timespec, remaining: *mut libc::timespec) -> c_int {
-    let call: extern "C" fn(libc::clockid_t, c_int, *const libc::timespec, *mut libc::timespec) -> c_int = real(CLOCK_NANOSLEEP);
+extern "C" fn clock_nanosleep(
+    clock: libc::clockid_t,
+    flags: c_int,
+    request: *const libc::timespec,
+    remaining: *mut libc::timespec,
+) -> c_int {
+    let call: extern "C" fn(libc::clockid_t, c_int, *const libc::timespec, *mut libc::timespec) -> c_int =
+        real(CLOCK_NANOSLEEP);
     match shortened(request).filter(|_| flags & libc::TIMER_ABSTIME == 0) {
         Some(short) => call(clock, flags, &short, remaining),
         None => call(clock, flags, request, remaining),
@@ -380,7 +424,12 @@ extern "C" fn egl_swap_buffers(display: *mut c_void, surface: *mut c_void) -> u3
     result
 }
 
-extern "C" fn egl_swap_buffers_with_damage(display: *mut c_void, surface: *mut c_void, rectangles: *const i32, count: i32) -> u32 {
+extern "C" fn egl_swap_buffers_with_damage(
+    display: *mut c_void,
+    surface: *mut c_void,
+    rectangles: *const i32,
+    count: i32,
+) -> u32 {
     let call: extern "C" fn(*mut c_void, *mut c_void, *const i32, i32) -> u32 = real(EGL_SWAP_BUFFERS_WITH_DAMAGE);
     let result = call(display, surface, rectangles, count);
     pacing::frame_shown();
@@ -422,7 +471,11 @@ fn request_rate(window: *mut c_void) {
     // (RTLD_DEFAULT doesn't see it), so it is opened by name.
     let function = *SET.get_or_init(|| unsafe {
         let library = libc::dlopen(c"libnativewindow.so".as_ptr(), libc::RTLD_NOW);
-        let function = if library.is_null() { 0 } else { libc::dlsym(library, c"ANativeWindow_setFrameRate".as_ptr()) as usize };
+        let function = if library.is_null() {
+            0
+        } else {
+            libc::dlsym(library, c"ANativeWindow_setFrameRate".as_ptr()) as usize
+        };
         if function == 0 {
             crate::log("ANativeWindow_setFrameRate not found (Android older than 11?): can't ask for a refresh rate");
         }
@@ -453,8 +506,14 @@ extern "C" fn set_frame_rate_with_strategy(window: *mut c_void, rate: f32, compa
     call(window, raised(rate), compatibility, strategy)
 }
 
-extern "C" fn egl_create_window_surface(display: *mut c_void, config: *mut c_void, window: *mut c_void, attributes: *const i32) -> *mut c_void {
-    let call: extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const i32) -> *mut c_void = real(EGL_CREATE_WINDOW_SURFACE);
+extern "C" fn egl_create_window_surface(
+    display: *mut c_void,
+    config: *mut c_void,
+    window: *mut c_void,
+    attributes: *const i32,
+) -> *mut c_void {
+    let call: extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const i32) -> *mut c_void =
+        real(EGL_CREATE_WINDOW_SURFACE);
     let surface = call(display, config, window, attributes);
     first(2, "eglCreateWindowSurface");
     if !surface.is_null() {
@@ -463,8 +522,14 @@ extern "C" fn egl_create_window_surface(display: *mut c_void, config: *mut c_voi
     surface
 }
 
-extern "C" fn vk_create_android_surface(instance: *mut c_void, info: *const c_void, allocator: *const c_void, surface: *mut u64) -> i32 {
-    let call: extern "C" fn(*mut c_void, *const c_void, *const c_void, *mut u64) -> i32 = real(VK_CREATE_ANDROID_SURFACE);
+extern "C" fn vk_create_android_surface(
+    instance: *mut c_void,
+    info: *const c_void,
+    allocator: *const c_void,
+    surface: *mut u64,
+) -> i32 {
+    let call: extern "C" fn(*mut c_void, *const c_void, *const c_void, *mut u64) -> i32 =
+        real(VK_CREATE_ANDROID_SURFACE);
     let result = call(instance, info, allocator, surface);
     if result == 0 && !info.is_null() {
         // VkAndroidSurfaceCreateInfoKHR: type, next, flags, then the window at byte 24.
@@ -478,19 +543,31 @@ extern "C" fn vk_create_android_surface(instance: *mut c_void, info: *const c_vo
 extern "C" fn egl_get_proc_address(name: *const c_char) -> *mut c_void {
     let call: extern "C" fn(*const c_char) -> *mut c_void = real(EGL_GET_PROC_ADDRESS);
     let found = call(name);
-    if found.is_null() || name.is_null() { found } else { gamebridge_swap_symbol(name, found) }
+    if found.is_null() || name.is_null() {
+        found
+    } else {
+        gamebridge_swap_symbol(name, found)
+    }
 }
 
 extern "C" fn vk_get_instance_proc_addr(instance: *mut c_void, name: *const c_char) -> *mut c_void {
     let call: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void = real(VK_GET_INSTANCE_PROC_ADDR);
     let found = call(instance, name);
-    if found.is_null() || name.is_null() { found } else { gamebridge_swap_symbol(name, found) }
+    if found.is_null() || name.is_null() {
+        found
+    } else {
+        gamebridge_swap_symbol(name, found)
+    }
 }
 
 extern "C" fn vk_get_device_proc_addr(device: *mut c_void, name: *const c_char) -> *mut c_void {
     let call: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void = real(VK_GET_DEVICE_PROC_ADDR);
     let found = call(device, name);
-    if found.is_null() || name.is_null() { found } else { gamebridge_swap_symbol(name, found) }
+    if found.is_null() || name.is_null() {
+        found
+    } else {
+        gamebridge_swap_symbol(name, found)
+    }
 }
 
 // Unity's scripting runtime (IL2CPP or Mono).
@@ -514,13 +591,23 @@ fn add_internal_call(index: usize, name: *const c_char, function: *const c_void)
 
 type Invoke = extern "C" fn(*mut c_void, *mut c_void, *mut *mut c_void, *mut *mut c_void) -> *mut c_void;
 
-extern "C" fn il2cpp_runtime_invoke(method: *mut c_void, object: *mut c_void, parameters: *mut *mut c_void, exception: *mut *mut c_void) -> *mut c_void {
+extern "C" fn il2cpp_runtime_invoke(
+    method: *mut c_void,
+    object: *mut c_void,
+    parameters: *mut *mut c_void,
+    exception: *mut *mut c_void,
+) -> *mut c_void {
     crate::unity::on_scripting_call(il2cpp_resolve_icall());
     let call: Invoke = real(IL2CPP_RUNTIME_INVOKE);
     call(method, object, parameters, exception)
 }
 
-extern "C" fn mono_runtime_invoke(method: *mut c_void, object: *mut c_void, parameters: *mut *mut c_void, exception: *mut *mut c_void) -> *mut c_void {
+extern "C" fn mono_runtime_invoke(
+    method: *mut c_void,
+    object: *mut c_void,
+    parameters: *mut *mut c_void,
+    exception: *mut *mut c_void,
+) -> *mut c_void {
     crate::unity::on_scripting_call(None);
     let call: Invoke = real(MONO_RUNTIME_INVOKE);
     call(method, object, parameters, exception)
@@ -531,7 +618,11 @@ fn il2cpp_resolve_icall() -> Option<extern "C" fn(*const c_char) -> usize> {
     static FOUND: OnceLock<usize> = OnceLock::new();
     let address = *FOUND.get_or_init(|| unsafe {
         let library = libc::dlopen(c"libil2cpp.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
-        if library.is_null() { 0 } else { libc::dlsym(library, c"il2cpp_resolve_icall".as_ptr()) as usize }
+        if library.is_null() {
+            0
+        } else {
+            libc::dlsym(library, c"il2cpp_resolve_icall".as_ptr()) as usize
+        }
     });
     (address != 0).then(|| unsafe { std::mem::transmute::<usize, extern "C" fn(*const c_char) -> usize>(address) })
 }
@@ -547,7 +638,8 @@ mod tests {
             Some("/data/app/~~a==/com.game-b==/")
         );
         assert_eq!(
-            install_folder("/data/app/~~a==/com.game-b==/split_config.arm64_v8a.apk!/lib/arm64-v8a/libunity.so").as_deref(),
+            install_folder("/data/app/~~a==/com.game-b==/split_config.arm64_v8a.apk!/lib/arm64-v8a/libunity.so")
+                .as_deref(),
             Some("/data/app/~~a==/com.game-b==/")
         );
         assert_eq!(install_folder("/system/lib64/libc.so"), None);
@@ -555,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn every_call_has_a_stand_in() {
+    fn every_call_has_stand_in() {
         for index in 0..SYMBOLS.len() {
             assert_ne!(ours(index), 0, "{}", SYMBOLS[index]);
         }

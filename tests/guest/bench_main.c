@@ -1,3 +1,10 @@
+// Runs and times bench() from bench.c natively.
+//
+// Built by tests/guest/build.sh together with bench.c as build/bench64 (phone, 64-bit) and build/bench-pc, so
+// the native time can be compared with the bridge's time for the 32-bit build of the same source.
+// Usage: bench64 [rounds]; it prints the result and the time in milliseconds.
+//
+// The one function is main(): read the round count, time bench(), print both.
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>

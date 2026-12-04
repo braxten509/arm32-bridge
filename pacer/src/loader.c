@@ -1,10 +1,14 @@
 // Stand-ins for the game's dlopen, android_dlopen_ext and dlsym calls.
 //
-// Android's loader picks which library namespace a call works in from the
-// caller's address. The stand-ins pass the game's own return address on
-// through the loader's __loader_* entry points (exported by ld-android.so), so
-// a hooked call behaves exactly like the game's. Where those entry points are
-// missing (the emulator's ARM translator), the game's own functions are called.
+// Android's loader picks which library namespace a call works in from the caller's address. The stand-ins pass
+// the game's own return address on through the loader's __loader_* entry points (exported by ld-android.so), so
+// a hooked call behaves exactly like the game's.
+//
+// Where those entry points are missing (the emulator's ARM translator), the game's own functions are called.
+//
+// Built by build.rs (this folder's cargo build script) and linked into the helper library. hooks.rs puts the
+// addresses of these stand-ins into the game's import slots and sets the real functions below. Main parts, in
+// order: the function types, the real-function pointers, then one stand-in per call.
 #ifdef __ANDROID__
 #include <android/dlext.h>
 #else

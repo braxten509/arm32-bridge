@@ -1,16 +1,19 @@
 #!/bin/bash
-# Checks ApplePng.kt (Game Bridge) on the PC: a made-up Apple "crushed" PNG (CgBI chunk, raw deflate,
-# BGRA, premultiplied alpha, every PNG row filter) must come back as a normal PNG with the same pixels,
-# a normal PNG must stay as it is, and the game screen's pictures must be read that way.
-# Needs python3 with Pillow and the Kotlin compiler jars from the Gradle cache (kotlinc isn't installed).
+# Checks ApplePng.kt (Game Bridge) on the PC with a made-up Apple "crushed" PNG.
+#
+# The made-up picture (CgBI chunk, raw deflate, BGRA, premultiplied alpha, every PNG row filter) must come back
+# as a normal PNG with the same pixels, a normal PNG must stay as it is, and the game screen's pictures must be
+# read that way.
+#
+# Needs python3 with Pillow and the Kotlin compiler jars from the Gradle cache (kotlinc isn't installed; see
+# tools/kotlin-classpath.sh). Main parts, in order: make the pictures, compile and run the Kotlin check, check
+# the game screen reads pictures through ApplePng, compare the pixels.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/crushed-png-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
-JARS=$HOME/.gradle/caches/modules-2/files-2.1
-jar() { find "$JARS/$1" -name "$2-$3.jar" | head -1; }
-STDLIB=$(jar org.jetbrains.kotlin kotlin-stdlib 2.4.20)
-COMPILER=$(jar org.jetbrains.kotlin kotlin-compiler-embeddable 2.4.20):$(jar org.jetbrains.kotlin kotlin-daemon-embeddable 2.4.20):$STDLIB:$(jar org.jetbrains.kotlin kotlin-script-runtime 2.4.20):$(jar org.jetbrains.kotlin kotlin-build-tools-api 2.4.20):$(find "$JARS/org.jetbrains.kotlin/kotlin-reflect" -name 'kotlin-reflect-*.jar' ! -name '*sources*' | head -1):$(find "$JARS/org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm" -name '*.jar' ! -name '*sources*' | head -1):$(jar org.jetbrains annotations 23.0.0)
+# shellcheck source=/dev/null
+source "$ROOT/tools/kotlin-classpath.sh"
 
 python3 -I - "$WORK" <<'EOF'
 import struct, sys, zlib
@@ -22,7 +25,7 @@ for y in range(height):
     for x in range(width):
         alpha = [255, 0, 128, 200, 255, 60][y]
         pixels.append(((x * 29 + y * 7) % 256, (x * 13 + 100) % 256, (y * 41 + x) % 256, alpha))
-Image.frombytes("RGBA", (width, height), bytes(b for p in pixels for b in p)).save(f"{work}/expected.png")
+Image.frombytes("RGBA", (width, height), bytes(value for pixel in pixels for value in pixel)).save(f"{work}/expected.png")
 # Apple's form: premultiplied BGRA, each row with a different filter (row y uses filter y % 5).
 rows = []
 for y in range(height):
@@ -31,9 +34,12 @@ for y in range(height):
         r, g, b, a = pixels[y * width + x]
         row += bytes([b * a // 255, g * a // 255, r * a // 255, a])
     rows.append(row)
-def paeth(a, b, c):
-    p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-    return a if pa <= pb and pa <= pc else b if pb <= pc else c
+def paeth(left, above, upper_left):
+    estimate = left + above - upper_left
+    near_left, near_above, near_upper = abs(estimate - left), abs(estimate - above), abs(estimate - upper_left)
+    if near_left <= near_above and near_left <= near_upper:
+        return left
+    return above if near_above <= near_upper else upper_left
 raw = bytearray()
 for y, row in enumerate(rows):
     kind = y % 5

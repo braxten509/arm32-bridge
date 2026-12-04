@@ -1,5 +1,12 @@
-/* Speed test: the same source is built as 32-bit ARM (run through the
- * bridge) and as native 64-bit (run directly), so the two times compare. */
+/* Speed test: one source built for 32-bit ARM and for native 64-bit, so the two times compare.
+ *
+ * The 32-bit build runs through the bridge; the 64-bit build runs directly.
+ *
+ * Built by tests/guest/build.sh as build/bench.so (32-bit), build/bench64 and build/bench-pc, the last two with
+ * bench_main.c, which times one call. It uses only the C standard library.
+ *
+ * The one function is bench(): a hash and float loop over a small table, returning a checksum.
+ */
 static int table[1024];
 
 int bench(int rounds) {
