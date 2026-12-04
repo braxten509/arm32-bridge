@@ -54,7 +54,7 @@ impl TileMove for Move {
 /// Verifies paid shop items are dropped in order and clean lists return `None`.
 #[test]
 fn real_money_items_leave_the_shop_list() {
-    let paid = |item: u32| Ok(item % 10 == 0);
+    let paid = |item: u32| Ok(item.is_multiple_of(10));
     assert_eq!(without_paid(&[1, 20, 3, 40], paid), Ok(Some(vec![1, 3])));
     assert_eq!(without_paid(&[1, 3], paid), Ok(None));
 }

@@ -65,7 +65,7 @@ pub fn call_chain() -> String {
     unsafe { std::arch::asm!("mov {}, x29", out(reg) frame, options(nomem, nostack)) };
     let mut text = String::new();
     for _ in 0..16 {
-        if frame == 0 || frame % WORD_BYTES != 0 {
+        if frame == 0 || !frame.is_multiple_of(WORD_BYTES) {
             break;
         }
         let Some(pair) = read_frame(frame) else {
@@ -94,7 +94,7 @@ pub fn schedule_test_crash() {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
         super::report::line(&format!("test crash at {seconds} s (IOS_CRASH_AT)"));
-        unsafe { std::ptr::read_volatile(8 as *const usize) };
+        unsafe { std::ptr::read_volatile(std::ptr::dangling::<usize>()) };
     });
 }
 
@@ -319,7 +319,7 @@ extern "C" fn on_crash(signal: i32, info: *mut libc::siginfo_t, context: *mut li
         describe_guest_state();
         let mut frame = machine_context.regs[29] as usize;
         for depth in 0..24 {
-            if frame == 0 || frame % WORD_BYTES != 0 {
+            if frame == 0 || !frame.is_multiple_of(WORD_BYTES) {
                 break;
             }
             let Some(pair) = read_frame(frame) else {
@@ -353,7 +353,7 @@ extern "C" fn on_stack_request(_signal: i32, _info: *mut libc::siginfo_t, contex
         );
         let mut frame = machine_context.regs[29] as usize;
         for _ in 0..12 {
-            if frame == 0 || frame % WORD_BYTES != 0 {
+            if frame == 0 || !frame.is_multiple_of(WORD_BYTES) {
                 break;
             }
             let Some(pair) = read_frame(frame) else {

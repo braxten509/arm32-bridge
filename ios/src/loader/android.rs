@@ -473,7 +473,7 @@ fn show_pictures(list: &str, number: u64) {
                         .unwrap_or(0)
                 });
                 static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                if every > 0 && SENT.fetch_add(1, Ordering::Relaxed) % every == 0 {
+                if every > 0 && SENT.fetch_add(1, Ordering::Relaxed).is_multiple_of(every) {
                     crate::apple::graphics::pictures::save_list_in(
                         &format!("{}/lists", crate::apple::core_data::foundation::home()),
                         &list,

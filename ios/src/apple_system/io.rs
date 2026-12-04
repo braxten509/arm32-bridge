@@ -18,6 +18,12 @@ pub static STDOUT_CELL: CellAddr = CellAddr::new();
 /// A fixed spot holding a pointer, filled at start-up.
 pub struct CellAddr(std::sync::atomic::AtomicUsize);
 
+impl Default for CellAddr {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CellAddr {
     pub const fn new() -> Self {
         CellAddr(std::sync::atomic::AtomicUsize::new(0))

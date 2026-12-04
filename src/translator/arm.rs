@@ -130,7 +130,7 @@ impl Translator {
             self.clear_exclusive();
             return Ok(Flow::Next);
         }
-        if word >> 25 == 0b1111_001 {
+        if word >> 25 == 0b111_1001 {
             return self.neon_data(word);
         }
         if word & 0xFF10_0000 == 0xF400_0000 {

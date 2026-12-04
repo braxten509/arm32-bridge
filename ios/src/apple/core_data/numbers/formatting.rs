@@ -361,7 +361,7 @@ fn group_digits(digits: &str, separator: &str, size: usize) -> String {
     let mut output = String::new();
     let first = digits.len() % size;
     for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (index + size - first) % size == 0 {
+        if index > 0 && (index + size - first).is_multiple_of(size) {
             output.push_str(separator);
         }
         output.push(character);
@@ -411,14 +411,14 @@ fn spell_integer(number: u64) -> String {
     }
     if number < 100 {
         let tens = TENS[(number / 10) as usize];
-        return if number % 10 == 0 {
+        return if number.is_multiple_of(10) {
             tens.into()
         } else {
             format!("{tens}-{}", ONES[(number % 10) as usize])
         };
     }
     if number < 1000 {
-        let rest = if number % 100 == 0 {
+        let rest = if number.is_multiple_of(100) {
             String::new()
         } else {
             format!(" {}", spell_integer(number % 100))
@@ -433,7 +433,7 @@ fn spell_integer(number: u64) -> String {
         (1000, "thousand"),
     ] {
         if number >= size {
-            let rest = if number % size == 0 {
+            let rest = if number.is_multiple_of(size) {
                 String::new()
             } else {
                 format!(" {}", spell_integer(number % size))

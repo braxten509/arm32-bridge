@@ -445,8 +445,9 @@ fn run_thread(me: Arc<Identity>, start: u32, argument: u32) {
 fn run_key_destructors(uc: &mut Uc, me: &Identity) {
     for _ in 0..4 {
         let mut ran = false;
-        for key in 0..(NEXT_KEY.load(Ordering::Acquire) as usize).min(KEYS) {
-            let slot = KEY_SLOTS[key].load(Ordering::Acquire);
+        let limit = (NEXT_KEY.load(Ordering::Acquire) as usize).min(KEYS);
+        for (key, entry) in KEY_SLOTS.iter().enumerate().take(limit) {
+            let slot = entry.load(Ordering::Acquire);
             let destructor = slot as u32;
             if slot & KEY_LIVE == 0 || destructor == 0 {
                 continue;

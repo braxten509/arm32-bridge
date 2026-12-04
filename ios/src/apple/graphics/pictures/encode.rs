@@ -226,7 +226,7 @@ pub(super) fn lines_of(pictures: &[Picture]) -> String {
 /// (shortest round trip) took most of a list's time.
 pub(super) fn push_number(text: &mut String, value: f64) {
     let millionths = (value * 1e6).round();
-    if !(millionths.abs() < 9e15) {
+    if millionths.abs() >= 9e15 || !millionths.is_finite() {
         use std::fmt::Write;
         let _ = write!(text, "{value}");
         return;
@@ -240,7 +240,7 @@ pub(super) fn push_number(text: &mut String, value: f64) {
     let mut fraction = magnitude % 1_000_000;
     if fraction != 0 {
         let mut digits = 6;
-        while fraction % 10 == 0 {
+        while fraction.is_multiple_of(10) {
             fraction /= 10;
             digits -= 1;
         }

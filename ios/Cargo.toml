@@ -45,3 +45,6 @@ jni-sys = "0.3"
 jni-sys = "0.3"
 # Checks that the bridge's memory comes from mimalloc (src/lib.rs).
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+
+[lints]
+workspace = true

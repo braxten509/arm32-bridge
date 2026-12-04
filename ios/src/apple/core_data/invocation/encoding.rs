@@ -248,7 +248,7 @@ fn aggregate(members: Vec<Type>, is_union: bool) -> Type {
         if is_union {
             size = size.max(member.size);
         } else {
-            size = (size + member.align - 1) / member.align * member.align + member.size;
+            size = size.div_ceil(member.align) * member.align + member.size;
         }
         match member.floats {
             Some((count, each)) if float_size.is_none() || float_size == Some(each) => {
@@ -262,7 +262,7 @@ fn aggregate(members: Vec<Type>, is_union: bool) -> Type {
             _ => all_float = false,
         }
     }
-    let size = (size + align - 1) / align * align;
+    let size = size.div_ceil(align) * align;
     let floats = match float_size {
         Some(each) if all_float && (1..=MAX_HFA_FLOATS).contains(&float_count) && float_count * each == size => {
             Some((float_count, each))

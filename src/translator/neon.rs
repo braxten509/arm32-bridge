@@ -48,7 +48,7 @@ impl Translator {
 
     /// A host register holding guest d(index) in its low half, or guest q(index/2).
     pub(super) fn vector_read(&mut self, wide: bool, index: u32, scratch: Reg) -> Reg {
-        if wide || index % 2 == 0 {
+        if wide || index.is_multiple_of(2) {
             index / 2
         } else {
             self.emitter.dup_element(true, scratch, index / 2, 1);

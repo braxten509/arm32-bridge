@@ -285,7 +285,7 @@ fn arm_uses_pc(instruction: u32) -> bool {
 
 fn wrap_thumb(entry: u32, size: u32, stand_in: u32) -> Result<u32, String> {
     // The jump's word must sit on a 4-byte boundary: a nop first when the entry doesn't.
-    let patch: Vec<u16> = if entry % 4 == 0 {
+    let patch: Vec<u16> = if entry.is_multiple_of(4) {
         vec![THUMB_JUMP[0], THUMB_JUMP[1], stand_in as u16, (stand_in >> 16) as u16]
     } else {
         vec![
@@ -323,7 +323,7 @@ fn wrap_thumb(entry: u32, size: u32, stand_in: u32) -> Result<u32, String> {
     }
     let back = entry + moved_bytes;
     let mut code = moved;
-    if (trampoline + code.len() as u32 * 2) % 4 != 0 {
+    if !(trampoline + code.len() as u32 * 2).is_multiple_of(4) {
         code.push(THUMB_NOP);
     }
     code.extend([

@@ -316,7 +316,7 @@ pub fn upscale(pixels: &[u8], width: u32, height: u32, channels: u32) -> Vec<u8>
     // A new pixel's nearer old pixel, and the one it leans 1/4 toward.
     let near = |new: usize, size: usize| {
         let old = new / 2;
-        let other = if new % 2 == 0 {
+        let other = if new.is_multiple_of(2) {
             old.saturating_sub(1)
         } else {
             (old + 1).min(size - 1)

@@ -83,7 +83,7 @@ pub fn call(function: usize, types: &[Type], values: &[Vec<u8>], result_type: &T
     let (mut next_integer, mut next_float) = (0usize, 0usize);
     let mut big_copies: Vec<Vec<u8>> = Vec::new();
     let on_stack = |stack: &mut Vec<u8>, bytes: &[u8], align: usize| {
-        let aligned = (stack.len() + align - 1) / align * align;
+        let aligned = stack.len().div_ceil(align) * align;
         stack.resize(aligned, 0);
         stack.extend_from_slice(bytes);
     };
@@ -137,7 +137,7 @@ pub fn call(function: usize, types: &[Type], values: &[Vec<u8>], result_type: &T
         }
         let signed = value_type.scalar.map(|(_, is_signed)| is_signed).unwrap_or(false);
         if next_integer < INTEGER_REGISTER_COUNT {
-            frame.integers[next_integer] = widen(&value[..value_type.size.max(1).min(WORD_BYTES)], signed);
+            frame.integers[next_integer] = widen(&value[..value_type.size.clamp(1, WORD_BYTES)], signed);
             next_integer += 1;
         } else {
             on_stack(

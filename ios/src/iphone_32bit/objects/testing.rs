@@ -74,7 +74,8 @@ impl Fake {
     /// The runtime function a `function_address` answer stands for.
     pub fn function_at(&self, address: u32) -> Option<String> {
         let index = address.checked_sub(FUNCTIONS)? / FUNCTION_STRIDE;
-        (address % FUNCTION_STRIDE == 0)
+        address
+            .is_multiple_of(FUNCTION_STRIDE)
             .then(|| self.functions.lock().unwrap().get(index as usize).cloned())
             .flatten()
     }

@@ -60,15 +60,11 @@ pub fn shown_frame_layer() -> Option<Id> {
 
 /// Swaps a deferred main-thread frame once its hold window expires, returning the next due time.
 pub fn show_waiting_frame() -> Option<f64> {
-    if WAITING
+    WAITING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
-        .and_then(|slots| slots.due_at())
-        .is_none()
-    {
-        return None;
-    }
+        .and_then(|slots| slots.due_at())?;
     let window = WINDOW_SURFACE.load(Ordering::SeqCst);
     if window == 0 || unsafe { eglGetCurrentSurface(EGL_DRAW) } != window {
         // No window, or it moved to another context: the next frame takes its place.
@@ -240,7 +236,7 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
             .filter(|&count| count > 0)
             .unwrap_or(DEFAULT_MARK_EVERY)
     });
-    if frame <= INITIAL_LOGGED_FRAMES || frame % mark_every == 0 {
+    if frame <= INITIAL_LOGGED_FRAMES || frame.is_multiple_of(mark_every) {
         crate::log!(
             "graphics: frame {frame} shown ({width}x{height}) at {:.1} s, {slow_frames} slow so far",
             report::seconds_since_start()

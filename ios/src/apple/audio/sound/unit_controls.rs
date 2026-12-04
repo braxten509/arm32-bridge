@@ -44,7 +44,7 @@ pub(super) extern "C" fn unit_render(
         return PARAMETER_ERROR;
     }
     static TOLD: AtomicBool = AtomicBool::new(false);
-    if !(kind == Kind::Output && bus == 1) && !TOLD.swap(true, Ordering::Relaxed) {
+    if (kind != Kind::Output || bus != 1) && !TOLD.swap(true, Ordering::Relaxed) {
         crate::log!("AudioUnitRender: rendering a unit's output on demand isn't supported; it gives silence");
     }
     unsafe {
@@ -312,12 +312,10 @@ fn readable(flags: u32, bits: u32) -> bool {
     if flags & FLAG_BIG_ENDIAN != 0 {
         return false;
     }
-    match (flags & FLAG_FLOAT != 0, flags & FLAG_SIGNED != 0, bits) {
-        (true, _, 32 | 64) => true,
-        (false, true, 16 | 32) => true,
-        (false, false, 8) => true,
-        _ => false,
-    }
+    matches!(
+        (flags & FLAG_FLOAT != 0, flags & FLAG_SIGNED != 0, bits),
+        (true, _, 32 | 64) | (false, true, 16 | 32) | (false, false, 8)
+    )
 }
 
 fn decibels_to_linear(value: f32) -> f32 {

@@ -161,6 +161,15 @@ pub(crate) extern "C" fn dispatch_group_async(handle: usize, queue: usize, block
     mach::send_copied(queue, copy as usize);
 }
 
+pub fn register(registry: &mut Registry) {
+    registry.function("dispatch_group_create", dispatch_group_create as usize);
+    registry.function("dispatch_group_enter", dispatch_group_enter as usize);
+    registry.function("dispatch_group_leave", dispatch_group_leave as usize);
+    registry.function("dispatch_group_wait", dispatch_group_wait as usize);
+    registry.function("dispatch_group_notify", dispatch_group_notify as usize);
+    registry.function("dispatch_group_async", dispatch_group_async as usize);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,13 +198,4 @@ mod tests {
         assert_eq!(dispatch_group_wait(group, mach::now_nanos() + 1_000_000), 49);
         dispatch_group_leave(group);
     }
-}
-
-pub fn register(registry: &mut Registry) {
-    registry.function("dispatch_group_create", dispatch_group_create as usize);
-    registry.function("dispatch_group_enter", dispatch_group_enter as usize);
-    registry.function("dispatch_group_leave", dispatch_group_leave as usize);
-    registry.function("dispatch_group_wait", dispatch_group_wait as usize);
-    registry.function("dispatch_group_notify", dispatch_group_notify as usize);
-    registry.function("dispatch_group_async", dispatch_group_async as usize);
 }

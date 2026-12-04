@@ -53,9 +53,7 @@ pub fn internal_call(name: &str, function: usize) -> usize {
         crate::log(&format!("Unity: found {GETTER_NAME}"));
     } else if name.starts_with(SETTER_NAME) && crate::pacing::setting().fps.is_some() {
         GAME_SETTER.store(function, Ordering::SeqCst);
-        crate::log(&format!(
-            "Unity: the game sets targetFrameRate itself; raising what it asks for"
-        ));
+        crate::log("Unity: the game sets targetFrameRate itself; raising what it asks for");
         return game_set as *const () as usize;
     }
     function

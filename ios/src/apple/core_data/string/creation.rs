@@ -125,7 +125,10 @@ extern "C" fn length(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn character_at(this: Id, _: Sel, index: usize) -> u16 {
-    unsafe { (&(*text(this)).units).get(index).copied().unwrap_or(0) }
+    unsafe {
+        let text_ref = &*text(this);
+        text_ref.units.get(index).copied().unwrap_or(0)
+    }
 }
 
 extern "C" fn get_characters_range(this: Id, _: Sel, buffer: *mut u16, range: Range) {

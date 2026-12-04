@@ -8,6 +8,7 @@
 //! views (`web`).
 
 pub mod core_video;
+#[allow(clippy::module_inception)]
 pub mod media;
 pub mod photos;
 pub mod video_assets;

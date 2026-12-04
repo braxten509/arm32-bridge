@@ -169,8 +169,7 @@ pub fn registrations(file_name: &str, text: &str) -> Vec<Registration> {
     let classes_at = |variable: &str, position: usize| -> Vec<Option<String>> {
         match bindings
             .iter()
-            .filter(|(binding_offset, binding_variable, _)| *binding_offset < position && binding_variable == variable)
-            .last()
+            .rfind(|(binding_offset, binding_variable, _)| *binding_offset < position && binding_variable == variable)
         {
             Some((_, _, names)) => names.iter().cloned().map(Some).collect(),
             None => vec![None],

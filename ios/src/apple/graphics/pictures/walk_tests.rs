@@ -478,7 +478,7 @@ fn turned_clipping_layers_cut_to_their_corners_on_phone() {
     let (sine, cosine) = 60f64.to_radians().sin_cos();
     let mut turn = IDENTITY_3D;
     (turn.0[0], turn.0[2], turn.0[8], turn.0[10]) = (cosine, -sine, sine, cosine);
-    (turn.0[3], turn.0[11]) = (-sine * -1.0 / 200.0, cosine * -1.0 / 200.0);
+    (turn.0[3], turn.0[11]) = (-sine * -1.0 / 200.0, -cosine / 200.0);
     let wide = Arc::new(view(rect(-30.0, 0.0, 160.0, 100.0), Some("a.png"), Vec::new()));
     let card = Node {
         clips: true,

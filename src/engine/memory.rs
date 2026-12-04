@@ -122,7 +122,7 @@ impl MemoryLayout {
             }
             previous_end = u64::from(end);
         }
-        if self.stub_size == 0 || self.stub_size % PAGE != 0 {
+        if self.stub_size == 0 || !self.stub_size.is_multiple_of(PAGE) {
             return Err(format!("stub area size {:#x} is not whole pages", self.stub_size));
         }
         let stub_end = u64::from(self.stub_base) + u64::from(self.stub_size);
@@ -400,7 +400,10 @@ impl GuestMem {
     /// The guest word at `guest` (4-byte aligned) as an atomic, for words several
     /// threads change at once (mutexes, semaphores, futexes).
     pub fn atomic_u32(&self, guest: u32) -> &'static std::sync::atomic::AtomicU32 {
-        assert!(guest % 4 == 0, "unaligned guest synchronization word at {guest:#x}");
+        assert!(
+            guest.is_multiple_of(4),
+            "unaligned guest synchronization word at {guest:#x}"
+        );
         unsafe { &*(self.host(guest) as *const std::sync::atomic::AtomicU32) }
     }
 
@@ -557,7 +560,7 @@ impl GuestHeap {
         if host < self.mem.host(HEAP_BASE) as usize + 2 * word || host >= top {
             return Some("not from the heap");
         }
-        if host % (2 * word) != 0 {
+        if !host.is_multiple_of(2 * word) {
             return Some("not the start of a block");
         }
         let head = unsafe { *((host - word) as *const usize) };

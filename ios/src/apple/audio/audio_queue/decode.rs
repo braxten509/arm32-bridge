@@ -172,11 +172,10 @@ pub fn pcm_supported(format: &Asbd) -> bool {
     format.format == LPCM
         && format.channels > 0
         && format.flags & audio_file::FLAG_NON_INTERLEAVED == 0
-        && match (format.flags & FLAG_FLOAT != 0, format.bits) {
-            (true, 32 | 64) => true,
-            (false, 8 | 16 | 24 | 32) => true,
-            _ => false,
-        }
+        && matches!(
+            (format.flags & FLAG_FLOAT != 0, format.bits),
+            (true, 32 | 64) | (false, 8 | 16 | 24 | 32)
+        )
 }
 
 /// Appends PCM bytes as floats in `-1.0..=1.0`, interleaved.

@@ -166,10 +166,10 @@ pub fn deliver_for(identity: &Arc<Identity>, target: &Runner) {
         .helper_runner
         .lock()
         .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::clone(&uc.get_data().runner));
-    let resume_before = std::mem::replace(
-        &mut uc.get_data_mut().resume_at,
-        Some(target.parked[15].load(Ordering::Relaxed)),
-    );
+    let resume_before = uc
+        .get_data_mut()
+        .resume_at
+        .replace(target.parked[15].load(Ordering::Relaxed));
     enter_guest(uc);
     crate::android::system_calls::signals::deliver_pending_on(uc);
     leave_guest(uc);
@@ -259,7 +259,7 @@ pub fn safe_point(uc: &mut Uc, resume: u32) {
         // Stopped like an interrupt: clear any outstanding LDREX so STREX retries.
         clear_exclusive(uc);
     }
-    let resume_before = std::mem::replace(&mut uc.get_data_mut().resume_at, Some(resume));
+    let resume_before = uc.get_data_mut().resume_at.replace(resume);
     crate::android::system_calls::signals::deliver_pending_on(uc);
     uc.get_data_mut().resume_at = resume_before;
 }
@@ -305,8 +305,8 @@ pub(super) fn park(uc: &Uc, registers: &[u32; 16], resume: u32) {
         return;
     }
     let runner = &uc.get_data().runner;
-    for register in 0..15 {
-        runner.parked[register].store(registers[register], Ordering::Relaxed);
+    for (parked, &value) in runner.parked[..15].iter().zip(&registers[..15]) {
+        parked.store(value, Ordering::Relaxed);
     }
     runner.parked[15].store(resume, Ordering::Relaxed);
     runner.parked_valid.store(true, Ordering::Relaxed);

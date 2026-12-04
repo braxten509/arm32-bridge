@@ -252,8 +252,8 @@ unsafe fn make_present_program() -> (u32, i32, i32) {
         }
         opengl::glDeleteShader(vertex_shader);
         opengl::glDeleteShader(fragment_shader);
-        let turn = opengl::glGetUniformLocation(program, b"u_turn\0".as_ptr() as *const libc::c_char);
-        let texture = opengl::glGetUniformLocation(program, b"u_texture\0".as_ptr() as *const libc::c_char);
+        let turn = opengl::glGetUniformLocation(program, c"u_turn".as_ptr());
+        let texture = opengl::glGetUniformLocation(program, c"u_texture".as_ptr());
         (program, turn, texture)
     }
 }

@@ -165,6 +165,8 @@ command without `{files}` runs once for the whole project; add one only once the
 
 ```style
 **/*.rs | rustfmt --check --edition 2021 {files}
+**/*.rs | cargo clippy --quiet -p arm32-bridge -p apk-convert -p gamebridge-pacer -p guest32-image --tests -- -D warnings
+**/*.rs | LDFLAGS="-L$PWD/android-link-stubs" cargo clippy --quiet --target aarch64-linux-android --workspace --tests -- -D warnings
 **/*.py | ruff check --quiet {files}
 **/*.py | ruff format --check --quiet {files}
 **/*.kt | ktlint {files}

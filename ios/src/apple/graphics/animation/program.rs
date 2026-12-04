@@ -37,6 +37,8 @@ pub struct Program {
 }
 
 /// Whether a [`Program`] animates one property or nests child animations in a group.
+// `Property` is the common variant; boxing it would add an extra heap allocation to every animation.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProgramKind {
     Property(Property),

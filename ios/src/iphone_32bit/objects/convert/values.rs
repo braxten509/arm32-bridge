@@ -90,7 +90,7 @@ impl HostTy {
         fields.iter().for_each(|(_, field)| flatten(field, &mut leaves));
         let first = leaves.first()?.clone();
         let uniform = matches!(first, HostTy::F32 | HostTy::F64) && leaves.iter().all(|leaf| *leaf == first);
-        (uniform && (1..=MAX_HFA_MEMBERS).contains(&leaves.len())).then(|| (first, leaves.len() as u32))
+        (uniform && (1..=MAX_HFA_MEMBERS).contains(&leaves.len())).then_some((first, leaves.len() as u32))
     }
 }
 

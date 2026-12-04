@@ -148,7 +148,7 @@ pub fn share_gil(uc: &mut Uc, resume: u32) {
         return;
     }
     if hand_over_gil() {
-        let resume_before = std::mem::replace(&mut uc.get_data_mut().resume_at, Some(resume));
+        let resume_before = uc.get_data_mut().resume_at.replace(resume);
         crate::android::system_calls::signals::deliver_pending_on(uc);
         uc.get_data_mut().resume_at = resume_before;
     }

@@ -10,3 +10,6 @@ name = "guest32_image"
 path = "src/lib.rs"
 
 [dependencies]
+
+[lints]
+workspace = true

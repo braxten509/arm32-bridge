@@ -308,7 +308,7 @@ pub fn dealloc_pending() {
             continue;
         }
         let total = LOGGED.fetch_add(1, Ordering::Relaxed) + 1;
-        if total <= INITIAL_DEALLOC_LOG_LIMIT || total % DEALLOC_LOG_INTERVAL == 0 {
+        if total <= INITIAL_DEALLOC_LOG_LIMIT || total.is_multiple_of(DEALLOC_LOG_INTERVAL) {
             crate::log!(
                 "dealloc {} {object:#x} (#{total}): named by {} notification registrations, {} KVO registrations, {} timers",
                 crate::apple::core_data::string::describe_class_of(object),

@@ -304,9 +304,18 @@ fn set_float(source: &mut Source, parameter: i32, value: f32) -> Result<(), i32>
         AL_REFERENCE_DISTANCE => check(value >= 0.0).map(|_| source.reference_distance = value),
         AL_ROLLOFF_FACTOR => check(value >= 0.0).map(|_| source.rolloff = value),
         AL_MAX_DISTANCE => check(value >= 0.0).map(|_| source.max_distance = value),
-        AL_CONE_INNER_ANGLE => Ok(source.cone[0] = value),
-        AL_CONE_OUTER_ANGLE => Ok(source.cone[1] = value),
-        AL_CONE_OUTER_GAIN => Ok(source.cone[2] = value),
+        AL_CONE_INNER_ANGLE => {
+            let _: () = source.cone[0] = value;
+            Ok(())
+        }
+        AL_CONE_OUTER_ANGLE => {
+            let _: () = source.cone[1] = value;
+            Ok(())
+        }
+        AL_CONE_OUTER_GAIN => {
+            let _: () = source.cone[2] = value;
+            Ok(())
+        }
         AL_SEC_OFFSET | AL_SAMPLE_OFFSET | AL_BYTE_OFFSET => Err(AL_INVALID_OPERATION),
         _ => Err(AL_INVALID_ENUM),
     }
@@ -340,17 +349,32 @@ fn seek(source: &mut Source, buffers: &HashMap<u32, Arc<Samples>>, parameter: i3
 
 fn set_vector(source: &mut Source, parameter: i32, value: [f32; 3]) -> Result<(), i32> {
     match parameter {
-        AL_POSITION => Ok(source.position = value),
-        AL_VELOCITY => Ok(source.velocity = value),
-        AL_DIRECTION => Ok(source.direction = value),
+        AL_POSITION => {
+            let _: () = source.position = value;
+            Ok(())
+        }
+        AL_VELOCITY => {
+            let _: () = source.velocity = value;
+            Ok(())
+        }
+        AL_DIRECTION => {
+            let _: () = source.direction = value;
+            Ok(())
+        }
         _ => Err(AL_INVALID_ENUM),
     }
 }
 
 fn set_int(source: &mut Source, buffers: &HashMap<u32, Arc<Samples>>, parameter: i32, value: i32) -> Result<(), i32> {
     match parameter {
-        AL_LOOPING => Ok(source.looping = value != 0),
-        AL_SOURCE_RELATIVE => Ok(source.relative = value != 0),
+        AL_LOOPING => {
+            let _: () = source.looping = value != 0;
+            Ok(())
+        }
+        AL_SOURCE_RELATIVE => {
+            let _: () = source.relative = value != 0;
+            Ok(())
+        }
         AL_BUFFER => {
             if source.state == AL_PLAYING || source.state == AL_PAUSED {
                 return Err(AL_INVALID_OPERATION);

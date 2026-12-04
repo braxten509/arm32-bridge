@@ -220,7 +220,7 @@ mod tests {
         let destroy: Destroy = function("_ZNSsD1Ev");
         let allocator = 0u8;
         let (mut first, mut second, mut empty) = (0usize, 0usize, 0usize);
-        construct(&mut first, b"sword\0".as_ptr(), &allocator);
+        construct(&mut first, c"sword".as_ptr().cast(), &allocator);
         let header = |chars: usize| unsafe { *((chars - 24) as *const [u64; 3]) };
         assert_eq!(unsafe { std::slice::from_raw_parts(first as *const u8, 6) }, b"sword\0");
         assert_eq!(header(first)[0], 5);
@@ -238,7 +238,7 @@ mod tests {
             b"sword & shield\0"
         );
         assert_eq!(header(first)[0], 5);
-        construct(&mut empty, b"\0".as_ptr(), &allocator);
+        construct(&mut empty, c"".as_ptr().cast(), &allocator);
         assert_eq!(empty, address("_ZNSs4_Rep20_S_empty_rep_storageE").unwrap() + 24);
         destroy(&mut first);
         destroy(&mut second);

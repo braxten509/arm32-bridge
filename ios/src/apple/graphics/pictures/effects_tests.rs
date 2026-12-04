@@ -297,7 +297,7 @@ fn layers_turned_in_3d_keep_their_perspective_inside_groups() {
     let mut turn = IDENTITY_3D;
     (turn.0[0], turn.0[2], turn.0[8], turn.0[10]) = (cosine, -sine, sine, cosine);
     // Then m34 = -1/200 (CATransform3DRotate's turn, then the perspective).
-    (turn.0[3], turn.0[11]) = (-sine * -1.0 / 200.0, cosine * -1.0 / 200.0);
+    (turn.0[3], turn.0[11]) = (-sine * -1.0 / 200.0, -cosine / 200.0);
     send_struct(card, "setTransform:", turn);
     runtime::send(group, "addSublayer:", &[card]);
     runtime::send(runtime::send(window, "layer", &[]), "addSublayer:", &[group]);

@@ -236,7 +236,7 @@ fn build_dex(class: &str, interfaces: &[&str], remote: bool) -> Vec<u8> {
     };
 
     // class_data: no fields, one direct method (er) with code.
-    while dex_bytes.len() % 4 != 0 {
+    while !dex_bytes.len().is_multiple_of(4) {
         dex_bytes.push(0);
     }
     let class_data_off = dex_bytes.len();
@@ -250,7 +250,7 @@ fn build_dex(class: &str, interfaces: &[&str], remote: bool) -> Vec<u8> {
     dex_bytes.push(0); // code offset, two bytes (this dex stays under 16 KiB)
 
     // code_item for er().
-    while dex_bytes.len() % 4 != 0 {
+    while !dex_bytes.len().is_multiple_of(4) {
         dex_bytes.push(0);
     }
     let code_off = dex_bytes.len() as u32;

@@ -186,7 +186,7 @@ pub(super) fn alert_update_first_other(this: Id) {
         "alertViewShouldEnableFirstOtherButton:",
         &[this],
     )
-    .map_or(true, |answer| answer & 0xFF != 0);
+    .is_none_or(|answer| answer & 0xFF != 0);
     runtime::send(button, "setEnabled:", &[enable as usize]);
 }
 

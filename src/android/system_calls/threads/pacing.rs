@@ -167,7 +167,7 @@ fn note_frame_split(pacing: &mut Pacing, last: Instant, now: Instant) {
         pacing.split.pop_front();
     }
     pacing.split.push_back(split);
-    if FRAMES.fetch_add(1, Ordering::Relaxed) % 120 == 0 {
+    if FRAMES.fetch_add(1, Ordering::Relaxed).is_multiple_of(120) {
         let frames: Vec<_> = pacing
             .split
             .iter()

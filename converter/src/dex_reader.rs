@@ -136,7 +136,7 @@ pub fn instruction_length(units: &[u16]) -> usize {
         0x0300 => {
             let width = units[1] as usize;
             let count = units[2] as usize | (units[3] as usize) << 16;
-            return 4 + (count * width + 1) / 2;
+            return 4 + (count * width).div_ceil(2);
         }
         _ => {}
     }

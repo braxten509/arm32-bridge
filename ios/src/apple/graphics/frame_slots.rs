@@ -101,6 +101,12 @@ pub struct FrameSources {
     last: Vec<((usize, u32), f64)>,
 }
 
+impl Default for FrameSources {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FrameSources {
     pub const fn new() -> FrameSources {
         FrameSources {

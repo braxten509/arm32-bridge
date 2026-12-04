@@ -90,9 +90,11 @@ pub struct Native {
 impl Native {
     /// `flag`: what linked exits check before jumping on (`runtime::attention_flag_address`).
     pub fn new(tls: u32, flag: u64) -> Native {
-        let mut state = CpuState::default();
-        state.tls = tls;
-        state.preempt_flag = flag;
+        let mut state = CpuState {
+            tls,
+            preempt_flag: flag,
+            ..CpuState::default()
+        };
         state.clear_exclusive();
         Native {
             state,
@@ -328,8 +330,8 @@ pub(super) fn write_unicorn(uc: &mut Uc, state: &CpuState) {
         | (state.nzcv as u32 & 0xF000_0000)
         | (state.cpsr_other & CPSR_SAT_GE);
     let mut values = [0u64; TRANSFER_COUNT];
-    for i in 0..15 {
-        values[i] = state.r[i] as u64;
+    for (slot, &value) in values[..15].iter_mut().zip(&state.r[..15]) {
+        *slot = value as u64;
     }
     values[15] = cpsr as u64;
     for i in 0..32 {
@@ -372,8 +374,8 @@ pub(super) fn read_unicorn(uc: &mut Uc, state: &mut CpuState) -> u32 {
         )
     };
     assert_eq!(error, 0, "Unicorn register read");
-    for i in 0..15 {
-        state.r[i] = values[i] as u32;
+    for (register, &value) in state.r[..15].iter_mut().zip(&values[..15]) {
+        *register = value as u32;
     }
     let cpsr = values[15] as u32;
     state.nzcv = (cpsr & 0xF000_0000) as u64;

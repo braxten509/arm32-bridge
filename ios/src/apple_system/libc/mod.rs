@@ -96,6 +96,12 @@ pub mod parking {
         wake: Condvar,
     }
 
+    impl Default for Reentrant {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     impl Reentrant {
         pub const fn new() -> Self {
             Reentrant {

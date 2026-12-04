@@ -359,7 +359,7 @@ fn key_value_coding_of_an_ivar_notifies_and_asks_the_class_first() {
     setup_once();
     let make_string = string::make;
     // The fields hook is process-wide: delegate unknown objects and restore on drop.
-    let earlier = std::mem::replace(&mut *EXTRA_FIELDS.write().unwrap(), Some(ivar_fields));
+    let earlier = (*EXTRA_FIELDS.write().unwrap()).replace(ivar_fields);
     *EARLIER_FIELDS.lock().unwrap() = earlier;
     struct Restore(Option<FieldsHook>);
     impl Drop for Restore {

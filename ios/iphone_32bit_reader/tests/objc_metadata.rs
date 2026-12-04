@@ -34,7 +34,7 @@ impl FakeMemory {
     }
 
     fn words(&mut self, values: &[u32]) -> u32 {
-        while self.bytes.len() % 4 != 0 {
+        while !self.bytes.len().is_multiple_of(4) {
             self.bytes.push(0);
         }
         let at = self.here();

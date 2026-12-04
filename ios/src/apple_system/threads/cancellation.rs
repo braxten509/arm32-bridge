@@ -115,7 +115,7 @@ pub fn cancel_point() {
     if ANY_PENDING.load(Ordering::SeqCst) == 0 {
         return;
     }
-    if !current_slot().map_or(true, |slot| slot.enabled.load(Ordering::SeqCst)) {
+    if !current_slot().is_none_or(|slot| slot.enabled.load(Ordering::SeqCst)) {
         return;
     }
     let current = unsafe { libc::pthread_self() } as usize;

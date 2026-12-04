@@ -126,7 +126,7 @@ pub fn cal_date(kind: Kind, wall: f64) -> CalDate {
         }
         Kind::Buddhist => (0, gregorian_year + BUDDHIST_YEAR_OFFSET, gregorian_month, gregorian_day),
         Kind::RepublicOfChina => {
-            if gregorian_year >= ROC_BASE_YEAR + 1 {
+            if gregorian_year > ROC_BASE_YEAR {
                 (1, gregorian_year - ROC_BASE_YEAR, gregorian_month, gregorian_day)
             } else {
                 (0, ROC_BASE_YEAR + 1 - gregorian_year, gregorian_month, gregorian_day)

@@ -31,6 +31,8 @@ pub(super) enum Source {
     Bytes(Arc<Vec<u8>>),
 }
 
+// `Opened` is held once per active music player on the heap; keeping `Parsed` inline avoids double indirection.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Opened {
     /// Containers Symphonia decodes directly (MP3, WAV, MP4/M4A, ADTS).
     Read {

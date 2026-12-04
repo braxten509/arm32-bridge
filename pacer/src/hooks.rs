@@ -648,8 +648,8 @@ mod tests {
 
     #[test]
     fn every_call_has_stand_in() {
-        for index in 0..SYMBOLS.len() {
-            assert_ne!(ours(index), 0, "{}", SYMBOLS[index]);
+        for (index, symbol) in SYMBOLS.iter().enumerate() {
+            assert_ne!(ours(index), 0, "{symbol}");
         }
     }
 }

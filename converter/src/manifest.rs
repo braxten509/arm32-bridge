@@ -328,7 +328,7 @@ fn append_strings(data: &[u8], pool: &StringPool, added: &[String]) -> Vec<u8> {
     out.extend_from_slice(style_offsets);
     out.extend(string_data);
     out.extend_from_slice(style_data);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     let size = out.len() as u32;

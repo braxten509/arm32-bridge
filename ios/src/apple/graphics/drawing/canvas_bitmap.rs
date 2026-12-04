@@ -61,7 +61,7 @@ impl Canvas {
         static LOGGED: AtomicUsize = AtomicUsize::new(0);
         let count = LOGGED.fetch_add(1, Ordering::Relaxed) + 1;
         if count > 60 {
-            if count % 100 == 0 {
+            if count.is_multiple_of(100) {
                 crate::log!("slow draws so far: {count}");
             }
             return;

@@ -297,14 +297,14 @@ fn pinned_text_file_outlives_the_cache_until_let_go() {
     let exists = |path: &str| Path::new(path).exists();
     assert!(!exists(&held_file), "unpinned, it went under pressure");
     let pinned = files.files(&[&held], 2.0, 1, make).remove(0).unwrap();
-    pin_files(&[pinned.clone()]);
-    pin_files(&[pinned.clone()]);
+    pin_files(std::slice::from_ref(&pinned));
+    pin_files(std::slice::from_ref(&pinned));
     files.files(&[&next], 2.0, 1, make);
     assert!(exists(&pinned), "pinned: kept while the cache lets it go");
     assert!(!exists(&plain_file), "the plain one went");
-    unpin_files(&[pinned.clone()]);
+    unpin_files(std::slice::from_ref(&pinned));
     assert!(exists(&pinned), "one scene still holds it");
-    unpin_files(&[pinned.clone()]);
+    unpin_files(std::slice::from_ref(&pinned));
     assert!(!exists(&pinned), "gone once the last holder let go");
     let _ = std::fs::remove_dir_all(&folder);
 }

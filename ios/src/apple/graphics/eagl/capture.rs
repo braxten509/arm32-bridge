@@ -192,7 +192,7 @@ pub(super) fn save_frame_if_asked(
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(DEFAULT_SAVE_EVERY)
         .max(1);
-    if frame != 1 && frame % every != 0 {
+    if frame != 1 && !frame.is_multiple_of(every) {
         return;
     }
     let mut pixels = read_pixels(width, height, es1);

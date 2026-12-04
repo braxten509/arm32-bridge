@@ -19,6 +19,8 @@ impl Args {
         Args { slots, index: 0 }
     }
 
+    /// Reads the next 8-byte C variadic argument slot (always yields a word, unlike `Iterator`).
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u64 {
         let value = unsafe { self.slots.add(self.index).read_unaligned() };
         self.index += 1;

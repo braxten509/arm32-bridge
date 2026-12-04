@@ -243,7 +243,7 @@ extern "C" fn attributes_set_detach_state(attributes: *mut libc::pthread_attr_t,
 
 /// Accepts whole 16 KiB Apple pages from 16 KiB up, raising to the host minimum when needed.
 extern "C" fn attributes_set_stack_size(attributes: *mut libc::pthread_attr_t, size: usize) -> i32 {
-    if size < APPLE_PAGE_SIZE || size % APPLE_PAGE_SIZE != 0 {
+    if size < APPLE_PAGE_SIZE || !size.is_multiple_of(APPLE_PAGE_SIZE) {
         return libc::EINVAL;
     }
     match unsafe { libc::pthread_attr_setstacksize(attributes, size) } {

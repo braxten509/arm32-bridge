@@ -37,7 +37,7 @@ pub struct Seen {
 /// the time passed reaches a step every `period`. Without its flag
 /// (`every_step`) advance takes one step and drops the time left over.
 pub fn steps_taken(before: f32, passed: f32, period: f32, every_step: bool) -> u32 {
-    if !(period > 0.0) || !(passed >= 0.0) {
+    if period <= 0.0 || period.is_nan() || passed < 0.0 || passed.is_nan() {
         return 0;
     }
     let total = before + passed;

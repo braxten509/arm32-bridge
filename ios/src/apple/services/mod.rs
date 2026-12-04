@@ -13,6 +13,7 @@ pub mod contacts;
 pub mod extras;
 pub mod game_center;
 pub mod paths;
+#[allow(clippy::module_inception)]
 pub mod services;
 pub mod small_classes;
 pub mod store_kit;

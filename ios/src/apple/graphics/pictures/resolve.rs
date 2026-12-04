@@ -97,7 +97,7 @@ pub(super) fn parts(shown: &Shown) -> Vec<(String, Rect, (f64, f64), Option<Rect
         } else {
             0.0
         };
-        if tile && copies >= 1.0 && copies <= MOST_TILES {
+        if tile && (1.0..=MOST_TILES).contains(&copies) {
             let area = (middle_start, middle_length);
             pieces.extend((0..copies as usize).map(|copy_index| {
                 (

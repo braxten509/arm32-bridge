@@ -95,6 +95,10 @@ impl Bytes {
         self.length
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
     /// Returns the buffer's base pointer (never null, even when empty).
     pub fn pointer(&mut self) -> *mut u8 {
         if self.pointer.is_null() {

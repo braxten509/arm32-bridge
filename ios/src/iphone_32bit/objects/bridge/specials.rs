@@ -157,10 +157,10 @@ pub(super) fn try_special_host_send<'a>(
         "signatureWithObjCTypes:" if meta => {
             let types = guest_cstr(guest, get(first + 2));
             let signature = invocation::make_signature_in(&types, invocation::Layout::Armv7);
-            return Ok(SpecialOutcome::Handled(GuestRet {
+            Ok(SpecialOutcome::Handled(GuestRet {
                 r0: state.guest_object(guest, signature)?,
                 r1: 0,
-            }));
+            }))
         }
         "methodSignatureForSelector:" | "instanceMethodSignatureForSelector:" => {
             let asked = state.selector_name(guest, get(first + 2));
@@ -184,41 +184,41 @@ pub(super) fn try_special_host_send<'a>(
                 Some(types) => invocation::make_signature_in(&types, invocation::Layout::Armv7),
                 None => 0,
             };
-            return Ok(SpecialOutcome::Handled(GuestRet {
+            Ok(SpecialOutcome::Handled(GuestRet {
                 r0: state.guest_object(guest, signature)?,
                 r1: 0,
-            }));
+            }))
         }
         "forwardInvocation:" if !meta => {
             drop(state);
-            return Ok(SpecialOutcome::Handled(forward::root_forward_invocation(
+            Ok(SpecialOutcome::Handled(forward::root_forward_invocation(
                 bridge,
                 guest,
                 receiver,
                 get(first + 2),
-            )?));
+            )?))
         }
         "sortUsingFunction:context:" | "sortedArrayUsingFunction:context:" if !meta => {
             drop(state);
             let in_place = name == "sortUsingFunction:context:";
-            return Ok(SpecialOutcome::Handled(sort_with_game_function(
+            Ok(SpecialOutcome::Handled(sort_with_game_function(
                 bridge,
                 guest,
                 receiver,
                 get(first + 2),
                 get(first + 3),
                 in_place,
-            )?));
+            )?))
         }
         "getObjects:andKeys:" if !meta => {
             drop(state);
-            return Ok(SpecialOutcome::Handled(dictionary_objects_and_keys(
+            Ok(SpecialOutcome::Handled(dictionary_objects_and_keys(
                 bridge,
                 guest,
                 receiver,
                 get(first + 2),
                 get(first + 3),
-            )?));
+            )?))
         }
         _ => Ok(SpecialOutcome::Continue(state)),
     }

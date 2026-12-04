@@ -596,7 +596,7 @@ pub fn handler(name: &str) -> Option<Handler> {
                 return Ret::U32(0);
             }
             Ret::U32(write_hostent(
-                &mem().null_terminated(name_pointer).to_bytes().to_vec(),
+                mem().null_terminated(name_pointer).to_bytes(),
                 &addresses,
             ))
         }),

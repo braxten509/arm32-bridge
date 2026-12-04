@@ -168,7 +168,7 @@ impl Scanner {
         let stop_units: Vec<u16> = stop.encode_utf16().collect();
         let start = self.skipped();
         let mut at = start;
-        while at < self.units.len() && !(!stop_units.is_empty() && self.matches_at(at, &stop_units)) {
+        while at < self.units.len() && (stop_units.is_empty() || !self.matches_at(at, &stop_units)) {
             at += 1;
         }
         if at == start {

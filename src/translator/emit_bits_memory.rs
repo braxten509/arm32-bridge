@@ -252,42 +252,42 @@ impl Asm {
     // ---- memory: host structures at [xn, #offset] ----
 
     pub fn ldr_w_off(&mut self, rt: Reg, rn: Reg, offset: u32) {
-        debug_assert!(offset % 4 == 0 && offset / 4 < 4096);
+        debug_assert!(offset.is_multiple_of(4) && offset / 4 < 4096);
         self.emit(0xB940_0000 | ((offset / 4) << 10) | (rn << 5) | rt);
     }
 
     pub fn store_w_off(&mut self, rt: Reg, rn: Reg, offset: u32) {
-        debug_assert!(offset % 4 == 0 && offset / 4 < 4096);
+        debug_assert!(offset.is_multiple_of(4) && offset / 4 < 4096);
         self.emit(0xB900_0000 | ((offset / 4) << 10) | (rn << 5) | rt);
     }
 
     pub fn ldr_x_off(&mut self, rt: Reg, rn: Reg, offset: u32) {
-        debug_assert!(offset % 8 == 0 && offset / 8 < 4096);
+        debug_assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
         self.emit(0xF940_0000 | ((offset / 8) << 10) | (rn << 5) | rt);
     }
 
     pub fn store_x_off(&mut self, rt: Reg, rn: Reg, offset: u32) {
-        debug_assert!(offset % 8 == 0 && offset / 8 < 4096);
+        debug_assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
         self.emit(0xF900_0000 | ((offset / 8) << 10) | (rn << 5) | rt);
     }
 
     pub fn ldp_w_off(&mut self, rt: Reg, rt2: Reg, rn: Reg, offset: u32) {
-        debug_assert!(offset % 4 == 0 && offset / 4 < 64);
+        debug_assert!(offset.is_multiple_of(4) && offset / 4 < 64);
         self.emit(0x2940_0000 | ((offset / 4) << 15) | (rt2 << 10) | (rn << 5) | rt);
     }
 
     pub fn stp_w_off(&mut self, rt: Reg, rt2: Reg, rn: Reg, offset: u32) {
-        debug_assert!(offset % 4 == 0 && offset / 4 < 64);
+        debug_assert!(offset.is_multiple_of(4) && offset / 4 < 64);
         self.emit(0x2900_0000 | ((offset / 4) << 15) | (rt2 << 10) | (rn << 5) | rt);
     }
 
     pub fn ldp_quad_off(&mut self, rt: Reg, rt2: Reg, rn: Reg, offset: u32) {
-        debug_assert!(offset % 16 == 0 && offset / 16 < 64);
+        debug_assert!(offset.is_multiple_of(16) && offset / 16 < 64);
         self.emit(0xAD40_0000 | ((offset / 16) << 15) | (rt2 << 10) | (rn << 5) | rt);
     }
 
     pub fn stp_quad_off(&mut self, rt: Reg, rt2: Reg, rn: Reg, offset: u32) {
-        debug_assert!(offset % 16 == 0 && offset / 16 < 64);
+        debug_assert!(offset.is_multiple_of(16) && offset / 16 < 64);
         self.emit(0xAD00_0000 | ((offset / 16) << 15) | (rt2 << 10) | (rn << 5) | rt);
     }
 

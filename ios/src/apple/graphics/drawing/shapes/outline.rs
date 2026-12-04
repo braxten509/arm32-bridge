@@ -322,7 +322,7 @@ pub(super) fn coverage(edges: &[((f64, f64), (f64, f64))], even_odd: bool, width
         .map(|edge| edge.0 .1.max(edge.1 .1))
         .fold(f64::NEG_INFINITY, f64::max)
         .min(height as f64);
-    if !(min_y < max_y) {
+    if min_y >= max_y || min_y.is_nan() || max_y.is_nan() {
         return mask;
     }
     let mut crossings: Vec<(f64, i32)> = Vec::new();

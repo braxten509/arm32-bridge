@@ -185,7 +185,7 @@ pub fn linux_native_syscall(uc: &mut Uc, resume: u32) {
     clear_exclusive(uc);
     let number = uc.reg(7);
     let arguments = [0, 1, 2, 3, 4, 5].map(|index| uc.reg(index));
-    let resume_before = std::mem::replace(&mut uc.get_data_mut().resume_at, Some(resume));
+    let resume_before = uc.get_data_mut().resume_at.replace(resume);
     park_registers(uc, resume);
     leave_guest(uc);
     let result = crate::android::system_calls::threads::linux_syscall(uc, number, arguments);
@@ -337,7 +337,7 @@ pub fn call_stub(uc: &mut Uc, index: u32) {
         ));
     }
     let started = ticks();
-    let resume_before = std::mem::replace(&mut uc.get_data_mut().resume_at, Some(resume));
+    let resume_before = uc.get_data_mut().resume_at.replace(resume);
     park(uc, &registers, resume);
     leave_guest(uc);
     let result = match handler {
@@ -448,7 +448,7 @@ pub(super) fn on_interrupt(uc: &mut Unicorn<'_, Thread>, interrupt: u32) {
         let arguments = registers.map(|register| uc.reg_read(register).unwrap() as u32);
         clear_exclusive(uc);
         let thumb = (uc.reg_read(RegisterARM::CPSR).unwrap() as u32 >> 5) & 1;
-        let resume_before = std::mem::replace(&mut uc.get_data_mut().resume_at, Some(pc | thumb));
+        let resume_before = uc.get_data_mut().resume_at.replace(pc | thumb);
         park_registers(uc, pc | thumb);
         leave_guest(uc);
         let result = crate::android::system_calls::threads::linux_syscall(uc, number, arguments);

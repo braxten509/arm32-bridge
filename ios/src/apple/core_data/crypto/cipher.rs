@@ -68,7 +68,7 @@ enum BlockCipher {
     Des(des::Des),
     TripleDes(des::TdesEde3),
     Cast(cast5::Cast5),
-    Blowfish(blowfish::Blowfish),
+    Blowfish(Box<blowfish::Blowfish>),
 }
 
 impl BlockCipher {
@@ -84,7 +84,7 @@ impl BlockCipher {
             (1, 8) => BlockCipher::Des(keyed(key)?),
             (2, 24) => BlockCipher::TripleDes(keyed(key)?),
             (3, 5..=16) => BlockCipher::Cast(keyed(key)?),
-            (6, 8..=56) => BlockCipher::Blowfish(keyed(key)?),
+            (6, 8..=56) => BlockCipher::Blowfish(Box::new(keyed(key)?)),
             (0..=3 | 6, _) => return Err(PARAM_ERROR),
             _ => return Err(UNIMPLEMENTED),
         })
@@ -227,7 +227,7 @@ impl Cryptor {
             let pad = size - data.len() % size;
             data.resize(data.len() + pad, pad as u8);
         }
-        if data.len() % size != 0 {
+        if !data.len().is_multiple_of(size) {
             return Err(ALIGNMENT_ERROR);
         }
         if self.decrypt && self.padded && data.len() != size {
@@ -313,7 +313,7 @@ pub fn crypt(
         let pad = size - data.len() % size;
         data.resize(data.len() + pad, pad as u8);
     }
-    if data.len() % size != 0 {
+    if !data.len().is_multiple_of(size) {
         return Err(ALIGNMENT_ERROR);
     }
     // CBC starts from the IV (zeros when omitted); ECB uses no chaining.

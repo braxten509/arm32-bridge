@@ -148,7 +148,7 @@ fn directories_list_with_darwins_dirent() {
             }
             let name = mem().string(entry + 21);
             assert_eq!(mem().read_u16(entry + 18) as usize, name.len(), "d_namlen");
-            assert!(mem().read_u16(entry + 16) as usize >= 21 + name.len() + 1, "d_reclen");
+            assert!(mem().read_u16(entry + 16) as usize > 21 + name.len(), "d_reclen");
             assert_ne!(mem().read_u64(entry), 0, "d_ino");
             names.push((name, mem().read_u8(entry + 20)));
         }

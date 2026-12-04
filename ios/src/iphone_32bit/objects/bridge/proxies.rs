@@ -102,7 +102,7 @@ impl Boundary for Session<'_> {
 /// Whether host pointer `value` is an object of the host runtime (checked
 /// as a plausible pointer before its class is read).
 pub fn is_host_object(value: usize) -> bool {
-    if value < MIN_HOST_POINTER || value >= MAX_HOST_POINTER || value % 8 != 0 {
+    if !(MIN_HOST_POINTER..MAX_HOST_POINTER).contains(&value) || !value.is_multiple_of(8) {
         return false;
     }
     // Data that only looks like a pointer (NDR_record, handles) may point at

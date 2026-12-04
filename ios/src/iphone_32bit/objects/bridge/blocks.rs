@@ -76,6 +76,8 @@ static KEEP_AT_END: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 thread_local! {
     /// This thread's wrappers made by the bridge, dropped when the bridge
     /// call that made them ends (see `end_wrapper_scope`).
+    // Each `HostBlock` is boxed so its raw host address stays pinned even if the `Vec` reallocates.
+    #[allow(clippy::vec_box)]
     static SCOPED_WRAPPERS: RefCell<Vec<Box<HostBlock>>> = const { RefCell::new(Vec::new()) };
 }
 

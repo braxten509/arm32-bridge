@@ -175,7 +175,7 @@ impl GlCommit {
         let layers = self
             .waiting
             .drain(..=index)
-            .last()
+            .next_back()
             .map(|(_, _, layers)| layers)
             .unwrap_or_default();
         self.put(layers)

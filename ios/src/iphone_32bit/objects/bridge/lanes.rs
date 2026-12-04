@@ -80,7 +80,10 @@ pub(crate) fn count_message(route: Route) {
     MESSAGE_COUNTS[route as usize].fetch_add(1, Ordering::Relaxed);
     static SEEN: AtomicU64 = AtomicU64::new(0);
     static LAST_LINE: AtomicU64 = AtomicU64::new(0);
-    if SEEN.fetch_add(1, Ordering::Relaxed) % STATS_SAMPLE_INTERVAL != 0 {
+    if !SEEN
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(STATS_SAMPLE_INTERVAL)
+    {
         return;
     }
     let now = report::seconds_since_start() as u64;

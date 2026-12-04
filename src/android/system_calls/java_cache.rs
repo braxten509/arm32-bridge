@@ -258,7 +258,7 @@ mod tests {
         assert!(eligible(true, &[], b'Z'));
         assert!(eligible(true, &[], b'D'));
         assert!(!eligible(false, &[], b'Z'));
-        assert!(!eligible(true, &[b'I'], b'Z'));
+        assert!(!eligible(true, b"I", b'Z'));
         assert!(!eligible(true, &[], b'V'));
         assert!(!eligible(true, &[], b'L'));
     }

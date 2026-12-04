@@ -18,13 +18,32 @@ unicorn-engine = { version = "2.1.5", default-features = false, features = ["arc
 guest32-image = { path = "ios/iphone_32bit_reader" }
 # The bridge's memory allocator (src/lib.rs); local-dynamic TLS because Android loads the bridge with dlopen.
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
-# AI-upscaled picture packs (src/texture_pack.rs): pure-Rust WebP, lossy with alpha.
+# AI-upscaled picture packs (src/game_tweaks/texture_pack/): pure-Rust WebP, lossy with alpha.
 image-webp = "0.2"
-# Offline game-server stand-ins (src/offline/storm8.rs); key order kept, Storm8's parser wants "type" first.
+# Offline game-server stand-ins (src/offline_servers/storm8.rs); key order kept, Storm8's parser wants "type" first.
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints]
+workspace = true
 
 [workspace]
 members = ["converter", "pacer", "ios", "ios/iphone_32bit_reader"]
+
+[workspace.lints.clippy]
+# JNI and Objective-C C-ABI entry points receive raw pointers by ABI contract.
+not_unsafe_ptr_arg_deref = "allow"
+# C/Objective-C/JNI function-pointer signatures naturally have long argument lists.
+type_complexity = "allow"
+# Internal C-bridge `pub unsafe fn` helpers document invariants in plain prose instead of `# Safety` sections.
+missing_safety_doc = "allow"
+# `dlsym` and function-table transmutes specify the target signature on the binding.
+missing_transmute_annotations = "allow"
+# Cross-target C FFI casts (such as `stat.st_ino as u64`) are needed on one ABI even when same-width on another.
+unnecessary_cast = "allow"
+# Low-level ARM emitters and C/ObjC callbacks mirror fixed hardware or ABI parameter counts.
+too_many_arguments = "allow"
+# False positive on Android targets without native ELF TLS: std expands even `const { ... }` thread_local! into lazy storage.
+missing_const_for_thread_local = "allow"
 
 [profile.release]
 debug = 1

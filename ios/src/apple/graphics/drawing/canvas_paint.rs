@@ -239,14 +239,14 @@ impl Canvas {
         // When each byte depends only on itself (premultiplied or no alpha), build a lookup table.
         let table = (source[3] != 1.0 && (layout.premultiplied || !layout.has_alpha())).then(|| {
             let mut table = [[0u8; 256]; 4];
-            for byte_value in 0..256 {
-                let mut sample = [byte_value as u8; 4];
+            for byte_value in 0u8..=255 {
+                let mut sample = [byte_value; 4];
                 #[cfg(test)]
                 FILL_BLENDS.with(|count_cell| count_cell.set(count_cell.get() + 1));
                 let blended = over(source, layout.read(&sample));
                 layout.write(&mut sample, blended);
                 for (place, byte) in sample.iter().enumerate() {
-                    table[place][byte_value] = *byte;
+                    table[place][byte_value as usize] = *byte;
                 }
             }
             table

@@ -217,7 +217,7 @@ pub fn reference(uc: &mut Uc, pc: u32, end: u32, stop_at: u32) -> Option<Referen
 
 /// Compares the translated block's result with Unicorn's.
 pub fn compare(uc: &mut Uc, pc: u32, end: u32, reference: &Reference) {
-    if (CHECKS.fetch_add(1, Ordering::Relaxed) + 1) % (1 << 18) == 0 {
+    if (CHECKS.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(1 << 18) {
         print_summary(); // a running app never reaches the end-of-run print
     }
     let state = &uc.get_data().native.as_ref().unwrap().state;

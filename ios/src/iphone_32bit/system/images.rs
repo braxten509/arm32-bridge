@@ -124,7 +124,7 @@ fn image_of(address: u32) -> Option<(u32, String)> {
 fn backtrace(uc: &Uc, buffer: u32, size: u32) -> u32 {
     let memory = mem();
     let readable = |at: u32| {
-        at % 4 == 0
+        at.is_multiple_of(4)
             && memory::layout()
                 .regions
                 .iter()

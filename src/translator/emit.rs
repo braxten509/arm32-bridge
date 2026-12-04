@@ -90,6 +90,10 @@ impl Asm {
         self.code.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.code.is_empty()
+    }
+
     pub fn emit(&mut self, word: u32) {
         self.code.push(word);
     }

@@ -53,7 +53,7 @@ pub(crate) extern "C" fn ios_select(
     timeout: *const u8,
 ) -> i32 {
     // Darwin's fd_set holds 1024 descriptors; a count outside that returns EINVAL before touching sets.
-    if count < 0 || count > APPLE_FD_SETSIZE {
+    if !(0..=APPLE_FD_SETSIZE).contains(&count) {
         set_errno(libc::EINVAL);
         return -1;
     }

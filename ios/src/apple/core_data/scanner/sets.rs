@@ -53,7 +53,7 @@ impl Builtin {
             Builtin::WhitespaceAndNewline => is_unicode_whitespace(character) || is_newline(character),
             Builtin::Newline => is_newline(character),
             Builtin::DecimalDigit => {
-                character.is_numeric() && character.to_digit(DECIMAL_RADIX).is_some()
+                character.is_numeric() && character.is_digit(DECIMAL_RADIX)
                     || (character.is_numeric()
                         && !character.is_ascii()
                         && !matches!(code, 0x00B2 | 0x00B3 | 0x00B9 | 0x00BC..=0x00BE))

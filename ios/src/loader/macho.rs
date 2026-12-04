@@ -473,7 +473,7 @@ fn fixed_name(data: &[u8], offset: usize) -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&raw[..end]).into_owned())
 }
 
-fn slice<'a>(data: &'a [u8], offset: u32, size: u32) -> Result<&'a [u8], Error> {
+fn slice(data: &[u8], offset: u32, size: u32) -> Result<&[u8], Error> {
     let start = offset as usize;
     let end = start
         .checked_add(size as usize)
