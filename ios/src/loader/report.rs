@@ -226,8 +226,8 @@ pub fn finish(code: i32) -> ! {
             crate::fw::runloop::timers_fired()
         );
     }
-    if crate::guest32::main_image().is_some() {
-        summary += &format!("translator fallbacks: {}\n", arm32_bridge::dynarec::fallback_count());
+    if crate::iphone_32bit::main_image().is_some() {
+        summary += &format!("translator fallbacks: {}\n", arm32_bridge::translator::fallback_count());
     }
     let frames = crate::fw::eagl::frames_shown();
     if frames > 0 {

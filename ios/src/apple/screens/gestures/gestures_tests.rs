@@ -550,7 +550,7 @@ fn run_new_pinch_from_scale_one() {
 fn every_gesture_method_has_32_bit_row() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
-    let table = crate::guest32::objc::selectors::FrameworkSelectors::builtin();
+    let table = crate::iphone_32bit::objects::selectors::FrameworkSelectors::builtin();
     let classes = [
         "UIGestureRecognizer",
         "UITapGestureRecognizer",

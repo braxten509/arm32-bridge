@@ -15,7 +15,7 @@ jni-sys = "0.3"
 libc = "0.2.190"
 unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_arm"] }
 # 32-bit iPhone programs (Mach-O reader and load planner; pure Rust).
-guest32-image = { path = "ios/guest32-image" }
+guest32-image = { path = "ios/iphone_32bit_reader" }
 # The bridge's memory allocator (src/lib.rs); local-dynamic TLS because Android loads the bridge with dlopen.
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 # AI-upscaled picture packs (src/texture_pack.rs): pure-Rust WebP, lossy with alpha.
@@ -24,7 +24,7 @@ image-webp = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [workspace]
-members = ["converter", "pacer", "ios", "ios/guest32-image"]
+members = ["converter", "pacer", "ios", "ios/iphone_32bit_reader"]
 
 [profile.release]
 debug = 1

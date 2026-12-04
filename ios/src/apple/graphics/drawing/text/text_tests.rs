@@ -17,7 +17,7 @@ use ttf_parser::GlyphId;
 use crate::apple::core_data::{string, workers};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::guest32::objc::selectors::FrameworkSelectors;
+use crate::iphone_32bit::objects::selectors::FrameworkSelectors;
 use crate::loader::run;
 
 use super::super::{

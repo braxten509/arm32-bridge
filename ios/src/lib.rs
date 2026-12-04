@@ -2,10 +2,10 @@
 //!
 //! Used by `ios/src/main.rs` (PC runner), the Android phone app (via `loader::android` JNI
 //! entries), and unit tests. Organizes the layer into `loader`, `apple_objects`, `apple_system`,
-//! `apple` (feature-grouped frameworks), and `guest32`.
+//! `apple` (feature-grouped frameworks), and `iphone_32bit`.
 //!
 //! Main parts, in order: crate lint allowance for function-pointer table casts, canonical
-//! feature modules, and temporary path aliases kept while `guest32/` finishes migrating.
+//! feature modules, and temporary path aliases kept until final cleanup.
 
 // Stand-ins are registered by address, so functions are turned into numbers on purpose.
 #![allow(unknown_lints, function_casts_as_integer)]
@@ -19,7 +19,7 @@ pub mod apple_objects;
 #[cfg(target_arch = "aarch64")]
 pub mod apple_system;
 #[cfg(target_arch = "aarch64")]
-pub mod guest32;
+pub mod iphone_32bit;
 
 // Temporary aliases kept while `guest32/` and remaining callers migrate off legacy paths.
 #[cfg(target_arch = "aarch64")]

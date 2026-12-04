@@ -61,12 +61,8 @@ pub(crate) use layout::{display_tree, draws_itself};
 pub use presentation::modal_transition_running;
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, window_turn};
-#[cfg(test)]
-pub(crate) use transitions::add_view_transition;
 pub(crate) use view::{send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};
-#[cfg(test)]
-pub(crate) use window::window_shown;
 pub use window::{key_window, windows};
 
 /// Registers all core UIKit classes, selectors, and exported constants in dependency order.

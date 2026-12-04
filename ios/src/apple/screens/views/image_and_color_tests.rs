@@ -21,7 +21,7 @@ use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::png;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::guest32::objc::selectors::FrameworkSelectors;
+use crate::iphone_32bit::objects::selectors::FrameworkSelectors;
 use crate::loader::run;
 
 /// Checks 32-bit selector table encodings for `UIImageView` animations and `CAShapeLayer` dash phase.

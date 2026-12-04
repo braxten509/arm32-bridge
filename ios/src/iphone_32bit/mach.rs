@@ -1,0 +1,229 @@
+//! Mach memory, port, thread-state, and pthread stack queries for 32-bit iPhone games.
+//!
+//! Used by `super::register_all` and `super::system_tests`. Uses
+//! `arm32_bridge::android::system_calls` (forwarding `mmap`/`munmap`/`mprotect` and thread
+//! stack lookups) and `arm32_bridge::engine::{memory, runtime}`.
+//!
+//! `vm_allocate` returns zeroed page-aligned guest blocks, `vm_read_overwrite` checks guest
+//! region bounds (returning `KERN_INVALID_ADDRESS` for crash reporters), and a thread port is the
+//! host thread id as in the 64-bit layer.
+//!
+//! Main parts, in order: Mach status and layout constants, `register` (memory, ports, threads,
+//! stacks, and data imports), and private helpers (`android`, `mapped`, `this_thread_port`,
+//! `stack`).
+
+use arm32_bridge::android::system_calls::{self, threads};
+use arm32_bridge::engine::memory;
+use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, GuestCpu, Handler, Ret, Uc};
+use arm32_bridge::handler;
+
+use super::function;
+
+const KERN_SUCCESS: u32 = 0;
+const KERN_INVALID_ADDRESS: u32 = 1;
+const KERN_NO_SPACE: u32 = 3;
+const KERN_INVALID_ARGUMENT: u32 = 4;
+const KERN_FAILURE: u32 = 5;
+const KERN_INVALID_RIGHT: u32 = 17;
+const MACH_SEND_INVALID_DEST: u32 = 0x1000_0003;
+
+const VM_FLAGS_ANYWHERE: u32 = 1;
+const MACH_PORT_RIGHT_SEND: u32 = 0;
+const MACH_PORT_RIGHT_DEAD_NAME: u32 = 4;
+/// ARM_THREAD_STATE: r0-r12, sp, lr, pc, cpsr.
+const ARM_THREAD_STATE: u32 = 1;
+const ARM_THREAD_STATE_COUNT: u32 = 17;
+const LINK_REGISTER: usize = 14;
+const USER_MODE_CPSR: u32 = 0x10;
+const THUMB_CPSR_SHIFT: u32 = 5;
+const PROTECTION_MASK: u32 = 7;
+
+/// Registers 32-bit Mach VM, port, thread-state, stack-query, and Mach data symbols.
+pub fn register() {
+    function(
+        "mach_thread_self",
+        handler!(|uc, args| Ret::U32(this_thread_port())).unwrap(),
+    );
+    // vm_allocate(task, vm_address_t *address, size, flags): fixed requests never overwrite
+    // existing regions, and unmapped guest gaps cannot be mapped, so fixed asks return KERN_NO_SPACE.
+    function(
+        "vm_allocate",
+        handler!(|uc, args| {
+            let (_task, address, size, flags) = (args.u32(), args.u32(), args.u32(), args.u32());
+            if flags & VM_FLAGS_ANYWHERE == 0 {
+                return Ret::U32(KERN_NO_SPACE);
+            }
+            let protection = (libc::PROT_READ | libc::PROT_WRITE) as u32;
+            let map_flags = (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u32;
+            match android(uc, "mmap", &[0, size, protection, map_flags, u32::MAX, 0]) {
+                Ret::U32(block) if block != u32::MAX => {
+                    mem().write_u32(address, block);
+                    Ret::U32(KERN_SUCCESS)
+                }
+                _ => Ret::U32(KERN_NO_SPACE),
+            }
+        })
+        .unwrap(),
+    );
+    function(
+        "vm_deallocate",
+        handler!(|uc, args| {
+            let (_task, address, size) = (args.u32(), args.u32(), args.u32());
+            android(uc, "munmap", &[address, size]);
+            Ret::U32(KERN_SUCCESS)
+        })
+        .unwrap(),
+    );
+    // vm_protect(task, address, size, set_maximum, protection): VM_PROT_* match PROT_*.
+    function(
+        "vm_protect",
+        handler!(|uc, args| {
+            let (_task, address, size, _set_maximum, protection) =
+                (args.u32(), args.u32(), args.u32(), args.u32(), args.u32());
+            if !mapped(address, size) {
+                return Ret::U32(KERN_INVALID_ADDRESS);
+            }
+            android(uc, "mprotect", &[address, size, protection & PROTECTION_MASK]);
+            Ret::U32(KERN_SUCCESS)
+        })
+        .unwrap(),
+    );
+    // vm_read_overwrite(task, address, size, data, vm_size_t *out_size)
+    function(
+        "vm_read_overwrite",
+        handler!(|uc, args| {
+            let (_task, address, size, data, out_size) = (args.u32(), args.u32(), args.u32(), args.u32(), args.u32());
+            if !mapped(address, size) || !mapped(data, size) {
+                return Ret::U32(KERN_INVALID_ADDRESS);
+            }
+            let memory = mem();
+            unsafe { std::ptr::copy(memory.host(address), memory.host(data), size as usize) };
+            if out_size != 0 {
+                memory.write_u32(out_size, size);
+            }
+            Ret::U32(KERN_SUCCESS)
+        })
+        .unwrap(),
+    );
+    // Ports handed out (task, host, threads) are plain send rights with nothing behind them.
+    function(
+        "mach_port_deallocate",
+        handler!(|uc, args| Ret::U32(KERN_SUCCESS)).unwrap(),
+    );
+    function(
+        "mach_port_mod_refs",
+        handler!(|uc, args| {
+            let (_task, _name, right) = (args.u32(), args.u32(), args.u32());
+            Ret::U32(if matches!(right, MACH_PORT_RIGHT_SEND | MACH_PORT_RIGHT_DEAD_NAME) {
+                KERN_SUCCESS
+            } else {
+                KERN_INVALID_RIGHT
+            })
+        })
+        .unwrap(),
+    );
+    // Android has no Mach ports, messages, exception ports, or shared memory entries.
+    for name in [
+        "mach_port_allocate",
+        "mach_port_insert_right",
+        "task_set_exception_ports",
+        "task_swap_exception_ports",
+        "thread_set_exception_ports",
+        "thread_swap_exception_ports",
+        "vm_map",
+        "mach_make_memory_entry_64",
+    ] {
+        function(name, |_uc, _args| Ret::U32(KERN_FAILURE));
+    }
+    // No port can receive here, so every send's destination is invalid.
+    function(
+        "mach_msg",
+        handler!(|uc, args| Ret::U32(MACH_SEND_INVALID_DEST)).unwrap(),
+    );
+    // Guest threads run inside the translator and cannot be listed or suspended externally.
+    for name in ["task_threads", "thread_suspend", "thread_resume"] {
+        function(name, |_uc, _args| Ret::U32(KERN_FAILURE));
+    }
+    // thread_get_state(thread, flavor, state, count *): returns the calling thread's registers.
+    function(
+        "thread_get_state",
+        handler!(|uc, args| {
+            let (thread, flavor, state, count) = (args.u32(), args.u32(), args.u32(), args.u32());
+            let memory = mem();
+            if flavor != ARM_THREAD_STATE || state == 0 || count == 0 || memory.read_u32(count) < ARM_THREAD_STATE_COUNT
+            {
+                return Ret::U32(KERN_INVALID_ARGUMENT);
+            }
+            if thread != this_thread_port() {
+                return Ret::U32(KERN_FAILURE);
+            }
+            for register in 0..15u32 {
+                memory.write_u32(state + register * 4, uc.reg(register as usize));
+            }
+            let resume = uc.reg(LINK_REGISTER);
+            memory.write_u32(state + 15 * 4, resume & !1);
+            memory.write_u32(state + 16 * 4, USER_MODE_CPSR | (resume & 1) << THUMB_CPSR_SHIFT);
+            memory.write_u32(count, ARM_THREAD_STATE_COUNT);
+            Ret::U32(KERN_SUCCESS)
+        })
+        .unwrap(),
+    );
+    // Apple's stack address is the top of the stack (it grows down from there).
+    function(
+        "pthread_get_stackaddr_np",
+        handler!(|uc, args| Ret::U32(stack(uc, args.u32()).0)).unwrap(),
+    );
+    function(
+        "pthread_get_stacksize_np",
+        handler!(|uc, args| Ret::U32(stack(uc, args.u32()).1)).unwrap(),
+    );
+    super::data_words("vm_page_size", vec![memory::PAGE]);
+    // NDR_record: Mach data representation descriptor (little-endian ints, IEEE floats).
+    super::data_bytes("NDR_record", vec![0, 0, 0, 0, 1, 0, 0, 0], 4);
+}
+
+/// Runs one of the translator's Android handlers with `words` (spilling past `r3` to scratch memory).
+fn android(uc: &mut Uc, name: &str, words: &[u32]) -> Ret {
+    let handler: Handler = system_calls::handler_for(name).unwrap_or_else(|| panic!("no Android handler for {name}"));
+    let mut registers = [0; 4];
+    let stack = super::alloc(16);
+    for (i, word) in words.iter().enumerate() {
+        match registers.get_mut(i) {
+            Some(register) => *register = *word,
+            None => mem().write_u32(stack + (i as u32 - 4) * 4, *word),
+        }
+    }
+    let result = handler(uc, &mut Args::new(registers, stack));
+    super::free(stack);
+    result
+}
+
+/// Reports whether `[start, start + length)` lies inside a mapped guest memory region.
+fn mapped(start: u32, length: u32) -> bool {
+    let Some(end) = start.checked_add(length) else {
+        return false;
+    };
+    start != 0
+        && memory::layout()
+            .regions
+            .iter()
+            .any(|&(from, to, _)| from <= start && end <= to)
+}
+
+fn this_thread_port() -> u32 {
+    unsafe { libc::gettid() as u32 }
+}
+
+/// Returns `(stack_top, stack_size)` for `thread` to answer `pthread_get_stack*_np`.
+fn stack(uc: &Uc, thread: u32) -> (u32, u32) {
+    if thread == threads::current_handle() {
+        let data = uc.get_data();
+        let size = if data.id == 1 {
+            runtime::MAIN_STACK_SIZE
+        } else {
+            runtime::THREAD_STACK_SIZE
+        };
+        return (data.stack_top, size);
+    }
+    threads::guest_stack(thread).unwrap_or((0, 0))
+}

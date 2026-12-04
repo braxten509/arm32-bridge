@@ -11,9 +11,9 @@ use std::sync::Mutex;
 use super::test_support::{coder_for, floats, Builder, Put};
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::Id;
-use crate::guest32::objc::bridge::{install, send_from_guest, Bridge, GuestSide, SendKind};
-use crate::guest32::objc::selectors::FrameworkSelectors;
-use crate::guest32::objc::testing::Fake;
+use crate::iphone_32bit::objects::bridge::{install, send_from_guest, Bridge, GuestSide, SendKind};
+use crate::iphone_32bit::objects::selectors::FrameworkSelectors;
+use crate::iphone_32bit::objects::testing::Fake;
 
 struct Guest {
     fake: &'static Fake,

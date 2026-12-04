@@ -17,8 +17,8 @@ use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::views::{controller_transition, view_state};
 use crate::apple_objects::runtime::{self, Id};
-use crate::guest32::objc::bridge::{send_from_guest, Bridge, SendKind};
-use crate::guest32::objc::testing::Fake;
+use crate::iphone_32bit::objects::bridge::{send_from_guest, Bridge, SendKind};
+use crate::iphone_32bit::objects::testing::Fake;
 
 /// Lays out a newly added child controller's view between `-viewWillAppear:` and `-viewDidAppear:`.
 #[test]

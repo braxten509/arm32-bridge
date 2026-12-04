@@ -33,10 +33,10 @@ pub fn run(app_folder: &str) -> Result<(), String> {
     let program = find_program(&app_folder)?;
     // armv7-only programs run on the translator; the window, run loop and the rest stay ours.
     let file = std::fs::read(&program).map_err(|error| format!("can't read {program}: {error}"))?;
-    if crate::guest32::is_guest32_program(&file) {
+    if crate::iphone_32bit::is_guest32_program(&file) {
         drop(file);
         crate::log!("loading {program} (32-bit: runs on the translator)");
-        return crate::guest32::run(&app_folder, &program);
+        return crate::iphone_32bit::run(&app_folder, &program);
     }
     drop(file);
     crate::log!("loading {program}");

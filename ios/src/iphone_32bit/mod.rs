@@ -1,0 +1,325 @@
+//! 32-bit iPhone (armv7) program adapter running guest code on the shared ARM translator.
+//!
+//! Used by `crate::loader::run` (detecting and launching armv7-only Mach-O binaries),
+//! `crate::loader::report` (checking whether a 32-bit image is loaded), and the child adapter
+//! modules (`apple`, `objects`, `system`, `game_fixes`, and C library modules).
+//!
+//! Uses `arm32_bridge::{engine::{elf, memory, runtime}, iphone_32bit, translator}`,
+//! `crate::apple::shared::bridge_hooks`, `crate::loader::{macho, trap}`, and `guest32_image`.
+//!
+//! Main parts, in order: public submodules and test modules, constants and global image state,
+//! registration and memory/call helpers, C++ runtime loading, image metadata queries, program
+//! detection (`is_guest32_program`), and the entry runner (`run`).
+//!
+//! # Adapter guide for 32-bit helper modules
+//!
+//! Guest code uses 32-bit addresses mapped inside one 4 GiB reservation (`mem().host(guest)`).
+//! Anything passed back to guest code must live in guest memory via `alloc`, `alloc_permanent`,
+//! `cstring`, or `cstring_permanent`.
+//!
+//! Register every stand-in before the program loads from `register_all`:
+//! - [`function`]`(name, handler)` registers a C function (Mach-O symbol without its one leading
+//!   underscore, such as `objc_msgSend` or `_ZdlPv`). Arguments follow Apple's soft-float packed
+//!   armv7 rules (`Args::u32`, `i32`, `f32`, `u64`, `f64`).
+//! - [`data`]`(name, make)` registers a lazy data import built once on first bind; re-registering
+//!   replaces it before binding. Convenience helpers: [`data_words`], [`data_bytes`], and
+//!   [`data_pointer_to_cstring`].
+//!
+//! Unregistered calls stop the program unless `IOS_KEEP_GOING=1` is set (returning 0 and
+//! recording the call); pointer-only unknown data gets 64 zero bytes (`IOS_LIST_MISSING=1` prints
+//! both lists). Use `arm32_bridge::engine::runtime::stop_with_fault` to stop on a fatal error.
+//!
+//! Call guest code with [`call`] (bit 0 = Thumb) or `runtime::call_guest_with` for 64-bit
+//! arguments. Host threads outside guest execution must acquire `runtime::hold_gil()` and
+//! `runtime::engine()` before entering guest code.
+//!
+//! Guest ELF helper libraries bind alongside this table: `libguest32cxx.so` uses Apple's ABI,
+//! while Android's built-in `libz.so` uses bionic handlers and wraps game callbacks in `zlib.rs`
+//! so host calls restore `r9` across Apple armv7 callbacks.
+
+pub mod apple;
+pub mod crypto;
+pub mod game_fixes;
+pub mod locale;
+pub mod mach;
+pub mod net;
+pub mod objects;
+pub mod regex;
+pub mod signals;
+pub mod system;
+pub mod zlib;
+
+#[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(test)]
+pub(crate) use test_support as tests;
+#[cfg(test)]
+mod darwin_abi_tests;
+#[cfg(test)]
+mod exceptions_and_dispatch_tests;
+#[cfg(test)]
+mod net_tests;
+#[cfg(test)]
+mod runtime_libraries_tests;
+#[cfg(test)]
+mod sqlite_and_dispatch_tests;
+#[cfg(test)]
+mod system_tests;
+
+use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
+
+use arm32_bridge::engine::runtime::{Handler, Uc};
+use arm32_bridge::engine::{elf, memory, runtime};
+use arm32_bridge::iphone_32bit;
+use arm32_bridge::translator;
+
+use crate::apple::shared::bridge_hooks::{self, Hooks32Bit};
+use crate::loader::{macho, trap};
+
+pub use arm32_bridge::engine::runtime::{mem as guest_memory, Arg, ArgSource, Args, Ret};
+
+/// Embedded libc++, libc++abi, and SjLj unwinder for Apple's armv7 ABI, built by `build.rs`.
+const CXX_LIBRARY: &[u8] = include_bytes!(env!("GUEST32_CXX_LIBRARY"));
+
+/// Loaded program metadata: `(header_address, slide, program_path)` for dyld image queries.
+static IMAGE: OnceLock<(u32, u32, String)> = OnceLock::new();
+
+/// Guest address span `(start, end)` covered by the loaded program image.
+static IMAGE_SPAN: OnceLock<(u32, u32)> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    /// Every `(kind, name)` registered on this thread, checked by the duplicate-registration test.
+    static REGISTERED: std::cell::RefCell<Vec<(&'static str, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Registers C function `name` (without its Mach-O leading underscore).
+pub fn function(name: &str, handler: Handler) {
+    #[cfg(test)]
+    REGISTERED.with(|names| names.borrow_mut().push(("function", name.to_string())));
+    iphone_32bit::register_function(name, handler);
+}
+
+/// Registers data import `name` whose `make` builds the guest object once and returns its address.
+pub fn data(name: &str, make: impl Fn() -> u32 + Send + Sync + 'static) {
+    #[cfg(test)]
+    REGISTERED.with(|names| names.borrow_mut().push(("data", name.to_string())));
+    iphone_32bit::register_data(name, Box::new(make));
+}
+
+/// Registers data import `name` as 32-bit words in permanent guest memory.
+pub fn data_words(name: &str, words: Vec<u32>) {
+    data(name, move || {
+        let address = alloc_permanent(words.len() as u32 * 4, 4);
+        for (i, word) in words.iter().enumerate() {
+            runtime::mem().write_u32(address + i as u32 * 4, *word);
+        }
+        address
+    });
+}
+
+/// Registers data import `name` as raw bytes (`align`-aligned) in permanent guest memory.
+pub fn data_bytes(name: &str, bytes: Vec<u8>, align: u32) {
+    data(name, move || {
+        let address = alloc_permanent(bytes.len().max(1) as u32, align);
+        runtime::mem().write_bytes(address, &bytes);
+        address
+    });
+}
+
+/// Registers data import `name` as a `const char*` variable pointing at `text`.
+pub fn data_pointer_to_cstring(name: &str, text: &'static str) {
+    data(name, move || {
+        let pointer = alloc_permanent(4, 4);
+        runtime::mem().write_u32(pointer, cstring_permanent(text));
+        pointer
+    });
+}
+
+/// Returns the guest address of registered data `name`, creating it on first use.
+pub fn data_address(name: &str) -> Option<u32> {
+    iphone_32bit::data_address(name)
+}
+
+/// Allocates 8-byte-aligned guest heap memory from the game's malloc heap.
+pub fn alloc(size: u32) -> u32 {
+    runtime::heap().malloc(size)
+}
+
+/// Frees a block previously allocated from the guest malloc heap.
+pub fn free(address: u32) {
+    runtime::heap().free(address)
+}
+
+/// Allocates guest memory that is never freed (for tables, classes, and static data).
+pub fn alloc_permanent(size: u32, align: u32) -> u32 {
+    runtime::shared().misc_alloc(size, align)
+}
+
+/// Allocates a null-terminated copy of `text` on the guest malloc heap.
+pub fn cstring(text: &str) -> u32 {
+    runtime::heap().strdup(text.as_bytes())
+}
+
+/// Returns a permanent null-terminated guest copy of `text` (deduplicated by content).
+pub fn cstring_permanent(text: &str) -> u32 {
+    runtime::shared().cached_cstr(format!("guest32:{text}"), text)
+}
+
+/// Calls guest code at `address` (bit 0 = Thumb) with 32-bit arguments; returns `r0 | r1 << 32`.
+pub fn call(uc: &mut Uc, address: u32, args: &[u32]) -> Result<u64, String> {
+    runtime::call_guest(uc, address, args)
+}
+
+/// Registers every 32-bit C function, data import, and Objective-C bridge hook before loading.
+pub fn register_all() {
+    register_bridge_hooks();
+    system::register();
+    net::register();
+    signals::register();
+    regex::register();
+    mach::register();
+    apple::register();
+    locale::register();
+    crypto::register();
+    zlib::register();
+    objects::wire::register();
+}
+
+/// Connects the shared Apple framework hooks to the 32-bit Objective-C mirror.
+pub(crate) fn register_bridge_hooks() {
+    bridge_hooks::register(Hooks32Bit {
+        trampoline_address: objects::mirror::trampoline_address,
+        is_mirror_class: |class| objects::mirror::mirror_guest_class(class).is_some(),
+        forget_lanes: objects::bridge::forget_lanes,
+    });
+}
+
+/// Loads the embedded Apple-ABI C++ runtime into guest memory and runs its constructors.
+///
+/// Its exports then bind the program's C++ imports, while its own imports resolve through this
+/// layer's registered table.
+pub fn open_cxx_library(uc: &mut Uc) -> Result<(), String> {
+    elf::open_bytes(uc, "libguest32cxx.so", CXX_LIBRARY, true).map(|_| ())
+}
+
+/// Returns `(header_address, slide, program_path)` for the loaded 32-bit main image.
+pub fn main_image() -> Option<&'static (u32, u32, String)> {
+    IMAGE.get()
+}
+
+/// Returns the guest address span `(start, end)` of the loaded 32-bit main image.
+pub fn main_image_span() -> Option<(u32, u32)> {
+    IMAGE_SPAN.get().copied()
+}
+
+/// Reports whether `file` has no arm64 slice but does contain a loadable 32-bit Mach-O image.
+pub fn is_guest32_program(file: &[u8]) -> bool {
+    macho::thin_arm64(file).is_err() && guest32_image::Image32::parse(file).is_ok()
+}
+
+/// Runs a 32-bit game from its `.app` folder and executable path until exit or fault.
+pub fn run(app_folder: &str, program_path: &str) -> Result<(), String> {
+    crate::loader::set_guest32_app(program_path, app_folder);
+    if !translator::enabled() {
+        return Err("32-bit games need the translator (64-bit ARM, ARM32_ENGINE not set to unicorn)".into());
+    }
+    let program = iphone_32bit::prepare(
+        std::path::Path::new(program_path),
+        &guest32_image::SliceChoice::default(),
+    )?;
+    if program
+        .image
+        .encryption
+        .as_ref()
+        .is_some_and(|encryption| encryption.id != 0)
+    {
+        return Err("this program is still encrypted by the App Store".into());
+    }
+    memory::set_layout(program.layout.clone())?;
+    runtime::set_platform(&iphone_32bit::APPLE32)?;
+    register_all();
+    objects::wire::register_program(&program)?;
+    iphone_32bit::set_keep_going(env_on("IOS_KEEP_GOING") || trap::KEEP_GOING.load(Ordering::Relaxed));
+    // IOS_TRACE_CALLS=1 (test switch): logs every stand-in call (very slow).
+    runtime::init(env_on("IOS_TRACE_CALLS"));
+    // Until the run ends: data bytes come from the guest heap.
+    let _data_bytes = apple::keep_data_bytes_in_guest_memory();
+    let _gil = runtime::hold_gil();
+    let uc = runtime::engine();
+    zlib::open(uc)?;
+    open_cxx_library(uc)?;
+    objects::exceptions::setup(uc)?;
+    let loaded = iphone_32bit::load(&program)?;
+    objects::wire::install_program()?;
+    let header = program
+        .image
+        .header_address()
+        .unwrap_or(0)
+        .wrapping_add(program.plan.slide);
+    let _ = IMAGE.set((header, program.plan.slide, program_path.to_string()));
+    let _ = IMAGE_SPAN.set((program.plan.span.start as u32, program.plan.span.end as u32));
+    crate::log!(
+        "32-bit program: {:?} slice, {} rebases, {} binds to functions ({} stand-ins), {} to data, {} to guest libraries, {} inside, {} weak left 0",
+        program.image.slice.subtype,
+        loaded.rebases,
+        loaded.binds_to_stubs,
+        loaded.stubs,
+        loaded.binds_to_data,
+        loaded.binds_to_libraries,
+        loaded.binds_to_self,
+        loaded.weak_missing
+    );
+    crate::log!(
+        "32-bit imports nothing provides yet: {} functions, {} data",
+        loaded.missing_functions.len(),
+        loaded.missing_data.len()
+    );
+    if env_on("IOS_LIST_MISSING") {
+        crate::log!("missing functions: {}", loaded.missing_functions.join(" "));
+        crate::log!("missing data: {}", loaded.missing_data.join(" "));
+        crate::log!("weak imports left empty: {}", loaded.weak_left_empty.join(" "));
+        crate::log!(
+            "C++ runtime imports nothing provides: {}",
+            iphone_32bit::missing_library_imports().join(" ")
+        );
+    }
+    let start = iphone_32bit::start_state(uc, &program, program_path)?;
+    crate::log!(
+        "32-bit start: {} at {:#010x} ({})",
+        start.kind,
+        start.pc & !1,
+        if start.pc & 1 == 1 { "Thumb" } else { "ARM" }
+    );
+    let result = objects::wire::run_loads()
+        .and_then(|_| iphone_32bit::run_initializers(uc, &program, &start))
+        .and_then(|count| {
+            crate::log!("32-bit start-up functions run: {count}");
+            runtime::start_guest(uc, start.pc, &start.registers, start.sp)
+        });
+    let fallbacks = translator::fallback_count();
+    let called = iphone_32bit::missing_calls();
+    if !called.is_empty() {
+        crate::log!(
+            "32-bit functions called that nothing provides yet: {}",
+            called.join(" ")
+        );
+    }
+    crate::log!("translator fallbacks: {fallbacks}");
+    if let Some(code) = uc.get_data().exit_code {
+        crate::log!("32-bit program called exit({code})");
+        return Ok(());
+    }
+    match result {
+        Ok(value) => {
+            crate::log!("32-bit program returned {}", value as u32 as i32);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn env_on(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| !value.is_empty() && value != "0")
+}
