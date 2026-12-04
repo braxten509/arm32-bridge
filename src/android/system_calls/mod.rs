@@ -150,6 +150,9 @@ pub fn known_data_import(name: &str) -> bool {
                 | "_toupper_tab_"
                 | "__page_size"
                 | "sys_siglist"
+                | "signgam"
+                | "__fe_dfl_env"
+                | "_ZSt7nothrow"
         )
 }
 
@@ -231,6 +234,11 @@ pub fn data_import(name: &str) -> u32 {
             let pointer = runtime.misc_alloc(4, 4);
             memory.write_u32(pointer, table);
             pointer
+        }
+        "signgam" | "__fe_dfl_env" | "_ZSt7nothrow" => {
+            let address = runtime.misc_alloc(4, 4);
+            memory.write_u32(address, 0);
+            address
         }
         _ => {
             log::line(&format!("[bridge] unknown data import {name}; giving it 64 zero bytes"));

@@ -7,10 +7,16 @@
 //! Main parts, in order: host `strerror_r` FFI, `handler` dispatch (memory, strings, sorting),
 //! and helpers (`report_bad_block`, `strtol_32`).
 
+use std::sync::atomic::{fence, AtomicU32, Ordering};
+use std::sync::Mutex;
+
 use super::{back, clear_errno, guest_string_in_heap, host_text, set_errno, static_text, sync_errno};
 use crate::engine::log;
 use crate::engine::runtime::{self, call_guest, mem, shared, ArgSource, Args, GuestCpu, Handler, Ret, Uc};
 use crate::handler;
+
+const GUARD_WAIT_KEY: u64 = 5 << 32;
+static GUARD_LOCK: Mutex<()> = Mutex::new(());
 
 extern "C" {
     fn strerror_r(errnum: i32, buffer: *mut libc::c_char, length: usize) -> *mut libc::c_char;
@@ -22,6 +28,19 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "malloc" => handler!(|uc, args| {
             let size = args.u32();
             Ret::U32(runtime::heap().malloc(size))
+        }),
+        "_Znwj" | "_Znaj" | "_ZnwjRKSt9nothrow_t" | "_ZnajRKSt9nothrow_t" => handler!(|uc, args| {
+            let size = args.u32().max(1);
+            Ret::U32(runtime::heap().malloc(size))
+        }),
+        "__cxa_guard_acquire" => handler!(|uc, args| Ret::U32(guard_acquire(args.u32()))),
+        "__cxa_guard_release" => handler!(|uc, args| {
+            guard_finish(args.u32(), 1);
+            Ret::Void
+        }),
+        "__cxa_guard_abort" => handler!(|uc, args| {
+            guard_finish(args.u32(), 0);
+            Ret::Void
         }),
         "calloc" => handler!(|uc, args| {
             let count = args.u32();
@@ -53,7 +72,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::U32(heap.realloc(pointer, size))
         }),
-        "free" | "_ZdlPv" => handler!(|uc, args| {
+        "free" | "_ZdlPv" | "_ZdlPvRKSt9nothrow_t" | "_ZdaPv" | "_ZdaPvRKSt9nothrow_t" => handler!(|uc, args| {
             let pointer = args.u32();
             if pointer == 0 {
                 return Ret::Void;
@@ -431,4 +450,62 @@ fn strtol_32(uc: &Uc, args: &mut Args, signed: bool) -> Ret {
         sync_errno(uc);
     }
     Ret::U32(value)
+}
+
+/// ARM32 C++ EABI static-local guard acquire (32-bit guard word: bit 0 = done, bit 1 = in progress).
+fn guard_acquire(guard: u32) -> u32 {
+    if guard == 0 {
+        return 0;
+    }
+    let key = GUARD_WAIT_KEY | guard as u64;
+    loop {
+        {
+            let _lock = GUARD_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+            let state = read_guard(guard);
+            if state & 1 != 0 {
+                return 0;
+            }
+            if state & 2 == 0 {
+                write_guard(guard, state | 2);
+                return 1;
+            }
+        }
+        runtime::wait_until(key, None, || {
+            let _lock = GUARD_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+            let state = read_guard(guard);
+            state & 1 == 0 && state & 2 != 0
+        });
+    }
+}
+
+fn guard_finish(guard: u32, final_state: u32) {
+    if guard == 0 {
+        return;
+    }
+    {
+        let _lock = GUARD_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        write_guard(guard, final_state);
+    }
+    runtime::wake_on(GUARD_WAIT_KEY | guard as u64);
+}
+
+fn read_guard(guard: u32) -> u32 {
+    if guard & 3 == 0 {
+        let atomic = unsafe { &*(mem().host(guard) as *const AtomicU32) };
+        atomic.load(Ordering::Acquire)
+    } else {
+        fence(Ordering::SeqCst);
+        mem().read_u32(guard)
+    }
+}
+
+fn write_guard(guard: u32, value: u32) {
+    if guard & 3 == 0 {
+        let atomic = unsafe { &*(mem().host(guard) as *const AtomicU32) };
+        atomic.store(value, Ordering::Release);
+    } else {
+        fence(Ordering::Release);
+        mem().write_u32(guard, value);
+        fence(Ordering::SeqCst);
+    }
 }

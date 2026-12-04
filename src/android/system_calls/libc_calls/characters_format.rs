@@ -410,6 +410,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "__android_log_print" => handler!(|uc, args| {
             let (priority, tag, format) = (args.u32(), args.u32(), args.u32());
+            if format == 0 {
+                return Ret::U32((-libc::EINVAL) as u32);
+            }
             let tag = mem().string(tag);
             let text = printf::format(mem(), format, args);
             log_line(priority, &tag, &text);
@@ -417,6 +420,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "__android_log_vprint" => handler!(|uc, args| {
             let (priority, tag, format, list) = (args.u32(), args.u32(), args.u32(), args.u32());
+            if format == 0 {
+                return Ret::U32((-libc::EINVAL) as u32);
+            }
             let tag = mem().string(tag);
             let mut list = VaList { pointer: list };
             let text = printf::format(mem(), format, &mut list);
@@ -425,10 +431,41 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "__android_log_write" => handler!(|uc, args| {
             let (priority, tag, text) = (args.u32(), args.u32(), args.u32());
+            if text == 0 {
+                return Ret::U32((-libc::EINVAL) as u32);
+            }
             let tag = mem().string(tag);
             let text = mem().null_terminated(text).to_bytes().to_vec();
             log_line(priority, &tag, &text);
             Ret::U32(1)
+        }),
+        "__android_log_buf_write" => handler!(|uc, args| {
+            let (_buffer_id, priority, tag, text) = (args.u32(), args.u32(), args.u32(), args.u32());
+            if text == 0 {
+                return Ret::U32((-libc::EINVAL) as u32);
+            }
+            let tag = mem().string(tag);
+            let text = mem().null_terminated(text).to_bytes().to_vec();
+            log_line(priority, &tag, &text);
+            Ret::U32(1)
+        }),
+        "__android_log_buf_print" => handler!(|uc, args| {
+            let (_buffer_id, priority, tag, format) = (args.u32(), args.u32(), args.u32(), args.u32());
+            if format == 0 {
+                return Ret::U32((-libc::EINVAL) as u32);
+            }
+            let tag = mem().string(tag);
+            let text = printf::format(mem(), format, args);
+            log_line(priority, &tag, &text);
+            Ret::U32(1)
+        }),
+        "__android_log_is_loggable" => handler!(|uc, args| {
+            let (priority, _tag, default_priority) = (args.i32(), args.u32(), args.i32());
+            Ret::U32((priority >= default_priority) as u32)
+        }),
+        "__android_log_is_loggable_len" => handler!(|uc, args| {
+            let (priority, _tag, _length, default_priority) = (args.i32(), args.u32(), args.u32(), args.i32());
+            Ret::U32((priority >= default_priority) as u32)
         }),
         "__android_log_assert" => handler!(|uc, args| {
             let (_condition, tag, format) = (args.u32(), args.u32(), args.u32());

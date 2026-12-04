@@ -10,7 +10,7 @@
 
 use super::super::{data_import, handler_for, known_data_import};
 use super::{set_errno, sync_errno};
-use crate::engine::runtime::{self, mem, shared, stub_for, ArgSource, Handler, Ret, Shared, Uc};
+use crate::engine::runtime::{self, call_guest, mem, shared, stub_for, ArgSource, Handler, Ret, Shared, Uc};
 use crate::engine::{elf, log, memory};
 use crate::handler;
 use crate::translator;
@@ -28,24 +28,54 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         // get PHONE_HANDLE: the bridge supplies their functions itself.
         "dlopen" => handler!(|uc, args| {
             let (name, _flags) = (args.u32(), args.u32());
-            if name == 0 {
-                return Ret::U32(PHONE_HANDLE);
+            open_library(uc, name)
+        }),
+        "android_dlopen_ext" => handler!(|uc, args| {
+            let (name, _flags, _extension_info) = (args.u32(), args.u32(), args.u32());
+            open_library(uc, name)
+        }),
+        "dl_iterate_phdr" => handler!(|uc, args| {
+            let (callback, data) = (args.u32(), args.u32());
+            if callback == 0 {
+                return Ret::U32(0);
             }
-            let name = mem().string(name);
-            match elf::open_by_name(uc, &name) {
-                Some(Ok(index)) => {
-                    log::line(&format!("[bridge] game code opened {name}"));
-                    Ret::U32(FIRST_LIBRARY_HANDLE + index as u32)
-                }
-                Some(Err(error)) => {
-                    log::line(&format!("[bridge] game code could not open {name}: {error}"));
-                    Ret::U32(0)
-                }
-                None => {
-                    eprintln!("[bridge] dlopen({name})");
-                    Ret::U32(PHONE_HANDLE)
+            let libraries: Vec<(String, u32, u32)> = elf::with_loader(|loader| {
+                loader
+                    .libraries
+                    .iter()
+                    .map(|library| (library.name.clone(), library.base, library.size))
+                    .collect()
+            });
+            // ARM32 `struct dl_phdr_info`: { dlpi_addr: u32, dlpi_name: u32, dlpi_phdr: u32, dlpi_phnum: u16 }.
+            const INFO_SIZE: u32 = 16;
+            let info = runtime::heap().malloc(INFO_SIZE);
+            if info == 0 {
+                return Ret::U32(0);
+            }
+            let mut result = 0u32;
+            for (library_name, base, size) in libraries {
+                let (phdr_address, phdr_count) = program_headers(base, size);
+                let guest_name = shared().cached_cstr(format!("dladdr:{library_name}"), &library_name);
+                let memory = mem();
+                memory.write_u32(info, base);
+                memory.write_u32(info + 4, guest_name);
+                memory.write_u32(info + 8, phdr_address);
+                memory.write_u16(info + 12, phdr_count);
+                memory.write_u16(info + 14, 0);
+                match call_guest(uc, callback, &[info, INFO_SIZE, data]) {
+                    Ok(value) if value as u32 == 0 => {}
+                    Ok(value) => {
+                        result = value as u32;
+                        break;
+                    }
+                    Err(error) => {
+                        log::line(&format!("[bridge] dl_iterate_phdr callback failed: {error}"));
+                        break;
+                    }
                 }
             }
+            runtime::heap().free(info);
+            Ret::U32(result)
         }),
         "dlsym" => handler!(|uc, args| {
             let (handle, name) = (args.u32(), args.u32());
@@ -227,6 +257,46 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         _ => None,
     }
+}
+
+/// Opens a guest library by name (or returns `PHONE_HANDLE` for system/null libraries).
+fn open_library(uc: &mut Uc, name: u32) -> Ret {
+    if name == 0 {
+        return Ret::U32(PHONE_HANDLE);
+    }
+    let name = mem().string(name);
+    match elf::open_by_name(uc, &name) {
+        Some(Ok(index)) => {
+            log::line(&format!("[bridge] game code opened {name}"));
+            Ret::U32(FIRST_LIBRARY_HANDLE + index as u32)
+        }
+        Some(Err(error)) => {
+            log::line(&format!("[bridge] game code could not open {name}: {error}"));
+            Ret::U32(0)
+        }
+        None => {
+            eprintln!("[bridge] dlopen({name})");
+            Ret::U32(PHONE_HANDLE)
+        }
+    }
+}
+
+/// Reads the program header table address and count from a mapped 32-bit ELF image.
+fn program_headers(base: u32, size: u32) -> (u32, u16) {
+    if size < 52 {
+        return (0, 0);
+    }
+    let memory = mem();
+    if memory.read_u32(base) != u32::from_le_bytes(*b"\x7fELF") {
+        return (0, 0);
+    }
+    let offset = memory.read_u32(base + 28);
+    let count = memory.read_u16(base + 44);
+    let end = offset.saturating_add((count as u32).saturating_mul(32));
+    if offset == 0 || end > size {
+        return (0, 0);
+    }
+    (base + offset, count)
 }
 
 /// Address for a symbol looked up at run time (dlsym):

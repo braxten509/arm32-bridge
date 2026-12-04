@@ -135,6 +135,9 @@ pub trait GuestCpu {
     /// VFP/NEON double register d0-d31.
     fn dreg(&self, index: usize) -> u64;
     fn set_dreg(&mut self, index: usize, value: u64);
+    /// VFP/NEON floating-point status and control register (`FPSCR`).
+    fn fpscr(&self) -> u32;
+    fn set_fpscr(&mut self, value: u32);
     /// Stops the active guest run (after a fault or `exit()`).
     fn stop(&mut self);
 }
@@ -165,6 +168,20 @@ impl GuestCpu for Uc {
         match live_native_mut(self) {
             Some(state) => state.set_dreg(index, value),
             None => self.reg_write(DOUBLE_REGISTERS[index], value).unwrap(),
+        }
+    }
+
+    fn fpscr(&self) -> u32 {
+        match live_native(self) {
+            Some(state) => state.fpscr,
+            None => self.reg_read(RegisterARM::FPSCR).unwrap() as u32,
+        }
+    }
+
+    fn set_fpscr(&mut self, value: u32) {
+        match live_native_mut(self) {
+            Some(state) => state.fpscr = value,
+            None => self.reg_write(RegisterARM::FPSCR, value as u64).unwrap(),
         }
     }
 
