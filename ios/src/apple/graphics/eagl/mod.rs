@@ -1,0 +1,86 @@
+//! `EAGLContext` Objective-C class backed by host EGL for OpenGL ES 1, 2, and 3 contexts.
+//!
+//! Used by `crate::fw::register`, `crate::apple::graphics::{opengl, pictures}`,
+//! `crate::apple::core_data::run_loop`, `crate::fw::touch`, `crate::loader::{android, report}`,
+//! and `crate::guest32::fw::{gl, tests}`.
+//!
+//! An `EAGLContext` created for OpenGL ES 2 or 3 maps to an OpenGL ES 3 EGL context, while API 1
+//! maps to OpenGL ES 1.1. `renderbufferStorage:fromDrawable:` backs the bound renderbuffer with
+//! storage matching the layer's pixel size, and `presentRenderbuffer:` presents to the window or
+//! dumps PNG frames when running headless.
+//!
+//! Main parts, in order: submodule declarations, public re-exports, class-size constant, and
+//! `register` for installing `EAGLContext` methods and `kEAGL*` drawable property constants.
+
+mod capture;
+mod context;
+mod display;
+mod present;
+mod present_es1;
+mod present_es3;
+
+#[cfg(test)]
+mod eagl_tests;
+
+use crate::apple::core_data::string;
+use crate::apple::shared::counted;
+use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::loader::symbols::{leak, Registry};
+
+pub use capture::{last_frame_image, picture_area};
+#[cfg(test)]
+pub use context::set_drawable_size;
+pub use context::{current_is_es1, set_context_created_observer, set_context_destroyed_observer};
+#[cfg(test)]
+pub use display::use_test_window;
+pub use display::{
+    attach_window, current_egl_context, eglBindAPI, eglChooseConfig, eglCreateContext, eglCreatePbufferSurface,
+    eglCreateWindowSurface, eglDestroyContext, eglDestroySurface, eglGetCurrentContext, eglGetCurrentSurface,
+    eglGetDisplay, eglGetError, eglGetPlatformDisplayEXT, eglInitialize, eglMakeCurrent, eglQueryString,
+    eglQuerySurface, eglSwapBuffers, eglSwapInterval, release_window, set_native_window,
+};
+pub use present::{frames_shown, show_waiting_frame, shown_frame_layer};
+
+const CONTEXT_INSTANCE_SIZE: usize = 8;
+
+/// Registers the `EAGLContext` class, its Objective-C methods, and `kEAGL*` string constants.
+pub fn register(registry: &mut Registry) {
+    let context_class = define_class("EAGLContext", "NSObject", CONTEXT_INSTANCE_SIZE);
+    // Contexts count references, so a freed one gives back its EGL context.
+    counted::count_class(context_class);
+    class_methods(
+        context_class,
+        &[
+            ("setCurrentContext:", context::set_current as usize),
+            ("currentContext", context::current as usize),
+        ],
+    );
+    methods(
+        context_class,
+        &[
+            ("initWithAPI:", context::init_with_api as usize),
+            ("initWithAPI:sharegroup:", context::init_with_api_sharegroup as usize),
+            ("API", context::api as usize),
+            ("sharegroup", context::sharegroup as usize),
+            (
+                "renderbufferStorage:fromDrawable:",
+                context::storage_from_drawable as usize,
+            ),
+            ("presentRenderbuffer:", present::present as usize),
+            ("retain", context::retain as usize),
+            ("release", context::release as usize),
+            ("autorelease", context::autorelease as usize),
+            ("retainCount", context::retain_count as usize),
+        ],
+    );
+    registry.data(
+        "kEAGLDrawablePropertyRetainedBacking",
+        leak(string::make("EAGLDrawablePropertyRetainedBacking")),
+    );
+    registry.data(
+        "kEAGLDrawablePropertyColorFormat",
+        leak(string::make("EAGLDrawablePropertyColorFormat")),
+    );
+    registry.data("kEAGLColorFormatRGBA8", leak(string::make("EAGLColorFormatRGBA8")));
+    registry.data("kEAGLColorFormatRGB565", leak(string::make("EAGLColorFormatRGB565")));
+}

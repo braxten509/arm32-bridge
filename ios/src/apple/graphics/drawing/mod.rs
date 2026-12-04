@@ -1,0 +1,122 @@
+//! Core Graphics bitmap drawing, pixel formats, color spaces, and `UIImage`/`CGImage` bridge.
+//!
+//! Used by `crate::fw::register`, `crate::apple::graphics::{animation, bezier, layers, pictures}`,
+//! and `crate::fw::{controls, nib, pickers, typing, uikit}` for off-screen 2D drawing, image
+//! decoding/encoding, Core Animation layer snapshots, and Android picture file management.
+//!
+//! Uses `crate::apple::{core_data, graphics::geometry, services::extras, shared}`,
+//! `crate::apple_objects::runtime`, `crate::fw::uikit`, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: job submodules (`canvas_*`, `color_space`, `compose`, `context_calls`,
+//! `generated_images`, `image_*`, `picture_files`, `pixel_format`, `render`, `shapes`, `text`,
+//! `ui_image`), companion tests, public/internal re-exports, and `register()`.
+
+mod canvas_bitmap;
+mod canvas_paint;
+mod canvas_state;
+mod color_space;
+mod compose;
+mod context_calls;
+mod generated_images;
+mod image_decode;
+mod image_objects;
+mod picture_files;
+mod pixel_format;
+mod render;
+mod shapes;
+mod text;
+mod ui_image;
+
+#[cfg(test)]
+mod bitmap_fast_tests;
+#[cfg(test)]
+mod bitmap_perf_tests;
+#[cfg(test)]
+mod drawing_tests;
+#[cfg(test)]
+use drawing_tests as tests;
+
+use crate::loader::symbols::Registry;
+
+pub use canvas_state::Canvas;
+pub use color_space::{color_rgba, make_color};
+pub use compose::{
+    box_picture, cg_picture, cg_size, gradient_picture, group_pictures, new_screen_check, only_made, shape_picture,
+};
+pub use context_calls::{
+    current_ui_context, draw_picture, draw_text_here, multiply_alpha, restore_state, save_state, set_alpha_and_blend,
+    set_fill_in, set_stroke_in,
+};
+#[cfg(test)]
+pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
+pub use generated_images::{color_picture, darker_image, dot_picture, glossy_image, glow_image, Gloss, DOT_PIXELS};
+pub use image_decode::{decode, file_orientation, orientation_from_exif};
+pub use image_objects::make_image;
+pub use picture_files::{
+    image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
+    unpin_files,
+};
+#[cfg(test)]
+pub use picture_files::{pin_count, test_hold_writing};
+pub use pixel_format::{
+    layout, Bitmap, Layout, Palette, Space, ALPHA_FIRST, ALPHA_LAST, ALPHA_MASK, ALPHA_NONE, ALPHA_ONLY,
+    NONE_SKIP_FIRST, NONE_SKIP_LAST, ORDER_32_BIG, ORDER_32_LITTLE, ORDER_MASK, PREMULTIPLIED_FIRST,
+    PREMULTIPLIED_LAST,
+};
+pub use render::render_layer;
+pub use shapes::{
+    clip_path_in, fill_path_in, new_path, path_append, path_apply, path_arc, path_bounds, path_close, path_contains,
+    path_copy, path_current, path_curve, path_is_empty, path_line, path_move, path_oval, path_points, path_quad,
+    path_rect, path_rounded_rect, stroke_path_in, StrokeStyle,
+};
+pub use text::{text_box, text_pictures, TextLook};
+pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels};
+
+pub(crate) use picture_files::draw_log;
+
+pub(super) use canvas_state::Area;
+#[cfg(test)]
+pub(super) use canvas_state::LAST_LAYER;
+pub(super) use ui_image::{draw_shown, shown_image, ShownImage};
+
+// Internal drawing items shared across sibling submodules (`compose`, `render`, `shapes`, `text`).
+use canvas_state::{standard, Blend, GraphicsState, Shadow};
+use color_space::{space_components, space_of, to_rgba, Gradient};
+use context_calls::{
+    canvas, context_concat_ctm, context_get_ctm, context_restore_gstate, context_save_gstate, current_context,
+    draw_text_look,
+};
+use image_decode::MOST_PIXEL_BYTES;
+use image_objects::{classes, complain, drawable, image, make_mask, state, wrap, MaskFormat};
+use picture_files::write_png_file;
+use pixel_format::{over, premultiply, scaled, to_byte};
+
+#[cfg(test)]
+use color_space::{space_create_rgb, space_get_number_of_components, space_object};
+#[cfg(test)]
+use context_calls::{
+    bitmap_context_create, bitmap_context_create_image, bitmap_context_get_bytes_per_row, bitmap_context_get_data,
+    bitmap_context_get_height, context_draw_image, context_fill_rect, context_scale_ctm, context_set_alpha,
+    context_set_rgb_fill_color, context_translate_ctm, graphics_begin_image_context_with_options,
+    graphics_end_image_context, graphics_get_image_from_current_image_context, graphics_pop_context,
+    graphics_push_context, locked,
+};
+#[cfg(test)]
+use image_decode::unfilter_rows;
+#[cfg(test)]
+use image_objects::{
+    image_get_bits_per_component, image_get_bits_per_pixel, image_get_color_space, image_get_data_provider,
+};
+#[cfg(test)]
+use pixel_format::context_supported;
+
+/// Registers Core Graphics classes, C drawing/image functions, `UIImage` methods, shapes, and text.
+pub fn register(registry: &mut Registry) {
+    let ui_image = image_objects::register_classes();
+    ui_image::register(ui_image, registry);
+    image_objects::register_functions(registry);
+    color_space::register(registry);
+    context_calls::register(registry);
+    shapes::register(registry);
+    text::register();
+}

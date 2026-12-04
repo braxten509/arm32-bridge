@@ -1,0 +1,44 @@
+//! Core Graphics paths, stroking, blend modes, drawing settings, and data providers.
+//!
+//! Used by `drawing/mod.rs`, `drawing/render`, `drawing/compose`, `drawing/text`, and
+//! `apple::graphics::bezier` for `CGPath`, `UIBezierPath`, `CGContext` path/state APIs,
+//! PDF/Porter-Duff blending, `CGDataProvider`, and `CGImageCreate`/`CGImageMaskCreate`.
+//!
+//! Main parts, in order: job submodules (`blend`, `canvas_drawing`, `context_state`, `outline`,
+//! `paths`, `providers`, `stroke`), companion tests, public and drawing-internal re-exports,
+//! and `register()`.
+
+mod blend;
+mod canvas_drawing;
+mod context_state;
+mod outline;
+mod paths;
+mod providers;
+mod stroke;
+
+#[cfg(test)]
+mod shapes_tests;
+
+use crate::loader::symbols::Registry;
+
+pub use blend::{BLEND_CLEAR, BLEND_COPY, BLEND_NORMAL};
+pub use outline::Outline;
+pub use paths::{
+    clip_path_in, fill_path_in, new_path, path_append, path_apply, path_arc, path_bounds, path_close, path_contains,
+    path_copy, path_current, path_curve, path_is_empty, path_line, path_move, path_oval, path_points, path_quad,
+    path_rect, path_rounded_rect, stroke_path_in, StrokeStyle,
+};
+pub use providers::{release_provider, retain_provider};
+
+pub(super) use blend::{clear_source_counts, composite};
+pub(super) use context_state::{begin_layer_in, end_layer_in, set_shadow_and_alpha_in};
+pub(super) use paths::draw_path_on;
+pub(super) use providers::picture_provider;
+
+/// Registers Core Graphics path, context state, drawing, color, provider, and image functions.
+pub fn register(registry: &mut Registry) {
+    canvas_drawing::register(registry);
+    context_state::register(registry);
+    paths::register(registry);
+    providers::register(registry);
+}

@@ -11,6 +11,11 @@ pub use crate::apple::core_data::{
     attributed, changes, coalesced, collections, crypto, data, dates, exception, files, foundation, invocation, json,
     keychain, locks, numbers, operations, plist, predicate, progress, regex, scanner, sqlite, string, workers, xml,
 };
+pub use crate::apple::graphics::drawing as graphics;
+pub use crate::apple::graphics::opengl as gl;
+pub use crate::apple::graphics::{
+    animation, bezier, eagl, frame_slots, geometry, layers, pictures, png, pvrtc, texture_cache, vsync,
+};
 pub use crate::apple::media::core_video as corevideo;
 pub use crate::apple::media::video_assets as avasset;
 pub use crate::apple::media::{media, photos, web};
@@ -22,28 +27,15 @@ pub use crate::apple::services::store_kit as storekit;
 pub use crate::apple::services::{app, paths, services, system, unavailable};
 pub use crate::apple::shared::{counted, object};
 
-pub mod animation;
-pub mod bezier;
 pub mod controls;
-pub mod eagl;
-pub mod frame_slots;
-pub mod geometry;
 pub mod gestures;
-pub mod gl;
-pub mod graphics;
-pub mod layers;
 pub mod nib;
 pub mod pickers;
-pub mod pictures;
-pub mod png;
-pub mod pvrtc;
 pub mod storyboard;
 pub mod tables;
-pub mod texture_cache;
 pub mod touch;
 pub mod typing;
 pub mod uikit;
-pub mod vsync;
 
 use crate::symbols::Registry;
 

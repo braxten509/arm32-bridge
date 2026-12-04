@@ -1,0 +1,363 @@
+//! iPhone OpenGL ES extension tables, capability filtering, and `glGetString`/`glGetIntegerv`.
+//!
+//! Used by `super::{framebuffers, merged_textures, mod, opengl_tests, textures}`,
+//! `crate::apple::graphics::eagl`, and `crate::guest32::fw::gl`. Uses `super::{constants,
+//! library}`, `crate::apple::graphics::eagl`, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: extension-mapping and advertised-extension tables, public queries
+//! (`extension_names`, `standard_name`, `system_has_extension`), sibling helpers and GL query
+//! overrides (`pvrtc_on_chip`, `get_string`, `get_integerv`), and private chip capability checks.
+
+use super::constants::{
+    COMPRESSED_TEXTURE_FORMATS, COMPRESSED_TEXTURE_FORMAT_COUNT, EXTENSIONS, MAX_CUBE_MAP_TEXTURE_SIZE,
+    MAX_RENDERBUFFER_SIZE, MAX_TEXTURE_SIZE, PROGRAM_BINARY_FORMATS, PROGRAM_BINARY_FORMAT_COUNT, PVRTC_FORMATS,
+};
+use super::library::{glGetIntegerv, glGetString, Enum};
+use crate::apple::graphics::eagl;
+use crate::loader::symbols::leak_cstr;
+use std::sync::OnceLock;
+
+/// Maximum texture and renderbuffer dimension reported to games, matching the iPhone 5s.
+const IPHONE_MAX_SURFACE_DIMENSION: i32 = 4096;
+
+/// Extension functions that match a standard OpenGL ES 3 function with identical arguments.
+///
+/// OpenGL ES 1's OES framebuffer and blending functions are the standard ones under another name;
+/// the system's libraries serve them for ES 1 contexts under the standard name too.
+pub(super) const SAME_AS_STANDARD: &[(&str, &str)] = &[
+    ("glGenQueriesEXT", "glGenQueries"),
+    ("glDeleteQueriesEXT", "glDeleteQueries"),
+    ("glIsQueryEXT", "glIsQuery"),
+    ("glBeginQueryEXT", "glBeginQuery"),
+    ("glEndQueryEXT", "glEndQuery"),
+    ("glGetQueryivEXT", "glGetQueryiv"),
+    ("glGetQueryObjectuivEXT", "glGetQueryObjectuiv"),
+    ("glBindVertexArrayOES", "glBindVertexArray"),
+    ("glGenVertexArraysOES", "glGenVertexArrays"),
+    ("glDeleteVertexArraysOES", "glDeleteVertexArrays"),
+    ("glIsVertexArrayOES", "glIsVertexArray"),
+    ("glUnmapBufferOES", "glUnmapBuffer"),
+    ("glGetBufferPointervOES", "glGetBufferPointerv"),
+    ("glMapBufferRangeEXT", "glMapBufferRange"),
+    ("glFlushMappedBufferRangeEXT", "glFlushMappedBufferRange"),
+    ("glTexStorage2DEXT", "glTexStorage2D"),
+    ("glDrawArraysInstancedEXT", "glDrawArraysInstanced"),
+    ("glDrawElementsInstancedEXT", "glDrawElementsInstanced"),
+    ("glVertexAttribDivisorEXT", "glVertexAttribDivisor"),
+    ("glDrawBuffersEXT", "glDrawBuffers"),
+    ("glFenceSyncAPPLE", "glFenceSync"),
+    ("glIsSyncAPPLE", "glIsSync"),
+    ("glDeleteSyncAPPLE", "glDeleteSync"),
+    ("glClientWaitSyncAPPLE", "glClientWaitSync"),
+    ("glWaitSyncAPPLE", "glWaitSync"),
+    ("glGetInteger64vAPPLE", "glGetInteger64v"),
+    ("glGetSyncivAPPLE", "glGetSynciv"),
+    // OES_framebuffer_object, OpenGL ES 1's names for framebuffers: iOS
+    // answers them in ES 2 contexts too, and older engines use them there.
+    ("glGenFramebuffersOES", "glGenFramebuffers"),
+    ("glDeleteFramebuffersOES", "glDeleteFramebuffers"),
+    ("glBindFramebufferOES", "glBindFramebuffer"),
+    ("glIsFramebufferOES", "glIsFramebuffer"),
+    ("glCheckFramebufferStatusOES", "glCheckFramebufferStatus"),
+    ("glFramebufferRenderbufferOES", "glFramebufferRenderbuffer"),
+    ("glFramebufferTexture2DOES", "glFramebufferTexture2D"),
+    (
+        "glGetFramebufferAttachmentParameterivOES",
+        "glGetFramebufferAttachmentParameteriv",
+    ),
+    ("glGenRenderbuffersOES", "glGenRenderbuffers"),
+    ("glDeleteRenderbuffersOES", "glDeleteRenderbuffers"),
+    ("glBindRenderbufferOES", "glBindRenderbuffer"),
+    ("glIsRenderbufferOES", "glIsRenderbuffer"),
+    ("glRenderbufferStorageOES", "glRenderbufferStorage"),
+    ("glGetRenderbufferParameterivOES", "glGetRenderbufferParameteriv"),
+    ("glGenerateMipmapOES", "glGenerateMipmap"),
+    ("glBlendEquationOES", "glBlendEquation"),
+    ("glBlendEquationSeparateOES", "glBlendEquationSeparate"),
+    ("glBlendFuncSeparateOES", "glBlendFuncSeparate"),
+];
+
+/// OpenGL ES 1 extension functions with no standard twin, loaded from the system driver.
+pub(super) const ES1_EXTENSION_FUNCTIONS: &[&str] = &[
+    // OES_draw_texture
+    "glDrawTexsOES",
+    "glDrawTexiOES",
+    "glDrawTexxOES",
+    "glDrawTexfOES",
+    "glDrawTexsvOES",
+    "glDrawTexivOES",
+    "glDrawTexxvOES",
+    "glDrawTexfvOES",
+    // OES_point_size_array
+    "glPointSizePointerOES",
+    // OES_matrix_palette
+    "glCurrentPaletteMatrixOES",
+    "glLoadPaletteFromModelViewMatrixOES",
+    "glMatrixIndexPointerOES",
+    "glWeightPointerOES",
+    // OES_texture_cube_map
+    "glTexGenfOES",
+    "glTexGenfvOES",
+    "glTexGeniOES",
+    "glTexGenivOES",
+    "glGetTexGenfvOES",
+    "glGetTexGenivOES",
+];
+
+/// Extension functions translated directly in this layer beyond `SAME_AS_STANDARD`.
+const TRANSLATED_EXTENSIONS: &[&str] = &[
+    "glDiscardFramebufferEXT",
+    "glRenderbufferStorageMultisampleAPPLE",
+    "glResolveMultisampleFramebufferAPPLE",
+    "glMapBufferOES",
+    "glLabelObjectEXT",
+    "glGetObjectLabelEXT",
+    "glInsertEventMarkerEXT",
+    "glPushGroupMarkerEXT",
+    "glPopGroupMarkerEXT",
+];
+
+/// Extensions reported by an iPhone 5s (Apple A7, iOS 8), filtered to what works here.
+const IPHONE_EXTENSIONS: &[&str] = &[
+    "GL_APPLE_clip_distance",
+    "GL_APPLE_color_buffer_packed_float",
+    "GL_APPLE_copy_texture_levels",
+    "GL_APPLE_framebuffer_multisample",
+    "GL_APPLE_rgb_422",
+    "GL_APPLE_sync",
+    "GL_APPLE_texture_format_BGRA8888",
+    "GL_APPLE_texture_max_level",
+    "GL_APPLE_texture_packed_float",
+    "GL_EXT_blend_minmax",
+    "GL_EXT_color_buffer_half_float",
+    "GL_EXT_debug_label",
+    "GL_EXT_debug_marker",
+    "GL_EXT_discard_framebuffer",
+    "GL_EXT_draw_instanced",
+    "GL_EXT_instanced_arrays",
+    "GL_EXT_map_buffer_range",
+    "GL_EXT_occlusion_query_boolean",
+    "GL_EXT_pvrtc_sRGB",
+    "GL_EXT_read_format_bgra",
+    "GL_EXT_separate_shader_objects",
+    "GL_EXT_shader_framebuffer_fetch",
+    "GL_EXT_shader_texture_lod",
+    "GL_EXT_shadow_samplers",
+    "GL_EXT_sRGB",
+    "GL_EXT_texture_filter_anisotropic",
+    "GL_EXT_texture_rg",
+    "GL_EXT_texture_storage",
+    "GL_IMG_read_format",
+    "GL_IMG_texture_compression_pvrtc",
+    "GL_OES_depth24",
+    "GL_OES_depth_texture",
+    "GL_OES_element_index_uint",
+    "GL_OES_fbo_render_mipmap",
+    "GL_OES_mapbuffer",
+    "GL_OES_packed_depth_stencil",
+    "GL_OES_rgb8_rgba8",
+    "GL_OES_standard_derivatives",
+    "GL_OES_texture_float",
+    "GL_OES_texture_half_float",
+    "GL_OES_texture_half_float_linear",
+    "GL_OES_vertex_array_object",
+];
+
+/// Extensions translated by this layer or built into OpenGL ES 3 with matching semantics.
+const ALWAYS_AVAILABLE: &[&str] = &[
+    "GL_EXT_discard_framebuffer",
+    "GL_APPLE_framebuffer_multisample",
+    "GL_EXT_occlusion_query_boolean",
+    "GL_OES_vertex_array_object",
+    "GL_OES_mapbuffer",
+    "GL_EXT_map_buffer_range",
+    "GL_APPLE_texture_format_BGRA8888",
+    "GL_APPLE_sync",
+    "GL_EXT_texture_storage",
+    "GL_EXT_instanced_arrays",
+    "GL_EXT_draw_instanced",
+    "GL_EXT_debug_label",
+    "GL_EXT_debug_marker",
+    "GL_OES_texture_half_float",
+    "GL_OES_depth24",
+    "GL_OES_depth_texture",
+    "GL_OES_element_index_uint",
+    "GL_OES_fbo_render_mipmap",
+    "GL_OES_packed_depth_stencil",
+    "GL_OES_rgb8_rgba8",
+    "GL_EXT_texture_rg",
+    "GL_EXT_blend_minmax",
+    "GL_APPLE_texture_max_level",
+    // The games' textures are PVRTC; where the chip lacks it they are decoded here.
+    "GL_IMG_texture_compression_pvrtc",
+];
+
+/// Extensions reported by an iPhone (PowerVR SGX, iOS 6) in an OpenGL ES 1 context.
+const IPHONE_ES1_EXTENSIONS: &[&str] = &[
+    "GL_APPLE_texture_2D_limited_npot",
+    "GL_APPLE_texture_format_BGRA8888",
+    "GL_APPLE_texture_max_level",
+    "GL_EXT_blend_minmax",
+    "GL_EXT_debug_label",
+    "GL_EXT_debug_marker",
+    "GL_EXT_discard_framebuffer",
+    "GL_EXT_map_buffer_range",
+    "GL_EXT_read_format_bgra",
+    "GL_EXT_texture_filter_anisotropic",
+    "GL_EXT_texture_lod_bias",
+    "GL_IMG_read_format",
+    "GL_IMG_texture_compression_pvrtc",
+    "GL_OES_blend_equation_separate",
+    "GL_OES_blend_func_separate",
+    "GL_OES_blend_subtract",
+    "GL_OES_compressed_paletted_texture",
+    "GL_OES_depth24",
+    "GL_OES_draw_texture",
+    "GL_OES_fbo_render_mipmap",
+    "GL_OES_framebuffer_object",
+    "GL_OES_mapbuffer",
+    "GL_OES_matrix_palette",
+    "GL_OES_packed_depth_stencil",
+    "GL_OES_point_size_array",
+    "GL_OES_point_sprite",
+    "GL_OES_read_format",
+    "GL_OES_rgb8_rgba8",
+    "GL_OES_stencil_wrap",
+    "GL_OES_stencil8",
+    "GL_OES_texture_mirrored_repeat",
+    "GL_OES_vertex_array_object",
+];
+
+/// Extensions always provided by this layer in an OpenGL ES 1 context.
+const ALWAYS_AVAILABLE_ES1: &[&str] = &[
+    "GL_EXT_discard_framebuffer",
+    "GL_APPLE_texture_format_BGRA8888",
+    "GL_EXT_debug_label",
+    "GL_EXT_debug_marker",
+    "GL_IMG_texture_compression_pvrtc",
+];
+
+/// Non-power-of-two extension aliases that satisfy `GL_APPLE_texture_2D_limited_npot`.
+const LIMITED_NPOT_ALIASES: &[&str] = &[
+    "GL_APPLE_texture_2D_limited_npot",
+    "GL_OES_texture_npot",
+    "GL_ARB_texture_non_power_of_two",
+    "GL_IMG_texture_npot",
+];
+
+/// Returns every Apple/EXT/OES function this layer exposes for the extensions it advertises.
+pub fn extension_names() -> Vec<&'static str> {
+    SAME_AS_STANDARD
+        .iter()
+        .map(|(apple, _)| *apple)
+        .chain(TRANSLATED_EXTENSIONS.iter().copied())
+        .chain(ES1_EXTENSION_FUNCTIONS.iter().copied())
+        .collect()
+}
+
+/// Returns the standard OpenGL ES 3 function equivalent to an extension function name.
+pub fn standard_name(name: &str) -> Option<&'static str> {
+    SAME_AS_STANDARD
+        .iter()
+        .find(|(apple, _)| *apple == name)
+        .map(|(_, standard)| *standard)
+}
+
+/// Reports whether the current context's native extension string includes `name`.
+pub fn system_has_extension(name: &str) -> bool {
+    let text = unsafe { glGetString(EXTENSIONS) };
+    !text.is_null()
+        && unsafe { std::ffi::CStr::from_ptr(text as *const libc::c_char) }
+            .to_string_lossy()
+            .split_whitespace()
+            .any(|extension| extension == name)
+}
+
+/// Reports whether the host GPU natively accepts PVRTC textures (checked once).
+pub(super) fn pvrtc_on_chip() -> bool {
+    static ON_CHIP: OnceLock<bool> = OnceLock::new();
+    *ON_CHIP.get_or_init(|| {
+        let found = system_has_extension("GL_IMG_texture_compression_pvrtc");
+        crate::log!(
+            "graphics: PVRTC textures {}",
+            if found {
+                "go straight to the graphics chip"
+            } else {
+                "are decoded here (the chip has no PVRTC)"
+            }
+        );
+        found
+    })
+}
+
+/// `glGetString`: filters `GL_EXTENSIONS` to the iPhone-compatible subset.
+pub(super) extern "C" fn get_string(name: Enum) -> *const u8 {
+    if name != EXTENSIONS {
+        return unsafe { glGetString(name) };
+    }
+    static TEXT: OnceLock<usize> = OnceLock::new();
+    static TEXT_ES1: OnceLock<usize> = OnceLock::new();
+    let (slot, iphone, always, kind) = if eagl::current_is_es1() {
+        (&TEXT_ES1, IPHONE_ES1_EXTENSIONS, ALWAYS_AVAILABLE_ES1, "OpenGL ES 1 ")
+    } else {
+        (&TEXT, IPHONE_EXTENSIONS, ALWAYS_AVAILABLE, "")
+    };
+    *slot.get_or_init(|| {
+        // Test switch: IOS_GL_HIDE="GL_EXT_a,GL_EXT_b" keeps those from the game.
+        let hidden = std::env::var("IOS_GL_HIDE").unwrap_or_default();
+        let list: Vec<&str> = iphone
+            .iter()
+            .copied()
+            .filter(|extension| always.contains(extension) || chip_has(extension))
+            .filter(|extension| !hidden.split(',').any(|entry| entry.trim() == *extension))
+            .collect();
+        crate::log!(
+            "graphics: telling the game it has {} of the iPhone's {} {kind}extensions",
+            list.len(),
+            iphone.len()
+        );
+        let from_chip: Vec<&str> = list
+            .iter()
+            .copied()
+            .filter(|extension| !always.contains(extension))
+            .collect();
+        crate::log!("graphics: from the chip: {}", from_chip.join(" "));
+        leak_cstr(&list.join(" "))
+    }) as *const u8
+}
+
+/// `glGetIntegerv`: matches iPhone 5s PVRTC formats, 4096 size cap, and zero program binaries.
+///
+/// Reporting zero program binary formats disables Unity's shader cache, whose colliding file names
+/// otherwise hand shaders each other's compiled programs.
+pub(super) extern "C" fn get_integerv(name: Enum, out: *mut i32) {
+    if out.is_null() {
+        return;
+    }
+    unsafe {
+        match name {
+            COMPRESSED_TEXTURE_FORMAT_COUNT => *out = PVRTC_FORMATS.count() as i32,
+            COMPRESSED_TEXTURE_FORMATS => {
+                for (i, format) in PVRTC_FORMATS.enumerate() {
+                    *out.add(i) = format as i32;
+                }
+            }
+            PROGRAM_BINARY_FORMAT_COUNT => *out = 0,
+            PROGRAM_BINARY_FORMATS => {}
+            MAX_TEXTURE_SIZE | MAX_CUBE_MAP_TEXTURE_SIZE | MAX_RENDERBUFFER_SIZE => {
+                glGetIntegerv(name, out);
+                *out = (*out).min(IPHONE_MAX_SURFACE_DIMENSION);
+            }
+            _ => glGetIntegerv(name, out),
+        }
+    }
+}
+
+/// Checks whether the host GPU provides `name`, allowing equivalent vendor aliases.
+fn chip_has(name: &str) -> bool {
+    match name {
+        // Any sides (Apple's limits: no mipmaps or repeat, which every other kind allows too).
+        "GL_APPLE_texture_2D_limited_npot" => LIMITED_NPOT_ALIASES.iter().any(|alias| system_has_extension(alias)),
+        _ => system_has_extension(name),
+    }
+}

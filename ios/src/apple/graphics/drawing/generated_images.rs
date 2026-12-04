@@ -1,0 +1,260 @@
+//! Procedural UIKit helper images: solid colors, page dots, button glow, gloss, and darkened copies.
+//!
+//! Used by `super` (`apple::graphics::drawing`), `pictures`, `controls`, `pickers`, and `uikit`
+//! to synthesize cached single-pixel color swatches, page-control dots, highlight glows, iOS 6
+//! glossy chrome buttons/alerts, and pressed-button darkened copies.
+//!
+//! Uses `super::image_objects`, `super::picture_files`, `super::pixel_format`, `super::ui_image`,
+//! `crate::apple::shared::counted`, `crate::apple_objects::runtime::Id`, and `crate::fw::uikit`.
+//!
+//! Main parts, in order: dot-size constant and darkened-image cache, `Gloss` style struct,
+//! public image generators, `forget_darker` cleanup hook, and `dot_pixels` rasterizer.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use super::image_objects::make_image;
+use super::picture_files::write_png_file;
+use super::pixel_format::{Bitmap, Space, PREMULTIPLIED_LAST};
+use super::ui_image::{encode_png, upright_rgba};
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime::Id;
+use crate::fw::uikit;
+
+/// Width and height in pixels of a cached page-control dot image.
+pub const DOT_PIXELS: usize = 28;
+
+/// Darkened copies generated for highlighted buttons, keyed by original `UIImage` id.
+static DARKER: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
+
+/// Styling parameters for an iOS 6 glossy rounded box (alerts, action sheets, and buttons).
+///
+/// All colors use straight RGBA (`0.0..=1.0`); `shine` controls top highlight strength and
+/// `shine_depth` sets how far down the height the highlight band extends.
+#[derive(Clone, Copy)]
+pub struct Gloss {
+    pub top: [f64; 4],
+    pub bottom: [f64; 4],
+    /// White highlight strength at the top edge (`0.0` disables shine).
+    pub shine: f64,
+    /// Fraction of height covered by the upper shine band.
+    pub shine_depth: f64,
+    pub edge: [f64; 4],
+    pub edge_width: f64,
+    pub radius: f64,
+}
+
+/// Returns a cached one-pixel PNG file path for a straight RGBA background color.
+pub fn color_picture(rgba: [f64; 4]) -> Option<String> {
+    static MADE: Mutex<Option<HashMap<[u8; 4], Option<String>>>> = Mutex::new(None);
+    let pixel = rgba.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    made.get_or_insert_with(Default::default)
+        .entry(pixel)
+        .or_insert_with(|| {
+            encode_png(1, 1, &pixel, true).and_then(|bytes| write_png_file(&format!("colour {pixel:?}"), &bytes))
+        })
+        .clone()
+}
+
+/// Returns a cached PNG file path of an anti-aliased round dot in straight RGBA.
+pub fn dot_picture(rgba: [f64; 4]) -> Option<String> {
+    static MADE: Mutex<Option<HashMap<[u8; 4], Option<String>>>> = Mutex::new(None);
+    let key = rgba.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    made.get_or_insert_with(Default::default)
+        .entry(key)
+        .or_insert_with(|| {
+            encode_png(DOT_PIXELS, DOT_PIXELS, &dot_pixels(rgba), true)
+                .and_then(|bytes| write_png_file(&format!("dot {key:?}"), &bytes))
+        })
+        .clone()
+}
+
+/// Returns a lazily created, permanently retained 2x soft white button-highlight glow `UIImage`.
+pub fn glow_image() -> Id {
+    const GLOW_POINTS: usize = 20;
+    static MADE: OnceLock<usize> = OnceLock::new();
+    *MADE.get_or_init(|| {
+        let size = GLOW_POINTS * 2;
+        let radius = size as f64 / 2.0;
+        let mut data = Vec::with_capacity(size * size * 4);
+        for y in 0..size {
+            for x in 0..size {
+                let distance = (x as f64 + 0.5 - radius).hypot(y as f64 + 0.5 - radius) / radius;
+                // Solid to one third of the radius, then smoothstep fade to zero at the edge.
+                let falloff = ((distance - 0.33) / 0.67).clamp(0.0, 1.0);
+                let alpha = ((1.0 - falloff * falloff * (3.0 - 2.0 * falloff)) * 255.0).round() as u8;
+                // Premultiplied white.
+                data.extend([alpha, alpha, alpha, alpha]);
+            }
+        }
+        let bitmap = Bitmap {
+            width: size,
+            height: size,
+            bits_per_pixel: 32,
+            bytes_per_row: size * 4,
+            info: PREMULTIPLIED_LAST,
+            space: Space::Rgb,
+            data,
+        };
+        let info = uikit::ImageInfo {
+            pixels: (size as u32, size as u32),
+            scale: 2.0,
+            cg: OnceLock::from(make_image(bitmap)),
+            ..Default::default()
+        };
+        uikit::make_image(info)
+    })
+}
+
+/// Synthesizes a 2x `UIImage` of an iOS 6 glossy rounded box with gradient, shine, and border.
+pub fn glossy_image(width: f64, height: f64, look: &Gloss) -> Id {
+    let (w, h) = (
+        (width * 2.0).round().max(1.0) as usize,
+        (height * 2.0).round().max(1.0) as usize,
+    );
+    let (radius, edge) = (look.radius * 2.0, look.edge_width * 2.0);
+    let mix = |first: [f64; 4], second: [f64; 4], fraction: f64| -> [f64; 4] {
+        std::array::from_fn(|i| first[i] + (second[i] - first[i]) * fraction)
+    };
+    // Straight-alpha source-over (`top` laid onto `under`).
+    let over = |under: [f64; 4], top: [f64; 4]| -> [f64; 4] {
+        let alpha = top[3] + under[3] * (1.0 - top[3]);
+        if alpha <= 0.0 {
+            return [0.0; 4];
+        }
+        let channel = |i: usize| (top[i] * top[3] + under[i] * under[3] * (1.0 - top[3])) / alpha;
+        [channel(0), channel(1), channel(2), alpha]
+    };
+    let mut data = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let (pixel_x, pixel_y) = (x as f64 + 0.5, y as f64 + 0.5);
+            // Signed distance inside the rounded rectangle's edge (negative outside).
+            let (clamp_x, clamp_y) = (
+                pixel_x.clamp(radius, w as f64 - radius),
+                pixel_y.clamp(radius, h as f64 - radius),
+            );
+            let inside = if (pixel_x - clamp_x).abs() > 0.0 || (pixel_y - clamp_y).abs() > 0.0 {
+                radius - (pixel_x - clamp_x).hypot(pixel_y - clamp_y)
+            } else {
+                pixel_x
+                    .min(pixel_y)
+                    .min(w as f64 - pixel_x)
+                    .min(h as f64 - pixel_y)
+                    .max(radius)
+            };
+            let cover = (inside + 0.5).clamp(0.0, 1.0);
+            let vertical = pixel_y / h as f64;
+            let mut colour = mix(look.top, look.bottom, vertical);
+            if look.shine > 0.0 && vertical < look.shine_depth {
+                // Brightest at the top with a crisp lower edge where the shine band ends.
+                let shine = look.shine * (0.55 + 0.45 * (1.0 - vertical / look.shine_depth));
+                colour = over(colour, [1.0, 1.0, 1.0, shine]);
+            }
+            if inside < edge {
+                colour = over(colour, look.edge);
+            }
+            let alpha = colour[3] * cover;
+            data.extend(
+                [colour[0] * alpha, colour[1] * alpha, colour[2] * alpha, alpha]
+                    .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8),
+            );
+        }
+    }
+    let bitmap = Bitmap {
+        width: w,
+        height: h,
+        bits_per_pixel: 32,
+        bytes_per_row: w * 4,
+        info: PREMULTIPLIED_LAST,
+        space: Space::Rgb,
+        data,
+    };
+    let info = uikit::ImageInfo {
+        pixels: (w as u32, h as u32),
+        scale: 2.0,
+        cg: OnceLock::from(make_image(bitmap)),
+        ..Default::default()
+    };
+    uikit::make_image(info)
+}
+
+/// Returns a cached darkened upright copy of `picture` for highlighted buttons, or 0 on failure.
+pub fn darker_image(picture: Id) -> Id {
+    if let Some(&made) = DARKER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|made| made.get(&picture))
+    {
+        return made;
+    }
+    let Some(info) = uikit::image_info(picture) else {
+        return 0;
+    };
+    let Some((width, height, rgba, _)) = upright_rgba(picture) else {
+        return 0;
+    };
+    // Roughly half brightness, stored premultiplied as declared by bitmap info.
+    let data: Vec<u8> = rgba
+        .chunks(4)
+        .flat_map(|pixel| {
+            let alpha = u32::from(pixel[3]);
+            let shade = |channel: u8| (u32::from(channel) * 11 / 20 * alpha / 255) as u8;
+            [shade(pixel[0]), shade(pixel[1]), shade(pixel[2]), pixel[3]]
+        })
+        .collect();
+    let bitmap = Bitmap {
+        width,
+        height,
+        bits_per_pixel: 32,
+        bytes_per_row: width * 4,
+        info: PREMULTIPLIED_LAST,
+        space: Space::Rgb,
+        data,
+    };
+    let copy = uikit::ImageInfo {
+        pixels: (width as u32, height as u32),
+        scale: info.scale,
+        caps: info.caps,
+        cg: OnceLock::from(make_image(bitmap)),
+        ..Default::default()
+    };
+    let made = uikit::make_image(copy);
+    DARKER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(picture, made);
+    made
+}
+
+/// Releases any cached darkened copy associated with a `UIImage` being deallocated.
+pub(super) fn forget_darker(picture: Id) {
+    let darker = DARKER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|made| made.remove(&picture));
+    if let Some(darker) = darker {
+        counted::release(darker);
+    }
+}
+
+/// Rasterizes an anti-aliased `DOT_PIXELS` square circle in straight RGBA bytes.
+fn dot_pixels(rgba: [f64; 4]) -> Vec<u8> {
+    let size = DOT_PIXELS;
+    let radius = size as f64 / 2.0;
+    let mut pixels = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let distance = (x as f64 + 0.5 - radius).hypot(y as f64 + 0.5 - radius);
+            let cover = (radius - distance + 0.5).clamp(0.0, 1.0);
+            let [red, green, blue, alpha] = rgba.map(|channel| channel.clamp(0.0, 1.0));
+            pixels.extend([red, green, blue, alpha * cover].map(|channel| (channel * 255.0).round() as u8));
+        }
+    }
+    pixels
+}

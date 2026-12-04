@@ -1,0 +1,60 @@
+//! UIKit and Core Animation picture-list builder, encoder, live-scene host, and commit loop.
+//!
+//! Used by `core_data::run_loop` (`active`, `tick`, `gap`), `loader::android` (`PictureScreen`,
+//! `set_picture_screen`, `phone_put_up`, `save_list_in`, `live`), `graphics::{animation, drawing,
+//! eagl}`, `apple_system::threads`, and UIKit view modules.
+//!
+//! Uses `crate::apple::core_data::{changes, progress, run_loop, string}`,
+//! `crate::apple::graphics::{animation, drawing, eagl, geometry, layers}`, `crate::apple::media`,
+//! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, and `crate::fw::{controls,
+//! pickers, tables, touch, typing, uikit}`.
+//!
+//! Main parts, in order: submodule declarations (production and companion test suites), followed
+//! by public and crate-internal re-exports preserving the `pictures::*` API surface.
+
+mod cache;
+mod encode;
+mod layers;
+pub(crate) mod live;
+mod resolve;
+mod schedule;
+mod snapshot;
+mod tick;
+mod transitions;
+mod types;
+mod verify;
+mod walk;
+
+#[cfg(test)]
+mod cache_tests;
+#[cfg(test)]
+mod controls_tests;
+#[cfg(test)]
+mod effects_tests;
+#[cfg(test)]
+mod layers_tests;
+#[cfg(test)]
+mod live_tests;
+#[cfg(test)]
+mod schedule_tests;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod transitions_tests;
+#[cfg(test)]
+mod walk_tests;
+
+pub(crate) use encode::seam_layer_began;
+pub use encode::{active, encode, encode_frames, save_list_in, set_picture_screen, PictureScreen};
+pub use schedule::{draw_soon, gap, gl_committed, on_next_draw, phone_put_up, sleep_starting};
+pub use tick::tick;
+#[cfg(test)]
+pub(crate) use types::mark_picture;
+pub(crate) use types::TRANSITION_MARK;
+pub use types::{
+    phone_anim, Corner, Group, LiveAnim, Node, Picture, Pose, Proj, Sampling, Shadow, Shown, CUT_MARK, END_MARK,
+    GROUP_MARK, MASK_MARK, UNCUT_MARK,
+};
+pub use verify::set_verify_pictures;
+pub use walk::flatten;
+pub(crate) use walk::{meet, screen_box};

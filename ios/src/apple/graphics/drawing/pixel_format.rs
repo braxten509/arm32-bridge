@@ -1,0 +1,455 @@
+//! Core Graphics pixel formats, color-channel layouts, fixed-point blending, and in-memory bitmaps.
+//!
+//! Used across `super` (`apple::graphics::drawing`), `compose`, `shapes`, `text`, `render`,
+//! and `crate::fw::uikit` to pack, unpack, premultiply, bilinear-sample, and convert bitmap pixels.
+//!
+//! Uses only the Rust standard library (`std::sync::{Mutex, OnceLock}`).
+//!
+//! Main parts, in order: bitmap-info and fixed-point constants, `Space`/`Palette`/`Slot`/`Layout`/
+//! `Fast`/`Bitmap` types with their methods, public `layout()`, and shared blend and palette helpers.
+
+use std::sync::{Mutex, OnceLock};
+
+pub const ALPHA_MASK: u32 = 0x1F;
+pub const ORDER_MASK: u32 = 0x7000;
+pub const ORDER_32_LITTLE: u32 = 2 << 12;
+pub const ORDER_32_BIG: u32 = 4 << 12;
+const FLOAT_COMPONENTS: u32 = 1 << 8;
+pub const ALPHA_NONE: u32 = 0;
+pub const PREMULTIPLIED_LAST: u32 = 1;
+pub const PREMULTIPLIED_FIRST: u32 = 2;
+pub const ALPHA_LAST: u32 = 3;
+pub const ALPHA_FIRST: u32 = 4;
+pub const NONE_SKIP_LAST: u32 = 5;
+pub const NONE_SKIP_FIRST: u32 = 6;
+pub const ALPHA_ONLY: u32 = 7;
+
+/// Fixed-point scale for fast blending (128 sub-steps per byte so only the final write rounds).
+pub(super) const FIX: u32 = 128;
+
+/// Shared fixed-point denominator (`255 * FIX * FIX`) for premultiplied alpha blending.
+pub(super) const DENOM: u32 = 255 * FIX * FIX;
+
+/// Half of `DENOM` for round-to-nearest integer division.
+pub(super) const HALF: u32 = DENOM / 2;
+
+/// An indexed color space's 256 RGB palette entries, addressed by byte index.
+pub type Palette = [[u8; 3]; 256];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Space {
+    Rgb,
+    Gray,
+    /// No color space: alpha-only bitmaps.
+    None,
+    /// Palette indices into RGB colors (`CGColorSpaceCreateIndexed`).
+    Indexed(&'static Palette),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Slot {
+    Red,
+    Green,
+    Blue,
+    Gray,
+    Alpha,
+    Skip,
+    /// A palette index whose RGB color comes from the layout's palette.
+    Index,
+}
+
+/// Where each 8-bit component of one pixel sits in memory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    pub(super) slots: [Slot; 4],
+    pub bytes: usize,
+    pub(super) premultiplied: bool,
+    /// Four-byte RGB pixel byte offsets for fast channel reads and writes.
+    pub(super) fast: Option<Fast>,
+    /// Palette entries for indexed pixel formats.
+    pub(super) palette: Option<&'static Palette>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Fast {
+    pub(super) red: usize,
+    pub(super) green: usize,
+    pub(super) blue: usize,
+    pub(super) fourth: usize,
+    /// True when the fourth byte holds alpha; false when skipped (read opaque, written 255).
+    pub(super) alpha: bool,
+}
+
+impl Layout {
+    pub(super) fn has_alpha(&self) -> bool {
+        self.slots[..self.bytes].contains(&Slot::Alpha)
+    }
+
+    /// Reads the pixel as stored (red, green, blue, alpha in `0..=1`, premultiplied or straight).
+    pub(super) fn unpack(&self, pixel: &[u8]) -> [f32; 4] {
+        match self.fast {
+            Some(fast) => {
+                let channel = |at: usize| pixel[at] as f32 / 255.0;
+                [
+                    channel(fast.red),
+                    channel(fast.green),
+                    channel(fast.blue),
+                    if fast.alpha { channel(fast.fourth) } else { 1.0 },
+                ]
+            }
+            None => self.unpack_slots(pixel),
+        }
+    }
+
+    pub(super) fn unpack_slots(&self, pixel: &[u8]) -> [f32; 4] {
+        let mut out = [0.0, 0.0, 0.0, 1.0];
+        for (slot, &byte) in self.slots[..self.bytes].iter().zip(pixel) {
+            let value = byte as f32 / 255.0;
+            match slot {
+                Slot::Red => out[0] = value,
+                Slot::Green => out[1] = value,
+                Slot::Blue => out[2] = value,
+                Slot::Gray => out[..3].fill(value),
+                Slot::Alpha => out[3] = value,
+                Slot::Skip => {}
+                Slot::Index => {
+                    let colour = self.palette.map_or([0; 3], |palette| palette[byte as usize]);
+                    out[..3].copy_from_slice(&colour.map(|channel| channel as f32 / 255.0));
+                }
+            }
+        }
+        out
+    }
+
+    /// Reads the pixel with premultiplied alpha.
+    pub fn read(&self, pixel: &[u8]) -> [f32; 4] {
+        let mut color = self.unpack(pixel);
+        let alpha = color[3];
+        if !self.premultiplied {
+            for channel in &mut color[..3] {
+                *channel *= alpha;
+            }
+        }
+        color
+    }
+
+    /// Reads the pixel with straight (unpremultiplied) alpha.
+    pub fn read_straight(&self, pixel: &[u8]) -> [f32; 4] {
+        let mut color = self.unpack(pixel);
+        let alpha = color[3];
+        if self.premultiplied {
+            for channel in &mut color[..3] {
+                *channel = if alpha > 0.0 { *channel / alpha } else { 0.0 };
+            }
+        }
+        color
+    }
+
+    /// Stores a premultiplied color into `pixel` in this layout's byte order.
+    pub fn write(&self, pixel: &mut [u8], color: [f32; 4]) {
+        let Some(fast) = self.fast else {
+            return self.write_slots(pixel, color);
+        };
+        let mut color = color;
+        let alpha = color[3];
+        if !self.premultiplied && fast.alpha {
+            for channel in &mut color[..3] {
+                *channel = if alpha > 0.0 { *channel / alpha } else { 0.0 };
+            }
+        }
+        pixel[fast.red] = to_byte(color[0]);
+        pixel[fast.green] = to_byte(color[1]);
+        pixel[fast.blue] = to_byte(color[2]);
+        pixel[fast.fourth] = if fast.alpha { to_byte(alpha) } else { 255 };
+    }
+
+    pub(super) fn write_slots(&self, pixel: &mut [u8], color: [f32; 4]) {
+        let mut color = color;
+        let alpha = color[3];
+        if !self.premultiplied && self.has_alpha() {
+            for channel in &mut color[..3] {
+                *channel = if alpha > 0.0 { *channel / alpha } else { 0.0 };
+            }
+        }
+        for (slot, byte) in self.slots[..self.bytes].iter().zip(pixel.iter_mut()) {
+            *byte = match slot {
+                Slot::Red => to_byte(color[0]),
+                Slot::Green => to_byte(color[1]),
+                Slot::Blue => to_byte(color[2]),
+                Slot::Gray => to_byte(0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]),
+                Slot::Alpha => to_byte(color[3]),
+                Slot::Skip => 255,
+                // Indexed contexts are never created, so this branch is unreachable in practice.
+                Slot::Index => 0,
+            };
+        }
+    }
+}
+
+pub struct Bitmap {
+    pub width: usize,
+    pub height: usize,
+    pub bits_per_pixel: usize,
+    pub bytes_per_row: usize,
+    pub info: u32,
+    pub space: Space,
+    pub data: Vec<u8>,
+}
+
+impl Bitmap {
+    pub(super) fn layout(&self) -> Option<Layout> {
+        layout(self.space, 8, self.bits_per_pixel, self.info)
+    }
+
+    pub(super) fn pixel(&self, layout: &Layout, x: usize, row: usize) -> [f32; 4] {
+        let at = row * self.bytes_per_row + x * layout.bytes;
+        layout.read(&self.data[at..at + layout.bytes])
+    }
+
+    /// Samples the bitmap bilinearly at `(across, down)` in `0..=1`, with `down` from the top row.
+    pub(super) fn sample(&self, layout: &Layout, across: f64, down: f64) -> [f32; 4] {
+        let x = (across * self.width as f64 - 0.5).clamp(0.0, self.width as f64 - 1.0);
+        let y = (down * self.height as f64 - 0.5).clamp(0.0, self.height as f64 - 1.0);
+        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (frac_x, frac_y) = ((x - x0 as f64) as f32, (y - y0 as f64) as f32);
+        let mix = |first: [f32; 4], second: [f32; 4], weight: f32| {
+            [0, 1, 2, 3].map(|i| first[i] + (second[i] - first[i]) * weight)
+        };
+        let top = mix(self.pixel(layout, x0, y0), self.pixel(layout, x1, y0), frac_x);
+        let bottom = mix(self.pixel(layout, x0, y1), self.pixel(layout, x1, y1), frac_x);
+        mix(top, bottom, frac_y)
+    }
+
+    /// Expands an indexed bitmap into 32-bit RGBX bytes for fast drawing, or `None` if not indexed.
+    pub(super) fn unindexed(&self) -> Option<Bitmap> {
+        let Space::Indexed(palette) = self.space else {
+            return None;
+        };
+        let mut data = Vec::with_capacity(self.width * self.height * 4);
+        for row in 0..self.height {
+            for &index in &self.data[row * self.bytes_per_row..row * self.bytes_per_row + self.width] {
+                let [red, green, blue] = palette[index as usize];
+                data.extend_from_slice(&[red, green, blue, 255]);
+            }
+        }
+        Some(Bitmap {
+            width: self.width,
+            height: self.height,
+            bits_per_pixel: 32,
+            bytes_per_row: self.width * 4,
+            info: NONE_SKIP_LAST,
+            space: Space::Rgb,
+            data,
+        })
+    }
+
+    /// Converts all rows top-to-bottom into packed straight RGBA bytes with no row padding.
+    pub(super) fn straight_rgba(&self) -> Option<Vec<u8>> {
+        let layout = self.layout()?;
+        // Four-byte layouts convert via a lookup table matching `read_straight` + `to_byte`.
+        if let (Some(fast), 4) = (layout.fast, layout.bytes) {
+            let table = straight_table();
+            let mut out = vec![0u8; self.width * self.height * 4];
+            for (row, to) in out.chunks_exact_mut(self.width * 4).enumerate() {
+                let from = &self.data[row * self.bytes_per_row..row * self.bytes_per_row + self.width * 4];
+                for (pixel, target) in from.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
+                    let alpha = if fast.alpha { pixel[fast.fourth] } else { 255 };
+                    let line = if layout.premultiplied && fast.alpha {
+                        alpha as usize * 256
+                    } else {
+                        255 * 256
+                    };
+                    target[0] = table[line + pixel[fast.red] as usize];
+                    target[1] = table[line + pixel[fast.green] as usize];
+                    target[2] = table[line + pixel[fast.blue] as usize];
+                    target[3] = table[255 * 256 + alpha as usize];
+                }
+            }
+            return Some(out);
+        }
+        self.straight_rgba_each(&layout)
+    }
+
+    /// Converts all rows into straight RGBA one pixel at a time for any supported layout.
+    pub(super) fn straight_rgba_each(&self, layout: &Layout) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.width * self.height * 4);
+        for row in 0..self.height {
+            for x in 0..self.width {
+                let at = row * self.bytes_per_row + x * layout.bytes;
+                out.extend(layout.read_straight(&self.data[at..at + layout.bytes]).map(to_byte));
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Computes the memory layout of an 8-bit-per-component format, or `None` if unsupported.
+pub fn layout(space: Space, bits_per_component: usize, bits_per_pixel: usize, info: u32) -> Option<Layout> {
+    use Slot::*;
+    if bits_per_component != 8 || info & FLOAT_COMPONENTS != 0 {
+        return None;
+    }
+    let alpha = info & ALPHA_MASK;
+    let order = info & ORDER_MASK;
+    let list: &[Slot] = match (space, alpha) {
+        (Space::Rgb, ALPHA_NONE) => &[Red, Green, Blue],
+        (Space::Rgb, PREMULTIPLIED_LAST | ALPHA_LAST) => &[Red, Green, Blue, Alpha],
+        (Space::Rgb, PREMULTIPLIED_FIRST | ALPHA_FIRST) => &[Alpha, Red, Green, Blue],
+        (Space::Rgb, NONE_SKIP_LAST) => &[Red, Green, Blue, Skip],
+        (Space::Rgb, NONE_SKIP_FIRST) => &[Skip, Red, Green, Blue],
+        (Space::Gray, ALPHA_NONE) => &[Gray],
+        (Space::Gray, PREMULTIPLIED_LAST | ALPHA_LAST) => &[Gray, Alpha],
+        (Space::Gray, PREMULTIPLIED_FIRST | ALPHA_FIRST) => &[Alpha, Gray],
+        (Space::Gray, NONE_SKIP_LAST) => &[Gray, Skip],
+        (Space::Gray, NONE_SKIP_FIRST) => &[Skip, Gray],
+        (Space::None, ALPHA_ONLY) => &[Alpha],
+        (Space::Indexed(_), ALPHA_NONE) => &[Index],
+        _ => return None,
+    };
+    let palette = match space {
+        Space::Indexed(palette) => Some(palette),
+        _ => None,
+    };
+    if bits_per_pixel != list.len() * 8 {
+        return None;
+    }
+    let mut slots = [Skip; 4];
+    slots[..list.len()].copy_from_slice(list);
+    match order {
+        0 | ORDER_32_BIG if order == 0 || list.len() == 4 => {}
+        ORDER_32_LITTLE if list.len() == 4 => slots.reverse(),
+        _ => return None,
+    }
+    let find_slot = |wanted: Slot| slots.iter().position(|&slot| slot == wanted);
+    let fast = match (
+        list.len(),
+        find_slot(Red),
+        find_slot(Green),
+        find_slot(Blue),
+        find_slot(Alpha).or(find_slot(Skip)),
+    ) {
+        (4, Some(red), Some(green), Some(blue), Some(fourth)) => Some(Fast {
+            red,
+            green,
+            blue,
+            fourth,
+            alpha: slots[fourth] == Alpha,
+        }),
+        _ => None,
+    };
+    Some(Layout {
+        slots,
+        bytes: list.len(),
+        premultiplied: matches!(alpha, PREMULTIPLIED_LAST | PREMULTIPLIED_FIRST),
+        fast,
+        palette,
+    })
+}
+
+/// Interns a 256-entry RGB palette for the lifetime of the process so images can share it.
+pub(super) fn palette_ref(colours: &[[u8; 3]]) -> &'static Palette {
+    static KEPT: Mutex<Vec<&'static Palette>> = Mutex::new(Vec::new());
+    let mut palette = [[0u8; 3]; 256];
+    for (slot, colour) in palette.iter_mut().zip(colours) {
+        *slot = *colour;
+    }
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&found) = kept.iter().find(|&&existing| *existing == palette) {
+        return found;
+    }
+    let made: &'static Palette = Box::leak(Box::new(palette));
+    kept.push(made);
+    made
+}
+
+/// Reports whether `CGBitmapContextCreate` supports drawing into this 8-bit format on iOS.
+pub(super) fn context_supported(space: Space, bits_per_pixel: usize, info: u32) -> bool {
+    let alpha = info & ALPHA_MASK;
+    match space {
+        Space::Rgb => {
+            bits_per_pixel == 32
+                && matches!(
+                    alpha,
+                    PREMULTIPLIED_LAST | PREMULTIPLIED_FIRST | NONE_SKIP_LAST | NONE_SKIP_FIRST
+                )
+        }
+        Space::Gray => bits_per_pixel == 8 && alpha == ALPHA_NONE,
+        Space::None => bits_per_pixel == 8 && alpha == ALPHA_ONLY,
+        Space::Indexed(_) => false,
+    }
+}
+
+pub(super) fn to_byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Composites a premultiplied `source` color over a premultiplied `destination` color.
+pub(super) fn over(source: [f32; 4], destination: [f32; 4]) -> [f32; 4] {
+    let keep = 1.0 - source[3];
+    [
+        source[0] + destination[0] * keep,
+        source[1] + destination[1] * keep,
+        source[2] + destination[2] * keep,
+        source[3] + destination[3] * keep,
+    ]
+}
+
+pub(super) fn scaled(color: [f32; 4], factor: f32) -> [f32; 4] {
+    [
+        color[0] * factor,
+        color[1] * factor,
+        color[2] * factor,
+        color[3] * factor,
+    ]
+}
+
+pub(super) fn premultiply(color: [f64; 4]) -> [f32; 4] {
+    [
+        (color[0] * color[3]) as f32,
+        (color[1] * color[3]) as f32,
+        (color[2] * color[3]) as f32,
+        color[3] as f32,
+    ]
+}
+
+/// Reads one 4-byte pixel as premultiplied channels at `FIX` fixed-point scale.
+#[inline(always)]
+pub(super) fn premul_fix(data: &[u8], fast: Fast, premul: bool, at: usize) -> (u32, u32, u32, u32) {
+    let red = data[at + fast.red] as u32;
+    let green = data[at + fast.green] as u32;
+    let blue = data[at + fast.blue] as u32;
+    let alpha = if fast.alpha { data[at + fast.fourth] as u32 } else { 255 };
+    if premul {
+        (
+            (red * alpha * FIX + 127) / 255,
+            (green * alpha * FIX + 127) / 255,
+            (blue * alpha * FIX + 127) / 255,
+            alpha * FIX,
+        )
+    } else {
+        (red * FIX, green * FIX, blue * FIX, alpha * FIX)
+    }
+}
+
+/// Blends `first` toward `second` by `weight / FIX` (both values at `FIX` scale, rounded).
+#[inline(always)]
+pub(super) fn mix_fix(first: u32, second: u32, weight: u32) -> u32 {
+    (first * (FIX - weight) + second * weight + (FIX >> 1)) >> 7
+}
+
+/// Lookup table of `to_byte(color / alpha)` for every `(alpha, color)` byte pair.
+fn straight_table() -> &'static [u8] {
+    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = vec![0u8; 256 * 256];
+        for alpha_byte in 0..256usize {
+            let alpha = alpha_byte as f32 / 255.0;
+            for value_byte in 0..256usize {
+                let channel = value_byte as f32 / 255.0;
+                table[alpha_byte * 256 + value_byte] = to_byte(if alpha > 0.0 { channel / alpha } else { 0.0 });
+            }
+        }
+        table
+    })
+}

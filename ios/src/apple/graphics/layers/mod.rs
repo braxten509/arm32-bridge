@@ -1,0 +1,57 @@
+//! `CALayer` state, geometry, actions, hierarchy, appearance, timing, KVC, and layer subclasses.
+//!
+//! Used by `crate::fw::register`, `crate::fw::uikit`, `crate::fw::touch`, `crate::fw::controls`,
+//! and sibling `graphics::{animation, drawing, pictures}`. Uses `super::{animation, drawing, geometry}`,
+//! `crate::apple::core_data::{changes, collections, string}`, `crate::apple::services::small_classes`,
+//! `crate::apple::shared::{object, properties}`, `crate::apple_objects::runtime`, and `crate::fw::{touch, uikit}`.
+//!
+//! A view's layer is the view's other face: its bounds, position, frame, transform, opacity, hidden
+//! state, and background colour delegate to the view, while standalone layers own their own state.
+//!
+//! Main parts, in order: submodule declarations, public and crate-internal re-exports, and `register`
+//! to attach `CALayer` methods and define `CAGradientLayer`, `CAReplicatorLayer`, and `CAShapeLayer`.
+
+mod actions;
+mod appearance;
+mod geometry;
+mod hierarchy;
+mod key_value;
+mod state;
+mod subclasses;
+mod timing;
+
+#[cfg(test)]
+mod layers_tests;
+
+use crate::apple_objects::runtime;
+
+pub use appearance::{
+    background, contents, contents_are_flipped, contents_gravity, contents_scale, double_sided, hidden, looks,
+    mask_owner, masks, opacity, path_holders, rasterizes, Looks,
+};
+pub use geometry::{
+    affine_of, affine_to_3d, bounds, frame, position, to_parent, to_root, transform, view_transform_set,
+};
+pub(crate) use geometry::{place_in_frame, transformed_box};
+pub use hierarchy::{children, parent_of, shown, view_children, Child};
+pub(crate) use key_value::{boxed, kvc_get, kvc_set, number_value, send_struct, unboxed, Kind};
+pub(crate) use state::is_kind;
+pub use state::{
+    anchor, commit_new, created, has_state, sublayer_transform, sublayers_of, view_anchor, view_of, z_position,
+};
+pub use subclasses::{gradient_points, gradient_stops, replication, shape_fill, shape_line, shape_look};
+#[cfg(test)]
+pub(crate) use timing::layer_set_speed;
+pub use timing::{global_time, local_time};
+
+/// Registers `CALayer` methods and the `CAGradientLayer`, `CAReplicatorLayer`, and `CAShapeLayer` subclasses.
+pub fn register() {
+    let layer = runtime::class_named("CALayer");
+    actions::register(layer);
+    hierarchy::register(layer);
+    geometry::register(layer);
+    appearance::register(layer);
+    timing::register(layer);
+    key_value::register(layer);
+    subclasses::register();
+}
