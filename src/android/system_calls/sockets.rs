@@ -547,7 +547,7 @@ pub fn handler(name: &str) -> Option<Handler> {
             }
             Ret::Void
         }),
-        "ioctl" => handler!(|uc, args| {
+        "ioctl" | "__ioctl" => handler!(|uc, args| {
             let (fd, request, argument) = (args.i32(), args.u32(), args.u32());
             match request {
                 // An int (or struct winsize) the same size on both sides.
@@ -567,7 +567,8 @@ pub fn handler(name: &str) -> Option<Handler> {
                     mem().write_bytes(argument, &request_buffer[..IFREQ_SIZE]);
                     result
                 }
-                _ => finish(uc, -1, libc::ENOTTY),
+                _ => super::libc_calls::terminal_ioctl(uc, fd, request, argument)
+                    .unwrap_or_else(|| finish(uc, -1, libc::ENOTTY)),
             }
         }),
         "inet_ntoa" => handler!(|uc, args| {

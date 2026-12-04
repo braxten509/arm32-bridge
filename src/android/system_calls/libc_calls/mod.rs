@@ -12,7 +12,13 @@
 //! helpers used across the submodules.
 
 mod characters_format;
+mod directory_walk;
+mod event_waits;
+mod events_termios;
+mod file_tree_stream;
 mod files_directories;
+mod filesystem_control;
+mod filesystem_extra;
 mod linking_memory_map;
 mod memory_strings;
 mod process_time;
@@ -22,6 +28,8 @@ mod strings_extra;
 mod wide_locale;
 mod wide_stdio_errors;
 mod wide_strings;
+
+pub(super) use events_termios::terminal_ioctl;
 
 use crate::engine::runtime::{self, mem, shared, Handler, Ret, Uc};
 
@@ -35,6 +43,11 @@ pub fn handler(name: &str) -> Option<Handler> {
         .or_else(|| stdio_extra::handler(name))
         .or_else(|| wide_stdio_errors::handler(name))
         .or_else(|| files_directories::handler(name))
+        .or_else(|| filesystem_extra::handler(name))
+        .or_else(|| filesystem_control::handler(name))
+        .or_else(|| event_waits::handler(name))
+        .or_else(|| events_termios::handler(name))
+        .or_else(|| directory_walk::handler(name))
         .or_else(|| process_time::handler(name))
         .or_else(|| linking_memory_map::handler(name))
 }
@@ -75,6 +88,20 @@ pub(super) fn checked(uc: &Uc, result: i64) -> Ret {
         sync_errno(uc);
     }
     Ret::U32(result as i32 as u32)
+}
+
+/// Captures errno before the guest lock is reacquired and pending signals run.
+pub(super) fn blocking(uc: &Uc, call: impl FnOnce() -> i64) -> Ret {
+    let (result, error) = runtime::without_gil(|| (call(), last_errno()));
+    if result < 0 {
+        set_errno(uc, error);
+    }
+    Ret::U32(result as u32)
+}
+
+pub(super) fn failed(uc: &Uc, error: i32) -> Ret {
+    set_errno(uc, error);
+    Ret::U32(u32::MAX)
 }
 
 /// Guest pointer for a host pointer that points into guest memory.

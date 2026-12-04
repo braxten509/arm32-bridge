@@ -9,10 +9,15 @@
 //! Main parts, in order: `emulated_cpu_file`, `handler` dispatch (file descriptors, path ops,
 //! stat/poll, directories), and ARM32 structure conversion helpers.
 
-use super::{checked, host_text, last_errno, set_errno, sync_errno};
-use crate::engine::memory::GuestMem;
-use crate::engine::runtime::{self, mem, shared, without_gil, ArgSource, Handler, Ret};
+use super::{blocking, checked, clear_errno, failed, host_text, last_errno, set_errno, sync_errno};
+use crate::engine::memory::{layout, GuestMem};
+use crate::engine::runtime::{self, mem, shared, without_gil, ArgSource, Handler, Ret, Uc};
 use crate::handler;
+
+pub(super) const KERNEL_STATFS_SIZE: u32 = 84;
+pub(super) const LIBC_STATFS_SIZE: u32 = 88;
+pub(super) const DIRENT_SIZE: u32 = 280;
+pub(super) const DIRENT_NAME: u32 = 19;
 
 pub(super) fn emulated_cpu_file(path: u32) -> Option<i32> {
     if path == 0 {
@@ -50,38 +55,34 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "__open_2" => handler!(|uc, args| {
             let (path, flags) = (args.u32(), args.u32());
-            checked(uc, open_guest_path(path, flags, 0) as i64)
+            open_guest_path(uc, libc::AT_FDCWD, path, flags, None)
         }),
-        "open" => handler!(|uc, args| {
+        "open" | "open64" => handler!(|uc, args| {
             let (path, flags, mode) = (args.u32(), args.u32(), args.u32());
-            checked(uc, open_guest_path(path, flags, mode) as i64)
+            open_guest_path(uc, libc::AT_FDCWD, path, flags, Some(mode))
         }),
         // The _chk forms add a buffer size after the same arguments.
         "read" | "__read_chk" => handler!(|uc, args| {
             let (fd, buffer, length) = (args.i32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::read(fd, mem().host(buffer).cast(), length as usize) } as i64,
-            )
+            let buffer = mem().host_or_null(buffer);
+            blocking(uc, || unsafe { libc::read(fd, buffer.cast(), length as usize) } as i64)
         }),
         "write" | "__write_chk" => handler!(|uc, args| {
             let (fd, buffer, length) = (args.i32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::write(fd, mem().host(buffer).cast(), length as usize) } as i64,
-            )
+            let buffer = mem().host_or_null(buffer);
+            blocking(uc, || unsafe { libc::write(fd, buffer.cast(), length as usize) } as i64)
         }),
         "writev" => handler!(|uc, args| {
             // struct iovec is { pointer, length }: 8 bytes here, 16 on the phone.
             let (fd, vector, count) = (args.i32(), args.u32(), args.i32());
-            let parts: Vec<libc::iovec> = (0..count.max(0) as u32)
-                .map(|i| libc::iovec {
-                    iov_base: mem().host_or_null(mem().read_u32(vector + i * 8)).cast(),
-                    iov_len: mem().read_u32(vector + i * 8 + 4) as usize,
-                })
-                .collect();
-            checked(uc, unsafe { libc::writev(fd, parts.as_ptr(), parts.len() as i32) }
-                as i64)
+            let parts = match read_iovec_array(vector, count) {
+                Ok(parts) => parts,
+                Err(error) => {
+                    set_errno(uc, error);
+                    return Ret::U32(u32::MAX);
+                }
+            };
+            blocking(uc, || unsafe { libc::writev(fd, parts.as_ptr(), count) } as i64)
         }),
         "close" => handler!(|uc, args| checked(uc, unsafe { libc::close(args.i32()) } as i64)),
         "lseek" => handler!(|uc, args| {
@@ -160,31 +161,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "umask" => handler!(|uc, args| Ret::U32(unsafe { libc::umask(args.u32() as libc::mode_t) } as u32)),
         "mkstemp" => handler!(|uc, args| checked(uc, unsafe { libc::mkstemp(host_text(args.u32())) } as i64)),
-        "statfs" => handler!(|uc, args| {
-            let (path, out) = (args.u32(), args.u32());
-            let mut info: libc::statfs = unsafe { std::mem::zeroed() };
-            let result = unsafe { libc::statfs(host_text(path), &mut info) };
-            if result == 0 {
-                // bionic ARM32 struct statfs: u32 type and block size, five u64 counts, then
-                // fsid (2 x i32), name length, fragment size, flags and 4 spare words (84 bytes). Flags
-                // stay 0: not every host libc reports them in statfs.
-                let memory = mem();
-                memory.write_bytes(out, &[0; 84]);
-                memory.write_u32(out, info.f_type as u32);
-                memory.write_u32(out + 4, info.f_bsize as u32);
-                for (i, count) in [info.f_blocks, info.f_bfree, info.f_bavail, info.f_files, info.f_ffree]
-                    .into_iter()
-                    .enumerate()
-                {
-                    memory.write_u64(out + 8 + i as u32 * 8, count as u64);
-                }
-                let fsid: [i32; 2] = unsafe { std::mem::transmute(info.f_fsid) };
-                memory.write_u32(out + 48, fsid[0] as u32);
-                memory.write_u32(out + 52, fsid[1] as u32);
-                memory.write_u32(out + 56, info.f_namelen as u32);
-                memory.write_u32(out + 60, info.f_frsize as u32);
-            }
-            checked(uc, result as i64)
+        "statfs" | "statfs64" => handler!(|uc, args| {
+            super::filesystem_extra::filesystem_status(uc, None, args.u32(), LIBC_STATFS_SIZE, args.u32())
         }),
         // utime(path, times): times is { time_t actime, modtime } with 32-bit time_t, or null for now.
         "utime" => handler!(|uc, args| {
@@ -219,24 +197,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "pathconf" => handler!(|uc, args| {
             let (path, name) = (args.u32(), args.u32());
-            // Games use bionic's _PC_ numbers (0-19), the same as the phone's own; glibc (the PC
-            // tool) numbers them differently.
-            #[cfg(target_os = "android")]
-            let host = (name < 20).then_some(name as i32);
-            #[cfg(not(target_os = "android"))]
-            let host = [13, 0, 1, 2, 3, 4, 5, 20, 18, 14, 15, 16, 17, 19, 6, 7, 8, 10, 11, 9]
-                .get(name as usize)
-                .copied();
-            let Some(host) = host else {
+            let Some(host) = host_pathconf_name(name) else {
                 set_errno(uc, libc::EINVAL);
                 return Ret::U32(u32::MAX);
             };
-            // long is 32 bits here.
-            let value = unsafe { libc::pathconf(host_text(path), host) };
-            checked(
-                uc,
-                value.clamp(i32::MIN as libc::c_long, i32::MAX as libc::c_long) as i64,
-            )
+            let path = host_text(path);
+            path_limit(uc, || unsafe { libc::pathconf(path, host) })
         }),
         "fnmatch" => handler!(|uc, args| {
             let (pattern, text, flags) = (args.u32(), args.u32(), args.u32());
@@ -254,8 +220,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             // FNM_NOMATCH is 1 on bionic.
             Ret::U32(if result == 0 { 0 } else { 1 })
         }),
-        "stat" | "lstat" => handler!(|uc, args| {
+        "stat" | "stat64" => handler!(|uc, args| {
             let (path, out) = (args.u32(), args.u32());
+            if out == 0 {
+                return failed(uc, libc::EFAULT);
+            }
             let mut info: libc::stat = unsafe { std::mem::zeroed() };
             let result = unsafe { libc::stat(host_text(path), &mut info) };
             if result == 0 {
@@ -263,8 +232,23 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             checked(uc, result as i64)
         }),
-        "fstat" => handler!(|uc, args| {
+        "lstat" | "lstat64" => handler!(|uc, args| {
+            let (path, out) = (args.u32(), args.u32());
+            if out == 0 {
+                return failed(uc, libc::EFAULT);
+            }
+            let mut info: libc::stat = unsafe { std::mem::zeroed() };
+            let result = unsafe { libc::lstat(host_text(path), &mut info) };
+            if result == 0 {
+                write_stat32(mem(), out, &info);
+            }
+            checked(uc, result as i64)
+        }),
+        "fstat" | "fstat64" => handler!(|uc, args| {
             let (fd, out) = (args.i32(), args.u32());
+            if out == 0 {
+                return failed(uc, libc::EFAULT);
+            }
             let mut info: libc::stat = unsafe { std::mem::zeroed() };
             let result = unsafe { libc::fstat(fd, &mut info) };
             if result == 0 {
@@ -272,14 +256,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             checked(uc, result as i64)
         }),
-        "fcntl" => handler!(|uc, args| {
+        "fcntl" | "__fcntl64" => handler!(|uc, args| {
             let (fd, command, argument) = (args.i32(), args.i32(), args.u32());
-            if (0..=4).contains(&command) {
-                checked(uc, unsafe { libc::fcntl(fd, command, argument as libc::c_int) } as i64)
-            } else {
-                set_errno(uc, libc::EINVAL);
-                Ret::U32(u32::MAX)
-            }
+            super::filesystem_control::handle_fcntl(uc, fd, command, argument)
         }),
         "dup" => handler!(|uc, args| checked(uc, unsafe { libc::dup(args.i32()) } as i64)),
         "dup2" => handler!(|uc, args| {
@@ -288,16 +267,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "pipe" => handler!(|uc, args| {
             let out = args.u32();
-            let mut fds = [0i32; 2];
-            let result = unsafe { libc::pipe(fds.as_mut_ptr()) };
-            mem().write_u32(out, fds[0] as u32);
-            mem().write_u32(out + 4, fds[1] as u32);
-            checked(uc, result as i64)
+            checked(uc, unsafe { libc::pipe(mem().host_or_null(out).cast()) } as i64)
         }),
         "poll" => handler!(|uc, args| {
             // struct pollfd is the same 8 bytes on both sides.
             let (fds, count, timeout) = (args.u32(), args.u32(), args.i32());
-            let fds = mem().host(fds) as usize;
+            let fds = mem().host_or_null(fds) as usize;
             let (result, error) = without_gil(|| {
                 let result = unsafe { libc::poll(fds as *mut libc::pollfd, count as libc::nfds_t, timeout) };
                 (result, last_errno())
@@ -319,7 +294,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (buffer, size) = (args.u32(), args.u32());
             match std::env::current_dir() {
                 Ok(path) => {
-                    let text = path.to_string_lossy().into_owned();
+                    let text = path.as_os_str().as_encoded_bytes();
                     let needed = text.len() as u32 + 1;
                     if (buffer != 0 || size != 0) && needed > size {
                         set_errno(uc, libc::ERANGE);
@@ -331,7 +306,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                     } else {
                         buffer
                     };
-                    mem().write_bytes(buffer, text.as_bytes());
+                    if buffer == 0 {
+                        set_errno(uc, libc::ENOMEM);
+                        return Ret::U32(0);
+                    }
+                    mem().write_bytes(buffer, text);
                     mem().write_u8(buffer + text.len() as u32, 0);
                     Ret::U32(buffer)
                 }
@@ -348,32 +327,38 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 sync_errno(uc);
                 return Ret::U32(0);
             }
-            // The guest handle doubles as the buffer readdir() fills.
-            let handle = runtime::heap().calloc(1, 280);
-            shared().state.directories.insert(handle, (directory as usize, handle));
-            Ret::U32(handle)
+            directory_handle(uc, directory)
         }),
-        "readdir" => handler!(|uc, args| {
+        "readdir" | "readdir64" => handler!(|uc, args| {
             let handle = args.u32();
             let Some(&(directory, buffer)) = shared().state.directories.get(&handle) else {
+                set_errno(uc, libc::EBADF);
                 return Ret::U32(0);
             };
+            clear_errno();
             let entry = unsafe { libc::readdir(directory as *mut libc::DIR) };
             if entry.is_null() {
+                let error = last_errno();
+                if error != 0 {
+                    set_errno(uc, error);
+                }
                 return Ret::U32(0);
             }
             write_dirent(buffer, unsafe { &*entry });
             Ret::U32(buffer)
         }),
         // readdir_r(directory, entry, result): fills the caller's entry; *result is it, or null at the end.
-        "readdir_r" => handler!(|uc, args| {
+        "readdir_r" | "readdir64_r" => handler!(|uc, args| {
             let (handle, out, result) = (args.u32(), args.u32(), args.u32());
             let Some(&(directory, _)) = shared().state.directories.get(&handle) else {
                 return Ret::U32(libc::EBADF as u32);
             };
+            clear_errno();
             let entry = unsafe { libc::readdir(directory as *mut libc::DIR) };
             if entry.is_null() {
+                let error = last_errno();
                 mem().write_u32(result, 0);
+                return Ret::U32(runtime::guest_errno(error) as u32);
             } else {
                 write_dirent(out, unsafe { &*entry });
                 mem().write_u32(result, out);
@@ -392,11 +377,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let removed = shared().state.directories.remove(&handle);
             match removed {
                 Some((directory, _)) => {
-                    unsafe { libc::closedir(directory as *mut libc::DIR) };
+                    let status = checked(uc, unsafe { libc::closedir(directory as *mut libc::DIR) } as i64);
                     runtime::heap().free(handle);
-                    Ret::U32(0)
+                    status
                 }
-                None => Ret::U32(u32::MAX),
+                None => failed(uc, libc::EBADF),
             }
         }),
         _ => None,
@@ -404,22 +389,66 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
 }
 
 /// ARM32 open() flag bits that differ from the host's numbering.
-fn host_open_flags(flags: u32) -> i32 {
-    const ARM_DIRECTORY: u32 = 0o40000;
-    const ARM_NOFOLLOW: u32 = 0o100000;
-    const ARM_DIRECT: u32 = 0o200000;
-    const ARM_LARGEFILE: u32 = 0o400000;
-    let mut host = (flags & !(ARM_DIRECTORY | ARM_NOFOLLOW | ARM_DIRECT | ARM_LARGEFILE)) as i32;
-    if flags & ARM_DIRECTORY != 0 {
+const ARM_OPEN_DIRECTORY: u32 = 0o40000;
+const ARM_OPEN_NOFOLLOW: u32 = 0o100000;
+const ARM_OPEN_DIRECT: u32 = 0o200000;
+const ARM_OPEN_LARGEFILE: u32 = 0o400000;
+
+/// Converts ARM32 `open()` / `fcntl(F_SETFL)` flag bits into host Linux flag bits.
+pub(super) fn host_open_flags(flags: u32) -> i32 {
+    let mut host = (flags & !(ARM_OPEN_DIRECTORY | ARM_OPEN_NOFOLLOW | ARM_OPEN_DIRECT | ARM_OPEN_LARGEFILE)) as i32;
+    if flags & ARM_OPEN_DIRECTORY != 0 {
         host |= libc::O_DIRECTORY;
     }
-    if flags & ARM_NOFOLLOW != 0 {
+    if flags & ARM_OPEN_NOFOLLOW != 0 {
         host |= libc::O_NOFOLLOW;
     }
-    if flags & ARM_DIRECT != 0 {
+    if flags & ARM_OPEN_DIRECT != 0 {
         host |= libc::O_DIRECT;
     }
     host
+}
+
+/// Converts host `fcntl(F_GETFL)` flag bits back into ARM32 flag bits.
+pub(super) fn guest_open_flags(flags: i32) -> u32 {
+    // LP64 libc may define O_LARGEFILE as zero, but F_GETFL returns the kernel bit.
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+    const KERNEL_LARGEFILE: i32 = ARM_OPEN_LARGEFILE as i32;
+    #[cfg(not(any(target_arch = "arm", target_arch = "aarch64")))]
+    const KERNEL_LARGEFILE: i32 = 0o100000;
+    let translated_mask = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_DIRECT | KERNEL_LARGEFILE;
+    let mut guest = (flags & !translated_mask) as u32;
+    if flags & KERNEL_LARGEFILE != 0 {
+        guest |= ARM_OPEN_LARGEFILE;
+    }
+    if flags & libc::O_DIRECTORY != 0 {
+        guest |= ARM_OPEN_DIRECTORY;
+    }
+    if flags & libc::O_NOFOLLOW != 0 {
+        guest |= ARM_OPEN_NOFOLLOW;
+    }
+    if flags & libc::O_DIRECT != 0 {
+        guest |= ARM_OPEN_DIRECT;
+    }
+    guest
+}
+
+/// Reads an array of 8-byte ARM32 `struct iovec` entries into host `libc::iovec` structs.
+pub(super) fn read_iovec_array(vector: u32, count: i32) -> Result<Vec<libc::iovec>, i32> {
+    const MAX_IOVEC_COUNT: i32 = 1024;
+    if !(0..=MAX_IOVEC_COUNT).contains(&count) {
+        return Err(libc::EINVAL);
+    }
+    if !layout().mapped(vector, u64::from(vector) + count as u64 * 8) {
+        return Err(libc::EFAULT);
+    }
+    let memory = mem();
+    Ok((0..count as u32)
+        .map(|index| libc::iovec {
+            iov_base: memory.host_or_null(memory.read_u32(vector + index * 8)).cast(),
+            iov_len: memory.read_u32(vector + index * 8 + 4) as usize,
+        })
+        .collect())
 }
 
 fn cpuinfo_text() -> String {
@@ -437,29 +466,108 @@ fn cpuinfo_text() -> String {
     text
 }
 
-fn open_guest_path(path: u32, flags: u32, mode: u32) -> i32 {
-    if let Some(fd) = emulated_cpu_file(path) {
-        return fd;
+pub(super) fn open_guest_path(uc: &mut Uc, directory: i32, path: u32, flags: u32, mode: Option<u32>) -> Ret {
+    let flags = host_open_flags(flags);
+    if mode.is_none() && (flags & libc::O_CREAT != 0 || flags & libc::O_TMPFILE == libc::O_TMPFILE) {
+        runtime::stop_with_fault(uc, "open called without a required file mode".into());
+        return Ret::U32(u32::MAX);
     }
-    unsafe { libc::open(host_text(path), host_open_flags(flags), mode) }
+    if let Some(fd) = emulated_cpu_file(path) {
+        return Ret::U32(fd as u32);
+    }
+    let path = host_text(path);
+    blocking(
+        uc,
+        || unsafe { libc::openat(directory, path, flags, mode.unwrap_or(0)) } as i64,
+    )
+}
+
+/// A successful pathconf query may return -1 and leave the caller's errno alone.
+pub(super) fn path_limit(uc: &Uc, query: impl FnOnce() -> libc::c_long) -> Ret {
+    clear_errno();
+    let value = query();
+    if value == -1 && last_errno() != 0 {
+        sync_errno(uc);
+    }
+    Ret::U32(value.clamp(i32::MIN as libc::c_long, i32::MAX as libc::c_long) as u32)
+}
+
+/// The guest DIR pointer also owns the buffer used by readdir.
+pub(super) fn directory_handle(uc: &Uc, directory: *mut libc::DIR) -> Ret {
+    let handle = runtime::heap().calloc(1, DIRENT_SIZE);
+    if handle == 0 {
+        unsafe { libc::closedir(directory) };
+        set_errno(uc, libc::ENOMEM);
+    } else {
+        shared().state.directories.insert(handle, (directory as usize, handle));
+    }
+    Ret::U32(handle)
+}
+
+/// Maps bionic's `_PC_*` pathconf constants (0..20) to the host C library's numbering.
+pub(super) fn host_pathconf_name(name: u32) -> Option<i32> {
+    #[cfg(target_os = "android")]
+    {
+        (name < 20).then_some(name as i32)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        [13, 0, 1, 2, 3, 4, 5, 20, 18, 14, 15, 16, 17, 19, 6, 7, 8, 10, 11, 9]
+            .get(name as usize)
+            .copied()
+    }
+}
+
+/// Writes a host `struct statfs` as bionic ARM32's 88-byte `struct statfs` / `statfs64`.
+pub(super) fn write_statfs32(memory: GuestMem, out: u32, info: &libc::statfs) {
+    // The ARM kernel copies 84 bytes, even when userspace includes four bytes of tail padding.
+    memory.write_bytes(out, &[0; KERNEL_STATFS_SIZE as usize]);
+    memory.write_u32(out, info.f_type as u32);
+    memory.write_u32(out + 4, info.f_bsize as u32);
+    for (i, count) in [info.f_blocks, info.f_bfree, info.f_bavail, info.f_files, info.f_ffree]
+        .into_iter()
+        .enumerate()
+    {
+        memory.write_u64(out + 8 + i as u32 * 8, count as u64);
+    }
+    let fsid: [i32; 2] = unsafe { std::mem::transmute(info.f_fsid) };
+    memory.write_u32(out + 48, fsid[0] as u32);
+    memory.write_u32(out + 52, fsid[1] as u32);
+    memory.write_u32(out + 56, info.f_namelen as u32);
+    memory.write_u32(out + 60, info.f_frsize as u32);
+    memory.write_u32(out + 64, statfs_flags(info));
+}
+
+fn statfs_flags(info: &libc::statfs) -> u32 {
+    #[cfg(target_os = "android")]
+    {
+        info.f_flags as u32
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        // Rust's libc crate packs glibc's `f_flags` into the first word after `f_frsize`.
+        let pointer = std::ptr::from_ref(info).cast::<u8>();
+        let offset = std::mem::offset_of!(libc::statfs, f_frsize) + std::mem::size_of_val(&info.f_frsize);
+        unsafe { *pointer.add(offset).cast::<libc::__fsword_t>() as u32 }
+    }
 }
 
 /// Writes a host directory entry as a bionic ARM32 dirent: u64 d_ino, i64 d_off, u16 d_reclen,
 /// u8 d_type, char d_name[256].
-fn write_dirent(buffer: u32, entry: &libc::dirent) {
+pub(super) fn write_dirent(buffer: u32, entry: &libc::dirent) {
     let memory = mem();
     memory.write_u64(buffer, entry.d_ino as u64);
     memory.write_u64(buffer + 8, entry.d_off as u64);
-    memory.write_u16(buffer + 16, 280);
+    memory.write_u16(buffer + 16, DIRENT_SIZE as u16);
     memory.write_u8(buffer + 18, entry.d_type);
     let name = unsafe { std::ffi::CStr::from_ptr(entry.d_name.as_ptr()) }.to_bytes();
     let length = name.len().min(255);
-    memory.write_bytes(buffer + 19, &name[..length]);
-    memory.write_u8(buffer + 19 + length as u32, 0);
+    memory.write_bytes(buffer + DIRENT_NAME, &name[..length]);
+    memory.write_u8(buffer + DIRENT_NAME + length as u32, 0);
 }
 
 /// Writes a host `struct stat` as bionic ARM32's 104-byte `struct stat`.
-fn write_stat32(memory: GuestMem, guest: u32, info: &libc::stat) {
+pub(super) fn write_stat32(memory: GuestMem, guest: u32, info: &libc::stat) {
     unsafe { std::ptr::write_bytes(memory.host(guest), 0, 104) };
     memory.write_u64(guest, info.st_dev as u64);
     memory.write_u32(guest + 12, info.st_ino as u32);

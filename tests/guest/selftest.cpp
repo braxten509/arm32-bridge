@@ -2577,7 +2577,14 @@ extern "C" __attribute__((noinline, target("thumb"))) int bridge_wrap_test_thumb
     return sum;
 }
 
+extern "C" int check_directory_walk();
+extern "C" int check_filesystem_status();
+extern "C" int check_event_delivery();
+
 extern "C" int run_all() {
+    check(check_directory_walk() == 0, "directory walks preserve parent entries and skip instructions");
+    check(check_filesystem_status() == 0, "raw filesystem status respects the ARM buffer size");
+    check(check_event_delivery() == 0, "epoll and eventfd preserve 64-bit values");
     check(constructor_ran == 42, "constructor ran at load");
     check(built_at_load == "made at load", "C++ static object built at load");
     check(bridge_wrap_test_arm(2, 3) == 50 && bridge_wrap_test_thumb(2, 3) == 50, "wrapped game functions (ARM, Thumb)");
