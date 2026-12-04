@@ -216,7 +216,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             });
             Ret::U32(copy)
         }),
-        "glFlushMappedBufferRange" => handler!(|uc, args| {
+        "glFlushMappedBufferRange" | "glFlushMappedBufferRangeEXT" => handler!(|uc, args| {
             let (target, offset, length) = (args.u32(), args.u32(), args.u32());
             let buffer = buffer_bound_to(target);
             let found = with_group(|group| group.mapped.get(&buffer).map(|entry| (entry.copy, entry.offset)));
@@ -294,6 +294,18 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 .and_then(|table| table.objects.remove(&handle));
             if let Some(sync) = sync {
                 unsafe { host!("glDeleteSync", fn(*mut c_void))(sync as *mut c_void) };
+            }
+            Ret::Void
+        }),
+        "glDeleteSyncAPPLE" => handler!(|uc, args| {
+            let handle = args.u32();
+            let sync = SYNCS
+                .lock()
+                .unwrap()
+                .as_mut()
+                .and_then(|table| table.objects.remove(&handle));
+            if let Some(sync) = sync {
+                unsafe { host!("glDeleteSyncAPPLE", fn(*mut c_void))(sync as *mut c_void) };
             }
             Ret::Void
         }),

@@ -1,18 +1,28 @@
 //! EGL host bridge and shared opaque handle table for 32-bit Android games.
 //!
-//! Used by `super::handler_for`, `super::activity` (handle table), and `super::gles`
-//! (`current_context`). Uses `crate::android::performance_hint`, `crate::engine::{log, runtime}`,
-//! sibling modules (`gles`, `threads`), `window_sensors`, and `libEGL`.
+//! Used by `super::handler_for`, `super::phone_handles`, `super::activity` (handle table), and
+//! `super::gles` (`current_context` and `object_for`). Uses `crate::android::performance_hint`,
+//! `crate::engine::{log, runtime}`, sibling modules (`gles`, `threads`), `extensions`,
+//! `window_sensors`, and `libEGL`.
 //!
-//! Displays, configs, surfaces, contexts, windows, loopers, and sensors are 64-bit host pointers,
-//! mapped stably to 32-bit guest handles so equality checks keep working. Native window, looper,
-//! and sensor handlers live in `window_sensors`.
+//! Displays, configs, surfaces, contexts, images, sync fences, windows, loopers, and sensors are
+//! 64-bit host pointers mapped stably to 32-bit guest handles so equality checks keep working.
+//! EGL extension calls live in `extensions`, and window/looper/sensor calls live in
+//! `window_sensors`.
 //!
-//! Main parts, in order: `NAMES` export list, Android-only `host` module (`libEGL` FFI, shared
-//! handle table, `egl_handler`, and `handler`), and PC stubs.
+//! Main parts, in order: submodules, `NAMES` export list, shared pixel-size helper, Android-only
+//! `host` module (`libEGL` FFI, handle table, `egl_handler`, and `handler`), PC stubs, and tests.
 
 #[cfg(target_os = "android")]
+mod extensions;
+#[cfg(target_os = "android")]
 mod window_sensors;
+
+#[cfg(not(target_os = "android"))]
+use std::ffi::c_void;
+
+#[cfg(not(target_os = "android"))]
+use crate::engine::runtime::Handler;
 
 /// Functions handled here. Only the phone build has them; the PC tool's
 /// `imports` report counts them as handled.
@@ -31,9 +41,14 @@ pub const NAMES: &[&str] = &[
     "eglGetConfigAttrib",
     "eglCreateWindowSurface",
     "eglCreatePbufferSurface",
+    "eglCreatePixmapSurface",
+    "eglCreatePbufferFromClientBuffer",
     "eglDestroySurface",
     "eglQuerySurface",
     "eglSurfaceAttrib",
+    "eglBindTexImage",
+    "eglReleaseTexImage",
+    "eglCopyBuffers",
     "eglCreateContext",
     "eglDestroyContext",
     "eglQueryContext",
@@ -45,10 +60,18 @@ pub const NAMES: &[&str] = &[
     "eglSwapInterval",
     "eglQueryString",
     "eglGetError",
+    "eglCreateImageKHR",
+    "eglDestroyImageKHR",
+    "eglLockSurfaceKHR",
+    "eglUnlockSurfaceKHR",
     "eglCreateSyncKHR",
     "eglDestroySyncKHR",
     "eglClientWaitSyncKHR",
+    "eglSignalSyncKHR",
+    "eglWaitSyncKHR",
     "eglGetSyncAttribKHR",
+    "eglGetSystemTimeFrequencyNV",
+    "eglGetSystemTimeNV",
     "eglGetFrameTimestampSupportedANDROID",
     "eglGetFrameTimestampsANDROID",
     "eglGetNextFrameIdANDROID",
@@ -61,6 +84,8 @@ pub const NAMES: &[&str] = &[
     "ANativeWindow_getHeight",
     "ANativeWindow_getFormat",
     "ANativeWindow_setBuffersGeometry",
+    "ANativeWindow_lock",
+    "ANativeWindow_unlockAndPost",
     "ALooper_forThread",
     "ALooper_prepare",
     "ALooper_acquire",
@@ -73,13 +98,19 @@ pub const NAMES: &[&str] = &[
     "ASensorManager_getInstance",
     "ASensorManager_getSensorList",
     "ASensorManager_getDefaultSensor",
+    "ASensorManager_getDefaultSensorEx",
     "ASensorManager_createEventQueue",
     "ASensorManager_destroyEventQueue",
     "ASensor_getName",
     "ASensor_getVendor",
+    "ASensor_getStringType",
     "ASensor_getType",
     "ASensor_getResolution",
     "ASensor_getMinDelay",
+    "ASensor_getFifoMaxEventCount",
+    "ASensor_getFifoReservedEventCount",
+    "ASensor_getReportingMode",
+    "ASensor_isWakeUpSensor",
     "ASensorEventQueue_enableSensor",
     "ASensorEventQueue_disableSensor",
     "ASensorEventQueue_setEventRate",
@@ -87,24 +118,50 @@ pub const NAMES: &[&str] = &[
     "ASensorEventQueue_getEvents",
 ];
 
-#[cfg(not(target_os = "android"))]
-use crate::engine::runtime::Handler;
+/// Returns bytes per pixel for an `AHardwareBuffer_Format` / `ANativeWindow_LegacyFormat` code.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn window_pixel_bytes(format: i32) -> usize {
+    match format {
+        // RGBA_8888 (1), RGBX_8888 (2), BGRA_8888 (5), RGBA_1010102 (0x2b), B10G10R10A2 (0x43), B10G10R10X2 (0x44)
+        1 | 2 | 5 | 0x2B | 0x43 | 0x44 => 4,
+        // RGB_888 (3)
+        3 => 3,
+        // RGB_565 (4), RGBA_5551 (6), RGBA_4444 (7), D16_UNORM (0x30), R16_UINT (0x39)
+        4 | 6 | 7 | 0x30 | 0x39 => 2,
+        // RGBA_F16 (0x16), R10G10B10A10_UNORM (0x3b)
+        0x16 | 0x3B => 8,
+        // A_8 (8), BLOB (0x21), S8_UINT (0x35), R8_UNORM (0x38)
+        8 | 0x21 | 0x35 | 0x38 => 1,
+        _ => 4,
+    }
+}
 
 #[cfg(target_os = "android")]
 mod host {
     use std::collections::HashMap;
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use super::super::{gles, threads};
-    use super::window_sensors;
+    use super::{extensions, window_sensors};
     use crate::android::performance_hint;
     use crate::engine::log;
-    use crate::engine::runtime::{self, mem, shared, ArgSource, Handler, Ret};
+    use crate::engine::runtime::{mem, shared, ArgSource, Handler, Ret};
     use crate::handler;
 
     pub(super) type Pointer = *mut c_void;
+
+    /// Handles are opaque numbers, never dereferenced by the game.
+    const HANDLE_BASE: u32 = 0xDD00_0000;
+
+    #[derive(Default)]
+    struct Handles {
+        to_host: HashMap<u32, usize>,
+        to_guest: HashMap<usize, u32>,
+        next: u32,
+    }
+
+    static HANDLES: Mutex<Option<Handles>> = Mutex::new(None);
 
     #[link(name = "EGL")]
     extern "C" {
@@ -133,9 +190,25 @@ mod host {
             attributes: *const i32,
         ) -> Pointer;
         fn eglCreatePbufferSurface(display: Pointer, config: Pointer, attributes: *const i32) -> Pointer;
+        fn eglCreatePixmapSurface(
+            display: Pointer,
+            config: Pointer,
+            pixmap: Pointer,
+            attributes: *const i32,
+        ) -> Pointer;
+        fn eglCreatePbufferFromClientBuffer(
+            display: Pointer,
+            buffer_type: u32,
+            buffer: Pointer,
+            config: Pointer,
+            attributes: *const i32,
+        ) -> Pointer;
         fn eglDestroySurface(display: Pointer, surface: Pointer) -> u32;
         fn eglQuerySurface(display: Pointer, surface: Pointer, attribute: i32, value: *mut i32) -> u32;
         fn eglSurfaceAttrib(display: Pointer, surface: Pointer, attribute: i32, value: i32) -> u32;
+        fn eglBindTexImage(display: Pointer, surface: Pointer, buffer: i32) -> u32;
+        fn eglReleaseTexImage(display: Pointer, surface: Pointer, buffer: i32) -> u32;
+        fn eglCopyBuffers(display: Pointer, surface: Pointer, target: Pointer) -> u32;
         fn eglCreateContext(display: Pointer, config: Pointer, share: Pointer, attributes: *const i32) -> Pointer;
         fn eglDestroyContext(display: Pointer, context: Pointer) -> u32;
         fn eglQueryContext(display: Pointer, context: Pointer, attribute: i32, value: *mut i32) -> u32;
@@ -147,41 +220,10 @@ mod host {
         fn eglSwapInterval(display: Pointer, interval: i32) -> u32;
         fn eglQueryString(display: Pointer, name: i32) -> *const libc::c_char;
         fn eglGetError() -> i32;
-        fn eglGetProcAddress(name: *const libc::c_char) -> Pointer;
+        pub(super) fn eglGetProcAddress(name: *const libc::c_char) -> Pointer;
     }
 
-    /// An EGL extension function, looked up once through eglGetProcAddress.
-    macro_rules! extension {
-        ($name:literal, fn($($t:ty),*) -> $r:ty) => {{
-            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
-            let mut address = ADDRESS.load(Ordering::Relaxed);
-            if address == 0 {
-                address = unsafe { eglGetProcAddress(concat!($name, "\0").as_ptr().cast()) } as usize;
-                ADDRESS.store(address, Ordering::Relaxed);
-            }
-            if address == 0 {
-                log::line(concat!("[bridge] this phone has no ", $name));
-                None
-            } else {
-                let function: unsafe extern "C" fn($($t),*) -> $r = unsafe { std::mem::transmute(address) };
-                Some(function)
-            }
-        }};
-    }
-
-    /// Handles are opaque numbers, never dereferenced by the game.
-    const HANDLE_BASE: u32 = 0xDD00_0000;
-
-    #[derive(Default)]
-    struct Handles {
-        to_host: HashMap<u32, usize>,
-        to_guest: HashMap<usize, u32>,
-        next: u32,
-    }
-
-    static HANDLES: Mutex<Option<Handles>> = Mutex::new(None);
-
-    /// The guest handle for a host pointer (0 stays 0: EGL_NO_*).
+    /// The guest handle for a host pointer (0 stays 0: `EGL_NO_*`).
     pub(super) fn guest(object: Pointer) -> u32 {
         if object.is_null() {
             return 0;
@@ -198,7 +240,7 @@ mod host {
         handle
     }
 
-    /// Drops a handle whose object is gone (fences come and go every frame).
+    /// Drops a handle whose object is gone (fences and images come and go).
     pub(super) fn forget(handle: u32) {
         let mut handles = HANDLES.lock().unwrap();
         if let Some(handles) = handles.as_mut() {
@@ -208,7 +250,7 @@ mod host {
         }
     }
 
-    /// Handles shared with activity.rs (input queues and events use the same table).
+    /// Handles shared with `activity` and `gles` (`EGLImageKHR`, input queues, and events).
     pub fn handle_for(object: Pointer) -> u32 {
         guest(object)
     }
@@ -233,11 +275,24 @@ mod host {
         found.unwrap_or(0) as Pointer
     }
 
-    fn int_pointer(guest_address: u32) -> *mut i32 {
+    /// Looks up `handle` in the handle table, returning `None` without logging if it is a raw ID.
+    pub(super) fn known_host(handle: u32) -> Option<Pointer> {
+        if handle == 0 {
+            return Some(std::ptr::null_mut());
+        }
+        HANDLES
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|table| table.to_host.get(&handle).copied())
+            .map(|pointer| pointer as Pointer)
+    }
+
+    pub(super) fn int_pointer(guest_address: u32) -> *mut i32 {
         mem().host_or_null(guest_address) as *mut i32
     }
 
-    /// Writes host configs to the guest's 32-bit EGLConfig array.
+    /// Writes host configs to the guest's 32-bit `EGLConfig` array.
     fn write_configs(guest_array: u32, configs: &[Pointer], count: i32) {
         if guest_array == 0 {
             return;
@@ -252,7 +307,9 @@ mod host {
     }
 
     pub fn handler(name: &str) -> Option<Handler> {
-        egl_handler(name).or_else(|| window_sensors::handler(name))
+        egl_handler(name)
+            .or_else(|| extensions::handler(name))
+            .or_else(|| window_sensors::handler(name))
     }
 
     fn egl_handler(name: &str) -> Option<Handler> {
@@ -323,6 +380,22 @@ mod host {
                     eglCreatePbufferSurface(display, config, int_pointer(attributes))
                 }))
             }),
+            "eglCreatePixmapSurface" => handler!(|uc, args| {
+                let (display, config, pixmap, attributes) =
+                    (host(args.u32()), host(args.u32()), args.u32(), args.u32());
+                let host_pixmap = known_host(pixmap).unwrap_or(pixmap as usize as Pointer);
+                Ret::U32(guest(unsafe {
+                    eglCreatePixmapSurface(display, config, host_pixmap, int_pointer(attributes))
+                }))
+            }),
+            "eglCreatePbufferFromClientBuffer" => handler!(|uc, args| {
+                let (display, buffer_type, buffer, config, attributes) =
+                    (host(args.u32()), args.u32(), args.u32(), host(args.u32()), args.u32());
+                let host_buffer = known_host(buffer).unwrap_or(buffer as usize as Pointer);
+                Ret::U32(guest(unsafe {
+                    eglCreatePbufferFromClientBuffer(display, buffer_type, host_buffer, config, int_pointer(attributes))
+                }))
+            }),
             "eglDestroySurface" => handler!(|uc, args| {
                 let (display, surface) = (host(args.u32()), host(args.u32()));
                 Ret::U32(unsafe { eglDestroySurface(display, surface) })
@@ -334,6 +407,19 @@ mod host {
             "eglSurfaceAttrib" => handler!(|uc, args| {
                 let (display, surface, attribute, value) = (host(args.u32()), host(args.u32()), args.i32(), args.i32());
                 Ret::U32(unsafe { eglSurfaceAttrib(display, surface, attribute, value) })
+            }),
+            "eglBindTexImage" => handler!(|uc, args| {
+                let (display, surface, buffer) = (host(args.u32()), host(args.u32()), args.i32());
+                Ret::U32(unsafe { eglBindTexImage(display, surface, buffer) })
+            }),
+            "eglReleaseTexImage" => handler!(|uc, args| {
+                let (display, surface, buffer) = (host(args.u32()), host(args.u32()), args.i32());
+                Ret::U32(unsafe { eglReleaseTexImage(display, surface, buffer) })
+            }),
+            "eglCopyBuffers" => handler!(|uc, args| {
+                let (display, surface, target) = (host(args.u32()), host(args.u32()), args.u32());
+                let host_target = known_host(target).unwrap_or(target as usize as Pointer);
+                Ret::U32(unsafe { eglCopyBuffers(display, surface, host_target) })
             }),
             "eglCreateContext" => handler!(|uc, args| {
                 let (display, config, share, attributes) =
@@ -392,78 +478,30 @@ mod host {
                 Ret::U32(shared().cached_cstr(key, &text))
             }),
             "eglGetError" => handler!(|uc, args| Ret::U32(unsafe { eglGetError() } as u32)),
-            "eglCreateSyncKHR" => handler!(|uc, args| {
-                let (display, kind, attributes) = (host(args.u32()), args.u32(), args.u32());
-                let Some(create) = extension!("eglCreateSyncKHR", fn(Pointer, u32, *const i32) -> Pointer) else {
-                    return Ret::U32(0);
-                };
-                Ret::U32(guest(unsafe { create(display, kind, int_pointer(attributes)) }))
-            }),
-            "eglDestroySyncKHR" => handler!(|uc, args| {
-                let (display, handle) = (host(args.u32()), args.u32());
-                let Some(destroy) = extension!("eglDestroySyncKHR", fn(Pointer, Pointer) -> u32) else {
-                    return Ret::U32(0);
-                };
-                let result = unsafe { destroy(display, host(handle)) };
-                forget(handle);
-                Ret::U32(result)
-            }),
-            "eglClientWaitSyncKHR" => handler!(|uc, args| {
-                let (display, sync, flags, timeout) = (host(args.u32()), host(args.u32()), args.i32(), args.u64());
-                let Some(wait) = extension!("eglClientWaitSyncKHR", fn(Pointer, Pointer, i32, u64) -> i32) else {
-                    return Ret::U32(0);
-                };
-                Ret::U32(runtime::without_gil(|| unsafe { wait(display, sync, flags, timeout) }) as u32)
-            }),
-            "eglGetSyncAttribKHR" => handler!(|uc, args| {
-                let (display, sync, attribute, value) = (host(args.u32()), host(args.u32()), args.i32(), args.u32());
-                let Some(get) = extension!("eglGetSyncAttribKHR", fn(Pointer, Pointer, i32, *mut i32) -> u32) else {
-                    return Ret::U32(0);
-                };
-                Ret::U32(unsafe { get(display, sync, attribute, int_pointer(value)) })
-            }),
-            "eglGetFrameTimestampSupportedANDROID" => handler!(|uc, args| {
-                let (display, surface, timestamp) = (host(args.u32()), host(args.u32()), args.i32());
-                let Some(get) = extension!("eglGetFrameTimestampSupportedANDROID", fn(Pointer, Pointer, i32) -> u32)
-                else {
-                    return Ret::U32(0);
-                };
-                Ret::U32(unsafe { get(display, surface, timestamp) })
-            }),
-            // (display, surface, frame id, count, which timestamps, int64 results)
-            "eglGetFrameTimestampsANDROID" => handler!(|uc, args| {
-                let (display, surface, frame) = (host(args.u32()), host(args.u32()), args.u64());
-                let (count, which, values) = (args.i32(), args.u32(), args.u32());
-                let Some(get) = extension!(
-                    "eglGetFrameTimestampsANDROID",
-                    fn(Pointer, Pointer, u64, i32, *const i32, *mut i64) -> u32
-                ) else {
-                    return Ret::U32(0);
-                };
-                let values = mem().host_or_null(values) as *mut i64;
-                Ret::U32(unsafe { get(display, surface, frame, count, int_pointer(which), values) })
-            }),
-            "eglGetNextFrameIdANDROID" => handler!(|uc, args| {
-                let (display, surface, frame) = (host(args.u32()), host(args.u32()), args.u32());
-                let Some(get) = extension!("eglGetNextFrameIdANDROID", fn(Pointer, Pointer, *mut u64) -> u32) else {
-                    return Ret::U32(0);
-                };
-                Ret::U32(unsafe { get(display, surface, mem().host_or_null(frame) as *mut u64) })
-            }),
-            "eglPresentationTimeANDROID" => handler!(|uc, args| {
-                let (display, surface, time) = (host(args.u32()), host(args.u32()), args.i64());
-                let Some(set) = extension!("eglPresentationTimeANDROID", fn(Pointer, Pointer, i64) -> u32) else {
-                    return Ret::U32(0);
-                };
-                Ret::U32(unsafe { set(display, surface, time) })
-            }),
             _ => None,
         }
+    }
+
+    /// Whether the host phone can execute EGL function `name`.
+    ///
+    /// Surface locking (`eglLockSurfaceKHR`/`eglUnlockSurfaceKHR`) is declined because
+    /// `EGL_BITMAP_POINTER_KHR` cannot return a 64-bit host pointer through a 32-bit `*EGLint`.
+    pub fn proc_available(name: &str) -> bool {
+        if matches!(name, "eglLockSurfaceKHR" | "eglUnlockSurfaceKHR") {
+            return false;
+        }
+        if extensions::handler(name).is_some() {
+            let Ok(symbol) = std::ffi::CString::new(name) else {
+                return false;
+            };
+            return unsafe { !eglGetProcAddress(symbol.as_ptr()).is_null() };
+        }
+        true
     }
 }
 
 #[cfg(target_os = "android")]
-pub use host::{current_context, forget_handle, handle_for, handler, object_for};
+pub use host::{current_context, forget_handle, handle_for, handler, object_for, proc_available};
 
 /// The host EGL context current on this thread (0 = none).
 #[cfg(not(target_os = "android"))]
@@ -472,6 +510,38 @@ pub fn current_context() -> usize {
 }
 
 #[cfg(not(target_os = "android"))]
+pub fn object_for(_handle: u32) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn proc_available(name: &str) -> bool {
+    !matches!(name, "eglLockSurfaceKHR" | "eglUnlockSurfaceKHR")
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn handler(_name: &str) -> Option<Handler> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_pixel_bytes;
+
+    #[test]
+    fn window_pixel_sizes_match_android_formats() {
+        assert_eq!(window_pixel_bytes(1), 4);
+        assert_eq!(window_pixel_bytes(2), 4);
+        assert_eq!(window_pixel_bytes(3), 3);
+        assert_eq!(window_pixel_bytes(4), 2);
+        assert_eq!(window_pixel_bytes(5), 4);
+        assert_eq!(window_pixel_bytes(6), 2);
+        assert_eq!(window_pixel_bytes(7), 2);
+        assert_eq!(window_pixel_bytes(8), 1);
+        assert_eq!(window_pixel_bytes(0x16), 8);
+        assert_eq!(window_pixel_bytes(0x30), 2);
+        assert_eq!(window_pixel_bytes(0x35), 1);
+        assert_eq!(window_pixel_bytes(0x39), 2);
+        assert_eq!(window_pixel_bytes(0x3B), 8);
+    }
 }

@@ -9,6 +9,7 @@
 
 pub mod activity;
 pub mod android;
+pub mod bitmap;
 pub mod egl;
 pub mod gles;
 mod gles_generated;
@@ -91,6 +92,7 @@ pub fn handler_for(name: &str) -> Option<Handler> {
         .or_else(|| math::handler(name))
         .or_else(|| gles::handler(name))
         .or_else(|| android::handler(name))
+        .or_else(|| bitmap::handler(name))
         .or_else(|| activity::handler(name))
         .or_else(|| egl::handler(name))
         .or_else(|| sles::handler(name))
@@ -129,6 +131,7 @@ pub fn missing_imports(paths: &[std::path::PathBuf]) -> Result<Vec<String>, Stri
 pub fn phone_handles(name: &str) -> bool {
     handler_for(name).is_some()
         || android::NAMES.contains(&name)
+        || bitmap::NAMES.contains(&name)
         || egl::NAMES.contains(&name)
         || activity::NAMES.contains(&name)
 }
@@ -270,4 +273,45 @@ fn ctype_flags(byte: u8) -> u8 {
         flags |= 0x80;
     }
     flags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_window_bitmap_and_graphics_tables_resolve() {
+        for name in bitmap::NAMES
+            .iter()
+            .chain(android::NAMES.iter())
+            .chain(activity::NAMES.iter())
+            .chain(egl::NAMES.iter())
+        {
+            assert!(phone_handles(name), "{name} missing from phone_handles");
+            #[cfg(target_os = "android")]
+            assert!(handler_for(name).is_some(), "{name} missing from handler_for");
+        }
+        for name in [
+            "AndroidBitmap_lockPixels",
+            "AAsset_seek64",
+            "AConfiguration_setDensity",
+            "AStorageManager_mountObb",
+            "AMotionEvent_getHistoricalAxisValue",
+            "ANativeWindow_lock",
+            "ASensorManager_getDefaultSensorEx",
+            "eglCreateImageKHR",
+        ] {
+            assert!(phone_handles(name), "{name} missing from phone_handles");
+        }
+        for name in [
+            "glEGLImageTargetTexture2DOES",
+            "glObjectPtrLabel",
+            "glVertexPointerBounds",
+            "glDebugMessageCallbackKHR",
+            "glGetProgramBinaryOES",
+        ] {
+            assert!(phone_handles(name), "{name} missing from phone_handles");
+            assert!(handler_for(name).is_some(), "{name} missing from handler_for");
+        }
+    }
 }

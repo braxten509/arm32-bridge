@@ -4,8 +4,12 @@
 //! `Pointer`), `crate::android::system_calls::{activity, jni_host}`, `crate::engine::runtime`,
 //! and `libandroid`.
 //!
-//! Main parts, in order: `libandroid` FFI declarations, sensor string/list caching, looper
-//! polling (`poll`), and `handler` dispatch.
+//! Surface locking (`ANativeWindow_lock` / `unlockAndPost`) bridges 64-bit host pixel buffers
+//! through a guest heap bounce buffer and translates the 48-byte ARM64 `ANativeWindow_Buffer`
+//! struct to its 44-byte ARM32 layout.
+//!
+//! Main parts, in order: constants, locked-window state, `libandroid` FFI declarations, `handler`
+//! dispatch, and private window-buffer, sensor-copy, and looper-poll helpers.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -14,16 +18,41 @@ use std::sync::Mutex;
 
 use super::super::{activity, jni_host};
 use super::host::{forget, guest, host, Pointer};
+use super::window_pixel_bytes;
 use crate::engine::runtime::{self, mem, ArgSource, Handler, Ret};
 use crate::handler;
 
-/// ASensorEvent is 104 bytes with the same layout on 32- and 64-bit
+/// `ASensorEvent` is 104 bytes with the same layout on 32- and 64-bit
 /// Android (fixed-size fields only), so events are copied as bytes.
 const SENSOR_EVENT_SIZE: usize = 104;
 
-/// Guest copies of sensor lists (by manager) and names/vendors (by sensor
+/// `-ENOMEM` returned when guest heap allocation fails during `ANativeWindow_lock`.
+const OUT_OF_MEMORY: i32 = -12;
+
+/// Matches `<android/native_window.h>` `ANativeWindow_Buffer` on 64-bit Android (48 bytes).
+#[repr(C)]
+#[derive(Default)]
+struct HostWindowBuffer {
+    width: i32,
+    height: i32,
+    stride: i32,
+    format: i32,
+    bits: *mut c_void,
+    reserved: [u32; 6],
+}
+
+struct LockedWindow {
+    host_bits: usize,
+    guest_copy: u32,
+    byte_count: usize,
+}
+
+/// Guest copies of sensor lists (by manager) and names/vendors/string types (by sensor
 /// and which), kept for the process, as the host keeps the originals.
 static SENSOR_COPIES: Mutex<Option<HashMap<(u32, u32), u32>>> = Mutex::new(None);
+
+/// Active software-locked native windows by host `ANativeWindow*`, cleared on unlock.
+static LOCKED_WINDOWS: Mutex<Option<HashMap<usize, LockedWindow>>> = Mutex::new(None);
 
 #[link(name = "android")]
 extern "C" {
@@ -35,6 +64,8 @@ extern "C" {
     fn ANativeWindow_getHeight(window: Pointer) -> i32;
     fn ANativeWindow_getFormat(window: Pointer) -> i32;
     fn ANativeWindow_setBuffersGeometry(window: Pointer, width: i32, height: i32, format: i32) -> i32;
+    fn ANativeWindow_lock(window: Pointer, buffer: *mut HostWindowBuffer, dirty_bounds: *mut [i32; 4]) -> i32;
+    fn ANativeWindow_unlockAndPost(window: Pointer) -> i32;
     fn ALooper_forThread() -> Pointer;
     fn ALooper_prepare(options: i32) -> Pointer;
     fn ALooper_acquire(looper: Pointer);
@@ -47,6 +78,7 @@ extern "C" {
     fn ASensorManager_getInstance() -> Pointer;
     fn ASensorManager_getSensorList(manager: Pointer, list: *mut *const Pointer) -> i32;
     fn ASensorManager_getDefaultSensor(manager: Pointer, kind: i32) -> Pointer;
+    fn ASensorManager_getDefaultSensorEx(manager: Pointer, kind: i32, wake_up: bool) -> Pointer;
     fn ASensorManager_createEventQueue(
         manager: Pointer,
         looper: Pointer,
@@ -60,6 +92,11 @@ extern "C" {
     fn ASensor_getType(sensor: Pointer) -> i32;
     fn ASensor_getResolution(sensor: Pointer) -> f32;
     fn ASensor_getMinDelay(sensor: Pointer) -> i32;
+    fn ASensor_getFifoMaxEventCount(sensor: Pointer) -> i32;
+    fn ASensor_getFifoReservedEventCount(sensor: Pointer) -> i32;
+    fn ASensor_getStringType(sensor: Pointer) -> *const libc::c_char;
+    fn ASensor_getReportingMode(sensor: Pointer) -> i32;
+    fn ASensor_isWakeUpSensor(sensor: Pointer) -> bool;
     fn ASensorEventQueue_enableSensor(queue: Pointer, sensor: Pointer) -> i32;
     fn ASensorEventQueue_disableSensor(queue: Pointer, sensor: Pointer) -> i32;
     fn ASensorEventQueue_setEventRate(queue: Pointer, sensor: Pointer, microseconds: i32) -> i32;
@@ -101,6 +138,14 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "ANativeWindow_setBuffersGeometry" => handler!(|uc, args| {
             let (window, width, height, format) = (host(args.u32()), args.i32(), args.i32(), args.i32());
             Ret::U32(unsafe { ANativeWindow_setBuffersGeometry(window, width, height, format) } as u32)
+        }),
+        "ANativeWindow_lock" => handler!(|uc, args| {
+            let (window, out_buffer, dirty_bounds) = (host(args.u32()), args.u32(), args.u32());
+            Ret::U32(lock_window(window, out_buffer, dirty_bounds) as u32)
+        }),
+        "ANativeWindow_unlockAndPost" => handler!(|uc, args| {
+            let window = host(args.u32());
+            Ret::U32(unlock_window(window) as u32)
         }),
         "ALooper_forThread" => handler!(|uc, args| Ret::U32(guest(unsafe { ALooper_forThread() }))),
         "ALooper_prepare" => handler!(|uc, args| Ret::U32(guest(unsafe { ALooper_prepare(args.i32()) }))),
@@ -157,6 +202,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (manager, kind) = (args.u32(), args.i32());
             Ret::U32(guest(unsafe { ASensorManager_getDefaultSensor(host(manager), kind) }))
         }),
+        "ASensorManager_getDefaultSensorEx" => handler!(|uc, args| {
+            let (manager, kind, wake_up) = (args.u32(), args.i32(), args.u32() != 0);
+            Ret::U32(guest(unsafe {
+                ASensorManager_getDefaultSensorEx(host(manager), kind, wake_up)
+            }))
+        }),
         "ASensorManager_createEventQueue" => handler!(|uc, args| {
             let (manager, looper, ident, callback, data) = (args.u32(), args.u32(), args.i32(), args.u32(), args.u32());
             // A guest callback runs through the same host trampoline as ALooper_addFd's.
@@ -189,10 +240,28 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 guest_string(unsafe { ASensor_getVendor(host(sensor)) })
             }))
         }),
+        "ASensor_getStringType" => handler!(|uc, args| {
+            let sensor = args.u32();
+            Ret::U32(sensor_copy((sensor, 3), || {
+                guest_string(unsafe { ASensor_getStringType(host(sensor)) })
+            }))
+        }),
         "ASensor_getType" => handler!(|uc, args| Ret::U32(unsafe { ASensor_getType(host(args.u32())) } as u32)),
         "ASensor_getResolution" => handler!(|uc, args| Ret::F32(unsafe { ASensor_getResolution(host(args.u32())) })),
         "ASensor_getMinDelay" => {
             handler!(|uc, args| Ret::U32(unsafe { ASensor_getMinDelay(host(args.u32())) } as u32))
+        }
+        "ASensor_getFifoMaxEventCount" => {
+            handler!(|uc, args| Ret::U32(unsafe { ASensor_getFifoMaxEventCount(host(args.u32())) } as u32))
+        }
+        "ASensor_getFifoReservedEventCount" => {
+            handler!(|uc, args| Ret::U32(unsafe { ASensor_getFifoReservedEventCount(host(args.u32())) } as u32))
+        }
+        "ASensor_getReportingMode" => {
+            handler!(|uc, args| Ret::U32(unsafe { ASensor_getReportingMode(host(args.u32())) } as u32))
+        }
+        "ASensor_isWakeUpSensor" => {
+            handler!(|uc, args| Ret::U32(u32::from(unsafe { ASensor_isWakeUpSensor(host(args.u32())) })))
         }
         "ASensorEventQueue_enableSensor" => handler!(|uc, args| {
             let (queue, sensor) = (args.u32(), args.u32());
@@ -220,6 +289,86 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         _ => None,
     }
+}
+
+fn lock_window(window: Pointer, out_buffer: u32, dirty_bounds: u32) -> i32 {
+    if window.is_null() || out_buffer == 0 {
+        return -libc::EINVAL;
+    }
+    let mut host_buffer = HostWindowBuffer::default();
+    let dirty_pointer = mem().host_or_null(dirty_bounds) as *mut [i32; 4];
+    let status = runtime::without_gil(|| unsafe { ANativeWindow_lock(window, &mut host_buffer, dirty_pointer) });
+    if status < 0 {
+        return status;
+    }
+    let byte_count = (host_buffer.stride.max(0) as usize)
+        .saturating_mul(host_buffer.height.max(0) as usize)
+        .saturating_mul(window_pixel_bytes(host_buffer.format));
+    let guest_copy = if host_buffer.bits.is_null() {
+        0
+    } else {
+        let alloc_size = u32::try_from(byte_count.max(1)).unwrap_or(0);
+        let copy = if alloc_size == 0 {
+            0
+        } else {
+            runtime::heap().malloc(alloc_size)
+        };
+        if copy == 0 {
+            runtime::without_gil(|| unsafe { ANativeWindow_unlockAndPost(window) });
+            return OUT_OF_MEMORY;
+        }
+        if byte_count > 0 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(host_buffer.bits as *const u8, mem().host(copy), byte_count);
+            }
+        }
+        let mut locked = LOCKED_WINDOWS.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(previous) = locked.get_or_insert_with(HashMap::new).insert(
+            window as usize,
+            LockedWindow {
+                host_bits: host_buffer.bits as usize,
+                guest_copy: copy,
+                byte_count,
+            },
+        ) {
+            runtime::heap().free(previous.guest_copy);
+        }
+        copy
+    };
+    let memory = mem();
+    memory.write_u32(out_buffer, host_buffer.width as u32);
+    memory.write_u32(out_buffer + 4, host_buffer.height as u32);
+    memory.write_u32(out_buffer + 8, host_buffer.stride as u32);
+    memory.write_u32(out_buffer + 12, host_buffer.format as u32);
+    memory.write_u32(out_buffer + 16, guest_copy);
+    for (i, &word) in host_buffer.reserved.iter().enumerate() {
+        memory.write_u32(out_buffer + 20 + i as u32 * 4, word);
+    }
+    status
+}
+
+fn unlock_window(window: Pointer) -> i32 {
+    if window.is_null() {
+        return -libc::EINVAL;
+    }
+    let locked = LOCKED_WINDOWS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&(window as usize)));
+    if let Some(entry) = locked {
+        if entry.byte_count > 0 && entry.host_bits != 0 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    mem().host(entry.guest_copy),
+                    entry.host_bits as *mut u8,
+                    entry.byte_count,
+                );
+            }
+        }
+        runtime::heap().free(entry.guest_copy);
+    }
+    runtime::without_gil(|| unsafe { ANativeWindow_unlockAndPost(window) })
 }
 
 fn sensor_copy(key: (u32, u32), make: impl FnOnce() -> u32) -> u32 {

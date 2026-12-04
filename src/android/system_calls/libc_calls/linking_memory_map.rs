@@ -245,6 +245,18 @@ fn lookup_symbol(name: &str) -> u32 {
 /// a game export would make them jump into their own data.
 fn lookup_phone_symbol(name: &str) -> u32 {
     if handler_for(name).is_some() {
+        if super::super::gles::handler(name).is_some() && !super::super::gles::proc_available(name) {
+            log::line(&format!(
+                "[bridge] run-time lookup of {name}: not available on this phone"
+            ));
+            return 0;
+        }
+        if super::super::egl::NAMES.contains(&name) && !super::super::egl::proc_available(name) {
+            log::line(&format!(
+                "[bridge] run-time lookup of {name}: not available on this phone"
+            ));
+            return 0;
+        }
         return stub_for(name);
     }
     // Data the bridge provides at load time (OpenSL ES interface IDs...) too.

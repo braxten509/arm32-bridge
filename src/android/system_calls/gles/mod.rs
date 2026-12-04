@@ -1,8 +1,8 @@
 //! OpenGL ES 1, 2, and 3.x host bridge, context tracking, and buffer mapping.
 //!
 //! Used by `super::handler_for`, `super::gles_generated`, `super::egl`, `super::threads`,
-//! `crate::engine::runtime`, and `ios/src/guest32/`. Uses `crate::engine::{log, runtime}`,
-//! `super::{egl, gles_generated}`, and its submodules (`dispatch`, `textures`).
+//! `crate::engine::runtime`, and `ios/src/iphone_32bit/`. Uses `crate::engine::{log, runtime}`,
+//! `super::{egl, gles_generated}`, and its submodules (`dispatch`, `extensions`, `textures`).
 //!
 //! Most GL functions live in `gles_generated.rs`; this module tracks per-context buffer bindings,
 //! share-group buffer mappings, `GLsync` handles, and embedder lookup hooks. Texture decoding and
@@ -22,6 +22,7 @@ macro_rules! host {
 }
 
 mod dispatch;
+mod extensions;
 mod textures;
 
 use std::cell::RefCell;
@@ -128,6 +129,7 @@ pub fn set_current_context_source(source: fn() -> usize) {
 pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = [
         include_str!("dispatch.rs"),
+        include_str!("extensions.rs"),
         include_str!("textures.rs"),
         include_str!("../gles_generated.rs"),
     ]
@@ -156,6 +158,44 @@ pub fn host_function(slot: &AtomicUsize, name: &str) -> usize {
     }
     slot.store(address, Ordering::Relaxed);
     address
+}
+
+/// Whether the host phone (or embedder) can execute GL function `name`.
+///
+/// Used by `eglGetProcAddress` and `dlsym` so probing an absent vendor extension returns `NULL`
+/// instead of handing out a stub that would panic on the first call.
+pub fn proc_available(name: &str) -> bool {
+    if matches!(
+        name,
+        "glMapBufferOES"
+            | "glUnmapBufferOES"
+            | "glMapBufferRange"
+            | "glFlushMappedBufferRange"
+            | "glFlushMappedBufferRangeEXT"
+            | "glUnmapBuffer"
+            | "glTexImage3DOES"
+            | "glTexSubImage3DOES"
+            | "glCompressedTexImage3DOES"
+            | "glCompressedTexSubImage3DOES"
+            | "glDebugMessageCallback"
+            | "glDebugMessageCallbackKHR"
+            | "glGetVertexAttribPointerv"
+            | "glGetBufferPointervOES"
+            | "glGetBufferPointerv"
+    ) {
+        return true;
+    }
+    if HOST_LOOKUP.get().is_some_and(|embedder| embedder(name) != 0) {
+        return true;
+    }
+    #[cfg(target_os = "android")]
+    {
+        lookup(name) != 0
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
 }
 
 pub fn context_created(context: usize, share: usize) {
@@ -290,6 +330,7 @@ pub fn check_error(name: &str, registers: &[u32]) {
 pub fn handler(name: &str) -> Option<Handler> {
     textures::handler(name)
         .or_else(|| dispatch::handler(name))
+        .or_else(|| extensions::handler(name))
         .or_else(|| gles_generated::handler(name))
 }
 

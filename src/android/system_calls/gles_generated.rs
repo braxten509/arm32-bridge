@@ -1318,6 +1318,176 @@ pub fn handler(name: &str) -> Option<Handler> {
             unsafe { function(p0, p1, p2, p3) };
             Ret::Void
         }),
+        "glBlendBarrierKHR" => handler!(|uc, a| {
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn() =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glBlendBarrierKHR")) };
+            unsafe { function() };
+            Ret::Void
+        }),
+        "glDebugMessageControlKHR" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = a.i32();
+            let p4 = guest_pointer(a.u32());
+            let p5 = a.u32() as u8;
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, i32, *mut c_void, u8) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glDebugMessageControlKHR")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5) };
+            Ret::Void
+        }),
+        "glDebugMessageInsertKHR" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = a.u32();
+            let p4 = a.i32();
+            let p5 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, u32, i32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glDebugMessageInsertKHR")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5) };
+            Ret::Void
+        }),
+        "glGetDebugMessageLogKHR" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.i32();
+            let p2 = guest_pointer(a.u32());
+            let p3 = guest_pointer(a.u32());
+            let p4 = guest_pointer(a.u32());
+            let p5 = guest_pointer(a.u32());
+            let p6 = guest_pointer(a.u32());
+            let p7 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(
+                u32,
+                i32,
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+            ) -> u32 = unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetDebugMessageLogKHR")) };
+            Ret::U32(unsafe { function(p0, p1, p2, p3, p4, p5, p6, p7) } as u32)
+        }),
+        "glPushDebugGroupKHR" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.i32();
+            let p3 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, i32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glPushDebugGroupKHR")) };
+            unsafe { function(p0, p1, p2, p3) };
+            Ret::Void
+        }),
+        "glPopDebugGroupKHR" => handler!(|uc, a| {
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn() =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glPopDebugGroupKHR")) };
+            unsafe { function() };
+            Ret::Void
+        }),
+        "glObjectLabelKHR" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.i32();
+            let p3 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, i32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glObjectLabelKHR")) };
+            unsafe { function(p0, p1, p2, p3) };
+            Ret::Void
+        }),
+        "glGetObjectLabelKHR" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.i32();
+            let p3 = guest_pointer(a.u32());
+            let p4 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, i32, *mut c_void, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetObjectLabelKHR")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glGetProgramBinaryOES" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.i32();
+            let p2 = guest_pointer(a.u32());
+            let p3 = guest_pointer(a.u32());
+            let p4 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, i32, *mut c_void, *mut c_void, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetProgramBinaryOES")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glProgramBinaryOES" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            let p3 = a.i32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void, i32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glProgramBinaryOES")) };
+            unsafe { function(p0, p1, p2, p3) };
+            Ret::Void
+        }),
+        "glMinSampleShadingOES" => handler!(|uc, a| {
+            let p0 = a.f32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(f32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glMinSampleShadingOES")) };
+            unsafe { function(p0) };
+            Ret::Void
+        }),
+        "glCopyTexSubImage3DOES" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.i32();
+            let p2 = a.i32();
+            let p3 = a.i32();
+            let p4 = a.i32();
+            let p5 = a.i32();
+            let p6 = a.i32();
+            let p7 = a.i32();
+            let p8 = a.i32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, i32, i32, i32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glCopyTexSubImage3DOES")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5, p6, p7, p8) };
+            Ret::Void
+        }),
+        "glFramebufferTexture3DOES" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = a.u32();
+            let p4 = a.i32();
+            let p5 = a.i32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, u32, i32, i32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glFramebufferTexture3DOES")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5) };
+            Ret::Void
+        }),
+        "glTexStorage3DMultisampleOES" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.i32();
+            let p2 = a.u32();
+            let p3 = a.i32();
+            let p4 = a.i32();
+            let p5 = a.i32();
+            let p6 = a.u32() as u8;
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, i32, u32, i32, i32, i32, u8) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glTexStorage3DMultisampleOES")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5, p6) };
+            Ret::Void
+        }),
         "glGenVertexArraysOES" => handler!(|uc, a| {
             let p0 = a.i32();
             let p1 = guest_pointer(a.u32());
@@ -1334,6 +1504,157 @@ pub fn handler(name: &str) -> Option<Handler> {
                 unsafe { std::mem::transmute(host_function(&ADDRESS, "glIsVertexArrayOES")) };
             Ret::U32(unsafe { function(p0) } as u32)
         }),
+        "glGetPerfMonitorGroupsAMD" => handler!(|uc, a| {
+            let p0 = guest_pointer(a.u32());
+            let p1 = a.i32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetPerfMonitorGroupsAMD")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glGetPerfMonitorCountersAMD" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = guest_pointer(a.u32());
+            let p2 = guest_pointer(a.u32());
+            let p3 = a.i32();
+            let p4 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, *mut c_void, *mut c_void, i32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetPerfMonitorCountersAMD")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glGetPerfMonitorGroupStringAMD" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.i32();
+            let p2 = guest_pointer(a.u32());
+            let p3 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, i32, *mut c_void, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetPerfMonitorGroupStringAMD")) };
+            unsafe { function(p0, p1, p2, p3) };
+            Ret::Void
+        }),
+        "glGetPerfMonitorCounterStringAMD" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.i32();
+            let p3 = guest_pointer(a.u32());
+            let p4 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, i32, *mut c_void, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetPerfMonitorCounterStringAMD")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glGetPerfMonitorCounterInfoAMD" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetPerfMonitorCounterInfoAMD")) };
+            unsafe { function(p0, p1, p2, p3) };
+            Ret::Void
+        }),
+        "glGenPerfMonitorsAMD" => handler!(|uc, a| {
+            let p0 = a.i32();
+            let p1 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(i32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGenPerfMonitorsAMD")) };
+            unsafe { function(p0, p1) };
+            Ret::Void
+        }),
+        "glDeletePerfMonitorsAMD" => handler!(|uc, a| {
+            let p0 = a.i32();
+            let p1 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(i32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glDeletePerfMonitorsAMD")) };
+            unsafe { function(p0, p1) };
+            Ret::Void
+        }),
+        "glSelectPerfMonitorCountersAMD" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32() as u8;
+            let p2 = a.u32();
+            let p3 = a.i32();
+            let p4 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u8, u32, i32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glSelectPerfMonitorCountersAMD")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glBeginPerfMonitorAMD" => handler!(|uc, a| {
+            let p0 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glBeginPerfMonitorAMD")) };
+            unsafe { function(p0) };
+            Ret::Void
+        }),
+        "glEndPerfMonitorAMD" => handler!(|uc, a| {
+            let p0 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glEndPerfMonitorAMD")) };
+            unsafe { function(p0) };
+            Ret::Void
+        }),
+        "glGetPerfMonitorCounterDataAMD" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.i32();
+            let p3 = guest_pointer(a.u32());
+            let p4 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, i32, *mut c_void, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetPerfMonitorCounterDataAMD")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glCopyImageSubDataEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.i32();
+            let p3 = a.i32();
+            let p4 = a.i32();
+            let p5 = a.i32();
+            let p6 = a.u32();
+            let p7 = a.u32();
+            let p8 = a.i32();
+            let p9 = a.i32();
+            let p10 = a.i32();
+            let p11 = a.i32();
+            let p12 = a.i32();
+            let p13 = a.i32();
+            let p14 = a.i32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(
+                u32,
+                u32,
+                i32,
+                i32,
+                i32,
+                i32,
+                u32,
+                u32,
+                i32,
+                i32,
+                i32,
+                i32,
+                i32,
+                i32,
+                i32,
+            ) = unsafe { std::mem::transmute(host_function(&ADDRESS, "glCopyImageSubDataEXT")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14) };
+            Ret::Void
+        }),
         "glDiscardFramebufferEXT" => handler!(|uc, a| {
             let p0 = a.u32();
             let p1 = a.i32();
@@ -1342,6 +1663,238 @@ pub fn handler(name: &str) -> Option<Handler> {
             let function: unsafe extern "C" fn(u32, i32, *mut c_void) =
                 unsafe { std::mem::transmute(host_function(&ADDRESS, "glDiscardFramebufferEXT")) };
             unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glEnableiEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glEnableiEXT")) };
+            unsafe { function(p0, p1) };
+            Ret::Void
+        }),
+        "glDisableiEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glDisableiEXT")) };
+            unsafe { function(p0, p1) };
+            Ret::Void
+        }),
+        "glBlendEquationiEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glBlendEquationiEXT")) };
+            unsafe { function(p0, p1) };
+            Ret::Void
+        }),
+        "glBlendEquationSeparateiEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glBlendEquationSeparateiEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glBlendFunciEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glBlendFunciEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glBlendFuncSeparateiEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = a.u32();
+            let p4 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, u32, u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glBlendFuncSeparateiEXT")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glColorMaskiEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32() as u8;
+            let p2 = a.u32() as u8;
+            let p3 = a.u32() as u8;
+            let p4 = a.u32() as u8;
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u8, u8, u8, u8) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glColorMaskiEXT")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glIsEnablediEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32) -> u8 =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glIsEnablediEXT")) };
+            Ret::U32(unsafe { function(p0, p1) } as u32)
+        }),
+        "glFramebufferTextureEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = a.i32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, i32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glFramebufferTextureEXT")) };
+            unsafe { function(p0, p1, p2, p3) };
+            Ret::Void
+        }),
+        "glPrimitiveBoundingBoxEXT" => handler!(|uc, a| {
+            let p0 = a.f32();
+            let p1 = a.f32();
+            let p2 = a.f32();
+            let p3 = a.f32();
+            let p4 = a.f32();
+            let p5 = a.f32();
+            let p6 = a.f32();
+            let p7 = a.f32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(f32, f32, f32, f32, f32, f32, f32, f32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glPrimitiveBoundingBoxEXT")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5, p6, p7) };
+            Ret::Void
+        }),
+        "glPatchParameteriEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.i32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, i32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glPatchParameteriEXT")) };
+            unsafe { function(p0, p1) };
+            Ret::Void
+        }),
+        "glTexParameterIivEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glTexParameterIivEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glTexParameterIuivEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glTexParameterIuivEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glGetTexParameterIivEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetTexParameterIivEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glGetTexParameterIuivEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetTexParameterIuivEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glSamplerParameterIivEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glSamplerParameterIivEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glSamplerParameterIuivEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glSamplerParameterIuivEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glGetSamplerParameterIivEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetSamplerParameterIivEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glGetSamplerParameterIuivEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = guest_pointer(a.u32());
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, *mut c_void) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetSamplerParameterIuivEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glTexBufferEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glTexBufferEXT")) };
+            unsafe { function(p0, p1, p2) };
+            Ret::Void
+        }),
+        "glTexBufferRangeEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = a.i32() as isize;
+            let p4 = a.i32() as isize;
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, isize, isize) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glTexBufferRangeEXT")) };
+            unsafe { function(p0, p1, p2, p3, p4) };
+            Ret::Void
+        }),
+        "glCoverageMaskNV" => handler!(|uc, a| {
+            let p0 = a.u32() as u8;
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u8) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glCoverageMaskNV")) };
+            unsafe { function(p0) };
+            Ret::Void
+        }),
+        "glCoverageOperationNV" => handler!(|uc, a| {
+            let p0 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glCoverageOperationNV")) };
+            unsafe { function(p0) };
             Ret::Void
         }),
         "glReadBuffer" => handler!(|uc, a| {
@@ -3170,27 +3723,6 @@ pub fn handler(name: &str) -> Option<Handler> {
             let function: unsafe extern "C" fn(u32, u32, i32, *mut c_void, *mut c_void) =
                 unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetObjectLabel")) };
             unsafe { function(p0, p1, p2, p3, p4) };
-            Ret::Void
-        }),
-        "glObjectPtrLabel" => handler!(|uc, a| {
-            let p0 = guest_pointer(a.u32());
-            let p1 = a.i32();
-            let p2 = guest_pointer(a.u32());
-            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
-            let function: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) =
-                unsafe { std::mem::transmute(host_function(&ADDRESS, "glObjectPtrLabel")) };
-            unsafe { function(p0, p1, p2) };
-            Ret::Void
-        }),
-        "glGetObjectPtrLabel" => handler!(|uc, a| {
-            let p0 = guest_pointer(a.u32());
-            let p1 = a.i32();
-            let p2 = guest_pointer(a.u32());
-            let p3 = guest_pointer(a.u32());
-            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
-            let function: unsafe extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void) =
-                unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetObjectPtrLabel")) };
-            unsafe { function(p0, p1, p2, p3) };
             Ret::Void
         }),
         "glEnablei" => handler!(|uc, a| {
@@ -5132,14 +5664,6 @@ pub fn handler(name: &str) -> Option<Handler> {
                 unsafe { std::mem::transmute(host_function(&ADDRESS, "glIsSyncAPPLE")) };
             Ret::U32(unsafe { function(p0) } as u32)
         }),
-        "glDeleteSyncAPPLE" => handler!(|uc, a| {
-            let p0 = sync_host(a.u32());
-            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
-            let function: unsafe extern "C" fn(*mut c_void) =
-                unsafe { std::mem::transmute(host_function(&ADDRESS, "glDeleteSyncAPPLE")) };
-            unsafe { function(p0) };
-            Ret::Void
-        }),
         "glClientWaitSyncAPPLE" => handler!(|uc, a| {
             let p0 = sync_host(a.u32());
             let p1 = a.u32();
@@ -5178,16 +5702,6 @@ pub fn handler(name: &str) -> Option<Handler> {
             let function: unsafe extern "C" fn(*mut c_void, u32, i32, *mut c_void, *mut c_void) =
                 unsafe { std::mem::transmute(host_function(&ADDRESS, "glGetSyncivAPPLE")) };
             unsafe { function(p0, p1, p2, p3, p4) };
-            Ret::Void
-        }),
-        "glFlushMappedBufferRangeEXT" => handler!(|uc, a| {
-            let p0 = a.u32();
-            let p1 = a.i32() as isize;
-            let p2 = a.i32() as isize;
-            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
-            let function: unsafe extern "C" fn(u32, isize, isize) =
-                unsafe { std::mem::transmute(host_function(&ADDRESS, "glFlushMappedBufferRangeEXT")) };
-            unsafe { function(p0, p1, p2) };
             Ret::Void
         }),
         "glMultiDrawArraysEXT" => handler!(|uc, a| {
@@ -5240,7 +5754,7 @@ pub fn handler(name: &str) -> Option<Handler> {
             let p4 = a.u32();
             let p5 = a.u32();
             let p6 = a.i32();
-            let p7 = guest_pointer(a.u32());
+            let p7 = pack_pointer(a.u32());
             static ADDRESS: AtomicUsize = AtomicUsize::new(0);
             let function: unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, i32, *mut c_void) =
                 unsafe { std::mem::transmute(host_function(&ADDRESS, "glReadnPixelsEXT")) };
