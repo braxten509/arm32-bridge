@@ -3,7 +3,7 @@
 //! Run under `cargo test` for `crate::apple::graphics::pictures`. Uses `super::{cache, schedule,
 //! test_support, tick, types, verify, walk}`, `crate::apple::core_data::{changes, collections,
 //! run_loop, string}`, `crate::apple::graphics::{drawing, geometry, layers}`,
-//! `crate::apple_objects::runtime`, and `crate::fw::uikit`.
+//! `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: dirty-mark and background-file hold tests, label look reuse tests,
 //! path/dash invalidation tests, and subtree reuse versus full-build equivalence tests.
@@ -23,8 +23,8 @@ use super::walk::flatten;
 use crate::apple::core_data::{changes, collections, run_loop, string};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::graphics::{drawing, layers};
+use crate::apple::screens::views::{self, ImageInfo};
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::uikit::{self, ImageInfo};
 
 /// A window and label with no change since their commit need nothing;
 /// committing new layers alone still needs nothing; `setText`, `setAlpha`,
@@ -129,8 +129,8 @@ fn labels_look_is_made_again_only_when_its_content_changes() {
     assert_eq!(first.as_ref().map(|look| look.text.as_str()), Some("Gold"));
     kept(label, size);
     assert_eq!(made(), start + 1, "the same label again: kept");
-    uikit::property_set(label, "alpha", 0.5f64.to_bits());
-    uikit::property_set(label, "hidden", 1);
+    views::property_set(label, "alpha", 0.5f64.to_bits());
+    views::property_set(label, "hidden", 1);
     kept(label, size);
     assert_eq!(made(), start + 1, "fading or hiding keeps the look");
     runtime::send(label, "setText:", &[string::make("Silver")]);
@@ -150,7 +150,7 @@ fn picture_that_cant_be_made_holds_nothing() {
     runtime::send(window, "addSubview:", &[shown]);
     // A UIImage whose pixels can't be read (no file, no bitmap).
     let unreadable = || {
-        uikit::make_image(ImageInfo {
+        views::make_image(ImageInfo {
             pixels: (4, 4),
             scale: 1.0,
             ..Default::default()

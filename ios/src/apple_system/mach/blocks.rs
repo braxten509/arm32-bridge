@@ -1,7 +1,7 @@
 //! Apple Blocks runtime (`_Block_copy`, `_Block_release`, and captured-object helpers).
 //!
 //! Used by `super::{dispatch, queues, test_blocks}`, `crate::apple_system::{groups, timers}`,
-//! `crate::apple_objects`, `crate::fw/`, and `crate::guest32/`. Uses `crate::fw::counted` for
+//! `crate::apple_objects`, `crate::fw/`, and `crate::iphone_32bit/`. Uses `crate::apple::shared::counted` for
 //! retaining and releasing captured Objective-C objects and `crate::loader::symbols` for registration.
 //!
 //! Main parts, in order: block flag constants, `BlockHeader` and `MALLOC_BLOCK_CLASS`, public
@@ -171,7 +171,7 @@ extern "C" fn block_object_assign(destination: *mut usize, object: usize, flags:
                 *destination = byref_copy(object as *mut Byref) as usize
             }
             // A captured object: copying the block retains it (counted objects only).
-            BLOCK_FIELD_IS_OBJECT => *destination = crate::fw::counted::retain(object),
+            BLOCK_FIELD_IS_OBJECT => *destination = crate::apple::shared::counted::retain(object),
             // Also BLOCK_BYREF_CALLER (0x80: 131, 135): a __block variable's own value, assigned as it is.
             _ => *destination = object,
         }
@@ -180,7 +180,7 @@ extern "C" fn block_object_assign(destination: *mut usize, object: usize, flags:
 
 extern "C" fn block_object_dispose(object: usize, flags: i32) {
     match flags & BLOCK_FIELD_MASK {
-        BLOCK_FIELD_IS_OBJECT => crate::fw::counted::release(object),
+        BLOCK_FIELD_IS_OBJECT => crate::apple::shared::counted::release(object),
         BLOCK_FIELD_IS_BLOCK => block_release(object as *mut BlockHeader),
         BLOCK_FIELD_IS_BYREF | BLOCK_FIELD_IS_WEAK_BYREF => unsafe { byref_release(object as *mut Byref) },
         // BLOCK_BYREF_CALLER: a __block variable's own value, never held.

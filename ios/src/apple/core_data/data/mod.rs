@@ -1,6 +1,6 @@
 //! `NSData` and `NSMutableData`: reference-counted byte buffers exposed to 64-bit and 32-bit games.
 //!
-//! Used by `crate::fw::register`, sibling `core_data` modules (`string`, `plist`, `json`, `xml`,
+//! Used by `crate::apple::register`, sibling `core_data` modules (`string`, `plist`, `json`, `xml`,
 //! `core_foundation`, `keychain`, `scanner`), `apple::{audio, services}`, `fw::graphics`, and
 //! `guest32`. Uses `apple::shared::{counted, object}`, `apple_objects::runtime`, and `loader::symbols`.
 //!

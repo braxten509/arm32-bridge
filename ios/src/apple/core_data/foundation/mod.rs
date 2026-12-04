@@ -1,10 +1,10 @@
 //! Apple Foundation core services: `NSBundle`, `NSUserDefaults`, `NSNotificationCenter`, and `NSProcessInfo`.
 //!
-//! Used by `crate::fw::register`, `crate::loader::android`, `crate::apple_system::extra`,
+//! Used by `crate::apple::register`, `crate::loader::android`, `crate::apple_system::extra`,
 //! `crate::apple::core_data::keychain`, and UIKit modules (`typing`, `uikit`).
 //!
 //! Uses `crate::apple::core_data::{collections, plist, run_loop, string}`, `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, `crate::apple_system::{io, libc, mach}`, `crate::fw::typing`,
+//! `crate::apple_objects::runtime`, `crate::apple_system::{io, libc, mach}`, `crate::apple::screens::typing`,
 //! and `crate::loader`.
 //!
 //! Main parts, in order: submodule declarations (`bundle`, `defaults`, `notifications`, `process`,
@@ -115,7 +115,7 @@ pub fn register(registry: &mut Registry) {
     for name in SELF_NAMED_CONSTANTS
         .iter()
         .copied()
-        .chain(crate::fw::typing::NOTIFICATIONS)
+        .chain(crate::apple::screens::typing::NOTIFICATIONS)
     {
         named_constant(registry, name);
     }

@@ -65,9 +65,6 @@ pub fn plain_symbol_name(symbol: &str) -> &str {
     symbol.strip_prefix('_').unwrap_or(symbol)
 }
 
-/// Compatibility alias while `ios/` and `tests/` migrate to `plain_symbol_name`.
-pub use plain_symbol_name as c_name;
-
 /// Provides C function `name` (without its Mach-O leading underscore).
 ///
 /// A later registration of the same name replaces an earlier one for stand-ins made afterward.

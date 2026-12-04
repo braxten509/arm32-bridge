@@ -1,7 +1,7 @@
 //! Builds Apple Objective-C type encodings for our own methods from their Rust signatures.
 //!
 //! Called by `ios/build.rs` when building `gamebridge-ios`. Uses `crate::source_scan` to read Rust files in
-//! `src/fw` and `src/apple_objects`, and writes `$OUT_DIR/method_types.rs` so `NSMethodSignature` and
+//! `src/apple` and `src/apple_objects`, and writes `$OUT_DIR/method_types.rs` so `NSMethodSignature` and
 //! `NSInvocation` describe and call our methods as Apple's runtime would.
 //!
 //! Each generated entry is `(class name or "", is class method, selector, types)`. Shared helper functions
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use crate::source_scan::{self, Registration, Signature};
 
-const SOURCE_FOLDERS: &[&str] = &["src/apple", "src/apple_objects", "src/fw"];
+const SOURCE_FOLDERS: &[&str] = &["src/apple", "src/apple_objects"];
 
 /// Words that name a count, index or option (`NSInteger`/`NSUInteger`).
 const INTEGER_WORDS: &[&str] = &[

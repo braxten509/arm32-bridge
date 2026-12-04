@@ -10,9 +10,12 @@
 use std::sync::mpsc::channel;
 use std::sync::Mutex;
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::exception;
+use crate::apple::core_data::string;
+use crate::apple::services::extras;
 use crate::apple::shared::properties::property_set;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::{collections, exception, misc, string};
 
 use super::object_tests::{make_thing, note_taker, setup_once, text, thing_child, thing_title};
 use super::observing::{observed_setter_key, WALKS};
@@ -95,11 +98,11 @@ extern "C" fn derived_child_title(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn derived_affecting_full_title(_class: Class, _: Sel) -> Id {
-    misc::set_from(&[string::make("title")])
+    extras::set_from(&[string::make("title")])
 }
 
 extern "C" fn derived_affecting_child_title(_class: Class, _: Sel) -> Id {
-    misc::set_from(&[string::make("child.title")])
+    extras::set_from(&[string::make("child.title")])
 }
 
 extern "C" fn state_observe(_this: Id, _: Sel, _path: Id, object: Id, change: Id, _context: usize) {

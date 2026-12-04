@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{dispatch, mach_tests, register}`, `crate::apple_system::{groups, timers}`,
 //! and `crate::fw/unavailable`. Uses `super::blocks` for copying and running blocks,
-//! `super::dispatch::WORKERS` for background execution, `crate::fw::runloop` for main-queue work,
+//! `super::dispatch::WORKERS` for background execution, `crate::apple::core_data::run_loop` for main-queue work,
 //! and `crate::apple_system::timers` when retargeting timer sources.
 //!
 //! Main parts, in order: queue constants and state types, global queue and suspension registries,
@@ -207,7 +207,7 @@ pub(super) extern "C" fn dispatch_get_current_queue() -> usize {
     let current = CURRENT_QUEUE.with(|cell| cell.get());
     if current != 0 {
         current
-    } else if crate::fw::runloop::is_main_thread() {
+    } else if crate::apple::core_data::run_loop::is_main_thread() {
         main_queue()
     } else {
         dispatch_get_global_queue(PRIORITY_DEFAULT, 0)
@@ -220,7 +220,7 @@ pub(super) extern "C" fn dispatch_sync(queue: usize, block: usize) {
     let runner = runs_on(queue);
     let done: DoneSignal = Arc::new((Mutex::new(false), Condvar::new()));
     if runner == main_queue() {
-        if crate::fw::runloop::is_main_thread() {
+        if crate::apple::core_data::run_loop::is_main_thread() {
             return inline();
         }
         submit(make_job(block, queue, Some(done.clone())));
@@ -444,7 +444,7 @@ fn submit_with(locked: Option<&mut Suspensions>, work: Job) {
     };
     let Some(work) = work else { return };
     if runner == main_queue() {
-        crate::fw::runloop::post(crate::fw::runloop::Work::Queue(Box::new(move || {
+        crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Queue(Box::new(move || {
             if let Some(work) = try_hold(work, runner) {
                 run_job(work);
             }

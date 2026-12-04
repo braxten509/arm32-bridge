@@ -13,9 +13,12 @@ use std::sync::{Mutex, MutexGuard, Once};
 use super::super::extras;
 use super::payments::with_queue;
 use super::storage::{parse_owned, set_owned};
+use crate::apple::core_data::collections;
+use crate::apple::core_data::exception;
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::{collections, exception, runloop, string};
 use crate::loader::run;
 
 /// What the test observer and delegate heard: `(listener, message, argument)`.
@@ -27,7 +30,7 @@ static STATES: Mutex<Vec<(Id, Vec<usize>)>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// The run loop this test thread takes StoreKit's answers on (see `post`).
-    pub(super) static OWN_LOOP: Cell<Option<&'static runloop::Loop>> = const { Cell::new(None) };
+    pub(super) static OWN_LOOP: Cell<Option<&'static run_loop::Loop>> = const { Cell::new(None) };
 }
 
 extern "C" fn heard_updated(this: Id, _: Sel, _queue: Id, transactions: Id) {
@@ -111,7 +114,7 @@ fn start() -> (MutexGuard<'static, ()>, Id) {
             ],
         );
     });
-    OWN_LOOP.with(|loop_cell| loop_cell.set(Some(runloop::this_threads_loop())));
+    OWN_LOOP.with(|loop_cell| loop_cell.set(Some(run_loop::this_threads_loop())));
     set_owned(parse_owned(
         "# bought on the old iPad\ncom.game.dlc1\n\n  com.game.dlc2  # map pack\n",
     ));
@@ -123,7 +126,7 @@ fn start() -> (MutexGuard<'static, ()>, Id) {
 
 /// Drains this thread's run loop and returns every event recorded for `who`.
 fn heard_by(who: Id) -> Vec<(&'static str, Id)> {
-    runloop::run_this_threads_loop_briefly();
+    run_loop::run_this_threads_loop_briefly();
     HEARD
         .lock()
         .unwrap()
@@ -150,7 +153,7 @@ fn products_request_answers_owned_products_and_lists_the_rest() {
     let (_guard, delegate) = start();
     // As main-loop work: the queue's answers wait on the main loop in tests,
     // and other tests' runs of that loop must not deliver them between the steps.
-    runloop::as_main(|| {
+    run_loop::as_main(|| {
         let asked = extras::set_from(&[string::make("com.game.dlc1"), string::make("com.game.coins")]);
         let request = runtime::send(
             runtime::alloc_instance(runtime::class_named("SKProductsRequest")),
@@ -205,7 +208,7 @@ fn products_request_answers_owned_products_and_lists_the_rest() {
 #[test]
 fn observers_hear_each_transaction_once_while_they_listen() {
     let (_guard, listener) = start();
-    runloop::as_main(|| {
+    run_loop::as_main(|| {
         let rude_class = runtime::class_named("StoreTestRude");
         let queue = runtime::alloc_instance(runtime::class_named("SKPaymentQueue"));
         let rude = runtime::alloc_instance(rude_class);
@@ -277,7 +280,7 @@ fn observers_hear_each_transaction_once_while_they_listen() {
         // A restore nobody heard goes to the first observer that comes.
         let queue = runtime::alloc_instance(runtime::class_named("SKPaymentQueue"));
         runtime::send(queue, "restoreCompletedTransactions", &[]);
-        runloop::run_this_threads_loop_briefly();
+        run_loop::run_this_threads_loop_briefly();
         let late = runtime::alloc_instance(runtime::class_named("StoreTestListener"));
         runtime::send(queue, "addTransactionObserver:", &[late]);
         let heard = heard_by(late);
@@ -293,10 +296,10 @@ fn observers_hear_each_transaction_once_while_they_listen() {
 #[test]
 fn observers_hear_purchasing_inside_add_payment_then_the_end() {
     let (_guard, observer) = start();
-    runloop::as_main(|| {
+    run_loop::as_main(|| {
         let queue = runtime::alloc_instance(runtime::class_named("SKPaymentQueue"));
         runtime::send(queue, "addTransactionObserver:", &[observer]);
-        runloop::run_this_threads_loop_briefly();
+        run_loop::run_this_threads_loop_briefly();
         let payment = runtime::send(
             runtime::class_named("SKPayment"),
             "paymentWithProductIdentifier:",
@@ -391,14 +394,14 @@ fn observers_hear_purchasing_inside_add_payment_then_the_end() {
             .as_deref(),
             Some("NSInvalidArgumentException")
         );
-        runloop::run_this_threads_loop_briefly();
+        run_loop::run_this_threads_loop_briefly();
     });
 }
 
 #[test]
 fn restore_brings_back_every_owned_product() {
     let (_guard, observer) = start();
-    runloop::as_main(|| {
+    run_loop::as_main(|| {
         let queue = runtime::alloc_instance(runtime::class_named("SKPaymentQueue"));
         runtime::send(queue, "addTransactionObserver:", &[observer]);
         assert_ne!(
@@ -447,7 +450,7 @@ fn restore_brings_back_every_owned_product() {
 #[test]
 fn only_owned_products_can_be_bought_again() {
     let (_guard, observer) = start();
-    runloop::as_main(|| {
+    run_loop::as_main(|| {
         let gone = runtime::alloc_instance(runtime::class_named("StoreTestListener"));
         let queue = runtime::alloc_instance(runtime::class_named("SKPaymentQueue"));
         runtime::send(queue, "addTransactionObserver:", &[observer]);

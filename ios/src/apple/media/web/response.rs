@@ -8,11 +8,12 @@
 //! Main parts, in order: cache capacity constants and shared-cache static, `register`, response
 //! methods, authentication challenge methods, and URL cache methods.
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stubs::return_nothing;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::{collections, string};
 use std::sync::Mutex;
 
 /// `NSURLResponseUnknownLength`.

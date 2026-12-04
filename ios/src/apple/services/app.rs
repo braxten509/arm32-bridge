@@ -1,7 +1,7 @@
 //! The UIApplication lifecycle, UIApplicationMain, autorelease pools, and block classes.
 //!
-//! Used by `crate::fw::register`, `crate::loader::android` (foreground/background transitions),
-//! and `crate::fw::uikit` (reading `STATE`).
+//! Used by `crate::apple::register`, `crate::loader::android` (foreground/background transitions),
+//! and `crate::apple::screens::views` (reading `STATE`).
 //!
 //! Uses `crate::apple::shared::{bridge_hooks, counted, object}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach`, `super::game_center`, `crate::fw` UIKit/Foundation modules,
@@ -16,12 +16,19 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use super::game_center;
+use crate::apple::core_data::foundation;
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
+use crate::apple::graphics::texture_cache;
+use crate::apple::screens::nib;
+use crate::apple::screens::storyboard;
+use crate::apple::screens::touch;
+use crate::apple::screens::typing;
 use crate::apple::shared::bridge_hooks;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach;
-use crate::fw::{foundation, nib, runloop, storyboard, string, texture_cache, touch, typing};
 use crate::loader::symbols::Registry;
 use crate::loader::{describe_address, report, try_loaded};
 
@@ -90,7 +97,7 @@ pub fn change_state(to_background: bool) {
     let done = Arc::new((Mutex::new(false), Condvar::new()));
     let signal = done.clone();
     UNANSWERED.fetch_add(1, Ordering::SeqCst);
-    runloop::post(runloop::Work::Native(Box::new(move || {
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
         let app = APPLICATION.load(Ordering::Relaxed);
         let delegate_object = DELEGATE.load(Ordering::Relaxed);
         for &(method, notification, state) in steps {
@@ -206,7 +213,7 @@ fn monotonic_seconds() -> f64 {
 
 /// UIApplicationMain(argc, argv, principal class name, delegate class name).
 extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, delegate_name: Id) -> i32 {
-    runloop::mark_main_thread();
+    run_loop::mark_main_thread();
     texture_cache::start();
     // Before anything is shown: the first screen's line must find its tap.
     touch::schedule_test_taps();
@@ -245,8 +252,8 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     if seconds > 0.0 {
         crate::log!("run loop running for {seconds} s");
         let end = monotonic_seconds() + seconds;
-        runloop::run_main_loop(Some(end));
-        crate::log!("run loop time is up ({} timer calls)", runloop::timers_fired());
+        run_loop::run_main_loop(Some(end));
+        crate::log!("run loop time is up ({} timer calls)", run_loop::timers_fired());
         // Test switch IOS_HOME_AT_END: leave as through the Home button first
         // (games save then), so a later run can start from the saved game.
         if std::env::var_os("IOS_HOME_AT_END").is_some() {
@@ -256,7 +263,7 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
             // Until the game has answered (or 30 s on a slow PC run), and at
             // least 10 s: games often save on their next update, not in the call.
             for step in 1..=BACKGROUND_SETTLE_MAX_STEPS {
-                runloop::run_main_loop(Some(start + step as f64 * BACKGROUND_SETTLE_STEP_SECONDS));
+                run_loop::run_main_loop(Some(start + step as f64 * BACKGROUND_SETTLE_STEP_SECONDS));
                 if step >= BACKGROUND_SETTLE_MIN_STEPS && settled() {
                     break;
                 }
@@ -273,7 +280,7 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
         report::finish(0);
     }
     crate::log!("run loop running");
-    runloop::run_main_loop(None);
+    run_loop::run_main_loop(None);
     report::finish(0);
 }
 

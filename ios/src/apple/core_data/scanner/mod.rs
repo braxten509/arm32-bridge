@@ -1,6 +1,6 @@
 //! `NSCharacterSet`, `NSMutableCharacterSet`, `NSScanner`, and character-set `NSString` methods.
 //!
-//! Used by `crate::fw::register` to register character sets and text scanners, and by
+//! Used by `crate::apple::register` to register character sets and text scanners, and by
 //! `core_data::string` (via `set` and `trim`) to trim strings against character sets.
 //!
 //! Uses `super::{collections, data, numbers, string}`, `crate::apple::shared::{counted, object}`,

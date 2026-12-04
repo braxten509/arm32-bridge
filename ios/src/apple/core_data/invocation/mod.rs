@@ -1,6 +1,6 @@
 //! `NSMethodSignature`, `NSInvocation`, Objective-C type encodings, and ARM64 call marshaling.
 //!
-//! Used by `crate::fw::register`, `crate::apple_objects::forward`, and the 32-bit guest bridge
+//! Used by `crate::apple::register`, `crate::apple_objects::forward`, and the 32-bit guest bridge
 //! (via `GuestInvocations`). Uses `crate::apple::shared::object`, `crate::apple_objects::{forward,
 //! runtime}`, `crate::apple_system::mach`, and `crate::loader::{symbols, try_loaded}`.
 //!

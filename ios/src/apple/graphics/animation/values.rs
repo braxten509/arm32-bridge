@@ -1,6 +1,6 @@
 //! Animatable values (`Value`), layer presentation snapshots (`Shown`), and `NSValue` conversion.
 //!
-//! Used by `super::{program, layer_bridge, running}`, `crate::fw::uikit`, `graphics::layers`, and
+//! Used by `super::{program, layer_bridge, running}`, `crate::apple::screens::views`, `graphics::layers`, and
 //! `graphics::pictures`. Uses `super::super::{drawing, geometry, layers}`,
 //! `crate::apple::core_data::collections`, and `crate::apple_objects::runtime`.
 //!

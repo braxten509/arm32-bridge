@@ -5,7 +5,7 @@
 //! drawing, button/image-view overlays, and every cache invalidation input.
 //!
 //! Uses `super::snapshot_cache` test counters, `super::super` drawing helpers,
-//! `crate::apple::graphics::{geometry, layers}`, `crate::apple::core_data`, `crate::fw::uikit`,
+//! `crate::apple::graphics::{geometry, layers}`, `crate::apple::core_data`, `crate::apple::screens::views`,
 //! `crate::apple_objects::runtime`, and `crate::loader::run::setup`.
 //!
 //! Main parts, in order: test fixture helpers, core layer rendering tests, snapshot-cache
@@ -20,9 +20,9 @@ use super::snapshot_cache::{KEEP_OFF, KEPT_HITS, KEPT_STORED};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::graphics::layers::{affine_to_3d, send_struct};
+use crate::apple::screens::views;
 use crate::apple::shared::{counted, object};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::uikit;
 use crate::loader::run;
 
 trait IntoUnit {
@@ -40,7 +40,7 @@ fn setup() {
 
 fn view(class: &str, frame: Rect, rgba: Option<[f64; 4]>) -> Id {
     let view = runtime::send(runtime::class_named(class), "alloc", &[]);
-    uikit::send_rect(view, "initWithFrame:", frame);
+    views::send_rect(view, "initWithFrame:", frame);
     if let Some(rgba) = rgba {
         runtime::send(view, "setBackgroundColor:", &[make_color(rgba)]);
     }
@@ -116,7 +116,7 @@ fn sublayers_draw_in_list_order_in_the_layers_own_space() {
         "the later sublayer is on top"
     );
     let scrolled = view("UIView", Rect::new(0.0, 0.0, 10.0, 10.0), None);
-    uikit::send_rect(scrolled, "setBounds:", Rect::new(0.0, 10.0, 10.0, 10.0));
+    views::send_rect(scrolled, "setBounds:", Rect::new(0.0, 10.0, 10.0, 10.0));
     runtime::send(
         runtime::send(scrolled, "layer", &[]),
         "addSublayer:",

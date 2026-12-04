@@ -2,7 +2,7 @@
 //!
 //! Used by every submodule in `layers/` and re-exported from `super` for `uikit`, `animation`,
 //! `drawing`, and `pictures`. Uses `super::super::geometry`, `crate::apple::core_data::changes`,
-//! `crate::apple::shared::properties`, `crate::apple_objects::runtime`, and `crate::fw::uikit`.
+//! `crate::apple::shared::properties`, `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: global layer map and thread-local new-layer list, `LayerState`, public
 //! accessors (`created`, `commit_new`, `view_of`, `anchor`, `z_position`, `sublayers_of`,
@@ -14,9 +14,9 @@ use std::sync::{Mutex, OnceLock};
 
 use super::super::geometry::{Point, Rect, Transform3D, IDENTITY_3D};
 use crate::apple::core_data::changes;
+use crate::apple::screens::views::view_state;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, lock, Class, Id};
-use crate::fw::uikit::view_state;
 
 static LAYERS: Mutex<Option<HashMap<Id, LayerState>>> = Mutex::new(None);
 static UI_VIEW_CLASS: OnceLock<Class> = OnceLock::new();

@@ -1,6 +1,6 @@
 //! `NSPredicate`, `NSComparisonPredicate`, `NSCompoundPredicate`, `NSExpression`, and `NSSortDescriptor`.
 //!
-//! Used by `crate::fw::register` at startup and `crate::apple::shared::object::coding` (via
+//! Used by `crate::apple::register` at startup and `crate::apple::shared::object::coding` (via
 //! `compare_values`). Parses Apple's predicate format language, evaluates predicates via KVC, and
 //! filters or sorts `NSArray`, `NSMutableArray`, and `NSSet`.
 //!

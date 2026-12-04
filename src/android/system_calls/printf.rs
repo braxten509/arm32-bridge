@@ -118,15 +118,16 @@ pub fn format_text(mem: GuestMem, format: &[u8], args: &mut dyn ArgSource) -> Ve
                 let mut text = String::new();
                 if pointer == 0 {
                     text.push_str("(null)");
-                }
-                let mut at = pointer;
-                while pointer != 0 {
-                    let code = mem.read_u32(at);
-                    if code == 0 {
-                        break;
+                } else {
+                    let mut at = pointer;
+                    loop {
+                        let code = mem.read_u32(at);
+                        if code == 0 {
+                            break;
+                        }
+                        text.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+                        at += 4;
                     }
-                    text.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
-                    at += 4;
                 }
                 let text = CString::new(text).unwrap_or_default();
                 host_format(&mut out, &format!("{spec}s"), |format_spec, buffer, size| unsafe {

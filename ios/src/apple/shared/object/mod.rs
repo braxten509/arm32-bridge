@@ -1,6 +1,6 @@
 //! Root Objective-C classes (`NSObject` and `NSProxy`), class helpers, and exception builders.
 //!
-//! Used by `crate::fw::register` at startup and by every Apple framework module to define classes,
+//! Used by `crate::apple::register` at startup and by every Apple framework module to define classes,
 //! attach instance/class methods, observe key paths (KVO), and access keys/ivars (KVC). Uses
 //! `crate::apple_objects::runtime`, `crate::loader::symbols`, `super::counted`, and `crate::fw`.
 //!
@@ -246,7 +246,11 @@ pub(super) fn exception_named(name: &str, reason: &str) -> Id {
     runtime::send(
         runtime::class_named("NSException"),
         "exceptionWithName:reason:userInfo:",
-        &[crate::fw::string::make(name), crate::fw::string::make(reason), 0],
+        &[
+            crate::apple::core_data::string::make(name),
+            crate::apple::core_data::string::make(reason),
+            0,
+        ],
     )
 }
 
@@ -366,18 +370,18 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
         let class = state.class_of(this);
         state.class_name(class)
     };
-    crate::fw::string::make(&format!("<{name}: {this:#x}>"))
+    crate::apple::core_data::string::make(&format!("<{name}: {this:#x}>"))
 }
 
 extern "C" fn class_description(this: Class, _: Sel) -> Id {
     let name = lock().class_name(this);
-    crate::fw::string::make(&name)
+    crate::apple::core_data::string::make(&name)
 }
 
 /// Sends `setValue:forKey:` for each entry; `NSNull` stands for nil, as on Apple.
 extern "C" fn set_values_for_keys(this: Id, _: Sel, values: Id) {
     let null = runtime::send(runtime::class_named("NSNull"), "null", &[]);
-    for (key, value) in crate::fw::collections::dictionary_pairs(values) {
+    for (key, value) in crate::apple::core_data::collections::dictionary_pairs(values) {
         let value = if value == null { 0 } else { value };
         runtime::send(this, "setValue:forKey:", &[value, key]);
     }
@@ -440,13 +444,13 @@ extern "C" fn forward_invocation(this: Id, _: Sel, invocation: Id) {
 /// `-doesNotRecognizeSelector:` raises `NSInvalidArgumentException`, as on Apple.
 extern "C" fn does_not_recognize(this: Id, _: Sel, selector: Sel) {
     let name = lock().sel_name(selector);
-    crate::fw::exception::raise(unrecognized_selector_exception(this, &name));
+    crate::apple::core_data::exception::raise(unrecognized_selector_exception(this, &name));
 }
 
 extern "C" fn proxy_method_signature(_this: Id, _: Sel, _selector: Sel) -> Id {
-    crate::fw::exception::throw(proxy_abstract_exception("methodSignatureForSelector:"))
+    crate::apple::core_data::exception::throw(proxy_abstract_exception("methodSignatureForSelector:"))
 }
 
 extern "C" fn proxy_forward_invocation(_this: Id, _: Sel, _invocation: Id) {
-    crate::fw::exception::throw(proxy_abstract_exception("forwardInvocation:"))
+    crate::apple::core_data::exception::throw(proxy_abstract_exception("forwardInvocation:"))
 }

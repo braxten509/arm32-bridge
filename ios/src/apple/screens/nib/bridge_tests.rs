@@ -1,7 +1,7 @@
 //! Tests verifying `UINibDecoder` and `UINib` messages across the 32-bit Objective-C bridge.
 //!
 //! Used by `cargo test` via `super::bridge_tests`. Exercises `super::decoder` through
-//! `crate::guest32::objc::{bridge, selectors, testing}` and `super::test_support`.
+//! `crate::iphone_32bit::objects::{bridge, selectors, testing}` and `super::test_support`.
 //!
 //! Main parts, in order: `Guest` bridge harness, followed by tests for numeric/struct marshaling,
 //! byte-buffer copying and lifetime cleanup, and `framework_selectors.tsv` encoding checks.

@@ -1,6 +1,6 @@
 //! The game's malloc zone: `dlmalloc` on near pages plus an atomic block-ownership bitmap.
 //!
-//! Used by `super::register` and `crate::fw::data` (to free game-allocated buffers).
+//! Used by `super::register` and `crate::apple::core_data::data` (to free game-allocated buffers).
 //! Uses `super::near` for contiguous 16 KiB pages, `dlmalloc` for small allocations,
 //! host `libc` as overflow fallback, and `crate::loader::symbols::Registry`.
 //!

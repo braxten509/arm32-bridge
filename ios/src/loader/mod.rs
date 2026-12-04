@@ -34,6 +34,3 @@ pub mod java_text;
 
 #[cfg(target_arch = "aarch64")]
 pub use load::*;
-// Temporary aliases kept while `fw/` and `guest32/` migrate to `app_folder` / `try_app_folder`.
-#[cfg(target_arch = "aarch64")]
-pub use load::{app_folder as app_dir, try_app_folder as try_app_dir};

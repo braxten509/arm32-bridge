@@ -1,7 +1,7 @@
 //! Core Graphics pixel formats, color-channel layouts, fixed-point blending, and in-memory bitmaps.
 //!
 //! Used across `super` (`apple::graphics::drawing`), `compose`, `shapes`, `text`, `render`,
-//! and `crate::fw::uikit` to pack, unpack, premultiply, bilinear-sample, and convert bitmap pixels.
+//! and `crate::apple::screens::views` to pack, unpack, premultiply, bilinear-sample, and convert bitmap pixels.
 //!
 //! Uses only the Rust standard library (`std::sync::{Mutex, OnceLock}`).
 //!

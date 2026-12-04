@@ -1,6 +1,6 @@
 //! SystemConfiguration network reachability and BSD network interface stand-ins.
 //!
-//! Used by `crate::fw::register` to report offline network status and a single synthetic
+//! Used by `crate::apple::register` to report offline network status and a single synthetic
 //! Wi-Fi link interface (`en0`) with iOS 7's standard placeholder hardware address.
 //! Uses `crate::loader::symbols` to register functions and allocate static C structures.
 //!

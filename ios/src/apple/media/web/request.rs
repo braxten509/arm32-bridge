@@ -7,11 +7,12 @@
 //! Main parts, in order: default timeout constant, `register`, `request_url`, macro-defined
 //! properties, and private request initializer, copy, and HTTP header handlers.
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs::ignore_bool;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::{collections, string};
 
 const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
 

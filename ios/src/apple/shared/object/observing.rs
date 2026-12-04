@@ -242,7 +242,7 @@ pub fn did_change(object: Id, key: &str) {
                 .unwrap_or_default();
             crate::log!(
                 "KVO trace: {key} of {} {object:#x} changed; {} now follows {}",
-                crate::fw::string::describe_class_of(object),
+                crate::apple::core_data::string::describe_class_of(object),
                 watcher.path,
                 describe_chain(&chain)
             );
@@ -288,7 +288,7 @@ pub(super) fn notifies_automatically(object: Id, key: &str) -> bool {
     runtime::send(
         class,
         "automaticallyNotifiesObserversForKey:",
-        &[crate::fw::string::make(key)],
+        &[crate::apple::core_data::string::make(key)],
     ) & BOOL_BYTE_MASK
         != 0
 }
@@ -299,7 +299,7 @@ pub(super) fn has_observers(object: Id, key: &str) -> bool {
 }
 
 pub(super) extern "C" fn add_key_observer(this: Id, _: Sel, observer: Id, path: Id, options: usize, context: usize) {
-    let path = crate::fw::string::get(path);
+    let path = crate::apple::core_data::string::get(path);
     let chain = chain_of(this, &path);
     let extra = dependents_of(&chain, &path);
     let watcher = {
@@ -323,7 +323,7 @@ pub(super) extern "C" fn add_key_observer(this: Id, _: Sel, observer: Id, path: 
     if kvo_trace(&watcher.path) {
         crate::log!(
             "KVO trace: {} watches {} along {}",
-            crate::fw::string::describe_class_of(observer),
+            crate::apple::core_data::string::describe_class_of(observer),
             watcher.path,
             describe_chain(&watcher.chain)
         );
@@ -347,11 +347,11 @@ pub(super) extern "C" fn remove_key_observer_context(this: Id, _: Sel, observer:
 }
 
 pub(super) extern "C" fn will_change_value_for_key(this: Id, _: Sel, key: Id) {
-    will_change(this, &crate::fw::string::get(key));
+    will_change(this, &crate::apple::core_data::string::get(key));
 }
 
 pub(super) extern "C" fn did_change_value_for_key(this: Id, _: Sel, key: Id) {
-    did_change(this, &crate::fw::string::get(key));
+    did_change(this, &crate::apple::core_data::string::get(key));
 }
 
 pub(super) extern "C" fn automatically_notifies(_class: Class, _: Sel, _key: Id) -> bool {
@@ -362,12 +362,12 @@ pub(super) extern "C" fn automatically_notifies(_class: Class, _: Sel, _key: Id)
 pub(super) extern "C" fn key_paths_affecting(class: Class, _: Sel, key: Id) -> Id {
     let name = format!(
         "keyPathsForValuesAffecting{}",
-        capitalized(&crate::fw::string::get(key))
+        capitalized(&crate::apple::core_data::string::get(key))
     );
     if runtime::responds(class, &name) {
         return runtime::send(class, &name, &[]);
     }
-    crate::fw::misc::set_from(&[])
+    crate::apple::services::extras::set_from(&[])
 }
 
 fn observing() -> MutexGuard<'static, Observing> {
@@ -392,7 +392,7 @@ fn affecting_paths(object: Id, key: &str) -> Vec<String> {
         runtime::send(
             class,
             "keyPathsForValuesAffectingValueForKey:",
-            &[crate::fw::string::make(key)],
+            &[crate::apple::core_data::string::make(key)],
         )
     } else {
         0
@@ -401,9 +401,9 @@ fn affecting_paths(object: Id, key: &str) -> Vec<String> {
         Vec::new()
     } else {
         // Apple ignores a key that claims to depend on itself.
-        crate::fw::collections::array_items(runtime::send(set, "allObjects", &[]))
+        crate::apple::core_data::collections::array_items(runtime::send(set, "allObjects", &[]))
             .into_iter()
-            .map(crate::fw::string::get)
+            .map(crate::apple::core_data::string::get)
             .filter(|path| path != key)
             .collect()
     };
@@ -446,7 +446,11 @@ fn chain_of(object: Id, path: &str) -> Vec<Id> {
     let keys: Vec<&str> = path.split('.').collect();
     let mut chain = vec![object];
     for key in &keys[..keys.len() - 1] {
-        let next = runtime::send(*chain.last().unwrap(), "valueForKey:", &[crate::fw::string::make(key)]);
+        let next = runtime::send(
+            *chain.last().unwrap(),
+            "valueForKey:",
+            &[crate::apple::core_data::string::make(key)],
+        );
         if next == 0 {
             break;
         }
@@ -558,10 +562,10 @@ fn change_value(value: Id) -> Id {
 
 /// Delivers one KVO notification to `watcher` with the requested `new`, `old`, and `prior` entries.
 fn tell(watcher: &KeyObserver, new_value: Option<Id>, old_value: Option<Id>, prior: bool) {
-    let make_string = crate::fw::string::make;
+    let make_string = crate::apple::core_data::string::make;
     let mut entries = vec![(
         make_string("kind"),
-        crate::fw::collections::number_int(CHANGE_KIND_SETTING),
+        crate::apple::core_data::collections::number_int(CHANGE_KIND_SETTING),
     )];
     if let Some(new_value) = new_value.filter(|_| watcher.options & OPTION_NEW != 0) {
         entries.push((make_string("new"), change_value(new_value)));
@@ -572,10 +576,10 @@ fn tell(watcher: &KeyObserver, new_value: Option<Id>, old_value: Option<Id>, pri
     if prior {
         entries.push((
             make_string("notificationIsPrior"),
-            crate::fw::collections::number_bool(true),
+            crate::apple::core_data::collections::number_bool(true),
         ));
     }
-    let change = crate::fw::collections::dictionary_from(&entries);
+    let change = crate::apple::core_data::collections::dictionary_from(&entries);
     runtime::send(
         watcher.observer,
         "observeValueForKeyPath:ofObject:change:context:",
@@ -600,18 +604,22 @@ fn kvo_trace(path: &str) -> bool {
 fn describe_chain(chain: &[Id]) -> String {
     chain
         .iter()
-        .map(|&item| format!("{} {item:#x}", crate::fw::string::describe_class_of(item)))
+        .map(|&item| format!("{} {item:#x}", crate::apple::core_data::string::describe_class_of(item)))
         .collect::<Vec<_>>()
         .join(" -> ")
 }
 
 fn value_at(object: Id, path: &str) -> Id {
-    runtime::send(object, "valueForKeyPath:", &[crate::fw::string::make(path)])
+    runtime::send(
+        object,
+        "valueForKeyPath:",
+        &[crate::apple::core_data::string::make(path)],
+    )
 }
 
 /// Removes the latest matching registration (optionally filtered by `context`), or raises `NSRangeException`.
 fn remove_observer(this: Id, observer: Id, path: Id, context: Option<usize>) {
-    let text = crate::fw::string::get(path);
+    let text = crate::apple::core_data::string::get(path);
     {
         let mut state = observing();
         if let Some(position) = state.observers.iter().rposition(|watcher| {
@@ -626,12 +634,17 @@ fn remove_observer(this: Id, observer: Id, path: Id, context: Option<usize>) {
             return;
         }
     }
-    let describe = |object: Id| format!("<{} {object:#x}>", crate::fw::string::describe_class_of(object));
+    let describe = |object: Id| {
+        format!(
+            "<{} {object:#x}>",
+            crate::apple::core_data::string::describe_class_of(object)
+        )
+    };
     let reason = format!(
         "Cannot remove an observer {} for the key path \"{text}\" from {} because it is not registered as an observer.",
         describe(observer),
         describe(this)
     );
     crate::log!("removeObserver:forKeyPath: {reason} Raising NSRangeException");
-    crate::fw::exception::raise(exception_named("NSRangeException", &reason));
+    crate::apple::core_data::exception::raise(exception_named("NSRangeException", &reason));
 }

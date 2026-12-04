@@ -8,7 +8,7 @@
 //!
 //! Uses `super::{encode, resolve, transitions, types, walk}`, `crate::apple::core_data::run_loop`,
 //! `crate::apple::graphics::{animation, drawing, geometry}`, `crate::apple_objects::runtime`, and
-//! `crate::fw::uikit`.
+//! `crate::apple::screens::views`.
 //!
 //! Main parts, in order: `NotLive` and `Scene` types, scene eligibility/traversal helpers,
 //! `Scene` building/checking/binary frame serialization, and the global live-scene table.
@@ -30,8 +30,8 @@ use crate::apple::core_data::run_loop;
 use crate::apple::graphics::animation;
 use crate::apple::graphics::drawing::{self, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Transform, Transform3D};
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::uikit;
 
 /// Scenes kept at most when no screen says what it put up (a PC run).
 pub(super) const MOST_SCENES: usize = 8;
@@ -48,7 +48,7 @@ pub(super) type NotLive = Cow<'static, str>;
 pub(crate) struct Scene {
     /// The windows as built, each with the area it may draw in.
     windows: Vec<(Arc<Node>, Rect)>,
-    /// The windows' turn on the screen (an old app's, `uikit::window_turn`).
+    /// The windows' turn on the screen (an old app's, `views::window_turn`).
     turn: Option<Transform>,
     /// The files its pictures are drawn from (their numbers in a frame).
     pub(super) files: Vec<String>,
@@ -84,7 +84,7 @@ impl Scene {
         if lives.is_empty() {
             return Err("nothing moves".into());
         }
-        let (wide, high, _) = uikit::screen_points();
+        let (wide, high, _) = views::screen_points();
         let windows = nodes
             .iter()
             .map(|node| {
@@ -107,7 +107,7 @@ impl Scene {
         }
         let mut scene = Scene {
             windows,
-            turn: uikit::window_turn(),
+            turn: views::window_turn(),
             files: Vec::new(),
             // (Held from `keep` until the phone lets the scene go.)
             by_path: HashMap::new(),

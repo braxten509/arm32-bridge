@@ -1,7 +1,7 @@
 //! CommonCrypto hashing (`CC_MD5`, `CC_SHA1`, `CC_SHA256`, `CCHmac`) and encryption (`CCCrypt`).
 //!
-//! Used by `crate::fw::register`, `crate::apple::core_data::security_key` tests, and
-//! `crate::guest32` (via `md5`, `sha1`, `sha256`, `crypt`, `Cryptor`, and `cc_crypt`).
+//! Used by `crate::apple::register`, `crate::apple::core_data::security_key` tests, and
+//! `crate::iphone_32bit` (via `md5`, `sha1`, `sha256`, `crypt`, `Cryptor`, and `cc_crypt`).
 //!
 //! Uses `crate::loader::symbols::Registry` and delegates hashing to `digest` and block/stream
 //! ciphers to `cipher`.

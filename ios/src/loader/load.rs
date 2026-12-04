@@ -1,7 +1,7 @@
 //! Maps 64-bit iPhone Mach-O binaries into memory, applies fixups, and binds Apple imports.
 //!
 //! Used by `super::run` (to launch games), `super::report` / `super::trap` (for address names
-//! and import counts), and `crate::fw` / `crate::guest32` (for app folder and program paths).
+//! and import counts), and `crate::fw` / `crate::iphone_32bit` (for app folder and program paths).
 //! Uses `super::{cxx, macho, symbols, trap}`, `crate::apple_objects`, and `crate::fw`.
 //!
 //! Main parts, in order: `Loaded` and `LoadReport` state, app-folder and address-naming queries,
@@ -351,7 +351,10 @@ fn resolve(
         }
         return address;
     }
-    if let Some(address) = name.strip_prefix('_').and_then(crate::fw::gl::core_function) {
+    if let Some(address) = name
+        .strip_prefix('_')
+        .and_then(crate::apple::graphics::opengl::core_function)
+    {
         report.functions_found += 1;
         return address;
     }
@@ -386,7 +389,7 @@ fn resolve(
         // Apple's NSString constants (notification names, keys, domains)
         // nearly always hold their own name as their text.
         report.data_named.insert(pretty.clone());
-        return symbols::leak(crate::fw::string::make(&pretty));
+        return symbols::leak(crate::apple::core_data::string::make(&pretty));
     }
     if bind.weak_import {
         report.weak_left_empty.insert(pretty);

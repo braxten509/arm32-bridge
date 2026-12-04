@@ -1,6 +1,6 @@
 //! Apple socket lifecycle and datagram/stream I/O stand-ins.
 //!
-//! Used by `super::register`, `super::net_tests`, and `crate::guest32::net`. Uses
+//! Used by `super::register`, `super::net_tests`, and `crate::iphone_32bit::net`. Uses
 //! `super::addresses` for socket-address translation and offline checks,
 //! `crate::apple_system::threads::blocking` for cancellable waits, and `crate::loader::symbols`.
 //!

@@ -1,9 +1,9 @@
 //! Window letterboxing, quarter-turn rotation math, framebuffer readback, and PNG frame capture.
 //!
 //! Used by `super::{eagl_tests, mod, present, present_es1, present_es3}`,
-//! `crate::apple::graphics::pictures`, `crate::fw::touch`, and `crate::guest32::fw::tests`. Uses
+//! `crate::apple::graphics::pictures`, `crate::apple::screens::touch`, and `crate::iphone_32bit::apple::tests`. Uses
 //! `super::{context, present}`, `crate::apple::graphics::{drawing, layers, opengl, png}`,
-//! `crate::apple_objects::runtime`, and `crate::fw::uikit`.
+//! `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: rotation and pixel-format constants, public `picture_area` and
 //! `last_frame_image`, sibling rotation/capture helpers (`quarter_turn`, `present_corners`,
@@ -12,8 +12,8 @@
 use super::context::{state_of, this_thread};
 use super::present::find_buffer_for_layer;
 use crate::apple::graphics::{drawing, layers, opengl, png};
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
-use crate::fw::uikit;
 
 const TURN_ROUND_TOLERANCE: f64 = 1e-4;
 const DETERMINANT_TOLERANCE: f64 = 1e-6;
@@ -25,7 +25,7 @@ const OPAQUE_ALPHA: u8 = 255;
 
 /// Computes the centred, aspect-preserving OpenGL rectangle `(x0, y0, x1, y1)` inside a window.
 pub fn picture_area(window_width: i32, window_height: i32) -> (i32, i32, i32, i32) {
-    let (wide, high, _) = uikit::screen_points();
+    let (wide, high, _) = views::screen_points();
     let scale = (window_width as f64 / wide).min(window_height as f64 / high);
     let (width, height) = ((wide * scale).round() as i32, (high * scale).round() as i32);
     let (x, y) = ((window_width - width) / 2, (window_height - height) / 2);
@@ -169,9 +169,9 @@ pub(super) fn layer_turn(layer: Id) -> Option<(f64, f64, f64, f64)> {
     // view hand-turned by the game with no window turn, the view's own
     // transform. The window's own compensation on the view (place_upright) is
     // UIKit's, which the raw picture does not get, so it is left out here.
-    let turn = match uikit::window_turn() {
+    let turn = match views::window_turn() {
         Some(window_turn) => window_turn,
-        None => uikit::view_state(view).transform,
+        None => views::view_state(view).transform,
     };
     quarter_turn(turn.a, turn.b, turn.c, turn.d)
 }

@@ -1,6 +1,6 @@
 //! Foundation file management (`NSFileManager`), file handles (`NSFileHandle`), and `NSLocale`.
 //!
-//! Used by `crate::fw::register` at startup so games can inspect or edit files, stream open
+//! Used by `crate::apple::register` at startup so games can inspect or edit files, stream open
 //! descriptors, and query locale identifiers, currencies, and display names.
 //!
 //! Uses `crate::loader::symbols::Registry` and delegates class registration to job submodules.

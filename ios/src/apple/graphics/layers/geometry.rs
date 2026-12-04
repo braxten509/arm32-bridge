@@ -1,7 +1,7 @@
 //! Layer bounds, position, frame, anchor point, 2D/3D transforms, and coordinate conversion.
 //!
-//! Used by `super::register`, `super` re-exports, `super::hierarchy`, `crate::fw::uikit`,
-//! `crate::fw::touch`, `graphics::animation`, and `graphics::pictures`. Uses `super::{actions,
+//! Used by `super::register`, `super` re-exports, `super::hierarchy`, `crate::apple::screens::views`,
+//! `crate::apple::screens::touch`, `graphics::animation`, and `graphics::pictures`. Uses `super::{actions,
 //! hierarchy, state}`, `super::super::geometry`, `crate::apple::shared::object`,
 //! `crate::apple_objects::runtime`, and `crate::fw::{touch, uikit}`.
 //!
@@ -13,10 +13,10 @@ use super::super::geometry::{apply, concat, invert, Point, Rect, Size, Transform
 use super::actions::{begin_change, end_change};
 use super::hierarchy::parent_of;
 use super::state::{anchor, read, sublayer_transform, view_of, with, z_position, LayerState};
+use crate::apple::screens::touch::view_step;
+use crate::apple::screens::views::{convert_rect, send_rect, view_frame, view_state, view_state_mut};
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::touch::view_step;
-use crate::fw::uikit::{convert_rect, send_rect, view_frame, view_state, view_state_mut};
 
 const DETERMINANT_EPSILON: f64 = 1e-12;
 const MAX_LAYER_DEPTH: usize = 256;

@@ -10,11 +10,12 @@
 //! screen dismissal helpers, and notification banner handlers.
 
 use super::{answer_later, ignore_two};
+use crate::apple::core_data::string;
+use crate::apple::screens::controls;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::{controls, string};
 
 const DEFAULT_TIME_SCOPE_ALL_TIME: isize = 2;
 const DEFAULT_SHOW_EXISTING_MATCHES: isize = 1;

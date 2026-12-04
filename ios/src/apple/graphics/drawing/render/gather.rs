@@ -17,9 +17,10 @@ use super::super::{
 use super::draw::content_rect;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::graphics::layers::{self, Child};
+use crate::apple::screens::controls;
+use crate::apple::screens::views;
 use crate::apple::shared::bridge_hooks;
 use crate::apple_objects::runtime::{self, lock, Id};
-use crate::fw::{controls, uikit};
 
 /// Everything a layer shows of its own before drawing (`None` means hidden or transparent).
 ///
@@ -152,11 +153,11 @@ pub(super) fn gather_after(layer: Id, bounds: Rect) -> After {
     let view = layers::view_of(layer);
     // A button's background, picture, and title are subviews (pressed or disabled ones darkened).
     let picture = if view != 0 && is_kind(view, "UIImageView") {
-        match uikit::image_view_drawn(view, uikit::image_view_shown(view)) {
+        match views::image_view_drawn(view, views::image_view_shown(view)) {
             0 => None,
             picture => {
-                let mode = uikit::property_get(view, "contentMode").unwrap_or(0) as i64;
-                let size = uikit::image_points(picture);
+                let mode = views::property_get(view, "contentMode").unwrap_or(0) as i64;
+                let size = views::image_points(picture);
                 shown_image(picture).map(|shown| (shown, content_rect(bounds, (size.width, size.height), mode)))
             }
         }
@@ -164,7 +165,7 @@ pub(super) fn gather_after(layer: Id, bounds: Rect) -> After {
         None
     };
     // A label that draws itself already painted its text into its layer contents.
-    let label = if view != 0 && is_kind(view, "UILabel") && !uikit::draws_itself(view) {
+    let label = if view != 0 && is_kind(view, "UILabel") && !views::draws_itself(view) {
         controls::label_look(view).map(|look| {
             let rect = Rect {
                 origin: bounds.origin,
@@ -231,7 +232,7 @@ fn game_draws(layer: Id) -> bool {
     } else {
         lock().lookup(calayer, selector)
     };
-    let delegate = uikit::property_get(layer, "delegate").unwrap_or(0) as Id;
+    let delegate = views::property_get(layer, "delegate").unwrap_or(0) as Id;
     match (runtime::imp_for(layer, selector), default) {
         (Some(implementation), Some(default)) if implementation == default && is_own_code(implementation) => {
             delegate != 0 && runtime::responds(delegate, "drawLayer:inContext:")

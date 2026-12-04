@@ -9,9 +9,11 @@
 
 use super::audio_session::{audio_session_get_property, audio_session_initialize, four_byte_code, interrupt_now};
 use super::movie_player::set_notices_at_once;
+use crate::apple::core_data::collections;
+use crate::apple::core_data::invocation;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::{collections, invocation, string};
 use crate::loader::run;
 use std::sync::{Mutex, Once};
 

@@ -1,6 +1,6 @@
 //! Stand-ins for iOS services unavailable on this device (ads, mail, location, Safari, accounts).
 //!
-//! Used by `crate::fw::register`. Each framework answers the same way an iPhone does when
+//! Used by `crate::apple::register`. Each framework answers the same way an iPhone does when
 //! the service is unavailable or the user cancels: ads fail to load, mail/message/tweet sheets
 //! cancel, location services report denied, Safari sheets close, and no accounts exist.
 //!

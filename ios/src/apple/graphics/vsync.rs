@@ -1,7 +1,7 @@
 //! Display refresh timing aligned with the run loop's monotonic clock.
 //!
 //! Used by `crate::apple::core_data::run_loop::timer` (for `CADisplayLink` ticks) and
-//! `crate::fw::controls` (scroll pacing). Uses `crate::apple::core_data::run_loop` for the
+//! `crate::apple::screens::controls` (scroll pacing). Uses `crate::apple::core_data::run_loop` for the
 //! fallback refresh period and Android's `libandroid.so` Choreographer when running on a phone.
 //!
 //! An iPhone's `CADisplayLink` fires once per display refresh with that refresh's timestamp; a

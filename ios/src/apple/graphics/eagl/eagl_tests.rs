@@ -30,8 +30,9 @@ fn present_corners_turn_the_picture_and_straight_stays_straight() {
     let straight = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     assert_eq!(present_corners(None), straight);
     // Not close to a quarter turn: straight too.
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
     assert_eq!(
-        quarter_turn(0.7071, -0.7071, 0.7071, 0.7071),
+        quarter_turn(diagonal, -diagonal, diagonal, diagonal),
         None,
         "a diagonal turn is straight"
     );

@@ -9,12 +9,12 @@
 //! Main parts, in order: `register` and `SFSafariViewController` Objective-C methods.
 
 use super::{delegate, get_id};
+use crate::apple::core_data::string;
+use crate::apple::screens::controls::{not_drawn, tell};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::property_set;
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::controls::{not_drawn, tell};
-use crate::fw::string;
 
 /// Registers `SFSafariViewController` and its delegate/lifecycle methods.
 pub(super) fn register() {

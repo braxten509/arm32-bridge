@@ -1,8 +1,8 @@
 //! Apple threads, mutexes, condition variables, deferred cancellation, atomics, jumps, and signals.
 //!
-//! Used by `crate::apple_system::{io, mod, net}`, `crate::loader::run`, `crate::fw::runloop`,
+//! Used by `crate::apple_system::{io, mod, net}`, `crate::loader::run`, `crate::apple::core_data::run_loop`,
 //! and `threads_tests`. Uses `crate::apple_system::{host, host_errno, suspend}`,
-//! `crate::fw::pictures`, and `crate::loader::{report, symbols}`.
+//! `crate::apple::graphics::pictures`, and `crate::loader::{report, symbols}`.
 //!
 //! Main parts, in order: job submodules (`atomics_and_signals`, `cancellation`, `lifecycle`,
 //! `locks`), public re-exports for cancellation points and thread tracking, tests, and `register`.

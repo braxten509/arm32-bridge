@@ -19,8 +19,8 @@ use super::{
     BUFFER_EMPTY, CALLBACK_WAIT, CANNOT_START, ENQUEUE_DURING_RESET, INVALID_BUFFER, INVALID_RUN_STATE, IS_RUNNING,
     MAX_CHANNELS, MAX_SAMPLE_RATE, OUT_OF_MEMORY, PARAMETER, QUEUES, UNSUPPORTED_FORMAT,
 };
+use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple_objects::runtime::Id;
-use crate::fw::runloop::{self, Work};
 use crate::loader::symbols::leak;
 
 const BUFFER_HEADER_SIZE: usize = 0x38;
@@ -501,7 +501,7 @@ fn call_back(
         return;
     }
     let weak = Arc::downgrade(queue_ref);
-    runloop::post_to_object(
+    run_loop::post_to_object(
         run_loop,
         Work::Native(Box::new(move || {
             if let Some(live_queue) = weak.upgrade() {

@@ -12,13 +12,15 @@
 
 use super::storage::{copied, field, field_set, object_with, owned, stored, string_list};
 use super::{post, store_unavailable_error};
+use crate::apple::core_data::collections;
+use crate::apple::core_data::run_loop::Work;
+use crate::apple::core_data::string;
 use crate::apple::media::media;
+use crate::apple::screens::controls;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::runloop::Work;
-use crate::fw::{collections, controls, string};
 
 /// Registers `SKProduct`, `SKProductsResponse`, `SKRequest`, `SKProductsRequest`,
 /// `SKReceiptRefreshRequest`, and `SKStoreProductViewController`.

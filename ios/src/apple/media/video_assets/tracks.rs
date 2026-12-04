@@ -12,15 +12,13 @@ use super::super::core_video::{self, CmTime, CmTimeRange};
 use super::audio_mix::volume_at;
 use super::{call_later, AUDIO, VIDEO};
 use crate::apple::audio::{audio_file, sound};
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
+use crate::apple::graphics::geometry::{self, Size, Transform};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs::return_true;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::{
-    collections,
-    geometry::{self, Size, Transform},
-    string,
-};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;

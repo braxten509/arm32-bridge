@@ -6,7 +6,7 @@
 
 use std::sync::RwLock;
 
-use crate::objc::runtime::Class;
+use crate::apple_objects::runtime::Class;
 
 /// Callbacks supplied by the 32-bit iPhone adapter when a 32-bit game is loaded.
 #[derive(Clone, Copy)]

@@ -6,7 +6,7 @@
 //!
 //! Uses `super::return_self_copy`, `crate::apple::core_data::string`,
 //! `crate::apple::services::system`, `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, and `crate::fw::geometry`.
+//! `crate::apple_objects::runtime`, and `crate::apple::graphics::geometry`.
 //!
 //! Main parts, in order: layout/type-encoding constants, `Boxed` struct payload, public value
 //! constructors/readers, sibling `register_methods`, and Objective-C `NSValue` methods.
@@ -15,10 +15,10 @@ use std::ffi::{c_char, CString};
 
 use super::{return_self_copy, PAYLOAD_OFFSET, SECOND_WORD_OFFSET};
 use crate::apple::core_data::string::{self, Range};
+use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, Transform3D};
 use crate::apple::services::system;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::fw::geometry::{self, Point, Rect, Size, Transform, Transform3D};
 
 pub const POINT_TYPE: &str = "{CGPoint=dd}";
 pub const SIZE_TYPE: &str = "{CGSize=dd}";

@@ -1,7 +1,7 @@
 //! JNI helper for reading UTF-16 text from Android's keyboard (`nativeType`).
 //!
 //! Used by `IosGameActivity` on Android (`nativeType`) and by unit tests (`type_through_jni`).
-//! Uses `jni_sys` and posts typed text onto `crate::fw::runloop` for `crate::fw::typing`.
+//! Uses `jni_sys` and posts typed text onto `crate::apple::core_data::run_loop` for `crate::apple::screens::typing`.
 //!
 //! Main parts, in order: `java_units` UTF-16 reader, `nativeType` JNI entry point, and the
 //! test-only stand-in JNI table (`type_through_jni`).
@@ -34,8 +34,8 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeType(
     typed: jstring,
 ) {
     let units = java_units(env, typed);
-    crate::fw::runloop::post(crate::fw::runloop::Work::Native(Box::new(move || {
-        crate::fw::typing::type_java_text(&units)
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+        crate::apple::screens::typing::type_java_text(&units)
     })));
 }
 
@@ -97,6 +97,6 @@ pub fn type_through_jni(text: &str) -> bool {
             &value as *const Vec<u16> as jstring,
         );
     }
-    crate::fw::runloop::run_main_loop_briefly();
+    crate::apple::core_data::run_loop::run_main_loop_briefly();
     HANDED.lock().unwrap().is_empty()
 }

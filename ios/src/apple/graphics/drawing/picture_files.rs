@@ -7,7 +7,7 @@
 //!
 //! Uses `super::generated_images`, `super::image_decode`, `super::image_objects`,
 //! `super::ui_image`, `crate::apple::core_data::{changes, foundation}`, `crate::apple::shared::counted`,
-//! `crate::fw::uikit`, and `crate::loader::try_app_dir`.
+//! `crate::apple::screens::views`, and `crate::loader::try_app_dir`.
 //!
 //! Main parts, in order: pinning and async-writer statics, public pinning/cleanup/`image_cg`/
 //! `picture_file` entry points, shared `cuts`/`write_png_file`/`draw_log` helpers, and private
@@ -23,9 +23,9 @@ use super::image_decode::decode;
 use super::image_objects::make_image;
 use super::ui_image::{encode_png, upright_rgba};
 use crate::apple::core_data::{changes, foundation};
+use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
-use crate::fw::uikit;
 
 /// Picture files currently pinned by live Android scenes, plus evicted files waiting for unpin.
 static PINNED: Mutex<Option<(HashMap<String, usize>, Vec<String>)>> = Mutex::new(None);
@@ -92,7 +92,7 @@ pub fn remove_picture_file(file: &str) {
 
 /// Releases a `UIImage`'s backing `CGImage`, cached bytes, exported PNG files, and darker copy.
 pub fn ui_image_clean_up(picture: Id) {
-    let Some(info) = uikit::image_info(picture) else { return };
+    let Some(info) = views::image_info(picture) else { return };
     // `get_or_init` synchronizes with any in-flight decode and prevents future decoding.
     counted::release(*info.cg.get_or_init(|| 0));
     drop(
@@ -112,7 +112,7 @@ pub fn ui_image_clean_up(picture: Id) {
 
 /// Returns a `UIImage`'s `CGImage`, lazily decoding file bytes on first request.
 pub fn image_cg(picture: Id) -> Id {
-    let Some(info) = uikit::image_info(picture) else {
+    let Some(info) = views::image_info(picture) else {
         return 0;
     };
     *info.cg.get_or_init(|| {
@@ -158,7 +158,7 @@ pub fn test_hold_writing(picture: Id, held: bool) {
 /// Upright file-backed images reuse their original file directly; in-memory or rotated images
 /// write an upright PNG on a background thread and mark `UNREADY` until completion.
 pub fn picture_file(picture: Id) -> Option<String> {
-    let info = uikit::image_info(picture)?;
+    let info = views::image_info(picture)?;
     if info.orientation == 0 && !info.path.is_empty() {
         return Some(info.path.clone());
     }
@@ -171,7 +171,7 @@ pub fn picture_file(picture: Id) -> Option<String> {
         std::thread::spawn(move || {
             writer_may_start(picture);
             let made = write_picture_file(picture);
-            if let Some(info) = uikit::image_info(picture) {
+            if let Some(info) = views::image_info(picture) {
                 let ready = made.is_some();
                 if let Err(Some(file)) = info.picture_file.set(made) {
                     let _ = std::fs::remove_file(file);
@@ -190,7 +190,7 @@ pub fn picture_file(picture: Id) -> Option<String> {
 ///
 /// Writes all non-empty slices on a background thread once, marking `UNREADY` until finished.
 pub fn picture_part_file(picture: Id, part: usize) -> Option<String> {
-    let info = uikit::image_info(picture)?;
+    let info = views::image_info(picture)?;
     if let Some(parts) = info.part_files.get() {
         return parts.get(part).cloned().flatten();
     }
@@ -200,7 +200,7 @@ pub fn picture_part_file(picture: Id, part: usize) -> Option<String> {
         std::thread::spawn(move || {
             writer_may_start(picture);
             let made = write_part_files(picture);
-            if let Some(info) = uikit::image_info(picture) {
+            if let Some(info) = views::image_info(picture) {
                 let ready = made.iter().any(Option::is_some);
                 if let Err(files) = info.part_files.set(made) {
                     for file in files.into_iter().flatten() {
@@ -260,7 +260,7 @@ fn writer_may_start(picture: Id) {
 }
 
 fn write_part_files(picture: Id) -> Vec<Option<String>> {
-    let Some(info) = uikit::image_info(picture) else {
+    let Some(info) = views::image_info(picture) else {
         return Vec::new();
     };
     let Some((width, height, rgba, alpha)) = upright_rgba(picture) else {
@@ -296,7 +296,7 @@ fn picture_folder() -> &'static str {
     static FOLDER: OnceLock<String> = OnceLock::new();
     FOLDER.get_or_init(|| {
         // Use the game's tmp folder when running an app, or the OS temp dir in unit tests.
-        let folder = match crate::loader::try_app_dir() {
+        let folder = match crate::loader::try_app_folder() {
             Some(_) => format!("{}/tmp/.gamebridge-pictures", foundation::home()),
             None => format!(
                 "{}/gamebridge-picture-files-{}",

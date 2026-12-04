@@ -1,6 +1,6 @@
 //! Apple thread creation, attributes, cancellable `pthread_join`, and Mach thread numbers.
 //!
-//! Used by `super::{mod, threads_tests}`, `crate::loader::run`, and `crate::fw::runloop`. Uses
+//! Used by `super::{mod, threads_tests}`, `crate::loader::run`, and `crate::apple::core_data::run_loop`. Uses
 //! `super::cancellation` for cancellable joins and thread-end cleanup, `crate::apple_system::host`
 //! for scheduling parameter helpers, and `crate::loader::symbols` for registration.
 //!

@@ -1,7 +1,7 @@
 //! Core Animation timing curves, `CAAnimation` classes, running animations, and layer key paths.
 //!
-//! Used by `crate::fw::register`, `crate::fw::uikit`, `crate::apple::core_data::run_loop`,
-//! `crate::apple::graphics::{layers, pictures}`, and `crate::guest32::fw::cf`.
+//! Used by `crate::apple::register`, `crate::apple::screens::views`, `crate::apple::core_data::run_loop`,
+//! `crate::apple::graphics::{layers, pictures}`, and `crate::iphone_32bit::apple::core_foundation`.
 //!
 //! Uses sibling `graphics::{drawing, geometry, layers, pictures}`, `crate::apple::core_data::{changes,
 //! collections, run_loop, string}`, `crate::apple::services::small_classes`, `crate::apple::shared`,

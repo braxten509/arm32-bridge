@@ -1,11 +1,11 @@
 //! Core Graphics bitmap drawing, pixel formats, color spaces, and `UIImage`/`CGImage` bridge.
 //!
-//! Used by `crate::fw::register`, `crate::apple::graphics::{animation, bezier, layers, pictures}`,
+//! Used by `crate::apple::register`, `crate::apple::graphics::{animation, bezier, layers, pictures}`,
 //! and `crate::fw::{controls, nib, pickers, typing, uikit}` for off-screen 2D drawing, image
 //! decoding/encoding, Core Animation layer snapshots, and Android picture file management.
 //!
 //! Uses `crate::apple::{core_data, graphics::geometry, services::extras, shared}`,
-//! `crate::apple_objects::runtime`, `crate::fw::uikit`, and `crate::loader::symbols`.
+//! `crate::apple_objects::runtime`, `crate::apple::screens::views`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: job submodules (`canvas_*`, `color_space`, `compose`, `context_calls`,
 //! `generated_images`, `image_*`, `picture_files`, `pixel_format`, `render`, `shapes`, `text`,

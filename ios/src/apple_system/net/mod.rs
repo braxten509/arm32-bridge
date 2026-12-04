@@ -1,6 +1,6 @@
 //! Apple sockets, socket options, polling, and offline-first name lookups.
 //!
-//! Used by `crate::apple_system::register`, `crate::guest32::net`, and `net_tests`. Translates
+//! Used by `crate::apple_system::register`, `crate::iphone_32bit::net`, and `net_tests`. Translates
 //! Apple's socket address layout, IPv6 family number, option/flag/poll bits, and lookup errors
 //! to and from Linux/Android while keeping all non-loopback network traffic offline.
 //!

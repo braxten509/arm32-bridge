@@ -1,7 +1,7 @@
 //! Apple framework stand-ins organized by feature and registered in dependency order.
 //!
-//! Used by `loader::run` (via `apple::register`) and the temporary `crate::fw` compatibility
-//! re-export in `ios/src/lib.rs`. Uses `apple_objects`, `apple_system`, and `loader`.
+//! Used by `loader::run` (via `apple::register`) and across the iPhone layer. Uses
+//! `apple_objects`, `apple_system`, and `loader`.
 //!
 //! Main parts, in order: feature submodules (`audio`, `core_data`, `graphics`, `media`, `screens`,
 //! `services`, `shared`), public `register`, and `immutable_copies` for value-like classes.

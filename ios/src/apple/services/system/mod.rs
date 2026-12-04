@@ -1,7 +1,7 @@
 //! System services: keyed object archiving, time zones, pasteboard, and motion sensors.
 //!
-//! Used by `crate::fw::register`, `crate::apple::shared::object`, `crate::fw::collections`,
-//! and `crate::guest32::objc::wire` (via `GuestMemory` and `type_size`).
+//! Used by `crate::apple::register`, `crate::apple::shared::object`, `crate::apple::core_data::collections`,
+//! and `crate::iphone_32bit::objects::wire` (via `GuestMemory` and `type_size`).
 //!
 //! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols::Registry`.

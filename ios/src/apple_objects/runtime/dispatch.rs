@@ -215,7 +215,7 @@ pub fn responds(receiver: Id, selector_name: &str) -> bool {
 /// Sends a message from Rust with up to six pointer-sized arguments.
 pub fn send(receiver: Id, selector_name: &str, arguments: &[usize]) -> usize {
     let selector = sel(selector_name);
-    if receiver == 0 || crate::fw::exception::pending() {
+    if receiver == 0 || crate::apple::core_data::exception::pending() {
         return 0;
     }
     let mut receiver = receiver;
@@ -232,11 +232,11 @@ pub fn send(receiver: Id, selector_name: &str, arguments: &[usize]) -> usize {
         }
     };
     // A setter of an observed key: announced around the call (fw/object.rs).
-    if crate::fw::object::is_observed_setter(selector) {
-        if let Some(key) = crate::fw::object::observed_setter_key(receiver, selector_name) {
-            crate::fw::object::will_change(receiver, &key);
+    if crate::apple::shared::object::is_observed_setter(selector) {
+        if let Some(key) = crate::apple::shared::object::observed_setter_key(receiver, selector_name) {
+            crate::apple::shared::object::will_change(receiver, &key);
             let result = call_with_words(implementation, receiver, selector, arguments);
-            crate::fw::object::did_change(receiver, &key);
+            crate::apple::shared::object::did_change(receiver, &key);
             return result;
         }
     }
@@ -298,14 +298,14 @@ extern "C" fn ios_kvo_will() -> Imp {
     let (object, key, implementation) = KVO_SETTERS
         .with(|stack| stack.borrow().last().cloned())
         .expect("a KVO setter was looked up");
-    crate::fw::object::will_change(object, &key);
+    crate::apple::shared::object::will_change(object, &key);
     implementation
 }
 
 #[no_mangle]
 extern "C" fn ios_kvo_did() {
     if let Some((object, key, _)) = KVO_SETTERS.with(|stack| stack.borrow_mut().pop()) {
-        crate::fw::object::did_change(object, &key);
+        crate::apple::shared::object::did_change(object, &key);
     }
 }
 
@@ -368,11 +368,11 @@ fn ensure_initialized(class: Class) {
 /// `receiver`: ios_kvo_setter, which announces the change around `implementation`,
 /// as Apple's KVO subclass does (see fw/object.rs).
 fn observed_setter(receiver: Id, selector: Sel, implementation: Imp) -> Option<Imp> {
-    if !crate::fw::object::is_observed_setter(selector) {
+    if !crate::apple::shared::object::is_observed_setter(selector) {
         return None;
     }
     let name = lock().sel_name(selector);
-    let key = crate::fw::object::observed_setter_key(receiver, &name)?;
+    let key = crate::apple::shared::object::observed_setter_key(receiver, &name)?;
     KVO_SETTERS.with(|stack| stack.borrow_mut().push((receiver, key, implementation)));
     Some(ios_kvo_setter as Imp)
 }

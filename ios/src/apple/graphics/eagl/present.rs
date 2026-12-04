@@ -2,10 +2,10 @@
 //!
 //! Used by `super::{capture, context, display, eagl_tests, mod, present_es1, present_es3}`,
 //! `crate::apple::core_data::run_loop::loop_core`, `crate::apple::graphics::pictures`,
-//! `crate::fw::touch`, and `crate::loader::report`.
+//! `crate::apple::screens::touch`, and `crate::loader::report`.
 //!
 //! Uses `super::{capture, context, display, present_es1, present_es3}`,
-//! `crate::apple::core_data::run_loop`, `crate::apple::graphics`, `crate::fw::uikit`, and
+//! `crate::apple::core_data::run_loop`, `crate::apple::graphics`, `crate::apple::screens::views`, and
 //! `crate::loader::report`.
 //!
 //! Main parts, in order: frame-pacing constants and layer/frame statics, public queries and
@@ -23,8 +23,8 @@ use super::present_es3::present_es3;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::frame_slots::{FrameSlots, FrameSources};
 use crate::apple::graphics::{layers, opengl, pictures};
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::{Id, Sel};
-use crate::fw::uikit;
 use crate::loader::report;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -269,7 +269,7 @@ fn frame_source(buffer: (usize, u32)) -> ((usize, u32), bool) {
         .find(|(stored, _)| *stored == buffer)
         .map(|&(_, layer)| layer);
     let view = layer.map_or(0, layers::view_of);
-    let shown = view == 0 || frames_show(uikit::window_of(view) != 0, layer.and_then(pictures::gl_committed));
+    let shown = view == 0 || frames_show(views::window_of(view) != 0, layer.and_then(pictures::gl_committed));
     (layer.map_or(buffer, |layer| (layer, 0)), shown)
 }
 

@@ -1,8 +1,8 @@
 //! `EAGLContext` Objective-C class backed by host EGL for OpenGL ES 1, 2, and 3 contexts.
 //!
-//! Used by `crate::fw::register`, `crate::apple::graphics::{opengl, pictures}`,
-//! `crate::apple::core_data::run_loop`, `crate::fw::touch`, `crate::loader::{android, report}`,
-//! and `crate::guest32::fw::{gl, tests}`.
+//! Used by `crate::apple::register`, `crate::apple::graphics::{opengl, pictures}`,
+//! `crate::apple::core_data::run_loop`, `crate::apple::screens::touch`, `crate::loader::{android, report}`,
+//! and `crate::iphone_32bit::apple::{opengl, tests}`.
 //!
 //! An `EAGLContext` created for OpenGL ES 2 or 3 maps to an OpenGL ES 3 EGL context, while API 1
 //! maps to OpenGL ES 1.1. `renderbufferStorage:fromDrawable:` backs the bound renderbuffer with

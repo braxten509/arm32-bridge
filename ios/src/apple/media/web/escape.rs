@@ -2,14 +2,14 @@
 //!
 //! Used by `super::register` to install percent-encoding methods on `NSString` and register the
 //! legacy `CFURLCreateStringBy*PercentEscapes*` C functions. Uses `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, `crate::fw::string`, and `crate::loader::symbols`.
+//! `crate::apple_objects::runtime`, `crate::apple::core_data::string`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: legal-URL constant, `register`, Objective-C and CoreFoundation handlers,
 //! and private byte-level percent escaping helpers.
 
+use crate::apple::core_data::string;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::string;
 use crate::loader::symbols::Registry;
 
 /// Characters Apple's old escaping leaves alone besides letters and digits.

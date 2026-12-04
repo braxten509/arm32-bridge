@@ -1,6 +1,6 @@
 //! Apple audio sessions (`AudioSession`, `AVAudioSession`) and video playback (`AVPlayer`, `MPMoviePlayerController`).
 //!
-//! Used by `crate::fw::register`, `crate::loader::android` (audio focus interruptions and video
+//! Used by `crate::apple::register`, `crate::loader::android` (audio focus interruptions and video
 //! completion), `crate::fw::{pictures, uikit}`, and framework modules creating Apple callback
 //! blocks. Videos play in the phone app's native player over the game.
 //!

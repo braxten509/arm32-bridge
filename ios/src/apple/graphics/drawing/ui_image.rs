@@ -7,7 +7,7 @@
 //! Uses `super::canvas_state`, `super::context_calls`, `super::image_decode`, `super::image_objects`,
 //! `super::picture_files`, `super::pixel_format`, `super::shapes`, `crate::apple::core_data`,
 //! `crate::apple::services::extras`, `crate::apple::shared`, `crate::apple_objects::runtime`,
-//! `crate::fw::uikit`, and `crate::loader::symbols`.
+//! `crate::apple::screens::views`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: `ShownImage` struct, public orientation/PNG/provider functions, shared
 //! `UIImage` draw/conversion/registration helpers, and private Objective-C/C image methods.
@@ -23,11 +23,11 @@ use super::pixel_format::Bitmap;
 use super::shapes;
 use crate::apple::core_data::{data, run_loop};
 use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::screens::views;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::fw::uikit;
 use crate::loader::symbols::Registry;
 
 /// Everything needed to draw a `UIImage`: pixels, orientation, cap insets, scale, and tiling mode.
@@ -96,7 +96,7 @@ pub fn cf_release_provider(object: Id) -> bool {
 
 pub(in crate::apple::graphics) fn shown_image(picture: Id) -> Option<ShownImage> {
     let bitmap = drawable(image_cg(picture))?;
-    let info = uikit::image_info(picture)?;
+    let info = views::image_info(picture)?;
     let caps = info.caps.filter(|caps| caps.iter().any(|&cap| cap > 0.0));
     Some(ShownImage {
         bitmap,
@@ -187,7 +187,7 @@ pub(in crate::apple::graphics) fn draw_shown(canvas_mut: &mut Canvas, shown: &Sh
 pub(super) fn uikit_image_from_cg(picture: Id, scale: f64, orientation: i64) -> Id {
     let Some(bitmap) = image(picture) else { return 0 };
     counted::retain(picture);
-    let info = uikit::ImageInfo {
+    let info = views::ImageInfo {
         path: String::new(),
         pixels: (bitmap.width as u32, bitmap.height as u32),
         scale: if scale > 0.0 { scale } else { 1.0 },
@@ -195,7 +195,7 @@ pub(super) fn uikit_image_from_cg(picture: Id, scale: f64, orientation: i64) -> 
         cg: OnceLock::from(picture),
         ..Default::default()
     };
-    uikit::make_image(info)
+    views::make_image(info)
 }
 
 /// Extracts `picture` rotated upright into straight RGBA rows plus its `has_alpha` flag.
@@ -344,7 +344,7 @@ extern "C" fn ui_image_cg(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn ui_image_orientation(this: Id, _: Sel) -> i64 {
-    uikit::image_info(this).map_or(0, |info| info.orientation)
+    views::image_info(this).map_or(0, |info| info.orientation)
 }
 
 extern "C" fn ui_image_with_cg(_: Class, _: Sel, picture: Id) -> Id {
@@ -398,7 +398,7 @@ extern "C" fn ui_image_draw_at_point(this: Id, _: Sel, point: Point) {
         this,
         Rect {
             origin: point,
-            size: uikit::image_points(this),
+            size: views::image_points(this),
         },
         0,
         1.0,
@@ -410,7 +410,7 @@ extern "C" fn ui_image_draw_at_point_blend(this: Id, _: Sel, point: Point, blend
         this,
         Rect {
             origin: point,
-            size: uikit::image_points(this),
+            size: views::image_points(this),
         },
         blend_mode,
         alpha,

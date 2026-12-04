@@ -5,7 +5,7 @@
 //! until the owning EGL context is current.
 //!
 //! Uses `super::{lifetime, pixel_buffer}`, `crate::apple::audio::sound`,
-//! `crate::apple_objects::runtime`, `crate::fw::gl`, and `crate::loader::symbols`.
+//! `crate::apple_objects::runtime`, `crate::apple::graphics::opengl`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: GL constants and texture-cache statics, `Texture` state, public pixel
 //! packing helpers, `register`, module-internal sync and cleanup helpers, and C entry points.
@@ -15,8 +15,8 @@ use super::pixel_buffer::{
     buffer_of, PixelBuffer, Plane, RETURN_INVALID_ARGUMENT, RETURN_NOT_OPENGL_COMPATIBLE, RETURN_SUCCESS,
 };
 use crate::apple::audio::sound;
+use crate::apple::graphics::opengl::{self, Enum};
 use crate::apple_objects::runtime::Id;
-use crate::fw::gl::{self, Enum};
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -76,7 +76,7 @@ struct Texture {
     height: i32,
 }
 
-gl::system! {
+opengl::system! {
     glGenTextures(count: i32, out: *mut u32);
     glDeleteTextures(count: i32, names: *const u32);
 }
@@ -227,10 +227,10 @@ pub(super) fn upload_texture(object: Id) -> bool {
     };
     unsafe {
         let mut bound = 0;
-        gl::glGetIntegerv(TEXTURE_BINDING_TWO_DIMENSIONAL, &mut bound);
-        gl::glBindTexture(target, name);
+        opengl::glGetIntegerv(TEXTURE_BINDING_TWO_DIMENSIONAL, &mut bound);
+        opengl::glBindTexture(target, name);
         with_plain_unpack(|| {
-            gl::glTexImage2D(
+            opengl::glTexImage2D(
                 target,
                 0,
                 upload_internal as i32,
@@ -242,7 +242,7 @@ pub(super) fn upload_texture(object: Id) -> bool {
                 pixels.as_ptr(),
             )
         });
-        gl::glBindTexture(target, bound as u32);
+        opengl::glBindTexture(target, bound as u32);
     }
     true
 }
@@ -290,24 +290,24 @@ pub(super) fn read_back(buffer: &mut PixelBuffer) {
             PACK_ALIGNMENT,
             PACK_ROW_LENGTH,
         ]) {
-            gl::glGetIntegerv(parameter, slot);
+            opengl::glGetIntegerv(parameter, slot);
         }
         let mut framebuffer = 0;
-        gl::glGenFramebuffers(1, &mut framebuffer);
-        gl::glBindFramebuffer(FRAMEBUFFER, framebuffer);
-        gl::glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, target, name, 0);
-        let complete = gl::glCheckFramebufferStatus(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE;
+        opengl::glGenFramebuffers(1, &mut framebuffer);
+        opengl::glBindFramebuffer(FRAMEBUFFER, framebuffer);
+        opengl::glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, target, name, 0);
+        let complete = opengl::glCheckFramebufferStatus(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE;
         if complete {
-            gl::glBindBuffer(PIXEL_PACK_BUFFER, 0);
-            gl::glPixelStorei(PACK_ALIGNMENT, 1);
-            gl::glPixelStorei(PACK_ROW_LENGTH, 0);
-            gl::glReadPixels(0, 0, width, height, RGBA, UNSIGNED_BYTE, rgba.as_mut_ptr());
+            opengl::glBindBuffer(PIXEL_PACK_BUFFER, 0);
+            opengl::glPixelStorei(PACK_ALIGNMENT, 1);
+            opengl::glPixelStorei(PACK_ROW_LENGTH, 0);
+            opengl::glReadPixels(0, 0, width, height, RGBA, UNSIGNED_BYTE, rgba.as_mut_ptr());
         }
-        gl::glBindFramebuffer(FRAMEBUFFER, saved[0] as u32);
-        gl::glDeleteFramebuffers(1, &framebuffer);
-        gl::glBindBuffer(PIXEL_PACK_BUFFER, saved[1] as u32);
-        gl::glPixelStorei(PACK_ALIGNMENT, saved[2]);
-        gl::glPixelStorei(PACK_ROW_LENGTH, saved[3]);
+        opengl::glBindFramebuffer(FRAMEBUFFER, saved[0] as u32);
+        opengl::glDeleteFramebuffers(1, &framebuffer);
+        opengl::glBindBuffer(PIXEL_PACK_BUFFER, saved[1] as u32);
+        opengl::glPixelStorei(PACK_ALIGNMENT, saved[2]);
+        opengl::glPixelStorei(PACK_ROW_LENGTH, saved[3]);
         if !complete {
             return;
         }
@@ -343,28 +343,28 @@ unsafe fn with_plain_unpack(callback: impl FnOnce()) {
         UNPACK_SKIP_PIXELS,
         PIXEL_UNPACK_BUFFER_BINDING,
     ]) {
-        gl::glGetIntegerv(parameter, slot);
+        opengl::glGetIntegerv(parameter, slot);
     }
-    gl::glBindBuffer(PIXEL_UNPACK_BUFFER, 0);
-    gl::glPixelStorei(UNPACK_ALIGNMENT, 1);
-    gl::glPixelStorei(UNPACK_ROW_LENGTH, 0);
-    gl::glPixelStorei(UNPACK_SKIP_ROWS, 0);
-    gl::glPixelStorei(UNPACK_SKIP_PIXELS, 0);
+    opengl::glBindBuffer(PIXEL_UNPACK_BUFFER, 0);
+    opengl::glPixelStorei(UNPACK_ALIGNMENT, 1);
+    opengl::glPixelStorei(UNPACK_ROW_LENGTH, 0);
+    opengl::glPixelStorei(UNPACK_SKIP_ROWS, 0);
+    opengl::glPixelStorei(UNPACK_SKIP_PIXELS, 0);
     callback();
-    gl::glPixelStorei(UNPACK_ALIGNMENT, saved[0]);
-    gl::glPixelStorei(UNPACK_ROW_LENGTH, saved[1]);
-    gl::glPixelStorei(UNPACK_SKIP_ROWS, saved[2]);
-    gl::glPixelStorei(UNPACK_SKIP_PIXELS, saved[3]);
-    gl::glBindBuffer(PIXEL_UNPACK_BUFFER, saved[4] as u32);
+    opengl::glPixelStorei(UNPACK_ALIGNMENT, saved[0]);
+    opengl::glPixelStorei(UNPACK_ROW_LENGTH, saved[1]);
+    opengl::glPixelStorei(UNPACK_SKIP_ROWS, saved[2]);
+    opengl::glPixelStorei(UNPACK_SKIP_PIXELS, saved[3]);
+    opengl::glBindBuffer(PIXEL_UNPACK_BUFFER, saved[4] as u32);
 }
 
 fn has_context() -> bool {
-    unsafe { gl::eglGetCurrentContext() != 0 }
+    unsafe { opengl::eglGetCurrentContext() != 0 }
 }
 
 /// Deletes deferred GL texture names owned by this thread's current EGL context.
 fn delete_waiting_names() {
-    let current = unsafe { gl::eglGetCurrentContext() } as usize;
+    let current = unsafe { opengl::eglGetCurrentContext() } as usize;
     let names = take_owned(
         &mut WAITING_NAMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
         current,
@@ -447,18 +447,18 @@ extern "C" fn cache_create_texture(
         return RETURN_INVALID_ARGUMENT;
     }
     delete_waiting_names();
-    let context = unsafe { gl::eglGetCurrentContext() } as usize;
+    let context = unsafe { opengl::eglGetCurrentContext() } as usize;
     let mut name = 0;
     unsafe {
         glGenTextures(1, &mut name);
         let mut bound = 0;
-        gl::glGetIntegerv(TEXTURE_BINDING_TWO_DIMENSIONAL, &mut bound);
-        gl::glBindTexture(target, name);
-        gl::glTexParameteri(target, TEXTURE_MIN_FILTER, LINEAR);
-        gl::glTexParameteri(target, TEXTURE_MAG_FILTER, LINEAR);
-        gl::glTexParameteri(target, TEXTURE_WRAP_HORIZONTAL, CLAMP_TO_EDGE);
-        gl::glTexParameteri(target, TEXTURE_WRAP_VERTICAL, CLAMP_TO_EDGE);
-        gl::glBindTexture(target, bound as u32);
+        opengl::glGetIntegerv(TEXTURE_BINDING_TWO_DIMENSIONAL, &mut bound);
+        opengl::glBindTexture(target, name);
+        opengl::glTexParameteri(target, TEXTURE_MIN_FILTER, LINEAR);
+        opengl::glTexParameteri(target, TEXTURE_MAG_FILTER, LINEAR);
+        opengl::glTexParameteri(target, TEXTURE_WRAP_HORIZONTAL, CLAMP_TO_EDGE);
+        opengl::glTexParameteri(target, TEXTURE_WRAP_VERTICAL, CLAMP_TO_EDGE);
+        opengl::glBindTexture(target, bound as u32);
     }
     let texture = new_object("CVOpenGLESTexture");
     TEXTURES

@@ -1,7 +1,7 @@
 //! Framebuffer, renderbuffer, multisample resolve, discard, and buffer-map translations.
 //!
 //! Used by `super::{mod, opengl_tests}` and re-exported at `super` for `crate::apple::graphics::eagl`,
-//! `crate::apple::media::core_video::texture_cache`, and `crate::guest32::fw::tests`. Uses
+//! `crate::apple::media::core_video::texture_cache`, and `crate::iphone_32bit::apple::tests`. Uses
 //! `super::{constants, extensions, library}`, `crate::apple::graphics::eagl`, and `crate::loader`.
 //!
 //! Main parts, in order: tracing limit constant and created-framebuffer set, `framebuffer_system!`

@@ -11,8 +11,11 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::exception;
+use crate::apple::core_data::foundation;
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
-use crate::fw::{collections, exception, foundation, string};
 
 static OWNED: Mutex<Option<Vec<String>>> = Mutex::new(None);
 static FIELDS: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);

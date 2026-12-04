@@ -6,7 +6,7 @@
 //!
 //! Uses `super::canvas_state`, `super::color_space`, `super::image_objects`, `super::picture_files`,
 //! `super::pixel_format`, `super::text`, `super::ui_image`, `crate::apple::graphics::geometry`,
-//! `crate::apple::shared::counted`, `crate::fw::uikit`, and `crate::loader::symbols`.
+//! `crate::apple::shared::counted`, `crate::apple::screens::views`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: thread-local UIKit context stack, public context/drawing helpers (plus
 //! test context helpers), shared context locking and registration, and Core Graphics/UIKit C calls.
@@ -23,9 +23,9 @@ use super::pixel_format::{Space, NONE_SKIP_FIRST, ORDER_32_LITTLE, PREMULTIPLIED
 use super::text::{self, TextLook};
 use super::ui_image::uikit_image_from_cg;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
+use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
-use crate::fw::uikit;
 use crate::loader::symbols::Registry;
 
 thread_local! {
@@ -454,7 +454,7 @@ pub(super) extern "C" fn context_draw_linear_gradient(
 }
 
 pub(super) extern "C" fn graphics_begin_image_context_with_options(size: Size, opaque: bool, scale: f64) {
-    let scale = if scale > 0.0 { scale } else { uikit::screen_points().2 };
+    let scale = if scale > 0.0 { scale } else { views::screen_points().2 };
     let (width, height) = ((size.width * scale).ceil(), (size.height * scale).ceil());
     let info = ORDER_32_LITTLE | if opaque { NONE_SKIP_FIRST } else { PREMULTIPLIED_FIRST };
     if !(width >= 1.0 && height >= 1.0) {

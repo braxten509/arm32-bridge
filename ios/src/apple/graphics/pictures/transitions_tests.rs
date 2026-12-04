@@ -3,7 +3,7 @@
 //! Run under `cargo test` for `crate::apple::graphics::pictures`. Uses `super::{cache, encode,
 //! resolve, snapshot, test_support, transitions, types, walk}`, `crate::apple::core_data::{
 //! collections, run_loop, string}`, `crate::apple::graphics::{animation, drawing, geometry,
-//! layers}`, `crate::apple_objects::runtime`, and `crate::fw::uikit`.
+//! layers}`, `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: transition old-frame capture (GL, layer, timing, groups), UIKit view
 //! transition mapping, bounds-around-center scaling, and moving-view coming-frame encoding.
@@ -21,8 +21,8 @@ use super::walk::frames;
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::graphics::{animation, drawing, layers};
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::uikit;
 
 /// The old side of a transition shows a GL view's last frame (Core Animation
 /// renders the `CAEAGLLayer`'s contents into it), so what lies behind the GL
@@ -291,7 +291,7 @@ fn view_transitions_are_uikits_catransitions_on_view() {
             0 => String::new(),
             value => string::get(value),
         };
-        let duration = uikit::property_get(transition, "duration").map(f64::from_bits);
+        let duration = views::property_get(transition, "duration").map(f64::from_bits);
         let curve = animation::curve_of(runtime::send(transition, "timingFunction", &[])).map(|curve| curve.0);
         runtime::send(layer, "removeAllAnimations", &[]);
         (text("type"), text("subtype"), duration, curve, text("fillMode"))
@@ -346,7 +346,7 @@ fn view_transitions_are_uikits_catransitions_on_view() {
 fn view_growing_in_place_grows_around_its_middle() {
     setup();
     let target = new_view("UIView", rect(0.0, 0.0, 100.0, 100.0));
-    uikit::send_rect(target, "setBounds:", rect(0.0, 0.0, 200.0, 100.0));
+    views::send_rect(target, "setBounds:", rect(0.0, 0.0, 200.0, 100.0));
     let animation = runtime::send(
         runtime::class_named("CABasicAnimation"),
         "animationWithKeyPath:",

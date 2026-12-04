@@ -2,7 +2,7 @@
 //!
 //! Used by `cargo test` via `super::lifecycle_and_bridge_tests`. Exercises view-controller
 //! appearance callbacks in `crate::apple::screens::views`, storyboard and segue selectors through
-//! `crate::guest32::objc::bridge`, and `super::test_support` fixtures.
+//! `crate::iphone_32bit::objects::bridge`, and `super::test_support` fixtures.
 //!
 //! Main parts, in order: layout-before-appear tests, child/container appearance propagation tests,
 //! transition and stacked-dismissal tests, root-replacement tests, and 32-bit bridge verification.

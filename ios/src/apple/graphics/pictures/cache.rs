@@ -22,9 +22,9 @@ use crate::apple::core_data::changes;
 use crate::apple::graphics::drawing::TextLook;
 use crate::apple::graphics::geometry::Transform;
 use crate::apple::graphics::layers;
+use crate::apple::screens::controls;
+use crate::apple::screens::views::{self, view_state};
 use crate::apple_objects::runtime::{self, Class, Id};
-use crate::fw::controls;
-use crate::fw::uikit::{self, view_state};
 
 /// At most this many marked objects are followed one by one; more means
 /// the whole tree is built again (a burst of changes).
@@ -115,7 +115,7 @@ impl Kinds {
 /// full verification build) the look is always computed afresh.
 pub(super) fn label_look_kept(label: Id, size: (f64, f64)) -> Option<TextLook> {
     let caching = CACHING.with(|flag| flag.get());
-    let stamp = uikit::content_stamp(label);
+    let stamp = views::content_stamp(label);
     if caching {
         let kept = LOOKS.with(|looks| {
             let mut looks = looks.borrow_mut();
@@ -203,7 +203,7 @@ pub(super) fn reusable(node: &Node, still: bool) -> bool {
 /// Clears the entire cache when screen size, window turn, or pixel scale changed, or when too
 /// many objects were marked in one burst.
 pub(super) fn commit_dirty() {
-    let screen = (uikit::screen_points(), uikit::window_turn(), pixels_per_point());
+    let screen = (views::screen_points(), views::window_turn(), pixels_per_point());
     let moved = CACHE_SCREEN.with(|cache_screen| cache_screen.replace(Some(screen))) != Some(screen);
     let dirty = changes::take_dirty();
     let cleared = NODE_CACHE.with(|cache_cell| {

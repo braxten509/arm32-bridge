@@ -1,7 +1,7 @@
 //! CoreFoundation toll-free bridge over Foundation types, encodings, bit vectors, and constants.
 //!
-//! Used by `crate::fw::register` at startup, `crate::apple::core_data::string` (character tables),
-//! and `crate::guest32::fw::cf` (`CFRange`). Uses `crate::apple::core_data::{collections, string}`,
+//! Used by `crate::apple::register` at startup, `crate::apple::core_data::string` (character tables),
+//! and `crate::iphone_32bit::apple::core_foundation` (`CFRange`). Uses `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: job submodules (`bit_vector`, `collections_bridge`, `encodings`,

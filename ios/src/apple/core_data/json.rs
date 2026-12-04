@@ -1,6 +1,6 @@
 //! `NSJSONSerialization`: converts JSON text to and from Apple Foundation objects.
 //!
-//! Used by `crate::fw::register` to expose `NSJSONSerialization` to iPhone apps that read or write
+//! Used by `crate::apple::register` to expose `NSJSONSerialization` to iPhone apps that read or write
 //! `NSDictionary`, `NSArray`, `NSString`, `NSNumber`, and `NSNull` graphs. Uses sibling modules
 //! `collections`, `data`, and `string`, plus `apple::services::extras`, `apple::shared::{counted, object}`,
 //! `apple_objects::runtime`, and `loader::symbols`.

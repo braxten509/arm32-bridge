@@ -12,12 +12,13 @@
 
 use super::super::core_video;
 use super::{call_later, ERROR_DOMAIN, ERROR_NOT_AUTHORIZED};
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs::{ignore_bool, return_false, return_false_for_object, return_nothing};
 use crate::apple_objects::runtime::{Class, Id, Sel};
-use crate::fw::{collections, string};
 use crate::loader::symbols::{leak, Registry};
 
 /// `AVAuthorizationStatusDenied`.

@@ -1,7 +1,7 @@
 //! OpenGL ES library bridge, extension translation, texture upload overrides, and shader fixes.
 //!
-//! Used by `crate::fw::register`, `crate::loader::load`, `crate::apple::graphics::eagl`,
-//! `crate::apple::media::core_video::texture_cache`, and `crate::guest32::fw::gl`. Standard calls
+//! Used by `crate::apple::register`, `crate::loader::load`, `crate::apple::graphics::eagl`,
+//! `crate::apple::media::core_video::texture_cache`, and `crate::iphone_32bit::apple::opengl`. Standard calls
 //! pass straight to the host OpenGL ES 3/2 or ES 1 library while Apple extensions are translated.
 //!
 //! Uses `crate::apple::graphics::{eagl, pvrtc, texture_cache}`, `crate::apple::services::paths`,

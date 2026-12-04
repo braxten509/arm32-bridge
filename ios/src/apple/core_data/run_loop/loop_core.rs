@@ -351,7 +351,7 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
     let mut running_mode = mode;
     loop {
         // Switch default-mode main turns to tracking mode while a scroll view is tracking.
-        let turn_mode = if main && mode == DEFAULT_MODE && crate::fw::controls::tracking() {
+        let turn_mode = if main && mode == DEFAULT_MODE && crate::apple::screens::controls::tracking() {
             TRACKING_MODE
         } else {
             mode
@@ -361,7 +361,7 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
             running_mode = turn_mode;
         }
         if main {
-            main_work(main, crate::fw::eagl::show_waiting_frame);
+            main_work(main, crate::apple::graphics::eagl::show_waiting_frame);
         }
         // Main-queue blocks queued from this point onward wait for the next turn after commit.
         let marker = run_loop.queued.load(Ordering::SeqCst);
@@ -391,7 +391,7 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
                 (first, second) => first.or(second),
             };
             // Lay out dirty views once per turn before drawing, matching CA's BeforeWaiting commit.
-            main_work(main, crate::fw::uikit::layout_pass);
+            main_work(main, crate::apple::screens::views::layout_pass);
         }
         if once && handled {
             counted::pool_drain(pool);
@@ -400,12 +400,12 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
             }
             return true;
         }
-        let pictures = std::ptr::eq(run_loop, &MAIN_LOOP) && crate::fw::pictures::active();
+        let pictures = std::ptr::eq(run_loop, &MAIN_LOOP) && crate::apple::graphics::pictures::active();
         if main && !pictures {
-            main_work(main, crate::fw::animation::commit);
+            main_work(main, crate::apple::graphics::animation::commit);
         }
         if pictures {
-            crate::fw::pictures::tick();
+            crate::apple::graphics::pictures::tick();
         }
         #[cfg(test)]
         if let Some(check) = AT_COMMIT.with(|cell| cell.borrow_mut().take()) {
@@ -425,10 +425,10 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
         let mut wait_until = next_timer.unwrap_or(current + MAX_IDLE_WAIT_SECONDS);
         let marks = changes::elsewhere();
         if pictures {
-            wait_until = wait_until.min(current + crate::fw::pictures::gap());
+            wait_until = wait_until.min(current + crate::apple::graphics::pictures::gap());
         }
         if main {
-            if let Some(due) = main_work(main, crate::fw::eagl::show_waiting_frame) {
+            if let Some(due) = main_work(main, crate::apple::graphics::eagl::show_waiting_frame) {
                 wait_until = wait_until.min(due);
             }
         }

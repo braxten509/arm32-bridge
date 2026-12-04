@@ -106,9 +106,7 @@ macro_rules! binary_float {
 fn ilogb(x: f64) -> i32 {
     if x == 0.0 {
         i32::MIN
-    } else if x.is_nan() {
-        i32::MAX
-    } else if x.is_infinite() {
+    } else if x.is_nan() || x.is_infinite() {
         i32::MAX
     } else {
         x.abs().log2().floor() as i32

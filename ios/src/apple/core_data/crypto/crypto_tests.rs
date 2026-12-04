@@ -1,7 +1,7 @@
 //! Unit tests for CommonCrypto digests, HMAC, one-shot `CCCrypt`, and streaming `Cryptor`.
 //!
 //! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{cipher, digest, ...}` and
-//! `crate::fw::gl::move_global_initializers`.
+//! `crate::apple::graphics::opengl::move_global_initializers`.
 //!
 //! Main parts, in order: hex helpers, streaming-vs-one-shot digest tests, known digest/HMAC test
 //! vectors, known ciphertexts, padding/buffer-size error checks, streaming cipher parity tests,
@@ -291,7 +291,7 @@ fn streaming_matches_one_shot() {
 #[test]
 fn global_initializers_move_into_main() {
     let source = "uniform float A;\nfloat B = A * 2.0;\nlowp vec2 C = vec2(A, 1.0), D;\nvoid main()\n{\n gl_FragColor = vec4(B);\n}\n";
-    let fixed = crate::fw::gl::move_global_initializers(source);
+    let fixed = crate::apple::graphics::opengl::move_global_initializers(source);
     assert!(fixed.contains("float B;"), "{fixed}");
     assert!(fixed.contains("{\nB = A * 2.0;\n"), "{fixed}");
     assert!(fixed.contains("lowp vec2 C = vec2(A, 1.0), D;"), "{fixed}");

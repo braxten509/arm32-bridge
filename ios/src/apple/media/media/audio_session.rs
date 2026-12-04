@@ -9,11 +9,14 @@
 //! `audio_interruption`, test-visible interruption/property helpers, and private C and Objective-C
 //! session handlers.
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::foundation;
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs::return_false;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::{collections, foundation, runloop, string};
 use crate::loader::symbols::{leak, Registry};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -97,7 +100,7 @@ pub(super) fn register(registry: &mut Registry) {
 /// tells the game whether playback may resume automatically.
 pub fn audio_interruption(began: bool, should_resume: bool) {
     crate::log!("sound: interruption {}", if began { "began" } else { "ended" });
-    runloop::post(runloop::Work::Native(Box::new(move || {
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
         interrupt_now(began, should_resume)
     })));
 }

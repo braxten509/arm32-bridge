@@ -6,7 +6,7 @@
 //!
 //! Uses `super::{array, dictionary}` helpers, `crate::apple::core_data::string`,
 //! `crate::apple::services::system`, `crate::apple::shared::counted`,
-//! `crate::apple_objects::runtime`, `crate::fw::geometry`, and `crate::loader::run::setup`.
+//! `crate::apple_objects::runtime`, `crate::apple::graphics::geometry`, and `crate::loader::run::setup`.
 //!
 //! Main parts, in order: variadic arm64 test helper, variadic maker tests, `NSNumber` and
 //! `NSDecimalNumber` tests, and `NSValue` pointer/bytes/guest-memory/geometry tests.
@@ -18,10 +18,10 @@ use super::array::{ios_array_init_with_objects_impl, ios_array_with_objects_impl
 use super::dictionary::{init_with_objects_and_keys_address, ios_dict_with_objects_and_keys_impl, pairs};
 use super::{array_from, dictionary_from, dictionary_get, number_as_f64, number_as_i64, number_float, number_int};
 use crate::apple::core_data::string::{self, Range};
+use crate::apple::graphics::geometry::{Point, Rect, Size, Transform, Transform3D};
 use crate::apple::services::system::{self, GuestMemory};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::geometry::{Point, Rect, Size, Transform, Transform3D};
 use crate::loader::run;
 
 /// Calls `target(first_arg, second_arg, third_arg, ...)` using Apple arm64 stack variadics.

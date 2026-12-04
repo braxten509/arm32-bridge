@@ -13,8 +13,8 @@ use std::sync::Mutex;
 use super::audio_file::{
     self, four, Asbd, FLAG_BIG_ENDIAN, FLAG_FLOAT, FLAG_NON_INTERLEAVED, FLAG_SIGNED, LPCM as LINEAR_PCM,
 };
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::string;
 use crate::loader::symbols::{leak, Registry};
 
 /// Byte offset of the first `AudioBuffer` inside a 64-bit `AudioBufferList`.

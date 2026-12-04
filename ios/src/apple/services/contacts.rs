@@ -1,6 +1,6 @@
 //! The AddressBook framework: address books, person records, multi values, and name sorting.
 //!
-//! Used by `crate::fw::register` to expose AddressBook C functions and property constants.
+//! Used by `crate::apple::register` to expose AddressBook C functions and property constants.
 //! Game Bridge has no contacts store, so books hold no people while records and multi values
 //! act as real in-memory objects following Apple's property and label rules.
 //!
@@ -13,10 +13,11 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::define_class;
 use crate::apple_objects::runtime::{self, Class, Id};
-use crate::fw::{collections, string};
 use crate::loader::symbols::{leak, Registry};
 
 const PAYLOAD_OFFSET: usize = 8;

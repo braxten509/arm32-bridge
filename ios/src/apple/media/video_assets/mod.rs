@@ -1,6 +1,6 @@
 //! AVFoundation asset tracks, sample readers, audio mixes, and camera stand-ins.
 //!
-//! Used by `crate::fw::register` to extend `AVAsset`, `AVURLAsset`, and `AVPlayerItem` and to
+//! Used by `crate::apple::register` to extend `AVAsset`, `AVURLAsset`, and `AVPlayerItem` and to
 //! define `AVAssetTrack`, `AVAssetReader`, `AVAudioMix`, and `AVCapture*` classes. Sound tracks
 //! decode for real while video decoding and camera capture report iOS-standard unavailability.
 //!
@@ -15,8 +15,9 @@ mod tracks;
 #[cfg(test)]
 mod video_assets_tests;
 
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
-use crate::fw::{runloop, string};
 use crate::loader::symbols::{leak, Registry};
 
 pub use tracks::{file_tracks, mp4_tracks, TrackInfo};
@@ -63,7 +64,7 @@ pub(super) fn call_later(block: usize, invoke_with: fn(usize, usize)) {
         return;
     }
     let copied = block_copy(block as *mut BlockHeader) as usize;
-    runloop::post(runloop::Work::Native(Box::new(move || {
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
         let invoke = unsafe { (*(copied as *const BlockHeader)).invoke };
         invoke_with(invoke, copied);
         // The copy goes once the handler has run.

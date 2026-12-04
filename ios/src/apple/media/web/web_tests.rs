@@ -6,9 +6,10 @@
 //! Main parts, in order: shared retain-count tracking statics, delegate test methods, and tests
 //! for `NSURLConnection` delegate lifetime and `NSURLCache` configuration.
 
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::{runloop, string};
 use crate::loader::run;
 use std::sync::{Mutex, Once};
 use std::time::Instant;
@@ -65,7 +66,7 @@ fn connection_holds_its_delegate_until_its_last_callback() {
     runtime::send(connection, "start", &[]);
     let start = Instant::now();
     while start.elapsed().as_secs_f64() < CALLBACK_WAIT_SECONDS {
-        runloop::run_main_loop_briefly();
+        run_loop::run_main_loop_briefly();
         if COUNTS_IN_CALLBACK
             .lock()
             .unwrap()

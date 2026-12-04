@@ -1,7 +1,7 @@
 //! Core Animation exported `NSString` constant symbols and name table.
 //!
 //! Used by `super::register` to bind Apple's `kCA*` constant symbols into the loader registry, and
-//! re-exported as `CONSTANT_NAMES` for 32-bit guest data imports (`crate::guest32::fw::cf`). Uses
+//! re-exported as `CONSTANT_NAMES` for 32-bit guest data imports (`crate::iphone_32bit::apple::core_foundation`). Uses
 //! `crate::apple::core_data::string` and `crate::loader::symbols`.
 //!
 //! Main parts, in order: `CONSTANT_NAMES` public table, `CONSTANT_VALUES` name/value mapping, and

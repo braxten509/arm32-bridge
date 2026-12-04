@@ -1,7 +1,7 @@
 //! Unit tests for Mach ports, Apple Blocks, Grand Central Dispatch queues, and worker pooling.
 //!
 //! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{blocks, dispatch, kernel, queues,
-//! test_blocks}`, `crate::apple_system::groups`, `crate::fw::counted`, and `crate::loader::symbols`.
+//! test_blocks}`, `crate::apple_system::groups`, `crate::apple::shared::counted`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: shared test block types and state, unit tests covering block lifetime,
 //! `dispatch_after`, autorelease pool draining, global queues, semaphores, Mach ports, inline
@@ -105,21 +105,21 @@ fn dispatch_after_now_keeps_order_with_later_blocks() {
 /// One autorelease pool covers everything a worker runs before going idle, matching libdispatch.
 #[test]
 fn worker_drains_its_pool_when_idle() {
-    crate::fw::counted::count_class(TEST_CLASS_ISA);
+    crate::apple::shared::counted::count_class(TEST_CLASS_ISA);
     let object = leak([TEST_CLASS_ISA, 0]);
-    crate::fw::counted::track(object, |_| {});
+    crate::apple::shared::counted::track(object, |_| {});
     static SEEN_ALIVE: AtomicBool = AtomicBool::new(false);
     let queue = dispatch_queue_create(0, 0);
     assert!(suspend_queue(queue));
     dispatch_async(
         queue,
         running(move || {
-            crate::fw::counted::autorelease(object);
+            crate::apple::shared::counted::autorelease(object);
         }),
     );
     dispatch_async(
         queue,
-        running(move || SEEN_ALIVE.store(crate::fw::counted::count(object).is_some(), Ordering::SeqCst)),
+        running(move || SEEN_ALIVE.store(crate::apple::shared::counted::count(object).is_some(), Ordering::SeqCst)),
     );
     assert!(resume_queue(queue));
     dispatch_sync(queue, running(|| {}));
@@ -128,11 +128,11 @@ fn worker_drains_its_pool_when_idle() {
         "the next block on the same worker saw the object freed"
     );
     let end = now_nanos() + TEST_WAIT_LIMIT_NANOSECONDS;
-    while crate::fw::counted::count(object).is_some() && now_nanos() < end {
+    while crate::apple::shared::counted::count(object).is_some() && now_nanos() < end {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(
-        crate::fw::counted::count(object),
+        crate::apple::shared::counted::count(object),
         None,
         "the pool was drained once the worker ran dry"
     );

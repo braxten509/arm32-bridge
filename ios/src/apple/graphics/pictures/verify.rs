@@ -6,7 +6,7 @@
 //! Uses `super::{cache, encode, resolve, snapshot, tick, transitions, types, walk}`,
 //! `crate::apple::core_data::{changes, string}`, `crate::apple::graphics::{animation, eagl,
 //! geometry, layers}`, `crate::apple::media::media`, `crate::apple_objects::runtime`, and
-//! `crate::fw::uikit`.
+//! `crate::apple::screens::views`.
 //!
 //! Main parts, in order: thread-local skip/verify flags, `SkipKey`, public `set_verify_pictures`,
 //! commit-skip/verification helpers, list comparison (`shows_differently`), and `log_animated`.
@@ -28,8 +28,8 @@ use crate::apple::core_data::{changes, string};
 use crate::apple::graphics::geometry::{Transform, IDENTITY_3D};
 use crate::apple::graphics::{animation, eagl, layers};
 use crate::apple::media::media;
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
-use crate::fw::uikit;
 
 thread_local! {
     /// The skip key of the last list this thread committed.
@@ -322,8 +322,8 @@ pub(super) fn log_animated(nodes: &[Arc<Node>]) {
 fn skip_key() -> SkipKey {
     SkipKey {
         generation: changes::commit_generation(),
-        screen: uikit::screen_points(),
-        turn: uikit::window_turn(),
+        screen: views::screen_points(),
+        turn: views::window_turn(),
         pixels: pixels_per_point(),
         frame_layer: eagl::shown_frame_layer(),
         video: media::video_showing(),

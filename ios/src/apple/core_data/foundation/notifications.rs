@@ -1,6 +1,6 @@
 //! `NSNotificationCenter` and `NSNotification` observer registration and synchronous delivery.
 //!
-//! Used by `super::{register, foundation_tests}`, `crate::apple::shared::counted`, `crate::fw::typing`,
+//! Used by `super::{register, foundation_tests}`, `crate::apple::shared::counted`, `crate::apple::screens::typing`,
 //! and Apple framework lifecycle events. Uses `super::defaults`, `crate::apple::core_data::{run_loop,
 //! string}`, `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!

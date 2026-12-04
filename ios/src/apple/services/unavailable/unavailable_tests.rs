@@ -8,9 +8,10 @@
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::mach::BlockHeader;
-use crate::fw::{collections, string};
 use crate::loader::run;
 
 #[repr(C)]

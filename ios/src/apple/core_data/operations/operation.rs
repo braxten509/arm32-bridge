@@ -274,7 +274,7 @@ fn changing<R>(target: Id, key: &str, change: impl FnOnce() -> R) -> R {
 
 /// Runs a blocking wait without holding the 32-bit guest lock in GIL mode.
 fn waiting<R>(wait: impl FnOnce() -> R) -> R {
-    use arm32_bridge::runtime::{gil_held, parallel, without_gil};
+    use arm32_bridge::engine::runtime::{gil_held, parallel, without_gil};
     if !parallel() && gil_held() {
         without_gil(wait)
     } else {

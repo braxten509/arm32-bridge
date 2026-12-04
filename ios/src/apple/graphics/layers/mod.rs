@@ -1,6 +1,6 @@
 //! `CALayer` state, geometry, actions, hierarchy, appearance, timing, KVC, and layer subclasses.
 //!
-//! Used by `crate::fw::register`, `crate::fw::uikit`, `crate::fw::touch`, `crate::fw::controls`,
+//! Used by `crate::apple::register`, `crate::apple::screens::views`, `crate::apple::screens::touch`, `crate::apple::screens::controls`,
 //! and sibling `graphics::{animation, drawing, pictures}`. Uses `super::{animation, drawing, geometry}`,
 //! `crate::apple::core_data::{changes, collections, string}`, `crate::apple::services::small_classes`,
 //! `crate::apple::shared::{object, properties}`, `crate::apple_objects::runtime`, and `crate::fw::{touch, uikit}`.

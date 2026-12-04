@@ -15,8 +15,8 @@ use super::{
     four, parse, Asbd, Parsed, ASBD_SIZE, BAD_PROPERTY_SIZE, END_OF_FILE, FILE_NOT_FOUND, INVALID_PACKET_OFFSET,
     NOT_OPEN, PARAMETER, UNSUPPORTED_PROPERTY,
 };
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::string;
 use crate::loader::symbols::{leak, Registry};
 
 const MAX_CALLBACK_FILE_BYTES: i64 = 1 << 31;

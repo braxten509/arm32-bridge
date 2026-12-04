@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
 
-use crate::fw::object::class_methods;
+use crate::apple::shared::object::class_methods;
 use crate::loader::run;
 use crate::loader::symbols::leak_cstr;
 
@@ -67,7 +67,10 @@ fn host_proxies_forward_by_target_and_by_invocation() {
     runtime::send(
         dictionary,
         "setObject:forKey:",
-        &[crate::fw::string::make("value"), crate::fw::string::make("key")],
+        &[
+            crate::apple::core_data::string::make("value"),
+            crate::apple::core_data::string::make("key"),
+        ],
     );
     DICTIONARY.store(dictionary, Ordering::Relaxed);
     let (proxy, invoking) = (runtime::alloc_instance(target), runtime::alloc_instance(invoker));
@@ -76,8 +79,12 @@ fn host_proxies_forward_by_target_and_by_invocation() {
     let is_proxy: extern "C" fn(Id, Sel) -> bool = message();
     assert!(is_proxy(proxy, selector("isProxy")));
     let object_for_key: extern "C" fn(Id, Sel, Id) -> Id = message();
-    let value = object_for_key(proxy, selector("objectForKey:"), crate::fw::string::make("key"));
-    assert_eq!(crate::fw::string::get(value), "value");
+    let value = object_for_key(
+        proxy,
+        selector("objectForKey:"),
+        crate::apple::core_data::string::make("key"),
+    );
+    assert_eq!(crate::apple::core_data::string::get(value), "value");
 
     let get: extern "C" fn(Id, Sel) -> Id = message();
     assert_eq!(get(invoking, selector("label")), TEST_LABEL_SENTINEL);
@@ -121,7 +128,7 @@ fn super_send_resolves_against_its_start_class() {
     ONCE.call_once(run::setup);
     let parent = forwarding_class("H64FwdStartParent", "NSObject");
     class_methods(parent, &[("resolveInstanceMethod:", add_to_start as usize)]);
-    let child = crate::fw::object::define_class("H64FwdStartChild", "H64FwdStartParent", TEST_INSTANCE_SIZE);
+    let child = crate::apple::shared::object::define_class("H64FwdStartChild", "H64FwdStartParent", TEST_INSTANCE_SIZE);
     let mut receiver = runtime::alloc_instance(child);
     let implementation = forward::after_miss(&mut receiver, parent, runtime::sel("fwdSuperOnly"), 0);
     assert_eq!(
@@ -229,8 +236,8 @@ extern "C" fn rect_scaled(_: Id, _: Sel, scale: f64) -> Rect {
 }
 
 fn define_test_class(name: &str, parent: &str, methods: &[(&str, usize)]) -> Class {
-    let class = crate::fw::object::define_class(name, parent, TEST_INSTANCE_SIZE);
-    crate::fw::object::methods(class, methods);
+    let class = crate::apple::shared::object::define_class(name, parent, TEST_INSTANCE_SIZE);
+    crate::apple::shared::object::methods(class, methods);
     class
 }
 

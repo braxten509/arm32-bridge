@@ -18,11 +18,12 @@ use super::{AUDIO, ERROR_DECODER_NOT_FOUND, ERROR_DOMAIN, ERROR_FILE_FAILED_TO_P
 use crate::apple::audio::audio_file::{self, Asbd, Parsed};
 use crate::apple::audio::audio_queue::{self, Decoder};
 use crate::apple::audio::sound;
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::{collections, string};
 use crate::loader::symbols::leak;
 use std::collections::HashMap;
 use std::sync::Mutex;

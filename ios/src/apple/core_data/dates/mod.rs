@@ -1,6 +1,6 @@
 //! `NSCalendar`, `NSDateComponents`, `NSDateFormatter`, and `NSDate` interval helpers.
 //!
-//! Used by `crate::fw::register`, sibling `core_data::{numbers, plist, core_foundation}`, and
+//! Used by `crate::apple::register`, sibling `core_data::{numbers, plist, core_foundation}`, and
 //! higher frameworks working with calendar arithmetic or formatted dates. Uses sibling
 //! `collections` and `string`, `apple::services::extras`, `apple::shared::object`,
 //! `apple_objects::runtime`, and `loader::symbols`.

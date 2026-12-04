@@ -1,6 +1,6 @@
 //! Apple Foundation lock stand-ins (`NSLock`, `NSRecursiveLock`, `NSCondition`, `NSConditionLock`).
 //!
-//! Used by `crate::fw::register` to expose Foundation locking classes backed by `{ isa, *mut Lock }`.
+//! Used by `crate::apple::register` to expose Foundation locking classes backed by `{ isa, *mut Lock }`.
 //! Uses `crate::apple::shared::{object, stubs}`, `crate::apple_objects::runtime`,
 //! `crate::loader::symbols::Registry`, `libc`, and `std::sync`.
 //!

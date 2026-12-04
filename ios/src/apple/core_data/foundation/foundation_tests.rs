@@ -100,7 +100,7 @@ fn heard_block() -> &'static HeardBlock {
 /// Queued observer block attempting to take the 32-bit guest lock while the poster waits.
 extern "C" fn needs_guest_lock(block: usize) {
     let block = unsafe { &*(block as *const LockBlock) };
-    let got = arm32_bridge::runtime::try_hold_gil(Duration::from_millis(500));
+    let got = arm32_bridge::engine::runtime::try_hold_gil(Duration::from_millis(500));
     block.got.store(got.is_some(), SeqCst);
 }
 
@@ -432,13 +432,13 @@ fn apple_queued_block_observers_run_on_their_queue_before_the_post_returns() {
 #[ignore = "GIL mode: test-pc.sh runs it with ARM32_PARALLEL=0"]
 fn queued_block_gets_guest_lock_while_post_waits() {
     assert!(
-        !arm32_bridge::runtime::parallel(),
+        !arm32_bridge::engine::runtime::parallel(),
         "run with ARM32_PARALLEL=0 (test-pc.sh does)"
     );
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         run::setup();
-        arm32_bridge::runtime::init(false);
+        arm32_bridge::engine::runtime::init(false);
     });
     let block = Box::leak(Box::new(LockBlock {
         header: BlockHeader {
@@ -461,7 +461,7 @@ fn queued_block_gets_guest_lock_while_post_waits() {
         "addObserverForName:object:queue:usingBlock:",
         &[name, 0, queue, block as *const LockBlock as usize],
     );
-    let _gil = arm32_bridge::runtime::hold_gil();
+    let _gil = arm32_bridge::engine::runtime::hold_gil();
     runtime::send(center(), "postNotificationName:object:", &[name, 0]);
     assert!(block.got.load(SeqCst), "the observer's block never got the guest lock");
 }

@@ -4,7 +4,7 @@
 //! (via `content_rect`) to place layer contents, views, shapes, gradients, and labels into
 //! a bitmap context in the layer's own coordinate space.
 //!
-//! Uses `crate::apple::graphics::layers`, `crate::fw::uikit`, `crate::apple::core_data::workers`,
+//! Uses `crate::apple::graphics::layers`, `crate::apple::screens::views`, `crate::apple::core_data::workers`,
 //! `crate::apple_objects::runtime`, and `super` drawing helpers.
 //!
 //! Main parts, in order: job submodules (`draw`, `gather`, `snapshot_cache`), companion tests,
@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use super::{canvas, context_restore_gstate, context_save_gstate, draw_log};
 use crate::apple::core_data::workers;
 use crate::apple::graphics::layers;
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, lock, Id};
-use crate::fw::uikit;
 
 pub(super) use draw::content_rect;
 
@@ -40,7 +40,7 @@ pub fn render_layer(context: Id, layer: Id) {
     let view = layers::view_of(layer);
     if view != 0 {
         runtime::send(view, "layoutIfNeeded", &[]);
-        uikit::display_tree(view);
+        views::display_tree(view);
     }
     let began = Instant::now();
     let (cpu_began, waited_before) = (thread_cpu(), workers::WAITED.with(|wait_cell| wait_cell.get()));

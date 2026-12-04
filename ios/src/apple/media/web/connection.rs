@@ -10,13 +10,15 @@
 
 use super::super::media::make_callback;
 use super::request::request_url;
+use crate::apple::core_data::collections;
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs::ignore_object;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
-use crate::fw::{collections, runloop, string};
 use std::sync::OnceLock;
 
 const NOT_CONNECTED: isize = -1009;
@@ -123,7 +125,7 @@ fn report_failure(connection: Id) {
         }
         disconnect(connection);
     });
-    runloop::post(runloop::Work::Block(block));
+    run_loop::post(run_loop::Work::Block(block));
 }
 
 extern "C" fn connection_init(this: Id, _selector: Sel, request: Id, delegate: Id) -> Id {
@@ -194,7 +196,7 @@ extern "C" fn connection_send_async(_class: Class, _selector: Sel, request: Id, 
         // NSURLConnection lets go of its copy once the handler has run.
         block_release(handler as *mut BlockHeader);
     });
-    runloop::post(runloop::Work::Block(block));
+    run_loop::post(run_loop::Work::Block(block));
 }
 
 extern "C" fn class_cannot_handle_request(_class: Class, _selector: Sel, _request: Id) -> bool {

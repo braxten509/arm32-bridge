@@ -1,6 +1,6 @@
 //! Apple `NSOperation`, `NSBlockOperation`, and `NSOperationQueue` stand-ins.
 //!
-//! Used by `crate::fw::register`, `super::foundation::notifications` (for queued block observers),
+//! Used by `crate::apple::register`, `super::foundation::notifications` (for queued block observers),
 //! and games scheduling concurrent or main-thread work. Uses `crate::apple::shared::{counted,
 //! object, stubs}`, `super::{collections, run_loop, string}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach`, and `crate::loader::symbols::Registry`.

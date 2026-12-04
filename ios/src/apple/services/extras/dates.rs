@@ -4,14 +4,14 @@
 //! `services` modules (`store_kit`, `system`, `unavailable`) for Apple reference timestamps.
 //!
 //! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`,
-//! `crate::fw::string`, and `crate::loader::symbols::Registry`.
+//! `crate::apple::core_data::string`, and `crate::loader::symbols::Registry`.
 //!
 //! Main parts, in order: epoch and distant-date constants, public timestamp helpers
 //! (`now_since_2001`, `date`, `date_value`), `register`, and Objective-C `NSDate` methods.
 
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::string;
 use crate::loader::symbols::Registry;
 
 const PAYLOAD_OFFSET: usize = 8;

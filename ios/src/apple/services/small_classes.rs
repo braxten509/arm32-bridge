@@ -1,9 +1,9 @@
 //! Stand-ins for NSIndexPath, NSAssertionHandler, NSURLCredential, and CATransaction.
 //!
-//! Used by `crate::fw::register`, `crate::fw::animation` (transaction timing, delegate, and
-//! completion hooks), and `crate::fw::layers` (`actions_disabled`). Uses
+//! Used by `crate::apple::register`, `crate::apple::graphics::animation` (transaction timing, delegate, and
+//! completion hooks), and `crate::apple::graphics::layers` (`actions_disabled`). Uses
 //! `crate::apple::shared::object`, `crate::apple_objects::runtime`, `crate::apple_system::{libc,
-//! mach}`, `crate::fw::{collections, runloop, string}`, and `crate::loader::{report, symbols}`.
+//! mach}`, `crate::apple::core_data::{collections, run_loop, string}`, and `crate::loader::{report, symbols}`.
 //!
 //! Main parts, in order: constants and transaction state, transaction types (`Transaction`,
 //! `Continuation`), public path/transaction functions and `register`, then private method
@@ -12,10 +12,10 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, call_block, BlockHeader};
-use crate::fw::{collections, runloop, string};
 use crate::loader::report;
 use crate::loader::symbols::{leak, Registry};
 
@@ -581,7 +581,7 @@ fn finish(transaction: Transaction) {
 
 fn post_blocks(blocks: Vec<usize>) {
     for block in blocks {
-        runloop::post(runloop::Work::Native(Box::new(move || unsafe { call_block(block) })));
+        run_loop::post(run_loop::Work::Native(Box::new(move || unsafe { call_block(block) })));
     }
 }
 
@@ -604,8 +604,8 @@ fn with_top<T>(action: impl FnOnce(&mut Transaction) -> T) -> T {
 /// On the main thread, the implicit transaction commits once the current
 /// run loop turn is over.
 fn commit_implicit_later() {
-    if runloop::is_main_thread() {
-        runloop::post(runloop::Work::Native(Box::new(|| transaction_flush(0, 0))));
+    if run_loop::is_main_thread() {
+        run_loop::post(run_loop::Work::Native(Box::new(|| transaction_flush(0, 0))));
     }
 }
 

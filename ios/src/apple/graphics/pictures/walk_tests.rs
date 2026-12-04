@@ -2,7 +2,7 @@
 //!
 //! Run under `cargo test` for `crate::apple::graphics::pictures`. Uses `super::{cache, encode,
 //! resolve, schedule, snapshot, test_support, types, walk}`, `crate::apple::graphics::{geometry,
-//! layers}`, `crate::apple_objects::runtime`, and `crate::fw::uikit`.
+//! layers}`, `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: hierarchy positioning and video occlusion tests, 9-slice/tiling tests,
 //! transform/background/GL-visibility tests, and clipping/3D-cut tests.
@@ -19,8 +19,8 @@ use super::types::{with_phone_anim, Node, Picture, Pose, Shown, CUT_MARK, END_MA
 use super::walk::flatten;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY_3D};
 use crate::apple::graphics::layers;
+use crate::apple::screens::views::{self, make_image, ImageInfo};
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::uikit::{self, make_image, ImageInfo};
 
 /// Child view origins accumulate with parent frames and bounds origins; hidden views are skipped.
 #[test]
@@ -465,7 +465,7 @@ fn windows_do_not_clip_what_they_hold() {
         ..Default::default()
     };
     let pictures = flatten(&small);
-    let (wide, high, _) = uikit::screen_points();
+    let (wide, high, _) = views::screen_points();
     assert_eq!(pictures[0].clip, rect(0.0, 0.0, wide.max(320.0), high.max(480.0)));
 }
 

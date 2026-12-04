@@ -1,6 +1,6 @@
 //! `CALayer` animation attachment methods and animated key-path accessors (`valueForKeyPath:`).
 //!
-//! Used by `super::register`, `graphics::layers` (`model_of`, `shown_value`), `crate::fw::uikit`,
+//! Used by `super::register`, `graphics::layers` (`model_of`, `shown_value`), `crate::apple::screens::views`,
 //! and tests. Uses `super::{query, running, values}`, `super::super::{drawing, layers}`,
 //! `crate::apple::core_data::{collections, string}`, `crate::apple::shared::object`, and
 //! `crate::apple_objects::runtime`.

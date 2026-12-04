@@ -1,6 +1,6 @@
 //! `NSString`, `NSMutableString`, and `__NSCFConstantString` storage, hashing, and dispatch.
 //!
-//! Used by `crate::fw::register` and nearly every Apple framework module to create, read, format,
+//! Used by `crate::apple::register` and nearly every Apple framework module to create, read, format,
 //! and hash strings. Compiled-in constant strings use `{ isa, flags, characters, length }`, while
 //! our allocated strings store `{ isa, *mut Text }`.
 //!

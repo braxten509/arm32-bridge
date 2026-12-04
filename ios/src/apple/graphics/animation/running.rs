@@ -1,7 +1,7 @@
 //! Running animation table, transaction commit alignment, wake scheduling, and delegate callbacks.
 //!
 //! Used by `super::{layer_bridge, query}`, `crate::apple::core_data::run_loop`, `graphics::layers`,
-//! and `crate::fw::uikit`. Uses `super::{curves, objects, program, timing, values, DEFAULT_DURATION}`,
+//! and `crate::apple::screens::views`. Uses `super::{curves, objects, program, timing, values, DEFAULT_DURATION}`,
 //! `super::super::{drawing, layers, pictures}`, `crate::apple::core_data::{changes, run_loop, string}`,
 //! `crate::apple::services::small_classes`, and `crate::apple_objects::runtime`.
 //!
@@ -51,7 +51,7 @@ pub(super) struct Running {
     pub(super) program: Arc<Program>,
 }
 
-/// Animation parameters passed from a `UIView` animation block (`crate::fw::uikit`).
+/// Animation parameters passed from a `UIView` animation block (`crate::apple::screens::views`).
 #[derive(Clone, Copy, Debug)]
 pub struct ViewTiming {
     pub duration: f64,

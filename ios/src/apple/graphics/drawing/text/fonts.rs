@@ -13,8 +13,8 @@ use std::sync::{Mutex, OnceLock};
 use ttf_parser::{Face, GlyphId};
 
 use crate::apple::core_data::plist::{self, Value};
+use crate::apple::screens::controls;
 use crate::apple_objects::runtime::Id;
-use crate::fw::controls;
 
 /// Regular sans-serif font paths searched on Android and Linux hosts.
 const REGULAR_SYSTEM_FONTS: &[&str] = &[
@@ -169,7 +169,7 @@ fn simple(name: &str) -> String {
 fn app_fonts() -> &'static [(Vec<String>, &'static Face<'static>)] {
     static FONTS: OnceLock<Vec<(Vec<String>, &'static Face<'static>)>> = OnceLock::new();
     FONTS.get_or_init(|| {
-        let Some(app_folder) = crate::loader::try_app_dir() else {
+        let Some(app_folder) = crate::loader::try_app_folder() else {
             return Vec::new();
         };
         let Some(Value::Dict(info)) = std::fs::read(format!("{app_folder}/Info.plist"))

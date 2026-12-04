@@ -1,6 +1,6 @@
 //! `NSException` stand-in, throwing, uncaught-handler dispatch, and 32-bit deferred raising.
 //!
-//! Used by `crate::fw::register`, `crate::apple_objects::runtime::dispatch`, `crate::loader::cxx`,
+//! Used by `crate::apple::register`, `crate::apple_objects::runtime::dispatch`, `crate::loader::cxx`,
 //! `super::predicate`, and the 32-bit guest bridge. `-raise` throws through `objc_exception_throw`
 //! so Objective-C `@catch` and C++ `catch (...)` blocks see it as on iOS.
 //!

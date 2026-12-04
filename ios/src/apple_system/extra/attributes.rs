@@ -1,7 +1,7 @@
 //! In-memory extended attributes, Apple string hash tables, and `dyld` image queries.
 //!
 //! Used by `super::register` and `super::extra_tests`. Uses `crate::apple_system::io`,
-//! `crate::loader::{symbols, try_loaded, varargs}`, and `crate::fw::paths`.
+//! `crate::loader::{symbols, try_loaded, varargs}`, and `crate::apple::services::paths`.
 //!
 //! Main parts, in order: extended attribute storage (`setxattr`/`getxattr`/`removexattr`),
 //! Libc string hash tables (`hash_create`/`hash_search`), `dyld` and `NXGetLocalArchInfo`
@@ -64,7 +64,7 @@ fn attribute_key(path: *const libc::c_char, name: *const libc::c_char) -> Option
         return None;
     }
     let mut status: libc::stat = unsafe { std::mem::zeroed() };
-    let host = unsafe { crate::fw::paths::host_path_c(path) };
+    let host = unsafe { crate::apple::services::paths::host_path_c(path) };
     if unsafe { libc::stat(host.as_ptr(), &mut status) } != 0 {
         return None;
     }
@@ -207,7 +207,7 @@ extern "C" fn dyld_get_image_name(index: u32) -> usize {
     if index != 0 || try_loaded().is_none() {
         return 0;
     }
-    *NAME.get_or_init(|| leak_cstr(&crate::fw::paths::apple_executable_path()))
+    *NAME.get_or_init(|| leak_cstr(&crate::apple::services::paths::apple_executable_path()))
 }
 
 extern "C" fn dyld_get_image_vmaddr_slide(index: u32) -> isize {

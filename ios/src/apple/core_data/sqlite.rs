@@ -1,6 +1,6 @@
 //! SQLite C library bindings exported to iPhone applications.
 //!
-//! Used by `crate::fw::register` during framework startup so guest calls to `sqlite3_*` resolve to
+//! Used by `crate::apple::register` during framework startup so guest calls to `sqlite3_*` resolve to
 //! the bundled `libsqlite3_sys` library. Uses `crate::apple_system::libc::variadic!` and
 //! `crate::loader::symbols::Registry`.
 //!

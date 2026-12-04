@@ -1,6 +1,6 @@
 //! Apple socket option translation (`setsockopt` and `getsockopt`).
 //!
-//! Used by `super::register`, `super::net_tests`, and `crate::guest32::net`. Uses
+//! Used by `super::register`, `super::net_tests`, and `crate::iphone_32bit::net`. Uses
 //! `super::addresses::set_errno`, `crate::apple_system::io::apple_errno` for `SO_ERROR`, and
 //! `crate::loader::symbols` for registration.
 //!

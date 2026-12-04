@@ -1,6 +1,6 @@
 //! CoreFoundation-style reference counting and cleanup for CoreVideo and CoreMedia objects.
 //!
-//! Used by `crate::fw::keychain` (via `retained` and `released`) and by `super::{pixel_buffer,
+//! Used by `crate::apple::core_data::keychain` (via `retained` and `released`) and by `super::{pixel_buffer,
 //! samples, texture_cache}` when allocating tracked objects. Uses `crate::apple_objects::runtime`
 //! and cleans up entries across sibling tables when a reference count reaches zero.
 //!

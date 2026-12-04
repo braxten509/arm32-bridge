@@ -311,10 +311,10 @@ pub fn dealloc_pending() {
         if total <= INITIAL_DEALLOC_LOG_LIMIT || total % DEALLOC_LOG_INTERVAL == 0 {
             crate::log!(
                 "dealloc {} {object:#x} (#{total}): named by {} notification registrations, {} KVO registrations, {} timers",
-                crate::fw::string::describe_class_of(object),
-                crate::fw::foundation::notification_registrations_naming(object),
+                crate::apple::core_data::string::describe_class_of(object),
+                crate::apple::core_data::foundation::notification_registrations_naming(object),
                 super::object::kvo_registrations_naming(object),
-                crate::fw::runloop::timers_holding(object),
+                crate::apple::core_data::run_loop::timers_holding(object),
             );
         }
         if let Some((dealloc, _)) = &hook {
@@ -499,7 +499,7 @@ fn count_trace(object: Id, action: &str, count: usize) {
     }) else {
         return;
     };
-    let class_name = crate::fw::string::describe_class_of(object);
+    let class_name = crate::apple::core_data::string::describe_class_of(object);
     if !pattern.is_match(&class_name) {
         return;
     }

@@ -1,6 +1,6 @@
 //! `UIBezierPath` vector path object and `UIColor` drawing helpers (`-set`, `-setFill`, `-setStroke`).
 //!
-//! Used by `crate::fw::register` to expose `UIBezierPath` and `UIColor` drawing methods to iOS apps.
+//! Used by `crate::apple::register` to expose `UIBezierPath` and `UIColor` drawing methods to iOS apps.
 //! Uses sibling `drawing` (`CGPath` and current UIKit context) and `geometry`, `apple::shared::{object,
 //! properties}`, and `apple_objects::runtime`.
 //!

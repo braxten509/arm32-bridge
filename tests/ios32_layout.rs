@@ -4,24 +4,24 @@
 //! the stub area out of its way, and that Apple's system calls are decoded from registers the Apple way
 //! (number in r12, errors by the carry flag).
 //!
-//! They use `arm32_bridge::ios32` and `arm32_bridge::mem` and the image types from `guest32-image`. The tests
-//! come in order: the Android layout, the program layout, the system-call decoding, then how start-up functions
-//! and imports are bound.
+//! They use `arm32_bridge::iphone_32bit` and `arm32_bridge::engine::memory` and the image types from
+//! `guest32-image`. The tests come in order: the Android layout, the program layout, the system-call
+//! decoding, then how start-up functions and imports are bound.
 
-use arm32_bridge::ios32::{
+use arm32_bridge::engine::memory::{self, MemoryLayout};
+use arm32_bridge::iphone_32bit::{
     self, bind_target, decode_syscall, startup_words, syscall_return, with_carry, AppleCall, BindTarget, Provided,
 };
-use arm32_bridge::mem::{self, MemoryLayout};
 use guest32_image::{Bind32, BindSource, FixupKind, LibraryRef};
 
 #[test]
 fn android_layout_is_unchanged() {
     let android = MemoryLayout::android();
-    assert_eq!(android.regions, mem::MAPPED_REGIONS.to_vec());
+    assert_eq!(android.regions, memory::MAPPED_REGIONS.to_vec());
     assert_eq!((android.stub_base, android.stub_size), (0x0001_0000, 0x0010_0000));
     android.validate().unwrap();
     assert!(android.in_stub_area(0x0001_0008) && !android.in_stub_area(0x0011_0000));
-    assert!(android.executable(mem::LIB_BASE) && !android.executable(mem::MISC_BASE));
+    assert!(android.executable(memory::LIB_BASE) && !android.executable(memory::MISC_BASE));
     assert!(android.has_kernel_helpers());
 }
 
@@ -29,10 +29,10 @@ fn android_layout_is_unchanged() {
 fn program_layout_moves_stubs_out_of_low_program() {
     // A fixed-address program from 0x4000: code, then data.
     let program = [(0x4000, 0x0020_0000, true), (0x0020_0000, 0x002A_9000, false)];
-    let layout = MemoryLayout::with_program(&program, ios32::STUB_BASE, mem::STUB_SIZE).unwrap();
-    assert!(layout.in_stub_area(ios32::STUB_BASE + 8));
+    let layout = MemoryLayout::with_program(&program, iphone_32bit::STUB_BASE, memory::STUB_SIZE).unwrap();
+    assert!(layout.in_stub_area(iphone_32bit::STUB_BASE + 8));
     assert!(
-        !layout.in_stub_area(mem::STUB_BASE),
+        !layout.in_stub_area(memory::STUB_BASE),
         "the Android stub area is the program's now"
     );
     assert!(layout.executable(0x0010_2BD0) && !layout.executable(0x0020_0000));
@@ -47,12 +47,12 @@ fn program_layout_moves_stubs_out_of_low_program() {
 
     // A program reaching into the heap, or a stub area inside the program, is refused.
     assert!(MemoryLayout::with_program(
-        &[(0x4000, mem::HEAP_BASE + 0x1000, true)],
-        ios32::STUB_BASE,
-        mem::STUB_SIZE
+        &[(0x4000, memory::HEAP_BASE + 0x1000, true)],
+        iphone_32bit::STUB_BASE,
+        memory::STUB_SIZE
     )
     .is_err());
-    assert!(MemoryLayout::with_program(&program, 0x8000, mem::STUB_SIZE).is_err());
+    assert!(MemoryLayout::with_program(&program, 0x8000, memory::STUB_SIZE).is_err());
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn apple_system_calls_use_call_register_and_carry_flag() {
 
 #[test]
 fn start_up_functions_run_below_the_start_block() {
-    let (block, top) = ios32::start_block(0xBFF0_0000, 6);
+    let (block, top) = iphone_32bit::start_block(0xBFF0_0000, 6);
     assert!(block + 6 * 4 <= 0xBFF0_0000);
     // call_guest starts a thread's first frame just under its stack top and
     // grows down: nothing a start-up function pushes reaches argc/argv/envp.
@@ -234,6 +234,9 @@ fn data_imports_get_their_own_memory_and_functions_get_stand_ins() {
         }),
         BindTarget::StandIn
     );
-    assert_eq!(ios32::c_name("__ZdlPv"), "_ZdlPv");
-    assert_eq!(ios32::c_name("_OBJC_CLASS_$_NSObject"), "OBJC_CLASS_$_NSObject");
+    assert_eq!(iphone_32bit::plain_symbol_name("__ZdlPv"), "_ZdlPv");
+    assert_eq!(
+        iphone_32bit::plain_symbol_name("_OBJC_CLASS_$_NSObject"),
+        "OBJC_CLASS_$_NSObject"
+    );
 }

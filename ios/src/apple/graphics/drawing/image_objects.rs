@@ -1,7 +1,7 @@
 //! Core Graphics Objective-C object wrappers and `CGImage` C functions.
 //!
 //! Used by `super` (`apple::graphics::drawing`), `compose`, `shapes`, `text`, `render`,
-//! and `crate::fw::uikit` to create, inspect, mask, retain, and release `CGImage` objects
+//! and `crate::apple::screens::views` to create, inspect, mask, retain, and release `CGImage` objects
 //! and to wrap Rust state inside Objective-C `CG*` instances.
 //!
 //! Uses `super::color_space`, `super::pixel_format`, `super::shapes`, `crate::apple::shared`,

@@ -1,6 +1,6 @@
 //! Cubic Bezier easing curves (`Curve`) and the `CAMediaTimingFunction` Objective-C class.
 //!
-//! Used by `super::{program, query, running, register}`, `crate::fw::uikit`, and unit tests. Uses
+//! Used by `super::{program, query, running, register}`, `crate::apple::screens::views`, and unit tests. Uses
 //! `crate::apple::core_data::string`, `crate::apple::shared::object`, and
 //! `crate::apple_objects::runtime`.
 //!

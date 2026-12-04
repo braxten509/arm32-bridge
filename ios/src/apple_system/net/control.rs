@@ -1,6 +1,6 @@
 //! Apple descriptor control and readiness waiting (`ioctl`, `pipe`, `select`, `poll`).
 //!
-//! Used by `super::register` and `crate::guest32::net`. Uses `super::addresses::set_errno`,
+//! Used by `super::register` and `crate::iphone_32bit::net`. Uses `super::addresses::set_errno`,
 //! `crate::apple_system::libc::variadic!` for the variadic `ioctl` trampoline,
 //! `crate::apple_system::threads::blocking` for cancellable waits, and `crate::loader::symbols`.
 //!

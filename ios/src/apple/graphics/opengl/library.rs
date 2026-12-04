@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{constants, es1, extensions, framebuffers, merged_textures, mod, shaders,
 //! textures}`, `crate::apple::graphics::eagl`, `crate::apple::media::core_video::texture_cache`,
-//! `crate::loader::load`, and `crate::guest32::fw::gl`. Uses `libc` and `crate::loader::report`.
+//! `crate::loader::load`, and `crate::iphone_32bit::apple::opengl`. Uses `libc` and `crate::loader::report`.
 //!
 //! Main parts, in order: library and ES 1.1 symbol lists, `Enum` type alias, `system!` macro and
 //! host GL/EGL bindings, public library and core-function lookup entry points, sibling symbol

@@ -1,7 +1,7 @@
 //! Apple's low-level C system layer (`libSystem`) for 64-bit and 32-bit iPhone games.
 //!
 //! Used by `crate::loader::run` during startup registration, `crate::apple_objects`,
-//! `crate::fw`, and `crate::guest32`. Uses `crate::loader::symbols::Registry` and host `libc`.
+//! `crate::fw`, and `crate::iphone_32bit`. Uses `crate::loader::symbols::Registry` and host `libc`.
 //!
 //! Main parts, in order: public submodules for each system area, `register` to bind all
 //! exported symbols, `host_errno` for host error access, and raw `host` C declarations.

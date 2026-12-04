@@ -1,12 +1,12 @@
 //! `NSArray`, `NSDictionary`, `NSCache`, `NSEnumerator`, `NSValue`, `NSNumber`, and `NSIndexSet`.
 //!
-//! Used by `crate::fw::register` and across every Apple framework module to store lists, key-value
+//! Used by `crate::apple::register` and across every Apple framework module to store lists, key-value
 //! tables, boxed numbers/structs, and index ranges. Inserted objects are kept via `counted::keep`
 //! and 32-bit game objects are released when removed.
 //!
 //! Uses `crate::apple::core_data::{exception, plist, string}`, `crate::apple::services::system`,
 //! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
-//! `crate::apple_system::{libc, mach}`, `crate::fw::geometry`, and `crate::loader::symbols`.
+//! `crate::apple_system::{libc, mach}`, `crate::apple::graphics::geometry`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: submodule declarations and re-exports, shared constants and class table,
 //! `register` and `raise_named`, shared retention/storage/exception helpers, sorting helpers, and

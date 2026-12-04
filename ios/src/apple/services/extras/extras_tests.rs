@@ -7,8 +7,9 @@
 //! `relative_links_resolve_against_their_base`.
 
 use super::sets::{items, set_from};
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime;
-use crate::fw::{collections, string};
 use crate::loader::run;
 
 /// Verifies `setByAdding...` returns a new set without altering the original.

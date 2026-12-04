@@ -1,6 +1,6 @@
 //! `NSAttributedString` and `NSMutableAttributedString` stand-ins with whole-string attributes.
 //!
-//! Used by `crate::fw::register` to register the attributed-string classes and attribute-name
+//! Used by `crate::apple::register` to register the attributed-string classes and attribute-name
 //! symbols, and by text-drawing and label code to read plain text and font/color attributes.
 //!
 //! Uses `super::{collections, string}`, `crate::apple::shared::{object, properties}`,

@@ -1,7 +1,7 @@
 //! `NSBundle`, `CFBundle` lookups, localized `.strings` tables, and app data folders.
 //!
 //! Used by `super::{defaults, register, foundation_tests}`, `crate::apple::core_data::keychain`,
-//! `crate::apple_system::extra`, `crate::loader::android`, and `crate::fw::uikit`. Uses
+//! `crate::apple_system::extra`, `crate::loader::android`, and `crate::apple::screens::views`. Uses
 //! `crate::apple::core_data::{collections, plist, string}`, `crate::apple::shared::object`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::io`, and `crate::loader`.
 //!

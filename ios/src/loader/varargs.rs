@@ -1,16 +1,13 @@
 //! Apple 64-bit variadic argument reader and printf/NSString formatter.
 //!
-//! Used by `crate::apple_system::{libc, extra}` and `crate::fw::string` because Apple ARM64 puts
+//! Used by `crate::apple_system::{libc, extra}` and `crate::apple::core_data::string` because Apple ARM64 puts
 //! every variadic argument in its own 8-byte stack slot (unlike Linux/Android AAPCS64).
-//! Uses `crate::apple_system::extra` (guest `LC_CTYPE`), `crate::fw::string`, and host `snprintf`.
+//! Uses `crate::apple_system::extra` (guest `LC_CTYPE`), `crate::apple::core_data::string`, and host `snprintf`.
 //!
 //! Main parts, in order: `Args` stack reader, `format`, `null_terminated_bytes`, `write_bounded`,
 //! `wide_to_utf8`, and internal `host_format` / `format_in_locale` helpers.
 
 use std::ffi::CString;
-
-// Temporary alias kept while `apple_system` and `fw` migrate to `null_terminated_bytes`.
-pub use null_terminated_bytes as c_bytes;
 
 pub struct Args {
     slots: *const u64,
@@ -256,7 +253,7 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
             }
             b'@' if objects => {
                 let object = args.next() as usize;
-                let text = CString::new(crate::fw::string::describe(object).replace('\0', "")).unwrap();
+                let text = CString::new(crate::apple::core_data::string::describe(object).replace('\0', "")).unwrap();
                 spec.push(b's');
                 let pointer = text.as_ptr() as usize;
                 out.extend(host_format(&spec, |buffer, limit, format_spec| unsafe {

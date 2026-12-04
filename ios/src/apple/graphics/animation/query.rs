@@ -1,6 +1,6 @@
 //! Read-only presentation queries over running animations, contents animations, and `CATransition`s.
 //!
-//! Used by `graphics::pictures`, `graphics::layers`, `crate::fw::uikit`, and `super::layer_bridge`.
+//! Used by `graphics::pictures`, `graphics::layers`, `crate::apple::screens::views`, and `super::layer_bridge`.
 //! Uses `super::{curves, objects, program, running, timing, values, DEFAULT_DURATION}`,
 //! `super::super::layers`, `crate::apple::core_data::{collections, run_loop, string}`, and
 //! `crate::apple_objects::runtime::Id`.

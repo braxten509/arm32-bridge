@@ -4,17 +4,17 @@
 //! daylight-saving queries, and abbreviation lookups.
 //!
 //! Uses `crate::apple::shared::{object, properties}`, `crate::apple_objects::runtime`,
-//! and `crate::fw::string`.
+//! and `crate::apple::core_data::string`.
 //!
 //! Main parts, in order: time-conversion constants, `register`, host time-zone lookup
 //! helpers, and Objective-C `NSTimeZone` methods.
 
 use std::sync::OnceLock;
 
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::string;
 
 const SECONDS_PER_HOUR: i64 = 3600;
 const SECONDS_PER_MINUTE: i64 = 60;

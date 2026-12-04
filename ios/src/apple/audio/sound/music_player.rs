@@ -16,13 +16,15 @@ use std::time::Duration;
 use super::graph_render::{pan_gains, Stream};
 use super::music_decode::{decode_packet, open, seek_opened, Opened, Source};
 use super::start;
+use crate::apple::core_data::data;
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::{data, runloop, string};
 
 /// Seconds of decoded stereo audio buffered ahead per player.
 const READY_SECONDS: f64 = 0.75;
@@ -373,7 +375,7 @@ fn add_player(player: Id, source: Source, error: *mut Id) -> Id {
 
 /// Posts `audioPlayerDidFinishPlaying:successfully:` to the player's delegate on the main thread.
 fn finished(player: Id) {
-    runloop::post(runloop::Work::Native(Box::new(move || {
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
         let delegate = property_get(player, "delegate").unwrap_or(0) as Id;
         if delegate != 0 && runtime::responds(delegate, "audioPlayerDidFinishPlaying:successfully:") {
             runtime::send(delegate, "audioPlayerDidFinishPlaying:successfully:", &[player, 1]);

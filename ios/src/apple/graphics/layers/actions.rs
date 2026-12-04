@@ -3,7 +3,7 @@
 //! Used by `super::register`, `super::geometry`, and `super::appearance` before and after animated
 //! properties change. Uses `super::state`, `super::super::animation`, `crate::apple::core_data::{
 //! collections, string}`, `crate::apple::services::small_classes`, `crate::apple::shared::{object,
-//! properties}`, `crate::apple_objects::runtime`, and `crate::fw::uikit::will_change`.
+//! properties}`, `crate::apple_objects::runtime`, and `crate::apple::screens::views::will_change`.
 //!
 //! Main parts, in order: implicit-key list and style-chain constant, `Action` enum, `register`,
 //! `begin_change` and `end_change` hooks, action lookup helpers, and Objective-C action methods.
@@ -11,11 +11,11 @@
 use super::super::animation::{self, Value};
 use super::state::{is_kind, read, view_of};
 use crate::apple::core_data::{collections, string};
+use crate::apple::screens::views::will_change;
 use crate::apple::services::small_classes;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_get};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::fw::uikit::will_change;
 
 /// Keys that automatically generate an implicit animation on committed standalone layers.
 const IMPLICIT_KEYS: &[&str] = &["opacity", "position", "bounds", "transform", "backgroundColor"];

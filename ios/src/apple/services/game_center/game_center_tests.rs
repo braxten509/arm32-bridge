@@ -1,16 +1,16 @@
 //! Unit tests for `game_center`: authenticateHandler retention and exported symbol constants.
 //!
 //! Used by `cargo test` via `super::game_center_tests`. Uses `super`,
-//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `crate::fw::string`,
+//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `crate::apple::core_data::string`,
 //! and `crate::loader::{run, symbols}`.
 //!
 //! Main parts, in order: symbol lookup helper, `the_authenticate_handler_is_kept_and_asked_again_on_return`,
 //! and `error_domain_and_account_keys_are_exported_strings`.
 
 use super::{ask_authenticate_handler_again, offline_error, COMMUNICATIONS_FAILURE};
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::mach::BlockHeader;
-use crate::fw::string;
 use crate::loader::{run, symbols};
 
 /// Reads an exported data symbol's object pointer.

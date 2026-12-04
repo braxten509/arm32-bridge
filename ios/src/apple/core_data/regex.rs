@@ -1,6 +1,6 @@
 //! `NSRegularExpression` and `NSTextCheckingResult` built on top of the Rust `regex` crate.
 //!
-//! Used by `crate::fw::register` so iOS code can compile regular expressions, query matches, and
+//! Used by `crate::apple::register` so iOS code can compile regular expressions, query matches, and
 //! expand replacement templates with UTF-16 `NSRange` coordinates.
 //!
 //! Uses `super::{collections, string}`, `crate::apple::services::extras`,

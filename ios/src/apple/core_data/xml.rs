@@ -1,6 +1,6 @@
 //! `NSXMLParser`: event-driven XML parser delivering elements, attributes, and text to a delegate.
 //!
-//! Used by `crate::fw::register` to expose `NSXMLParser` to iPhone apps (such as cocos2d tile-map
+//! Used by `crate::apple::register` to expose `NSXMLParser` to iPhone apps (such as cocos2d tile-map
 //! loaders) and by callers needing parsed XML `Event` streams. Uses sibling `collections`, `data`,
 //! and `string`, plus `apple::services::extras`, `apple::shared::{counted, object, properties}`,
 //! `apple_objects::runtime`, and `loader::symbols`.

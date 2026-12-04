@@ -2,7 +2,7 @@
 //!
 //! Used by `super::register` and `crate::apple::services::app` (via `ask_authenticate_handler_again`).
 //! Uses `super` error/callback helpers, `crate::apple::shared::{counted, object, properties, stubs}`,
-//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::fw::graphics`.
+//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::apple::graphics::drawing`.
 //!
 //! Main parts, in order: placeholder-medal constants, `AUTHENTICATE_HANDLER` static, public
 //! `ask_authenticate_handler_again`, `register`, local player authentication methods,
@@ -15,13 +15,13 @@ use super::{
     class_report_error_only, class_two_nothings_then_error, error_only, ignore_u64, nothing_then_error, offline_error,
     release_block,
 };
+use crate::apple::graphics::drawing::{make_image, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach;
-use crate::fw::graphics::{make_image, Bitmap, Space, PREMULTIPLIED_LAST};
 
 const PLACEHOLDER_MEDAL_SIDE: usize = 64;
 const PLACEHOLDER_MEDAL_COLOR: [u8; 4] = [0x9a, 0x9a, 0x9a, 0xff];

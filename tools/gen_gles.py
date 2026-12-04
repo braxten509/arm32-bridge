@@ -193,7 +193,7 @@ with open(OUTPUT, "w") as out:
         "use super::gles::{\n    array_pointer, guest_pointer, host_function, index_pointer, indirect_pointer, "
         "pack_pointer, sync_host,\n    unpack_pointer,\n};\n"
     )
-    out.write("use crate::handler;\nuse crate::runtime::{ArgSource, Handler, Ret};\n\n")
+    out.write("use crate::engine::runtime::{ArgSource, Handler, Ret};\nuse crate::handler;\n\n")
     out.write("pub fn handler(name: &str) -> Option<Handler> {\n    match name {\n")
     out.write("\n".join(lines))
     out.write("\n        _ => None,\n    }\n}\n")

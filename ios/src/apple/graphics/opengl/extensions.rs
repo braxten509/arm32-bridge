@@ -1,7 +1,7 @@
 //! iPhone OpenGL ES extension tables, capability filtering, and `glGetString`/`glGetIntegerv`.
 //!
 //! Used by `super::{framebuffers, merged_textures, mod, opengl_tests, textures}`,
-//! `crate::apple::graphics::eagl`, and `crate::guest32::fw::gl`. Uses `super::{constants,
+//! `crate::apple::graphics::eagl`, and `crate::iphone_32bit::apple::opengl`. Uses `super::{constants,
 //! library}`, `crate::apple::graphics::eagl`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: extension-mapping and advertised-extension tables, public queries

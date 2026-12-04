@@ -1,6 +1,6 @@
 //! Core Animation key-value coding (`valueForKey:` / `setValue:forKey:`) and `NSValue` struct helpers.
 //!
-//! Used by `super::register`, `super::subclasses`, `graphics::animation`, and `crate::fw::controls`.
+//! Used by `super::register`, `super::subclasses`, `graphics::animation`, and `crate::apple::screens::controls`.
 //! Uses `super::super::geometry`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::{object, properties}`, and `crate::apple_objects::runtime`.
 //!

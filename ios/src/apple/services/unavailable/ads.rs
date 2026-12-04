@@ -14,13 +14,13 @@ use std::sync::OnceLock;
 
 use super::super::extras;
 use super::{delegate, get_id};
+use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::screens::controls::{later, tell};
+use crate::apple::screens::views::{screen_points, view_state_mut};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::fw::controls::{later, tell};
-use crate::fw::geometry::{Rect, Size};
-use crate::fw::uikit::{screen_points, view_state_mut};
 
 /// `ADErrorInventoryUnavailable`: reported by iAd when no ad is available.
 const AD_INVENTORY_UNAVAILABLE: isize = 3;

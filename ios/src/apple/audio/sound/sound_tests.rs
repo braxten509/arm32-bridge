@@ -22,8 +22,9 @@ use super::music_player::Player;
 use super::system_sounds::{play_system_source, retire, SOUNDING};
 use super::unit_controls::{unit_set_parameter, unit_set_property};
 use super::wav_header;
+use crate::apple::core_data::data;
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::{data, string};
 use crate::loader::run;
 
 /// Maximum frames requested from the test `tone` callback in a single render call.

@@ -1,6 +1,6 @@
 //! `NSNumberFormatter` with locale-aware decimal/grouping separators, currencies, and parsing.
 //!
-//! Used by `crate::fw::register` to register `NSFormatter` and `NSNumberFormatter`, and by sibling
+//! Used by `crate::apple::register` to register `NSFormatter` and `NSNumberFormatter`, and by sibling
 //! `core_data::scanner` (via `locale_info`). Uses sibling `collections`, `dates`, and `string`,
 //! plus `apple::shared::object`, `apple_objects::runtime`, and `loader::symbols`.
 //!

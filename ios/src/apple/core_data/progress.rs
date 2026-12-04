@@ -2,7 +2,7 @@
 //!
 //! Used by `crate::fw::{register, pictures, storyboard}` to render progress bars and decode
 //! storyboard progress attributes. Uses `crate::apple::shared::{object, properties}`,
-//! `super::run_loop`, `crate::fw::pictures`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
+//! `super::run_loop`, `crate::apple::graphics::pictures`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: default colour and animation constants, public registration and query
 //! functions, shared property accessors, and private Objective-C method handlers.
@@ -76,7 +76,7 @@ pub fn shown_progress_at(bar: Id, now: f64) -> f64 {
     }
 }
 
-/// Returns the fill fraction `crate::fw::pictures` should draw now.
+/// Returns the fill fraction `crate::apple::graphics::pictures` should draw now.
 pub fn shown_progress(bar: Id) -> f64 {
     shown_progress_at(bar, run_loop::media_time())
 }
@@ -130,7 +130,7 @@ pub(crate) fn slide_to(bar: Id, value: f32, now: f64) {
 
 /// Schedules periodic redraws until an animated fill change finishes.
 fn redraw_until(bar: Id, end: f64) {
-    crate::fw::pictures::draw_soon();
+    crate::apple::graphics::pictures::draw_soon();
     let now = run_loop::media_time();
     if now < end {
         run_loop::post_after(REDRAW_STEP_SECONDS, Box::new(move || redraw_until(bar, end)));

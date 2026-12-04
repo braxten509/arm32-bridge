@@ -1,8 +1,8 @@
 //! Apple file, memory-map, error-number, and system-information calls.
 //!
 //! Used by `super::register`, `super::libc`, `super::extra`, `super::net`, `crate::loader::cxx`,
-//! `crate::fw`, and `crate::guest32`. Uses `arm32_bridge::ios32` for errno tables, `super::near`
-//! and `super::threads`, `crate::loader::{output, symbols, varargs}`, and `crate::fw::paths`.
+//! `crate::fw`, and `crate::iphone_32bit`. Uses `arm32_bridge::ios32` for errno tables, `super::near`
+//! and `super::threads`, `crate::loader::{output, symbols, varargs}`, and `crate::apple::services::paths`.
 //!
 //! Main parts, in order: `STDOUT_CELL`/`CellAddr`, Darwin errno translation, `open`/`fcntl`,
 //! `stat` and directory readers, path and `mmap` wrappers, `sysctl`/`sysconf` queries,
@@ -30,7 +30,7 @@ impl CellAddr {
 // ----- errno -----
 
 pub(crate) fn apple_errno(linux: i32) -> i32 {
-    arm32_bridge::ios32::darwin_errno(linux)
+    arm32_bridge::iphone_32bit::darwin_errno(linux)
 }
 
 thread_local! {
@@ -62,7 +62,7 @@ pub(crate) fn set_apple_errno(apple: i32) {
 
 /// The Linux number for an Apple errno (for the system's messages).
 pub(crate) fn linux_errno(apple: i32) -> Option<i32> {
-    arm32_bridge::ios32::linux_errno_from_darwin(apple)
+    arm32_bridge::iphone_32bit::linux_errno_from_darwin(apple)
 }
 
 // ----- open / fcntl -----
@@ -110,7 +110,7 @@ super::libc::variadic!(ios_fcntl, 2, ios_fcntl_impl);
 #[no_mangle]
 unsafe extern "C" fn ios_open_impl(path: *const libc::c_char, flags: i32, va: *const u64) -> i32 {
     let mode = if flags & APPLE_OPEN_CREATE != 0 { *va as u32 } else { 0 };
-    let path = crate::fw::paths::host_path_c(path);
+    let path = crate::apple::services::paths::host_path_c(path);
     super::threads::blocking(|| libc::open(path.as_ptr(), open_flags(flags), mode))
 }
 
@@ -166,7 +166,7 @@ unsafe fn apple_stat(host: &libc::stat, out: *mut u8) {
 
 extern "C" fn ios_stat(path: *const libc::c_char, out: *mut u8) -> i32 {
     unsafe {
-        let path = crate::fw::paths::host_path_c(path);
+        let path = crate::apple::services::paths::host_path_c(path);
         let mut host: libc::stat = std::mem::zeroed();
         let result = libc::stat(path.as_ptr(), &mut host);
         if result == 0 {
@@ -178,7 +178,7 @@ extern "C" fn ios_stat(path: *const libc::c_char, out: *mut u8) -> i32 {
 
 extern "C" fn ios_lstat(path: *const libc::c_char, out: *mut u8) -> i32 {
     unsafe {
-        let path = crate::fw::paths::host_path_c(path);
+        let path = crate::apple::services::paths::host_path_c(path);
         let mut host: libc::stat = std::mem::zeroed();
         let result = libc::lstat(path.as_ptr(), &mut host);
         if result == 0 {
@@ -206,7 +206,7 @@ thread_local! {
 }
 
 extern "C" fn ios_opendir(path: *const libc::c_char) -> *mut libc::DIR {
-    let path = unsafe { crate::fw::paths::host_path_c(path) };
+    let path = unsafe { crate::apple::services::paths::host_path_c(path) };
     unsafe { libc::opendir(path.as_ptr()) }
 }
 
@@ -237,7 +237,7 @@ macro_rules! path_call {
     ($name:ident, $host:ident $(, $arg:ident : $ty:ty)*) => {
         extern "C" fn $name(path: *const libc::c_char $(, $arg: $ty)*) -> i32 {
             unsafe {
-                let path = crate::fw::paths::host_path_c(path);
+                let path = crate::apple::services::paths::host_path_c(path);
                 libc::$host(path.as_ptr() $(, $arg)*)
             }
         }
@@ -253,22 +253,22 @@ path_call!(ios_mkdir, mkdir, mode: libc::mode_t);
 
 extern "C" fn ios_rename(from: *const libc::c_char, to: *const libc::c_char) -> i32 {
     unsafe {
-        let from = crate::fw::paths::host_path_c(from);
-        let to = crate::fw::paths::host_path_c(to);
+        let from = crate::apple::services::paths::host_path_c(from);
+        let to = crate::apple::services::paths::host_path_c(to);
         libc::rename(from.as_ptr(), to.as_ptr())
     }
 }
 
 pub(crate) extern "C" fn ios_fopen(path: *const libc::c_char, mode: *const libc::c_char) -> *mut libc::FILE {
     unsafe {
-        let path = crate::fw::paths::host_path_c(path);
+        let path = crate::apple::services::paths::host_path_c(path);
         libc::fopen(path.as_ptr(), mode)
     }
 }
 
 extern "C" fn ios_utimes(path: *const libc::c_char, times: *const libc::timeval) -> i32 {
     unsafe {
-        let path = crate::fw::paths::host_path_c(path);
+        let path = crate::apple::services::paths::host_path_c(path);
         libc::utimes(path.as_ptr(), times)
     }
 }
@@ -478,7 +478,7 @@ extern "C" fn ios_getprogname() -> usize {
 }
 
 extern "C" fn ios_ns_get_executable_path(buffer: *mut libc::c_char, size: *mut u32) -> i32 {
-    let path = crate::fw::paths::apple_executable_path();
+    let path = crate::apple::services::paths::apple_executable_path();
     let bytes = path.as_bytes();
     unsafe {
         if (*size as usize) < bytes.len() + 1 {

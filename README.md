@@ -97,7 +97,7 @@ when it reaches them.
 ## For developers
 
 The bridge loads the game's 32-bit ARM libraries into a 64-bit process, translates their code to ARM64 as it runs
-(`src/dynarec/`, see [docs/translator.md](docs/translator.md)) with [Unicorn](https://www.unicorn-engine.org/)
+(`src/translator/`, see [docs/translator.md](docs/translator.md)) with [Unicorn](https://www.unicorn-engine.org/)
 as a fallback, and answers the game's calls to the phone (libc, OpenGL ES, OpenSL ES, JNI and more) with 64-bit
 code. `converter/` (apk-convert) rewrites an APK or bundle to load the bridge.
 

@@ -1,6 +1,6 @@
 //! Threads, timers, `CADisplayLink`, delayed performs, media/animation clocks, and run loops.
 //!
-//! Used by `crate::fw::register`, `crate::apple_system::mach`, `crate::loader::{android,
+//! Used by `crate::apple::register`, `crate::apple_system::mach`, `crate::loader::{android,
 //! java_text, report}`, `super::{changes, foundation, operations, progress}`, and UIKit modules.
 //!
 //! Uses `crate::apple::core_data::{changes, collections, string}`, `crate::apple::services::extras`,
@@ -76,7 +76,7 @@ pub(super) fn mode_name(mode: Id) -> String {
 
 /// Runs a blocking wait without holding the 32-bit guest lock in GIL mode (`ARM32_PARALLEL=0`).
 pub(super) fn waiting<R>(wait: impl FnOnce() -> R) -> R {
-    use arm32_bridge::runtime::{gil_held, parallel, without_gil};
+    use arm32_bridge::engine::runtime::{gil_held, parallel, without_gil};
     if !parallel() && gil_held() {
         without_gil(wait)
     } else {

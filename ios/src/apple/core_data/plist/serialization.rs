@@ -1,6 +1,6 @@
 //! `NSPropertyListSerialization` Objective-C class methods and format validation.
 //!
-//! Used by `super::register` (re-exported to `crate::fw::register`) so iPhone apps can serialize
+//! Used by `super::register` (re-exported to `crate::apple::register`) so iPhone apps can serialize
 //! and deserialize XML and binary property lists via both modern and legacy Foundation selectors.
 //! Uses `super`, sibling `collections`, `data`, and `string`, `apple::services::extras`,
 //! `apple::shared::{counted, object}`, `apple_objects::runtime`, and `loader::symbols`.

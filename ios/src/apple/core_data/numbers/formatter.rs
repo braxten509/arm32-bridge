@@ -1,6 +1,6 @@
 //! `NSNumberFormatter` Objective-C class state, property accessors, and method registration.
 //!
-//! Used by `super::register` (re-exported to `crate::fw::register`) and unit tests. Uses
+//! Used by `super::register` (re-exported to `crate::apple::register`) and unit tests. Uses
 //! `super::{formatting, locale, parsing}`, sibling `collections`, `dates`, and `string`,
 //! `apple::shared::object`, `apple_objects::runtime`, and `loader::symbols`.
 //!

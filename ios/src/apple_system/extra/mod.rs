@@ -1,7 +1,7 @@
 //! Extended Apple C library helpers: math, stdio, strings, environment, locales, and dyld.
 //!
-//! Used by `super::register`, `super::libc`, `crate::loader::varargs`, and `crate::guest32`.
-//! Uses `super::{host_errno, io, libc}`, `crate::loader::{symbols, varargs}`, and `crate::fw::foundation`.
+//! Used by `super::register`, `super::libc`, `crate::loader::varargs`, and `crate::iphone_32bit`.
+//! Uses `super::{host_errno, io, libc}`, `crate::loader::{symbols, varargs}`, and `crate::apple::core_data::foundation`.
 //!
 //! Main parts, in order: submodules (`attributes`, `locale`, and tests), double-precision math
 //! and stdio wrappers, string and environment helpers, `uname`/`atexit`, and `register`.
@@ -236,7 +236,7 @@ unsafe extern "C" fn bcopy(source: *const u8, destination: *mut u8, length: usiz
 fn with_environment<T>(work: impl FnOnce(&mut HashMap<Vec<u8>, usize>) -> T) -> T {
     let mut table = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let table = table.get_or_insert_with(|| {
-        let home = crate::fw::foundation::home();
+        let home = crate::apple::core_data::foundation::home();
         [
             ("HOME", home.clone()),
             ("CFFIXED_USER_HOME", home.clone()),

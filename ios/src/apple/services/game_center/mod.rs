@@ -1,6 +1,6 @@
 //! Game Center (GameKit) stand-ins answering as an offline iPhone.
 //!
-//! Used by `crate::fw::register` and `super::app` (re-invoking `authenticateHandler` when
+//! Used by `crate::apple::register` and `super::app` (re-invoking `authenticateHandler` when
 //! returning to the foreground). The local player is never signed in and requests fail with
 //! `GKErrorDomain` errors so games continue cleanly offline.
 //!
@@ -21,11 +21,11 @@ mod game_center_tests;
 use std::sync::{Mutex, OnceLock};
 
 use super::extras;
+use crate::apple::core_data::run_loop::{post, Work};
+use crate::apple::core_data::string;
 use crate::apple::media::media;
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::apple_system::mach;
-use crate::fw::runloop::{post, Work};
-use crate::fw::string;
 use crate::loader::symbols::{self, leak, Registry};
 
 pub use player::ask_authenticate_handler_again;

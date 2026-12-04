@@ -268,7 +268,7 @@ fn report_missing(work: &Path, libraries: &[(String, Vec<u8>)]) -> Result<(), Fa
         std::fs::write(folder.join(file), bytes)?;
     }
     let paths: Vec<PathBuf> = libraries.iter().map(|(file, _)| folder.join(file)).collect();
-    let result = arm32_bridge::imports::missing_imports(&paths);
+    let result = arm32_bridge::android::system_calls::missing_imports(&paths);
     let _ = std::fs::remove_dir_all(&folder);
     for name in result? {
         println!("missing {name}");

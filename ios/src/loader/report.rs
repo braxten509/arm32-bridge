@@ -118,7 +118,7 @@ pub fn stop_when_line_appears() {
 pub fn line(text: &str) {
     write_line(text);
     // Notify after releasing the output lock so test taps waiting on this line can run now.
-    crate::fw::touch::line_logged(text);
+    crate::apple::screens::touch::line_logged(text);
 }
 
 /// Records whether `didFinishLaunching` ran inside game code and at which location.
@@ -223,13 +223,13 @@ pub fn finish(code: i32) -> ! {
     if RUN_LOOP.load(std::sync::atomic::Ordering::Relaxed) {
         summary += &format!(
             "MILESTONE: start-up finished and the run loop ran ({} timer calls)\n",
-            crate::fw::runloop::timers_fired()
+            crate::apple::core_data::run_loop::timers_fired()
         );
     }
     if crate::iphone_32bit::main_image().is_some() {
         summary += &format!("translator fallbacks: {}\n", arm32_bridge::translator::fallback_count());
     }
-    let frames = crate::fw::eagl::frames_shown();
+    let frames = crate::apple::graphics::eagl::frames_shown();
     if frames > 0 {
         summary += &format!("MILESTONE: the game showed {frames} frames\n");
     }

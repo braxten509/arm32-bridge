@@ -4,7 +4,7 @@
 //! so `shapes` tests can share the `png_of` and `header` PNG fixture helpers.
 //!
 //! Uses `super` types and functions, `crate::apple::graphics::geometry`,
-//! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, `crate::fw::uikit`,
+//! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, `crate::apple::screens::views`,
 //! and `crate::loader::run::setup`.
 //!
 //! Main parts, in order: shared PNG and canvas fixture helpers, pixel-format and layout tests,
@@ -12,9 +12,9 @@
 
 use super::*;
 use crate::apple::graphics::geometry::{Point, Rect, Size, Transform};
+use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::uikit;
 use crate::loader::run;
 
 /// Builds a PNG byte stream from `(chunk_type, body)` pairs with signature and CRCs.
@@ -283,7 +283,7 @@ fn stretchable_images_draw_in_nine_parts_at_their_own_alpha() {
     let stretchy = runtime::send(corners, "stretchableImageWithLeftCapWidth:topCapHeight:", &[1, 1]);
     let context = test_begin_context(9.0, 10.0);
     context_set_alpha(context, 0.5);
-    uikit::send_rect(stretchy, "drawInRect:", Rect::new(0.0, 0.0, 9.0, 9.0));
+    views::send_rect(stretchy, "drawInRect:", Rect::new(0.0, 0.0, 9.0, 9.0));
     let selector = runtime::sel("drawInRect:blendMode:alpha:");
     let implementation = runtime::imp_for(corners, selector).expect("drawInRect:blendMode:alpha:");
     let draw: extern "C" fn(Id, Sel, Rect, i32, f64) = unsafe { std::mem::transmute(implementation) };

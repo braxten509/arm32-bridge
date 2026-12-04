@@ -1,7 +1,7 @@
 //! Translates Apple-side file paths and redirects Unreal Engine 3 startup files.
 //!
 //! Used by `crate::apple_system::{io, extra, mach}`, `crate::apple_objects::reflect`, and
-//! `crate::fw::gl`. Most paths pass through unchanged because games see real device folders
+//! `crate::apple::graphics::opengl`. Most paths pass through unchanged because games see real device folders
 //! directly; Unreal Engine 3 command lines and packed settings redirect to patched copies.
 //!
 //! Uses `crate::loader::try_loaded` and `crate::fw::{coalesced, foundation}`.
@@ -14,7 +14,8 @@ use std::ffi::{CStr, CString};
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
-use crate::fw::{coalesced, foundation};
+use crate::apple::core_data::coalesced;
+use crate::apple::core_data::foundation;
 use crate::loader::try_loaded;
 
 // Temporary alias kept while `apple_system` callers migrate to `host_path_bytes`.

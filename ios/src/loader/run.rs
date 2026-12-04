@@ -2,7 +2,7 @@
 //!
 //! Used by `ios/src/main.rs` (PC runner) and `super::android` (phone launcher). Uses
 //! `super::{cxx, load, report, symbols}`, `crate::apple_objects`, `crate::apple_system`,
-//! `crate::fw`, and `crate::guest32` (when launching a 32-bit iPhone program).
+//! `crate::fw`, and `crate::iphone_32bit` (when launching a 32-bit iPhone program).
 //!
 //! Main parts, in order: `setup` symbol registration, `run` launcher, and `find_program`.
 
@@ -10,7 +10,7 @@ use std::ffi::CString;
 
 pub fn setup() {
     super::symbols::with(|registry| {
-        crate::fw::register(registry);
+        crate::apple::register(registry);
         crate::apple_objects::register(registry);
         crate::apple_system::register(registry);
         super::cxx::register(registry);

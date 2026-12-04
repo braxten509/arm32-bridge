@@ -1,6 +1,6 @@
 //! Core Foundation and Foundation value types: sets, UUIDs, dates, errors, URLs, and NSNull.
 //!
-//! Used by `crate::fw::register`, `crate::apple::shared::object`, `crate::fw` frameworks,
+//! Used by `crate::apple::register`, `crate::apple::shared::object`, `crate::fw` frameworks,
 //! `crate::apple::audio`, `crate::apple::media`, and sibling `services` modules.
 //!
 //! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`,
@@ -20,9 +20,10 @@ mod extras_tests;
 
 use std::sync::OnceLock;
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::fw::{collections, string};
 use crate::loader::symbols::{leak, Registry};
 
 pub use dates::{date, date_value, now_since_2001};

@@ -1,17 +1,17 @@
 //! Foundation `NSUUID` and Core Foundation `CFUUID` stand-ins.
 //!
-//! Used by `super::register`, `crate::fw::uikit` (`identifierForVendor`), and
+//! Used by `super::register`, `crate::apple::screens::views` (`identifierForVendor`), and
 //! `crate::apple::services::unavailable` (`ASIdentifierManager`) via `uuid_from_string`.
 //!
 //! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`,
-//! `crate::fw::string`, and `crate::loader::symbols::Registry`.
+//! `crate::apple::core_data::string`, and `crate::loader::symbols::Registry`.
 //!
 //! Main parts, in order: UUID byte constants, `UuidBytes` ABI struct, public `uuid_from_string`,
 //! `register`, Objective-C `NSUUID` methods, and Core Foundation `CFUUID` C functions.
 
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::string;
 use crate::loader::symbols::Registry;
 
 const PAYLOAD_OFFSET: usize = 8;

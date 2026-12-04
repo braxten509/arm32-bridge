@@ -1,7 +1,7 @@
 //! `EAGLContext` state, sharegroup lifecycle, thread ownership, and drawable binding.
 //!
 //! Used by `super::{capture, mod, present, present_es1, present_es3}`,
-//! `crate::apple::graphics::opengl`, and `crate::guest32::fw::{gl, tests}`.
+//! `crate::apple::graphics::opengl`, and `crate::iphone_32bit::apple::{opengl, tests}`.
 //!
 //! Uses `super::{display, present, present_es1}`, `crate::apple::core_data::{collections,
 //! run_loop, string}`, `crate::apple::graphics::{geometry, opengl}`,

@@ -102,11 +102,11 @@ pub fn register(registry: &mut Registry) {
 
 // Pools only matter for objects with real reference counts (fw/counted.rs).
 extern "C" fn autorelease_pool_push() -> usize {
-    crate::fw::counted::pool_push()
+    crate::apple::shared::counted::pool_push()
 }
 
 extern "C" fn autorelease_pool_pop(token: usize) {
-    crate::fw::counted::pool_pop(token)
+    crate::apple::shared::counted::pool_pop(token)
 }
 
 extern "C" fn get_property(this: Id, _: Sel, offset: isize, _atomic: bool) -> Id {
@@ -127,17 +127,17 @@ extern "C" fn set_property(this: Id, _: Sel, offset: isize, value: Id, _atomic: 
         _ => runtime::send(value, "copy", &[]),
     };
     if copy == 0 {
-        crate::fw::counted::retain(stored);
+        crate::apple::shared::counted::retain(stored);
     }
     let slot = (this as isize + offset) as *mut usize;
     let old = unsafe { std::mem::replace(&mut *slot, stored) };
-    crate::fw::counted::release(old);
+    crate::apple::shared::counted::release(old);
 }
 
 extern "C" fn set_property_plain(this: Id, _: Sel, value: Id, offset: isize) {
     if this != 0 {
         let old = unsafe { std::mem::replace(&mut *((this as isize + offset) as *mut usize), value) };
-        crate::fw::counted::replace(old, value);
+        crate::apple::shared::counted::replace(old, value);
     }
 }
 
@@ -145,7 +145,7 @@ extern "C" fn set_property_copy(this: Id, _: Sel, value: Id, offset: isize) {
     if this != 0 {
         let copied = runtime::send(value, "copy", &[]);
         let old = unsafe { std::mem::replace(&mut *((this as isize + offset) as *mut usize), copied) };
-        crate::fw::counted::release(old);
+        crate::apple::shared::counted::release(old);
     }
 }
 
@@ -230,7 +230,7 @@ extern "C" fn enumeration_mutation(object: Id) {
 }
 
 extern "C" fn exception_throw(exception: Id) -> ! {
-    let reason = crate::fw::string::describe(exception);
+    let reason = crate::apple::core_data::string::describe(exception);
     crate::log!("STOP: the game threw an Objective-C exception: {reason}");
     crate::loader::report::finish(1);
 }
@@ -261,7 +261,7 @@ extern "C" fn set_associated(object: Id, key: usize, value: Id, policy: usize) {
     let (value, retained) = match policy {
         _ if value == 0 => (0, false),
         ASSOCIATION_ASSIGN => (value, false),
-        _ => (crate::fw::counted::retain(value), true),
+        _ => (crate::apple::shared::counted::retain(value), true),
     };
     let old = {
         let mut guard = ASSOCIATED.lock().unwrap();
@@ -273,7 +273,7 @@ extern "C" fn set_associated(object: Id, key: usize, value: Id, policy: usize) {
         }
     };
     if let Some((old_value, true)) = old {
-        crate::fw::counted::release(old_value);
+        crate::apple::shared::counted::release(old_value);
     }
 }
 
@@ -333,26 +333,26 @@ extern "C" fn arc_same(object: Id) -> Id {
 }
 
 extern "C" fn arc_retain(object: Id) -> Id {
-    crate::fw::counted::retain(object)
+    crate::apple::shared::counted::retain(object)
 }
 
 extern "C" fn arc_release(object: Id) {
-    crate::fw::counted::release(object)
+    crate::apple::shared::counted::release(object)
 }
 
 extern "C" fn arc_autorelease(object: Id) -> Id {
-    crate::fw::counted::autorelease(object)
+    crate::apple::shared::counted::autorelease(object)
 }
 
 extern "C" fn arc_retain_autorelease(object: Id) -> Id {
-    crate::fw::counted::autorelease(crate::fw::counted::retain(object))
+    crate::apple::shared::counted::autorelease(crate::apple::shared::counted::retain(object))
 }
 
 // Weak references: zeroed when a counted object goes (fw/counted.rs);
 // for every other object they are plain stores, as objects never go.
 
 extern "C" fn arc_store_weak(location: *mut Id, object: Id) -> Id {
-    crate::fw::counted::store_weak(location, object)
+    crate::apple::shared::counted::store_weak(location, object)
 }
 
 /// objc_initWeak: `location` holds nothing yet (not even a valid old value).
@@ -361,37 +361,37 @@ extern "C" fn arc_init_weak(location: *mut Id, object: Id) -> Id {
         return 0;
     }
     unsafe { *location = 0 };
-    crate::fw::counted::store_weak(location, object)
+    crate::apple::shared::counted::store_weak(location, object)
 }
 
 extern "C" fn arc_store_strong(location: *mut Id, object: Id) {
     if !location.is_null() {
-        crate::fw::counted::retain(object);
+        crate::apple::shared::counted::retain(object);
         let old = unsafe { std::mem::replace(&mut *location, object) };
-        crate::fw::counted::release(old);
+        crate::apple::shared::counted::release(old);
     }
 }
 
 /// objc_loadWeakRetained: +1, as ARC releases it after use.
 extern "C" fn arc_load_weak_retained(location: *const Id) -> Id {
-    crate::fw::counted::load_weak_retained(location)
+    crate::apple::shared::counted::load_weak_retained(location)
 }
 
 /// objc_loadWeak: retained and autoreleased, as on Apple.
 extern "C" fn arc_load_weak(location: *const Id) -> Id {
-    crate::fw::counted::autorelease(crate::fw::counted::load_weak_retained(location))
+    crate::apple::shared::counted::autorelease(crate::apple::shared::counted::load_weak_retained(location))
 }
 
 extern "C" fn arc_destroy_weak(location: *mut Id) {
-    crate::fw::counted::store_weak(location, 0);
+    crate::apple::shared::counted::store_weak(location, 0);
 }
 
 /// objc_copyWeak: `to` (new) refers weakly to what `from` does.
 extern "C" fn arc_copy_weak(to: *mut Id, from: *mut Id) {
     if !to.is_null() && !from.is_null() {
-        let object = crate::fw::counted::load_weak_retained(from);
+        let object = crate::apple::shared::counted::load_weak_retained(from);
         arc_init_weak(to, object);
-        crate::fw::counted::release(object);
+        crate::apple::shared::counted::release(object);
     }
 }
 

@@ -1,7 +1,7 @@
 //! Key-Value Coding (KVC) accessors, key paths, collection operators, and collection overrides.
 //!
 //! Used by `super` (registered on `NSObject` and re-exported as `register_collection_coding` for
-//! `crate::fw::register`). Uses `super::{fields, observing}`, `crate::apple_objects::runtime`,
+//! `crate::apple::register`). Uses `super::{fields, observing}`, `crate::apple_objects::runtime`,
 //! and `crate::fw::{collections, exception, geometry, misc, predicate, string}`.
 //!
 //! Getter and setter dispatch follows Apple's search order, boxes/unboxes scalars and geometry
@@ -13,12 +13,12 @@
 
 use std::cmp::Ordering;
 
-use crate::apple_objects::runtime::{self, lock, Id, Sel};
-use crate::fw::collections::{
+use crate::apple::core_data::collections::{
     array_from, array_items, dictionary_from, is_number, number_as_f64, number_as_i64, number_bool, number_float,
     number_int, value_struct, value_with, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE, TRANSFORM_TYPE,
 };
-use crate::fw::geometry::{Point, Rect, Size, Transform};
+use crate::apple::graphics::geometry::{Point, Rect, Size, Transform};
+use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
 use super::fields::{field_writable, float_as_double, ivar_for, read_field, type_codes, types_of, write_field};
 use super::observing::{
@@ -48,7 +48,7 @@ pub fn register_collection_coding() {
 }
 
 pub(super) extern "C" fn value_for_key(this: Id, _: Sel, key: Id) -> Id {
-    let name = crate::fw::string::get(key);
+    let name = crate::apple::core_data::string::get(key);
     if let Some(selector) = getter(this, &name) {
         return boxed_result(this, selector);
     }
@@ -59,7 +59,7 @@ pub(super) extern "C" fn value_for_key(this: Id, _: Sel, key: Id) -> Id {
 }
 
 pub(super) extern "C" fn set_value_for_key(this: Id, _: Sel, value: Id, key: Id) {
-    let name = crate::fw::string::get(key);
+    let name = crate::apple::core_data::string::get(key);
     let capitalized_key = capitalized(&name);
     match [format!("set{capitalized_key}:"), format!("_set{capitalized_key}:")]
         .into_iter()
@@ -89,7 +89,7 @@ pub(super) extern "C" fn set_value_for_key(this: Id, _: Sel, value: Id, key: Id)
 }
 
 pub(super) extern "C" fn value_for_key_path(this: Id, _: Sel, path: Id) -> Id {
-    let text = crate::fw::string::get(path);
+    let text = crate::apple::core_data::string::get(path);
     if text.starts_with('@') {
         if let Some(list) = members(this) {
             let (operator, rest) = match text.split_once('.') {
@@ -102,26 +102,38 @@ pub(super) extern "C" fn value_for_key_path(this: Id, _: Sel, path: Id) -> Id {
     match text.split_once('.') {
         None => runtime::send(this, "valueForKey:", &[path]),
         Some((first, rest)) => {
-            let value = runtime::send(this, "valueForKey:", &[crate::fw::string::make(first)]);
+            let value = runtime::send(this, "valueForKey:", &[crate::apple::core_data::string::make(first)]);
             if value == 0 {
                 0
             } else {
-                runtime::send(value, "valueForKeyPath:", &[crate::fw::string::make(rest)])
+                runtime::send(
+                    value,
+                    "valueForKeyPath:",
+                    &[crate::apple::core_data::string::make(rest)],
+                )
             }
         }
     }
 }
 
 pub(super) extern "C" fn set_value_for_key_path(this: Id, _: Sel, value: Id, path: Id) {
-    let text = crate::fw::string::get(path);
+    let text = crate::apple::core_data::string::get(path);
     match text.rsplit_once('.') {
         None => {
             runtime::send(this, "setValue:forKey:", &[value, path]);
         }
         Some((owner, key)) => {
-            let target = runtime::send(this, "valueForKeyPath:", &[crate::fw::string::make(owner)]);
+            let target = runtime::send(
+                this,
+                "valueForKeyPath:",
+                &[crate::apple::core_data::string::make(owner)],
+            );
             if target != 0 {
-                runtime::send(target, "setValue:forKey:", &[value, crate::fw::string::make(key)]);
+                runtime::send(
+                    target,
+                    "setValue:forKey:",
+                    &[value, crate::apple::core_data::string::make(key)],
+                );
             }
         }
     }
@@ -151,13 +163,13 @@ pub(super) extern "C" fn set_value_for_undefined_key(this: Id, _: Sel, _value: I
 
 /// `NSObject`'s `-setNilValueForKey:` raises `NSInvalidArgumentException`.
 pub(super) extern "C" fn set_nil_value_for_key(this: Id, _: Sel, key: Id) {
-    let class = crate::fw::string::describe_class_of(this);
+    let class = crate::apple::core_data::string::describe_class_of(this);
     let reason = format!(
         "[<{class} {this:#x}> setNilValueForKey]: could not set nil as the value for the key {}.",
-        crate::fw::string::get(key)
+        crate::apple::core_data::string::get(key)
     );
     crate::log!("setValue:forKey: {reason} Raising NSInvalidArgumentException");
-    crate::fw::exception::raise(exception_named("NSInvalidArgumentException", &reason));
+    crate::apple::core_data::exception::raise(exception_named("NSInvalidArgumentException", &reason));
 }
 
 /// Calls getter `selector` and boxes scalars or geometry structs by its return type encoding.
@@ -216,9 +228,10 @@ fn boxed_result(receiver: Id, selector: Sel) -> Id {
                         ),
                         _ => value_with(
                             kind,
-                            &std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> crate::fw::string::Range>(
-                                implementation,
-                            )(receiver, selector),
+                            &std::mem::transmute::<
+                                usize,
+                                extern "C" fn(Id, Sel) -> crate::apple::core_data::string::Range,
+                            >(implementation)(receiver, selector),
                         ),
                     }
                 }
@@ -255,28 +268,28 @@ fn getter(receiver: Id, key: &str) -> Option<Sel> {
 
 /// Raises Apple's `NSUnknownKeyException` for `key` on `this` from `method`.
 fn raise_unknown_key(this: Id, method: &str, key: Id) {
-    let class = crate::fw::string::describe_class_of(this);
-    let key_text = crate::fw::string::get(key);
+    let class = crate::apple::core_data::string::describe_class_of(this);
+    let key_text = crate::apple::core_data::string::get(key);
     crate::log!(
         "{method} {class} has no key {key_text}; raising {}",
-        crate::fw::exception::UNDEFINED_KEY
+        crate::apple::core_data::exception::UNDEFINED_KEY
     );
     let reason =
         format!("[<{class} {this:#x}> {method}]: this class is not key value coding-compliant for the key {key_text}.");
     let info = dictionary_from(&[
-        (crate::fw::string::make("NSTargetObjectUserInfoKey"), this),
-        (crate::fw::string::make("NSUnknownUserInfoKey"), key),
+        (crate::apple::core_data::string::make("NSTargetObjectUserInfoKey"), this),
+        (crate::apple::core_data::string::make("NSUnknownUserInfoKey"), key),
     ]);
     let exception = runtime::send(
         runtime::class_named("NSException"),
         "exceptionWithName:reason:userInfo:",
         &[
-            crate::fw::string::make(crate::fw::exception::UNDEFINED_KEY),
-            crate::fw::string::make(&reason),
+            crate::apple::core_data::string::make(crate::apple::core_data::exception::UNDEFINED_KEY),
+            crate::apple::core_data::string::make(&reason),
             info,
         ],
     );
-    crate::fw::exception::raise(exception);
+    crate::apple::core_data::exception::raise(exception);
 }
 
 /// Calls setter `selector` with `value` unboxed to its argument type, notifying KVO if observed.
@@ -302,7 +315,7 @@ fn call_setter(receiver: Id, selector: Sel, value: Id, key: Id) {
         if is_number(item) {
             number_as_f64(item)
         } else {
-            crate::fw::string::get(item).trim().parse().unwrap_or(0.0)
+            crate::apple::core_data::string::get(item).trim().parse().unwrap_or(0.0)
         }
     };
     let integer = |item: Id| {
@@ -359,7 +372,7 @@ fn call_setter(receiver: Id, selector: Sel, value: Id, key: Id) {
 
 /// Returns the members of an `NSArray` or `NSSet`, or `None` for any other object.
 fn members(object: Id) -> Option<Vec<Id>> {
-    if crate::fw::collections::is_array(object) {
+    if crate::apple::core_data::collections::is_array(object) {
         return Some(array_items(object));
     }
     let set_class = runtime::class_named("NSSet");
@@ -372,7 +385,7 @@ fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id 
     let values = || -> Vec<Id> {
         list.iter()
             .map(|&item| match rest {
-                Some(path) => runtime::send(item, "valueForKeyPath:", &[crate::fw::string::make(path)]),
+                Some(path) => runtime::send(item, "valueForKeyPath:", &[crate::apple::core_data::string::make(path)]),
                 None => item,
             })
             .filter(|&value| value != 0 && value != null)
@@ -385,7 +398,10 @@ fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id 
                 if is_number(value) {
                     number_as_f64(value)
                 } else {
-                    crate::fw::string::get(value).trim().parse().unwrap_or(0.0)
+                    crate::apple::core_data::string::get(value)
+                        .trim()
+                        .parse()
+                        .unwrap_or(0.0)
                 }
             })
             .collect()
@@ -416,7 +432,7 @@ fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id 
                 Ordering::Less
             };
             values().into_iter().fold(0, |best, candidate| {
-                if best == 0 || crate::fw::predicate::compare_values(candidate, best, 0) == Some(wanted) {
+                if best == 0 || crate::apple::core_data::predicate::compare_values(candidate, best, 0) == Some(wanted) {
                     candidate
                 } else {
                     best
@@ -468,5 +484,5 @@ extern "C" fn set_members_value_for_key(this: Id, _: Sel, key: Id) -> Id {
         .map(|item| runtime::send(item, "valueForKey:", &[key]))
         .filter(|&value| value != 0)
         .collect();
-    crate::fw::misc::set_from(&values)
+    crate::apple::services::extras::set_from(&values)
 }

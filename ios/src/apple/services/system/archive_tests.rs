@@ -14,12 +14,14 @@ use super::super::extras;
 use super::archiver::archive;
 use super::unarchiver::unarchive;
 use super::MAX_DEPTH;
+use crate::apple::core_data::collections;
+use crate::apple::core_data::data;
+use crate::apple::core_data::plist::{self, Value};
+use crate::apple::core_data::string;
+use crate::apple::graphics::geometry::{Point, Rect, Transform};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::geometry::{Point, Rect, Transform};
-use crate::fw::plist::{self, Value};
-use crate::fw::{collections, data, string};
 use crate::loader::run;
 
 /// A binary keyed archive as Apple writes it: `{"score": 42, "names": ["Siris"]}`.

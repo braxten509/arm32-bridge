@@ -2,7 +2,7 @@
 //!
 //! Used by `super::register` when initializing Apple system symbols. Uses `crate::loader` to
 //! query the loaded main executable image and symbol table, `crate::apple_objects::runtime::cstr`
-//! for C strings, and `crate::fw::paths` for the simulated executable path.
+//! for C strings, and `crate::apple::services::paths` for the simulated executable path.
 //!
 //! Main parts, in order: loader constants, `DynamicLinkInfo` C layout, `register`, and private
 //! `dl*` and dyld callback implementations.
@@ -42,7 +42,7 @@ extern "C" fn ios_dladdr(address: usize, info: *mut DynamicLinkInfo) -> i32 {
         return 0;
     }
     static PATH: OnceLock<usize> = OnceLock::new();
-    let path = *PATH.get_or_init(|| leak_cstr(&crate::fw::paths::apple_executable_path()));
+    let path = *PATH.get_or_init(|| leak_cstr(&crate::apple::services::paths::apple_executable_path()));
     unsafe {
         *info = DynamicLinkInfo {
             file_name: path,

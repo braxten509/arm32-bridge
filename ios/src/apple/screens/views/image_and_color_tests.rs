@@ -6,7 +6,7 @@
 //!
 //! Uses `super::{image, view}`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::graphics::{drawing, geometry, png}`, `crate::apple::shared::counted`,
-//! `crate::apple_objects::runtime`, `crate::guest32::objc::selectors`, and `crate::loader::run`.
+//! `crate::apple_objects::runtime`, `crate::iphone_32bit::objects::selectors`, and `crate::loader::run`.
 //!
 //! Main parts, in order: `UIImageView` animation tests, named `UIColor` checks, and `UIImage`
 //! cap-inset and lifetime tests.

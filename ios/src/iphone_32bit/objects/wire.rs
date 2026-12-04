@@ -256,7 +256,7 @@ pub fn register_program(program: &Program) -> Result<(), String> {
     names.sort_unstable();
     names.dedup();
     for symbol in &names {
-        let symbol_name = iphone_32bit::c_name(symbol).to_string();
+        let symbol_name = iphone_32bit::plain_symbol_name(symbol).to_string();
         if let Some(class) = symbol.strip_prefix("_OBJC_CLASS_$_") {
             let class = class.to_string();
             guest_host::data(&symbol_name, move || {
@@ -284,7 +284,7 @@ pub fn register_program(program: &Program) -> Result<(), String> {
     // NSLocalizedDescriptionKey, ...): when the host has the variable and it
     // holds a host object, the guest variable holds that object's proxy.
     for symbol in names {
-        let symbol_name = iphone_32bit::c_name(symbol).to_string();
+        let symbol_name = iphone_32bit::plain_symbol_name(symbol).to_string();
         if symbol.starts_with("_OBJC_") || iphone_32bit::provides_data(&symbol_name) {
             continue;
         }

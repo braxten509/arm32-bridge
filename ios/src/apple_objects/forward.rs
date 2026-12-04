@@ -3,7 +3,7 @@
 //! [`steps`] is shared by both kinds of game; this file drives it for 64-bit senders
 //! (`objc_msgSend`'s lookup, `runtime::send`, and `fw/touch.rs`), while
 //! `guest32/objc/forward.rs` drives it for 32-bit ones. Uses `super::runtime` and
-//! `crate::fw::invocation`.
+//! `crate::apple::core_data::invocation`.
 //!
 //! 1. +resolveInstanceMethod: / +resolveClassMethod: may add the method;
 //! 2. -forwardingTargetForSelector: may name another receiver for the same
@@ -309,13 +309,13 @@ extern "C" fn ios_objc_forward_invocation(frame: *mut Frame) {
         .filter(|entry| entry.0 == receiver && entry.1 == selector)
         .map(|entry| entry.2);
     let signature = pending.unwrap_or_else(|| runtime::send(receiver, "methodSignatureForSelector:", &[selector]));
-    let Some(types) = crate::fw::invocation::signature_of(signature) else {
+    let Some(types) = crate::apple::core_data::invocation::signature_of(signature) else {
         unrecognized(receiver, selector);
         return;
     };
-    if types.layout == crate::fw::invocation::Layout::Armv7 {
+    if types.layout == crate::apple::core_data::invocation::Layout::Armv7 {
         // A 32-bit game object forwards it: its bridge converts the registers.
-        if let Some(bridge) = crate::fw::invocation::guest_invocations() {
+        if let Some(bridge) = crate::apple::core_data::invocation::guest_invocations() {
             if let Err(error) = bridge.forward_from_host(frame, signature) {
                 crate::log!(
                     "forwarding {} to a 32-bit game object: {error}",
@@ -330,12 +330,12 @@ extern "C" fn ios_objc_forward_invocation(frame: *mut Frame) {
         .map(|(_, argument_type)| argument_type.clone())
         .collect();
     let general_registers: [u64; 8] = frame.x[..8].try_into().unwrap();
-    let values = crate::fw::invocation::capture(&arguments, &general_registers, &frame.d, frame.stack);
-    let invocation = crate::fw::invocation::new_invocation(signature);
-    crate::fw::invocation::set_invocation_arguments(invocation, &values);
+    let values = crate::apple::core_data::invocation::capture(&arguments, &general_registers, &frame.d, frame.stack);
+    let invocation = crate::apple::core_data::invocation::new_invocation(signature);
+    crate::apple::core_data::invocation::set_invocation_arguments(invocation, &values);
     runtime::send(receiver, "forwardInvocation:", &[invocation]);
-    let result = crate::fw::invocation::invocation_result(invocation).unwrap_or_default();
-    crate::fw::invocation::place_result(
+    let result = crate::apple::core_data::invocation::invocation_result(invocation).unwrap_or_default();
+    crate::apple::core_data::invocation::place_result(
         &types.parts[0].1,
         &result,
         frame.x[8] as usize,

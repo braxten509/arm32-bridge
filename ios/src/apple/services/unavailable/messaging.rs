@@ -4,18 +4,18 @@
 //! `NO`, and cancels any compose screen that a game presents anyway.
 //!
 //! Uses `super::get_id`, `crate::apple::shared::{object, properties, stubs}`,
-//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::fw::controls`.
+//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::apple::screens::controls`.
 //!
 //! Main parts, in order: `register`, `define_property!` delegate accessors, MessageUI
 //! handlers, and `TWTweetComposeViewController` handlers.
 
 use super::get_id;
+use crate::apple::screens::controls::{call_block_later, tell};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::mach;
-use crate::fw::controls::{call_block_later, tell};
 
 /// Registers `TWTweetComposeViewController`, `MFMailComposeViewController`, and
 /// `MFMessageComposeViewController`.

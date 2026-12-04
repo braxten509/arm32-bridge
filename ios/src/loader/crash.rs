@@ -255,7 +255,7 @@ fn describe_pointed_memory(registers: &[u64]) {
 
 /// Logs the 32-bit guest registers and `r7` frame chain on a crashing thread when present.
 fn describe_guest_state() {
-    let Some(registers) = arm32_bridge::runtime::guest_registers() else {
+    let Some(registers) = arm32_bridge::engine::runtime::guest_registers() else {
         return;
     };
     let text: Vec<String> = registers
@@ -265,7 +265,7 @@ fn describe_guest_state() {
         .collect();
     super::report::line(&format!("  guest: {}", text.join(" ")));
     // Apple armv7 keeps r7 as frame pointer: [r7] = caller r7, [r7 + 4] = return address.
-    let memory = arm32_bridge::runtime::mem();
+    let memory = arm32_bridge::engine::runtime::mem();
     let (mut frame, mut returns) = (registers[7], Vec::new());
     for _ in 0..24 {
         if frame % 4 != 0 || frame < registers[13] || frame.wrapping_sub(registers[13]) > 0x10_0000 {

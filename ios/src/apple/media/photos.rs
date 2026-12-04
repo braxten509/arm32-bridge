@@ -1,6 +1,6 @@
 //! Stand-in for Apple's AssetsLibrary photo library, reporting denied access.
 //!
-//! Used by `crate::fw::register` to expose `ALAssetsLibrary`, `ALAssetsFilter`, and related asset
+//! Used by `crate::apple::register` to expose `ALAssetsLibrary`, `ALAssetsFilter`, and related asset
 //! classes. Uses `crate::apple::services::extras`, `crate::apple::shared::{object, stubs}`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `crate::fw::{runloop, string}`,
 //! and `crate::loader::symbols`.
@@ -8,12 +8,13 @@
 //! Main parts, in order: error and authorization constants, `register`, asynchronous failure block
 //! delivery, `ALAssetsLibrary` methods, and `ALAssetsFilter` singletons.
 
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs::return_false_for_object;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
-use crate::fw::{runloop, string};
 use crate::loader::symbols::{leak, Registry};
 use std::sync::OnceLock;
 
@@ -118,7 +119,7 @@ fn fail_later(block: usize, with_url: bool) {
         return;
     }
     let copied = block_copy(block as *mut BlockHeader) as usize;
-    runloop::post(runloop::Work::Native(Box::new(move || {
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
         let invoke = unsafe { (*(copied as *const BlockHeader)).invoke };
         let error = denied_error();
         if with_url {

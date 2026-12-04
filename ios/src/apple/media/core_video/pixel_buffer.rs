@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{lifetime, mod, samples, texture_cache, core_video_tests}` and
 //! `super::super::video_assets`. Uses `super::{lifetime, texture_cache}`,
-//! `crate::apple::audio::sound`, `crate::apple_objects::runtime`, `crate::fw::string`, and
+//! `crate::apple::audio::sound`, `crate::apple_objects::runtime`, `crate::apple::core_data::string`, and
 //! `crate::loader::symbols`.
 //!
 //! Main parts, in order: return-code and pixel-format constants, `Plane` and `PixelBuffer` types,
@@ -11,8 +11,8 @@
 use super::lifetime::{new_object, released, retained};
 use super::texture_cache;
 use crate::apple::audio::sound;
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::Id;
-use crate::fw::string;
 use crate::loader::symbols::{leak, Registry};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

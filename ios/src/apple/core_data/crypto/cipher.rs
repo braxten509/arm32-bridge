@@ -1,7 +1,7 @@
 //! CommonCrypto symmetric block and stream ciphers (`CCCrypt` and streaming `Cryptor`).
 //!
 //! Used by `super::mod` (which re-exports `crypt`, `Cryptor`, and `cc_crypt`), `super::register`,
-//! and `crate::guest32::crypto`. Uses the `aes`, `des`, `cast5`, `blowfish`, and `cipher` crates,
+//! and `crate::iphone_32bit::crypto`. Uses the `aes`, `des`, `cast5`, `blowfish`, and `cipher` crates,
 //! `super::{read_bytes, write_bytes}`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: status/option/algorithm constants and logging counters, `BlockCipher`,

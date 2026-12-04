@@ -1,6 +1,6 @@
 //! CoreMedia times and sample buffers, plus CoreVideo pixel buffers and GL ES texture cache.
 //!
-//! Used by `crate::fw::register`, `crate::fw::keychain` (CoreFoundation retain/release hooks),
+//! Used by `crate::apple::register`, `crate::apple::core_data::keychain` (CoreFoundation retain/release hooks),
 //! and `super::video_assets`. On iOS pixel buffers and GL textures share memory; here they stay
 //! synchronized via upload on write-unlock and GPU readback on lock.
 //!

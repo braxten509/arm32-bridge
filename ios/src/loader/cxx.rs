@@ -175,7 +175,7 @@ extern "C" fn gamebridge_objc_class_name(object: usize) -> *const c_char {
 /// An Objective-C exception nobody caught: the app ends, as on an iPhone.
 #[no_mangle]
 extern "C" fn gamebridge_objc_uncaught(object: usize) -> ! {
-    crate::fw::exception::uncaught(object)
+    crate::apple::core_data::exception::uncaught(object)
 }
 
 /// std::terminate (an exception nobody catches, or a throw out of a

@@ -1,6 +1,6 @@
 //! Persistent worker thread pool for parallel picture drawing and texture unpacking.
 //!
-//! Used by `crate::fw::graphics::{text, render}` so wide pixel rows run across CPU cores without
+//! Used by `crate::apple::graphics::drawing::{text, render}` so wide pixel rows run across CPU cores without
 //! paying per-frame thread spawn overhead. Uses only the Rust standard library (`std::sync`,
 //! `std::thread`, and `std::time`).
 //!

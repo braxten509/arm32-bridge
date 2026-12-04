@@ -4,7 +4,7 @@
 //! `pictures::layers`, `pictures::cache`, and unit tests.
 //!
 //! Uses `super::{transitions, types}`, `crate::apple::graphics::{drawing, geometry}`, and
-//! `crate::fw::uikit`.
+//! `crate::apple::screens::views`.
 //!
 //! Main parts, in order: synthetic path prefixes and tile limit, 9-slice/tiling splitting
 //! (`parts`), path builders (`color_path`, `box_path`), pixel scale and file resolution
@@ -23,9 +23,9 @@ use super::types::{
 use super::walk::flatten;
 use crate::apple::graphics::drawing::{self, StrokeStyle, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::screens::views;
 #[cfg(test)]
 use crate::apple_objects::runtime::Id;
-use crate::fw::uikit;
 
 /// Stands for a round dot of a colour in a picture path until `resolve`.
 pub(super) const DOT_PREFIX: &str = "\u{1}dot:";
@@ -245,8 +245,8 @@ pub(super) fn drawn_file(path: &str, scale: f64) -> Option<Option<String>> {
 /// Pixels per point on the phone's screen (the screen's scale, or more
 /// when the display is denser), so text is drawn sharp.
 pub(super) fn pixels_per_point() -> f64 {
-    let (_, high, scale) = uikit::screen_points();
-    let display = uikit::display().map_or(0.0, |(w, h)| w.min(h) / high);
+    let (_, high, scale) = views::screen_points();
+    let display = views::display().map_or(0.0, |(w, h)| w.min(h) / high);
     scale.max(display).min(4.0)
 }
 

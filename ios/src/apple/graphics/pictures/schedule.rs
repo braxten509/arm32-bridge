@@ -24,8 +24,9 @@ use super::types::{Node, Sampling};
 use super::verify::{always_changing, commit_needed};
 use crate::apple::core_data::{changes, run_loop};
 use crate::apple::graphics::animation;
+use crate::apple::screens::controls;
+use crate::apple::screens::touch;
 use crate::apple_objects::runtime::Id;
-use crate::fw::{controls, touch};
 
 /// How far ahead coming frames are worked out: moving pictures keep moving
 /// this long while the game thread is busy.

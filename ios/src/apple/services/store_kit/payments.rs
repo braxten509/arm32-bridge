@@ -19,12 +19,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::super::extras;
 use super::storage::{copied, field, field_set, invalid_argument, object_with, owned, store_value, stored};
 use super::{post, store_unavailable_error, FAILED, PURCHASED, PURCHASING, RESTORED};
+use crate::apple::core_data::collections;
+use crate::apple::core_data::data;
+use crate::apple::core_data::run_loop::Work;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::runloop::Work;
-use crate::fw::{collections, data, string};
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x100_0000_01b3;

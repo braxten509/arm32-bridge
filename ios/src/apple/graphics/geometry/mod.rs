@@ -1,6 +1,6 @@
 //! Core Graphics and Core Animation geometry types, transforms, and C helpers.
 //!
-//! Used by `crate::fw::uikit`, `crate::apple::graphics::{animation, bezier, drawing, layers,
+//! Used by `crate::apple::screens::views`, `crate::apple::graphics::{animation, bezier, drawing, layers,
 //! pictures}`, `crate::apple::core_data::collections`, `crate::apple::media`, `crate::apple::services`,
 //! and 32-bit guest bridges. Uses `crate::apple::core_data::{collections, string}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.

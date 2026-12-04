@@ -1,10 +1,10 @@
 //! Objective-C type-encoding layout, 32-bit guest memory translation, and raw value coding.
 //!
 //! Used by `super::{archiver, unarchiver}`, `crate::apple::shared::object`,
-//! `crate::fw::collections`, and `crate::guest32::objc::wire`.
+//! `crate::apple::core_data::collections`, and `crate::iphone_32bit::objects::wire`.
 //!
 //! Uses `super::{archiver, unarchiver}`, `crate::apple::shared::object::type_codes`,
-//! `crate::apple_objects::runtime::Id`, and `crate::fw::plist::Value`.
+//! `crate::apple_objects::runtime::Id`, and `crate::apple::core_data::plist::Value`.
 //!
 //! Main parts, in order: `GUEST_MEMORY` hook, `GuestMemory` struct, public guest-memory
 //! accessors and `type_size`, `read_value`/`write_value`, and type-string parsers.
@@ -13,9 +13,9 @@ use std::sync::RwLock;
 
 use super::archiver::encode_object;
 use super::unarchiver::{entry_integer, entry_object, entry_real};
+use crate::apple::core_data::plist::Value;
 use crate::apple::shared::object::type_codes;
 use crate::apple_objects::runtime::Id;
-use crate::fw::plist::Value;
 
 const HOST_WORD_BYTES: usize = 8;
 const GUEST_WORD_BYTES: usize = 4;

@@ -1,6 +1,6 @@
 //! Offline Apple URL loading stand-ins (`NSURLRequest`, `NSURLConnection`, responses, and cache).
 //!
-//! Used by `crate::fw::register` to expose Foundation and CFNetwork URL classes. Every network
+//! Used by `crate::apple::register` to expose Foundation and CFNetwork URL classes. Every network
 //! request fails with `NSURLErrorNotConnectedToInternet` (`-1009`), matching an offline iPhone.
 //!
 //! Main parts, in order: job submodules (`connection`, `escape`, `request`, `response`), companion

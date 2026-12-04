@@ -85,24 +85,24 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
         crate::log!("phone app: no window to draw in");
         return JNI_FALSE;
     }
-    crate::fw::eagl::set_native_window(window);
+    crate::apple::graphics::eagl::set_native_window(window);
     NATIVE_WINDOW.store(window, Ordering::SeqCst);
     let functions = &**environment;
     let mut virtual_machine: *mut JavaVM = std::ptr::null_mut();
     if (functions.GetJavaVM.unwrap())(environment, &mut virtual_machine) == 0 {
         let activity = (functions.NewGlobalRef.unwrap())(environment, activity_object);
         *JAVA.lock().unwrap() = Some((virtual_machine as usize, activity as usize));
-        crate::fw::media::set_video_screen(crate::fw::media::VideoScreen {
+        crate::apple::media::media::set_video_screen(crate::apple::media::media::VideoScreen {
             show: show_video,
             pause: pause_video,
             resume: resume_video,
             stop: stop_video,
         });
-        crate::fw::pictures::set_picture_screen(crate::fw::pictures::PictureScreen {
+        crate::apple::graphics::pictures::set_picture_screen(crate::apple::graphics::pictures::PictureScreen {
             show: show_pictures,
             says_when_up: true,
         });
-        crate::fw::typing::set_keyboard_screen(show_keyboard);
+        crate::apple::screens::typing::set_keyboard_screen(show_keyboard);
     }
     crate::log!("phone app: starting {app} ({width}x{height} window)");
     crate::log!(
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePictu
     _activity: jobject,
     number: jlong,
 ) {
-    crate::fw::pictures::phone_put_up(number as u64);
+    crate::apple::graphics::pictures::phone_put_up(number as u64);
 }
 
 /// Renders one live-scene frame into a direct `ByteBuffer` on the UI thread.
@@ -191,7 +191,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeLiveF
     }
     FRAME_BYTES.with(|frame_bytes| {
         let mut frame_bytes = frame_bytes.borrow_mut();
-        if !crate::fw::pictures::live::frame(scene as u64, time as f64 / 1e9, &mut frame_bytes) {
+        if !crate::apple::graphics::pictures::live::frame(scene as u64, time as f64 / 1e9, &mut frame_bytes) {
             return -1;
         }
         if frame_bytes.len() > capacity as usize {
@@ -209,7 +209,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeLiveRelease(
     _activity: jobject,
     scene: jlong,
 ) {
-    crate::fw::pictures::live::release(scene as u64);
+    crate::apple::graphics::pictures::live::release(scene as u64);
 }
 
 /// Supplies how far ahead of presentation the phone draws a frame, in nanoseconds.
@@ -219,7 +219,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAnimationLea
     _activity: jobject,
     nanoseconds: jlong,
 ) {
-    crate::fw::runloop::set_animation_lead(nanoseconds as f64 / 1e9);
+    crate::apple::core_data::run_loop::set_animation_lead(nanoseconds as f64 / 1e9);
 }
 
 /// Sets the screen's top refresh rate (`IOS_SCREEN_HZ`) so frame caps can unlock up to it.
@@ -242,7 +242,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAudioInterru
     began: jboolean,
     should_resume: jboolean,
 ) {
-    crate::fw::media::audio_interruption(began != 0, should_resume != 0);
+    crate::apple::media::media::audio_interruption(began != 0, should_resume != 0);
 }
 
 /// Returns the readable end of the game-stopped notification pipe, or `-1`.
@@ -261,10 +261,10 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePause
     _activity: jobject,
 ) {
     crate::log!("phone app: left the game");
-    crate::fw::eagl::release_window();
+    crate::apple::graphics::eagl::release_window();
     release_native_window(NATIVE_WINDOW.swap(0, Ordering::SeqCst));
-    crate::fw::sound::set_away(true);
-    crate::fw::app::change_state(true);
+    crate::apple::audio::sound::set_away(true);
+    crate::apple::services::app::change_state(true);
 }
 
 /// Reports whether the game finished handling its last background state transition.
@@ -273,7 +273,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSettled(
     _environment: *mut JNIEnv,
     _activity: jobject,
 ) -> jboolean {
-    crate::fw::app::settled() as jboolean
+    crate::apple::services::app::settled() as jboolean
 }
 
 /// Reattaches a fresh Android window when the player returns to the game.
@@ -297,9 +297,9 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResum
     drop(java);
     let window = native_window(environment, surface);
     NATIVE_WINDOW.store(window, Ordering::SeqCst);
-    crate::fw::eagl::attach_window(window);
-    crate::fw::sound::set_away(false);
-    crate::fw::app::change_state(false);
+    crate::apple::graphics::eagl::attach_window(window);
+    crate::apple::audio::sound::set_away(false);
+    crate::apple::services::app::change_state(false);
 }
 
 /// Updates the stored window size used to map touch coordinates.
@@ -324,7 +324,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch(
     x: jfloat,
     y: jfloat,
 ) {
-    use crate::fw::touch::Phase;
+    use crate::apple::screens::touch::Phase;
     let phase = match phase {
         0 => Phase::Began,
         1 => Phase::Moved,
@@ -333,7 +333,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch(
     };
     let window_width = WINDOW_WIDTH.load(Ordering::Relaxed) as f32;
     let window_height = WINDOW_HEIGHT.load(Ordering::Relaxed) as f32;
-    crate::fw::touch::deliver(finger, phase, x, y, window_width, window_height);
+    crate::apple::screens::touch::deliver(finger, phase, x, y, window_width, window_height);
 }
 
 /// Notifies the iOS video layer that playback for `token` ended or failed.
@@ -343,7 +343,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoEnded(
     _activity: jobject,
     token: jlong,
 ) {
-    crate::fw::media::video_ended(token as u64);
+    crate::apple::media::media::video_ended(token as u64);
 }
 
 unsafe fn java_string(environment: *mut JNIEnv, value: jstring) -> String {
@@ -474,7 +474,10 @@ fn show_pictures(list: &str, number: u64) {
                 });
                 static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                 if every > 0 && SENT.fetch_add(1, Ordering::Relaxed) % every == 0 {
-                    crate::fw::pictures::save_list_in(&format!("{}/lists", crate::fw::foundation::home()), &list);
+                    crate::apple::graphics::pictures::save_list_in(
+                        &format!("{}/lists", crate::apple::core_data::foundation::home()),
+                        &list,
+                    );
                 }
                 if counted.0.elapsed().as_secs() >= 60 {
                     let seconds = counted.0.elapsed().as_secs_f64();

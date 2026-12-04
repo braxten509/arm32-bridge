@@ -1,7 +1,7 @@
 //! Class hierarchy queries, runtime class-pair creation, and low-level object allocation.
 //!
 //! Used by `reflect::register` and `reflect::reflect_tests`. Uses `super::super::runtime`,
-//! `crate::loader::{report, symbols}`, and `crate::fw::paths`.
+//! `crate::loader::{report, symbols}`, and `crate::apple::services::paths`.
 //!
 //! Main parts, in order: pending class-pair tracking, symbol registration, class fact
 //! queries (`class_getSuperclass`, `objc_copyClassNamesForImage`, etc.), runtime class
@@ -103,7 +103,7 @@ extern "C" fn copy_class_names_for_image(image: *const libc::c_char, count: *mut
         return 0;
     }
     let path = unsafe { cstr(image as usize) };
-    if path != crate::fw::paths::apple_executable_path() {
+    if path != crate::apple::services::paths::apple_executable_path() {
         crate::log!("objc_copyClassNamesForImage: {path} is not a loaded program, no classes");
         return 0;
     }

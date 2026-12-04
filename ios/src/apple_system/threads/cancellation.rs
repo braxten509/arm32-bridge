@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{lifecycle, locks, mod, threads_tests}`, `crate::apple_system::{io, net}`.
 //! Uses `crate::apple_system::{host_errno, suspend}` to pick a free real-time wake signal and
-//! preserve `errno`, `crate::fw::pictures` when sleeping, and `crate::loader::symbols`.
+//! preserve `errno`, `crate::apple::graphics::pictures` when sleeping, and `crate::loader::symbols`.
 //!
 //! Android lacks `pthread_cancel`, so pending requests are tracked per thread and fulfilled at
 //! exported cancellation points (`read`, `write`, `open`, `fsync`, `pause`, `sleep`, `usleep`,
@@ -355,7 +355,9 @@ extern "C" fn ios_pthread_testcancel() {
 fn sleep_for(span: libc::timespec, remaining: *mut libc::timespec) -> i32 {
     let mut request = span;
     // Notify the frame presenter so a main-thread sleep does not freeze queued animations.
-    crate::fw::pictures::sleep_starting(span.tv_sec as f64 + span.tv_nsec as f64 / NANOSECONDS_PER_SECOND_FLOAT);
+    crate::apple::graphics::pictures::sleep_starting(
+        span.tv_sec as f64 + span.tv_nsec as f64 / NANOSECONDS_PER_SECOND_FLOAT,
+    );
     let result = blocking(|| {
         let mut leftover = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         let outcome = unsafe { libc::nanosleep(&request, &mut leftover) };

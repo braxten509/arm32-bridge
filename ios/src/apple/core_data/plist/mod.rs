@@ -1,6 +1,6 @@
 //! Apple property lists (XML, binary `bplist00`, and OpenStep text) and Foundation conversion.
 //!
-//! Used by `crate::fw::register`, sibling `core_data` modules (`collections`, `core_foundation`,
+//! Used by `crate::apple::register`, sibling `core_data` modules (`collections`, `core_foundation`,
 //! `data`, `keychain`), `apple::services::system` (keyed archives), `fw::graphics::text`, and
 //! `fw::storyboard`. Uses sibling `collections`, `data`, `dates`, `string`, `apple::services::extras`,
 //! and `apple_objects::runtime`.

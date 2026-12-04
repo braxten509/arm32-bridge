@@ -9,9 +9,10 @@
 //! Main parts, in order: instance field offsets, public `error` and `error_in` constructors,
 //! `register`, and Objective-C `NSError` methods.
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::{collections, string};
 
 const DOMAIN_OFFSET: usize = 8;
 const CODE_OFFSET: usize = 16;

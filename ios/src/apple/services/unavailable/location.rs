@@ -16,13 +16,13 @@ use std::time::Duration;
 
 use super::super::extras;
 use super::{delegate, get_id};
+use crate::apple::core_data::run_loop::{self, Loop, Work};
+use crate::apple::core_data::string;
+use crate::apple::screens::controls::{later, tell};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{Class, Id, Sel};
-use crate::fw::controls::{later, tell};
-use crate::fw::runloop::{self, Loop, Work};
-use crate::fw::string;
 use crate::loader::symbols::{leak, Registry};
 
 /// `kCLAuthorizationStatusDenied`: reported when location services are disabled.
@@ -175,7 +175,7 @@ extern "C" fn class_monitoring_available(_: Class, _: Sel, _region_class: Class)
 
 /// Remembers the creating thread's run loop so delegate callbacks dispatch there.
 extern "C" fn location_init(this: Id, _: Sel) -> Id {
-    let run_loop: &'static Loop = runloop::this_threads_loop();
+    let run_loop: &'static Loop = run_loop::this_threads_loop();
     property_set(this, "runLoop", run_loop as *const _ as u64);
     this
 }
@@ -187,7 +187,7 @@ fn later_for_manager(manager: Id, work: impl FnOnce() + Send + 'static) {
     };
     let run_loop: &'static Loop = unsafe { &*(run_loop as *const Loop) };
     if run_loop.runs() {
-        runloop::post_to(run_loop, Work::Native(Box::new(work)));
+        run_loop::post_to(run_loop, Work::Native(Box::new(work)));
         return;
     }
     // The thread that made the manager hasn't run its loop (yet). Post it
@@ -196,7 +196,7 @@ fn later_for_manager(manager: Id, work: impl FnOnce() + Send + 'static) {
     type Pending = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
     let pending: Pending = Arc::new(Mutex::new(Some(Box::new(work))));
     let on_thread = pending.clone();
-    runloop::post_to(
+    run_loop::post_to(
         run_loop,
         Work::Native(Box::new(move || {
             let work = on_thread.lock().unwrap().take();

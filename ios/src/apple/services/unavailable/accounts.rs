@@ -12,13 +12,14 @@
 
 use super::super::extras;
 use super::get_id;
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::media::media;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
-use crate::fw::{collections, string};
 
 /// `ACErrorAccountNotFound`: reported when no account of the requested type exists.
 const ACCOUNT_NOT_FOUND: isize = 6;

@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use super::music_decode::{open, Source};
 use super::music_player::Player;
 use super::start;
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::string;
 use crate::loader::symbols::Registry;
 
 /// First ID handed out; Apple's IDs start above built-in system sound IDs.

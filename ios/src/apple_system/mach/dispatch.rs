@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{queues, mach_tests, register}` and `crate::apple_system::groups`. Uses
 //! `super::blocks` to copy and invoke blocks, `super::kernel` for clocks and deadlines,
-//! `super::queues` to submit due blocks, and `crate::fw::counted` to drain worker autorelease pools.
+//! `super::queues` to submit due blocks, and `crate::apple::shared::counted` to drain worker autorelease pools.
 //!
 //! Main parts, in order: timeout and worker constants, `Workers` thread pool and `Semaphore`
 //! types, `register`, public/super dispatch helpers, and private `dispatch_once` and timer loops.
@@ -93,7 +93,7 @@ impl Workers {
 
     /// Runs queued jobs inside one autorelease pool until dry, matching `_dispatch_root_queue_drain`.
     fn serve(&self) {
-        let pool = crate::fw::counted::pool_mark();
+        let pool = crate::apple::shared::counted::pool_mark();
         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if let Some(work) = state.jobs.pop_front() {
@@ -103,7 +103,7 @@ impl Workers {
                 continue;
             }
             drop(state);
-            crate::fw::counted::pool_drain(pool);
+            crate::apple::shared::counted::pool_drain(pool);
             state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if !state.jobs.is_empty() {
                 continue;

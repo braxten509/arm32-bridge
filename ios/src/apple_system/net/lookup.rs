@@ -1,6 +1,6 @@
 //! Apple offline name resolution and text-to-address conversion stand-ins.
 //!
-//! Used by `super::register`, `super::net_tests`, and `crate::guest32::net`. Uses
+//! Used by `super::register`, `super::net_tests`, and `crate::iphone_32bit::net`. Uses
 //! `super::addresses` for socket-address conversion and offline logging, `crate::loader::symbols`
 //! for registration, and `crate::loader::varargs::write_bounded` for `getnameinfo` output.
 //!
@@ -165,7 +165,7 @@ pub(crate) extern "C" fn ios_getaddrinfo(
 
 /// Runs an offline `getaddrinfo` lookup and returns Apple-formatted entries or a host error code.
 ///
-/// Both 64-bit games (`ios_getaddrinfo`) and 32-bit games (`crate::guest32::net`) share this
+/// Both 64-bit games (`ios_getaddrinfo`) and 32-bit games (`crate::iphone_32bit::net`) share this
 /// function so offline rules and address conversions live in one place.
 pub(crate) fn find_addresses(
     node: *const libc::c_char,

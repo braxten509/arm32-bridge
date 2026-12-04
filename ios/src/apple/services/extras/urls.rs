@@ -9,10 +9,11 @@
 //! Main parts, in order: payload constants, RFC 3986 `Parts` struct, `register`,
 //! internal URL parsing/resolution helpers, and Objective-C `NSURL` methods.
 
+use crate::apple::core_data::collections;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::fw::{collections, string};
 
 const PAYLOAD_OFFSET: usize = 8;
 

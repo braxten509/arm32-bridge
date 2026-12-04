@@ -9,11 +9,15 @@
 //! for synchronous notifications, and private `MPMoviePlayerController` methods.
 
 use super::video_player::{close_video_of, make_callback, pause_video_of, show_video};
+use crate::apple::core_data::collections;
+use crate::apple::core_data::foundation;
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
+use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs::{ignore_double, ignore_integer, ignore_object, return_true};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::fw::{collections, foundation, geometry::Rect, runloop, string};
 use crate::loader::symbols::{leak, Registry};
 
 const MOVIE_STOPPED: u64 = 0;
@@ -108,7 +112,7 @@ pub(super) fn movie_player_ended(player: Id) {
         )]);
         foundation::post("MPMoviePlayerPlaybackDidFinishNotification", player, info);
     });
-    runloop::post(runloop::Work::Block(block));
+    run_loop::post(run_loop::Work::Block(block));
 }
 
 #[cfg(test)]
@@ -122,7 +126,7 @@ fn movie_notice_later(player: Id, name: &'static str) {
     if NOTICES_AT_ONCE.with(|cell| cell.get()) {
         return foundation::post(name, player, 0);
     }
-    runloop::post(runloop::Work::Native(Box::new(move || {
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
         foundation::post(name, player, 0)
     })));
 }
@@ -179,7 +183,7 @@ extern "C" fn movie_set_url(this: Id, _selector: Sel, url: Id) {
     property_set(this, "url", url as u64);
     property_set(this, "loadTold", 0);
     if was_playing && property_get(this, "shouldAutoplay").unwrap_or(1) != 0 {
-        runloop::post(runloop::Work::Native(Box::new(move || {
+        run_loop::post(run_loop::Work::Native(Box::new(move || {
             if property_get(this, "playbackState").unwrap_or(MOVIE_STOPPED) == MOVIE_STOPPED {
                 movie_play(this, 0);
             }

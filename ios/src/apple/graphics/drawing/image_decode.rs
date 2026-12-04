@@ -1,6 +1,6 @@
 //! Decodes PNG (including Apple CgBI crushed and indexed PNGs) and JPEG images plus EXIF tags.
 //!
-//! Used by `picture_files`, `ui_image`, `shapes`, `compose`, and `crate::fw::uikit` to turn
+//! Used by `picture_files`, `ui_image`, `shapes`, `compose`, and `crate::apple::screens::views` to turn
 //! encoded image bytes into `Bitmap` buffers matching ImageIO's iOS pixel formats and orientation.
 //!
 //! Uses `super::pixel_format` (`Bitmap`, `Space`, `palette_ref`, format constants), `image`,

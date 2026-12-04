@@ -1,6 +1,6 @@
 //! In-app purchases (StoreKit) backed by a per-game owned-purchases file.
 //!
-//! Used by `crate::fw::register`. Reads `<game home>/owned-purchases.txt` (one product
+//! Used by `crate::apple::register`. Reads `<game home>/owned-purchases.txt` (one product
 //! identifier per line, `#` comments) so owned DLC answers product requests, restores cleanly,
 //! and re-downloads for free while unowned items fail like an offline iPhone.
 //!
@@ -17,9 +17,9 @@ mod storage;
 mod store_kit_tests;
 
 use super::extras;
+use crate::apple::core_data::run_loop::{self, Work};
+use crate::apple::core_data::string;
 use crate::apple_objects::runtime::Id;
-use crate::fw::runloop::{self, Work};
-use crate::fw::string;
 use crate::loader::symbols::{leak, Registry};
 
 /// `SKErrorUnknown`: reported when StoreKit cannot reach the store.
@@ -53,9 +53,9 @@ pub fn register(registry: &mut Registry) {
 pub(super) fn post(work: Work) {
     #[cfg(test)]
     if let Some(run_loop) = store_kit_tests::OWN_LOOP.with(|loop_cell| loop_cell.get()) {
-        return runloop::post_to(run_loop, work);
+        return run_loop::post_to(run_loop, work);
     }
-    runloop::post(work)
+    run_loop::post(work)
 }
 
 /// Builds the standard `SKErrorDomain` offline failure error.

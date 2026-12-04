@@ -5,7 +5,7 @@
 //!
 //! Uses `super::{cache, encode, live, resolve, schedule, transitions, types, verify, walk}`,
 //! `crate::apple::core_data::run_loop`, `crate::apple::graphics::{animation, drawing, eagl,
-//! layers}`, `crate::apple::media::media`, `crate::apple_objects::runtime`, and `crate::fw::uikit`.
+//! layers}`, `crate::apple::media::media`, `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: thread-local tick/animation state, `TickGuard`, public `tick()`,
 //! commit-skip/frame helpers (`first_frame`, `tick_may_skip`, `animating_on_screen`,
@@ -37,8 +37,8 @@ use super::walk::frames;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::{animation, drawing, eagl, layers};
 use crate::apple::media::media;
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
-use crate::fw::uikit;
 
 thread_local! {
     /// Whether a tick is running on this thread (see `tick`).
@@ -94,7 +94,7 @@ pub fn tick() {
     // pace while making one takes most of a refresh.
     let started = Instant::now();
     // Views that draw themselves (-drawRect:) are drawn before they are shown.
-    uikit::display_pass();
+    views::display_pass();
     // A turn with nothing new: run the commit and skip the rebuild (kept off
     // by IOS_PICTURES_FULL=1; IOS_PICTURES_VERIFY=1 rebuilds to check).
     // Only animations on the screen's layers count (`animating_on_screen`).
@@ -121,7 +121,7 @@ pub fn tick() {
     mark_committed();
     commit_dirty();
     let classes = Classes::find();
-    let windows = uikit::windows();
+    let windows = views::windows();
     // As Apple's commit draws new layers' contents before their animations
     // begin, the new pictures are made first: making them (SpellCraft's spell
     // panel cards, ~200 ms on the phone) used up a 0.2 s slide before its
@@ -134,7 +134,7 @@ pub fn tick() {
         // The animations beginning now marked their layers.
         commit_dirty();
     }
-    let (wide, high, _) = uikit::screen_points();
+    let (wide, high, _) = views::screen_points();
     let now = run_loop::animation_time();
     pick_transitions();
     let mut sent = SENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

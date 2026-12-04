@@ -25,12 +25,12 @@ use crate::apple::graphics::drawing::{self, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers;
 use crate::apple::media::media;
+use crate::apple::screens::controls;
+use crate::apple::screens::pickers::{self, Piece};
+use crate::apple::screens::tables;
+use crate::apple::screens::typing;
+use crate::apple::screens::views::{self, property_get, view_state};
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::controls;
-use crate::fw::pickers::{self, Piece};
-use crate::fw::tables;
-use crate::fw::typing;
-use crate::fw::uikit::{self, property_get, view_state};
 
 thread_local! {
     /// How far behind the clock the layers being listed run: a replicator's
@@ -146,18 +146,18 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
     if Classes::is(view, classes.image_view) {
         let mode = property_get(view, "contentMode").unwrap_or(0) as i64;
         // While it animates (startAnimating), the animation picture of the moment.
-        let image = match uikit::image_view_animating_at(view, now) {
+        let image = match views::image_view_animating_at(view, now) {
             Some(image) => {
                 animated_image = Some((pictures.len(), mode));
                 image
             }
-            None => uikit::image_view_shown(view),
+            None => views::image_view_shown(view),
         };
         // A button's part pressed or disabled is drawn darker (its draw mode).
-        pictures.extend(image_shown(uikit::image_view_drawn(view, image), mode, bounds));
+        pictures.extend(image_shown(views::image_view_drawn(view, image), mode, bounds));
     }
     // A label that draws itself has its text in its layer's contents.
-    if Classes::is(view, classes.label) && !uikit::draws_itself(view) {
+    if Classes::is(view, classes.label) && !views::draws_itself(view) {
         pictures.extend(text_shown(
             label_look_kept(view, (bounds.size.width, bounds.size.height)),
             bounds,
@@ -265,7 +265,7 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
                 let mut mine = pictures.clone();
                 if let Some((at, mode)) = animated_image {
                     let image =
-                        uikit::image_view_animating_at(view, time).unwrap_or_else(|| uikit::image_view_shown(view));
+                        views::image_view_animating_at(view, time).unwrap_or_else(|| views::image_view_shown(view));
                     if let (Some(shown), Some(slot)) = (image_shown(image, mode, bounds), mine.get_mut(at)) {
                         *slot = shown;
                     }
@@ -356,8 +356,8 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
 
 /// A `UIImage` shown in `rect` with a content mode (`None` for no image).
 fn image_shown(image: Id, mode: i64, rect: Rect) -> Option<Shown> {
-    let info = uikit::image_info(image)?;
-    let size = uikit::image_points(image);
+    let info = views::image_info(image)?;
+    let size = views::image_points(image);
     // The file is found (or made) only for pictures that end up shown; see `resolve`.
     Some(Shown {
         path: format!("{IMAGE_PREFIX}{image:x}"),
@@ -374,7 +374,7 @@ fn image_shown(image: Id, mode: i64, rect: Rect) -> Option<Shown> {
 /// Starts making the files a picture will be drawn from (its parts when it
 /// is stretchable), so it can show the moment it is needed.
 fn start_files(image: Id) {
-    match uikit::image_info(image).map(|info| info.caps) {
+    match views::image_info(image).map(|info| info.caps) {
         Some(Some(_)) => drop(drawing::picture_part_file(image, 0)),
         Some(None) => drop(drawing::picture_file(image)),
         None => {}

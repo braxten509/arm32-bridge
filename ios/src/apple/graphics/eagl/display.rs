@@ -1,7 +1,7 @@
 //! EGL display initialization, config selection, native window surfaces, and EGL bindings.
 //!
 //! Used by `super::{context, mod, present, present_es1, present_es3}`, `crate::loader::android`,
-//! and `crate::guest32::fw::{gl, tests}`. Uses `super::present`, `crate::apple::graphics::opengl`,
+//! and `crate::iphone_32bit::apple::{opengl, tests}`. Uses `super::present`, `crate::apple::graphics::opengl`,
 //! and `crate::loader::report`.
 //!
 //! Main parts, in order: EGL attribute constants and window-surface statics, EGL handle type

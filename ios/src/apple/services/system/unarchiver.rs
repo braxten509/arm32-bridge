@@ -17,11 +17,13 @@ use std::sync::Mutex;
 use super::super::extras;
 use super::encoding::{guest_memory_at, write_value};
 use super::{guard, new_coder, set_state, state_of, MAX_DEPTH};
+use crate::apple::core_data::collections;
+use crate::apple::core_data::data;
+use crate::apple::core_data::plist::{self, Value};
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::plist::{self, Value};
-use crate::fw::{collections, data, string};
 
 /// Classes reconstructed from their archive layout rather than `-initWithCoder:`.
 const PLAIN_CLASSES: [&str; 13] = [

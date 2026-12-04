@@ -5,7 +5,7 @@
 //! `pictures::live`, `pictures::transitions`, and unit tests.
 //!
 //! Uses `super::{types, walk}`, `crate::apple::graphics::geometry`, `crate::apple_objects::runtime`,
-//! and `crate::fw::uikit`.
+//! and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: screen and seam globals, `PictureScreen` sink API, list/frame encoders
 //! (`encode`, `encode_frames`, `encode_lines`), GL/clock/card line helpers, and fast float formatting.
@@ -18,8 +18,8 @@ use super::types::{
 };
 use super::walk::{inner_step, own_place};
 use crate::apple::graphics::geometry::{Rect, Transform3D};
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
-use crate::fw::uikit;
 
 static SCREEN: OnceLock<PictureScreen> = OnceLock::new();
 
@@ -271,7 +271,7 @@ pub(super) fn layer_box(windows: &[Arc<Node>], layer: Id, frame_index: usize) ->
             .iter()
             .find_map(|child| find(child, frame_index, Some((own, inner)), layer))
     }
-    let turn = uikit::window_turn().map(|turn| (Proj::affine(turn), None));
+    let turn = views::window_turn().map(|turn| (Proj::affine(turn), None));
     windows.iter().find_map(|window| find(window, frame_index, turn, layer))
 }
 

@@ -4,7 +4,7 @@
 //! and StoreKit) so identical do-nothing method handlers live in one place.
 //! Main parts, in order: empty return stubs, boolean/nil stubs, and argument-ignoring setters.
 
-use crate::objc::runtime::{Class, Id, Sel};
+use crate::apple_objects::runtime::{Class, Id, Sel};
 
 /// Instance method that does nothing.
 pub extern "C" fn return_nothing(_instance: Id, _selector: Sel) {}

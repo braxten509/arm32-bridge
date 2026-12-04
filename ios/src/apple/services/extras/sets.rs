@@ -4,16 +4,16 @@
 //! predicate}`, and `crate::apple::services::store_kit` via `set_from`.
 //!
 //! Uses `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
-//! `crate::apple_system::{libc, mach}`, and `crate::fw::collections`.
+//! `crate::apple_system::{libc, mach}`, and `crate::apple::core_data::collections`.
 //!
 //! Main parts, in order: payload constants, public `set_from`, internal storage helpers and
 //! `register`, variadic constructors, and Objective-C set query/mutation methods.
 
+use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
-use crate::fw::collections;
 
 const PAYLOAD_OFFSET: usize = 8;
 const FAST_ENUMERATION_WORDS: usize = 8;

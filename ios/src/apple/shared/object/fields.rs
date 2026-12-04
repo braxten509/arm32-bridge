@@ -15,9 +15,11 @@ use std::ffi::{CStr, CString};
 use std::ptr::{read_unaligned, write_unaligned};
 use std::sync::RwLock;
 
+use crate::apple::core_data::collections::{
+    is_number, number_as_f64, number_as_i64, number_bool, number_float, number_int,
+};
 use crate::apple_objects::reflect;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::fw::collections::{is_number, number_as_f64, number_as_i64, number_bool, number_float, number_int};
 
 /// Byte offset of the type-encoding pointer inside an Objective-C `ivar_t` record.
 const IVAR_TYPE_OFFSET: usize = 16;
@@ -108,7 +110,7 @@ pub(super) fn types_of(receiver: Id, selector: Sel) -> Option<String> {
     let owner = lock().owner_of(class, selector)?;
     let hook = *EXTRA_TYPES.read().unwrap();
     hook.and_then(|lookup| lookup(owner, selector))
-        .or_else(|| crate::fw::invocation::method_types(class, selector))
+        .or_else(|| crate::apple::core_data::invocation::method_types(class, selector))
 }
 
 /// Finds the ivar backing `key` when the class's `+accessInstanceVariablesDirectly` returns YES.
@@ -123,7 +125,7 @@ pub(super) fn ivar_for(this: Id, key: &str) -> Option<Field> {
 /// Reads and boxes the value stored at `field` (handling both host and 32-bit guest layouts).
 pub(super) fn read_field(field: &Field) -> Option<Id> {
     let address = field.at;
-    let guest_memory = field.guest.then(crate::fw::system::guest_memory).flatten();
+    let guest_memory = field.guest.then(crate::apple::services::system::guest_memory).flatten();
     unsafe {
         Some(match field.kind.as_bytes().first()? {
             b'@' | b'#' => match guest_memory {
@@ -156,17 +158,20 @@ pub(super) fn write_field(field: &Field, value: Id) -> bool {
         if is_number(value) {
             number_as_i64(value)
         } else {
-            crate::fw::string::get(value).trim().parse().unwrap_or(0)
+            crate::apple::core_data::string::get(value).trim().parse().unwrap_or(0)
         }
     };
     let real = || {
         if is_number(value) {
             number_as_f64(value)
         } else {
-            crate::fw::string::get(value).trim().parse().unwrap_or(0.0)
+            crate::apple::core_data::string::get(value)
+                .trim()
+                .parse()
+                .unwrap_or(0.0)
         }
     };
-    let guest_memory = field.guest.then(crate::fw::system::guest_memory).flatten();
+    let guest_memory = field.guest.then(crate::apple::services::system::guest_memory).flatten();
     unsafe {
         match field.kind.as_bytes().first() {
             Some(b'@') => {
@@ -208,7 +213,7 @@ pub(super) fn write_field(field: &Field, value: Id) -> bool {
 /// Reports whether `write_field` supports storing a KVC value into `field`.
 pub(super) fn field_writable(field: &Field) -> bool {
     match field.kind.as_bytes().first() {
-        Some(b'@') => !field.guest || crate::fw::system::guest_memory().is_some(),
+        Some(b'@') => !field.guest || crate::apple::services::system::guest_memory().is_some(),
         Some(b'c' | b'C' | b'B' | b's' | b'S' | b'i' | b'I' | b'l' | b'L' | b'q' | b'Q' | b'f' | b'd') => true,
         _ => false,
     }

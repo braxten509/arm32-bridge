@@ -10,12 +10,16 @@
 //! playback helpers, and private `AVPlayer` Objective-C and `CMTimeGetSeconds` handlers.
 
 use super::movie_player::movie_player_ended;
+use crate::apple::core_data::collections;
+use crate::apple::core_data::foundation;
+use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
+use crate::apple::screens::views;
 use crate::apple::shared::object::{self, class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs::{ignore_integer, ignore_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::MALLOC_BLOCK_CLASS;
-use crate::fw::{collections, foundation, runloop, string, uikit};
 use crate::loader::symbols::{leak, Registry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -93,7 +97,7 @@ pub fn shows_video(view: Id) -> bool {
     if property_get(view, "moviePlayerOf").is_some() {
         return true;
     }
-    layer_shows_video(uikit::view_state(view).layer)
+    layer_shows_video(views::view_state(view).layer)
 }
 
 /// Reports whether `layer` is an `AVPlayerLayer` attached to a player.
@@ -309,7 +313,7 @@ fn tell_ended(player: Id, item: Id) {
         let item = unsafe { Box::from_raw(data as *mut Ended) }.0;
         foundation::post("AVPlayerItemDidPlayToEndTimeNotification", item, 0);
     });
-    runloop::post(runloop::Work::Block(block));
+    run_loop::post(run_loop::Work::Block(block));
 }
 
 extern "C" fn asset_with_url(class: Class, _selector: Sel, url: Id, _options: Id) -> Id {
@@ -439,7 +443,7 @@ extern "C" fn item_add_observer(this: Id, selector: Sel, observer: Id, key: Id, 
             // AVPlayerItemStatusUnknown (0) to ReadyToPlay (1).
             object::kvo_notify(item, "status", collections::number_int(0), collections::number_int(1));
         });
-        runloop::post(runloop::Work::Block(block));
+        run_loop::post(run_loop::Work::Block(block));
     }
 }
 

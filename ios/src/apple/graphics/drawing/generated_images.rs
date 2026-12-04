@@ -5,7 +5,7 @@
 //! glossy chrome buttons/alerts, and pressed-button darkened copies.
 //!
 //! Uses `super::image_objects`, `super::picture_files`, `super::pixel_format`, `super::ui_image`,
-//! `crate::apple::shared::counted`, `crate::apple_objects::runtime::Id`, and `crate::fw::uikit`.
+//! `crate::apple::shared::counted`, `crate::apple_objects::runtime::Id`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: dot-size constant and darkened-image cache, `Gloss` style struct,
 //! public image generators, `forget_darker` cleanup hook, and `dot_pixels` rasterizer.
@@ -17,9 +17,9 @@ use super::image_objects::make_image;
 use super::picture_files::write_png_file;
 use super::pixel_format::{Bitmap, Space, PREMULTIPLIED_LAST};
 use super::ui_image::{encode_png, upright_rgba};
+use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
-use crate::fw::uikit;
 
 /// Width and height in pixels of a cached page-control dot image.
 pub const DOT_PIXELS: usize = 28;
@@ -98,13 +98,13 @@ pub fn glow_image() -> Id {
             space: Space::Rgb,
             data,
         };
-        let info = uikit::ImageInfo {
+        let info = views::ImageInfo {
             pixels: (size as u32, size as u32),
             scale: 2.0,
             cg: OnceLock::from(make_image(bitmap)),
             ..Default::default()
         };
-        uikit::make_image(info)
+        views::make_image(info)
     })
 }
 
@@ -172,13 +172,13 @@ pub fn glossy_image(width: f64, height: f64, look: &Gloss) -> Id {
         space: Space::Rgb,
         data,
     };
-    let info = uikit::ImageInfo {
+    let info = views::ImageInfo {
         pixels: (w as u32, h as u32),
         scale: 2.0,
         cg: OnceLock::from(make_image(bitmap)),
         ..Default::default()
     };
-    uikit::make_image(info)
+    views::make_image(info)
 }
 
 /// Returns a cached darkened upright copy of `picture` for highlighted buttons, or 0 on failure.
@@ -191,7 +191,7 @@ pub fn darker_image(picture: Id) -> Id {
     {
         return made;
     }
-    let Some(info) = uikit::image_info(picture) else {
+    let Some(info) = views::image_info(picture) else {
         return 0;
     };
     let Some((width, height, rgba, _)) = upright_rgba(picture) else {
@@ -215,14 +215,14 @@ pub fn darker_image(picture: Id) -> Id {
         space: Space::Rgb,
         data,
     };
-    let copy = uikit::ImageInfo {
+    let copy = views::ImageInfo {
         pixels: (width as u32, height as u32),
         scale: info.scale,
         caps: info.caps,
         cg: OnceLock::from(make_image(bitmap)),
         ..Default::default()
     };
-    let made = uikit::make_image(copy);
+    let made = views::make_image(copy);
     DARKER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

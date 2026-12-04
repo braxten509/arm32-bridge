@@ -2,7 +2,7 @@
 //!
 //! Run under `cargo test` for `crate::apple::core_data::run_loop`. Uses `super::{clock, loop_core,
 //! perform, timer}`, `crate::apple::core_data::string`, `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, `crate::fw::controls`, and `crate::loader::run`.
+//! `crate::apple_objects::runtime`, `crate::apple::screens::controls`, and `crate::loader::run`.
 //!
 //! Main parts, in order: retain-count and timer callback fixtures, target retention tests,
 //! due-date/slow-frame ordering tests, and mode/scroll-tracking tests.
@@ -417,7 +417,7 @@ fn scroll_tracking_puts_main_loop_in_tracking_mode() {
         string::make("UITrackingRunLoopMode"),
     );
     let turn = || run_loop_until(&SCROLL_LOOP, Some(now() + 0.05), true, DEFAULT_MODE);
-    crate::fw::controls::set_test_tracking(Some(true));
+    crate::apple::screens::controls::set_test_tracking(Some(true));
     turn();
     assert_eq!(
         DEFAULT_FIRED.load(Ordering::SeqCst),
@@ -429,12 +429,12 @@ fn scroll_tracking_puts_main_loop_in_tracking_mode() {
         1,
         "a tracking-mode timer fires then"
     );
-    crate::fw::controls::set_test_tracking(Some(false));
+    crate::apple::screens::controls::set_test_tracking(Some(false));
     turn();
     assert_eq!(
         DEFAULT_FIRED.load(Ordering::SeqCst),
         1,
         "and fires again when the scroll ends"
     );
-    crate::fw::controls::set_test_tracking(None);
+    crate::apple::screens::controls::set_test_tracking(None);
 }

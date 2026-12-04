@@ -3,7 +3,7 @@
 //! Used by `super::register`, `super::{geometry, timing}`, `graphics::pictures`, and
 //! `graphics::drawing::render`. Uses `super::{appearance, geometry, state}`, `super::super::{animation,
 //! drawing}`, `crate::apple::core_data::collections`, `crate::apple::shared::{object, properties}`,
-//! `crate::apple_objects::runtime`, and `crate::fw::uikit`.
+//! `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: traversal limit constant, `Child` enum, public hierarchy queries (`parent_of`,
 //! `children`, `view_children`, `shown`), `register`, private attach/detach helpers, and Objective-C
@@ -14,10 +14,10 @@ use super::appearance::hidden;
 use super::geometry::bounds;
 use super::state::{anchor, is_kind, read, sublayers_of, view_of, with, z_position};
 use crate::apple::core_data::collections;
+use crate::apple::screens::views::{detach as detach_view, view_state, view_state_mut};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_set, property_set_object};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::fw::uikit::{detach as detach_view, view_state, view_state_mut};
 
 const MAX_TREE_DEPTH: usize = 256;
 

@@ -3,17 +3,17 @@
 //! Used by `super::register` and `super::tracks` (when logging initial mix levels on
 //! `AVPlayerItem`). Uses `super::tracks::track_of`, `super::super::core_video`,
 //! `crate::apple::shared::{object, properties}`, `crate::apple_objects::runtime`, and
-//! `crate::fw::collections`.
+//! `crate::apple::core_data::collections`.
 //!
 //! Main parts, in order: timescale constant and ramp storage, `Ramp` struct, `register`,
 //! `volume_at`, and private Objective-C mix and parameter handlers.
 
 use super::super::core_video::{self, CmTime, CmTimeRange};
 use super::tracks::track_of;
+use crate::apple::core_data::collections;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::fw::collections;
 use std::collections::HashMap;
 use std::sync::Mutex;
 

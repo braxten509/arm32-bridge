@@ -1,6 +1,6 @@
 //! Security RSA public keys and PKCS#1 v1.5 signature verification (`SecKeyRef`).
 //!
-//! Used by `crate::fw::register` at startup and `super::keychain` when handing out `kSecReturnRef`
+//! Used by `crate::apple::register` at startup and `super::keychain` when handing out `kSecReturnRef`
 //! objects for stored `kSecClassKey` items. Uses `crate::apple::shared::object`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!

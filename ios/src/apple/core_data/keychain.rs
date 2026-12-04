@@ -1,11 +1,11 @@
 //! Apple keychain item storage plus CoreFoundation type-ID and retain/release entry points.
 //!
-//! Used by `crate::fw::register` at startup so games can store and query passwords or public
+//! Used by `crate::apple::register` at startup so games can store and query passwords or public
 //! keys in `Library/keychain.plist` and inspect or retain/release toll-free bridged CF objects.
 //!
 //! Uses `super::{collections, data, foundation, plist, security_key, string}`,
 //! `crate::apple::media::core_video`, `crate::apple::shared::counted`, `crate::apple_objects`,
-//! `crate::fw::graphics`, and `crate::loader::symbols`.
+//! `crate::apple::drawing::drawing`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: status/key/type-ID constants and types, `register`, keychain file and
 //! query helpers, `SecItem*` C entry points, CoreFoundation type-ID/memory functions, and tests.
@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
 use super::{collections, data, foundation, plist, security_key, string};
+use crate::apple::graphics::drawing;
 use crate::apple::media::core_video;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{lock, Id};
-use crate::fw::graphics;
 use crate::loader::symbols::{leak, Registry};
 
 const SUCCESS: i32 = 0;
@@ -494,7 +494,7 @@ extern "C" fn boolean_type_id() -> usize {
 
 extern "C" fn cf_retain(object: Id) -> Id {
     // Data providers keep their own reference count: CFRetain retains them directly.
-    if !graphics::cf_retain_provider(object) {
+    if !drawing::cf_retain_provider(object) {
         core_video::retained(object);
         counted::retain(object);
     }
@@ -503,7 +503,7 @@ extern "C" fn cf_retain(object: Id) -> Id {
 
 extern "C" fn cf_release(object: Id) {
     // A data provider's release callback runs when its final reference drops.
-    if !graphics::cf_release_provider(object) {
+    if !drawing::cf_release_provider(object) {
         core_video::released(object);
         counted::release(object);
     }

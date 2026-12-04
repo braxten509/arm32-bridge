@@ -5,7 +5,7 @@
 //!
 //! Uses `super::{cache, resolve, snapshot, types}`, `crate::apple::graphics::{animation, drawing,
 //! geometry, layers}`, `crate::apple::media::media`, `crate::apple_objects::runtime`, and
-//! `crate::fw::uikit`.
+//! `crate::apple::screens::views`.
 //!
 //! Main parts, in order: layer child/replicator expansion (`layer_children`), standalone layer
 //! snapshots (`layer_node`, `layer_node_built`), layer styling (`dress`), layer content extraction
@@ -22,8 +22,8 @@ use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{concat_3d, Point, Rect, Size, IDENTITY_3D};
 use crate::apple::graphics::layers::{self, Child};
 use crate::apple::media::media;
+use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::uikit;
 
 /// What is drawn inside a layer: its view's subviews (`view`: 0 for a layer
 /// of its own) and the layers the game added, in order; a replicator
@@ -134,7 +134,7 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
     let own = if contents == 0 {
         None
     } else if Classes::is(contents, classes.image) {
-        let points = uikit::image_points(contents);
+        let points = views::image_points(contents);
         Some((format!("{IMAGE_PREFIX}{contents:x}"), (points.width, points.height)))
     } else {
         let scale = layers::contents_scale(layer);

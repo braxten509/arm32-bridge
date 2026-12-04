@@ -2,7 +2,7 @@
 //!
 //! Runs under `#[cfg(test)]` via `super`. Exercises `layers` together with `animation`, `drawing`,
 //! `geometry`, `core_data::{collections, string}`, `shared::properties`, `apple_objects::runtime`,
-//! `loader::run::setup`, and `crate::fw::uikit`.
+//! `loader::run::setup`, and `crate::apple::screens::views`.
 //!
 //! Main parts, in order: test helpers (`setup`, `new_view`, `call_point`), coordinate/hierarchy/anchor
 //! tests, implicit and view-block animation tests, presentation-layer and timing tests, and KVC/gradient tests.
@@ -25,9 +25,9 @@ use super::subclasses::gradient_set_colors;
 use super::timing::{layer_convert_time, layer_convert_time_to, layer_set_begin, layer_set_offset};
 use super::*;
 use crate::apple::core_data::{collections, string};
+use crate::apple::screens::views::{send_rect, view_state};
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id};
-use crate::fw::uikit::{send_rect, view_state};
 
 fn setup() {
     static ONCE: Once = Once::new();

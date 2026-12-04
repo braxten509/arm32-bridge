@@ -8,8 +8,8 @@ use super::gles::{
     array_pointer, guest_pointer, host_function, index_pointer, indirect_pointer, pack_pointer, sync_host,
     unpack_pointer,
 };
+use crate::engine::runtime::{ArgSource, Handler, Ret};
 use crate::handler;
-use crate::runtime::{ArgSource, Handler, Ret};
 
 pub fn handler(name: &str) -> Option<Handler> {
     match name {
