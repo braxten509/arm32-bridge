@@ -1,3 +1,8 @@
+// Resets an iPhone game's progress, and undoes the reset.
+// Used by the Reset dialog (GameDialogs.kt, GameCards.kt) and by android/tools/ResetCheck.kt on the PC.
+// Uses plain files only (no Context), so it can be checked on a computer.
+// Main parts: reset (moves the saves aside), undo (puts them back), and canUndo.
+
 package dev.braxten.gamebridge
 
 import java.io.File
@@ -9,15 +14,29 @@ import java.io.File
  * Plain files only (no Context), so tools/check-resets.sh can check it on the PC.
  */
 object GameResets {
-    private fun home(root: File, name: String) = File(File(root, "ios"), name)
-    private fun undoCopy(root: File, name: String) = File(File(root, "ios-reset"), name)
+    private fun home(
+        root: File,
+        name: String,
+    ) = File(File(root, "ios"), name)
+
+    private fun undoCopy(
+        root: File,
+        name: String,
+    ) = File(File(root, "ios-reset"), name)
+
     private fun safe(name: String) = name.isNotEmpty() && '/' !in name && name != "." && name != ".."
 
     /** A reset of this game can be undone. */
-    fun canUndo(root: File, name: String): Boolean = safe(name) && undoCopy(root, name).isDirectory
+    fun canUndo(
+        root: File,
+        name: String,
+    ): Boolean = safe(name) && undoCopy(root, name).isDirectory
 
     /** Moves the game's saves aside, replacing an older undo copy; null when done, else why not. */
-    fun reset(root: File, name: String): String? {
+    fun reset(
+        root: File,
+        name: String,
+    ): String? {
         if (!safe(name)) return "That game's folder name can't be used."
         val home = home(root, name)
         if (!home.isDirectory || home.list().isNullOrEmpty()) return "There is no progress to reset."
@@ -29,7 +48,10 @@ object GameResets {
     }
 
     /** Puts the saves from before the last reset back (the ones made since go); null when done, else why not. */
-    fun undo(root: File, name: String): String? {
+    fun undo(
+        root: File,
+        name: String,
+    ): String? {
         if (!canUndo(root, name)) return "There is no reset to undo."
         val home = home(root, name)
         val copy = undoCopy(root, name)

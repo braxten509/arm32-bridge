@@ -1,3 +1,7 @@
+// The phone's keyboard for an iPhone game's text boxes.
+// Used by IosGameActivity.kt. Uses Android's input connection.
+// Main parts: onCreateInputConnection (receives typed letters), key (hardware keys), and show (opens or closes it).
+
 package dev.braxten.gamebridge
 
 import android.content.Context
@@ -15,7 +19,10 @@ import android.view.inputmethod.InputMethodManager
  * typed ("\b" deletes, "\n" is return), the way an iPhone keyboard types
  * into the field being edited (ios/src/fw/typing.rs).
  */
-class KeyboardInput(context: Context, private val typed: (String) -> Unit) : View(context) {
+class KeyboardInput(
+    context: Context,
+    private val typed: (String) -> Unit,
+) : View(context) {
     init {
         isFocusable = true
         isFocusableInTouchMode = true
@@ -28,14 +35,21 @@ class KeyboardInput(context: Context, private val typed: (String) -> Unit) : Vie
         // instead of holding a word back to correct it.
         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        info.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        info.imeOptions =
+            EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         return object : BaseInputConnection(this, false) {
-            override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+            override fun commitText(
+                text: CharSequence,
+                newCursorPosition: Int,
+            ): Boolean {
                 if (text.isNotEmpty()) typed(text.toString())
                 return true
             }
 
-            override fun deleteSurroundingText(before: Int, after: Int): Boolean {
+            override fun deleteSurroundingText(
+                before: Int,
+                after: Int,
+            ): Boolean {
                 if (before > 0) typed("\b".repeat(before))
                 return true
             }
@@ -55,8 +69,14 @@ class KeyboardInput(context: Context, private val typed: (String) -> Unit) : Vie
     /** A key press from the on-screen keyboard or a real one. */
     private fun key(event: KeyEvent): Boolean {
         when (event.keyCode) {
-            KeyEvent.KEYCODE_DEL -> typed("\b")
-            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> typed("\n")
+            KeyEvent.KEYCODE_DEL -> {
+                typed("\b")
+            }
+
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                typed("\n")
+            }
+
             else -> {
                 val letter = event.unicodeChar
                 if (letter == 0) return false
@@ -66,7 +86,10 @@ class KeyboardInput(context: Context, private val typed: (String) -> Unit) : Vie
         return true
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent) = key(event) || super.onKeyDown(keyCode, event)
+    override fun onKeyDown(
+        keyCode: Int,
+        event: KeyEvent,
+    ) = key(event) || super.onKeyDown(keyCode, event)
 
     /** The game started (true) or stopped (false) editing text. */
     fun show(up: Boolean) {

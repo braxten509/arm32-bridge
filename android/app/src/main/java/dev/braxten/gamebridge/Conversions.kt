@@ -1,3 +1,8 @@
+// The app-wide state of conversions, moves and iPhone unpacks, kept while the screen turns.
+// Used by the game cards and dialogs (MainScreen.kt, GameCards.kt), Backups, and AutoBackupJob.kt.
+// Uses Converter.kt, Installer.kt and Games.kt to do the work, and shows it as a CardState per game.
+// Main parts: states (each card), busy and moving flags, then convert, unpack and move.
+
 package dev.braxten.gamebridge
 
 import android.content.Context
@@ -52,28 +57,37 @@ object Conversions {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /** `replace`: remove a copy of the game signed by someone else (Android asks), then install this one. */
-    fun convert(context: Context, game: Game, replace: Boolean = false) {
+    fun convert(
+        context: Context,
+        game: Game,
+        replace: Boolean = false,
+    ) {
         if (busy || Backups.restoring || game.file == null) return
         busy = true
         val appContext = context.applicationContext
         val key = game.stateKey
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                Converter(appContext, Installer(appContext)).convert(game, replace) { progress ->
-                    scope.launch { states[key] = CardState.Working(progress) }
+            val outcome =
+                withContext(Dispatchers.IO) {
+                    Converter(appContext, Installer(appContext)).convert(game, replace) { progress ->
+                        scope.launch { states[key] = CardState.Working(progress) }
+                    }
                 }
-            }
-            states[key] = when (outcome) {
-                is Outcome.Installed -> CardState.Done
-                is Outcome.Failed -> CardState.Failed(outcome.reason, replace)
-                is Outcome.OtherCopy -> CardState.OtherCopy
-            }
+            states[key] =
+                when (outcome) {
+                    is Outcome.Installed -> CardState.Done
+                    is Outcome.Failed -> CardState.Failed(outcome.reason, replace)
+                    is Outcome.OtherCopy -> CardState.OtherCopy
+                }
             busy = false
         }
     }
 
     /** Unpacks an iPhone .ipa into Game Bridge/iPhone and moves the .ipa into Game Bridge/Originals. */
-    fun unpack(context: Context, game: Game) {
+    fun unpack(
+        context: Context,
+        game: Game,
+    ) {
         val ipa = game.file ?: return
         if (busy || Backups.status != null || Backups.restoring) return
         busy = true
@@ -83,11 +97,12 @@ object Conversions {
         states[key] = CardState.Working(Progress(0, "Unpacking…"))
         scope.launch {
             try {
-                val outcome = withContext(Dispatchers.IO) {
-                    Games.unpackIpa(appContext, ipa) { progress ->
-                        scope.launch { states[key] = CardState.Working(progress) }
+                val outcome =
+                    withContext(Dispatchers.IO) {
+                        Games.unpackIpa(appContext, ipa) { progress ->
+                            scope.launch { states[key] = CardState.Working(progress) }
+                        }
                     }
-                }
                 when (outcome) {
                     is UnpackOutcome.Done -> {
                         if (outcome.movedIpa) {
@@ -100,7 +115,10 @@ object Conversions {
                         if (outcome.warning != null) unpackWarning = outcome.warning
                         unpackedCount++
                     }
-                    is UnpackOutcome.Failed -> states[key] = CardState.Failed(outcome.reason)
+
+                    is UnpackOutcome.Failed -> {
+                        states[key] = CardState.Failed(outcome.reason)
+                    }
                 }
             } finally {
                 unpacking = false
@@ -113,17 +131,24 @@ object Conversions {
      * Moves the games' files into the Game Bridge folder (or as `how` moves them: to Originals and
      * back), then `onDone` with the first problem, or null.
      */
-    fun move(context: Context, games: List<Game>, how: (Context, Game) -> String? = Games::move, onDone: (String?) -> Unit) {
+    fun move(
+        context: Context,
+        games: List<Game>,
+        how: (Context, Game) -> String? = Games::move,
+        onDone: (String?) -> Unit,
+    ) {
         if (busy || Backups.status != null || Backups.restoring) return
         busy = true
         moved = 0 to games.size
         val appContext = context.applicationContext
         scope.launch {
-            val problem = withContext(Dispatchers.IO) {
-                games.mapIndexedNotNull { index, game ->
-                    how(appContext, game).also { scope.launch { moved = index + 1 to games.size } }
-                }.firstOrNull()
-            }
+            val problem =
+                withContext(Dispatchers.IO) {
+                    games
+                        .mapIndexedNotNull { index, game ->
+                            how(appContext, game).also { scope.launch { moved = index + 1 to games.size } }
+                        }.firstOrNull()
+                }
             moved = null
             busy = false
             onDone(problem)

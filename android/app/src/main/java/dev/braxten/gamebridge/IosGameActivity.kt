@@ -1,15 +1,20 @@
+// The full-screen Android screen that runs an iPhone game, in its own process.
+// Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
+// Uses IosPicturesView.kt, KeyboardInput.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
+// Main parts: lifecycle (create, pause, resume), the game surface, touches, video, sound interruptions, and the native calls.
+
 package dev.braxten.gamebridge
 
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.ActivityInfo
+import android.graphics.Color
 import android.media.AudioManager
+import android.os.Bundle
 import android.os.Environment
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.ParcelFileDescriptor
-import android.os.Bundle
-import android.graphics.Color
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -22,39 +27,52 @@ import android.widget.VideoView
 import java.io.File
 
 /**
- * Runs an iPhone game (an unpacked .app folder; 64-bit, or 32-bit on the iPhone
- * layer's translator) full screen. Started with
- * the folder in the "app" extra; the game's own writable files go to this app's
- * files/ios/<folder name>. Runs in its own process, so a game that stops can't
- * take Game Bridge down with it.
+ * Runs an iPhone game full screen (an unpacked .app folder; 64-bit, or 32-bit on the translator).
+ *
+ * It is started with the folder in the "app" extra; the game's own writable files go to this
+ * app's files/ios/<folder name>. It runs in its own process, so a game that stops can't take
+ * Game Bridge down with it.
  */
-class IosGameActivity : Activity(), SurfaceHolder.Callback {
+class IosGameActivity :
+    Activity(),
+    SurfaceHolder.Callback {
     companion object {
         /** The game running in this process (one per process), or null. */
         private var startedApp: String? = null
+
         /** The player left and the game let go of its window; it waits for a new one. */
         private var away = false
+
         /** Game screens open in this process (a new one may open as an old one closes). */
         private var screens = 0
+
         /** The game was told a call interrupted its sound and not yet that it ended (kept with
          * the game, not the screen: a new screen squares it with the phone's mode on resume). */
         private var callInterrupted = false
     }
+
     private val started get() = startedApp != null
     private lateinit var root: FrameLayout
+
     /** The game's video on screen (over the game, black around it), or null. */
     private var video: FrameLayout? = null
     private var videoPlayer: VideoView? = null
+
     /** The game's number for the video on screen (0: none). */
     private var videoToken = 0L
+
     /** The game asked to hold the video (it is paused until the game resumes it). */
     private var videoHeld = false
+
     /** Where the video was when the player left (ms), or -1. */
     private var videoLeftAt = -1
+
     /** The game's UIKit pictures, drawn over the game and its video. */
     private lateinit var pictures: IosPicturesView
+
     /** Takes the phone keyboard's letters while the game edits text. */
     private lateinit var keyboard: KeyboardInput
+
     /** The pipe the "game stopped" byte comes down, kept so it stays open. */
     private var stopPipe: ParcelFileDescriptor? = null
     private lateinit var screenRules: IphoneScreen.Rules
@@ -63,28 +81,33 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
         screens++
         super.onCreate(savedInstanceState)
         if (switchingGames(intent)) return
-        val info = appFolder(intent)?.let { runCatching { Plist.read(File(it, "Info.plist")) as? Map<*, *> }.getOrNull() }
+        val info =
+            appFolder(
+                intent,
+            )?.let { runCatching { Plist.read(File(it, "Info.plist")) as? Map<*, *> }.getOrNull() }
         @Suppress("UNCHECKED_CAST")
         screenRules = IphoneScreen.rules(info as? Map<String, Any?> ?: emptyMap())
-        requestedOrientation = when (screenRules.request) {
-            IphoneScreen.Request.FIXED_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            IphoneScreen.Request.FIXED_PORTRAIT_UPSIDE_DOWN -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-            IphoneScreen.Request.SENSOR_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            IphoneScreen.Request.FIXED_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            IphoneScreen.Request.FIXED_REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-            IphoneScreen.Request.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
+        requestedOrientation =
+            when (screenRules.request) {
+                IphoneScreen.Request.FIXED_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                IphoneScreen.Request.FIXED_PORTRAIT_UPSIDE_DOWN -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                IphoneScreen.Request.SENSOR_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                IphoneScreen.Request.FIXED_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                IphoneScreen.Request.FIXED_REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                IphoneScreen.Request.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val view = SurfaceView(this)
         view.holder.addCallback(this)
         root = FrameLayout(this)
         root.addView(view)
-        pictures = IosPicturesView(this).apply {
-            onUp = { nativePicturesUp(it) }
-            liveFrame = { scene, time, into -> nativeLiveFrame(scene, time, into) }
-            liveRelease = { nativeLiveRelease(it) }
-            animationLead = { nativeAnimationLead(it) }
-        }
+        pictures =
+            IosPicturesView(this).apply {
+                onUp = { nativePicturesUp(it) }
+                liveFrame = { scene, time, into -> nativeLiveFrame(scene, time, into) }
+                liveRelease = { nativeLiveRelease(it) }
+                animationLead = { nativeAnimationLead(it) }
+            }
         root.addView(pictures)
         keyboard = KeyboardInput(this) { if (started) nativeType(it) }
         root.addView(keyboard, FrameLayout.LayoutParams(1, 1))
@@ -110,7 +133,8 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
     }
 
     /** The game's folder; a shortcut made before the game moved into the Game Bridge folder still has the old one. */
-    private fun appFolder(intent: android.content.Intent) = intent.getStringExtra("app")?.let { Games.current(this, File(it)).path }
+    private fun appFolder(intent: android.content.Intent) =
+        intent.getStringExtra("app")?.let { Games.current(this, File(it)).path }
 
     /** Another game asked for while one runs here: start this process over for it. */
     private fun switchingGames(intent: android.content.Intent): Boolean {
@@ -123,7 +147,12 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceCreated(holder: SurfaceHolder) {}
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+    override fun surfaceChanged(
+        holder: SurfaceHolder,
+        format: Int,
+        width: Int,
+        height: Int,
+    ) {
         if (started) {
             if (away) {
                 away = false
@@ -134,11 +163,16 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         if (!screenRules.surfaceReady(width, height)) return
-        val app = appFolder(intent) ?: run { finish(); return }
+        val app =
+            appFolder(intent) ?: run {
+                finish()
+                return
+            }
         val home = File(filesDir, "ios/" + File(app).nameWithoutExtension).path
         val name = gameName(File(app))
         // Where a report goes when the game stops by mistake, readable without root.
-        val reports = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Game Bridge/logs")
+        val reports =
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Game Bridge/logs")
         System.loadLibrary("gamebridge_ios")
         nativeSetReport(name, reports.path)
         // The settings on in its card's Settings… (saved, so they hold after a restart).
@@ -176,11 +210,13 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
     private fun info(folder: File) = runCatching { Plist.read(File(folder, "Info.plist")) as? Map<*, *> }.getOrNull()
 
     /** The game's CFBundleIdentifier, else its folder's name (as its card's). */
-    private fun gameId(folder: File): String = (info(folder)?.get("CFBundleIdentifier") as? String)?.takeIf { it.isNotBlank() } ?: folder.name
+    private fun gameId(folder: File): String =
+        (info(folder)?.get("CFBundleIdentifier") as? String)?.takeIf { it.isNotBlank() } ?: folder.name
 
     /** The name the user gave the game, else the one in its Info.plist, else its folder's. */
     private fun gameName(folder: File): String {
         val info = info(folder)
+
         fun text(key: String) = (info?.get(key) as? String)?.takeIf { it.isNotBlank() }
         return IphoneGames.customName(this, gameId(folder))
             ?: text("CFBundleDisplayName") ?: text("CFBundleName") ?: folder.nameWithoutExtension
@@ -195,21 +231,24 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
         val fd = nativeNoticeFd()
         if (fd < 0) return
         val pipe = ParcelFileDescriptor.adoptFd(fd).also { stopPipe = it }
-        Looper.getMainLooper().queue.addOnFileDescriptorEventListener(pipe.fileDescriptor,
-            MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT) { descriptor, _ ->
+        Looper.getMainLooper().queue.addOnFileDescriptorEventListener(
+            pipe.fileDescriptor,
+            MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT,
+        ) { descriptor, _ ->
             // 1: the report was saved, 2: it couldn't be.
             val saved = runCatching { java.io.FileInputStream(descriptor).read() }.getOrDefault(-1) == 1
             closeVideo()
-            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            AlertDialog
+                .Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("$name stopped")
-                .setMessage("Something went wrong in the game. Your progress up to its last save is kept." +
-                    if (saved) " A report was saved in Download/Game Bridge/logs." else "")
-                .setCancelable(false)
+                .setMessage(
+                    "Something went wrong in the game. Your progress up to its last save is kept." +
+                        if (saved) " A report was saved in Download/Game Bridge/logs." else "",
+                ).setCancelable(false)
                 .setPositiveButton("OK") { _, _ ->
                     finishAndRemoveTask()
                     android.os.Process.killProcess(android.os.Process.myPid())
-                }
-                .show()
+                }.show()
             0
         }
     }
@@ -231,8 +270,14 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
             when {
                 // Opened again meanwhile: it goes on.
                 screens > 0 -> {}
-                nativeSettled() || System.currentTimeMillis() > deadline -> android.os.Process.killProcess(android.os.Process.myPid())
-                else -> endWhenSettled(deadline)
+
+                nativeSettled() || System.currentTimeMillis() > deadline -> {
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+
+                else -> {
+                    endWhenSettled(deadline)
+                }
             }
         }, 250)
     }
@@ -274,8 +319,9 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
 
     private fun callModeChanged(mode: Int) {
         if (!started) return
-        val inCall = mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL ||
-            mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_CALL_SCREENING
+        val inCall =
+            mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL ||
+                mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_CALL_SCREENING
         if (inCall == callInterrupted) return
         callInterrupted = inCall
         nativeAudioInterruption(inCall, !inCall)
@@ -293,12 +339,13 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!started) return true
-        val phase = when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> 0
-            MotionEvent.ACTION_MOVE -> 1
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 3
-            else -> 4
-        }
+        val phase =
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> 0
+                MotionEvent.ACTION_MOVE -> 1
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 3
+                else -> 4
+            }
         if (phase == 1) {
             for (i in 0 until event.pointerCount) {
                 nativeTouch(event.getPointerId(i), 1, event.getX(i), event.getY(i))
@@ -316,7 +363,10 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
 
     /** Called by the game (any thread): show a video file over the game. */
     @Suppress("unused")
-    fun playVideo(path: String, token: Long) {
+    fun playVideo(
+        path: String,
+        token: Long,
+    ) {
         runOnUiThread {
             closeVideo()
             // Touches pass through to onTouchEvent, so the game can skip it.
@@ -333,8 +383,14 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
                 ended()
                 true
             }
-            frame.addView(player, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+            frame.addView(
+                player,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER,
+                ),
+            )
             root.addView(frame)
             // The game's pictures in front of its video stay in front.
             pictures.bringToFront()
@@ -348,7 +404,10 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
 
     /** Called by the game (any thread): the UIKit pictures to draw (IosPicturesView.show). */
     @Suppress("unused")
-    fun showPictures(list: String, number: Long) {
+    fun showPictures(
+        list: String,
+        number: Long,
+    ) {
         val sent = System.nanoTime()
         runOnUiThread { pictures.show(list, number, sent) }
     }
@@ -398,21 +457,64 @@ class IosGameActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private external fun nativeVideoEnded(token: Long)
-    private external fun nativeSettled(): Boolean
-    private external fun nativeAudioInterruption(began: Boolean, shouldResume: Boolean)
 
-    private external fun nativeStart(surface: android.view.Surface, app: String, home: String, width: Int, height: Int): Boolean
-    private external fun nativeTouch(finger: Int, phase: Int, x: Float, y: Float)
+    private external fun nativeSettled(): Boolean
+
+    private external fun nativeAudioInterruption(
+        began: Boolean,
+        shouldResume: Boolean,
+    )
+
+    private external fun nativeStart(
+        surface: android.view.Surface,
+        app: String,
+        home: String,
+        width: Int,
+        height: Int,
+    ): Boolean
+
+    private external fun nativeTouch(
+        finger: Int,
+        phase: Int,
+        x: Float,
+        y: Float,
+    )
+
     private external fun nativeType(text: String)
-    private external fun nativeResize(width: Int, height: Int)
+
+    private external fun nativeResize(
+        width: Int,
+        height: Int,
+    )
+
     private external fun nativePause()
+
     private external fun nativeNoticeFd(): Int
-    private external fun nativeSetReport(name: String, folder: String)
+
+    private external fun nativeSetReport(
+        name: String,
+        folder: String,
+    )
+
     private external fun nativeSetSettings(settings: String)
+
     private external fun nativeSetScreenRate(hz: Int)
+
     private external fun nativePicturesUp(number: Long)
-    private external fun nativeLiveFrame(scene: Long, time: Long, into: java.nio.ByteBuffer): Int
+
+    private external fun nativeLiveFrame(
+        scene: Long,
+        time: Long,
+        into: java.nio.ByteBuffer,
+    ): Int
+
     private external fun nativeLiveRelease(scene: Long)
+
     private external fun nativeAnimationLead(nanos: Long)
-    private external fun nativeResume(surface: android.view.Surface, width: Int, height: Int)
+
+    private external fun nativeResume(
+        surface: android.view.Surface,
+        width: Int,
+        height: Int,
+    )
 }
