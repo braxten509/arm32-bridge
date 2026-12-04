@@ -116,7 +116,7 @@ fn double_for(coder: Id, key: &str) -> Option<f64> {
 /// of a 32-bit game's class).
 fn is_game_class(class: Class) -> bool {
     let from_game = lock().classes.get(&class).is_some_and(|record| record.from_game);
-    from_game || crate::guest32::objc::mirror::mirror_guest_class(class).is_some()
+    from_game || crate::apple::shared::bridge_hooks::is_mirror_class(class)
 }
 
 /// The nearest class of ours an object is: the class itself, or the first

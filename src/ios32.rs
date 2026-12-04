@@ -103,6 +103,11 @@ pub fn darwin_errno(linux: i32) -> i32 {
     }
 }
 
+/// The Linux errno number matching a Darwin errno number, if one exists.
+pub fn linux_errno_from_darwin(darwin: i32) -> Option<i32> {
+    (0..256).find(|&linux| darwin_errno(linux) == darwin)
+}
+
 /// libSystem masks the low 2 bits of TPIDRURO; the runtime's block is
 /// 8-aligned, so this is the same value Android code gets.
 fn thread_pointer(tls_block: u32) -> u32 {

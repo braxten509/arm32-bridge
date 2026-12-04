@@ -25,12 +25,6 @@ android/app/src/main/java/dev/braxten/gamebridge/Signing.kt
 android/build.gradle.kts
 android/iphone-launcher/java/dev/braxten/gamebridge/launcher/Launcher.java
 android/settings.gradle.kts
-android/tools/PictureListCheck.kt
-android/tools/ResetCheck.kt
-android/tools/SettingsCheck.kt
-android/tools/check-picture-list.sh
-android/tools/check-resets.sh
-android/tools/check-settings.sh
 build.rs
 converter/java/dev/braxten/gamebridge/LegacyCompat.java
 converter/src/bundle.rs

@@ -614,7 +614,7 @@ fn write_checked_text(uc: &mut Uc, buffer: u32, size: Option<u32>, object_size: 
 
 /// Darwin's text for a Darwin errno number.
 fn darwin_strerror(darwin: i32) -> String {
-    let linux = (1..134).find(|&linux| darwin_errno(linux) == darwin).unwrap_or(darwin);
+    let linux = arm32_bridge::ios32::linux_errno_from_darwin(darwin).unwrap_or(darwin);
     let text = std::io::Error::from_raw_os_error(linux).to_string();
     text.split(" (os error").next().unwrap_or("").to_string()
 }

@@ -393,7 +393,7 @@ fn count_setters(o: &mut Observing, names: Vec<String>, add: bool) {
                 o.setters.insert(name);
                 // 32-bit games' objc_msgSend lanes may hold this setter.
                 SETTERS_ADDED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                crate::guest32::objc::bridge::forget_lanes();
+                crate::apple::shared::bridge_hooks::forget_lanes();
             }
         } else {
             *count = count.saturating_sub(1);

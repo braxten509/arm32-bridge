@@ -1064,8 +1064,8 @@ mod tests {
 
     #[test]
     fn next_dex_names() {
-        assert_eq!(next_dex_name(["classes.dex", "res/a.xml"].into_iter()), "classes2.dex");
-        assert_eq!(next_dex_name(["classes.dex", "classes2.dex", "classes10.dex"].into_iter()), "classes11.dex");
-        assert_eq!(next_dex_name(["AndroidManifest.xml"].into_iter()), "classes.dex");
+        assert_eq!(dex_name(next_dex_number(["classes.dex", "res/a.xml"].into_iter())), "classes2.dex");
+        assert_eq!(dex_name(next_dex_number(["classes.dex", "classes2.dex", "classes10.dex"].into_iter())), "classes11.dex");
+        assert_eq!(dex_name(next_dex_number(["AndroidManifest.xml"].into_iter())), "classes.dex");
     }
 }

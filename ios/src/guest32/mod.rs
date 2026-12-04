@@ -172,6 +172,7 @@ pub fn call(uc: &mut Uc, address: u32, args: &[u32]) -> Result<u64, String> {
 
 /// Every name the 32-bit layer provides, registered before loading.
 pub fn register_all() {
+    register_bridge_hooks();
     libsystem::register();
     net::register();
     signals::register();
@@ -182,6 +183,15 @@ pub fn register_all() {
     crypto::register();
     zlib::register();
     objc::wire::register();
+}
+
+/// Connects the shared Apple framework hooks to the 32-bit Objective-C mirror.
+pub(crate) fn register_bridge_hooks() {
+    crate::apple::shared::bridge_hooks::register(crate::apple::shared::bridge_hooks::Hooks32Bit {
+        trampoline_address: objc::mirror::trampoline_address,
+        is_mirror_class: |class| objc::mirror::mirror_guest_class(class).is_some(),
+        forget_lanes: objc::bridge::forget_lanes,
+    });
 }
 
 /// libc++, libc++abi and the SjLj unwinder for Apple's armv7 ABI

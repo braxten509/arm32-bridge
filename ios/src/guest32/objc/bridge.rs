@@ -1096,6 +1096,7 @@ fn lock(bridge: &Mutex<Bridge>) -> std::sync::MutexGuard<'_, Bridge> {
 /// every game class (parents first) and makes every selector reference
 /// point at one string per selector name.
 pub fn install(bridge: &Mutex<Bridge>, g: &dyn GuestSide, md: &ObjcMetadata32) -> Result<(), String> {
+    crate::guest32::register_bridge_hooks();
     let mut b = lock(bridge);
     // The game's code reads the offset variables: they move with the ivars.
     for (variable, diff) in b.classes.slide_ivars() {

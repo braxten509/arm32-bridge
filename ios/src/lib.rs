@@ -10,6 +10,8 @@ pub mod macho;
 pub mod output;
 pub mod report;
 #[cfg(target_arch = "aarch64")]
+pub mod apple;
+#[cfg(target_arch = "aarch64")]
 pub mod fw;
 #[cfg(target_arch = "aarch64")]
 pub mod guest32;

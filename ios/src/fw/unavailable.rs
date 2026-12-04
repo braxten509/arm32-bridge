@@ -4,6 +4,18 @@
 //! services are turned off (CoreLocation), and web pages (SafariServices)
 //! close straight away.
 
+use crate::apple::shared::stubs::{
+    class_return_false as class_no,
+    ignore_bool,
+    ignore_double,
+    ignore_integer as ignore_int,
+    ignore_object as ignore_id,
+    ignore_three_objects as ignore_id_id_id,
+    return_false as no,
+    return_false_for_object as no_with_id,
+    return_nil as nil,
+    return_nothing as nothing,
+};
 use crate::fw::controls::{later, not_drawn, tell};
 use crate::fw::geometry::{Rect, Size};
 use crate::fw::object::{class_methods, define_class, methods};
@@ -17,24 +29,6 @@ fn get_id(this: Id, key: &'static str) -> Id {
 
 extern "C" fn delegate(this: Id, _: Sel) -> Id {
     get_id(this, "delegate")
-}
-extern "C" fn no(_this: Id, _: Sel) -> bool {
-    false
-}
-extern "C" fn class_no(_: Class, _: Sel) -> bool {
-    false
-}
-extern "C" fn nothing(_this: Id, _: Sel) {}
-extern "C" fn nil(_this: Id, _: Sel) -> Id {
-    0
-}
-extern "C" fn ignore_id(_this: Id, _: Sel, _value: Id) {}
-extern "C" fn ignore_bool(_this: Id, _: Sel, _value: u8) {}
-extern "C" fn ignore_int(_this: Id, _: Sel, _value: isize) {}
-extern "C" fn ignore_double(_this: Id, _: Sel, _value: f64) {}
-extern "C" fn ignore_id_id_id(_this: Id, _: Sel, _a: Id, _b: Id, _c: Id) {}
-extern "C" fn no_with_id(_this: Id, _: Sel, _value: Id) -> bool {
-    false
 }
 
 // ----- iAd: no ads -----

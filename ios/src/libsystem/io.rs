@@ -23,40 +23,7 @@ impl CellAddr {
 // ----- errno -----
 
 pub(crate) fn apple_errno(linux: i32) -> i32 {
-    match linux {
-        libc::EAGAIN => 35,
-        0..=34 => linux,
-        libc::EINPROGRESS => 36,
-        libc::EALREADY => 37,
-        libc::ENOTSOCK => 38,
-        libc::EDESTADDRREQ => 39,
-        libc::EMSGSIZE => 40,
-        libc::EPROTOTYPE => 41,
-        libc::ENOPROTOOPT => 42,
-        libc::EPROTONOSUPPORT => 43,
-        libc::EOPNOTSUPP => 45,
-        libc::EAFNOSUPPORT => 47,
-        libc::EADDRINUSE => 48,
-        libc::EADDRNOTAVAIL => 49,
-        libc::ENETDOWN => 50,
-        libc::ENETUNREACH => 51,
-        libc::ECONNABORTED => 53,
-        libc::ECONNRESET => 54,
-        libc::ENOBUFS => 55,
-        libc::EISCONN => 56,
-        libc::ENOTCONN => 57,
-        libc::ETIMEDOUT => 60,
-        libc::ECONNREFUSED => 61,
-        libc::ELOOP => 62,
-        libc::ENAMETOOLONG => 63,
-        libc::EHOSTUNREACH => 65,
-        libc::ENOTEMPTY => 66,
-        libc::EDEADLK => 11,
-        libc::ENOSYS => 78,
-        libc::EOVERFLOW => 84,
-        libc::ECANCELED => 89,
-        other => other,
-    }
+    arm32_bridge::ios32::darwin_errno(linux)
 }
 
 thread_local! {
@@ -88,7 +55,7 @@ pub(crate) fn set_apple_errno(apple: i32) {
 
 /// The Linux number for an Apple errno (for the system's messages).
 pub(crate) fn linux_errno(apple: i32) -> Option<i32> {
-    (0..256).find(|&linux| apple_errno(linux) == apple)
+    arm32_bridge::ios32::linux_errno_from_darwin(apple)
 }
 
 // ----- open / fcntl -----

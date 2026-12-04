@@ -122,7 +122,7 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
             let place = crate::loader::describe_address(imp);
             // A 32-bit game's methods all start at the mirror trampoline.
             let in_game = crate::loader::try_loaded().map(|l| imp >= l.start && imp < l.end).unwrap_or(false)
-                || imp == crate::guest32::objc::mirror::trampoline_address();
+                || crate::apple::shared::bridge_hooks::is_trampoline(imp);
             crate::log!("calling -[{class_name} {name}] at {place}");
             if name.starts_with("application:didFinish") {
                 crate::report::reached_did_finish(in_game, &place);

@@ -495,7 +495,7 @@ fn is_own_code(imp: usize) -> bool {
         let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
         (unsafe { libc::dladdr(address as *const _, &mut info) } != 0).then_some(info.dli_fbase as usize).filter(|&b| b != 0)
     };
-    let own = imp != crate::guest32::objc::mirror::trampoline_address() && base(imp).is_some() && base(imp) == base(render_layer as usize);
+    let own = !crate::apple::shared::bridge_hooks::is_trampoline(imp) && base(imp).is_some() && base(imp) == base(render_layer as usize);
     *last = (imp, own);
     own
 }
