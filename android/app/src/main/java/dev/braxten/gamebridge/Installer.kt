@@ -1,3 +1,7 @@
+// Installs, removes and deletes games through Android's package installer.
+// Used by Converter.kt, Conversions.kt, BackupRestore.kt and MainScreen.kt. Uses Android's PackageInstaller.
+// Main parts: InstallResult (how it ended), install, copyGameData (OBB files), uninstall, and waitForAnswer.
+
 package dev.braxten.gamebridge
 
 import android.app.PendingIntent
@@ -21,15 +25,21 @@ sealed class InstallResult {
     object Done : InstallResult()
 
     /** Android refuses games made for older versions than `sdk`. */
-    class NeedsTarget(val sdk: Int) : InstallResult()
+    class NeedsTarget(
+        val sdk: Int,
+    ) : InstallResult()
 
     /** Another copy of the game, signed by someone else, is installed. */
     object OtherCopy : InstallResult()
 
     /** Android's "conflict": a copy signed by someone else, or a clash with another app (`message` says which). */
-    class Conflict(val message: String?) : InstallResult()
+    class Conflict(
+        val message: String?,
+    ) : InstallResult()
 
-    class Failed(val reason: String) : InstallResult()
+    class Failed(
+        val reason: String,
+    ) : InstallResult()
 }
 
 /**
@@ -37,7 +47,9 @@ sealed class InstallResult {
  * each install and removal; the user has turned on "Install unknown apps" for Game Bridge in the
  * setup screen, which also lets it copy game data into Android/obb.
  */
-class Installer(context: Context) {
+class Installer(
+    context: Context,
+) {
     private val context = context.applicationContext
 
     /** Installs one APK, or a bundle's pieces together. */
@@ -48,41 +60,64 @@ class Installer(context: Context) {
         // made for Android 15 or newer (Android's rule); older ones still ask.
         params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         val id = installer.createSession(params)
-        val answer = installer.openSession(id).use { session ->
-            try {
-                // All pieces in one session: Android installs them as one app or not at all.
-                apks.forEachIndexed { index, apk ->
-                    apk.inputStream().use { input ->
-                        session.openWrite("piece-$index.apk", 0, apk.length()).use { output ->
-                            input.copyTo(output)
-                            session.fsync(output)
+        val answer =
+            installer.openSession(id).use { session ->
+                try {
+                    // All pieces in one session: Android installs them as one app or not at all.
+                    apks.forEachIndexed { index, apk ->
+                        apk.inputStream().use { input ->
+                            session.openWrite("piece-$index.apk", 0, apk.length()).use { output ->
+                                input.copyTo(output)
+                                session.fsync(output)
+                            }
                         }
                     }
+                } catch (failure: Exception) {
+                    session.abandon()
+                    return InstallResult.Failed("Couldn't hand the game to Android: ${failure.message}")
                 }
-            } catch (failure: Exception) {
-                session.abandon()
-                return InstallResult.Failed("Couldn't hand the game to Android: ${failure.message}")
+                val answer =
+                    try {
+                        waitForAnswer("install-$id") { sender -> session.commit(sender) }
+                    } catch (failure: Exception) {
+                        session.abandon()
+                        return InstallResult.Failed("Android didn't take the game: ${failure.message}")
+                    }
+                // Cancelled here, so a forgotten confirmation screen can't still install it later.
+                if (answer.status == NO_ANSWER) session.abandon()
+                answer
             }
-            val answer = try {
-                waitForAnswer("install-$id") { sender -> session.commit(sender) }
-            } catch (failure: Exception) {
-                session.abandon()
-                return InstallResult.Failed("Android didn't take the game: ${failure.message}")
-            }
-            // Cancelled here, so a forgotten confirmation screen can't still install it later.
-            if (answer.status == NO_ANSWER) session.abandon()
-            answer
-        }
         return when {
-            answer.status == PackageInstaller.STATUS_SUCCESS -> InstallResult.Done
-            answer.status == PackageInstaller.STATUS_FAILURE_ABORTED -> InstallResult.Failed("The install was cancelled.")
-            answer.status == NO_ANSWER -> InstallResult.Failed("Android's install screen got no answer, so the install was cancelled.")
-            answer.status == PackageInstaller.STATUS_FAILURE_CONFLICT -> InstallResult.Conflict(answer.message)
-            answer.status == PackageInstaller.STATUS_FAILURE_BLOCKED ->
-                InstallResult.Failed("This phone doesn't allow installing apps from Game Bridge (a phone policy or restriction).")
-            answer.status == PackageInstaller.STATUS_FAILURE_STORAGE -> InstallResult.Failed("Not enough free space on the phone to install it.")
-            else -> neededTarget(answer.message)?.let { InstallResult.NeedsTarget(it) }
-                ?: InstallResult.Failed("Android didn't install it: ${answer.message ?: "no reason given"}")
+            answer.status == PackageInstaller.STATUS_SUCCESS -> {
+                InstallResult.Done
+            }
+
+            answer.status == PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                InstallResult.Failed("The install was cancelled.")
+            }
+
+            answer.status == NO_ANSWER -> {
+                InstallResult.Failed("Android's install screen got no answer, so the install was cancelled.")
+            }
+
+            answer.status == PackageInstaller.STATUS_FAILURE_CONFLICT -> {
+                InstallResult.Conflict(answer.message)
+            }
+
+            answer.status == PackageInstaller.STATUS_FAILURE_BLOCKED -> {
+                InstallResult.Failed(
+                    "This phone doesn't allow installing apps from Game Bridge (a phone policy or restriction).",
+                )
+            }
+
+            answer.status == PackageInstaller.STATUS_FAILURE_STORAGE -> {
+                InstallResult.Failed("Not enough free space on the phone to install it.")
+            }
+
+            else -> {
+                neededTarget(answer.message)?.let { InstallResult.NeedsTarget(it) }
+                    ?: InstallResult.Failed("Android didn't install it: ${answer.message ?: "no reason given"}")
+            }
         }
     }
 
@@ -92,7 +127,10 @@ class Installer(context: Context) {
      * plausible number counts.
      */
     private fun neededTarget(message: String?): Int? {
-        val number = Regex("at least SDK version (\\d+)").find(message ?: return null)?.groupValues?.get(1)?.toIntOrNull()
+        val number =
+            Regex(
+                "at least SDK version (\\d+)",
+            ).find(message ?: return null)?.groupValues?.get(1)?.toIntOrNull()
         return number?.takeIf { it in 1..Build.VERSION.SDK_INT }
     }
 
@@ -116,7 +154,10 @@ class Installer(context: Context) {
      * Copies one game data file (loose or from a .zip) into the game's Android/obb folder, keeping its
      * name. A file whose right copy is known (Games.knownData) must match it. Null on success, else a plain reason.
      */
-    fun copyDataFile(source: DataSource, packageName: String): String? {
+    fun copyDataFile(
+        source: DataSource,
+        packageName: String,
+    ): String? {
         val folder = Games.obbFolder(packageName)
         val partial = File(folder, "${source.name}.part")
         return try {
@@ -126,12 +167,23 @@ class Installer(context: Context) {
             val known = Games.knownData[source.name]
             val fingerprint = digest.digest().joinToString("") { "%02x".format(it) }
             when {
-                partial.length() != source.size -> "Installed, but its game data didn't copy completely. Tap Convert again."
-                known != null && fingerprint != known.sha256 ->
-                    "Installed, but the game data file in ${source.where} isn't the right one: it is damaged or from another version " +
+                partial.length() != source.size -> {
+                    "Installed, but its game data didn't copy completely. Tap Convert again."
+                }
+
+                known != null && fingerprint != known.sha256 -> {
+                    "Installed, but the game data file in ${source.where} isn't the right one: " +
+                        "it is damaged or from another version " +
                         "(the right one is ${known.size / 1_000_000} MB). Get it again from where you got the game."
-                !partial.renameTo(File(folder, source.name)) -> "Installed, but its game data couldn't be put in place. Tap Convert again."
-                else -> null
+                }
+
+                !partial.renameTo(File(folder, source.name)) -> {
+                    "Installed, but its game data couldn't be put in place. Tap Convert again."
+                }
+
+                else -> {
+                    null
+                }
             }.also { if (it != null) partial.delete() }
         } catch (failure: Exception) {
             partial.delete()
@@ -141,23 +193,45 @@ class Installer(context: Context) {
 
     /** Uninstalls a game; Android deletes its saved progress and game data with it. Null on success, else a plain reason. */
     fun uninstall(packageName: String): String? {
-        val answer = waitForAnswer("uninstall-$packageName") { sender ->
-            context.packageManager.packageInstaller.uninstall(packageName, sender)
-        }
+        val answer =
+            waitForAnswer("uninstall-$packageName") { sender ->
+                context.packageManager.packageInstaller.uninstall(packageName, sender)
+            }
         return when (answer.status) {
-            PackageInstaller.STATUS_SUCCESS -> null
-            PackageInstaller.STATUS_FAILURE_ABORTED -> "Not removed."
+            PackageInstaller.STATUS_SUCCESS -> {
+                null
+            }
+
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                "Not removed."
+            }
+
             // Android's removal screen can't be withdrawn: approving it later still removes the game.
-            NO_ANSWER -> "Android's removal screen got no answer in time. If it is still open, approving it still removes the game."
-            else -> "Android didn't remove it: ${answer.message ?: "no reason given"}"
+            NO_ANSWER -> {
+                "Android's removal screen got no answer in time. " +
+                    "If it is still open, approving it still removes the game."
+            }
+
+            else -> {
+                "Android didn't remove it: ${answer.message ?: "no reason given"}"
+            }
         }
     }
 
     /** Deletes a game file from shared storage. Null on success, else a plain reason. */
     fun delete(file: File): String? =
-        if (file.delete() || !file.exists()) null else "Couldn't delete ${file.name}. Is \"All files access\" still on for Game Bridge?"
+        if (file.delete() ||
+            !file.exists()
+        ) {
+            null
+        } else {
+            "Couldn't delete ${file.name}. Is \"All files access\" still on for Game Bridge?"
+        }
 
-    private class Answer(val status: Int, val message: String?)
+    private class Answer(
+        val status: Int,
+        val message: String?,
+    )
 
     private companion object {
         /** Not one of Android's statuses: nobody answered the confirmation in time. */
@@ -170,27 +244,47 @@ class Installer(context: Context) {
      * matters comes after. Android doesn't let an app open screens while it is in the background,
      * so then the screen is kept in Confirmation for MainActivity to show when the user comes back.
      */
-    private fun waitForAnswer(tag: String, start: (IntentSender) -> Unit): Answer {
+    private fun waitForAnswer(
+        tag: String,
+        start: (IntentSender) -> Unit,
+    ): Answer {
         val action = "${context.packageName}.STATUS.$tag"
         val answers = LinkedBlockingQueue<Answer>()
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(receiver: Context, intent: Intent) {
-                val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                    val confirm = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-                    else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                    if (confirm != null) {
-                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        // Shown once only: a second copy for the same install, answered with
-                        // Cancel, would make Android report a cancel for an install the first approved.
-                        if (Confirmation.appVisible) context.startActivity(confirm) else Confirmation.waiting.set(confirm)
-                        return
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(
+                    receiver: Context,
+                    intent: Intent,
+                ) {
+                    val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                    if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                        val confirm =
+                            if (Build.VERSION.SDK_INT >=
+                                33
+                            ) {
+                                intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                            }
+                        if (confirm != null) {
+                            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            // Shown once only: a second copy for the same install, answered with
+                            // Cancel, would make Android report a cancel for an install the first approved.
+                            if (Confirmation.appVisible) {
+                                context.startActivity(
+                                    confirm,
+                                )
+                            } else {
+                                Confirmation.waiting.set(confirm)
+                            }
+                            return
+                        }
                     }
+                    Confirmation.waiting.set(null)
+                    answers.put(Answer(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)))
                 }
-                Confirmation.waiting.set(null)
-                answers.put(Answer(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)))
             }
-        }
         // Not exported: only Android's installer, through this app's own PendingIntent, can answer.
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
@@ -199,10 +293,13 @@ class Installer(context: Context) {
         }
         try {
             // Mutable: Android adds the status to it (immutable ones are refused for apps targeting 35+).
-            val pending = PendingIntent.getBroadcast(
-                context, tag.hashCode(), Intent(action).setPackage(context.packageName),
-                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
+            val pending =
+                PendingIntent.getBroadcast(
+                    context,
+                    tag.hashCode(),
+                    Intent(action).setPackage(context.packageName),
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
             start(pending.intentSender)
             return answers.poll(30, TimeUnit.MINUTES) ?: Answer(NO_ANSWER, null)
         } finally {

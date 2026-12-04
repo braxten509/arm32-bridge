@@ -1,3 +1,7 @@
+// The key that converted games and iPhone game apps are signed with, and the signing call.
+// Used by Converter.kt and IphoneApps.kt. Uses Android's key store and the debug key in the app's assets.
+// Main parts: key (picks the debug key or the phone's own), debugKey, phoneKey, and sign.
+
 package dev.braxten.gamebridge
 
 import android.content.Context
@@ -22,7 +26,10 @@ import javax.security.auth.x500.X500Principal
 object Signing {
     private const val ALIAS = "gamebridge-games"
 
-    private class Key(val key: PrivateKey, val certificates: List<X509Certificate>)
+    private class Key(
+        val key: PrivateKey,
+        val certificates: List<X509Certificate>,
+    )
 
     private var cached: Key? = null
 
@@ -48,26 +55,37 @@ object Signing {
         if (!store.containsAlias(ALIAS)) {
             // APK signatures use RSA with PKCS#1 padding; SHA-1 is for the old-style (v1) signature
             // of games that still run on Android 4.2 and older.
-            val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
-                .setKeySize(2048)
-                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
-                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA1)
-                .setCertificateSubject(X500Principal("CN=Game Bridge"))
-                .setCertificateSerialNumber(BigInteger.ONE)
-                .setCertificateNotBefore(Date(0))
-                // Android ignores a game's certificate dates, but far-off ones keep any checker quiet.
-                .setCertificateNotAfter(Date(4102444800000)) // 2100-01-01
-                .build()
-            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply { initialize(spec) }.generateKeyPair()
+            val spec =
+                KeyGenParameterSpec
+                    .Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+                    .setKeySize(2048)
+                    .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA1)
+                    .setCertificateSubject(X500Principal("CN=Game Bridge"))
+                    .setCertificateSerialNumber(BigInteger.ONE)
+                    .setCertificateNotBefore(Date(0))
+                    // Android ignores a game's certificate dates, but far-off ones keep any checker quiet.
+                    .setCertificateNotAfter(Date(4102444800000)) // 2100-01-01
+                    .build()
+            KeyPairGenerator
+                .getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
+                .apply {
+                    initialize(spec)
+                }.generateKeyPair()
         }
         val entry = store.getEntry(ALIAS, null) as KeyStore.PrivateKeyEntry
         return Key(entry.privateKey, entry.certificateChain.map { it as X509Certificate })
     }
 
-    fun sign(context: Context, input: File, output: File) {
+    fun sign(
+        context: Context,
+        input: File,
+        output: File,
+    ) {
         val key = key(context)
         val signer = ApkSigner.SignerConfig.Builder("CERT", key.key, key.certificates).build()
-        ApkSigner.Builder(listOf(signer))
+        ApkSigner
+            .Builder(listOf(signer))
             .setInputApk(input)
             .setOutputApk(output)
             .setV1SigningEnabled(true)

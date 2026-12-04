@@ -1,30 +1,6 @@
 # Files that do not follow STRUCTURE.md yet (made 2026-12-03). This list may only get shorter:
 # take a file off when it is moved, split or fixed. Never add a line.
 DEBUGGING.md
-android/app/src/main/java/dev/braxten/gamebridge/ApplePng.kt
-android/app/src/main/java/dev/braxten/gamebridge/AutoBackupJob.kt
-android/app/src/main/java/dev/braxten/gamebridge/Backups.kt
-android/app/src/main/java/dev/braxten/gamebridge/ContentMode.kt
-android/app/src/main/java/dev/braxten/gamebridge/Conversions.kt
-android/app/src/main/java/dev/braxten/gamebridge/Converter.kt
-android/app/src/main/java/dev/braxten/gamebridge/GameResets.kt
-android/app/src/main/java/dev/braxten/gamebridge/GameSettings.kt
-android/app/src/main/java/dev/braxten/gamebridge/Games.kt
-android/app/src/main/java/dev/braxten/gamebridge/Installer.kt
-android/app/src/main/java/dev/braxten/gamebridge/IosGameActivity.kt
-android/app/src/main/java/dev/braxten/gamebridge/IosPictureList.kt
-android/app/src/main/java/dev/braxten/gamebridge/IosPicturesView.kt
-android/app/src/main/java/dev/braxten/gamebridge/IphoneApps.kt
-android/app/src/main/java/dev/braxten/gamebridge/IphoneGames.kt
-android/app/src/main/java/dev/braxten/gamebridge/IphoneScreen.kt
-android/app/src/main/java/dev/braxten/gamebridge/KeyboardInput.kt
-android/app/src/main/java/dev/braxten/gamebridge/MainActivity.kt
-android/app/src/main/java/dev/braxten/gamebridge/OpenIphoneGame.kt
-android/app/src/main/java/dev/braxten/gamebridge/Plist.kt
-android/app/src/main/java/dev/braxten/gamebridge/Signing.kt
-android/build.gradle.kts
-android/iphone-launcher/java/dev/braxten/gamebridge/launcher/Launcher.java
-android/settings.gradle.kts
 build.rs
 converter/java/dev/braxten/gamebridge/LegacyCompat.java
 converter/src/bundle.rs

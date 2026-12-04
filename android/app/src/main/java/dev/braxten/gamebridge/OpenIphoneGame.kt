@@ -1,3 +1,8 @@
+// The one part of Game Bridge that other apps may open: an iPhone game's own app uses it to start the game.
+// Used by the launcher apps made in IphoneApps.kt (declared in AndroidManifest.xml).
+// Uses IphoneGames.kt to start the game screen.
+// Main part: onCreate, which checks the folder is an iPhone game on shared storage and opens it.
+
 package dev.braxten.gamebridge
 
 import android.app.Activity
@@ -19,9 +24,14 @@ class OpenIphoneGame : Activity() {
         val storage = Environment.getExternalStorageDirectory().canonicalFile
         when {
             folder == null || !folder.path.startsWith(storage.path + "/") || !folder.name.endsWith(".app") -> {}
-            !File(folder, "Info.plist").isFile ->
+
+            !File(folder, "Info.plist").isFile -> {
                 Toast.makeText(this, "This game's folder isn't on the phone any more.", Toast.LENGTH_LONG).show()
-            else -> startActivity(IphoneGames.intent(this, folder))
+            }
+
+            else -> {
+                startActivity(IphoneGames.intent(this, folder))
+            }
         }
         finish()
     }

@@ -1,3 +1,7 @@
+// Turns a downloaded game into one that runs on this phone: converts, signs and installs it.
+// Used by Conversions.kt, GameApks.kt and BackupRestore.kt. Uses the apk-convert program, Signing.kt and Installer.kt.
+// Main parts: Progress and Outcome (how it went), then the Converter class (convert, install, as-is install).
+
 package dev.braxten.gamebridge
 
 import android.content.Context
@@ -6,48 +10,76 @@ import java.io.File
 import java.util.zip.ZipFile
 
 /** Progress of one conversion: 0-100 and what is happening. */
-class Progress(val percent: Int, val text: String)
+class Progress(
+    val percent: Int,
+    val text: String,
+)
 
 /** How a conversion ended. */
 sealed class Outcome {
     /** Installed. `missing` lists phone functions the bridge lacks (the game may fail if it uses them). */
-    class Installed(val missing: List<String>) : Outcome()
-    class Failed(val reason: String) : Outcome()
+    class Installed(
+        val missing: List<String>,
+    ) : Outcome()
+
+    class Failed(
+        val reason: String,
+    ) : Outcome()
 
     /** Another copy of the game, signed by someone else, is installed; `replace` would remove it. */
     object OtherCopy : Outcome()
 }
 
 /**
- * Converts a game with apk-convert (the same program tools/convert.sh uses): a 32-bit game runs
- * through the bridge, a 64-bit game gets the frame helper. Then signs it (Signing)
- * and installs it. A bundle's pieces are all signed and installed together, and
- * its game data (OBB files) copied where the game looks for it. A bundle that already runs here
- * is installed as it is.
+ * Converts a game with apk-convert (the same program tools/convert.sh uses).
+ *
+ * A 32-bit game runs through the bridge, a 64-bit game gets the frame helper. Then it is signed
+ * (Signing) and installed.
+ *
+ * A bundle's pieces are all signed and installed together, and its game data (OBB files) copied
+ * where the game looks for it. A bundle that already runs here is installed as it is.
  */
-class Converter(private val context: Context, private val installer: Installer) {
+class Converter(
+    private val context: Context,
+    private val installer: Installer,
+) {
     private val libraries = File(context.applicationInfo.nativeLibraryDir)
     private val settings = context.getSharedPreferences("converter", Context.MODE_PRIVATE)
 
     // The converter's own step lines, in order, and how far along each one is.
-    private val stepPercent = mapOf(
-        "Reading the game" to 5,
-        "Checking which phone functions the game needs" to 15,
-        "Applying known fixes for this game" to 25,
-        "Swapping in the bridge" to 30,
-        "Adding the frame helper" to 30,
-        "Fixing known Java problems" to 55,
-        "Copying game data" to 70,
-    )
+    private val stepPercent =
+        mapOf(
+            "Reading the game" to 5,
+            "Checking which phone functions the game needs" to 15,
+            "Applying known fixes for this game" to 25,
+            "Swapping in the bridge" to 30,
+            "Adding the frame helper" to 30,
+            "Fixing known Java problems" to 55,
+            "Copying game data" to 70,
+        )
 
     /**
      * `replace`: when another copy of the game is installed (signed by someone else, so Android won't
      * put this one over it), remove it, after this copy is ready, and install this one.
      */
-    fun convert(game: Game, replace: Boolean, report: (Progress) -> Unit): Outcome {
-        val work = File(context.cacheDir, "convert").apply { deleteRecursively(); mkdirs() }
+    fun convert(
+        game: Game,
+        replace: Boolean,
+        report: (Progress) -> Unit,
+    ): Outcome {
+        val work =
+            File(context.cacheDir, "convert").apply {
+                deleteRecursively()
+                mkdirs()
+            }
         try {
-            return if (game.action == Action.Install) installAsIs(game, work, replace, report) else convert(game, work, replace, report)
+            return if (game.action ==
+                Action.Install
+            ) {
+                installAsIs(game, work, replace, report)
+            } else {
+                convert(game, work, replace, report)
+            }
         } catch (failure: Exception) {
             return Outcome.Failed(failure.message ?: failure.toString())
         } finally {
@@ -60,7 +92,12 @@ class Converter(private val context: Context, private val installer: Installer) 
      * version it takes is learned from its own refusal and remembered: later games are raised to
      * it up front, and a refused one is converted again with it, once.
      */
-    private fun convert(game: Game, work: File, replace: Boolean, report: (Progress) -> Unit): Outcome {
+    private fun convert(
+        game: Game,
+        work: File,
+        replace: Boolean,
+        report: (Progress) -> Unit,
+    ): Outcome {
         val known = settings.getInt(OLDEST_TARGET, 0).takeIf { it > 0 }
         val first = convert(game, work, replace, report, known)
         if (first !is Attempt.Refused || (known != null && first.sdk <= known)) return first.outcome
@@ -74,21 +111,46 @@ class Converter(private val context: Context, private val installer: Installer) 
      * The signatures are compared up front: Android would otherwise first offer an "update" that
      * can only fail. Only a copy known to be signed by others is ever removed.
      */
-    private fun install(apks: List<File>, game: Game, replace: Boolean, report: (Progress) -> Unit): InstallResult {
+    private fun install(
+        apks: List<File>,
+        game: Game,
+        replace: Boolean,
+        report: (Progress) -> Unit,
+    ): InstallResult {
         if (!replace || !signedByOthers(game.packageName, apks)) {
             val result = installer.install(apks)
             if (result !is InstallResult.Conflict) return result
             // Android's conflict also covers clashes with other apps; only another signer can be replaced.
-            return if (signedByOthers(game.packageName, apks)) InstallResult.OtherCopy
-            else InstallResult.Failed("Android didn't install it: ${result.message ?: "it clashes with an installed app"}")
+            return if (signedByOthers(game.packageName, apks)) {
+                InstallResult.OtherCopy
+            } else {
+                InstallResult.Failed(
+                    "Android didn't install it: ${result.message ?: "it clashes with an installed app"}",
+                )
+            }
         }
         report(Progress(90, "Removing the installed copy"))
-        installer.uninstall(game.packageName)?.let { return InstallResult.Failed("The installed copy wasn't replaced. $it") }
+        installer
+            .uninstall(
+                game.packageName,
+            )?.let { return InstallResult.Failed("The installed copy wasn't replaced. $it") }
         report(Progress(92, "Installing"))
         return when (val result = installer.install(apks)) {
-            is InstallResult.Failed -> InstallResult.Failed("The installed copy was removed, but the converted game wasn't installed: ${result.reason} Tap Convert to try again.")
-            is InstallResult.Conflict -> InstallResult.Failed("The installed copy was removed, but the converted game wasn't installed: ${result.message ?: "it clashes with an installed app"}")
-            else -> result
+            is InstallResult.Failed -> {
+                InstallResult.Failed(
+                    "The installed copy was removed, but the converted game wasn't installed: ${result.reason} Tap Convert to try again.",
+                )
+            }
+
+            is InstallResult.Conflict -> {
+                InstallResult.Failed(
+                    "The installed copy was removed, but the converted game wasn't installed: ${result.message ?: "it clashes with an installed app"}",
+                )
+            }
+
+            else -> {
+                result
+            }
         }
     }
 
@@ -97,16 +159,33 @@ class Converter(private val context: Context, private val installer: Installer) 
      * copy (its signers and their past keys) is a key of `apks` (all signed alike; the first one
      * Android can read on its own counts: an asset pack, say, can't be). Unknown counts as false.
      */
-    private fun signedByOthers(packageName: String, apks: List<File>): Boolean {
+    private fun signedByOthers(
+        packageName: String,
+        apks: List<File>,
+    ): Boolean {
         val packages = context.packageManager
         val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
         val installed = runCatching { packages.getPackageInfo(packageName, flags) }.getOrNull() ?: return false
-        val ours = apks.firstNotNullOfOrNull { apk ->
-            runCatching { packages.getPackageArchiveInfo(apk.path, flags) }.getOrNull()?.takeIf { it.signingInfo != null }
-        } ?: return false
+        val ours =
+            apks.firstNotNullOfOrNull { apk ->
+                runCatching {
+                    packages.getPackageArchiveInfo(
+                        apk.path,
+                        flags,
+                    )
+                }.getOrNull()?.takeIf { it.signingInfo != null }
+            } ?: return false
+
         fun keys(info: android.content.pm.PackageInfo): Set<String> {
             val signing = info.signingInfo ?: return emptySet()
-            val past = if (signing.hasMultipleSigners()) emptyList() else signing.signingCertificateHistory.orEmpty().toList()
+            val past =
+                if (signing.hasMultipleSigners()) {
+                    emptyList()
+                } else {
+                    signing.signingCertificateHistory
+                        .orEmpty()
+                        .toList()
+                }
             return (signing.apkContentsSigners.orEmpty().toList() + past).map { it.toCharsString() }.toSet()
         }
         val theirs = keys(installed)
@@ -114,27 +193,45 @@ class Converter(private val context: Context, private val installer: Installer) 
             .also { android.util.Log.i("gamebridge", "$packageName installed copy signed by others: $it") }
     }
 
-    private sealed class Attempt(val outcome: Outcome) {
-        class Ended(outcome: Outcome) : Attempt(outcome)
-        class Refused(val sdk: Int) : Attempt(Outcome.Failed("Android refuses this game: it is made for an Android version older than $sdk."))
+    private sealed class Attempt(
+        val outcome: Outcome,
+    ) {
+        class Ended(
+            outcome: Outcome,
+        ) : Attempt(outcome)
+
+        class Refused(
+            val sdk: Int,
+        ) : Attempt(Outcome.Failed("Android refuses this game: it is made for an Android version older than $sdk."))
     }
 
-    private fun convert(game: Game, work: File, replace: Boolean, report: (Progress) -> Unit, minimumTarget: Int?): Attempt {
+    private fun convert(
+        game: Game,
+        work: File,
+        replace: Boolean,
+        report: (Progress) -> Unit,
+        minimumTarget: Int?,
+    ): Attempt {
         // A bundle converts into a folder of pieces (plus obb/ with its game data).
         val unsigned = File(work, if (game.isBundle) "unsigned" else "unsigned.apk")
         val missing = mutableListOf<String>()
         var error: String? = null
         report(Progress(0, "Starting"))
-        val process = ProcessBuilder(
-            File(libraries, "libapkconvert.so").path,
-            game.file!!.path,
-            unsigned.path,
-            "--bridge", File(libraries, "libarm32_bridge.so").path,
-            "--standin", File(libraries, "libstandin.so").path,
-            "--pacer", File(libraries, Games.PACER_FILE).path,
-            "--work", work.path,
-            *(minimumTarget?.let { arrayOf("--min-target-sdk", it.toString()) } ?: emptyArray()),
-        ).redirectErrorStream(true).start()
+        val process =
+            ProcessBuilder(
+                File(libraries, "libapkconvert.so").path,
+                game.file!!.path,
+                unsigned.path,
+                "--bridge",
+                File(libraries, "libarm32_bridge.so").path,
+                "--standin",
+                File(libraries, "libstandin.so").path,
+                "--pacer",
+                File(libraries, Games.PACER_FILE).path,
+                "--work",
+                work.path,
+                *(minimumTarget?.let { arrayOf("--min-target-sdk", it.toString()) } ?: emptyArray()),
+            ).redirectErrorStream(true).start()
         process.inputStream.bufferedReader().forEachLine { line ->
             val (kind, text) = line.split(' ', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
             when (kind) {
@@ -147,19 +244,44 @@ class Converter(private val context: Context, private val installer: Installer) 
         if (code != 0) return Attempt.Ended(Outcome.Failed(error ?: "The converter stopped (code $code)."))
 
         report(Progress(75, "Signing"))
-        val pieces = if (game.isBundle) unsigned.listFiles { file -> file.name.endsWith(".apk") }!!.sorted() else listOf(unsigned)
+        val pieces =
+            if (game.isBundle) {
+                unsigned
+                    .listFiles { file ->
+                        file.name.endsWith(".apk")
+                    }!!
+                    .sorted()
+            } else {
+                listOf(unsigned)
+            }
         // Numbered names: piece names come from the bundle and shouldn't reach a shell.
-        val signed = pieces.mapIndexed { index, piece ->
-            File(work, "signed-$index.apk").also { Signing.sign(context, piece, it); piece.delete() }
-        }
+        val signed =
+            pieces.mapIndexed { index, piece ->
+                File(work, "signed-$index.apk").also {
+                    Signing.sign(context, piece, it)
+                    piece.delete()
+                }
+            }
 
         report(Progress(88, "Installing"))
         when (val result = install(signed, game, replace, report)) {
             is InstallResult.Done -> {}
-            is InstallResult.NeedsTarget -> return Attempt.Refused(result.sdk)
-            is InstallResult.OtherCopy -> return Attempt.Ended(Outcome.OtherCopy)
-            is InstallResult.Conflict -> return Attempt.Ended(Outcome.Failed("Android didn't install it: ${result.message}"))
-            is InstallResult.Failed -> return Attempt.Ended(Outcome.Failed(result.reason))
+
+            is InstallResult.NeedsTarget -> {
+                return Attempt.Refused(result.sdk)
+            }
+
+            is InstallResult.OtherCopy -> {
+                return Attempt.Ended(Outcome.OtherCopy)
+            }
+
+            is InstallResult.Conflict -> {
+                return Attempt.Ended(Outcome.Failed("Android didn't install it: ${result.message}"))
+            }
+
+            is InstallResult.Failed -> {
+                return Attempt.Ended(Outcome.Failed(result.reason))
+            }
         }
         val gameData = File(unsigned, "obb")
         if (gameData.isDirectory) {
@@ -180,7 +302,12 @@ class Converter(private val context: Context, private val installer: Installer) 
      * A bundle that already runs on this phone: its pieces (keeping their own signature) installed
      * together and its game data copied, the way the site's own installer app would.
      */
-    private fun installAsIs(game: Game, work: File, replace: Boolean, report: (Progress) -> Unit): Outcome {
+    private fun installAsIs(
+        game: Game,
+        work: File,
+        replace: Boolean,
+        report: (Progress) -> Unit,
+    ): Outcome {
         report(Progress(0, "Unpacking"))
         val pieces = mutableListOf<File>()
         val gameData = File(work, "obb")
@@ -193,7 +320,11 @@ class Converter(private val context: Context, private val installer: Installer) 
             val data = entries.filter { it.name.startsWith("Android/obb/") }
             val total = (chosen + data).sumOf { it.size }.coerceAtLeast(1)
             var done = 0L
-            fun copy(entry: java.util.zip.ZipEntry, to: File) {
+
+            fun copy(
+                entry: java.util.zip.ZipEntry,
+                to: File,
+            ) {
                 to.parentFile!!.mkdirs()
                 zip.getInputStream(entry).use { input -> to.outputStream().use { input.copyTo(it) } }
                 done += entry.size
@@ -204,7 +335,12 @@ class Converter(private val context: Context, private val installer: Installer) 
             }
             for (entry in data) {
                 val relative = entry.name.removePrefix("Android/obb/")
-                if (relative.split('/').any { it.isEmpty() || it == ".." }) return Outcome.Failed("The bundle has a game data file with an unsafe path.")
+                if (relative.split('/').any {
+                        it.isEmpty() || it == ".."
+                    }
+                ) {
+                    return Outcome.Failed("The bundle has a game data file with an unsafe path.")
+                }
                 copy(entry, File(gameData, relative))
             }
         }
@@ -213,11 +349,25 @@ class Converter(private val context: Context, private val installer: Installer) 
         report(Progress(85, "Installing"))
         when (val result = install(pieces, game, replace, report)) {
             is InstallResult.Done -> {}
+
             // Its own signature can't survive a change, so it can't be raised the way a conversion is.
-            is InstallResult.NeedsTarget -> return Outcome.Failed("Android refuses this game: it is made for an Android version older than ${result.sdk}.")
-            is InstallResult.OtherCopy -> return Outcome.OtherCopy
-            is InstallResult.Conflict -> return Outcome.Failed("Android didn't install it: ${result.message}")
-            is InstallResult.Failed -> return Outcome.Failed(result.reason)
+            is InstallResult.NeedsTarget -> {
+                return Outcome.Failed(
+                    "Android refuses this game: it is made for an Android version older than ${result.sdk}.",
+                )
+            }
+
+            is InstallResult.OtherCopy -> {
+                return Outcome.OtherCopy
+            }
+
+            is InstallResult.Conflict -> {
+                return Outcome.Failed("Android didn't install it: ${result.message}")
+            }
+
+            is InstallResult.Failed -> {
+                return Outcome.Failed(result.reason)
+            }
         }
         if (gameData.isDirectory) {
             report(Progress(95, "Copying game data"))
@@ -242,7 +392,10 @@ class Converter(private val context: Context, private val installer: Installer) 
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(OLDEST_TARGET, 0).takeIf { it > 0 }
 
         /** Remembers the minimum targetSdkVersion Android demanded. */
-        fun rememberMinimumTarget(context: Context, sdk: Int) {
+        fun rememberMinimumTarget(
+            context: Context,
+            sdk: Int,
+        ) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             if (sdk > prefs.getInt(OLDEST_TARGET, 0)) prefs.edit().putInt(OLDEST_TARGET, sdk).apply()
         }
@@ -260,47 +413,54 @@ class Converter(private val context: Context, private val installer: Installer) 
             isCancelled: () -> Boolean = { false },
         ): Pair<List<File>?, String?> {
             val converter = File(context.applicationInfo.nativeLibraryDir, "libapkconvert.so")
-            val outDir = File(work, "raised-$minimum").apply { deleteRecursively(); mkdirs() }
+            val outputFolder =
+                File(work, "raised-$minimum").apply {
+                    deleteRecursively()
+                    mkdirs()
+                }
             var anyRaised = false
             var lastWarn: String? = null
             val signed = mutableListOf<File>()
             for ((index, piece) in pieces.withIndex()) {
                 if (isCancelled()) {
-                    outDir.deleteRecursively()
+                    outputFolder.deleteRecursively()
                     return null to null
                 }
-                val unsigned = File(outDir, "unsigned-$index.apk")
-                val process = ProcessBuilder(converter.path, "--raise-target", minimum.toString(), piece.path, unsigned.path)
-                    .redirectErrorStream(true).start()
+                val unsigned = File(outputFolder, "unsigned-$index.apk")
+                val process =
+                    ProcessBuilder(converter.path, "--raise-target", minimum.toString(), piece.path, unsigned.path)
+                        .redirectErrorStream(true)
+                        .start()
                 var error: String? = null
-                val code = try {
-                    process.inputStream.bufferedReader().forEachLine { line ->
-                        val (kind, text) = line.split(' ', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-                        when (kind) {
-                            "raised" -> anyRaised = true
-                            "warn" -> lastWarn = text
-                            "error" -> error = text
+                val code =
+                    try {
+                        process.inputStream.bufferedReader().forEachLine { line ->
+                            val (kind, text) = line.split(' ', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                            when (kind) {
+                                "raised" -> anyRaised = true
+                                "warn" -> lastWarn = text
+                                "error" -> error = text
+                            }
                         }
+                        process.waitFor()
+                    } finally {
+                        if (process.isAlive) process.destroyForcibly()
                     }
-                    process.waitFor()
-                } finally {
-                    if (process.isAlive) process.destroyForcibly()
-                }
                 if (code != 0) {
-                    outDir.deleteRecursively()
+                    outputFolder.deleteRecursively()
                     return null to (error ?: "couldn't update the APK (code $code)")
                 }
                 if (isCancelled()) {
-                    outDir.deleteRecursively()
+                    outputFolder.deleteRecursively()
                     return null to null
                 }
-                val target = File(outDir, "signed-$index.apk")
+                val target = File(outputFolder, "signed-$index.apk")
                 Signing.sign(context, unsigned, target)
                 unsigned.delete()
                 signed += target
             }
             if (!anyRaised) {
-                outDir.deleteRecursively()
+                outputFolder.deleteRecursively()
                 return null to (lastWarn ?: "this backup already targets Android $minimum or higher")
             }
             return signed to null
@@ -310,11 +470,19 @@ class Converter(private val context: Context, private val installer: Installer) 
          * apk-convert --inspect: its `kind` and `bits` lines (bits is 32, 64 or none; a bundle also
          * has `data yes|no`, whether it carries game data), and for a bundle its base APK copied to `base`. Empty when the file can't be read.
          */
-        fun inspect(context: Context, file: File, base: File, work: File): Map<String, String> {
+        fun inspect(
+            context: Context,
+            file: File,
+            base: File,
+            work: File,
+        ): Map<String, String> {
             val converter = File(context.applicationInfo.nativeLibraryDir, "libapkconvert.so")
             val output = File(work, "inspect.txt")
-            val process = ProcessBuilder(converter.path, "--inspect", file.path, "--base", base.path, "--work", work.path)
-                .redirectErrorStream(true).redirectOutput(output).start()
+            val process =
+                ProcessBuilder(converter.path, "--inspect", file.path, "--base", base.path, "--work", work.path)
+                    .redirectErrorStream(true)
+                    .redirectOutput(output)
+                    .start()
             // It takes a second or two; one stuck on a strange file must not hold up the search forever.
             if (!process.waitFor(INSPECT_LIMIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)) {
                 process.destroyForcibly()
@@ -322,7 +490,10 @@ class Converter(private val context: Context, private val installer: Installer) 
             }
             if (process.exitValue() != 0) return emptyMap()
             val lines = output.readLines().also { output.delete() }
-            return lines.mapNotNull { line -> line.split(' ', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+            return lines
+                .mapNotNull { line ->
+                    line.split(' ', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] }
+                }.toMap()
         }
     }
 }
