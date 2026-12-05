@@ -32,6 +32,7 @@ use crate::engine::runtime::{
 };
 use crate::handler;
 
+pub use attributes::{register_atfork, register_thread_atexit, run_thread_atexit};
 pub use linux_calls::linux_syscall;
 pub use pacing::{frame_shown, TARGET_REFRESH_RATE};
 pub use sync::lock_if_free;
@@ -109,6 +110,8 @@ pub struct Identity {
     pub exiting: AtomicBool,
     /// pthread_getspecific / pthread_setspecific values by key.
     values: Box<[AtomicU32]>,
+    /// Per-thread C++ `thread_local` destructors registered by `__cxa_thread_atexit_impl`.
+    pub(super) thread_atexit: Mutex<Vec<(u32, u32)>>,
     /// The host thread running this guest thread's code, told when a signal comes.
     pub runner: Mutex<Option<Arc<runtime::Runner>>>,
     /// The signal helper standing in for this thread while it is stuck in a
@@ -143,6 +146,7 @@ impl Identity {
             dead: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
             values: (0..KEYS).map(|_| AtomicU32::new(0)).collect(),
+            thread_atexit: Mutex::new(Vec::new()),
             runner: Mutex::new(None),
             borrower: AtomicU32::new(0),
             helper_runner: Mutex::new(None),
@@ -618,6 +622,7 @@ fn run_thread(me: Arc<Identity>, start: u32, argument: u32, on_exit: Option<Box<
             0
         }
     };
+    run_thread_atexit(uc, &me);
     run_key_destructors(uc, &me);
     me.exiting.store(true, Ordering::SeqCst);
     runtime::wait_for_borrow_end(&me);

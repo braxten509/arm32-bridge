@@ -209,7 +209,15 @@ fn accept(uc: &Uc, fd: i32, address: u32, length: u32, flags: i32) -> Ret {
     } as i64)
 }
 
-fn send_to(uc: &Uc, fd: i32, buffer: u32, length: u32, flags: i32, address: u32, address_length: u32) -> Ret {
+pub(super) fn send_to(
+    uc: &Uc,
+    fd: i32,
+    buffer: u32,
+    length: u32,
+    flags: i32,
+    address: u32,
+    address_length: u32,
+) -> Ret {
     let (buffer, address) = (pointer(buffer) as usize, pointer(address) as usize);
     blocking(uc, move || unsafe {
         libc::sendto(

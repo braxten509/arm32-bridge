@@ -45,21 +45,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "ppoll" | "__ppoll" => handler!(|uc, args| {
             let (fds, count, timeout, mask) = (args.u32(), args.u32(), args.u32(), args.u32());
             let raw = uc.get_data().current_call == "__ppoll";
-            let mask = match signal_mask(mask, raw.then(|| args.u32())) {
-                Ok(mask) => mask,
-                Err(error) => return failed(uc, error),
-            };
-            let fds = mem().host_or_null(fds).cast::<libc::pollfd>();
-            timed_wait(uc, timeout, raw, |time| unsafe {
-                libc::syscall(
-                    libc::SYS_ppoll,
-                    fds,
-                    count as usize,
-                    time,
-                    mask_pointer(&mask),
-                    KERNEL_MASK_BYTES as usize,
-                )
-            })
+            let raw_size = raw.then(|| args.u32());
+            ppoll_descriptors(uc, fds, count, timeout, mask, raw, raw_size)
         }),
         "pselect" | "__pselect6" => handler!(|uc, args| {
             let count = args.i32();
@@ -78,6 +65,32 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         _ => None,
     }
+}
+
+pub(super) fn ppoll_descriptors(
+    uc: &Uc,
+    fds: u32,
+    count: u32,
+    timeout: u32,
+    mask_address: u32,
+    write_back: bool,
+    raw_mask_size: Option<u32>,
+) -> Ret {
+    let mask = match signal_mask(mask_address, raw_mask_size) {
+        Ok(mask) => mask,
+        Err(error) => return failed(uc, error),
+    };
+    let fds = mem().host_or_null(fds).cast::<libc::pollfd>();
+    timed_wait(uc, timeout, write_back, |time| unsafe {
+        libc::syscall(
+            libc::SYS_ppoll,
+            fds,
+            count as usize,
+            time,
+            mask_pointer(&mask),
+            KERNEL_MASK_BYTES as usize,
+        )
+    })
 }
 
 fn signal_mask(address: u32, raw_size: Option<u32>) -> Result<Option<u64>, i32> {

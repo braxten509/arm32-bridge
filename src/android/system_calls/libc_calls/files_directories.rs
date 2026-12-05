@@ -270,17 +270,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             checked(uc, unsafe { libc::pipe(mem().host_or_null(out).cast()) } as i64)
         }),
         "poll" => handler!(|uc, args| {
-            // struct pollfd is the same 8 bytes on both sides.
             let (fds, count, timeout) = (args.u32(), args.u32(), args.i32());
-            let fds = mem().host_or_null(fds) as usize;
-            let (result, error) = without_gil(|| {
-                let result = unsafe { libc::poll(fds as *mut libc::pollfd, count as libc::nfds_t, timeout) };
-                (result, last_errno())
-            });
-            if result < 0 {
-                set_errno(uc, error);
-            }
-            Ret::U32(result as u32)
+            poll_descriptors(uc, fds, count, timeout)
         }),
         "readlink" => handler!(|uc, args| {
             let (path, buffer, size) = (args.u32(), args.u32(), args.u32());
@@ -292,33 +283,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "isatty" => handler!(|uc, args| Ret::U32((unsafe { libc::isatty(args.i32()) } == 1) as u32)),
         "getcwd" => handler!(|uc, args| {
             let (buffer, size) = (args.u32(), args.u32());
-            match std::env::current_dir() {
-                Ok(path) => {
-                    let text = path.as_os_str().as_encoded_bytes();
-                    let needed = text.len() as u32 + 1;
-                    if (buffer != 0 || size != 0) && needed > size {
-                        set_errno(uc, libc::ERANGE);
-                        return Ret::U32(0);
-                    }
-                    // getcwd(NULL, size) allocates the buffer (freed by the game with free).
-                    let buffer = if buffer == 0 {
-                        runtime::heap().malloc(size.max(needed))
-                    } else {
-                        buffer
-                    };
-                    if buffer == 0 {
-                        set_errno(uc, libc::ENOMEM);
-                        return Ret::U32(0);
-                    }
-                    mem().write_bytes(buffer, text);
-                    mem().write_u8(buffer + text.len() as u32, 0);
-                    Ret::U32(buffer)
-                }
-                Err(_) => {
-                    sync_errno(uc);
-                    Ret::U32(0)
-                }
-            }
+            getcwd_into(uc, buffer, size)
         }),
         "opendir" => handler!(|uc, args| {
             let path = args.u32();
@@ -586,4 +551,47 @@ pub(super) fn write_stat32(memory: GuestMem, guest: u32, info: &libc::stat) {
     memory.write_u32(guest + 88, info.st_ctime as u32);
     memory.write_u32(guest + 92, info.st_ctime_nsec as u32);
     memory.write_u64(guest + 96, info.st_ino as u64);
+}
+
+pub(super) fn poll_descriptors(uc: &Uc, fds: u32, count: u32, timeout: i32) -> Ret {
+    // struct pollfd is the same 8 bytes on both sides.
+    let fds = mem().host_or_null(fds) as usize;
+    let (result, error) = without_gil(|| {
+        let result = unsafe { libc::poll(fds as *mut libc::pollfd, count as libc::nfds_t, timeout) };
+        (result, last_errno())
+    });
+    if result < 0 {
+        set_errno(uc, error);
+    }
+    Ret::U32(result as u32)
+}
+
+pub(super) fn getcwd_into(uc: &Uc, buffer: u32, size: u32) -> Ret {
+    match std::env::current_dir() {
+        Ok(path) => {
+            let text = path.as_os_str().as_encoded_bytes();
+            let needed = text.len() as u32 + 1;
+            if (buffer != 0 || size != 0) && needed > size {
+                set_errno(uc, libc::ERANGE);
+                return Ret::U32(0);
+            }
+            // getcwd(NULL, size) allocates the buffer (freed by the game with free).
+            let target = if buffer == 0 {
+                runtime::heap().malloc(size.max(needed))
+            } else {
+                buffer
+            };
+            if target == 0 {
+                set_errno(uc, libc::ENOMEM);
+                return Ret::U32(0);
+            }
+            mem().write_bytes(target, text);
+            mem().write_u8(target + text.len() as u32, 0);
+            Ret::U32(target)
+        }
+        Err(_) => {
+            sync_errno(uc);
+            Ret::U32(0)
+        }
+    }
 }

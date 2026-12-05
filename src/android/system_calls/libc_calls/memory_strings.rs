@@ -27,8 +27,14 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         // ---- memory ----
         "malloc" => handler!(|uc, args| {
             let size = args.u32();
+            if let Some(hook) = super::gnu_helpers::custom_malloc_hook() {
+                let caller = uc.reg(runtime::LR);
+                let result = call_guest(uc, hook, &[size, caller]).map_or(0, |value| value as u32);
+                return Ret::U32(result);
+            }
             Ret::U32(runtime::heap().malloc(size))
         }),
+        "__default_malloc_hook" => handler!(|uc, args| Ret::U32(runtime::heap().malloc(args.u32()))),
         "_Znwj" | "_Znaj" | "_ZnwjRKSt9nothrow_t" | "_ZnajRKSt9nothrow_t" => handler!(|uc, args| {
             let size = args.u32().max(1);
             Ret::U32(runtime::heap().malloc(size))
@@ -62,33 +68,41 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         // The check and the work under one heap lock.
         "realloc" => handler!(|uc, args| {
-            let pointer = args.u32();
-            let size = args.u32();
-            let mut heap = runtime::heap();
-            if let Some(reason) = (pointer != 0).then(|| heap.not_owned(pointer)).flatten() {
-                drop(heap);
-                report_bad_block(uc, "realloc", pointer, reason);
-                return Ret::U32(0);
+            let (pointer, size) = (args.u32(), args.u32());
+            if let Some(hook) = super::gnu_helpers::custom_realloc_hook() {
+                let caller = uc.reg(runtime::LR);
+                let result = call_guest(uc, hook, &[pointer, size, caller]).map_or(0, |value| value as u32);
+                return Ret::U32(result);
             }
-            Ret::U32(heap.realloc(pointer, size))
+            realloc_checked(uc, pointer, size)
         }),
-        "free" | "_ZdlPv" | "_ZdlPvRKSt9nothrow_t" | "_ZdaPv" | "_ZdaPvRKSt9nothrow_t" => handler!(|uc, args| {
+        "__default_realloc_hook" => handler!(|uc, args| {
+            let (pointer, size) = (args.u32(), args.u32());
+            realloc_checked(uc, pointer, size)
+        }),
+        "free" => handler!(|uc, args| {
             let pointer = args.u32();
-            if pointer == 0 {
+            if let Some(hook) = super::gnu_helpers::custom_free_hook() {
+                let caller = uc.reg(runtime::LR);
+                let _ = call_guest(uc, hook, &[pointer, caller]);
                 return Ret::Void;
             }
-            let mut heap = runtime::heap();
-            if let Some(reason) = heap.not_owned(pointer) {
-                drop(heap);
-                report_bad_block(uc, "free", pointer, reason);
-                return Ret::Void;
-            }
-            heap.free(pointer);
-            Ret::Void
+            free_checked(uc, pointer)
         }),
+        "__default_free_hook" | "_ZdlPv" | "_ZdlPvRKSt9nothrow_t" | "_ZdaPv" | "_ZdaPvRKSt9nothrow_t" => {
+            handler!(|uc, args| free_checked(uc, args.u32()))
+        }
         "memalign" => handler!(|uc, args| {
-            let align = args.u32();
-            let size = args.u32();
+            let (align, size) = (args.u32(), args.u32());
+            if let Some(hook) = super::gnu_helpers::custom_memalign_hook() {
+                let caller = uc.reg(runtime::LR);
+                let result = call_guest(uc, hook, &[align, size, caller]).map_or(0, |value| value as u32);
+                return Ret::U32(result);
+            }
+            Ret::U32(runtime::heap().memalign(align, size))
+        }),
+        "__default_memalign_hook" => handler!(|uc, args| {
+            let (align, size) = (args.u32(), args.u32());
             Ret::U32(runtime::heap().memalign(align, size))
         }),
         "posix_memalign" => handler!(|uc, args| {
@@ -543,4 +557,28 @@ fn write_guard(guard: u32, value: u32) {
         mem().write_u32(guard, value);
         fence(Ordering::SeqCst);
     }
+}
+
+fn realloc_checked(uc: &Uc, pointer: u32, size: u32) -> Ret {
+    let mut heap = runtime::heap();
+    if let Some(reason) = (pointer != 0).then(|| heap.not_owned(pointer)).flatten() {
+        drop(heap);
+        report_bad_block(uc, "realloc", pointer, reason);
+        return Ret::U32(0);
+    }
+    Ret::U32(heap.realloc(pointer, size))
+}
+
+fn free_checked(uc: &Uc, pointer: u32) -> Ret {
+    if pointer == 0 {
+        return Ret::Void;
+    }
+    let mut heap = runtime::heap();
+    if let Some(reason) = heap.not_owned(pointer) {
+        drop(heap);
+        report_bad_block(uc, "free", pointer, reason);
+        return Ret::Void;
+    }
+    heap.free(pointer);
+    Ret::Void
 }

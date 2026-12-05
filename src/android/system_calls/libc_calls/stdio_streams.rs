@@ -27,7 +27,7 @@ pub(in crate::android::system_calls) fn write_to_file(guest_file: u32, bytes: &[
 
 pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
-        "fopen" => handler!(|uc, args| {
+        "fopen" | "fopen64" => handler!(|uc, args| {
             let (path, mode) = (args.u32(), args.u32());
             let stream = match emulated_cpu_file(path) {
                 Some(fd) => unsafe { libc::fdopen(fd, host_text(mode)) },
@@ -42,11 +42,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "fclose" => handler!(|uc, args| {
             let file = args.u32();
+            super::stdio_extensions::clear_forced_error(file);
             super::stdio_extra::forget_stream_state(file);
             let removed = shared().state.files.remove(&file);
             match removed {
                 Some(HostFile::Stream(stream)) => {
                     let result = unsafe { libc::fclose(stream as *mut libc::FILE) };
+                    super::memory_streams::after_close_stream(file);
                     runtime::heap().free(file);
                     Ret::U32(result as u32)
                 }
@@ -57,37 +59,24 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 None => Ret::U32(u32::MAX),
             }
         }),
-        "fread" => handler!(|uc, args| {
+        "fread" | "fread_unlocked" => handler!(|uc, args| {
             let (buffer, size, count, file) = (args.u32(), args.u32(), args.u32(), args.u32());
-            let host = mem().host(buffer);
-            Ret::U32(match host_file(file) {
-                Some(HostFile::Stream(stream)) => unsafe {
-                    libc::fread(host.cast(), size as usize, count as usize, stream as *mut libc::FILE) as u32
-                },
-                Some(HostFile::Descriptor(fd)) if size > 0 => {
-                    (unsafe { libc::read(fd, host.cast(), (size * count) as usize) }.max(0) as u32) / size
-                }
-                _ => 0,
-            })
+            Ret::U32(read_from_file(buffer, size, count, file))
         }),
-        "fwrite" => handler!(|uc, args| {
+        "fwrite" | "fwrite_unlocked" => handler!(|uc, args| {
             let (buffer, size, count, file) = (args.u32(), args.u32(), args.u32(), args.u32());
-            if size == 0 {
-                return Ret::U32(0);
-            }
-            let bytes = mem().bytes(buffer, (size * count) as usize).to_vec();
-            Ret::U32(write_to_file(file, &bytes) as u32 / size)
+            Ret::U32(write_elements_to_file(buffer, size, count, file))
         }),
-        "fputs" => handler!(|uc, args| {
+        "fputs" | "fputs_unlocked" => handler!(|uc, args| {
             let (text, file) = (args.u32(), args.u32());
             let bytes = mem().null_terminated(text).to_bytes().to_vec();
-            write_to_file(file, &bytes);
-            Ret::U32(1)
+            let written = write_to_file(file, &bytes);
+            Ret::U32(if written == bytes.len() { 1 } else { u32::MAX })
         }),
-        "fputc" | "putc" => handler!(|uc, args| {
+        "fputc" | "putc" | "fputc_unlocked" => handler!(|uc, args| {
             let (byte, file) = (args.u32(), args.u32());
-            write_to_file(file, &[byte as u8]);
-            Ret::U32(byte & 0xFF)
+            let written = write_to_file(file, &[byte as u8]);
+            Ret::U32(if written == 1 { byte & 0xFF } else { u32::MAX })
         }),
         "fputwc" | "putwc" => handler!(|uc, args| {
             let (code, file) = (args.u32(), args.u32());
@@ -117,30 +106,61 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::Void
         }),
-        "feof" | "ferror" | "fileno" | "clearerr" => handler!(|uc, args| {
+        "feof" | "feof_unlocked" | "ferror" | "ferror_unlocked" | "fileno" | "fileno_unlocked" | "clearerr"
+        | "clearerr_unlocked" => handler!(|uc, args| {
             let file = args.u32();
-            let Some(HostFile::Stream(stream)) = host_file(file) else {
-                return Ret::U32(0);
-            };
-            let stream = stream as *mut libc::FILE;
-            Ret::U32(match uc.get_data().current_call {
-                "feof" => (unsafe { libc::feof(stream) }) as u32,
-                "ferror" => (unsafe { libc::ferror(stream) }) as u32,
-                "fileno" => (unsafe { libc::fileno(stream) }) as u32,
+            let call = uc.get_data().current_call;
+            let host = host_file(file);
+            Ret::U32(match call {
+                "feof" | "feof_unlocked" => match host {
+                    Some(HostFile::Stream(stream)) => (unsafe { libc::feof(stream as *mut libc::FILE) }) as u32,
+                    _ => 0,
+                },
+                "ferror" | "ferror_unlocked" => {
+                    if super::stdio_extensions::has_forced_error(file) {
+                        1
+                    } else {
+                        match host {
+                            Some(HostFile::Stream(stream)) => {
+                                (unsafe { libc::ferror(stream as *mut libc::FILE) }) as u32
+                            }
+                            _ => 0,
+                        }
+                    }
+                }
+                "fileno" | "fileno_unlocked" => match host {
+                    Some(HostFile::Stream(stream)) => (unsafe { libc::fileno(stream as *mut libc::FILE) }) as u32,
+                    Some(HostFile::Descriptor(fd)) => fd as u32,
+                    None => {
+                        set_errno(uc, libc::EBADF);
+                        u32::MAX
+                    }
+                },
                 _ => {
-                    unsafe { libc::clearerr(stream) };
+                    super::stdio_extensions::clear_forced_error(file);
+                    if let Some(HostFile::Stream(stream)) = host {
+                        unsafe { libc::clearerr(stream as *mut libc::FILE) };
+                    }
                     0
                 }
             })
         }),
-        "fgets" => handler!(|uc, args| {
+        "fgets" | "fgets_unlocked" => handler!(|uc, args| {
             let (buffer, size, file) = (args.u32(), args.i32(), args.u32());
             Ret::U32(fgets_into(buffer, size, file))
         }),
-        "getc" | "fgetc" => handler!(|uc, args| {
+        "getc" | "fgetc" | "fgetc_unlocked" => handler!(|uc, args| {
             let file = args.u32();
             match host_file(file) {
                 Some(HostFile::Stream(stream)) => Ret::U32(unsafe { libc::fgetc(stream as *mut libc::FILE) } as u32),
+                Some(HostFile::Descriptor(fd)) => {
+                    let mut byte = 0u8;
+                    if unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) } == 1 {
+                        Ret::U32(byte as u32)
+                    } else {
+                        Ret::U32(u32::MAX)
+                    }
+                }
                 _ => Ret::U32(u32::MAX),
             }
         }),
@@ -235,22 +255,46 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             )
         }),
         "rewind" => handler!(|uc, args| {
-            if let Some(HostFile::Stream(stream)) = host_file(args.u32()) {
+            let file = args.u32();
+            super::stdio_extensions::clear_forced_error(file);
+            if let Some(HostFile::Stream(stream)) = host_file(file) {
                 unsafe { libc::rewind(stream as *mut libc::FILE) };
             }
             Ret::Void
         }),
-        "fflush" => handler!(|uc, args| {
+        "fflush" | "fflush_unlocked" => handler!(|uc, args| {
             let file = args.u32();
+            if file == 0 {
+                let status = unsafe { libc::fflush(std::ptr::null_mut()) };
+                let synced = super::memory_streams::sync_all_memory_streams();
+                if status != 0 || !synced {
+                    if status != 0 {
+                        sync_errno(uc);
+                    } else {
+                        set_errno(uc, libc::ENOMEM);
+                    }
+                    return Ret::U32(u32::MAX);
+                }
+                return Ret::U32(0);
+            }
             if let Some(HostFile::Stream(stream)) = host_file(file) {
-                unsafe { libc::fflush(stream as *mut libc::FILE) };
+                let status = unsafe { libc::fflush(stream as *mut libc::FILE) };
+                let synced = super::memory_streams::sync_memory_stream(file);
+                if status != 0 || !synced {
+                    if status != 0 {
+                        sync_errno(uc);
+                    } else {
+                        set_errno(uc, libc::ENOMEM);
+                    }
+                    return Ret::U32(u32::MAX);
+                }
             }
             Ret::U32(0)
         }),
         "setvbuf" => handler!(|uc, args| Ret::U32(0)),
         "setbuf" => handler!(|uc, args| Ret::Void),
         // A file with no name, deleted when closed.
-        "tmpfile" => handler!(|uc, args| {
+        "tmpfile" | "tmpfile64" => handler!(|uc, args| {
             let fd = unsafe { libc::memfd_create(c"tmpfile".as_ptr(), libc::MFD_CLOEXEC) };
             if fd < 0 {
                 sync_errno(uc);
@@ -294,11 +338,16 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let status = without_gil(move || unsafe { libc::pclose(stream as *mut libc::FILE) });
             checked(uc, status as i64)
         }),
-        "freopen" => handler!(|uc, args| {
+        "freopen" | "freopen64" => handler!(|uc, args| {
             let (path, mode, file) = (args.u32(), args.u32(), args.u32());
+            super::stdio_extensions::clear_forced_error(file);
+            super::stdio_extra::forget_stream_state(file);
             if let Some(HostFile::Stream(stream)) = host_file(file) {
                 let reopened = unsafe { libc::freopen(host_text(path), host_text(mode), stream as *mut libc::FILE) };
+                super::memory_streams::after_close_stream(file);
                 if reopened.is_null() {
+                    shared().state.files.remove(&file);
+                    runtime::heap().free(file);
                     sync_errno(uc);
                     return Ret::U32(0);
                 }
@@ -423,6 +472,32 @@ pub(super) fn read_wide_char(uc: &Uc, file: u32) -> Result<Option<u32>, ()> {
     }
 }
 
+pub(super) fn read_from_file(buffer: u32, size: u32, count: u32, file: u32) -> u32 {
+    if size == 0 || count == 0 {
+        return 0;
+    }
+    let host = mem().host(buffer);
+    match host_file(file) {
+        Some(HostFile::Stream(stream)) => unsafe {
+            libc::fread(host.cast(), size as usize, count as usize, stream as *mut libc::FILE) as u32
+        },
+        Some(HostFile::Descriptor(fd)) => {
+            let total = (size as usize).saturating_mul(count as usize);
+            (unsafe { libc::read(fd, host.cast(), total) }.max(0) as u32) / size
+        }
+        None => 0,
+    }
+}
+
+pub(super) fn write_elements_to_file(buffer: u32, size: u32, count: u32, file: u32) -> u32 {
+    if size == 0 || count == 0 {
+        return 0;
+    }
+    let total = (size as usize).saturating_mul(count as usize);
+    let bytes = mem().bytes(buffer, total).to_vec();
+    write_to_file(file, &bytes) as u32 / size
+}
+
 pub(super) fn host_file(guest: u32) -> Option<HostFile> {
     shared().state.files.get(&guest).copied()
 }
@@ -433,6 +508,11 @@ pub(super) fn register_file(uc: &mut Uc, stream: *mut libc::FILE) -> u32 {
         return 0;
     }
     let handle = runtime::heap().calloc(1, 84);
+    if handle == 0 {
+        unsafe { libc::fclose(stream) };
+        set_errno(uc, libc::ENOMEM);
+        return 0;
+    }
     shared().state.files.insert(handle, HostFile::Stream(stream as usize));
     handle
 }

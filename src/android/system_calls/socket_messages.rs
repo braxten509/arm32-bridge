@@ -12,8 +12,9 @@ use super::socket_control::{
     guest_range_mapped, next_control_header, prepare_guest_msghdr, write_received_msghdr, PreparedMessage,
     GUEST_MMSGHDR_SIZE, GUEST_MSGHDR_SIZE, MAX_BATCH_CONTROL_BYTES, MAX_IOV_COUNT,
 };
-use super::sockets::{blocking, finish, host_call, pointer};
-use crate::engine::runtime::{mem, ArgSource, Handler, Ret, Uc};
+use super::sockets::{blocking, finish, host_call, pointer, send_to};
+use crate::engine::log;
+use crate::engine::runtime::{mem, stop_with_fault, ArgSource, Handler, Ret, Uc};
 use crate::handler;
 
 const RESERVED_PORT_START: u16 = 600;
@@ -102,6 +103,30 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "bindresvport" => handler!(|uc, args| {
             let (fd, address) = (args.i32(), args.u32());
             handle_bindresvport(uc, fd, address)
+        }),
+        "__sendto_chk" => handler!(|uc, args| {
+            let (fd, buffer, length, buffer_size, flags, address, address_length) = (
+                args.i32(),
+                args.u32(),
+                args.u32(),
+                args.u32(),
+                args.i32(),
+                args.u32(),
+                args.u32(),
+            );
+            if length > i32::MAX as u32 {
+                let message = format!("FORTIFY: sendto: length exceeds SSIZE_MAX ({length})");
+                log::line(&format!("[bridge] {message}"));
+                stop_with_fault(uc, message);
+                return Ret::U32(u32::MAX);
+            }
+            if buffer_size != u32::MAX && length > buffer_size {
+                let message = format!("FORTIFY: sendto: buffer overflow ({length} > {buffer_size})");
+                log::line(&format!("[bridge] {message}"));
+                stop_with_fault(uc, message);
+                return Ret::U32(u32::MAX);
+            }
+            send_to(uc, fd, buffer, length, flags, address, address_length)
         }),
         _ => None,
     }

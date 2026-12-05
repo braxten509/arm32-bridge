@@ -11,9 +11,9 @@
 //!
 //! Main parts, in order: bionic layout constants and `handler` dispatch.
 
-use super::{thread_tid, EINVAL, ENOTSUP, ESRCH};
+use super::{thread_tid, Identity, EINVAL, ENOTSUP, ESRCH};
 use crate::engine::memory::PAGE;
-use crate::engine::runtime::{mem, shared, ArgSource, Handler, Ret};
+use crate::engine::runtime::{call_guest, mem, shared, ArgSource, Handler, Ret, Uc};
 use crate::handler;
 
 const MINIMUM_STACK_SIZE: u32 = 8192;
@@ -26,6 +26,42 @@ const COND_CLOCK_SHIFT: u32 = 1;
 const RWLOCK_PSHARED_BIT: u32 = 0x1;
 const RWLOCK_DESTROYED_SENTINEL: u32 = u32::MAX;
 const CPUCLOCK_PERTHREAD_SCHED: u32 = 6;
+const MAX_THREAD_ATEXIT_CALLS: usize = 4096;
+
+/// Registers a `(prepare, parent, child)` fork callback triple for `pthread_atfork` and `__register_atfork`.
+pub fn register_atfork(prepare: u32, parent: u32, child: u32) {
+    shared().state.threads.atfork_handlers.push((prepare, parent, child));
+}
+
+/// Registers a per-thread C++ `thread_local` destructor for `__cxa_thread_atexit_impl`.
+pub fn register_thread_atexit(uc: &Uc, destructor: u32, argument: u32) {
+    if destructor == 0 {
+        return;
+    }
+    uc.get_data()
+        .identity
+        .thread_atexit
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .push((destructor, argument));
+}
+
+/// Runs per-thread `thread_local` destructors in strict LIFO order before thread or process exit.
+pub fn run_thread_atexit(uc: &mut Uc, identity: &Identity) {
+    for _ in 0..MAX_THREAD_ATEXIT_CALLS {
+        let next = identity
+            .thread_atexit
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pop();
+        let Some((destructor, argument)) = next else {
+            break;
+        };
+        if destructor != 0 {
+            let _ = call_guest(uc, destructor, &[argument]);
+        }
+    }
+}
 
 pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {

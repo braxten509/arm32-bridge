@@ -179,6 +179,9 @@ pub fn known_data_import(name: &str) -> bool {
         || matches!(
             name,
             "__sF"
+                | "stdin"
+                | "stdout"
+                | "stderr"
                 | "__stack_chk_guard"
                 | "_ctype_"
                 | "_tolower_tab_"
@@ -202,6 +205,15 @@ pub fn known_data_import(name: &str) -> bool {
                 | "_ZSt7nothrow"
                 | "__p_class_syms"
                 | "__p_type_syms"
+                | "in6addr_any"
+                | "in6addr_loopback"
+                | "error_message_count"
+                | "error_one_per_line"
+                | "error_print_progname"
+                | "__malloc_hook"
+                | "__realloc_hook"
+                | "__free_hook"
+                | "__memalign_hook"
         )
 }
 
@@ -221,15 +233,17 @@ pub fn data_import(name: &str) -> u32 {
     }
     let memory = mem();
     let address = match name {
-        "__sF" => {
-            let base = runtime.misc_alloc(BIONIC_FILE_SIZE * 3, 8);
-            for fd in 0..3 {
-                runtime
-                    .state
-                    .files
-                    .insert(base + fd * BIONIC_FILE_SIZE, HostFile::Descriptor(fd as i32));
-            }
-            base
+        "__sF" => ensure_standard_files(&mut runtime),
+        "stdin" | "stdout" | "stderr" => {
+            let base = ensure_standard_files(&mut runtime);
+            let offset = match name {
+                "stdin" => 0,
+                "stdout" => BIONIC_FILE_SIZE,
+                _ => BIONIC_FILE_SIZE * 2,
+            };
+            let slot = runtime.misc_alloc(4, 4);
+            memory.write_u32(slot, base + offset);
+            slot
         }
         "__stack_chk_guard" => {
             let address = runtime.misc_alloc(4, 4);
@@ -321,9 +335,30 @@ pub fn data_import(name: &str) -> u32 {
             memory.write_u32(pointer, table);
             pointer
         }
-        "signgam" | "__fe_dfl_env" | "_ZSt7nothrow" => {
+        "signgam"
+        | "__fe_dfl_env"
+        | "_ZSt7nothrow"
+        | "error_message_count"
+        | "error_one_per_line"
+        | "error_print_progname"
+        | "__malloc_hook"
+        | "__realloc_hook"
+        | "__free_hook"
+        | "__memalign_hook" => {
             let address = runtime.misc_alloc(4, 4);
             memory.write_u32(address, 0);
+            address
+        }
+        "in6addr_any" => {
+            let address = runtime.misc_alloc(16, 4);
+            memory.write_bytes(address, &[0u8; 16]);
+            address
+        }
+        "in6addr_loopback" => {
+            let address = runtime.misc_alloc(16, 4);
+            let mut bytes = [0u8; 16];
+            bytes[15] = 1;
+            memory.write_bytes(address, &bytes);
             address
         }
         "__p_class_syms" => dns_symbols::write_class_syms(&mut runtime),
@@ -339,9 +374,44 @@ pub fn data_import(name: &str) -> u32 {
     match name {
         "timezone" | "daylight" | "tzname" => libc_calls::sync_timezone_globals(),
         "environ" => libc_calls::write_guest_environ_slot(address),
+        "__malloc_hook" => {
+            let default_hook = runtime::stub_for("__default_malloc_hook");
+            mem().write_u32(address, default_hook);
+            libc_calls::register_malloc_hook_slot("__malloc_hook", address, default_hook);
+        }
+        "__realloc_hook" => {
+            let default_hook = runtime::stub_for("__default_realloc_hook");
+            mem().write_u32(address, default_hook);
+            libc_calls::register_malloc_hook_slot("__realloc_hook", address, default_hook);
+        }
+        "__free_hook" => {
+            let default_hook = runtime::stub_for("__default_free_hook");
+            mem().write_u32(address, default_hook);
+            libc_calls::register_malloc_hook_slot("__free_hook", address, default_hook);
+        }
+        "__memalign_hook" => {
+            let default_hook = runtime::stub_for("__default_memalign_hook");
+            mem().write_u32(address, default_hook);
+            libc_calls::register_malloc_hook_slot("__memalign_hook", address, default_hook);
+        }
         _ => {}
     }
     address
+}
+
+fn ensure_standard_files(runtime: &mut runtime::Shared) -> u32 {
+    if let Some(&base) = runtime.state.data_imports.get("__sF") {
+        return base;
+    }
+    let base = runtime.misc_alloc(BIONIC_FILE_SIZE * 3, 8);
+    for fd in 0..3 {
+        runtime
+            .state
+            .files
+            .insert(base + fd * BIONIC_FILE_SIZE, HostFile::Descriptor(fd as i32));
+    }
+    runtime.state.data_imports.insert("__sF".to_string(), base);
+    base
 }
 
 /// bionic/BSD ctype bits: _U 1, _L 2, _N 4, _S 8, _P 0x10, _C 0x20, _X 0x40, _B 0x80.

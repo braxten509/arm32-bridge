@@ -20,13 +20,17 @@ mod file_tree_stream;
 mod files_directories;
 mod filesystem_control;
 mod filesystem_extra;
+mod fortify_checks;
 mod getopt;
+mod gnu_helpers;
 mod linking_memory_map;
+mod memory_streams;
 mod memory_strings;
 mod posix_timers;
 mod process_control;
 mod process_time;
 mod random_search;
+mod stdio_extensions;
 mod stdio_extra;
 mod stdio_streams;
 mod strings_extra;
@@ -40,6 +44,7 @@ mod wide_strings;
 pub(super) use environment::write_guest_environ_slot;
 pub(super) use events_termios::terminal_ioctl;
 pub(super) use getopt::GetoptState;
+pub(super) use gnu_helpers::register_malloc_hook_slot;
 pub(super) use posix_timers::record_timer_delivery;
 pub(super) use stdio_streams::write_to_file;
 pub(super) use time_calendar::sync_timezone_globals;
@@ -53,7 +58,11 @@ pub fn handler(name: &str) -> Option<Handler> {
         .or_else(|| wide_strings::handler(name))
         .or_else(|| wide_locale::handler(name))
         .or_else(|| stdio_streams::handler(name))
+        .or_else(|| stdio_extensions::handler(name))
+        .or_else(|| memory_streams::handler(name))
         .or_else(|| stdio_extra::handler(name))
+        .or_else(|| fortify_checks::handler(name))
+        .or_else(|| gnu_helpers::handler(name))
         .or_else(|| wide_stdio_errors::handler(name))
         .or_else(|| files_directories::handler(name))
         .or_else(|| filesystem_extra::handler(name))

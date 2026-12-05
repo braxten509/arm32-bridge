@@ -317,8 +317,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     }
 }
 
-/// Runs registered `atexit` callbacks and executable `fini_array` destructors in reverse order.
+/// Runs thread-local destructors, registered `atexit` callbacks, and `fini_array` destructors.
 pub(super) fn run_exit_callbacks(uc: &mut Uc) {
+    let identity = std::sync::Arc::clone(&uc.get_data().identity);
+    crate::android::system_calls::threads::run_thread_atexit(uc, &identity);
     let at_exit: Vec<(u32, u32)> = std::mem::take(&mut shared().state.at_exit);
     for (function, argument) in at_exit.into_iter().rev() {
         if function != 0 {
