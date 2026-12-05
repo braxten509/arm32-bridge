@@ -1,18 +1,22 @@
 //! `libm` floating-point math and classification handlers for ARM32 softfp callers.
 //!
-//! Used by `super::handler_for` and `ios/src/guest32/`. Uses `crate::engine::runtime`, `fenv`,
-//! `single_precision`, and host `libm` C functions alongside Rust standard library math methods.
+//! Used by `super::handler_for` and `ios/src/guest32/`. Uses `crate::engine::runtime`, `complex`,
+//! `fenv`, `single_precision`, and host `libm` C functions alongside Rust standard library math.
 //!
 //! Under ARM32 Android softfp, `long double` is 64-bit IEEE `double`, a `double` arrives in a
 //! register pair (or 8-aligned stack slot) and returns in `r0:r1`, and a `float` arrives and
-//! returns in `r0`. Complex 16-byte returns (`cprojl`, `csqrtl`) use the hidden `r0` pointer.
+//! returns in `r0`. Complex functions live in `complex`.
 //!
-//! Main parts, in order: submodules (`fenv`, `single_precision`), host `libm` double imports,
-//! helper macros, shared helpers (`ilogb`, rounding, `cproj_double`, `csqrt_double`,
-//! `write_signgam`), `handler` dispatch, and unit tests.
+//! Main parts, in order: submodules (`complex`, `fenv`, `single_precision`), host `libm` double
+//! imports, helper macros, shared helpers (`ilogb`, rounding, `write_signgam`), `handler`
+//! dispatch, and unit tests.
 
+mod complex;
 mod fenv;
 mod single_precision;
+
+#[cfg(test)]
+use complex::{cproj_double, csqrt_double};
 
 use crate::engine::runtime::{mem, ArgSource, GuestCpu, Handler, Ret};
 use crate::handler;
@@ -159,73 +163,12 @@ pub(super) fn write_signgam(sign: i32) {
     mem().write_u32(address, sign as u32);
 }
 
-/// C99 `cproj` on 64-bit `long double complex`.
-fn cproj_double(real: f64, imaginary: f64) -> (f64, f64) {
-    if real.is_infinite() || imaginary.is_infinite() {
-        (f64::INFINITY, 0.0f64.copysign(imaginary))
-    } else {
-        (real, imaginary)
-    }
-}
-
-/// C99 Annex G.6.4.2 principal square root on 64-bit `long double complex`.
-fn csqrt_double(real: f64, imaginary: f64) -> (f64, f64) {
-    if imaginary.is_infinite() {
-        return (f64::INFINITY, imaginary);
-    }
-    if real.is_nan() {
-        return (f64::NAN, f64::NAN);
-    }
-    if imaginary.is_nan() {
-        if real.is_infinite() {
-            return if real > 0.0 {
-                (f64::INFINITY, f64::NAN)
-            } else {
-                (f64::NAN, f64::INFINITY)
-            };
-        }
-        return (f64::NAN, f64::NAN);
-    }
-    if real.is_infinite() {
-        return if real > 0.0 {
-            (f64::INFINITY, 0.0f64.copysign(imaginary))
-        } else {
-            (0.0, f64::INFINITY.copysign(imaginary))
-        };
-    }
-    if real == 0.0 && imaginary == 0.0 {
-        return (0.0, 0.0f64.copysign(imaginary));
-    }
-    let abs_real = real.abs();
-    let abs_imaginary = imaginary.abs();
-    let max_part = abs_real.max(abs_imaginary);
-    let (scale_in, scale_out) = if max_part >= 1e150 {
-        (0.25, 2.0)
-    } else if max_part < 1e-150 {
-        (18_014_398_509_481_984.0, 1.0 / 134_217_728.0)
-    } else {
-        (1.0, 1.0)
-    };
-    let scaled_real = abs_real * scale_in;
-    let scaled_imaginary = abs_imaginary * scale_in;
-    let half_radius = (scaled_real * 0.5).hypot(scaled_imaginary * 0.5);
-    let large = (scaled_real * 0.5 + half_radius).sqrt();
-    let small = if large == 0.0 {
-        0.0
-    } else {
-        (scaled_imaginary * 0.5) / large
-    };
-    let (out_large, out_small) = (large * scale_out, small * scale_out);
-    if real >= 0.0 {
-        (out_large, out_small.copysign(imaginary))
-    } else {
-        (out_small, out_large.copysign(imaginary))
-    }
-}
-
 /// Dispatches `libm` math, complex, `<fenv.h>`, and FP-classification calls from guest code.
 pub fn handler(name: &str) -> Option<Handler> {
-    if let Some(found) = fenv::handler(name).or_else(|| single_precision::handler(name)) {
+    if let Some(found) = fenv::handler(name)
+        .or_else(|| single_precision::handler(name))
+        .or_else(|| complex::handler(name))
+    {
         return Some(found);
     }
     match name {
@@ -276,7 +219,7 @@ pub fn handler(name: &str) -> Option<Handler> {
         "pow" | "powl" => binary_double!(host_math::pow),
         "fmod" | "fmodl" => binary_double!(host_math::fmod),
         "fdim" | "fdiml" => binary_double!(host_math::fdim),
-        "hypot" | "hypotl" | "cabsl" => binary_double!(host_math::hypot),
+        "hypot" | "hypotl" => binary_double!(host_math::hypot),
         "remainder" | "remainderl" | "drem" => binary_double!(host_math::remainder),
         "nextafter" | "nextafterl" | "nexttoward" | "nexttowardl" => binary_double!(host_math::nextafter),
         "scalb" => binary_double!(host_math::scalb),
@@ -289,15 +232,16 @@ pub fn handler(name: &str) -> Option<Handler> {
             Ret::F64(unsafe { host_math::yn(order, value) })
         }),
         "lgamma" | "lgammal" | "gamma" => handler!(|uc, args| {
+            let value = args.f64();
             let mut sign = 0;
-            let result = unsafe { host_math::lgamma_r(args.f64(), &mut sign) };
+            let result = complex::call_with_guest_exceptions(uc, || unsafe { host_math::lgamma_r(value, &mut sign) });
             write_signgam(sign);
             Ret::F64(result)
         }),
-        "lgamma_r" | "gamma_r" => handler!(|uc, args| {
+        "lgamma_r" | "lgammal_r" | "gamma_r" => handler!(|uc, args| {
             let (value, sign_out) = (args.f64(), args.u32());
             let mut sign = 0;
-            let result = unsafe { host_math::lgamma_r(value, &mut sign) };
+            let result = complex::call_with_guest_exceptions(uc, || unsafe { host_math::lgamma_r(value, &mut sign) });
             if sign_out != 0 {
                 mem().write_u32(sign_out, sign as u32);
             }
@@ -373,21 +317,6 @@ pub fn handler(name: &str) -> Option<Handler> {
                 mem().host(tag) as *const libc::c_char
             };
             Ret::F64(unsafe { host_math::nan(pointer) })
-        }),
-        // Complex `long double` returns use ARM32's hidden `r0` result pointer (`sret`).
-        "cprojl" => handler!(|uc, args| {
-            let (out, real, imaginary) = (args.u32(), args.f64(), args.f64());
-            let (out_real, out_imaginary) = cproj_double(real, imaginary);
-            mem().write_u64(out, out_real.to_bits());
-            mem().write_u64(out + 8, out_imaginary.to_bits());
-            Ret::U32(out)
-        }),
-        "csqrtl" => handler!(|uc, args| {
-            let (out, real, imaginary) = (args.u32(), args.f64(), args.f64());
-            let (out_real, out_imaginary) = csqrt_double(real, imaginary);
-            mem().write_u64(out, out_real.to_bits());
-            mem().write_u64(out + 8, out_imaginary.to_bits());
-            Ret::U32(out)
         }),
         // `long` is 32 bits on ARM32; `lrint*`/`llrint*` honor the guest's `FPSCR` rounding mode.
         "lrint" | "lrintl" => handler!(|uc, args| {
