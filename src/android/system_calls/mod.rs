@@ -29,6 +29,7 @@ pub mod jni;
 pub mod jni_host;
 pub mod libc_calls;
 pub mod math;
+pub mod mediandk;
 mod network_tables;
 mod network_tables_api28;
 pub mod openmaxal;
@@ -138,6 +139,7 @@ pub fn handler_for(name: &str) -> Option<Handler> {
         .or_else(|| sles::handler(name))
         .or_else(|| openmaxal::handler(name))
         .or_else(|| aaudio::handler(name))
+        .or_else(|| mediandk::handler(name))
         .or_else(|| wraps::handler(name))
 }
 
@@ -177,6 +179,7 @@ pub fn phone_handles(name: &str) -> bool {
         || egl::NAMES.contains(&name)
         || activity::NAMES.contains(&name)
         || aaudio::NAMES.contains(&name)
+        || mediandk::NAMES.contains(&name)
 }
 
 const BIONIC_FILE_SIZE: u32 = 84;
@@ -190,6 +193,7 @@ const SIGNAL_SHORT_NAMES: [&str; 31] = [
 pub fn known_data_import(name: &str) -> bool {
     name.starts_with("SL_IID_")
         || name.starts_with("XA_IID_")
+        || name.starts_with("AMEDIAFORMAT_KEY_")
         || matches!(
             name,
             "__sF"
@@ -243,6 +247,10 @@ pub fn data_import(name: &str) -> u32 {
     }
     if name.starts_with("XA_IID_") {
         let address = openmaxal::interface_id_import(name);
+        return *shared().state.data_imports.entry(name.to_string()).or_insert(address);
+    }
+    if name.starts_with("AMEDIAFORMAT_KEY_") {
+        let address = mediandk::format_key_import(name);
         return *shared().state.data_imports.entry(name.to_string()).or_insert(address);
     }
     let mut runtime = shared();
