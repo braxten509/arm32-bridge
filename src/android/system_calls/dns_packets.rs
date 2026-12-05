@@ -144,14 +144,14 @@ pub(super) fn decode_wire_name(packet: &[u8], start_offset: usize) -> Option<(St
     Some((output, consumed))
 }
 
-/// Parses a presentation domain name into raw DNS labels (each <= 63 bytes, total wire <= 255).
-pub(super) fn split_presentation_labels(name: &str) -> Option<Vec<Vec<u8>>> {
-    if name.is_empty() || name == "." {
+/// Parses presentation domain name bytes into raw DNS labels (each <= 63 bytes, total wire <= 255).
+/// Rejects incomplete numeric `\DDD` escapes and out-of-range byte escapes.
+pub(super) fn parse_presentation_bytes(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if bytes.is_empty() || bytes == b"." {
         return Some(Vec::new());
     }
     let mut labels: Vec<Vec<u8>> = Vec::new();
     let mut current: Vec<u8> = Vec::new();
-    let bytes = name.as_bytes();
     let mut index = 0usize;
     let mut wire_bytes = 1usize;
     while index < bytes.len() {
@@ -161,11 +161,11 @@ pub(super) fn split_presentation_labels(name: &str) -> Option<Vec<Vec<u8>>> {
             if index >= bytes.len() {
                 return None;
             }
-            if index + 2 < bytes.len()
-                && bytes[index].is_ascii_digit()
-                && bytes[index + 1].is_ascii_digit()
-                && bytes[index + 2].is_ascii_digit()
-            {
+            if bytes[index].is_ascii_digit() {
+                if index + 2 >= bytes.len() || !bytes[index + 1].is_ascii_digit() || !bytes[index + 2].is_ascii_digit()
+                {
+                    return None;
+                }
                 let parsed = u32::from(bytes[index] - b'0') * 100
                     + u32::from(bytes[index + 1] - b'0') * 10
                     + u32::from(bytes[index + 2] - b'0');
@@ -207,6 +207,11 @@ pub(super) fn split_presentation_labels(name: &str) -> Option<Vec<Vec<u8>>> {
         labels.push(current);
     }
     Some(labels)
+}
+
+/// Parses a presentation domain name into raw DNS labels (each <= 63 bytes, total wire <= 255).
+pub(super) fn split_presentation_labels(name: &str) -> Option<Vec<Vec<u8>>> {
+    parse_presentation_bytes(name.as_bytes())
 }
 
 /// Encodes a presentation domain name directly into uncompressed DNS wire format.

@@ -18,7 +18,7 @@ use crate::handler;
 const RESOLVER_SYMBOL_SIZE: u32 = 12;
 const DEFAULT_QUERY_SIZE: usize = 512;
 
-const CLASS_SYMBOLS: &[(i32, &str, &str)] = &[
+pub(super) const CLASS_SYMBOLS: &[(i32, &str, &str)] = &[
     (1, "IN", "Internet"),
     (3, "CHAOS", "MIT Chaos-net"),
     (4, "HS", "MIT Hesiod"),
@@ -28,7 +28,7 @@ const CLASS_SYMBOLS: &[(i32, &str, &str)] = &[
     (1, "IN", "Internet"),
 ];
 
-const TYPE_SYMBOLS: &[(i32, &str, &str)] = &[
+pub(super) const TYPE_SYMBOLS: &[(i32, &str, &str)] = &[
     (1, "A", "address"),
     (2, "NS", "name server"),
     (3, "MD", "mail destination (deprecated)"),

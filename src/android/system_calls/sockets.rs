@@ -623,6 +623,7 @@ pub fn handler(name: &str) -> Option<Handler> {
             .or_else(|| super::address_formats::handler(name))
             .or_else(|| super::network_tables::handler(name))
             .or_else(|| super::dns_packets::handler(name))
+            .or_else(|| super::dns_nameser::handler(name))
             .or_else(|| super::dns_codecs::handler(name))
             .or_else(|| super::dns_symbols::handler(name))
             .or_else(|| super::dns_resolver::handler(name))
