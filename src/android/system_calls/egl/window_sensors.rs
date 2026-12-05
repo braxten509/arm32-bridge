@@ -76,6 +76,7 @@ extern "C" {
     fn ALooper_addFd(looper: Pointer, fd: i32, ident: i32, events: i32, callback: Pointer, data: Pointer) -> i32;
     fn ALooper_removeFd(looper: Pointer, fd: i32) -> i32;
     fn ASensorManager_getInstance() -> Pointer;
+    fn ASensorManager_getInstanceForPackage(package_name: *const libc::c_char) -> Pointer;
     fn ASensorManager_getSensorList(manager: Pointer, list: *mut *const Pointer) -> i32;
     fn ASensorManager_getDefaultSensor(manager: Pointer, kind: i32) -> Pointer;
     fn ASensorManager_getDefaultSensorEx(manager: Pointer, kind: i32, wake_up: bool) -> Pointer;
@@ -87,6 +88,10 @@ extern "C" {
         data: Pointer,
     ) -> Pointer;
     fn ASensorManager_destroyEventQueue(manager: Pointer, queue: Pointer) -> i32;
+    fn ASensorManager_createSharedMemoryDirectChannel(manager: Pointer, descriptor: i32, size: usize) -> i32;
+    fn ASensorManager_createHardwareBufferDirectChannel(manager: Pointer, buffer: Pointer, size: usize) -> i32;
+    fn ASensorManager_destroyDirectChannel(manager: Pointer, channel_id: i32);
+    fn ASensorManager_configureDirectReport(manager: Pointer, sensor: Pointer, channel_id: i32, rate: i32) -> i32;
     fn ASensor_getName(sensor: Pointer) -> *const libc::c_char;
     fn ASensor_getVendor(sensor: Pointer) -> *const libc::c_char;
     fn ASensor_getType(sensor: Pointer) -> i32;
@@ -97,6 +102,14 @@ extern "C" {
     fn ASensor_getStringType(sensor: Pointer) -> *const libc::c_char;
     fn ASensor_getReportingMode(sensor: Pointer) -> i32;
     fn ASensor_isWakeUpSensor(sensor: Pointer) -> bool;
+    fn ASensor_isDirectChannelTypeSupported(sensor: Pointer, channel_type: i32) -> bool;
+    fn ASensor_getHighestDirectReportRateLevel(sensor: Pointer) -> i32;
+    fn ASensorEventQueue_registerSensor(
+        queue: Pointer,
+        sensor: Pointer,
+        sampling_period_microseconds: i32,
+        max_batch_report_latency_microseconds: i64,
+    ) -> i32;
     fn ASensorEventQueue_enableSensor(queue: Pointer, sensor: Pointer) -> i32;
     fn ASensorEventQueue_disableSensor(queue: Pointer, sensor: Pointer) -> i32;
     fn ASensorEventQueue_setEventRate(queue: Pointer, sensor: Pointer, microseconds: i32) -> i32;
@@ -182,6 +195,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "ASensorManager_getInstance" => {
             handler!(|uc, args| Ret::U32(guest(unsafe { ASensorManager_getInstance() })))
         }
+        "ASensorManager_getInstanceForPackage" => handler!(|uc, args| {
+            let package = mem().host_or_null(args.u32()) as *const libc::c_char;
+            Ret::U32(guest(unsafe { ASensorManager_getInstanceForPackage(package) }))
+        }),
         "ASensorManager_getSensorList" => handler!(|uc, args| {
             let (manager, out) = (args.u32(), args.u32());
             let mut list: *const Pointer = std::ptr::null();
@@ -228,6 +245,23 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             forget(queue);
             Ret::U32(result as u32)
         }),
+        "ASensorManager_createSharedMemoryDirectChannel" => handler!(|uc, args| {
+            let (manager, descriptor, size) = (host(args.u32()), args.i32(), args.u32() as usize);
+            Ret::U32(unsafe { ASensorManager_createSharedMemoryDirectChannel(manager, descriptor, size) } as u32)
+        }),
+        "ASensorManager_createHardwareBufferDirectChannel" => handler!(|uc, args| {
+            let (manager, buffer, size) = (host(args.u32()), host(args.u32()), args.u32() as usize);
+            Ret::U32(unsafe { ASensorManager_createHardwareBufferDirectChannel(manager, buffer, size) } as u32)
+        }),
+        "ASensorManager_destroyDirectChannel" => handler!(|uc, args| {
+            let (manager, channel_id) = (host(args.u32()), args.i32());
+            unsafe { ASensorManager_destroyDirectChannel(manager, channel_id) };
+            Ret::Void
+        }),
+        "ASensorManager_configureDirectReport" => handler!(|uc, args| {
+            let (manager, sensor, channel_id, rate) = (host(args.u32()), host(args.u32()), args.i32(), args.i32());
+            Ret::U32(unsafe { ASensorManager_configureDirectReport(manager, sensor, channel_id, rate) } as u32)
+        }),
         "ASensor_getName" => handler!(|uc, args| {
             let sensor = args.u32();
             Ret::U32(sensor_copy((sensor, 1), || {
@@ -263,6 +297,20 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "ASensor_isWakeUpSensor" => {
             handler!(|uc, args| Ret::U32(u32::from(unsafe { ASensor_isWakeUpSensor(host(args.u32())) })))
         }
+        "ASensor_isDirectChannelTypeSupported" => handler!(|uc, args| {
+            let (sensor, channel_type) = (host(args.u32()), args.i32());
+            Ret::U32(u32::from(unsafe {
+                ASensor_isDirectChannelTypeSupported(sensor, channel_type)
+            }))
+        }),
+        "ASensor_getHighestDirectReportRateLevel" => handler!(|uc, args| {
+            Ret::U32(unsafe { ASensor_getHighestDirectReportRateLevel(host(args.u32())) } as u32)
+        }),
+        "ASensorEventQueue_registerSensor" => handler!(|uc, args| {
+            let (queue, sensor, sampling_period, max_latency) =
+                (host(args.u32()), host(args.u32()), args.i32(), args.i64());
+            Ret::U32(unsafe { ASensorEventQueue_registerSensor(queue, sensor, sampling_period, max_latency) } as u32)
+        }),
         "ASensorEventQueue_enableSensor" => handler!(|uc, args| {
             let (queue, sensor) = (args.u32(), args.u32());
             Ret::U32(unsafe { ASensorEventQueue_enableSensor(host(queue), host(sensor)) } as u32)

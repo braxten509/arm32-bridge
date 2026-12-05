@@ -1618,6 +1618,17 @@ pub fn handler(name: &str) -> Option<Handler> {
             unsafe { function(p0, p1, p2, p3, p4) };
             Ret::Void
         }),
+        "glBufferStorageEXT" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.i32() as isize;
+            let p2 = guest_pointer(a.u32());
+            let p3 = a.u32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, isize, *mut c_void, u32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glBufferStorageEXT")) };
+            unsafe { function(p0, p1, p2, p3) };
+            Ret::Void
+        }),
         "glCopyImageSubDataEXT" => handler!(|uc, a| {
             let p0 = a.u32();
             let p1 = a.u32();
@@ -1895,6 +1906,33 @@ pub fn handler(name: &str) -> Option<Handler> {
             let function: unsafe extern "C" fn(u32) =
                 unsafe { std::mem::transmute(host_function(&ADDRESS, "glCoverageOperationNV")) };
             unsafe { function(p0) };
+            Ret::Void
+        }),
+        "glFramebufferTextureMultiviewOVR" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = a.i32();
+            let p4 = a.i32();
+            let p5 = a.i32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, i32, i32, i32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glFramebufferTextureMultiviewOVR")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5) };
+            Ret::Void
+        }),
+        "glFramebufferTextureMultisampleMultiviewOVR" => handler!(|uc, a| {
+            let p0 = a.u32();
+            let p1 = a.u32();
+            let p2 = a.u32();
+            let p3 = a.i32();
+            let p4 = a.i32();
+            let p5 = a.i32();
+            let p6 = a.i32();
+            static ADDRESS: AtomicUsize = AtomicUsize::new(0);
+            let function: unsafe extern "C" fn(u32, u32, u32, i32, i32, i32, i32) =
+                unsafe { std::mem::transmute(host_function(&ADDRESS, "glFramebufferTextureMultisampleMultiviewOVR")) };
+            unsafe { function(p0, p1, p2, p3, p4, p5, p6) };
             Ret::Void
         }),
         "glReadBuffer" => handler!(|uc, a| {

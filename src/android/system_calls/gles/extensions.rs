@@ -31,6 +31,32 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             unsafe { host!("glEGLImageTargetRenderbufferStorageOES", fn(u32, *mut c_void))(target, image) };
             Ret::Void
         }),
+        "glEGLImageTargetTexStorageEXT" => handler!(|uc, args| {
+            let (target, image, attributes) = (args.u32(), egl::object_for(args.u32()), guest_pointer(args.u32()));
+            unsafe {
+                host!("glEGLImageTargetTexStorageEXT", fn(u32, *mut c_void, *mut c_void))(target, image, attributes)
+            };
+            Ret::Void
+        }),
+        "glBufferStorageExternalEXT" => handler!(|uc, args| {
+            let (target, offset, size, client_buffer, flags) = (
+                args.u32(),
+                args.i32() as isize,
+                args.i32() as isize,
+                egl::object_for(args.u32()),
+                args.u32(),
+            );
+            unsafe {
+                host!("glBufferStorageExternalEXT", fn(u32, isize, isize, *mut c_void, u32))(
+                    target,
+                    offset,
+                    size,
+                    client_buffer,
+                    flags,
+                )
+            };
+            Ret::Void
+        }),
         "glDebugMessageCallbackKHR" => handler!(|uc, args| {
             log::line("[bridge] the game set a GL debug callback; ignored");
             Ret::Void

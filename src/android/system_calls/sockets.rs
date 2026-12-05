@@ -161,7 +161,7 @@ fn is_timeout_option(level: i32, name: i32) -> bool {
     level == SOL_SOCKET && (name == SO_RCVTIMEO || name == SO_SNDTIMEO)
 }
 
-fn guest_addrinfo_chain(mut host: *const libc::addrinfo) -> u32 {
+pub(super) fn guest_addrinfo_chain(mut host: *const libc::addrinfo) -> u32 {
     let mut first = 0;
     let mut previous = 0;
     while !host.is_null() {

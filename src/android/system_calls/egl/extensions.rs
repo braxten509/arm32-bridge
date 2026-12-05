@@ -14,7 +14,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Once;
 
+use super::super::threads;
 use super::host::{eglGetProcAddress, forget, guest, host, int_pointer, known_host, Pointer};
+use crate::android::performance_hint;
 use crate::engine::log;
 use crate::engine::runtime::{self, mem, ArgSource, Handler, Ret};
 use crate::handler;
@@ -180,6 +182,135 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 return Ret::U32(0);
             };
             Ret::U32(unsafe { set(display, surface, time) })
+        }),
+        "eglCreateNativeClientBufferANDROID" => handler!(|uc, args| {
+            let attributes = args.u32();
+            let Some(create) = extension!("eglCreateNativeClientBufferANDROID", fn(*const i32) -> Pointer) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(guest(unsafe { create(int_pointer(attributes)) }))
+        }),
+        "eglGetNativeClientBufferANDROID" => handler!(|uc, args| {
+            let buffer = host(args.u32());
+            let Some(get) = extension!("eglGetNativeClientBufferANDROID", fn(Pointer) -> Pointer) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(guest(unsafe { get(buffer) }))
+        }),
+        "eglCreateStreamKHR" => handler!(|uc, args| {
+            let (display, attributes) = (host(args.u32()), args.u32());
+            let Some(create) = extension!("eglCreateStreamKHR", fn(Pointer, *const i32) -> Pointer) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(guest(unsafe { create(display, int_pointer(attributes)) }))
+        }),
+        "eglDestroyStreamKHR" => handler!(|uc, args| {
+            let (display, stream) = (host(args.u32()), args.u32());
+            let Some(destroy) = extension!("eglDestroyStreamKHR", fn(Pointer, Pointer) -> u32) else {
+                return Ret::U32(0);
+            };
+            let result = unsafe { destroy(display, host(stream)) };
+            if result != 0 {
+                forget(stream);
+            }
+            Ret::U32(result)
+        }),
+        "eglStreamAttribKHR" => handler!(|uc, args| {
+            let (display, stream, attribute, value) = (host(args.u32()), host(args.u32()), args.u32(), args.i32());
+            let Some(set) = extension!("eglStreamAttribKHR", fn(Pointer, Pointer, u32, i32) -> u32) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { set(display, stream, attribute, value) })
+        }),
+        "eglQueryStreamKHR" => handler!(|uc, args| {
+            let (display, stream, attribute, value) = (host(args.u32()), host(args.u32()), args.u32(), args.u32());
+            let Some(query) = extension!("eglQueryStreamKHR", fn(Pointer, Pointer, u32, *mut i32) -> u32) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { query(display, stream, attribute, int_pointer(value)) })
+        }),
+        "eglQueryStreamu64KHR" => handler!(|uc, args| {
+            let (display, stream, attribute, value) = (host(args.u32()), host(args.u32()), args.u32(), args.u32());
+            let Some(query) = extension!("eglQueryStreamu64KHR", fn(Pointer, Pointer, u32, *mut u64) -> u32) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { query(display, stream, attribute, mem().host_or_null(value) as *mut u64) })
+        }),
+        "eglQueryStreamTimeKHR" => handler!(|uc, args| {
+            let (display, stream, attribute, value) = (host(args.u32()), host(args.u32()), args.u32(), args.u32());
+            let Some(query) = extension!("eglQueryStreamTimeKHR", fn(Pointer, Pointer, u32, *mut u64) -> u32) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { query(display, stream, attribute, mem().host_or_null(value) as *mut u64) })
+        }),
+        "eglStreamConsumerGLTextureExternalKHR" => handler!(|uc, args| {
+            let (display, stream) = (host(args.u32()), host(args.u32()));
+            let Some(attach) = extension!("eglStreamConsumerGLTextureExternalKHR", fn(Pointer, Pointer) -> u32) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { attach(display, stream) })
+        }),
+        "eglStreamConsumerAcquireKHR" => handler!(|uc, args| {
+            let (display, stream) = (host(args.u32()), host(args.u32()));
+            let Some(acquire) = extension!("eglStreamConsumerAcquireKHR", fn(Pointer, Pointer) -> u32) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { acquire(display, stream) })
+        }),
+        "eglStreamConsumerReleaseKHR" => handler!(|uc, args| {
+            let (display, stream) = (host(args.u32()), host(args.u32()));
+            let Some(release) = extension!("eglStreamConsumerReleaseKHR", fn(Pointer, Pointer) -> u32) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { release(display, stream) })
+        }),
+        "eglCreateStreamProducerSurfaceKHR" => handler!(|uc, args| {
+            let (display, config, stream, attributes) =
+                (host(args.u32()), host(args.u32()), host(args.u32()), args.u32());
+            let Some(create) = extension!(
+                "eglCreateStreamProducerSurfaceKHR",
+                fn(Pointer, Pointer, Pointer, *const i32) -> Pointer
+            ) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(guest(unsafe {
+                create(display, config, stream, int_pointer(attributes))
+            }))
+        }),
+        "eglGetStreamFileDescriptorKHR" => handler!(|uc, args| {
+            let (display, stream) = (host(args.u32()), host(args.u32()));
+            let Some(get) = extension!("eglGetStreamFileDescriptorKHR", fn(Pointer, Pointer) -> i32) else {
+                return Ret::U32((-1i32) as u32);
+            };
+            Ret::U32(unsafe { get(display, stream) } as u32)
+        }),
+        "eglCreateStreamFromFileDescriptorKHR" => handler!(|uc, args| {
+            let (display, descriptor) = (host(args.u32()), args.i32());
+            let Some(create) = extension!("eglCreateStreamFromFileDescriptorKHR", fn(Pointer, i32) -> Pointer) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(guest(unsafe { create(display, descriptor) }))
+        }),
+        "eglSetDamageRegionKHR" => handler!(|uc, args| {
+            let (display, surface, rectangles, count) = (host(args.u32()), host(args.u32()), args.u32(), args.i32());
+            let Some(set) = extension!("eglSetDamageRegionKHR", fn(Pointer, Pointer, *mut i32, i32) -> u32) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { set(display, surface, int_pointer(rectangles), count) })
+        }),
+        "eglSwapBuffersWithDamageKHR" => handler!(|uc, args| {
+            let (display, surface, rectangles, count) = (host(args.u32()), host(args.u32()), args.u32(), args.i32());
+            let Some(swap) = extension!(
+                "eglSwapBuffersWithDamageKHR",
+                fn(Pointer, Pointer, *const i32, i32) -> u32
+            ) else {
+                return Ret::U32(0);
+            };
+            let started = std::time::Instant::now();
+            let done = unsafe { swap(display, surface, int_pointer(rectangles), count) };
+            performance_hint::note_swap(started.elapsed());
+            threads::frame_shown();
+            Ret::U32(done)
         }),
         _ => None,
     }

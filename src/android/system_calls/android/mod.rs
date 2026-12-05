@@ -1,8 +1,8 @@
-//! `libandroid` asset, configuration, OBB, and storage-manager bridges for 32-bit Android games.
+//! `libandroid` asset, configuration, OBB, storage, hardware-buffer, and platform bridges.
 //!
 //! Used by `super::handler_for`, `super::phone_handles`, and `super::activity` (for
 //! `asset_manager_handle`). Uses `crate::engine::runtime`, `super::jni_host`, `libandroid.so`,
-//! and its submodules (`configuration`, `storage`).
+//! and its submodules (`configuration`, `hardware_buffer`, `platform`, `storage`).
 //!
 //! Host `AAssetManager`, `AAsset`, `AAssetDir`, `AConfiguration`, `AObbInfo`, and
 //! `AStorageManager` pointers are 64-bit, so the guest receives opaque 32-bit handles backed by
@@ -13,6 +13,10 @@
 
 #[cfg(target_os = "android")]
 mod configuration;
+#[cfg(target_os = "android")]
+mod hardware_buffer;
+#[cfg(target_os = "android")]
+mod platform;
 #[cfg(target_os = "android")]
 mod storage;
 
@@ -98,6 +102,38 @@ pub const NAMES: &[&str] = &[
     "AStorageManager_unmountObb",
     "AStorageManager_isObbMounted",
     "AStorageManager_getMountedObbPath",
+    "AChoreographer_getInstance",
+    "AChoreographer_postFrameCallback",
+    "AChoreographer_postFrameCallbackDelayed",
+    "AHardwareBuffer_acquire",
+    "AHardwareBuffer_allocate",
+    "AHardwareBuffer_describe",
+    "AHardwareBuffer_fromHardwareBuffer",
+    "AHardwareBuffer_getNativeHandle",
+    "AHardwareBuffer_lock",
+    "AHardwareBuffer_recvHandleFromUnixSocket",
+    "AHardwareBuffer_release",
+    "AHardwareBuffer_sendHandleToUnixSocket",
+    "AHardwareBuffer_toHardwareBuffer",
+    "AHardwareBuffer_unlock",
+    "ASharedMemory_create",
+    "ASharedMemory_dupFromJava",
+    "ASharedMemory_getSize",
+    "ASharedMemory_setProt",
+    "ASurfaceTexture_acquireANativeWindow",
+    "ASurfaceTexture_attachToGLContext",
+    "ASurfaceTexture_detachFromGLContext",
+    "ASurfaceTexture_fromSurfaceTexture",
+    "ASurfaceTexture_getTimestamp",
+    "ASurfaceTexture_getTransformMatrix",
+    "ASurfaceTexture_release",
+    "ASurfaceTexture_updateTexImage",
+    "ATrace_beginSection",
+    "ATrace_endSection",
+    "ATrace_isEnabled",
+    "android_getaddrinfofornetwork",
+    "android_setprocnetwork",
+    "android_setsocknetwork",
 ];
 
 #[cfg(target_os = "android")]
@@ -106,7 +142,7 @@ mod host {
     use std::ffi::c_void;
 
     use super::super::jni_host;
-    use super::{configuration, storage};
+    use super::{configuration, hardware_buffer, platform, storage};
     use crate::engine::runtime::{self, mem, shared, ArgSource, Handler, Ret};
     use crate::handler;
 
@@ -204,11 +240,13 @@ mod host {
         copy
     }
 
-    /// Dispatches `libandroid` asset, configuration, OBB, and storage-manager calls.
+    /// Dispatches `libandroid` asset, configuration, OBB, storage, hardware-buffer, and platform calls.
     pub fn handler(name: &str) -> Option<Handler> {
         asset_handler(name)
             .or_else(|| configuration::handler(name))
             .or_else(|| storage::handler(name))
+            .or_else(|| hardware_buffer::handler(name))
+            .or_else(|| platform::handler(name))
     }
 
     fn asset_handler(name: &str) -> Option<Handler> {

@@ -75,6 +75,9 @@ EXTENSIONS = {
     "glTexParameterIivEXT",
     "glTexParameterIuivEXT",
     "glTexStorage3DMultisampleOES",
+    "glBufferStorageEXT",
+    "glFramebufferTextureMultiviewOVR",
+    "glFramebufferTextureMultisampleMultiviewOVR",
 }
 # Hand-written in gles.rs.
 SPECIAL = {
@@ -123,6 +126,8 @@ SPECIAL = {
     "glGetObjectPtrLabelKHR",
     "glEGLImageTargetTexture2DOES",
     "glEGLImageTargetRenderbufferStorageOES",
+    "glBufferStorageExternalEXT",
+    "glEGLImageTargetTexStorageEXT",
 }
 
 # Pointer arguments that are an offset into a bound buffer when one is bound
