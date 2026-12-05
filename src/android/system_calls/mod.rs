@@ -7,6 +7,8 @@
 //! Main parts, in order: submodule exports, `HostFile` and `State` shared state, the `handler!`
 //! macro, `handler_for` / `missing_imports` / `phone_handles`, and `data_import` tables.
 
+pub mod aaudio;
+mod aaudio_host;
 pub mod activity;
 mod address_formats;
 pub mod android;
@@ -131,6 +133,7 @@ pub fn handler_for(name: &str) -> Option<Handler> {
         .or_else(|| activity::handler(name))
         .or_else(|| egl::handler(name))
         .or_else(|| sles::handler(name))
+        .or_else(|| aaudio::handler(name))
         .or_else(|| wraps::handler(name))
 }
 
@@ -169,6 +172,7 @@ pub fn phone_handles(name: &str) -> bool {
         || bitmap::NAMES.contains(&name)
         || egl::NAMES.contains(&name)
         || activity::NAMES.contains(&name)
+        || aaudio::NAMES.contains(&name)
 }
 
 const BIONIC_FILE_SIZE: u32 = 84;
