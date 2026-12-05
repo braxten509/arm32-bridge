@@ -1,6 +1,7 @@
 //! `libandroid` `AHardwareBuffer` bridges for 32-bit Android games (API 26+).
 //!
-//! Used by `super::host::handler`. Uses `super::super::{egl, jni_host}`, `crate::engine::{log,
+//! Used by `super::host::handler` and `super::super::vulkan::handles` (for refcount tracking of
+//! Vulkan-exported `AHardwareBuffer`s). Uses `super::super::{egl, jni_host}`, `crate::engine::{log,
 //! runtime}`, and `libandroid.so`.
 //!
 //! Opaque 64-bit `AHardwareBuffer*` handles share `egl`'s handle table so EGL client buffers and
@@ -201,6 +202,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         _ => None,
     }
+}
+
+/// Records one guest-owned reference to a host `AHardwareBuffer*` acquired outside `libandroid`.
+pub(in crate::android::system_calls) fn track_acquired_buffer(buffer: *mut c_void) {
+    track_acquire(buffer);
 }
 
 fn track_acquire(buffer: *mut c_void) {

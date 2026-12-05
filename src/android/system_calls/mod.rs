@@ -47,6 +47,9 @@ mod socket_control;
 mod socket_messages;
 pub mod sockets;
 pub mod threads;
+pub mod vulkan;
+#[cfg(target_os = "android")]
+mod vulkan_generated;
 
 use std::collections::HashMap;
 
@@ -140,6 +143,7 @@ pub fn handler_for(name: &str) -> Option<Handler> {
         .or_else(|| openmaxal::handler(name))
         .or_else(|| aaudio::handler(name))
         .or_else(|| mediandk::handler(name))
+        .or_else(|| vulkan::handler(name))
         .or_else(|| wraps::handler(name))
 }
 
@@ -180,6 +184,7 @@ pub fn phone_handles(name: &str) -> bool {
         || activity::NAMES.contains(&name)
         || aaudio::NAMES.contains(&name)
         || mediandk::NAMES.contains(&name)
+        || vulkan::NAMES.contains(&name)
 }
 
 const BIONIC_FILE_SIZE: u32 = 84;

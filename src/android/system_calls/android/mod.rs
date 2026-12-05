@@ -14,7 +14,7 @@
 #[cfg(target_os = "android")]
 mod configuration;
 #[cfg(target_os = "android")]
-mod hardware_buffer;
+pub(super) mod hardware_buffer;
 #[cfg(target_os = "android")]
 mod platform;
 #[cfg(target_os = "android")]
