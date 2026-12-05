@@ -31,6 +31,9 @@ pub mod libc_calls;
 pub mod math;
 mod network_tables;
 mod network_tables_api28;
+pub mod openmaxal;
+mod openmaxal_data;
+mod openmaxal_tables;
 pub mod printf;
 pub mod s3tc;
 pub mod scanf;
@@ -133,6 +136,7 @@ pub fn handler_for(name: &str) -> Option<Handler> {
         .or_else(|| activity::handler(name))
         .or_else(|| egl::handler(name))
         .or_else(|| sles::handler(name))
+        .or_else(|| openmaxal::handler(name))
         .or_else(|| aaudio::handler(name))
         .or_else(|| wraps::handler(name))
 }
@@ -185,6 +189,7 @@ const SIGNAL_SHORT_NAMES: [&str; 31] = [
 /// Whether `data_import` has real data for `name` (not just zero bytes).
 pub fn known_data_import(name: &str) -> bool {
     name.starts_with("SL_IID_")
+        || name.starts_with("XA_IID_")
         || matches!(
             name,
             "__sF"
@@ -234,6 +239,10 @@ pub fn data_import(name: &str) -> u32 {
     if name.starts_with("SL_IID_") {
         let address = sles::interface_id_import(name);
         // Another thread may have made it meanwhile: everyone uses the first.
+        return *shared().state.data_imports.entry(name.to_string()).or_insert(address);
+    }
+    if name.starts_with("XA_IID_") {
+        let address = openmaxal::interface_id_import(name);
         return *shared().state.data_imports.entry(name.to_string()).or_insert(address);
     }
     let mut runtime = shared();
