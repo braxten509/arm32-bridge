@@ -13,10 +13,12 @@
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, OnceLock};
+#[cfg(not(target_os = "android"))]
+use std::time::Duration;
 
 #[cfg(target_os = "android")]
 use super::host_text;
-use crate::engine::runtime::{call_guest, mem, shared, without_gil, ArgSource, Handler, Ret};
+use crate::engine::runtime::{self, call_guest, mem, shared, without_gil, ArgSource, Handler, Ret};
 use crate::handler;
 
 const PROPERTY_VALUE_MAX: usize = 92;
@@ -68,6 +70,13 @@ extern "C" {
     fn __system_property_serial(info: *const libc::c_void) -> u32;
     fn __system_property_set(name: *const libc::c_char, value: *const libc::c_char) -> libc::c_int;
     fn __system_property_wait_any(old_serial: u32) -> u32;
+    fn __system_property_area_serial() -> u32;
+    fn __system_property_wait(
+        info: *const libc::c_void,
+        old_serial: u32,
+        new_serial_out: *mut u32,
+        relative_timeout: *const libc::timespec,
+    ) -> bool;
 }
 
 /// Reads an Android system property by name into `value_address`, returning its byte length.
@@ -126,6 +135,40 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             Ret::U32(0)
         }),
         "__system_property_serial" => handler!(|uc, args| Ret::U32(property_serial(args.u32()))),
+        "__system_property_area_serial" => handler!(|uc, args| Ret::U32(property_area_serial())),
+        "__system_property_read_callback" => handler!(|uc, args| {
+            let (info_address, callback, cookie) = (args.u32(), args.u32(), args.u32());
+            if info_address == 0 || callback == 0 {
+                return Ret::Void;
+            }
+            if let Some((name, value, serial)) = property_snapshot(info_address) {
+                let name_guest = runtime::heap().strdup(name.as_bytes());
+                let value_guest = runtime::heap().strdup(value.as_bytes());
+                if name_guest != 0 && value_guest != 0 {
+                    let _ = call_guest(uc, callback, &[cookie, name_guest, value_guest, serial]);
+                }
+                if value_guest != 0 {
+                    runtime::heap().free(value_guest);
+                }
+                if name_guest != 0 {
+                    runtime::heap().free(name_guest);
+                }
+            }
+            Ret::Void
+        }),
+        "__system_property_wait" => handler!(|uc, args| {
+            let (info_address, old_serial, new_serial_out, timeout_address) =
+                (args.u32(), args.u32(), args.u32(), args.u32());
+            let timeout = (timeout_address != 0).then(|| libc::timespec {
+                tv_sec: mem().read_u32(timeout_address) as i32 as libc::time_t,
+                tv_nsec: mem().read_u32(timeout_address + 4) as i32 as libc::c_long,
+            });
+            let (changed, new_serial) = property_wait(info_address, old_serial, timeout);
+            if changed && new_serial_out != 0 {
+                mem().write_u32(new_serial_out, new_serial);
+            }
+            Ret::U32(u32::from(changed))
+        }),
         "__system_property_set" => handler!(|uc, args| {
             let (name_address, value_address) = (args.u32(), args.u32());
             if name_address == 0 || value_address == 0 {
@@ -415,5 +458,112 @@ fn collect_all_property_handles() -> Vec<u32> {
         let mut store = property_store().0.lock().unwrap_or_else(|poison| poison.into_inner());
         ensure_pc_defaults(&mut store);
         store.records.iter().map(|record| record.guest_address).collect()
+    }
+}
+
+fn property_area_serial() -> u32 {
+    #[cfg(target_os = "android")]
+    {
+        unsafe { __system_property_area_serial() }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut store = property_store().0.lock().unwrap_or_else(|poison| poison.into_inner());
+        ensure_pc_defaults(&mut store);
+        store.global_serial
+    }
+}
+
+fn property_snapshot(info_address: u32) -> Option<(String, String, u32)> {
+    let mut store = property_store().0.lock().unwrap_or_else(|poison| poison.into_inner());
+    ensure_pc_defaults(&mut store);
+    let &index = store.by_guest.get(&info_address)?;
+    #[cfg(target_os = "android")]
+    if store.records[index].host_pointer != 0 {
+        let host = store.records[index].host_pointer as *const libc::c_void;
+        let mut value_buffer = [0u8; PROPERTY_VALUE_MAX];
+        let length = unsafe { __system_property_read(host, std::ptr::null_mut(), value_buffer.as_mut_ptr().cast()) };
+        let serial = unsafe { __system_property_serial(host) };
+        let value_length = length.clamp(0, PROPERTY_VALUE_MAX as i32 - 1) as usize;
+        store.records[index].value = String::from_utf8_lossy(&value_buffer[..value_length]).into_owned();
+        store.records[index].serial = serial;
+        write_guest_property_slot(
+            store.records[index].guest_address,
+            &store.records[index].name,
+            &store.records[index].value,
+            serial,
+        );
+    }
+    let record = &store.records[index];
+    Some((record.name.clone(), record.value.clone(), record.serial))
+}
+
+fn property_wait(info_address: u32, old_serial: u32, timeout: Option<libc::timespec>) -> (bool, u32) {
+    #[cfg(target_os = "android")]
+    {
+        let host_pointer = if info_address == 0 {
+            0usize
+        } else {
+            let store = property_store().0.lock().unwrap_or_else(|poison| poison.into_inner());
+            let Some(&index) = store.by_guest.get(&info_address) else {
+                return (false, old_serial);
+            };
+            store.records[index].host_pointer
+        };
+        without_gil(move || {
+            let mut new_serial = old_serial;
+            let timeout_pointer = timeout.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+            let ok = unsafe {
+                __system_property_wait(
+                    host_pointer as *const libc::c_void,
+                    old_serial,
+                    &mut new_serial,
+                    timeout_pointer,
+                )
+            };
+            (ok, new_serial)
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let wait_duration = timeout.map(|spec| Duration::new(spec.tv_sec.max(0) as u64, spec.tv_nsec.max(0) as u32));
+        without_gil(move || {
+            let (lock, ready) = property_store();
+            let mut store = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+            ensure_pc_defaults(&mut store);
+            let current_serial = |state: &PropertyStore| -> Option<u32> {
+                if info_address == 0 {
+                    Some(state.global_serial)
+                } else {
+                    state
+                        .by_guest
+                        .get(&info_address)
+                        .map(|&index| state.records[index].serial)
+                }
+            };
+            loop {
+                let Some(serial) = current_serial(&store) else {
+                    return (false, old_serial);
+                };
+                if serial != old_serial {
+                    return (true, serial);
+                }
+                match wait_duration {
+                    Some(duration) => {
+                        let (next_store, outcome) = ready
+                            .wait_timeout(store, duration)
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        store = next_store;
+                        if outcome.timed_out() {
+                            let final_serial = current_serial(&store).unwrap_or(old_serial);
+                            return (final_serial != old_serial, final_serial);
+                        }
+                    }
+                    None => {
+                        store = ready.wait(store).unwrap_or_else(|poison| poison.into_inner());
+                    }
+                }
+            }
+        })
     }
 }

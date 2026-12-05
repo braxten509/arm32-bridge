@@ -318,7 +318,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "__libc_current_sigrtmin" => handler!(|uc, args| Ret::U32(rt_signal_range().0)),
         "__libc_current_sigrtmax" => handler!(|uc, args| Ret::U32(rt_signal_range().1)),
-        _ => None,
+        _ => super::signals_api28::handler(name),
     }
 }
 
@@ -331,12 +331,12 @@ fn rt_signal_range() -> (u32, u32) {
     unsafe { (__libc_current_sigrtmin() as u32, __libc_current_sigrtmax() as u32) }
 }
 
-fn signal_wait_key(handle: u32) -> u64 {
+pub(super) fn signal_wait_key(handle: u32) -> u64 {
     2 << 32 | u64::from(handle)
 }
 
 /// Atomically claims the lowest pending signal in `wanted`, sleeping until one arrives or timeout.
-fn wait_for_signals(
+pub(super) fn wait_for_signals(
     uc: &Uc,
     wanted: u64,
     deadline: Option<Instant>,

@@ -20,6 +20,48 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
         "__ctype_get_mb_cur_max" => handler!(|uc, args| Ret::U32(4)),
         "localeconv" => handler!(|uc, args| Ret::U32(posix_locale_conv())),
+        "nl_langinfo" | "nl_langinfo_l" => handler!(|uc, args| {
+            let item = args.i32();
+            let text = bionic_langinfo_text(item);
+            Ret::U32(shared().cached_cstr(format!("langinfo:{item}"), text))
+        }),
+        "wctrans" | "wctrans_l" => handler!(|uc, args| {
+            let name_address = args.u32();
+            if name_address == 0 {
+                return Ret::U32(0);
+            }
+            let token = match mem().string(name_address).as_str() {
+                "tolower" => 1u32,
+                "toupper" => 2u32,
+                _ => 0u32,
+            };
+            Ret::U32(token)
+        }),
+        "towctrans" | "towctrans_l" => handler!(|uc, args| {
+            let (character, mapping) = (args.u32(), args.u32());
+            let mapped = match mapping {
+                1 => map_wide_case(character, false),
+                2 => map_wide_case(character, true),
+                _ => character,
+            };
+            Ret::U32(mapped)
+        }),
+        "mblen" => handler!(|uc, args| {
+            let (text, limit) = (args.u32(), args.u32());
+            if text == 0 || limit == 0 {
+                return Ret::U32(0);
+            }
+            let chunk = read_bounded_utf8_chunk(text, limit);
+            let mut kept = [0u8; 4];
+            match utf8_step(&mut kept, &chunk) {
+                Utf8Step::Character(0, _) => Ret::U32(0),
+                Utf8Step::Character(_, used) => Ret::U32(used),
+                Utf8Step::Incomplete | Utf8Step::Invalid => {
+                    set_errno(uc, libc::EILSEQ);
+                    Ret::U32(u32::MAX)
+                }
+            }
+        }),
         "mbsinit" => handler!(|uc, args| {
             let state = args.u32();
             Ret::U32((state == 0 || mem().read_u32(state) == 0) as u32)
@@ -399,4 +441,79 @@ fn posix_locale_conv() -> u32 {
         }
         address
     })
+}
+
+fn map_wide_case(code: u32, uppercase: bool) -> u32 {
+    let Some(scalar) = char::from_u32(code) else {
+        return code;
+    };
+    if uppercase {
+        let mut chars = scalar.to_uppercase();
+        let first = chars.next();
+        if chars.next().is_none() {
+            return first.map_or(code, |value| value as u32);
+        }
+    } else {
+        let mut chars = scalar.to_lowercase();
+        let first = chars.next();
+        if chars.next().is_none() {
+            return first.map_or(code, |value| value as u32);
+        }
+    }
+    code
+}
+
+/// Maps bionic `<langinfo.h>` item IDs (1..=55) to C/UTF-8 locale strings.
+fn bionic_langinfo_text(item: i32) -> &'static str {
+    match item {
+        1 => "UTF-8",
+        2 => "%a %b %e %H:%M:%S %Y",
+        3 => "%m/%d/%y",
+        4 => "%H:%M:%S",
+        5 => "%I:%M:%S %p",
+        6 => "AM",
+        7 => "PM",
+        8 => "Sunday",
+        9 => "Monday",
+        10 => "Tuesday",
+        11 => "Wednesday",
+        12 => "Thursday",
+        13 => "Friday",
+        14 => "Saturday",
+        15 => "Sun",
+        16 => "Mon",
+        17 => "Tue",
+        18 => "Wed",
+        19 => "Thu",
+        20 => "Fri",
+        21 => "Sat",
+        22 => "January",
+        23 => "February",
+        24 => "March",
+        25 => "April",
+        26 => "May",
+        27 => "June",
+        28 => "July",
+        29 => "August",
+        30 => "September",
+        31 => "October",
+        32 => "November",
+        33 => "December",
+        34 => "Jan",
+        35 => "Feb",
+        36 => "Mar",
+        37 => "Apr",
+        38 => "May",
+        39 => "Jun",
+        40 => "Jul",
+        41 => "Aug",
+        42 => "Sep",
+        43 => "Oct",
+        44 => "Nov",
+        45 => "Dec",
+        51 => ".",
+        53 => "^[yY]",
+        54 => "^[nN]",
+        _ => "",
+    }
 }

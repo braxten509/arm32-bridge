@@ -290,9 +290,48 @@ fn owner_of(value: u32) -> u32 {
 }
 
 #[derive(Clone, Copy)]
-enum LockDeadline {
+pub(super) enum LockDeadline {
     Realtime(SystemTime),
     Monotonic(Instant),
+}
+
+pub(super) fn lock_with_deadline(
+    uc: &Uc,
+    mutex: u32,
+    count: u32,
+    try_only: bool,
+    deadline: Option<LockDeadline>,
+) -> u32 {
+    lock(uc, mutex, count, try_only, deadline)
+}
+
+pub(super) fn rwlock_lock_with_deadline(
+    uc: &Uc,
+    lock: u32,
+    write: bool,
+    try_only: bool,
+    deadline: Option<SystemTime>,
+) -> u32 {
+    rwlock_lock(uc, lock, write, try_only, deadline)
+}
+
+pub(super) fn checked_monotonic_instant(pointer: u32) -> Result<Instant, u32> {
+    if pointer == 0 {
+        return Err(EINVAL);
+    }
+    let seconds = mem().read_u32(pointer) as i32 as i64;
+    let nanoseconds = mem().read_u32(pointer + 4) as i32 as i64;
+    if !(0..1_000_000_000).contains(&nanoseconds) {
+        return Err(EINVAL);
+    }
+    if seconds < 0 {
+        return Ok(Instant::now());
+    }
+    let wanted = Duration::new(seconds as u64, nanoseconds as u32);
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    let now = Duration::new(now.tv_sec.max(0) as u64, now.tv_nsec.max(0) as u32);
+    Ok(Instant::now() + wanted.saturating_sub(now))
 }
 
 fn lock_deadline_instant(deadline: LockDeadline) -> Option<Instant> {
@@ -443,7 +482,7 @@ fn condition_wait(uc: &Uc, condition: u32, mutex: u32, deadline: Option<SystemTi
 
 /// Takes one from a semaphore. `wait`: None = don't wait, Some(None) = wait
 /// as long as needed, Some(Some(deadline)) = wait until the deadline.
-fn semaphore_wait(uc: &Uc, semaphore: u32, wait: Option<Option<SystemTime>>) -> Ret {
+pub(super) fn semaphore_wait(uc: &Uc, semaphore: u32, wait: Option<Option<SystemTime>>) -> Ret {
     let word = mem().atomic_u32(semaphore);
     loop {
         let count = word.load(Ordering::Relaxed);

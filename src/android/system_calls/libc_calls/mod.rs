@@ -11,6 +11,11 @@
 //! Main parts, in order: domain submodules, `handler` dispatch chain, and shared errno/memory/text
 //! helpers used across the submodules.
 
+mod api28_files_tty;
+mod api28_iconv_catalog;
+mod api28_io_system;
+mod api28_search_glob;
+mod api28_tables;
 mod characters_format;
 mod directory_walk;
 mod environment;
@@ -26,6 +31,7 @@ mod gnu_helpers;
 mod linking_memory_map;
 mod memory_streams;
 mod memory_strings;
+mod posix_spawn;
 mod posix_timers;
 mod process_control;
 mod process_time;
@@ -36,6 +42,7 @@ mod stdio_streams;
 mod strings_extra;
 mod system_properties;
 mod system_tables;
+mod sysv_ipc;
 mod time_calendar;
 mod wide_locale;
 mod wide_stdio_errors;
@@ -79,6 +86,13 @@ pub fn handler(name: &str) -> Option<Handler> {
         .or_else(|| getopt::handler(name))
         .or_else(|| system_properties::handler(name))
         .or_else(|| system_tables::handler(name))
+        .or_else(|| api28_io_system::handler(name))
+        .or_else(|| api28_files_tty::handler(name))
+        .or_else(|| api28_tables::handler(name))
+        .or_else(|| api28_search_glob::handler(name))
+        .or_else(|| api28_iconv_catalog::handler(name))
+        .or_else(|| posix_spawn::handler(name))
+        .or_else(|| sysv_ipc::handler(name))
         .or_else(|| linking_memory_map::handler(name))
 }
 

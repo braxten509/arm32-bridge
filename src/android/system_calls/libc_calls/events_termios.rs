@@ -100,6 +100,22 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             };
             checked(uc, unsafe { libc::signalfd(fd, &mask, flags) } as i64)
         }),
+        "signalfd64" => handler!(|uc, args| {
+            let (fd, mask_address, flags) = (args.i32(), args.u32(), args.i32());
+            if mask_address == 0 {
+                set_errno(uc, libc::EINVAL);
+                return Ret::U32(u32::MAX);
+            }
+            let bits = mem().read_u64(mask_address);
+            let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+            unsafe { libc::sigemptyset(&mut mask) };
+            for signal in 1..=64i32 {
+                if (bits & (1u64 << (signal - 1))) != 0 {
+                    unsafe { libc::sigaddset(&mut mask, signal) };
+                }
+            }
+            checked(uc, unsafe { libc::signalfd(fd, &mask, flags) } as i64)
+        }),
         "timerfd_create" => handler!(|uc, args| {
             let (clock, flags) = (args.i32(), args.i32());
             checked(uc, unsafe { libc::timerfd_create(clock, flags) } as i64)

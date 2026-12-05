@@ -31,30 +31,42 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 )
             } as i64)
         }),
-        "epoll_wait" | "epoll_pwait" | "__epoll_pwait" => handler!(|uc, args| {
+        "epoll_wait" | "epoll_pwait" | "epoll_pwait64" | "__epoll_pwait" => handler!(|uc, args| {
             let (epoll_fd, out, count, timeout) = (args.i32(), args.u32(), args.i32(), args.i32());
             let name = uc.get_data().current_call;
             let mask = if name == "epoll_wait" { 0 } else { args.u32() };
-            let size = (name == "__epoll_pwait").then(|| args.u32());
+            let size = match name {
+                "__epoll_pwait" => Some(args.u32()),
+                "epoll_pwait64" => Some(KERNEL_MASK_BYTES),
+                _ => None,
+            };
             let mask = match signal_mask(mask, size) {
                 Ok(mask) => mask,
                 Err(error) => return failed(uc, error),
             };
             wait_epoll(uc, epoll_fd, out, count, timeout, mask)
         }),
-        "ppoll" | "__ppoll" => handler!(|uc, args| {
+        "ppoll" | "ppoll64" | "__ppoll" => handler!(|uc, args| {
             let (fds, count, timeout, mask) = (args.u32(), args.u32(), args.u32(), args.u32());
-            let raw = uc.get_data().current_call == "__ppoll";
-            let raw_size = raw.then(|| args.u32());
+            let call = uc.get_data().current_call;
+            let raw = call == "__ppoll";
+            let raw_size = match call {
+                "__ppoll" => Some(args.u32()),
+                "ppoll64" => Some(KERNEL_MASK_BYTES),
+                _ => None,
+            };
             ppoll_descriptors(uc, fds, count, timeout, mask, raw, raw_size)
         }),
-        "pselect" | "__pselect6" => handler!(|uc, args| {
+        "pselect" | "pselect64" | "__pselect6" => handler!(|uc, args| {
             let count = args.i32();
             let addresses = [args.u32(), args.u32(), args.u32()];
             let (timeout, mask_argument) = (args.u32(), args.u32());
-            let raw = uc.get_data().current_call == "__pselect6";
+            let call = uc.get_data().current_call;
+            let raw = call == "__pselect6";
             let mask = if raw && mask_argument != 0 {
                 signal_mask(mem().read_u32(mask_argument), Some(mem().read_u32(mask_argument + 4)))
+            } else if call == "pselect64" {
+                signal_mask(mask_argument, Some(KERNEL_MASK_BYTES))
             } else {
                 signal_mask(mask_argument, None)
             };

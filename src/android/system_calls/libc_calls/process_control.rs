@@ -263,7 +263,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "sysinfo" => handler!(|uc, args| handle_sysinfo(uc, args.u32())),
 
         // ---- process spawning and waiting ----
-        "vfork" | "clone" | "execv" | "execve" | "execvp" | "execvpe" | "execlp" | "execle" | "daemon" => {
+        "vfork" | "clone" | "execv" | "execve" | "execvp" | "execvpe" | "execlp" | "execle" | "fexecve" | "daemon" => {
             handler!(|uc, args| failed(uc, libc::ENOSYS))
         }
         "wait" => handler!(|uc, args| handle_wait4(uc, -1, args.u32(), 0, 0)),

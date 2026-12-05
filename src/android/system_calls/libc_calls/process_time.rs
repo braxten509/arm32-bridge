@@ -103,7 +103,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             Ret::U32(unsafe { libc::strftime(host_text(buffer), size as usize, host_text(format), &calendar) } as u32)
         }),
         // Fills only the fields the format reads; answers where reading stopped (0: no match).
-        "strptime" => handler!(|uc, args| {
+        "strptime" | "strptime_l" => handler!(|uc, args| {
             let (text, format, guest_tm) = (args.u32(), args.u32(), args.u32());
             let mut calendar = read_tm32(mem(), guest_tm);
             let end = unsafe { libc::strptime(host_text(text), host_text(format), &mut calendar) };
@@ -113,7 +113,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             write_tm32(guest_tm, &calendar);
             Ret::U32(mem().guest(end as *const u8))
         }),
-        "wcsftime" => handler!(|uc, args| {
+        "wcsftime" | "wcsftime_l" => handler!(|uc, args| {
             let (buffer, size, format, guest_tm) = (args.u32(), args.u32(), args.u32(), args.u32());
             let calendar = read_tm32(mem(), guest_tm);
             let mut format: Vec<u8> = guest_wide_text(format).into_iter().collect::<String>().into_bytes();

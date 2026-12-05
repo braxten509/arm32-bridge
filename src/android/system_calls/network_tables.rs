@@ -15,9 +15,9 @@ use super::sockets::{pointer, write_hostent_family, write_servent};
 use crate::engine::runtime::{self, call_guest, mem, shared, without_gil, ArgSource, GuestCpu, Handler, Ret, Uc, SP};
 use crate::handler;
 
-const NETDB_INTERNAL: i32 = -1;
-const NETDB_SUCCESS: i32 = 0;
-const HOST_NOT_FOUND: i32 = 1;
+pub(super) const NETDB_INTERNAL: i32 = -1;
+pub(super) const NETDB_SUCCESS: i32 = 0;
+pub(super) const HOST_NOT_FOUND: i32 = 1;
 const TRY_AGAIN: i32 = 2;
 const NO_RECOVERY: i32 = 3;
 const NO_DATA: i32 = 4;
@@ -31,7 +31,7 @@ const PROTOENT_NAME: u32 = 16;
 const PROTOENT_NAME_SIZE: u32 = 64;
 const HOSTENT_MAX_ADDRESSES: usize = 16;
 
-const BUILTIN_PROTOCOLS: &[(&str, i32)] = &[
+pub(super) const BUILTIN_PROTOCOLS: &[(&str, i32)] = &[
     ("ip", 0),
     ("icmp", 1),
     ("igmp", 2),
@@ -175,7 +175,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 variadic_pointer,
             ))
         }),
-        _ => None,
+        _ => super::network_tables_api28::handler(name),
     }
 }
 
@@ -195,7 +195,7 @@ fn set_h_errno(uc: &Uc, code: i32) {
     mem().write_u32(uc.get_data().errno_slot + runtime::H_ERRNO_OFFSET, code as u32);
 }
 
-fn eai_to_h_errno(error: i32) -> i32 {
+pub(super) fn eai_to_h_errno(error: i32) -> i32 {
     match error {
         libc::EAI_AGAIN => TRY_AGAIN,
         libc::EAI_FAIL | libc::EAI_MEMORY | libc::EAI_SYSTEM => NO_RECOVERY,
@@ -204,7 +204,7 @@ fn eai_to_h_errno(error: i32) -> i32 {
     }
 }
 
-fn lookup_host_addresses(name_bytes: Vec<u8>, family: i32) -> (Vec<Vec<u8>>, i32) {
+pub(super) fn lookup_host_addresses(name_bytes: Vec<u8>, family: i32) -> (Vec<Vec<u8>>, i32) {
     let Ok(name_text) = std::ffi::CString::new(name_bytes) else {
         return (Vec::new(), libc::EAI_NONAME);
     };
@@ -345,8 +345,17 @@ fn handle_gethostbyaddr(uc: &Uc, address: u32, length: u32, family: i32) -> Ret 
         return Ret::U32(0);
     }
     let raw = mem().bytes(address, expected as usize).to_vec();
-    let raw_copy = raw.clone();
-    let (status, resolved_name) = without_gil(move || {
+    let (status, resolved_name) = lookup_reverse_host_name(raw.clone(), family);
+    if status != 0 || resolved_name.is_empty() {
+        set_h_errno(uc, eai_to_h_errno(status));
+        return Ret::U32(0);
+    }
+    set_h_errno(uc, NETDB_SUCCESS);
+    Ret::U32(write_hostent_family(&resolved_name, family, expected as usize, &[raw]))
+}
+
+pub(super) fn lookup_reverse_host_name(raw_copy: Vec<u8>, family: i32) -> (i32, Vec<u8>) {
+    without_gil(move || {
         let mut host_name = [0u8; 256];
         let code = if family == libc::AF_INET {
             let mut socket_address: libc::sockaddr_in = unsafe { std::mem::zeroed() };
@@ -381,13 +390,7 @@ fn handle_gethostbyaddr(uc: &Uc, address: u32, length: u32, family: i32) -> Ret 
         };
         let end = host_name.iter().position(|&byte| byte == 0).unwrap_or(host_name.len());
         (code, host_name[..end].to_vec())
-    });
-    if status != 0 || resolved_name.is_empty() {
-        set_h_errno(uc, eai_to_h_errno(status));
-        return Ret::U32(0);
-    }
-    set_h_errno(uc, NETDB_SUCCESS);
-    Ret::U32(write_hostent_family(&resolved_name, family, expected as usize, &[raw]))
+    })
 }
 
 fn copy_host_servent(found: *mut libc::servent) -> u32 {
@@ -408,7 +411,7 @@ fn copy_host_servent(found: *mut libc::servent) -> u32 {
     write_servent(&name, entry.s_port, &protocol)
 }
 
-fn write_protoent(name: &[u8], protocol: i32) -> u32 {
+pub(super) fn write_protoent(name: &[u8], protocol: i32) -> u32 {
     let base = {
         let mut runtime = shared();
         if runtime.state.protoent == 0 {

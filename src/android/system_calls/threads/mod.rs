@@ -12,6 +12,7 @@
 //! Main parts, in order: submodules and re-exports, `Threads` and `Identity` types, identity
 //! lookup helpers, thread lifecycle and TLS `handler` dispatch, and thread runner helpers.
 
+mod api28_sync;
 mod attributes;
 mod linux_calls;
 mod pacing;
@@ -44,6 +45,7 @@ pub(super) const EAGAIN: u32 = 11;
 pub(super) const EFAULT: u32 = 14;
 pub(super) const EBUSY: u32 = 16;
 pub(super) const EINVAL: u32 = 22;
+pub(super) const ERANGE: u32 = 34;
 pub(super) const EDEADLK: u32 = 35;
 pub(super) const ENOSYS: u32 = 38;
 pub(super) const ENOTSUP: u32 = 95;
@@ -302,6 +304,7 @@ pub fn guest_stack(handle: u32) -> Option<(u32, u32)> {
 
 pub fn handler(name: &str) -> Option<Handler> {
     sync::handler(name)
+        .or_else(|| api28_sync::handler(name))
         .or_else(|| linux_calls::handler(name))
         .or_else(|| attributes::handler(name))
         .or_else(|| scheduling::handler(name))
@@ -386,7 +389,6 @@ fn thread_handler(name: &str) -> Option<Handler> {
             Ret::U32(0)
         }),
         "pthread_setschedparam" => handler!(|uc, args| Ret::U32(0)),
-        "pthread_setname_np" => handler!(|uc, args| Ret::U32(0)),
         "pthread_self" => handler!(|uc, args| Ret::U32(uc.get_data().identity.handle)),
         "pthread_exit" => handler!(|uc, args| {
             EXIT_VALUE.with(|slot| slot.set(Some(args.u32())));

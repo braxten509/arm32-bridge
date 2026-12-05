@@ -24,7 +24,7 @@ const GUEST_MNTENT_SIZE: u32 = 24;
 const STATIC_TABLE_BUFFER_SIZE: u32 = 1024;
 const HOST_LOOKUP_BUFFER_SIZE: usize = 4096;
 
-fn group_lookup_lock() -> &'static Mutex<()> {
+pub(super) fn group_lookup_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -190,7 +190,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     }
 }
 
-struct PasswdRecord {
+pub(super) struct PasswdRecord {
     name: Vec<u8>,
     password: Vec<u8>,
     uid: u32,
@@ -207,7 +207,7 @@ fn cstr_bytes(pointer: *const libc::c_char) -> Vec<u8> {
     }
 }
 
-fn extract_passwd(entry: &libc::passwd) -> PasswdRecord {
+pub(super) fn extract_passwd(entry: &libc::passwd) -> PasswdRecord {
     PasswdRecord {
         name: cstr_bytes(entry.pw_name),
         password: cstr_bytes(entry.pw_passwd),
@@ -290,7 +290,7 @@ fn write_passwd_into(passwd_out: u32, buffer: u32, buffer_length: u32, result_ou
     Ret::U32(0)
 }
 
-fn write_static_passwd(record: &PasswdRecord) -> u32 {
+pub(super) fn write_static_passwd(record: &PasswdRecord) -> u32 {
     let base = {
         let mut runtime = shared();
         if runtime.state.passwd_buffer == 0 {
@@ -303,14 +303,14 @@ fn write_static_passwd(record: &PasswdRecord) -> u32 {
     base
 }
 
-struct GroupRecord {
-    name: Vec<u8>,
-    password: Vec<u8>,
-    gid: u32,
-    members: Vec<Vec<u8>>,
+pub(super) struct GroupRecord {
+    pub(super) name: Vec<u8>,
+    pub(super) password: Vec<u8>,
+    pub(super) gid: u32,
+    pub(super) members: Vec<Vec<u8>>,
 }
 
-fn extract_group(pointer: *mut libc::group) -> Option<GroupRecord> {
+pub(super) fn extract_group(pointer: *mut libc::group) -> Option<GroupRecord> {
     if pointer.is_null() {
         return None;
     }
@@ -348,7 +348,7 @@ fn fetch_group_by_name(name: &str) -> Option<GroupRecord> {
     extract_group(unsafe { libc::getgrnam(name_text.as_ptr()) })
 }
 
-fn write_static_group(record: &GroupRecord) -> u32 {
+pub(super) fn write_static_group(record: &GroupRecord) -> u32 {
     let base = {
         let mut runtime = shared();
         if runtime.state.group_buffer == 0 {

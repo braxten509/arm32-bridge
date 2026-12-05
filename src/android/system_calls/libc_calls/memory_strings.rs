@@ -120,6 +120,26 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             unsafe { std::ptr::copy(memory.host(source), memory.host(destination), length as usize) };
             Ret::U32(destination)
         }),
+        "mempcpy" => handler!(|uc, args| {
+            let (destination, source, length) = (args.u32(), args.u32(), args.u32());
+            let memory = mem();
+            unsafe { std::ptr::copy(memory.host(source), memory.host(destination), length as usize) };
+            Ret::U32(destination.wrapping_add(length))
+        }),
+        "swab" => handler!(|uc, args| {
+            let (source, destination, length) = (args.u32(), args.u32(), args.i32());
+            if length >= 2 {
+                let pairs = (length as usize) & !1;
+                let bytes = mem().bytes(source, pairs).to_vec();
+                let mut swapped = vec![0u8; pairs];
+                for chunk in (0..pairs).step_by(2) {
+                    swapped[chunk] = bytes[chunk + 1];
+                    swapped[chunk + 1] = bytes[chunk];
+                }
+                mem().write_bytes(destination, &swapped);
+            }
+            Ret::Void
+        }),
         "memset" | "__memset_chk" => handler!(|uc, args| {
             let (destination, value, length) = (args.u32(), args.u32(), args.u32());
             unsafe { std::ptr::write_bytes(mem().host(destination), value as u8, length as usize) };
@@ -189,17 +209,29 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (x, y, limit) = (args.u32(), args.u32(), args.u32());
             Ret::U32(unsafe { libc::strncmp(host_text(x), host_text(y), limit as usize) } as u32)
         }),
-        "strcasecmp" => handler!(|uc, args| {
+        "strcasecmp" | "strcasecmp_l" => handler!(|uc, args| {
             let (x, y) = (args.u32(), args.u32());
             Ret::U32(unsafe { libc::strcasecmp(host_text(x), host_text(y)) } as u32)
         }),
-        "strncasecmp" => handler!(|uc, args| {
+        "strncasecmp" | "strncasecmp_l" => handler!(|uc, args| {
             let (x, y, limit) = (args.u32(), args.u32(), args.u32());
             Ret::U32(unsafe { libc::strncasecmp(host_text(x), host_text(y), limit as usize) } as u32)
         }),
         "strchr" | "__strchr_chk" => handler!(|uc, args| {
             let (text, character) = (args.u32(), args.i32());
             back(unsafe { libc::strchr(host_text(text), character) })
+        }),
+        "strchrnul" => handler!(|uc, args| {
+            let (text, character) = (args.u32(), args.u32() as u8);
+            let memory = mem();
+            let mut cursor = text;
+            loop {
+                let byte = memory.read_u8(cursor);
+                if byte == character || byte == 0 {
+                    return Ret::U32(cursor);
+                }
+                cursor += 1;
+            }
         }),
         "strrchr" | "__strrchr_chk" => handler!(|uc, args| {
             let (text, character) = (args.u32(), args.i32());
@@ -305,8 +337,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             memory.write_u32(save, memory.guest(next as *const u8));
             back(token)
         }),
-        "strtol" => handler!(|uc, args| strtol_32(uc, args, true)),
-        "strtoul" => handler!(|uc, args| strtol_32(uc, args, false)),
+        "strtol" | "strtol_l" => handler!(|uc, args| strtol_32(uc, args, true)),
+        "strtoul" | "strtoul_l" => handler!(|uc, args| strtol_32(uc, args, false)),
         "strtoll" | "strtoll_l" => handler!(|uc, args| {
             let (text, end_out, base) = (args.u32(), args.u32(), args.i32());
             let mut end: *mut libc::c_char = std::ptr::null_mut();
@@ -333,7 +365,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::U64(value)
         }),
-        "strtod" | "strtold" | "strtold_l" => handler!(|uc, args| {
+        "strtod" | "strtod_l" | "strtold" | "strtold_l" => handler!(|uc, args| {
             let (text, end_out) = (args.u32(), args.u32());
             let mut end: *mut libc::c_char = std::ptr::null_mut();
             let value = unsafe { libc::strtod(host_text(text), &mut end) };
@@ -342,7 +374,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::F64(value)
         }),
-        "strtof" => handler!(|uc, args| {
+        "strtof" | "strtof_l" => handler!(|uc, args| {
             let (text, end_out) = (args.u32(), args.u32());
             let mut end: *mut libc::c_char = std::ptr::null_mut();
             let value = unsafe { libc::strtof(host_text(text), &mut end) };
@@ -356,7 +388,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "atof" => handler!(|uc, args| Ret::F64(unsafe { libc::atof(host_text(args.u32())) })),
         "abs" | "labs" => handler!(|uc, args| Ret::U32(args.i32().wrapping_abs() as u32)),
         "llabs" | "imaxabs" => handler!(|uc, args| Ret::U64(args.i64().wrapping_abs() as u64)),
-        "strerror" => handler!(|uc, args| {
+        "strerror" | "strerror_l" => handler!(|uc, args| {
             let number = args.i32();
             let text = std::io::Error::from_raw_os_error(number).to_string();
             let text = text.split(" (os error").next().unwrap_or("").as_bytes().to_vec();

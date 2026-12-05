@@ -20,6 +20,11 @@ const PHONE_HANDLE: u32 = 1;
 /// dlopen handle of the shared loader's first game library.
 const FIRST_LIBRARY_HANDLE: u32 = 0x100;
 
+#[cfg(target_os = "android")]
+extern "C" {
+    fn android_get_application_target_sdk_version() -> libc::c_int;
+}
+
 pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
         // ---- dynamic linking ----
@@ -77,8 +82,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             runtime::heap().free(info);
             Ret::U32(result)
         }),
-        "dlsym" => handler!(|uc, args| {
+        "dlsym" | "dlvsym" => handler!(|uc, args| {
             let (handle, name) = (args.u32(), args.u32());
+            if name == 0 {
+                return Ret::U32(0);
+            }
             let name = mem().string(name);
             // Waits while another thread is loading a library (or running its start-up code).
             let _dl = elf::lock_dl();
@@ -93,6 +101,18 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             });
             Ret::U32(own.unwrap_or_else(|| lookup_symbol(&name)))
         }),
+        "android_get_application_target_sdk_version" => handler!(|uc, args| {
+            #[cfg(target_os = "android")]
+            {
+                Ret::U32(unsafe { android_get_application_target_sdk_version() } as u32)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                Ret::U32(28)
+            }
+        }),
+        "__cfi_shadow_size" => handler!(|uc, args| Ret::U32(0)),
+        "__cfi_slowpath" | "__cfi_slowpath_diag" => handler!(|uc, args| Ret::Void),
         // dladdr(address, info): which game library holds an address, and the nearest symbol at or
         // below it. Dl_info is { file name, base, symbol name, symbol address }.
         "dladdr" => handler!(|uc, args| {
@@ -254,6 +274,14 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 unsafe { std::ptr::write_bytes(mem().host(address), 0, length as usize) };
             }
             Ret::U32(0)
+        }),
+        "posix_madvise" => handler!(|uc, args| {
+            let (_address, _length, advice) = (args.u32(), args.u32(), args.i32());
+            if (0..=4).contains(&advice) {
+                Ret::U32(0)
+            } else {
+                Ret::U32(libc::EINVAL as u32)
+            }
         }),
         _ => None,
     }

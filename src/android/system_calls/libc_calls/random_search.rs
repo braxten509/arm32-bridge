@@ -37,6 +37,8 @@ const VISIT_LEAF: u32 = 3;
 
 struct RandomState {
     rand48_value: u64,
+    rand48_multiplier: u64,
+    rand48_addend: u64,
     seed48_buffer: u32,
     bsd_state_guest: u32,
     bsd_kind: usize,
@@ -49,6 +51,8 @@ impl Default for RandomState {
     fn default() -> RandomState {
         RandomState {
             rand48_value: RAND48_INITIAL_STATE,
+            rand48_multiplier: RAND48_MULTIPLIER,
+            rand48_addend: RAND48_ADDEND,
             seed48_buffer: 0,
             bsd_state_guest: 0,
             bsd_kind: 3,
@@ -139,6 +143,18 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let seed = u64::from(args.u32());
             let mut state = random_lock().lock().unwrap_or_else(|poison| poison.into_inner());
             state.rand48_value = (seed << 16) | RAND48_LOW_SEED;
+            state.rand48_multiplier = RAND48_MULTIPLIER;
+            state.rand48_addend = RAND48_ADDEND;
+            Ret::Void
+        }),
+        "lcong48" => handler!(|uc, args| {
+            let parameters = args.u32();
+            if parameters != 0 {
+                let mut state = random_lock().lock().unwrap_or_else(|poison| poison.into_inner());
+                state.rand48_value = read_rand48_words(parameters);
+                state.rand48_multiplier = read_rand48_words(parameters + 6);
+                state.rand48_addend = u64::from(mem().read_u16(parameters + 12));
+            }
             Ret::Void
         }),
         "seed48" => handler!(|uc, args| {
@@ -157,6 +173,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             memory.write_u16(out + 4, (previous >> 32) as u16);
             if let Some(updated) = replacement {
                 state.rand48_value = updated;
+                state.rand48_multiplier = RAND48_MULTIPLIER;
+                state.rand48_addend = RAND48_ADDEND;
             }
             Ret::U32(out)
         }),
@@ -282,16 +300,20 @@ fn step_shared_rand48() -> u64 {
     let mut state = random_lock().lock().unwrap_or_else(|poison| poison.into_inner());
     let next = state
         .rand48_value
-        .wrapping_mul(RAND48_MULTIPLIER)
-        .wrapping_add(RAND48_ADDEND)
+        .wrapping_mul(state.rand48_multiplier)
+        .wrapping_add(state.rand48_addend)
         & RAND48_MASK;
     state.rand48_value = next;
     next
 }
 
 fn step_guest_rand48(address: u32) -> u64 {
+    let (multiplier, addend) = {
+        let state = random_lock().lock().unwrap_or_else(|poison| poison.into_inner());
+        (state.rand48_multiplier, state.rand48_addend)
+    };
     let current = read_rand48_words(address);
-    let next = current.wrapping_mul(RAND48_MULTIPLIER).wrapping_add(RAND48_ADDEND) & RAND48_MASK;
+    let next = current.wrapping_mul(multiplier).wrapping_add(addend) & RAND48_MASK;
     let memory = mem();
     memory.write_u16(address, next as u16);
     memory.write_u16(address + 2, (next >> 16) as u16);

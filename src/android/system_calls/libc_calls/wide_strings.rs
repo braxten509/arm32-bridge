@@ -53,6 +53,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::U32(length)
         }),
+        "wmempcpy" => handler!(|uc, args| {
+            let (destination, source, count) = (args.u32(), args.u32(), args.u32());
+            let byte_count = count.saturating_mul(4);
+            let memory = mem();
+            unsafe { std::ptr::copy(memory.host(source), memory.host(destination), byte_count as usize) };
+            Ret::U32(destination.wrapping_add(byte_count))
+        }),
         "wcpcpy" => handler!(|uc, args| {
             let (destination, source) = (args.u32(), args.u32());
             let memory = mem();
@@ -203,11 +210,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::U32(0)
         }),
-        "wcscasecmp" => handler!(|uc, args| {
+        "wcscasecmp" | "wcscasecmp_l" => handler!(|uc, args| {
             let (first, second) = (args.u32(), args.u32());
             Ret::U32(compare_wide_nocase(first, second, u32::MAX))
         }),
-        "wcsncasecmp" => handler!(|uc, args| {
+        "wcsncasecmp" | "wcsncasecmp_l" => handler!(|uc, args| {
             let (first, second, limit) = (args.u32(), args.u32(), args.u32());
             Ret::U32(compare_wide_nocase(first, second, limit))
         }),
@@ -300,11 +307,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
 
         // ---- wide number parsing ----
-        "wcstol" => handler!(|uc, args| {
+        "wcstol" | "wcstol_l" => handler!(|uc, args| {
             let (text, end_out, base) = (args.u32(), args.u32(), args.i32());
             parse_wide_signed_32(uc, text, end_out, base)
         }),
-        "wcstoul" => handler!(|uc, args| {
+        "wcstoul" | "wcstoul_l" => handler!(|uc, args| {
             let (text, end_out, base) = (args.u32(), args.u32(), args.i32());
             parse_wide_unsigned_32(uc, text, end_out, base)
         }),
@@ -316,7 +323,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (text, end_out, base) = (args.u32(), args.u32(), args.i32());
             parse_wide_unsigned_64(uc, text, end_out, base)
         }),
-        "wcstof" => handler!(|uc, args| {
+        "wcstof" | "wcstof_l" => handler!(|uc, args| {
             let (text, end_out) = (args.u32(), args.u32());
             let (utf8, cstring) = wide_to_utf8_cstring(text);
             let mut end: *mut libc::c_char = std::ptr::null_mut();
@@ -328,7 +335,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::F32(value)
         }),
-        "wcstod" | "wcstold" | "wcstold_l" => handler!(|uc, args| {
+        "wcstod" | "wcstod_l" | "wcstold" | "wcstold_l" => handler!(|uc, args| {
             let (text, end_out) = (args.u32(), args.u32());
             let (utf8, cstring) = wide_to_utf8_cstring(text);
             let mut end: *mut libc::c_char = std::ptr::null_mut();
