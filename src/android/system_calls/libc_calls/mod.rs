@@ -13,23 +13,33 @@
 
 mod characters_format;
 mod directory_walk;
+mod environment;
 mod event_waits;
 mod events_termios;
 mod file_tree_stream;
 mod files_directories;
 mod filesystem_control;
 mod filesystem_extra;
+mod getopt;
 mod linking_memory_map;
 mod memory_strings;
+mod posix_timers;
+mod process_control;
 mod process_time;
+mod random_search;
 mod stdio_extra;
 mod stdio_streams;
 mod strings_extra;
+mod time_calendar;
 mod wide_locale;
 mod wide_stdio_errors;
 mod wide_strings;
 
+pub(super) use environment::write_guest_environ_slot;
 pub(super) use events_termios::terminal_ioctl;
+pub(super) use getopt::GetoptState;
+pub(super) use posix_timers::record_timer_delivery;
+pub(super) use time_calendar::sync_timezone_globals;
 
 use crate::engine::runtime::{self, mem, shared, Handler, Ret, Uc};
 
@@ -49,6 +59,12 @@ pub fn handler(name: &str) -> Option<Handler> {
         .or_else(|| events_termios::handler(name))
         .or_else(|| directory_walk::handler(name))
         .or_else(|| process_time::handler(name))
+        .or_else(|| time_calendar::handler(name))
+        .or_else(|| posix_timers::handler(name))
+        .or_else(|| environment::handler(name))
+        .or_else(|| process_control::handler(name))
+        .or_else(|| random_search::handler(name))
+        .or_else(|| getopt::handler(name))
         .or_else(|| linking_memory_map::handler(name))
 }
 

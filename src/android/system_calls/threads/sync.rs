@@ -1,116 +1,83 @@
-//! Guest mutexes, condition variables, read-write locks, semaphores, and Linux syscalls.
+//! Guest mutexes, condition variables, read-write locks, and semaphores.
 //!
-//! Used by `super::handler`, `crate::engine::runtime` (`lock_if_free`, `linux_syscall`), and
-//! `ios/src/guest32/`. Uses `crate::engine::{log, runtime}`, `crate::translator::invalidate`,
-//! and `super::super::gles::guest_pointer`.
+//! Used by `super::handler`, `super::linux_calls` (deadline helpers), `crate::engine::runtime`
+//! (`lock_if_free`), and `ios/src/guest32/`. Uses `crate::engine::runtime`.
 //!
 //! Guest words are updated atomically because threads can run in parallel; blocking calls sleep
 //! in `runtime::wait_until`, which re-checks the guest word under the waiters' lock.
 //!
-//! Main parts, in order: bionic lock/futex constants, public helpers (`lock_if_free`,
-//! `linux_syscall`), `handler` dispatch, and atomic lock/wait implementations.
+//! Main parts, in order: bionic lock constants, `lock_if_free`, `handler` dispatch, and
+//! atomic lock, wait, and deadline helpers.
 
 use std::sync::atomic::Ordering;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::super::gles;
-use super::{fail_with, EAGAIN, EBUSY, EDEADLK, EINTR, EINVAL, EPERM, ETIMEDOUT};
-use crate::engine::log;
-use crate::engine::runtime::{
-    self, mem, shared, wait_until, wake_on, wake_on_count, without_gil, ArgSource, Handler, Ret, Uc, Wait,
-};
+use super::{fail_with, EAGAIN, EBUSY, EDEADLK, EINVAL, ENOSYS, EPERM, ETIMEDOUT};
+use crate::engine::runtime::{mem, shared, wait_until, wake_on, wake_on_count, ArgSource, Handler, Ret, Uc, Wait};
 use crate::handler;
-use crate::translator;
 
 const TYPE_MASK: u32 = 0xC000;
 const RECURSIVE: u32 = 0x4000;
+/// Process-shared flag matching bionic API 21 `MUTEX_SHARED_MASK` (`0x2000`).
+const MUTEX_SHARED_BIT: u32 = 0x2000;
+const MUTEX_STATIC_FLAGS: u32 = TYPE_MASK | MUTEX_SHARED_BIT;
 const COUNT_MASK: u32 = 0x0FFF;
 /// Set while a thread may be asleep waiting for the mutex: unlock then wakes one.
-const WAITER_BIT: u32 = 0x2000;
+const WAITER_BIT: u32 = 0x1000;
+const COND_FLAGS_MASK: u32 = 0x3;
+const COND_SEQUENCE_STEP: u32 = 4;
 const RWLOCK_READERS: u32 = 0xFFFF;
-
-const FUTEX_WAIT: u32 = 0;
-const FUTEX_WAKE: u32 = 1;
-const FUTEX_WAIT_BITSET: u32 = 9;
-const FUTEX_WAKE_BITSET: u32 = 10;
-const FUTEX_PRIVATE: u32 = 128;
-const FUTEX_CLOCK_REALTIME: u32 = 256;
+const RWLOCK_GUEST_BYTES: usize = 40;
+const RWLOCK_ATTR_OFFSET: u32 = 24;
 
 /// pthread_mutex_lock without waiting: Some(0) when it was taken now (free,
 /// or a recursive mutex this thread holds), None when the full lock is needed.
 pub fn lock_if_free(uc: &Uc, mutex: u32) -> Option<u32> {
-    (lock(uc, mutex, 1, true) == 0).then_some(0)
-}
-
-/// A Linux system call by its ARM EABI number, from libc's syscall() or a
-/// raw `svc` in game code. Returns the kernel-style result (negative errno).
-pub fn linux_syscall(uc: &mut Uc, number: u32, arguments: [u32; 6]) -> i64 {
-    let [first, second, third, fourth, _, _] = arguments;
-    match number {
-        240 => futex(uc, first, second, third, fourth) as i64,
-        224 => (unsafe { libc::gettid() }) as i64,
-        20 => (unsafe { libc::getpid() }) as i64,
-        158 => {
-            without_gil(std::thread::yield_now);
-            0
-        }
-        // sched_setaffinity: the guest's threads are the bridge's; leave their CPUs alone.
-        241 => 0,
-        // clock_gettime(clock, struct timespec *) with 32-bit fields.
-        263 => {
-            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            if unsafe { libc::clock_gettime(first as i32, &mut now) } != 0 {
-                return -(EINVAL as i64);
-            }
-            mem().write_u32(second, now.tv_sec as u32);
-            mem().write_u32(second + 4, now.tv_nsec as u32);
-            0
-        }
-        // getrandom(buffer, length, flags)
-        384 => {
-            let host = gles::guest_pointer(first);
-            let got = unsafe { libc::getrandom(host, second as usize, third) };
-            if got < 0 {
-                -(EAGAIN as i64)
-            } else {
-                got as i64
-            }
-        }
-        // ARM cacheflush(start, end, flags): code was written there (a JIT).
-        0x000f_0002 => {
-            // Unicorn engines see the change before translated code is dropped
-            // (both happen before this thread or any other runs it again).
-            runtime::note_code_change(first, second);
-            translator::invalidate(uc, first, second);
-            0
-        }
-        _ => {
-            log::line(&format!("[bridge] syscall {number} not handled; returning ENOSYS"));
-            -38
-        }
-    }
+    (lock(uc, mutex, 1, true, None) == 0).then_some(0)
 }
 
 pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
         "pthread_mutex_init" => handler!(|uc, args| {
             let (mutex, attributes) = (args.u32(), args.u32());
-            let kind = if attributes == 0 {
-                0
+            let (kind, shared_flag) = if attributes == 0 {
+                (0, 0)
             } else {
-                mem().read_u32(attributes) & 3
+                let raw = mem().read_u32(attributes);
+                (raw & 3, if raw & 0x10 != 0 { MUTEX_SHARED_BIT } else { 0 })
             };
-            mem().write_u32(mutex, kind << 14);
+            mem().write_u32(mutex, (kind << 14) | shared_flag);
             Ret::U32(0)
         }),
         "pthread_mutex_destroy" => handler!(|uc, args| Ret::U32(0)),
         "pthread_mutex_lock" => handler!(|uc, args| {
             let mutex = args.u32();
-            Ret::U32(lock(uc, mutex, 1, false))
+            Ret::U32(lock(uc, mutex, 1, false, None))
         }),
         "pthread_mutex_trylock" => handler!(|uc, args| {
             let mutex = args.u32();
-            Ret::U32(lock(uc, mutex, 1, true))
+            Ret::U32(lock(uc, mutex, 1, true, None))
+        }),
+        "pthread_mutex_timedlock" => handler!(|uc, args| {
+            let (mutex, deadline) = (args.u32(), args.u32());
+            if lock(uc, mutex, 1, true, None) == 0 {
+                return Ret::U32(0);
+            }
+            let until = match checked_realtime(deadline) {
+                Ok(until) => until,
+                Err(error) => return Ret::U32(error),
+            };
+            Ret::U32(lock(uc, mutex, 1, false, Some(LockDeadline::Realtime(until))))
+        }),
+        // Old bionic API: relative monotonic milliseconds, returning EBUSY (not ETIMEDOUT) on timeout.
+        "pthread_mutex_lock_timeout_np" => handler!(|uc, args| {
+            let (mutex, milliseconds) = (args.u32(), args.u32());
+            if lock(uc, mutex, 1, true, None) == 0 {
+                return Ret::U32(0);
+            }
+            let until = Instant::now() + Duration::from_millis(u64::from(milliseconds));
+            let result = lock(uc, mutex, 1, false, Some(LockDeadline::Monotonic(until)));
+            Ret::U32(if result == ETIMEDOUT { EBUSY } else { result })
         }),
         "pthread_mutex_unlock" => handler!(|uc, args| {
             let mutex = args.u32();
@@ -129,13 +96,19 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if kind > 2 {
                 return Ret::U32(EINVAL);
             }
-            mem().write_u32(attributes, kind);
+            let preserved = mem().read_u32(attributes) & !0xF;
+            mem().write_u32(attributes, preserved | kind);
             Ret::U32(0)
         }),
         "pthread_cond_init" => handler!(|uc, args| {
             let (condition, attributes) = (args.u32(), args.u32());
-            mem().write_u32(condition, 0);
-            let monotonic = attributes != 0 && mem().read_u32(attributes) == 1;
+            let flags = if attributes == 0 {
+                0
+            } else {
+                mem().read_u32(attributes) & COND_FLAGS_MASK
+            };
+            mem().write_u32(condition, flags);
+            let monotonic = ((flags >> 1) & 1) == 1;
             let conditions = &mut shared().state.threads.monotonic_conditions;
             if monotonic {
                 conditions.insert(condition);
@@ -147,13 +120,17 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "pthread_cond_destroy" => handler!(|uc, args| Ret::U32(0)),
         "pthread_cond_signal" => handler!(|uc, args| {
             let condition = args.u32();
-            mem().atomic_u32(condition).fetch_add(1, Ordering::Release);
+            mem()
+                .atomic_u32(condition)
+                .fetch_add(COND_SEQUENCE_STEP, Ordering::Release);
             wake_on_count(condition as u64, 1);
             Ret::U32(0)
         }),
         "pthread_cond_broadcast" => handler!(|uc, args| {
             let condition = args.u32();
-            mem().atomic_u32(condition).fetch_add(1, Ordering::Release);
+            mem()
+                .atomic_u32(condition)
+                .fetch_add(COND_SEQUENCE_STEP, Ordering::Release);
             wake_on(condition as u64);
             Ret::U32(0)
         }),
@@ -185,16 +162,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             );
             Ret::U32(condition_wait(uc, condition, mutex, Some(SystemTime::now() + wait)))
         }),
-        // Raw system calls through libc's syscall(): -1 and errno on failure.
-        "syscall" => handler!(|uc, args| {
-            let number = args.u32();
-            let arguments = [args.u32(), args.u32(), args.u32(), args.u32(), args.u32(), args.u32()];
-            let result = linux_syscall(uc, number, arguments);
-            if result < 0 {
-                fail_with(uc, (-result) as u32)
-            } else {
-                Ret::U32(result as u32)
-            }
+        // Old bionic: waits at most `milliseconds` from now.
+        "pthread_cond_timeout_np" => handler!(|uc, args| {
+            let (condition, mutex, milliseconds) = (args.u32(), args.u32(), args.u32());
+            let wait = Duration::from_millis(u64::from(milliseconds));
+            Ret::U32(condition_wait(uc, condition, mutex, Some(SystemTime::now() + wait)))
         }),
         "pthread_condattr_init" => handler!(|uc, args| {
             mem().write_u32(args.u32(), 0);
@@ -206,18 +178,49 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if clock > 1 {
                 return Ret::U32(EINVAL);
             }
-            mem().write_u32(attributes, clock);
+            let preserved = mem().read_u32(attributes) & !2;
+            mem().write_u32(attributes, preserved | (clock << 1));
             Ret::U32(0)
         }),
         "pthread_rwlock_init" => handler!(|uc, args| {
-            mem().write_u32(args.u32(), 0);
+            let (lock_address, attributes) = (args.u32(), args.u32());
+            let shared_flag = if attributes == 0 {
+                0
+            } else {
+                mem().read_u32(attributes) & 1
+            };
+            let memory = mem();
+            unsafe { std::ptr::write_bytes(memory.host(lock_address), 0, RWLOCK_GUEST_BYTES) };
+            memory.write_u32(lock_address + RWLOCK_ATTR_OFFSET, shared_flag);
             Ret::U32(0)
         }),
         "pthread_rwlock_destroy" => handler!(|uc, args| Ret::U32(0)),
-        "pthread_rwlock_rdlock" => handler!(|uc, args| Ret::U32(rwlock_lock(uc, args.u32(), false, false))),
-        "pthread_rwlock_tryrdlock" => handler!(|uc, args| Ret::U32(rwlock_lock(uc, args.u32(), false, true))),
-        "pthread_rwlock_wrlock" => handler!(|uc, args| Ret::U32(rwlock_lock(uc, args.u32(), true, false))),
-        "pthread_rwlock_trywrlock" => handler!(|uc, args| Ret::U32(rwlock_lock(uc, args.u32(), true, true))),
+        "pthread_rwlock_rdlock" => handler!(|uc, args| Ret::U32(rwlock_lock(uc, args.u32(), false, false, None))),
+        "pthread_rwlock_tryrdlock" => handler!(|uc, args| Ret::U32(rwlock_lock(uc, args.u32(), false, true, None))),
+        "pthread_rwlock_timedrdlock" => handler!(|uc, args| {
+            let (lock_address, deadline) = (args.u32(), args.u32());
+            if rwlock_lock(uc, lock_address, false, true, None) == 0 {
+                return Ret::U32(0);
+            }
+            let until = match checked_realtime(deadline) {
+                Ok(until) => until,
+                Err(error) => return Ret::U32(error),
+            };
+            Ret::U32(rwlock_lock(uc, lock_address, false, false, Some(until)))
+        }),
+        "pthread_rwlock_wrlock" => handler!(|uc, args| Ret::U32(rwlock_lock(uc, args.u32(), true, false, None))),
+        "pthread_rwlock_trywrlock" => handler!(|uc, args| Ret::U32(rwlock_lock(uc, args.u32(), true, true, None))),
+        "pthread_rwlock_timedwrlock" => handler!(|uc, args| {
+            let (lock_address, deadline) = (args.u32(), args.u32());
+            if rwlock_lock(uc, lock_address, true, true, None) == 0 {
+                return Ret::U32(0);
+            }
+            let until = match checked_realtime(deadline) {
+                Ok(until) => until,
+                Err(error) => return Ret::U32(error),
+            };
+            Ret::U32(rwlock_lock(uc, lock_address, true, false, Some(until)))
+        }),
         "pthread_rwlock_unlock" => handler!(|uc, args| {
             let lock = args.u32();
             let word = mem().atomic_u32(lock);
@@ -247,6 +250,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             Ret::U32(0)
         }),
         "sem_destroy" => handler!(|uc, args| Ret::U32(0)),
+        // Android bionic does not support POSIX named semaphores: sem_open returns SEM_FAILED (0).
+        "sem_open" => handler!(|uc, args| {
+            mem().write_u32(uc.get_data().errno_slot, ENOSYS);
+            Ret::U32(0)
+        }),
+        "sem_unlink" => handler!(|uc, args| fail_with(uc, ENOSYS)),
         // Named semaphores (sem_open) aren't made here, so there's nothing to close.
         "sem_close" => handler!(|uc, args| Ret::U32(0)),
         "sem_post" => handler!(|uc, args| {
@@ -280,19 +289,33 @@ fn owner_of(value: u32) -> u32 {
     value >> 16
 }
 
+#[derive(Clone, Copy)]
+enum LockDeadline {
+    Realtime(SystemTime),
+    Monotonic(Instant),
+}
+
+fn lock_deadline_instant(deadline: LockDeadline) -> Option<Instant> {
+    match deadline {
+        LockDeadline::Realtime(target) => instant(target),
+        LockDeadline::Monotonic(target) => (target > Instant::now()).then_some(target),
+    }
+}
+
 /// Locks a guest mutex, waiting while another thread owns it. `count` is the
 /// recursion depth to restore (1 normally). A thread that had to wait takes
 /// the mutex with the waiter bit set, since others may still be asleep on it.
-fn lock(uc: &Uc, mutex: u32, count: u32, try_only: bool) -> u32 {
+fn lock(uc: &Uc, mutex: u32, count: u32, try_only: bool, deadline: Option<LockDeadline>) -> u32 {
     let me = uc.get_data().id;
     let word = mem().atomic_u32(mutex);
     let mut waited = 0;
     loop {
         let value = word.load(Ordering::Relaxed);
+        let static_flags = value & MUTEX_STATIC_FLAGS;
         let kind = value & TYPE_MASK;
         let owner = owner_of(value);
         if owner == 0 {
-            let taken = kind | (value & WAITER_BIT) | waited | (me << 16) | count;
+            let taken = static_flags | (value & WAITER_BIT) | waited | (me << 16) | count;
             if word
                 .compare_exchange_weak(value, taken, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
@@ -317,6 +340,19 @@ fn lock(uc: &Uc, mutex: u32, count: u32, try_only: bool) -> u32 {
         if try_only {
             return EBUSY;
         }
+        let until = match deadline {
+            Some(deadline) => match lock_deadline_instant(deadline) {
+                Some(until) => Some(until),
+                None => {
+                    // Forward any wake this timed-out waiter may have consumed so other waiters aren't stranded.
+                    if waited != 0 {
+                        wake_on_count(mutex as u64, 1);
+                    }
+                    return ETIMEDOUT;
+                }
+            },
+            None => None,
+        };
         let marked = value | WAITER_BIT;
         if value != marked
             && word
@@ -326,7 +362,7 @@ fn lock(uc: &Uc, mutex: u32, count: u32, try_only: bool) -> u32 {
             continue;
         }
         waited = WAITER_BIT;
-        wait_until(mutex as u64, None, || word.load(Ordering::Relaxed) == marked);
+        wait_until(mutex as u64, until, || word.load(Ordering::Relaxed) == marked);
     }
 }
 
@@ -342,7 +378,7 @@ fn unlock(uc: &Uc, mutex: u32, all: bool) -> Result<u32, u32> {
         let depth = value & COUNT_MASK;
         if all || depth <= 1 {
             if word
-                .compare_exchange_weak(value, value & TYPE_MASK, Ordering::Release, Ordering::Relaxed)
+                .compare_exchange_weak(value, value & MUTEX_STATIC_FLAGS, Ordering::Release, Ordering::Relaxed)
                 .is_ok()
             {
                 if value & WAITER_BIT != 0 {
@@ -365,11 +401,11 @@ fn unlock(uc: &Uc, mutex: u32, all: bool) -> Result<u32, u32> {
 }
 
 /// A wall-clock deadline as an `Instant` (None once it has passed).
-fn instant(deadline: SystemTime) -> Option<std::time::Instant> {
+pub(super) fn instant(deadline: SystemTime) -> Option<Instant> {
     deadline
         .duration_since(SystemTime::now())
         .ok()
-        .map(|left| std::time::Instant::now() + left)
+        .map(|left| Instant::now() + left)
 }
 
 /// Waits on a guest condition variable until signalled or `deadline` passes.
@@ -401,7 +437,7 @@ fn condition_wait(uc: &Uc, condition: u32, mutex: u32, deadline: Option<SystemTi
             Wait::TimedOut => {}
         }
     }
-    lock(uc, mutex, depth, false);
+    lock(uc, mutex, depth, false, None);
     result
 }
 
@@ -432,14 +468,29 @@ fn semaphore_wait(uc: &Uc, semaphore: u32, wait: Option<Option<SystemTime>>) -> 
     }
 }
 
-fn guest_time(pointer: u32) -> SystemTime {
+fn checked_realtime(pointer: u32) -> Result<SystemTime, u32> {
+    if pointer == 0 {
+        return Err(EINVAL);
+    }
+    let seconds = mem().read_u32(pointer) as i32 as i64;
+    let nanoseconds = mem().read_u32(pointer + 4) as i32 as i64;
+    if !(0..1_000_000_000).contains(&nanoseconds) {
+        return Err(EINVAL);
+    }
+    if seconds < 0 {
+        return Ok(UNIX_EPOCH);
+    }
+    Ok(UNIX_EPOCH + Duration::from_secs(seconds as u64) + Duration::from_nanos(nanoseconds as u64))
+}
+
+pub(super) fn guest_time(pointer: u32) -> SystemTime {
     let seconds = mem().read_u32(pointer) as i32 as i64;
     let nanoseconds = mem().read_u32(pointer + 4) as i32 as i64;
     UNIX_EPOCH + Duration::from_secs(seconds.max(0) as u64) + Duration::from_nanos(nanoseconds.max(0) as u64)
 }
 
 /// A CLOCK_MONOTONIC deadline as a wall-clock time.
-fn monotonic_deadline(pointer: u32) -> SystemTime {
+pub(super) fn monotonic_deadline(pointer: u32) -> SystemTime {
     let wanted = Duration::new(
         mem().read_u32(pointer) as i32 as u64,
         (mem().read_u32(pointer + 4) as i32).max(0) as u32,
@@ -450,47 +501,8 @@ fn monotonic_deadline(pointer: u32) -> SystemTime {
     SystemTime::now() + wanted.saturating_sub(now)
 }
 
-/// futex(2) on a guest word. Returns the syscall result (negative errno on failure).
-fn futex(uc: &Uc, address: u32, operation: u32, value: u32, timeout: u32) -> i32 {
-    let _ = uc;
-    let command = operation & !(FUTEX_PRIVATE | FUTEX_CLOCK_REALTIME);
-    match command {
-        FUTEX_WAIT | FUTEX_WAIT_BITSET => {
-            let deadline = (timeout != 0).then(|| {
-                if command == FUTEX_WAIT {
-                    let relative = Duration::new(
-                        mem().read_u32(timeout) as i32 as u64,
-                        (mem().read_u32(timeout + 4) as i32).max(0) as u32,
-                    );
-                    std::time::Instant::now() + relative
-                } else {
-                    let deadline = if operation & FUTEX_CLOCK_REALTIME != 0 {
-                        guest_time(timeout)
-                    } else {
-                        monotonic_deadline(timeout)
-                    };
-                    instant(deadline).unwrap_or_else(std::time::Instant::now)
-                }
-            });
-            let word = mem().atomic_u32(address);
-            match wait_until(address as u64, deadline, || word.load(Ordering::Acquire) == value) {
-                Wait::Woken => 0,
-                Wait::NotWaiting => -(EAGAIN as i32),
-                Wait::TimedOut => -(ETIMEDOUT as i32),
-                Wait::Interrupted => -(EINTR as i32),
-            }
-        }
-        // Wakes up to `value` waiters and says how many it woke.
-        FUTEX_WAKE | FUTEX_WAKE_BITSET => wake_on_count(address as u64, value) as i32,
-        _ => {
-            log::line(&format!("[bridge] futex operation {operation} not handled"));
-            -38 // ENOSYS
-        }
-    }
-}
-
 /// Takes a guest read-write lock for reading or writing.
-fn rwlock_lock(uc: &Uc, lock: u32, write: bool, try_only: bool) -> u32 {
+fn rwlock_lock(uc: &Uc, lock: u32, write: bool, try_only: bool, deadline: Option<SystemTime>) -> u32 {
     let me = uc.get_data().id;
     let word = mem().atomic_u32(lock);
     loop {
@@ -518,6 +530,13 @@ fn rwlock_lock(uc: &Uc, lock: u32, write: bool, try_only: bool) -> u32 {
         if try_only {
             return EBUSY;
         }
-        wait_until(lock as u64, None, || word.load(Ordering::Relaxed) == value);
+        let until = match deadline {
+            Some(deadline) => match instant(deadline) {
+                Some(until) => Some(until),
+                None => return ETIMEDOUT,
+            },
+            None => None,
+        };
+        wait_until(lock as u64, until, || word.load(Ordering::Relaxed) == value);
     }
 }

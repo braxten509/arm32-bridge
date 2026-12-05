@@ -21,7 +21,9 @@ pub mod math;
 pub mod printf;
 pub mod s3tc;
 pub mod scanf;
+mod signal_helpers;
 pub mod signals;
+mod signals_extra;
 pub mod sles;
 pub mod sockets;
 pub mod threads;
@@ -47,9 +49,15 @@ pub struct State {
     pub threads: threads::Threads,
     pub signals: signals::Signals,
     pub at_exit: Vec<(u32, u32)>,
+    pub fini_array: u32,
+    pub at_quick_exit: Vec<u32>,
+    pub abort_message: Option<String>,
     pub strtok_next: usize,
     pub static_tm: u32,
+    pub static_asctime: u32,
     pub static_text: u32,
+    pub progname_guest: u32,
+    pub getopt: libc_calls::GetoptState,
     /// gethostbyname's result area (one for the whole game, like bionic's).
     pub hostent: u32,
     /// getservbyport's result area.
@@ -137,6 +145,11 @@ pub fn phone_handles(name: &str) -> bool {
 }
 
 const BIONIC_FILE_SIZE: u32 = 84;
+const SIGNAL_SHORT_NAMES: [&str; 31] = [
+    "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
+    "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO",
+    "PWR", "SYS",
+];
 
 /// Whether `data_import` has real data for `name` (not just zero bytes).
 pub fn known_data_import(name: &str) -> bool {
@@ -149,7 +162,19 @@ pub fn known_data_import(name: &str) -> bool {
                 | "_tolower_tab_"
                 | "_toupper_tab_"
                 | "__page_size"
+                | "__isthreaded"
+                | "__progname"
                 | "sys_siglist"
+                | "sys_signame"
+                | "environ"
+                | "timezone"
+                | "daylight"
+                | "tzname"
+                | "optarg"
+                | "opterr"
+                | "optind"
+                | "optopt"
+                | "optreset"
                 | "signgam"
                 | "__fe_dfl_env"
                 | "_ZSt7nothrow"
@@ -205,6 +230,33 @@ pub fn data_import(name: &str) -> u32 {
             memory.write_u32(address, memory::PAGE);
             address
         }
+        "__isthreaded" | "opterr" | "optind" => {
+            let address = runtime.misc_alloc(4, 4);
+            memory.write_u32(address, 1);
+            address
+        }
+        "__progname" => {
+            let text = if runtime.state.progname_guest != 0 {
+                runtime.state.progname_guest
+            } else {
+                let default_name = runtime.misc_cstr("arm32-bridge");
+                runtime.state.progname_guest = default_name;
+                default_name
+            };
+            let slot = runtime.misc_alloc(4, 4);
+            memory.write_u32(slot, text);
+            slot
+        }
+        "optarg" | "optopt" | "optreset" | "timezone" | "daylight" | "environ" => {
+            let address = runtime.misc_alloc(4, 4);
+            memory.write_u32(address, 0);
+            address
+        }
+        "tzname" => {
+            let address = runtime.misc_alloc(8, 4);
+            memory.write_u64(address, 0);
+            address
+        }
         // `const char* const sys_siglist[NSIG]`: each signal's description (NSIG is 65 on 32-bit ARM).
         "sys_siglist" => {
             const NSIG: u32 = 65;
@@ -217,6 +269,16 @@ pub fn data_import(name: &str) -> u32 {
                 memory.write_bytes(string, &text);
                 memory.write_u8(string + text.len() as u32, 0);
                 memory.write_u32(table + signal as u32 * 4, string);
+            }
+            table
+        }
+        // `const char* const sys_signame[NSIG]`: short BSD names ("HUP".."SYS") for signals 1..31.
+        "sys_signame" => {
+            const NSIG: u32 = 65;
+            let table = runtime.misc_alloc(NSIG * 4, 4);
+            for (index, short_name) in SIGNAL_SHORT_NAMES.iter().enumerate() {
+                let string = runtime.misc_cstr(short_name);
+                memory.write_u32(table + (index as u32 + 1) * 4, string);
             }
             table
         }
@@ -247,6 +309,12 @@ pub fn data_import(name: &str) -> u32 {
         }
     };
     runtime.state.data_imports.insert(name.to_string(), address);
+    drop(runtime);
+    match name {
+        "timezone" | "daylight" | "tzname" => libc_calls::sync_timezone_globals(),
+        "environ" => libc_calls::write_guest_environ_slot(address),
+        _ => {}
+    }
     address
 }
 

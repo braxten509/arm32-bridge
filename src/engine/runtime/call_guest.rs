@@ -15,7 +15,7 @@ use unicorn_engine::RegisterARM;
 
 use super::guest_lock::{share_gil, unicorn_run_ended, unicorn_run_started};
 use super::parallel::{attention_flag_address, enter_guest, leave_guest, parallel, IN_GUEST};
-use super::platform::{packed_pairs, platform, GuestRules};
+use super::platform::{packed_pairs, GuestRules};
 use super::stubs::{clear_exclusive, sync_unicorn_code, trap_address};
 use super::{live_native, mem, GuestCpu, Uc, LR, MAX_DEPTH, SP};
 
@@ -220,6 +220,10 @@ pub fn call_guest_with(uc: &mut Uc, address: u32, args: &[Arg]) -> Result<u64, S
         uc.context_restore(&context).map_err(|error| format!("{error:?}"))?;
         clear_exclusive(uc);
     }
+    let logical_tls = uc.get_data().identity.tls_pointer.load(Ordering::Acquire);
+    if logical_tls != crate::android::system_calls::threads::TLS_UNSET {
+        let _ = uc.reg_write(RegisterARM::C13_C0_3, logical_tls);
+    }
     if let Some(fault) = &uc.get_data().fault {
         return Err(fault.clone());
     }
@@ -247,10 +251,12 @@ pub fn start_guest(uc: &mut Uc, pc: u32, registers: &[u32; 13], sp: u32) -> Resu
     if uc.get_data().depth != 0 {
         return Err("start_guest only runs a program's first call".into());
     }
+    let tls = current_tls_pointer(uc);
     if uc.get_data().native.is_none() {
-        let tls = (platform().thread_pointer)(uc.get_data().tls_block);
         let flag = attention_flag_address(uc);
         uc.get_data_mut().native = Some(Box::new(crate::translator::Native::new(tls, flag)));
+    } else {
+        uc.get_data_mut().native.as_mut().unwrap().state.tls = tls;
     }
     enter_guest(uc);
     let trap = trap_address(0);
@@ -325,11 +331,22 @@ pub fn lay_out_arguments(args: &[Arg], packed: bool) -> ([u32; 4], Vec<u32>) {
     (registers, stack_words)
 }
 
+fn current_tls_pointer(uc: &Uc) -> u32 {
+    let raw = uc.get_data().identity.tls_pointer.load(Ordering::Acquire);
+    if raw != crate::android::system_calls::threads::TLS_UNSET {
+        raw as u32
+    } else {
+        uc.get_data().runner.tls_pointer.load(Ordering::Acquire)
+    }
+}
+
 fn call_guest_native(uc: &mut Uc, address: u32, args: &[Arg], packed: bool, depth: u32) -> Result<u64, String> {
+    let tls = current_tls_pointer(uc);
     if uc.get_data().native.is_none() {
-        let tls = (platform().thread_pointer)(uc.get_data().tls_block);
         let flag = attention_flag_address(uc);
         uc.get_data_mut().native = Some(Box::new(crate::translator::Native::new(tls, flag)));
+    } else {
+        uc.get_data_mut().native.as_mut().unwrap().state.tls = tls;
     }
     let was_in_guest = parallel() && uc.get_data().runner.state.load(Ordering::SeqCst) == IN_GUEST;
     enter_guest(uc);
@@ -380,10 +397,14 @@ fn call_guest_native(uc: &mut Uc, address: u32, args: &[Arg], packed: bool, dept
     let result = crate::translator::run(uc, address, trap);
     uc.get_data_mut().depth = depth;
 
+    let logical_tls = uc.get_data().identity.tls_pointer.load(Ordering::Acquire);
     let native = uc.get_data_mut().native.as_mut().unwrap();
     let (result_low, result_high) = (native.state.r[0] as u64, native.state.r[1] as u64);
     if was_active {
         native.state = saved;
+        if logical_tls != crate::android::system_calls::threads::TLS_UNSET {
+            native.state.tls = logical_tls as u32;
+        }
         native.state.clear_exclusive();
     } else {
         native.active = false;
@@ -391,6 +412,9 @@ fn call_guest_native(uc: &mut Uc, address: u32, args: &[Arg], packed: bool, dept
     if let Some(context) = unicorn_saved {
         let _ = uc.context_restore(&context);
         clear_exclusive(uc);
+    }
+    if logical_tls != crate::android::system_calls::threads::TLS_UNSET {
+        let _ = uc.reg_write(RegisterARM::C13_C0_3, logical_tls);
     }
     if parallel() {
         let runner = &uc.get_data().runner;

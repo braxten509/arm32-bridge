@@ -21,7 +21,6 @@ use crate::engine::log;
 
 use super::engines::engine;
 use super::guest_lock::{preempt_flag_address, preempt_requested, share_gil, HELPER};
-use super::platform::platform;
 use super::stubs::clear_exclusive;
 use super::{assert_no_bridge_locks, live_native, GuestCpu, Uc};
 
@@ -55,6 +54,8 @@ pub struct Runner {
     pub thread_id: u32,
     pub errno_slot: u32,
     pub tls_block: u32,
+    /// Current guest `TPIDRURO` thread pointer (may be updated via `__set_tls`).
+    pub tls_pointer: AtomicU32,
     /// Top of the thread's guest stack (0 for an idle pooled engine).
     pub stack_top: u32,
 }
@@ -146,7 +147,14 @@ pub fn deliver_for(identity: &Arc<Identity>, target: &Runner) {
         thread.errno_slot = target.errno_slot;
         thread.tls_block = target.tls_block;
         thread.depth = 1;
-        let pointer = (platform().thread_pointer)(target.tls_block);
+        let pointer = {
+            let logical = identity.tls_pointer.load(Ordering::Acquire);
+            if logical != crate::android::system_calls::threads::TLS_UNSET {
+                logical as u32
+            } else {
+                target.tls_pointer.load(Ordering::Acquire)
+            }
+        };
         let native = thread
             .native
             .get_or_insert_with(|| Box::new(crate::translator::Native::new(pointer, flag)));
@@ -157,10 +165,15 @@ pub fn deliver_for(identity: &Arc<Identity>, target: &Runner) {
         native.state.clear_exclusive();
         native.active = true;
     }
-    let _ = uc.reg_write(
-        RegisterARM::C13_C0_3,
-        (platform().thread_pointer)(target.tls_block) as u64,
-    );
+    let helper_tls = {
+        let logical = identity.tls_pointer.load(Ordering::Acquire);
+        if logical != crate::android::system_calls::threads::TLS_UNSET {
+            logical as u32
+        } else {
+            target.tls_pointer.load(Ordering::Acquire)
+        }
+    };
+    let _ = uc.reg_write(RegisterARM::C13_C0_3, helper_tls as u64);
     // Signals sent meanwhile poke this helper too.
     *identity
         .helper_runner
@@ -262,10 +275,23 @@ pub fn safe_point(uc: &mut Uc, resume: u32) {
     let resume_before = uc.get_data_mut().resume_at.replace(resume);
     crate::android::system_calls::signals::deliver_pending_on(uc);
     uc.get_data_mut().resume_at = resume_before;
+    let logical_tls = uc.get_data().identity.tls_pointer.load(Ordering::Acquire);
+    if logical_tls != crate::android::system_calls::threads::TLS_UNSET {
+        if let Some(native) = uc.get_data_mut().native.as_mut() {
+            native.state.tls = logical_tls as u32;
+        }
+        let _ = uc.reg_write(RegisterARM::C13_C0_3, logical_tls);
+    }
 }
 
-pub(super) fn new_runner(thread_id: u32, errno_slot: u32, tls_block: u32, stack_top: u32) -> Arc<Runner> {
-    let runner = make_runner(thread_id, errno_slot, tls_block, stack_top);
+pub(super) fn new_runner(
+    thread_id: u32,
+    errno_slot: u32,
+    tls_block: u32,
+    tls_pointer: u32,
+    stack_top: u32,
+) -> Arc<Runner> {
+    let runner = make_runner(thread_id, errno_slot, tls_block, tls_pointer, stack_top);
     RUNNERS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -273,7 +299,13 @@ pub(super) fn new_runner(thread_id: u32, errno_slot: u32, tls_block: u32, stack_
     runner
 }
 
-pub(super) fn make_runner(thread_id: u32, errno_slot: u32, tls_block: u32, stack_top: u32) -> Arc<Runner> {
+pub(super) fn make_runner(
+    thread_id: u32,
+    errno_slot: u32,
+    tls_block: u32,
+    tls_pointer: u32,
+    stack_top: u32,
+) -> Arc<Runner> {
     Arc::new(Runner {
         state: AtomicU32::new(OUTSIDE),
         attention: AtomicU32::new(0),
@@ -283,6 +315,7 @@ pub(super) fn make_runner(thread_id: u32, errno_slot: u32, tls_block: u32, stack
         thread_id,
         errno_slot,
         tls_block,
+        tls_pointer: AtomicU32::new(tls_pointer),
         stack_top,
     })
 }

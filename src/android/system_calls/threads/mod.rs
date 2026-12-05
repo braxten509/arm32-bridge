@@ -2,43 +2,55 @@
 //!
 //! Used by `super::handler_for`, `super::{egl, signals}`, `crate::engine::runtime`,
 //! `crate::android::app`, and `ios/src/guest32/`. Uses `crate::engine::{log, runtime}`,
-//! `super::{gles, jni_host}`, and its submodules (`pacing`, `sync`).
+//! `super::{gles, jni_host}`, and its submodules (`attributes`, `linux_calls`, `pacing`,
+//! `scheduling`, `sync`).
 //!
-//! Each guest thread runs on a real host thread with its own CPU engine. Synchronization
-//! primitives and Linux syscalls live in `sync`; frame-limiter sleep and yield pacing live in
-//! `pacing`.
+//! Each guest thread runs on a real host thread with its own CPU engine. Locks and waits live
+//! in `sync`, raw ARM Linux syscalls and futexes in `linux_calls`, and frame-limiter sleep and
+//! yield pacing in `pacing`.
 //!
 //! Main parts, in order: submodules and re-exports, `Threads` and `Identity` types, identity
 //! lookup helpers, thread lifecycle and TLS `handler` dispatch, and thread runner helpers.
 
+mod attributes;
+mod linux_calls;
 mod pacing;
+mod scheduling;
 mod sync;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::{gles, jni_host};
+use super::jni_host;
 use crate::engine::log;
+use crate::engine::memory::{layout, PAGE};
 use crate::engine::runtime::{
-    self, call_guest, drop_engine, engine, hold_gil, mem, shared, stop_with_fault, wait_until, wake_on, ArgSource,
-    Handler, Ret, Uc,
+    self, call_guest, drop_engine, engine, hold_gil, mem, shared, stop_with_fault, wait_until, wake_on, wake_on_count,
+    ArgSource, Handler, Ret, Uc,
 };
 use crate::handler;
 
+pub use linux_calls::linux_syscall;
 pub use pacing::{frame_shown, TARGET_REFRESH_RATE};
-pub use sync::{linux_syscall, lock_if_free};
+pub use sync::lock_if_free;
 
 pub(super) const EPERM: u32 = 1;
 pub(super) const ESRCH: u32 = 3;
 pub(super) const EINTR: u32 = 4;
 pub(super) const EAGAIN: u32 = 11;
+pub(super) const EFAULT: u32 = 14;
 pub(super) const EBUSY: u32 = 16;
 pub(super) const EINVAL: u32 = 22;
 pub(super) const EDEADLK: u32 = 35;
+pub(super) const ENOSYS: u32 = 38;
+pub(super) const ENOTSUP: u32 = 95;
 pub(super) const ETIMEDOUT: u32 = 110;
 
+const MINIMUM_CUSTOM_STACK: u32 = 8192;
+const MAXIMUM_REQUESTED_STACK: u32 = 16 << 20;
+pub const TLS_UNSET: u64 = u64::MAX;
 const FIRST_HANDLE: u32 = 0x1000;
 /// Most thread-specific data keys a program can make (bionic allows 128).
 const KEYS: usize = 1024;
@@ -64,15 +76,31 @@ pub struct Threads {
     records: HashMap<u32, (bool, u32, bool)>,
     /// Condition variables whose timed waits use CLOCK_MONOTONIC deadlines.
     pub(super) monotonic_conditions: HashSet<u32>,
+    /// Registered `pthread_atfork` callbacks: `(prepare, parent, child)`.
+    pub(super) atfork_handlers: Vec<(u32, u32, u32)>,
 }
 
 /// One guest thread (a pthread_t): its signals and thread-specific data. Made
 /// when the handle is handed out, so a signal can be sent before the thread runs.
 pub struct Identity {
     pub handle: u32,
+    /// Host Linux thread id (`gettid`), filled when the thread starts running.
+    pub host_tid: AtomicI32,
+    /// Logical guest `TPIDRURO` thread pointer (`__set_tls`), or `TLS_UNSET` before adoption.
+    pub tls_pointer: AtomicU64,
+    /// Optional caller-owned `(stack_base, stack_size)` from `pthread_attr_setstack`.
+    pub custom_stack: Option<(u32, u32)>,
+    /// Optional bridge-allocated stack size from `pthread_attr_setstacksize` when non-default.
+    pub requested_stack_size: Option<u32>,
     /// Signals sent and not delivered yet / blocked (bit n-1 = signal n).
     pub pending: AtomicU64,
     pub blocked: AtomicU64,
+    /// Signals this thread is currently waiting for in `sigwait` / `__rt_sigtimedwait`.
+    pub waiting_signals: AtomicU64,
+    /// Flags (`SA_*`) of the signal handler most recently delivered on this thread.
+    pub last_signal_flags: AtomicU32,
+    /// Guest address set by `__set_tid_address` to clear and futex-wake on thread exit.
+    pub clear_child_tid: AtomicU32,
     /// Handlers run so far (sigsuspend waits for this to change).
     pub delivered: AtomicU64,
     /// Set once the thread has finished; signals to it then fail with ESRCH.
@@ -91,10 +119,26 @@ pub struct Identity {
 
 impl Identity {
     pub(crate) fn new(handle: u32) -> Identity {
+        Self::with_options(handle, 0, None, None)
+    }
+
+    fn with_options(
+        handle: u32,
+        initial_blocked: u64,
+        custom_stack: Option<(u32, u32)>,
+        requested_stack_size: Option<u32>,
+    ) -> Identity {
         Identity {
             handle,
+            host_tid: AtomicI32::new(0),
+            tls_pointer: AtomicU64::new(TLS_UNSET),
+            custom_stack,
+            requested_stack_size,
             pending: AtomicU64::new(0),
-            blocked: AtomicU64::new(0),
+            blocked: AtomicU64::new(initial_blocked),
+            waiting_signals: AtomicU64::new(0),
+            last_signal_flags: AtomicU32::new(0),
+            clear_child_tid: AtomicU32::new(0),
             delivered: AtomicU64::new(0),
             dead: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
@@ -108,13 +152,29 @@ impl Identity {
 
 /// This thread's guest identity, handing one out on first use.
 pub fn current_identity() -> Arc<Identity> {
-    SELF.with(|me| Arc::clone(me.borrow_mut().get_or_insert_with(new_identity)))
+    SELF.with(|me| {
+        Arc::clone(me.borrow_mut().get_or_insert_with(|| {
+            let created = new_identity();
+            created.host_tid.store(unsafe { libc::gettid() }, Ordering::Release);
+            created
+        }))
+    })
 }
 
 /// A signal helper takes on (Some) or gives back (None) the identity of the
 /// thread it stands in for.
 pub fn adopt_identity(identity: Option<Arc<Identity>>) {
     SELF.with(|me| *me.borrow_mut() = identity);
+}
+
+/// Returns this thread's guest identity only if this host thread is already a guest thread.
+pub fn existing_current_identity() -> Option<Arc<Identity>> {
+    SELF.with(|me| me.borrow().clone())
+}
+
+/// Returns this thread's `pthread_t` without registering a host service thread as a guest thread.
+pub fn existing_current_handle() -> Option<u32> {
+    existing_current_identity().map(|me| me.handle)
 }
 
 /// This thread's pthread_t, handing one out on first use.
@@ -132,6 +192,88 @@ pub fn identity(handle: u32) -> Option<Arc<Identity>> {
         .cloned()
 }
 
+/// The live thread with Linux thread id `tid`.
+pub fn identity_by_tid(tid: i32) -> Option<Arc<Identity>> {
+    if tid <= 0 {
+        return None;
+    }
+    if tid == unsafe { libc::gettid() } {
+        return Some(current_identity());
+    }
+    let identities = IDENTITIES.lock().unwrap_or_else(|poison| poison.into_inner());
+    identities
+        .as_ref()?
+        .values()
+        .find(|found| !found.dead.load(Ordering::Acquire) && found.host_tid.load(Ordering::Acquire) == tid)
+        .cloned()
+}
+
+/// Returns the live host Linux thread id for guest `handle`, waiting briefly if it just spawned.
+pub fn thread_tid(handle: u32) -> Option<i32> {
+    let found = identity(handle)?;
+    loop {
+        let tid = found.host_tid.load(Ordering::Acquire);
+        if tid != 0 {
+            return Some(tid);
+        }
+        if found.dead.load(Ordering::Acquire) {
+            return None;
+        }
+        wait_until(tid_key(handle), None, || {
+            found.host_tid.load(Ordering::Acquire) == 0 && !found.dead.load(Ordering::Acquire)
+        });
+    }
+}
+
+/// Returns every live guest thread identity (for process-directed signal delivery).
+pub fn all_live_identities() -> Vec<Arc<Identity>> {
+    let identities = IDENTITIES.lock().unwrap_or_else(|poison| poison.into_inner());
+    identities
+        .as_ref()
+        .map(|table| {
+            table
+                .values()
+                .filter(|found| !found.dead.load(Ordering::Acquire))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Clears pending signal bit `mask_bit` across every live guest thread (on `SIG_IGN`).
+pub fn clear_pending_all(mask_bit: u64) {
+    for found in all_live_identities() {
+        found.pending.fetch_and(!mask_bit, Ordering::AcqRel);
+    }
+}
+
+/// Spawns a detached guest thread running `start(argument)` with an optional custom stack and
+/// post-teardown cleanup callback (invoked after the guest engine and stack are released).
+pub fn spawn_detached_with_cleanup(
+    start: u32,
+    argument: u32,
+    custom_stack: Option<(u32, u32)>,
+    on_exit: Option<Box<dyn FnOnce() + Send>>,
+) -> Result<u32, u32> {
+    let identity = new_identity_with(0, custom_stack, None);
+    let handle = identity.handle;
+    shared().state.threads.records.insert(handle, (false, 0, true));
+    let spawned = std::thread::Builder::new()
+        .name(format!("arm32-guest-{handle:x}"))
+        .spawn({
+            let identity = Arc::clone(&identity);
+            move || run_thread(identity, start, argument, on_exit)
+        });
+    match spawned {
+        Ok(_) => Ok(handle),
+        Err(_) => {
+            shared().state.threads.records.remove(&handle);
+            retire_identity(&identity);
+            Err(EAGAIN)
+        }
+    }
+}
+
 /// Whether `handle` is a thread that exists (and hasn't finished).
 pub fn is_live(handle: u32) -> bool {
     identity(handle).is_some()
@@ -139,16 +281,26 @@ pub fn is_live(handle: u32) -> bool {
 
 /// The guest stack (top, size) of live thread `handle`, once it has run guest code.
 pub fn guest_stack(handle: u32) -> Option<(u32, u32)> {
-    let runner = identity(handle)?
+    let found = identity(handle)?;
+    if let Some((base, size)) = found.custom_stack {
+        return Some((base.wrapping_add(size) & !7, size));
+    }
+    let runner = found
         .runner
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .clone()?;
-    (runner.stack_top != 0).then(|| (runner.stack_top, stack_size(runner.thread_id)))
+    let size = found
+        .requested_stack_size
+        .unwrap_or_else(|| stack_size(runner.thread_id));
+    (runner.stack_top != 0).then_some((runner.stack_top, size))
 }
 
 pub fn handler(name: &str) -> Option<Handler> {
     sync::handler(name)
+        .or_else(|| linux_calls::handler(name))
+        .or_else(|| attributes::handler(name))
+        .or_else(|| scheduling::handler(name))
         .or_else(|| pacing::handler(name))
         .or_else(|| thread_handler(name))
 }
@@ -179,9 +331,11 @@ fn thread_handler(name: &str) -> Option<Handler> {
             mem().write_u32(out, mem().read_u32(attributes) & 1);
             Ret::U32(0)
         }),
-        // Guest threads get the bridge's fixed stack size whatever is asked.
         "pthread_attr_setstacksize" => handler!(|uc, args| {
             let (attributes, size) = (args.u32(), args.u32());
+            if size < MINIMUM_CUSTOM_STACK {
+                return Ret::U32(EINVAL);
+            }
             mem().write_u32(attributes + 8, size);
             Ret::U32(0)
         }),
@@ -199,13 +353,26 @@ fn thread_handler(name: &str) -> Option<Handler> {
         // The calling thread's real guest stack (garbage collectors scan it).
         "pthread_getattr_np" => handler!(|uc, args| {
             let (thread, attributes) = (args.u32(), args.u32());
+            if let Some((top, size)) = guest_stack(thread) {
+                let base = identity(thread)
+                    .and_then(|found| found.custom_stack.map(|(base, _)| base))
+                    .unwrap_or_else(|| top - size);
+                write_attributes(attributes, 0, base, size);
+                return Ret::U32(0);
+            }
             if thread != current_handle() {
                 write_attributes(attributes, 0, 0, runtime::THREAD_STACK_SIZE);
                 return Ret::U32(0);
             }
             let data = uc.get_data();
-            let size = stack_size(data.id);
-            write_attributes(attributes, 0, data.stack_top - size, size);
+            let (base, size) = data.identity.custom_stack.unwrap_or_else(|| {
+                let effective_size = data
+                    .identity
+                    .requested_stack_size
+                    .unwrap_or_else(|| stack_size(data.id));
+                (data.stack_top - effective_size, effective_size)
+            });
+            write_attributes(attributes, 0, base, size);
             Ret::U32(0)
         }),
         "pthread_getschedparam" => handler!(|uc, args| {
@@ -216,21 +383,6 @@ fn thread_handler(name: &str) -> Option<Handler> {
         }),
         "pthread_setschedparam" => handler!(|uc, args| Ret::U32(0)),
         "pthread_setname_np" => handler!(|uc, args| Ret::U32(0)),
-        // SCHED_OTHER (0) has only priority 0; SCHED_FIFO (1) and SCHED_RR (2) 1-99.
-        "sched_get_priority_max" => handler!(|uc, args| Ret::U32(if matches!(args.u32(), 1 | 2) { 99 } else { 0 })),
-        "sched_get_priority_min" => handler!(|uc, args| Ret::U32(if matches!(args.u32(), 1 | 2) { 1 } else { 0 })),
-        "sched_getcpu" => handler!(|uc, args| Ret::U32(unsafe { libc::sched_getcpu() } as u32)),
-        "sched_getaffinity" => handler!(|uc, args| {
-            let (_pid, size, mask) = (args.u32(), args.u32(), args.u32());
-            let result =
-                unsafe { libc::sched_getaffinity(0, size as usize, gles::guest_pointer(mask) as *mut libc::cpu_set_t) };
-            if result < 0 {
-                return fail_with(uc, EINVAL);
-            }
-            Ret::U32(0)
-        }),
-        // The guest's threads are the bridge's; leave their CPUs alone.
-        "sched_setaffinity" => handler!(|uc, args| Ret::U32(0)),
         "pthread_self" => handler!(|uc, args| Ret::U32(uc.get_data().identity.handle)),
         "pthread_exit" => handler!(|uc, args| {
             EXIT_VALUE.with(|slot| slot.set(Some(args.u32())));
@@ -243,16 +395,42 @@ fn thread_handler(name: &str) -> Option<Handler> {
         }),
         "pthread_create" => handler!(|uc, args| {
             let (out, attributes, start, argument) = (args.u32(), args.u32(), args.u32(), args.u32());
-            let identity = new_identity();
+            let mut detached = false;
+            let mut custom_stack = None;
+            let mut requested_stack_size = None;
+            if attributes != 0 {
+                let memory = mem();
+                detached = memory.read_u32(attributes) & 1 != 0;
+                let stack_base = memory.read_u32(attributes + 4);
+                let stack_size = memory.read_u32(attributes + 8);
+                if stack_base != 0 {
+                    if stack_size < MINIMUM_CUSTOM_STACK
+                        || ((stack_base | stack_size) & (PAGE - 1)) != 0
+                        || !layout().mapped(stack_base, u64::from(stack_base) + u64::from(stack_size))
+                    {
+                        return Ret::U32(EINVAL);
+                    }
+                    custom_stack = Some((stack_base, stack_size));
+                } else if stack_size != 0 && stack_size != runtime::THREAD_STACK_SIZE {
+                    if !(MINIMUM_CUSTOM_STACK..=MAXIMUM_REQUESTED_STACK).contains(&stack_size) {
+                        return Ret::U32(EINVAL);
+                    }
+                    let rounded = (stack_size + PAGE - 1) & !(PAGE - 1);
+                    if rounded > runtime::THREAD_STACK_SIZE {
+                        requested_stack_size = Some(rounded);
+                    }
+                }
+            }
+            let inherited_mask = uc.get_data().identity.blocked.load(Ordering::Acquire);
+            let identity = new_identity_with(inherited_mask, custom_stack, requested_stack_size);
             let handle = identity.handle;
-            let detached = attributes != 0 && mem().read_u32(attributes) & 1 != 0;
             shared().state.threads.records.insert(handle, (false, 0, detached));
             mem().write_u32(out, handle);
             let spawned = std::thread::Builder::new()
                 .name(format!("arm32-guest-{handle:x}"))
                 .spawn({
                     let identity = Arc::clone(&identity);
-                    move || run_thread(identity, start, argument)
+                    move || run_thread(identity, start, argument, None)
                 });
             match spawned {
                 Ok(_) => Ret::U32(0),
@@ -367,8 +545,21 @@ fn thread_handler(name: &str) -> Option<Handler> {
 }
 
 fn new_identity() -> Arc<Identity> {
+    new_identity_with(0, None, None)
+}
+
+fn new_identity_with(
+    initial_blocked: u64,
+    custom_stack: Option<(u32, u32)>,
+    requested_stack_size: Option<u32>,
+) -> Arc<Identity> {
     let handle = NEXT_HANDLE.fetch_add(4, Ordering::Relaxed) + 4;
-    let made = Arc::new(Identity::new(handle));
+    let made = Arc::new(Identity::with_options(
+        handle,
+        initial_blocked,
+        custom_stack,
+        requested_stack_size,
+    ));
     IDENTITIES
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -385,6 +576,10 @@ fn retire_identity(identity: &Identity) {
 
 fn join_key(handle: u32) -> u64 {
     1 << 32 | handle as u64
+}
+
+fn tid_key(handle: u32) -> u64 {
+    3 << 32 | handle as u64
 }
 
 /// Size of the guest stack of thread `id` (see runtime::engine).
@@ -405,8 +600,10 @@ fn write_attributes(attributes: u32, flags: u32, stack_base: u32, stack_size: u3
 }
 
 /// Body of a guest thread started with pthread_create.
-fn run_thread(me: Arc<Identity>, start: u32, argument: u32) {
+fn run_thread(me: Arc<Identity>, start: u32, argument: u32, on_exit: Option<Box<dyn FnOnce() + Send>>) {
     let handle = me.handle;
+    me.host_tid.store(unsafe { libc::gettid() }, Ordering::Release);
+    wake_on(tid_key(handle));
     SELF.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&me)));
     let _lock = hold_gil();
     let uc = engine();
@@ -424,7 +621,13 @@ fn run_thread(me: Arc<Identity>, start: u32, argument: u32) {
     run_key_destructors(uc, &me);
     me.exiting.store(true, Ordering::SeqCst);
     runtime::wait_for_borrow_end(&me);
+    let clear_address = me.clear_child_tid.swap(0, Ordering::AcqRel);
+    if clear_address != 0 && (clear_address & 3) == 0 && layout().mapped(clear_address, u64::from(clear_address) + 4) {
+        mem().atomic_u32(clear_address).store(0, Ordering::Release);
+        wake_on_count(clear_address as u64, 1);
+    }
     retire_identity(&me);
+    wake_on(tid_key(handle));
     {
         let mut shared = shared();
         let records = &mut shared.state.threads.records;
@@ -438,6 +641,9 @@ fn run_thread(me: Arc<Identity>, start: u32, argument: u32) {
     wake_on(join_key(handle));
     jni_host::detach_current_thread();
     drop_engine();
+    if let Some(callback) = on_exit {
+        callback();
+    }
 }
 
 /// Calls the destructors of this thread's non-null thread-specific values

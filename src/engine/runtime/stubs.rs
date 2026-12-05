@@ -190,6 +190,7 @@ pub fn linux_native_syscall(uc: &mut Uc, resume: u32) {
     leave_guest(uc);
     let result = crate::android::system_calls::threads::linux_syscall(uc, number, arguments);
     enter_guest(uc);
+    sync_thread_pointer(uc);
     uc.get_data_mut().resume_at = resume_before;
     uc.set_reg(0, result as u32);
 }
@@ -202,6 +203,18 @@ pub fn clear_exclusive(uc: &mut Uc) {
             let _ = uc.reg_write(UNICORN_EXCLUSIVE_ADDR_REG, u64::MAX);
         }
     }
+}
+
+fn sync_thread_pointer(uc: &mut Uc) {
+    let raw = uc.get_data().identity.tls_pointer.load(Ordering::Acquire);
+    if raw == crate::android::system_calls::threads::TLS_UNSET {
+        return;
+    }
+    let pointer = raw as u32;
+    if let Some(native) = uc.get_data_mut().native.as_mut() {
+        native.state.tls = pointer;
+    }
+    let _ = uc.reg_write(RegisterARM::C13_C0_3, raw);
 }
 
 /// Records a guest code modification (`cacheflush`) so every thread drops stale Unicorn blocks.
@@ -378,6 +391,7 @@ pub fn call_stub(uc: &mut Uc, index: u32) {
         }
     };
     enter_guest(uc);
+    sync_thread_pointer(uc);
     let jumped = matches!(result, Ret::Jumped);
     write_result(uc, result);
     if !jumped && gil_held() {
@@ -453,6 +467,7 @@ pub(super) fn on_interrupt(uc: &mut Unicorn<'_, Thread>, interrupt: u32) {
         leave_guest(uc);
         let result = crate::android::system_calls::threads::linux_syscall(uc, number, arguments);
         enter_guest(uc);
+        sync_thread_pointer(uc);
         uc.get_data_mut().resume_at = resume_before;
         uc.reg_write(RegisterARM::R0, result as u32 as u64).unwrap();
         if uc.get_data().fault.is_some() || uc.get_data().exit_code.is_some() {

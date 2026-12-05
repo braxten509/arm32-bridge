@@ -118,6 +118,7 @@ impl Slot {
 struct Waiter {
     thread: u32,
     key: u64,
+    bitset: u32,
     parker: Arc<Parker>,
     slot: Arc<Slot>,
 }
@@ -225,6 +226,16 @@ pub fn without_gil<ResultValue>(work: impl FnOnce() -> ResultValue) -> ResultVal
 /// Checks `still_waiting()` under the waiters lock (futex rule) so concurrent wakes are never lost.
 /// Pending signals are delivered before returning.
 pub fn wait_until(key: u64, deadline: Option<Instant>, still_waiting: impl FnOnce() -> bool) -> Wait {
+    wait_until_bitset(key, u32::MAX, deadline, still_waiting)
+}
+
+/// Like `wait_until`, but only wakes for `wake_on_bitset` calls whose mask overlaps `bitset`.
+pub fn wait_until_bitset(
+    key: u64,
+    bitset: u32,
+    deadline: Option<Instant>,
+    still_waiting: impl FnOnce() -> bool,
+) -> Wait {
     assert_no_bridge_locks("a wait");
     let parker = PARKER.with(Arc::clone);
     let slot = Arc::new(Slot {
@@ -245,6 +256,7 @@ pub fn wait_until(key: u64, deadline: Option<Instant>, still_waiting: impl FnOnc
         list.push(Waiter {
             thread,
             key,
+            bitset,
             parker: Arc::clone(&parker),
             slot: Arc::clone(&slot),
         });
@@ -309,11 +321,16 @@ pub fn wait_until(key: u64, deadline: Option<Instant>, still_waiting: impl FnOnc
 
 /// Wakes up to `count` waiters on `key` (oldest first), performing kernel notifies outside the lock.
 pub fn wake_on_count(key: u64, count: u32) -> u32 {
+    wake_on_bitset(key, count, u32::MAX)
+}
+
+/// Wakes up to `count` waiters on `key` whose wait bitset overlaps `bitset`.
+pub fn wake_on_bitset(key: u64, count: u32, bitset: u32) -> u32 {
     let mut picked = Vec::new();
     {
         let mut list = waiters();
         list.retain(|waiter| {
-            if picked.len() as u32 >= count || waiter.key != key {
+            if picked.len() as u32 >= count || waiter.key != key || (waiter.bitset & bitset) == 0 {
                 return true;
             }
             if waiter
@@ -491,5 +508,5 @@ fn signal_ready() -> bool {
     }
     let uc = engine();
     let me = &uc.get_data().identity;
-    uc.get_data().depth > 0 && me.pending.load(Ordering::SeqCst) & !me.blocked.load(Ordering::SeqCst) != 0
+    uc.get_data().depth > 0 && crate::android::system_calls::signals::has_deliverable(me)
 }

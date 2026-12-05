@@ -65,6 +65,19 @@ pub fn drop_engine() {
     release_engine(if slot.is_null() { kept } else { slot });
 }
 
+/// Updates this thread's guest thread pointer (`TPIDRURO`) across the logical thread identity,
+/// Unicorn, and the translator without altering the bridge-owned recycled `tls_block`.
+pub fn set_thread_pointer(uc: &mut Uc, pointer: u32) {
+    uc.get_data()
+        .identity
+        .tls_pointer
+        .store(u64::from(pointer), Ordering::Release);
+    if let Some(native) = uc.get_data_mut().native.as_mut() {
+        native.state.tls = pointer;
+    }
+    let _ = uc.reg_write(RegisterARM::C13_C0_3, pointer as u64);
+}
+
 /// The most recent phone functions called on this thread (for crash reports).
 pub fn recent_calls() -> Vec<&'static str> {
     let pointer = ENGINE.with(std::cell::Cell::get);
@@ -91,7 +104,11 @@ pub(super) fn release_engine(existing: *mut Uc) {
     let mut engine_box = unsafe { Box::from_raw(existing) };
     let _ = CURRENT_RUNNER.try_with(|current| current.borrow_mut().take());
     let thread = engine_box.get_data();
-    if thread.id != 1 && thread.stack_top != 0 {
+    if thread.id != 1
+        && thread.stack_top != 0
+        && thread.identity.custom_stack.is_none()
+        && thread.identity.requested_stack_size.is_none()
+    {
         shared()
             .free_threads
             .push((thread.id, thread.stack_top, thread.errno_slot, thread.tls_block));
@@ -159,7 +176,7 @@ fn idle_thread(code_generation: u64, clean: Option<unicorn_engine::Context>) -> 
         current_call: "",
         native: None,
         recent: VecDeque::new(),
-        runner: make_runner(0, 0, 0, 0),
+        runner: make_runner(0, 0, 0, 0, 0),
         code_generation,
         clean,
         resume_at: None,
@@ -206,9 +223,24 @@ fn build_engine() -> Uc {
 }
 
 fn adopt_engine(uc: &mut Uc) {
+    let identity = crate::android::system_calls::threads::current_identity();
     let (id, stack_top, errno_slot, tls_block) = {
         let mut shared = shared();
-        if let Some((id, stack_top, errno_slot, tls_block)) = shared.free_threads.pop() {
+        if let Some((base, size)) = identity.custom_stack {
+            let id = shared.next_thread_id;
+            shared.next_thread_id += 1;
+            let errno_slot = shared.misc_alloc(8, 4);
+            let tls_block = shared.misc_alloc(0x100, 8);
+            let top = base.wrapping_add(size) & !7;
+            (id, top, errno_slot, tls_block)
+        } else if let Some(requested_size) = identity.requested_stack_size {
+            let id = shared.next_thread_id;
+            shared.next_thread_id += 1;
+            let stack_top = shared.alloc_stack(requested_size);
+            let errno_slot = shared.misc_alloc(8, 4);
+            let tls_block = shared.misc_alloc(0x100, 8);
+            (id, stack_top, errno_slot, tls_block)
+        } else if let Some((id, stack_top, errno_slot, tls_block)) = shared.free_threads.pop() {
             unsafe { std::ptr::write_bytes(mem().host(tls_block), 0, 0x100) };
             mem().write_u64(errno_slot, 0);
             (id, stack_top, errno_slot, tls_block)
@@ -229,8 +261,18 @@ fn adopt_engine(uc: &mut Uc) {
     if let Some(clean) = &clean {
         uc.context_restore(clean).expect("restore Unicorn context");
     }
+    let default_tls = (platform().thread_pointer)(tls_block);
+    let tls_pointer = match identity.tls_pointer.compare_exchange(
+        crate::android::system_calls::threads::TLS_UNSET,
+        u64::from(default_tls),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => default_tls,
+        Err(existing) => existing as u32,
+    };
     let thread = Thread {
-        identity: crate::android::system_calls::threads::current_identity(),
+        identity,
         id,
         depth: 0,
         fault: None,
@@ -241,7 +283,7 @@ fn adopt_engine(uc: &mut Uc) {
         current_call: "",
         native: None,
         recent: VecDeque::with_capacity(32),
-        runner: new_runner(id, errno_slot, tls_block, stack_top),
+        runner: new_runner(id, errno_slot, tls_block, tls_pointer, stack_top),
         code_generation,
         clean,
         resume_at: None,
@@ -261,7 +303,6 @@ fn adopt_engine(uc: &mut Uc) {
     }
     CURRENT_RUNNER.with(|current| *current.borrow_mut() = Some(Arc::clone(&thread.runner)));
     *uc.get_data_mut() = thread;
-    uc.reg_write(RegisterARM::C13_C0_3, (platform().thread_pointer)(tls_block) as u64)
-        .unwrap();
+    uc.reg_write(RegisterARM::C13_C0_3, tls_pointer as u64).unwrap();
     let _ = uc.reg_write(UNICORN_EXCLUSIVE_ADDR_REG, u64::MAX);
 }

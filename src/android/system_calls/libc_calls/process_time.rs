@@ -7,9 +7,9 @@
 //! Main parts, in order: jump-buffer register list, random FFI, `handler` dispatch (time,
 //! process/environment, runtime/exit, setjmp, signal sets), and time/jump-buffer helpers.
 
-use super::{
-    checked, clear_errno, guest_string_in_heap, guest_wide_text, host_text, set_errno, sync_errno, write_wide_text,
-};
+use std::sync::atomic::Ordering;
+
+use super::{checked, clear_errno, guest_wide_text, host_text, set_errno, sync_errno, write_wide_text};
 use crate::engine::log;
 use crate::engine::memory::{self, GuestMem};
 use crate::engine::runtime::{
@@ -20,11 +20,6 @@ use crate::translator;
 
 /// jmp_buf layout (ours): r4-r11, sp, lr, then d8-d15.
 const SAVED_CORE: [usize; 10] = [4, 5, 6, 7, 8, 9, 10, 11, SP, LR];
-
-extern "C" {
-    fn lrand48() -> libc::c_long;
-    fn srand48(seed: libc::c_long);
-}
 
 pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
@@ -171,7 +166,14 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "geteuid" => handler!(|uc, args| Ret::U32(unsafe { libc::geteuid() })),
         "getgid" => handler!(|uc, args| Ret::U32(unsafe { libc::getgid() })),
         "getegid" => handler!(|uc, args| Ret::U32(unsafe { libc::getegid() })),
-        "gettid" => handler!(|uc, args| Ret::U32(unsafe { libc::gettid() } as u32)),
+        "gettid" => handler!(|uc, args| {
+            let tid = uc.get_data().identity.host_tid.load(Ordering::Acquire);
+            Ret::U32(if tid != 0 {
+                tid as u32
+            } else {
+                (unsafe { libc::gettid() }) as u32
+            })
+        }),
         "getdtablesize" => handler!(|uc, args| Ret::U32(1024)),
         "getpagesize" => handler!(|uc, args| Ret::U32(memory::PAGE)),
         // CPU feature bits: none, so libraries take their plain code paths.
@@ -193,32 +195,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 sync_errno(uc);
                 return Ret::U32(u32::MAX);
             }
-            let fields = [
-                usage.ru_utime.tv_sec as i64,
-                usage.ru_utime.tv_usec as i64,
-                usage.ru_stime.tv_sec as i64,
-                usage.ru_stime.tv_usec as i64,
-                usage.ru_maxrss as i64,
-                usage.ru_ixrss as i64,
-                usage.ru_idrss as i64,
-                usage.ru_isrss as i64,
-                usage.ru_minflt as i64,
-                usage.ru_majflt as i64,
-                usage.ru_nswap as i64,
-                usage.ru_inblock as i64,
-                usage.ru_oublock as i64,
-                usage.ru_msgsnd as i64,
-                usage.ru_msgrcv as i64,
-                usage.ru_nsignals as i64,
-                usage.ru_nvcsw as i64,
-                usage.ru_nivcsw as i64,
-            ];
-            for (i, value) in fields.iter().enumerate() {
-                mem().write_u32(
-                    out + i as u32 * 4,
-                    (*value).clamp(i32::MIN as i64, i32::MAX as i64) as i32 as u32,
-                );
-            }
+            write_rusage32(out, &usage);
             Ret::U32(0)
         }),
         // rlim_t is 32 bits for the guest; unlimited stays unlimited.
@@ -274,20 +251,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "setenv" => handler!(|uc, args| {
             let (name, value, overwrite) = (args.u32(), args.u32(), args.i32());
-            checked(
-                uc,
-                unsafe { libc::setenv(host_text(name), host_text(value), overwrite) } as i64,
-            )
+            super::environment::guest_setenv(uc, name, value, overwrite)
         }),
-        "getenv" => handler!(|uc, args| {
-            let name = args.u32();
-            let value = unsafe { libc::getenv(host_text(name)) };
-            if value.is_null() {
-                return Ret::U32(0);
-            }
-            let text = unsafe { std::ffi::CStr::from_ptr(value) }.to_bytes().to_vec();
-            Ret::U32(guest_string_in_heap(&text))
-        }),
+        "getenv" => handler!(|uc, args| super::environment::guest_getenv(args.u32())),
         "strsignal" => handler!(|uc, args| {
             let signal = args.i32();
             let text = unsafe { std::ffi::CStr::from_ptr(libc::strsignal(signal)) }
@@ -315,16 +281,6 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 Ret::U32(0)
             }
         }),
-        "arc4random_buf" => handler!(|uc, args| {
-            let (buffer, length) = (args.u32(), args.u32());
-            unsafe { libc::getrandom(mem().host(buffer).cast(), length as usize, 0) };
-            Ret::Void
-        }),
-        "lrand48" => handler!(|uc, args| Ret::U32(unsafe { lrand48() } as u32)),
-        "srand48" => handler!(|uc, args| {
-            unsafe { srand48(args.i32() as libc::c_long) };
-            Ret::Void
-        }),
         "getpwuid" => handler!(|uc, args| Ret::U32(0)),
         // Thread names and similar process settings don't matter to the bridge.
         "prctl" => handler!(|uc, args| {
@@ -348,10 +304,22 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             Ret::U32(u32::MAX)
         }),
         "abort" => handler!(|uc, args| {
-            stop_with_fault(uc, "game called abort()".into());
+            let detail = shared().state.abort_message.clone();
+            let text = match detail {
+                Some(message) => format!("game called abort(): {message}"),
+                None => "game called abort()".into(),
+            };
+            stop_with_fault(uc, text);
             Ret::Void
         }),
-        "exit" | "_exit" => handler!(|uc, args| {
+        "exit" => handler!(|uc, args| {
+            let code = args.i32();
+            super::process_control::run_exit_callbacks(uc);
+            uc.get_data_mut().exit_code = Some(code);
+            uc.stop();
+            Ret::Void
+        }),
+        "_exit" => handler!(|uc, args| {
             uc.get_data_mut().exit_code = Some(args.i32());
             uc.stop();
             Ret::Void
@@ -468,8 +436,39 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     }
 }
 
+/// Writes host `struct rusage` into ARM32's 72-byte `struct rusage`.
+pub(super) fn write_rusage32(out: u32, usage: &libc::rusage) {
+    let fields = [
+        usage.ru_utime.tv_sec as i64,
+        usage.ru_utime.tv_usec as i64,
+        usage.ru_stime.tv_sec as i64,
+        usage.ru_stime.tv_usec as i64,
+        usage.ru_maxrss as i64,
+        usage.ru_ixrss as i64,
+        usage.ru_idrss as i64,
+        usage.ru_isrss as i64,
+        usage.ru_minflt as i64,
+        usage.ru_majflt as i64,
+        usage.ru_nswap as i64,
+        usage.ru_inblock as i64,
+        usage.ru_oublock as i64,
+        usage.ru_msgsnd as i64,
+        usage.ru_msgrcv as i64,
+        usage.ru_nsignals as i64,
+        usage.ru_nvcsw as i64,
+        usage.ru_nivcsw as i64,
+    ];
+    let memory = mem();
+    for (i, value) in fields.iter().enumerate() {
+        memory.write_u32(
+            out + i as u32 * 4,
+            (*value).clamp(i32::MIN as i64, i32::MAX as i64) as i32 as u32,
+        );
+    }
+}
+
 /// ARM32 `struct tm`: nine ints, `long tm_gmtoff`, `const char* tm_zone` (44 bytes).
-fn read_tm32(memory: GuestMem, guest: u32) -> libc::tm {
+pub(super) fn read_tm32(memory: GuestMem, guest: u32) -> libc::tm {
     let field = |i: u32| memory.read_u32(guest + i * 4) as i32;
     let mut calendar: libc::tm = unsafe { std::mem::zeroed() };
     calendar.tm_sec = field(0);
@@ -485,7 +484,7 @@ fn read_tm32(memory: GuestMem, guest: u32) -> libc::tm {
     calendar
 }
 
-fn write_tm32(guest: u32, calendar: &libc::tm) {
+pub(super) fn write_tm32(guest: u32, calendar: &libc::tm) {
     let memory = mem();
     let fields = [
         calendar.tm_sec,
@@ -530,7 +529,7 @@ fn broken_down_time(args: &mut Args, local: bool) -> Ret {
     Ret::U32(out)
 }
 
-fn static_tm() -> u32 {
+pub(super) fn static_tm() -> u32 {
     if shared().state.static_tm == 0 {
         let area = shared().misc_alloc(44, 4);
         shared().state.static_tm = area;

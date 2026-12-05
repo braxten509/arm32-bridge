@@ -2580,11 +2580,17 @@ extern "C" __attribute__((noinline, target("thumb"))) int bridge_wrap_test_thumb
 extern "C" int check_directory_walk();
 extern "C" int check_filesystem_status();
 extern "C" int check_event_delivery();
+extern "C" int check_thread_signals_and_timers();
+extern "C" int check_environment_time_and_process();
+extern "C" int check_random_search_and_getopt();
 
 extern "C" int run_all() {
     check(check_directory_walk() == 0, "directory walks preserve parent entries and skip instructions");
     check(check_filesystem_status() == 0, "raw filesystem status respects the ARM buffer size");
     check(check_event_delivery() == 0, "epoll and eventfd preserve 64-bit values");
+    check(check_thread_signals_and_timers() == 0, "threads, atomics, RT signals, and POSIX timers work");
+    check(check_environment_time_and_process() == 0, "environment, 64-bit calendar time, and process info work");
+    check(check_random_search_and_getopt() == 0, "random generators, search trees, and getopt_long_only work");
     check(constructor_ran == 42, "constructor ran at load");
     check(built_at_load == "made at load", "C++ static object built at load");
     check(bridge_wrap_test_arm(2, 3) == 50 && bridge_wrap_test_thumb(2, 3) == 50, "wrapped game functions (ARM, Thumb)");
