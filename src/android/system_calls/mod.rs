@@ -8,8 +8,14 @@
 //! macro, `handler_for` / `missing_imports` / `phone_handles`, and `data_import` tables.
 
 pub mod activity;
+mod address_formats;
 pub mod android;
 pub mod bitmap;
+mod dns_checks;
+mod dns_codecs;
+mod dns_packets;
+mod dns_resolver;
+mod dns_symbols;
 pub mod egl;
 pub mod gles;
 mod gles_generated;
@@ -18,6 +24,7 @@ pub mod jni;
 pub mod jni_host;
 pub mod libc_calls;
 pub mod math;
+mod network_tables;
 pub mod printf;
 pub mod s3tc;
 pub mod scanf;
@@ -25,6 +32,8 @@ mod signal_helpers;
 pub mod signals;
 mod signals_extra;
 pub mod sles;
+mod socket_control;
+mod socket_messages;
 pub mod sockets;
 pub mod threads;
 
@@ -62,6 +71,19 @@ pub struct State {
     pub hostent: u32,
     /// getservbyport's result area.
     pub servent: u32,
+    /// getprotobyname / getprotobynumber result area.
+    pub protoent: u32,
+    /// Shared static guest buffers for legacy network, DNS, and system table helpers.
+    pub ether_aton_buffer: u32,
+    pub ether_ntoa_buffer: u32,
+    pub nsap_buffer: u32,
+    pub loc_buffer: u32,
+    pub hostalias_buffer: u32,
+    pub passwd_buffer: u32,
+    pub group_buffer: u32,
+    pub mntent_buffer: u32,
+    pub res_qhook: u32,
+    pub res_rhook: u32,
     pub data_imports: HashMap<String, u32>,
     /// Data imports the bridge doesn't know (given zero bytes).
     pub unknown_data: Vec<String>,
@@ -178,6 +200,8 @@ pub fn known_data_import(name: &str) -> bool {
                 | "signgam"
                 | "__fe_dfl_env"
                 | "_ZSt7nothrow"
+                | "__p_class_syms"
+                | "__p_type_syms"
         )
 }
 
@@ -302,6 +326,8 @@ pub fn data_import(name: &str) -> u32 {
             memory.write_u32(address, 0);
             address
         }
+        "__p_class_syms" => dns_symbols::write_class_syms(&mut runtime),
+        "__p_type_syms" => dns_symbols::write_type_syms(&mut runtime),
         _ => {
             log::line(&format!("[bridge] unknown data import {name}; giving it 64 zero bytes"));
             runtime.state.unknown_data.push(name.to_string());

@@ -13,7 +13,7 @@ use super::{checked, host_text, set_errno, static_text, sync_errno};
 use crate::engine::runtime::{self, mem, shared, without_gil, ArgSource, Handler, Ret, Uc};
 use crate::handler;
 
-pub(super) fn write_to_file(guest_file: u32, bytes: &[u8]) -> usize {
+pub(in crate::android::system_calls) fn write_to_file(guest_file: u32, bytes: &[u8]) -> usize {
     match host_file(guest_file) {
         Some(HostFile::Descriptor(fd)) => {
             unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) }.max(0) as usize

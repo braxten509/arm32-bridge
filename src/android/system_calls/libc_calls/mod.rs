@@ -30,6 +30,8 @@ mod random_search;
 mod stdio_extra;
 mod stdio_streams;
 mod strings_extra;
+mod system_properties;
+mod system_tables;
 mod time_calendar;
 mod wide_locale;
 mod wide_stdio_errors;
@@ -39,6 +41,7 @@ pub(super) use environment::write_guest_environ_slot;
 pub(super) use events_termios::terminal_ioctl;
 pub(super) use getopt::GetoptState;
 pub(super) use posix_timers::record_timer_delivery;
+pub(super) use stdio_streams::write_to_file;
 pub(super) use time_calendar::sync_timezone_globals;
 
 use crate::engine::runtime::{self, mem, shared, Handler, Ret, Uc};
@@ -65,6 +68,8 @@ pub fn handler(name: &str) -> Option<Handler> {
         .or_else(|| process_control::handler(name))
         .or_else(|| random_search::handler(name))
         .or_else(|| getopt::handler(name))
+        .or_else(|| system_properties::handler(name))
+        .or_else(|| system_tables::handler(name))
         .or_else(|| linking_memory_map::handler(name))
 }
 

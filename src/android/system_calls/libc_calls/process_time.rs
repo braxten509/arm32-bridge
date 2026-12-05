@@ -267,21 +267,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "__system_property_get" => handler!(|uc, args| {
             let (name, value) = (args.u32(), args.u32());
-            #[cfg(target_os = "android")]
-            {
-                extern "C" {
-                    fn __system_property_get(name: *const libc::c_char, value: *mut libc::c_char) -> i32;
-                }
-                return Ret::U32(unsafe { __system_property_get(host_text(name), host_text(value)) } as u32);
-            }
-            #[cfg(not(target_os = "android"))]
-            {
-                let _ = name;
-                mem().write_u8(value, 0);
-                Ret::U32(0)
-            }
+            super::system_properties::property_get(name, value)
         }),
-        "getpwuid" => handler!(|uc, args| Ret::U32(0)),
+        "getpwuid" => handler!(|uc, args| super::system_tables::lookup_passwd_by_uid(args.u32())),
         // Thread names and similar process settings don't matter to the bridge.
         "prctl" => handler!(|uc, args| {
             let option = args.u32();

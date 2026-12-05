@@ -16,12 +16,38 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("guest");
     std::fs::create_dir_all(&out).unwrap();
 
-    // libz.so: all of zlib, exported.
+    // libz.so: all of zlib, including the 8 internal trees.c symbols Android API 21 exported.
     let archive = static_libraries.join("libz.a");
+    let exported_archive = out.join("libz_exported.a");
     println!("cargo:rerun-if-changed={}", archive.display());
-    let status = Command::new(&clang)
-        .args(["-shared", "-fPIC", "-Wl,-soname,libz.so", "-Wl,--whole-archive"])
+    let mut objcopy = Command::new(toolchain.join("bin/llvm-objcopy"));
+    for symbol in [
+        "_dist_code",
+        "_length_code",
+        "_tr_align",
+        "_tr_flush_bits",
+        "_tr_flush_block",
+        "_tr_init",
+        "_tr_stored_block",
+        "_tr_tally",
+    ] {
+        objcopy.arg(format!("--set-symbol-visibility={symbol}=default"));
+    }
+    let status = objcopy
         .arg(&archive)
+        .arg(&exported_archive)
+        .status()
+        .expect("expose API 21 libz symbols");
+    assert!(status.success(), "updating libz symbol visibility failed");
+    let status = Command::new(&clang)
+        .args([
+            "-shared",
+            "-fPIC",
+            "-Wl,-Bsymbolic",
+            "-Wl,-soname,libz.so",
+            "-Wl,--whole-archive",
+        ])
+        .arg(&exported_archive)
         .args(["-Wl,--no-whole-archive", "-o"])
         .arg(out.join("libz.so"))
         .status()

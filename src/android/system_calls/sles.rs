@@ -143,6 +143,9 @@ pub struct Sound {
     interfaces: HashMap<u32, (usize, &'static str)>,
     /// Interface type → guest function table.
     tables: HashMap<&'static str, u32>,
+    /// Raw 16-byte OpenSL interface ID → guest `SLInterfaceID` pointer.
+    #[cfg(target_os = "android")]
+    queried_interface_ids: HashMap<[u8; 16], u32>,
 }
 
 /// The real 16-byte interface ID behind an SL_IID_ name.
@@ -542,6 +545,71 @@ pub fn handler(name: &str) -> Option<Handler> {
             #[cfg(not(target_os = "android"))]
             {
                 let _ = (out, option_count, options, count, ids, required);
+                Ret::U32(SL_RESULT_FEATURE_UNSUPPORTED)
+            }
+        }),
+        "slQueryNumSupportedEngineInterfaces" => handler!(|uc, args| {
+            let count_out = args.u32();
+            if count_out == 0 {
+                return Ret::U32(SL_RESULT_PARAMETER_INVALID);
+            }
+            #[cfg(target_os = "android")]
+            {
+                #[link(name = "OpenSLES")]
+                extern "C" {
+                    fn slQueryNumSupportedEngineInterfaces(count: *mut u32) -> u32;
+                }
+                let mut count = 0u32;
+                let result = runtime::without_gil(|| unsafe { slQueryNumSupportedEngineInterfaces(&mut count) });
+                if result == SL_RESULT_SUCCESS {
+                    mem().write_u32(count_out, count);
+                }
+                Ret::U32(result)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = count_out;
+                Ret::U32(SL_RESULT_FEATURE_UNSUPPORTED)
+            }
+        }),
+        "slQuerySupportedEngineInterfaces" => handler!(|uc, args| {
+            let (index, interface_id_out) = (args.u32(), args.u32());
+            if interface_id_out == 0 {
+                return Ret::U32(SL_RESULT_PARAMETER_INVALID);
+            }
+            #[cfg(target_os = "android")]
+            {
+                #[link(name = "OpenSLES")]
+                extern "C" {
+                    fn slQuerySupportedEngineInterfaces(index: u32, interface_id: *mut *const u8) -> u32;
+                }
+                let mut host_id: *const u8 = std::ptr::null();
+                let result = runtime::without_gil(|| unsafe { slQuerySupportedEngineInterfaces(index, &mut host_id) });
+                if result == SL_RESULT_SUCCESS {
+                    let guest_id = if host_id.is_null() {
+                        0
+                    } else {
+                        let mut raw = [0u8; 16];
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(host_id, raw.as_mut_ptr(), 16);
+                        }
+                        let mut runtime = shared();
+                        if let Some(&existing) = runtime.state.sound.queried_interface_ids.get(&raw) {
+                            existing
+                        } else {
+                            let allocated = runtime.misc_alloc(16, 4);
+                            mem().write_bytes(allocated, &raw);
+                            runtime.state.sound.queried_interface_ids.insert(raw, allocated);
+                            allocated
+                        }
+                    };
+                    mem().write_u32(interface_id_out, guest_id);
+                }
+                Ret::U32(result)
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = (index, interface_id_out);
                 Ret::U32(SL_RESULT_FEATURE_UNSUPPORTED)
             }
         }),

@@ -1,8 +1,9 @@
 //! POSIX sockets, DNS lookup, and network `ioctl` handlers for 32-bit Android guests.
 //!
-//! Used by `super::handler_for` and `ios/src/guest32/`. Uses `crate::engine::runtime` and host
-//! `libc` socket and resolver functions, translating 32-bit `timeval`, `addrinfo`, `ifreq`,
-//! `hostent`, and `servent` layouts.
+//! Used by `super::handler_for` and `ios/src/guest32/`. Uses `crate::engine::runtime`, host
+//! `libc` socket and resolver functions, and sibling modules (`socket_messages`, `address_formats`,
+//! `network_tables`, `dns_*`) to translate 32-bit `timeval`, `addrinfo`, `ifreq`, `hostent`, and
+//! `servent` layouts.
 //!
 //! Blocking network calls release the guest lock through `without_gil`. Main parts, in order:
 //! socket/ioctl constants, interface/resolver struct converters, blocking call wrappers, and
@@ -26,44 +27,6 @@ const SIOCSIFHWBROADCAST: u32 = 0x8937;
 const IFREQ_SIZE: usize = 32;
 const HOST_IFREQ_SIZE: usize = 40;
 
-/// The phone's struct ifconf.
-#[repr(C)]
-struct HostIfconf {
-    length: i32,
-    buffer: *mut u8,
-}
-
-/// SIOCGIFCONF: the network interfaces and their addresses, as an array of
-/// 32-byte guest ifreqs (the phone's are 40 bytes).
-fn interface_list(uc: &Uc, fd: i32, argument: u32) -> Ret {
-    let guest_length = mem().read_u32(argument) as i32;
-    let guest_buffer = mem().read_u32(argument + 4);
-    let mut host = vec![0u8; guest_length.max(0) as usize / IFREQ_SIZE * HOST_IFREQ_SIZE];
-    // With no buffer the call only reports the length needed.
-    let buffer = if guest_buffer == 0 {
-        std::ptr::null_mut()
-    } else {
-        host.as_mut_ptr()
-    };
-    let mut config = HostIfconf {
-        length: host.len() as i32,
-        buffer,
-    };
-    let result = unsafe { libc::ioctl(fd, SIOCGIFCONF as _, &mut config) };
-    if result < 0 {
-        return finish(uc, -1, std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
-    }
-    let count = config.length.max(0) as usize / HOST_IFREQ_SIZE;
-    if guest_buffer != 0 {
-        for i in 0..count {
-            let entry = &host[i * HOST_IFREQ_SIZE..i * HOST_IFREQ_SIZE + IFREQ_SIZE];
-            mem().write_bytes(guest_buffer + (i * IFREQ_SIZE) as u32, entry);
-        }
-    }
-    mem().write_u32(argument, (count * IFREQ_SIZE) as u32);
-    Ret::U32(0)
-}
-
 // getservbyport's result area: struct servent (16 bytes), the empty alias list, the name, the protocol.
 const SERVENT_ALIASES: u32 = 16;
 const SERVENT_NAME: u32 = 20;
@@ -71,7 +34,7 @@ const SERVENT_TEXT_SIZE: u32 = 64;
 const SERVENT_PROTOCOL: u32 = SERVENT_NAME + SERVENT_TEXT_SIZE;
 
 /// Fills getservbyport's shared result area; returns its struct servent.
-fn write_servent(name: &[u8], port: i32, protocol: &[u8]) -> u32 {
+pub(super) fn write_servent(name: &[u8], port: i32, protocol: &[u8]) -> u32 {
     if shared().state.servent == 0 {
         let area = shared().misc_alloc(SERVENT_PROTOCOL + SERVENT_TEXT_SIZE, 4);
         shared().state.servent = area;
@@ -93,15 +56,15 @@ fn write_servent(name: &[u8], port: i32, protocol: &[u8]) -> u32 {
 
 const HOSTENT_ADDRESSES: usize = 16;
 // The result area: struct hostent (20 bytes), the empty alias list, the
-// address list, the addresses, then the name.
+// address list, the addresses (up to 16 bytes each for IPv6), then the name.
 const HOSTENT_ALIASES: u32 = 20;
 const HOSTENT_ADDRESS_LIST: u32 = 24;
 const HOSTENT_ADDRESS_BYTES: u32 = HOSTENT_ADDRESS_LIST + (HOSTENT_ADDRESSES as u32 + 1) * 4;
-const HOSTENT_NAME: u32 = HOSTENT_ADDRESS_BYTES + HOSTENT_ADDRESSES as u32 * 4;
+const HOSTENT_NAME: u32 = HOSTENT_ADDRESS_BYTES + HOSTENT_ADDRESSES as u32 * 16;
 const HOSTENT_NAME_SIZE: u32 = 256;
 
-/// Fills gethostbyname's shared result area for IPv4 `addresses`; returns its struct hostent.
-fn write_hostent(name: &[u8], addresses: &[[u8; 4]]) -> u32 {
+/// Fills the shared hostent result area for IPv4 or IPv6 `addresses`; returns its struct hostent.
+pub(super) fn write_hostent_family(name: &[u8], family: i32, address_size: usize, addresses: &[Vec<u8>]) -> u32 {
     if shared().state.hostent == 0 {
         let area = shared().misc_alloc(HOSTENT_NAME + HOSTENT_NAME_SIZE, 8);
         shared().state.hostent = area;
@@ -112,9 +75,10 @@ fn write_hostent(name: &[u8], addresses: &[[u8; 4]]) -> u32 {
     memory.write_bytes(base + HOSTENT_NAME, name);
     memory.write_u8(base + HOSTENT_NAME + name.len() as u32, 0);
     memory.write_u32(base + HOSTENT_ALIASES, 0);
+    let stride = address_size.min(16) as u32;
     for (i, address) in addresses.iter().take(HOSTENT_ADDRESSES).enumerate() {
-        let at = base + HOSTENT_ADDRESS_BYTES + i as u32 * 4;
-        memory.write_bytes(at, address);
+        let at = base + HOSTENT_ADDRESS_BYTES + i as u32 * stride;
+        memory.write_bytes(at, &address[..address.len().min(stride as usize)]);
         memory.write_u32(base + HOSTENT_ADDRESS_LIST + i as u32 * 4, at);
     }
     memory.write_u32(
@@ -123,10 +87,16 @@ fn write_hostent(name: &[u8], addresses: &[[u8; 4]]) -> u32 {
     );
     memory.write_u32(base, base + HOSTENT_NAME); // h_name
     memory.write_u32(base + 4, base + HOSTENT_ALIASES); // h_aliases
-    memory.write_u32(base + 8, libc::AF_INET as u32); // h_addrtype
-    memory.write_u32(base + 12, 4); // h_length
+    memory.write_u32(base + 8, family as u32); // h_addrtype
+    memory.write_u32(base + 12, stride); // h_length
     memory.write_u32(base + 16, base + HOSTENT_ADDRESS_LIST); // h_addr_list
     base
+}
+
+/// Fills gethostbyname's shared result area for IPv4 `addresses`; returns its struct hostent.
+fn write_hostent(name: &[u8], addresses: &[[u8; 4]]) -> u32 {
+    let list: Vec<Vec<u8>> = addresses.iter().map(|octets| octets.to_vec()).collect();
+    write_hostent_family(name, libc::AF_INET, 4, &list)
 }
 
 /// getnameinfo's NI_ flags: bionic uses the BSD numbers (as does the phone);
@@ -150,24 +120,24 @@ fn name_flags(bionic: u32) -> i32 {
     }
 }
 
-fn pointer(guest: u32) -> *mut u8 {
+pub(super) fn pointer(guest: u32) -> *mut u8 {
     mem().host_or_null(guest)
 }
 
-fn finish(uc: &Uc, result: i64, error: i32) -> Ret {
+pub(super) fn finish(uc: &Uc, result: i64, error: i32) -> Ret {
     if result < 0 {
-        mem().write_u32(uc.get_data().errno_slot, error as u32);
+        mem().write_u32(uc.get_data().errno_slot, runtime::guest_errno(error) as u32);
     }
     Ret::U32(result as i32 as u32)
 }
 
-fn host_call(uc: &Uc, call: impl FnOnce() -> i64) -> Ret {
+pub(super) fn host_call(uc: &Uc, call: impl FnOnce() -> i64) -> Ret {
     let result = call();
     let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
     finish(uc, result, error)
 }
 
-fn blocking(uc: &Uc, call: impl FnOnce() -> i64) -> Ret {
+pub(super) fn blocking(uc: &Uc, call: impl FnOnce() -> i64) -> Ret {
     let (result, error) = without_gil(|| {
         let result = call();
         (result, std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
@@ -555,7 +525,7 @@ pub fn handler(name: &str) -> Option<Handler> {
                     host_call(uc, || unsafe { libc::ioctl(fd, request as _, pointer(argument)) }
                         as i64)
                 }
-                SIOCGIFCONF => interface_list(uc, fd, argument),
+                SIOCGIFCONF => super::socket_messages::interface_list(uc, fd, argument),
                 // One struct ifreq with the answer inside it (name, address, flags, ...).
                 SIOCGIFNAME..=SIOCSIFHWBROADCAST => {
                     let mut request_buffer = [0u8; HOST_IFREQ_SIZE];
@@ -641,6 +611,13 @@ pub fn handler(name: &str) -> Option<Handler> {
                 .to_vec();
             Ret::U32(runtime::heap().strdup(&text))
         }),
-        _ => None,
+        _ => super::socket_messages::handler(name)
+            .or_else(|| super::address_formats::handler(name))
+            .or_else(|| super::network_tables::handler(name))
+            .or_else(|| super::dns_packets::handler(name))
+            .or_else(|| super::dns_codecs::handler(name))
+            .or_else(|| super::dns_symbols::handler(name))
+            .or_else(|| super::dns_resolver::handler(name))
+            .or_else(|| super::dns_checks::handler(name)),
     }
 }

@@ -2583,6 +2583,9 @@ extern "C" int check_event_delivery();
 extern "C" int check_thread_signals_and_timers();
 extern "C" int check_environment_time_and_process();
 extern "C" int check_random_search_and_getopt();
+extern "C" int check_socket_messages_and_addresses();
+extern "C" int check_dns_codecs_and_tables();
+extern "C" int check_system_properties_and_tables();
 
 extern "C" int run_all() {
     check(check_directory_walk() == 0, "directory walks preserve parent entries and skip instructions");
@@ -2591,6 +2594,9 @@ extern "C" int run_all() {
     check(check_thread_signals_and_timers() == 0, "threads, atomics, RT signals, and POSIX timers work");
     check(check_environment_time_and_process() == 0, "environment, 64-bit calendar time, and process info work");
     check(check_random_search_and_getopt() == 0, "random generators, search trees, and getopt_long_only work");
+    check(check_socket_messages_and_addresses() == 0, "socket messages, SCM_RIGHTS, addresses, and nsdispatch work");
+    check(check_dns_codecs_and_tables() == 0, "DNS compression, Base64, LOC, symbol tables, and query hooks work");
+    check(check_system_properties_and_tables() == 0, "system properties, passwd/group, mount tables, and OpenSL queries work");
     check(constructor_ran == 42, "constructor ran at load");
     check(built_at_load == "made at load", "C++ static object built at load");
     check(bridge_wrap_test_arm(2, 3) == 50 && bridge_wrap_test_thumb(2, 3) == 50, "wrapped game functions (ARM, Thumb)");
