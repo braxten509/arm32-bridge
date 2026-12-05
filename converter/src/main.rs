@@ -64,6 +64,7 @@ mod icon;
 mod inspect;
 mod little_endian;
 mod manifest;
+mod manifest_edits;
 mod needed;
 mod offline;
 mod raise_target;

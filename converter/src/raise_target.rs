@@ -14,8 +14,8 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::rewrite::{
-    dex_files, dex_name, dex_numbering_contiguous, maybe_add_compat_provider, next_dex_number, COMPAT_DEX,
-    ENTRY_ALIGNMENT, LIBRARY_ALIGNMENT_64,
+    apply_manifest_compat, dex_files, dex_name, dex_numbering_contiguous, maybe_add_compat_provider, next_dex_number,
+    COMPAT_DEX, ENTRY_ALIGNMENT, LIBRARY_ALIGNMENT_64,
 };
 use crate::{dex, manifest, Failure};
 
@@ -30,7 +30,10 @@ pub fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(),
     let has_dex = archive.file_names().any(|name| name == "classes.dex");
     let dex_contiguous = dex_numbering_contiguous(archive.file_names());
     let mut next_dex = next_dex_number(archive.file_names());
-    let seed_obb = has_dex && dex::uses_expansion_prefs(&dex_files(&mut archive)?);
+    let dex_list = if has_dex { dex_files(&mut archive)? } else { Vec::new() };
+    let seed_obb = dex::uses_expansion_prefs(&dex_list);
+    let needs_apache_http = dex::uses_apache_http(&dex_list);
+    drop(dex_list);
     let mut manifest_bytes: Option<Vec<u8>> = None;
     let mut patch_phone_ids = false;
     let mut adds_compat = false;
@@ -42,10 +45,15 @@ pub fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(),
             Ok(Some((old, new))) => {
                 println!("raised {old} {new}");
                 patch_phone_ids = old < 23 && new >= 23;
+                apply_manifest_compat(&mut bytes, Some((old, new)), needs_apache_http);
                 let lower_sdk = (old < 24 && new >= 24).then_some(old);
                 adds_compat = maybe_add_compat_provider(&mut bytes, lower_sdk, seed_obb, has_dex, dex_contiguous);
             }
-            Ok(None) => println!("unchanged"),
+            Ok(None) => {
+                if !apply_manifest_compat(&mut bytes, None, needs_apache_http) {
+                    println!("unchanged");
+                }
+            }
             Err(reason) => println!("warn {reason}"),
         }
         manifest_bytes = Some(bytes);

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 use crate::cli::Options;
-use crate::rewrite::{rewrite, Bridge, Native};
+use crate::rewrite::{dex_files, rewrite, Bridge, Native};
 use crate::{bundle, dex, fixes, Failure};
 
 /// 32-bit ARM library folders, the better one first.
@@ -92,7 +92,15 @@ pub fn convert(options: &Options) -> Result<(), Failure> {
                 helper: Some(&helper),
                 loader: true,
             };
-            return rewrite(&mut archive, &options.output, options, carries_game_data, native, &[]);
+            return rewrite(
+                &mut archive,
+                &options.output,
+                options,
+                carries_game_data,
+                native,
+                &[],
+                false,
+            );
         }
         Bits::None => return Err(Failure::No32),
         Bits::ThirtyTwo(abi) => abi,
@@ -115,7 +123,15 @@ pub fn convert(options: &Options) -> Result<(), Failure> {
         standin: &parts.standin,
         libraries: &libraries,
     };
-    rewrite(&mut archive, &options.output, options, carries_game_data, native, &[])
+    rewrite(
+        &mut archive,
+        &options.output,
+        options,
+        carries_game_data,
+        native,
+        &[],
+        false,
+    )
 }
 
 /// The 64-bit frame helper, or Already64 when none was given.
@@ -147,6 +163,7 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
         }
         keep
     });
+    let bundle_apache_http = bundle_uses_apache_http(&mut bundle)?;
     if let Some(helper) = &helper {
         println!("step Adding the frame helper");
         std::fs::create_dir_all(&options.output)?;
@@ -167,6 +184,7 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
                 carries_game_data,
                 native,
                 &tables,
+                bundle_apache_http,
             )?;
             println!("piece {}", piece.name);
         }
@@ -202,10 +220,28 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
             standin: &parts.standin,
             libraries,
         };
-        rewrite(&mut piece.archive, &output, options, carries_game_data, native, &tables)?;
+        rewrite(
+            &mut piece.archive,
+            &output,
+            options,
+            carries_game_data,
+            native,
+            &tables,
+            bundle_apache_http,
+        )?;
         println!("piece {}", piece.name);
     }
     copy_game_data(options, &bundle)
+}
+
+/// True when any piece in `bundle` has dex code referencing `org.apache.http.*`.
+fn bundle_uses_apache_http(bundle: &mut bundle::Bundle) -> Result<bool, Failure> {
+    for piece in &mut bundle.pieces {
+        if piece.has_code() && dex::uses_apache_http(&dex_files(&mut piece.archive)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Every piece's resource table (for the icon: its pictures may be in another piece).

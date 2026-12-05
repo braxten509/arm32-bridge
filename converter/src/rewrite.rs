@@ -16,7 +16,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::cli::Options;
-use crate::{dex, fixes, icon, manifest, offline, Failure};
+use crate::{dex, fixes, icon, manifest, manifest_edits, offline, Failure};
 
 /// Alignment for uncompressed native libraries (Android maps them directly).
 const LIBRARY_ALIGNMENT: u16 = 4096;
@@ -35,6 +35,8 @@ const PACER_CLASS: &str = "dev.braxten.gamebridge.Pacer";
 /// Game Bridge had to raise the manifest targetSdkVersion (converter/java, tools/build-compat-dex.sh).
 pub const COMPAT_DEX: &[u8] = include_bytes!("../assets/compat.dex");
 const COMPAT_CLASS: &str = "dev.braxten.gamebridge.LegacyCompat";
+/// Android 9+ removed `org.apache.http.legacy` from the default classpath for API 28+ targets.
+const APACHE_HTTP_LEGACY_LIBRARY: &str = "org.apache.http.legacy";
 /// 64-bit games' libraries are kept 16 KB aligned: phones with 16 KB memory pages need it.
 pub const LIBRARY_ALIGNMENT_64: u16 = 16384;
 
@@ -85,6 +87,8 @@ pub fn rewrite<R: Read + Seek>(
     native: Native,
     // A bundle's pieces' resource tables (for the icon: its pictures may be in another piece).
     tables: &[Vec<u8>],
+    // True when another piece in the same bundle references `org.apache.http.*`.
+    bundle_uses_apache_http: bool,
 ) -> Result<(), Failure> {
     let paced = matches!(native, Native::Paced { .. });
     let adds_loader = matches!(native, Native::Paced { loader: true, .. });
@@ -107,6 +111,7 @@ pub fn rewrite<R: Read + Seek>(
     // The client class is renamed in every dex file or in none (dex.rs fix 7).
     let rename_client = offline && has_code && !dex_preview.iter().any(|bytes| dex::offline_http_client_refused(bytes));
     let seed_obb = dex::uses_expansion_prefs(&dex_preview);
+    let needs_apache_http = bundle_uses_apache_http || dex::uses_apache_http(&dex_preview);
     drop(dex_preview);
     let mut offline_client = false;
     let mut adds_compat = false;
@@ -210,19 +215,19 @@ pub fn rewrite<R: Read + Seek>(
                         "fix {name}: extractNativeLibs (the bridge reads the 32-bit parts as files): false -> true"
                     );
                 }
-                let mut lower_sdk = None;
+                let mut raised_target = None;
                 if let Some(minimum) = options.min_target_sdk {
                     match manifest::raise_target_sdk(&mut bytes, minimum) {
                         Ok(Some((old, new))) => {
                             println!("fix {name}: target Android version (Android refuses games made for older versions): {old} -> {new}");
-                            if old < 24 && new >= 24 {
-                                lower_sdk = Some(old);
-                            }
+                            raised_target = Some((old, new));
                         }
                         Ok(None) => {}
                         Err(reason) => println!("warn {name}: can't raise the target Android version: {reason}"),
                     }
                 }
+                apply_manifest_compat(&mut bytes, raised_target, needs_apache_http);
+                let lower_sdk = raised_target.and_then(|(old, new)| (old < 24 && new >= 24).then_some(old));
                 adds_compat = maybe_add_compat_provider(&mut bytes, lower_sdk, seed_obb, has_code, dex_contiguous);
                 if let Some(icons) = &round_icons {
                     if icon::switch_icons(&mut bytes, &icons.switched) > 0 {
@@ -309,6 +314,52 @@ pub fn rewrite<R: Read + Seek>(
     }
     writer.finish()?;
     Ok(())
+}
+
+/// Injects Android 9+ and Android 10+ manifest compatibility settings on base APKs.
+///
+/// When `raised_target` crosses API 28 or API 29, adds `android:usesCleartextTraffic="true"` (unless cleartext
+/// traffic or a network security config is already set) and `android:requestLegacyExternalStorage="true"`.
+///
+/// When the effective target Android version is 28 or higher and any game dex references `org.apache.http.*`,
+/// inserts `<uses-library android:name="org.apache.http.legacy" android:required="false" />`.
+pub fn apply_manifest_compat(bytes: &mut Vec<u8>, raised_target: Option<(u32, u32)>, needs_apache_http: bool) -> bool {
+    if manifest::split_name(bytes).is_some() {
+        return false;
+    }
+    let mut changed_any = false;
+    let add_cleartext = raised_target.is_some_and(|(old, new)| old < 28 && new >= 28);
+    let add_legacy_storage = raised_target.is_some_and(|(old, new)| old < 29 && new >= 29);
+    if add_cleartext || add_legacy_storage {
+        match manifest_edits::add_application_compat_flags(bytes, add_cleartext, add_legacy_storage) {
+            Ok((changed, added)) => {
+                if added.cleartext_traffic || added.legacy_external_storage {
+                    *bytes = changed;
+                    changed_any = true;
+                }
+                if added.cleartext_traffic {
+                    println!("fix AndroidManifest.xml: android:usesCleartextTraffic=\"true\" added");
+                }
+                if added.legacy_external_storage {
+                    println!("fix AndroidManifest.xml: android:requestLegacyExternalStorage=\"true\" added");
+                }
+            }
+            Err(reason) => println!("warn AndroidManifest.xml: couldn't add application compatibility flags: {reason}"),
+        }
+    }
+    let effective_target = manifest::target_sdk(bytes);
+    if needs_apache_http && effective_target.is_some_and(|sdk| sdk >= 28) {
+        match manifest_edits::add_uses_library(bytes, APACHE_HTTP_LEGACY_LIBRARY, false) {
+            Ok(changed) if changed != *bytes => {
+                *bytes = changed;
+                changed_any = true;
+                println!("fix AndroidManifest.xml: Apache HTTP legacy library ({APACHE_HTTP_LEGACY_LIBRARY}) added");
+            }
+            Ok(_) => {}
+            Err(reason) => println!("warn AndroidManifest.xml: couldn't add {APACHE_HTTP_LEGACY_LIBRARY}: {reason}"),
+        }
+    }
+    changed_any
 }
 
 /// Adds `LegacyCompat` to `AndroidManifest.xml` when the game needs either targetSdk

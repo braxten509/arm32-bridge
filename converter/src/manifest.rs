@@ -16,23 +16,25 @@
 //! the file: new strings go at the end of the string pool, so the numbers of
 //! the old strings (which the rest of the file refers to) stay the same.
 //!
-//! The converter's `main.rs` and `bundle.rs` call the public functions here. This file uses `little_endian.rs`
-//! for numbers. Main parts, in order: the in-place edits, the string pool reader and writer, the element
-//! builders, the package and split name readers, then `add_provider()`. Its tests are in `manifest_tests.rs`.
+//! The converter's `main.rs`, `manifest_edits.rs`, `rewrite.rs` and `raise_target.rs` call the functions here.
+//! This file uses `little_endian.rs` for numbers and `manifest_edits.rs` for structural rebuilds. Main parts,
+//! in order: the in-place edits, the string pool reader and writer, the element builders, the package and split
+//! name readers, then `add_provider()`. Its tests are in `manifest_tests.rs`.
 
 use crate::little_endian::{read_half, read_word, write_word};
+use crate::manifest_edits::{ensure_attribute_name, has_element_with_name, parse_manifest, rebuild_manifest};
 
 /// Resource ID of the android:extractNativeLibs attribute.
 const EXTRACT_NATIVE_LIBS: u32 = 0x0101_04ea;
 /// Resource ID of the android:hasCode attribute on `<application>`.
 const HAS_CODE: u32 = 0x0101_000c;
-const RESOURCE_STRING_POOL_TYPE: u16 = 0x0001;
-const RESOURCE_XML_START_NAMESPACE_TYPE: u16 = 0x0100;
-const RESOURCE_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
-const RESOURCE_XML_START_ELEMENT_TYPE: u16 = 0x0102;
+pub(crate) const RESOURCE_STRING_POOL_TYPE: u16 = 0x0001;
+pub(crate) const RESOURCE_XML_START_NAMESPACE_TYPE: u16 = 0x0100;
+pub(crate) const RESOURCE_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
+pub(crate) const RESOURCE_XML_START_ELEMENT_TYPE: u16 = 0x0102;
 const RESOURCE_XML_END_ELEMENT_TYPE: u16 = 0x0103;
-const TYPE_STRING: u8 = 0x03;
-const TYPE_INT_BOOLEAN: u8 = 0x12;
+pub(crate) const TYPE_STRING: u8 = 0x03;
+pub(crate) const TYPE_INT_BOOLEAN: u8 = 0x12;
 const TYPE_INT_DEC: u8 = 0x10;
 const TYPE_INT_HEX: u8 = 0x11;
 /// Resource IDs of android:minSdkVersion and android:targetSdkVersion.
@@ -40,16 +42,17 @@ const MIN_SDK_VERSION: u32 = 0x0101_020c;
 const TARGET_SDK_VERSION: u32 = 0x0101_0270;
 /// Resource IDs of the attributes a provider gets, in the order Android wants
 /// them (sorted by ID).
-const NAME: u32 = 0x0101_0003;
+pub(crate) const NAME: u32 = 0x0101_0003;
 const EXPORTED: u32 = 0x0101_0010;
 const AUTHORITIES: u32 = 0x0101_0018;
 const INIT_ORDER: u32 = 0x0101_001a;
-const ANDROID_NAMESPACE: &str = "http://schemas.android.com/apk/res/android";
+pub(crate) const ANDROID_NAMESPACE: &str = "http://schemas.android.com/apk/res/android";
 /// String pool flags: strings are UTF-8 (else UTF-16), and strings are sorted.
 const UTF8_FLAG: u32 = 0x100;
 const SORTED_FLAG: u32 = 0x1;
 /// Stands for "no string" in a string index field.
-const NO_STRING: u32 = u32::MAX;
+pub(crate) const NO_STRING: u32 = u32::MAX;
+pub(crate) const NOT_COMPILED_XML: &str = "the manifest isn't compiled XML";
 
 /// Calls `visit(resource ID, offset of the typed value)` for every attribute
 /// of every element. None if the file isn't compiled XML.
@@ -176,19 +179,19 @@ pub fn raise_target_sdk(data: &mut [u8], minimum: u32) -> Result<Option<(u32, u3
 
 /// The string pool chunk, with its strings read into plain text. Offsets
 /// count from the start of the chunk.
-struct StringPool {
-    at: usize,
-    size: usize,
+pub(crate) struct StringPool {
+    pub(crate) at: usize,
+    pub(crate) size: usize,
     header_size: usize,
     flags: u32,
-    strings: Vec<String>,
+    pub(crate) strings: Vec<String>,
     style_count: usize,
     strings_start: usize,
     styles_start: usize,
 }
 
 /// Reads the string pool chunk at `at`. None if it is broken.
-fn read_string_pool(data: &[u8], at: usize) -> Option<StringPool> {
+pub(crate) fn read_string_pool(data: &[u8], at: usize) -> Option<StringPool> {
     let header_size = read_half(data, at + 2)? as usize;
     let size = read_word(data, at + 4)? as usize;
     let count = read_word(data, at + 8)? as usize;
@@ -287,7 +290,7 @@ fn encode_string(text: &str, utf8: bool) -> Vec<u8> {
 /// Old strings keep their numbers and bytes. Styles belong to the first
 /// strings and their offsets count from the style data, which moves as a
 /// whole, so they are copied as they were. The pool is no longer sorted.
-fn append_strings(data: &[u8], pool: &StringPool, added: &[String]) -> Vec<u8> {
+pub(crate) fn append_strings(data: &[u8], pool: &StringPool, added: &[String]) -> Vec<u8> {
     let chunk = &data[pool.at..pool.at + pool.size];
     let utf8 = pool.flags & UTF8_FLAG != 0;
     let old_count = pool.strings.len();
@@ -342,10 +345,10 @@ fn append_strings(data: &[u8], pool: &StringPool, added: &[String]) -> Vec<u8> {
 
 /// One attribute of an element: namespace, name, raw string value (or
 /// NO_STRING), value type, and value. Names and strings are string numbers.
-type Attribute = (u32, u32, u32, u8, u32);
+pub(crate) type Attribute = (u32, u32, u32, u8, u32);
 
 /// Builds a start element chunk (no namespace, no comment).
-fn start_element(line: u32, name: u32, attributes: &[Attribute]) -> Vec<u8> {
+pub(crate) fn start_element(line: u32, name: u32, attributes: &[Attribute]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&RESOURCE_XML_START_ELEMENT_TYPE.to_le_bytes());
     out.extend_from_slice(&16u16.to_le_bytes());
@@ -369,7 +372,7 @@ fn start_element(line: u32, name: u32, attributes: &[Attribute]) -> Vec<u8> {
 }
 
 /// Builds an end element chunk (no namespace, no comment).
-fn end_element(line: u32, name: u32) -> Vec<u8> {
+pub(crate) fn end_element(line: u32, name: u32) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&RESOURCE_XML_END_ELEMENT_TYPE.to_le_bytes());
     out.extend_from_slice(&16u16.to_le_bytes());
@@ -437,7 +440,7 @@ fn manifest_attribute(data: &[u8], wanted: &str) -> Option<String> {
 }
 
 /// The number of a string with this text, adding it at the end if there is none.
-fn string_number(strings: &mut Vec<String>, text: &str) -> u32 {
+pub(crate) fn string_number(strings: &mut Vec<String>, text: &str) -> u32 {
     match strings.iter().position(|string| string == text) {
         Some(number) => number as u32,
         None => {
@@ -456,171 +459,46 @@ fn string_number(strings: &mut Vec<String>, text: &str) -> u32 {
 /// Returns the file unchanged when a provider with this name is already there, so converting twice is safe.
 /// Err when the file isn't compiled XML or has no `<application>`.
 pub fn add_provider(data: &[u8], class: &str, authority: &str) -> Result<Vec<u8>, &'static str> {
-    let not_xml = "the manifest isn't compiled XML";
     if class.len() > 0x7fff || authority.len() > 0x7fff {
         return Err("the provider's name is too long");
     }
-    if read_half(data, 0) != Some(0x0003) {
-        return Err(not_xml);
+    let parsed = parse_manifest(data)?;
+    if has_element_with_name(data, &parsed, "provider", class)? {
+        return Ok(data.to_vec());
     }
-    let file_header_size = read_half(data, 2).ok_or(not_xml)? as usize;
-    if !(8..=data.len()).contains(&file_header_size) {
-        return Err(not_xml);
-    }
-    // Every chunk: where it starts, its type, header size and size.
-    let mut chunks = Vec::new();
-    let mut at = file_header_size;
-    while at + 8 <= data.len() {
-        let (kind, header_size, size) = (read_half(data, at), read_half(data, at + 2), read_word(data, at + 4));
-        let (kind, header_size, size) = (
-            kind.ok_or(not_xml)?,
-            header_size.ok_or(not_xml)? as usize,
-            size.ok_or(not_xml)? as usize,
-        );
-        if size < 8 || header_size > size || at + size > data.len() {
-            return Err(not_xml);
-        }
-        chunks.push((at, kind, header_size, size));
-        at += size;
-    }
-    let tail = at;
 
-    let &(pool_at, ..) = chunks
-        .iter()
-        .find(|chunk| chunk.1 == RESOURCE_STRING_POOL_TYPE)
-        .ok_or(not_xml)?;
-    let pool = read_string_pool(data, pool_at).ok_or("the manifest's string pool is broken")?;
-    let text = |number: u32| pool.strings.get(number as usize).map(String::as_str);
-    let map_chunk = chunks
-        .iter()
-        .find(|chunk| chunk.1 == RESOURCE_XML_RESOURCE_MAP_TYPE)
-        .copied();
-    let resource_ids: Vec<u32> = match map_chunk {
-        Some((at, _, header_size, size)) => (at + header_size..at + size)
-            .step_by(4)
-            .filter_map(|i| read_word(data, i))
-            .collect(),
-        None => Vec::new(),
-    };
-
-    let mut android = None;
-    let mut application = None;
-    for &(at, kind, header_size, size) in &chunks {
-        let body = at + header_size;
-        match kind {
-            RESOURCE_XML_START_NAMESPACE_TYPE if android.is_none() => {
-                let uri = read_word(data, body + 4).ok_or(not_xml)?;
-                if text(uri) == Some(ANDROID_NAMESPACE) {
-                    android = Some(uri);
-                }
-            }
-            RESOURCE_XML_START_ELEMENT_TYPE => {
-                let name = text(read_word(data, body + 4).ok_or(not_xml)?);
-                if name == Some("application") && application.is_none() {
-                    application = Some((at + size, read_word(data, at + 8).ok_or(not_xml)?));
-                }
-                if name != Some("provider") {
-                    continue;
-                }
-                let attribute_start = read_half(data, body + 8).ok_or(not_xml)? as usize;
-                let attribute_size = read_half(data, body + 10).ok_or(not_xml)? as usize;
-                let attribute_count = read_half(data, body + 12).ok_or(not_xml)? as usize;
-                for i in 0..attribute_count {
-                    let attribute = body + attribute_start + i * attribute_size;
-                    let name = read_word(data, attribute + 4).ok_or(not_xml)? as usize;
-                    if resource_ids.get(name) != Some(&NAME) {
-                        continue;
-                    }
-                    let value = match data.get(attribute + 15) {
-                        Some(&TYPE_STRING) => read_word(data, attribute + 16),
-                        _ => read_word(data, attribute + 8),
-                    };
-                    if value.and_then(text) == Some(class) {
-                        return Ok(data.to_vec());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let android = android.ok_or("the manifest doesn't declare the android namespace")?;
-    let (application_end, line) = application.ok_or("the manifest has no <application>")?;
-
-    // Attribute names need their resource ID in the resource map. An old
-    // string only counts if the map gives it the right ID; otherwise a new
-    // copy goes at the end and the map grows to reach it.
-    let mut strings = pool.strings.clone();
-    let mut new_resource_ids = resource_ids.clone();
-    let mut names = [0u32; 4];
-    let wanted = [
-        ("name", NAME),
-        ("exported", EXPORTED),
-        ("authorities", AUTHORITIES),
-        ("initOrder", INIT_ORDER),
-    ];
-    for (slot, (name, id)) in names.iter_mut().zip(wanted) {
-        let number = match (0..strings.len()).find(|&i| strings[i] == name && resource_ids.get(i) == Some(&id)) {
-            Some(number) => number,
-            None => {
-                strings.push(name.to_string());
-                strings.len() - 1
-            }
-        };
-        if new_resource_ids.len() <= number {
-            new_resource_ids.resize(number + 1, 0);
-        }
-        new_resource_ids[number] = id;
-        *slot = number as u32;
-    }
+    let mut strings = parsed.pool.strings.clone();
+    let mut new_resource_ids = parsed.resource_ids.clone();
+    let name_index = ensure_attribute_name(&mut strings, &mut new_resource_ids, "name", NAME);
+    let exported_index = ensure_attribute_name(&mut strings, &mut new_resource_ids, "exported", EXPORTED);
+    let authorities_index = ensure_attribute_name(&mut strings, &mut new_resource_ids, "authorities", AUTHORITIES);
+    let init_order_index = ensure_attribute_name(&mut strings, &mut new_resource_ids, "initOrder", INIT_ORDER);
     let provider = string_number(&mut strings, "provider");
     let class = string_number(&mut strings, class);
     let authority = string_number(&mut strings, authority);
 
+    let android = parsed.android_namespace;
+    let line = parsed.application.line;
     let mut provider_chunks = start_element(
         line,
         provider,
         &[
-            (android, names[0], class, TYPE_STRING, class),
-            (android, names[1], NO_STRING, TYPE_INT_BOOLEAN, 0),
-            (android, names[2], authority, TYPE_STRING, authority),
-            (android, names[3], NO_STRING, TYPE_INT_DEC, i32::MAX as u32),
+            (android, name_index, class, TYPE_STRING, class),
+            (android, exported_index, NO_STRING, TYPE_INT_BOOLEAN, 0),
+            (android, authorities_index, authority, TYPE_STRING, authority),
+            (android, init_order_index, NO_STRING, TYPE_INT_DEC, i32::MAX as u32),
         ],
     );
     provider_chunks.extend(end_element(line, provider));
 
-    let pool_chunk = if strings.len() == pool.strings.len() {
-        data[pool.at..pool.at + pool.size].to_vec()
-    } else {
-        append_strings(data, &pool, &strings[pool.strings.len()..])
-    };
-    let mut map = Vec::new();
-    map.extend_from_slice(&RESOURCE_XML_RESOURCE_MAP_TYPE.to_le_bytes());
-    map.extend_from_slice(&8u16.to_le_bytes());
-    map.extend_from_slice(&(8 + 4 * new_resource_ids.len() as u32).to_le_bytes());
-    for id in &new_resource_ids {
-        map.extend_from_slice(&id.to_le_bytes());
-    }
-
-    let mut out = data[..file_header_size].to_vec();
-    for &(at, _, _, size) in &chunks {
-        if at == pool_at {
-            out.extend_from_slice(&pool_chunk);
-            if map_chunk.is_none() {
-                out.extend_from_slice(&map);
-            }
-        } else if Some(at) == map_chunk.map(|chunk| chunk.0) {
-            out.extend_from_slice(&map);
-        } else {
-            out.extend_from_slice(&data[at..at + size]);
-        }
-        if at + size == application_end {
-            out.extend_from_slice(&provider_chunks);
-        }
-    }
-    out.extend_from_slice(&data[tail..]);
-    let size = out.len() as u32;
-    write_word(&mut out, 4, size);
-    Ok(out)
+    Ok(rebuild_manifest(
+        data,
+        &parsed,
+        &strings,
+        &new_resource_ids,
+        None,
+        Some(&provider_chunks),
+    ))
 }
 
 #[cfg(test)]

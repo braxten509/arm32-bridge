@@ -3,8 +3,8 @@
 //! Used by `dex.rs` (fix 4 uses `download_screens`), `rewrite.rs` (OBB seeding) and `inspect.rs` (the
 //! `download` line). It reads with `dex_reader.rs` and never changes the file.
 //!
-//! Main parts, in order: `download_screens()`, `starts_expansion_download()`, `fetches_own_data()` and
-//! `uses_expansion_prefs()`, then the bounds-checked string reader they share.
+//! Main parts, in order: `download_screens()`, `starts_expansion_download()`, `fetches_own_data()`,
+//! `uses_expansion_prefs()`, and `uses_apache_http()`, then the bounds-checked string reader they share.
 
 use std::collections::HashMap;
 
@@ -140,6 +140,43 @@ pub fn uses_expansion_prefs(dexes: &[Vec<u8>]) -> bool {
             has_prefs |= dex_prefs;
             has_main |= dex_main;
             if has_prefs && has_main {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// True when any game dex file references the removed Apache HTTP client package (`Lorg/apache/http/`).
+///
+/// Android 9 (API 28) removed `org.apache.http.legacy` from the default classpath for apps targeting API 28 or
+/// higher. When this returns true and the manifest targets API 28+, the converter injects
+/// `<uses-library android:name="org.apache.http.legacy" android:required="false" />`.
+pub fn uses_apache_http(dexes: &[Vec<u8>]) -> bool {
+    const APACHE_HTTP_PREFIX: &[u8] = b"Lorg/apache/http/";
+    for data in dexes {
+        if data.len() < 0x70 || !data.starts_with(b"dex\n") {
+            continue;
+        }
+        let dex = Dex { data };
+        let count = dex.word(0x38) as usize;
+        let offset = dex.word(0x3C) as usize;
+        if count
+            .checked_mul(4)
+            .and_then(|bytes| offset.checked_add(bytes))
+            .is_none_or(|end| end > data.len())
+        {
+            continue;
+        }
+        for index in 0..count {
+            let entry = offset + index * 4;
+            let Some(bytes) = checked_string_bytes(data, dex.word(entry) as usize) else {
+                continue;
+            };
+            if bytes
+                .windows(APACHE_HTTP_PREFIX.len())
+                .any(|window| window == APACHE_HTTP_PREFIX)
+            {
                 return true;
             }
         }

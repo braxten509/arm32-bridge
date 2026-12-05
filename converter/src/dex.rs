@@ -59,7 +59,7 @@ pub use crate::dex_http_client::{offline_http_client, offline_http_client_refuse
 use crate::dex_phone_ids::apply_restricted_phone_ids;
 pub use crate::dex_phone_ids::patch_restricted_phone_ids;
 use crate::dex_queries::download_screens;
-pub use crate::dex_queries::{fetches_own_data, starts_expansion_download, uses_expansion_prefs};
+pub use crate::dex_queries::{fetches_own_data, starts_expansion_download, uses_apache_http, uses_expansion_prefs};
 use crate::dex_reader::{instruction_length, instructions, methods, Dex};
 
 const FLAG_HW_AV_SYNC: i32 = 0x10;
