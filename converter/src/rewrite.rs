@@ -107,14 +107,49 @@ pub fn rewrite<R: Read + Seek>(
         ),
         _ => None,
     };
+    let read = |archive: &mut ZipArchive<R>, name: &str| -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        archive.by_name(name).ok()?.read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    };
+    let manifest_preview = read(archive, "AndroidManifest.xml");
     let dex_preview = if has_code { dex_files(archive)? } else { Vec::new() };
     // The client class is renamed in every dex file or in none (dex.rs fix 7).
     let rename_client = offline && has_code && !dex_preview.iter().any(|bytes| dex::offline_http_client_refused(bytes));
     let seed_obb = dex::uses_expansion_prefs(&dex_preview);
     let needs_apache_http = bundle_uses_apache_http || dex::uses_apache_http(&dex_preview);
+    let superclasses = dex::collect_superclasses(&dex_preview);
+    let planned_target = options
+        .min_target_sdk
+        .zip(manifest_preview.as_deref().and_then(manifest::target_sdk))
+        .and_then(|(minimum, old)| (old < minimum).then_some((old, minimum)));
+    let patch_phone_ids = planned_target.is_some_and(|(old, new)| old < 23 && new >= 23);
+    let has_merged_compat = dex_preview
+        .iter()
+        .any(|bytes| dex::defines_compat_class(bytes) && !dex::is_compat_dex(bytes));
+    let compat_dex_count = dex_preview.iter().filter(|bytes| dex::is_compat_dex(bytes)).count();
+    let can_pack_compat = has_code
+        && dex_contiguous
+        && !has_merged_compat
+        && compat_dex_count <= 1
+        && manifest_preview.as_deref().is_some_and(|bytes| {
+            manifest::split_name(bytes).is_none()
+                && !manifest::has_code_false(bytes)
+                && manifest::package_name(bytes).is_some()
+        });
+    let shim_flags = if can_pack_compat {
+        planned_target.map_or_else(dex::RuntimeShimFlags::default, |(old, new)| {
+            dex::RuntimeShimFlags::from_sdk_transition(old, new)
+        })
+    } else {
+        dex::RuntimeShimFlags::default()
+    };
+    let needs_shims = dex::needs_runtime_shims(&dex_preview, &superclasses, shim_flags);
     drop(dex_preview);
     let mut offline_client = false;
     let mut adds_compat = false;
+    let mut replaced_compat_dex = false;
+    let mut applied_shims = false;
     let mut next_dex = next_dex_number(archive.file_names());
     let mut writer = ZipWriter::new(File::create(output)?);
     let stored = |alignment: u16| {
@@ -123,18 +158,6 @@ pub fn rewrite<R: Read + Seek>(
             .with_alignment(alignment)
     };
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    // Peek manifest up front: needed for round icons (with resources.arsc) and so dex patching
-    // knows whether --min-target-sdk will raise targetSdkVersion across API 23 (fix 8).
-    let read = |archive: &mut ZipArchive<R>, name: &str| -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
-        archive.by_name(name).ok()?.read_to_end(&mut bytes).ok()?;
-        Some(bytes)
-    };
-    let manifest_preview = read(archive, "AndroidManifest.xml");
-    let patch_phone_ids = options
-        .min_target_sdk
-        .zip(manifest_preview.as_deref().and_then(manifest::target_sdk))
-        .is_some_and(|(minimum, old)| old < 23 && minimum >= 23);
     let round_icons = match (manifest_preview.as_deref(), read(archive, "resources.arsc")) {
         (Some(manifest), Some(table)) => icon::round_icons(manifest, &table, tables),
         _ => None,
@@ -182,22 +205,44 @@ pub fn rewrite<R: Read + Seek>(
                 if name == "classes.dex" {
                     println!("step Fixing known Java problems");
                 }
-                for fix in dex::patch(&mut bytes, carries_game_data, patch_phone_ids) {
-                    println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
-                }
-                if rename_client {
-                    if let Some(fix) = dex::offline_http_client(&mut bytes) {
-                        println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
-                        offline_client = true;
+                if dex::is_compat_dex(&bytes) {
+                    if !replaced_compat_dex && !has_merged_compat && compat_dex_count == 1 {
+                        bytes = COMPAT_DEX.to_vec();
+                        replaced_compat_dex = true;
+                        println!("fix {name}: legacy compatibility helper updated");
                     }
-                }
-                // Such methods get no env/class arguments; the bridge can't tell them
-                // apart at run time (the annotation isn't visible through reflection).
-                if bytes
-                    .windows(CRITICAL_NATIVE.len())
-                    .any(|window| window == CRITICAL_NATIVE)
-                {
-                    println!("warn {name} uses @CriticalNative, a call style the bridge doesn't support yet; those calls may get wrong values");
+                } else {
+                    for fix in dex::patch(&mut bytes, carries_game_data, patch_phone_ids) {
+                        println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
+                    }
+                    if rename_client {
+                        if let Some(fix) = dex::offline_http_client(&mut bytes) {
+                            println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
+                            offline_client = true;
+                        }
+                    }
+                    if shim_flags.any() {
+                        match dex::patch_runtime_shims(&mut bytes, &superclasses, shim_flags) {
+                            Some(fixes) if !fixes.is_empty() => {
+                                applied_shims = true;
+                                for fix in fixes {
+                                    println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
+                                }
+                            }
+                            Some(_) => {}
+                            None => {
+                                println!("warn {name}: skipped Android 8/12/14 runtime shims (unsupported dex layout)");
+                            }
+                        }
+                    }
+                    // Such methods get no env/class arguments; the bridge can't tell them
+                    // apart at run time (the annotation isn't visible through reflection).
+                    if bytes
+                        .windows(CRITICAL_NATIVE.len())
+                        .any(|window| window == CRITICAL_NATIVE)
+                    {
+                        println!("warn {name} uses @CriticalNative, a call style the bridge doesn't support yet; those calls may get wrong values");
+                    }
                 }
                 entry_options = deflated;
             }
@@ -228,7 +273,8 @@ pub fn rewrite<R: Read + Seek>(
                 }
                 apply_manifest_compat(&mut bytes, raised_target, needs_apache_http);
                 let lower_sdk = raised_target.and_then(|(old, new)| (old < 24 && new >= 24).then_some(old));
-                adds_compat = maybe_add_compat_provider(&mut bytes, lower_sdk, seed_obb, has_code, dex_contiguous);
+                adds_compat =
+                    maybe_add_compat_provider(&mut bytes, lower_sdk, seed_obb, needs_shims, has_code, dex_contiguous);
                 if let Some(icons) = &round_icons {
                     if icon::switch_icons(&mut bytes, &icons.switched) > 0 {
                         println!("fix {name}: full-size home-screen icon (the game's own picture filling the phone's icon shape)");
@@ -283,7 +329,7 @@ pub fn rewrite<R: Read + Seek>(
         writer.write_all(offline::OFFLINE_DEX)?;
         println!("fix {file}: offline answer classes added");
     }
-    if adds_compat {
+    if (adds_compat || applied_shims) && !replaced_compat_dex && !has_merged_compat && compat_dex_count == 0 {
         let file = dex_name(next_dex);
         next_dex += 1;
         writer.start_file(file.as_str(), deflated)?;
@@ -362,17 +408,18 @@ pub fn apply_manifest_compat(bytes: &mut Vec<u8>, raised_target: Option<(u32, u3
     changed_any
 }
 
-/// Adds `LegacyCompat` to `AndroidManifest.xml` when the game needs either targetSdk
-/// compatibility (raised from < 24 to >= 24) or `ExpansionPrefs` OBB discovery (`seed_obb`).
+/// Adds `LegacyCompat` to `AndroidManifest.xml` when the game needs targetSdk compatibility
+/// (raised from < 24 to >= 24), `ExpansionPrefs` OBB discovery (`seed_obb`), or Android 8/12/14 runtime shims.
 /// Returns true if the provider was newly added (so the caller should also add `COMPAT_DEX`).
 pub fn maybe_add_compat_provider(
     bytes: &mut Vec<u8>,
     lower_sdk: Option<u32>,
     seed_obb: bool,
+    needs_shims: bool,
     has_code: bool,
     dex_contiguous: bool,
 ) -> bool {
-    if lower_sdk.is_none() && !seed_obb {
+    if lower_sdk.is_none() && !seed_obb && !needs_shims {
         return false;
     }
     if !has_code || manifest::split_name(bytes).is_some() {
@@ -400,13 +447,20 @@ pub fn maybe_add_compat_provider(
     match manifest::add_provider(bytes, COMPAT_CLASS, &authority) {
         Ok(changed) if changed != *bytes => {
             *bytes = changed;
-            let detail = match (lower_sdk, seed_obb) {
-                (Some(old), true) => format!("target {old} + OBB prefs"),
-                (Some(old), false) => format!("target {old}"),
-                (None, true) => "OBB prefs".into(),
-                (None, false) => unreachable!(),
-            };
-            println!("fix AndroidManifest.xml: legacy compatibility helper ({COMPAT_CLASS}) added ({detail})");
+            let mut details = Vec::new();
+            if let Some(old) = lower_sdk {
+                details.push(format!("target {old}"));
+            }
+            if seed_obb {
+                details.push("OBB prefs".into());
+            }
+            if needs_shims {
+                details.push("runtime shims".into());
+            }
+            println!(
+                "fix AndroidManifest.xml: legacy compatibility helper ({COMPAT_CLASS}) added ({})",
+                details.join(" + ")
+            );
             true
         }
         Ok(_) => false,
@@ -442,7 +496,10 @@ fn dex_numbers<'a>(names: impl Iterator<Item = &'a str>) -> Vec<u32> {
             if number.is_empty() {
                 Some(1)
             } else {
-                number.parse::<u32>().ok().filter(|&parsed| parsed >= 2)
+                number
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&parsed| parsed >= 2 && parsed.to_string() == number)
             }
         })
         .collect()

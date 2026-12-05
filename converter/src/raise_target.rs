@@ -33,10 +33,16 @@ pub fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(),
     let dex_list = if has_dex { dex_files(&mut archive)? } else { Vec::new() };
     let seed_obb = dex::uses_expansion_prefs(&dex_list);
     let needs_apache_http = dex::uses_apache_http(&dex_list);
-    drop(dex_list);
+    let superclasses = dex::collect_superclasses(&dex_list);
+    let has_merged_compat = dex_list
+        .iter()
+        .any(|bytes| dex::defines_compat_class(bytes) && !dex::is_compat_dex(bytes));
+    let compat_dex_count = dex_list.iter().filter(|bytes| dex::is_compat_dex(bytes)).count();
     let mut manifest_bytes: Option<Vec<u8>> = None;
     let mut patch_phone_ids = false;
+    let mut shim_flags = dex::RuntimeShimFlags::default();
     let mut adds_compat = false;
+    let mut upgrade_compat = false;
     if let Ok(mut entry) = archive.by_name("AndroidManifest.xml") {
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes)?;
@@ -45,9 +51,22 @@ pub fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(),
             Ok(Some((old, new))) => {
                 println!("raised {old} {new}");
                 patch_phone_ids = old < 23 && new >= 23;
+                upgrade_compat = !has_merged_compat && compat_dex_count == 1;
+                let can_pack_compat = has_dex
+                    && dex_contiguous
+                    && !has_merged_compat
+                    && compat_dex_count <= 1
+                    && manifest::split_name(&bytes).is_none()
+                    && !manifest::has_code_false(&bytes)
+                    && manifest::package_name(&bytes).is_some();
+                if can_pack_compat {
+                    shim_flags = dex::RuntimeShimFlags::from_sdk_transition(old, new);
+                }
+                let needs_shims = dex::needs_runtime_shims(&dex_list, &superclasses, shim_flags);
                 apply_manifest_compat(&mut bytes, Some((old, new)), needs_apache_http);
                 let lower_sdk = (old < 24 && new >= 24).then_some(old);
-                adds_compat = maybe_add_compat_provider(&mut bytes, lower_sdk, seed_obb, has_dex, dex_contiguous);
+                adds_compat =
+                    maybe_add_compat_provider(&mut bytes, lower_sdk, seed_obb, needs_shims, has_dex, dex_contiguous);
             }
             Ok(None) => {
                 if !apply_manifest_compat(&mut bytes, None, needs_apache_http) {
@@ -58,6 +77,9 @@ pub fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(),
         }
         manifest_bytes = Some(bytes);
     }
+    drop(dex_list);
+    let mut replaced_compat_dex = false;
+    let mut applied_shims = false;
     let mut writer = ZipWriter::new(File::create(output)?);
     let stored = |alignment: u16| {
         SimpleFileOptions::default()
@@ -86,13 +108,37 @@ pub fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(),
                 if was_stored { stored(ENTRY_ALIGNMENT) } else { deflated },
             )?;
             writer.write_all(bytes)?;
-        } else if is_dex && patch_phone_ids {
+        } else if is_dex && (patch_phone_ids || shim_flags.any() || upgrade_compat) {
             let was_stored = entry.compression() == CompressionMethod::Stored;
             drop(entry);
             let mut bytes = Vec::new();
             archive.by_index(index)?.read_to_end(&mut bytes)?;
-            for fix in dex::patch_restricted_phone_ids(&mut bytes) {
-                println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
+            if dex::is_compat_dex(&bytes) {
+                if upgrade_compat && !replaced_compat_dex {
+                    bytes = COMPAT_DEX.to_vec();
+                    replaced_compat_dex = true;
+                    println!("fix {name}: legacy compatibility helper updated");
+                }
+            } else {
+                if patch_phone_ids {
+                    for fix in dex::patch_restricted_phone_ids(&mut bytes) {
+                        println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
+                    }
+                }
+                if shim_flags.any() {
+                    match dex::patch_runtime_shims(&mut bytes, &superclasses, shim_flags) {
+                        Some(fixes) if !fixes.is_empty() => {
+                            applied_shims = true;
+                            for fix in fixes {
+                                println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
+                            }
+                        }
+                        Some(_) => {}
+                        None => {
+                            println!("warn {name}: skipped Android 8/12/14 runtime shims (unsupported dex layout)");
+                        }
+                    }
+                }
             }
             writer.start_file(
                 name.as_str(),
@@ -112,7 +158,7 @@ pub fn raise_target_apk(input: &Path, output: &Path, minimum: u32) -> Result<(),
             writer.raw_copy_file(entry)?;
         }
     }
-    if adds_compat {
+    if (adds_compat || applied_shims) && !replaced_compat_dex && !has_merged_compat && compat_dex_count == 0 {
         let file = dex_name(next_dex);
         next_dex += 1;
         writer.start_file(file.as_str(), deflated)?;

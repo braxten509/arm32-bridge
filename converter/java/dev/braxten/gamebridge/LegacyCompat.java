@@ -1,28 +1,37 @@
 /*
- * LegacyCompat: the startup helper Game Bridge adds to old games it converted.
+ * LegacyCompat: the startup and runtime compatibility helper Game Bridge adds to converted games.
  *
  * The converter (converter/src/rewrite.rs and raise_target.rs) adds this class to the game's manifest as a
  * content provider and packs it as the next classesN.dex (assets/compat.dex, built by tools/build-compat-dex.sh).
  * Android runs content providers before Application.onCreate and the first Activity, so the game starts with the
- * fixes already in place. It uses only Android's own framework classes.
+ * fixes already in place. It uses only Android's own public framework classes.
  *
- * Main parts, in order: the provider's start-up (attachInfo), the targetSdkVersion lowering and its re-apply
- * hooks, the Gameloft OBB name seeding, and the empty ContentProvider methods.
+ * Main parts, in order: the provider start-up (attachInfo and onCreate), targetSdkVersion lowering and re-apply
+ * hooks, Gameloft OBB name seeding, Android 8/12/14 runtime shims (Notification channels, PendingIntent flags,
+ * BroadcastReceiver export flags), and the empty ContentProvider methods.
  */
 package dev.braxten.gamebridge;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ComponentCallbacks;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -31,27 +40,35 @@ import android.os.StrictMode;
 import java.io.File;
 
 /**
- * Startup compatibility helper injected by Game Bridge into old games.
+ * Startup and runtime compatibility helper injected by Game Bridge into converted games.
  *
  * Android runs content providers before Application.onCreate and the first Activity.
  *
  * Authority format: `<package>.gamebridge.compat.<sdk>[.obb]`
- * - `<sdk>` > 0: restores the game's original in-process ApplicationInfo.targetSdkVersion so
- *   legacy framework checks in ContextImpl (implicit service intents before API 21,
- *   MODE_WORLD_READABLE and file:// URIs before API 24) keep behaving as expected after raising
- *   the manifest targetSdkVersion for modern Android. Also re-applies on Activity lifecycle and
- *   configuration updates, and relaxes main-thread StrictMode when `<sdk>` < 11.
- * - `.obb` suffix: for games that read OBB filenames from Gameloft's `ExpansionPrefs`
- *   (`mainFileName`/`patchFileName`), seeds missing or stale entries from the app's own OBB
- *   folder so fresh installs and restores work without Google Play Licensing.
+ * - `<sdk>` > 0: restores the game's original in-process ApplicationInfo.targetSdkVersion and
+ *   relaxes legacy StrictMode policies when needed.
+ * - `.obb` suffix: seeds Gameloft `ExpansionPrefs` from local OBB files on fresh installs.
+ * - Static runtime shims keep legacy PendingIntent, BroadcastReceiver, and Notification calls
+ *   working when the manifest targetSdkVersion is raised to Android 8, 12, or 14+.
  */
 public final class LegacyCompat extends ContentProvider {
     private static final String AUTHORITY_MARKER = ".gamebridge.compat.";
+    private static final String DEFAULT_CHANNEL_ID = "gamebridge_default";
+    private static final String DEFAULT_CHANNEL_NAME = "Game Notifications";
+    private static final int PENDING_INTENT_FLAG_IMMUTABLE = 0x04000000;
+    private static final int PENDING_INTENT_FLAG_MUTABLE = 0x02000000;
+    private static final int CONTEXT_RECEIVER_EXPORTED = 0x00000002;
+    private static final int CONTEXT_RECEIVER_NOT_EXPORTED = 0x00000004;
     private static boolean registered;
+    private static volatile Context applicationContext;
     private boolean seedExpansionObb;
 
     @Override
     public void attachInfo(Context context, ProviderInfo info) {
+        if (context != null) {
+            Context resolved = context.getApplicationContext();
+            applicationContext = resolved != null ? resolved : context;
+        }
         if (context != null && info != null && info.authority != null) {
             int marker = info.authority.lastIndexOf(AUTHORITY_MARKER);
             if (marker >= 0) {
@@ -102,16 +119,244 @@ public final class LegacyCompat extends ContentProvider {
         }
     }
 
+    private static int patchPendingIntentFlags(int flags) {
+        if (Build.VERSION.SDK_INT >= 31
+                && (flags & (PENDING_INTENT_FLAG_IMMUTABLE | PENDING_INTENT_FLAG_MUTABLE)) == 0) {
+            return flags | PENDING_INTENT_FLAG_IMMUTABLE;
+        }
+        return flags;
+    }
+
+    /** Wraps PendingIntent.getActivity(Context, int, Intent, int) with Android 12+ mutability flags. */
+    public static PendingIntent getActivity(Context context, int requestCode, Intent intent, int flags) {
+        return PendingIntent.getActivity(context, requestCode, intent, patchPendingIntentFlags(flags));
+    }
+
+    /** Wraps PendingIntent.getActivity(Context, int, Intent, int, Bundle) with Android 12+ mutability flags. */
+    public static PendingIntent getActivity(
+            Context context, int requestCode, Intent intent, int flags, Bundle options) {
+        return PendingIntent.getActivity(context, requestCode, intent, patchPendingIntentFlags(flags), options);
+    }
+
+    /** Wraps PendingIntent.getActivities(Context, int, Intent[], int) with Android 12+ mutability flags. */
+    public static PendingIntent getActivities(Context context, int requestCode, Intent[] intents, int flags) {
+        return PendingIntent.getActivities(context, requestCode, intents, patchPendingIntentFlags(flags));
+    }
+
+    /** Wraps PendingIntent.getActivities(Context, int, Intent[], int, Bundle) with Android 12+ mutability flags. */
+    public static PendingIntent getActivities(
+            Context context, int requestCode, Intent[] intents, int flags, Bundle options) {
+        return PendingIntent.getActivities(context, requestCode, intents, patchPendingIntentFlags(flags), options);
+    }
+
+    /** Wraps PendingIntent.getBroadcast(Context, int, Intent, int) with Android 12+ mutability flags. */
+    public static PendingIntent getBroadcast(Context context, int requestCode, Intent intent, int flags) {
+        return PendingIntent.getBroadcast(context, requestCode, intent, patchPendingIntentFlags(flags));
+    }
+
+    /** Wraps PendingIntent.getService(Context, int, Intent, int) with Android 12+ mutability flags. */
+    public static PendingIntent getService(Context context, int requestCode, Intent intent, int flags) {
+        return PendingIntent.getService(context, requestCode, intent, patchPendingIntentFlags(flags));
+    }
+
+    /** Wraps PendingIntent.getForegroundService(Context, int, Intent, int) with Android 12+ mutability flags. */
+    public static PendingIntent getForegroundService(Context context, int requestCode, Intent intent, int flags) {
+        int patched = patchPendingIntentFlags(flags);
+        if (Build.VERSION.SDK_INT >= 26) {
+            return PendingIntent.getForegroundService(context, requestCode, intent, patched);
+        }
+        return PendingIntent.getService(context, requestCode, intent, patched);
+    }
+
+    private static int patchReceiverFlags(int flags) {
+        if ((flags & (CONTEXT_RECEIVER_EXPORTED | CONTEXT_RECEIVER_NOT_EXPORTED)) == 0) {
+            return flags | CONTEXT_RECEIVER_EXPORTED;
+        }
+        return flags;
+    }
+
+    /** Wraps 2-arg Context.registerReceiver with RECEIVER_EXPORTED on Android 13/14+. */
+    public static Intent registerReceiver(Context context, BroadcastReceiver receiver, IntentFilter filter) {
+        if (context == null) {
+            return null;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && receiver != null && filter != null) {
+            return context.registerReceiver(receiver, filter, CONTEXT_RECEIVER_EXPORTED);
+        }
+        return context.registerReceiver(receiver, filter);
+    }
+
+    /** Wraps 3-arg Context.registerReceiver to ensure an export flag is set on Android 13/14+. */
+    public static Intent registerReceiver(
+            Context context, BroadcastReceiver receiver, IntentFilter filter, int flags) {
+        if (context == null) {
+            return null;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && receiver != null && filter != null) {
+            return context.registerReceiver(receiver, filter, patchReceiverFlags(flags));
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            return context.registerReceiver(receiver, filter, flags);
+        }
+        return context.registerReceiver(receiver, filter);
+    }
+
+    /** Wraps 4-arg Context.registerReceiver with RECEIVER_EXPORTED on Android 13/14+. */
+    public static Intent registerReceiver(
+            Context context,
+            BroadcastReceiver receiver,
+            IntentFilter filter,
+            String broadcastPermission,
+            Handler scheduler) {
+        if (context == null) {
+            return null;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && receiver != null && filter != null) {
+            return context.registerReceiver(
+                    receiver, filter, broadcastPermission, scheduler, CONTEXT_RECEIVER_EXPORTED);
+        }
+        return context.registerReceiver(receiver, filter, broadcastPermission, scheduler);
+    }
+
+    /** Wraps 5-arg Context.registerReceiver to ensure an export flag is set on Android 13/14+. */
+    public static Intent registerReceiver(
+            Context context,
+            BroadcastReceiver receiver,
+            IntentFilter filter,
+            String broadcastPermission,
+            Handler scheduler,
+            int flags) {
+        if (context == null) {
+            return null;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && receiver != null && filter != null) {
+            return context.registerReceiver(
+                    receiver, filter, broadcastPermission, scheduler, patchReceiverFlags(flags));
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            return context.registerReceiver(receiver, filter, broadcastPermission, scheduler, flags);
+        }
+        return context.registerReceiver(receiver, filter, broadcastPermission, scheduler);
+    }
+
+    /** Ensures Android 8+ Notification.Builder.build() results carry a registered channel ID. */
+    public static Notification buildNotification(Notification.Builder builder) {
+        if (builder == null) {
+            return null;
+        }
+        Notification notification = builder.build();
+        return attachChannelToBuiltNotification(builder, notification);
+    }
+
+    /** Ensures Android 8+ Notification.Builder.getNotification() results carry a registered channel ID. */
+    @SuppressWarnings("deprecation")
+    public static Notification getNotification(Notification.Builder builder) {
+        if (builder == null) {
+            return null;
+        }
+        Notification notification = builder.getNotification();
+        return attachChannelToBuiltNotification(builder, notification);
+    }
+
+    private static Notification attachChannelToBuiltNotification(
+            Notification.Builder builder, Notification notification) {
+        if (Build.VERSION.SDK_INT >= 26 && notification != null) {
+            String channelId = notification.getChannelId();
+            if (channelId == null || channelId.isEmpty()) {
+                ensureDefaultChannel(applicationContext);
+                if (builder.getClass() == Notification.Builder.class) {
+                    builder.setChannelId(DEFAULT_CHANNEL_ID);
+                    return builder.build();
+                }
+                Context context = applicationContext;
+                if (context != null) {
+                    try {
+                        Notification.Builder recovered = Notification.Builder.recoverBuilder(context, notification);
+                        recovered.setChannelId(DEFAULT_CHANNEL_ID);
+                        return recovered.build();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        return notification;
+    }
+
+    /** Wraps NotificationManager.notify(int, Notification) and ensures the default channel exists. */
+    public static void notify(NotificationManager manager, int identifier, Notification notification) {
+        if (manager == null) {
+            return;
+        }
+        manager.notify(identifier, ensureNotificationChannel(manager, notification));
+    }
+
+    /** Wraps NotificationManager.notify(String, int, Notification) and ensures the default channel exists. */
+    public static void notify(NotificationManager manager, String tag, int identifier, Notification notification) {
+        if (manager == null) {
+            return;
+        }
+        manager.notify(tag, identifier, ensureNotificationChannel(manager, notification));
+    }
+
+    private static Notification ensureNotificationChannel(NotificationManager manager, Notification notification) {
+        if (Build.VERSION.SDK_INT < 26 || notification == null) {
+            return notification;
+        }
+        String channelId = notification.getChannelId();
+        if (channelId == null || channelId.isEmpty()) {
+            ensureDefaultChannel(manager);
+            Context context = applicationContext;
+            if (context != null) {
+                try {
+                    Notification.Builder recovered = Notification.Builder.recoverBuilder(context, notification);
+                    recovered.setChannelId(DEFAULT_CHANNEL_ID);
+                    return recovered.build();
+                } catch (Throwable ignored) {
+                }
+            }
+        } else if (DEFAULT_CHANNEL_ID.equals(channelId)) {
+            ensureDefaultChannel(manager);
+        }
+        return notification;
+    }
+
+    private static void ensureDefaultChannel(Context context) {
+        if (Build.VERSION.SDK_INT < 26 || context == null) {
+            return;
+        }
+        try {
+            Object service = context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (service instanceof NotificationManager) {
+                ensureDefaultChannel((NotificationManager) service);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void ensureDefaultChannel(NotificationManager manager) {
+        if (Build.VERSION.SDK_INT < 26 || manager == null) {
+            return;
+        }
+        try {
+            if (manager.getNotificationChannel(DEFAULT_CHANNEL_ID) == null) {
+                NotificationChannel channel = new NotificationChannel(
+                        DEFAULT_CHANNEL_ID, DEFAULT_CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT);
+                manager.createNotificationChannel(channel);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void seedExpansionPrefs(Context context) {
         if (context == null) {
             return;
         }
         try {
-            File obbDir = context.getObbDir();
-            if (obbDir == null || !obbDir.isDirectory()) {
+            File obbFolder = context.getObbDir();
+            if (obbFolder == null || !obbFolder.isDirectory()) {
                 return;
             }
-            File[] files = obbDir.listFiles();
+            File[] files = obbFolder.listFiles();
             if (files == null || files.length == 0) {
                 return;
             }
@@ -125,14 +370,14 @@ public final class LegacyCompat extends ContentProvider {
             SharedPreferences.Editor edit = null;
             if (mainFile != null) {
                 String current = prefs.getString("mainFileName", "");
-                if (needsObbUpdate(obbDir, current, mainFile, "main.", suffix)) {
+                if (needsObbUpdate(obbFolder, current, mainFile, "main.", suffix)) {
                     edit = prefs.edit();
                     edit.putString("mainFileName", mainFile);
                 }
             }
             if (patchFile != null) {
                 String current = prefs.getString("patchFileName", "");
-                if (needsObbUpdate(obbDir, current, patchFile, "patch.", suffix)) {
+                if (needsObbUpdate(obbFolder, current, patchFile, "patch.", suffix)) {
                     if (edit == null) {
                         edit = prefs.edit();
                     }
@@ -149,8 +394,9 @@ public final class LegacyCompat extends ContentProvider {
         }
     }
 
-    private static boolean needsObbUpdate(File obbDir, String current, String latest, String prefix, String suffix) {
-        if (current == null || current.isEmpty() || !new File(obbDir, current).isFile()) {
+    private static boolean needsObbUpdate(
+            File obbFolder, String current, String latest, String prefix, String suffix) {
+        if (current == null || current.isEmpty() || !new File(obbFolder, current).isFile()) {
             return true;
         }
         long currentVersion = obbVersion(current, prefix, suffix);
@@ -253,8 +499,13 @@ public final class LegacyCompat extends ContentProvider {
 
     @Override
     public boolean onCreate() {
+        Context context = getContext();
+        if (context != null && applicationContext == null) {
+            Context resolved = context.getApplicationContext();
+            applicationContext = resolved != null ? resolved : context;
+        }
         if (seedExpansionObb) {
-            seedExpansionPrefs(getContext());
+            seedExpansionPrefs(context);
         }
         return true;
     }

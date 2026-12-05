@@ -4,14 +4,17 @@
 //! `download` line). It reads with `dex_reader.rs` and never changes the file.
 //!
 //! Main parts, in order: `download_screens()`, `starts_expansion_download()`, `fetches_own_data()`,
-//! `uses_expansion_prefs()`, and `uses_apache_http()`, then the bounds-checked string reader they share.
+//! `is_compat_dex()`, `uses_expansion_prefs()`, and `uses_apache_http()`, then the bounds-checked string reader they share.
 
 use std::collections::HashMap;
 
 use crate::dex_reader::{instructions, methods, Dex};
+use crate::little_endian::read_word;
 
 const DOWNLOADER_CLIENT: &str = "Lcom/google/android/vending/expansion/downloader/IDownloaderClient;";
 const INTENT_FOR_CLASS: &str = "Landroid/content/Intent;.<init>:(Landroid/content/Context;Ljava/lang/Class;)V";
+const COMPAT_CLASS: &[u8] = b"Ldev/braxten/gamebridge/LegacyCompat;";
+const COMPAT_INNER_PREFIX: &[u8] = b"Ldev/braxten/gamebridge/LegacyCompat$";
 
 /// Fix 4: expansion-file download screens -> the screen each opens when its download is done.
 pub fn download_screens(dex: &Dex) -> HashMap<u32, u32> {
@@ -97,6 +100,55 @@ pub fn fetches_own_data(data: &[u8]) -> bool {
     })
 }
 
+/// True when `data` defines `LegacyCompat` (either as a standalone helper dex or merged into another dex).
+pub fn defines_compat_class(data: &[u8]) -> bool {
+    compat_class_summary(data).is_some_and(|(has_compat, _)| has_compat)
+}
+
+/// True when `data` is Game Bridge's own standalone `compat.dex` helper.
+///
+/// Requires `LegacyCompat` to be defined AND every class in `data` to belong to `LegacyCompat` (the
+/// class itself or its `LegacyCompat$*` inner classes), so a repackaged dex containing unrelated game
+/// classes is never mistaken for the standalone helper.
+pub fn is_compat_dex(data: &[u8]) -> bool {
+    compat_class_summary(data).is_some_and(|(has_compat, only_compat)| has_compat && only_compat)
+}
+
+fn compat_class_summary(data: &[u8]) -> Option<(bool, bool)> {
+    if data.len() < 0x70 || !data.starts_with(b"dex\n") {
+        return None;
+    }
+    let (string_count, string_offset) = (read_word(data, 0x38)?, read_word(data, 0x3C)?);
+    let (type_count, type_offset) = (read_word(data, 0x40)?, read_word(data, 0x44)?);
+    let (class_count, class_offset) = (read_word(data, 0x60)? as usize, read_word(data, 0x64)? as usize);
+    if class_count == 0 {
+        return Some((false, false));
+    }
+    let mut has_compat = false;
+    let mut only_compat = true;
+    for index in 0..class_count {
+        let class_type = read_word(data, class_offset.checked_add(index.checked_mul(32)?)?)?;
+        if class_type >= type_count {
+            return None;
+        }
+        let descriptor_index = read_word(data, (type_offset as usize).checked_add(class_type as usize * 4)?)?;
+        if descriptor_index >= string_count {
+            return None;
+        }
+        let string_data_offset = read_word(
+            data,
+            (string_offset as usize).checked_add(descriptor_index as usize * 4)?,
+        )?;
+        let bytes = checked_string_bytes(data, string_data_offset as usize)?;
+        if bytes == COMPAT_CLASS {
+            has_compat = true;
+        } else if !bytes.starts_with(COMPAT_INNER_PREFIX) {
+            only_compat = false;
+        }
+    }
+    Some((has_compat, only_compat))
+}
+
 /// True when the game's dex files use Gameloft's `ExpansionPrefs` SharedPreferences for OBB filenames.
 ///
 /// The keys are `mainFileName` and `patchFileName`. Those games normally rely on Google Play Licensing to
@@ -107,41 +159,32 @@ pub fn fetches_own_data(data: &[u8]) -> bool {
 pub fn uses_expansion_prefs(dexes: &[Vec<u8>]) -> bool {
     let (mut has_prefs, mut has_main) = (false, false);
     for data in dexes {
-        if data.len() < 0x70 || !data.starts_with(b"dex\n") {
+        if data.len() < 0x70 || !data.starts_with(b"dex\n") || is_compat_dex(data) {
             continue;
         }
         let dex = Dex { data };
         let count = dex.word(0x38) as usize;
-        let off = dex.word(0x3C) as usize;
+        let offset = dex.word(0x3C) as usize;
         if count
             .checked_mul(4)
-            .and_then(|bytes| off.checked_add(bytes))
+            .and_then(|bytes| offset.checked_add(bytes))
             .is_none_or(|end| end > data.len())
         {
             continue;
         }
-        let (mut dex_prefs, mut dex_main, mut is_helper) = (false, false, false);
         for index in 0..count {
-            let entry = off + index * 4;
+            let entry = offset + index * 4;
             let Some(bytes) = checked_string_bytes(data, dex.word(entry) as usize) else {
                 continue;
             };
             match bytes {
-                b"Ldev/braxten/gamebridge/LegacyCompat;" => {
-                    is_helper = true;
-                    break;
-                }
-                b"ExpansionPrefs" => dex_prefs = true,
-                b"mainFileName" => dex_main = true,
+                b"ExpansionPrefs" => has_prefs = true,
+                b"mainFileName" => has_main = true,
                 _ => {}
             }
         }
-        if !is_helper {
-            has_prefs |= dex_prefs;
-            has_main |= dex_main;
-            if has_prefs && has_main {
-                return true;
-            }
+        if has_prefs && has_main {
+            return true;
         }
     }
     false
