@@ -15,7 +15,8 @@ use super::files_directories::{
     host_open_flags, host_pathconf_name, open_guest_path, path_limit, read_iovec_array, write_stat32, write_statfs32,
     KERNEL_STATFS_SIZE, LIBC_STATFS_SIZE,
 };
-use super::{blocking, checked, failed, guest_string_in_heap, host_text, last_errno, set_errno, sync_errno};
+use super::storage_fallback::{run_creat, run_path_create, run_path_read, run_realpath, run_rename_at};
+use super::{checked, failed, guest_string_in_heap, host_text, last_errno, set_errno};
 use crate::engine::memory::GuestMem;
 use crate::engine::runtime::{self, mem, without_gil, ArgSource, Handler, Ret, Uc};
 use crate::handler;
@@ -31,8 +32,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         // ---- open / creat / *at / metadata ----
         "creat" | "creat64" => handler!(|uc, args| {
             let (path, mode) = (args.u32(), args.u32());
-            let path = host_text(path);
-            blocking(uc, || unsafe { libc::creat(path, mode as libc::mode_t) } as i64)
+            run_creat(uc, path, mode as libc::mode_t)
         }),
         "openat" | "openat64" | "__openat" => handler!(|uc, args| {
             let (directory, path, flags, mode) = (args.i32(), args.u32(), args.u32(), args.u32());
@@ -48,11 +48,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 return failed(uc, libc::EFAULT);
             }
             let mut info: libc::stat = unsafe { std::mem::zeroed() };
-            let result = unsafe { libc::fstatat(directory_fd, host_text(path), &mut info, flags) };
-            if result == 0 {
+            let status = run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::fstatat(folder_fd, target, &mut info, flags)
+            } as i64);
+            if matches!(status, Ret::U32(0)) {
                 write_stat32(mem(), out, &info);
             }
-            checked(uc, result as i64)
+            status
         }),
         "fstatfs" | "fstatfs64" => {
             handler!(|uc, args| { filesystem_status(uc, Some(args.i32()), 0, LIBC_STATFS_SIZE, args.u32()) })
@@ -65,11 +67,16 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 return failed(uc, libc::EFAULT);
             }
             let mut info: libc::statvfs = unsafe { std::mem::zeroed() };
-            let result = unsafe { libc::statvfs(host_text(path), &mut info) };
-            if result == 0 {
+            let status = run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                path,
+                |_, target| unsafe { libc::statvfs(target, &mut info) } as i64,
+            );
+            if matches!(status, Ret::U32(0)) {
                 write_statvfs32(mem(), out, &info);
             }
-            checked(uc, result as i64)
+            status
         }),
         "fstatvfs" | "fstatvfs64" => handler!(|uc, args| {
             let (fd, out) = (args.i32(), args.u32());
@@ -85,18 +92,16 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "faccessat" => handler!(|uc, args| {
             let (directory_fd, path, mode, flags) = (args.i32(), args.u32(), args.i32(), args.i32());
-            checked(
-                uc,
-                unsafe { libc::faccessat(directory_fd, host_text(path), mode, flags) } as i64,
-            )
+            run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::faccessat(folder_fd, target, mode, flags)
+            } as i64)
         }),
         "fchdir" => handler!(|uc, args| checked(uc, unsafe { libc::fchdir(args.i32()) } as i64)),
         "fchmodat" => handler!(|uc, args| {
             let (directory_fd, path, mode, flags) = (args.i32(), args.u32(), args.u32(), args.i32());
-            checked(
-                uc,
-                unsafe { libc::fchmodat(directory_fd, host_text(path), mode as libc::mode_t, flags) } as i64,
-            )
+            run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::fchmodat(folder_fd, target, mode as libc::mode_t, flags)
+            } as i64)
         }),
         "chown" => handler!(|uc, args| {
             let (path, owner, group) = (args.u32(), args.u32(), args.u32());
@@ -146,10 +151,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (directory_fd, path, times, flags) = (args.i32(), args.u32(), args.u32(), args.i32());
             let host_times = read_timespec_pair(times);
             let pointer = host_times.as_ref().map_or(std::ptr::null(), |pair| pair.as_ptr());
-            checked(
-                uc,
-                unsafe { libc::utimensat(directory_fd, host_text(path), pointer, flags) } as i64,
-            )
+            run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::utimensat(folder_fd, target, pointer, flags)
+            } as i64)
         }),
         "link" => handler!(|uc, args| {
             let (existing, created) = (args.u32(), args.u32());
@@ -183,27 +187,20 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "unlinkat" => handler!(|uc, args| {
             let (directory_fd, path, flags) = (args.i32(), args.u32(), args.i32());
-            checked(uc, unsafe { libc::unlinkat(directory_fd, host_text(path), flags) }
-                as i64)
+            run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::unlinkat(folder_fd, target, flags)
+            } as i64)
         }),
         "renameat" => handler!(|uc, args| {
             let (old_directory_fd, old_path, new_directory_fd, new_path) =
                 (args.i32(), args.u32(), args.i32(), args.u32());
-            checked(uc, unsafe {
-                libc::renameat(
-                    old_directory_fd,
-                    host_text(old_path),
-                    new_directory_fd,
-                    host_text(new_path),
-                )
-            } as i64)
+            run_rename_at(uc, old_directory_fd, old_path, new_directory_fd, new_path)
         }),
         "mkdirat" => handler!(|uc, args| {
             let (directory_fd, path, mode) = (args.i32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::mkdirat(directory_fd, host_text(path), mode as libc::mode_t) } as i64,
-            )
+            run_path_create(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::mkdirat(folder_fd, target, mode as libc::mode_t)
+            } as i64)
         }),
         "mkfifo" => handler!(|uc, args| {
             let (path, mode) = (args.u32(), args.u32());
@@ -230,17 +227,15 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "readlinkat" => handler!(|uc, args| {
             let (directory_fd, path, buffer, size) = (args.i32(), args.u32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::readlinkat(directory_fd, host_text(path), host_text(buffer), size as usize) } as i64,
-            )
+            run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::readlinkat(folder_fd, target, host_text(buffer), size as usize)
+            } as i64)
         }),
         "realpath" => handler!(|uc, args| {
             let (path, resolved_out) = (args.u32(), args.u32());
             let mut host_buffer = [0u8; libc::PATH_MAX as usize];
-            let pointer = unsafe { libc::realpath(host_text(path), host_buffer.as_mut_ptr().cast()) };
+            let pointer = run_realpath(uc, path, host_buffer.as_mut_ptr().cast());
             if pointer.is_null() {
-                sync_errno(uc);
                 return Ret::U32(0);
             }
             let bytes = unsafe { std::ffi::CStr::from_ptr(pointer) }.to_bytes();
@@ -260,7 +255,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             let result = unsafe { libc::mkdtemp(host_text(template)) };
             if result.is_null() {
-                sync_errno(uc);
+                set_errno(uc, last_errno());
                 return Ret::U32(0);
             }
             Ret::U32(template)
@@ -270,11 +265,14 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (template, suffix_length) = (args.u32(), args.i32());
             checked(uc, unsafe { mkstemps(host_text(template), suffix_length) } as i64)
         }),
-        "truncate64" => handler!(|uc, args| {
-            let (path, length) = (args.u32(), args.i64());
-            checked(uc, unsafe { libc::truncate(host_text(path), length as libc::off_t) }
-                as i64)
-        }),
+        "truncate64" => {
+            handler!(|uc, args| {
+                let (path, length) = (args.u32(), args.i64());
+                run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                    libc::truncate(target, length as libc::off_t)
+                } as i64)
+            })
+        }
 
         // ---- allocation, fadvise, zero-copy I/O, dup3, pipe2 ----
         "fallocate" => handler!(|uc, args| {
@@ -402,14 +400,19 @@ pub(super) fn filesystem_status(uc: &Uc, fd: Option<i32>, path: u32, size: u32, 
         return failed(uc, libc::EFAULT);
     }
     let mut info: libc::statfs = unsafe { std::mem::zeroed() };
-    let result = match fd {
-        Some(fd) => unsafe { libc::fstatfs(fd, &mut info) },
-        None => unsafe { libc::statfs(host_text(path), &mut info) },
+    let status = match fd {
+        Some(fd) => checked(uc, unsafe { libc::fstatfs(fd, &mut info) } as i64),
+        None => run_path_read(
+            uc,
+            libc::AT_FDCWD,
+            path,
+            |_, target| unsafe { libc::statfs(target, &mut info) } as i64,
+        ),
     };
-    if result == 0 {
+    if matches!(status, Ret::U32(0)) {
         write_statfs32(mem(), out, &info);
     }
-    checked(uc, result as i64)
+    status
 }
 
 fn finish_errno_result(uc: &Uc, result: i64, error: i32) -> Ret {

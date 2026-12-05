@@ -13,6 +13,7 @@
 package dev.braxten.gamebridge;
 
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.Application;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -20,6 +21,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ComponentCallbacks;
+import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -36,6 +38,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StrictMode;
+import android.system.Os;
 
 import java.io.File;
 
@@ -68,6 +71,7 @@ public final class LegacyCompat extends ContentProvider {
         if (context != null) {
             Context resolved = context.getApplicationContext();
             applicationContext = resolved != null ? resolved : context;
+            exportExternalFilesDir(applicationContext);
         }
         if (context != null && info != null && info.authority != null) {
             int marker = info.authority.lastIndexOf(AUTHORITY_MARKER);
@@ -320,6 +324,102 @@ public final class LegacyCompat extends ContentProvider {
         return notification;
     }
 
+    private static void exportExternalFilesDir(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < 21) {
+            return;
+        }
+        try {
+            File external = context.getExternalFilesDir(null);
+            if (external != null) {
+                Os.setenv("GAMEBRIDGE_EXTERNAL_FILES_DIR", external.getAbsolutePath(), false);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Wraps Activity.setRequestedOrientation(int) to ignore Android 8+ translucent activity restrictions. */
+    public static void setRequestedOrientation(Activity activity, int orientation) {
+        if (activity == null) {
+            return;
+        }
+        try {
+            activity.setRequestedOrientation(orientation);
+        } catch (IllegalStateException ignored) {
+        }
+    }
+
+    /** Wraps Context.startService(Intent) to return null instead of crashing on Android 8+ background limits. */
+    public static ComponentName startService(Context context, Intent service) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            return context.startService(service);
+        } catch (IllegalStateException ignored) {
+            return null;
+        }
+    }
+
+    /** Wraps Build.getSerial() to return Build.UNKNOWN instead of throwing SecurityException on Android 9+. */
+    public static String getSerial() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                return Build.getSerial();
+            } catch (SecurityException ignored) {
+                return Build.UNKNOWN;
+            }
+        }
+        return Build.UNKNOWN;
+    }
+
+    /** Wraps AlarmManager.setExact to fall back to AlarmManager.set when SCHEDULE_EXACT_ALARM is denied. */
+    public static void setExact(AlarmManager manager, int type, long triggerAtMillis, PendingIntent operation) {
+        if (manager == null) {
+            return;
+        }
+        try {
+            manager.setExact(type, triggerAtMillis, operation);
+        } catch (SecurityException ignored) {
+            manager.set(type, triggerAtMillis, operation);
+        }
+    }
+
+    /** Wraps AlarmManager.setExact listener overload to fall back when SCHEDULE_EXACT_ALARM is denied. */
+    public static void setExact(
+            AlarmManager manager,
+            int type,
+            long triggerAtMillis,
+            String tag,
+            AlarmManager.OnAlarmListener listener,
+            Handler targetHandler) {
+        if (manager == null || Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        try {
+            manager.setExact(type, triggerAtMillis, tag, listener, targetHandler);
+        } catch (SecurityException ignored) {
+            manager.set(type, triggerAtMillis, tag, listener, targetHandler);
+        }
+    }
+
+    /** Wraps AlarmManager.setExactAndAllowWhileIdle to fall back when SCHEDULE_EXACT_ALARM is denied. */
+    public static void setExactAndAllowWhileIdle(
+            AlarmManager manager, int type, long triggerAtMillis, PendingIntent operation) {
+        if (manager == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            try {
+                manager.setExactAndAllowWhileIdle(type, triggerAtMillis, operation);
+                return;
+            } catch (SecurityException ignored) {
+                manager.setAndAllowWhileIdle(type, triggerAtMillis, operation);
+                return;
+            }
+        }
+        manager.set(type, triggerAtMillis, operation);
+    }
+
     private static void ensureDefaultChannel(Context context) {
         if (Build.VERSION.SDK_INT < 26 || context == null) {
             return;
@@ -503,6 +603,7 @@ public final class LegacyCompat extends ContentProvider {
         if (context != null && applicationContext == null) {
             Context resolved = context.getApplicationContext();
             applicationContext = resolved != null ? resolved : context;
+            exportExternalFilesDir(applicationContext);
         }
         if (seedExpansionObb) {
             seedExpansionPrefs(context);

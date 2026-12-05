@@ -39,6 +39,8 @@ mod random_search;
 mod stdio_extensions;
 mod stdio_extra;
 mod stdio_streams;
+mod storage_fallback;
+mod storage_paths;
 mod strings_extra;
 mod system_properties;
 mod system_tables;
@@ -54,6 +56,8 @@ pub(super) use getopt::GetoptState;
 pub(super) use gnu_helpers::register_malloc_hook_slot;
 pub(super) use posix_timers::record_timer_delivery;
 pub(super) use stdio_streams::write_to_file;
+#[cfg(target_os = "android")]
+pub(crate) use storage_paths::set_external_data_directory;
 pub(super) use time_calendar::sync_timezone_globals;
 
 use crate::engine::runtime::{self, mem, shared, Handler, Ret, Uc};

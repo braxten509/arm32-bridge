@@ -61,6 +61,7 @@ mod dex_queries;
 mod dex_reader;
 mod dex_runtime_shims;
 mod dex_sections;
+mod dex_shim_rules;
 mod dex_table_merge;
 mod dex_tables;
 mod fixes;

@@ -91,7 +91,7 @@ mod host {
 
     use jni_sys::{jobject, JNIEnv, JavaVM};
 
-    use super::super::{android, egl, jni_host};
+    use super::super::{android, egl, jni_host, libc_calls};
     use super::input;
     use crate::android::app;
     use crate::engine::log;
@@ -319,6 +319,10 @@ mod host {
         let guest_env = shared().state.jni.env;
         let guest_clazz = jni_host::to_guest_global(clazz);
         let asset_manager = android::asset_manager_handle(host.asset_manager);
+        if !host.external_data_path.is_null() {
+            let external = unsafe { CStr::from_ptr(host.external_data_path) }.to_string_lossy();
+            libc_calls::set_external_data_directory(&external);
+        }
         let (internal_path, external_path, obb_path) = (
             guest_string(host.internal_data_path),
             guest_string(host.external_data_path),

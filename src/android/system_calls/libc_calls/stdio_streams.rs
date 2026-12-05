@@ -9,6 +9,7 @@
 
 use super::super::{scanf, HostFile};
 use super::files_directories::emulated_cpu_file;
+use super::storage_fallback::{run_fopen, run_freopen};
 use super::{checked, host_text, set_errno, static_text, sync_errno};
 use crate::engine::runtime::{self, mem, shared, without_gil, ArgSource, Handler, Ret, Uc};
 use crate::handler;
@@ -30,8 +31,22 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "fopen" | "fopen64" => handler!(|uc, args| {
             let (path, mode) = (args.u32(), args.u32());
             let stream = match emulated_cpu_file(path) {
-                Some(fd) => unsafe { libc::fdopen(fd, host_text(mode)) },
-                None => unsafe { libc::fopen(host_text(path), host_text(mode)) },
+                Some(fd) => {
+                    let opened = unsafe { libc::fdopen(fd, host_text(mode)) };
+                    if opened.is_null() {
+                        sync_errno(uc);
+                        unsafe { libc::close(fd) };
+                        return Ret::U32(0);
+                    }
+                    opened
+                }
+                None => {
+                    let opened = run_fopen(uc, path, mode);
+                    if opened.is_null() {
+                        return Ret::U32(0);
+                    }
+                    opened
+                }
             };
             Ret::U32(register_file(uc, stream))
         }),
@@ -343,12 +358,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             super::stdio_extensions::clear_forced_error(file);
             super::stdio_extra::forget_stream_state(file);
             if let Some(HostFile::Stream(stream)) = host_file(file) {
-                let reopened = unsafe { libc::freopen(host_text(path), host_text(mode), stream as *mut libc::FILE) };
+                let reopened = run_freopen(uc, path, mode, stream as *mut libc::FILE);
                 super::memory_streams::after_close_stream(file);
                 if reopened.is_null() {
                     shared().state.files.remove(&file);
                     runtime::heap().free(file);
-                    sync_errno(uc);
                     return Ret::U32(0);
                 }
                 shared().state.files.insert(file, HostFile::Stream(reopened as usize));

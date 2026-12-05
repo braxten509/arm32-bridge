@@ -9,6 +9,7 @@
 //! Main parts, in order: `emulated_cpu_file`, `handler` dispatch (file descriptors, path ops,
 //! stat/poll, directories), and ARM32 structure conversion helpers.
 
+use super::storage_fallback::{run_open_at, run_opendir, run_path_create, run_path_read, run_rename_at};
 use super::{blocking, checked, clear_errno, failed, host_text, last_errno, set_errno, sync_errno};
 use crate::engine::memory::{layout, GuestMem};
 use crate::engine::runtime::{self, mem, shared, without_gil, ArgSource, Handler, Ret, Uc};
@@ -133,31 +134,76 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (fd, length) = (args.i32(), args.i64());
             checked(uc, unsafe { libc::ftruncate(fd, length as libc::off_t) } as i64)
         }),
-        "truncate" => handler!(|uc, args| {
-            let (path, length) = (args.u32(), args.i32());
-            checked(uc, unsafe { libc::truncate(host_text(path), length as libc::off_t) }
-                as i64)
-        }),
+        "truncate" => {
+            handler!(|uc, args| {
+                let (path, length) = (args.u32(), args.i32());
+                run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                    libc::truncate(target, length as libc::off_t)
+                } as i64)
+            })
+        }
         "fsync" => handler!(|uc, args| checked(uc, unsafe { libc::fsync(args.i32()) } as i64)),
-        "rmdir" => handler!(|uc, args| checked(uc, unsafe { libc::rmdir(host_text(args.u32())) } as i64)),
+        "rmdir" => handler!(|uc, args| {
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                args.u32(),
+                |_, target| unsafe { libc::rmdir(target) } as i64,
+            )
+        }),
         "access" => handler!(|uc, args| {
             let (path, mode) = (args.u32(), args.i32());
-            checked(uc, unsafe { libc::access(host_text(path), mode) } as i64)
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                path,
+                |_, target| unsafe { libc::access(target, mode) } as i64,
+            )
         }),
-        "mkdir" => handler!(|uc, args| {
-            let (path, mode) = (args.u32(), args.u32());
-            checked(uc, unsafe { libc::mkdir(host_text(path), mode as libc::mode_t) } as i64)
+        "mkdir" => {
+            handler!(|uc, args| {
+                let (path, mode) = (args.u32(), args.u32());
+                run_path_create(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                    libc::mkdir(target, mode as libc::mode_t)
+                } as i64)
+            })
+        }
+        "chdir" => handler!(|uc, args| {
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                args.u32(),
+                |_, target| unsafe { libc::chdir(target) } as i64,
+            )
         }),
-        "chdir" => handler!(|uc, args| checked(uc, unsafe { libc::chdir(host_text(args.u32())) } as i64)),
         "chmod" => handler!(|uc, args| {
             let (path, mode) = (args.u32(), args.u32());
-            checked(uc, unsafe { libc::chmod(host_text(path), mode as libc::mode_t) } as i64)
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                path,
+                |_, target| unsafe { libc::chmod(target, mode as libc::mode_t) } as i64,
+            )
         }),
-        "unlink" => handler!(|uc, args| checked(uc, unsafe { libc::unlink(host_text(args.u32())) } as i64)),
-        "remove" => handler!(|uc, args| checked(uc, unsafe { libc::remove(host_text(args.u32())) } as i64)),
+        "unlink" => handler!(|uc, args| {
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                args.u32(),
+                |_, target| unsafe { libc::unlink(target) } as i64,
+            )
+        }),
+        "remove" => handler!(|uc, args| {
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                args.u32(),
+                |_, target| unsafe { libc::remove(target) } as i64,
+            )
+        }),
         "rename" => handler!(|uc, args| {
             let (from, to) = (args.u32(), args.u32());
-            checked(uc, unsafe { libc::rename(host_text(from), host_text(to)) } as i64)
+            run_rename_at(uc, libc::AT_FDCWD, from, libc::AT_FDCWD, to)
         }),
         "umask" => handler!(|uc, args| Ret::U32(unsafe { libc::umask(args.u32() as libc::mode_t) } as u32)),
         "mkstemp" => handler!(|uc, args| checked(uc, unsafe { libc::mkstemp(host_text(args.u32())) } as i64)),
@@ -174,7 +220,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let pointer = host_times
                 .as_ref()
                 .map_or(std::ptr::null(), |value| value as *const libc::utimbuf);
-            checked(uc, unsafe { libc::utime(host_text(path), pointer) } as i64)
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                path,
+                |_, target| unsafe { libc::utime(target, pointer) } as i64,
+            )
         }),
         // utimes(path, times): two 32-bit timevals (access, then modification), or null for now.
         "utimes" => handler!(|uc, args| {
@@ -185,7 +236,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             };
             let host_times = (times != 0).then(|| [read(times), read(times + 8)]);
             let pointer = host_times.as_ref().map_or(std::ptr::null(), |values| values.as_ptr());
-            checked(uc, unsafe { libc::utimes(host_text(path), pointer) } as i64)
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                path,
+                |_, target| unsafe { libc::utimes(target, pointer) } as i64,
+            )
         }),
         "fchmod" => handler!(|uc, args| {
             let (fd, mode) = (args.i32(), args.u32());
@@ -220,30 +276,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             // FNM_NOMATCH is 1 on bionic.
             Ret::U32(if result == 0 { 0 } else { 1 })
         }),
-        "stat" | "stat64" => handler!(|uc, args| {
-            let (path, out) = (args.u32(), args.u32());
-            if out == 0 {
-                return failed(uc, libc::EFAULT);
-            }
-            let mut info: libc::stat = unsafe { std::mem::zeroed() };
-            let result = unsafe { libc::stat(host_text(path), &mut info) };
-            if result == 0 {
-                write_stat32(mem(), out, &info);
-            }
-            checked(uc, result as i64)
-        }),
-        "lstat" | "lstat64" => handler!(|uc, args| {
-            let (path, out) = (args.u32(), args.u32());
-            if out == 0 {
-                return failed(uc, libc::EFAULT);
-            }
-            let mut info: libc::stat = unsafe { std::mem::zeroed() };
-            let result = unsafe { libc::lstat(host_text(path), &mut info) };
-            if result == 0 {
-                write_stat32(mem(), out, &info);
-            }
-            checked(uc, result as i64)
-        }),
+        "stat" | "stat64" => handler!(|uc, args| stat_guest_path(uc, args.u32(), args.u32(), false)),
+        "lstat" | "lstat64" => handler!(|uc, args| stat_guest_path(uc, args.u32(), args.u32(), true)),
         "fstat" | "fstat64" => handler!(|uc, args| {
             let (fd, out) = (args.i32(), args.u32());
             if out == 0 {
@@ -275,10 +309,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "readlink" => handler!(|uc, args| {
             let (path, buffer, size) = (args.u32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::readlink(host_text(path), host_text(buffer), size as usize) } as i64,
-            )
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::readlink(target, host_text(buffer), size as usize)
+            } as i64)
         }),
         "isatty" => handler!(|uc, args| Ret::U32((unsafe { libc::isatty(args.i32()) } == 1) as u32)),
         "getcwd" => handler!(|uc, args| {
@@ -286,10 +319,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             getcwd_into(uc, buffer, size)
         }),
         "opendir" => handler!(|uc, args| {
-            let path = args.u32();
-            let directory = unsafe { libc::opendir(host_text(path)) };
+            let directory = run_opendir(uc, args.u32());
             if directory.is_null() {
-                sync_errno(uc);
                 return Ret::U32(0);
             }
             directory_handle(uc, directory)
@@ -440,11 +471,25 @@ pub(super) fn open_guest_path(uc: &mut Uc, directory: i32, path: u32, flags: u32
     if let Some(fd) = emulated_cpu_file(path) {
         return Ret::U32(fd as u32);
     }
-    let path = host_text(path);
-    blocking(
-        uc,
-        || unsafe { libc::openat(directory, path, flags, mode.unwrap_or(0)) } as i64,
-    )
+    run_open_at(uc, directory, path, flags, mode.unwrap_or(0))
+}
+
+fn stat_guest_path(uc: &Uc, path: u32, out: u32, no_follow: bool) -> Ret {
+    if out == 0 {
+        return failed(uc, libc::EFAULT);
+    }
+    let mut info: libc::stat = unsafe { std::mem::zeroed() };
+    let status = run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+        if no_follow {
+            libc::lstat(target, &mut info)
+        } else {
+            libc::stat(target, &mut info)
+        }
+    } as i64);
+    if matches!(status, Ret::U32(0)) {
+        write_stat32(mem(), out, &info);
+    }
+    status
 }
 
 /// A successful pathconf query may return -1 and leave the caller's errno alone.
