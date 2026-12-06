@@ -7,6 +7,8 @@
 //! Main parts, in order: Apple message-flag table, `register`, crate-internal socket functions
 //! (`socket`, `bind`, `listen`, `connect`, `accept`, names, send/receive), and private helpers.
 
+use gamebridge_offline::{global_mode, socket_http, OfflineMode};
+
 use super::addresses::{
     host_address, host_family, ip_part, log_once, loopback_number, on_this_device, set_errno, unreachable_error,
     write_apple_address, HostAddress, IPV6_ADDRESS_BYTES,
@@ -43,7 +45,11 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 pub(crate) extern "C" fn ios_socket(family: i32, kind: i32, protocol: i32) -> i32 {
-    unsafe { libc::socket(host_family(family), kind, protocol) }
+    let translated_family = host_family(family);
+    if let Some(descriptor) = socket_http::create_offline_socket(translated_family, kind) {
+        return descriptor;
+    }
+    unsafe { libc::socket(translated_family, kind, protocol) }
 }
 
 /// Binds a socket while enforcing the offline loopback-only boundary.
@@ -85,7 +91,22 @@ pub(crate) extern "C" fn ios_connect(descriptor: i32, address: *const u8, length
     let Some(host) = (unsafe { host_address(address, length) }) else {
         return -1;
     };
-    if !on_this_device(&host) {
+    if socket_http::is_offline_socket(descriptor) {
+        let Some((ipv4, port)) = extract_host_ipv4_port(&host) else {
+            set_errno(libc::EAFNOSUPPORT);
+            return -1;
+        };
+        if let Some(outcome) = socket_http::connect_offline_socket(descriptor, ipv4, port) {
+            return match outcome {
+                Ok(code) => code,
+                Err(error_code) => {
+                    set_errno(error_code);
+                    -1
+                }
+            };
+        }
+    }
+    if !on_this_device(&host) && global_mode() != OfflineMode::Record {
         unreachable_error("connect");
         return -1;
     }
@@ -119,6 +140,26 @@ pub(crate) extern "C" fn ios_getsockname(descriptor: i32, address: *mut u8, leng
 }
 
 pub(crate) extern "C" fn ios_getpeername(descriptor: i32, address: *mut u8, length: *mut u32) -> i32 {
+    if let Some((ipv4, port)) = socket_http::offline_peer_address(descriptor) {
+        let mut host = HostAddress::empty();
+        let mut sockaddr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        sockaddr.sin_family = libc::AF_INET as libc::sa_family_t;
+        sockaddr.sin_port = port.to_be();
+        sockaddr.sin_addr = libc::in_addr {
+            s_addr: u32::from_ne_bytes(ipv4),
+        };
+        let size = std::mem::size_of::<libc::sockaddr_in>();
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (&sockaddr as *const libc::sockaddr_in).cast::<u8>(),
+                host.pointer_mut().cast::<u8>(),
+                size,
+            );
+        }
+        host.length = size as u32;
+        unsafe { write_apple_address(&host, address, length) };
+        return 0;
+    }
     let mut host = HostAddress::empty();
     let result = unsafe { libc::getpeername(descriptor, host.pointer_mut(), &mut host.length) };
     if result == 0 {
@@ -143,7 +184,7 @@ pub(crate) extern "C" fn ios_sendto(
         None
     } else {
         match unsafe { host_address(address, address_length) } {
-            Some(host) if on_this_device(&host) => Some(host),
+            Some(host) if on_this_device(&host) || global_mode() == OfflineMode::Record => Some(host),
             Some(_) => {
                 unreachable_error("sendto");
                 return -1;
@@ -230,4 +271,23 @@ fn host_message_flags(apple: i32) -> i32 {
         .iter()
         .filter(|(apple_flag, _)| apple & apple_flag != 0)
         .fold(libc::MSG_NOSIGNAL, |flags, (_, host_flag)| flags | host_flag)
+}
+
+fn extract_host_ipv4_port(host: &HostAddress) -> Option<([u8; 4], u16)> {
+    let bytes = host.bytes();
+    if bytes.len() < 8 {
+        return None;
+    }
+    let family = u16::from_ne_bytes([bytes[0], bytes[1]]) as i32;
+    let port = u16::from_be_bytes([bytes[2], bytes[3]]);
+    if family == libc::AF_INET {
+        return Some(([bytes[4], bytes[5], bytes[6], bytes[7]], port));
+    }
+    if family == libc::AF_INET6 && bytes.len() >= 24 {
+        let address = &bytes[8..24];
+        if address[..10] == [0; 10] && address[10] == 0xFF && address[11] == 0xFF {
+            return Some(([address[12], address[13], address[14], address[15]], port));
+        }
+    }
+    None
 }

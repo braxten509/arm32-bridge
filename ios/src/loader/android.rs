@@ -53,6 +53,13 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
     let home = java_string(environment, home_path);
     let _ = std::fs::create_dir_all(&home);
     std::env::set_var("IOS_HOME", &home);
+    arm32_bridge::offline_servers::register_families();
+    let _ = gamebridge_offline::init_global(gamebridge_offline::EngineOptions {
+        files_folder: std::path::PathBuf::from(&home),
+        library_folder: None,
+        apk_path: None,
+        build_id: String::new(),
+    });
     if std::env::var_os("IOS_LOG_FILE").is_none() {
         // Each start writes a new log; the one before is kept beside it.
         let _ = std::fs::rename(format!("{home}/ios-run.log"), format!("{home}/ios-run.prev.log"));
@@ -383,7 +390,7 @@ fn show_keyboard(visible: bool) {
 }
 
 /// Returns this thread's JNI environment, attaching and registering auto-detach if needed.
-unsafe fn current_java_environment() -> Option<(*mut JNIEnv, jobject)> {
+pub(super) unsafe fn current_java_environment() -> Option<(*mut JNIEnv, jobject)> {
     let (virtual_machine, activity) = (*JAVA.lock().unwrap())?;
     let virtual_machine = virtual_machine as *mut JavaVM;
     let mut environment: *mut JNIEnv = std::ptr::null_mut();

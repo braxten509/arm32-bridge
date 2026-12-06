@@ -6,19 +6,23 @@
 //! Main parts, in order: shared retain-count tracking statics, delegate test methods, and tests
 //! for `NSURLConnection` delegate lifetime and `NSURLCache` configuration.
 
-use crate::apple::core_data::run_loop;
-use crate::apple::core_data::string;
+use crate::apple::core_data::{data, run_loop, string};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::run;
+use gamebridge_offline::{EngineOptions, OfflineMode};
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::{Mutex, Once};
 use std::time::Instant;
 
 const DEFAULT_CACHE_MEMORY_BYTES: usize = 512 * 1024;
 const CALLBACK_WAIT_SECONDS: f64 = 5.0;
 
+static WEB_TEST_LOCK: Mutex<()> = Mutex::new(());
 static COUNTS: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
 static COUNTS_IN_CALLBACK: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
+static RECEIVED_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Verifies `NSURLConnection` retains its delegate until failure delivery or cancellation.
 ///
@@ -27,8 +31,10 @@ static COUNTS_IN_CALLBACK: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
 /// connection tells its delegate nothing more and releases it immediately.
 #[test]
 fn connection_holds_its_delegate_until_its_last_callback() {
+    let _guard = WEB_TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
+    let _ = gamebridge_offline::set_global_mode(OfflineMode::Off);
     let class = define_class("WebHeldDelegate", "NSObject", 8);
     methods(
         class,
@@ -153,4 +159,178 @@ extern "C" fn counted_release(this: Id, _selector: Sel) {
 
 extern "C" fn failed(this: Id, _selector: Sel, _connection: Id, _error: Id) {
     COUNTS_IN_CALLBACK.lock().unwrap().push((this, count_of(this)));
+}
+
+extern "C" fn delegate_got_response(_this: Id, _selector: Sel, _connection: Id, response: Id) {
+    let status = runtime::send(response, "statusCode", &[]);
+    RECEIVED_EVENTS.lock().unwrap().push(format!("response:{status}"));
+}
+
+extern "C" fn delegate_got_data(_this: Id, _selector: Sel, _connection: Id, chunk: Id) {
+    let text = String::from_utf8_lossy(&data::bytes(chunk)).into_owned();
+    RECEIVED_EVENTS.lock().unwrap().push(format!("data:{text}"));
+}
+
+extern "C" fn delegate_finished(_this: Id, _selector: Sel, _connection: Id) {
+    RECEIVED_EVENTS.lock().unwrap().push("finish".into());
+}
+
+extern "C" fn session_delegate_data(_this: Id, _selector: Sel, _session: Id, _task: Id, chunk: Id) {
+    let text = String::from_utf8_lossy(&data::bytes(chunk)).into_owned();
+    RECEIVED_EVENTS.lock().unwrap().push(format!("session_data:{text}"));
+}
+
+extern "C" fn session_delegate_download(_this: Id, _selector: Sel, _session: Id, _task: Id, file_url: Id) {
+    let path = string::get(runtime::send(file_url, "path", &[]));
+    let body = std::fs::read_to_string(&path).unwrap_or_default();
+    RECEIVED_EVENTS.lock().unwrap().push(format!("session_download:{body}"));
+}
+
+extern "C" fn session_delegate_complete(_this: Id, _selector: Sel, _session: Id, _task: Id, error: Id) {
+    RECEIVED_EVENTS
+        .lock()
+        .unwrap()
+        .push(format!("session_complete:{error}"));
+}
+
+#[test]
+fn url_connection_and_session_record_then_replay_offline_without_server() {
+    let _guard = WEB_TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+
+    let temporary_root = std::env::temp_dir().join(format!("gb-ios-web-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temporary_root);
+    std::fs::create_dir_all(&temporary_root).unwrap();
+    let _ = gamebridge_offline::init_global(EngineOptions {
+        files_folder: temporary_root.clone(),
+        library_folder: None,
+        apk_path: None,
+        build_id: String::new(),
+    });
+    gamebridge_offline::set_global_mode(OfflineMode::Record).unwrap();
+
+    // Start a tiny single-shot loopback HTTP server for two requests, then shut it down completely.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buffer = [0u8; 2048];
+            let count = stream.read(&mut buffer).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buffer[..count]);
+            let body = if head.contains("/asset.txt") {
+                "hello-download"
+            } else {
+                "hello-recorded"
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+
+    let url_one = runtime::send(
+        runtime::class_named("NSURL"),
+        "URLWithString:",
+        &[string::make(&format!("http://127.0.0.1:{port}/api/hello"))],
+    );
+    let url_two = runtime::send(
+        runtime::class_named("NSURL"),
+        "URLWithString:",
+        &[string::make(&format!("http://127.0.0.1:{port}/asset.txt"))],
+    );
+    let request_one = runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[url_one]);
+
+    // Record both endpoints while the local test server is running.
+    let mut response_object: Id = 0;
+    let mut error_object: Id = 0;
+    let recorded_data = runtime::send(
+        runtime::class_named("NSURLConnection"),
+        "sendSynchronousRequest:returningResponse:error:",
+        &[
+            request_one,
+            &mut response_object as *mut Id as usize,
+            &mut error_object as *mut Id as usize,
+        ],
+    );
+    assert_eq!(error_object, 0);
+    assert_eq!(runtime::send(response_object, "statusCode", &[]), 200);
+    assert_eq!(data::bytes(recorded_data), b"hello-recorded");
+
+    let recorded_asset = runtime::send(runtime::class_named("NSData"), "dataWithContentsOfURL:", &[url_two]);
+    assert_eq!(data::bytes(recorded_asset), b"hello-download");
+    server.join().unwrap();
+
+    // Switch to Offline Play after the test server has exited — zero network sockets allowed!
+    gamebridge_offline::set_global_mode(OfflineMode::Offline).unwrap();
+    RECEIVED_EVENTS.lock().unwrap().clear();
+
+    let delegate_class = define_class("WebOfflineDelegate", "NSObject", 8);
+    methods(
+        delegate_class,
+        &[
+            ("connection:didReceiveResponse:", delegate_got_response as usize),
+            ("connection:didReceiveData:", delegate_got_data as usize),
+            ("connectionDidFinishLoading:", delegate_finished as usize),
+            ("URLSession:dataTask:didReceiveData:", session_delegate_data as usize),
+            (
+                "URLSession:downloadTask:didFinishDownloadingToURL:",
+                session_delegate_download as usize,
+            ),
+            (
+                "URLSession:task:didCompleteWithError:",
+                session_delegate_complete as usize,
+            ),
+        ],
+    );
+    let delegate = runtime::send(runtime::send(delegate_class, "alloc", &[]), "init", &[]);
+    let _connection = runtime::send(
+        runtime::class_named("NSURLConnection"),
+        "connectionWithRequest:delegate:",
+        &[request_one, delegate],
+    );
+
+    let configuration = runtime::send(
+        runtime::class_named("NSURLSessionConfiguration"),
+        "defaultSessionConfiguration",
+        &[],
+    );
+    let session = runtime::send(
+        runtime::class_named("NSURLSession"),
+        "sessionWithConfiguration:delegate:delegateQueue:",
+        &[configuration, delegate, 0],
+    );
+    let data_task = runtime::send(session, "dataTaskWithURL:", &[url_one]);
+    runtime::send(data_task, "resume", &[]);
+    let download_task = runtime::send(session, "downloadTaskWithURL:", &[url_two]);
+    runtime::send(download_task, "resume", &[]);
+
+    let start = Instant::now();
+    while start.elapsed().as_secs_f64() < CALLBACK_WAIT_SECONDS {
+        run_loop::run_main_loop_briefly();
+        if RECEIVED_EVENTS.lock().unwrap().len() >= 7 {
+            break;
+        }
+    }
+    let events = RECEIVED_EVENTS.lock().unwrap().clone();
+    assert!(events.contains(&"response:200".to_string()), "got {events:?}");
+    assert!(events.contains(&"data:hello-recorded".to_string()), "got {events:?}");
+    assert!(events.contains(&"finish".to_string()), "got {events:?}");
+    assert!(
+        events.contains(&"session_data:hello-recorded".to_string()),
+        "got {events:?}"
+    );
+    assert!(
+        events.contains(&"session_download:hello-download".to_string()),
+        "got {events:?}"
+    );
+
+    let _ = gamebridge_offline::set_global_mode(OfflineMode::Off);
+    let _ = std::fs::remove_dir_all(&temporary_root);
 }

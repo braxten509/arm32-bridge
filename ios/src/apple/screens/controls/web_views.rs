@@ -59,6 +59,21 @@ pub(super) fn register() {
         ],
     );
     let _ = web_set_request_unused;
+    let wk_web = view_class("WKWebView", "UIView");
+    methods(
+        wk_web,
+        &[
+            ("initWithFrame:", web_view_init_with_frame as usize),
+            ("initWithFrame:configuration:", wk_init_with_configuration as usize),
+            ("navigationDelegate", web_delegate as usize),
+            ("setNavigationDelegate:", web_set_delegate as usize),
+            ("loadRequest:", wk_load_request as usize),
+            ("URL", wk_current_url as usize),
+            ("isLoading", stubs::return_false as usize),
+            ("stopLoading", stubs::return_nothing as usize),
+        ],
+    );
+    let _ = crate::apple::shared::object::define_class("WKWebViewConfiguration", "NSObject", 8);
 }
 
 define_property!(web_delegate, web_set_delegate, "delegate", assign, 0);
@@ -110,7 +125,71 @@ extern "C" fn web_load_request(this: Id, _: Sel, request: Id) {
     property_set(this, "request", request as u64);
     let url = runtime::send(request, "URL", &[]);
     let address = text_of(runtime::send(url, "absoluteString", &[]));
+    if gamebridge_offline::is_global_active() && (address.starts_with("http://") || address.starts_with("https://")) {
+        if let Some((_, response)) = crate::apple::media::web::fetch_request_object(request) {
+            let body = String::from_utf8_lossy(&response.materialized_body()).into_owned();
+            property_set(this, "lastHtml", string::make(&body) as u64);
+            later(move || {
+                let delegate = get_id(this, "delegate");
+                if let Some(answer) = tell(
+                    delegate,
+                    "webView:shouldStartLoadWithRequest:navigationType:",
+                    &[this, request, NAVIGATION_TYPE_OTHER],
+                ) {
+                    if answer & 0xFF == 0 {
+                        return;
+                    }
+                }
+                tell(delegate, "webViewDidStartLoad:", &[this]);
+                tell(delegate, "webViewDidFinishLoad:", &[this]);
+            });
+            return;
+        }
+    }
     web_fail(this, request, address);
+}
+
+extern "C" fn wk_init_with_configuration(this: Id, _: Sel, frame: Rect, _configuration: Id) -> Id {
+    super_init_frame(this, "UIView", frame);
+    mark_not_drawn(this);
+    this
+}
+
+extern "C" fn wk_load_request(this: Id, _: Sel, request: Id) -> Id {
+    property_set(this, "request", request as u64);
+    let url = runtime::send(request, "URL", &[]);
+    let address = text_of(runtime::send(url, "absoluteString", &[]));
+    let fetched = gamebridge_offline::is_global_active()
+        && (address.starts_with("http://") || address.starts_with("https://"))
+        && crate::apple::media::web::fetch_request_object(request).is_some();
+    later(move || {
+        let delegate = get_id(this, "delegate");
+        if fetched {
+            tell(delegate, "webView:didCommitNavigation:", &[this, 0]);
+            tell(delegate, "webView:didFinishNavigation:", &[this, 0]);
+        } else {
+            let error = extras::error(
+                "NSURLErrorDomain",
+                URL_ERROR_NOT_CONNECTED,
+                "The Internet connection appears to be offline.",
+            );
+            tell(
+                delegate,
+                "webView:didFailProvisionalNavigation:withError:",
+                &[this, 0, error],
+            );
+        }
+    });
+    0
+}
+
+extern "C" fn wk_current_url(this: Id, _: Sel) -> Id {
+    let request = get_id(this, "request");
+    if request == 0 {
+        0
+    } else {
+        runtime::send(request, "URL", &[])
+    }
 }
 
 extern "C" fn web_load_html(this: Id, _: Sel, _html: Id, _base: Id) {

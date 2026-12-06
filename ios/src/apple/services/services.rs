@@ -50,9 +50,16 @@ extern "C" fn reachability_create(_allocator: usize, _target: usize) -> usize {
     leak([0usize; REACHABILITY_WORDS])
 }
 
+const REACHABILITY_FLAG_REACHABLE: u32 = 0x2;
+
 extern "C" fn reachability_get_flags(_target: usize, flags: *mut u32) -> bool {
     if !flags.is_null() {
-        unsafe { *flags = 0 };
+        let value = if gamebridge_offline::is_global_active() {
+            REACHABILITY_FLAG_REACHABLE
+        } else {
+            0
+        };
+        unsafe { *flags = value };
     }
     true
 }

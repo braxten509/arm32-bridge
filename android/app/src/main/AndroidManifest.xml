@@ -13,9 +13,12 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Keeps periodic automatic backups scheduled across phone restarts, and lets Android
-         check Wi-Fi availability for them (no INTERNET permission needed). -->
+         check Wi-Fi availability for them. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Used only when the user turns on Record mode for an iPhone game so Game Bridge can
+         capture its web requests once; the user turns Network OFF afterwards for Offline Play. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- Sees which converted games are installed, to offer Open. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"

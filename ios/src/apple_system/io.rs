@@ -502,6 +502,11 @@ extern "C" fn ios_gethostname(name: *mut libc::c_char, length: usize) -> i32 {
     0
 }
 
+extern "C" fn ios_close(descriptor: i32) -> i32 {
+    gamebridge_offline::socket_http::close_offline_socket(descriptor);
+    unsafe { libc::close(descriptor) }
+}
+
 pub fn register(registry: &mut Registry) {
     let stdin = unsafe { libc::fdopen(0, c"r".as_ptr()) } as usize;
     let stdout = output::game_file(1) as usize;
@@ -533,7 +538,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("mmap", ios_mmap as usize);
     registry.function("munmap", ios_munmap as usize);
     registry.function("mprotect", libc::mprotect as usize);
-    registry.function("close", libc::close as usize);
+    registry.function("close", ios_close as usize);
     registry.function("lseek", libc::lseek as usize);
     registry.function("fflush", libc::fflush as usize);
     registry.function("fwrite", libc::fwrite as usize);

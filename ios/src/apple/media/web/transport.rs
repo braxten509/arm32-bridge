@@ -1,0 +1,265 @@
+//! Shared iPhone HTTP transport bridging Apple web APIs to `gamebridge_offline`.
+//!
+//! Used by `connection.rs`, `session.rs`, `cfnetwork.rs`, `NSData`, and `UIWebView`/`WKWebView`.
+//! Stays completely inert in `OfflineMode::Off` (preserving Game Bridge's offline-by-default iOS
+//! behavior) and answers in-process with zero sockets in `OfflineMode::Offline`.
+//!
+//! In `OfflineMode::Record`, performs live requests via Android `HttpURLConnection` on phones
+//! (or local TCP HTTP during Linux host tests) and saves each exchange to the game's vault.
+//!
+//! Main parts, in order: request/response Objective-C converters, `execute_http()`,
+//! `fetch_request_object()`, `fetch_url_bytes()`, and non-Android host TCP HTTP helper.
+
+use gamebridge_offline::http::{effective_port, split_url};
+use gamebridge_offline::{answer_global, global_mode, record_global_exchange, OfflineMode, Request, Response};
+
+use crate::apple::core_data::{collections, data, string};
+use crate::apple::services::extras;
+use crate::apple_objects::runtime::{self, Id};
+
+const NOT_CONNECTED_ERROR: isize = -1009;
+
+/// Creates the standard `NSURLErrorNotConnectedToInternet` (`-1009`) error object.
+pub(crate) fn offline_error() -> Id {
+    extras::error(
+        "NSURLErrorDomain",
+        NOT_CONNECTED_ERROR,
+        "The Internet connection appears to be offline.",
+    )
+}
+
+/// Extracts the absolute string from an `NSURL` object, if present.
+pub(crate) fn extract_url_string(url_object: Id) -> Option<String> {
+    if url_object == 0 {
+        return None;
+    }
+    let text_object = if runtime::responds(url_object, "absoluteString") {
+        runtime::send(url_object, "absoluteString", &[])
+    } else {
+        url_object
+    };
+    let text = string::get(text_object);
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// Converts an Objective-C `NSURLRequest` into `(url_object, gamebridge_offline::Request)`.
+pub(crate) fn extract_ns_url_request(request_object: Id) -> Option<(Id, Request)> {
+    if request_object == 0 {
+        return None;
+    }
+    let url_object = runtime::send(request_object, "URL", &[]);
+    let url_text = extract_url_string(url_object)?;
+    let (scheme, host, port, uri) = split_url(&url_text)?;
+    let method_object = runtime::send(request_object, "HTTPMethod", &[]);
+    let method = if method_object == 0 {
+        "GET".to_string()
+    } else {
+        let text = string::get(method_object);
+        if text.is_empty() {
+            "GET".to_string()
+        } else {
+            text.to_ascii_uppercase()
+        }
+    };
+    let mut headers = Vec::new();
+    let header_dict = runtime::send(request_object, "allHTTPHeaderFields", &[]);
+    if header_dict != 0 {
+        for (key, value) in collections::dictionary_pairs(header_dict) {
+            let name = string::get(key);
+            if !name.is_empty() {
+                headers.push((name, string::get(value)));
+            }
+        }
+    }
+    let body_object = runtime::send(request_object, "HTTPBody", &[]);
+    let body = if body_object == 0 {
+        Vec::new()
+    } else {
+        data::bytes(body_object)
+    };
+    Some((
+        url_object,
+        Request {
+            scheme: scheme.clone(),
+            host,
+            port: effective_port(&scheme, port),
+            method,
+            uri,
+            headers,
+            body,
+        },
+    ))
+}
+
+/// Builds an `NSHTTPURLResponse` and uncompressed body bytes matching iOS automatic gzip decoding.
+pub(crate) fn build_ns_http_response(url_object: Id, response: &Response) -> (Id, Vec<u8>) {
+    let body = response.materialized_body();
+    let mut pairs = Vec::new();
+    for (name, value) in &response.headers {
+        if name.eq_ignore_ascii_case("Content-Encoding")
+            || name.eq_ignore_ascii_case("Transfer-Encoding")
+            || name.eq_ignore_ascii_case("Content-Length")
+        {
+            continue;
+        }
+        pairs.push((string::make(name), string::make(value)));
+    }
+    pairs.push((string::make("Content-Length"), string::make(&body.len().to_string())));
+    let header_dict = collections::dictionary_from(&pairs);
+    let response_object = runtime::alloc_instance(runtime::class_named("NSHTTPURLResponse"));
+    let initialized = runtime::send(
+        response_object,
+        "initWithURL:statusCode:HTTPVersion:headerFields:",
+        &[
+            url_object,
+            response.status as usize,
+            string::make("HTTP/1.1"),
+            header_dict,
+        ],
+    );
+    (initialized, body)
+}
+
+/// Runs `request` through the shared offline engine (Record or Offline Play); returns `None` in Off mode.
+pub(crate) fn execute_http(request: &Request) -> Option<Response> {
+    match global_mode() {
+        OfflineMode::Off => None,
+        OfflineMode::Offline => answer_global(request),
+        OfflineMode::Record => {
+            let live = perform_live(request)?;
+            let _ = record_global_exchange(request, &live);
+            Some(live)
+        }
+    }
+}
+
+/// Fetches an `NSURLRequest` object through the shared offline engine.
+pub(crate) fn fetch_request_object(request_object: Id) -> Option<(Id, Response)> {
+    let (url_object, request) = extract_ns_url_request(request_object)?;
+    let response = execute_http(&request)?;
+    Some((url_object, response))
+}
+
+/// Fetches a GET URL string through the shared offline engine and returns its materialized body.
+pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
+    if global_mode() == OfflineMode::Off {
+        return None;
+    }
+    let (scheme, host, port, uri) = split_url(url_text)?;
+    let request = Request {
+        scheme: scheme.clone(),
+        host,
+        port: effective_port(&scheme, port),
+        method: "GET".to_string(),
+        uri,
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let response = execute_http(&request)?;
+    if response.status >= 400 {
+        return None;
+    }
+    Some(response.materialized_body())
+}
+
+#[cfg(target_os = "android")]
+fn perform_live(request: &Request) -> Option<Response> {
+    crate::loader::android_http::perform_live_http(request)
+}
+
+#[cfg(not(target_os = "android"))]
+fn perform_live(request: &Request) -> Option<Response> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    if !request.scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let mut stream = TcpStream::connect((request.host.as_str(), request.port as u16)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut wire = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        request.method, request.uri, request.host
+    );
+    for (name, value) in &request.headers {
+        if name.eq_ignore_ascii_case("Host")
+            || name.eq_ignore_ascii_case("Connection")
+            || name.eq_ignore_ascii_case("Content-Length")
+        {
+            continue;
+        }
+        wire.push_str(name);
+        wire.push_str(": ");
+        wire.push_str(value);
+        wire.push_str("\r\n");
+    }
+    if !request.body.is_empty() {
+        wire.push_str(&format!("Content-Length: {}\r\n", request.body.len()));
+    }
+    wire.push_str("\r\n");
+    stream.write_all(wire.as_bytes()).ok()?;
+    if !request.body.is_empty() {
+        stream.write_all(&request.body).ok()?;
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).ok()?;
+    parse_host_http_response(&raw)
+}
+
+#[cfg(not(target_os = "android"))]
+fn parse_host_http_response(raw: &[u8]) -> Option<Response> {
+    let header_end = raw.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next()?;
+    let status = status_line.split_whitespace().nth(1)?.parse::<u16>().ok()?;
+    let mut headers = Vec::new();
+    let mut is_chunked = false;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let trimmed_name = name.trim().to_string();
+            let trimmed_value = value.trim().to_string();
+            if trimmed_name.eq_ignore_ascii_case("Transfer-Encoding")
+                && trimmed_value.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+            headers.push((trimmed_name, trimmed_value));
+        }
+    }
+    let raw_body = &raw[header_end + 4..];
+    let body = if is_chunked {
+        decode_chunked(raw_body).unwrap_or_else(|| raw_body.to_vec())
+    } else {
+        raw_body.to_vec()
+    };
+    Some(Response::from_parts(status, headers, body))
+}
+
+#[cfg(not(target_os = "android"))]
+fn decode_chunked(slice: &[u8]) -> Option<Vec<u8>> {
+    let mut cursor = 0usize;
+    let mut output = Vec::new();
+    loop {
+        let line_end = slice.get(cursor..)?.windows(2).position(|window| window == b"\r\n")?;
+        let hex_text = std::str::from_utf8(&slice[cursor..cursor + line_end])
+            .ok()?
+            .split(';')
+            .next()?
+            .trim();
+        let size = usize::from_str_radix(hex_text, 16).ok()?;
+        cursor += line_end + 2;
+        if size == 0 {
+            return Some(output);
+        }
+        let end = cursor.checked_add(size)?;
+        output.extend_from_slice(slice.get(cursor..end)?);
+        cursor = end + 2;
+    }
+}

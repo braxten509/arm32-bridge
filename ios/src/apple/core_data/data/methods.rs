@@ -169,7 +169,17 @@ fn file_url_path(url: Id) -> Id {
 
 extern "C" fn data_with_contents_of_url(class: Class, selector: Sel, url: Id) -> Id {
     match file_url_path(url) {
-        0 => 0,
+        0 => {
+            if url != 0 && gamebridge_offline::is_global_active() {
+                let text = string::get(runtime::send(url, "absoluteString", &[]));
+                if let Some(fetched) = crate::apple::media::web::fetch_url_bytes(&text) {
+                    let object = new_object(class);
+                    store(object).set(&fetched);
+                    return counted::autorelease(object);
+                }
+            }
+            0
+        }
         path => data_with_contents_of_file(class, selector, path),
     }
 }
@@ -177,6 +187,13 @@ extern "C" fn data_with_contents_of_url(class: Class, selector: Sel, url: Id) ->
 extern "C" fn data_init_with_contents_of_url(this: Id, selector: Sel, url: Id) -> Id {
     match file_url_path(url) {
         0 => {
+            if url != 0 && gamebridge_offline::is_global_active() {
+                let text = string::get(runtime::send(url, "absoluteString", &[]));
+                if let Some(fetched) = crate::apple::media::web::fetch_url_bytes(&text) {
+                    store(this).set(&fetched);
+                    return this;
+                }
+            }
             counted::release(this);
             0
         }

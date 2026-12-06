@@ -456,6 +456,15 @@ class IosGameActivity :
         videoLeftAt = -1
     }
 
+    /** Called by the iOS offline layer only in Record mode to fetch a live HTTP/HTTPS request. */
+    @Suppress("unused")
+    fun performLiveHttp(
+        method: String,
+        urlString: String,
+        headerLines: String,
+        body: ByteArray?,
+    ): ByteArray? = OfflineIosHttp.perform(method, urlString, headerLines, body)
+
     private external fun nativeVideoEnded(token: Long)
 
     private external fun nativeSettled(): Boolean

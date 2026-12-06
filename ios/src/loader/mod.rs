@@ -29,6 +29,8 @@ pub mod varargs;
 
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+pub mod android_http;
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "android")))]
 pub mod java_text;
 

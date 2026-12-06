@@ -43,6 +43,9 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 pub(crate) extern "C" fn ios_setsockopt(descriptor: i32, level: i32, name: i32, value: *const u8, length: u32) -> i32 {
+    if level == libc::IPPROTO_TCP && gamebridge_offline::socket_http::is_offline_socket(descriptor) {
+        return 0;
+    }
     let Some((host_level, host_name, kind)) = host_option(level, name) else {
         crate::log!("setsockopt level {level:#x} option {name:#x}: not translated, refusing");
         set_errno(libc::ENOPROTOOPT);
@@ -131,6 +134,9 @@ pub(crate) extern "C" fn ios_getsockopt(
                 write_integer(waiting)
             }
             OptionValue::Error => {
+                if let Some(error) = gamebridge_offline::socket_http::take_offline_socket_error(descriptor) {
+                    return write_integer(apple_errno(error));
+                }
                 let mut error = 0i32;
                 let mut size = INT_OPTION_BYTES;
                 if libc::getsockopt(

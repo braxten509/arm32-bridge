@@ -7,6 +7,8 @@
 //! Main parts, in order: host C imports, Apple flag/error constants, `AppleAddrinfo`/`Hints`/
 //! `AddressEntry` types, `register`, crate-internal lookup functions, and private helpers.
 
+use gamebridge_offline::{global_mode, socket_http, OfflineMode};
+
 use super::addresses::{
     apple_family, host_address, host_family, is_localhost_address, log_once, write_apple_address, HostAddress,
 };
@@ -128,18 +130,30 @@ pub(crate) fn apple_lookup_error(host: i32) -> i32 {
     }
 }
 
-/// Resolves numeric IP literals and `"localhost"` only; all other names fail offline immediately.
+/// Resolves hostnames using synthetic offline IPs in Offline mode, live DNS in Record mode, or loopback-only in Off mode.
 pub(crate) extern "C" fn ios_gethostbyname(name: *const libc::c_char) -> usize {
     if name.is_null() {
         return 0;
     }
     let mut number = 0u32;
     let text = unsafe { CStr::from_ptr(name) }.to_bytes();
-    if !is_localhost(text) && unsafe { inet_aton(name, &mut number) } == 0 {
-        log_once("gethostbyname", "of a name: answered 'not found' (offline)");
-        return 0;
+    if is_localhost(text) || unsafe { inet_aton(name, &mut number) } != 0 {
+        return unsafe { gethostbyname(name) };
     }
-    unsafe { gethostbyname(name) }
+    match global_mode() {
+        OfflineMode::Record => unsafe { gethostbyname(name) },
+        OfflineMode::Offline => {
+            let hostname = String::from_utf8_lossy(text);
+            let Some(ipv4) = socket_http::resolve_synthetic_host(&hostname) else {
+                return 0;
+            };
+            synthetic_hostent(&hostname, ipv4)
+        }
+        OfflineMode::Off => {
+            log_once("gethostbyname", "of a name: answered 'not found' (offline)");
+            0
+        }
+    }
 }
 
 pub(crate) extern "C" fn ios_getaddrinfo(
@@ -185,11 +199,48 @@ pub(crate) fn find_addresses(
     } else {
         host_hints.ai_flags = libc::AI_V4MAPPED | libc::AI_ADDRCONFIG;
     }
-    // Offline: only numeric hosts are parsed, so the host resolver never queries the network.
-    host_hints.ai_flags |= libc::AI_NUMERICHOST;
+    let mode = global_mode();
     let localhost = !node.is_null() && is_localhost(unsafe { CStr::from_ptr(node) }.to_bytes());
+    if !localhost && mode == OfflineMode::Record {
+        return host_lookup(node, service, &host_hints, apple_flags);
+    }
+    // Offline/Off: only numeric hosts go to the host resolver so we never query real DNS.
+    host_hints.ai_flags |= libc::AI_NUMERICHOST;
     if !localhost {
         let result = host_lookup(node, service, &host_hints, apple_flags);
+        if result.is_ok() {
+            return result;
+        }
+        if mode == OfflineMode::Offline && !node.is_null() && apple_flags & APPLE_AI_NUMERICHOST == 0 {
+            let hostname = unsafe { CStr::from_ptr(node) }.to_string_lossy();
+            if let Some(ipv4) = socket_http::resolve_synthetic_host(&hostname) {
+                let port = parse_service_port(service);
+                let mut address = vec![0u8; 16];
+                address[0] = 16;
+                address[1] = libc::AF_INET as u8;
+                address[2..4].copy_from_slice(&port.to_be_bytes());
+                address[4..8].copy_from_slice(&ipv4);
+                let mut canon = hostname.as_bytes().to_vec();
+                canon.push(0);
+                return Ok(vec![AddressEntry {
+                    flags: apple_flags,
+                    family: libc::AF_INET,
+                    socktype: if host_hints.ai_socktype != 0 {
+                        host_hints.ai_socktype
+                    } else {
+                        libc::SOCK_STREAM
+                    },
+                    protocol: if host_hints.ai_protocol != 0 {
+                        host_hints.ai_protocol
+                    } else {
+                        libc::IPPROTO_TCP
+                    },
+                    address,
+                    canonname: Some(canon),
+                }]);
+            }
+            return Err(libc::EAI_NONAME);
+        }
         if matches!(result, Err(error) if error == libc::EAI_NONAME) && apple_flags & APPLE_AI_NUMERICHOST == 0 {
             log_once("getaddrinfo", "of a name: answered 'not known' (offline)");
         }
@@ -405,4 +456,64 @@ extern "C" fn ios_gai_strerror(code: i32) -> usize {
         _ => b"Unknown error\0",
     };
     text.as_ptr() as usize
+}
+
+fn parse_service_port(service: *const libc::c_char) -> u16 {
+    if service.is_null() {
+        return 80;
+    }
+    let text = unsafe { CStr::from_ptr(service) }.to_string_lossy();
+    if let Ok(port) = text.trim().parse::<u16>() {
+        return port;
+    }
+    if text.trim().eq_ignore_ascii_case("https") {
+        443
+    } else {
+        80
+    }
+}
+
+fn synthetic_hostent(hostname: &str, ipv4: [u8; 4]) -> usize {
+    #[repr(C)]
+    struct SyntheticHostent {
+        name: *mut libc::c_char,
+        aliases: *mut *mut libc::c_char,
+        addrtype: i32,
+        length: i32,
+        addr_list: *mut *mut u8,
+        null_alias: *mut libc::c_char,
+        addr_pointers: [*mut u8; 2],
+        ipv4: [u8; 4],
+        name_bytes: [u8; 256],
+    }
+    thread_local! {
+        static ENTRY: std::cell::UnsafeCell<SyntheticHostent> = const {
+            std::cell::UnsafeCell::new(SyntheticHostent {
+                name: std::ptr::null_mut(),
+                aliases: std::ptr::null_mut(),
+                addrtype: libc::AF_INET,
+                length: 4,
+                addr_list: std::ptr::null_mut(),
+                null_alias: std::ptr::null_mut(),
+                addr_pointers: [std::ptr::null_mut(); 2],
+                ipv4: [0; 4],
+                name_bytes: [0; 256],
+            })
+        };
+    }
+    ENTRY.with(|cell| unsafe {
+        let record = &mut *cell.get();
+        let bytes = hostname.as_bytes();
+        let copy_length = bytes.len().min(record.name_bytes.len() - 1);
+        record.name_bytes[..copy_length].copy_from_slice(&bytes[..copy_length]);
+        record.name_bytes[copy_length] = 0;
+        record.ipv4 = ipv4;
+        record.null_alias = std::ptr::null_mut();
+        record.addr_pointers[0] = record.ipv4.as_mut_ptr();
+        record.addr_pointers[1] = std::ptr::null_mut();
+        record.name = record.name_bytes.as_mut_ptr() as *mut libc::c_char;
+        record.aliases = &mut record.null_alias;
+        record.addr_list = record.addr_pointers.as_mut_ptr();
+        (record as *mut SyntheticHostent) as usize
+    })
 }

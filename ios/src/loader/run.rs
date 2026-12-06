@@ -29,6 +29,16 @@ pub fn run(app_folder: &str) -> Result<(), String> {
     super::report::schedule_stack_dump();
     super::report::schedule_test_crash();
     crate::apple_system::threads::note_this_thread();
+    arm32_bridge::offline_servers::register_families();
+    if gamebridge_offline::global_engine().is_none() {
+        let home = crate::apple::core_data::foundation::home();
+        let _ = gamebridge_offline::init_global(gamebridge_offline::EngineOptions {
+            files_folder: std::path::PathBuf::from(home),
+            library_folder: None,
+            apk_path: None,
+            build_id: String::new(),
+        });
+    }
     setup();
     let program = find_program(&app_folder)?;
     // armv7-only programs run on the translator; the window, run loop and the rest stay ours.
