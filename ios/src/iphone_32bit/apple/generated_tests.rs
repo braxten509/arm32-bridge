@@ -103,11 +103,62 @@ fn generated_cfnetwork_crypto_and_type_id_wrappers_work() {
     assert_ne!(string_type_id, 0);
     assert_ne!(array_type_id, string_type_id);
 
-    // CFHTTPMessageCreateEmpty(NULL, true) returns a non-null synthetic Handle whose default status is 200.
-    let (message, _) = call("CFHTTPMessageCreateEmpty", [0, 1, 0, 0], &[]);
+    // CFHTTPMessageCreateEmpty(NULL, false) starts at status 0 and parses HTTP/1.1 bytes.
+    let (message, _) = call("CFHTTPMessageCreateEmpty", [0, 0, 0, 0], &[]);
     assert_ne!(message, 0);
     let (status_code, _) = call("CFHTTPMessageGetResponseStatusCode", [message, 0, 0, 0], &[]);
-    assert_eq!(status_code, 200);
+    assert_eq!(status_code, 0);
+    let wire_response = b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Game\"\r\n\r\n";
+    let wire_buffer = alloc(wire_response.len() as u32);
+    mem().write_bytes(wire_buffer, wire_response);
+    assert_eq!(
+        call(
+            "CFHTTPMessageAppendBytes",
+            [message, wire_buffer, wire_response.len() as u32, 0],
+            &[]
+        )
+        .0,
+        1
+    );
+    assert_eq!(call("CFHTTPMessageIsHeaderComplete", [message, 0, 0, 0], &[]).0, 1);
+    assert_eq!(
+        call("CFHTTPMessageGetResponseStatusCode", [message, 0, 0, 0], &[]).0,
+        401
+    );
+
+    // CFHTTPAuthenticationCreateFromResponse + CFHTTPAuthenticationIsValid bridge CFStreamError*.
+    let (authentication, _) = call("CFHTTPAuthenticationCreateFromResponse", [0, message, 0, 0], &[]);
+    assert_ne!(authentication, 0);
+    let stream_error = alloc(8);
+    mem().write_u32(stream_error, 99);
+    mem().write_u32(stream_error + 4, 99);
+    assert_eq!(
+        call("CFHTTPAuthenticationIsValid", [authentication, stream_error, 0, 0], &[]).0,
+        1
+    );
+    assert_eq!(mem().read_u32(stream_error), 0);
+    assert_eq!(mem().read_u32(stream_error + 4), 0);
+
+    // CFHTTPMessageCreateResponse(NULL, 200, NULL, NULL) returns a counted object with status 200,
+    // and an authentication created from it fails with domain=4 (HTTP), error=-1000.
+    let (ok_response, _) = call("CFHTTPMessageCreateResponse", [0, 200, 0, 0], &[]);
+    assert_ne!(ok_response, 0);
+    assert_eq!(
+        call("CFHTTPMessageGetResponseStatusCode", [ok_response, 0, 0, 0], &[]).0,
+        200
+    );
+    assert_eq!(
+        call("CFGetTypeID", [ok_response, 0, 0, 0], &[]).0,
+        call("CFHTTPMessageGetTypeID", [0; 4], &[]).0
+    );
+    let (invalid_auth, _) = call("CFHTTPAuthenticationCreateFromResponse", [0, ok_response, 0, 0], &[]);
+    assert_eq!(
+        call("CFHTTPAuthenticationIsValid", [invalid_auth, stream_error, 0, 0], &[]).0,
+        0
+    );
+    assert_eq!(mem().read_u32(stream_error), 4);
+    assert_eq!(mem().read_u32(stream_error + 4) as i32, -1000);
+
     // CFHTTPMessageCreateRequest(NULL, NULL, NULL, NULL) returns a request message with status 0.
     let (request, _) = call("CFHTTPMessageCreateRequest", [0, 0, 0, 0], &[]);
     assert_ne!(request, 0);

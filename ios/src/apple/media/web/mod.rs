@@ -5,27 +5,52 @@
 //! offline-by-default iPhone behavior; in `Record` and `Offline` modes requests route through
 //! `gamebridge_offline`.
 //!
-//! Main parts, in order: submodules (`cfnetwork`, `connection`, `escape`, `request`, `response`,
-//! `session`, `transport`), companion tests (`web_tests`), `register`, and shared fetch helpers.
+//! Main parts, in order: `CFNetwork` and Foundation submodules, companion tests, `register`, and
+//! shared fetch helpers.
 
 mod cfnetwork;
 mod connection;
 mod escape;
+mod ftp_stream;
+mod http_authentication;
+mod http_message;
+mod network_constants;
+mod network_diagnostics;
+mod network_host;
+mod network_service_discovery;
+mod network_services;
+mod proxy_support;
 mod request;
 mod response;
+mod service_text_records;
 mod session;
+mod socket_stream;
 mod transport;
 
 #[cfg(test)]
+mod network_tests;
+#[cfg(test)]
 mod web_tests;
+
+pub use network_constants::CFStreamError;
 
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
-/// Registers percent-encoding helpers, `CFNetwork` HTTP streams, and Foundation URL classes.
+/// Registers percent-encoding helpers, full `CFNetwork` C APIs, and Foundation URL classes.
 pub fn register(registry: &mut Registry) {
     escape::register(registry);
+    network_constants::register(registry);
+    http_message::register(registry);
+    http_authentication::register(registry);
     cfnetwork::register(registry);
+    socket_stream::register(registry);
+    ftp_stream::register(registry);
+    network_host::register(registry);
+    network_diagnostics::register(registry);
+    proxy_support::register(registry);
+    network_services::register(registry);
+    network_service_discovery::register(registry);
     request::register();
     connection::register();
     session::register();

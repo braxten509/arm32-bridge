@@ -15,6 +15,7 @@ use arm32_bridge::engine::runtime::{mem, ArgSource, Args, Ret};
 use crate::apple::core_data::core_foundation::CFRange;
 use crate::apple::graphics::geometry::{Point, Rect, Size, Transform};
 use crate::apple::media::core_video::{CmTime, CmTimeRange};
+use crate::apple::media::web::CFStreamError;
 
 use super::arguments::{GuestStruct, Param, Return};
 use super::{guest_pointer, handle_to_guest, object_to_guest};
@@ -84,6 +85,9 @@ pub struct TransformOut;
 
 /// In-out pointer for a single `CFRange` (`CFRange *`).
 pub struct RangeOut;
+
+/// In-out pointer for a single `CFStreamError` (`CFStreamError *`).
+pub struct StreamErrorOut;
 
 impl Param for CfRange {
     type Host = CFRange;
@@ -426,6 +430,31 @@ impl Param for RangeOut {
         if let Some((guest, slot)) = state {
             mem().write_u32(guest, slot.location as i32 as u32);
             mem().write_u32(guest + 4, slot.length as i32 as u32);
+        }
+    }
+}
+
+impl Param for StreamErrorOut {
+    type Host = *mut CFStreamError;
+    type State = Option<(u32, Box<CFStreamError>)>;
+
+    fn prepare(args: &mut Args) -> (*mut CFStreamError, Option<(u32, Box<CFStreamError>)>) {
+        let guest = args.u32();
+        if guest == 0 {
+            return (std::ptr::null_mut(), None);
+        }
+        let mut slot = Box::new(CFStreamError {
+            domain: mem().read_u32(guest) as i32 as isize,
+            error: mem().read_u32(guest + 4) as i32,
+        });
+        let pointer: *mut CFStreamError = &mut *slot;
+        (pointer, Some((guest, slot)))
+    }
+
+    fn finish(state: Option<(u32, Box<CFStreamError>)>) {
+        if let Some((guest, slot)) = state {
+            mem().write_u32(guest, slot.domain as i32 as u32);
+            mem().write_u32(guest + 4, slot.error as u32);
         }
     }
 }

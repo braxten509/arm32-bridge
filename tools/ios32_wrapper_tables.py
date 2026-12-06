@@ -20,14 +20,6 @@ HANDLE_TYPEDEFS = {
     "AudioQueueRef",
     "AudioQueueTimelineRef",
     "AudioUnit",
-    "CFHTTPAuthenticationRef",
-    "CFHTTPMessageRef",
-    "CFHostRef",
-    "CFNetServiceBrowserRef",
-    "CFNetServiceMonitorRef",
-    "CFNetServiceRef",
-    "CFReadStreamRef",
-    "CFWriteStreamRef",
     "ExtAudioFileRef",
     "MusicPlayer",
     "MusicSequence",
@@ -77,6 +69,7 @@ OUT_STRUCT_POINTERS = {
     "CGRect": "RectOut",
     "CGSize": "SizeOut",
     "CFRange": "RangeOut",
+    "CFStreamError": "StreamErrorOut",
 }
 
 # Structs with identical 32-bit and 64-bit byte layout whose pointers pass through directly.
@@ -207,9 +200,7 @@ SKIPPED_FUNCTIONS = {
 }
 
 # Specific CFNetwork / CoreVideo functions where `const void *` / `CFTypeRef` is a Handle.
-HANDLE_RETURN_OVERRIDES = {
-    "CFReadStreamCopyProperty": "Handle",
-}
+HANDLE_RETURN_OVERRIDES: dict[str, str] = {}
 
 SKIPPED_FRAMEWORK_FOLDERS = (
     "/OpenGLES.framework/",

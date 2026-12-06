@@ -1,251 +1,297 @@
-//! `CFNetwork` HTTP message and `CFReadStream` stand-ins backed by `super::transport`.
+//! `CFReadStream` and `CFHTTPStream` stand-ins backed by `super::transport`.
 //!
-//! Used by `super::register` to cover older iPhone games and C/Obj-C libraries (such as
-//! ASIHTTPRequest and Reachability-based downloaders) that talk directly to `CFHTTPMessage*` and
-//! `CFReadStreamCreateForHTTPRequest`.
+//! Used by `super::register`, `super::socket_stream`, and `super::ftp_stream` to cover older
+//! iPhone games and C/Obj-C libraries (such as ASIHTTPRequest) that talk directly to
+//! `CFReadStream*` and `CFHTTPReadStream*`.
 //!
-//! Main parts, in order: internal message and stream state tables, `register`, `CFHTTPMessage*`
-//! functions, and `CFReadStream*` / `CFStreamCreatePairWithSocketToHost` functions.
+//! Uses `super::{http_message, transport}`, `crate::apple::core_data::{collections, string}`,
+//! `crate::apple::shared::{counted, object, type_ids}`, `crate::apple_objects::runtime`,
+//! `crate::loader::symbols`, and `gamebridge_offline`.
+//!
+//! Main parts, in order: `StreamKind` and read-stream state, `register`, sibling stream helpers,
+//! `CFHTTPStream` constructors/setters, and core `CFReadStream*` C entry points.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{Request, Response};
 
-use super::transport::{execute_http, extract_url_string};
-use crate::apple::core_data::{collections, data, string};
-use crate::apple_objects::runtime::Id;
+use super::http_message::{self, HttpMessageState};
+use super::transport::execute_http;
+use crate::apple::core_data::{collections, string};
+use crate::apple::shared::{counted, object, type_ids};
+use crate::apple_objects::runtime::{self, Class, Id};
 use crate::loader::symbols::Registry;
 
-const STREAM_STATUS_NOT_OPEN: isize = 0;
-const STREAM_STATUS_OPEN: isize = 2;
-const STREAM_STATUS_AT_END: isize = 5;
-const STREAM_STATUS_CLOSED: isize = 6;
-const STREAM_STATUS_ERROR: isize = 7;
+const INSTANCE_SIZE: usize = 8;
 
-#[derive(Clone)]
-struct HttpMessageState {
-    is_request: bool,
-    method: String,
-    url: String,
-    status_code: isize,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
+pub(super) const STREAM_STATUS_NOT_OPEN: isize = 0;
+pub(super) const STREAM_STATUS_OPEN: isize = 2;
+const STREAM_STATUS_AT_END: isize = 5;
+pub(super) const STREAM_STATUS_CLOSED: isize = 6;
+pub(super) const STREAM_STATUS_ERROR: isize = 7;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StreamKind {
+    Http,
+    Socket,
+    Ftp,
 }
 
 struct ReadStreamState {
-    request_message: usize,
+    kind: StreamKind,
+    request_message: Id,
+    body_stream: Id,
     opened: bool,
     closed: bool,
     failed: bool,
-    response_message: usize,
+    response_message: Id,
     body: Vec<u8>,
     cursor: usize,
+    properties: HashMap<String, Id>,
 }
 
-static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(0x6F00_0001);
+static READ_STREAM_CLASS: OnceLock<Class> = OnceLock::new();
+static READ_STREAM_TYPE_ID: OnceLock<usize> = OnceLock::new();
 
-fn messages() -> &'static Mutex<HashMap<usize, HttpMessageState>> {
-    static TABLE: OnceLock<Mutex<HashMap<usize, HttpMessageState>>> = OnceLock::new();
+fn read_streams() -> &'static Mutex<HashMap<Id, ReadStreamState>> {
+    static TABLE: OnceLock<Mutex<HashMap<Id, ReadStreamState>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn streams() -> &'static Mutex<HashMap<usize, ReadStreamState>> {
-    static TABLE: OnceLock<Mutex<HashMap<usize, ReadStreamState>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Registers CoreFoundation HTTP message and read-stream C functions.
+/// Registers the `CFReadStream` class, `CFHTTPStream` functions, and core `CFReadStream*` calls.
 pub(super) fn register(registry: &mut Registry) {
-    registry.function("CFHTTPMessageCreateRequest", cf_http_create_request as usize);
-    registry.function("CFHTTPMessageCreateEmpty", cf_http_create_empty as usize);
-    registry.function("CFHTTPMessageSetHeaderFieldValue", cf_http_set_header as usize);
-    registry.function("CFHTTPMessageSetBody", cf_http_set_body as usize);
-    registry.function("CFHTTPMessageCopyBody", cf_http_copy_body as usize);
-    registry.function("CFHTTPMessageCopyAllHeaderFields", cf_http_copy_headers as usize);
-    registry.function("CFHTTPMessageGetResponseStatusCode", cf_http_status_code as usize);
+    let read_class = object::define_class("CFReadStream", "NSObject", INSTANCE_SIZE);
+    let read_type_id = type_ids::bind_counted_class(read_class);
+    READ_STREAM_CLASS.set(read_class).ok();
+    READ_STREAM_TYPE_ID.set(read_type_id).ok();
+
     registry.function("CFReadStreamCreateForHTTPRequest", cf_read_stream_for_http as usize);
+    registry.function(
+        "CFReadStreamCreateForStreamedHTTPRequest",
+        cf_read_stream_for_streamed_http as usize,
+    );
+    registry.function("CFHTTPReadStreamSetProxy", cf_http_stream_set_proxy as usize);
+    registry.function(
+        "CFHTTPReadStreamSetRedirectsAutomatically",
+        cf_http_stream_set_redirects as usize,
+    );
+
+    registry.function("CFReadStreamGetTypeID", cf_read_stream_get_type_id as usize);
     registry.function("CFReadStreamOpen", cf_read_stream_open as usize);
     registry.function("CFReadStreamRead", cf_read_stream_read as usize);
     registry.function("CFReadStreamClose", cf_read_stream_close as usize);
     registry.function("CFReadStreamHasBytesAvailable", cf_read_stream_has_bytes as usize);
     registry.function("CFReadStreamGetStatus", cf_read_stream_status as usize);
     registry.function("CFReadStreamCopyProperty", cf_read_stream_copy_property as usize);
-    registry.function("CFStreamCreatePairWithSocketToHost", cf_stream_pair_to_host as usize);
+    registry.function("CFReadStreamSetProperty", cf_read_stream_set_property as usize);
 }
 
-fn allocate_handle() -> usize {
-    NEXT_HANDLE.fetch_add(1, Ordering::Relaxed)
-}
-
-extern "C" fn cf_http_create_request(_allocator: usize, method: Id, url: Id, _version: Id) -> usize {
-    let handle = allocate_handle();
-    let method_text = if method == 0 {
-        "GET".to_string()
-    } else {
-        string::get(method)
+pub(super) fn create_empty_read_stream(kind: StreamKind, request_message: Id, body_stream: Id) -> Id {
+    let Some(&class) = READ_STREAM_CLASS.get() else {
+        return 0;
     };
-    let url_text = extract_url_string(url).unwrap_or_default();
-    messages().lock().unwrap_or_else(|poison| poison.into_inner()).insert(
-        handle,
-        HttpMessageState {
-            is_request: true,
-            method: method_text,
-            url: url_text,
-            status_code: 0,
-            headers: Vec::new(),
-            body: Vec::new(),
-        },
-    );
-    handle
+    let object_id = runtime::alloc_instance(class);
+    read_streams()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(
+            object_id,
+            ReadStreamState {
+                kind,
+                request_message,
+                body_stream,
+                opened: false,
+                closed: false,
+                failed: false,
+                response_message: 0,
+                body: Vec::new(),
+                cursor: 0,
+                properties: HashMap::new(),
+            },
+        );
+    counted::track(object_id, clean_up_read_stream);
+    object_id
 }
 
-extern "C" fn cf_http_create_empty(_allocator: usize, is_request: bool) -> usize {
-    let handle = allocate_handle();
-    messages().lock().unwrap_or_else(|poison| poison.into_inner()).insert(
-        handle,
-        HttpMessageState {
-            is_request,
-            method: "GET".to_string(),
-            url: String::new(),
-            status_code: 200,
-            headers: Vec::new(),
-            body: Vec::new(),
-        },
-    );
-    handle
+fn clean_up_read_stream(object_id: Id) {
+    let removed = read_streams()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(&object_id);
+    if let Some(state) = removed {
+        release_if_nonzero(state.request_message);
+        release_if_nonzero(state.body_stream);
+        release_if_nonzero(state.response_message);
+        for (_, property_value) in state.properties {
+            release_if_nonzero(property_value);
+        }
+    }
+    runtime::object_finished(object_id);
 }
 
-extern "C" fn cf_http_set_header(message: usize, header_field: Id, value: Id) {
-    let name = string::get(header_field);
-    if name.is_empty() {
+pub(super) fn retain_if_nonzero(object_id: Id) -> Id {
+    if object_id != 0 {
+        counted::retain(object_id);
+    }
+    object_id
+}
+
+pub(super) fn release_if_nonzero(object_id: Id) {
+    if object_id != 0 {
+        counted::release(object_id);
+    }
+}
+
+pub(super) fn store_read_property(stream: Id, key: String, value: Id) -> bool {
+    retain_if_nonzero(value);
+    let previous = {
+        let mut table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(state) = table.get_mut(&stream) else {
+            drop(table);
+            release_if_nonzero(value);
+            return false;
+        };
+        if value == 0 {
+            state.properties.remove(&key)
+        } else {
+            state.properties.insert(key, value)
+        }
+    };
+    if let Some(old_value) = previous {
+        release_if_nonzero(old_value);
+    }
+    true
+}
+
+extern "C" fn cf_read_stream_for_http(_allocator: usize, request_message: Id) -> Id {
+    if request_message == 0 {
+        return 0;
+    }
+    retain_if_nonzero(request_message);
+    create_empty_read_stream(StreamKind::Http, request_message, 0)
+}
+
+extern "C" fn cf_read_stream_for_streamed_http(_allocator: usize, request_headers: Id, request_body: Id) -> Id {
+    if request_headers == 0 {
+        return 0;
+    }
+    retain_if_nonzero(request_headers);
+    retain_if_nonzero(request_body);
+    create_empty_read_stream(StreamKind::Http, request_headers, request_body)
+}
+
+extern "C" fn cf_http_stream_set_proxy(http_stream: Id, proxy_host: Id, proxy_port: isize) {
+    if http_stream == 0 || proxy_host == 0 {
         return;
     }
-    let mut table = messages().lock().unwrap_or_else(|poison| poison.into_inner());
-    let Some(state) = table.get_mut(&message) else {
+    let pairs = [
+        (string::make("HTTPProxy"), proxy_host),
+        (string::make("HTTPPort"), collections::number_int(proxy_port as i64)),
+    ];
+    let dictionary = collections::dictionary_from(&pairs);
+    store_read_property(http_stream, "kCFStreamPropertyHTTPProxy".to_string(), dictionary);
+    release_if_nonzero(dictionary);
+}
+
+extern "C" fn cf_http_stream_set_redirects(http_stream: Id, should_auto_redirect: bool) {
+    if http_stream == 0 {
         return;
-    };
-    state
-        .headers
-        .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));
-    if value != 0 {
-        state.headers.push((name, string::get(value)));
     }
-}
-
-extern "C" fn cf_http_set_body(message: usize, body_data: Id) {
-    let bytes = if body_data == 0 {
-        Vec::new()
-    } else {
-        data::bytes(body_data)
-    };
-    let mut table = messages().lock().unwrap_or_else(|poison| poison.into_inner());
-    if let Some(state) = table.get_mut(&message) {
-        state.body = bytes;
-    }
-}
-
-extern "C" fn cf_http_copy_body(message: usize) -> Id {
-    let table = messages().lock().unwrap_or_else(|poison| poison.into_inner());
-    match table.get(&message) {
-        Some(state) => data::make(&state.body),
-        None => 0,
-    }
-}
-
-extern "C" fn cf_http_copy_headers(message: usize) -> Id {
-    let table = messages().lock().unwrap_or_else(|poison| poison.into_inner());
-    let Some(state) = table.get(&message) else {
-        return collections::dictionary_from(&[]);
-    };
-    let pairs: Vec<(Id, Id)> = state
-        .headers
-        .iter()
-        .map(|(name, value)| (string::make(name), string::make(value)))
-        .collect();
-    collections::dictionary_from(&pairs)
-}
-
-extern "C" fn cf_http_status_code(message: usize) -> isize {
-    let table = messages().lock().unwrap_or_else(|poison| poison.into_inner());
-    table.get(&message).map_or(0, |state| state.status_code)
-}
-
-extern "C" fn cf_read_stream_for_http(_allocator: usize, request_message: usize) -> usize {
-    let handle = allocate_handle();
-    streams().lock().unwrap_or_else(|poison| poison.into_inner()).insert(
-        handle,
-        ReadStreamState {
-            request_message,
-            opened: false,
-            closed: false,
-            failed: false,
-            response_message: 0,
-            body: Vec::new(),
-            cursor: 0,
-        },
+    let value = collections::number_bool(should_auto_redirect);
+    store_read_property(
+        http_stream,
+        "kCFStreamPropertyHTTPShouldAutoredirect".to_string(),
+        value,
     );
-    handle
+    release_if_nonzero(value);
 }
 
-extern "C" fn cf_read_stream_open(stream: usize) -> bool {
-    let request_message = {
-        let table = streams().lock().unwrap_or_else(|poison| poison.into_inner());
+extern "C" fn cf_read_stream_get_type_id() -> usize {
+    *READ_STREAM_TYPE_ID.get().unwrap_or(&0)
+}
+
+extern "C" fn cf_read_stream_open(stream: Id) -> bool {
+    let (kind, request_message, body_stream) = {
+        let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(state) = table.get(&stream) else {
             return false;
         };
-        state.request_message
+        (state.kind, state.request_message, state.body_stream)
     };
-    let message_copy = messages()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .get(&request_message)
-        .cloned();
-    let response = message_copy.and_then(|message| run_cf_http_request(&message));
-    let mut stream_table = streams().lock().unwrap_or_else(|poison| poison.into_inner());
-    let Some(state) = stream_table.get_mut(&stream) else {
-        return false;
-    };
-    state.opened = true;
-    match response {
-        Some(answer) => {
-            let body = answer.materialized_body();
-            let response_handle = allocate_handle();
-            messages().lock().unwrap_or_else(|poison| poison.into_inner()).insert(
-                response_handle,
-                HttpMessageState {
-                    is_request: false,
-                    method: String::new(),
-                    url: String::new(),
-                    status_code: answer.status as isize,
-                    headers: answer.headers,
-                    body: body.clone(),
-                },
-            );
-            state.response_message = response_handle;
-            state.body = body;
-            state.cursor = 0;
-            state.failed = false;
-            true
-        }
-        None => {
+    if kind != StreamKind::Http {
+        let mut table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(state) = table.get_mut(&stream) {
+            state.opened = true;
             state.failed = true;
-            false
+        }
+        return false;
+    }
+    let mut message_copy = http_message::clone_state(request_message);
+    if let (Some(ref mut message), true) = (&mut message_copy, body_stream != 0) {
+        let streamed_body = drain_read_stream(body_stream);
+        if !streamed_body.is_empty() {
+            message.body = streamed_body;
         }
     }
+    let response = message_copy.and_then(|message| run_cf_http_request(&message));
+    let response_object = response.as_ref().map(|answer| {
+        let body = answer.materialized_body();
+        let response_message =
+            http_message::create_transport_response(answer.status as isize, answer.headers.clone(), body.clone());
+        (response_message, body)
+    });
+    let previous_response = {
+        let mut stream_table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(state) = stream_table.get_mut(&stream) else {
+            if let Some((response_id, _)) = response_object {
+                release_if_nonzero(response_id);
+            }
+            return false;
+        };
+        state.opened = true;
+        match response_object {
+            Some((response_id, body)) => {
+                let old = state.response_message;
+                state.response_message = response_id;
+                state.body = body;
+                state.cursor = 0;
+                state.failed = false;
+                old
+            }
+            None => {
+                state.failed = true;
+                0
+            }
+        }
+    };
+    release_if_nonzero(previous_response);
+    response.is_some()
 }
 
-extern "C" fn cf_read_stream_read(stream: usize, buffer: *mut u8, max_length: isize) -> isize {
+fn drain_read_stream(stream: Id) -> Vec<u8> {
+    let mut collected = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read_count = cf_read_stream_read(stream, chunk.as_mut_ptr(), chunk.len() as isize);
+        if read_count <= 0 {
+            break;
+        }
+        collected.extend_from_slice(&chunk[..read_count as usize]);
+    }
+    collected
+}
+
+extern "C" fn cf_read_stream_read(stream: Id, buffer: *mut u8, max_length: isize) -> isize {
     if buffer.is_null() || max_length <= 0 {
         return 0;
     }
-    let mut table = streams().lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(state) = table.get_mut(&stream) else {
         return -1;
     };
-    if !state.opened || state.failed {
+    if !state.opened || state.failed || state.closed {
         return -1;
     }
     if state.cursor >= state.body.len() {
@@ -260,22 +306,22 @@ extern "C" fn cf_read_stream_read(stream: usize, buffer: *mut u8, max_length: is
     count as isize
 }
 
-extern "C" fn cf_read_stream_close(stream: usize) {
-    let mut table = streams().lock().unwrap_or_else(|poison| poison.into_inner());
+extern "C" fn cf_read_stream_close(stream: Id) {
+    let mut table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(state) = table.get_mut(&stream) {
         state.closed = true;
     }
 }
 
-extern "C" fn cf_read_stream_has_bytes(stream: usize) -> bool {
-    let table = streams().lock().unwrap_or_else(|poison| poison.into_inner());
+extern "C" fn cf_read_stream_has_bytes(stream: Id) -> bool {
+    let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     table
         .get(&stream)
         .is_some_and(|state| state.opened && !state.failed && !state.closed && state.cursor < state.body.len())
 }
 
-extern "C" fn cf_read_stream_status(stream: usize) -> isize {
-    let table = streams().lock().unwrap_or_else(|poison| poison.into_inner());
+extern "C" fn cf_read_stream_status(stream: Id) -> isize {
+    let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(state) = table.get(&stream) else {
         return STREAM_STATUS_ERROR;
     };
@@ -292,30 +338,30 @@ extern "C" fn cf_read_stream_status(stream: usize) -> isize {
     }
 }
 
-extern "C" fn cf_read_stream_copy_property(stream: usize, property_name: Id) -> usize {
-    let name = string::get(property_name);
-    if name.contains("HTTPResponseHeader") {
-        let table = streams().lock().unwrap_or_else(|poison| poison.into_inner());
-        return table.get(&stream).map_or(0, |state| state.response_message);
+extern "C" fn cf_read_stream_copy_property(stream: Id, property_name: Id) -> Id {
+    if property_name == 0 {
+        return 0;
     }
-    0
+    let name = string::get(property_name);
+    let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
+    let Some(state) = table.get(&stream) else {
+        return 0;
+    };
+    let found = if name == "kCFStreamPropertyHTTPResponseHeader" || name.contains("HTTPResponseHeader") {
+        state.response_message
+    } else if name == "kCFStreamPropertyHTTPFinalRequest" {
+        state.request_message
+    } else {
+        state.properties.get(&name).copied().unwrap_or(0)
+    };
+    retain_if_nonzero(found)
 }
 
-extern "C" fn cf_stream_pair_to_host(
-    _allocator: usize,
-    _host: Id,
-    _port: u32,
-    read_stream: *mut usize,
-    write_stream: *mut usize,
-) {
-    unsafe {
-        if !read_stream.is_null() {
-            *read_stream = 0;
-        }
-        if !write_stream.is_null() {
-            *write_stream = 0;
-        }
+extern "C" fn cf_read_stream_set_property(stream: Id, property_name: Id, property_value: Id) -> bool {
+    if stream == 0 || property_name == 0 {
+        return false;
     }
+    store_read_property(stream, string::get(property_name), property_value)
 }
 
 fn run_cf_http_request(message: &HttpMessageState) -> Option<Response> {
