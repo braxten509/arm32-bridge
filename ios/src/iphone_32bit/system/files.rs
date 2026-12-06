@@ -304,6 +304,59 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    function(
+        "chmod",
+        handler!(|uc, args| {
+            let (path, mode) = (args.u32(), args.u32());
+            checked(uc, unsafe { libc::chmod(host_cstring(path), mode) } as i64)
+        })
+        .unwrap(),
+    );
+    function(
+        "utimes",
+        handler!(|uc, args| {
+            let (path, times) = (args.u32(), args.u32());
+            let pair = (times != 0).then(|| {
+                let memory = mem();
+                [
+                    libc::timeval {
+                        tv_sec: memory.read_u32(times) as i32 as libc::time_t,
+                        tv_usec: memory.read_u32(times + 4) as i32 as libc::suseconds_t,
+                    },
+                    libc::timeval {
+                        tv_sec: memory.read_u32(times + 8) as i32 as libc::time_t,
+                        tv_usec: memory.read_u32(times + 12) as i32 as libc::suseconds_t,
+                    },
+                ]
+            });
+            let pointer = pair.as_ref().map_or(std::ptr::null(), |values| values.as_ptr());
+            checked(uc, unsafe { libc::utimes(host_cstring(path), pointer) } as i64)
+        })
+        .unwrap(),
+    );
+    function(
+        "flock",
+        handler!(|uc, args| {
+            let (descriptor, operation) = (args.i32(), args.i32());
+            let (result, errno) = runtime::without_gil(|| {
+                let result = unsafe { libc::flock(descriptor, operation) };
+                (result, host_errno())
+            });
+            if result < 0 {
+                mem().write_u32(uc.get_data().errno_slot, darwin_errno(errno) as u32);
+            }
+            Ret::U32(result as u32)
+        })
+        .unwrap(),
+    );
+    function(
+        "fsync",
+        handler!(|uc, args| {
+            let descriptor = args.i32();
+            checked(uc, unsafe { libc::fsync(descriptor) } as i64)
+        })
+        .unwrap(),
+    );
 }
 
 fn stat_into(uc: &Uc, result: i32, file_stat: &libc::stat, out: u32) -> Ret {

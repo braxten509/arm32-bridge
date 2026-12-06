@@ -1,22 +1,36 @@
 //! Darwin error-number mapping and 32-bit Apple system-call dispatch.
 //!
 //! Used by `src/iphone_32bit/mod.rs` (wired into `APPLE32` platform hooks) and by `gamebridge-ios`
-//! for translating error numbers between Linux and Darwin. Uses `crate::engine::memory` and
-//! `crate::engine::runtime`.
+//! for translating error numbers and Darwin file flags/stat layouts. Uses `crate::engine::{memory,
+//! runtime}` and its submodules `bsd`, `files`, and `mach`.
 //!
-//! Main parts, in order: error-number conversion (`darwin_errno`, `linux_errno_from_darwin`),
-//! Apple system-call types and register decoding (`AppleCall`, `decode_syscall`, `with_carry`,
-//! `syscall_return`), and the live `svc #0x80` handler (`apple_syscall`, `write`, `stop`).
+//! Main parts, in order: submodules and re-exports, error-number conversion (`darwin_errno`,
+//! `linux_errno_from_darwin`), Apple system-call decoding (`AppleCall`, `decode_syscall`,
+//! `with_carry`, `syscall_return`), the live `svc #0x80` handler (`apple_syscall`), and shared
+//! memory-validation helpers.
 
-use crate::engine::memory::{self};
+mod bsd;
+mod files;
+mod mach;
+mod metadata;
+mod sockets;
+
+#[cfg(test)]
+mod syscalls_tests;
+
+use std::ffi::CString;
+
+use crate::engine::memory;
 use crate::engine::runtime::{self, GuestCpu, Uc};
 
 const SYS_EXIT: u32 = 1;
-const SYS_WRITE: u32 = 4;
-const EBADF: u32 = 9;
 const EFAULT: u32 = 14;
+const ENAMETOOLONG: u32 = 63;
+const MAX_PATH_BYTES: u32 = 4096;
 /// Where an indirect call's arguments continue on the stack, past r1-r6.
 const INDIRECT_STACK_ARGUMENTS: u32 = 28;
+
+pub(super) type SyscallOutcome = Result<(u32, u32), u32>;
 
 /// One Apple ARM system call as the registers describe it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,44 +176,46 @@ pub(crate) fn apple_syscall(uc: &mut Uc, resume: u32) {
             0
         }
     });
-    let outcome = match call {
+    match call {
         AppleCall::Unix { number: SYS_EXIT, args } => {
             crate::engine::log::line(&format!("[ios32] exit({}) system call", args[0] as i32));
             uc.get_data_mut().exit_code = Some(args[0] as i32);
-            return;
         }
-        AppleCall::Unix {
-            number: SYS_WRITE,
-            args,
-        } => write(args[0], args[1], args[2]),
-        AppleCall::Unix { number, .. } => {
-            return stop(
-                uc,
-                format!("Apple system call {number} at {:#010x} is not handled yet", resume & !1),
-            );
+        AppleCall::Unix { number, args } => {
+            let outcome = files::dispatch_file_syscall(number, args)
+                .or_else(|| sockets::dispatch_socket_syscall(number, args))
+                .or_else(|| bsd::dispatch_bsd_syscall(uc, number, args));
+            let Some(outcome) = outcome else {
+                return stop(
+                    uc,
+                    format!("Apple system call {number} at {:#010x} is not handled yet", resume & !1),
+                );
+            };
+            let (result_low, result_high, carry) = syscall_return(outcome);
+            uc.set_reg(0, result_low);
+            uc.set_reg(1, result_high);
+            match uc.get_data_mut().native.as_mut().filter(|native| native.active) {
+                Some(native) => native.state.nzcv = with_carry(native.state.nzcv, carry),
+                None => stop(uc, "Apple system call outside translated code".into()),
+            }
         }
-        AppleCall::Mach(trap) => {
-            return stop(
+        AppleCall::Mach(trap) => match mach::dispatch_mach_trap(trap, &registers) {
+            Some(result) => uc.set_reg(0, result),
+            None => stop(
                 uc,
                 format!("Mach trap {trap} at {:#010x} is not handled yet", resume & !1),
-            )
-        }
-        AppleCall::Machine(selector) => {
-            return stop(
+            ),
+        },
+        AppleCall::Machine(selector) => match mach::dispatch_machine_call(uc, selector, &registers) {
+            Some(result) => uc.set_reg(0, result),
+            None => stop(
                 uc,
                 format!(
                     "machine-dependent call {selector} at {:#010x} is not handled yet",
                     resume & !1
                 ),
-            );
-        }
-    };
-    let (result_low, result_high, carry) = syscall_return(outcome);
-    uc.set_reg(0, result_low);
-    uc.set_reg(1, result_high);
-    match uc.get_data_mut().native.as_mut().filter(|native| native.active) {
-        Some(native) => native.state.nzcv = with_carry(native.state.nzcv, carry),
-        None => stop(uc, "Apple system call outside translated code".into()),
+            ),
+        },
     }
 }
 
@@ -209,22 +225,45 @@ pub(crate) fn stop(uc: &mut Uc, message: String) {
     }
 }
 
-/// Writes to host standard output or error; other file descriptors are not handled via syscall.
-fn write(fd: u32, buffer: u32, length: u32) -> Result<(u32, u32), u32> {
-    use std::io::Write;
-    if fd != 1 && fd != 2 {
-        return Err(EBADF);
+/// Returns the calling thread's last OS error translated into Darwin errno numbering.
+pub(super) fn last_darwin_errno() -> u32 {
+    let linux = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL);
+    darwin_errno(linux) as u32
+}
+
+/// Verifies that `[address, address + length)` lies inside mapped guest memory, else returns `EFAULT`.
+pub(super) fn check_mapped(address: u32, length: u32) -> Result<(), u32> {
+    if length == 0 {
+        return Ok(());
     }
-    if !memory::layout().mapped(buffer, u64::from(buffer) + u64::from(length)) {
+    if address == 0 {
         return Err(EFAULT);
     }
+    let end = u64::from(address) + u64::from(length);
+    if !memory::layout().mapped(address, end) {
+        return Err(EFAULT);
+    }
+    Ok(())
+}
+
+/// Reads a NUL-terminated path string safely from mapped guest memory.
+pub(super) fn read_cstring(address: u32) -> Result<CString, u32> {
+    if address == 0 {
+        return Err(EFAULT);
+    }
+    let layout = memory::layout();
     let guest_memory = runtime::mem();
-    let bytes = guest_memory.bytes(buffer, length as usize);
-    let written = if fd == 1 {
-        let mut out = std::io::stdout().lock();
-        out.write_all(bytes).and_then(|_| out.flush())
-    } else {
-        std::io::stderr().lock().write_all(bytes)
-    };
-    written.map(|_| (length, 0)).map_err(|_| EFAULT)
+    let mut bytes = Vec::new();
+    for offset in 0..MAX_PATH_BYTES {
+        let current = address.checked_add(offset).ok_or(EFAULT)?;
+        if !layout.mapped(current, u64::from(current) + 1) {
+            return Err(EFAULT);
+        }
+        let byte = guest_memory.read_u8(current);
+        if byte == 0 {
+            return CString::new(bytes).map_err(|_| EFAULT);
+        }
+        bytes.push(byte);
+    }
+    Err(ENAMETOOLONG)
 }

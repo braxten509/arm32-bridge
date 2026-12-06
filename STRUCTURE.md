@@ -153,7 +153,7 @@ dash_names: tools/** ios/tools/** android/tools/** docs/** build-phone.sh .cargo
 capital_names: **/*.md LICENSE* **/*.kt **/*.java **/Cargo.toml **/Cargo.lock **/AndroidManifest.xml **/*.gradle.kts **/*.properties
 companion_endings:
 # Code files the per-file code rules skip (third-party code and generated tables):
-skip_code_rules: vendor/** ios/cxxrt/** ios/guest32-cxx/** src/android/system_calls/gles_generated.rs src/android/system_calls/vulkan_generated.rs
+skip_code_rules: vendor/** ios/cxxrt/** ios/guest32-cxx/** src/android/system_calls/gles_generated.rs src/android/system_calls/vulkan_generated.rs ios/src/iphone_32bit/apple/generated.rs
 # Words that may be short in names (loop counters, coordinates, and Rust's built-in number widths), and cut-down words that are not allowed:
 short_words: i j x y z w h _ u8 u16 u32 u64 i8 i16 i32 i64 f32 f64
 more_cut_words:

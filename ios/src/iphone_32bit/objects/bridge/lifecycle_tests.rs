@@ -24,7 +24,7 @@ use super::{dispatch_from_host, install, run_loads, send_from_guest, set_dealloc
 static CXX_EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static DYING_EVENTS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-extern "C" fn host_label(_: Id, _: Sel) -> usize {
+extern "C" fn host_tag_code(_: Id, _: Sel) -> usize {
     7
 }
 
@@ -218,19 +218,22 @@ fn framework_category_initialize_runs_for_the_class_and_its_subclasses() {
 fn framework_categories_reach_subclasses_from_guest_and_host() {
     let parent = host_class("G32HostObj");
     let sub = runtime::lock().define_class("G32HostStr", parent, 16);
-    // The subclass has its own `-label`, which beats the parent's category method.
+    // The subclass has its own `-tagCode`, which beats the parent's category method.
     {
         let mut runtime_state = runtime::lock();
-        let label = runtime_state.sel("label");
-        runtime_state.add_method(sub, label, host_label as usize);
+        let tag_code = runtime_state.sel("tagCode");
+        runtime_state.add_method(sub, tag_code, host_tag_code as usize);
     }
     let fake = Fake::new();
-    // A game category on G32HostObj adds `-twice:`; G32HostStr inherits it.
+    // A game category on G32HostObj adds `-twice:` and `-tagCode`; G32HostStr inherits `-twice:`.
     let category = ObjcCategory32 {
         address: fake.alloc_permanent(4),
         name: "Twice".into(),
         class: ClassTarget::External("G32HostObj".into()),
-        instance_methods: vec![method("twice:", "i12@0:4i8", 0x2401), method("label", "i8@0:4", 0x2402)],
+        instance_methods: vec![
+            method("twice:", "i12@0:4i8", 0x2401),
+            method("tagCode", "i8@0:4", 0x2402),
+        ],
         class_methods: vec![],
         protocols: vec![],
         instance_properties: vec![],
@@ -248,9 +251,9 @@ fn framework_categories_reach_subclasses_from_guest_and_host() {
     let twice = bridge.lock().unwrap().guest_selector(fake, "twice:");
     assert_eq!(send(bridge, fake, &[proxy, twice, 21]).unwrap(), 42);
     fake.code(0x2402, |_| 99);
-    let label = bridge.lock().unwrap().guest_selector(fake, "label");
+    let tag_code = bridge.lock().unwrap().guest_selector(fake, "tagCode");
     assert_eq!(
-        send(bridge, fake, &[proxy, label]).unwrap(),
+        send(bridge, fake, &[proxy, tag_code]).unwrap(),
         7,
         "the subclass's own method is nearer"
     );
@@ -259,7 +262,7 @@ fn framework_categories_reach_subclasses_from_guest_and_host() {
         .unwrap()
         .guest_object(fake, runtime::alloc_instance(parent))
         .unwrap();
-    assert_eq!(send(bridge, fake, &[parent_proxy, label]).unwrap(), 99);
+    assert_eq!(send(bridge, fake, &[parent_proxy, tag_code]).unwrap(), 99);
     // From the host: the host class answers through the trampoline.
     let _hook = mirror::DISPATCH_TEST_LOCK
         .lock()

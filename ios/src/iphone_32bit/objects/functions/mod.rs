@@ -50,6 +50,7 @@ pub(super) use reflection::{class_name, superclass};
 /// return type followed by argument types without `self`/`_cmd`.
 pub const HOST_FUNCTIONS: &[(&str, &str, Varargs)] = &[
     ("NSLog", "v@", Varargs::Format),
+    ("NSLogv", "v@*", Varargs::VaList),
     // class_respondsToSelector(Class, SEL): BOOL
     ("class_respondsToSelector", "c#::", Varargs::None),
     // CFStringAppendFormat(string, format options, format, ...)
@@ -218,20 +219,33 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
             ok(exceptions::uncaught_handler())
         }),
         ("dispatch_once", dispatch::once),
+        ("dispatch_once_f", dispatch::once_function),
         ("dispatch_async", dispatch::run_async),
         ("dispatch_sync", dispatch::run_sync),
         ("dispatch_get_global_queue", dispatch::global_queue),
         ("dispatch_queue_create", dispatch::queue_create),
+        ("dispatch_set_target_queue", dispatch::set_target_queue),
         ("dispatch_release", |_, _| ok(0)),
         ("dispatch_retain", |_, _| ok(0)),
         ("dispatch_get_current_queue", dispatch::current_queue),
         ("dispatch_time", dispatch::time),
+        ("dispatch_walltime", dispatch::walltime),
         ("dispatch_after", dispatch::after),
         ("dispatch_suspend", dispatch::suspend),
         ("dispatch_resume", dispatch::resume),
+        ("dispatch_semaphore_create", dispatch::semaphore_create),
+        ("dispatch_semaphore_signal", dispatch::semaphore_signal),
+        ("dispatch_semaphore_wait", dispatch::semaphore_wait),
         ("dispatch_source_create", dispatch::source_create),
         ("dispatch_source_set_event_handler", dispatch::source_set_event_handler),
+        (
+            "dispatch_source_set_cancel_handler",
+            dispatch::source_set_cancel_handler,
+        ),
         ("dispatch_source_set_timer", dispatch::source_set_timer),
+        ("dispatch_source_cancel", dispatch::source_cancel),
+        ("dispatch_source_testcancel", dispatch::source_testcancel),
+        ("dispatch_source_get_data", dispatch::source_get_data),
         ("dispatch_group_create", dispatch::group_create),
         ("dispatch_group_enter", dispatch::group_enter),
         ("dispatch_group_leave", dispatch::group_leave),

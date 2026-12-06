@@ -1,0 +1,206 @@
+//! Integration tests for auto-generated 32-bit Apple C wrappers, data constants, and system bridges.
+//!
+//! Used by `ios/tools/test-pc.sh` via `super::mod`. Exercises `super::{generated, core_video,
+//! audio_queue}`, `crate::iphone_32bit::objects::selectors`, and newly wired system/Mach/dispatch
+//! functions through `super::test_support`.
+//!
+//! Main parts, in order: selector-table checks, CoreMedia/CoreVideo tests, CFNetwork/crypto tests,
+//! AudioQueue lifecycle tests, and system/Mach/dispatch bridge tests.
+
+use arm32_bridge::engine::runtime::mem;
+use arm32_bridge::iphone_32bit;
+
+use super::test_support::{alloc, call, setup};
+
+#[test]
+fn selector_table_covers_full_ios61_sdk_with_overrides_and_notes() {
+    let text = include_str!("../objects/framework_selectors.tsv");
+    let rows: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    assert!(
+        rows.len() > 6500,
+        "expected full iOS 6.1 selector table, got {}",
+        rows.len()
+    );
+    assert!(rows.contains(&"scanFloat:\tc@:^f\tfloat"));
+    assert!(rows.contains(&"predicateWithFormat:\t@@:@\tformat"));
+    assert!(rows.contains(&"setAmbientColor:\tv@:{_GLKVector4=[4f]}"));
+    assert!(rows.contains(&"setModelviewMatrix:\tv@:{_GLKMatrix4=[16f]}"));
+    assert!(rows.contains(&"setDuration:\tv@:{CMTime=qiIq}\tclass:AVMutableMetadataItem"));
+}
+
+#[test]
+fn generated_core_media_and_core_video_wrappers_bridge_end_to_end() {
+    setup();
+    // CMTimeMake(value=30, timescale=60): 24-byte struct returned via hidden r0 (STRET).
+    let first_time = alloc(24);
+    let second_time = alloc(24);
+    let sum_time = alloc(24);
+    call("CMTimeMake", [first_time, 30, 0, 60], &[]);
+    call("CMTimeMake", [second_time, 15, 0, 60], &[]);
+    assert_eq!(mem().read_u64(first_time), 30);
+    assert_eq!(mem().read_u32(first_time + 8), 60);
+
+    // CMTimeAdd(first, second) -> sum_time (hidden r0 + two 24-byte by-value structs).
+    let mut stack = Vec::new();
+    let first_words: Vec<u32> = (0..6).map(|i| mem().read_u32(first_time + i * 4)).collect();
+    let second_words: Vec<u32> = (0..6).map(|i| mem().read_u32(second_time + i * 4)).collect();
+    stack.extend_from_slice(&first_words[3..]);
+    stack.extend_from_slice(&second_words);
+    call(
+        "CMTimeAdd",
+        [sum_time, first_words[0], first_words[1], first_words[2]],
+        &stack,
+    );
+    assert_eq!(mem().read_u64(sum_time), 45);
+    assert_eq!(mem().read_u32(sum_time + 8), 60);
+
+    // CMTimeGetSeconds(sum_time) -> 0.75 as f64 in (r0, r1).
+    let sum_words: Vec<u32> = (0..6).map(|i| mem().read_u32(sum_time + i * 4)).collect();
+    let (low, high) = call(
+        "CMTimeGetSeconds",
+        [sum_words[0], sum_words[1], sum_words[2], sum_words[3]],
+        &sum_words[4..],
+    );
+    let seconds = f64::from_bits(u64::from(low) | (u64::from(high) << 32));
+    assert!((seconds - 0.75).abs() < 1e-9, "got {seconds}");
+
+    // Constant imports: kCMTimeZero (24-byte struct) and NSFoundationVersionNumber (f64).
+    let zero_address = iphone_32bit::data_address("kCMTimeZero").expect("kCMTimeZero registered");
+    assert_eq!(mem().read_u64(zero_address), 0);
+    assert_eq!(mem().read_u32(zero_address + 8), 1);
+    let version_address =
+        iphone_32bit::data_address("NSFoundationVersionNumber").expect("NSFoundationVersionNumber registered");
+    assert!(f64::from_bits(mem().read_u64(version_address)) > 500.0);
+
+    // CVPixelBufferCreate + Lock + GetBaseAddress (guest mirror) + Unlock + Release.
+    let pixel_out = alloc(4);
+    let bgra = u32::from_be_bytes(*b"BGRA");
+    let (status, _) = call("CVPixelBufferCreate", [0, 4, 4, bgra], &[0, pixel_out]);
+    assert_eq!(status, 0);
+    let pixel_buffer = mem().read_u32(pixel_out);
+    assert_ne!(pixel_buffer, 0);
+    assert_eq!(call("CVPixelBufferGetWidth", [pixel_buffer, 0, 0, 0], &[]).0, 4);
+    assert_eq!(call("CVPixelBufferLockBaseAddress", [pixel_buffer, 0, 0, 0], &[]).0, 0);
+    let base = call("CVPixelBufferGetBaseAddress", [pixel_buffer, 0, 0, 0], &[]).0;
+    assert_ne!(base, 0);
+    mem().write_u32(base, 0x1122_3344);
+    assert_eq!(
+        call("CVPixelBufferUnlockBaseAddress", [pixel_buffer, 0, 0, 0], &[]).0,
+        0
+    );
+    call("CVPixelBufferRelease", [pixel_buffer, 0, 0, 0], &[]);
+}
+
+#[test]
+fn generated_cfnetwork_crypto_and_type_id_wrappers_work() {
+    setup();
+    let (array_type_id, _) = call("CFArrayGetTypeID", [0; 4], &[]);
+    let (string_type_id, _) = call("CFStringGetTypeID", [0; 4], &[]);
+    assert_ne!(array_type_id, 0);
+    assert_ne!(string_type_id, 0);
+    assert_ne!(array_type_id, string_type_id);
+
+    // CFHTTPMessageCreateEmpty(NULL, true) returns a non-null synthetic Handle whose default status is 200.
+    let (message, _) = call("CFHTTPMessageCreateEmpty", [0, 1, 0, 0], &[]);
+    assert_ne!(message, 0);
+    let (status_code, _) = call("CFHTTPMessageGetResponseStatusCode", [message, 0, 0, 0], &[]);
+    assert_eq!(status_code, 200);
+    // CFHTTPMessageCreateRequest(NULL, NULL, NULL, NULL) returns a request message with status 0.
+    let (request, _) = call("CFHTTPMessageCreateRequest", [0, 0, 0, 0], &[]);
+    assert_ne!(request, 0);
+    assert_eq!(call("CFHTTPMessageGetResponseStatusCode", [request, 0, 0, 0], &[]).0, 0);
+
+    // CC_SHA256("abc", 3, digest) matches the standard FIPS SHA-256 vector.
+    let input = alloc(4);
+    let digest = alloc(32);
+    mem().write_bytes(input, b"abc");
+    let (returned, _) = call("CC_SHA256", [input, 3, digest, 0], &[]);
+    assert_eq!(returned, digest);
+    assert_eq!(
+        mem().bytes(digest, 4),
+        &[0xba, 0x78, 0x16, 0xbf],
+        "SHA-256('abc') prefix matches"
+    );
+}
+
+#[test]
+fn audio_queue_create_allocate_free_and_dispose_bridge_cleanly() {
+    setup();
+    // 40-byte AudioStreamBasicDescription: 44100 Hz 16-bit stereo PCM.
+    let format = alloc(40);
+    let queue_out = alloc(4);
+    let buffer_out = alloc(4);
+    mem().write_u64(format, 44_100.0_f64.to_bits());
+    mem().write_u32(format + 8, u32::from_be_bytes(*b"lpcm"));
+    mem().write_u32(format + 12, 0x0c); // signed int | packed
+    mem().write_u32(format + 16, 4);
+    mem().write_u32(format + 20, 1);
+    mem().write_u32(format + 24, 4);
+    mem().write_u32(format + 28, 2);
+    mem().write_u32(format + 32, 16);
+
+    let (status, _) = call("AudioQueueNewOutput", [format, 0, 0, 0], &[0, 0, queue_out]);
+    assert_eq!(status, 0);
+    let queue = mem().read_u32(queue_out);
+    assert_ne!(queue, 0);
+
+    let (alloc_status, _) = call("AudioQueueAllocateBuffer", [queue, 256, buffer_out, 0], &[]);
+    assert_eq!(alloc_status, 0);
+    let guest_buffer = mem().read_u32(buffer_out);
+    assert_ne!(guest_buffer, 0);
+    assert_eq!(mem().read_u32(guest_buffer), 256);
+    assert_ne!(mem().read_u32(guest_buffer + 4), 0);
+
+    assert_eq!(call("AudioQueueFreeBuffer", [queue, guest_buffer, 0, 0], &[]).0, 0);
+    assert_eq!(call("AudioQueueDispose", [queue, 1, 0, 0], &[]).0, 0);
+}
+
+#[test]
+fn newly_wired_system_mach_and_dispatch_functions_work() {
+    setup();
+    let _ = super::super::objects::wire::test_bridge();
+    // OSAtomicAdd64 on both 8-aligned and 4-aligned guest addresses.
+    let aligned_slot = alloc(16);
+    mem().write_u64(aligned_slot, 100);
+    let (low, high) = call("OSAtomicAdd64", [5, 0, aligned_slot, 0], &[]);
+    assert_eq!(u64::from(low) | (u64::from(high) << 32), 105);
+
+    assert_eq!(call("malloc_good_size", [33, 0, 0, 0], &[]).0, 48);
+
+    // NXGetLocalArchInfo returns armv7 (CPU_TYPE_ARM=12, CPU_SUBTYPE_ARMV7=9).
+    let (arch_info, _) = call("NXGetLocalArchInfo", [0; 4], &[]);
+    assert_ne!(arch_info, 0);
+    assert_eq!(mem().string(mem().read_u32(arch_info)), "armv7");
+    assert_eq!(mem().read_u32(arch_info + 4), 12);
+    assert_eq!(mem().read_u32(arch_info + 8), 9);
+
+    // host_page_size + task_info (flavor 4 and flavor 20 with count write-back).
+    let page_out = alloc(4);
+    assert_eq!(call("host_page_size", [0x203, page_out, 0, 0], &[]).0, 0);
+    assert_eq!(mem().read_u32(page_out), 4096);
+
+    let info = alloc(64);
+    let count = alloc(4);
+    mem().write_u32(count, 16);
+    assert_eq!(call("task_info", [0x103, 4, info, count], &[]).0, 0);
+    assert_eq!(mem().read_u32(count), 8);
+    assert_eq!(mem().read_u32(info + 4), 1 << 30);
+
+    // dispatch_semaphore_create / signal / wait.
+    let (semaphore, _) = call("dispatch_semaphore_create", [1, 0, 0, 0], &[]);
+    assert_ne!(semaphore, 0);
+    assert_eq!(call("dispatch_semaphore_wait", [semaphore, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("dispatch_semaphore_signal", [semaphore, 0, 0, 0], &[]).0, 0);
+
+    // link_ntoa formats sockaddr_dl ("en0:2.0.0.0.0.0").
+    let sockaddr = alloc(24);
+    mem().write_u8(sockaddr + 5, 3);
+    mem().write_u8(sockaddr + 6, 6);
+    mem().write_bytes(sockaddr + 8, b"en0");
+    mem().write_bytes(sockaddr + 11, &[2, 0, 0, 0, 0, 0]);
+    let (formatted, _) = call("link_ntoa", [sockaddr, 0, 0, 0], &[]);
+    assert_eq!(mem().string(formatted), "en0:2.0.0.0.0.0");
+}

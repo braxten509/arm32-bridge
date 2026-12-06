@@ -18,6 +18,7 @@ use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, GuestCpu, Handle
 use arm32_bridge::handler;
 
 use super::function;
+use crate::loader::symbols;
 
 const KERN_SUCCESS: u32 = 0;
 const KERN_INVALID_ADDRESS: u32 = 1;
@@ -26,6 +27,16 @@ const KERN_INVALID_ARGUMENT: u32 = 4;
 const KERN_FAILURE: u32 = 5;
 const KERN_INVALID_RIGHT: u32 = 17;
 const MACH_SEND_INVALID_DEST: u32 = 0x1000_0003;
+const MACH_HOST_SELF_PORT: u32 = 0x203;
+const HOST_VM_INFO_FLAVOR: u32 = 2;
+const HOST_VM_INFO_MAX_WORDS: usize = 15;
+const TASK_BASIC_INFO_32_FLAVOR: u32 = 4;
+const TASK_BASIC_INFO_64_FLAVOR: u32 = 5;
+const TASK_BASIC_INFO_64_ALT_FLAVOR: u32 = 18;
+const MACH_TASK_BASIC_INFO_FLAVOR: u32 = 20;
+const REPORTED_MEMORY_BYTES: u64 = 1 << 30;
+const BYTES_PER_KIBIBYTE: u64 = 1024;
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
 const VM_FLAGS_ANYWHERE: u32 = 1;
 const MACH_PORT_RIGHT_SEND: u32 = 0;
@@ -43,6 +54,111 @@ pub fn register() {
     function(
         "mach_thread_self",
         handler!(|uc, args| Ret::U32(this_thread_port())).unwrap(),
+    );
+    function("mach_host_self", |_uc, _args| Ret::U32(MACH_HOST_SELF_PORT));
+    function("thread_policy_set", |_uc, _args| Ret::U32(KERN_SUCCESS));
+    function(
+        "mach_wait_until",
+        handler!(|_uc, args| {
+            let deadline = args.u64();
+            let target = libc::timespec {
+                tv_sec: (deadline / NANOSECONDS_PER_SECOND) as libc::time_t,
+                tv_nsec: (deadline % NANOSECONDS_PER_SECOND) as libc::c_long,
+            };
+            runtime::without_gil(|| unsafe {
+                libc::clock_nanosleep(
+                    libc::CLOCK_MONOTONIC,
+                    libc::TIMER_ABSTIME,
+                    &target,
+                    std::ptr::null_mut(),
+                );
+            });
+            Ret::U32(KERN_SUCCESS)
+        })
+        .unwrap(),
+    );
+    function(
+        "host_page_size",
+        handler!(|_uc, args| {
+            let (_host, out) = (args.u32(), args.u32());
+            if out == 0 {
+                return Ret::U32(KERN_INVALID_ARGUMENT);
+            }
+            mem().write_u32(out, memory::PAGE);
+            Ret::U32(KERN_SUCCESS)
+        })
+        .unwrap(),
+    );
+    function(
+        "host_statistics",
+        handler!(|_uc, args| {
+            let (_host, flavor, info, count) = (args.u32(), args.u32(), args.u32(), args.u32());
+            Ret::U32(fill_host_statistics(flavor, info, count))
+        })
+        .unwrap(),
+    );
+    function(
+        "task_info",
+        handler!(|_uc, args| {
+            let (_task, flavor, info, count) = (args.u32(), args.u32(), args.u32(), args.u32());
+            Ret::U32(fill_task_info(flavor, info, count))
+        })
+        .unwrap(),
+    );
+    function(
+        "semaphore_create",
+        handler!(|_uc, args| {
+            let (task, out, policy, value) = (args.u32(), args.u32(), args.i32(), args.i32());
+            if out == 0 {
+                return Ret::U32(KERN_INVALID_ARGUMENT);
+            }
+            let Some(host_function) =
+                host_mach_function::<extern "C" fn(u32, *mut u32, i32, i32) -> i32>("semaphore_create")
+            else {
+                return Ret::U32(KERN_FAILURE);
+            };
+            let mut port = 0u32;
+            let result = host_function(task, &mut port, policy, value);
+            if result == 0 {
+                mem().write_u32(out, port);
+            }
+            Ret::U32(result as u32)
+        })
+        .unwrap(),
+    );
+    function(
+        "semaphore_destroy",
+        handler!(|_uc, args| {
+            let (task, port) = (args.u32(), args.u32());
+            let Some(host_function) = host_mach_function::<extern "C" fn(u32, u32) -> i32>("semaphore_destroy") else {
+                return Ret::U32(KERN_FAILURE);
+            };
+            Ret::U32(host_function(task, port) as u32)
+        })
+        .unwrap(),
+    );
+    function(
+        "semaphore_signal",
+        handler!(|_uc, args| {
+            let port = args.u32();
+            let Some(host_function) = host_mach_function::<extern "C" fn(u32) -> i32>("semaphore_signal") else {
+                return Ret::U32(KERN_FAILURE);
+            };
+            Ret::U32(host_function(port) as u32)
+        })
+        .unwrap(),
+    );
+    function(
+        "semaphore_wait",
+        handler!(|_uc, args| {
+            let port = args.u32();
+            let Some(host_function) = host_mach_function::<extern "C" fn(u32) -> i32>("semaphore_wait") else {
+                return Ret::U32(KERN_FAILURE);
+            };
+            let result = runtime::without_gil(|| host_function(port));
+            Ret::U32(result as u32)
+        })
+        .unwrap(),
     );
     // vm_allocate(task, vm_address_t *address, size, flags): fixed requests never overwrite
     // existing regions, and unmapped guest gaps cannot be mapped, so fixed asks return KERN_NO_SPACE.
@@ -126,10 +242,15 @@ pub fn register() {
     for name in [
         "mach_port_allocate",
         "mach_port_insert_right",
+        "mach_port_move_member",
+        "mach_port_request_notification",
+        "task_get_exception_ports",
         "task_set_exception_ports",
         "task_swap_exception_ports",
+        "thread_get_exception_ports",
         "thread_set_exception_ports",
         "thread_swap_exception_ports",
+        "thread_info",
         "vm_map",
         "mach_make_memory_entry_64",
     ] {
@@ -226,4 +347,103 @@ fn stack(uc: &Uc, thread: u32) -> (u32, u32) {
         return (data.stack_top, size);
     }
     threads::guest_stack(thread).unwrap_or((0, 0))
+}
+
+fn host_mach_function<T: Copy>(name: &str) -> Option<T> {
+    let (address, symbols::Kind::Function) = symbols::lookup(name)? else {
+        return None;
+    };
+    Some(unsafe { std::mem::transmute_copy(&address) })
+}
+
+fn read_memory_info(key: &str) -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find(|line| line.starts_with(key))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|number| number.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+        * BYTES_PER_KIBIBYTE
+}
+
+fn fill_host_statistics(flavor: u32, info: u32, count: u32) -> u32 {
+    if info == 0 || count == 0 {
+        return KERN_INVALID_ARGUMENT;
+    }
+    if flavor != HOST_VM_INFO_FLAVOR {
+        return KERN_FAILURE;
+    }
+    let memory = mem();
+    let available_words = memory.read_u32(count) as usize;
+    if available_words < 4 {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let written_words = available_words.min(HOST_VM_INFO_MAX_WORDS);
+    let page = u64::from(memory::PAGE);
+    let total = REPORTED_MEMORY_BYTES;
+    let available = read_memory_info("MemAvailable:").min(total / 2);
+    let free_pages = (available / page) as u32;
+    let used_pages = ((total - available) / page) as u32;
+    for index in 0..written_words {
+        memory.write_u32(info + index as u32 * 4, 0);
+    }
+    let values = [free_pages, used_pages / 2, used_pages / 4, used_pages / 4];
+    for (index, value) in values.iter().enumerate() {
+        memory.write_u32(info + index as u32 * 4, *value);
+    }
+    memory.write_u32(count, written_words as u32);
+    KERN_SUCCESS
+}
+
+fn fill_task_info(flavor: u32, info: u32, count: u32) -> u32 {
+    if info == 0 || count == 0 {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let required_words = match flavor {
+        // 32-bit TASK_BASIC_INFO_32 (4): 8 words (32 bytes).
+        TASK_BASIC_INFO_32_FLAVOR => 8usize,
+        // TASK_BASIC_INFO_64 (5) / TASK_BASIC_INFO_64_2 (18) under #pragma pack(4): 10 words (40 bytes).
+        TASK_BASIC_INFO_64_FLAVOR | TASK_BASIC_INFO_64_ALT_FLAVOR => 10usize,
+        // MACH_TASK_BASIC_INFO (20): 12 words (48 bytes).
+        MACH_TASK_BASIC_INFO_FLAVOR => 12usize,
+        _ => return KERN_FAILURE,
+    };
+    let memory = mem();
+    let available_words = memory.read_u32(count) as usize;
+    if available_words < required_words {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let resident = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|text| {
+            text.split_whitespace()
+                .nth(1)
+                .and_then(|number| number.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+        * u64::from(memory::PAGE);
+    for index in 0..required_words {
+        memory.write_u32(info + index as u32 * 4, 0);
+    }
+    match flavor {
+        TASK_BASIC_INFO_32_FLAVOR => {
+            memory.write_u32(info + 4, REPORTED_MEMORY_BYTES as u32);
+            memory.write_u32(info + 8, resident as u32);
+        }
+        TASK_BASIC_INFO_64_FLAVOR | TASK_BASIC_INFO_64_ALT_FLAVOR => {
+            memory.write_u64(info + 4, REPORTED_MEMORY_BYTES);
+            memory.write_u64(info + 12, resident);
+        }
+        MACH_TASK_BASIC_INFO_FLAVOR => {
+            memory.write_u64(info, REPORTED_MEMORY_BYTES);
+            memory.write_u64(info + 8, resident);
+            memory.write_u64(info + 16, resident);
+        }
+        _ => unreachable!(),
+    }
+    memory.write_u32(count, required_words as u32);
+    KERN_SUCCESS
 }

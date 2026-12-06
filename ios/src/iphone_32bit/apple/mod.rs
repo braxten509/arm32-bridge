@@ -14,12 +14,16 @@
 
 mod arguments;
 pub mod audio;
+mod audio_queue;
 mod audio_render;
 mod contacts;
 mod core_foundation;
+mod core_video;
+mod generated;
 mod graphics;
 mod openal;
 mod opengl;
+mod out_arguments;
 mod sqlite;
 mod xml;
 
@@ -29,6 +33,8 @@ mod audio_tests;
 mod contacts_tests;
 #[cfg(test)]
 mod core_foundation_tests;
+#[cfg(test)]
+mod generated_tests;
 #[cfg(test)]
 mod graphics_tests;
 #[cfg(test)]
@@ -41,6 +47,7 @@ mod test_support;
 mod xml_tests;
 
 pub use arguments::*;
+pub use out_arguments::*;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -133,10 +140,12 @@ macro_rules! host_functions {
                 } else {
                     0
                 };
-                $(let $arg = <$kind as Param>::read(args);)*
+                $(let $arg = <$kind as Param>::prepare(args);)*
                 let function: unsafe extern "C" fn($(<$kind as Param>::Host),*) -> <ResultKind as Return>::Host =
                     unsafe { std::mem::transmute(address) };
-                <ResultKind as Return>::give(unsafe { function($($arg),*) }, out)
+                let result = unsafe { function($($arg.0),*) };
+                $(<$kind as Param>::finish($arg.1);)*
+                <ResultKind as Return>::give(result, out)
             };
             handler
         })),*]
@@ -212,6 +221,16 @@ pub fn guest_text(host: usize) -> u32 {
     super::cstring_permanent(&text)
 }
 
+/// Reports whether the 64-bit host symbol table provides a function named `name`.
+pub fn has_host_function(name: &str) -> bool {
+    matches!(symbols::lookup(name), Some((_, symbols::Kind::Function)))
+}
+
+/// Reports whether the 64-bit host symbol table provides a data symbol named `name`.
+pub fn has_host_data(name: &str) -> bool {
+    host_data(name).is_some()
+}
+
 /// Looks up and caches a 64-bit host function address from the symbol registry.
 pub fn host_address(slot: &AtomicUsize, name: &str) -> Option<usize> {
     let cached = slot.load(Ordering::Relaxed);
@@ -267,6 +286,48 @@ pub fn float_constant(name: &'static str) {
     });
 }
 
+/// Registers an 8-byte `f64` copy of a host `double` constant.
+pub fn double_constant(name: &'static str) {
+    super::data(name, move || {
+        let guest = super::alloc_permanent(8, 4);
+        let value = host_data(name).map_or(0.0, |address| unsafe { *(address as *const f64) });
+        mem().write_u64(guest, value.to_bits());
+        guest
+    });
+}
+
+/// Registers an 8-byte `u64` copy of a host 64-bit integer constant (such as accessibility traits).
+pub fn u64_constant(name: &'static str) {
+    super::data(name, move || {
+        let guest = super::alloc_permanent(8, 4);
+        let value = host_data(name).map_or(0, |address| unsafe { *(address as *const u64) });
+        mem().write_u64(guest, value);
+        guest
+    });
+}
+
+/// Registers a 4-byte copy of a host 32-bit scalar constant (`u32`, `i32`, `f32`).
+pub fn u32_constant(name: &'static str) {
+    super::data(name, move || {
+        let guest = super::alloc_permanent(4, 4);
+        let value = host_data(name).map_or(0, |address| unsafe { *(address as *const u32) });
+        mem().write_u32(guest, value);
+        guest
+    });
+}
+
+/// Registers a raw byte copy of a host fixed-layout struct constant (such as `CMTime`).
+pub fn bytes_constant(name: &'static str, size: u32, align: u32) {
+    super::data(name, move || {
+        let guest = super::alloc_permanent(size.max(1), align);
+        if let Some(address) = host_data(name) {
+            let slice = unsafe { std::slice::from_raw_parts(address as *const u8, size as usize) };
+            mem().write_bytes(guest, slice);
+        }
+        guest
+    });
+}
+
 /// Routes host `NSData` and `CFData` byte storage through the guest heap until the guard drops.
 pub fn keep_data_bytes_in_guest_memory() -> HeapHeld {
     keep_bytes_in(ByteHeap {
@@ -316,10 +377,13 @@ pub fn register() {
     openal::register();
     graphics::register();
     core_foundation::register();
+    core_video::register();
     contacts::register();
     audio::register();
+    audio_queue::register();
     xml::register();
     sqlite::register();
+    generated::register();
 }
 
 fn with_pairs<R>(table: &Mutex<Option<Pairs>>, work: impl FnOnce(&mut Pairs) -> R) -> R {

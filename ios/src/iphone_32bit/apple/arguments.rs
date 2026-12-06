@@ -21,9 +21,23 @@ use crate::apple_objects::runtime as objc_runtime;
 use super::{guest_pointer, guest_text, handle_to_guest, handle_to_host, object_to_guest, object_to_host};
 
 /// How one argument is read from the guest's words and given to the host.
+///
+/// Types that need post-call write-back (such as pointer out-parameters whose host width differs
+/// from 32-bit) carry that state in `State` and flush it back to guest memory in `finish`.
 pub trait Param {
     type Host;
-    fn read(args: &mut Args) -> Self::Host;
+    type State;
+
+    fn read(args: &mut Args) -> Self::Host
+    where
+        Self::State: Default,
+    {
+        Self::prepare(args).0
+    }
+
+    fn prepare(args: &mut Args) -> (Self::Host, Self::State);
+
+    fn finish(_state: Self::State) {}
 }
 
 /// How a host result goes back to the guest.
@@ -40,6 +54,18 @@ pub struct U32;
 
 /// A 32-bit signed integer.
 pub struct I32;
+
+/// A 16-bit unsigned integer (`UniChar`, `UInt16`).
+pub struct U16;
+
+/// A 16-bit signed integer (`SInt16`).
+pub struct I16;
+
+/// An 8-bit signed integer (`SInt8`, `int8_t`).
+pub struct I8;
+
+/// A 64-bit unsigned integer (`UInt64`, `uint64_t`), read from two packed words.
+pub struct U64;
 
 /// Unsigned pointer-sized integer (`size_t`, `NSUInteger`), zero-extended to 64 bits.
 pub struct Word;
@@ -119,130 +145,181 @@ thread_local! {
 
 impl Param for U32 {
     type Host = u32;
-    fn read(args: &mut Args) -> u32 {
-        args.u32()
+    type State = ();
+    fn prepare(args: &mut Args) -> (u32, ()) {
+        (args.u32(), ())
     }
 }
 
 impl Param for I32 {
     type Host = i32;
-    fn read(args: &mut Args) -> i32 {
-        args.i32()
+    type State = ();
+    fn prepare(args: &mut Args) -> (i32, ()) {
+        (args.i32(), ())
+    }
+}
+
+impl Param for U16 {
+    type Host = u16;
+    type State = ();
+    fn prepare(args: &mut Args) -> (u16, ()) {
+        (args.u32() as u16, ())
+    }
+}
+
+impl Param for I16 {
+    type Host = i16;
+    type State = ();
+    fn prepare(args: &mut Args) -> (i16, ()) {
+        (args.u32() as i16, ())
+    }
+}
+
+impl Param for I8 {
+    type Host = i8;
+    type State = ();
+    fn prepare(args: &mut Args) -> (i8, ()) {
+        (args.u32() as i8, ())
+    }
+}
+
+impl Param for U64 {
+    type Host = u64;
+    type State = ();
+    fn prepare(args: &mut Args) -> (u64, ()) {
+        (args.u64(), ())
     }
 }
 
 impl Param for Word {
     type Host = usize;
-    fn read(args: &mut Args) -> usize {
-        args.u32() as usize
+    type State = ();
+    fn prepare(args: &mut Args) -> (usize, ()) {
+        (args.u32() as usize, ())
     }
 }
 
 impl Param for Long {
     type Host = isize;
-    fn read(args: &mut Args) -> isize {
-        args.i32() as isize
+    type State = ();
+    fn prepare(args: &mut Args) -> (isize, ()) {
+        (args.i32() as isize, ())
     }
 }
 
 impl Param for F32 {
     type Host = f32;
-    fn read(args: &mut Args) -> f32 {
-        args.f32()
+    type State = ();
+    fn prepare(args: &mut Args) -> (f32, ()) {
+        (args.f32(), ())
     }
 }
 
 impl Param for F64 {
     type Host = f64;
-    fn read(args: &mut Args) -> f64 {
-        args.f64()
+    type State = ();
+    fn prepare(args: &mut Args) -> (f64, ()) {
+        (args.f64(), ())
     }
 }
 
 impl Param for Float {
     type Host = f64;
-    fn read(args: &mut Args) -> f64 {
-        args.f32() as f64
+    type State = ();
+    fn prepare(args: &mut Args) -> (f64, ()) {
+        (args.f32() as f64, ())
     }
 }
 
 impl Param for Bool {
-    type Host = bool;
-    fn read(args: &mut Args) -> bool {
-        args.u32() & 0xff != 0
+    type Host = u8;
+    type State = ();
+    fn prepare(args: &mut Args) -> (u8, ()) {
+        (u8::from(args.u32() & 0xff != 0), ())
     }
 }
 
 impl Param for Byte {
     type Host = u8;
-    fn read(args: &mut Args) -> u8 {
-        args.u32() as u8
+    type State = ();
+    fn prepare(args: &mut Args) -> (u8, ()) {
+        (args.u32() as u8, ())
     }
 }
 
 impl Param for I64 {
     type Host = i64;
-    fn read(args: &mut Args) -> i64 {
-        args.i64()
+    type State = ();
+    fn prepare(args: &mut Args) -> (i64, ()) {
+        (args.i64(), ())
     }
 }
 
 impl Param for Ptr {
     type Host = *mut u8;
-    fn read(args: &mut Args) -> *mut u8 {
-        mem().host_or_null(args.u32())
+    type State = ();
+    fn prepare(args: &mut Args) -> (*mut u8, ()) {
+        (mem().host_or_null(args.u32()), ())
     }
 }
 
 impl Param for Obj {
     type Host = usize;
-    fn read(args: &mut Args) -> usize {
-        object_to_host(args.u32())
+    type State = ();
+    fn prepare(args: &mut Args) -> (usize, ()) {
+        (object_to_host(args.u32()), ())
     }
 }
 
 impl Param for Handle {
     type Host = usize;
-    fn read(args: &mut Args) -> usize {
-        handle_to_host(args.u32())
+    type State = ();
+    fn prepare(args: &mut Args) -> (usize, ()) {
+        (handle_to_host(args.u32()), ())
     }
 }
 
 impl Param for Sel {
     type Host = usize;
-    fn read(args: &mut Args) -> usize {
-        match args.u32() {
+    type State = ();
+    fn prepare(args: &mut Args) -> (usize, ()) {
+        let selector = match args.u32() {
             0 => 0,
             name => objc_runtime::sel(&mem().string(name)),
-        }
+        };
+        (selector, ())
     }
 }
 
 impl Param for AffinePtr {
     type Host = *const Transform;
-    fn read(args: &mut Args) -> *const Transform {
+    type State = ();
+    fn prepare(args: &mut Args) -> (*const Transform, ()) {
         let guest = args.u32();
         if guest == 0 {
-            return std::ptr::null();
+            return (std::ptr::null(), ());
         }
-        AFFINE.with(|slot| {
+        let pointer = AFFINE.with(|slot| {
             slot.set(Transform::read_guest(guest));
             slot.as_ptr() as *const Transform
-        })
+        });
+        (pointer, ())
     }
 }
 
 impl Param for ColorPtr {
     type Host = *const f64;
-    fn read(args: &mut Args) -> *const f64 {
+    type State = ();
+    fn prepare(args: &mut Args) -> (*const f64, ()) {
         let guest = args.u32();
         if guest == 0 {
-            return std::ptr::null();
+            return (std::ptr::null(), ());
         }
-        COLOR.with(|slot| {
+        let pointer = COLOR.with(|slot| {
             slot.set([0, 1, 2, 3].map(|i| f32::from_bits(mem().read_u32(guest + i * 4)) as f64));
             slot.as_ptr() as *const f64
-        })
+        });
+        (pointer, ())
     }
 }
 
@@ -264,6 +341,41 @@ impl Return for I32 {
     type Host = i32;
     fn give(value: i32, _: u32) -> Ret {
         Ret::U32(value as u32)
+    }
+}
+
+impl Return for U16 {
+    type Host = u16;
+    fn give(value: u16, _: u32) -> Ret {
+        Ret::U32(value as u32)
+    }
+}
+
+impl Return for I16 {
+    type Host = i16;
+    fn give(value: i16, _: u32) -> Ret {
+        Ret::U32(value as i32 as u32)
+    }
+}
+
+impl Return for I8 {
+    type Host = i8;
+    fn give(value: i8, _: u32) -> Ret {
+        Ret::U32(value as i32 as u32)
+    }
+}
+
+impl Return for U64 {
+    type Host = u64;
+    fn give(value: u64, _: u32) -> Ret {
+        Ret::U64(value)
+    }
+}
+
+impl Return for I64 {
+    type Host = i64;
+    fn give(value: i64, _: u32) -> Ret {
+        Ret::U64(value as u64)
     }
 }
 
@@ -303,9 +415,9 @@ impl Return for Float {
 }
 
 impl Return for Bool {
-    type Host = bool;
-    fn give(value: bool, _: u32) -> Ret {
-        Ret::U32(value as u32)
+    type Host = u8;
+    fn give(value: u8, _: u32) -> Ret {
+        Ret::U32(u32::from(value != 0))
     }
 }
 
@@ -423,8 +535,9 @@ macro_rules! struct_kind {
     ($($host:ty),*) => {$(
         impl Param for $host {
             type Host = $host;
-            fn read(args: &mut Args) -> $host {
-                <$host as GuestStruct>::read_args(args)
+            type State = ();
+            fn prepare(args: &mut Args) -> ($host, ()) {
+                (<$host as GuestStruct>::read_args(args), ())
             }
         }
         impl Return for $host {

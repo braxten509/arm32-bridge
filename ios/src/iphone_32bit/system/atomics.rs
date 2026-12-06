@@ -6,16 +6,23 @@
 //! Main parts, in order: `register` (arithmetic, compare-and-swap, bitwise, barrier, and spinlock
 //! registrations) and the shared `atomic_add` helper.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
 
 use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, Handler, Ret};
 
 use super::super::function;
 
+/// Fallback lock for 64-bit atomic updates on 4-byte-aligned armv7 addresses.
+static UNALIGNED_ATOMIC_64: Mutex<()> = Mutex::new(());
+
 /// Registers Darwin 32-bit `OSAtomic*`, `OSMemoryBarrier`, and `OSSpinLock*` functions.
 pub(super) fn register() {
     for name in ["OSAtomicAdd32", "OSAtomicAdd32Barrier"] {
         function(name, |_uc, args| atomic_add(args, None));
+    }
+    for name in ["OSAtomicAdd64", "OSAtomicAdd64Barrier"] {
+        function(name, |_uc, args| atomic_add_64(args));
     }
     for name in ["OSAtomicIncrement32", "OSAtomicIncrement32Barrier"] {
         function(name, |_uc, args| atomic_add(args, Some(1)));
@@ -106,4 +113,22 @@ fn atomic_add(args: &mut Args, amount: Option<u32>) -> Ret {
             .fetch_add(amount, Ordering::SeqCst)
             .wrapping_add(amount),
     )
+}
+
+fn atomic_add_64(args: &mut Args) -> Ret {
+    let amount = args.i64();
+    let pointer = args.u32();
+    let memory = mem();
+    if pointer.is_multiple_of(8) {
+        let slot = unsafe { &*(memory.host(pointer) as *const AtomicI64) };
+        let updated = slot.fetch_add(amount, Ordering::SeqCst).wrapping_add(amount);
+        return Ret::U64(updated as u64);
+    }
+    let _guard = UNALIGNED_ATOMIC_64
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = memory.read_u64(pointer) as i64;
+    let updated = current.wrapping_add(amount);
+    memory.write_u64(pointer, updated as u64);
+    Ret::U64(updated as u64)
 }

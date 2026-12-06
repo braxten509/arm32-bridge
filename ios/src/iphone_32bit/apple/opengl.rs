@@ -7,16 +7,14 @@
 //! Uses `arm32_bridge::android::system_calls::gles`, `arm32_bridge::iphone_32bit`,
 //! `crate::apple::graphics::{eagl, opengl}`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: public `register` (wires EAGL observers, core GLES, extension aliases,
-//! and debug-marker functions) and internal `host_gl` lookup.
+//! Main parts, in order: public `register` (wires EAGL observers, core GLES, and extension
+//! aliases) and internal `host_gl` lookup.
 
 use arm32_bridge::android::system_calls::gles;
 use arm32_bridge::iphone_32bit;
 
 use crate::apple::graphics::{eagl, opengl as host_opengl};
 use crate::loader::symbols;
-
-use super::{host_functions, register_all, Ptr, I32, U32};
 
 /// Registers every 32-bit OpenGL ES function and wires EAGL context tracking into GLES.
 pub fn register() {
@@ -44,14 +42,6 @@ pub fn register() {
             super::super::function(name, handler);
         }
     }
-    // EXT_debug_label / EXT_debug_marker (no GLES handler: Android lacks them).
-    register_all(host_functions! {
-        "glLabelObjectEXT" => fn(kind: U32, object: U32, length: I32, label: Ptr);
-        "glGetObjectLabelEXT" => fn(kind: U32, object: U32, size: I32, length: Ptr, label: Ptr);
-        "glInsertEventMarkerEXT" => fn(length: I32, marker: Ptr);
-        "glPushGroupMarkerEXT" => fn(length: I32, marker: Ptr);
-        "glPopGroupMarkerEXT" => fn();
-    });
 }
 
 /// Resolves GL function `name` to this layer's translation, falling back to the system symbol.

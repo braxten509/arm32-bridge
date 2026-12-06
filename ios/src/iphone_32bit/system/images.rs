@@ -14,6 +14,10 @@ use super::super::{alloc, cstring_permanent, function, main_image, main_image_sp
 
 const FRAME_POINTER_REGISTER: usize = 7;
 const LINK_REGISTER: usize = 14;
+const CPU_TYPE_ARM: u32 = 12;
+const CPU_SUBTYPE_ARMV7: u32 = 9;
+const NX_LITTLE_ENDIAN: u32 = 1;
+const NX_ARCH_INFO_SIZE: u32 = 20;
 
 /// Registers Darwin `dyld` image inspection, `dladdr`, and `backtrace` C functions.
 pub(super) fn register() {
@@ -111,6 +115,28 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    function("NSVersionOfLinkTimeLibrary", |_uc, _args| Ret::U32(u32::MAX));
+    function(
+        "NXGetLocalArchInfo",
+        handler!(|_uc, _args| Ret::U32(local_arch_info())).unwrap(),
+    );
+}
+
+/// Returns a permanent 32-bit `NXArchInfo` describing Apple armv7.
+fn local_arch_info() -> u32 {
+    static INFO: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *INFO.get_or_init(|| {
+        let block = super::super::alloc_permanent(NX_ARCH_INFO_SIZE, 4);
+        let name = cstring_permanent("armv7");
+        let description = cstring_permanent("ARMv7");
+        let memory = mem();
+        memory.write_u32(block, name);
+        memory.write_u32(block + 4, CPU_TYPE_ARM);
+        memory.write_u32(block + 8, CPU_SUBTYPE_ARMV7);
+        memory.write_u32(block + 12, NX_LITTLE_ENDIAN);
+        memory.write_u32(block + 16, description);
+        block
+    })
 }
 
 /// Returns `(header_address, path)` when guest `address` lies inside the main loaded image.

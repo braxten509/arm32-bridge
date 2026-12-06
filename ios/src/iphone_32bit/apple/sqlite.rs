@@ -38,6 +38,45 @@ struct RowCallback {
 
 /// Registers every 32-bit `sqlite3_*` C function stand-in.
 pub fn register() {
+    super::super::function(
+        "sqlite3_config",
+        handler!(|_uc, args| {
+            let option = args.i32();
+            let result = unlocked(|| unsafe {
+                match option {
+                    sql::SQLITE_CONFIG_SINGLETHREAD
+                    | sql::SQLITE_CONFIG_MULTITHREAD
+                    | sql::SQLITE_CONFIG_SERIALIZED
+                    | sql::SQLITE_CONFIG_PCACHE => sql::sqlite3_config(option),
+                    sql::SQLITE_CONFIG_MEMSTATUS
+                    | sql::SQLITE_CONFIG_URI
+                    | sql::SQLITE_CONFIG_COVERING_INDEX_SCAN
+                    | sql::SQLITE_CONFIG_WIN32_HEAPSIZE
+                    | sql::SQLITE_CONFIG_PMASZ
+                    | sql::SQLITE_CONFIG_STMTJRNL_SPILL
+                    | sql::SQLITE_CONFIG_SMALL_MALLOC
+                    | sql::SQLITE_CONFIG_SORTERREF_SIZE => sql::sqlite3_config(option, args.i32()),
+                    sql::SQLITE_CONFIG_LOOKASIDE => sql::sqlite3_config(option, args.i32(), args.i32()),
+                    sql::SQLITE_CONFIG_PAGECACHE | sql::SQLITE_CONFIG_HEAP => {
+                        let buffer = mem().host_or_null(args.u32()).cast::<libc::c_void>();
+                        sql::sqlite3_config(option, buffer, args.i32(), args.i32())
+                    }
+                    sql::SQLITE_CONFIG_MMAP_SIZE => sql::sqlite3_config(option, args.i64(), args.i64()),
+                    sql::SQLITE_CONFIG_MEMDB_MAXSIZE => sql::sqlite3_config(option, args.i64()),
+                    sql::SQLITE_CONFIG_PCACHE_HDRSZ => {
+                        let out = mem().host_or_null(args.u32()).cast::<libc::c_int>();
+                        sql::sqlite3_config(option, out)
+                    }
+                    _ => {
+                        crate::log!("32-bit sqlite3_config option {option}: not known, refused");
+                        sql::SQLITE_ERROR
+                    }
+                }
+            });
+            Ret::U32(result as u32)
+        })
+        .unwrap(),
+    );
     // sqlite3_open(filename, sqlite3 **): a handle even on failure (for sqlite3_errmsg).
     super::super::function(
         "sqlite3_open",

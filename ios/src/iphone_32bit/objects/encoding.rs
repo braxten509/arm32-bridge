@@ -17,6 +17,7 @@ const CGFLOAT_STRUCTS: &[&str] = &[
     "CGRect",
     "CGAffineTransform",
     "UIEdgeInsets",
+    "UIOffset",
     "CGVector",
     "CATransform3D",
 ];

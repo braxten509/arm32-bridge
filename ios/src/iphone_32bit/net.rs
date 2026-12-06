@@ -44,6 +44,7 @@ const HOSTENT_AREA: u32 = 512;
 
 extern "C" {
     fn inet_addr(text: *const libc::c_char) -> u32;
+    fn inet_aton(text: *const libc::c_char, out: *mut u32) -> i32;
 }
 
 /// Registers 32-bit BSD socket, option, control, and name-lookup C functions.
@@ -519,6 +520,73 @@ fn names() {
             } else {
                 Ret::U32(result as u32)
             }
+        })
+        .unwrap(),
+    );
+    function(
+        "inet_aton",
+        handler!(|_uc, args| {
+            let (text, out) = (args.u32(), args.u32());
+            let result = unsafe { inet_aton(host_pointer(text).cast(), host_pointer(out).cast()) };
+            Ret::U32(result as u32)
+        })
+        .unwrap(),
+    );
+    function(
+        "gai_strerror",
+        handler!(|_uc, args| {
+            let code = args.i32();
+            let text = crate::loader::symbols::lookup("gai_strerror")
+                .map(|(address, _)| {
+                    let host_function: extern "C" fn(i32) -> usize = unsafe { std::mem::transmute(address) };
+                    super::apple::guest_text(host_function(code))
+                })
+                .unwrap_or_else(|| super::cstring_permanent("unknown error"));
+            Ret::U32(text)
+        })
+        .unwrap(),
+    );
+    function(
+        "link_ntoa",
+        handler!(|_uc, args| {
+            let address = args.u32();
+            if address == 0 {
+                return Ret::U32(super::cstring_permanent(""));
+            }
+            let memory = mem();
+            let name_length = memory.read_u8(address + 5) as u32;
+            let address_length = memory.read_u8(address + 6) as u32;
+            let data = address + 8;
+            let name = String::from_utf8_lossy(memory.bytes(data, name_length as usize)).into_owned();
+            let mut formatted = name;
+            if address_length > 0 {
+                formatted.push(':');
+                for (index, byte) in memory
+                    .bytes(data + name_length, address_length as usize)
+                    .iter()
+                    .enumerate()
+                {
+                    if index > 0 {
+                        formatted.push('.');
+                    }
+                    formatted.push_str(&format!("{byte:x}"));
+                }
+            }
+            Ret::U32(super::cstring_permanent(&formatted))
+        })
+        .unwrap(),
+    );
+    function(
+        "pipe",
+        handler!(|uc, args| {
+            let descriptors = args.u32();
+            let mut pair = [0i32; 2];
+            let result = unsafe { libc::pipe(pair.as_mut_ptr()) };
+            if result == 0 {
+                mem().write_u32(descriptors, pair[0] as u32);
+                mem().write_u32(descriptors + 4, pair[1] as u32);
+            }
+            finish(uc, result as i64, host_errno())
         })
         .unwrap(),
     );

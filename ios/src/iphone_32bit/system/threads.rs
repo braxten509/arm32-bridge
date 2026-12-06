@@ -11,9 +11,11 @@
 //! Main parts, in order: Darwin signature and limit constants, public `mutex_word`, `register`,
 //! and the `inner` offset helper.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
-use arm32_bridge::android::system_calls;
+use arm32_bridge::android::system_calls::{self, threads};
 use arm32_bridge::engine::runtime::{mem, ArgSource, Handler, Ret};
 use arm32_bridge::handler;
 
@@ -28,15 +30,29 @@ const MUTEX_CONVERTING: u32 = 0x4D55_5400;
 const ERRORCHECK_MUTEX_INIT: u32 = 0x32AA_ABA1; // _PTHREAD_ERRORCHECK_MUTEX_SIG_init
 const RECURSIVE_MUTEX_INIT: u32 = 0x32AA_ABA2; // _PTHREAD_RECURSIVE_MUTEX_SIG_init
 const COND_SIGNATURE: u32 = 0x434F_4E44; // _PTHREAD_COND_SIG
+const CONDATTR_SIGNATURE: u32 = 0x434E_4441; // _PTHREAD_COND_ATTR_SIG
 const ATTR_SIGNATURE: u32 = 0x5448_5244; // _PTHREAD_ATTR_SIG
 const MUTEXATTR_SIGNATURE: u32 = 0x4D54_5841; // _PTHREAD_MUTEX_ATTR_SIG
 
 /// Bionic mutex types indexed by Darwin kind (`NORMAL` 0, `ERRORCHECK` 1, `RECURSIVE` 2).
 const BIONIC_KIND: [u32; 3] = [0, 2, 1];
 const BIONIC_KIND_SHIFT: u32 = 14;
+const DARWIN_ESRCH: u32 = 3;
 const DARWIN_EINVAL: u32 = 22;
+const PTHREAD_CANCEL_ENABLE: u32 = 1;
+const PTHREAD_CANCEL_DISABLE: u32 = 0;
+const PTHREAD_CANCELED: u32 = 1;
 const PTHREAD_STACK_MIN: u32 = 16384;
 const STACK_PAGE_SIZE: u32 = 4096;
+
+/// Tracks deferred `pthread_cancel` requests and cancelability states for 32-bit guest threads.
+#[derive(Default)]
+struct CancelTable {
+    pending: HashSet<u32>,
+    disabled: HashMap<u32, bool>,
+}
+
+static CANCEL_TABLE: Mutex<Option<CancelTable>> = Mutex::new(None);
 
 /// Returns the bionic mutex word inside Darwin `mutex`, lazily initializing static initializers once.
 pub fn mutex_word(mutex: u32) -> u32 {
@@ -163,6 +179,9 @@ pub(super) fn register() {
         "pthread_cond_wait",
         handler!(|uc, args| {
             let (condition, mutex) = (args.u32(), args.u32());
+            if let Some(exit) = check_pending_cancel(uc) {
+                return exit;
+            }
             let word = mutex_word(mutex);
             error_code(forward(uc, bionic!("pthread_cond_wait"), [condition + 4, word, 0, 0]))
         })
@@ -172,6 +191,9 @@ pub(super) fn register() {
         "pthread_cond_timedwait",
         handler!(|uc, args| {
             let (condition, mutex, deadline) = (args.u32(), args.u32(), args.u32());
+            if let Some(exit) = check_pending_cancel(uc) {
+                return exit;
+            }
             let word = mutex_word(mutex);
             error_code(forward(
                 uc,
@@ -185,6 +207,9 @@ pub(super) fn register() {
         "pthread_cond_timedwait_relative_np",
         handler!(|uc, args| {
             let (condition, mutex, relative) = (args.u32(), args.u32(), args.u32());
+            if let Some(exit) = check_pending_cancel(uc) {
+                return exit;
+            }
             let word = mutex_word(mutex);
             error_code(forward(
                 uc,
@@ -312,6 +337,114 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    function(
+        "pthread_condattr_init",
+        handler!(|_uc, args| {
+            let attributes = args.u32();
+            if attributes == 0 {
+                return Ret::U32(DARWIN_EINVAL);
+            }
+            mem().write_u32(attributes, CONDATTR_SIGNATURE);
+            mem().write_u32(attributes + 4, 0);
+            Ret::U32(0)
+        })
+        .unwrap(),
+    );
+    function("pthread_condattr_destroy", |_uc, _args| Ret::U32(0));
+    function(
+        "pthread_mach_thread_np",
+        handler!(|_uc, args| {
+            let thread = args.u32();
+            if thread == 0 || thread == threads::current_handle() {
+                return Ret::U32(unsafe { libc::gettid() as u32 });
+            }
+            Ret::U32(thread)
+        })
+        .unwrap(),
+    );
+    // Apple's pthread_setname_np takes only the name for the calling thread (Linux takes 2 args).
+    function(
+        "pthread_setname_np",
+        handler!(|_uc, args| {
+            let name = args.u32();
+            if name == 0 {
+                return Ret::U32(DARWIN_EINVAL);
+            }
+            let text = mem().string(name);
+            let mut byte_limit = text.len().min(15);
+            while byte_limit > 0 && !text.is_char_boundary(byte_limit) {
+                byte_limit -= 1;
+            }
+            let Ok(cstring) = std::ffi::CString::new(&text[..byte_limit]) else {
+                return Ret::U32(DARWIN_EINVAL);
+            };
+            let result = unsafe { libc::pthread_setname_np(libc::pthread_self(), cstring.as_ptr()) };
+            error_code(Ret::U32(result as u32))
+        })
+        .unwrap(),
+    );
+    function(
+        "pthread_cancel",
+        handler!(|_uc, args| {
+            let thread = args.u32();
+            if !threads::is_live(thread) {
+                return Ret::U32(DARWIN_ESRCH);
+            }
+            with_cancel_table(|table| {
+                table.pending.insert(thread);
+            });
+            Ret::U32(0)
+        })
+        .unwrap(),
+    );
+    function(
+        "pthread_setcancelstate",
+        handler!(|_uc, args| {
+            let (state, old_state) = (args.u32(), args.u32());
+            if state != PTHREAD_CANCEL_ENABLE && state != PTHREAD_CANCEL_DISABLE {
+                return Ret::U32(DARWIN_EINVAL);
+            }
+            let current = threads::current_handle();
+            let previous = with_cancel_table(|table| {
+                let was_disabled = table
+                    .disabled
+                    .insert(current, state == PTHREAD_CANCEL_DISABLE)
+                    .unwrap_or(false);
+                if was_disabled {
+                    PTHREAD_CANCEL_DISABLE
+                } else {
+                    PTHREAD_CANCEL_ENABLE
+                }
+            });
+            if old_state != 0 {
+                mem().write_u32(old_state, previous);
+            }
+            Ret::U32(0)
+        })
+        .unwrap(),
+    );
+    function(
+        "pthread_testcancel",
+        handler!(|uc, _args| check_pending_cancel(uc).unwrap_or(Ret::Void)).unwrap(),
+    );
+}
+
+fn check_pending_cancel(uc: &mut arm32_bridge::engine::runtime::Uc) -> Option<Ret> {
+    let current = threads::current_handle();
+    let should_cancel = with_cancel_table(|table| {
+        let disabled = table.disabled.get(&current).copied().unwrap_or(false);
+        !disabled && table.pending.remove(&current)
+    });
+    should_cancel.then(|| forward(uc, bionic!("pthread_exit"), [PTHREAD_CANCELED, 0, 0, 0]))
+}
+
+fn with_cancel_table<R>(work: impl FnOnce(&mut CancelTable) -> R) -> R {
+    work(
+        CANCEL_TABLE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(CancelTable::default),
+    )
 }
 
 fn inner(object: u32) -> u32 {

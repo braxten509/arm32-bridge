@@ -293,6 +293,14 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    function(
+        "malloc_good_size",
+        handler!(|_uc, args| {
+            let size = args.u32();
+            Ret::U32(size.max(16).saturating_add(15) & !15)
+        })
+        .unwrap(),
+    );
     // perror(prefix): writes "prefix: text\n" for the guest's Darwin errno to stderr.
     function(
         "perror",

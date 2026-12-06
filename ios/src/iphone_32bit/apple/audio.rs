@@ -14,7 +14,11 @@ pub(crate) use super::audio_render::guest_render_for;
 #[cfg(test)]
 pub(crate) use super::audio_render::{guest_render, retired_render_threads};
 
-use arm32_bridge::engine::runtime::{self, mem, ArgSource, Ret};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use arm32_bridge::engine::runtime::{self, mem, Arg, ArgSource, Ret};
 use arm32_bridge::handler;
 
 use crate::apple::audio::extended_audio_file::{BUFFER_LIST_FIRST, BUFFER_SIZE};
@@ -37,6 +41,9 @@ const AUDIO_MEM_FULL_ERROR: i32 = -108;
 /// `kAudioSessionProperty_AudioRoute` (`'rout'`).
 const AUDIO_SESSION_ROUTE: u32 = u32::from_be_bytes(*b"rout");
 const GUEST_BUFFER_STRIDE: u32 = 12;
+
+static AUDIO_FILE_CALLBACKS: Mutex<Option<HashMap<usize, (u32, u32, u32)>>> = Mutex::new(None);
+static NEXT_AUDIO_FILE_KEY: AtomicUsize = AtomicUsize::new(1);
 
 /// Rebuilds a 32-bit guest `AudioBufferList` in 64-bit host layout for `work`, then copies byte sizes back.
 pub fn with_host_buffer_list<R>(guest: u32, work: impl FnOnce(usize) -> R) -> Option<R> {
@@ -102,6 +109,51 @@ pub fn register() {
     let function = |name: &str, handler: Option<runtime::Handler>| {
         super::super::function(name, handler.expect(name));
     };
+    // AudioFileOpenWithCallbacks(clientData, readProc, writeProc, getSizeProc, setSizeProc, typeHint, *file).
+    function(
+        "AudioFileOpenWithCallbacks",
+        handler!(|uc, args| {
+            let (client_data, read_proc, _write_proc, size_proc, _set_size_proc, hint, out) = (
+                args.u32(),
+                args.u32(),
+                args.u32(),
+                args.u32(),
+                args.u32(),
+                args.u32(),
+                args.u32(),
+            );
+            type OpenCallbacks = unsafe extern "C" fn(usize, usize, usize, usize, usize, u32, *mut usize) -> i32;
+            let Some(open) = host_fn!("AudioFileOpenWithCallbacks": OpenCallbacks) else {
+                return super::no_host_function(uc, "AudioFileOpenWithCallbacks");
+            };
+            if read_proc == 0 || size_proc == 0 || out == 0 {
+                return Ret::U32(AUDIO_PARAM_ERROR as u32);
+            }
+            let key = NEXT_AUDIO_FILE_KEY.fetch_add(1, Ordering::Relaxed);
+            AUDIO_FILE_CALLBACKS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(key, (client_data, read_proc, size_proc));
+            let result = open_into(out, |id| unsafe {
+                open(
+                    key,
+                    audio_file_read_trampoline as usize,
+                    0,
+                    audio_file_size_trampoline as usize,
+                    0,
+                    hint,
+                    id,
+                )
+            });
+            AUDIO_FILE_CALLBACKS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_mut()
+                .and_then(|table| table.remove(&key));
+            result
+        }),
+    );
     // AudioFileOpenURL(url, permissions, typeHint, *file).
     function(
         "AudioFileOpenURL",
@@ -396,4 +448,72 @@ fn open_into(out: u32, open: impl FnOnce(*mut usize) -> i32) -> Ret {
         mem().write_u32(out, if status == 0 { handle_to_guest(id) } else { 0 });
     }
     Ret::U32(status as u32)
+}
+
+extern "C" fn audio_file_read_trampoline(
+    key: usize,
+    position: i64,
+    request_count: u32,
+    buffer: *mut u8,
+    actual_count: *mut u32,
+) -> i32 {
+    let entry = AUDIO_FILE_CALLBACKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&key).copied());
+    let Some((client_data, read_proc, _)) = entry else {
+        return AUDIO_PARAM_ERROR;
+    };
+    let _gil = runtime::hold_gil();
+    let guest_buffer = super::super::alloc(request_count.max(1));
+    let guest_actual = super::super::alloc(4);
+    if guest_buffer == 0 || guest_actual == 0 {
+        if guest_buffer != 0 {
+            super::super::free(guest_buffer);
+        }
+        if guest_actual != 0 {
+            super::super::free(guest_actual);
+        }
+        return AUDIO_MEM_FULL_ERROR;
+    }
+    mem().write_u32(guest_actual, 0);
+    let uc = runtime::engine();
+    let call_args = [
+        Arg::Word(client_data),
+        Arg::Pair(position as u64),
+        Arg::Word(request_count),
+        Arg::Word(guest_buffer),
+        Arg::Word(guest_actual),
+    ];
+    let status = match runtime::call_guest_with(uc, read_proc, &call_args) {
+        Ok(value) => value as u32 as i32,
+        Err(_) => AUDIO_PARAM_ERROR,
+    };
+    let got = mem().read_u32(guest_actual).min(request_count);
+    if !actual_count.is_null() {
+        unsafe { *actual_count = got };
+    }
+    if got > 0 && !buffer.is_null() {
+        let memory = mem();
+        let bytes = memory.bytes(guest_buffer, got as usize);
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, got as usize) };
+    }
+    super::super::free(guest_buffer);
+    super::super::free(guest_actual);
+    status
+}
+
+extern "C" fn audio_file_size_trampoline(key: usize) -> i64 {
+    let entry = AUDIO_FILE_CALLBACKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&key).copied());
+    let Some((client_data, _, size_proc)) = entry else {
+        return 0;
+    };
+    let _gil = runtime::hold_gil();
+    let uc = runtime::engine();
+    super::super::call(uc, size_proc, &[client_data]).map_or(0, |value| value as i64)
 }

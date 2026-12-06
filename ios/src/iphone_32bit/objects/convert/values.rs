@@ -21,12 +21,13 @@ const CGFLOAT_STRUCTS: &[&str] = &[
     "CGRect",
     "CGAffineTransform",
     "UIEdgeInsets",
+    "UIOffset",
     "CGVector",
     "CATransform3D",
 ];
 
-/// Struct names whose `int` fields are `NSInteger`/`NSUInteger` (8 bytes on the host).
-const WIDE_INT_STRUCTS: &[&str] = &["_NSRange", "NSFastEnumerationState"];
+/// Struct names whose `int` fields are `NSInteger`/`NSUInteger`/`CFIndex` (8 bytes on the host).
+const WIDE_INT_STRUCTS: &[&str] = &["_NSRange", "CFRange", "NSFastEnumerationState"];
 
 /// Maximum member count of an AAPCS64 homogeneous floating-point aggregate (HFA).
 const MAX_HFA_MEMBERS: usize = 4;
