@@ -40,7 +40,10 @@ use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::Registry;
 
-pub use array::{array_autoreleased, array_from, array_items, is_array, set_array_items};
+pub use array::{
+    array_autoreleased, array_from, array_from_raw, array_from_unretained, array_items, is_array, is_raw_array,
+    set_array_items,
+};
 pub use dictionary::{dictionary_from, dictionary_get, dictionary_pairs, is_dictionary};
 pub use enumerator::enumerator;
 pub(crate) use hash_order::hash_order;

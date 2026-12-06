@@ -10,6 +10,7 @@
 
 pub mod animation;
 pub mod bezier;
+pub mod core_text;
 pub mod drawing;
 pub mod eagl;
 pub mod frame_slots;

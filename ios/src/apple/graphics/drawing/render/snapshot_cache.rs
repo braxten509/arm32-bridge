@@ -259,6 +259,7 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
         state,
         saved: _,
         path,
+        text_matrix: _,
         layers,
         cover,
     } = canvas_ref;

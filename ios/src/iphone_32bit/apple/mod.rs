@@ -19,6 +19,8 @@ mod audio_queue;
 mod audio_render;
 mod contacts;
 mod core_foundation;
+mod core_text;
+mod core_text_callbacks;
 mod core_video;
 mod data_consumer;
 mod generated;
@@ -382,6 +384,8 @@ pub fn register() {
     data_consumer::register();
     network_callbacks::register();
     core_foundation::register();
+    core_text::register();
+    core_text_callbacks::register();
     core_video::register();
     contacts::register();
     audio::register();

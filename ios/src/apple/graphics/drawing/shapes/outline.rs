@@ -58,8 +58,13 @@ impl Outline {
         moved
     }
 
+    /// Reports whether this outline has no subpaths.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.figures.is_empty()
+    }
+
     /// Starts a new subpath at `point`, replacing an unused single-point move.
-    pub(in crate::apple::graphics::drawing) fn move_to(&mut self, point: (f64, f64)) {
+    pub(crate) fn move_to(&mut self, point: (f64, f64)) {
         match self.figures.last_mut() {
             Some(figure) if figure.points.len() == 1 && !figure.closed => figure.points[0] = point,
             _ => self.figures.push(Figure {
@@ -70,7 +75,7 @@ impl Outline {
     }
 
     /// Appends a straight segment to `point`, starting a subpath if needed.
-    pub(in crate::apple::graphics::drawing) fn line_to(&mut self, point: (f64, f64)) {
+    pub(crate) fn line_to(&mut self, point: (f64, f64)) {
         match self.figures.last_mut() {
             Some(figure) if !figure.closed => figure.points.push(point),
             Some(figure) => {
@@ -85,14 +90,14 @@ impl Outline {
     }
 
     /// Marks the active subpath closed.
-    pub(in crate::apple::graphics::drawing) fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         if let Some(figure) = self.figures.last_mut() {
             figure.closed = true;
         }
     }
 
     /// Appends a closed axis-aligned rectangle mapped through `map`.
-    pub(in crate::apple::graphics::drawing) fn rect(&mut self, rect: Rect, map: &dyn Fn((f64, f64)) -> (f64, f64)) {
+    pub(crate) fn rect(&mut self, rect: Rect, map: &dyn Fn((f64, f64)) -> (f64, f64)) {
         let (x0, y0, x1, y1) = (
             rect.origin.x,
             rect.origin.y,

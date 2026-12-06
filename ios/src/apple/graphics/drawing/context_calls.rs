@@ -80,6 +80,87 @@ pub fn set_stroke_in(context: Id, rgba: [f64; 4]) {
     }
 }
 
+/// Returns a context's `(ctm, text_matrix)`, if `context` is valid.
+pub(crate) fn context_text_transform(context: Id) -> Option<(Transform, Transform)> {
+    let canvas_guard = canvas("CoreText", context)?;
+    Some((canvas_guard.state.ctm, canvas_guard.text_matrix))
+}
+
+/// Updates a context's text drawing position (`CGContextSetTextPosition` / CoreText advance).
+pub(crate) fn set_context_text_position(context: Id, position: Point) {
+    if let Some(mut canvas_guard) = canvas("CoreText", context) {
+        canvas_guard.text_matrix.tx = position.x;
+        canvas_guard.text_matrix.ty = position.y;
+    }
+}
+
+/// Renders a pre-transformed device-space glyph `outline` onto `context` respecting text mode.
+pub(crate) fn draw_glyph_outline_in(
+    context: Id,
+    outline: &super::shapes::Outline,
+    fill_override: Option<[f64; 4]>,
+    stroke_override: Option<[f64; 4]>,
+    stroke_width: Option<f64>,
+) {
+    let Some(mut surface) = canvas("CoreText", context) else {
+        return;
+    };
+    let mode = surface.state.text_mode;
+    let (mut fill, mut stroke) = match mode & 3 {
+        0 => (true, false),
+        1 => (false, true),
+        2 => (true, true),
+        _ => (false, false),
+    };
+    if let Some(width) = stroke_width {
+        if width > 0.0 {
+            fill = false;
+            stroke = true;
+        } else if width < 0.0 {
+            fill = true;
+            stroke = true;
+        }
+    }
+    let clip = (4..=7).contains(&mode);
+    if !fill && !stroke && !clip {
+        return;
+    }
+    let saved_fill = surface.state.fill;
+    let saved_stroke = surface.state.stroke;
+    let saved_width = surface.state.line_width;
+    if let Some(color) = fill_override {
+        surface.state.fill = color;
+    }
+    if let Some(color) = stroke_override {
+        surface.state.stroke = color;
+    }
+    if let Some(width) = stroke_width {
+        if width != 0.0 {
+            surface.state.line_width = width.abs();
+        }
+    }
+    if fill || stroke {
+        surface.shadowed(
+            |target| target.outline_area(outline, stroke),
+            |target, by| {
+                let shifted = outline.moved(by);
+                if fill {
+                    target.fill_outline(&shifted, false);
+                }
+                if stroke {
+                    target.stroke_outline(&shifted);
+                }
+            },
+        );
+    }
+    if clip {
+        surface.clip_to(outline, false);
+    }
+    surface.state.fill = saved_fill;
+    surface.state.stroke = saved_stroke;
+    surface.state.line_width = saved_width;
+}
+
 /// Runs `draw` inside a temporary UIKit context of `size` at `scale` and returns its `CGImage`.
 ///
 /// Translates the context origin to `-origin`, sets `DeviceRGB` fill/stroke spaces as UIKit
@@ -183,6 +264,10 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CGContextScaleCTM", context_scale_ctm as usize);
     registry.function("CGContextRotateCTM", context_rotate_ctm as usize);
     registry.function("CGContextGetCTM", context_get_ctm as usize);
+    registry.function("CGContextSetTextMatrix", context_set_text_matrix as usize);
+    registry.function("CGContextGetTextMatrix", context_get_text_matrix as usize);
+    registry.function("CGContextSetTextPosition", context_set_text_position as usize);
+    registry.function("CGContextGetTextPosition", context_get_text_position as usize);
     registry.function("CGContextSaveGState", context_save_gstate as usize);
     registry.function("CGContextRestoreGState", context_restore_gstate as usize);
     registry.function(
@@ -573,6 +658,27 @@ fn free_context(context: Id) {
     if let Some(mut canvas_guard) = locked(context) {
         canvas_guard.close();
     }
+}
+
+extern "C" fn context_set_text_matrix(context: Id, matrix: Transform) {
+    if let Some(mut canvas_guard) = canvas("CGContextSetTextMatrix", context) {
+        canvas_guard.text_matrix = matrix;
+    }
+}
+
+extern "C" fn context_get_text_matrix(context: Id) -> Transform {
+    canvas("CGContextGetTextMatrix", context).map_or(IDENTITY, |canvas_guard| canvas_guard.text_matrix)
+}
+
+extern "C" fn context_set_text_position(context: Id, x: f64, y: f64) {
+    set_context_text_position(context, Point { x, y });
+}
+
+extern "C" fn context_get_text_position(context: Id) -> Point {
+    canvas("CGContextGetTextPosition", context).map_or(Point::default(), |canvas_guard| Point {
+        x: canvas_guard.text_matrix.tx,
+        y: canvas_guard.text_matrix.ty,
+    })
 }
 
 fn make_context(canvas: Canvas) -> Id {

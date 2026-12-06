@@ -21,7 +21,7 @@ use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::{block_release, BlockHeader};
 
 /// Maximum number of host classes whose instances use real reference counting.
-const MAX_COUNTED_CLASSES: usize = 64;
+const MAX_COUNTED_CLASSES: usize = 128;
 /// Low-bit alignment mask for real heap object pointers (filters tagged pointers).
 const POINTER_ALIGNMENT_MASK: usize = 7;
 /// Open-addressing slot count for mirror classes belonging to a 32-bit game.

@@ -398,3 +398,82 @@ fn generated_audio_toolbox_wrappers_round_trip_on_32_bit() {
     assert!(iphone_32bit::provides_function("AudioConverterFillComplexBuffer"));
     assert!(iphone_32bit::provides_function("MusicEventIteratorGetEventInfo"));
 }
+
+#[test]
+fn generated_core_text_wrappers_round_trip_on_32_bit() {
+    setup();
+    let _ = super::super::objects::wire::test_bridge();
+    assert!(iphone_32bit::data_address("kCTFontAttributeName").is_some());
+    assert!(iphone_32bit::data_address("kCTFontSystemPrefix").is_some());
+
+    let (version, _) = call("CTGetCoreTextVersion", [0, 0, 0, 0], &[]);
+    assert!(version >= 0x0005_0000);
+
+    let font_name = super::object_to_guest(crate::apple::core_data::string::make("Helvetica"));
+    let (font, _) = call("CTFontCreateWithName", [font_name, 16.0_f32.to_bits(), 0, 0], &[]);
+    assert_ne!(font, 0);
+    let (size_bits, _) = call("CTFontGetSize", [font, 0, 0, 0], &[]);
+    assert!((f32::from_bits(size_bits) - 16.0).abs() < 1e-4);
+
+    // Multi-element 32-bit CGSize[] advances array bridge.
+    let characters = alloc(4);
+    let glyphs = alloc(4);
+    let advances = alloc(16);
+    mem().write_u16(characters, b'H' as u16);
+    mem().write_u16(characters + 2, b'i' as u16);
+    assert_eq!(
+        call("CTFontGetGlyphsForCharacters", [font, characters, glyphs, 2], &[]).0,
+        1
+    );
+    let (low, high) = call("CTFontGetAdvancesForGlyphs", [font, 0, glyphs, advances], &[2]);
+    let total = f64::from_bits((u64::from(high) << 32) | u64::from(low));
+    assert!(total > 4.0);
+    let first_width = f32::from_bits(mem().read_u32(advances));
+    let second_width = f32::from_bits(mem().read_u32(advances + 8));
+    assert!(first_width > 0.0 && second_width > 0.0);
+
+    // 32-bit CTParagraphStyleCreate + CTParagraphStyleGetValueForSpecifier float/byte layout bridge.
+    let spacing_in = alloc(4);
+    mem().write_u32(spacing_in, 5.5_f32.to_bits());
+    let setting = alloc(12);
+    mem().write_u32(setting, 10);
+    mem().write_u32(setting + 4, 4);
+    mem().write_u32(setting + 8, spacing_in);
+    let (style, _) = call("CTParagraphStyleCreate", [setting, 1, 0, 0], &[]);
+    assert_ne!(style, 0);
+    let spacing_out = alloc(4);
+    assert_eq!(
+        call("CTParagraphStyleGetValueForSpecifier", [style, 10, 4, spacing_out], &[]).0,
+        1
+    );
+    assert!((f32::from_bits(mem().read_u32(spacing_out)) - 5.5).abs() < 1e-4);
+
+    // Raw fourcc table tags array must cross ARM32 CFArrayGetValueAtIndex without dereferencing tags.
+    let (tables, _) = call("CTFontCopyAvailableTables", [font, 0, 0, 0], &[]);
+    assert_ne!(tables, 0);
+    let (table_count, _) = call("CFArrayGetCount", [tables, 0, 0, 0], &[]);
+    if table_count > 0 {
+        let (first_tag, _) = call("CFArrayGetValueAtIndex", [tables, 0, 0, 0], &[]);
+        assert_ne!(first_tag, 0);
+    }
+    call("CFRelease", [tables, 0, 0, 0], &[]);
+
+    // CGContextSetTextMatrix / CGContextGetTextPosition round-trip on ARM32.
+    let (space, _) = call("CGColorSpaceCreateDeviceRGB", [0, 0, 0, 0], &[]);
+    let (context, _) = call("CGBitmapContextCreate", [0, 8, 8, 8], &[32, space, 1]);
+    assert_ne!(context, 0);
+    call(
+        "CGContextSetTextMatrix",
+        [context, 1.0_f32.to_bits(), 0.0_f32.to_bits(), 0.0_f32.to_bits()],
+        &[1.0_f32.to_bits(), 14.5_f32.to_bits(), 22.25_f32.to_bits()],
+    );
+    let point_out = alloc(8);
+    call("CGContextGetTextPosition", [point_out, context, 0, 0], &[]);
+    assert!((f32::from_bits(mem().read_u32(point_out)) - 14.5).abs() < 1e-4);
+    assert!((f32::from_bits(mem().read_u32(point_out + 4)) - 22.25).abs() < 1e-4);
+    call("CGContextRelease", [context, 0, 0, 0], &[]);
+    call("CGColorSpaceRelease", [space, 0, 0, 0], &[]);
+
+    call("CFRelease", [style, 0, 0, 0], &[]);
+    call("CFRelease", [font, 0, 0, 0], &[]);
+}

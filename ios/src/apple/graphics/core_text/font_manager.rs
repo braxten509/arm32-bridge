@@ -1,0 +1,361 @@
+//! CoreText `CTFontCollection` and `CTFontManager` font discovery and dynamic registration APIs.
+//!
+//! Used by `core_text::register` to expose all 6 `CTFontCollection*` and 6 `CTFontManager*` C
+//! functions for querying available font descriptors and dynamically loading font URLs or `CGFont`s.
+//!
+//! Uses `super::{constants, descriptor}`, `crate::apple::core_data::{collections, string}`,
+//! `crate::apple::graphics::drawing`, `crate::apple::shared::counted`,
+//! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: error constants and `CollectionState`, `register()`, private collection
+//! and error helpers, `CTFontCollection*` entry points, and `CTFontManager*` entry points.
+
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use super::constants::{
+    KEY_COLLECTION_REMOVE_DUPLICATES, KEY_FONT_MANAGER_ERROR_DOMAIN, KEY_FONT_MANAGER_ERROR_URLS, KEY_FONT_NAME,
+};
+use super::descriptor::{available_descriptors, descriptor_state};
+use super::{
+    define_counted_class, dictionary_bool, dictionary_string, file_url_path, graphics_font_state, make_counted_object,
+    object_state, retained_copy,
+};
+use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::drawing::{
+    is_custom_font_registered, load_face_from_path, register_custom_font, unregister_custom_font,
+};
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime::{self, Class, Id};
+use crate::loader::symbols::Registry;
+
+const ERROR_FILE_NOT_FOUND: isize = 101;
+const ERROR_ALREADY_REGISTERED: isize = 105;
+const ERROR_NOT_REGISTERED: isize = 201;
+
+type SortDescriptorsCallback = extern "C" fn(Id, Id, usize) -> isize;
+
+/// Backing storage for `CTFontCollectionRef`.
+struct CollectionState {
+    descriptors: Vec<Id>,
+    remove_duplicates: bool,
+}
+
+impl Drop for CollectionState {
+    fn drop(&mut self) {
+        for &descriptor in &self.descriptors {
+            counted::release(descriptor);
+        }
+    }
+}
+
+static COLLECTION_CLASS: OnceLock<(Class, usize)> = OnceLock::new();
+
+/// Registers all 6 `CTFontCollection*` and 6 `CTFontManager*` C functions.
+pub(super) fn register(registry: &mut Registry) {
+    ensure_collection_class();
+    for (name, function) in [
+        ("CTFontCollectionGetTypeID", collection_get_type_id as usize),
+        (
+            "CTFontCollectionCreateFromAvailableFonts",
+            collection_create_from_available as usize,
+        ),
+        (
+            "CTFontCollectionCreateWithFontDescriptors",
+            collection_create_with_descriptors as usize,
+        ),
+        (
+            "CTFontCollectionCreateCopyWithFontDescriptors",
+            collection_create_copy_with_descriptors as usize,
+        ),
+        (
+            "CTFontCollectionCreateMatchingFontDescriptors",
+            collection_create_matching_descriptors as usize,
+        ),
+        (
+            "CTFontCollectionCreateMatchingFontDescriptorsSortedWithCallback",
+            collection_create_matching_sorted as usize,
+        ),
+        ("CTFontManagerRegisterFontsForURL", manager_register_url as usize),
+        ("CTFontManagerUnregisterFontsForURL", manager_unregister_url as usize),
+        (
+            "CTFontManagerRegisterGraphicsFont",
+            manager_register_graphics_font as usize,
+        ),
+        (
+            "CTFontManagerUnregisterGraphicsFont",
+            manager_unregister_graphics_font as usize,
+        ),
+        ("CTFontManagerRegisterFontsForURLs", manager_register_urls as usize),
+        ("CTFontManagerUnregisterFontsForURLs", manager_unregister_urls as usize),
+    ] {
+        registry.function(name, function);
+    }
+}
+
+fn ensure_collection_class() -> (Class, usize) {
+    *COLLECTION_CLASS.get_or_init(|| define_counted_class("CTFontCollection"))
+}
+
+fn make_font_manager_error(code: isize, url: Id) -> Id {
+    let error_class = runtime::class_named("NSError");
+    let domain = string::make(KEY_FONT_MANAGER_ERROR_DOMAIN);
+    let user_info = if url != 0 {
+        let urls = collections::array_from(&[url]);
+        collections::dictionary_from(&[(string::make(KEY_FONT_MANAGER_ERROR_URLS), urls)])
+    } else {
+        0
+    };
+    let error = runtime::send(
+        error_class,
+        "errorWithDomain:code:userInfo:",
+        &[domain, code as usize, user_info],
+    );
+    retained_copy(error)
+}
+
+extern "C" fn collection_get_type_id() -> usize {
+    ensure_collection_class().1
+}
+
+extern "C" fn collection_create_from_available(options: Id) -> Id {
+    let descriptors = available_descriptors();
+    let remove_duplicates = dictionary_bool(options, KEY_COLLECTION_REMOVE_DUPLICATES).unwrap_or(false);
+    let (class, _) = ensure_collection_class();
+    make_counted_object(
+        class,
+        CollectionState {
+            descriptors,
+            remove_duplicates,
+        },
+    )
+}
+
+extern "C" fn collection_create_with_descriptors(query_descriptors: Id, options: Id) -> Id {
+    let mut descriptors = Vec::new();
+    if query_descriptors != 0 && collections::is_array(query_descriptors) {
+        for item in collections::array_items(query_descriptors) {
+            if descriptor_state(item).is_some() {
+                counted::retain(item);
+                descriptors.push(item);
+            }
+        }
+    }
+    let remove_duplicates = dictionary_bool(options, KEY_COLLECTION_REMOVE_DUPLICATES).unwrap_or(false);
+    let (class, _) = ensure_collection_class();
+    make_counted_object(
+        class,
+        CollectionState {
+            descriptors,
+            remove_duplicates,
+        },
+    )
+}
+
+extern "C" fn collection_create_copy_with_descriptors(original: Id, query_descriptors: Id, options: Id) -> Id {
+    let (class, _) = ensure_collection_class();
+    let mut descriptors = Vec::new();
+    let mut remove_duplicates = dictionary_bool(options, KEY_COLLECTION_REMOVE_DUPLICATES).unwrap_or(false);
+    if let Some(state) = object_state::<CollectionState>(original, class) {
+        remove_duplicates =
+            dictionary_bool(options, KEY_COLLECTION_REMOVE_DUPLICATES).unwrap_or(state.remove_duplicates);
+        for &item in &state.descriptors {
+            counted::retain(item);
+            descriptors.push(item);
+        }
+    }
+    if query_descriptors != 0 && collections::is_array(query_descriptors) {
+        for item in collections::array_items(query_descriptors) {
+            if descriptor_state(item).is_some() {
+                counted::retain(item);
+                descriptors.push(item);
+            }
+        }
+    }
+    make_counted_object(
+        class,
+        CollectionState {
+            descriptors,
+            remove_duplicates,
+        },
+    )
+}
+
+extern "C" fn collection_create_matching_descriptors(collection: Id) -> Id {
+    let (class, _) = ensure_collection_class();
+    let Some(state) = object_state::<CollectionState>(collection, class) else {
+        return 0;
+    };
+    let mut results = Vec::new();
+    let mut seen_names = HashSet::new();
+    for &descriptor in &state.descriptors {
+        if state.remove_duplicates {
+            let name = descriptor_state(descriptor)
+                .and_then(|entry| dictionary_string(entry.attributes, KEY_FONT_NAME))
+                .unwrap_or_default();
+            if !name.is_empty() && !seen_names.insert(name) {
+                continue;
+            }
+        }
+        results.push(descriptor);
+    }
+    retained_copy(collections::array_from(&results))
+}
+
+extern "C" fn collection_create_matching_sorted(
+    collection: Id,
+    sort_callback: Option<SortDescriptorsCallback>,
+    context_pointer: usize,
+) -> Id {
+    let array = collection_create_matching_descriptors(collection);
+    if array == 0 {
+        return 0;
+    }
+    let Some(callback) = sort_callback else {
+        return array;
+    };
+    let mut items = collections::array_items(array);
+    items.sort_by(|&first, &second| {
+        let comparison = callback(first, second, context_pointer);
+        if comparison < 0 {
+            Ordering::Less
+        } else if comparison > 0 {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    });
+    counted::release(array);
+    retained_copy(collections::array_from(&items))
+}
+
+extern "C" fn manager_register_url(font_url: Id, _scope: u32, out_error: *mut Id) -> bool {
+    let Some(path) = file_url_path(font_url) else {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_FILE_NOT_FOUND, font_url) };
+        }
+        return false;
+    };
+    let tag = format!("url:{path}");
+    if is_custom_font_registered(&tag) {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_ALREADY_REGISTERED, font_url) };
+        }
+        return false;
+    }
+    let Some(loaded) = load_face_from_path(&path) else {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_FILE_NOT_FOUND, font_url) };
+        }
+        return false;
+    };
+    let stem = path.rsplit('/').next().unwrap_or(&path);
+    if !register_custom_font(&tag, stem, loaded) {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_ALREADY_REGISTERED, font_url) };
+        }
+        return false;
+    }
+    true
+}
+
+extern "C" fn manager_unregister_url(font_url: Id, _scope: u32, out_error: *mut Id) -> bool {
+    let Some(path) = file_url_path(font_url) else {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_NOT_REGISTERED, font_url) };
+        }
+        return false;
+    };
+    if !unregister_custom_font(&format!("url:{path}")) {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_NOT_REGISTERED, font_url) };
+        }
+        return false;
+    }
+    true
+}
+
+extern "C" fn manager_register_graphics_font(graphics_font: Id, out_error: *mut Id) -> bool {
+    let Some(state) = graphics_font_state(graphics_font) else {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_FILE_NOT_FOUND, 0) };
+        }
+        return false;
+    };
+    let Some(loaded) = state.loaded else {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_FILE_NOT_FOUND, 0) };
+        }
+        return false;
+    };
+    if !register_custom_font(&format!("cgfont:{graphics_font:#x}"), &state.name, loaded) {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_ALREADY_REGISTERED, 0) };
+        }
+        return false;
+    }
+    true
+}
+
+extern "C" fn manager_unregister_graphics_font(graphics_font: Id, out_error: *mut Id) -> bool {
+    if !unregister_custom_font(&format!("cgfont:{graphics_font:#x}")) {
+        if !out_error.is_null() {
+            unsafe { *out_error = make_font_manager_error(ERROR_NOT_REGISTERED, 0) };
+        }
+        return false;
+    }
+    true
+}
+
+extern "C" fn manager_register_urls(font_urls: Id, scope: u32, out_errors: *mut Id) -> bool {
+    let urls = if font_urls != 0 && collections::is_array(font_urls) {
+        collections::array_items(font_urls)
+    } else {
+        return true;
+    };
+    let mut errors = Vec::new();
+    for url in urls {
+        let mut single_error: Id = 0;
+        if !manager_register_url(url, scope, &mut single_error) && single_error != 0 {
+            errors.push(single_error);
+        }
+    }
+    if errors.is_empty() {
+        return true;
+    }
+    if !out_errors.is_null() {
+        let array = collections::array_from(&errors);
+        unsafe { *out_errors = retained_copy(array) };
+    }
+    for error in errors {
+        counted::release(error);
+    }
+    false
+}
+
+extern "C" fn manager_unregister_urls(font_urls: Id, scope: u32, out_errors: *mut Id) -> bool {
+    let urls = if font_urls != 0 && collections::is_array(font_urls) {
+        collections::array_items(font_urls)
+    } else {
+        return true;
+    };
+    let mut errors = Vec::new();
+    for url in urls {
+        let mut single_error: Id = 0;
+        if !manager_unregister_url(url, scope, &mut single_error) && single_error != 0 {
+            errors.push(single_error);
+        }
+    }
+    if errors.is_empty() {
+        return true;
+    }
+    if !out_errors.is_null() {
+        let array = collections::array_from(&errors);
+        unsafe { *out_errors = retained_copy(array) };
+    }
+    for error in errors {
+        counted::release(error);
+    }
+    false
+}

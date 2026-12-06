@@ -11,7 +11,8 @@
 //! Main parts, in order: constants and variadic trampolines, public array helpers, sibling storage
 //! and mutation helpers, `register_methods`, and Objective-C `NSArray`/`NSMutableArray` methods.
 
-use std::sync::{Once, OnceLock};
+use std::collections::HashSet;
+use std::sync::{Mutex, Once, OnceLock};
 
 use super::{
     answers, classes, count_of, isa, keep_all, keeps_our_storage, keys_equal, let_go_all, nil_entry, nil_terminated,
@@ -26,6 +27,7 @@ use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 const MAX_FOREIGN_ITEMS: usize = 16 * 1024 * 1024;
 
 static OBJECT_AT_SELECTOR: PrimitiveSelector = PrimitiveSelector("objectAtIndex:", OnceLock::new());
+static RAW_ARRAYS: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
 
 crate::apple_system::libc::variadic!(ios_array_with_objects, 3, ios_array_with_objects_impl);
 crate::apple_system::libc::variadic!(ios_array_init_with_objects, 3, ios_array_init_with_objects_impl);
@@ -36,6 +38,34 @@ pub fn array_from(list: &[Id]) -> Id {
     keep_all(list);
     *items(object) = list.to_vec();
     object
+}
+
+/// Creates a new immutable `NSArray` holding raw pointer/integer values without retaining them.
+pub fn array_from_raw(list: &[Id]) -> Id {
+    let object = runtime::alloc_instance(classes().array);
+    *items(object) = list.to_vec();
+    RAW_ARRAYS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert(object);
+    object
+}
+
+/// Creates a new immutable `NSArray` of objects whose lifetime is owned by their parent container.
+pub fn array_from_unretained(list: &[Id]) -> Id {
+    let object = runtime::alloc_instance(classes().array);
+    *items(object) = list.to_vec();
+    object
+}
+
+/// Reports whether `object` stores raw non-object pointer/integer values rather than Objective-C objects.
+pub fn is_raw_array(object: Id) -> bool {
+    RAW_ARRAYS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|set| set.contains(&object))
 }
 
 /// Creates a new `NSArray` whose retained 32-bit game entries are autoreleased for the current pool.

@@ -1398,7 +1398,6 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CTFontGetGlyphWithName" => fn(p0: Obj, p1: Obj) -> U16;
         "CTFontGetGlyphsForCharacters" => fn(p0: Obj, p1: Ptr, p2: Ptr, p3: Long) -> Bool;
         "CTFontGetLeading" => fn(p0: Obj) -> Float;
-        "CTFontGetLigatureCaretPositions" => fn(p0: Obj, p1: U16, p2: FloatOut, p3: Long) -> Long;
         "CTFontGetMatrix" => fn(p0: Obj) -> Transform;
         "CTFontGetSize" => fn(p0: Obj) -> Float;
         "CTFontGetSlantAngle" => fn(p0: Obj) -> Float;
@@ -1408,7 +1407,6 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CTFontGetUnderlinePosition" => fn(p0: Obj) -> Float;
         "CTFontGetUnderlineThickness" => fn(p0: Obj) -> Float;
         "CTFontGetUnitsPerEm" => fn(p0: Obj) -> U32;
-        "CTFontGetVerticalTranslationsForGlyphs" => fn(p0: Obj, p1: Ptr, p2: SizeOut, p3: Long);
         "CTFontGetXHeight" => fn(p0: Obj) -> Float;
         "CTFontManagerCompareFontFamilyNames" => fn(p0: Ptr, p1: Ptr, p2: Ptr) -> Long;
         "CTFontManagerCopyAvailableFontFamilyNames" => fn() -> Obj;
@@ -1429,7 +1427,6 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CTFontManagerUnregisterGraphicsFont" => fn(p0: Obj, p1: ObjOut) -> Bool;
         "CTFrameDraw" => fn(p0: Obj, p1: Obj);
         "CTFrameGetFrameAttributes" => fn(p0: Obj) -> Obj;
-        "CTFrameGetLineOrigins" => fn(p0: Obj, p1: CfRange, p2: PointOut);
         "CTFrameGetLines" => fn(p0: Obj) -> Obj;
         "CTFrameGetPath" => fn(p0: Obj) -> Obj;
         "CTFrameGetStringRange" => fn(p0: Obj) -> CfRange;
@@ -1465,18 +1462,13 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CTLineGetTypographicBounds" => fn(p0: Obj, p1: FloatOut, p2: FloatOut, p3: FloatOut) -> F64;
         "CTParagraphStyleCreateCopy" => fn(p0: Obj) -> Obj;
         "CTParagraphStyleGetTypeID" => fn() -> Word;
-        "CTParagraphStyleGetValueForSpecifier" => fn(p0: Obj, p1: U32, p2: Word, p3: Ptr) -> Bool;
-        "CTRunDelegateGetRefCon" => fn(p0: Obj) -> Ptr;
         "CTRunDelegateGetTypeID" => fn() -> Word;
         "CTRunDraw" => fn(p0: Obj, p1: Obj, p2: CfRange);
-        "CTRunGetAdvances" => fn(p0: Obj, p1: CfRange, p2: SizeOut);
         "CTRunGetAttributes" => fn(p0: Obj) -> Obj;
         "CTRunGetGlyphCount" => fn(p0: Obj) -> Long;
         "CTRunGetGlyphs" => fn(p0: Obj, p1: CfRange, p2: Ptr);
         "CTRunGetImageBounds" => fn(p0: Obj, p1: Obj, p2: CfRange) -> Rect;
-        "CTRunGetPositions" => fn(p0: Obj, p1: CfRange, p2: PointOut);
         "CTRunGetStatus" => fn(p0: Obj) -> U32;
-        "CTRunGetStringIndices" => fn(p0: Obj, p1: CfRange, p2: LongOut);
         "CTRunGetStringRange" => fn(p0: Obj) -> CfRange;
         "CTRunGetTextMatrix" => fn(p0: Obj) -> Transform;
         "CTRunGetTypeID" => fn() -> Word;
@@ -4079,6 +4071,7 @@ fn register_constants() {
         "kCNNetworkInfoKeyBSSID",
         "kCNNetworkInfoKeySSID",
         "kCNNetworkInfoKeySSIDData",
+        "kCTBaselineAttributeName",
         "kCTBaselineClassAttributeName",
         "kCTBaselineClassHanging",
         "kCTBaselineClassIdeographicCentered",
@@ -4108,19 +4101,23 @@ fn register_constants() {
         "kCTFontDescriptorMatchingSourceDescriptor",
         "kCTFontDescriptorMatchingTotalAssetSize",
         "kCTFontDescriptorMatchingTotalDownloadedSize",
+        "kCTFontDesignLanguagesAttribute",
         "kCTFontDesignerNameKey",
         "kCTFontDesignerURLNameKey",
         "kCTFontDisplayNameAttribute",
+        "kCTFontDownloadableAttribute",
         "kCTFontEnabledAttribute",
         "kCTFontFamilyNameAttribute",
         "kCTFontFamilyNameKey",
         "kCTFontFeatureSelectorDefaultKey",
         "kCTFontFeatureSelectorIdentifierKey",
+        "kCTFontFeatureSelectorNameIDKey",
         "kCTFontFeatureSelectorNameKey",
         "kCTFontFeatureSelectorSettingKey",
         "kCTFontFeatureSettingsAttribute",
         "kCTFontFeatureTypeExclusiveKey",
         "kCTFontFeatureTypeIdentifierKey",
+        "kCTFontFeatureTypeNameIDKey",
         "kCTFontFeatureTypeNameKey",
         "kCTFontFeatureTypeSelectorsKey",
         "kCTFontFeaturesAttribute",
@@ -4142,14 +4139,21 @@ fn register_constants() {
         "kCTFontPostScriptCIDNameKey",
         "kCTFontPostScriptNameKey",
         "kCTFontPriorityAttribute",
+        "kCTFontQuickdrawEncodingKey",
+        "kCTFontQuickdrawFamilyIdentifierKey",
+        "kCTFontQuickdrawFamilyNameKey",
+        "kCTFontQuickdrawStyleKey",
+        "kCTFontReferenceURLAttribute",
         "kCTFontRegistrationScopeAttribute",
         "kCTFontSampleTextNameKey",
+        "kCTFontSearchDomainAttribute",
         "kCTFontSizeAttribute",
         "kCTFontSlantTrait",
         "kCTFontStyleNameAttribute",
         "kCTFontStyleNameKey",
         "kCTFontSubFamilyNameKey",
         "kCTFontSymbolicTrait",
+        "kCTFontSystemPrefix",
         "kCTFontTrademarkNameKey",
         "kCTFontTraitsAttribute",
         "kCTFontURLAttribute",
@@ -4167,14 +4171,18 @@ fn register_constants() {
         "kCTForegroundColorAttributeName",
         "kCTForegroundColorFromContextAttributeName",
         "kCTFrameClippingPathsAttributeName",
+        "kCTFrameHangingDescendersAttributeName",
+        "kCTFrameIntegerLineMetricsAttributeName",
         "kCTFramePathClippingPathAttributeName",
         "kCTFramePathFillRuleAttributeName",
         "kCTFramePathWidthAttributeName",
         "kCTFrameProgressionAttributeName",
         "kCTGlyphInfoAttributeName",
+        "kCTIntegerMetricsAttributeName",
         "kCTKernAttributeName",
         "kCTLigatureAttributeName",
         "kCTParagraphStyleAttributeName",
+        "kCTRenderingStyleAttributeName",
         "kCTRunDelegateAttributeName",
         "kCTStrokeColorAttributeName",
         "kCTStrokeWidthAttributeName",

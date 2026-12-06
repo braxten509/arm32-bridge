@@ -58,6 +58,7 @@ pub fn register(registry: &mut Registry) {
     services::unavailable::register(registry);
     screens::storyboard::register(registry);
     graphics::drawing::register(registry);
+    graphics::core_text::register(registry);
     graphics::image_files::register(registry);
     graphics::bezier::register();
     core_data::run_loop::register(registry);

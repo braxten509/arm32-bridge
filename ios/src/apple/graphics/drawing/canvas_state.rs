@@ -197,6 +197,8 @@ pub struct Canvas {
     pub(super) saved: Vec<GraphicsState>,
     /// Current path being constructed, stored in device space.
     pub(super) path: shapes::Outline,
+    /// Active text transform (`CGContextSetTextMatrix`, whose `(tx, ty)` is `CGContextGetTextPosition`).
+    pub(crate) text_matrix: Transform,
     /// Stack of open transparency layers (innermost last).
     pub(super) layers: Vec<Under>,
     /// Per-pixel coverage buffer for shadowed layers composited in clear-sensitive blend modes.
@@ -279,6 +281,7 @@ impl Canvas {
             state: GraphicsState::new(),
             saved: Vec::new(),
             path: shapes::Outline::default(),
+            text_matrix: IDENTITY,
             layers: Vec::new(),
             cover: None,
         })
@@ -290,6 +293,7 @@ impl Canvas {
         self.state = GraphicsState::new();
         self.saved = Vec::new();
         self.path = shapes::Outline::default();
+        self.text_matrix = IDENTITY;
         self.layers = Vec::new();
         self.cover = None;
         self.data = std::ptr::null_mut();

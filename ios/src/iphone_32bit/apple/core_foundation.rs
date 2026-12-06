@@ -172,7 +172,6 @@ pub fn register() {
         "CFAbsoluteTimeGetCurrent" => fn() -> F64;
         "CFLocaleGetSystem" => fn() -> Obj;
         "CFArrayGetCount" => fn(array: Obj) -> Long;
-        "CFArrayGetValueAtIndex" => fn(array: Obj, index: Long) -> Obj;
         "CFDictionaryGetCount" => fn(dictionary: Obj) -> Long;
         // Data bytes live in guest memory (apple::core_data::data), so their pointers cross as they are.
         "CFDataCreate" => fn(allocator: Ptr, bytes: Ptr, length: Long) -> Obj;
@@ -271,7 +270,24 @@ pub fn register() {
         })
         .unwrap(),
     );
-    // CFArrayGetValues(array, CFRange, values): 4-byte object words.
+    // CFArrayGetValueAtIndex(array, index): raw-value arrays return 32-bit values directly.
+    super::super::function(
+        "CFArrayGetValueAtIndex",
+        handler!(|uc, args| {
+            let (array, index) = (object_to_host(args.u32()), args.i32() as isize);
+            let Some(get) = host_fn!("CFArrayGetValueAtIndex": unsafe extern "C" fn(usize, isize) -> usize) else {
+                return super::no_host_function(uc, "CFArrayGetValueAtIndex");
+            };
+            let value = unsafe { get(array, index) };
+            if crate::apple::core_data::collections::is_raw_array(array) {
+                Ret::U32(value as u32)
+            } else {
+                Ret::U32(object_to_guest(value))
+            }
+        })
+        .unwrap(),
+    );
+    // CFArrayGetValues(array, CFRange, values): 4-byte object words or raw values.
     super::super::function(
         "CFArrayGetValues",
         handler!(|uc, args| {
@@ -286,7 +302,15 @@ pub fn register() {
             };
             let mut values = vec![0usize; length.max(0) as usize];
             unsafe { get(array, CFRange { location, length }, values.as_mut_ptr()) };
-            write_objects(out, &values);
+            if crate::apple::core_data::collections::is_raw_array(array) {
+                if out != 0 {
+                    for (index, &value) in values.iter().enumerate() {
+                        mem().write_u32(out + index as u32 * 4, value as u32);
+                    }
+                }
+            } else {
+                write_objects(out, &values);
+            }
             Ret::Void
         })
         .unwrap(),

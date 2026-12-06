@@ -43,6 +43,7 @@ pub use color_space::{color_rgba, make_color};
 pub use compose::{
     box_picture, cg_picture, cg_size, gradient_picture, group_pictures, new_screen_check, only_made, shape_picture,
 };
+pub(crate) use context_calls::{context_text_transform, draw_glyph_outline_in, set_context_text_position};
 pub use context_calls::{
     current_ui_context, draw_picture, draw_text_here, multiply_alpha, restore_state, save_state, set_alpha_and_blend,
     set_fill_in, set_stroke_in,
@@ -67,7 +68,11 @@ pub use render::render_layer;
 pub use shapes::{
     clip_path_in, fill_path_in, new_path, path_append, path_apply, path_arc, path_bounds, path_close, path_contains,
     path_copy, path_current, path_curve, path_is_empty, path_line, path_move, path_oval, path_points, path_quad,
-    path_rect, path_rounded_rect, provider_bytes, stroke_path_in, write_consumer, StrokeStyle,
+    path_rect, path_rounded_rect, provider_bytes, stroke_path_in, write_consumer, Outline, StrokeStyle,
+};
+pub(crate) use text::{
+    all_available_fonts, is_bold_name, is_custom_font_registered, load_face_from_path, loaded_face_named,
+    register_custom_font, system_loaded_face, unregister_custom_font, LoadedFace,
 };
 pub use text::{text_box, text_pictures, TextLook};
 pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels};

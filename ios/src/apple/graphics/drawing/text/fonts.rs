@@ -45,6 +45,23 @@ const FALLBACK_ADVANCE_RATIO: f64 = 11.0 / 20.0;
 const FALLBACK_ASCENDER_RATIO: f64 = 0.952;
 const FALLBACK_LINE_HEIGHT_RATIO: f64 = 6.0 / 5.0;
 
+/// Parsed font face paired with its leaked raw SFNT/TrueType/OpenType bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct LoadedFace {
+    pub(crate) bytes: &'static [u8],
+    pub(crate) face: &'static Face<'static>,
+}
+
+struct RegisteredFont {
+    tag: String,
+    names: Vec<String>,
+    display_name: String,
+    loaded: LoadedFace,
+}
+
+static REGISTERED_FONTS: Mutex<Vec<RegisteredFont>> = Mutex::new(Vec::new());
+static FACE_CACHE: Mutex<Option<HashMap<String, Option<LoadedFace>>>> = Mutex::new(None);
+
 /// A UIFont at its size, measuring in points.
 pub(super) struct Font {
     pub(super) face: Option<&'static Face<'static>>,
@@ -129,29 +146,170 @@ impl Font {
     }
 }
 
-/// A font file, parsed once and kept (games use a handful).
+/// A font file, parsed once and kept (used by `text_tests`).
+#[cfg(test)]
 pub(super) fn load(path: &str) -> Option<&'static Face<'static>> {
-    let bytes: &'static [u8] = Box::leak(std::fs::read(path).ok()?.into_boxed_slice());
-    match Face::parse(bytes, 0) {
-        Ok(face) => Some(Box::leak(Box::new(face))),
-        Err(error) => {
-            crate::log!("font {path}: {error}");
-            None
+    load_face_from_path(path).map(|loaded| loaded.face)
+}
+
+/// Loads a TrueType/OpenType font file from `path`, validating before leaking its bytes.
+pub(crate) fn load_face_from_path(path: &str) -> Option<LoadedFace> {
+    let raw = std::fs::read(path).ok()?;
+    if Face::parse(&raw, 0).is_err() {
+        crate::log!("font {path}: failed to parse font file");
+        return None;
+    }
+    let bytes: &'static [u8] = Box::leak(raw.into_boxed_slice());
+    parse_face_bytes(bytes)
+}
+
+/// Reports whether a custom font was already registered under `tag`.
+pub(crate) fn is_custom_font_registered(tag: &str) -> bool {
+    REGISTERED_FONTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .any(|entry| entry.tag == tag)
+}
+
+/// Parses leaked SFNT/TrueType/OpenType `bytes` into a reusable `LoadedFace`.
+pub(crate) fn parse_face_bytes(bytes: &'static [u8]) -> Option<LoadedFace> {
+    let face = Face::parse(bytes, 0).ok()?;
+    Some(LoadedFace {
+        bytes,
+        face: Box::leak(Box::new(face)),
+    })
+}
+
+/// Registers a dynamically loaded font (via `CTFontManager`) under `tag` for lookup by name.
+pub(crate) fn register_custom_font(tag: &str, fallback_name: &str, loaded: LoadedFace) -> bool {
+    let mut names = extract_face_names(loaded.face);
+    if !fallback_name.is_empty() {
+        names.push(simple(fallback_name));
+    }
+    let display_name = loaded
+        .face
+        .names()
+        .into_iter()
+        .find(|record| record.name_id == 6 || record.name_id == 4 || record.name_id == 1)
+        .and_then(|record| record.to_string())
+        .unwrap_or_else(|| fallback_name.to_string());
+    let mut registry = REGISTERED_FONTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if registry.iter().any(|entry| entry.tag == tag) {
+        return false;
+    }
+    registry.push(RegisteredFont {
+        tag: tag.to_string(),
+        names,
+        display_name,
+        loaded,
+    });
+    if let Some(cache) = FACE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        cache.clear();
+    }
+    true
+}
+
+/// Unregisters a custom font previously registered under `tag`.
+pub(crate) fn unregister_custom_font(tag: &str) -> bool {
+    let mut registry = REGISTERED_FONTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = registry.len();
+    registry.retain(|entry| entry.tag != tag);
+    let removed = registry.len() != before;
+    if removed {
+        if let Some(cache) = FACE_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_mut()
+        {
+            cache.clear();
         }
     }
+    removed
+}
+
+/// Returns all known available `(name, LoadedFace)` entries (registered, app bundle, and system).
+pub(crate) fn all_available_fonts() -> Vec<(String, LoadedFace)> {
+    let mut list = Vec::new();
+    {
+        let registry = REGISTERED_FONTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for entry in registry.iter() {
+            list.push((entry.display_name.clone(), entry.loaded));
+        }
+    }
+    for (display, _, loaded) in app_fonts() {
+        list.push((display.clone(), *loaded));
+    }
+    if let Some(regular) = system_loaded_face(false) {
+        list.push(("Helvetica".to_string(), regular));
+    }
+    if let Some(bold) = system_loaded_face(true) {
+        list.push(("Helvetica-Bold".to_string(), bold));
+    }
+    list
 }
 
 /// The system's sans-serif font (Android's, then common Linux ones).
 pub(super) fn system_face(bold: bool) -> Option<&'static Face<'static>> {
-    static FACES: [OnceLock<Option<&'static Face<'static>>>; 2] = [OnceLock::new(), OnceLock::new()];
-    let regular = || *FACES[0].get_or_init(|| REGULAR_SYSTEM_FONTS.iter().find_map(|path| load(path)));
+    system_loaded_face(bold).map(|loaded| loaded.face)
+}
+
+/// Returns the system sans-serif font face and raw bytes (regular or bold).
+pub(crate) fn system_loaded_face(bold: bool) -> Option<LoadedFace> {
+    static FACES: [OnceLock<Option<LoadedFace>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let regular = || *FACES[0].get_or_init(|| REGULAR_SYSTEM_FONTS.iter().find_map(|path| load_face_from_path(path)));
     if bold {
         FACES[1]
-            .get_or_init(|| BOLD_SYSTEM_FONTS.iter().find_map(|path| load(path)))
+            .get_or_init(|| BOLD_SYSTEM_FONTS.iter().find_map(|path| load_face_from_path(path)))
             .or_else(regular)
     } else {
         regular()
     }
+}
+
+/// Resolves a font by PostScript, family, or filename, returning both face and raw SFNT bytes.
+pub(crate) fn loaded_face_named(name: &str) -> Option<LoadedFace> {
+    if let Some(&found) = FACE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .get(name)
+    {
+        return found;
+    }
+    let wanted = simple(name);
+    let registered = REGISTERED_FONTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|entry| entry.names.contains(&wanted))
+        .map(|entry| entry.loaded);
+    let found = registered
+        .or_else(|| {
+            app_fonts()
+                .iter()
+                .find(|(_, names, _)| names.contains(&wanted))
+                .map(|(_, _, loaded)| *loaded)
+        })
+        .or_else(|| system_loaded_face(bold_name(name)));
+    if found.is_none() {
+        crate::log!("font {name}: no font file found; text is measured but not drawn");
+    }
+    FACE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(name.to_string(), found);
+    found
+}
+
+/// Reports whether a font name implies bold weight.
+pub(crate) fn is_bold_name(name: &str) -> bool {
+    bold_name(name)
 }
 
 /// A font name to compare: lower case, letters and digits only, no file
@@ -165,9 +323,18 @@ fn simple(name: &str) -> String {
     name.chars().filter(|character| character.is_alphanumeric()).collect()
 }
 
+fn extract_face_names(face: &Face<'static>) -> Vec<String> {
+    face.names()
+        .into_iter()
+        .filter(|record| matches!(record.name_id, 1 | 4 | 6 | 16))
+        .filter_map(|record| record.to_string())
+        .map(|name| simple(&name))
+        .collect()
+}
+
 /// The game's own fonts (Info.plist UIAppFonts), each with its names.
-fn app_fonts() -> &'static [(Vec<String>, &'static Face<'static>)] {
-    static FONTS: OnceLock<Vec<(Vec<String>, &'static Face<'static>)>> = OnceLock::new();
+fn app_fonts() -> &'static [(String, Vec<String>, LoadedFace)] {
+    static FONTS: OnceLock<Vec<(String, Vec<String>, LoadedFace)>> = OnceLock::new();
     FONTS.get_or_init(|| {
         let Some(app_folder) = crate::loader::try_app_folder() else {
             return Vec::new();
@@ -190,16 +357,18 @@ fn app_fonts() -> &'static [(Vec<String>, &'static Face<'static>)] {
         });
         files
             .filter_map(|file| {
-                let face = load(&format!("{app_folder}/{file}"))?;
-                let mut names: Vec<String> = face
+                let loaded = load_face_from_path(&format!("{app_folder}/{file}"))?;
+                let mut names = extract_face_names(loaded.face);
+                let file_stem = file.rsplit('/').next().unwrap_or(file);
+                names.push(simple(file_stem));
+                let display = loaded
+                    .face
                     .names()
                     .into_iter()
-                    .filter(|record| matches!(record.name_id, 1 | 4 | 6 | 16))
-                    .filter_map(|record| record.to_string())
-                    .map(|name| simple(&name))
-                    .collect();
-                names.push(simple(file.rsplit('/').next().unwrap_or(file)));
-                Some((names, face))
+                    .find(|record| record.name_id == 6 || record.name_id == 4 || record.name_id == 1)
+                    .and_then(|record| record.to_string())
+                    .unwrap_or_else(|| file_stem.to_string());
+                Some((display, names, loaded))
             })
             .collect()
     })
@@ -207,25 +376,7 @@ fn app_fonts() -> &'static [(Vec<String>, &'static Face<'static>)] {
 
 /// The font file for a UIFont name (looked up once per name).
 fn face_named(name: &str) -> Option<&'static Face<'static>> {
-    static CACHE: Mutex<Option<HashMap<String, Option<&'static Face<'static>>>>> = Mutex::new(None);
-    if let Some(&found) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(name) {
-        return found;
-    }
-    let wanted = simple(name);
-    let found = app_fonts()
-        .iter()
-        .find(|(names, _)| names.contains(&wanted))
-        .map(|(_, face)| *face)
-        .or_else(|| system_face(bold_name(name)));
-    if found.is_none() {
-        crate::log!("font {name}: no font file found; text is measured but not drawn");
-    }
-    CACHE
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .insert(name.to_string(), found);
-    found
+    loaded_face_named(name).map(|loaded| loaded.face)
 }
 
 /// Whether a UIFont name asks for a bold face.
