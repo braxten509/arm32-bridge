@@ -10,7 +10,7 @@
 use arm32_bridge::engine::runtime::mem;
 use arm32_bridge::iphone_32bit;
 
-use super::test_support::{alloc, call, setup};
+use super::test_support::{alloc, call, cstring, setup};
 
 #[test]
 fn selector_table_covers_full_ios61_sdk_with_overrides_and_notes() {
@@ -203,4 +203,53 @@ fn newly_wired_system_mach_and_dispatch_functions_work() {
     mem().write_bytes(sockaddr + 11, &[2, 0, 0, 0, 0, 0]);
     let (formatted, _) = call("link_ntoa", [sockaddr, 0, 0, 0], &[]);
     assert_eq!(mem().string(formatted), "en0:2.0.0.0.0.0");
+}
+
+#[test]
+fn generated_image_io_wrappers_round_trip_on_32_bit() {
+    setup();
+    let _ = super::super::objects::wire::test_bridge();
+    // All ImageIO constants and functions registered on 64-bit automatically light up on 32-bit.
+    assert!(iphone_32bit::data_address("kCGImagePropertyPixelWidth").is_some());
+    assert!(iphone_32bit::provides_function("CGImageSourceCreateWithData"));
+    assert!(iphone_32bit::provides_function("CGImageDestinationFinalize"));
+
+    let png = crate::apple::graphics::drawing::encode_png(4, 3, &[200u8; 4 * 3 * 4], true).expect("png");
+    let raw = alloc(png.len() as u32);
+    mem().write_bytes(raw, &png);
+    let (guest_data, _) = call("CFDataCreate", [0, raw, png.len() as u32, 0], &[]);
+    assert_ne!(guest_data, 0);
+
+    let (source, _) = call("CGImageSourceCreateWithData", [guest_data, 0, 0, 0], &[]);
+    assert_ne!(source, 0);
+    assert_eq!(call("CGImageSourceGetCount", [source, 0, 0, 0], &[]).0, 1);
+    assert_eq!(call("CGImageSourceGetStatus", [source, 0, 0, 0], &[]).0, 0);
+
+    let (image, _) = call("CGImageSourceCreateImageAtIndex", [source, 0, 0, 0], &[]);
+    assert_ne!(image, 0);
+    assert_eq!(call("CGImageGetWidth", [image, 0, 0, 0], &[]).0, 4);
+    assert_eq!(call("CGImageGetHeight", [image, 0, 0, 0], &[]).0, 3);
+
+    let (out_data, _) = call("CFDataCreateMutable", [0, 0, 0, 0], &[]);
+    let uti_cstring = cstring("public.png");
+    let (uti_string, _) = call("CFStringCreateWithBytes", [0, uti_cstring, 10, 0x0800_0100], &[0]);
+    let (destination, _) = call("CGImageDestinationCreateWithData", [out_data, uti_string, 1, 0], &[]);
+    assert_ne!(destination, 0);
+    call("CGImageDestinationAddImage", [destination, image, 0, 0], &[]);
+    assert_eq!(call("CGImageDestinationFinalize", [destination, 0, 0, 0], &[]).0, 1);
+    let (encoded_length, _) = call("CFDataGetLength", [out_data, 0, 0, 0], &[]);
+    assert!(encoded_length > 24);
+
+    // Callback-backed CGDataConsumerCreate routes putBytes through guest code.
+    assert!(iphone_32bit::provides_function("CGDataConsumerCreate"));
+    let callbacks = alloc(8);
+    mem().write_u32(callbacks, 0);
+    mem().write_u32(callbacks + 4, 0);
+    assert_eq!(call("CGDataConsumerCreate", [0, callbacks, 0, 0], &[]).0, 0);
+
+    call("CFRelease", [destination, 0, 0, 0], &[]);
+    call("CFRelease", [image, 0, 0, 0], &[]);
+    call("CFRelease", [source, 0, 0, 0], &[]);
+    call("CFRelease", [out_data, 0, 0, 0], &[]);
+    call("CFRelease", [guest_data, 0, 0, 0], &[]);
 }

@@ -54,8 +54,13 @@ pub(super) struct MaskFormat {
 
 /// Creates a new `CGImage` with one reference owned by the caller.
 pub fn make_image(bitmap: Bitmap) -> Id {
+    make_image_shared(Arc::new(bitmap))
+}
+
+/// Creates a new `CGImage` sharing an existing immutable `Arc<Bitmap>` pixel buffer.
+pub fn make_image_shared(bitmap: Arc<Bitmap>) -> Id {
     make_picture(ImageState {
-        bitmap: RwLock::new(Some(Arc::new(bitmap))),
+        bitmap: RwLock::new(Some(bitmap)),
         mask: None,
         provider: OnceLock::new(),
         colours: Mutex::new(None),
@@ -154,6 +159,11 @@ pub(super) fn make_mask(samples: Bitmap, format: MaskFormat, provider: Id) -> Id
         provider: OnceLock::from(provider),
         colours: Mutex::new(None),
     })
+}
+
+/// Returns the picture's backing pixels kept alive by an `Arc`, or `None` if released.
+pub fn image_bitmap(object: Id) -> Option<Arc<Bitmap>> {
+    image(object)
 }
 
 /// Returns the picture's backing pixels kept alive by an `Arc`, or `None` if released.

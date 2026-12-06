@@ -5,10 +5,12 @@
 //! `apple_system`, and `loader`.
 //!
 //! Main parts, in order: 32-bit bridge hooks (`bridge_hooks`), reference counting (`counted`),
-//! `NSObject` root (`object`), shared property storage (`properties`), and no-op stubs (`stubs`).
+//! `NSObject` root (`object`), shared property storage (`properties`), no-op stubs (`stubs`),
+//! and dynamic CoreFoundation type IDs (`type_ids`).
 
 pub mod bridge_hooks;
 pub mod counted;
 pub mod object;
 pub mod properties;
 pub mod stubs;
+pub mod type_ids;

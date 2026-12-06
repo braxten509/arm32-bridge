@@ -446,6 +446,9 @@ extern "C" fn delete(query: Id) -> i32 {
 // ----- Core Foundation type functions -----
 
 extern "C" fn get_type_id(object: Id) -> usize {
+    if object == 0 {
+        return 0;
+    }
     if string::is_string(object) {
         TYPE_STRING
     } else if collections::is_dictionary(object) {
@@ -460,6 +463,8 @@ extern "C" fn get_type_id(object: Id) -> usize {
         } else {
             TYPE_NUMBER
         }
+    } else if let Some(type_id) = crate::apple::shared::type_ids::type_id_of(object) {
+        type_id
     } else {
         let runtime_state = lock();
         let class = runtime_state.class_of(object);

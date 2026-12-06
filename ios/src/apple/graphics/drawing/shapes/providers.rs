@@ -61,6 +61,11 @@ impl Provider {
     }
 }
 
+/// Returns a copy of `provider`'s bytes, or `None` when `provider` is not a valid `CGDataProvider`.
+pub fn provider_bytes(provider: Id) -> Option<Vec<u8>> {
+    provider_state(provider).map(|entry| entry.with_bytes(|bytes| bytes.to_vec()))
+}
+
 /// +1 on a data provider; false for anything else.
 pub fn retain_provider(provider: Id) -> bool {
     if provider_state(provider).is_none() {

@@ -51,7 +51,7 @@ pub use context_calls::{
 pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
 pub use generated_images::{color_picture, darker_image, dot_picture, glossy_image, glow_image, Gloss, DOT_PIXELS};
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
-pub use image_objects::make_image;
+pub use image_objects::{image_bitmap, make_image, make_image_shared};
 pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
     unpin_files,
@@ -67,7 +67,7 @@ pub use render::render_layer;
 pub use shapes::{
     clip_path_in, fill_path_in, new_path, path_append, path_apply, path_arc, path_bounds, path_close, path_contains,
     path_copy, path_current, path_curve, path_is_empty, path_line, path_move, path_oval, path_points, path_quad,
-    path_rect, path_rounded_rect, stroke_path_in, StrokeStyle,
+    path_rect, path_rounded_rect, provider_bytes, stroke_path_in, write_consumer, StrokeStyle,
 };
 pub use text::{text_box, text_pictures, TextLook};
 pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels};

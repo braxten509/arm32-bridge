@@ -5,8 +5,8 @@
 //! `apple::core_data`, `apple_objects`, `apple_system`, and `loader`.
 //!
 //! Main parts, in order: animation and layers, 2D drawing and geometry (`drawing`, `bezier`,
-//! `geometry`), OpenGL ES and textures (`eagl`, `opengl`, `pvrtc`, `texture_cache`, `frame_slots`,
-//! `vsync`), and UIKit picture list encoding (`pictures`, `png`).
+//! `geometry`, `image_files`), OpenGL ES and textures (`eagl`, `opengl`, `pvrtc`, `texture_cache`,
+//! `frame_slots`, `vsync`), and UIKit picture list encoding (`pictures`, `png`).
 
 pub mod animation;
 pub mod bezier;
@@ -14,6 +14,7 @@ pub mod drawing;
 pub mod eagl;
 pub mod frame_slots;
 pub mod geometry;
+pub mod image_files;
 pub mod layers;
 pub mod opengl;
 pub mod pictures;

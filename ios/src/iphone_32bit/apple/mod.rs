@@ -19,6 +19,7 @@ mod audio_render;
 mod contacts;
 mod core_foundation;
 mod core_video;
+mod data_consumer;
 mod generated;
 mod graphics;
 mod openal;
@@ -376,6 +377,7 @@ pub fn register() {
     opengl::register();
     openal::register();
     graphics::register();
+    data_consumer::register();
     core_foundation::register();
     core_video::register();
     contacts::register();

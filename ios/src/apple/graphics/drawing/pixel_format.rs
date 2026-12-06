@@ -81,7 +81,7 @@ pub(super) struct Fast {
 }
 
 impl Layout {
-    pub(super) fn has_alpha(&self) -> bool {
+    pub fn has_alpha(&self) -> bool {
         self.slots[..self.bytes].contains(&Slot::Alpha)
     }
 
@@ -197,7 +197,7 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
-    pub(super) fn layout(&self) -> Option<Layout> {
+    pub fn layout(&self) -> Option<Layout> {
         layout(self.space, 8, self.bits_per_pixel, self.info)
     }
 
@@ -245,7 +245,7 @@ impl Bitmap {
     }
 
     /// Converts all rows top-to-bottom into packed straight RGBA bytes with no row padding.
-    pub(super) fn straight_rgba(&self) -> Option<Vec<u8>> {
+    pub fn straight_rgba(&self) -> Option<Vec<u8>> {
         let layout = self.layout()?;
         // Four-byte layouts convert via a lookup table matching `read_straight` + `to_byte`.
         if let (Some(fast), 4) = (layout.fast, layout.bytes) {
