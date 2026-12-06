@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 # 32-bit (armv7) games run on the translator; its loader reads their Mach-O files.
 arm32-bridge = { path = ".." }
+gamebridge-offline = { path = "../offline_engine" }
 guest32-image = { path = "iphone_32bit_reader" }
 aes = "0.8"
 blowfish = "0.9"

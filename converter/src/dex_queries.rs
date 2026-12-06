@@ -15,6 +15,10 @@ const DOWNLOADER_CLIENT: &str = "Lcom/google/android/vending/expansion/downloade
 const INTENT_FOR_CLASS: &str = "Landroid/content/Intent;.<init>:(Landroid/content/Context;Ljava/lang/Class;)V";
 const COMPAT_CLASS: &[u8] = b"Ldev/braxten/gamebridge/LegacyCompat;";
 const COMPAT_INNER_PREFIX: &[u8] = b"Ldev/braxten/gamebridge/LegacyCompat$";
+const OFFLINE_CLASS: &[u8] = b"Ldev/braxten/gamebridge/Offline;";
+const OFFLINE_PREFIX: &[u8] = b"Ldev/braxten/gamebridge/Offline";
+const OFFLINE_PROVIDER_CLASS: &[u8] = b"Ldev/braxten/gamebridge/GameBridgeOfflineProvider";
+const OFFLINE_APACHE_CLASS: &[u8] = b"Lorg/apache/http/impl/client/OfflineHttpClient;";
 
 /// Fix 4: expansion-file download screens -> the screen each opens when its download is done.
 pub fn download_screens(dex: &Dex) -> HashMap<u32, u32> {
@@ -112,6 +116,54 @@ pub fn defines_compat_class(data: &[u8]) -> bool {
 /// classes is never mistaken for the standalone helper.
 pub fn is_compat_dex(data: &[u8]) -> bool {
     compat_class_summary(data).is_some_and(|(has_compat, only_compat)| has_compat && only_compat)
+}
+
+/// True when `data` defines Game Bridge's `Offline` helper class.
+pub fn defines_offline_class(data: &[u8]) -> bool {
+    offline_class_summary(data).is_some_and(|(has_offline, _)| has_offline)
+}
+
+/// True when `data` is Game Bridge's standalone `offline.dex` helper.
+pub fn is_offline_dex(data: &[u8]) -> bool {
+    offline_class_summary(data).is_some_and(|(has_offline, only_offline)| has_offline && only_offline)
+}
+
+fn offline_class_summary(data: &[u8]) -> Option<(bool, bool)> {
+    if data.len() < 0x70 || !data.starts_with(b"dex\n") {
+        return None;
+    }
+    let (string_count, string_offset) = (read_word(data, 0x38)?, read_word(data, 0x3C)?);
+    let (type_count, type_offset) = (read_word(data, 0x40)?, read_word(data, 0x44)?);
+    let (class_count, class_offset) = (read_word(data, 0x60)? as usize, read_word(data, 0x64)? as usize);
+    if class_count == 0 {
+        return Some((false, false));
+    }
+    let mut has_offline = false;
+    let mut only_offline = true;
+    for index in 0..class_count {
+        let class_type = read_word(data, class_offset.checked_add(index.checked_mul(32)?)?)?;
+        if class_type >= type_count {
+            return None;
+        }
+        let descriptor_index = read_word(data, (type_offset as usize).checked_add(class_type as usize * 4)?)?;
+        if descriptor_index >= string_count {
+            return None;
+        }
+        let string_data_offset = read_word(
+            data,
+            (string_offset as usize).checked_add(descriptor_index as usize * 4)?,
+        )?;
+        let bytes = checked_string_bytes(data, string_data_offset as usize)?;
+        if bytes == OFFLINE_CLASS {
+            has_offline = true;
+        } else if !bytes.starts_with(OFFLINE_PREFIX)
+            && !bytes.starts_with(OFFLINE_PROVIDER_CLASS)
+            && bytes != OFFLINE_APACHE_CLASS
+        {
+            only_offline = false;
+        }
+    }
+    Some((has_offline, only_offline))
 }
 
 fn compat_class_summary(data: &[u8]) -> Option<(bool, bool)> {

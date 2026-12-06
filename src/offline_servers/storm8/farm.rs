@@ -27,6 +27,10 @@ pub struct Cell {
 const WATERED: i64 = 1;
 const FERTILIZED: i64 = 2;
 const UNDER_CONSTRUCTION: i64 = 256;
+/// Known bookkeeping/analytics change-event codes that require no local board mutation.
+const QUIET_EVENT_CODES: &[&str] = &[
+    "ach", "tut", "stat", "track", "n", "nv", "na", "q", "qa", "qs", "qp", "log", "ping", "visit",
+];
 
 impl Cell {
     fn parse(text: &str) -> Option<Cell> {
@@ -72,6 +76,8 @@ pub struct Farm {
     /// Item mastery: item id -> (level, progress).
     pub mastery: BTreeMap<i64, (i64, i64)>,
     pub ensemble_mastery: BTreeMap<i64, (i64, i64)>,
+    /// Unknown change-event codes observed during replay (drained into diagnostics.json).
+    pub unknown_events: Vec<String>,
 }
 
 fn pairs(value: &Value, first: &str, second: &str) -> BTreeMap<i64, (i64, i64)> {
@@ -110,7 +116,13 @@ impl Farm {
             mastery: pairs(&data["userItemMastery"], "masteryLevel", "masteryProgress"),
             ensemble_mastery: pairs(&data["userEnsembleMastery"], "masteryLevel", "masteryProgress"),
             user,
+            unknown_events: Vec::new(),
         }
+    }
+
+    /// Drains any newly observed unknown change-event codes for structured diagnostics.
+    pub fn take_unknown_events(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unknown_events)
     }
 
     /// The recorded first farm, its timers moved from the recording's time to `now` (the
@@ -612,8 +624,13 @@ impl Farm {
                     self.reward(catalog, &rank, now);
                 }
             }
-            // Analytics, achievements checks, neighbour actions, quest bookkeeping: nothing to keep.
-            _ => {}
+            _ if QUIET_EVENT_CODES.contains(&code) => {}
+            other => {
+                crate::engine::log::line(&format!("[offline] storm8: unknown change event {other}"));
+                if !self.unknown_events.iter().any(|seen| seen == other) {
+                    self.unknown_events.push(other.to_string());
+                }
+            }
         }
     }
 

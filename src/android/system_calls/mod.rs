@@ -32,6 +32,7 @@ pub mod math;
 pub mod mediandk;
 mod network_tables;
 mod network_tables_api28;
+pub(in crate::android::system_calls) mod offline_sockets;
 pub mod openmaxal;
 mod openmaxal_data;
 mod openmaxal_tables;

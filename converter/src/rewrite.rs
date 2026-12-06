@@ -8,6 +8,7 @@
 //! `rewrite()`, the legacy-compatibility provider (`maybe_add_compat_provider`), and the helpers that number the
 //! `classesN.dex` files.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::Path;
@@ -35,10 +36,23 @@ const PACER_CLASS: &str = "dev.braxten.gamebridge.Pacer";
 /// Game Bridge had to raise the manifest targetSdkVersion (converter/java, tools/build-compat-dex.sh).
 pub const COMPAT_DEX: &[u8] = include_bytes!("../assets/compat.dex");
 const COMPAT_CLASS: &str = "dev.braxten.gamebridge.LegacyCompat";
+const OFFLINE_PROVIDER_CLASS: &str = "dev.braxten.gamebridge.GameBridgeOfflineProvider";
+const OFFLINE_PROVIDER_INIT_ORDER: i32 = i32::MAX - 1;
+const OFFLINE_CERT_META_KEY: &str = "dev.braxten.gamebridge.offline_cert";
+const OFFLINE_SKIPPED_DEX_META_KEY: &str = "dev.braxten.gamebridge.offline_skipped_dex";
 /// Android 9+ removed `org.apache.http.legacy` from the default classpath for API 28+ targets.
 const APACHE_HTTP_LEGACY_LIBRARY: &str = "org.apache.http.legacy";
 /// 64-bit games' libraries are kept 16 KB aligned: phones with 16 KB memory pages need it.
 pub const LIBRARY_ALIGNMENT_64: u16 = 16384;
+
+/// Shared cross-piece metadata collected before rewriting split APKs in a bundle.
+#[derive(Default)]
+pub struct BundleContext {
+    pub uses_apache_http: bool,
+    pub superclasses: HashMap<String, String>,
+    pub interfaces: HashMap<String, Vec<String>>,
+    pub allow_split_offline_shims: bool,
+}
 
 /// The bridge library, and the settings file text to put next to it (empty for none).
 #[derive(Clone, Copy)]
@@ -89,21 +103,19 @@ pub fn rewrite<R: Read + Seek>(
     native: Native,
     // A bundle's pieces' resource tables (for the icon: its pictures may be in another piece).
     tables: &[Vec<u8>],
-    // True when another piece in the same bundle references `org.apache.http.*`.
-    bundle_uses_apache_http: bool,
+    // Shared metadata collected across every split piece of a bundle (default for single APKs).
+    bundle_context: &BundleContext,
 ) -> Result<(), Failure> {
     let paced = matches!(native, Native::Paced { .. });
     let adds_loader = matches!(native, Native::Paced { loader: true, .. });
-    // Offline answers need the bridge (32-bit games only for now). In a split bundle the
-    // classes go in with the Java code and the pack with the bridge, each once.
-    let offline = options.offline_pack.is_some() && !paced;
-    if options.offline_pack.is_some() && paced {
-        println!("warn offline answers need the bridge; this 64-bit game keeps its network");
-    }
     let has_code = archive.file_names().any(|name| name == "classes.dex");
     let dex_contiguous = dex_numbering_contiguous(archive.file_names());
+    let carries_native_engine = matches!(
+        native,
+        Native::Bridged { bridge: Some(_), .. } | Native::Paced { helper: Some(_), .. }
+    );
     let offline_pack = match &options.offline_pack {
-        Some(folder) if offline && matches!(native, Native::Bridged { bridge: Some(_), .. }) => Some(
+        Some(folder) if carries_native_engine => Some(
             offline::pack_folder(folder)
                 .map_err(|problem| Failure::Other(format!("offline pack {}: {problem}", folder.display())))?,
         ),
@@ -116,11 +128,15 @@ pub fn rewrite<R: Read + Seek>(
     };
     let manifest_preview = read(archive, "AndroidManifest.xml");
     let dex_preview = if has_code { dex_files(archive)? } else { Vec::new() };
-    // The client class is renamed in every dex file or in none (dex.rs fix 7).
-    let rename_client = offline && has_code && !dex_preview.iter().any(|bytes| dex::offline_http_client_refused(bytes));
+    let is_split = manifest_preview
+        .as_deref()
+        .is_some_and(|bytes| manifest::split_name(bytes).is_some());
     let seed_obb = dex::uses_expansion_prefs(&dex_preview);
-    let needs_apache_http = bundle_uses_apache_http || dex::uses_apache_http(&dex_preview);
-    let superclasses = dex::collect_superclasses(&dex_preview);
+    let needs_apache_http = bundle_context.uses_apache_http || dex::uses_apache_http(&dex_preview);
+    let mut superclasses = bundle_context.superclasses.clone();
+    superclasses.extend(dex::collect_superclasses(&dex_preview));
+    let mut interfaces = bundle_context.interfaces.clone();
+    interfaces.extend(dex::collect_interfaces(&dex_preview));
     let planned_target = options
         .min_target_sdk
         .zip(manifest_preview.as_deref().and_then(manifest::target_sdk))
@@ -130,15 +146,21 @@ pub fn rewrite<R: Read + Seek>(
         .iter()
         .any(|bytes| dex::defines_compat_class(bytes) && !dex::is_compat_dex(bytes));
     let compat_dex_count = dex_preview.iter().filter(|bytes| dex::is_compat_dex(bytes)).count();
-    let can_pack_compat = has_code
+    let has_merged_offline = dex_preview
+        .iter()
+        .any(|bytes| dex::defines_offline_class(bytes) && !dex::is_offline_dex(bytes));
+    let offline_dex_count = dex_preview.iter().filter(|bytes| dex::is_offline_dex(bytes)).count();
+    let can_pack_base_dex = has_code
         && dex_contiguous
-        && !has_merged_compat
-        && compat_dex_count <= 1
         && manifest_preview.as_deref().is_some_and(|bytes| {
             manifest::split_name(bytes).is_none()
                 && !manifest::has_code_false(bytes)
                 && manifest::package_name(bytes).is_some()
         });
+    let can_pack_compat = can_pack_base_dex && !has_merged_compat && compat_dex_count <= 1;
+    let can_pack_offline_dex = can_pack_base_dex && !has_merged_offline && offline_dex_count <= 1;
+    let offline_shims_allowed =
+        has_code && (can_pack_offline_dex || (is_split && bundle_context.allow_split_offline_shims));
     let shim_flags = if can_pack_compat {
         planned_target.map_or_else(dex::RuntimeShimFlags::default, |(old, new)| {
             dex::RuntimeShimFlags::from_sdk_transition(old, new)
@@ -146,12 +168,19 @@ pub fn rewrite<R: Read + Seek>(
     } else {
         dex::RuntimeShimFlags::default()
     };
+    let offline_flags = if offline_shims_allowed {
+        dex::OfflineShimFlags::all()
+    } else {
+        dex::OfflineShimFlags::default()
+    };
     let needs_shims = dex::needs_runtime_shims(&dex_preview, &superclasses, shim_flags);
     drop(dex_preview);
-    let mut offline_client = false;
     let mut adds_compat = false;
     let mut replaced_compat_dex = false;
+    let mut replaced_offline_dex = false;
     let mut applied_shims = false;
+    let mut skipped_offline_dexes: Vec<String> = Vec::new();
+    let mut deferred_manifest: Option<(bool, Vec<u8>)> = None;
     let mut next_dex = next_dex_number(archive.file_names());
     let mut writer = ZipWriter::new(File::create(output)?);
     let stored = |alignment: u16| {
@@ -213,32 +242,46 @@ pub fn rewrite<R: Read + Seek>(
                         replaced_compat_dex = true;
                         println!("fix {name}: legacy compatibility helper updated");
                     }
+                } else if dex::is_offline_dex(&bytes) {
+                    if !replaced_offline_dex && !has_merged_offline && offline_dex_count == 1 {
+                        bytes = offline::OFFLINE_DEX.to_vec();
+                        replaced_offline_dex = true;
+                        println!("fix {name}: offline helper updated");
+                    }
                 } else {
                     for fix in dex::patch(&mut bytes, carries_game_data, patch_phone_ids) {
                         println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
                     }
-                    if rename_client {
-                        if let Some(fix) = dex::offline_http_client(&mut bytes) {
-                            println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
-                            offline_client = true;
-                        }
-                    }
-                    if shim_flags.any() {
-                        match dex::patch_runtime_shims(&mut bytes, &superclasses, shim_flags) {
-                            Some(fixes) if !fixes.is_empty() => {
-                                applied_shims = true;
-                                for fix in fixes {
-                                    println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
-                                }
-                            }
-                            Some(_) => {}
-                            None => {
-                                println!("warn {name}: skipped Android 8/12/14 runtime shims (unsupported dex layout)");
+                    if shim_flags.any() || offline_flags.enabled {
+                        let outcome = dex::patch_combined_shims(
+                            &mut bytes,
+                            &superclasses,
+                            &interfaces,
+                            shim_flags,
+                            offline_flags,
+                        );
+                        if !outcome.runtime_fixes.is_empty() {
+                            applied_shims = true;
+                            for fix in outcome.runtime_fixes {
+                                println!("fix {name}: {}: {} -> {}", fix.reason, fix.old, fix.new);
                             }
                         }
+                        if outcome.runtime_skipped {
+                            println!("warn {name}: skipped Android 8/12/14 runtime shims (unsupported dex layout)");
+                        }
+                        if !outcome.offline_fixes.is_empty() {
+                            println!(
+                                "fix {name}: {} offline network hook(s) applied",
+                                outcome.offline_fixes.len()
+                            );
+                        }
+                        if outcome.offline_skipped {
+                            println!(
+                                "warn {name}: skipped offline network shims (65K limit or unsupported dex layout)"
+                            );
+                            skipped_offline_dexes.push(name.clone());
+                        }
                     }
-                    // Such methods get no env/class arguments; the bridge can't tell them
-                    // apart at run time (the annotation isn't visible through reflection).
                     if bytes
                         .windows(CRITICAL_NATIVE.len())
                         .any(|window| window == CRITICAL_NATIVE)
@@ -248,15 +291,15 @@ pub fn rewrite<R: Read + Seek>(
                 }
                 entry_options = deflated;
             }
-            if is_manifest && adds_loader {
-                let package = manifest::package_name(&bytes).ok_or("the manifest has no package name")?;
-                let changed = manifest::add_provider(&bytes, PACER_CLASS, &format!("{package}.gamebridge.pacer"))?;
-                if changed != bytes {
-                    println!("fix {name}: frame helper loader ({PACER_CLASS}) added");
-                }
-                bytes = changed;
-            }
             if is_manifest {
+                if adds_loader {
+                    let package = manifest::package_name(&bytes).ok_or("the manifest has no package name")?;
+                    let changed = manifest::add_provider(&bytes, PACER_CLASS, &format!("{package}.gamebridge.pacer"))?;
+                    if changed != bytes {
+                        println!("fix {name}: frame helper loader ({PACER_CLASS}) added");
+                    }
+                    bytes = changed;
+                }
                 if !paced && manifest::extract_native_libs(&mut bytes) == Some(true) {
                     println!(
                         "fix {name}: extractNativeLibs (the bridge reads the 32-bit parts as files): false -> true"
@@ -282,15 +325,28 @@ pub fn rewrite<R: Read + Seek>(
                         println!("fix {name}: full-size home-screen icon (the game's own picture filling the phone's icon shape)");
                     }
                 }
-                if !was_stored {
-                    entry_options = deflated;
-                }
+                deferred_manifest = Some((was_stored, bytes));
+                continue;
             }
             writer.start_file(name.as_str(), entry_options)?;
             writer.write_all(&bytes)?;
         } else {
             writer.raw_copy_file(entry)?;
         }
+    }
+    if let Some((was_stored, mut manifest_bytes)) = deferred_manifest {
+        if can_pack_offline_dex {
+            maybe_add_offline_provider(
+                &mut manifest_bytes,
+                options.gamebridge_cert.as_deref(),
+                &skipped_offline_dexes,
+            );
+        } else if has_code && !is_split && !dex_contiguous {
+            println!("warn AndroidManifest.xml: skipped offline helper (non-contiguous classesN.dex numbering)");
+        }
+        let manifest_options = if was_stored { stored(ENTRY_ALIGNMENT) } else { deflated };
+        writer.start_file("AndroidManifest.xml", manifest_options)?;
+        writer.write_all(&manifest_bytes)?;
     }
     for (path, xml) in round_icons.iter().flat_map(|icons| &icons.files) {
         writer.start_file(path.as_str(), deflated)?;
@@ -321,17 +377,12 @@ pub fn rewrite<R: Read + Seek>(
                 (None, &[], &[], &[])
             }
         };
-    if offline && has_code {
-        if !offline_client {
-            println!(
-                "warn the game doesn't make Apache HTTP clients the offline answers can reach; it keeps its network"
-            );
-        }
+    if can_pack_offline_dex && !replaced_offline_dex && !has_merged_offline && offline_dex_count == 0 {
         let file = dex_name(next_dex);
         next_dex += 1;
         writer.start_file(file.as_str(), deflated)?;
         writer.write_all(offline::OFFLINE_DEX)?;
-        println!("fix {file}: offline answer classes added");
+        println!("fix {file}: offline helper classes added");
     }
     if (adds_compat || applied_shims) && !replaced_compat_dex && !has_merged_compat && compat_dex_count == 0 {
         let file = dex_name(next_dex);
@@ -342,7 +393,13 @@ pub fn rewrite<R: Read + Seek>(
     }
     let _ = next_dex;
     if let Some(pack) = &offline_pack {
-        writer.start_file(target(offline::PACK_FILE), stored(LIBRARY_ALIGNMENT))?;
+        let pack_entry = if paced {
+            format!("lib/arm64-v8a/{}", offline::PACK_FILE)
+        } else {
+            target(offline::PACK_FILE)
+        };
+        let alignment = if paced { LIBRARY_ALIGNMENT_64 } else { LIBRARY_ALIGNMENT };
+        writer.start_file(pack_entry, stored(alignment))?;
         writer.write_all(pack)?;
         println!("fix lib: offline answers added ({} KB pack)", pack.len() / 1024);
     }
@@ -477,6 +534,41 @@ pub fn maybe_add_compat_provider(
         Err(reason) => {
             println!("warn AndroidManifest.xml: couldn't add legacy compatibility helper: {reason}");
             false
+        }
+    }
+}
+
+/// Adds `GameBridgeOfflineProvider` and its caller-certificate/skipped-DEX metadata to the base manifest.
+fn maybe_add_offline_provider(bytes: &mut Vec<u8>, cert_digest: Option<&str>, skipped_dexes: &[String]) {
+    let Some(package) = manifest::package_name(bytes) else {
+        return;
+    };
+    let authority = format!("{package}.gamebridge.offline");
+    match manifest::add_provider_with_options(
+        bytes,
+        OFFLINE_PROVIDER_CLASS,
+        &authority,
+        true,
+        OFFLINE_PROVIDER_INIT_ORDER,
+    ) {
+        Ok(changed) if changed != *bytes => {
+            *bytes = changed;
+            println!("fix AndroidManifest.xml: offline provider ({OFFLINE_PROVIDER_CLASS}) added");
+        }
+        Ok(_) => {}
+        Err(reason) => println!("warn AndroidManifest.xml: couldn't add offline provider: {reason}"),
+    }
+    if let Some(digest) = cert_digest.filter(|value| !value.trim().is_empty()) {
+        match manifest_edits::add_application_meta_data(bytes, OFFLINE_CERT_META_KEY, digest.trim()) {
+            Ok(changed) => *bytes = changed,
+            Err(reason) => println!("warn AndroidManifest.xml: couldn't add offline cert metadata: {reason}"),
+        }
+    }
+    if !skipped_dexes.is_empty() {
+        let joined = skipped_dexes.join(",");
+        match manifest_edits::add_application_meta_data(bytes, OFFLINE_SKIPPED_DEX_META_KEY, &joined) {
+            Ok(changed) => *bytes = changed,
+            Err(reason) => println!("warn AndroidManifest.xml: couldn't add skipped DEX metadata: {reason}"),
         }
     }
 }

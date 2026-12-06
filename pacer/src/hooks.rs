@@ -151,12 +151,17 @@ pub extern "C" fn gamebridge_swap_symbol(name: *const c_char, found: *mut c_void
     let Ok(name) = unsafe { CStr::from_ptr(name) }.to_str() else {
         return found;
     };
-    let Some(index) = index(name) else { return found };
-    if remember(index, found as usize) {
-        ours(index) as *mut c_void
-    } else {
-        found
+    if let Some(index) = index(name) {
+        return if remember(index, found as usize) {
+            ours(index) as *mut c_void
+        } else {
+            found
+        };
     }
+    if let Some(replacement) = crate::offline_hooks::swap(name, found as usize) {
+        return replacement as *mut c_void;
+    }
+    found
 }
 
 /// Folders holding the game's own libraries.
@@ -269,7 +274,7 @@ fn patch_image(image: &Image, own: Option<usize>, by: &str) -> Option<(usize, us
     }
     let wanted = |name: &str| {
         if game {
-            index(name).is_some()
+            index(name).is_some() || crate::offline_hooks::wants(name)
         } else {
             name == "android_dlopen_ext"
         }
@@ -277,21 +282,31 @@ fn patch_image(image: &Image, own: Option<usize>, by: &str) -> Option<(usize, us
     let mut hooked = Vec::new();
     let mut record = None;
     for (name, slot) in image.import_slots(&wanted) {
-        let index = index(&name).unwrap();
         let current = unsafe { (*(slot as *const AtomicUsize)).load(Ordering::SeqCst) };
-        if current == 0 || current == ours(index) {
+        if current == 0 {
             continue;
         }
-        if !remember(index, current) {
-            crate::log(&format!(
-                "{} calls another {name} ({current:#x}); left alone",
-                short(&image.name)
-            ));
-            continue;
-        }
-        if image.write_slot(slot, ours(index)) {
+        let replacement = if let Some(index) = index(&name) {
+            if current == ours(index) {
+                continue;
+            }
+            if !remember(index, current) {
+                crate::log(&format!(
+                    "{} calls another {name} ({current:#x}); left alone",
+                    short(&image.name)
+                ));
+                continue;
+            }
+            ours(index)
+        } else {
+            let Some(replacement) = crate::offline_hooks::swap(&name, current) else {
+                continue;
+            };
+            replacement
+        };
+        if image.write_slot(slot, replacement) {
             hooked.push(name);
-            record = Some((slot, ours(index)));
+            record = Some((slot, replacement));
         } else {
             crate::log(&format!("couldn't change {name} in {}", short(&image.name)));
         }

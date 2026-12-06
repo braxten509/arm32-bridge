@@ -8,6 +8,7 @@
 //! `convert_bundle()` for a bundle, and the helpers they share (the bridge files, the game data copy, the
 //! known fixes and the missing-function report).
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 use crate::cli::Options;
-use crate::rewrite::{dex_files, rewrite, Bridge, Native, BRIDGE_FILE};
+use crate::rewrite::{dex_files, rewrite, Bridge, BundleContext, Native, BRIDGE_FILE};
 use crate::{bundle, dex, fixes, offline, Failure};
 
 /// 32-bit ARM library folders, the better one first.
@@ -155,7 +156,7 @@ pub fn convert(options: &Options) -> Result<(), Failure> {
                 carries_game_data,
                 native,
                 &[],
-                false,
+                &BundleContext::default(),
             );
         }
         Bits::None => return Err(Failure::No32),
@@ -194,7 +195,7 @@ pub fn convert(options: &Options) -> Result<(), Failure> {
         carries_game_data,
         native,
         &[],
-        false,
+        &BundleContext::default(),
     )
 }
 
@@ -227,7 +228,7 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
         }
         keep
     });
-    let bundle_apache_http = bundle_uses_apache_http(&mut bundle)?;
+    let bundle_context = collect_bundle_context(&mut bundle)?;
     if let Some(helper) = &helper {
         println!("step Adding the frame helper");
         std::fs::create_dir_all(&options.output)?;
@@ -248,7 +249,7 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
                 carries_game_data,
                 native,
                 &tables,
-                bundle_apache_http,
+                &bundle_context,
             )?;
             println!("piece {}", piece.name);
         }
@@ -307,21 +308,39 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
             carries_game_data,
             native,
             &tables,
-            bundle_apache_http,
+            &bundle_context,
         )?;
         println!("piece {}", piece.name);
     }
     copy_game_data(options, &bundle)
 }
 
-/// True when any piece in `bundle` has dex code referencing `org.apache.http.*`.
-fn bundle_uses_apache_http(bundle: &mut bundle::Bundle) -> Result<bool, Failure> {
+/// Collects Apache HTTP usage and cross-split class/interface hierarchies across every code piece.
+fn collect_bundle_context(bundle: &mut bundle::Bundle) -> Result<BundleContext, Failure> {
+    let mut uses_apache_http = false;
+    let mut superclasses: HashMap<String, String> = HashMap::new();
+    let mut interfaces: HashMap<String, Vec<String>> = HashMap::new();
+    let mut base_can_pack_offline = false;
     for piece in &mut bundle.pieces {
-        if piece.has_code() && dex::uses_apache_http(&dex_files(&mut piece.archive)?) {
-            return Ok(true);
+        if !piece.has_code() {
+            continue;
+        }
+        let dexes = dex_files(&mut piece.archive)?;
+        if dex::uses_apache_http(&dexes) {
+            uses_apache_http = true;
+        }
+        superclasses.extend(dex::collect_superclasses(&dexes));
+        interfaces.extend(dex::collect_interfaces(&dexes));
+        if piece.is_base() && crate::rewrite::dex_numbering_contiguous(piece.archive.file_names()) {
+            base_can_pack_offline = true;
         }
     }
-    Ok(false)
+    Ok(BundleContext {
+        uses_apache_http,
+        superclasses,
+        interfaces,
+        allow_split_offline_shims: base_can_pack_offline,
+    })
 }
 
 /// Every piece's resource table (for the icon: its pictures may be in another piece).

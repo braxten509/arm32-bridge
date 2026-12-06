@@ -54,50 +54,8 @@ pub(super) fn write_servent(name: &[u8], port: i32, protocol: &[u8]) -> u32 {
     base
 }
 
-const HOSTENT_ADDRESSES: usize = 16;
-// The result area: struct hostent (20 bytes), the empty alias list, the
-// address list, the addresses (up to 16 bytes each for IPv6), then the name.
-const HOSTENT_ALIASES: u32 = 20;
-const HOSTENT_ADDRESS_LIST: u32 = 24;
-const HOSTENT_ADDRESS_BYTES: u32 = HOSTENT_ADDRESS_LIST + (HOSTENT_ADDRESSES as u32 + 1) * 4;
-const HOSTENT_NAME: u32 = HOSTENT_ADDRESS_BYTES + HOSTENT_ADDRESSES as u32 * 16;
-const HOSTENT_NAME_SIZE: u32 = 256;
-
-/// Fills the shared hostent result area for IPv4 or IPv6 `addresses`; returns its struct hostent.
-pub(super) fn write_hostent_family(name: &[u8], family: i32, address_size: usize, addresses: &[Vec<u8>]) -> u32 {
-    if shared().state.hostent == 0 {
-        let area = shared().misc_alloc(HOSTENT_NAME + HOSTENT_NAME_SIZE, 8);
-        shared().state.hostent = area;
-    }
-    let base = shared().state.hostent;
-    let memory = mem();
-    let name = &name[..name.len().min(HOSTENT_NAME_SIZE as usize - 1)];
-    memory.write_bytes(base + HOSTENT_NAME, name);
-    memory.write_u8(base + HOSTENT_NAME + name.len() as u32, 0);
-    memory.write_u32(base + HOSTENT_ALIASES, 0);
-    let stride = address_size.min(16) as u32;
-    for (i, address) in addresses.iter().take(HOSTENT_ADDRESSES).enumerate() {
-        let at = base + HOSTENT_ADDRESS_BYTES + i as u32 * stride;
-        memory.write_bytes(at, &address[..address.len().min(stride as usize)]);
-        memory.write_u32(base + HOSTENT_ADDRESS_LIST + i as u32 * 4, at);
-    }
-    memory.write_u32(
-        base + HOSTENT_ADDRESS_LIST + addresses.len().min(HOSTENT_ADDRESSES) as u32 * 4,
-        0,
-    );
-    memory.write_u32(base, base + HOSTENT_NAME); // h_name
-    memory.write_u32(base + 4, base + HOSTENT_ALIASES); // h_aliases
-    memory.write_u32(base + 8, family as u32); // h_addrtype
-    memory.write_u32(base + 12, stride); // h_length
-    memory.write_u32(base + 16, base + HOSTENT_ADDRESS_LIST); // h_addr_list
-    base
-}
-
-/// Fills gethostbyname's shared result area for IPv4 `addresses`; returns its struct hostent.
-fn write_hostent(name: &[u8], addresses: &[[u8; 4]]) -> u32 {
-    let list: Vec<Vec<u8>> = addresses.iter().map(|octets| octets.to_vec()).collect();
-    write_hostent_family(name, libc::AF_INET, 4, &list)
-}
+use super::offline_sockets::write_hostent;
+pub(super) use super::offline_sockets::write_hostent_family;
 
 /// getnameinfo's NI_ flags: bionic uses the BSD numbers (as does the phone);
 /// the PC's glibc numbers them differently.
@@ -254,7 +212,8 @@ pub fn handler(name: &str) -> Option<Handler> {
     match name {
         "socket" => handler!(|uc, args| {
             let (domain, kind, protocol) = (args.i32(), args.i32(), args.i32());
-            host_call(uc, || unsafe { libc::socket(domain, kind, protocol) } as i64)
+            super::offline_sockets::try_socket(uc, domain, kind)
+                .unwrap_or_else(|| host_call(uc, || unsafe { libc::socket(domain, kind, protocol) } as i64))
         }),
         "socketpair" => handler!(|uc, args| {
             let (domain, kind, protocol, out) = (args.i32(), args.i32(), args.i32(), args.u32());
@@ -269,11 +228,13 @@ pub fn handler(name: &str) -> Option<Handler> {
         }),
         "connect" => handler!(|uc, args| {
             let (fd, address, length) = (args.i32(), args.u32(), args.u32());
-            let address = pointer(address) as usize;
-            blocking(
-                uc,
-                move || unsafe { libc::connect(fd, address as *const libc::sockaddr, length) } as i64,
-            )
+            super::offline_sockets::try_connect(uc, fd, address, length).unwrap_or_else(|| {
+                let address = pointer(address) as usize;
+                blocking(
+                    uc,
+                    move || unsafe { libc::connect(fd, address as *const libc::sockaddr, length) } as i64,
+                )
+            })
         }),
         "bind" => handler!(|uc, args| {
             let (fd, address, length) = (args.i32(), args.u32(), args.u32());
@@ -304,10 +265,12 @@ pub fn handler(name: &str) -> Option<Handler> {
         }),
         "getpeername" => handler!(|uc, args| {
             let (fd, address, length) = (args.i32(), args.u32(), args.u32());
-            host_call(
-                uc,
-                || unsafe { libc::getpeername(fd, pointer(address).cast(), pointer(length).cast()) } as i64,
-            )
+            super::offline_sockets::try_getpeername(uc, fd, address, length).unwrap_or_else(|| {
+                host_call(
+                    uc,
+                    || unsafe { libc::getpeername(fd, pointer(address).cast(), pointer(length).cast()) } as i64,
+                )
+            })
         }),
         "send" => handler!(|uc, args| {
             let (fd, buffer, length, flags) = (args.i32(), args.u32(), args.u32(), args.i32());
@@ -341,6 +304,9 @@ pub fn handler(name: &str) -> Option<Handler> {
         }),
         "setsockopt" => handler!(|uc, args| {
             let (fd, level, option, value, length) = (args.i32(), args.i32(), args.i32(), args.u32(), args.u32());
+            if let Some(result) = super::offline_sockets::try_setsockopt(uc, fd, level) {
+                return result;
+            }
             if is_timeout_option(level, option) && length >= 8 {
                 let timeout = read_timeval(value);
                 let size = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
@@ -355,6 +321,9 @@ pub fn handler(name: &str) -> Option<Handler> {
         }),
         "getsockopt" => handler!(|uc, args| {
             let (fd, level, option, value, length) = (args.i32(), args.i32(), args.i32(), args.u32(), args.u32());
+            if let Some(result) = super::offline_sockets::try_getsockopt(uc, fd, level, option, value, length) {
+                return result;
+            }
             if is_timeout_option(level, option) {
                 let mut timeout: libc::timeval = unsafe { std::mem::zeroed() };
                 let mut size = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
@@ -481,6 +450,9 @@ pub fn handler(name: &str) -> Option<Handler> {
         }),
         "getaddrinfo" => handler!(|uc, args| {
             let (node, service, hints, out) = (args.u32(), args.u32(), args.u32(), args.u32());
+            if let Some(result) = super::offline_sockets::try_getaddrinfo(uc, node, service, hints, out) {
+                return result;
+            }
             let mut host_hints: libc::addrinfo = unsafe { std::mem::zeroed() };
             if hints != 0 {
                 host_hints.ai_flags = mem().read_u32(hints) as i32;
@@ -531,6 +503,9 @@ pub fn handler(name: &str) -> Option<Handler> {
             match request {
                 // An int (or struct winsize) the same size on both sides.
                 FIONREAD | FIONBIO | TIOCGWINSZ => {
+                    if request == FIONBIO {
+                        super::offline_sockets::note_fionbio(fd, argument);
+                    }
                     host_call(uc, || unsafe { libc::ioctl(fd, request as _, pointer(argument)) }
                         as i64)
                 }
@@ -558,6 +533,9 @@ pub fn handler(name: &str) -> Option<Handler> {
         }),
         "gethostbyname" => handler!(|uc, args| {
             let name_pointer = args.u32();
+            if let Some(result) = super::offline_sockets::try_gethostbyname(name_pointer) {
+                return result;
+            }
             let name = mem().null_terminated(name_pointer).to_owned();
             let (addresses, error): (Vec<[u8; 4]>, i32) = without_gil(move || {
                 let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
@@ -568,7 +546,7 @@ pub fn handler(name: &str) -> Option<Handler> {
                 let error = unsafe { libc::getaddrinfo(name.as_ptr(), std::ptr::null(), &hints, &mut list) };
                 if error == 0 {
                     let mut node = list;
-                    while !node.is_null() && found.len() < HOSTENT_ADDRESSES {
+                    while !node.is_null() && found.len() < super::offline_sockets::HOSTENT_ADDRESSES {
                         let address = unsafe { &*((*node).ai_addr as *const libc::sockaddr_in) };
                         found.push(address.sin_addr.s_addr.to_ne_bytes());
                         node = unsafe { (*node).ai_next };

@@ -90,6 +90,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "close" => handler!(|uc, args| {
             let descriptor = args.i32();
             super::ashmem::note_close(descriptor);
+            crate::android::system_calls::offline_sockets::note_close(descriptor);
             checked(uc, unsafe { libc::close(descriptor) } as i64)
         }),
         "lseek" => handler!(|uc, args| {
@@ -325,6 +326,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (from, to) = (args.i32(), args.i32());
             if from != to {
                 super::ashmem::note_close(to);
+                crate::android::system_calls::offline_sockets::note_close(to);
             }
             let duplicated = unsafe { libc::dup2(from, to) };
             super::ashmem::note_duplicate(from, duplicated);

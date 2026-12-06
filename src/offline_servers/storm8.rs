@@ -1,60 +1,37 @@
-//! Offline Storm8/TeamLava game server for Farm Story and sibling games.
+//! Offline Storm8/TeamLava game server for Farm Story and sibling games (Bakery, Restaurant, City).
 //!
-//! Used by `src/offline_servers/mod.rs` when `pack.txt` routes a host to `storm8`. Uses `farm`
-//! for catalog/board state, `crate::engine::log`, and `serde_json`.
+//! Used by `src/offline_servers/mod.rs` and registered as a `FamilyFactory` in `gamebridge_offline`
+//! so any Storm8/TeamLava game recorded on the phone works automatically without hardcoded game
+//! paths or CDN versions. Uses `farm`, `catalog`, `gamebridge_offline`, `crate::engine::log`, and
+//! `serde_json`.
 //!
-//! The pack folder holds `login.json` (a recorded new-player login with the full catalog). Each
-//! request is `GET|POST /api.php?method=<name>` with JSON in parameter `p`; piggy-backed change
-//! events in `p.piggyBackedInfo` are applied to the saved farm before answering the call.
-//!
-//! Main parts, in order: `Server` setup and save/load, request dispatch (`answer`, `call`), and
-//! method handlers (`totals`, `login`, `buy_item`, `buy_cash`).
+//! Main parts, in order: method tables, `Storm8Factory` (`FamilyFactory` implementation), `Server`
+//! schema validation and save/load, request dispatch (`answer`, `call`), and method handlers.
 
 mod catalog;
 mod farm;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use gamebridge_offline::config::HostAction;
+use gamebridge_offline::crawler::extract_storm8_catalog_urls;
+use gamebridge_offline::diagnostics::DiagnosticKind;
+use gamebridge_offline::families::{DetectedFamily, FamilyDiagnostic, FamilyFactory, FamilyServer};
+use gamebridge_offline::http::{decode_compressed_body, split_url};
+use gamebridge_offline::vault::Vault;
+use serde_json::{json, Map, Value};
+
 use super::{percent_decode, Pack, Request, Response};
 use catalog::{parse_number, Catalog};
 use farm::Farm;
-use serde_json::{json, Map, Value};
-use std::path::PathBuf;
 
-pub struct Server {
-    catalog: Catalog,
-    /// The recorded login's gameData without the catalog parts below.
-    login: Map<String, Value>,
-    /// Sent only to a game that hasn't cached this systemDataVersion yet, like the real
-    /// server: the item catalog (as JSON text, ~1 MB), categorySlots and quests.
-    items: String,
-    category_slots: Value,
-    quests: Value,
-    login_result: Value,
-    system_data_version: String,
-    /// Loaded at the first call, so a new farm's timers start then.
-    farm: Option<Farm>,
-    state: PathBuf,
-    clock: Box<dyn Fn() -> i64 + Send>,
-}
+/// Default Storm8 board tile size in world units when the catalog does not specify one.
+const DEFAULT_TILE_SIZE: i64 = 120;
 
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
-}
-
-/// A dialog the game shows after a purchase (DialogManager.showDialog).
-fn dialog(success: bool, text: &str) -> Value {
-    let (header, title) = if success {
-        ("header_congrats.png", "SUCCESS!")
-    } else {
-        ("header_failure.png", "OH DARN!")
-    };
-    json!({"dialogType": "MessageDialogView", "headerImage": header, "title": title, "description": text})
-}
-
-/// Calls the game makes without any farm change to keep; they succeed with the usual totals.
+/// Calls the game makes without any board change to keep; they succeed with the usual totals.
 const QUIET_METHODS: &[&str] = &[
     "applyChanges",
     "setDeviceToken",
@@ -91,15 +68,148 @@ const STORE_METHODS: &[&str] = &[
     "processAmazonMarketTransaction",
 ];
 
+/// Plugin factory registering Storm8/TeamLava auto-detection and stand-in creation.
+pub struct Storm8Factory;
+
+/// Dynamic stand-in server for one Storm8/TeamLava game host.
+pub struct Server {
+    catalog: Catalog,
+    /// The recorded login's `gameData` without the catalog parts below.
+    login: Map<String, Value>,
+    /// Sent only to a game that hasn't cached this `systemDataVersion` yet, like the real server.
+    items: String,
+    category_slots: Value,
+    quests: Value,
+    login_result: Value,
+    system_data_version: String,
+    tile_size: i64,
+    /// Loaded at the first call, so a new player's timers start then.
+    farm: Option<Farm>,
+    state: PathBuf,
+    clock: Box<dyn Fn() -> i64 + Send>,
+    pending_diagnostics: Vec<FamilyDiagnostic>,
+}
+
+impl FamilyFactory for Storm8Factory {
+    fn family_id(&self) -> &'static str {
+        "storm8"
+    }
+
+    fn fingerprint(&self, request: &Request, response: &Response) -> Option<DetectedFamily> {
+        if response.status != 200 {
+            return None;
+        }
+        let path_lower = request.normalized_path().to_ascii_lowercase();
+        if !path_lower.ends_with("/api.php") && path_lower != "/api.php" {
+            return None;
+        }
+        if request.query().get("method").map(String::as_str) != Some("login") {
+            return None;
+        }
+        let decoded = decode_response_body(response)?;
+        let parsed: Value = serde_json::from_slice(&decoded).ok()?;
+        let game_data = parsed.get("gameData")?.as_object()?;
+        if !game_data.get("userInfo").is_some_and(Value::is_object)
+            || !parsed.get("callResult").is_some_and(Value::is_object)
+        {
+            return None;
+        }
+
+        let mut routes = BTreeMap::new();
+        let api_host = request.host.trim().to_ascii_lowercase();
+        if !api_host.is_empty() {
+            routes.insert(api_host, HostAction::Family("storm8".into()));
+        }
+        for (url, _, _) in extract_storm8_catalog_urls(&parsed["gameData"]) {
+            if let Some((_, cdn_host, _, _)) = split_url(&url) {
+                let lower = cdn_host.to_ascii_lowercase();
+                routes.entry(lower).or_insert_with(|| HostAction::Files(String::new()));
+            }
+        }
+        if let Some(constants) = game_data.get("appConstants").and_then(Value::as_object) {
+            for key in [
+                "serverImagePathRoot",
+                "itemImagePath",
+                "itemThumbnailImagePath",
+                "animationsImagePath",
+                "questThumbnailImagePath",
+                "characterImagePath",
+                "achievementImagePath",
+            ] {
+                if let Some(url_text) = constants.get(key).and_then(Value::as_str) {
+                    if let Some((_, cdn_host, _, _)) = split_url(url_text) {
+                        let lower = cdn_host.to_ascii_lowercase();
+                        routes.entry(lower).or_insert_with(|| HostAction::Files(String::new()));
+                    }
+                }
+            }
+        }
+        Some(DetectedFamily {
+            family_id: "storm8".into(),
+            routes,
+        })
+    }
+
+    fn create(
+        &self,
+        host: &str,
+        vault: &Vault,
+        pack: Option<&Pack>,
+        pack_folder: Option<&str>,
+        state_path: PathBuf,
+    ) -> Result<Box<dyn FamilyServer>, String> {
+        if let Some(entry) = vault.find_latest_by_host_and_path(host, "/api.php", Some("method=login")) {
+            let raw = vault.read_blob(entry)?;
+            let plain = decode_compressed_body(&entry.original_encoding, &raw).unwrap_or(raw);
+            let server = Server::from_login_bytes(&plain, state_path)?;
+            return Ok(Box::new(server));
+        }
+        if let Some(pack) = pack {
+            let folder = pack_folder.unwrap_or("storm8");
+            let server = Server::new(pack, folder, state_path)?;
+            return Ok(Box::new(server));
+        }
+        Err(format!("no recorded Storm8 login response found for {host}"))
+    }
+}
+
+impl FamilyServer for Server {
+    fn answer(&mut self, request: &Request) -> Response {
+        Server::answer(self, request)
+    }
+
+    fn drain_diagnostics(&mut self) -> Vec<FamilyDiagnostic> {
+        std::mem::take(&mut self.pending_diagnostics)
+    }
+}
+
 impl Server {
+    /// Builds a Storm8 stand-in server from a legacy read-only pack's `<folder>/login.json`.
     pub fn new(pack: &Pack, folder: &str, state: PathBuf) -> Result<Server, String> {
         let name = format!("{}/login.json", folder.trim_end_matches('/'));
         let bytes = pack.file(&name).ok_or(format!("the pack has no {name}"))?;
-        let mut recorded: Value = serde_json::from_slice(bytes).map_err(|error| format!("{name}: {error}"))?;
+        Server::from_login_bytes(bytes, state).map_err(|error| format!("{name}: {error}"))
+    }
+
+    /// Builds a Storm8 stand-in server directly from recorded login JSON bytes (vault or pack).
+    ///
+    /// Validates the schema cleanly so sibling games with optional or differing fields never panic,
+    /// and preserves the game's own recorded `contentCdnVersion` instead of hardcoding any version.
+    pub fn from_login_bytes(bytes: &[u8], state: PathBuf) -> Result<Server, String> {
+        let mut recorded: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        let Some(game_data_object) = recorded.get("gameData").and_then(Value::as_object) else {
+            return Err("login JSON has no gameData object".into());
+        };
+        if !game_data_object.get("userInfo").is_some_and(Value::is_object) {
+            return Err("login JSON gameData has no userInfo object".into());
+        }
         let catalog = Catalog::read(&recorded["gameData"]);
-        let login_result = recorded["callResult"].take();
+        let login_result = match recorded.get_mut("callResult").map(Value::take) {
+            Some(Value::Object(result)) => Value::Object(result),
+            _ => json!({"success": true}),
+        };
         let Value::Object(mut login) = recorded["gameData"].take() else {
-            return Err(format!("{name} has no gameData"));
+            return Err("login JSON has no gameData".into());
         };
         let items =
             serde_json::to_string(&login.remove("items").unwrap_or(json!({}))).map_err(|error| error.to_string())?;
@@ -110,8 +220,14 @@ impl Server {
             .and_then(Value::as_str)
             .unwrap_or("offline")
             .to_string();
-        // Nothing to fetch offline: no ads, no news, and no timers that log in again or
-        // ask for ads (GameControllerBase: 0 turns them off).
+        let tile_size = login
+            .get("appConstants")
+            .and_then(|constants| constants.get("cellSize").or_else(|| constants.get("tileSize")))
+            .map(parse_number)
+            .filter(|&size| size > 0)
+            .unwrap_or(DEFAULT_TILE_SIZE);
+
+        // Disable ads, news popups, and re-login/ad-refresh timers offline without overriding CDN versions.
         login.insert("ads".into(), json!({}));
         login.insert("availableGameApps".into(), json!([]));
         login.insert("news".into(), json!({}));
@@ -119,7 +235,7 @@ impl Server {
             constants.insert("loginTimeout".into(), json!(0));
             constants.insert("adRefreshSeconds".into(), json!(0));
         }
-        login.insert("contentCdnVersion".into(), json!("1020"));
+
         Ok(Server {
             catalog,
             login,
@@ -128,58 +244,20 @@ impl Server {
             quests,
             login_result,
             system_data_version,
+            tile_size,
             farm: None,
             state,
             clock: Box::new(unix_now),
+            pending_diagnostics: Vec::new(),
         })
     }
 
     #[cfg(test)]
-    fn set_clock(&mut self, clock: Box<dyn Fn() -> i64 + Send>) {
+    pub(crate) fn set_clock(&mut self, clock: Box<dyn Fn() -> i64 + Send>) {
         self.clock = clock;
     }
 
-    /// The saved farm, or the recorded new player's.
-    fn load(&mut self, now: i64) -> Farm {
-        let saved = std::fs::read(&self.state)
-            .ok()
-            .map(|bytes| serde_json::from_slice::<Value>(&bytes));
-        match saved {
-            Some(Ok(saved)) if saved["userInfo"].is_object() => Farm::read(&saved),
-            other => {
-                if let Some(broken) = other {
-                    // Keep a broken save for a look later instead of overwriting it.
-                    let aside = self.state.with_extension(format!("broken-{now}.json"));
-                    crate::engine::log::line(&format!(
-                        "[offline] storm8: unreadable save ({}), kept as {}",
-                        broken.err().map_or("no userInfo".into(), |error| error.to_string()),
-                        aside.display()
-                    ));
-                    let _ = std::fs::rename(&self.state, aside);
-                }
-                Farm::new_player(&Value::Object(self.login.clone()), now)
-            }
-        }
-    }
-
-    fn save(&self, farm: &Farm, now: i64) {
-        let board = self.login.get("board").cloned().unwrap_or(Value::Null);
-        let text = match serde_json::to_vec(&farm.saved(&self.catalog, &board, now)) {
-            Ok(text) => text,
-            Err(error) => return crate::engine::log::line(&format!("[offline] storm8: can't save: {error}")),
-        };
-        if let Some(parent) = self.state.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let temp_path = self.state.with_extension("json.tmp");
-        if let Err(error) = std::fs::write(&temp_path, text).and_then(|_| std::fs::rename(&temp_path, &self.state)) {
-            crate::engine::log::line(&format!(
-                "[offline] storm8: can't save {}: {error}",
-                self.state.display()
-            ));
-        }
-    }
-
+    /// Answers one Storm8 API call, applying piggy-backed events and saving state transactionally.
     pub fn answer(&mut self, request: &Request) -> Response {
         let now = (self.clock)();
         let mut farm = match self.farm.take() {
@@ -207,6 +285,14 @@ impl Server {
             .and_then(|info| serde_json::from_str::<Value>(&percent_decode(info)).ok())
         {
             farm.apply_events(&self.catalog, events["changeEvents"].as_str().unwrap_or(""));
+            for unknown_code in farm.take_unknown_events() {
+                self.pending_diagnostics.push(FamilyDiagnostic {
+                    kind: DiagnosticKind::UnsupportedChangeEvent,
+                    target: format!("storm8:event:{unknown_code}"),
+                    detail: format!("Unsupported Storm8 change event '{unknown_code}' encountered during offline play"),
+                    blocking: false,
+                });
+            }
         }
         let body = self.call(&mut farm, &method, &payload, now);
         if method == "login"
@@ -226,7 +312,40 @@ impl Server {
         Response::json(body)
     }
 
-    fn call(&self, farm: &mut Farm, method: &str, payload: &Value, now: i64) -> String {
+    /// Loads the saved board state, or initializes from the recorded new player login.
+    fn load(&mut self, now: i64) -> Farm {
+        let saved = std::fs::read(&self.state)
+            .ok()
+            .map(|bytes| serde_json::from_slice::<Value>(&bytes));
+        match saved {
+            Some(Ok(saved)) if saved["userInfo"].is_object() => Farm::read(&saved),
+            other => {
+                if let Some(broken) = other {
+                    let aside = self.state.with_extension(format!("broken-{now}.json"));
+                    crate::engine::log::line(&format!(
+                        "[offline] storm8: unreadable save ({}), kept as {}",
+                        broken.err().map_or("no userInfo".into(), |error| error.to_string()),
+                        aside.display()
+                    ));
+                    let _ = std::fs::rename(&self.state, aside);
+                }
+                Farm::new_player(&Value::Object(self.login.clone()), now)
+            }
+        }
+    }
+
+    fn save(&self, farm: &Farm, now: i64) {
+        let board = self.login.get("board").cloned().unwrap_or(Value::Null);
+        let text = match serde_json::to_vec(&farm.saved(&self.catalog, &board, now)) {
+            Ok(text) => text,
+            Err(error) => return crate::engine::log::line(&format!("[offline] storm8: can't save: {error}")),
+        };
+        if let Err(error) = gamebridge_offline::config::write_atomic(&self.state, &text) {
+            crate::engine::log::line(&format!("[offline] storm8: {error}"));
+        }
+    }
+
+    fn call(&mut self, farm: &mut Farm, method: &str, payload: &Value, now: i64) -> String {
         match method {
             "login" => return self.login(farm, payload, now),
             "getAds" => json!({"callResult": {"success": true, "clearLocalData": false}}),
@@ -254,13 +373,19 @@ impl Server {
             _ if QUIET_METHODS.contains(&method) => self.totals(farm),
             _ => {
                 crate::engine::log::line(&format!("[offline] storm8: unknown method {method}"));
+                self.pending_diagnostics.push(FamilyDiagnostic {
+                    kind: DiagnosticKind::UnsupportedApiMethod,
+                    target: format!("storm8:method:{method}"),
+                    detail: format!("Unsupported Storm8 API method '{method}' called during offline play"),
+                    blocking: false,
+                });
                 json!({"callResult": {"success": true}})
             }
         }
         .to_string()
     }
 
-    /// The applyChanges answer: the game takes over these coins, gems and neighbour count.
+    /// The `applyChanges` answer: the game takes over these coins, gems, and neighbour count.
     fn totals(&self, farm: &Farm) -> Value {
         let mut data = Map::new();
         for key in ["session", "contentCdnVersion", "cdnVersion"] {
@@ -289,7 +414,6 @@ impl Server {
         }
         let mut text = Value::Object(data).to_string();
         if !cached {
-            // The catalog goes in as the recorded text (re-reading 1 MB for every login is waste).
             text.pop();
             text.push_str(",\"items\":");
             text.push_str(&self.items);
@@ -298,7 +422,6 @@ impl Server {
         format!("{{\"gameData\":{text},\"callResult\":{}}}", self.login_result)
     }
 
-    /// An answer that also hands the game its new coins, gems, farm and storage.
     fn bought(&self, farm: &Farm, text: &str, board: bool, now: i64) -> Value {
         let mut data = Map::new();
         data.insert("userInfo".into(), farm.user_info(&self.catalog, now));
@@ -316,8 +439,6 @@ impl Server {
         json!({"callResult": {"success": true, "dialogMessageDictionary": dialog(false, text)}})
     }
 
-    /// buyItem: market items without a place on the farm (MarketItemView: width 0): farm
-    /// expansions (rewardType 1), coin packs (2) and building parts.
     fn buy_item(&self, farm: &mut Farm, id: i64, count: i64, now: i64) -> Value {
         let Some(item) = self.catalog.item(id).cloned() else {
             return Server::refused("This isn't available offline.");
@@ -332,7 +453,7 @@ impl Server {
         match item.reward_type {
             1 => {
                 if item.reward_value <= farm.width && item.reward_value2 <= farm.height {
-                    return Server::refused("Your farm is already this big.");
+                    return Server::refused("Your space is already this big.");
                 }
                 if self.catalog.level(farm.experience) < item.min_level {
                     return Server::refused(&format!("You need level {} for this.", item.min_level));
@@ -341,12 +462,9 @@ impl Server {
                 farm.favor -= favor_cost;
                 farm.width = farm.width.max(item.reward_value);
                 farm.height = farm.height.max(item.reward_value2);
-                self.bought(
-                    farm,
-                    &format!("Your farm is now {}x{}!", farm.width / 120, farm.height / 120),
-                    true,
-                    now,
-                )
+                let columns = (farm.width / self.tile_size).max(1);
+                let rows = (farm.height / self.tile_size).max(1);
+                self.bought(farm, &format!("Your space is now {columns}x{rows}!"), true, now)
             }
             2 => {
                 farm.cash += item.reward_value * count - cost;
@@ -368,7 +486,6 @@ impl Server {
         }
     }
 
-    /// buyCash: gems for coins, at the rate of the game's "not enough coins" offer.
     fn buy_cash(&self, farm: &mut Farm, gems: i64, now: i64) -> Value {
         if gems <= 0 || self.catalog.favors_per_bundle <= 0 {
             return Server::refused("This isn't available offline.");
@@ -380,5 +497,30 @@ impl Server {
         farm.favor -= gems;
         farm.cash += coins;
         self.bought(farm, &format!("You got {coins} coins!"), false, now)
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+fn dialog(success: bool, text: &str) -> Value {
+    let (header, title) = if success {
+        ("header_congrats.png", "SUCCESS!")
+    } else {
+        ("header_failure.png", "OH DARN!")
+    };
+    json!({"dialogType": "MessageDialogView", "headerImage": header, "title": title, "description": text})
+}
+
+fn decode_response_body(response: &Response) -> Option<Vec<u8>> {
+    let raw = response.materialized_body();
+    let encoding = response.header("Content-Encoding").unwrap_or("");
+    if encoding.is_empty() {
+        Some(raw)
+    } else {
+        decode_compressed_body(encoding, &raw).or(Some(raw))
     }
 }

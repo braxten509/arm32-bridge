@@ -20,6 +20,8 @@ pub struct Options {
     pub min_target_sdk: Option<u32>,
     /// The game's offline pack folder (offline.rs): its servers are answered on the phone.
     pub offline_pack: Option<PathBuf>,
+    /// Comma-separated SHA-256 hex certificate digests allowed to call GameBridgeOfflineProvider.
+    pub gamebridge_cert: Option<String>,
 }
 
 pub enum Command {
@@ -43,6 +45,7 @@ pub fn parse() -> Result<Command, String> {
     let mut min_target_sdk = None;
     let mut raise_target = None;
     let mut offline_pack = None;
+    let mut gamebridge_cert = None;
     let mut inspect = false;
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
@@ -68,6 +71,7 @@ pub fn parse() -> Result<Command, String> {
                 );
             }
             "--offline-pack" => offline_pack = Some(PathBuf::from(value()?)),
+            "--gamebridge-cert" => gamebridge_cert = Some(value()?),
             "--inspect" => inspect = true,
             _ if argument.starts_with("--") => return Err(format!("unknown option {argument}")),
             _ => positional.push(PathBuf::from(argument)),
@@ -99,5 +103,6 @@ pub fn parse() -> Result<Command, String> {
         abi: abi.unwrap_or_else(|| "arm64-v8a".into()),
         min_target_sdk,
         offline_pack,
+        gamebridge_cert,
     }))
 }

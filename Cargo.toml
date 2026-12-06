@@ -22,12 +22,14 @@ mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 image-webp = "0.2"
 # Offline game-server stand-ins (src/offline_servers/storm8.rs); key order kept, Storm8's parser wants "type" first.
 serde_json = { version = "1", features = ["preserve_order"] }
+# Shared offline play engine (offline_engine/): vault storage, HTTP matching, crawlers, diagnostics, and socket replay.
+gamebridge-offline = { path = "offline_engine" }
 
 [lints]
 workspace = true
 
 [workspace]
-members = ["converter", "pacer", "ios", "ios/iphone_32bit_reader"]
+members = ["converter", "pacer", "ios", "ios/iphone_32bit_reader", "offline_engine"]
 
 [workspace.lints.clippy]
 # JNI and Objective-C C-ABI entry points receive raw pointers by ABI contract.

@@ -459,6 +459,17 @@ pub(crate) fn string_number(strings: &mut Vec<String>, text: &str) -> u32 {
 /// Returns the file unchanged when a provider with this name is already there, so converting twice is safe.
 /// Err when the file isn't compiled XML or has no `<application>`.
 pub fn add_provider(data: &[u8], class: &str, authority: &str) -> Result<Vec<u8>, &'static str> {
+    add_provider_with_options(data, class, authority, false, i32::MAX)
+}
+
+/// Adds a content provider inside `<application>` with explicit `exported` and `initOrder` flags.
+pub fn add_provider_with_options(
+    data: &[u8],
+    class: &str,
+    authority: &str,
+    exported: bool,
+    init_order: i32,
+) -> Result<Vec<u8>, &'static str> {
     if class.len() > 0x7fff || authority.len() > 0x7fff {
         return Err("the provider's name is too long");
     }
@@ -479,14 +490,15 @@ pub fn add_provider(data: &[u8], class: &str, authority: &str) -> Result<Vec<u8>
 
     let android = parsed.android_namespace;
     let line = parsed.application.line;
+    let exported_data = if exported { u32::MAX } else { 0 };
     let mut provider_chunks = start_element(
         line,
         provider,
         &[
             (android, name_index, class, TYPE_STRING, class),
-            (android, exported_index, NO_STRING, TYPE_INT_BOOLEAN, 0),
+            (android, exported_index, NO_STRING, TYPE_INT_BOOLEAN, exported_data),
             (android, authorities_index, authority, TYPE_STRING, authority),
-            (android, init_order_index, NO_STRING, TYPE_INT_DEC, i32::MAX as u32),
+            (android, init_order_index, NO_STRING, TYPE_INT_DEC, init_order as u32),
         ],
     );
     provider_chunks.extend(end_element(line, provider));

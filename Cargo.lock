@@ -44,6 +44,7 @@ name = "arm32-bridge"
 version = "0.1.0"
 dependencies = [
  "dlmalloc",
+ "gamebridge-offline",
  "guest32-image",
  "image-webp",
  "jni-sys 0.3.1",
@@ -344,6 +345,7 @@ dependencies = [
  "cipher",
  "des",
  "dlmalloc",
+ "gamebridge-offline",
  "guest32-image",
  "image",
  "jni-sys 0.3.1",
@@ -358,10 +360,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamebridge-offline"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "jni-sys 0.3.1",
+ "libc",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "gamebridge-pacer"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "gamebridge-offline",
+ "jni-sys 0.3.1",
  "libc",
 ]
 

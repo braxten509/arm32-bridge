@@ -41,8 +41,11 @@ static NEXT_CHECK: AtomicU64 = AtomicU64::new(0);
 /// Unity's main thread: the one that registers its internal calls (0 = not known yet).
 static MAIN_THREAD: AtomicI32 = AtomicI32::new(0);
 
+static REACHABILITY_GETTER: AtomicUsize = AtomicUsize::new(0);
 const GETTER_NAME: &str = "UnityEngine.Application::get_targetFrameRate";
 const SETTER_NAME: &str = "UnityEngine.Application::set_targetFrameRate";
+const REACHABILITY_NAME: &str = "UnityEngine.Application::get_internetReachability";
+const UNITY_REACHABLE_WIFI: i32 = 2;
 
 /// The engine registers an internal call: remember the getter, and wrap the
 /// setter if the game kept it. Returns the function to register.
@@ -55,8 +58,23 @@ pub fn internal_call(name: &str, function: usize) -> usize {
         GAME_SETTER.store(function, Ordering::SeqCst);
         crate::log("Unity: the game sets targetFrameRate itself; raising what it asks for");
         return game_set as *const () as usize;
+    } else if name.starts_with(REACHABILITY_NAME) {
+        REACHABILITY_GETTER.store(function, Ordering::SeqCst);
+        return offline_reachability as *const () as usize;
     }
     function
+}
+
+extern "C" fn offline_reachability() -> i32 {
+    if gamebridge_offline::global_mode() == gamebridge_offline::OfflineMode::Offline {
+        return UNITY_REACHABLE_WIFI;
+    }
+    let real = REACHABILITY_GETTER.load(Ordering::SeqCst);
+    if real == 0 {
+        return 0;
+    }
+    let getter: extern "C" fn() -> i32 = unsafe { std::mem::transmute(real) };
+    getter()
 }
 
 /// What Unity's frame rate should be when the game asks for `asked` (-1 = Unity's default, 30 on phones).

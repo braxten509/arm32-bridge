@@ -28,6 +28,7 @@ It runs by itself before every commit (git hook `tools/githooks/pre-commit`, tur
 | `src/android/` | Android 32-bit bridge: app entry, Java bridge, performance hints, sound preload, and `system_calls/` for Android system, graphics, and sound functions. |
 | `src/iphone_32bit/` | The 32-bit iPhone program host inside the shared 32-bit engine. |
 | `src/offline_servers/` | Offline stand-in servers for games whose original servers have shut down. |
+| `offline_engine/` | Shared offline play engine (vault storage, HTTP matching, catalog crawlers, diagnostics, and socket replay), used by 32-bit Android, 64-bit Android, and iPhone. |
 | `src/game_tweaks/` | Optional per-game enhancements isolated from the main engine (Flash menus, custom stores, zoom, texture packs, wrap hooks). |
 | `converter/` | The APK and bundle rebuilder (Rust converter plus its Java startup helper). |
 | `pacer/` | The 64-bit frame-rate helper (Rust library plus its Java loader). |
@@ -165,7 +166,7 @@ command without `{files}` runs once for the whole project; add one only once the
 
 ```style
 **/*.rs | rustfmt --check --edition 2021 {files}
-**/*.rs | cargo clippy --quiet -p arm32-bridge -p apk-convert -p gamebridge-pacer -p guest32-image --tests -- -D warnings
+**/*.rs | cargo clippy --quiet -p arm32-bridge -p apk-convert -p gamebridge-pacer -p guest32-image -p gamebridge-offline --tests -- -D warnings
 **/*.rs | LDFLAGS="-L$PWD/android-link-stubs" cargo clippy --quiet --target aarch64-linux-android --workspace --tests -- -D warnings
 **/*.py | ruff check --quiet {files}
 **/*.py | ruff format --check --quiet {files}
@@ -203,6 +204,8 @@ src/iphone_32bit/**
 src/offline_servers/**
 src/game_tweaks/**
 # Converter, frame helper, offline helper
+offline_engine/Cargo.toml
+offline_engine/src/**
 converter/Cargo.toml
 converter/src/**
 converter/java/**

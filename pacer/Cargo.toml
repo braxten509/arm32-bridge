@@ -10,7 +10,11 @@ name = "gamebridge_pacer"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+gamebridge-offline = { path = "../offline_engine" }
 libc = "0.2.190"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.3"
 
 [build-dependencies]
 cc = "1.8"

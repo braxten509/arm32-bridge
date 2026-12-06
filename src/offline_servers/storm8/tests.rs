@@ -377,3 +377,104 @@ fn recorded_traffic_replays_like_the_server() {
         second["gameData"]["board"]["serializedCells"]
     );
 }
+
+#[test]
+fn sibling_storm8_game_preserves_cdn_version_and_logs_unknown_mechanics() {
+    crate::offline_servers::register_families();
+    let bakery_login = json!({
+        "gameData": {
+            "userInfo": {
+                "type": "UserInfo",
+                "id": 99,
+                "cash": 2500,
+                "level": 3,
+                "favorAmount": 15,
+                "groupSize": 1,
+                "changeEventVersion": 1,
+                "serverTime": 2000
+            },
+            "board": {
+                "type": "Board",
+                "width": 1600,
+                "height": 1600,
+                "serializedCells": "0,0,7001,1800,0,0,0"
+            },
+            "systemDataVersion": "bakery-sdv-42",
+            "contentCdnVersion": "2048",
+            "appConstants": {
+                "serverImagePathRoot": "https://cdn.bakery.example.com/bs",
+                "itemImagePath": "items/%s",
+                "cellSize": 160
+            },
+            "items": {
+                "7001": {"type": "Item", "id": 7001, "name": "Oven", "cost": 200, "income": 55, "maturity": 120}
+            }
+        },
+        "callResult": {"success": true}
+    });
+
+    // Rejects broken login schemas cleanly without panicking.
+    assert!(Server::from_login_bytes(b"{}", std::env::temp_dir().join("unused.json")).is_err());
+    assert!(Server::from_login_bytes(br#"{"gameData":{}}"#, std::env::temp_dir().join("unused.json")).is_err());
+
+    let root = std::env::temp_dir().join(format!("gb-storm8-sibling-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let engine = gamebridge_offline::OfflineEngine::open(gamebridge_offline::EngineOptions {
+        files_folder: root.clone(),
+        library_folder: None,
+        apk_path: None,
+        build_id: "bakery-1".into(),
+    })
+    .unwrap();
+    engine.set_mode(gamebridge_offline::OfflineMode::Record).unwrap();
+
+    // Auto-fingerprint Bakery Story from a live login response with zero hardcoded Farm Story paths.
+    let login_request = Request {
+        scheme: "https".into(),
+        host: "bs.teamlava.com".into(),
+        port: 443,
+        method: "POST".into(),
+        uri: "/api.php?method=login&cv=1.5".into(),
+        headers: Vec::new(),
+        body: b"p=%7B%22systemDataVersion%22%3A%220%22%7D".to_vec(),
+    };
+    engine
+        .record_exchange(&login_request, &Response::json(bakery_login.to_string()))
+        .unwrap();
+    engine.set_mode(gamebridge_offline::OfflineMode::Offline).unwrap();
+
+    let offline_login = engine.answer(&login_request).expect("auto-detected Storm8 host");
+    let parsed_login: Value = serde_json::from_slice(&offline_login.body).unwrap();
+    assert_eq!(parsed_login["gameData"]["contentCdnVersion"], "2048");
+    assert_eq!(parsed_login["gameData"]["board"]["width"], 1600);
+
+    // Unknown API method and unknown change event both land in diagnostics.json.
+    let unknown_event = json!({"changeEvents": "2,2100,bakeSpecial,0,0,7001,0"}).to_string();
+    let unknown_request = Request {
+        scheme: "https".into(),
+        host: "bs.teamlava.com".into(),
+        port: 443,
+        method: "POST".into(),
+        uri: "/api.php?method=serveVIPCustomer".into(),
+        headers: Vec::new(),
+        body: format!(
+            "p={}",
+            encode(&json!({"piggyBackedInfo": encode(&unknown_event)}).to_string())
+        )
+        .into_bytes(),
+    };
+    let unknown_reply = engine.answer(&unknown_request).unwrap();
+    assert_eq!(unknown_reply.status, 200);
+
+    let diagnostics = engine.diagnostics_json();
+    assert_eq!(diagnostics["unsupported_methods"], 1);
+    assert_eq!(diagnostics["unsupported_events"], 1);
+    let issues = diagnostics["issues"].as_array().unwrap();
+    assert!(issues
+        .iter()
+        .any(|issue| issue["target"] == "storm8:method:serveVIPCustomer"));
+    assert!(issues.iter().any(|issue| issue["target"] == "storm8:event:bakeSpecial"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

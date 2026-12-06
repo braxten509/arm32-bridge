@@ -269,16 +269,10 @@ fn build_dns_query(
     if buffer == 0 || buffer_len < DNS_HEADER_BYTES as i32 {
         return -1;
     }
-    let options = if state_address != 0 {
-        let value = mem().read_u32(state_address + 8);
-        if value != 0 {
-            value
-        } else {
-            RESOLVER_DEFAULT_OPTIONS
-        }
-    } else {
-        RESOLVER_DEFAULT_OPTIONS
-    };
+    let options = (state_address != 0)
+        .then(|| mem().read_u32(state_address + 8))
+        .filter(|&value| value != 0)
+        .unwrap_or(RESOLVER_DEFAULT_OPTIONS);
     let name_text = if domain_name != 0 {
         mem().string(domain_name)
     } else {
@@ -338,16 +332,10 @@ fn send_dns_query(
         mem().write_u32(uc.get_data().errno_slot, runtime::guest_errno(libc::EINVAL) as u32);
         return -1;
     }
-    let options = if state_address != 0 {
-        let value = mem().read_u32(state_address + 8);
-        if value != 0 {
-            value
-        } else {
-            RESOLVER_DEFAULT_OPTIONS
-        }
-    } else {
-        RESOLVER_DEFAULT_OPTIONS
-    };
+    let options = (state_address != 0)
+        .then(|| mem().read_u32(state_address + 8))
+        .filter(|&value| value != 0)
+        .unwrap_or(RESOLVER_DEFAULT_OPTIONS);
     let servers = resolver_targets_for_state(state_address);
     let use_tcp = (options & RESOLVER_USE_TCP) != 0;
     let ignore_truncation = (options & RESOLVER_IGNORE_TRUNCATED) != 0;
@@ -516,6 +504,9 @@ fn run_dns_query(
     if domain_name == 0 || answer == 0 || answer_len < DNS_HEADER_BYTES as i32 {
         set_thread_h_errno(uc, NO_RECOVERY);
         return -1;
+    }
+    if let Some(length) = super::offline_sockets::try_dns_query(uc, domain_name, class, kind, answer, answer_len) {
+        return length;
     }
     let query_buffer = runtime::heap().malloc(512);
     if query_buffer == 0 {

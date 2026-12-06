@@ -56,6 +56,8 @@ mod cli;
 mod convert;
 mod dex;
 mod dex_http_client;
+mod dex_offline_client_shims;
+mod dex_offline_shims;
 mod dex_phone_ids;
 mod dex_queries;
 mod dex_reader;

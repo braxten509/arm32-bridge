@@ -14,6 +14,8 @@ use crate::manifest::{
     RESOURCE_XML_START_ELEMENT_TYPE, RESOURCE_XML_START_NAMESPACE_TYPE, TYPE_INT_BOOLEAN, TYPE_STRING,
 };
 
+/// Resource ID of `android:value` on `<meta-data>`.
+const VALUE_ATTRIBUTE: u32 = 0x0101_0024;
 /// Resource ID of `android:required` on `<uses-library>`.
 const REQUIRED: u32 = 0x0101_028e;
 /// Resource ID of `android:usesCleartextTraffic` on `<application>`.
@@ -93,6 +95,49 @@ pub fn add_uses_library(data: &[u8], library_name: &str, required: bool) -> Resu
         &[
             (android, name_index, library_value, TYPE_STRING, library_value),
             (android, required_index, NO_STRING, TYPE_INT_BOOLEAN, required_data),
+        ],
+    );
+    element_chunks.extend(end_element(line, element_tag));
+
+    Ok(rebuild_manifest(
+        data,
+        &parsed,
+        &strings,
+        &new_resource_ids,
+        None,
+        Some(&element_chunks),
+    ))
+}
+
+/// Inserts `<meta-data android:name=meta_name android:value=meta_value />` inside `<application>`.
+///
+/// Returns the manifest unchanged when a `<meta-data>` element with the same `android:name` is
+/// already present so re-converting an APK stays idempotent.
+pub fn add_application_meta_data(data: &[u8], meta_name: &str, meta_value: &str) -> Result<Vec<u8>, &'static str> {
+    if meta_name.len() > 0x7fff || meta_value.len() > 0x7fff {
+        return Err("the meta-data name or value is too long");
+    }
+    let parsed = parse_manifest(data)?;
+    if has_element_with_name(data, &parsed, "meta-data", meta_name)? {
+        return Ok(data.to_vec());
+    }
+
+    let mut strings = parsed.pool.strings.clone();
+    let mut new_resource_ids = parsed.resource_ids.clone();
+    let name_index = ensure_attribute_name(&mut strings, &mut new_resource_ids, "name", NAME);
+    let value_index = ensure_attribute_name(&mut strings, &mut new_resource_ids, "value", VALUE_ATTRIBUTE);
+    let element_tag = string_number(&mut strings, "meta-data");
+    let name_value = string_number(&mut strings, meta_name);
+    let value_string = string_number(&mut strings, meta_value);
+
+    let android = parsed.android_namespace;
+    let line = parsed.application.line;
+    let mut element_chunks = start_element(
+        line,
+        element_tag,
+        &[
+            (android, name_index, name_value, TYPE_STRING, name_value),
+            (android, value_index, value_string, TYPE_STRING, value_string),
         ],
     );
     element_chunks.extend(end_element(line, element_tag));

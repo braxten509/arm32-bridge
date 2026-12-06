@@ -1,24 +1,30 @@
-//! Scans game dex files and applies Android 8–14+ runtime compatibility call redirects.
+//! Scans game dex files and applies Android 8–14+ runtime and offline network call redirects.
 //!
-//! Used by `rewrite.rs` and `raise_target.rs` whenever raising a game's target Android version crosses
-//! Android 8, 9, 12, or 14 compatibility boundaries. Uses `dex_shim_rules.rs`, `dex_sections.rs`,
-//! `dex_tables.rs`, and `little_endian.rs`.
+//! Used by `rewrite.rs`, `convert.rs`, and `raise_target.rs` to redirect Android framework calls
+//! and Java networking calls across single APKs and split bundles. Uses `dex_shim_rules.rs`,
+//! `dex_offline_shims.rs`, `dex_sections.rs`, `dex_tables.rs`, and `little_endian.rs`.
 //!
-//! Every matched invoke instruction is redirected in place to `dev.braxten.gamebridge.LegacyCompat`,
-//! keeping instruction lengths, branch offsets, and try/catch ranges unchanged. All DEX reads are
-//! bounds-checked so malformed dex input fails safely without panicking.
+//! Scans `invoke-virtual` (`0x6E`/`0x74`), `invoke-static` (`0x71`/`0x77`), and `invoke-interface`
+//! (`0x72`/`0x78`), never rewriting constructors (`<init>`) or `invoke-super`. Applies 65K table
+//! and 16-bit `const-string` overflow protection before mutating any DEX file.
 //!
-//! Main parts, in order: `RuntimeShimFlags` re-export, `MatchedCall` and `CheckedDex`,
-//! `collect_superclasses()`, `needs_runtime_shims()`, `patch_runtime_shims()`, and the DEX scanner.
+//! Main parts, in order: re-exports and structs, cross-dex hierarchy collectors
+//! (`collect_superclasses`, `collect_interfaces`), `needs_runtime_shims()`, `patch_runtime_shims()`,
+//! `patch_combined_shims()`, and the bounds-checked DEX scanner plus unit tests.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::dex::Fix;
+use crate::dex_offline_shims::match_offline_call;
+pub use crate::dex_offline_shims::OfflineShimFlags;
 use crate::dex_sections::{read_uleb, safe_instruction_length, CallRedirect};
 pub use crate::dex_shim_rules::RuntimeShimFlags;
 use crate::dex_shim_rules::{match_call, COMPAT_CLASS};
 use crate::dex_tables::{rebuild_dex_with_methods, MethodSpec};
 use crate::little_endian::{read_half, read_word};
+
+const GAMEBRIDGE_PACKAGE_PREFIX: &str = "Ldev/braxten/gamebridge/";
+const OFFLINE_APACHE_CLIENT: &str = "Lorg/apache/http/impl/client/OfflineHttpClient;";
 
 struct MatchedCall {
     code_offset: usize,
@@ -28,6 +34,15 @@ struct MatchedCall {
     spec: MethodSpec,
     reason: &'static str,
     old_method: String,
+    is_offline: bool,
+}
+
+/// Outcome of applying runtime compatibility and/or offline network shims to one DEX file.
+pub struct CombinedShimOutcome {
+    pub runtime_fixes: Vec<Fix>,
+    pub offline_fixes: Vec<Fix>,
+    pub runtime_skipped: bool,
+    pub offline_skipped: bool,
 }
 
 struct CheckedDex<'a> {
@@ -56,7 +71,7 @@ pub fn collect_superclasses(dexes: &[Vec<u8>]) -> HashMap<String, String> {
             let Some(class_name) = read_word(data, class_def).and_then(|id| dex.type_name(id)) else {
                 continue;
             };
-            if class_name == COMPAT_CLASS {
+            if is_gamebridge_helper(&class_name) {
                 continue;
             }
             let Some(superclass_index) = read_word(data, class_def + 8) else {
@@ -72,20 +87,66 @@ pub fn collect_superclasses(dexes: &[Vec<u8>]) -> HashMap<String, String> {
     superclasses
 }
 
+/// Builds a cross-dex map of `class descriptor -> implemented interface descriptors`.
+pub fn collect_interfaces(dexes: &[Vec<u8>]) -> HashMap<String, Vec<String>> {
+    let mut interfaces: HashMap<String, Vec<String>> = HashMap::new();
+    for data in dexes {
+        let Some(dex) = CheckedDex::open(data) else {
+            continue;
+        };
+        for index in 0..dex.class_count {
+            let class_def = dex.class_offset + index * 32;
+            let Some(class_name) = read_word(data, class_def).and_then(|id| dex.type_name(id)) else {
+                continue;
+            };
+            if is_gamebridge_helper(&class_name) {
+                continue;
+            }
+            let Some(interfaces_offset) = read_word(data, class_def + 12).map(|offset| offset as usize) else {
+                continue;
+            };
+            if interfaces_offset == 0 {
+                continue;
+            }
+            let Some(count) = read_word(data, interfaces_offset).map(|size| size as usize) else {
+                continue;
+            };
+            let mut list = Vec::with_capacity(count);
+            for item_index in 0..count {
+                let Some(type_id) = read_half(data, interfaces_offset + 4 + item_index * 2) else {
+                    break;
+                };
+                if let Some(interface_name) = dex.type_name(u32::from(type_id)) {
+                    list.push(interface_name);
+                }
+            }
+            if !list.is_empty() {
+                interfaces.insert(class_name, list);
+            }
+        }
+    }
+    interfaces
+}
+
 /// True when any dex file in `dexes` contains a call that `flags` should redirect to `LegacyCompat`.
 pub fn needs_runtime_shims(dexes: &[Vec<u8>], superclasses: &HashMap<String, String>, flags: RuntimeShimFlags) -> bool {
     if !flags.any() {
         return false;
     }
-    dexes
-        .iter()
-        .any(|data| scan_matches(data, superclasses, flags).is_some_and(|list| !list.is_empty()))
+    let empty_interfaces = HashMap::new();
+    dexes.iter().any(|data| {
+        scan_matches(
+            data,
+            superclasses,
+            &empty_interfaces,
+            flags,
+            OfflineShimFlags::default(),
+        )
+        .is_some_and(|list| !list.is_empty())
+    })
 }
 
 /// Redirects Android 8–14 framework calls in `data` to `LegacyCompat`, rebuilding DEX tables as needed.
-///
-/// Returns `Some(Vec::new())` when nothing needed rewriting, `Some(fixes)` when `data` was rebuilt, and
-/// `None` when the DEX was malformed or could not be rebuilt safely (leaving `data` untouched).
 pub fn patch_runtime_shims(
     data: &mut Vec<u8>,
     superclasses: &HashMap<String, String>,
@@ -94,7 +155,105 @@ pub fn patch_runtime_shims(
     if !flags.any() {
         return Some(Vec::new());
     }
-    let matches = scan_matches(data, superclasses, flags)?;
+    let empty_interfaces = HashMap::new();
+    let matches = scan_matches(
+        data,
+        superclasses,
+        &empty_interfaces,
+        flags,
+        OfflineShimFlags::default(),
+    )?;
+    apply_matches(data, matches)
+}
+
+/// Applies runtime compatibility shims and offline network shims in a single atomic DEX rebuild.
+///
+/// If combining both overflows 16-bit DEX table limits or `const-string` indices, falls back to
+/// applying runtime compatibility shims alone and marks `offline_skipped = true` so the converter
+/// and Diagnostics report the exact skipped DEX cleanly.
+pub fn patch_combined_shims(
+    data: &mut Vec<u8>,
+    superclasses: &HashMap<String, String>,
+    interfaces: &HashMap<String, Vec<String>>,
+    runtime_flags: RuntimeShimFlags,
+    offline_flags: OfflineShimFlags,
+) -> CombinedShimOutcome {
+    if !runtime_flags.any() && !offline_flags.enabled {
+        return CombinedShimOutcome {
+            runtime_fixes: Vec::new(),
+            offline_fixes: Vec::new(),
+            runtime_skipped: false,
+            offline_skipped: false,
+        };
+    }
+    let Some(all_matches) = scan_matches(data, superclasses, interfaces, runtime_flags, offline_flags) else {
+        return CombinedShimOutcome {
+            runtime_fixes: Vec::new(),
+            offline_fixes: Vec::new(),
+            runtime_skipped: runtime_flags.any(),
+            offline_skipped: offline_flags.enabled,
+        };
+    };
+    if all_matches.is_empty() {
+        return CombinedShimOutcome {
+            runtime_fixes: Vec::new(),
+            offline_fixes: Vec::new(),
+            runtime_skipped: false,
+            offline_skipped: false,
+        };
+    }
+    let has_runtime = all_matches.iter().any(|item| !item.is_offline);
+    let has_offline = all_matches.iter().any(|item| item.is_offline);
+    let flags_by_match: Vec<bool> = all_matches.iter().map(|item| item.is_offline).collect();
+
+    if let Some(fixes) = apply_matches(data, all_matches) {
+        let mut runtime_fixes = Vec::new();
+        let mut offline_fixes = Vec::new();
+        for (fix, is_offline) in fixes.into_iter().zip(flags_by_match) {
+            if is_offline {
+                offline_fixes.push(fix);
+            } else {
+                runtime_fixes.push(fix);
+            }
+        }
+        return CombinedShimOutcome {
+            runtime_fixes,
+            offline_fixes,
+            runtime_skipped: false,
+            offline_skipped: false,
+        };
+    }
+
+    // Combined rebuild failed (for example, 65K method ID or 16-bit const-string overflow).
+    // If runtime shims were also needed, retry runtime shims alone so the game still starts.
+    if has_runtime && has_offline {
+        if let Some(runtime_matches) = scan_matches(
+            data,
+            superclasses,
+            interfaces,
+            runtime_flags,
+            OfflineShimFlags::default(),
+        ) {
+            if let Some(runtime_fixes) = apply_matches(data, runtime_matches) {
+                return CombinedShimOutcome {
+                    runtime_fixes,
+                    offline_fixes: Vec::new(),
+                    runtime_skipped: false,
+                    offline_skipped: true,
+                };
+            }
+        }
+    }
+
+    CombinedShimOutcome {
+        runtime_fixes: Vec::new(),
+        offline_fixes: Vec::new(),
+        runtime_skipped: has_runtime,
+        offline_skipped: has_offline,
+    }
+}
+
+fn apply_matches(data: &mut Vec<u8>, matches: Vec<MatchedCall>) -> Option<Vec<Fix>> {
     if matches.is_empty() {
         return Some(Vec::new());
     }
@@ -126,10 +285,16 @@ pub fn patch_runtime_shims(
             offset: matched.file_offset,
             reason: matched.reason,
             old: matched.old_method,
-            new: format!("{}.{}", COMPAT_CLASS, matched.spec.method_name),
+            new: format!("{}.{}", matched.spec.class_descriptor, matched.spec.method_name),
         })
         .collect();
     Some(fixes)
+}
+
+fn is_gamebridge_helper(class_name: &str) -> bool {
+    class_name == COMPAT_CLASS
+        || class_name == OFFLINE_APACHE_CLIENT
+        || class_name.starts_with(GAMEBRIDGE_PACKAGE_PREFIX)
 }
 
 impl<'a> CheckedDex<'a> {
@@ -170,9 +335,9 @@ impl<'a> CheckedDex<'a> {
         if index >= self.string_count {
             return None;
         }
-        let mut at = read_word(self.data, self.string_offset + index as usize * 4)? as usize;
-        read_uleb(self.data, &mut at)?;
-        let rest = self.data.get(at..)?;
+        let mut cursor = read_word(self.data, self.string_offset + index as usize * 4)? as usize;
+        read_uleb(self.data, &mut cursor)?;
+        let rest = self.data.get(cursor..)?;
         let end = rest.iter().position(|&byte| byte == 0)?;
         Some(String::from_utf8_lossy(&rest[..end]).into_owned())
     }
@@ -261,14 +426,17 @@ impl<'a> CheckedDex<'a> {
 fn scan_matches(
     data: &[u8],
     superclasses: &HashMap<String, String>,
-    flags: RuntimeShimFlags,
+    interfaces: &HashMap<String, Vec<String>>,
+    runtime_flags: RuntimeShimFlags,
+    offline_flags: OfflineShimFlags,
 ) -> Option<Vec<MatchedCall>> {
     let dex = CheckedDex::open(data)?;
     let mut seen_code = HashSet::new();
     let mut found = Vec::new();
     for class_index in 0..dex.class_count {
         let class_def = dex.class_offset + class_index * 32;
-        if dex.type_name(read_word(data, class_def)?)? == COMPAT_CLASS {
+        let own_class = dex.type_name(read_word(data, class_def)?)?;
+        if is_gamebridge_helper(&own_class) {
             continue;
         }
         for code_offset in dex.class_code_offsets(class_def)? {
@@ -282,12 +450,21 @@ fn scan_matches(
                 let first = units[unit_index];
                 if !matches!(first, 0x0100 | 0x0200 | 0x0300) && length == 3 {
                     let opcode = (first & 0xFF) as u8;
-                    if matches!(opcode, 0x6E | 0x71 | 0x74 | 0x77) {
+                    if matches!(opcode, 0x6E | 0x71 | 0x72 | 0x74 | 0x77 | 0x78) {
                         let method_index = u32::from(units[unit_index + 1]);
                         let (full_name, class_name, method_name, signature) = dex.method(method_index)?;
-                        if let Some((spec, new_opcode, reason)) =
-                            match_call(opcode, &class_name, &method_name, &signature, superclasses, flags)
-                        {
+                        if method_name == "<init>" || method_name == "<clinit>" {
+                            unit_index += length;
+                            continue;
+                        }
+                        if let Some((spec, new_opcode, reason)) = match_call(
+                            opcode,
+                            &class_name,
+                            &method_name,
+                            &signature,
+                            superclasses,
+                            runtime_flags,
+                        ) {
                             found.push(MatchedCall {
                                 code_offset,
                                 unit_index,
@@ -296,6 +473,26 @@ fn scan_matches(
                                 spec,
                                 reason,
                                 old_method: full_name,
+                                is_offline: false,
+                            });
+                        } else if let Some((spec, new_opcode, reason)) = match_offline_call(
+                            opcode,
+                            &class_name,
+                            &method_name,
+                            &signature,
+                            superclasses,
+                            interfaces,
+                            offline_flags,
+                        ) {
+                            found.push(MatchedCall {
+                                code_offset,
+                                unit_index,
+                                file_offset: code_offset + 16 + unit_index * 2,
+                                new_opcode,
+                                spec,
+                                reason,
+                                old_method: full_name,
+                                is_offline: true,
                             });
                         }
                     }
@@ -306,3 +503,7 @@ fn scan_matches(
     }
     Some(found)
 }
+
+#[cfg(test)]
+#[path = "dex_offline_shims_tests.rs"]
+mod tests;
