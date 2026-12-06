@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use super::super::HostFile;
 use super::memory_streams::sync_all_memory_streams;
+use super::stdio_header::{reconcile_guest_clearerr, sync_all_open_file_flags, sync_file_flags};
 use super::stdio_streams::{host_file, register_file};
 use super::{checked, host_text, set_errno, sync_errno};
 use crate::engine::runtime::{self, call_guest, call_guest_with, engine, mem, Arg, ArgSource, Handler, Ret};
@@ -157,11 +158,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if file != 0 {
                 mark_forced_error(file);
             }
+            sync_file_flags(file);
             Ret::Void
         }),
         "_flushlbf" => handler!(|uc, args| {
             unsafe { _flushlbf() };
             let _ = sync_all_memory_streams();
+            sync_all_open_file_flags();
             Ret::Void
         }),
         "fgetpos64" => handler!(|uc, args| {
@@ -180,18 +183,22 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }
             Ret::U32(0)
         }),
-        "fsetpos64" => handler!(|uc, args| {
-            let (file, position_in) = (args.u32(), args.u32());
-            let Some(HostFile::Stream(stream)) = host_file(file) else {
-                set_errno(uc, libc::EBADF);
-                return Ret::U32(u32::MAX);
-            };
-            let position = mem().read_u64(position_in) as i64;
-            checked(
-                uc,
-                unsafe { libc::fseeko(stream as *mut libc::FILE, position as libc::off_t, libc::SEEK_SET) } as i64,
-            )
-        }),
+        "fsetpos64" => {
+            handler!(|uc, args| {
+                let (file, position_in) = (args.u32(), args.u32());
+                let Some(HostFile::Stream(stream)) = host_file(file) else {
+                    set_errno(uc, libc::EBADF);
+                    return Ret::U32(u32::MAX);
+                };
+                reconcile_guest_clearerr(file);
+                let position = mem().read_u64(position_in) as i64;
+                let reply = checked(uc, unsafe {
+                    libc::fseeko(stream as *mut libc::FILE, position as libc::off_t, libc::SEEK_SET)
+                } as i64);
+                sync_file_flags(file);
+                reply
+            })
+        }
         "funopen64" => handler!(|uc, args| {
             let (cookie, read_function, write_function, seek_function, close_function) =
                 (args.u32(), args.u32(), args.u32(), args.u32(), args.u32());

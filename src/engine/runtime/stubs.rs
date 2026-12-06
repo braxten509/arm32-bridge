@@ -31,6 +31,8 @@ const SVC: u32 = 0xEF00_0000;
 const BX_LR: u32 = 0xE12F_FF1E;
 const EXCP_YIELD: u32 = 0x10004;
 const SLOW_CALL_MS: u64 = 5;
+/// GL/EGL calls that routinely block on vsync or surface buffers only log when genuinely stalled.
+const SLOW_SYNC_CALL_MS: u64 = 50;
 const KEPT_CODE_CHANGES: usize = 64;
 /// Unicorn exclusive monitor address register (local patch in `vendor/unicorn-engine-sys`).
 pub(super) const UNICORN_EXCLUSIVE_ADDR_REG: i32 = 141;
@@ -367,7 +369,7 @@ pub fn call_stub(uc: &mut Uc, index: u32) {
             if thread.phone_depth == 0 {
                 thread.phone_ticks += spent;
             }
-            if spent >= SLOW_CALL_MS * ticks_per_ms() {
+            if spent >= slow_threshold_ms(name) * ticks_per_ms() {
                 let java = if name.starts_with("jni:Call") {
                     crate::android::system_calls::jni_host::last_method()
                 } else {
@@ -619,4 +621,16 @@ fn sample_caller(uc: &mut Uc, name: &str) {
         callers.join(" "),
         managed.join(" | ")
     ));
+}
+
+fn slow_threshold_ms(name: &str) -> u64 {
+    match name {
+        "eglSwapBuffers"
+        | "eglSwapBuffersWithDamageKHR"
+        | "eglSwapBuffersWithDamageEXT"
+        | "glClear"
+        | "glFinish"
+        | "glFlush" => SLOW_SYNC_CALL_MS,
+        _ => SLOW_CALL_MS,
+    }
 }

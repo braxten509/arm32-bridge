@@ -15,11 +15,19 @@ use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 use crate::cli::Options;
-use crate::rewrite::{dex_files, rewrite, Bridge, Native};
-use crate::{bundle, dex, fixes, Failure};
+use crate::rewrite::{dex_files, rewrite, Bridge, Native, BRIDGE_FILE};
+use crate::{bundle, dex, fixes, offline, Failure};
 
 /// 32-bit ARM library folders, the better one first.
 const ARM32_ABIS: [&str; 2] = ["armeabi-v7a", "armeabi"];
+/// Four-byte magic prefix of every ELF binary (`\x7fELF`).
+const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
+
+/// Files read from one 32-bit ABI folder: ELF libraries vs non-ELF `.so` data blobs.
+struct AbiFiles {
+    libraries: Vec<(String, Vec<u8>)>,
+    data_files: Vec<(String, Vec<u8>)>,
+}
 
 /// The library file name if `name` is a library directly in lib/<abi>/.
 pub fn library_in(abi: &str, name: &str) -> Option<String> {
@@ -49,17 +57,65 @@ pub fn bits<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Bits {
     }
 }
 
-fn read_libraries<R: Read + Seek>(archive: &mut ZipArchive<R>, abi: &str) -> Result<Vec<(String, Vec<u8>)>, Failure> {
+/// True when `bytes` begins with the ELF magic header (`\x7fELF`).
+///
+/// Non-ELF `.so` blobs (like anti-cheat/asset data files packed in `lib/<abi>/`) are copied verbatim,
+/// while any ELF file continues through `report_missing` so truncated or wrong-architecture ELFs are
+/// still reported as errors rather than silently treated as data.
+fn has_elf_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(ELF_MAGIC)
+}
+
+fn read_libraries<R: Read + Seek>(archive: &mut ZipArchive<R>, abi: &str) -> Result<AbiFiles, Failure> {
     let names: Vec<String> = archive.file_names().map(String::from).collect();
     let mut libraries = Vec::new();
+    let mut data_files = Vec::new();
     for name in &names {
         if let Some(file) = library_in(abi, name) {
             let mut bytes = Vec::new();
             archive.by_name(name)?.read_to_end(&mut bytes)?;
-            libraries.push((file, bytes));
+            if has_elf_magic(&bytes) {
+                libraries.push((file, bytes));
+            } else {
+                data_files.push((file, bytes));
+            }
         }
     }
-    Ok(libraries)
+    Ok(AbiFiles { libraries, data_files })
+}
+
+/// Ensures native library and non-ELF `.so` file names never collide with each other or with Game Bridge files.
+fn check_native_name_collisions<'a>(
+    library_names: impl IntoIterator<Item = &'a str>,
+    data_names: impl IntoIterator<Item = &'a str>,
+) -> Result<(), Failure> {
+    let mut seen = std::collections::HashSet::new();
+    for name in [BRIDGE_FILE, fixes::SETTINGS_FILE, offline::PACK_FILE] {
+        seen.insert(name.to_string());
+    }
+    for library in library_names {
+        if !seen.insert(library.to_string()) {
+            return Err(Failure::Other(format!(
+                "duplicate or reserved native library name: {library}"
+            )));
+        }
+        if let Some(stem) = library.strip_suffix(".so") {
+            let original = format!("{stem}-arm32.so");
+            if !seen.insert(original) {
+                return Err(Failure::Other(format!(
+                    "native library {library} collides with another library's converted copy"
+                )));
+            }
+        }
+    }
+    for file in data_names {
+        if !seen.insert(file.to_string()) {
+            return Err(Failure::Other(format!(
+                "non-ELF file {file} collides with a native library or Game Bridge file name"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The bridge and stand-in builds, read from the paths given.
@@ -105,13 +161,20 @@ pub fn convert(options: &Options) -> Result<(), Failure> {
         Bits::None => return Err(Failure::No32),
         Bits::ThirtyTwo(abi) => abi,
     };
-    let mut libraries = read_libraries(&mut archive, abi)?;
+    let mut abi_files = read_libraries(&mut archive, abi)?;
+    if abi_files.libraries.is_empty() {
+        return Err(Failure::No32);
+    }
+    check_native_name_collisions(
+        abi_files.libraries.iter().map(|(file, _)| file.as_str()),
+        abi_files.data_files.iter().map(|(file, _)| file.as_str()),
+    )?;
     println!("abi {abi}");
 
     println!("step Checking which phone functions the game needs");
-    report_missing(&options.work, &libraries)?;
+    report_missing(&options.work, &abi_files.libraries)?;
 
-    let applied = known_fixes(&mut libraries);
+    let applied = known_fixes(&mut abi_files.libraries);
     println!("step Swapping in the bridge");
     let parts = Parts::read(options)?;
     let bridge = Bridge {
@@ -121,7 +184,8 @@ pub fn convert(options: &Options) -> Result<(), Failure> {
     let native = Native::Bridged {
         bridge: Some(bridge),
         standin: &parts.standin,
-        libraries: &libraries,
+        libraries: &abi_files.libraries,
+        data_files: &abi_files.data_files,
     };
     rewrite(
         &mut archive,
@@ -190,27 +254,42 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
         }
         return copy_game_data(options, &bundle);
     }
-    let mut libraries = Vec::new();
+    let mut piece_files = Vec::new();
     for piece in &mut bundle.pieces {
-        libraries.push(read_libraries(&mut piece.archive, abi)?);
+        piece_files.push(read_libraries(&mut piece.archive, abi)?);
     }
 
+    let all_libraries: Vec<(String, Vec<u8>)> = piece_files
+        .iter()
+        .flat_map(|files| files.libraries.iter().cloned())
+        .collect();
+    if all_libraries.is_empty() {
+        return Err(Failure::No32);
+    }
+    check_native_name_collisions(
+        piece_files
+            .iter()
+            .flat_map(|files| files.libraries.iter().map(|(file, _)| file.as_str())),
+        piece_files
+            .iter()
+            .flat_map(|files| files.data_files.iter().map(|(file, _)| file.as_str())),
+    )?;
     println!("step Checking which phone functions the game needs");
-    report_missing(&options.work, &libraries.concat())?;
+    report_missing(&options.work, &all_libraries)?;
 
     let mut settings = String::new();
-    for libraries in &mut libraries {
-        settings.push_str(&known_fixes(libraries).settings);
+    for files in &mut piece_files {
+        settings.push_str(&known_fixes(&mut files.libraries).settings);
     }
     println!("step Swapping in the bridge");
     let parts = Parts::read(options)?;
     std::fs::create_dir_all(&options.output)?;
     let tables = resource_tables(&mut bundle);
     let mut bridge_added = false;
-    for (piece, libraries) in bundle.pieces.iter_mut().zip(&libraries) {
+    for (piece, files) in bundle.pieces.iter_mut().zip(&piece_files) {
         let output = options.output.join(&piece.name);
         // The bridge goes in once, with the first 32-bit libraries; all pieces' libraries end up in one folder.
-        let bridge = (!bridge_added && !libraries.is_empty()).then_some(Bridge {
+        let bridge = (!bridge_added && !files.libraries.is_empty()).then_some(Bridge {
             library: &parts.bridge,
             settings: &settings,
         });
@@ -218,7 +297,8 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
         let native = Native::Bridged {
             bridge,
             standin: &parts.standin,
-            libraries,
+            libraries: &files.libraries,
+            data_files: &files.data_files,
         };
         rewrite(
             &mut piece.archive,
@@ -298,6 +378,9 @@ fn known_fixes(libraries: &mut [(String, Vec<u8>)]) -> fixes::Applied {
 /// bridge has no handler for. The libraries are written to a scratch folder
 /// so the loader finds the ones they need next to them.
 fn report_missing(work: &Path, libraries: &[(String, Vec<u8>)]) -> Result<(), Failure> {
+    if libraries.is_empty() {
+        return Ok(());
+    }
     let folder = work.join(format!("apk-convert-{}", std::process::id()));
     std::fs::create_dir_all(&folder)?;
     for (file, bytes) in libraries {
@@ -310,4 +393,51 @@ fn report_missing(work: &Path, libraries: &[(String, Vec<u8>)]) -> Result<(), Fa
         println!("missing {name}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    use super::*;
+
+    const MINIMAL_TEST_ELF_BYTES: usize = 64;
+
+    fn minimal_elf_bytes() -> Vec<u8> {
+        let mut bytes = vec![0u8; MINIMAL_TEST_ELF_BYTES];
+        bytes[..ELF_MAGIC.len()].copy_from_slice(ELF_MAGIC);
+        bytes
+    }
+
+    #[test]
+    fn partitions_elf_libraries_from_non_elf_data_files() {
+        assert!(has_elf_magic(&minimal_elf_bytes()));
+        assert!(!has_elf_magic(b"TARA\x00\x00\x00\x00"));
+        assert!(!has_elf_magic(b"\x7fEL"));
+
+        let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.start_file("lib/armeabi-v7a/libUE4.so", options).unwrap();
+        writer.write_all(&minimal_elf_bytes()).unwrap();
+        writer.start_file("lib/armeabi-v7a/libpickle.so", options).unwrap();
+        writer.write_all(b"TARA-not-an-elf-blob").unwrap();
+        let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+
+        let Ok(files) = read_libraries(&mut archive, "armeabi-v7a") else {
+            panic!("reading synthetic test archive failed");
+        };
+        assert_eq!(files.libraries.len(), 1);
+        assert_eq!(files.libraries[0].0, "libUE4.so");
+        assert_eq!(files.data_files.len(), 1);
+        assert_eq!(files.data_files[0].0, "libpickle.so");
+        assert_eq!(files.data_files[0].1, b"TARA-not-an-elf-blob");
+        assert!(check_native_name_collisions(["libUE4.so"], ["libpickle.so"]).is_ok());
+        assert!(check_native_name_collisions(["libUE4.so"], ["libUE4-arm32.so"]).is_err());
+        assert!(check_native_name_collisions(["libUE4.so"], [BRIDGE_FILE]).is_err());
+        assert!(check_native_name_collisions(["libUE4.so"], ["libUE4.so"]).is_err());
+        assert!(check_native_name_collisions(["libUE4.so", "libUE4.so"], []).is_err());
+    }
 }

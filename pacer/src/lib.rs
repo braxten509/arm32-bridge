@@ -7,8 +7,8 @@
 //! frame-limiter sleeps one refresh after the last frame, turns swap intervals above 1 into 1, and raises
 //! Unity's targetFrameRate. Everything it does is logged under the tag "gamebridge".
 //!
-//! Main parts, in order: the modules (`got`, `hooks`, `pacing`, `unity`), then `JNI_OnLoad` and `start()`, which
-//! install the hooks once.
+//! Main parts, in order: the modules (`got`, `hooks`, `pacing`, `unity`), `JNI_OnLoad` and Java
+//! JNI entry points, `start()`, and small Android helpers (`package`, `property`, `thread_name`, `log`).
 
 mod got;
 mod hooks;
@@ -23,6 +23,15 @@ pub extern "C" fn JNI_OnLoad(_vm: *mut std::ffi::c_void, _reserved: *mut std::ff
     start();
     // JNI_VERSION_1_6
     0x0001_0006
+}
+
+/// Returns the target refresh rate in Hz for `Pacer.java`, or `0.0` when frame limits are kept.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_Pacer_targetRefreshRate(
+    _environment: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) -> f32 {
+    pacing::setting().fps.unwrap_or(0.0)
 }
 
 fn start() {

@@ -38,6 +38,9 @@ const RELOC_ARM_JUMP_SLOT: u32 = 22;
 const RELOC_ARM_RELATIVE: u32 = 23;
 
 const STT_OBJECT: u8 = 1;
+/// Size and alignment of each loaded library's self-pointing `__dso_handle` slot.
+const DSO_HANDLE_BYTES: u32 = 4;
+const DSO_HANDLE_ALIGN: u32 = 4;
 
 /// 32-bit phone libraries that 64-bit-only phones no longer have, built into
 /// the bridge (build.rs). A game's own copy, if it ships one, comes first.
@@ -50,6 +53,8 @@ pub struct Library {
     pub name: String,
     pub base: u32,
     pub size: u32,
+    /// Per-DSO self-pointing handle for undefined `__dso_handle` imports (Itanium C++ ABI).
+    dso_handle: u32,
     symbol_table: u32,
     string_table: u32,
     symbol_count: u32,
@@ -234,10 +239,13 @@ impl Loader {
             }
         }
 
+        let dso_handle = shared().misc_alloc(DSO_HANDLE_BYTES, DSO_HANDLE_ALIGN);
+        guest_memory.write_u32(dso_handle, dso_handle);
         let mut library = Library {
             name,
             base,
             size,
+            dso_handle,
             symbol_table,
             string_table,
             symbol_count,
@@ -492,9 +500,6 @@ fn resolve(_uc: &mut Uc, library: &Library, symbol: &Symbol) -> u32 {
     if symbol.name.is_empty() {
         return 0;
     }
-    if let Some(&address) = shared().guest_exports.get(&symbol.name) {
-        return address;
-    }
     if super::runtime::other_platform() {
         if let Some(import) = super::runtime::platform().library_import {
             return import(
@@ -504,6 +509,13 @@ fn resolve(_uc: &mut Uc, library: &Library, symbol: &Symbol) -> u32 {
                 library.platform_abi,
             );
         }
+    }
+    // Each DSO needs its own unique `__dso_handle` even if another library exports one.
+    if symbol.name == "__dso_handle" {
+        return library.dso_handle;
+    }
+    if let Some(&address) = shared().guest_exports.get(&symbol.name) {
+        return address;
     }
     // Data the bridge knows by name counts as data even when the import isn't marked as an object.
     if symbol.kind == STT_OBJECT || crate::android::system_calls::known_data_import(&symbol.name) {

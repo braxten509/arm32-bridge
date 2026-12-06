@@ -50,11 +50,13 @@ pub struct Bridge<'a> {
 /// What happens to a piece's native libraries.
 pub enum Native<'a> {
     /// 32-bit: `libraries` swapped for the stand-in (originals kept as
-    /// lib<name>-arm32.so) and, when given, the bridge added (with the game's settings file).
+    /// lib<name>-arm32.so), non-ELF `data_files` copied verbatim, and when given,
+    /// the bridge added (with the game's settings file).
     Bridged {
         bridge: Option<Bridge<'a>>,
         standin: &'a [u8],
         libraries: &'a [(String, Vec<u8>)],
+        data_files: &'a [(String, Vec<u8>)],
     },
     /// 64-bit: libraries kept; the frame helper added when given, and when
     /// `loader`, the Java class that loads it (with its manifest entry).
@@ -295,28 +297,30 @@ pub fn rewrite<R: Read + Seek>(
         writer.write_all(xml)?;
     }
     let target = |file: &str| format!("lib/{}/{file}", options.abi);
-    let (bridge, standin, libraries): (Option<Bridge>, &[u8], &[(String, Vec<u8>)]) = match native {
-        Native::Bridged {
-            bridge,
-            standin,
-            libraries,
-        } => (bridge, standin, libraries),
-        Native::Paced { helper, loader } => {
-            if let Some(helper) = helper {
-                // Always next to the game's ARM libraries (the emulator runs those through its translator).
-                writer.start_file(format!("lib/arm64-v8a/{PACER_FILE}"), stored(LIBRARY_ALIGNMENT_64))?;
-                writer.write_all(helper)?;
+    let (bridge, standin, libraries, data_files): (Option<Bridge>, &[u8], &[(String, Vec<u8>)], &[(String, Vec<u8>)]) =
+        match native {
+            Native::Bridged {
+                bridge,
+                standin,
+                libraries,
+                data_files,
+            } => (bridge, standin, libraries, data_files),
+            Native::Paced { helper, loader } => {
+                if let Some(helper) = helper {
+                    // Always next to the game's ARM libraries (the emulator runs those through its translator).
+                    writer.start_file(format!("lib/arm64-v8a/{PACER_FILE}"), stored(LIBRARY_ALIGNMENT_64))?;
+                    writer.write_all(helper)?;
+                }
+                if loader {
+                    let file = dex_name(next_dex);
+                    next_dex += 1;
+                    writer.start_file(file.as_str(), deflated)?;
+                    writer.write_all(PACER_DEX)?;
+                    println!("fix {file}: frame helper loader added");
+                }
+                (None, &[], &[], &[])
             }
-            if loader {
-                let file = dex_name(next_dex);
-                next_dex += 1;
-                writer.start_file(file.as_str(), deflated)?;
-                writer.write_all(PACER_DEX)?;
-                println!("fix {file}: frame helper loader added");
-            }
-            (None, &[], &[])
-        }
-    };
+        };
     if offline && has_code {
         if !offline_client {
             println!(
@@ -357,6 +361,11 @@ pub fn rewrite<R: Read + Seek>(
         writer.start_file(target(file), stored(LIBRARY_ALIGNMENT))?;
         writer.write_all(standin)?;
         println!("step Stand-in for {file}");
+    }
+    for (file, bytes) in data_files {
+        writer.start_file(target(file), stored(LIBRARY_ALIGNMENT))?;
+        writer.write_all(bytes)?;
+        println!("step Kept non-ELF {file}");
     }
     writer.finish()?;
     Ok(())

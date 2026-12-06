@@ -285,7 +285,7 @@ impl Translator {
     }
 
     /// Advanced SIMD element and structure loads and stores (ARM 1111 0100 xxx0):
-    /// VLD1/VST1 of 1-4 registers, of one lane, and VLD1 to all lanes.
+    /// VLD1-VLD4/VST1-VST4 of full structures, single lanes, and VLD1-VLD4 duplicate to all lanes.
     pub(super) fn neon_load_store(&mut self, word: u32) -> Result<Flow> {
         let load = (word >> 21) & 1 == 1;
         let (rn, rm) = ((word >> 16) & 0xF, word & 0xF);
@@ -360,33 +360,74 @@ impl Translator {
                 }
             }
             count * 8
-        } else if (word >> 8) & 0xF == 0b1100 {
-            // VLD1 one element to all lanes of one or two D registers.
-            let (size, two) = ((word >> 6) & 3, (word >> 5) & 1 == 1);
-            if !load || size == 3 || dest + two as u32 >= 32 {
+        } else if (word >> 10) & 3 == 3 {
+            // VLD1-VLD4 single structure duplicated to all lanes of each destination D register.
+            if !load {
                 return Err(());
             }
-            self.emitter.ld1r(size, VECTOR_0, SCRATCH_1);
-            for reg in dest..=dest + two as u32 {
-                self.emitter.ins_element(true, reg / 2, reg % 2, VECTOR_0, 0);
+            let elements = ((word >> 8) & 3) + 1;
+            let raw_size = (word >> 6) & 3;
+            let double_step = (word >> 5) & 1 == 1;
+            let aligned = (word >> 4) & 1 == 1;
+            if elements == 1 {
+                if raw_size == 3 || (raw_size == 0 && aligned) || dest + double_step as u32 >= 32 {
+                    return Err(());
+                }
+                self.emitter.ld1r(raw_size, VECTOR_0, SCRATCH_1, false);
+                for reg in dest..=dest + double_step as u32 {
+                    self.emitter.ins_element(true, reg / 2, reg % 2, VECTOR_0, 0);
+                }
+                1 << raw_size
+            } else {
+                let size = match (elements, raw_size, aligned) {
+                    (2, 0..=2, _) => raw_size,
+                    (3, 0..=2, false) => raw_size,
+                    (4, 0..=2, _) => raw_size,
+                    // VLD4.32 duplicate-to-all-lanes encodes 128-bit alignment as size = 3, align = 1.
+                    (4, 3, true) => 2,
+                    _ => return Err(()),
+                };
+                let spacing = if double_step { 2 } else { 1 };
+                if dest + (elements - 1) * spacing >= 32 {
+                    return Err(());
+                }
+                for element in 0..elements {
+                    self.emitter.ld1r(size, VECTOR_0, SCRATCH_1, element + 1 < elements);
+                    let reg = dest + element * spacing;
+                    self.emitter.ins_element(true, reg / 2, reg % 2, VECTOR_0, 0);
+                }
+                elements << size
             }
-            1 << size
         } else {
-            // One lane of 1, 2 or 4 bytes; the index sits above the alignment bits.
+            // VLD1-VLD4 / VST1-VST4 of one lane (1, 2 or 4 bytes per element).
             let size = (word >> 10) & 3;
-            if (word >> 8) & 3 != 0 || size == 3 {
-                return Err(());
-            }
+            let elements = ((word >> 8) & 3) + 1;
             let index_align = (word >> 4) & 0xF;
-            let index = match size {
-                0 if index_align & 1 == 0 => index_align >> 1,
-                1 if index_align & 2 == 0 => index_align >> 2,
-                2 if index_align & 4 == 0 => index_align >> 3,
+            let (index, spacing) = match (elements, size) {
+                (1, 0) if index_align & 1 == 0 => (index_align >> 1, 1),
+                (1, 1) if index_align & 2 == 0 => (index_align >> 2, 1),
+                (1, 2) if index_align & 4 == 0 && matches!(index_align & 3, 0 | 3) => (index_align >> 3, 1),
+                (2, 0) => (index_align >> 1, 1),
+                (2, 1) => (index_align >> 2, 1 + ((index_align >> 1) & 1)),
+                (2, 2) if index_align & 2 == 0 => (index_align >> 3, 1 + ((index_align >> 2) & 1)),
+                (3, 0) if index_align & 1 == 0 => (index_align >> 1, 1),
+                (3, 1) if index_align & 1 == 0 => (index_align >> 2, 1 + ((index_align >> 1) & 1)),
+                (3, 2) if index_align & 3 == 0 => (index_align >> 3, 1 + ((index_align >> 2) & 1)),
+                (4, 0) => (index_align >> 1, 1),
+                (4, 1) => (index_align >> 2, 1 + ((index_align >> 1) & 1)),
+                (4, 2) if index_align & 3 != 3 => (index_align >> 3, 1 + ((index_align >> 2) & 1)),
                 _ => return Err(()),
             };
-            let lane = (dest % 2) * (8 >> size) + index;
-            self.emitter.lane_load_store(load, size, dest / 2, lane, SCRATCH_1);
-            1 << size
+            if dest + (elements - 1) * spacing >= 32 {
+                return Err(());
+            }
+            for element in 0..elements {
+                let reg = dest + element * spacing;
+                let lane = (reg % 2) * (8 >> size) + index;
+                self.emitter
+                    .lane_load_store(load, size, reg / 2, lane, SCRATCH_1, element + 1 < elements);
+            }
+            elements << size
         };
         match rm {
             PC => {}

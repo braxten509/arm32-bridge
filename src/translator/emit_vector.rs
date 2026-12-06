@@ -63,6 +63,11 @@ pub mod simd {
     pub const ZIP2: u32 = 0x0E00_7800;
     pub const UZP1: u32 = 0x0E00_1800;
     pub const UZP2: u32 = 0x0E00_5800;
+    // Element load/store base encodings.
+    pub const LANE_BASE: u32 = 0x0D00_0000;
+    pub const LANE_POST_BASE: u32 = 0x0D9F_0000;
+    pub const LOAD_REPLICATE_BASE: u32 = 0x0D40_C000;
+    pub const LOAD_REPLICATE_POST_BASE: u32 = 0x0DDF_C000;
 }
 
 impl Asm {
@@ -216,7 +221,7 @@ impl Asm {
 
     /// ld1/st1 of one lane of 1 << `size` bytes (with `post`: [xn], #bytes).
     fn lane_access_sized(&mut self, load: u32, size: u32, rt: Reg, lane: u32, rn: Reg, post: bool) {
-        let base = if post { 0x0D9F_0000 } else { 0x0D00_0000 };
+        let base = if post { simd::LANE_POST_BASE } else { simd::LANE_BASE };
         // Q:S:size hold the lane index above the element size bits.
         let (opcode, index_bits, low) = match size {
             0 => (0b000, lane, 0),
@@ -230,14 +235,19 @@ impl Asm {
         );
     }
 
-    /// ld1 / st1 {vt.b/h/s/d}[lane], [xn] for an element of 1 << `size` bytes.
-    pub fn lane_load_store(&mut self, load: bool, size: u32, rt: Reg, lane: u32, rn: Reg) {
-        self.lane_access_sized(if load { 0x0040_0000 } else { 0 }, size, rt, lane, rn, false);
+    /// ld1 / st1 {vt.b/h/s/d}[lane], [xn] (with `post`: [xn], #bytes) for an element of 1 << `size` bytes.
+    pub fn lane_load_store(&mut self, load: bool, size: u32, rt: Reg, lane: u32, rn: Reg, post: bool) {
+        self.lane_access_sized(if load { 0x0040_0000 } else { 0 }, size, rt, lane, rn, post);
     }
 
-    /// ld1r {vt.8b/4h/2s}, [xn]: one element loaded into every lane of the low half.
-    pub fn ld1r(&mut self, size: u32, rt: Reg, rn: Reg) {
-        self.emit(0x0D40_C000 | (size << 10) | (rn << 5) | rt);
+    /// ld1r {vt.8b/4h/2s}, [xn] (with `post`: [xn], #bytes): one element loaded into every lane of the low half.
+    pub fn ld1r(&mut self, size: u32, rt: Reg, rn: Reg, post: bool) {
+        let base = if post {
+            simd::LOAD_REPLICATE_POST_BASE
+        } else {
+            simd::LOAD_REPLICATE_BASE
+        };
+        self.emit(base | (size << 10) | (rn << 5) | rt);
     }
 
     /// Element field (imm5) for an element of 1 << `size` bytes at `lane`.

@@ -38,6 +38,7 @@ mod process_time;
 mod random_search;
 mod stdio_extensions;
 mod stdio_extra;
+mod stdio_header;
 mod stdio_streams;
 mod storage_fallback;
 mod storage_paths;
@@ -119,15 +120,19 @@ pub(super) fn set_errno(uc: &Uc, value: i32) {
     mem().write_u32(slot, runtime::guest_errno(value) as u32);
 }
 
-pub(super) fn clear_errno() {
+pub(super) fn set_host_errno(value: i32) {
     #[cfg(target_os = "android")]
     unsafe {
-        *libc::__errno() = 0
-    };
+        *libc::__errno() = value;
+    }
     #[cfg(not(target_os = "android"))]
     unsafe {
-        *libc::__errno_location() = 0
-    };
+        *libc::__errno_location() = value;
+    }
+}
+
+pub(super) fn clear_errno() {
+    set_host_errno(0);
 }
 
 /// Result of a host call that returns -1 and sets errno on failure.

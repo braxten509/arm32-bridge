@@ -13,6 +13,6 @@ javac --release 8 -nowarn -cp "$SDK/platforms/android-36/android.jar" -d "$WORK/
     "$ROOT/pacer/java/dev/braxten/gamebridge/Pacer.java"
 # Android 5 (API 21) is the oldest that loads extra classesN.dex files by itself.
 "$TOOLS/d8" --release --min-api 21 --lib "$SDK/platforms/android-36/android.jar" --output "$WORK" \
-    "$WORK/classes/dev/braxten/gamebridge/Pacer.class"
+    "$WORK"/classes/dev/braxten/gamebridge/*.class
 cp "$WORK/classes.dex" "$ROOT/converter/assets/pacer.dex"
 ls -la "$ROOT/converter/assets/pacer.dex"

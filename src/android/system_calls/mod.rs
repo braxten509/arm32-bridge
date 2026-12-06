@@ -187,7 +187,12 @@ pub fn phone_handles(name: &str) -> bool {
         || vulkan::NAMES.contains(&name)
 }
 
-const BIONIC_FILE_SIZE: u32 = 84;
+/// 32-bit bionic `struct __sFILE` size and header offsets read by pre-API-24 inline stdio macros.
+pub(in crate::android::system_calls) const BIONIC_FILE_SIZE: u32 = 84;
+pub(in crate::android::system_calls) const BIONIC_FILE_FLAGS_OFFSET: u32 = 12;
+pub(in crate::android::system_calls) const BIONIC_FILE_DESCRIPTOR_OFFSET: u32 = 14;
+pub(in crate::android::system_calls) const BIONIC_FILE_EOF: u16 = 0x0020;
+pub(in crate::android::system_calls) const BIONIC_FILE_ERROR: u16 = 0x0040;
 const SIGNAL_SHORT_NAMES: [&str; 31] = [
     "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
     "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO",
@@ -435,11 +440,15 @@ fn ensure_standard_files(runtime: &mut runtime::Shared) -> u32 {
         return base;
     }
     let base = runtime.misc_alloc(BIONIC_FILE_SIZE * 3, 8);
-    for fd in 0..3 {
+    let memory = mem();
+    for descriptor in 0..3u32 {
+        let file = base + descriptor * BIONIC_FILE_SIZE;
+        memory.write_u16(file + BIONIC_FILE_FLAGS_OFFSET, 0);
+        memory.write_u16(file + BIONIC_FILE_DESCRIPTOR_OFFSET, descriptor as i16 as u16);
         runtime
             .state
             .files
-            .insert(base + fd * BIONIC_FILE_SIZE, HostFile::Descriptor(fd as i32));
+            .insert(file, HostFile::Descriptor(descriptor as i32));
     }
     runtime.state.data_imports.insert("__sF".to_string(), base);
     base

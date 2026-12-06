@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use super::super::{data_import, printf, scanf, HostFile};
+use super::stdio_header::{read_descriptor_byte, reconcile_guest_clearerr, sync_file_flags};
 use super::stdio_streams::{host_file, register_file, write_to_file};
 use super::{guest_string_in_heap, last_errno, set_errno, sync_errno};
 use crate::engine::runtime::{self, call_guest, engine, mem, without_gil, ArgSource, Handler, Ret, Uc, VaList};
@@ -324,23 +325,23 @@ pub(super) fn stdin_handle() -> u32 {
 
 pub(super) fn push_back_bytes(file: u32, bytes: &[u8]) {
     if let Some(HostFile::Stream(stream)) = host_file(file) {
+        reconcile_guest_clearerr(file);
         for &byte in bytes.iter().rev() {
             unsafe { libc::ungetc(byte as i32, stream as *mut libc::FILE) };
         }
+        sync_file_flags(file);
     }
 }
 
 fn read_byte_from_file(file: u32) -> i32 {
     match host_file(file) {
-        Some(HostFile::Stream(stream)) => unsafe { libc::fgetc(stream as *mut libc::FILE) },
-        Some(HostFile::Descriptor(fd)) => {
-            let mut byte = 0u8;
-            if unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) } == 1 {
-                byte as i32
-            } else {
-                -1
-            }
+        Some(HostFile::Stream(stream)) => {
+            reconcile_guest_clearerr(file);
+            let byte = unsafe { libc::fgetc(stream as *mut libc::FILE) };
+            sync_file_flags(file);
+            byte
         }
+        Some(HostFile::Descriptor(fd)) => read_descriptor_byte(file, fd),
         None => -1,
     }
 }

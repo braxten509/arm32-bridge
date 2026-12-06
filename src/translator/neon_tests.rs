@@ -1,9 +1,9 @@
-//! Unit tests verifying NEON shift and long-operand ARMv7-to-ARM64 translations.
+//! Unit tests verifying NEON shift, long-operand, and lane/duplicate load-store translations.
 //!
 //! Run by `cargo test -p arm32-bridge` against known NDK assembler encodings for both sides.
 //! Uses `super::Translator`, `crate::translator::emit::Asm`, and `crate::engine::memory::GuestMem`.
 //!
-//! Main parts: `shift_and_long_translations` checking valid and undefined NEON words.
+//! Main parts: `shift_and_long_translations` and `lane_and_duplicate_load_store_translations`.
 
 use super::Translator;
 use crate::engine::memory::GuestMem;
@@ -80,6 +80,90 @@ fn shift_and_long_translations() {
             read_outside: false,
         };
         translator.neon_data(word).map(|_| translator.emitter.code)
+    };
+    for &(word, host) in cases {
+        assert_eq!(translate(word), Ok(host.to_vec()), "{word:#010x}");
+    }
+    for word in undefined {
+        assert!(translate(word).is_err(), "{word:#010x}");
+    }
+}
+
+/// Single-lane VLD2-VLD4 / VST2-VST4 and duplicate-to-all-lanes VLD2-VLD4 translations,
+/// checked against NDK ARMv7 and ARM64 assembler output.
+#[test]
+fn lane_and_duplicate_load_store_translations() {
+    let cases: &[(u32, &[u32])] = &[
+        // vld4.8 {d16[4], d17[4], d18[4], d19[4]}, [r8]
+        (
+            0xF4E8_038F,
+            &[0x8B28_4291, 0x0DDF_1228, 0x4DDF_1228, 0x0DDF_1229, 0x4D40_1229],
+        ),
+        // vst2.16 {d4[1], d6[1]}, [r4:32]
+        (0xF484_457F, &[0x8B24_4291, 0x0D9F_4A22, 0x0D00_4A23]),
+        // vld2.32 {d0[1], d2[1]}, [r0:64]!
+        (0xF4A0_09DD, &[0x8B20_4291, 0x0DDF_9220, 0x0D40_9221, 0x1100_2000]),
+        // vst3.8 {d16[3], d17[3], d18[3]}, [r8]
+        (0xF4C8_026F, &[0x8B28_4291, 0x0D9F_0E28, 0x4D9F_0E28, 0x0D00_0E29]),
+        // vld4.32 {d0[], d2[], d4[], d6[]}, [r0:128]!
+        (
+            0xF4A0_0FFD,
+            &[
+                0x8B20_4291,
+                0x0DDF_CA30,
+                0x6E08_0600,
+                0x0DDF_CA30,
+                0x6E08_0601,
+                0x0DDF_CA30,
+                0x6E08_0602,
+                0x0D40_CA30,
+                0x6E08_0603,
+                0x1100_4000,
+            ],
+        ),
+        // vld3.16 {d0[], d2[], d4[]}, [r0], r1
+        (
+            0xF4A0_0E61,
+            &[
+                0x8B20_4291,
+                0x0DDF_C630,
+                0x6E08_0600,
+                0x0DDF_C630,
+                0x6E08_0601,
+                0x0D40_C630,
+                0x6E08_0602,
+                0x0B01_0000,
+            ],
+        ),
+    ];
+    let undefined = [
+        0xF480_0C0F, // duplicate-to-all-lanes with L = 0 (store)
+        0xF4A0_0C1F, // vld1.8 {d0[]}, [r0:aligned] (a = 1 undefined for 8-bit VLD1)
+        0xF4A0_0E1F, // vld3.8 {d0[], d1[], d2[]}, [r0:aligned] (a = 1 undefined for VLD3)
+        0xF4A0_0FEF, // vld4 all-lanes with size = 3, a = 0
+        0xF4A0_092F, // vld2.32 single lane with index_align bit 1 = 1
+        0xF4A0_0A1F, // vld3.32 single lane with index_align low bits != 0
+        0xF4A0_0B3F, // vld4.32 single lane with align = 0b11
+        0xF4A0_081F, // vld1.32 single lane with align = 0b01
+        0xF4E0_E30F, // vld4.8 starting at d30 (d30..d33 out of range)
+        0xF4E0_C72F, // vld4.16 with spacing 2 starting at d28 (d28, d30, d32, d34 out of range)
+    ];
+    let mem = GuestMem::reserve();
+    let translate = |word: u32| {
+        let mut translator = Translator {
+            emitter: Asm::new(),
+            mem,
+            pc: 0,
+            size: 4,
+            count: 0,
+            in_it: false,
+            thumb: false,
+            neon_fp: true,
+            copy: Vec::new(),
+            copy_start: 0,
+            read_outside: false,
+        };
+        translator.neon_load_store(word).map(|_| translator.emitter.code)
     };
     for &(word, host) in cases {
         assert_eq!(translate(word), Ok(host.to_vec()), "{word:#010x}");

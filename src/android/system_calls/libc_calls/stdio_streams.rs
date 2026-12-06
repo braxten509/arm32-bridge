@@ -7,21 +7,34 @@
 //! Main parts, in order: `handler` dispatch for `FILE*` streams and `write_to_file`, followed by
 //! stream lookup, registration, and 32-bit `ftello` position helpers.
 
-use super::super::{scanf, HostFile};
+use super::super::{scanf, HostFile, BIONIC_FILE_EOF, BIONIC_FILE_ERROR, BIONIC_FILE_SIZE};
 use super::files_directories::emulated_cpu_file;
+use super::stdio_header::{
+    clear_descriptor_flags, descriptor_has_flag, mark_descriptor_flag, read_descriptor_byte, reconcile_guest_clearerr,
+    sync_all_open_file_flags, sync_file_flags, write_guest_file_descriptor,
+};
 use super::storage_fallback::{run_fopen, run_freopen};
-use super::{checked, host_text, set_errno, static_text, sync_errno};
+use super::{checked, host_text, last_errno, set_errno, static_text, sync_errno};
 use crate::engine::runtime::{self, mem, shared, without_gil, ArgSource, Handler, Ret, Uc};
 use crate::handler;
 
 pub(in crate::android::system_calls) fn write_to_file(guest_file: u32, bytes: &[u8]) -> usize {
     match host_file(guest_file) {
         Some(HostFile::Descriptor(fd)) => {
-            unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) }.max(0) as usize
+            let written = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+            if written < 0 {
+                mark_descriptor_flag(guest_file, BIONIC_FILE_ERROR);
+                0
+            } else {
+                written as usize
+            }
         }
-        Some(HostFile::Stream(stream)) => unsafe {
-            libc::fwrite(bytes.as_ptr().cast(), 1, bytes.len(), stream as *mut libc::FILE)
-        },
+        Some(HostFile::Stream(stream)) => {
+            reconcile_guest_clearerr(guest_file);
+            let written = unsafe { libc::fwrite(bytes.as_ptr().cast(), 1, bytes.len(), stream as *mut libc::FILE) };
+            sync_file_flags(guest_file);
+            written
+        }
         None => 0,
     }
 }
@@ -128,23 +141,39 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let host = host_file(file);
             Ret::U32(match call {
                 "feof" | "feof_unlocked" => match host {
-                    Some(HostFile::Stream(stream)) => (unsafe { libc::feof(stream as *mut libc::FILE) }) as u32,
-                    _ => 0,
+                    Some(HostFile::Stream(stream)) => {
+                        reconcile_guest_clearerr(file);
+                        (unsafe { libc::feof(stream as *mut libc::FILE) }) as u32
+                    }
+                    Some(HostFile::Descriptor(_)) => u32::from(descriptor_has_flag(file, BIONIC_FILE_EOF)),
+                    None => 0,
                 },
-                "ferror" | "ferror_unlocked" => {
-                    if super::stdio_extensions::has_forced_error(file) {
-                        1
-                    } else {
-                        match host {
-                            Some(HostFile::Stream(stream)) => {
-                                (unsafe { libc::ferror(stream as *mut libc::FILE) }) as u32
-                            }
-                            _ => 0,
+                "ferror" | "ferror_unlocked" => match host {
+                    Some(HostFile::Stream(stream)) => {
+                        reconcile_guest_clearerr(file);
+                        if super::stdio_extensions::has_forced_error(file) {
+                            1
+                        } else {
+                            (unsafe { libc::ferror(stream as *mut libc::FILE) }) as u32
                         }
                     }
-                }
+                    Some(HostFile::Descriptor(_)) => {
+                        reconcile_guest_clearerr(file);
+                        u32::from(
+                            super::stdio_extensions::has_forced_error(file)
+                                || descriptor_has_flag(file, BIONIC_FILE_ERROR),
+                        )
+                    }
+                    None => 0,
+                },
                 "fileno" | "fileno_unlocked" => match host {
-                    Some(HostFile::Stream(stream)) => (unsafe { libc::fileno(stream as *mut libc::FILE) }) as u32,
+                    Some(HostFile::Stream(stream)) => {
+                        let descriptor = unsafe { libc::fileno(stream as *mut libc::FILE) };
+                        if descriptor < 0 {
+                            sync_errno(uc);
+                        }
+                        descriptor as u32
+                    }
                     Some(HostFile::Descriptor(fd)) => fd as u32,
                     None => {
                         set_errno(uc, libc::EBADF);
@@ -153,8 +182,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 },
                 _ => {
                     super::stdio_extensions::clear_forced_error(file);
-                    if let Some(HostFile::Stream(stream)) = host {
-                        unsafe { libc::clearerr(stream as *mut libc::FILE) };
+                    match host {
+                        Some(HostFile::Stream(stream)) => {
+                            unsafe { libc::clearerr(stream as *mut libc::FILE) };
+                            sync_file_flags(file);
+                        }
+                        Some(HostFile::Descriptor(_)) => clear_descriptor_flags(file),
+                        None => {}
                     }
                     0
                 }
@@ -167,15 +201,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "getc" | "fgetc" | "fgetc_unlocked" => handler!(|uc, args| {
             let file = args.u32();
             match host_file(file) {
-                Some(HostFile::Stream(stream)) => Ret::U32(unsafe { libc::fgetc(stream as *mut libc::FILE) } as u32),
-                Some(HostFile::Descriptor(fd)) => {
-                    let mut byte = 0u8;
-                    if unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) } == 1 {
-                        Ret::U32(byte as u32)
-                    } else {
-                        Ret::U32(u32::MAX)
-                    }
+                Some(HostFile::Stream(stream)) => {
+                    reconcile_guest_clearerr(file);
+                    let byte = unsafe { libc::fgetc(stream as *mut libc::FILE) };
+                    sync_file_flags(file);
+                    Ret::U32(byte as u32)
                 }
+                Some(HostFile::Descriptor(fd)) => Ret::U32(read_descriptor_byte(file, fd) as u32),
                 _ => Ret::U32(u32::MAX),
             }
         }),
@@ -183,7 +215,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (byte, file) = (args.i32(), args.u32());
             match host_file(file) {
                 Some(HostFile::Stream(stream)) => {
-                    Ret::U32(unsafe { libc::ungetc(byte, stream as *mut libc::FILE) } as u32)
+                    reconcile_guest_clearerr(file);
+                    let result = unsafe { libc::ungetc(byte, stream as *mut libc::FILE) };
+                    sync_file_flags(file);
+                    Ret::U32(result as u32)
                 }
                 _ => Ret::U32(u32::MAX),
             }
@@ -199,37 +234,47 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (Some(scalar), Some(HostFile::Stream(stream))) = (char::from_u32(character), host_file(file)) else {
                 return Ret::U32(u32::MAX);
             };
+            reconcile_guest_clearerr(file);
             let mut buffer = [0u8; 4];
             // Pushed back last byte first, so they are read again in order.
             for &byte in scalar.encode_utf8(&mut buffer).as_bytes().iter().rev() {
                 if unsafe { libc::ungetc(byte as i32, stream as *mut libc::FILE) } < 0 {
+                    sync_file_flags(file);
                     return Ret::U32(u32::MAX);
                 }
             }
+            sync_file_flags(file);
             Ret::U32(character)
         }),
         "fseek" | "fseeko" => handler!(|uc, args| {
             let (file, offset, whence) = (args.u32(), args.i32(), args.i32());
             match host_file(file) {
                 Some(HostFile::Stream(stream)) => {
+                    reconcile_guest_clearerr(file);
                     let result = unsafe { libc::fseeko(stream as *mut libc::FILE, offset as libc::off_t, whence) };
-                    checked(uc, result as i64)
+                    let reply = checked(uc, result as i64);
+                    sync_file_flags(file);
+                    reply
                 }
                 _ => Ret::U32(u32::MAX),
             }
         }),
-        "fseeko64" => handler!(|uc, args| {
-            let (file, offset, whence) = (args.u32(), args.i64(), args.i32());
-            match host_file(file) {
-                Some(HostFile::Stream(stream)) => {
-                    checked(
-                        uc,
-                        unsafe { libc::fseeko(stream as *mut libc::FILE, offset as libc::off_t, whence) } as i64,
-                    )
+        "fseeko64" => {
+            handler!(|uc, args| {
+                let (file, offset, whence) = (args.u32(), args.i64(), args.i32());
+                match host_file(file) {
+                    Some(HostFile::Stream(stream)) => {
+                        reconcile_guest_clearerr(file);
+                        let reply = checked(uc, unsafe {
+                            libc::fseeko(stream as *mut libc::FILE, offset as libc::off_t, whence)
+                        } as i64);
+                        sync_file_flags(file);
+                        reply
+                    }
+                    _ => Ret::U32(u32::MAX),
                 }
-                _ => Ret::U32(u32::MAX),
-            }
-        }),
+            })
+        }
         "ftello64" => handler!(|uc, args| {
             let Some(HostFile::Stream(stream)) = host_file(args.u32()) else {
                 return Ret::U64(u64::MAX);
@@ -263,17 +308,26 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let Some(HostFile::Stream(stream)) = host_file(file) else {
                 return Ret::U32(u32::MAX);
             };
+            reconcile_guest_clearerr(file);
             let at = mem().read_u32(position) as i32;
-            checked(
-                uc,
-                unsafe { libc::fseeko(stream as *mut libc::FILE, at as libc::off_t, libc::SEEK_SET) } as i64,
-            )
+            let reply =
+                checked(
+                    uc,
+                    unsafe { libc::fseeko(stream as *mut libc::FILE, at as libc::off_t, libc::SEEK_SET) } as i64,
+                );
+            sync_file_flags(file);
+            reply
         }),
         "rewind" => handler!(|uc, args| {
             let file = args.u32();
             super::stdio_extensions::clear_forced_error(file);
-            if let Some(HostFile::Stream(stream)) = host_file(file) {
-                unsafe { libc::rewind(stream as *mut libc::FILE) };
+            match host_file(file) {
+                Some(HostFile::Stream(stream)) => {
+                    unsafe { libc::rewind(stream as *mut libc::FILE) };
+                    sync_file_flags(file);
+                }
+                Some(HostFile::Descriptor(_)) => clear_descriptor_flags(file),
+                None => {}
             }
             Ret::Void
         }),
@@ -281,28 +335,38 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let file = args.u32();
             if file == 0 {
                 let status = unsafe { libc::fflush(std::ptr::null_mut()) };
+                let flush_errno = last_errno();
                 let synced = super::memory_streams::sync_all_memory_streams();
-                if status != 0 || !synced {
+                let reply = if status != 0 || !synced {
                     if status != 0 {
-                        sync_errno(uc);
+                        set_errno(uc, flush_errno);
                     } else {
                         set_errno(uc, libc::ENOMEM);
                     }
-                    return Ret::U32(u32::MAX);
-                }
-                return Ret::U32(0);
+                    Ret::U32(u32::MAX)
+                } else {
+                    Ret::U32(0)
+                };
+                sync_all_open_file_flags();
+                return reply;
             }
             if let Some(HostFile::Stream(stream)) = host_file(file) {
+                reconcile_guest_clearerr(file);
                 let status = unsafe { libc::fflush(stream as *mut libc::FILE) };
+                let flush_errno = last_errno();
                 let synced = super::memory_streams::sync_memory_stream(file);
-                if status != 0 || !synced {
+                let reply = if status != 0 || !synced {
                     if status != 0 {
-                        sync_errno(uc);
+                        set_errno(uc, flush_errno);
                     } else {
                         set_errno(uc, libc::ENOMEM);
                     }
-                    return Ret::U32(u32::MAX);
-                }
+                    Ret::U32(u32::MAX)
+                } else {
+                    Ret::U32(0)
+                };
+                sync_file_flags(file);
+                return reply;
             }
             Ret::U32(0)
         }),
@@ -357,18 +421,26 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (path, mode, file) = (args.u32(), args.u32(), args.u32());
             super::stdio_extensions::clear_forced_error(file);
             super::stdio_extra::forget_stream_state(file);
-            if let Some(HostFile::Stream(stream)) = host_file(file) {
-                let reopened = run_freopen(uc, path, mode, stream as *mut libc::FILE);
-                super::memory_streams::after_close_stream(file);
-                if reopened.is_null() {
-                    shared().state.files.remove(&file);
-                    runtime::heap().free(file);
-                    return Ret::U32(0);
+            let removed = shared().state.files.remove(&file);
+            match removed {
+                Some(HostFile::Stream(stream)) => {
+                    let reopened = run_freopen(uc, path, mode, stream as *mut libc::FILE);
+                    super::memory_streams::after_close_stream(file);
+                    if reopened.is_null() {
+                        runtime::heap().free(file);
+                        return Ret::U32(0);
+                    }
+                    shared().state.files.insert(file, HostFile::Stream(reopened as usize));
+                    write_guest_file_descriptor(file, reopened);
+                    sync_file_flags(file);
+                    Ret::U32(file)
                 }
-                shared().state.files.insert(file, HostFile::Stream(reopened as usize));
-                return Ret::U32(file);
+                Some(other) => {
+                    shared().state.files.insert(file, other);
+                    Ret::U32(0)
+                }
+                None => Ret::U32(0),
             }
-            Ret::U32(0)
         }),
         // Reads one line and scans it: enough for the /proc and /sys values games read.
         "fscanf" => handler!(|uc, args| {
@@ -376,8 +448,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let Some(HostFile::Stream(stream)) = host_file(file) else {
                 return Ret::U32(u32::MAX);
             };
+            reconcile_guest_clearerr(file);
             let mut line = [0u8; 1024];
             let got = unsafe { libc::fgets(line.as_mut_ptr().cast(), line.len() as i32, stream as *mut libc::FILE) };
+            sync_file_flags(file);
             if got.is_null() {
                 return Ret::U32(u32::MAX);
             }
@@ -399,7 +473,9 @@ pub(super) fn fgets_into(buffer: u32, size: i32, file: u32) -> u32 {
     }
     match host_file(file) {
         Some(HostFile::Stream(stream)) => {
+            reconcile_guest_clearerr(file);
             let result = unsafe { libc::fgets(host_text(buffer), size, stream as *mut libc::FILE) };
+            sync_file_flags(file);
             if result.is_null() {
                 0
             } else {
@@ -416,6 +492,7 @@ pub(super) fn fgets_into(buffer: u32, size: i32, file: u32) -> u32 {
                 let mut byte = 0u8;
                 let got = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
                 if got <= 0 {
+                    mark_descriptor_flag(file, if got == 0 { BIONIC_FILE_EOF } else { BIONIC_FILE_ERROR });
                     break;
                 }
                 mem().write_u8(buffer + count as u32, byte);
@@ -436,19 +513,15 @@ pub(super) fn fgets_into(buffer: u32, size: i32, file: u32) -> u32 {
 
 /// Reads one UTF-8 character from guest stream `file`: `Ok(Some(ch))`, `Ok(None)` on EOF, or `Err(())` on `EILSEQ`.
 pub(super) fn read_wide_char(uc: &Uc, file: u32) -> Result<Option<u32>, ()> {
-    let first = match host_file(file) {
+    reconcile_guest_clearerr(file);
+    let next_byte = || match host_file(file) {
         Some(HostFile::Stream(stream)) => unsafe { libc::fgetc(stream as *mut libc::FILE) },
-        Some(HostFile::Descriptor(fd)) => {
-            let mut byte = 0u8;
-            if unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) } == 1 {
-                byte as i32
-            } else {
-                -1
-            }
-        }
+        Some(HostFile::Descriptor(fd)) => read_descriptor_byte(file, fd),
         None => -1,
     };
+    let first = next_byte();
     if first < 0 {
+        sync_file_flags(file);
         return Ok(None);
     }
     let length = match first {
@@ -460,23 +533,13 @@ pub(super) fn read_wide_char(uc: &Uc, file: u32) -> Result<Option<u32>, ()> {
     };
     let mut bytes = vec![first as u8];
     while bytes.len() < length {
-        let next = match host_file(file) {
-            Some(HostFile::Stream(stream)) => unsafe { libc::fgetc(stream as *mut libc::FILE) },
-            Some(HostFile::Descriptor(fd)) => {
-                let mut byte = 0u8;
-                if unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) } == 1 {
-                    byte as i32
-                } else {
-                    -1
-                }
-            }
-            None => -1,
-        };
+        let next = next_byte();
         if next < 0 {
             break;
         }
         bytes.push(next as u8);
     }
+    sync_file_flags(file);
     match std::str::from_utf8(&bytes).ok().and_then(|text| text.chars().next()) {
         Some(character) => Ok(Some(character as u32)),
         None => {
@@ -492,12 +555,22 @@ pub(super) fn read_from_file(buffer: u32, size: u32, count: u32, file: u32) -> u
     }
     let host = mem().host(buffer);
     match host_file(file) {
-        Some(HostFile::Stream(stream)) => unsafe {
-            libc::fread(host.cast(), size as usize, count as usize, stream as *mut libc::FILE) as u32
-        },
+        Some(HostFile::Stream(stream)) => {
+            reconcile_guest_clearerr(file);
+            let count_read =
+                unsafe { libc::fread(host.cast(), size as usize, count as usize, stream as *mut libc::FILE) as u32 };
+            sync_file_flags(file);
+            count_read
+        }
         Some(HostFile::Descriptor(fd)) => {
             let total = (size as usize).saturating_mul(count as usize);
-            (unsafe { libc::read(fd, host.cast(), total) }.max(0) as u32) / size
+            let got = unsafe { libc::read(fd, host.cast(), total) };
+            if got <= 0 {
+                mark_descriptor_flag(file, if got == 0 { BIONIC_FILE_EOF } else { BIONIC_FILE_ERROR });
+                0
+            } else {
+                (got as u32) / size
+            }
         }
         None => 0,
     }
@@ -521,13 +594,15 @@ pub(super) fn register_file(uc: &mut Uc, stream: *mut libc::FILE) -> u32 {
         sync_errno(uc);
         return 0;
     }
-    let handle = runtime::heap().calloc(1, 84);
+    let handle = runtime::heap().calloc(1, BIONIC_FILE_SIZE);
     if handle == 0 {
         unsafe { libc::fclose(stream) };
         set_errno(uc, libc::ENOMEM);
         return 0;
     }
+    write_guest_file_descriptor(handle, stream);
     shared().state.files.insert(handle, HostFile::Stream(stream as usize));
+    sync_file_flags(handle);
     handle
 }
 
