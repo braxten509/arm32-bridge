@@ -83,8 +83,8 @@ internal fun MainActivity.OfflineSheet(
 
     LaunchedEffect(game) { reload() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { reload() }
-    LaunchedEffect(status?.crawlerRunning) {
-        while (status?.crawlerRunning == true) {
+    LaunchedEffect(status?.isActivelyDownloading) {
+        while (status?.isActivelyDownloading == true) {
             delay(2_000)
             reload()
         }
@@ -198,7 +198,7 @@ internal fun MainActivity.OfflineSheet(
 
                 NetworkGuideCard(
                     game = game,
-                    mode = current.mode,
+                    status = current,
                     networkGranted = networkGranted,
                     onOpenPermissions = { OfflineBridge.openNetworkPermissions(this@OfflineSheet, game) },
                 )
@@ -214,6 +214,14 @@ internal fun MainActivity.OfflineSheet(
                                 } else {
                                     OfflineBridge.startCrawl(this@OfflineSheet, game)
                                 }
+                            }
+                            reload()
+                        }
+                    },
+                    onRetryCrawl = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                OfflineBridge.retryCrawl(this@OfflineSheet, game)
                             }
                             reload()
                         }

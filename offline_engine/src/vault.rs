@@ -87,6 +87,11 @@ impl Vault {
         self.entries.len()
     }
 
+    /// Returns the newest Unix timestamp (`recorded_at`) across all indexed entries, or `0` if empty.
+    pub fn latest_recorded_at(&self) -> i64 {
+        self.entries.iter().map(|entry| entry.recorded_at).max().unwrap_or(0)
+    }
+
     /// Computes total deduplicated size in bytes of all unique blobs referenced by `entries`.
     pub fn total_blob_bytes(&self) -> u64 {
         let mut seen = std::collections::HashSet::new();

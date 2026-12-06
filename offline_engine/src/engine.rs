@@ -404,6 +404,7 @@ impl OfflineEngine {
             "network_reminder_pending": config.network_reminder_pending,
             "vault_entries": vault.entry_count(),
             "vault_bytes": vault.total_blob_bytes(),
+            "last_recorded_at": vault.latest_recorded_at(),
             "crawl": {
                 "total": summary.total,
                 "pending": summary.pending,

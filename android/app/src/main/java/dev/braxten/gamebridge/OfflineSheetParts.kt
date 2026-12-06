@@ -81,7 +81,24 @@ object OfflineBadges {
         if (!status.supported || status.mode == OfflineMode.Off) return null
         return when (status.mode) {
             OfflineMode.Record -> {
-                "Recording · Network ON" to NoticeText
+                when {
+                    status.crawlTotal > 0 && status.crawlPending > 0 -> {
+                        val prefix = if (status.crawlerRunning) "Downloading" else "Paused"
+                        "$prefix · ${status.crawlChecked}/${status.crawlTotal}" to NoticeText
+                    }
+
+                    status.crawlFailedRetryable > 0 -> {
+                        "Unfinished · Retry needed" to NoticeText
+                    }
+
+                    status.isLikelyFinished -> {
+                        "Recorded · Ready for Offline" to AccentText
+                    }
+
+                    else -> {
+                        "Recording · Network ON" to NoticeText
+                    }
+                }
             }
 
             OfflineMode.Offline -> {
@@ -181,7 +198,7 @@ internal fun ModeSelectorRow(
 @Composable
 internal fun NetworkGuideCard(
     game: Game,
-    mode: OfflineMode,
+    status: OfflineStatus,
     networkGranted: Boolean,
     onOpenPermissions: () -> Unit,
 ) {
@@ -189,7 +206,7 @@ internal fun NetworkGuideCard(
     val targetName = if (isIphone) "Game Bridge" else game.label
     val permissionButtonText =
         if (isIphone) "Open Game Bridge Network Permission" else "Open App Network Permission"
-    when (mode) {
+    when (status.mode) {
         OfflineMode.Off -> {
             Box(
                 Modifier
@@ -217,14 +234,20 @@ internal fun NetworkGuideCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val heading =
-                    if (networkGranted) {
-                        "Step 1 · Network is ON · Open game to record"
+                    when {
+                        status.isLikelyFinished -> "Step 1 done · Switch to Offline Play & turn Network OFF"
+                        networkGranted -> "Step 1 · Network is ON · Open game to record"
+                        else -> "Step 1 · Turn Network ON while recording"
+                    }
+                val description =
+                    if (status.isLikelyFinished) {
+                        "Data capture looks complete. Switch to Offline Play above, then turn Network OFF for $targetName."
                     } else {
-                        "Step 1 · Turn Network ON while recording"
+                        "Allow Network for $targetName, play once so its files are saved, then turn Network OFF and switch to Offline Play."
                     }
                 Text(heading, color = NoticeText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Allow Network for $targetName, play once so its files are saved, then turn Network OFF and switch to Offline Play.",
+                    description,
                     color = Color(0xFFD8D4CC),
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,
@@ -306,7 +329,9 @@ internal fun VaultProgressCard(
     status: OfflineStatus,
     enabled: Boolean,
     onToggleCrawl: () -> Unit,
+    onRetryCrawl: () -> Unit,
 ) {
+    val (completionText, completionColor, completionNote) = describeDownloadCompletion(status)
     Column(
         Modifier
             .fillMaxWidth()
@@ -324,44 +349,126 @@ internal fun VaultProgressCard(
                 fontSize = 13.sp,
             )
         }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                completionText,
+                color = completionColor,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (status.mode == OfflineMode.Record && status.crawlPending > 0) {
+                Text(
+                    if (status.crawlerRunning) "Pause" else "Resume",
+                    color = if (enabled) AccentText else Muted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(enabled = enabled, onClick = onToggleCrawl),
+                )
+            } else if (status.mode == OfflineMode.Record && status.crawlFailedRetryable > 0) {
+                Text(
+                    "Retry",
+                    color = if (enabled) AccentText else Muted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(enabled = enabled, onClick = onRetryCrawl),
+                )
+            }
+        }
         if (status.crawlTotal > 0) {
-            val completed = (status.crawlDone + status.crawlAlreadyInApk).coerceAtMost(status.crawlTotal)
-            val fraction = completed.toFloat() / status.crawlTotal.toFloat()
+            val fraction = status.crawlChecked.toFloat() / status.crawlTotal.toFloat()
             LinearProgressIndicator(
                 progress = { fraction },
                 color = Accent,
                 trackColor = Track,
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
             )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Art download · $completed of ${status.crawlTotal}", color = Muted, fontSize = 12.sp)
-                if (status.crawlPending > 0 && status.mode == OfflineMode.Record) {
-                    Text(
-                        if (status.crawlerRunning) "Pause" else "Resume",
-                        color = if (enabled) AccentText else Muted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable(enabled = enabled, onClick = onToggleCrawl),
-                    )
+            val available = (status.crawlDone + status.crawlAlreadyInApk).coerceAtMost(status.crawlTotal)
+            val summaryText =
+                if (status.crawlServerGone > 0) {
+                    "$available of ${status.crawlTotal} saved · ${status.crawlServerGone} old server files gone"
+                } else {
+                    "$available of ${status.crawlTotal} catalog files saved"
                 }
-            }
-            if (status.crawlServerGone > 0) {
-                Text(
-                    "${status.crawlServerGone} old server files are no longer online.",
-                    color = NoticeText,
-                    fontSize = 12.sp,
-                )
-            }
+            Text(
+                summaryText,
+                color = if (status.crawlServerGone > 0) NoticeText else Muted,
+                fontSize = 12.sp,
+            )
+        }
+        if (completionNote != null) {
+            Text(completionNote, color = Muted, fontSize = 12.sp)
         }
         status.gameFamily?.let { family ->
             Text("Offline server family · $family", color = Muted, fontSize = 12.sp)
         }
     }
 }
+
+private fun describeDownloadCompletion(status: OfflineStatus): Triple<String, Color, String?> =
+    when {
+        !status.hasSavedData -> {
+            Triple("Unfinished · No data saved yet", Muted, null)
+        }
+
+        status.crawlTotal > 0 && status.crawlPending > 0 -> {
+            if (status.crawlerRunning) {
+                Triple(
+                    "Downloading · ${status.crawlChecked} of ${status.crawlTotal} checked",
+                    NoticeText,
+                    "${status.crawlPending} files remaining in the background.",
+                )
+            } else {
+                Triple(
+                    "Unfinished · ${status.crawlPending} files left to download",
+                    NoticeText,
+                    "Resume while Network is ON to finish downloading catalog art.",
+                )
+            }
+        }
+
+        status.crawlFailedRetryable > 0 -> {
+            Triple(
+                "Unfinished · ${status.crawlFailedRetryable} downloads failed",
+                NoticeText,
+                "Tap Retry while Network is ON to fetch the remaining files.",
+            )
+        }
+
+        status.readiness == OfflineReadiness.Blocked -> {
+            Triple(
+                "Likely unfinished · Missing data detected",
+                ErrorText,
+                "Check Details or Record that screen once online to fill in missing files.",
+            )
+        }
+
+        status.isRecentlyRecording -> {
+            Triple(
+                "Still saving · Receiving game data…",
+                NoticeText,
+                "Keep the game open a few seconds until downloads finish.",
+            )
+        }
+
+        status.crawlTotal > 0 -> {
+            Triple("Download finished · Ready for Offline Play", AccentText, null)
+        }
+
+        else -> {
+            val hint =
+                if (status.mode == OfflineMode.Record) {
+                    "No new downloads recently. Open any other menus or levels you want saved first."
+                } else {
+                    null
+                }
+            Triple("Likely finished · Ready for Offline Play", AccentText, hint)
+        }
+    }
 
 @Composable
 internal fun CompactActionButton(

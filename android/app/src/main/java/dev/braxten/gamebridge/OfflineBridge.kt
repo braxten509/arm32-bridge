@@ -75,6 +75,7 @@ class OfflineStatus(
     val networkReminderPending: Boolean,
     val vaultEntries: Int,
     val vaultBytes: Long,
+    val lastRecordedAt: Long,
     val crawlerRunning: Boolean,
     val crawlTotal: Int,
     val crawlDone: Int,
@@ -85,6 +86,30 @@ class OfflineStatus(
     val issues: List<OfflineIssue>,
 ) {
     val hasSavedData get() = vaultEntries > 0 || hasEmbeddedPack || vaultBytes > 0L
+
+    /** Number of catalog URLs already resolved (saved, bundled in APK, or confirmed gone). */
+    val crawlChecked get() = (crawlDone + crawlAlreadyInApk + crawlServerGone).coerceAtMost(crawlTotal)
+
+    /** True when new vault files were recorded within the last 15 seconds. */
+    val isRecentlyRecording: Boolean
+        get() {
+            if (mode != OfflineMode.Record || lastRecordedAt <= 0L) return false
+            val ageSeconds = System.currentTimeMillis() / 1000L - lastRecordedAt
+            return ageSeconds in 0L..15L
+        }
+
+    /** True while either the background crawler or live game recording is actively saving data. */
+    val isActivelyDownloading get() = crawlerRunning || isRecentlyRecording
+
+    /** True when saved data exists and there are no pending, failed, active, or blocking gaps. */
+    val isLikelyFinished: Boolean
+        get() =
+            hasSavedData &&
+                !crawlerRunning &&
+                crawlPending == 0 &&
+                crawlFailedRetryable == 0 &&
+                !isRecentlyRecording &&
+                readiness != OfflineReadiness.Blocked
 
     companion object {
         fun unsupported(): OfflineStatus =
@@ -97,6 +122,7 @@ class OfflineStatus(
                 networkReminderPending = false,
                 vaultEntries = 0,
                 vaultBytes = 0L,
+                lastRecordedAt = 0L,
                 crawlerRunning = false,
                 crawlTotal = 0,
                 crawlDone = 0,
@@ -215,6 +241,20 @@ object OfflineBridge {
         val reply =
             runCatching {
                 context.contentResolver.call(providerUri(authority), "pause_crawl", null, null)
+            }.getOrNull()
+        return reply?.getBoolean("ok", false) == true
+    }
+
+    /** Retries failed retryable catalog downloads for an Android game. */
+    fun retryCrawl(
+        context: Context,
+        game: Game,
+    ): Boolean {
+        if (game.action == Action.PlayIphone) return false
+        val authority = resolveProviderAuthority(context, game.packageName) ?: return false
+        val reply =
+            runCatching {
+                context.contentResolver.call(providerUri(authority), "retry_crawl", null, null)
             }.getOrNull()
         return reply?.getBoolean("ok", false) == true
     }
@@ -460,11 +500,15 @@ object OfflineBridge {
         val blobsFolder = File(vaultFolder, "blobs")
         var blobBytes = 0L
         var blobCount = 0
+        var latestModifiedMillis = File(vaultFolder, "index.bin").takeIf { it.isFile }?.lastModified() ?: 0L
         if (blobsFolder.isDirectory) {
             blobsFolder.listFiles()?.forEach { file ->
                 if (file.isFile) {
                     blobCount++
                     blobBytes += file.length()
+                    if (file.lastModified() > latestModifiedMillis) {
+                        latestModifiedMillis = file.lastModified()
+                    }
                 }
             }
         }
@@ -492,6 +536,7 @@ object OfflineBridge {
             networkReminderPending = reminder,
             vaultEntries = blobCount,
             vaultBytes = blobBytes,
+            lastRecordedAt = latestModifiedMillis / 1000L,
             crawlerRunning = false,
             crawlTotal = 0,
             crawlDone = 0,
@@ -520,6 +565,7 @@ object OfflineBridge {
             networkReminderPending = json.optBoolean("network_reminder_pending", false),
             vaultEntries = json.optInt("vault_entries", 0),
             vaultBytes = json.optLong("vault_bytes", 0L),
+            lastRecordedAt = json.optLong("last_recorded_at", 0L),
             crawlerRunning = crawlerRunning,
             crawlTotal = crawl?.optInt("total", 0) ?: 0,
             crawlDone = crawl?.optInt("done", 0) ?: 0,
