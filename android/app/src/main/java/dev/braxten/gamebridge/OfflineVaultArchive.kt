@@ -1,10 +1,12 @@
-// Streaming GBVAULT1 archive reader and writer for offline vault export, import, and backups.
+// Streaming GBVEXPT1 archive reader and writer for offline vault export, import, and backups.
 // Used by OfflineBridge.kt to share and restore Android and iPhone offline vaults identically.
 // Uses the exact little-endian header format implemented in offline_engine/src/vault.rs.
-// Main parts: exportFolderToStream, importStreamToFolder, and path/integer validation helpers.
+// Main parts: exportFolderToStream, importStreamToFolder, and index/blob validation helpers.
 
 package dev.braxten.gamebridge
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.EOFException
@@ -17,11 +19,12 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
 /**
- * Streams `GBVAULT1` vault archives directly to or from storage without buffering whole archives
+ * Streams `GBVEXPT1` vault archives directly to or from storage without buffering whole archives
  * in memory, keeping exported packs 100% compatible with the Rust offline engine.
  */
 object OfflineVaultArchive {
-    private val MAGIC = "GBVAULT1".toByteArray(StandardCharsets.US_ASCII)
+    private val EXPORT_MAGIC = "GBVEXPT1".toByteArray(StandardCharsets.US_ASCII)
+    private val INDEX_MAGIC = "GBVAULT1".toByteArray(StandardCharsets.US_ASCII)
     private const val VERSION = 1
     private const val CHUNK_BYTES = 64 * 1024
     private const val MAX_NAME_BYTES = 4096
@@ -48,7 +51,7 @@ object OfflineVaultArchive {
         }
 
         val header = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
-        header.put(MAGIC)
+        header.put(EXPORT_MAGIC)
         header.putInt(VERSION)
         header.putInt(collected.size)
         writeAll(header.array())
@@ -80,15 +83,15 @@ object OfflineVaultArchive {
         return totalWritten to digestHex(digest)
     }
 
-    /** Extracts a `GBVAULT1` archive into a staging folder and atomically replaces `targetRoot`. */
+    /** Extracts a `GBVEXPT1` archive into a staging folder, validates it, and atomically replaces `targetRoot`. */
     fun importStreamToFolder(
         input: InputStream,
         targetRoot: File,
     ): Long {
         val stream = BufferedInputStream(input, CHUNK_BYTES)
         val header = readExact(stream, 16)
-        for (index in MAGIC.indices) {
-            if (header[index] != MAGIC[index]) {
+        for (index in EXPORT_MAGIC.indices) {
+            if (header[index] != EXPORT_MAGIC[index]) {
                 throw IllegalArgumentException("Not a Game Bridge offline pack.")
             }
         }
@@ -139,9 +142,7 @@ object OfflineVaultArchive {
                     fileOutput.fd.sync()
                 }
             }
-            if (!File(staging, "index.bin").isFile && !File(staging, "config.json").isFile) {
-                throw IllegalArgumentException("Offline pack is missing its vault index.")
-            }
+            verifyStagedVault(staging)
         } catch (failure: Throwable) {
             staging.deleteRecursively()
             throw failure
@@ -176,6 +177,97 @@ object OfflineVaultArchive {
         }
         entries.sortBy { it.first }
         return entries
+    }
+
+    private fun verifyStagedVault(staging: File) {
+        val indexFile = File(staging, "index.bin")
+        if (indexFile.isFile) {
+            verifyIndexAndBlobs(staging, indexFile)
+            return
+        }
+        val configFile = File(staging, "config.json")
+        if (!configFile.isFile) {
+            throw IllegalArgumentException("Offline pack is missing index.bin.")
+        }
+        val configJson =
+            runCatching { JSONObject(configFile.readText(StandardCharsets.UTF_8)) }.getOrNull()
+                ?: throw IllegalArgumentException("Offline pack config.json is damaged.")
+        if (!configJson.has("mode")) {
+            throw IllegalArgumentException("Offline pack config.json is invalid.")
+        }
+        val blobsFolder = File(staging, "blobs")
+        if (blobsFolder.isDirectory && !blobsFolder.listFiles().isNullOrEmpty()) {
+            throw IllegalArgumentException("Offline pack contains blobs without index.bin.")
+        }
+    }
+
+    private fun verifyIndexAndBlobs(
+        staging: File,
+        indexFile: File,
+    ) {
+        val raw = indexFile.readBytes()
+        if (raw.size < 16 + 32) {
+            throw IllegalArgumentException("Offline pack index.bin is truncated.")
+        }
+        for (index in INDEX_MAGIC.indices) {
+            if (raw[index] != INDEX_MAGIC[index]) {
+                throw IllegalArgumentException("Offline pack index.bin header is damaged.")
+            }
+        }
+        val header = ByteBuffer.wrap(raw, 8, 8).order(ByteOrder.LITTLE_ENDIAN)
+        val indexVersion = header.int
+        val payloadLength = header.int
+        if (indexVersion != VERSION || payloadLength < 0 || 16 + payloadLength + 32 != raw.size) {
+            throw IllegalArgumentException("Offline pack index.bin length or version is invalid.")
+        }
+        val payloadEnd = 16 + payloadLength
+        val computed = MessageDigest.getInstance("SHA-256").apply { update(raw, 0, payloadEnd) }.digest()
+        for (index in computed.indices) {
+            if (computed[index] != raw[payloadEnd + index]) {
+                throw IllegalArgumentException("Offline pack index.bin checksum mismatch.")
+            }
+        }
+        val items = JSONArray(String(raw, 16, payloadLength, StandardCharsets.UTF_8))
+        val verified = HashSet<String>()
+        val blobsFolder = File(staging, "blobs")
+        for (index in 0 until items.length()) {
+            val entry = items.getJSONObject(index)
+            val blobSize = entry.optLong("size", 0L)
+            val blobHash = entry.optString("sha256", "")
+            if (blobSize == 0L) continue
+            if (!isValidSha256Hex(blobHash)) {
+                throw IllegalArgumentException("Offline pack index.bin has an invalid blob digest.")
+            }
+            val blobFile = File(blobsFolder, blobHash)
+            if (!blobFile.isFile || blobFile.length() != blobSize) {
+                throw IllegalArgumentException("Offline pack is missing or damaged blob $blobHash.")
+            }
+            if (verified.add(blobHash)) {
+                val actualHash = hashFileSha256(blobFile)
+                if (!actualHash.equals(blobHash, ignoreCase = true)) {
+                    throw IllegalArgumentException("Offline pack blob $blobHash failed checksum.")
+                }
+            }
+        }
+    }
+
+    private fun isValidSha256Hex(text: String): Boolean =
+        text.length == 64 &&
+            text.all { character ->
+                character in '0'..'9' || character in 'a'..'f' || character in 'A'..'F'
+            }
+
+    private fun hashFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val chunk = ByteArray(CHUNK_BYTES)
+        file.inputStream().use { input ->
+            while (true) {
+                val count = input.read(chunk)
+                if (count < 0) break
+                if (count > 0) digest.update(chunk, 0, count)
+            }
+        }
+        return digestHex(digest)
     }
 
     private fun isSafeRelativePath(path: String): Boolean {

@@ -320,16 +320,21 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let old = args.i32();
             let duplicated = unsafe { libc::dup(old) };
             super::ashmem::note_duplicate(old, duplicated);
+            if duplicated >= 0 {
+                crate::android::system_calls::offline_sockets::note_duplicate(old, duplicated);
+            }
             checked(uc, duplicated as i64)
         }),
         "dup2" => handler!(|uc, args| {
             let (from, to) = (args.i32(), args.i32());
             if from != to {
                 super::ashmem::note_close(to);
-                crate::android::system_calls::offline_sockets::note_close(to);
             }
             let duplicated = unsafe { libc::dup2(from, to) };
             super::ashmem::note_duplicate(from, duplicated);
+            if duplicated >= 0 {
+                crate::android::system_calls::offline_sockets::note_duplicate(from, duplicated);
+            }
             checked(uc, duplicated as i64)
         }),
         "pipe" => handler!(|uc, args| {

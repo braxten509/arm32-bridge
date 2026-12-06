@@ -121,6 +121,7 @@ internal fun MainActivity.GameCard(
     onRemove: () -> Unit,
     onRename: () -> Unit,
     onSettings: () -> Unit,
+    onOffline: () -> Unit,
     onReset: (undo: Boolean) -> Unit,
     onMove: () -> Unit,
     onToOriginals: () -> Unit,
@@ -213,6 +214,10 @@ internal fun MainActivity.GameCard(
                     close()
                     onSettings()
                 }
+                MenuItem("Offline Play…") {
+                    close()
+                    onOffline()
+                }
                 MenuItem("Reset progress…") {
                     close()
                     onReset(false)
@@ -285,6 +290,10 @@ internal fun MainActivity.GameCard(
             if (game.action != Action.PlayIphone &&
                 installed
             ) {
+                MenuItem("Offline Play…") {
+                    close()
+                    onOffline()
+                }
                 MenuItem("Reset progress…") {
                     close()
                     onReset(false)
@@ -487,8 +496,9 @@ internal fun MainActivity.CardContent(
             )
         } else {
             // Where the game file is until it is installed.
+            val offlineHint = OfflineBadges.cardHint(game)
             val subtext =
-                when {
+                offlineHint?.first ?: when {
                     game.action == Action.PlayIphone -> {
                         "iPhone game"
                     }
@@ -513,7 +523,7 @@ internal fun MainActivity.CardContent(
                 }
             Text(
                 subtext,
-                color = Muted,
+                color = offlineHint?.second ?: Muted,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

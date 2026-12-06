@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::io::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::diagnostics::DiagnosticKind;
@@ -46,10 +46,11 @@ struct SyntheticSocket {
 struct SyntheticNetworkState {
     host_to_ip: HashMap<String, [u8; 4]>,
     ip_to_host: HashMap<[u8; 4], String>,
-    sockets: HashMap<RawFd, SyntheticSocket>,
+    sockets: HashMap<RawFd, Arc<Mutex<SyntheticSocket>>>,
 }
 
 static NEXT_SYNTHETIC_IP: AtomicU32 = AtomicU32::new(1);
+static ACTIVE_OFFLINE_SOCKETS: AtomicUsize = AtomicUsize::new(0);
 
 fn network_state() -> &'static Mutex<SyntheticNetworkState> {
     static STATE: OnceLock<Mutex<SyntheticNetworkState>> = OnceLock::new();
@@ -141,31 +142,43 @@ pub fn create_offline_socket(domain: i32, socket_type: i32) -> Option<RawFd> {
         }
     }
     let mut state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
-    state.sockets.insert(
-        client_descriptor,
-        SyntheticSocket {
-            peer_descriptor: Some(server_descriptor),
-            nonblocking,
-            connected_host: None,
-            connected_port: 0,
-            last_error: 0,
-            connected: false,
-        },
-    );
+    let shared_socket = Arc::new(Mutex::new(SyntheticSocket {
+        peer_descriptor: Some(server_descriptor),
+        nonblocking,
+        connected_host: None,
+        connected_port: 0,
+        last_error: 0,
+        connected: false,
+    }));
+    if state.sockets.insert(client_descriptor, shared_socket).is_none() {
+        ACTIVE_OFFLINE_SOCKETS.fetch_add(1, Ordering::Relaxed);
+    }
     Some(client_descriptor)
 }
 
 /// Returns true when `descriptor` is an active synthetic offline socket.
 pub fn is_offline_socket(descriptor: RawFd) -> bool {
+    if ACTIVE_OFFLINE_SOCKETS.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
     let state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
     state.sockets.contains_key(&descriptor)
 }
 
 /// Records non-blocking flag changes made via `fcntl(F_SETFL)` or `ioctl(FIONBIO)`.
 pub fn set_offline_nonblocking(descriptor: RawFd, nonblocking: bool) {
-    let mut state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
-    if let Some(socket) = state.sockets.get_mut(&descriptor) {
-        socket.nonblocking = nonblocking;
+    if ACTIVE_OFFLINE_SOCKETS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let entry = {
+        let state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
+        state.sockets.get(&descriptor).cloned()
+    };
+    if let Some(shared_socket) = entry {
+        shared_socket
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .nonblocking = nonblocking;
     }
 }
 
@@ -174,9 +187,15 @@ pub fn set_offline_nonblocking(descriptor: RawFd, nonblocking: bool) {
 /// Returns `Some(Ok(0))` on immediate connect, `Some(Err(errno))` for unknown/blocked peers or
 /// `EINPROGRESS` semantics, or `None` when `descriptor` is not managed by the offline socket table.
 pub fn connect_offline_socket(descriptor: RawFd, address: [u8; 4], port: u16) -> Option<Result<i32, i32>> {
-    let mut state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
-    let host = state.ip_to_host.get(&address).cloned();
-    let socket = state.sockets.get_mut(&descriptor)?;
+    if ACTIVE_OFFLINE_SOCKETS.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let (host, shared_socket) = {
+        let state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
+        let shared = state.sockets.get(&descriptor)?.clone();
+        (state.ip_to_host.get(&address).cloned(), shared)
+    };
+    let mut socket = shared_socket.lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(host) = host else {
         socket.last_error = libc::EHOSTUNREACH;
         return Some(Err(libc::EHOSTUNREACH));
@@ -193,7 +212,7 @@ pub fn connect_offline_socket(descriptor: RawFd, address: [u8; 4], port: u16) ->
     socket.connected_port = port;
     socket.last_error = 0;
     socket.connected = true;
-    drop(state);
+    drop(socket);
 
     spawn_http_responder(server_descriptor, host, port);
     Some(Ok(0))
@@ -201,8 +220,14 @@ pub fn connect_offline_socket(descriptor: RawFd, address: [u8; 4], port: u16) ->
 
 /// Reads and clears `SO_ERROR` for a tracked synthetic socket.
 pub fn take_offline_socket_error(descriptor: RawFd) -> Option<i32> {
-    let mut state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
-    let socket = state.sockets.get_mut(&descriptor)?;
+    if ACTIVE_OFFLINE_SOCKETS.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let shared_socket = {
+        let state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
+        state.sockets.get(&descriptor)?.clone()
+    };
+    let mut socket = shared_socket.lock().unwrap_or_else(|poison| poison.into_inner());
     let error = socket.last_error;
     socket.last_error = 0;
     Some(error)
@@ -210,19 +235,57 @@ pub fn take_offline_socket_error(descriptor: RawFd) -> Option<i32> {
 
 /// Returns the synthetic peer `(ipv4, port)` for `getpeername()` when connected.
 pub fn offline_peer_address(descriptor: RawFd) -> Option<([u8; 4], u16)> {
-    let state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
-    let socket = state.sockets.get(&descriptor)?;
-    let host = socket.connected_host.as_ref()?;
-    let ip = *state.host_to_ip.get(host)?;
-    Some((ip, socket.connected_port))
+    if ACTIVE_OFFLINE_SOCKETS.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let (shared_socket, ip_map_lookup) = {
+        let state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
+        let shared = state.sockets.get(&descriptor)?.clone();
+        let socket = shared.lock().unwrap_or_else(|poison| poison.into_inner());
+        let host = socket.connected_host.as_ref()?;
+        let ip = *state.host_to_ip.get(host)?;
+        (ip, socket.connected_port)
+    };
+    Some((shared_socket, ip_map_lookup))
 }
 
-/// Cleans up tracked state and closes any unused server peer when the game closes `descriptor`.
-pub fn close_offline_socket(descriptor: RawFd) {
+/// Shares offline socket tracking across `dup` / `dup2` (closing any overwritten target descriptor).
+pub fn duplicate_offline_socket(old_descriptor: RawFd, new_descriptor: RawFd) {
+    if ACTIVE_OFFLINE_SOCKETS.load(Ordering::Relaxed) == 0 || old_descriptor == new_descriptor || new_descriptor < 0 {
+        return;
+    }
     let mut state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
-    if let Some(mut socket) = state.sockets.remove(&descriptor) {
-        if let Some(peer) = socket.peer_descriptor.take() {
-            unsafe { libc::close(peer) };
+    if let Some(overwritten) = state.sockets.remove(&new_descriptor) {
+        ACTIVE_OFFLINE_SOCKETS.fetch_sub(1, Ordering::Relaxed);
+        release_unused_peer(overwritten);
+    }
+    if let Some(shared) = state.sockets.get(&old_descriptor).cloned() {
+        state.sockets.insert(new_descriptor, shared);
+        ACTIVE_OFFLINE_SOCKETS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Cleans up tracked state and closes any unused server peer when the last reference closes.
+pub fn close_offline_socket(descriptor: RawFd) {
+    if ACTIVE_OFFLINE_SOCKETS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let removed = {
+        let mut state = network_state().lock().unwrap_or_else(|poison| poison.into_inner());
+        state.sockets.remove(&descriptor)
+    };
+    if let Some(shared) = removed {
+        ACTIVE_OFFLINE_SOCKETS.fetch_sub(1, Ordering::Relaxed);
+        release_unused_peer(shared);
+    }
+}
+
+fn release_unused_peer(shared: Arc<Mutex<SyntheticSocket>>) {
+    if let Ok(mutex) = Arc::try_unwrap(shared) {
+        if let Ok(mut socket) = mutex.into_inner() {
+            if let Some(peer) = socket.peer_descriptor.take() {
+                unsafe { libc::close(peer) };
+            }
         }
     }
 }

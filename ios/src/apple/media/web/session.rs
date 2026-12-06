@@ -231,12 +231,22 @@ extern "C" fn session_invalidate_cancel(this: Id, _selector: Sel) {
         property_set(this, "delegate", 0);
         runtime::send(delegate, "release", &[]);
     }
-    let mut table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
-    for record in table.values_mut() {
-        if record.session == this {
-            record.cancelled = true;
-            record.state = TASK_STATE_CANCELING;
+    let mut handlers_to_release = Vec::new();
+    {
+        let mut table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
+        for record in table.values_mut() {
+            if record.session == this {
+                record.cancelled = true;
+                record.state = TASK_STATE_CANCELING;
+                if record.completion_handler != 0 {
+                    handlers_to_release.push(record.completion_handler);
+                    record.completion_handler = 0;
+                }
+            }
         }
+    }
+    for handler in handlers_to_release {
+        block_release(handler as *mut BlockHeader);
     }
 }
 
@@ -442,12 +452,16 @@ fn deliver_task(raw: usize) {
         let Some(record) = table.get_mut(&task) else {
             return;
         };
-        if record.cancelled {
-            record.state = TASK_STATE_COMPLETED;
-            return;
-        }
         let handler = record.completion_handler;
         record.completion_handler = 0;
+        if record.cancelled {
+            record.state = TASK_STATE_COMPLETED;
+            drop(table);
+            if handler != 0 {
+                block_release(handler as *mut BlockHeader);
+            }
+            return;
+        }
         (
             record.session,
             record.url_object,
@@ -504,6 +518,7 @@ fn deliver_task(raw: usize) {
     if delegate == 0 {
         return;
     }
+    runtime::send(delegate, "retain", &[]);
     if ns_error == 0 {
         match kind {
             TaskKind::Data => {
@@ -535,4 +550,5 @@ fn deliver_task(raw: usize) {
             &[session, task, ns_error],
         );
     }
+    runtime::send(delegate, "release", &[]);
 }

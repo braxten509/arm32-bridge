@@ -340,23 +340,24 @@ fn is_subtype_or_impl(
     superclasses: &HashMap<String, String>,
     interfaces: &HashMap<String, Vec<String>>,
 ) -> bool {
-    let mut current = class_name;
-    for _ in 0..32 {
+    let mut pending: Vec<&str> = vec![class_name];
+    let mut visited: Vec<&str> = Vec::new();
+    while let Some(current) = pending.pop() {
+        if visited.contains(&current) || visited.len() >= 64 {
+            continue;
+        }
+        visited.push(current);
         if targets.contains(&current) {
             return true;
         }
         if let Some(implemented) = interfaces.get(current) {
-            if implemented
-                .iter()
-                .any(|interface_name| targets.contains(&interface_name.as_str()))
-            {
-                return true;
+            for interface_name in implemented {
+                pending.push(interface_name.as_str());
             }
         }
-        let Some(parent) = superclasses.get(current) else {
-            return false;
-        };
-        current = parent.as_str();
+        if let Some(parent) = superclasses.get(current) {
+            pending.push(parent.as_str());
+        }
     }
     false
 }

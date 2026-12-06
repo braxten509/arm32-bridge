@@ -462,10 +462,10 @@ pub fn reconcile_encoding(request: &Request, response: &mut Response, stored_enc
     let looks_gzip = body.len() >= 2 && body[0] == 0x1F && body[1] == 0x8B;
     let client_accepts_gzip = request
         .header("Accept-Encoding")
-        .is_some_and(|accepted| accepted.to_ascii_lowercase().contains("gzip"));
+        .is_some_and(|accepted| accepts_encoding(accepted, "gzip"));
     let client_accepts_deflate = request
         .header("Accept-Encoding")
-        .is_some_and(|accepted| accepted.to_ascii_lowercase().contains("deflate"));
+        .is_some_and(|accepted| accepts_encoding(accepted, "deflate"));
 
     if header_encoding.contains("gzip") {
         if !looks_gzip {
@@ -495,16 +495,19 @@ pub fn apply_conditional_and_range(request: &Request, mut response: Response) ->
     if response.status != 200 {
         return response;
     }
-    if let (Some(wanted_etag), Some(response_etag)) = (request.header("If-None-Match"), response.header("ETag")) {
-        if etag_matches(wanted_etag, response_etag) {
-            response.status = 304;
-            response.reason = "Not Modified".into();
-            response.body.clear();
-            response.blob_path = None;
-            return response;
+    if let Some(wanted_etag) = request.header("If-None-Match") {
+        if let Some(response_etag) = response.header("ETag") {
+            if etag_matches(wanted_etag, response_etag) {
+                response.status = 304;
+                response.reason = "Not Modified".into();
+                response.body.clear();
+                response.blob_path = None;
+                return response;
+            }
         }
-    }
-    if let (Some(since), Some(modified)) = (request.header("If-Modified-Since"), response.header("Last-Modified")) {
+    } else if let (Some(since), Some(modified)) =
+        (request.header("If-Modified-Since"), response.header("Last-Modified"))
+    {
         if since.trim().eq_ignore_ascii_case(modified.trim()) {
             response.status = 304;
             response.reason = "Not Modified".into();
@@ -524,6 +527,16 @@ pub fn apply_conditional_and_range(request: &Request, mut response: Response) ->
     let Some(range_header) = request.header("Range") else {
         return response;
     };
+    if let Some(if_range) = request.header("If-Range") {
+        let trimmed = if_range.trim();
+        let etag_ok = response.header("ETag").is_some_and(|tag| etag_matches(trimmed, tag));
+        let date_ok = response
+            .header("Last-Modified")
+            .is_some_and(|modified| trimmed.eq_ignore_ascii_case(modified.trim()));
+        if !etag_ok && !date_ok {
+            return response;
+        }
+    }
     let full_body = response.materialized_body();
     let total = full_body.len();
     match parse_byte_range(range_header, total) {
@@ -549,6 +562,32 @@ pub fn apply_conditional_and_range(request: &Request, mut response: Response) ->
         },
         None => response,
     }
+}
+
+fn accepts_encoding(header_value: &str, target: &str) -> bool {
+    for part in header_value.split(',') {
+        let mut segments = part.split(';');
+        let coding = segments.next().unwrap_or("").trim();
+        if !coding.eq_ignore_ascii_case(target) {
+            continue;
+        }
+        let mut quality = 1.0f32;
+        for parameter in segments {
+            if let Some(raw_quality) = parameter
+                .trim()
+                .strip_prefix("q=")
+                .or_else(|| parameter.trim().strip_prefix("Q="))
+            {
+                if let Ok(parsed) = raw_quality.trim().parse::<f32>() {
+                    quality = parsed;
+                }
+            }
+        }
+        if quality > 0.0 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Removes all headers matching `name` case-insensitively.

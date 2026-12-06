@@ -99,8 +99,9 @@ impl Vault {
         total
     }
 
-    /// Returns the on-disk path of the content-addressed blob for `sha256_hex`.
+    /// Returns the on-disk path of the content-addressed blob for `sha256`.
     pub fn blob_path(&self, sha256: &str) -> PathBuf {
+        debug_assert!(is_valid_sha256_hex(sha256));
         self.root.join(BLOBS_FOLDER_NAME).join(sha256)
     }
 
@@ -108,6 +109,9 @@ impl Vault {
     pub fn read_blob(&self, entry: &VaultEntry) -> Result<Vec<u8>, String> {
         if entry.blob_size == 0 {
             return Ok(Vec::new());
+        }
+        if !is_valid_sha256_hex(&entry.blob_sha256) {
+            return Err(format!("invalid blob sha256 in vault index: {}", entry.blob_sha256));
         }
         let path = self.blob_path(&entry.blob_sha256);
         fs::read(&path).map_err(|error| format!("read blob {}: {error}", path.display()))
@@ -318,8 +322,8 @@ impl Vault {
                 }
                 writer.sync_all().map_err(|error| error.to_string())?;
             }
-            // Validate index.bin integrity before committing the swap.
-            let _ = Vault::open(staging.clone())?;
+            // Validate index.bin and every referenced blob before committing the swap.
+            verify_staged_vault(&staging)?;
             Ok(total_bytes)
         })();
 
@@ -483,6 +487,11 @@ fn decode_index(bytes: &[u8]) -> Result<Vec<VaultEntry>, String> {
                 })
                 .unwrap_or_default()
         };
+        let blob_sha256 = item.get("sha256").and_then(Value::as_str).unwrap_or("").to_string();
+        let blob_size = item.get("size").and_then(Value::as_u64).unwrap_or(0);
+        if (blob_size > 0 || !blob_sha256.is_empty()) && !is_valid_sha256_hex(&blob_sha256) {
+            return Err("vault index.bin contains invalid blob sha256".into());
+        }
         entries.push(VaultEntry {
             method: item.get("method").and_then(Value::as_str).unwrap_or("GET").to_string(),
             origin: item.get("origin").and_then(Value::as_str).unwrap_or("").to_string(),
@@ -499,12 +508,69 @@ fn decode_index(bytes: &[u8]) -> Result<Vec<VaultEntry>, String> {
             status: item.get("status").and_then(Value::as_u64).unwrap_or(200) as u16,
             headers: pairs("headers"),
             original_encoding: item.get("encoding").and_then(Value::as_str).unwrap_or("").to_string(),
-            blob_sha256: item.get("sha256").and_then(Value::as_str).unwrap_or("").to_string(),
-            blob_size: item.get("size").and_then(Value::as_u64).unwrap_or(0),
+            blob_sha256,
+            blob_size,
             recorded_at: item.get("recorded_at").and_then(Value::as_i64).unwrap_or(0),
         });
     }
     Ok(entries)
+}
+
+fn is_valid_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn verify_staged_vault(staging: &Path) -> Result<(), String> {
+    let index_path = staging.join(INDEX_FILE_NAME);
+    if index_path.is_file() {
+        let imported = Vault::open(staging.to_path_buf())?;
+        let mut verified = std::collections::HashSet::new();
+        for entry in imported.entries() {
+            if entry.blob_size == 0 {
+                continue;
+            }
+            if !is_valid_sha256_hex(&entry.blob_sha256) {
+                return Err(format!("invalid blob digest in imported vault: {}", entry.blob_sha256));
+            }
+            let blob_path = staging.join(BLOBS_FOLDER_NAME).join(&entry.blob_sha256);
+            if verified.insert(entry.blob_sha256.clone()) {
+                let bytes = fs::read(&blob_path)
+                    .map_err(|error| format!("imported vault is missing blob {}: {error}", entry.blob_sha256))?;
+                if bytes.len() as u64 != entry.blob_size {
+                    return Err(format!("imported vault blob {} has wrong size", entry.blob_sha256));
+                }
+                if !sha256_hex(&bytes).eq_ignore_ascii_case(&entry.blob_sha256) {
+                    return Err(format!("imported vault blob {} failed checksum", entry.blob_sha256));
+                }
+            } else {
+                let metadata = fs::metadata(&blob_path)
+                    .map_err(|error| format!("imported vault is missing blob {}: {error}", entry.blob_sha256))?;
+                if metadata.len() != entry.blob_size {
+                    return Err(format!("imported vault blob {} has wrong size", entry.blob_sha256));
+                }
+            }
+        }
+        return Ok(());
+    }
+    let config_path = staging.join(crate::config::CONFIG_FILE_NAME);
+    if !config_path.is_file() {
+        return Err("imported vault archive is missing index.bin".into());
+    }
+    let config_bytes = fs::read(&config_path).map_err(|error| format!("read imported config.json: {error}"))?;
+    let parsed: Value =
+        serde_json::from_slice(&config_bytes).map_err(|error| format!("invalid imported config.json: {error}"))?;
+    if !parsed.is_object() || parsed.get("mode").and_then(Value::as_str).is_none() {
+        return Err("imported vault config.json is invalid".into());
+    }
+    let blobs_folder = staging.join(BLOBS_FOLDER_NAME);
+    if blobs_folder.is_dir()
+        && fs::read_dir(&blobs_folder)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+    {
+        return Err("imported vault has blobs without index.bin".into());
+    }
+    Ok(())
 }
 
 fn collect_vault_files(root: &Path, current: &Path, files: &mut Vec<String>) -> Result<(), String> {

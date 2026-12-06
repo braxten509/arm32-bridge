@@ -378,3 +378,97 @@ fn socketpair_http_responder_serves_keepalive_requests_without_real_network() {
     assert_eq!(parsed.status, 200);
     assert_eq!(parsed.body, b"offline-socket-ok");
 }
+
+#[test]
+fn review_hardening_guards_partial_recording_conditionals_and_import_integrity() {
+    let root = temp_folder("review-hardening");
+    let engine = OfflineEngine::open(EngineOptions {
+        files_folder: root.clone(),
+        library_folder: None,
+        apk_path: None,
+        build_id: "12".into(),
+    })
+    .unwrap();
+    engine.set_mode(OfflineMode::Record).unwrap();
+
+    let plain = b"FULL-ASSET-BODY-0123456789".to_vec();
+    let gzipped = encode_gzip(&plain).unwrap();
+    let full = Response::from_parts(
+        200,
+        vec![
+            ("Content-Type".into(), "application/octet-stream".into()),
+            ("Content-Encoding".into(), "gzip".into()),
+            ("ETag".into(), "\"etag-v1\"".into()),
+            ("Last-Modified".into(), "Tue, 02 Jan 2024 00:00:00 GMT".into()),
+        ],
+        gzipped,
+    );
+    let target = get_request("cdn.hardening.test", "/file.bin");
+    engine.record_exchange(&target, &full).unwrap();
+
+    // 206 Partial Content and 304 Not Modified must never overwrite a cached 200 entry.
+    let partial = Response::from_parts(
+        206,
+        vec![("Content-Range".into(), "bytes 0-3/26".into())],
+        b"FULL".to_vec(),
+    );
+    let not_modified = Response::from_parts(304, Vec::new(), Vec::new());
+    engine.record_exchange(&target, &partial).unwrap();
+    engine.record_exchange(&target, &not_modified).unwrap();
+
+    engine.set_mode(OfflineMode::Offline).unwrap();
+
+    // Accept-Encoding: gzip;q=0 must NOT receive gzip bytes.
+    let mut reject_gzip = target.clone();
+    reject_gzip.headers.push(("Accept-Encoding".into(), "gzip;q=0".into()));
+    let decoded = engine.answer(&reject_gzip).unwrap();
+    assert_eq!(decoded.status, 200);
+    assert_eq!(decoded.body, plain);
+    assert!(decoded.header("Content-Encoding").is_none());
+
+    // RFC 7232: If-None-Match mismatch overrides a matching If-Modified-Since.
+    let mut mismatched_etag = target.clone();
+    mismatched_etag
+        .headers
+        .push(("If-None-Match".into(), "\"other-etag\"".into()));
+    mismatched_etag
+        .headers
+        .push(("If-Modified-Since".into(), "Tue, 02 Jan 2024 00:00:00 GMT".into()));
+    assert_eq!(engine.answer(&mismatched_etag).unwrap().status, 200);
+
+    // If-Range mismatch must fall back to full 200 instead of 206.
+    let mut stale_range = target.clone();
+    stale_range.headers.push(("Range".into(), "bytes=0-3".into()));
+    stale_range.headers.push(("If-Range".into(), "\"wrong\"".into()));
+    let full_fallback = engine.answer(&stale_range).unwrap();
+    assert_eq!(full_fallback.status, 200);
+    assert_eq!(full_fallback.body, plain);
+
+    // Tampering a blob before export must cause Vault::import_bundle to reject the archive.
+    let blobs_folder = root.join(VAULT_SUBFOLDER).join("blobs");
+    let first_blob = std::fs::read_dir(&blobs_folder)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let original_blob = std::fs::read(&first_blob).unwrap();
+    let mut corrupted_blob = original_blob.clone();
+    corrupted_blob[0] ^= 0xFF;
+    std::fs::write(&first_blob, &corrupted_blob).unwrap();
+
+    let bad_archive = root.join("corrupted.gbvault");
+    engine.export_vault(&bad_archive).unwrap();
+    let import_target = root.join("should-fail-import");
+    assert!(Vault::import_bundle(&bad_archive, &import_target).is_err());
+    assert!(!import_target.exists());
+
+    // Restoring the blob and removing index.bin from the vault must also fail import when blobs exist.
+    std::fs::write(&first_blob, &original_blob).unwrap();
+    std::fs::remove_file(root.join(VAULT_SUBFOLDER).join(INDEX_FILE_NAME)).unwrap();
+    let no_index_archive = root.join("no-index.gbvault");
+    engine.export_vault(&no_index_archive).unwrap();
+    assert!(Vault::import_bundle(&no_index_archive, &import_target).is_err());
+
+    let _ = std::fs::remove_dir_all(&root);
+}

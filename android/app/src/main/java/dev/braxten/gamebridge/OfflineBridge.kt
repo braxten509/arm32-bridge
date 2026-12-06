@@ -117,6 +117,7 @@ object OfflineBridge {
     private const val AUTHORITY_SUFFIX = ".gamebridge.offline"
     private const val VAULT_FOLDER_NAME = "gamebridge-offline"
     private const val STREAM_BUFFER_BYTES = 64 * 1024
+    private val importLock = Any()
 
     /** True when `game` can use the Offline Play panel (installed converted Android game or unpacked iPhone game). */
     fun supportsGame(
@@ -313,37 +314,49 @@ object OfflineBridge {
         expectedHash: String?,
         onBytes: (Long) -> Unit = {},
     ) {
-        val authority =
-            resolveProviderAuthority(context, packageName)
-                ?: throw IllegalStateException("Offline helper is unavailable for $packageName.")
-        val importUri = Uri.parse("content://$authority/vault/import")
-        val digest = MessageDigest.getInstance("SHA-256")
-        val descriptor =
-            context.contentResolver.openFileDescriptor(importUri, "wt")
-                ?: throw IllegalStateException("Could not open offline vault for import.")
-        descriptor.use { parcel ->
-            java.io.FileOutputStream(parcel.fileDescriptor).use { output ->
-                context.contentResolver.openInputStream(sourceUri)!!.use { input ->
-                    val buffer = ByteArray(STREAM_BUFFER_BYTES)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        digest.update(buffer, 0, count)
-                        onBytes(count.toLong())
+        synchronized(importLock) {
+            val authority =
+                resolveProviderAuthority(context, packageName)
+                    ?: throw IllegalStateException("Offline helper is unavailable for $packageName.")
+            val importUri = Uri.parse("content://$authority/vault/import")
+            val digest = MessageDigest.getInstance("SHA-256")
+            var opened = false
+            try {
+                val descriptor =
+                    context.contentResolver.openFileDescriptor(importUri, "wt")
+                        ?: throw IllegalStateException("Could not open offline vault for import.")
+                opened = true
+                descriptor.use { parcel ->
+                    java.io.FileOutputStream(parcel.fileDescriptor).use { output ->
+                        context.contentResolver.openInputStream(sourceUri)!!.use { input ->
+                            val buffer = ByteArray(STREAM_BUFFER_BYTES)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                digest.update(buffer, 0, count)
+                                onBytes(count.toLong())
+                            }
+                            output.flush()
+                        }
                     }
-                    output.flush()
                 }
+                val actualHash = OfflineVaultArchive.digestHex(digest)
+                if (expectedHash != null && !actualHash.equals(expectedHash, ignoreCase = true)) {
+                    throw IllegalStateException("Offline vault backup is damaged (checksum mismatch).")
+                }
+                val reply =
+                    context.contentResolver.call(providerUri(authority), "commit_import", actualHash, null)
+                        ?: throw IllegalStateException("Offline vault commit failed.")
+                if (!reply.getBoolean("ok", false)) {
+                    throw IllegalStateException("Offline vault import was rejected.")
+                }
+            } catch (failure: Throwable) {
+                if (opened) {
+                    runCatching { context.contentResolver.call(providerUri(authority), "cancel_import", null, null) }
+                }
+                throw failure
             }
-        }
-        if (expectedHash != null && OfflineVaultArchive.digestHex(digest) != expectedHash) {
-            throw IllegalStateException("Offline vault backup is damaged (checksum mismatch).")
-        }
-        val reply =
-            context.contentResolver.call(providerUri(authority), "commit_import", null, null)
-                ?: throw IllegalStateException("Offline vault commit failed.")
-        if (!reply.getBoolean("ok", false)) {
-            throw IllegalStateException("Offline vault import was rejected.")
         }
     }
 
@@ -372,7 +385,36 @@ object OfflineBridge {
                     PackageManager.ComponentInfoFlags.of(0),
                 )
             }.getOrNull() ?: return null
-        return authority.takeIf { info.packageName == packageName }
+        if (info.packageName != packageName) return null
+        val targetDigests = packageCertificateDigests(context, packageName)
+        if (targetDigests.isEmpty()) return null
+        val trustedDigests =
+            Signing.existingCertificateDigests(context) + packageCertificateDigests(context, context.packageName)
+        return authority.takeIf { targetDigests.any { digest -> digest in trustedDigests } }
+    }
+
+    private fun packageCertificateDigests(
+        context: Context,
+        packageName: String,
+    ): Set<String> {
+        val info =
+            runCatching {
+                context.packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            }.getOrNull() ?: return emptySet()
+        val signingInfo = info.signingInfo ?: return emptySet()
+        val signatures =
+            buildList {
+                signingInfo.signingCertificateHistory?.let(::addAll)
+                signingInfo.apkContentsSigners?.let(::addAll)
+            }
+        return signatures.mapTo(HashSet()) { signature ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(signature.toByteArray())
+            OfflineVaultArchive.digestHex(digest)
+        }
     }
 
     private fun providerUri(authority: String): Uri = Uri.parse("content://$authority")

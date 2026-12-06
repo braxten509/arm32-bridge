@@ -211,17 +211,20 @@ internal fun Backups.backUpAll(
                             present[item.path].let { it == item.size || it == -1L } &&
                             fingerprint(item.file, item.fresh, fingerprints) == hash
                     }.mapTo(HashSet()) { it.path }
+            val backingUpVault =
+                !plan.folder.startsWith("ios/") && OfflineBridge.hasAndroidVaultToBackUp(context, plan.folder)
             // Changing files would leave the old info.txt calling a half-changed backup finished.
-            if (items.any {
-                    it.path !in same
-                }
-            ) {
+            if (backingUpVault || items.any { it.path !in same }) {
                 find(
                     context,
                     tree,
                     gameFolder,
                     INFO,
-                )?.let { DocumentsContract.deleteDocument(context.contentResolver, it) }
+                )?.let { infoUri ->
+                    if (!DocumentsContract.deleteDocument(context.contentResolver, infoUri)) {
+                        throw IllegalStateException("could not clear ${plan.folder}/$INFO before updating backup")
+                    }
+                }
             }
             // Folders already found or made, so a game folder with hundreds of files isn't listed again for each.
             val made = HashMap<String, Uri>()
@@ -255,9 +258,7 @@ internal fun Backups.backUpAll(
                 written[item.path] = hash
             }
             // Stream any private Android offline vault through the game's locked ContentProvider.
-            if (!plan.folder.startsWith("ios/") && OfflineBridge.hasAndroidVaultToBackUp(context, plan.folder)) {
-                find(context, tree, gameFolder, INFO)
-                    ?.let { DocumentsContract.deleteDocument(context.contentResolver, it) }
+            if (backingUpVault) {
                 val vaultPath = "offline/vault.bin"
                 val parent = made.getOrPut("offline") { child(context, tree, gameFolder, "offline", directory = true) }
                 val target =

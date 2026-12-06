@@ -13,6 +13,7 @@ import java.io.FileNotFoundException
 import java.math.BigInteger
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.util.Date
@@ -74,6 +75,24 @@ object Signing {
                 }.generateKeyPair()
         }
         val entry = store.getEntry(ALIAS, null) as KeyStore.PrivateKeyEntry
+        return Key(entry.privateKey, entry.certificateChain.map { it as X509Certificate })
+    }
+
+    /** SHA-256 digests of Game Bridge's existing game-signing certificate(s), without generating a new key. */
+    @Synchronized
+    fun existingCertificateDigests(context: Context): Set<String> {
+        val existing = cached ?: debugKey(context) ?: existingPhoneKey() ?: return emptySet()
+        return existing.certificates.mapTo(HashSet()) { certificate ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(certificate.encoded)
+            OfflineVaultArchive.digestHex(digest)
+        }
+    }
+
+    private fun existingPhoneKey(): Key? {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!store.containsAlias(ALIAS)) return null
+        val entry = store.getEntry(ALIAS, null) as? KeyStore.PrivateKeyEntry ?: return null
         return Key(entry.privateKey, entry.certificateChain.map { it as X509Certificate })
     }
 

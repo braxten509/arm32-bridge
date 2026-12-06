@@ -36,6 +36,8 @@ pub struct CurlEasySession {
     pub method: String,
     pub request_headers: Vec<(String, String)>,
     pub request_body: Vec<u8>,
+    pub postfields_pointer: usize,
+    pub postfields_size: Option<usize>,
     pub write_function: usize,
     pub write_userdata: usize,
     pub header_function: usize,

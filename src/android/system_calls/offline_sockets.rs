@@ -228,9 +228,14 @@ pub(super) fn try_dns_query(
     Some(packet.len() as i32)
 }
 
-/// Cleans up synthetic offline socket state when the guest calls `close` or overwrites via `dup2`.
+/// Cleans up synthetic offline socket state when the guest calls `close`.
 pub(in crate::android::system_calls) fn note_close(descriptor: i32) {
     socket_http::close_offline_socket(descriptor);
+}
+
+/// Shares synthetic offline socket state when `dup` or `dup2` succeeds.
+pub(in crate::android::system_calls) fn note_duplicate(old_descriptor: i32, new_descriptor: i32) {
+    socket_http::duplicate_offline_socket(old_descriptor, new_descriptor);
 }
 
 /// Records non-blocking flag changes from `ioctl(FIONBIO)` on a synthetic offline socket.

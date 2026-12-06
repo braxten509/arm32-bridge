@@ -1,24 +1,31 @@
-//! 64-bit native C/C++ network hooks (`libssl`, `libcurl`, POSIX sockets, and DNS) for `pacer`.
+//! 64-bit native POSIX socket, DNS, TLS, and curl hook dispatcher for `pacer`.
 //!
 //! Used by `hooks.rs` to patch game-library GOT/PLT slots and `dlsym` lookups in 64-bit Android
 //! games. In `Off` mode every hook performs one lock-free atomic check and calls the real library
-//! function directly; in `Record` and `Offline` modes it delegates to `gamebridge_offline::native_http`
-//! and `gamebridge_offline::socket_http` (with `AF_UNIX` allocated right at `socket()` time).
+//! function directly; in `Record` and `Offline` modes it delegates to `gamebridge_offline::socket_http`
+//! and `offline_native_hooks.rs` (for `libssl` and `libcurl`).
 //!
-//! Main parts, in order: hooked symbol table and slot swapper (`wants`, `swap`), POSIX socket and
-//! DNS stand-ins, dynamic `libssl` hooks, and dynamic `libcurl` hooks.
+//! Main parts, in order: hooked symbol table and slot swapper (`wants`, `swap`, `real`), POSIX
+//! socket hooks (`socket`, `connect`, `close`, `dup`, `dup2`, options), and DNS stand-ins.
 
 use std::collections::HashSet;
-use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use gamebridge_offline::{native_http, socket_http, OfflineMode};
+use gamebridge_offline::socket_http;
+
+use super::offline_native_hooks::{
+    hook_curl_easy_cleanup, hook_curl_easy_getinfo, hook_curl_easy_init, hook_curl_easy_perform, hook_curl_easy_setopt,
+    hook_ssl_connect, hook_ssl_ctrl, hook_ssl_free, hook_ssl_read, hook_ssl_set_sni, hook_ssl_write,
+};
 
 const SYMBOLS: &[&str] = &[
     "socket",
     "connect",
     "close",
+    "dup",
+    "dup2",
     "getsockopt",
     "setsockopt",
     "getpeername",
@@ -41,36 +48,27 @@ const SYMBOLS: &[&str] = &[
 const INDEX_SOCKET: usize = 0;
 const INDEX_CONNECT: usize = 1;
 const INDEX_CLOSE: usize = 2;
-const INDEX_GETSOCKOPT: usize = 3;
-const INDEX_SETSOCKOPT: usize = 4;
-const INDEX_GETPEERNAME: usize = 5;
-const INDEX_GETADDRINFO: usize = 6;
-const INDEX_FREEADDRINFO: usize = 7;
-const INDEX_GETHOSTBYNAME: usize = 8;
-const INDEX_SSL_SET_SNI: usize = 9;
-const INDEX_SSL_CTRL: usize = 10;
-const INDEX_SSL_CONNECT: usize = 11;
-const INDEX_SSL_READ: usize = 12;
-const INDEX_SSL_WRITE: usize = 13;
-const INDEX_SSL_FREE: usize = 14;
-const INDEX_CURL_INIT: usize = 15;
-const INDEX_CURL_SETOPT: usize = 16;
-const INDEX_CURL_PERFORM: usize = 17;
-const INDEX_CURL_GETINFO: usize = 18;
-const INDEX_CURL_CLEANUP: usize = 19;
+const INDEX_DUP: usize = 3;
+const INDEX_DUP2: usize = 4;
+const INDEX_GETSOCKOPT: usize = 5;
+const INDEX_SETSOCKOPT: usize = 6;
+const INDEX_GETPEERNAME: usize = 7;
+const INDEX_GETADDRINFO: usize = 8;
+const INDEX_FREEADDRINFO: usize = 9;
+const INDEX_GETHOSTBYNAME: usize = 10;
+pub(super) const INDEX_SSL_SET_SNI: usize = 11;
+pub(super) const INDEX_SSL_CTRL: usize = 12;
+pub(super) const INDEX_SSL_CONNECT: usize = 13;
+pub(super) const INDEX_SSL_READ: usize = 14;
+pub(super) const INDEX_SSL_WRITE: usize = 15;
+pub(super) const INDEX_SSL_FREE: usize = 16;
+pub(super) const INDEX_CURL_INIT: usize = 17;
+pub(super) const INDEX_CURL_SETOPT: usize = 18;
+pub(super) const INDEX_CURL_PERFORM: usize = 19;
+pub(super) const INDEX_CURL_GETINFO: usize = 20;
+pub(super) const INDEX_CURL_CLEANUP: usize = 21;
 
-const SSL_CTRL_SET_TLSEXT_HOSTNAME: c_long = 55;
-const CURLOPT_URL: c_int = 10002;
-const CURLOPT_WRITEDATA: c_int = 10001;
-const CURLOPT_WRITEFUNCTION: c_int = 20011;
-const CURLOPT_HEADERDATA: c_int = 10029;
-const CURLOPT_HEADERFUNCTION: c_int = 20079;
-const CURLOPT_POSTFIELDS: c_int = 10015;
-const CURLOPT_POSTFIELDSIZE: c_int = 60;
-const CURLOPT_CUSTOMREQUEST: c_int = 10036;
-const CURLINFO_RESPONSE_CODE: c_int = 0x200002;
-
-static REAL: [AtomicUsize; 20] = [const { AtomicUsize::new(0) }; 20];
+static REAL: [AtomicUsize; 22] = [const { AtomicUsize::new(0) }; 22];
 
 fn synthetic_addrinfos() -> &'static Mutex<HashSet<usize>> {
     static SET: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
@@ -105,6 +103,8 @@ fn replacement_address(slot: usize) -> usize {
         INDEX_SOCKET => hook_socket as *const () as usize,
         INDEX_CONNECT => hook_connect as *const () as usize,
         INDEX_CLOSE => hook_close as *const () as usize,
+        INDEX_DUP => hook_dup as *const () as usize,
+        INDEX_DUP2 => hook_dup2 as *const () as usize,
         INDEX_GETSOCKOPT => hook_getsockopt as *const () as usize,
         INDEX_SETSOCKOPT => hook_setsockopt as *const () as usize,
         INDEX_GETPEERNAME => hook_getpeername as *const () as usize,
@@ -126,7 +126,11 @@ fn replacement_address(slot: usize) -> usize {
     }
 }
 
-fn real<T: Copy>(slot: usize) -> T {
+pub(super) fn has_real(slot: usize) -> bool {
+    REAL[slot].load(Ordering::SeqCst) != 0
+}
+
+pub(super) fn real<T: Copy>(slot: usize) -> T {
     let address = REAL[slot].load(Ordering::SeqCst);
     assert!(address != 0, "offline hook {} used before bound", SYMBOLS[slot]);
     unsafe { std::mem::transmute_copy(&address) }
@@ -176,6 +180,24 @@ extern "C" fn hook_close(descriptor: c_int) -> c_int {
     socket_http::close_offline_socket(descriptor);
     let call: extern "C" fn(c_int) -> c_int = real(INDEX_CLOSE);
     call(descriptor)
+}
+
+extern "C" fn hook_dup(old_descriptor: c_int) -> c_int {
+    let call: extern "C" fn(c_int) -> c_int = real(INDEX_DUP);
+    let duplicated = call(old_descriptor);
+    if duplicated >= 0 {
+        socket_http::duplicate_offline_socket(old_descriptor, duplicated);
+    }
+    duplicated
+}
+
+extern "C" fn hook_dup2(old_descriptor: c_int, new_descriptor: c_int) -> c_int {
+    let call: extern "C" fn(c_int, c_int) -> c_int = real(INDEX_DUP2);
+    let duplicated = call(old_descriptor, new_descriptor);
+    if duplicated >= 0 {
+        socket_http::duplicate_offline_socket(old_descriptor, duplicated);
+    }
+    duplicated
 }
 
 extern "C" fn hook_getsockopt(
@@ -311,274 +333,6 @@ extern "C" fn hook_gethostbyname(name: *const c_char) -> *mut libc::hostent {
     }
     let call: extern "C" fn(*const c_char) -> *mut libc::hostent = real(INDEX_GETHOSTBYNAME);
     call(name)
-}
-
-// ---- Dynamic libssl / BoringSSL Hooks ----
-
-extern "C" fn hook_ssl_set_sni(ssl: *mut c_void, hostname: *const c_char) -> c_long {
-    if !ssl.is_null() && !hostname.is_null() {
-        if let Ok(text) = unsafe { CStr::from_ptr(hostname) }.to_str() {
-            native_http::tls_note_hostname(ssl as usize, text.to_string());
-        }
-    }
-    if gamebridge_offline::global_mode() == OfflineMode::Offline {
-        return 1;
-    }
-    let call: extern "C" fn(*mut c_void, *const c_char) -> c_long = real(INDEX_SSL_SET_SNI);
-    call(ssl, hostname)
-}
-
-extern "C" fn hook_ssl_ctrl(
-    ssl: *mut c_void,
-    command: c_int,
-    long_argument: c_long,
-    pointer_argument: *mut c_void,
-) -> c_long {
-    if command as c_long == SSL_CTRL_SET_TLSEXT_HOSTNAME && !ssl.is_null() && !pointer_argument.is_null() {
-        if let Ok(text) = unsafe { CStr::from_ptr(pointer_argument as *const c_char) }.to_str() {
-            native_http::tls_note_hostname(ssl as usize, text.to_string());
-        }
-        if gamebridge_offline::global_mode() == OfflineMode::Offline {
-            return 1;
-        }
-    }
-    let call: extern "C" fn(*mut c_void, c_int, c_long, *mut c_void) -> c_long = real(INDEX_SSL_CTRL);
-    call(ssl, command, long_argument, pointer_argument)
-}
-
-extern "C" fn hook_ssl_connect(ssl: *mut c_void) -> c_int {
-    if gamebridge_offline::global_mode() == OfflineMode::Offline {
-        return 1;
-    }
-    let call: extern "C" fn(*mut c_void) -> c_int = real(INDEX_SSL_CONNECT);
-    call(ssl)
-}
-
-extern "C" fn hook_ssl_write(ssl: *mut c_void, buffer: *const c_void, length: c_int) -> c_int {
-    if !ssl.is_null() && !buffer.is_null() && length > 0 {
-        let slice = unsafe { std::slice::from_raw_parts(buffer as *const u8, length as usize) };
-        if let Some(handled) = native_http::tls_on_write(ssl as usize, slice) {
-            return handled as c_int;
-        }
-    }
-    let call: extern "C" fn(*mut c_void, *const c_void, c_int) -> c_int = real(INDEX_SSL_WRITE);
-    call(ssl, buffer, length)
-}
-
-extern "C" fn hook_ssl_read(ssl: *mut c_void, buffer: *mut c_void, length: c_int) -> c_int {
-    if !ssl.is_null() && !buffer.is_null() && length > 0 {
-        let slice = unsafe { std::slice::from_raw_parts_mut(buffer as *mut u8, length as usize) };
-        if let Some(read_count) = native_http::tls_offline_read(ssl as usize, slice) {
-            return read_count as c_int;
-        }
-    }
-    let call: extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int = real(INDEX_SSL_READ);
-    let result = call(ssl, buffer, length);
-    if result > 0 && !ssl.is_null() && !buffer.is_null() {
-        let slice = unsafe { std::slice::from_raw_parts(buffer as *const u8, result as usize) };
-        native_http::tls_record_read(ssl as usize, slice);
-    }
-    result
-}
-
-extern "C" fn hook_ssl_free(ssl: *mut c_void) {
-    native_http::tls_remove(ssl as usize);
-    let call: extern "C" fn(*mut c_void) = real(INDEX_SSL_FREE);
-    call(ssl)
-}
-
-// ---- Dynamic libcurl Hooks ----
-
-extern "C" fn hook_curl_easy_init() -> *mut c_void {
-    let call: extern "C" fn() -> *mut c_void = real(INDEX_CURL_INIT);
-    let handle = call();
-    if !handle.is_null() {
-        native_http::curl_update(handle as usize, |_| {});
-    }
-    handle
-}
-
-extern "C" fn hook_curl_easy_setopt(handle: *mut c_void, option: c_int, parameter: usize) -> c_int {
-    if !handle.is_null() && gamebridge_offline::is_global_active() {
-        match option {
-            CURLOPT_URL if parameter != 0 => {
-                if let Ok(url) = unsafe { CStr::from_ptr(parameter as *const c_char) }.to_str() {
-                    native_http::curl_update(handle as usize, |session| session.url = url.to_string());
-                }
-            }
-            CURLOPT_CUSTOMREQUEST if parameter != 0 => {
-                if let Ok(method) = unsafe { CStr::from_ptr(parameter as *const c_char) }.to_str() {
-                    native_http::curl_update(handle as usize, |session| session.method = method.to_string());
-                }
-            }
-            CURLOPT_WRITEFUNCTION => {
-                native_http::curl_update(handle as usize, |session| session.write_function = parameter);
-            }
-            CURLOPT_WRITEDATA => {
-                native_http::curl_update(handle as usize, |session| session.write_userdata = parameter);
-            }
-            CURLOPT_HEADERFUNCTION => {
-                native_http::curl_update(handle as usize, |session| session.header_function = parameter);
-            }
-            CURLOPT_HEADERDATA => {
-                native_http::curl_update(handle as usize, |session| session.header_userdata = parameter);
-            }
-            CURLOPT_POSTFIELDS if parameter != 0 => {
-                if let Ok(text) = unsafe { CStr::from_ptr(parameter as *const c_char) }.to_str() {
-                    native_http::curl_update(handle as usize, |session| {
-                        session.request_body = text.as_bytes().to_vec();
-                    });
-                }
-            }
-            CURLOPT_POSTFIELDSIZE => {
-                let _ = parameter;
-            }
-            _ => {}
-        }
-    }
-    let call: extern "C" fn(*mut c_void, c_int, usize) -> c_int = real(INDEX_CURL_SETOPT);
-    call(handle, option, parameter)
-}
-
-extern "C" fn hook_curl_easy_perform(handle: *mut c_void) -> c_int {
-    if !handle.is_null() && gamebridge_offline::global_mode() == OfflineMode::Offline {
-        if let Some((response, write_callback, write_data, header_callback, header_data)) =
-            native_http::curl_answer_offline(handle as usize)
-        {
-            if header_callback != 0 {
-                let callback: extern "C" fn(*const u8, usize, usize, *mut c_void) -> usize =
-                    unsafe { std::mem::transmute(header_callback) };
-                let status_line = format!("HTTP/1.1 {} {}\r\n", response.status, response.reason);
-                callback(status_line.as_ptr(), 1, status_line.len(), header_data as *mut c_void);
-                for (name, value) in &response.headers {
-                    let line = format!("{name}: {value}\r\n");
-                    callback(line.as_ptr(), 1, line.len(), header_data as *mut c_void);
-                }
-                callback(b"\r\n".as_ptr(), 1, 2, header_data as *mut c_void);
-            }
-            if write_callback != 0 {
-                let body = response.materialized_body();
-                let callback: extern "C" fn(*const u8, usize, usize, *mut c_void) -> usize =
-                    unsafe { std::mem::transmute(write_callback) };
-                if !body.is_empty() {
-                    callback(body.as_ptr(), 1, body.len(), write_data as *mut c_void);
-                }
-            }
-            return 0;
-        }
-        return 6; // CURLE_COULDNT_RESOLVE_HOST
-    }
-    let recording = !handle.is_null() && gamebridge_offline::global_mode() == OfflineMode::Record;
-    let saved_callbacks = if recording {
-        let (write_callback, write_userdata, header_callback, header_userdata) =
-            native_http::curl_update(handle as usize, |session| {
-                session.captured_headers.clear();
-                session.captured_body.clear();
-                (
-                    session.write_function,
-                    session.write_userdata,
-                    session.header_function,
-                    session.header_userdata,
-                )
-            });
-        let setopt: extern "C" fn(*mut c_void, c_int, usize) -> c_int = real(INDEX_CURL_SETOPT);
-        if write_callback != 0 {
-            let _ = setopt(handle, CURLOPT_WRITEFUNCTION, record_curl_write as *const () as usize);
-            let _ = setopt(handle, CURLOPT_WRITEDATA, handle as usize);
-        }
-        let _ = setopt(handle, CURLOPT_HEADERFUNCTION, record_curl_header as *const () as usize);
-        let _ = setopt(handle, CURLOPT_HEADERDATA, handle as usize);
-        Some((write_callback, write_userdata, header_callback, header_userdata))
-    } else {
-        None
-    };
-
-    let call: extern "C" fn(*mut c_void) -> c_int = real(INDEX_CURL_PERFORM);
-    let result = call(handle);
-
-    if let Some((write_callback, write_userdata, header_callback, header_userdata)) = saved_callbacks {
-        let setopt: extern "C" fn(*mut c_void, c_int, usize) -> c_int = real(INDEX_CURL_SETOPT);
-        if write_callback != 0 {
-            let _ = setopt(handle, CURLOPT_WRITEFUNCTION, write_callback);
-            let _ = setopt(handle, CURLOPT_WRITEDATA, write_userdata);
-        }
-        let _ = setopt(handle, CURLOPT_HEADERFUNCTION, header_callback);
-        let _ = setopt(handle, CURLOPT_HEADERDATA, header_userdata);
-        if result == 0 {
-            let mut code: c_long = 200;
-            if REAL[INDEX_CURL_GETINFO].load(Ordering::SeqCst) != 0 {
-                let getinfo: extern "C" fn(*mut c_void, c_int, *mut c_long) -> c_int = real(INDEX_CURL_GETINFO);
-                let _ = getinfo(handle, CURLINFO_RESPONSE_CODE, &mut code);
-            }
-            native_http::curl_finish_record(handle as usize, code);
-        }
-    }
-    result
-}
-
-extern "C" fn record_curl_write(data: *const u8, size: usize, count: usize, userdata: *mut c_void) -> usize {
-    let total = size.saturating_mul(count);
-    let (write_callback, write_data) = native_http::curl_update(userdata as usize, |session| {
-        if !data.is_null() && total > 0 && session.captured_body.len() + total <= 16 * 1024 * 1024 {
-            let slice = unsafe { std::slice::from_raw_parts(data, total) };
-            session.captured_body.extend_from_slice(slice);
-        }
-        (session.write_function, session.write_userdata)
-    });
-    if write_callback != 0 {
-        let callback: extern "C" fn(*const u8, usize, usize, *mut c_void) -> usize =
-            unsafe { std::mem::transmute(write_callback) };
-        callback(data, size, count, write_data as *mut c_void)
-    } else {
-        total
-    }
-}
-
-extern "C" fn record_curl_header(data: *const u8, size: usize, count: usize, userdata: *mut c_void) -> usize {
-    let total = size.saturating_mul(count);
-    let (header_callback, header_data) = native_http::curl_update(userdata as usize, |session| {
-        if !data.is_null() && total > 0 {
-            let slice = unsafe { std::slice::from_raw_parts(data, total) };
-            if let Ok(line) = std::str::from_utf8(slice) {
-                let trimmed = line.trim();
-                if let Some((name, value)) = trimmed.split_once(':') {
-                    session
-                        .captured_headers
-                        .push((name.trim().to_string(), value.trim().to_string()));
-                }
-            }
-        }
-        (session.header_function, session.header_userdata)
-    });
-    if header_callback != 0 {
-        let callback: extern "C" fn(*const u8, usize, usize, *mut c_void) -> usize =
-            unsafe { std::mem::transmute(header_callback) };
-        callback(data, size, count, header_data as *mut c_void)
-    } else {
-        total
-    }
-}
-
-extern "C" fn hook_curl_easy_getinfo(handle: *mut c_void, info: c_int, output: *mut c_void) -> c_int {
-    if info == CURLINFO_RESPONSE_CODE
-        && !handle.is_null()
-        && !output.is_null()
-        && gamebridge_offline::global_mode() == OfflineMode::Offline
-    {
-        let code = native_http::curl_update(handle as usize, |session| session.last_http_code);
-        if code > 0 {
-            unsafe { *(output as *mut c_long) = code as c_long };
-            return 0;
-        }
-    }
-    let call: extern "C" fn(*mut c_void, c_int, *mut c_void) -> c_int = real(INDEX_CURL_GETINFO);
-    call(handle, info, output)
-}
-
-extern "C" fn hook_curl_easy_cleanup(handle: *mut c_void) {
-    native_http::curl_remove(handle as usize);
-    let call: extern "C" fn(*mut c_void) = real(INDEX_CURL_CLEANUP);
-    call(handle)
 }
 
 fn extract_ipv4_port(address: *const libc::sockaddr, length: libc::socklen_t) -> Option<([u8; 4], u16)> {

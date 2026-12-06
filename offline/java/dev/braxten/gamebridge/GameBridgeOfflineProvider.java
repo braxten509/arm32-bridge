@@ -30,6 +30,7 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.security.MessageDigest;
 import java.util.HashSet;
@@ -113,10 +114,28 @@ public final class GameBridgeOfflineProvider extends ContentProvider {
         if ("commit_import".equals(method)) {
             synchronized (TRANSFER_LOCK) {
                 File staging = new File(context.getCacheDir(), IMPORT_FILE_NAME);
-                boolean imported = staging.isFile() && Offline.importVault(staging.getAbsolutePath());
-                staging.delete();
+                boolean imported = false;
+                try {
+                    String expectedHash = argument == null ? "" : argument.trim().toLowerCase(Locale.US);
+                    if (staging.isFile() && expectedHash.length() == 64) {
+                        String actualHash = sha256FileHex(staging);
+                        if (expectedHash.equals(actualHash)) {
+                            imported = Offline.importVault(staging.getAbsolutePath());
+                        }
+                    }
+                } finally {
+                    staging.delete();
+                }
                 reply.putBoolean("ok", imported);
                 reply.putString("json", Offline.statusJson());
+                return reply;
+            }
+        }
+        if ("cancel_import".equals(method)) {
+            synchronized (TRANSFER_LOCK) {
+                File staging = new File(context.getCacheDir(), IMPORT_FILE_NAME);
+                staging.delete();
+                reply.putBoolean("ok", true);
                 return reply;
             }
         }
@@ -158,6 +177,7 @@ public final class GameBridgeOfflineProvider extends ContentProvider {
                     throw new SecurityException("import descriptor must be opened write-only");
                 }
                 File staging = new File(context.getCacheDir(), IMPORT_FILE_NAME);
+                staging.delete();
                 return ParcelFileDescriptor.open(
                         staging,
                         ParcelFileDescriptor.MODE_CREATE
@@ -297,6 +317,27 @@ public final class GameBridgeOfflineProvider extends ContentProvider {
         } catch (Throwable ignored) {
         }
         return digests;
+    }
+
+    private static String sha256FileHex(File file) {
+        try (FileInputStream input = new FileInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] chunk = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(chunk)) >= 0) {
+                if (count > 0) {
+                    digest.update(chunk, 0, count);
+                }
+            }
+            byte[] hash = digest.digest();
+            StringBuilder builder = new StringBuilder(hash.length * 2);
+            for (byte value : hash) {
+                builder.append(String.format(Locale.US, "%02x", value & 0xFF));
+            }
+            return builder.toString();
+        } catch (Throwable failure) {
+            return "";
+        }
     }
 
     private static String sha256Hex(byte[] bytes) {

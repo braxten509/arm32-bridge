@@ -14,6 +14,7 @@ mod got;
 mod hooks;
 mod offline_hooks;
 mod offline_jni;
+mod offline_native_hooks;
 mod pacing;
 mod unity;
 

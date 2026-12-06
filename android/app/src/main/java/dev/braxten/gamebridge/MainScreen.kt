@@ -52,28 +52,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -246,6 +230,20 @@ internal fun MainActivity.Screen() {
     // The iPhone game whose Settings box is showing.
     var setting by remember { mutableStateOf<Game?>(null) }
     setting?.let { game -> SettingsDialog(game, onDismiss = { setting = null }) }
+
+    // The game whose Offline Play panel is showing.
+    var offlineGame by remember { mutableStateOf<Game?>(null) }
+    offlineGame?.let { game ->
+        OfflineSheet(game, onDismiss = { offlineGame = null }) {
+            offlineGame = null
+            if (game.action == Action.PlayIphone) {
+                IphoneGames.play(this@Screen, game)
+            } else {
+                packageManager.getLaunchIntentForPackage(game.packageName)?.let(::startActivity)
+            }
+        }
+    }
+    LaunchedEffect(games) { games?.let { OfflineBadges.refreshAll(this@Screen, it) } }
 
     // The game whose "Reset progress…" (or for an iPhone game, "Undo reset") box is showing.
     var resetting by remember { mutableStateOf<Pair<Game, Boolean>?>(null) }
@@ -482,7 +480,7 @@ internal fun MainActivity.Screen() {
                         }, onReplace = { replacing = game }, onRemove = { removing = game }, onRename = {
                             renaming =
                                 game
-                        }, onSettings = { setting = game }, onReset = { undo ->
+                        }, onSettings = { setting = game }, onOffline = { offlineGame = game }, onReset = { undo ->
                             resetting = game to undo
                         }, onMove = {
                             move(

@@ -54,7 +54,7 @@ object OfflineIosHttp {
                 } else {
                     connection.inputStream
                 }
-            val responseBody = if (method == "HEAD") ByteArray(0) else readBounded(stream)
+            val responseBody = if (method == "HEAD") ByteArray(0) else readBounded(stream) ?: return null
             val responseHeaders = collectResponseHeaders(connection)
             encodeResponse(status, responseHeaders, responseBody)
         } catch (_: Throwable) {
@@ -94,7 +94,7 @@ object OfflineIosHttp {
         return result
     }
 
-    private fun readBounded(input: InputStream?): ByteArray {
+    private fun readBounded(input: InputStream?): ByteArray? {
         if (input == null) return ByteArray(0)
         return input.use { stream ->
             val output = ByteArrayOutputStream()
@@ -104,7 +104,7 @@ object OfflineIosHttp {
                 val count = stream.read(chunk)
                 if (count < 0) break
                 total += count
-                if (total > MAX_BODY_BYTES) break
+                if (total > MAX_BODY_BYTES) return null
                 output.write(chunk, 0, count)
             }
             output.toByteArray()

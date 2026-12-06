@@ -216,7 +216,7 @@ impl OfflineEngine {
         if skip_capture_reason(request).is_some() {
             return Ok(false);
         }
-        if response.status >= 500 {
+        if response.status >= 500 || response.status == 206 || response.status == 304 {
             return Ok(false);
         }
         let body = response.materialized_body();
@@ -357,9 +357,16 @@ impl OfflineEngine {
         vault.export_bundle(output_path)
     }
 
-    /// Imports a vault archive atomically into this engine's vault folder.
+    /// Imports a vault archive atomically into this engine's vault folder while locking out writes.
     pub fn import_vault(&self, bundle_path: &Path) -> Result<u64, String> {
-        Vault::import_bundle(bundle_path, &self.vault_folder)
+        let mut vault = self.vault.write().unwrap_or_else(|poison| poison.into_inner());
+        let imported = Vault::import_bundle(bundle_path, &self.vault_folder)?;
+        *vault = Vault::open(self.vault_folder.clone())?;
+        drop(vault);
+        if let Ok(reloaded_config) = VaultConfig::load(&self.vault_folder) {
+            *self.config.write().unwrap_or_else(|poison| poison.into_inner()) = reloaded_config;
+        }
+        Ok(imported)
     }
 
     /// Builds a JSON snapshot of mode, readiness, crawl progress, vault size, and diagnostics.
