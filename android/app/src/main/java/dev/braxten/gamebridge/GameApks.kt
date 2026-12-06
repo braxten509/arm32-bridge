@@ -76,7 +76,17 @@ internal fun Games.needingData(
     val data =
         runCatching { dataFile(context, apk, game.packageName, game.versionCode, startsDownload) }
             .getOrElse { throw Unsure(game) } ?: return game
-    return Game(game.file, game.place, game.label, game.packageName, game.versionCode, game.icon, game.action, data)
+    return Game(
+        game.file,
+        game.place,
+        game.label,
+        game.packageName,
+        game.versionCode,
+        game.icon,
+        game.action,
+        data,
+        issue = game.issue,
+    )
 }
 
 /** `game` with a copy of its data file found on the phone, if any: a loose .obb file first, else one inside a .zip. */
@@ -109,6 +119,7 @@ internal fun Games.withLooseData(
         data,
         best,
         otherData = others,
+        issue = game.issue,
     )
 }
 
@@ -202,6 +213,7 @@ internal fun Games.installed(
                             application.packageName,
                             info.longVersionCode,
                             iconBitmap(runCatching { application.loadIcon(packages) }.getOrNull()),
+                            issue = AppCompatibility.issueForInstalled(context, application.packageName),
                         )
                     needingData(context, game, apk)
                 } ?: return@mapNotNull null
@@ -222,7 +234,8 @@ internal fun Games.read(
     // Plenty of ordinary apps are 64-bit too; only games are listed.
     if (bits == 64 && !isGame(context, file) && !builtWithEngine(context, file)) return null
     val game = fromApk(context, file, file, place, Action.Convert) ?: return null
-    return needingData(context, game, file)
+    val withIssue = game.copy(issue = AppCompatibility.issueForApk(game.packageName, file))
+    return needingData(context, withIssue, file)
 }
 
 /**
@@ -247,6 +260,7 @@ internal fun Games.named(
         game.action,
         game.dataFile,
         game.looseData,
+        issue = game.issue,
     )
 }
 
@@ -277,8 +291,14 @@ internal fun Games.readBundle(
                 else -> return null
             }
         val game = fromApk(context, base, file, place, action) ?: return null
+        val issue = AppCompatibility.knownIssue(game.packageName) ?: AppCompatibility.parseBlocker(facts["blocker"])
+        val withIssue = game.copy(issue = issue)
         // A bundle usually carries its data file; one that doesn't needs it like a lone APK.
-        return if (facts["data"] == "yes") game else needingData(context, game, base, facts["download"] == "yes")
+        return if (facts["data"] == "yes") {
+            withIssue
+        } else {
+            needingData(context, withIssue, base, facts["download"] == "yes")
+        }
     } finally {
         work.deleteRecursively()
     }

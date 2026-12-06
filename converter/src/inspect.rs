@@ -91,9 +91,9 @@ fn is_engine_library(path: &str) -> bool {
     ) || stem.starts_with("cocos2d")
 }
 
-/// Prints `bits` and `engine` for an APK's or a bundle's file names. `own_engine`
-/// says whether the libraries of one ABI folder hold an engine of the app's own; it only runs
-/// when no known engine is there.
+/// Prints `bits`, `engine`, and any detected anti-tamper `blocker` for an APK's or a bundle's file
+/// names. `own_engine` says whether the libraries of one ABI folder hold an engine of the app's own;
+/// it only runs when no known engine is there.
 fn report_code(names: &[String], own_engine: impl FnOnce(&str) -> bool) {
     let (bits, abi) = match bits(names.iter()) {
         Bits::SixtyFour => ("64", Some("arm64-v8a")),
@@ -103,6 +103,46 @@ fn report_code(names: &[String], own_engine: impl FnOnce(&str) -> bool) {
     println!("bits {bits}");
     let engine = names.iter().any(|name| is_engine_library(name)) || abi.is_some_and(own_engine);
     println!("engine {}", yes_no(engine));
+    if let Some((summary, detail)) = detect_blocker(names.iter().map(String::as_str)) {
+        println!("blocker {summary}|{detail}");
+    }
+}
+
+/// Detects anti-cheat or APK-packer libraries under `lib/<abi>/` that reject re-signed or bridged apps.
+pub fn detect_blocker<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<(&'static str, &'static str)> {
+    let stems: Vec<&str> = names
+        .into_iter()
+        .filter_map(|path| path.strip_prefix("lib/")?.split_once('/').map(|(_, file)| file))
+        .filter_map(|file| file.strip_suffix("-arm32.so").or_else(|| file.strip_suffix(".so")))
+        .collect();
+    if stems.contains(&"libxigncode") {
+        return Some((
+            "Blocked by XIGNCODE anti-cheat",
+            "This game uses Wellbia XIGNCODE anti-cheat, which detects re-signed or bridged APKs and shuts the game down on startup.",
+        ));
+    }
+    if stems.contains(&"libngsm") {
+        return Some((
+            "Blocked by Nexon anti-cheat (NGSM)",
+            "This game uses Nexon Game Security (NGSM) anti-tamper protection, which rejects re-signed or bridged APKs and crashes on startup.",
+        ));
+    }
+    if stems.contains(&"libAppGuard") || stems.contains(&"libappguard") {
+        return Some((
+            "Blocked by AppGuard anti-tamper",
+            "This game uses AppGuard anti-tamper protection, which blocks re-signed or bridged APKs from starting.",
+        ));
+    }
+    if stems
+        .iter()
+        .any(|stem| matches!(*stem, "libjiagu" | "libDexHelper" | "libSecShell" | "libtup"))
+    {
+        return Some((
+            "Blocked by APK tamper protection",
+            "This app uses a hardened APK packer that verifies the original signature and prevents Game Bridge from running it.",
+        ));
+    }
+    None
 }
 
 /// Libraries a game's own engine draws with and plays sound through.
@@ -299,5 +339,25 @@ mod tests {
             &["libOpenSLES.so", "libEGL.so"],
             100
         )));
+    }
+
+    #[test]
+    fn blocker_libraries() {
+        assert_eq!(
+            detect_blocker(["lib/armeabi-v7a/libUE4.so", "lib/armeabi-v7a/libxigncode.so"]).map(|(summary, _)| summary),
+            Some("Blocked by XIGNCODE anti-cheat")
+        );
+        assert_eq!(
+            detect_blocker(["lib/arm64-v8a/libngsm-arm32.so"]).map(|(summary, _)| summary),
+            Some("Blocked by Nexon anti-cheat (NGSM)")
+        );
+        assert_eq!(
+            detect_blocker(["lib/armeabi-v7a/libjiagu.so"]).map(|(summary, _)| summary),
+            Some("Blocked by APK tamper protection")
+        );
+        assert_eq!(
+            detect_blocker(["lib/armeabi-v7a/libunity.so", "lib/arm64-v8a/libarm32_bridge.so"]),
+            None
+        );
     }
 }

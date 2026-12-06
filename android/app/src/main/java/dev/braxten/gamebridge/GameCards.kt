@@ -127,35 +127,30 @@ internal fun MainActivity.GameCard(
     onToOriginals: () -> Unit,
     onHide: () -> Unit,
     onOpen: () -> Unit,
+    onProblem: (AppProblem) -> Unit,
 ) {
     // Outside the Game Bridge folder: Move comes before anything else (an installed game keeps Open).
     val outside = remember(game, Conversions.moved) { Games.needsMove(game) }
+    val issue = remember(game) { AppCompatibility.issueForGame(this@GameCard, game) }
     // Press and hold a card for its menu; a running conversion can't be removed under itself.
     var menu by remember { mutableStateOf(false) }
-    // A failed card shows a short line; tapping the card shows the whole reason.
-    var why by remember { mutableStateOf(false) }
-    // Likewise for a game whose data file isn't in place.
+    // For a game whose data file isn't in place.
     var dataWhy by remember { mutableStateOf(false) }
     if (dataWhy) DataDialog(game, onDismiss = { dataWhy = false })
-    if (why && state is CardState.Failed) {
-        AlertDialog(
-            onDismissRequest = { why = false },
-            containerColor = CardColor,
-            title = {
-                Text(
-                    if (game.action ==
-                        Action.UnpackIphone
-                    ) {
-                        "${game.label} didn't unpack"
-                    } else {
-                        "${game.label} didn't install"
-                    },
-                    color = Color(0xFFE8E8EE),
-                )
-            },
-            text = { Text(state.reason, color = Muted, fontSize = 14.sp) },
-            confirmButton = { TextButton(onClick = { why = false }) { Text("OK", color = AccentText) } },
-        )
+    val guardedOpen: () -> Unit = {
+        if (issue != null) {
+            onProblem(AppCompatibility.problemForKnownIssue(game, issue, "Open anyway", onOpen))
+        } else {
+            onOpen()
+        }
+    }
+    val guardedConvert: () -> Unit = {
+        if (issue != null && game.action != Action.PlayIphone) {
+            val label = if (game.action == Action.Install) "Install anyway" else "Convert anyway"
+            onProblem(AppCompatibility.problemForKnownIssue(game, issue, label, onConvert))
+        } else {
+            onConvert()
+        }
     }
     Box {
         Column(
@@ -170,7 +165,27 @@ internal fun MainActivity.GameCard(
                             outside && state != CardState.Done -> {}
 
                             state is CardState.Failed -> {
-                                why = true
+                                onProblem(
+                                    AppCompatibility.problemForFailure(game, state.reason)
+                                        ?: AppProblem("${game.label} didn't install", null, state.reason),
+                                )
+                            }
+
+                            issue != null -> {
+                                val (continueLabel, continueAction) =
+                                    when {
+                                        state == CardState.Done -> "Open anyway" to onOpen
+                                        state == CardState.Ready && !outside -> "Convert anyway" to onConvert
+                                        else -> null to null
+                                    }
+                                onProblem(
+                                    AppCompatibility.problemForKnownIssue(
+                                        game,
+                                        issue,
+                                        continueLabel,
+                                        continueAction,
+                                    ),
+                                )
                             }
 
                             state == CardState.OtherCopy && !busy -> {
@@ -186,13 +201,13 @@ internal fun MainActivity.GameCard(
                 ).padding(14.dp)
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-        ) { CardContent(game, state, busy, outside, onConvert, onReplace, onMove, onOpen) }
+        ) { CardContent(game, state, busy, outside, issue, guardedConvert, onReplace, onMove, guardedOpen) }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Track) {
             val close = { menu = false }
             if (state == CardState.Done) {
                 MenuItem("Open") {
                     close()
-                    onOpen()
+                    guardedOpen()
                 }
             }
             if (outside) {
@@ -247,7 +262,7 @@ internal fun MainActivity.GameCard(
                                 },
                             ) {
                                 close()
-                                onConvert()
+                                guardedConvert()
                             }
                         }
                     }
@@ -258,7 +273,7 @@ internal fun MainActivity.GameCard(
                         ) {
                             MenuItem("Convert again") {
                                 close()
-                                onConvert()
+                                guardedConvert()
                             }
                         }
                     }
@@ -409,6 +424,7 @@ internal fun MainActivity.CardContent(
     state: CardState,
     busy: Boolean,
     outside: Boolean,
+    issue: AppIssue?,
     onConvert: () -> Unit,
     onReplace: () -> Unit,
     onMove: () -> Unit,
@@ -435,6 +451,15 @@ internal fun MainActivity.CardContent(
                 } else {
                     "Didn't install · tap for why"
                 },
+                color = ErrorText,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        } else if (issue != null && state !is CardState.Working) {
+            Text(
+                "Won't work · tap for why",
                 color = ErrorText,
                 fontSize = 11.sp,
                 maxLines = 1,

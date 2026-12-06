@@ -213,16 +213,24 @@ internal fun MainActivity.Screen() {
     var setting by remember { mutableStateOf<Game?>(null) }
     setting?.let { game -> SettingsDialog(game, onDismiss = { setting = null }) }
 
+    // Explicit pop-up when an app won't work, fails to convert/install, or cannot launch.
+    var problem by remember { mutableStateOf<AppProblem?>(null) }
+    problem?.let { activeProblem -> AppProblemDialog(activeProblem) { problem = null } }
+    LaunchedEffect(Conversions.latestProblem) {
+        Conversions.consumeProblem()?.let { problem = it }
+    }
+
     // The game whose Offline Play panel is showing.
     var offlineGame by remember { mutableStateOf<Game?>(null) }
     offlineGame?.let { game ->
         OfflineSheet(game, onDismiss = { offlineGame = null }) {
             offlineGame = null
-            if (game.action == Action.PlayIphone) {
-                IphoneGames.play(this@Screen, game)
-            } else {
-                packageManager.getLaunchIntentForPackage(game.packageName)?.let(::startActivity)
-            }
+            problem =
+                if (game.action == Action.PlayIphone) {
+                    launchIphoneGame(game)
+                } else {
+                    launchInstalledGame(game)
+                }
         }
     }
     ObserveOfflineAutoSwitch(visibleGames)
@@ -469,7 +477,7 @@ internal fun MainActivity.Screen() {
                     items(visibleGames, key = { it.file?.path ?: it.packageName }) { game ->
                         GameCard(game, states[game.stateKey] ?: CardState.Ready, busy, onConvert = {
                             when (game.action) {
-                                Action.PlayIphone -> IphoneGames.play(this@Screen, game)
+                                Action.PlayIphone -> launchIphoneGame(game)?.let { problem = it }
                                 Action.UnpackIphone -> unpack(game)
                                 else -> convert(game)
                             }
@@ -491,8 +499,8 @@ internal fun MainActivity.Screen() {
                                     Toast.LENGTH_SHORT,
                                 ).show()
                         }, onOpen = {
-                            packageManager.getLaunchIntentForPackage(game.packageName)?.let(::startActivity)
-                        })
+                            launchInstalledGame(game)?.let { problem = it }
+                        }, onProblem = { problem = it })
                     }
                 }
             }

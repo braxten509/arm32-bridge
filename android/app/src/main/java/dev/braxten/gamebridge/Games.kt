@@ -92,13 +92,16 @@ class Game(
     val copies: List<File> = emptyList(),
     /** Other data files on the phone that fit it (older versions, a second copy): they move to Game Bridge/Originals. */
     val otherData: List<File> = emptyList(),
+    /** Known or detected reason this app will not work in Game Bridge, or null when no blocker was found. */
+    val issue: AppIssue? = null,
 ) {
     fun copy(
         file: File? = this.file,
         place: String = this.place,
         looseData: DataSource? = this.looseData,
         copies: List<File> = this.copies,
-    ) = Game(file, place, label, packageName, versionCode, icon, action, dataFile, looseData, copies, otherData)
+        issue: AppIssue? = this.issue,
+    ) = Game(file, place, label, packageName, versionCode, icon, action, dataFile, looseData, copies, otherData, issue)
 
     /** One game split over several APKs in one file (.xapk, .apkm, .apks). */
     val isBundle get() = file != null && Games.isBundle(file)
@@ -369,6 +372,8 @@ object Games {
                     } ?: JSONObject.NULL,
                 ).put("copies", JSONArray(game.copies.map { it.path }))
                 .put("otherData", JSONArray(game.otherData.map { it.path }))
+                .put("issueSummary", game.issue?.summary ?: JSONObject.NULL)
+                .put("issueDetail", game.issue?.detail ?: JSONObject.NULL)
         return json to icon
     }
 
@@ -392,6 +397,14 @@ object Games {
                     it.getLong("size"),
                 )
             }
+        val issueSummary = text("issueSummary")
+        val issueDetail = text("issueDetail")
+        val issue =
+            if (issueSummary != null && issueDetail != null) {
+                AppIssue(issueSummary, issueDetail)
+            } else {
+                null
+            }
         return Game(
             text("file")?.let(::File),
             json.getString("place"),
@@ -406,6 +419,7 @@ object Games {
             loose,
             files(json.optJSONArray("copies")),
             files(json.optJSONArray("otherData")),
+            issue,
         )
     }
 

@@ -50,6 +50,12 @@ object Conversions {
 
     fun consumeUnpackWarning(): String? = unpackWarning.also { unpackWarning = null }
 
+    /** The latest conversion, install, or unpack failure to show in an explicit pop-up; consumed by MainScreen. */
+    var latestProblem by mutableStateOf<AppProblem?>(null)
+        private set
+
+    fun consumeProblem(): AppProblem? = latestProblem.also { latestProblem = null }
+
     /** While games move: how many are done of how many. */
     var moved by mutableStateOf<Pair<Int, Int>?>(null)
         private set
@@ -79,6 +85,9 @@ object Conversions {
                     is Outcome.Failed -> CardState.Failed(outcome.reason, replace)
                     is Outcome.OtherCopy -> CardState.OtherCopy
                 }
+            if (outcome is Outcome.Failed) {
+                AppCompatibility.problemForFailure(game, outcome.reason)?.let { latestProblem = it }
+            }
             busy = false
         }
     }
@@ -118,6 +127,7 @@ object Conversions {
 
                     is UnpackOutcome.Failed -> {
                         states[key] = CardState.Failed(outcome.reason)
+                        AppCompatibility.problemForFailure(game, outcome.reason)?.let { latestProblem = it }
                     }
                 }
             } finally {
