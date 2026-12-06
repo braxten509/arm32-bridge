@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::{four_cc, start, unit_controls};
+use super::{four_cc, graph_extras, start, unit_controls};
 use crate::loader::symbols::{leak, Registry};
 
 /// iOS's default maximum frames per render call.
@@ -114,6 +114,14 @@ impl Input {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct NodeConnection {
+    pub(super) source_node: i32,
+    pub(super) source_output: u32,
+    pub(super) dest_node: i32,
+    pub(super) dest_input: u32,
+}
+
 pub(super) struct Unit {
     pub(super) kind: Kind,
     pub(super) graph: usize,
@@ -122,12 +130,20 @@ pub(super) struct Unit {
     pub(super) master: f32,
     /// Maximum frames requested in one render call (`kAudioUnitProperty_MaximumFramesPerSlice`).
     pub(super) max_frames: u32,
+    pub(super) component_handle: usize,
+    pub(super) property_listeners: Vec<(u32, usize, usize)>,
+    pub(super) render_notifies: Vec<(usize, usize)>,
 }
 
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) units: HashMap<usize, Unit>,
     pub(super) nodes: HashMap<i32, usize>,
+    pub(super) graph_nodes: HashMap<usize, Vec<i32>>,
+    pub(super) connections: HashMap<usize, Vec<NodeConnection>>,
+    pub(super) graph_notifies: HashMap<usize, Vec<(usize, usize)>>,
+    pub(super) open: HashMap<usize, bool>,
+    pub(super) initialized: HashMap<usize, bool>,
     /// Graphs keyed by handle and whether each is currently running.
     pub(super) running: HashMap<usize, bool>,
 }
@@ -137,14 +153,14 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("NewAUGraph", new_graph as usize);
     registry.function("AUGraphAddNode", graph_add_node as usize);
     registry.function("AUGraphNodeInfo", graph_node_info as usize);
-    registry.function("AUGraphOpen", return_ok as usize);
-    registry.function("AUGraphInitialize", return_ok as usize);
+    registry.function("AUGraphOpen", graph_open as usize);
+    registry.function("AUGraphInitialize", graph_initialize as usize);
     registry.function("AUGraphUpdate", return_ok as usize);
     registry.function("AUGraphStart", graph_start as usize);
     registry.function("AUGraphStop", graph_stop as usize);
     registry.function("AUGraphIsRunning", graph_is_running as usize);
-    registry.function("AUGraphUninitialize", return_ok as usize);
-    registry.function("AUGraphClose", return_ok as usize);
+    registry.function("AUGraphUninitialize", graph_uninitialize as usize);
+    registry.function("AUGraphClose", graph_close as usize);
     registry.function("DisposeAUGraph", graph_dispose as usize);
     registry.function("AUGraphConnectNodeInput", graph_connect as usize);
     registry.function("AUGraphSetNodeInputCallback", graph_set_node_input_callback as usize);
@@ -162,6 +178,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("AudioOutputUnitStart", unit_start as usize);
     registry.function("AudioOutputUnitStop", unit_stop as usize);
     registry.function("CAShow", return_ok as usize);
+    graph_extras::register(registry);
 }
 
 pub(super) fn with_graph<Output>(work: impl FnOnce(&mut Graph) -> Output) -> Output {
@@ -187,7 +204,12 @@ pub(super) extern "C" fn new_graph(graph: *mut usize) -> i32 {
         return PARAMETER_ERROR;
     }
     let handle = leak([0usize; 8]);
-    with_graph(|state| state.running.insert(handle, false));
+    with_graph(|state| {
+        state.running.insert(handle, false);
+        state.open.insert(handle, false);
+        state.initialized.insert(handle, false);
+        state.graph_nodes.insert(handle, Vec::new());
+    });
     unsafe { *graph = handle };
     0
 }
@@ -198,7 +220,7 @@ pub(super) extern "C" fn graph_add_node(graph: usize, description: *const u32, n
     }
     let mut words = [0u32; 5];
     words.copy_from_slice(unsafe { std::slice::from_raw_parts(description, 5) });
-    let (_, id) = add_unit(Some(graph), words);
+    let (_, id) = add_unit(Some(graph), words, 0);
     unsafe { *node = id };
     0
 }
@@ -254,6 +276,11 @@ pub(super) extern "C" fn graph_start(graph: usize) -> i32 {
 pub(super) extern "C" fn graph_dispose(graph: usize) -> i32 {
     with_graph(|state| {
         state.running.remove(&graph);
+        state.open.remove(&graph);
+        state.initialized.remove(&graph);
+        state.graph_nodes.remove(&graph);
+        state.connections.remove(&graph);
+        state.graph_notifies.remove(&graph);
         let gone: Vec<usize> = state
             .units
             .iter()
@@ -288,26 +315,31 @@ fn kind_of(description: &[u32; 5]) -> Kind {
 }
 
 /// Creates a unit in `graph` (`None` creates a standalone unit) and returns `(unit, node_id)`.
-fn add_unit(graph: Option<usize>, description: [u32; 5]) -> (usize, i32) {
+fn add_unit(graph: Option<usize>, description: [u32; 5], component_handle: usize) -> (usize, i32) {
     static NEXT: AtomicI32 = AtomicI32::new(1);
     let kind = kind_of(&description);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let unit = leak([0usize; 4]);
-    let graph = graph.unwrap_or(unit);
+    let owner_graph = graph.unwrap_or(unit);
     with_graph(|state| {
         state.units.insert(
             unit,
             Unit {
                 kind,
-                graph,
+                graph: owner_graph,
                 description,
                 inputs: BTreeMap::new(),
                 master: 1.0,
                 max_frames: DEFAULT_MAX_FRAMES,
+                component_handle,
+                property_listeners: Vec::new(),
+                render_notifies: Vec::new(),
             },
         );
         state.nodes.insert(id, unit);
-        if graph == unit {
+        if let Some(graph_handle) = graph {
+            state.graph_nodes.entry(graph_handle).or_default().push(id);
+        } else {
             state.running.insert(unit, false);
         }
     });
@@ -322,7 +354,7 @@ fn add_unit(graph: Option<usize>, description: [u32; 5]) -> (usize, i32) {
 }
 
 /// Returns the supported AudioComponent descriptors (RemoteIO, VoiceProcessingIO, 3D/Multi mixers).
-fn components() -> &'static [usize] {
+pub(super) fn components() -> &'static [usize] {
     static MADE: OnceLock<Vec<usize>> = OnceLock::new();
     MADE.get_or_init(|| {
         let appl = u32::from_be_bytes(*b"appl");
@@ -344,7 +376,8 @@ extern "C" fn component_find_next(after: usize, description: *const u32) -> usiz
         return 0;
     }
     let want = unsafe { std::slice::from_raw_parts(description, 3) };
-    let list = components();
+    let mut list = components().to_vec();
+    list.extend(graph_extras::custom_component_handles());
     let from = if after == 0 {
         0
     } else {
@@ -367,7 +400,14 @@ extern "C" fn component_find_next(after: usize, description: *const u32) -> usiz
 }
 
 extern "C" fn component_get_description(component: usize, description: *mut u32) -> i32 {
-    if component == 0 || description.is_null() || !components().contains(&component) {
+    if component == 0 || description.is_null() {
+        return PARAMETER_ERROR;
+    }
+    if let Some(words) = graph_extras::custom_component_description(component) {
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), description, 5) };
+        return 0;
+    }
+    if !components().contains(&component) {
         return PARAMETER_ERROR;
     }
     unsafe { std::ptr::copy_nonoverlapping(component as *const u32, description, 5) };
@@ -376,11 +416,17 @@ extern "C" fn component_get_description(component: usize, description: *mut u32)
 
 /// `AudioComponentInstanceNew(component, *unit)`.
 extern "C" fn component_instance_new(component: usize, unit: *mut usize) -> i32 {
-    if unit.is_null() || !components().contains(&component) {
+    if unit.is_null() {
         return PARAMETER_ERROR;
     }
-    let words = unsafe { *(component as *const [u32; 5]) };
-    unsafe { *unit = add_unit(None, words).0 };
+    let words = if let Some(custom) = graph_extras::custom_component_description(component) {
+        custom
+    } else if components().contains(&component) {
+        unsafe { *(component as *const [u32; 5]) }
+    } else {
+        return PARAMETER_ERROR;
+    };
+    unsafe { *unit = add_unit(None, words, component).0 };
     0
 }
 
@@ -419,10 +465,59 @@ extern "C" fn unit_stop(unit: usize) -> i32 {
     graph_stop(graph)
 }
 
+extern "C" fn graph_open(graph: usize) -> i32 {
+    with_graph(|state| state.open.insert(graph, true));
+    0
+}
+
+extern "C" fn graph_close(graph: usize) -> i32 {
+    with_graph(|state| {
+        state.open.insert(graph, false);
+        state.initialized.insert(graph, false);
+        state.running.insert(graph, false);
+    });
+    0
+}
+
+extern "C" fn graph_initialize(graph: usize) -> i32 {
+    with_graph(|state| {
+        state.open.insert(graph, true);
+        state.initialized.insert(graph, true);
+    });
+    0
+}
+
+extern "C" fn graph_uninitialize(graph: usize) -> i32 {
+    with_graph(|state| {
+        state.initialized.insert(graph, false);
+        state.running.insert(graph, false);
+    });
+    0
+}
+
 extern "C" fn return_ok(_handle: usize) -> i32 {
     0
 }
 
-extern "C" fn graph_connect(_graph: usize, _from: i32, _from_output: u32, _to: i32, _to_input: u32) -> i32 {
-    0
+extern "C" fn graph_connect(
+    graph: usize,
+    source_node: i32,
+    source_output: u32,
+    dest_node: i32,
+    dest_input: u32,
+) -> i32 {
+    with_graph(|state| {
+        if !state.nodes.contains_key(&source_node) || !state.nodes.contains_key(&dest_node) {
+            return NODE_NOT_FOUND;
+        }
+        let connections = state.connections.entry(graph).or_default();
+        connections.retain(|item| !(item.dest_node == dest_node && item.dest_input == dest_input));
+        connections.push(NodeConnection {
+            source_node,
+            source_output,
+            dest_node,
+            dest_input,
+        });
+        0
+    })
 }

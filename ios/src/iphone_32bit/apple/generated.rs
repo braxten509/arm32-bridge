@@ -114,6 +114,11 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "AudioFileRemoveUserData" => fn(p0: Handle, p1: U32, p2: U32) -> I32;
         "AudioFileSetProperty" => fn(p0: Handle, p1: U32, p2: U32, p3: Ptr) -> I32;
         "AudioFileSetUserData" => fn(p0: Handle, p1: U32, p2: U32, p3: U32, p4: Ptr) -> I32;
+        "AudioFileStreamGetProperty" => fn(p0: Handle, p1: U32, p2: WordOut, p3: Ptr) -> I32;
+        "AudioFileStreamGetPropertyInfo" => fn(p0: Handle, p1: U32, p2: WordOut, p3: Ptr) -> I32;
+        "AudioFileStreamParseBytes" => fn(p0: Handle, p1: U32, p2: Ptr, p3: U32) -> I32;
+        "AudioFileStreamSeek" => fn(p0: Handle, p1: I64, p2: Ptr, p3: WordOut) -> I32;
+        "AudioFileStreamSetProperty" => fn(p0: Handle, p1: U32, p2: U32, p3: Ptr) -> I32;
         "AudioFileWriteBytes" => fn(p0: Handle, p1: Bool, p2: I64, p3: WordOut, p4: Ptr) -> I32;
         "AudioFileWritePackets" => fn(p0: Handle, p1: Bool, p2: U32, p3: Ptr, p4: I64, p5: WordOut, p6: Ptr) -> I32;
         "AudioFormatGetProperty" => fn(p0: U32, p1: U32, p2: Ptr, p3: WordOut, p4: Ptr) -> I32;
@@ -123,15 +128,17 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "AudioQueueDeviceGetNearestStartTime" => fn(p0: Handle, p1: Ptr, p2: U32) -> I32;
         "AudioQueueDeviceTranslateTime" => fn(p0: Handle, p1: Ptr, p2: Ptr) -> I32;
         "AudioQueueDisposeTimeline" => fn(p0: Handle, p1: Handle) -> I32;
+        "AudioQueueProcessingTapDispose" => fn(p0: Handle) -> I32;
+        "AudioQueueProcessingTapGetQueueTime" => fn(p0: Handle, p1: Ptr, p2: WordOut) -> I32;
         "AudioServicesGetProperty" => fn(p0: U32, p1: U32, p2: Ptr, p3: WordOut, p4: Ptr) -> I32;
         "AudioServicesGetPropertyInfo" => fn(p0: U32, p1: U32, p2: Ptr, p3: WordOut, p4: Ptr) -> I32;
         "AudioServicesRemoveSystemSoundCompletion" => fn(p0: U32);
         "AudioServicesSetProperty" => fn(p0: U32, p1: U32, p2: Ptr, p3: U32, p4: Ptr) -> I32;
-        "AudioSessionGetPropertySize" => fn(p0: U32, p1: WordOut) -> I32;
         "AudioSessionRemovePropertyListener" => fn(p0: U32) -> I32;
         "AudioSessionSetActiveWithFlags" => fn(p0: Bool, p1: U32) -> I32;
         "AudioUnitGetPropertyInfo" => fn(p0: Handle, p1: U32, p2: U32, p3: U32, p4: WordOut, p5: Ptr) -> I32;
         "AudioUnitReset" => fn(p0: Handle, p1: U32, p2: U32) -> I32;
+        "AudioUnitScheduleParameters" => fn(p0: Handle, p1: Ptr, p2: U32) -> I32;
         "CATransform3DEqualToTransform" => fn(p0: Transform3D, p1: Transform3D) -> Bool;
         "CATransform3DGetAffineTransform" => fn(p0: Transform3D) -> Transform;
         "CATransform3DInvert" => fn(p0: Transform3D) -> Transform3D;
@@ -1586,6 +1593,21 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "MPVolumeSettingsAlertIsVisible" => fn() -> Bool;
         "MPVolumeSettingsAlertShow" => fn();
         "MTAudioProcessingTapGetTypeID" => fn() -> Word;
+        "MusicDeviceMIDIEvent" => fn(p0: Handle, p1: U32, p2: U32, p3: U32, p4: U32) -> I32;
+        "MusicDevicePrepareInstrument" => fn(p0: Handle, p1: U32) -> I32;
+        "MusicDeviceReleaseInstrument" => fn(p0: Handle, p1: U32) -> I32;
+        "MusicDeviceStartNote" => fn(p0: Handle, p1: U32, p2: U32, p3: WordOut, p4: U32, p5: Ptr) -> I32;
+        "MusicDeviceStopNote" => fn(p0: Handle, p1: U32, p2: U32, p3: U32) -> I32;
+        "MusicDeviceSysEx" => fn(p0: Handle, p1: Ptr, p2: U32) -> I32;
+        "MusicEventIteratorDeleteEvent" => fn(p0: Handle) -> I32;
+        "MusicEventIteratorHasCurrentEvent" => fn(p0: Handle, p1: Ptr) -> I32;
+        "MusicEventIteratorHasNextEvent" => fn(p0: Handle, p1: Ptr) -> I32;
+        "MusicEventIteratorHasPreviousEvent" => fn(p0: Handle, p1: Ptr) -> I32;
+        "MusicEventIteratorNextEvent" => fn(p0: Handle) -> I32;
+        "MusicEventIteratorPreviousEvent" => fn(p0: Handle) -> I32;
+        "MusicEventIteratorSeek" => fn(p0: Handle, p1: F64) -> I32;
+        "MusicEventIteratorSetEventInfo" => fn(p0: Handle, p1: U32, p2: Ptr) -> I32;
+        "MusicEventIteratorSetEventTime" => fn(p0: Handle, p1: F64) -> I32;
         "MusicPlayerGetBeatsForHostTime" => fn(p0: Handle, p1: U64, p2: Ptr) -> I32;
         "MusicPlayerGetHostTimeForBeats" => fn(p0: Handle, p1: F64, p2: Ptr) -> I32;
         "MusicPlayerGetPlayRateScalar" => fn(p0: Handle, p1: Ptr) -> I32;
@@ -1598,6 +1620,8 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "MusicPlayerSetTime" => fn(p0: Handle, p1: F64) -> I32;
         "MusicPlayerStart" => fn(p0: Handle) -> I32;
         "MusicPlayerStop" => fn(p0: Handle) -> I32;
+        "MusicSequenceBarBeatTimeToBeats" => fn(p0: Handle, p1: Ptr, p2: Ptr) -> I32;
+        "MusicSequenceBeatsToBarBeatTime" => fn(p0: Handle, p1: F64, p2: U32, p3: Ptr) -> I32;
         "MusicSequenceDisposeTrack" => fn(p0: Handle, p1: Handle) -> I32;
         "MusicSequenceFileCreate" => fn(p0: Handle, p1: Obj, p2: U32, p3: U32, p4: I16) -> I32;
         "MusicSequenceFileCreateData" => fn(p0: Handle, p1: U32, p2: U32, p3: I16, p4: ObjOut) -> I32;
@@ -1627,7 +1651,14 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "MusicTrackGetSequence" => fn(p0: Handle, p1: HandleOut) -> I32;
         "MusicTrackMerge" => fn(p0: Handle, p1: F64, p2: F64, p3: Handle, p4: F64) -> I32;
         "MusicTrackMoveEvents" => fn(p0: Handle, p1: F64, p2: F64, p3: F64) -> I32;
+        "MusicTrackNewExtendedNoteEvent" => fn(p0: Handle, p1: F64, p2: Ptr) -> I32;
         "MusicTrackNewExtendedTempoEvent" => fn(p0: Handle, p1: F64, p2: F64) -> I32;
+        "MusicTrackNewMIDIChannelEvent" => fn(p0: Handle, p1: F64, p2: Ptr) -> I32;
+        "MusicTrackNewMIDINoteEvent" => fn(p0: Handle, p1: F64, p2: Ptr) -> I32;
+        "MusicTrackNewMIDIRawDataEvent" => fn(p0: Handle, p1: F64, p2: Ptr) -> I32;
+        "MusicTrackNewMetaEvent" => fn(p0: Handle, p1: F64, p2: Ptr) -> I32;
+        "MusicTrackNewParameterEvent" => fn(p0: Handle, p1: F64, p2: Ptr) -> I32;
+        "MusicTrackNewUserEvent" => fn(p0: Handle, p1: F64, p2: Ptr) -> I32;
         "MusicTrackSetDestNode" => fn(p0: Handle, p1: I32) -> I32;
         "MusicTrackSetProperty" => fn(p0: Handle, p1: U32, p2: Ptr, p3: U32) -> I32;
         "NSAllocateMemoryPages" => fn(p0: Word) -> Ptr;
@@ -1653,6 +1684,7 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "NSTextAlignmentFromCTTextAlignment" => fn(p0: I32) -> Long;
         "NSTextAlignmentToCTTextAlignment" => fn(p0: Long) -> I32;
         "NSUserName" => fn() -> Obj;
+        "NewMusicEventIterator" => fn(p0: Handle, p1: HandleOut) -> I32;
         "NewMusicPlayer" => fn(p0: HandleOut) -> I32;
         "NewMusicSequence" => fn(p0: HandleOut) -> I32;
         "NewMusicTrackFrom" => fn(p0: Handle, p1: F64, p2: F64, p3: HandleOut) -> I32;
@@ -3039,14 +3071,30 @@ fn register_constants() {
         "kAudioSessionOutputRoute_USBAudio",
         "kAudioSession_AudioRouteChangeKey_CurrentRouteDescription",
         "kAudioSession_AudioRouteChangeKey_PreviousRouteDescription",
+        "kAudioSession_AudioRouteKey_ChannelDescriptions",
         "kAudioSession_AudioRouteKey_Inputs",
+        "kAudioSession_AudioRouteKey_Name",
         "kAudioSession_AudioRouteKey_Outputs",
         "kAudioSession_AudioRouteKey_Type",
+        "kAudioSession_AudioRouteKey_UID",
+        "kAudioSession_ChannelDescriptionKey_ID",
+        "kAudioSession_ChannelDescriptionKey_Name",
+        "kAudioSession_DataSourceDescriptionKey_AvailableMicrophonePolarPatterns",
+        "kAudioSession_DataSourceDescriptionKey_ID",
+        "kAudioSession_DataSourceDescriptionKey_MicrophoneOrientation",
+        "kAudioSession_DataSourceDescriptionKey_MicrophoneRegion",
+        "kAudioSession_DataSourceDescriptionKey_Name",
+        "kAudioSession_DataSourceDescriptionKey_SelectedMicrophonePolarPattern",
         "kAudioSession_InputSourceKey_Description",
         "kAudioSession_InputSourceKey_ID",
         "kAudioSession_OutputDestinationKey_Description",
         "kAudioSession_OutputDestinationKey_ID",
+        "kAudioSession_RouteAttributesKey_ID",
+        "kAudioSession_RouteAttributesKey_Sources",
+        "kAudioSession_RouteAttributesKey_Type",
         "kAudioSession_RouteChangeKey_Reason",
+        "kAudioSession_RouteGroupDescriptionKey_ID",
+        "kAudioSession_RouteGroupDescriptionKey_Routes",
         "kCAAlignmentCenter",
         "kCAAlignmentJustified",
         "kCAAlignmentLeft",

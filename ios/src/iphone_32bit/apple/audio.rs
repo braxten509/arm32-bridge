@@ -40,6 +40,10 @@ const AUDIO_PARAM_ERROR: i32 = -50;
 const AUDIO_MEM_FULL_ERROR: i32 = -108;
 /// `kAudioSessionProperty_AudioRoute` (`'rout'`).
 const AUDIO_SESSION_ROUTE: u32 = u32::from_be_bytes(*b"rout");
+/// `kAudioSessionProperty_AudioRouteDescription` (`'rdes'`).
+const AUDIO_SESSION_ROUTE_DESCRIPTION: u32 = u32::from_be_bytes(*b"rdes");
+/// `kAudioSessionBadPropertySizeError` (`'!siz'`).
+const AUDIO_SESSION_BAD_SIZE: i32 = u32::from_be_bytes(*b"!siz") as i32;
 const GUEST_BUFFER_STRIDE: u32 = 12;
 
 static AUDIO_FILE_CALLBACKS: Mutex<Option<HashMap<usize, (u32, u32, u32)>>> = Mutex::new(None);
@@ -193,6 +197,53 @@ pub fn register() {
             Ret::U32(dispose.map_or(AUDIO_PARAM_ERROR, |dispose| unsafe { dispose(id) }) as u32)
         }),
     );
+    function(
+        "ExtAudioFileWrite",
+        handler!(|uc, args| {
+            let (id, frames, list) = (handle_to_host(args.u32()), args.u32(), args.u32());
+            let Some(write) = host_fn!("ExtAudioFileWrite": unsafe extern "C" fn(usize, u32, usize) -> i32) else {
+                return super::no_host_function(uc, "ExtAudioFileWrite");
+            };
+            let status = with_host_buffer_list(list, |host_list| unsafe { write(id, frames, host_list) })
+                .unwrap_or(AUDIO_PARAM_ERROR);
+            Ret::U32(status as u32)
+        }),
+    );
+    function(
+        "ExtAudioFileWriteAsync",
+        handler!(|uc, args| {
+            let (id, frames, list) = (handle_to_host(args.u32()), args.u32(), args.u32());
+            let Some(write) = host_fn!("ExtAudioFileWriteAsync": unsafe extern "C" fn(usize, u32, usize) -> i32) else {
+                return super::no_host_function(uc, "ExtAudioFileWriteAsync");
+            };
+            if frames == 0 && list == 0 {
+                return Ret::U32(unsafe { write(id, 0, 0) } as u32);
+            }
+            let status = with_host_buffer_list(list, |host_list| unsafe { write(id, frames, host_list) })
+                .unwrap_or(AUDIO_PARAM_ERROR);
+            Ret::U32(status as u32)
+        }),
+    );
+    function(
+        "AudioConverterConvertComplexBuffer",
+        handler!(|uc, args| {
+            let (converter, frames, input_list, output_list) =
+                (handle_to_host(args.u32()), args.u32(), args.u32(), args.u32());
+            let Some(convert) =
+                host_fn!("AudioConverterConvertComplexBuffer": unsafe extern "C" fn(usize, u32, usize, usize) -> i32)
+            else {
+                return super::no_host_function(uc, "AudioConverterConvertComplexBuffer");
+            };
+            let status = with_host_buffer_list(input_list, |host_in| {
+                with_host_buffer_list(output_list, |host_out| unsafe {
+                    convert(converter, frames, host_in, host_out)
+                })
+                .unwrap_or(AUDIO_PARAM_ERROR)
+            })
+            .unwrap_or(AUDIO_PARAM_ERROR);
+            Ret::U32(status as u32)
+        }),
+    );
     // ExtAudioFileRead(file, *frames, AudioBufferList*).
     function(
         "ExtAudioFileRead",
@@ -233,7 +284,7 @@ pub fn register() {
     ] {
         function(name, handler!(|_uc, _args| Ret::U32(0)));
     }
-    // AudioSessionGetProperty(id, *size, data): the route is a CFString.
+    // AudioSessionGetProperty(id, *size, data): route and route-description values are CF objects.
     function(
         "AudioSessionGetProperty",
         handler!(|uc, args| {
@@ -242,14 +293,20 @@ pub fn register() {
             else {
                 return super::no_host_function(uc, "AudioSessionGetProperty");
             };
-            if property != AUDIO_SESSION_ROUTE {
+            if property != AUDIO_SESSION_ROUTE && property != AUDIO_SESSION_ROUTE_DESCRIPTION {
                 return Ret::U32(
                     unsafe { get(property, mem().host_or_null(size) as *mut u32, mem().host_or_null(data)) } as u32,
                 );
             }
-            let (mut object, mut length) = (0usize, 8u32);
+            if size == 0 || data == 0 {
+                return Ret::U32(AUDIO_PARAM_ERROR as u32);
+            }
+            if mem().read_u32(size) < 4 {
+                return Ret::U32(AUDIO_SESSION_BAD_SIZE as u32);
+            }
+            let (mut object, mut length) = (0usize, std::mem::size_of::<usize>() as u32);
             let status = unsafe { get(property, &mut length, &mut object as *mut usize as *mut u8) };
-            if status == 0 && data != 0 && size != 0 && mem().read_u32(size) >= 4 {
+            if status == 0 {
                 mem().write_u32(data, object_to_guest(object));
                 mem().write_u32(size, 4);
             }

@@ -8,6 +8,7 @@
 //! callback-turn locking, `register()`, and shared internal decoding/flushing helpers.
 
 mod decode;
+mod extras;
 mod offline;
 mod playback;
 mod properties;
@@ -56,6 +57,7 @@ pub(super) const CALLBACK_WAIT: Duration = Duration::from_millis(300);
 pub(super) static QUEUES: Mutex<Option<HashMap<usize, Arc<Queue>>>> = Mutex::new(None);
 
 pub(super) type OutputCallback = extern "C" fn(usize, usize, usize);
+pub(super) type InputCallback = extern "C" fn(usize, usize, usize, *const u8, u32, *const u8);
 pub(super) type PropertyListener = extern "C" fn(usize, usize, u32);
 
 /// A buffer the game enqueued, copied out of guest memory.
@@ -75,6 +77,8 @@ pub(super) struct State {
     pub(super) layout: Vec<u8>,
     pub(super) callback: usize,
     pub(super) user: usize,
+    pub(super) is_input: bool,
+    pub(super) copied_block: usize,
     pub(super) run_loop: Id,
     pub(super) pending: VecDeque<Pending>,
     pub(super) decoder: Option<Decoder>,
@@ -221,6 +225,7 @@ pub fn register(registry: &mut Registry) {
         offline::set_offline_render_format as usize,
     );
     registry.function("AudioQueueOfflineRender", offline::offline_render as usize);
+    extras::register(registry);
 }
 
 pub(super) fn queue(handle: usize) -> Option<Arc<Queue>> {

@@ -91,8 +91,11 @@ pub fn register(registry: &mut Registry) {
     services::small_classes::register(registry);
     core_data::exception::register(registry);
     audio::audio_file::register(registry);
+    audio::audio_file_stream::register(registry);
+    audio::audio_converter::register(registry);
     audio::extended_audio_file::register(registry);
     audio::audio_queue::register(registry);
+    audio::music_sequence::register(registry);
     media::core_video::register(registry);
     media::video_assets::register(registry);
     media::photos::register(registry);

@@ -304,3 +304,97 @@ fn generated_image_io_wrappers_round_trip_on_32_bit() {
     call("CFRelease", [out_data, 0, 0, 0], &[]);
     call("CFRelease", [guest_data, 0, 0, 0], &[]);
 }
+
+#[test]
+fn generated_audio_toolbox_wrappers_round_trip_on_32_bit() {
+    setup();
+    let _ = super::super::objects::wire::test_bridge();
+    assert!(iphone_32bit::data_address("kAudioSessionOutputRoute_BuiltInSpeaker").is_some());
+    assert!(iphone_32bit::data_address("kAudioSession_AudioRouteKey_Name").is_some());
+
+    // AudioConverterNew + AudioConverterConvertBuffer + AudioConverterDispose on ARM32.
+    let source = alloc(40);
+    let destination = alloc(40);
+    let converter_out = alloc(4);
+    for (address, channels, bytes_per_frame) in [(source, 1u32, 2u32), (destination, 2u32, 4u32)] {
+        mem().write_u64(address, 22_050.0_f64.to_bits());
+        mem().write_u32(address + 8, u32::from_be_bytes(*b"lpcm"));
+        mem().write_u32(address + 12, 0x0c);
+        mem().write_u32(address + 16, bytes_per_frame);
+        mem().write_u32(address + 20, 1);
+        mem().write_u32(address + 24, bytes_per_frame);
+        mem().write_u32(address + 28, channels);
+        mem().write_u32(address + 32, 16);
+    }
+    assert_eq!(
+        call("AudioConverterNew", [source, destination, converter_out, 0], &[]).0,
+        0
+    );
+    let converter = mem().read_u32(converter_out);
+    assert_ne!(converter, 0);
+    let input_buffer = alloc(4);
+    let output_buffer = alloc(8);
+    let out_size = alloc(4);
+    mem().write_u32(input_buffer, 0x4000_2000);
+    mem().write_u32(out_size, 8);
+    assert_eq!(
+        call(
+            "AudioConverterConvertBuffer",
+            [converter, 4, input_buffer, out_size],
+            &[output_buffer]
+        )
+        .0,
+        0
+    );
+    assert_eq!(mem().read_u32(out_size), 8);
+    assert_eq!(call("AudioConverterDispose", [converter, 0, 0, 0], &[]).0, 0);
+
+    // MusicSequence + MusicTrackNewMIDINoteEvent + MusicSequenceGetSecondsForBeats on ARM32.
+    let sequence_out = alloc(4);
+    let track_out = alloc(4);
+    let seconds_out = alloc(8);
+    assert_eq!(call("NewMusicSequence", [sequence_out, 0, 0, 0], &[]).0, 0);
+    let sequence = mem().read_u32(sequence_out);
+    assert_ne!(sequence, 0);
+    assert_eq!(call("MusicSequenceNewTrack", [sequence, track_out, 0, 0], &[]).0, 0);
+    let beats_bits = 4.0_f64.to_bits();
+    assert_eq!(
+        call(
+            "MusicSequenceGetSecondsForBeats",
+            [sequence, beats_bits as u32, (beats_bits >> 32) as u32, seconds_out],
+            &[]
+        )
+        .0,
+        0
+    );
+    let seconds = f64::from_bits(mem().read_u64(seconds_out));
+    assert!((seconds - 2.0).abs() < 1e-6, "got {seconds}");
+    assert_eq!(call("DisposeMusicSequence", [sequence, 0, 0, 0], &[]).0, 0);
+
+    // 32-bit route description returns a guest object pointer and size 4.
+    let route_size_out = alloc(4);
+    let route_description_out = alloc(4);
+    assert_eq!(
+        call(
+            "AudioSessionGetPropertySize",
+            [u32::from_be_bytes(*b"rdes"), route_size_out, 0, 0],
+            &[]
+        )
+        .0,
+        0
+    );
+    assert_eq!(mem().read_u32(route_size_out), 4);
+    assert_eq!(
+        call(
+            "AudioSessionGetProperty",
+            [u32::from_be_bytes(*b"rdes"), route_size_out, route_description_out, 0],
+            &[]
+        )
+        .0,
+        0
+    );
+    assert_ne!(mem().read_u32(route_description_out), 0);
+    assert!(iphone_32bit::provides_function("AudioFileStreamOpen"));
+    assert!(iphone_32bit::provides_function("AudioConverterFillComplexBuffer"));
+    assert!(iphone_32bit::provides_function("MusicEventIteratorGetEventInfo"));
+}

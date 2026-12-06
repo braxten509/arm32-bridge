@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::super::sound;
+use super::writer::{self, OpenFile};
 use super::{
     four, parse, Asbd, Parsed, ASBD_SIZE, BAD_PROPERTY_SIZE, END_OF_FILE, FILE_NOT_FOUND, INVALID_PACKET_OFFSET,
     NOT_OPEN, PARAMETER, UNSUPPORTED_PROPERTY,
@@ -24,7 +25,7 @@ const CALLBACK_CHUNK_BYTES: usize = 1 << 20;
 const PACKET_DESCRIPTION_SIZE: usize = 16;
 const FRAME_PACKET_TRANSLATION_SIZE: u32 = 20;
 
-static FILES: Mutex<Option<HashMap<usize, Arc<Parsed>>>> = Mutex::new(None);
+static FILES: Mutex<Option<HashMap<usize, Arc<Mutex<OpenFile>>>>> = Mutex::new(None);
 
 type ReadProc = extern "C" fn(usize, i64, u32, *mut u8, *mut u32) -> i32;
 type SizeProc = extern "C" fn(usize) -> i64;
@@ -86,6 +87,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("AudioFileReadPacketData", read_packet_data as usize);
     registry.function("AudioFileReadPackets", read_packets_old as usize);
     registry.function("AudioFileReadBytes", read_bytes as usize);
+    writer::register(registry);
 }
 
 /// Returns the raw byte value of an `AudioFile` property by its four-character ID.
@@ -116,13 +118,43 @@ pub(crate) fn property(parsed_file: &Parsed, id: u32) -> Option<Vec<u8>> {
     })
 }
 
-fn file(id: usize) -> Option<Arc<Parsed>> {
+pub(super) fn find_file(id: usize) -> Option<Arc<Mutex<OpenFile>>> {
     FILES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()?
         .get(&id)
         .cloned()
+}
+
+pub(super) fn insert_file(open_file: Arc<Mutex<OpenFile>>) -> usize {
+    let id = leak([0usize; 2]);
+    FILES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(id, open_file);
+    id
+}
+
+/// Clones the current format and audio payload of an open `AudioFileID` for `ExtAudioFileWrapAudioFileID`.
+pub(crate) fn snapshot_file(id: usize) -> Option<(u32, Asbd, Vec<u8>)> {
+    let file = find_file(id)?;
+    let open = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Some((open.parsed.file_type, open.parsed.format, open.parsed.data.clone()))
+}
+
+/// Appends raw encoded audio bytes into a wrapped writable `AudioFileID` and flushes it.
+pub(crate) fn append_bytes_to_file(id: usize, bytes: &[u8]) -> i32 {
+    let Some(file) = find_file(id) else {
+        return NOT_OPEN;
+    };
+    {
+        let mut open = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        open.parsed.data.extend_from_slice(bytes);
+        open.mark_dirty();
+    }
+    writer::flush_file(&file)
 }
 
 fn add(parsed: Parsed, out: *mut usize) -> i32 {
@@ -135,12 +167,7 @@ fn add(parsed: Parsed, out: *mut usize) -> i32 {
         format.channels,
         parsed.packet_count()
     );
-    let id = leak([0usize; 2]);
-    FILES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(id, Arc::new(parsed));
+    let id = insert_file(Arc::new(Mutex::new(OpenFile::read_only(parsed))));
     unsafe { *out = id };
     0
 }
@@ -212,35 +239,43 @@ extern "C" fn open_url(url: Id, _permissions: i8, _hint: u32, out: *mut usize) -
 }
 
 extern "C" fn close(id: usize) -> i32 {
-    match FILES
+    let removed = FILES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
-        .and_then(|files| files.remove(&id))
-    {
-        Some(_) => 0,
+        .and_then(|files| files.remove(&id));
+    match removed {
+        Some(open_file) => writer::flush_file(&open_file),
         None => NOT_OPEN,
     }
 }
 
 /// `AudioFileGetPropertyInfo(file, id, *size, *writable)`.
 extern "C" fn get_property_info(id: usize, property_id: u32, size: *mut u32, writable: *mut u32) -> i32 {
-    let Some(parsed_file) = file(id) else { return NOT_OPEN };
-    let Some(value) = property(&parsed_file, property_id) else {
+    let Some(open_file) = find_file(id) else {
+        return NOT_OPEN;
+    };
+    let guard = open_file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(value) = property(&guard.parsed, property_id) else {
         return UNSUPPORTED_PROPERTY;
     };
     if !size.is_null() {
         unsafe { *size = value.len() as u32 };
     }
     if !writable.is_null() {
-        unsafe { *writable = 0 };
+        let can_write = matches!(&property_id.to_be_bytes(), b"mgic" | b"cmap" | b"dfmt" | b"pnfo");
+        unsafe { *writable = u32::from(can_write) };
     }
     0
 }
 
 /// `AudioFileGetProperty(file, id, *size, data)`.
 extern "C" fn get_property(id: usize, property_id: u32, size: *mut u32, data: *mut u8) -> i32 {
-    let Some(parsed_file) = file(id) else { return NOT_OPEN };
+    let Some(open_file) = find_file(id) else {
+        return NOT_OPEN;
+    };
+    let guard = open_file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let parsed_file = &guard.parsed;
     if size.is_null() || data.is_null() {
         return PARAMETER;
     }
@@ -283,7 +318,7 @@ extern "C" fn get_property(id: usize, property_id: u32, size: *mut u32, data: *m
         }
         _ => {}
     }
-    let Some(value) = property(&parsed_file, property_id) else {
+    let Some(value) = property(parsed_file, property_id) else {
         return UNSUPPORTED_PROPERTY;
     };
     let room = unsafe { *size } as usize;
@@ -308,12 +343,15 @@ extern "C" fn read_packet_data(
     packets: *mut u32,
     out: *mut u8,
 ) -> i32 {
-    let Some(parsed_file) = file(id) else { return NOT_OPEN };
+    let Some(open_file) = find_file(id) else {
+        return NOT_OPEN;
+    };
     if bytes.is_null() || packets.is_null() || out.is_null() {
         return PARAMETER;
     }
+    let guard = open_file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     match read_packets(
-        &parsed_file,
+        &guard.parsed,
         start,
         unsafe { *bytes },
         unsafe { *packets },
@@ -343,12 +381,15 @@ extern "C" fn read_packets_old(
     packets: *mut u32,
     out: *mut u8,
 ) -> i32 {
-    let Some(parsed_file) = file(id) else { return NOT_OPEN };
+    let Some(open_file) = find_file(id) else {
+        return NOT_OPEN;
+    };
     if packets.is_null() || out.is_null() {
         return PARAMETER;
     }
-    let room = unsafe { *packets }.saturating_mul(parsed_file.max_packet_size());
-    match read_packets(&parsed_file, start, room, unsafe { *packets }, descriptions, out) {
+    let guard = open_file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let room = unsafe { *packets }.saturating_mul(guard.parsed.max_packet_size());
+    match read_packets(&guard.parsed, start, room, unsafe { *packets }, descriptions, out) {
         Ok((used, count)) => {
             unsafe {
                 if !bytes.is_null() {
@@ -364,10 +405,14 @@ extern "C" fn read_packets_old(
 
 /// `AudioFileReadBytes(file, useCache, start, *ioBytes, buffer)`: raw audio data.
 extern "C" fn read_bytes(id: usize, _cache: u8, start: i64, bytes: *mut u32, out: *mut u8) -> i32 {
-    let Some(parsed_file) = file(id) else { return NOT_OPEN };
+    let Some(open_file) = find_file(id) else {
+        return NOT_OPEN;
+    };
     if bytes.is_null() || out.is_null() || start < 0 {
         return PARAMETER;
     }
+    let guard = open_file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let parsed_file = &guard.parsed;
     let from = (start as usize).min(parsed_file.data.len());
     let count = (unsafe { *bytes } as usize).min(parsed_file.data.len() - from);
     unsafe {

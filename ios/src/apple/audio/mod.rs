@@ -3,12 +3,22 @@
 //! Used by `fw::register`, `loader::android`, and 32-bit iOS audio bridges. Uses `apple::shared`,
 //! `apple_objects`, `apple_system`, and `loader::symbols`.
 //!
-//! Main parts, in order: audio file readers (`audio_file`, `extended_audio_file`), streaming
-//! queues (`audio_queue`), OpenAL (`openal`), PCM resampling (`resample`), and sound mixer (`sound`).
+//! Main parts, in order: audio converters and stream parsers (`audio_converter`,
+//! `audio_file_stream`), audio file readers/writers (`audio_file`, `extended_audio_file`,
+//! `extended_audio_file_write`), streaming queues (`audio_queue`), MIDI sequences
+//! (`music_sequence`), OpenAL (`openal`), PCM resampling (`resample`), and sound mixer (`sound`).
 
+pub mod audio_converter;
 pub mod audio_file;
+pub mod audio_file_stream;
+pub mod audio_format;
 pub mod audio_queue;
 pub mod extended_audio_file;
+pub mod extended_audio_file_write;
+pub mod music_sequence;
 pub mod openal;
 pub mod resample;
 pub mod sound;
+
+#[cfg(test)]
+mod audio_toolbox_tests;

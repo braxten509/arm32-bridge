@@ -280,7 +280,7 @@ fn new_system_sound_stops_playing_sound() {
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|player| Arc::ptr_eq(player, &second)),
+            .is_some_and(|(_, player)| Arc::ptr_eq(player, &second)),
         "only the new one is playing"
     );
     // The worker holds its own reference until it ends.

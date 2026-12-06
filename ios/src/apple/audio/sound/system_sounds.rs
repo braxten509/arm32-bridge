@@ -8,13 +8,13 @@
 //! and private `AudioServices*` C ABI entry points.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::music_decode::{open, Source};
 use super::music_player::Player;
 use super::start;
-use crate::apple::core_data::string;
+use crate::apple::core_data::{run_loop, string};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -22,11 +22,31 @@ use crate::loader::symbols::Registry;
 const FIRST_SYSTEM_SOUND: u32 = 4097;
 /// `kAudioServicesSystemSoundUnspecifiedError`.
 const SYSTEM_SOUND_UNSPECIFIED_ERROR: i32 = -1500;
+const UNSUPPORTED_PROPERTY: i32 = u32::from_be_bytes(*b"pty?") as i32;
+const BAD_PROPERTY_SIZE: i32 = u32::from_be_bytes(*b"!siz") as i32;
+const IS_UI_SOUND_PROPERTY: u32 = u32::from_be_bytes(*b"isui");
+const COMPLETE_PLAYBACK_PROPERTY: u32 = u32::from_be_bytes(*b"ifdi");
+
+type CompletionCallback = extern "C" fn(u32, usize);
+
+#[derive(Clone, Copy)]
+struct CompletionEntry {
+    run_loop: Id,
+    callback: usize,
+    client_data: usize,
+    generation: u64,
+}
+
+static NEXT_COMPLETION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Sounds created from files, keyed by `SystemSoundID`.
 static SYSTEM_SOUNDS: Mutex<Option<HashMap<u32, Source>>> = Mutex::new(None);
-/// The system sound currently playing, if any.
-pub(super) static SOUNDING: Mutex<Option<Arc<Player>>> = Mutex::new(None);
+/// Completion callbacks registered per `SystemSoundID`.
+static COMPLETIONS: Mutex<Option<HashMap<u32, CompletionEntry>>> = Mutex::new(None);
+/// Per-sound boolean properties (`isui`, `ifdi`).
+static SOUND_PROPERTIES: Mutex<Option<HashMap<(u32, u32), u32>>> = Mutex::new(None);
+/// The system sound currently playing, if any: `(sound_id, player)`.
+pub(super) static SOUNDING: Mutex<Option<(u32, Arc<Player>)>> = Mutex::new(None);
 
 /// Registers the `AudioServices*` C functions in the symbol table.
 pub(super) fn register(registry: &mut Registry) {
@@ -35,10 +55,26 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("AudioServicesPlaySystemSound", play_system_sound as usize);
     // An alert sound also vibrates on iPhone; here it only plays.
     registry.function("AudioServicesPlayAlertSound", play_system_sound as usize);
+    registry.function(
+        "AudioServicesAddSystemSoundCompletion",
+        add_system_sound_completion as usize,
+    );
+    registry.function(
+        "AudioServicesRemoveSystemSoundCompletion",
+        remove_system_sound_completion as usize,
+    );
+    registry.function("AudioServicesGetPropertyInfo", get_property_info as usize);
+    registry.function("AudioServicesGetProperty", get_property as usize);
+    registry.function("AudioServicesSetProperty", set_property as usize);
 }
 
 /// Starts playing `source` as the single active system sound, retiring any previous one.
+#[cfg(test)]
 pub(super) fn play_system_source(source: Source) -> Option<Arc<Player>> {
+    play_system_source_with_id(0, source)
+}
+
+fn play_system_source_with_id(sound_id: u32, source: Source) -> Option<Arc<Player>> {
     let rate = match open(&source) {
         Ok((_, rate)) => rate,
         Err(error) => {
@@ -52,9 +88,9 @@ pub(super) fn play_system_source(source: Source) -> Option<Arc<Player>> {
     let old = SOUNDING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .replace(player.clone());
-    if let Some(old) = old {
-        retire(&old);
+        .replace((sound_id, player.clone()));
+    if let Some((_, old_player)) = old {
+        retire(&old_player);
     }
     Some(player)
 }
@@ -68,14 +104,57 @@ pub(super) fn retire(player: &Player) {
 
 /// Mixes the currently active system sound into `out`, retiring it once it finishes.
 pub(super) fn mix_system_sounds(out: &mut [f32], frames: usize, out_rate: f64) {
-    let Ok(mut sounding) = SOUNDING.try_lock() else {
-        return;
+    let finished_id = {
+        let Ok(mut sounding) = SOUNDING.try_lock() else {
+            return;
+        };
+        let Some((sound_id, player)) = sounding.as_ref() else {
+            return;
+        };
+        if player.mix_into(out, frames, out_rate) {
+            let done_id = *sound_id;
+            retire(player);
+            *sounding = None;
+            Some(done_id)
+        } else {
+            None
+        }
     };
-    let Some(player) = sounding.as_ref() else { return };
-    if player.mix_into(out, frames, out_rate) {
-        // Played to its end.
-        retire(player);
-        *sounding = None;
+    if let Some(sound_id) = finished_id {
+        notify_completion(sound_id);
+    }
+}
+
+fn notify_completion(sound_id: u32) {
+    if sound_id == 0 {
+        return;
+    }
+    let entry = COMPLETIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&sound_id).copied());
+    let Some(entry) = entry else { return };
+    if entry.callback == 0 {
+        return;
+    }
+    let expected_generation = entry.generation;
+    let work = run_loop::Work::Native(Box::new(move || {
+        let current = COMPLETIONS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|table| table.get(&sound_id).copied())
+            .filter(|live| live.generation == expected_generation && live.callback != 0);
+        if let Some(live) = current {
+            let call: CompletionCallback = unsafe { std::mem::transmute(live.callback) };
+            call(sound_id, live.client_data);
+        }
+    }));
+    if entry.run_loop != 0 {
+        run_loop::post_to_object(entry.run_loop, work);
+    } else {
+        run_loop::post(work);
     }
 }
 
@@ -99,6 +178,20 @@ extern "C" fn create_system_sound(url: Id, out: *mut u32) -> i32 {
 }
 
 extern "C" fn dispose_system_sound(id: u32) -> i32 {
+    if let Some(table) = COMPLETIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        table.remove(&id);
+    }
+    if let Some(table) = SOUND_PROPERTIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        table.retain(|&(sound_id, _), _| sound_id != id);
+    }
     let removed = SYSTEM_SOUNDS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -117,7 +210,128 @@ extern "C" fn play_system_sound(id: u32) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .and_then(|sounds| sounds.get(&id).cloned());
-    let Some(source) = source else { return };
+    let Some(source) = source else {
+        notify_completion(id);
+        return;
+    };
     start();
-    play_system_source(source);
+    play_system_source_with_id(id, source);
+}
+
+extern "C" fn add_system_sound_completion(
+    sound_id: u32,
+    target_run_loop: Id,
+    _run_loop_mode: Id,
+    callback: usize,
+    client_data: usize,
+) -> i32 {
+    if callback == 0 {
+        return SYSTEM_SOUND_UNSPECIFIED_ERROR;
+    }
+    let generation = NEXT_COMPLETION_GENERATION.fetch_add(1, Ordering::Relaxed);
+    COMPLETIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            sound_id,
+            CompletionEntry {
+                run_loop: target_run_loop,
+                callback,
+                client_data,
+                generation,
+            },
+        );
+    0
+}
+
+extern "C" fn remove_system_sound_completion(sound_id: u32) {
+    if let Some(table) = COMPLETIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        table.remove(&sound_id);
+    }
+}
+
+fn specifier_sound_id(specifier_size: u32, specifier: *const u8) -> u32 {
+    if !specifier.is_null() && specifier_size >= 4 {
+        unsafe { *(specifier as *const u32) }
+    } else {
+        0
+    }
+}
+
+extern "C" fn get_property_info(
+    property_id: u32,
+    _specifier_size: u32,
+    _specifier: *const u8,
+    out_size: *mut u32,
+    out_writable: *mut u8,
+) -> i32 {
+    if !matches!(property_id, IS_UI_SOUND_PROPERTY | COMPLETE_PLAYBACK_PROPERTY) {
+        return UNSUPPORTED_PROPERTY;
+    }
+    if !out_size.is_null() {
+        unsafe { *out_size = 4 };
+    }
+    if !out_writable.is_null() {
+        unsafe { *out_writable = 1 };
+    }
+    0
+}
+
+extern "C" fn get_property(
+    property_id: u32,
+    specifier_size: u32,
+    specifier: *const u8,
+    io_size: *mut u32,
+    out_data: *mut u8,
+) -> i32 {
+    if !matches!(property_id, IS_UI_SOUND_PROPERTY | COMPLETE_PLAYBACK_PROPERTY) {
+        return UNSUPPORTED_PROPERTY;
+    }
+    if io_size.is_null() || out_data.is_null() {
+        return SYSTEM_SOUND_UNSPECIFIED_ERROR;
+    }
+    if unsafe { *io_size } < 4 {
+        return BAD_PROPERTY_SIZE;
+    }
+    let sound_id = specifier_sound_id(specifier_size, specifier);
+    let default_value = u32::from(property_id == IS_UI_SOUND_PROPERTY);
+    let value = SOUND_PROPERTIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&(sound_id, property_id)).copied())
+        .unwrap_or(default_value);
+    unsafe {
+        *(out_data as *mut u32) = value;
+        *io_size = 4;
+    }
+    0
+}
+
+extern "C" fn set_property(
+    property_id: u32,
+    specifier_size: u32,
+    specifier: *const u8,
+    data_size: u32,
+    data: *const u8,
+) -> i32 {
+    if !matches!(property_id, IS_UI_SOUND_PROPERTY | COMPLETE_PLAYBACK_PROPERTY) {
+        return UNSUPPORTED_PROPERTY;
+    }
+    if data.is_null() || data_size < 4 {
+        return BAD_PROPERTY_SIZE;
+    }
+    let sound_id = specifier_sound_id(specifier_size, specifier);
+    let value = unsafe { *(data as *const u32) };
+    SOUND_PROPERTIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert((sound_id, property_id), value);
+    0
 }

@@ -10,6 +10,7 @@
 #[cfg(target_os = "android")]
 mod aaudio;
 mod graph;
+mod graph_extras;
 mod graph_render;
 mod music_decode;
 mod music_player;

@@ -8,15 +8,17 @@
 //! types, public format builders and parsers, and shared byte-reading helpers.
 
 mod containers;
+mod global_info;
 mod handles;
 mod streams;
+mod writer;
 
 use std::io::Read;
 
-#[cfg(test)]
-pub(crate) use handles::property;
+pub(crate) use handles::{append_bytes_to_file, property, snapshot_file};
 pub use handles::{read_packets, register};
 pub use streams::{audio_specific_config, config_info, esds_cookie};
+pub(crate) use writer::serialize_container;
 
 pub const LPCM: u32 = four(b"lpcm");
 pub const FLAG_FLOAT: u32 = 0x1;

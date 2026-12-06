@@ -15,12 +15,13 @@ use super::super::audio_file::{Asbd, LPCM};
 use super::super::sound;
 use super::decode::{remap, stride, Decoder};
 use super::{
-    clear, decode_pending, deliver, ensure_decoder, queue, OutputCallback, Pending, PropertyListener, Queue, State,
-    BUFFER_EMPTY, CALLBACK_WAIT, CANNOT_START, ENQUEUE_DURING_RESET, INVALID_BUFFER, INVALID_RUN_STATE, IS_RUNNING,
-    MAX_CHANNELS, MAX_SAMPLE_RATE, OUT_OF_MEMORY, PARAMETER, QUEUES, UNSUPPORTED_FORMAT,
+    clear, decode_pending, deliver, ensure_decoder, queue, InputCallback, OutputCallback, Pending, PropertyListener,
+    Queue, State, BUFFER_EMPTY, CALLBACK_WAIT, CANNOT_START, ENQUEUE_DURING_RESET, INVALID_BUFFER, INVALID_RUN_STATE,
+    IS_RUNNING, MAX_CHANNELS, MAX_SAMPLE_RATE, OUT_OF_MEMORY, PARAMETER, QUEUES, UNSUPPORTED_FORMAT,
 };
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple_objects::runtime::Id;
+use crate::apple_system::mach::{block_release, BlockHeader};
 use crate::loader::symbols::leak;
 
 const BUFFER_HEADER_SIZE: usize = 0x38;
@@ -283,16 +284,21 @@ pub(super) extern "C" fn dispose(handle: usize, _immediate: u8) -> i32 {
     {
         return PARAMETER;
     }
-    let buffers = {
+    let (buffers, copied_block) = {
         let mut state = queue_ref.lock();
         clear(&mut state);
         state.quit = true;
-        std::mem::take(&mut state.buffers)
+        let block = state.copied_block;
+        state.copied_block = 0;
+        (std::mem::take(&mut state.buffers), block)
     };
     drop(turn);
     queue_ref.wake.notify_all();
     // The output may be mixing it right now; wait for that turn to finish.
     sound::wait_for_mix();
+    if copied_block != 0 {
+        block_release(copied_block as *mut BlockHeader);
+    }
     for buffer in buffers {
         unsafe { libc::free(buffer as *mut libc::c_void) };
     }
@@ -450,10 +456,11 @@ fn work(handle: usize, queue_ref: Arc<Queue>) {
         if !ensure_decoder(&mut state) {
             // Nothing can be played: hand the buffers back so the game isn't stuck.
             let gone: Vec<usize> = state.pending.drain(..).map(|item| item.buffer).collect();
-            let (callback, user, run_loop, epoch) = (state.callback, state.user, state.run_loop, state.epoch);
+            let (callback, user, is_input, run_loop, epoch) =
+                (state.callback, state.user, state.is_input, state.run_loop, state.epoch);
             drop(state);
             for buffer in gone {
-                call_back(&queue_ref, handle, callback, user, run_loop, epoch, buffer);
+                call_back(&queue_ref, handle, callback, user, is_input, run_loop, epoch, buffer);
             }
             continue;
         }
@@ -476,18 +483,40 @@ fn work(handle: usize, queue_ref: Arc<Queue>) {
         let mut stereo = Vec::with_capacity(scratch.len() / channels * 2);
         remap(&scratch, channels, 2, &mut stereo);
         state.stream.pending.extend_from_slice(&stereo);
-        let (callback, user, run_loop) = (state.callback, state.user, state.run_loop);
+        let (callback, user, is_input, run_loop) = (state.callback, state.user, state.is_input, state.run_loop);
         drop(state);
-        call_back(&queue_ref, handle, callback, user, run_loop, epoch, pending.buffer);
+        call_back(
+            &queue_ref,
+            handle,
+            callback,
+            user,
+            is_input,
+            run_loop,
+            epoch,
+            pending.buffer,
+        );
+    }
+}
+
+fn invoke_queue_callback(is_input: bool, callback: usize, user: usize, handle: usize, buffer: usize) {
+    if is_input {
+        let stamp = [0u8; AUDIO_TIMESTAMP_SIZE];
+        let input: InputCallback = unsafe { std::mem::transmute(callback) };
+        input(user, handle, buffer, stamp.as_ptr(), 0, std::ptr::null());
+    } else {
+        let output: OutputCallback = unsafe { std::mem::transmute(callback) };
+        output(user, handle, buffer);
     }
 }
 
 /// Hands a buffer back to the game on the queue's thread or its chosen run loop.
+#[allow(clippy::too_many_arguments)]
 fn call_back(
     queue_ref: &Arc<Queue>,
     handle: usize,
     callback: usize,
     user: usize,
+    is_input: bool,
     run_loop: Id,
     epoch: u64,
     buffer: usize,
@@ -495,9 +524,10 @@ fn call_back(
     if callback == 0 {
         return;
     }
-    let output: OutputCallback = unsafe { std::mem::transmute(callback) };
     if run_loop == 0 {
-        deliver(queue_ref, Some((buffer, epoch)), || output(user, handle, buffer));
+        deliver(queue_ref, Some((buffer, epoch)), || {
+            invoke_queue_callback(is_input, callback, user, handle, buffer)
+        });
         return;
     }
     let weak = Arc::downgrade(queue_ref);
@@ -505,7 +535,9 @@ fn call_back(
         run_loop,
         Work::Native(Box::new(move || {
             if let Some(live_queue) = weak.upgrade() {
-                deliver(&live_queue, Some((buffer, epoch)), || output(user, handle, buffer));
+                deliver(&live_queue, Some((buffer, epoch)), || {
+                    invoke_queue_callback(is_input, callback, user, handle, buffer)
+                });
             }
         })),
     );
@@ -524,7 +556,7 @@ fn flush_all(queue_ref: &Queue, handle: usize, stop_queue: bool) -> i32 {
         );
         return INVALID_RUN_STATE;
     };
-    let (flushed, callback, user) = {
+    let (flushed, callback, user, is_input) = {
         let mut state = queue_ref.lock();
         if stop_queue {
             if state.running {
@@ -535,18 +567,17 @@ fn flush_all(queue_ref: &Queue, handle: usize, stop_queue: bool) -> i32 {
             state.played = 0.0;
         }
         state.resetting += 1;
-        (clear(&mut state), state.callback, state.user)
+        (clear(&mut state), state.callback, state.user, state.is_input)
     };
     queue_ref.wake.notify_all();
     if callback != 0 {
-        let output: OutputCallback = unsafe { std::mem::transmute(callback) };
         for buffer in flushed {
             let live = {
                 let state = queue_ref.lock();
                 !state.quit && state.buffers.contains(&buffer)
             };
             if live {
-                output(user, handle, buffer);
+                invoke_queue_callback(is_input, callback, user, handle, buffer);
             }
         }
     }

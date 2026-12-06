@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use super::audio_file::{
     self, four, Asbd, FLAG_BIG_ENDIAN, FLAG_FLOAT, FLAG_NON_INTERLEAVED, FLAG_SIGNED, LPCM as LINEAR_PCM,
 };
+use super::extended_audio_file_write::{self, WriteDestination};
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::{leak, Registry};
@@ -32,18 +33,19 @@ const BAD_PROPERTY_SIZE: i32 = four(b"!siz") as i32;
 const UNKNOWN_PROPERTY: i32 = four(b"who?") as i32;
 const FORMAT_UNSUPPORTED: i32 = four(b"fmt?") as i32;
 
-static FILES: Mutex<Option<HashMap<usize, ExtendedFile>>> = Mutex::new(None);
+pub(super) static FILES: Mutex<Option<HashMap<usize, ExtendedFile>>> = Mutex::new(None);
 
-struct ExtendedFile {
-    rate: f64,
-    channels: u32,
+pub(super) struct ExtendedFile {
+    pub(super) rate: f64,
+    pub(super) channels: u32,
     /// The file's sound, interleaved.
-    decoded: Vec<f32>,
-    client: Asbd,
+    pub(super) decoded: Vec<f32>,
+    pub(super) client: Asbd,
     /// `decoded` in the client's channels and rate, interleaved.
-    converted: Vec<f32>,
+    pub(super) converted: Vec<f32>,
     /// Next frame to read (client frames).
-    position: usize,
+    pub(super) position: usize,
+    pub(super) write_destination: Option<WriteDestination>,
 }
 
 impl ExtendedFile {
@@ -224,6 +226,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("ExtAudioFileRead", read as usize);
     registry.function("ExtAudioFileSeek", seek as usize);
     registry.function("ExtAudioFileTell", tell as usize);
+    extended_audio_file_write::register(registry);
 }
 
 fn with_file<Output>(id: usize, work: impl FnOnce(&mut ExtendedFile) -> Output) -> Option<Output> {
@@ -289,6 +292,7 @@ extern "C" fn open_url(url: Id, out: *mut usize) -> i32 {
                 decoded,
                 client,
                 position: 0,
+                write_destination: None,
             };
             let id = leak(0u64);
             FILES
@@ -307,13 +311,13 @@ extern "C" fn open_url(url: Id, out: *mut usize) -> i32 {
 }
 
 extern "C" fn dispose(id: usize) -> i32 {
-    match FILES
+    let removed = FILES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
-        .and_then(|files| files.remove(&id))
-    {
-        Some(_) => 0,
+        .and_then(|files| files.remove(&id));
+    match removed {
+        Some(file) => extended_audio_file_write::flush_on_dispose(&file),
         None => PARAMETER,
     }
 }
@@ -453,6 +457,7 @@ mod tests {
             client: file_format(100.0, 2),
             converted: vec![],
             position: 0,
+            write_destination: None,
         };
         let mut client = audio_file::pcm(100.0, 2, 16, false, false);
         client.flags |= FLAG_NON_INTERLEAVED;
@@ -474,6 +479,7 @@ mod tests {
             decoded,
             client,
             position: 0,
+            write_destination: None,
         };
         let id = leak(0u64);
         FILES.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, file);

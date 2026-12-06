@@ -14,6 +14,7 @@
 
 mod arguments;
 pub mod audio;
+mod audio_extras;
 mod audio_queue;
 mod audio_render;
 mod contacts;
@@ -384,6 +385,7 @@ pub fn register() {
     core_video::register();
     contacts::register();
     audio::register();
+    audio_extras::register();
     audio_queue::register();
     xml::register();
     sqlite::register();
