@@ -69,11 +69,17 @@ internal fun MainActivity.OfflineSheet(
         val requestVersion = ++statusVersion
         scope.launch {
             try {
-                val loaded = withContext(Dispatchers.IO) { OfflineBridge.queryStatus(this@OfflineSheet, game) }
+                val (finalStatus, switched) =
+                    withContext(Dispatchers.IO) {
+                        val loaded = OfflineBridge.queryStatus(this@OfflineSheet, game)
+                        val autoSwitched = OfflineAutoSwitch.maybeAutoSwitchToOffline(this@OfflineSheet, game, loaded)
+                        (autoSwitched ?: loaded) to (autoSwitched != null)
+                    }
                 if (requestVersion == statusVersion) {
-                    status = loaded
+                    status = finalStatus
                     networkGranted = OfflineBridge.isNetworkGranted(this@OfflineSheet, game)
-                    OfflineBadges.update(game, loaded)
+                    OfflineBadges.update(game, finalStatus)
+                    if (switched) OfflineAutoSwitch.showSwitchedToast(this@OfflineSheet, listOf(game.label))
                 }
             } finally {
                 reloading = false
@@ -185,7 +191,15 @@ internal fun MainActivity.OfflineSheet(
                         val requestVersion = ++statusVersion
                         scope.launch {
                             val updated =
-                                withContext(Dispatchers.IO) { OfflineBridge.setMode(this@OfflineSheet, game, chosen) }
+                                withContext(Dispatchers.IO) {
+                                    OfflineAutoSwitch.noteUserSelectedMode(this@OfflineSheet, game, current, chosen)
+                                    OfflineBridge.setMode(
+                                        context = this@OfflineSheet,
+                                        game = game,
+                                        mode = chosen,
+                                        manualUserChoice = true,
+                                    )
+                                }
                             if (requestVersion == statusVersion) {
                                 status = updated
                                 networkGranted = OfflineBridge.isNetworkGranted(this@OfflineSheet, game)
@@ -200,6 +214,8 @@ internal fun MainActivity.OfflineSheet(
                     game = game,
                     status = current,
                     networkGranted = networkGranted,
+                    manualRecordKept = OfflineAutoSwitch.isManualRecordKept(this@OfflineSheet, game, current),
+                    autoSwitchedOffline = OfflineAutoSwitch.wasAutoSwitched(this@OfflineSheet, game, current),
                     onOpenPermissions = { OfflineBridge.openNetworkPermissions(this@OfflineSheet, game) },
                 )
 

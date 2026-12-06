@@ -60,6 +60,9 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
         apk_path: None,
         build_id: String::new(),
     });
+    if gamebridge_offline::try_auto_switch_global_offline(false).unwrap_or(false) {
+        crate::log!("offline: auto-switched iPhone game to Offline Play on launch");
+    }
     if std::env::var_os("IOS_LOG_FILE").is_none() {
         // Each start writes a new log; the one before is kept beside it.
         let _ = std::fs::rename(format!("{home}/ios-run.log"), format!("{home}/ios-run.prev.log"));

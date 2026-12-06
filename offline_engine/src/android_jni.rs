@@ -22,6 +22,7 @@ use crate::{
     answer_global, dismiss_global_network_reminder, export_global_vault, global_diagnostics_json, global_mode,
     global_status_json, import_global_vault, init_global, pop_global_crawl_batch, record_global_diagnostic,
     record_global_exchange, report_global_crawl_result, retry_global_failed_crawl, scan_global_apk, set_global_mode,
+    set_global_mode_with_options, try_auto_switch_global_offline,
 };
 
 macro_rules! jcall {
@@ -165,6 +166,35 @@ pub fn native_diagnostics_json(environment: *mut JNIEnv, _class: jclass) -> jstr
 pub fn native_set_mode(_environment: *mut JNIEnv, _class: jclass, mode_code: jint) -> jboolean {
     let mode = OfflineMode::from_code(mode_code.clamp(0, 2) as u8);
     if set_global_mode(mode).is_ok() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Persists a new per-game offline mode with manual-override and auto-switch flags.
+pub fn native_set_mode_options(
+    _environment: *mut JNIEnv,
+    _class: jclass,
+    mode_code: jint,
+    manual_user_choice: jboolean,
+    auto_switched: jboolean,
+) -> jboolean {
+    let mode = OfflineMode::from_code(mode_code.clamp(0, 2) as u8);
+    if set_global_mode_with_options(mode, manual_user_choice != 0, auto_switched != 0).is_ok() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Switches `Record` to `Offline` automatically when downloads appear complete and opt-out is unset.
+pub fn native_try_auto_switch_offline(
+    _environment: *mut JNIEnv,
+    _class: jclass,
+    require_quiet_window: jboolean,
+) -> jboolean {
+    if try_auto_switch_global_offline(require_quiet_window != 0).unwrap_or(false) {
         1
     } else {
         0

@@ -243,7 +243,7 @@ internal fun MainActivity.Screen() {
             }
         }
     }
-    LaunchedEffect(games) { games?.let { OfflineBadges.refreshAll(this@Screen, it) } }
+    ObserveOfflineAutoSwitch(games)
 
     // The game whose "Reset progress…" (or for an iPhone game, "Undo reset") box is showing.
     var resetting by remember { mutableStateOf<Pair<Game, Boolean>?>(null) }

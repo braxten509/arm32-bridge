@@ -69,6 +69,7 @@ public final class GameBridgeOfflineProvider extends ContentProvider {
         if ("status".equals(method)) {
             reply.putString("json", Offline.statusJson());
             reply.putBoolean("crawler_running", OfflineCrawler.isRunning());
+            reply.putBoolean("game_open", OfflineLifecycle.isGameOpen());
             return reply;
         }
         if ("diagnostics".equals(method)) {
@@ -77,14 +78,18 @@ public final class GameBridgeOfflineProvider extends ContentProvider {
         }
         if ("set_mode".equals(method)) {
             int modeCode = parseModeCode(argument);
-            boolean updated = Offline.setMode(modeCode);
-            if (updated && modeCode == Offline.MODE_RECORD) {
+            boolean manual = extras != null && extras.getBoolean("manual", false);
+            boolean autoSwitched = extras != null && extras.getBoolean("auto_switched", false);
+            boolean updated = Offline.setMode(modeCode, manual, autoSwitched);
+            if (updated && Offline.isRecording()) {
                 OfflineCrawler.startIfPending(context);
-            } else if (modeCode != Offline.MODE_RECORD) {
+            } else if (!Offline.isRecording()) {
                 OfflineCrawler.pause();
             }
             reply.putBoolean("ok", updated);
             reply.putString("json", Offline.statusJson());
+            reply.putBoolean("crawler_running", OfflineCrawler.isRunning());
+            reply.putBoolean("game_open", OfflineLifecycle.isGameOpen());
             return reply;
         }
         if ("dismiss_reminder".equals(method)) {

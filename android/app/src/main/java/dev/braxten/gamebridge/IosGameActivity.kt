@@ -73,6 +73,9 @@ class IosGameActivity :
     /** Takes the phone keyboard's letters while the game edits text. */
     private lateinit var keyboard: KeyboardInput
 
+    /** True once the crash-report pipe has fired so closing after a crash never triggers auto-offline. */
+    private var crashed = false
+
     /** The pipe the "game stopped" byte comes down, kept so it stays open. */
     private var stopPipe: ParcelFileDescriptor? = null
     private lateinit var screenRules: IphoneScreen.Rules
@@ -236,6 +239,7 @@ class IosGameActivity :
             MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT,
         ) { descriptor, _ ->
             // 1: the report was saved, 2: it couldn't be.
+            crashed = true
             val saved = runCatching { java.io.FileInputStream(descriptor).read() }.getOrDefault(-1) == 1
             closeVideo()
             AlertDialog
@@ -272,6 +276,12 @@ class IosGameActivity :
                 screens > 0 -> {}
 
                 nativeSettled() || System.currentTimeMillis() > deadline -> {
+                    if (!crashed && !OfflineIosHttp.hasActiveRequests()) {
+                        startedApp?.let { folder ->
+                            val homeFolder = File(filesDir, "ios/" + File(folder).nameWithoutExtension)
+                            OfflineBridge.tryAutoSwitchLocalVault(File(homeFolder, "gamebridge-offline"))
+                        }
+                    }
                     android.os.Process.killProcess(android.os.Process.myPid())
                 }
 

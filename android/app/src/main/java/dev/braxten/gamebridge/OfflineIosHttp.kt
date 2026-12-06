@@ -11,6 +11,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Executes one live HTTP/HTTPS request for an iPhone game in Record mode and encodes the status,
@@ -20,6 +21,10 @@ object OfflineIosHttp {
     private const val CONNECT_TIMEOUT_MILLIS = 15_000
     private const val READ_TIMEOUT_MILLIS = 20_000
     private const val MAX_BODY_BYTES = 64 * 1024 * 1024
+    private val activeRequests = AtomicInteger(0)
+
+    /** True while any live iPhone Record HTTP request is currently in flight. */
+    fun hasActiveRequests(): Boolean = activeRequests.get() > 0
 
     fun perform(
         method: String,
@@ -27,6 +32,7 @@ object OfflineIosHttp {
         headerLines: String,
         body: ByteArray?,
     ): ByteArray? {
+        activeRequests.incrementAndGet()
         var connection: HttpURLConnection? = null
         return try {
             val parsed = URL(urlString)
@@ -61,6 +67,7 @@ object OfflineIosHttp {
             null
         } finally {
             connection?.disconnect()
+            activeRequests.decrementAndGet()
         }
     }
 

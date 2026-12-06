@@ -119,12 +119,34 @@ pub fn record_global_diagnostic(kind: DiagnosticKind, target: String, detail: St
 
 /// Updates the active vault's mode on disk and refreshes the fast global atomic.
 pub fn set_global_mode(mode: OfflineMode) -> Result<(), String> {
+    set_global_mode_with_options(mode, false, false)
+}
+
+/// Updates the active vault's mode with manual-override and auto-switch metadata.
+pub fn set_global_mode_with_options(
+    mode: OfflineMode,
+    manual_user_choice: bool,
+    auto_switched: bool,
+) -> Result<(), String> {
     let Some(engine) = global_engine() else {
         return Err("offline engine not initialized".into());
     };
-    engine.set_mode(mode)?;
-    GLOBAL_MODE.store(mode.as_code(), Ordering::SeqCst);
+    engine.set_mode_with_options(mode, manual_user_choice, auto_switched)?;
+    GLOBAL_MODE.store(engine.mode().as_code(), Ordering::SeqCst);
     Ok(())
+}
+
+/// Switches the active vault from `Record` to `Offline` if downloads look complete and auto-switch is enabled.
+pub fn try_auto_switch_global_offline(require_quiet_window: bool) -> Result<bool, String> {
+    let Some(engine) = global_engine() else {
+        return Ok(false);
+    };
+    let switched = engine.try_auto_switch_offline(require_quiet_window)?;
+    if switched {
+        GLOBAL_MODE.store(OfflineMode::Offline.as_code(), Ordering::SeqCst);
+        log_line("[offline] auto-switched game to Offline Play");
+    }
+    Ok(switched)
 }
 
 /// Dismisses the pending "turn Network back off" reminder for this game.

@@ -52,6 +52,8 @@ pub struct VaultConfig {
     pub build_id: String,
     pub apk_path: Option<String>,
     pub network_reminder_pending: bool,
+    pub auto_offline_disabled: bool,
+    pub auto_switched_offline: bool,
     pub updated_at: i64,
 }
 
@@ -64,6 +66,8 @@ impl Default for VaultConfig {
             build_id: String::new(),
             apk_path: None,
             network_reminder_pending: false,
+            auto_offline_disabled: false,
+            auto_switched_offline: false,
             updated_at: 0,
         }
     }
@@ -167,6 +171,14 @@ impl VaultConfig {
             .get("network_reminder_pending")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let auto_offline_disabled = parsed
+            .get("auto_offline_disabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let auto_switched_offline = parsed
+            .get("auto_switched_offline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let updated_at = parsed.get("updated_at").and_then(Value::as_i64).unwrap_or(0);
         Ok(Self {
             mode,
@@ -175,6 +187,8 @@ impl VaultConfig {
             build_id,
             apk_path,
             network_reminder_pending,
+            auto_offline_disabled,
+            auto_switched_offline,
             updated_at,
         })
     }
@@ -193,6 +207,8 @@ impl VaultConfig {
             "build_id": self.build_id,
             "apk_path": self.apk_path,
             "network_reminder_pending": self.network_reminder_pending,
+            "auto_offline_disabled": self.auto_offline_disabled,
+            "auto_switched_offline": self.auto_switched_offline,
             "updated_at": self.updated_at,
         });
         let encoded = serde_json::to_vec_pretty(&payload).map_err(|error| error.to_string())?;

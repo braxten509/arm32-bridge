@@ -145,6 +145,28 @@ pub extern "C" fn Java_dev_braxten_gamebridge_Offline_nativeSetMode(
 }
 
 #[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_Offline_nativeSetModeOptions(
+    environment: *mut JNIEnv,
+    class: jclass,
+    mode_code: jint,
+    manual_user_choice: jboolean,
+    auto_switched: jboolean,
+) -> jboolean {
+    ensure_families();
+    android_jni::native_set_mode_options(environment, class, mode_code, manual_user_choice, auto_switched)
+}
+
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_Offline_nativeTryAutoSwitchOffline(
+    environment: *mut JNIEnv,
+    class: jclass,
+    require_quiet_window: jboolean,
+) -> jboolean {
+    ensure_families();
+    android_jni::native_try_auto_switch_offline(environment, class, require_quiet_window)
+}
+
+#[no_mangle]
 pub extern "C" fn Java_dev_braxten_gamebridge_Offline_nativeDismissReminder(
     environment: *mut JNIEnv,
     class: jclass,

@@ -517,3 +517,83 @@ fn review_hardening_guards_partial_recording_conditionals_and_import_integrity()
     let _ = std::fs::remove_dir_all(&gzip_root);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn auto_switch_turns_offline_once_and_respects_manual_reenable() {
+    let root = temp_folder("auto-switch-opt-out");
+    let options = EngineOptions {
+        files_folder: root.clone(),
+        library_folder: None,
+        apk_path: None,
+        build_id: "1".into(),
+    };
+    let engine = OfflineEngine::open(options.clone()).unwrap();
+    engine.set_mode_with_options(OfflineMode::Record, true, false).unwrap();
+
+    // No data recorded yet: must not auto-switch.
+    assert!(!engine.try_auto_switch_offline(false).unwrap());
+    assert_eq!(engine.mode(), OfflineMode::Record);
+
+    // Record a response with a catalog item so one pending download exists.
+    let catalog_body = json!({
+        "packageUrl": "https://cdn.example.com/patch/",
+        "assets": { "art/tree.png": {"md5": "abc"} }
+    })
+    .to_string()
+    .into_bytes();
+    let catalog_response = Response::from_parts(
+        200,
+        vec![("Content-Type".into(), "application/json".into())],
+        catalog_body,
+    );
+    engine
+        .record_exchange(&get_request("cdn.example.com", "/project.manifest"), &catalog_response)
+        .unwrap();
+    assert_eq!(engine.status_json()["crawl"]["pending"], 1);
+
+    // Pending crawl item blocks auto-switch.
+    assert!(!engine.try_auto_switch_offline(false).unwrap());
+    assert_eq!(engine.mode(), OfflineMode::Record);
+
+    // Complete the pending crawl item.
+    engine
+        .report_crawl_result(
+            "https://cdn.example.com/patch/art/tree.png",
+            200,
+            vec![("Content-Type".into(), "image/png".into())],
+            b"PNG".to_vec(),
+            None,
+        )
+        .unwrap();
+
+    // Quiet window still active (just recorded): background check waits.
+    assert!(!engine.try_auto_switch_offline(true).unwrap());
+
+    // Close/launch check (no quiet wait): switches to Offline Play automatically.
+    assert!(engine.try_auto_switch_offline(false).unwrap());
+    assert_eq!(engine.mode(), OfflineMode::Offline);
+    let after_auto = engine.status_json();
+    assert_eq!(after_auto["auto_switched_offline"], true);
+    assert_eq!(after_auto["auto_offline_disabled"], false);
+    assert_eq!(after_auto["network_reminder_pending"], true);
+
+    // Player manually re-enables Record -> permanent opt-out from future auto-switches.
+    engine.set_mode_with_options(OfflineMode::Record, true, false).unwrap();
+    let after_reenable = engine.status_json();
+    assert_eq!(after_reenable["mode"], "record");
+    assert_eq!(after_reenable["auto_switched_offline"], false);
+    assert_eq!(after_reenable["auto_offline_disabled"], true);
+
+    // Neither try_auto_switch_offline nor auto-flagged set_mode may turn Record off again.
+    assert!(!engine.try_auto_switch_offline(false).unwrap());
+    engine.set_mode_with_options(OfflineMode::Offline, false, true).unwrap();
+    assert_eq!(engine.mode(), OfflineMode::Record);
+
+    // Opt-out survives full reload from disk.
+    let reloaded = OfflineEngine::open(options).unwrap();
+    assert_eq!(reloaded.mode(), OfflineMode::Record);
+    assert!(!reloaded.try_auto_switch_offline(false).unwrap());
+    assert_eq!(reloaded.status_json()["auto_offline_disabled"], true);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

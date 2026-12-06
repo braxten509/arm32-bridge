@@ -39,6 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private val GuideBackground = Color(0xFF262018)
@@ -51,21 +53,41 @@ private val PrimaryText = Color(0xFFE8E8EE)
 /** Cached per-game offline status for subtle card labels (only shown when Record or Offline Play is on). */
 object OfflineBadges {
     private val entries = mutableStateMapOf<String, OfflineStatus>()
+    private val refreshMutex = Mutex()
 
-    /** Refreshes active offline badges for installed converted Android games and unpacked iPhone games. */
+    /**
+     * Refreshes active offline badges for installed converted Android games and unpacked iPhone games,
+     * optionally auto-switching closed finished games from Record to Offline Play and returning their names.
+     */
     suspend fun refreshAll(
         context: Context,
         games: List<Game>,
-    ) {
-        val updates =
-            withContext(Dispatchers.IO) {
-                games.mapNotNull { game ->
-                    if (!OfflineBridge.supportsGame(context, game)) return@mapNotNull null
-                    game.stateKey to OfflineBridge.queryStatus(context, game)
+        allowAutoSwitch: Boolean = false,
+    ): List<String> =
+        refreshMutex.withLock {
+            val switchedLabels = mutableListOf<String>()
+            val updates =
+                withContext(Dispatchers.IO) {
+                    games.mapNotNull { game ->
+                        if (!OfflineBridge.supportsGame(context, game)) return@mapNotNull null
+                        val loaded = OfflineBridge.queryStatus(context, game)
+                        val switched =
+                            if (allowAutoSwitch) {
+                                OfflineAutoSwitch.maybeAutoSwitchToOffline(context, game, loaded)
+                            } else {
+                                null
+                            }
+                        if (switched != null) switchedLabels += game.label
+                        game.stateKey to (switched ?: loaded)
+                    }
                 }
-            }
-        updates.forEach { (key, status) -> entries[key] = status }
-    }
+            updates.forEach { (key, status) -> entries[key] = status }
+            switchedLabels
+        }
+
+    /** True when any tracked game in Record mode is still crawling or within the quiet settle window. */
+    fun hasActivelyDownloading(): Boolean =
+        entries.values.any { it.supported && it.mode == OfflineMode.Record && it.isActivelyDownloading }
 
     /** Updates one cached game entry right after a user edits its mode or imports a pack. */
     fun update(
@@ -200,6 +222,8 @@ internal fun NetworkGuideCard(
     game: Game,
     status: OfflineStatus,
     networkGranted: Boolean,
+    manualRecordKept: Boolean,
+    autoSwitchedOffline: Boolean,
     onOpenPermissions: () -> Unit,
 ) {
     val isIphone = game.action == Action.PlayIphone
@@ -240,10 +264,18 @@ internal fun NetworkGuideCard(
                         else -> "Step 1 · Turn Network ON while recording"
                     }
                 val description =
-                    if (status.isLikelyFinished) {
-                        "Data capture looks complete. Switch to Offline Play above, then turn Network OFF for $targetName."
-                    } else {
-                        "Allow Network for $targetName, play once so its files are saved, then turn Network OFF and switch to Offline Play."
+                    when {
+                        manualRecordKept -> {
+                            "Manual Record is on — Game Bridge won't switch it to Offline Play automatically."
+                        }
+
+                        status.isLikelyFinished -> {
+                            "Data capture looks complete. Switch to Offline Play above, then turn Network OFF for $targetName."
+                        }
+
+                        else -> {
+                            "Allow Network for $targetName and play once so its files are saved. Once you close the game and downloads finish, Game Bridge switches to Offline Play automatically."
+                        }
                     }
                 Text(heading, color = NoticeText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text(
@@ -275,13 +307,21 @@ internal fun NetworkGuideCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "Step 2 · Turn Network OFF for Offline Play",
+                        if (autoSwitchedOffline) {
+                            "Switched to Offline Play automatically"
+                        } else {
+                            "Step 2 · Turn Network OFF for Offline Play"
+                        },
                         color = NoticeText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "Turn off Network permission for $targetName so the game runs strictly from saved offline data.",
+                        if (autoSwitchedOffline) {
+                            "In-app network access is now off. You can also turn off Android Network permission for $targetName below, or switch back to Record anytime."
+                        } else {
+                            "Turn off Network permission for $targetName so the game runs strictly from saved offline data."
+                        },
                         color = Color(0xFFD8D4CC),
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,

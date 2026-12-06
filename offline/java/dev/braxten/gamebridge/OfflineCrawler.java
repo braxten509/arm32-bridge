@@ -102,6 +102,7 @@ public final class OfflineCrawler {
         } finally {
             pool.shutdownNow();
             RUNNING.set(false);
+            OfflineLifecycle.onCrawlerFinished();
         }
     }
 

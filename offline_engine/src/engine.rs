@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::config::{unix_timestamp, HostAction, OfflineMode, VaultConfig};
 use crate::crawler::{parse_catalog_urls, CrawlQueue, CrawlStatus, MAX_SINGLE_CRAWL_BYTES, MAX_TOTAL_VAULT_BYTES};
-use crate::diagnostics::{DiagnosticKind, DiagnosticsStore};
+use crate::diagnostics::{DiagnosticKind, DiagnosticsStore, ReadinessState};
 use crate::families::{find_family, fingerprint_exchange, FamilyServer};
 use crate::http::{apply_conditional_and_range, decode_compressed_body, effective_port, split_url, Request, Response};
 use crate::matching::match_vault;
@@ -25,6 +25,9 @@ use crate::vault::Vault;
 
 /// Subfolder inside each game's private files directory holding its writable offline vault.
 pub const VAULT_SUBFOLDER: &str = "gamebridge-offline";
+
+/// Quiet period after the last recorded file before background checks consider capture settled.
+const AUTO_OFFLINE_QUIET_SECONDS: i64 = 15;
 
 /// Startup parameters handed from Android (`Context.getFilesDir()`) or iPhone (`<home>`).
 #[derive(Debug, Clone)]
@@ -111,22 +114,119 @@ impl OfflineEngine {
 
     /// Updates `config.json` mode atomically (applied cleanly on fresh game launch).
     pub fn set_mode(&self, next_mode: OfflineMode) -> Result<(), String> {
+        self.set_mode_with_options(next_mode, false, false)
+    }
+
+    /// Updates `config.json` mode with manual-override and auto-switch tracking.
+    ///
+    /// When the player manually re-enables `Record` after an auto-switch, from `Offline`, or with
+    /// existing saved data, sets `auto_offline_disabled` so Game Bridge never turns it off again.
+    pub fn set_mode_with_options(
+        &self,
+        next_mode: OfflineMode,
+        manual_user_choice: bool,
+        auto_switched: bool,
+    ) -> Result<(), String> {
         let mut config = self.config.write().unwrap_or_else(|poison| poison.into_inner());
+        let has_saved_data = self
+            .vault
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .entry_count()
+            > 0
+            || self.pack.is_some();
         let previous = config.mode;
+        if auto_switched && (previous != OfflineMode::Record || config.auto_offline_disabled) {
+            return Ok(());
+        }
         config.mode = next_mode;
         config.updated_at = unix_timestamp();
+        if manual_user_choice {
+            match next_mode {
+                OfflineMode::Record => {
+                    if previous == OfflineMode::Offline || config.auto_switched_offline || has_saved_data {
+                        config.auto_offline_disabled = true;
+                    }
+                    config.auto_switched_offline = false;
+                }
+                OfflineMode::Offline => {
+                    config.auto_switched_offline = false;
+                }
+                OfflineMode::Off => {
+                    config.auto_switched_offline = false;
+                    if !has_saved_data {
+                        config.auto_offline_disabled = false;
+                    }
+                }
+            }
+        } else if auto_switched && next_mode == OfflineMode::Offline {
+            config.auto_switched_offline = true;
+        }
         if previous == OfflineMode::Record && next_mode == OfflineMode::Offline {
             config.network_reminder_pending = true;
         } else if next_mode == OfflineMode::Off {
             config.network_reminder_pending = false;
         }
         config.save(&self.vault_folder)?;
+        drop(config);
         if next_mode == OfflineMode::Record {
             let mut diagnostics = self.diagnostics.lock().unwrap_or_else(|poison| poison.into_inner());
             diagnostics.clear();
             let _ = diagnostics.save(&self.vault_folder);
         }
         Ok(())
+    }
+
+    /// Automatically switches `Record` to `Offline` once saved data looks complete and settled.
+    ///
+    /// Returns `Ok(true)` if the mode changed, or `Ok(false)` when recording is incomplete,
+    /// blocked, or the player manually opted out (`auto_offline_disabled`).
+    pub fn try_auto_switch_offline(&self, require_quiet_window: bool) -> Result<bool, String> {
+        let mut config = self.config.write().unwrap_or_else(|poison| poison.into_inner());
+        if config.mode != OfflineMode::Record || config.auto_offline_disabled {
+            return Ok(false);
+        }
+        let (entry_count, last_recorded_at) = {
+            let vault = self.vault.read().unwrap_or_else(|poison| poison.into_inner());
+            (vault.entry_count(), vault.latest_recorded_at())
+        };
+        if entry_count == 0 {
+            return Ok(false);
+        }
+        if require_quiet_window {
+            let age = unix_timestamp().saturating_sub(last_recorded_at);
+            if last_recorded_at <= 0 || age < AUTO_OFFLINE_QUIET_SECONDS {
+                return Ok(false);
+            }
+        }
+        let summary = self
+            .crawl_queue
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .summary();
+        if summary.pending > 0 || summary.failed_retryable > 0 {
+            return Ok(false);
+        }
+        let has_family_or_pack = config.game_family.is_some() || self.pack.is_some();
+        let readiness = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .readiness(
+                true,
+                has_family_or_pack,
+                summary.server_gone_optional,
+                summary.server_gone_required,
+            );
+        if readiness == ReadinessState::Blocked {
+            return Ok(false);
+        }
+        config.mode = OfflineMode::Offline;
+        config.auto_switched_offline = true;
+        config.network_reminder_pending = true;
+        config.updated_at = unix_timestamp();
+        config.save(&self.vault_folder)?;
+        Ok(true)
     }
 
     /// Marks the "turn Network back off" reminder as acknowledged by the user.
@@ -402,6 +502,8 @@ impl OfflineEngine {
             "build_id": config.build_id,
             "has_embedded_pack": self.pack.is_some(),
             "network_reminder_pending": config.network_reminder_pending,
+            "auto_offline_disabled": config.auto_offline_disabled,
+            "auto_switched_offline": config.auto_switched_offline,
             "vault_entries": vault.entry_count(),
             "vault_bytes": vault.total_blob_bytes(),
             "last_recorded_at": vault.latest_recorded_at(),
