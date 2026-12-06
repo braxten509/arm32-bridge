@@ -7,6 +7,7 @@
 //! Main parts, in order: `CFRange` struct, `number_get_value`, `register`, and C bridge functions
 //! for numbers, arrays, dictionaries, data buffers, property lists, equality, and hashing.
 
+use super::dictionaries;
 use super::{allocator_frees, send_word};
 use crate::apple::core_data::{collections, data, dates, plist, string};
 use crate::apple_objects::runtime::{self, Id};
@@ -142,7 +143,13 @@ pub(super) extern "C" fn cf_number_get_value(number: Id, kind: isize, out: *mut 
 }
 
 extern "C" fn cf_dictionary_get_value(dictionary: Id, key: Id) -> Id {
-    if dictionary == 0 || !collections::is_dictionary(dictionary) {
+    if dictionary == 0 {
+        return 0;
+    }
+    if let Some(found) = dictionaries::custom_get(dictionary, key) {
+        return found.unwrap_or(0);
+    }
+    if !collections::is_dictionary(dictionary) {
         return 0;
     }
     collections::dictionary_get(dictionary, key)
@@ -151,6 +158,9 @@ extern "C" fn cf_dictionary_get_value(dictionary: Id, key: Id) -> Id {
 extern "C" fn count(object: Id) -> isize {
     if object == 0 {
         return 0;
+    }
+    if let Some(custom_entries) = dictionaries::custom_count(object) {
+        return custom_entries;
     }
     runtime::send(object, "count", &[]) as isize
 }
@@ -175,10 +185,17 @@ extern "C" fn cf_array_get_value_at_index(array: Id, index: isize) -> Id {
 
 /// Writes dictionary keys and values in matching order; either output buffer may be null.
 extern "C" fn cf_dictionary_get_keys_and_values(dictionary: Id, keys: *mut Id, values: *mut Id) {
-    if dictionary == 0 || !collections::is_dictionary(dictionary) {
+    if dictionary == 0 {
         return;
     }
-    for (i, (key, value)) in collections::dictionary_pairs(dictionary).into_iter().enumerate() {
+    let pairs = dictionaries::custom_pairs(dictionary).unwrap_or_else(|| {
+        if collections::is_dictionary(dictionary) {
+            collections::dictionary_pairs(dictionary)
+        } else {
+            Vec::new()
+        }
+    });
+    for (i, (key, value)) in pairs.into_iter().enumerate() {
         unsafe {
             if !keys.is_null() {
                 *keys.add(i) = key;

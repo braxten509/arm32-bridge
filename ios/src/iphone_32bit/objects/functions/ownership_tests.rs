@@ -381,4 +381,10 @@ fn foundation_allocation_layout_and_format_functions() {
     );
     call("CFStringAppendFormat", &[target, 0, format, 42, word]);
     assert_eq!(string::get(mutable), "x42-hi");
+
+    // CFStringCreateWithFormat(allocator, options, format, ...)
+    let created = call("CFStringCreateWithFormat", &[0, 0, format, 99, word]) as u32;
+    assert_ne!(created, 0);
+    let created_host = bridge.lock().unwrap().host_object_for(guest, created).unwrap();
+    assert_eq!(string::get(created_host), "99-hi");
 }

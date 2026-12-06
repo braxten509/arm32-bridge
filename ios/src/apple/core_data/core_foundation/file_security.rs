@@ -1,0 +1,519 @@
+//! CoreFoundation `CFFileDescriptor` and `CFFileSecurity` object wrappers.
+//!
+//! Used by `super::register` at startup to expose all 9 `CFFileDescriptor*` and all 16
+//! `CFFileSecurity*` C functions with reference-counted cleanup and close-on-invalidate.
+//!
+//! Uses `super::ports`, `super::run_loop_sources`,
+//! `crate::apple::shared::{counted, object, type_ids}`, `crate::apple_objects::runtime`, and
+//! `crate::loader::symbols`.
+//!
+//! Main parts, in order: clear-mask constants, state tables, `register`, cleanup helpers,
+//! `CFFileDescriptor*` entry points, and `CFFileSecurity*` entry points.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use super::ports::{retain_port_context, CFPortContext};
+use super::run_loop_sources::create_simple_source;
+use crate::apple::shared::{counted, object, type_ids};
+use crate::apple_objects::runtime::{self, Class, Id};
+use crate::loader::symbols::Registry;
+
+const OBJECT_INSTANCE_SIZE: usize = 8;
+const INVALID_NATIVE_FD: i32 = -1;
+const FILE_SECURITY_CLEAR_OWNER: usize = 1 << 0;
+const FILE_SECURITY_CLEAR_GROUP: usize = 1 << 1;
+const FILE_SECURITY_CLEAR_MODE: usize = 1 << 2;
+const FILE_SECURITY_CLEAR_OWNER_UUID: usize = 1 << 3;
+const FILE_SECURITY_CLEAR_GROUP_UUID: usize = 1 << 4;
+const FILE_SECURITY_CLEAR_ACL: usize = 1 << 5;
+
+struct FileDescriptorState {
+    descriptor: i32,
+    close_on_invalidate: bool,
+    callout: Option<extern "C" fn(Id, usize, usize)>,
+    context: CFPortContext,
+    enabled_callbacks: usize,
+    valid: bool,
+}
+
+#[derive(Clone, Default)]
+struct FileSecurityState {
+    owner: Option<u32>,
+    group: Option<u32>,
+    mode: Option<u16>,
+    owner_uuid: Option<Id>,
+    group_uuid: Option<Id>,
+    access_control_list: Option<usize>,
+}
+
+static FILE_DESCRIPTOR_CLASS: OnceLock<Class> = OnceLock::new();
+static FILE_DESCRIPTOR_TYPE_ID: OnceLock<usize> = OnceLock::new();
+static FILE_SECURITY_CLASS: OnceLock<Class> = OnceLock::new();
+static FILE_SECURITY_TYPE_ID: OnceLock<usize> = OnceLock::new();
+
+fn file_descriptors() -> &'static Mutex<HashMap<Id, FileDescriptorState>> {
+    static TABLE: OnceLock<Mutex<HashMap<Id, FileDescriptorState>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_securities() -> &'static Mutex<HashMap<Id, FileSecurityState>> {
+    static TABLE: OnceLock<Mutex<HashMap<Id, FileSecurityState>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers `__CFFileDescriptor`, `__CFFileSecurity`, and all 25 C functions.
+pub(super) fn register(registry: &mut Registry) {
+    let fd_class = object::define_class("__CFFileDescriptor", "NSObject", OBJECT_INSTANCE_SIZE);
+    FILE_DESCRIPTOR_CLASS.set(fd_class).ok();
+    FILE_DESCRIPTOR_TYPE_ID.set(type_ids::bind_counted_class(fd_class)).ok();
+
+    let security_class = object::define_class("__CFFileSecurity", "NSObject", OBJECT_INSTANCE_SIZE);
+    FILE_SECURITY_CLASS.set(security_class).ok();
+    FILE_SECURITY_TYPE_ID
+        .set(type_ids::bind_counted_class(security_class))
+        .ok();
+
+    registry.function("CFFileDescriptorCreate", cf_file_descriptor_create as usize);
+    registry.function(
+        "CFFileDescriptorCreateRunLoopSource",
+        cf_file_descriptor_create_source as usize,
+    );
+    registry.function(
+        "CFFileDescriptorDisableCallBacks",
+        cf_file_descriptor_disable_callbacks as usize,
+    );
+    registry.function(
+        "CFFileDescriptorEnableCallBacks",
+        cf_file_descriptor_enable_callbacks as usize,
+    );
+    registry.function("CFFileDescriptorGetContext", cf_file_descriptor_get_context as usize);
+    registry.function(
+        "CFFileDescriptorGetNativeDescriptor",
+        cf_file_descriptor_get_native as usize,
+    );
+    registry.function("CFFileDescriptorGetTypeID", cf_file_descriptor_get_type_id as usize);
+    registry.function("CFFileDescriptorInvalidate", cf_file_descriptor_invalidate as usize);
+    registry.function("CFFileDescriptorIsValid", cf_file_descriptor_is_valid as usize);
+
+    registry.function("CFFileSecurityClearProperties", cf_file_security_clear as usize);
+    registry.function(
+        "CFFileSecurityCopyAccessControlList",
+        cf_file_security_copy_acl as usize,
+    );
+    registry.function("CFFileSecurityCopyGroupUUID", cf_file_security_copy_group_uuid as usize);
+    registry.function("CFFileSecurityCopyOwnerUUID", cf_file_security_copy_owner_uuid as usize);
+    registry.function("CFFileSecurityCreate", cf_file_security_create as usize);
+    registry.function("CFFileSecurityCreateCopy", cf_file_security_create_copy as usize);
+    registry.function("CFFileSecurityGetGroup", cf_file_security_get_group as usize);
+    registry.function("CFFileSecurityGetMode", cf_file_security_get_mode as usize);
+    registry.function("CFFileSecurityGetOwner", cf_file_security_get_owner as usize);
+    registry.function("CFFileSecurityGetTypeID", cf_file_security_get_type_id as usize);
+    registry.function("CFFileSecuritySetAccessControlList", cf_file_security_set_acl as usize);
+    registry.function("CFFileSecuritySetGroup", cf_file_security_set_group as usize);
+    registry.function("CFFileSecuritySetGroupUUID", cf_file_security_set_group_uuid as usize);
+    registry.function("CFFileSecuritySetMode", cf_file_security_set_mode as usize);
+    registry.function("CFFileSecuritySetOwner", cf_file_security_set_owner as usize);
+    registry.function("CFFileSecuritySetOwnerUUID", cf_file_security_set_owner_uuid as usize);
+}
+
+fn clean_up_file_descriptor(object_id: Id) {
+    let removed = file_descriptors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&object_id);
+    if let Some(state) = removed {
+        if state.valid && state.close_on_invalidate && state.descriptor >= 0 {
+            unsafe { libc::close(state.descriptor) };
+        }
+        if let Some(release) = state.context.release {
+            release(state.context.info);
+        }
+    }
+    runtime::object_finished(object_id);
+}
+
+fn clean_up_file_security(object_id: Id) {
+    let removed = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&object_id);
+    if let Some(state) = removed {
+        if let Some(uuid) = state.owner_uuid {
+            counted::release(uuid);
+        }
+        if let Some(uuid) = state.group_uuid {
+            counted::release(uuid);
+        }
+    }
+    runtime::object_finished(object_id);
+}
+
+extern "C" fn cf_file_descriptor_get_type_id() -> usize {
+    *FILE_DESCRIPTOR_TYPE_ID.get().unwrap_or(&0)
+}
+
+extern "C" fn cf_file_descriptor_create(
+    _allocator: usize,
+    descriptor: i32,
+    close_on_invalidate: bool,
+    callout: Option<extern "C" fn(Id, usize, usize)>,
+    context: *const CFPortContext,
+) -> Id {
+    if descriptor < 0 {
+        return 0;
+    }
+    let Some(&class) = FILE_DESCRIPTOR_CLASS.get() else {
+        return 0;
+    };
+    let stored = retain_port_context(context);
+    let object_id = runtime::alloc_instance(class);
+    file_descriptors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            object_id,
+            FileDescriptorState {
+                descriptor,
+                close_on_invalidate,
+                callout,
+                context: stored,
+                enabled_callbacks: 0,
+                valid: true,
+            },
+        );
+    counted::track(object_id, clean_up_file_descriptor);
+    object_id
+}
+
+extern "C" fn cf_file_descriptor_create_source(_allocator: usize, descriptor: Id, order: isize) -> Id {
+    if descriptor == 0 {
+        return 0;
+    }
+    create_simple_source(order, descriptor, None)
+}
+
+extern "C" fn cf_file_descriptor_enable_callbacks(descriptor: Id, callback_types: usize) {
+    if let Some(state) = file_descriptors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&descriptor)
+    {
+        state.enabled_callbacks |= callback_types;
+        let _ = state.callout;
+    }
+}
+
+extern "C" fn cf_file_descriptor_disable_callbacks(descriptor: Id, callback_types: usize) {
+    if let Some(state) = file_descriptors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&descriptor)
+    {
+        state.enabled_callbacks &= !callback_types;
+    }
+}
+
+extern "C" fn cf_file_descriptor_get_context(descriptor: Id, context: *mut CFPortContext) {
+    if context.is_null() {
+        return;
+    }
+    if let Some(stored) = file_descriptors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&descriptor)
+        .map(|state| state.context)
+    {
+        unsafe { *context = stored };
+    }
+}
+
+extern "C" fn cf_file_descriptor_get_native(descriptor: Id) -> i32 {
+    file_descriptors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&descriptor)
+        .filter(|state| state.valid)
+        .map_or(INVALID_NATIVE_FD, |state| state.descriptor)
+}
+
+extern "C" fn cf_file_descriptor_invalidate(descriptor: Id) {
+    let to_close = {
+        let mut table = file_descriptors()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        table.get_mut(&descriptor).and_then(|state| {
+            let was_valid = std::mem::replace(&mut state.valid, false);
+            (was_valid && state.close_on_invalidate && state.descriptor >= 0).then_some(state.descriptor)
+        })
+    };
+    if let Some(native_fd) = to_close {
+        unsafe { libc::close(native_fd) };
+    }
+}
+
+extern "C" fn cf_file_descriptor_is_valid(descriptor: Id) -> bool {
+    file_descriptors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&descriptor)
+        .is_some_and(|state| state.valid)
+}
+
+extern "C" fn cf_file_security_get_type_id() -> usize {
+    *FILE_SECURITY_TYPE_ID.get().unwrap_or(&0)
+}
+
+extern "C" fn cf_file_security_create(_allocator: usize) -> Id {
+    let Some(&class) = FILE_SECURITY_CLASS.get() else {
+        return 0;
+    };
+    let object_id = runtime::alloc_instance(class);
+    file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(object_id, FileSecurityState::default());
+    counted::track(object_id, clean_up_file_security);
+    object_id
+}
+
+extern "C" fn cf_file_security_create_copy(_allocator: usize, security: Id) -> Id {
+    let snapshot = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&security)
+        .cloned();
+    let Some(state) = snapshot else {
+        return 0;
+    };
+    if let Some(uuid) = state.owner_uuid {
+        counted::retain(uuid);
+    }
+    if let Some(uuid) = state.group_uuid {
+        counted::retain(uuid);
+    }
+    let Some(&class) = FILE_SECURITY_CLASS.get() else {
+        return 0;
+    };
+    let object_id = runtime::alloc_instance(class);
+    file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(object_id, state);
+    counted::track(object_id, clean_up_file_security);
+    object_id
+}
+
+extern "C" fn cf_file_security_clear(security: Id, mask: usize) -> bool {
+    let mut table = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(state) = table.get_mut(&security) else {
+        return false;
+    };
+    if mask & FILE_SECURITY_CLEAR_OWNER != 0 {
+        state.owner = None;
+    }
+    if mask & FILE_SECURITY_CLEAR_GROUP != 0 {
+        state.group = None;
+    }
+    if mask & FILE_SECURITY_CLEAR_MODE != 0 {
+        state.mode = None;
+    }
+    if mask & FILE_SECURITY_CLEAR_OWNER_UUID != 0 {
+        if let Some(uuid) = state.owner_uuid.take() {
+            counted::release(uuid);
+        }
+    }
+    if mask & FILE_SECURITY_CLEAR_GROUP_UUID != 0 {
+        if let Some(uuid) = state.group_uuid.take() {
+            counted::release(uuid);
+        }
+    }
+    if mask & FILE_SECURITY_CLEAR_ACL != 0 {
+        state.access_control_list = None;
+    }
+    true
+}
+
+extern "C" fn cf_file_security_get_owner(security: Id, owner_out: *mut u32) -> bool {
+    let value = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&security)
+        .and_then(|state| state.owner);
+    if let Some(owner) = value {
+        if !owner_out.is_null() {
+            unsafe { *owner_out = owner };
+        }
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_set_owner(security: Id, owner: u32) -> bool {
+    if let Some(state) = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&security)
+    {
+        state.owner = Some(owner);
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_get_group(security: Id, group_out: *mut u32) -> bool {
+    let value = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&security)
+        .and_then(|state| state.group);
+    if let Some(group) = value {
+        if !group_out.is_null() {
+            unsafe { *group_out = group };
+        }
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_set_group(security: Id, group: u32) -> bool {
+    if let Some(state) = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&security)
+    {
+        state.group = Some(group);
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_get_mode(security: Id, mode_out: *mut u16) -> bool {
+    let value = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&security)
+        .and_then(|state| state.mode);
+    if let Some(mode) = value {
+        if !mode_out.is_null() {
+            unsafe { *mode_out = mode };
+        }
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_set_mode(security: Id, mode: u16) -> bool {
+    if let Some(state) = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&security)
+    {
+        state.mode = Some(mode);
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_copy_owner_uuid(security: Id, uuid_out: *mut Id) -> bool {
+    let value = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&security)
+        .and_then(|state| state.owner_uuid);
+    if let Some(uuid) = value {
+        counted::retain(uuid);
+        if !uuid_out.is_null() {
+            unsafe { *uuid_out = uuid };
+        }
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_set_owner_uuid(security: Id, uuid: Id) -> bool {
+    let mut table = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(state) = table.get_mut(&security) else {
+        return false;
+    };
+    if uuid != 0 {
+        counted::retain(uuid);
+    }
+    if let Some(old) = state.owner_uuid.replace(uuid) {
+        counted::release(old);
+    }
+    true
+}
+
+extern "C" fn cf_file_security_copy_group_uuid(security: Id, uuid_out: *mut Id) -> bool {
+    let value = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&security)
+        .and_then(|state| state.group_uuid);
+    if let Some(uuid) = value {
+        counted::retain(uuid);
+        if !uuid_out.is_null() {
+            unsafe { *uuid_out = uuid };
+        }
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_set_group_uuid(security: Id, uuid: Id) -> bool {
+    let mut table = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(state) = table.get_mut(&security) else {
+        return false;
+    };
+    if uuid != 0 {
+        counted::retain(uuid);
+    }
+    if let Some(old) = state.group_uuid.replace(uuid) {
+        counted::release(old);
+    }
+    true
+}
+
+extern "C" fn cf_file_security_copy_acl(security: Id, acl_out: *mut usize) -> bool {
+    let value = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&security)
+        .and_then(|state| state.access_control_list);
+    if let Some(acl) = value {
+        if !acl_out.is_null() {
+            unsafe { *acl_out = acl };
+        }
+        true
+    } else {
+        false
+    }
+}
+
+extern "C" fn cf_file_security_set_acl(security: Id, acl: usize) -> bool {
+    if let Some(state) = file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&security)
+    {
+        state.access_control_list = Some(acl);
+        true
+    } else {
+        false
+    }
+}

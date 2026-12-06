@@ -63,6 +63,14 @@ pub fn bind_counted_class(class: Class) -> usize {
     register(class)
 }
 
+/// Returns the Objective-C class name registered for `type_id`, if any.
+pub fn class_name_for_type_id(type_id: usize) -> Option<String> {
+    let table = CLASS_TYPE_IDS.get()?;
+    let reader = table.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (&class, _) = reader.iter().find(|(_, &stored)| stored == type_id)?;
+    Some(lock().class_name(class))
+}
+
 /// Returns the registered `CFTypeID` for `object` (walking its superclass chain), or `None`.
 pub fn type_id_of(object: Id) -> Option<usize> {
     if object == 0 {

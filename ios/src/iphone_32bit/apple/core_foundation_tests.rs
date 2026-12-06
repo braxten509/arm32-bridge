@@ -418,3 +418,174 @@ fn class_responds_to_selector_answers_for_framework_classes() {
         0
     );
 }
+
+#[test]
+fn cf_raw_collections_and_callbacks_bridge_32bit() {
+    setup();
+
+    // 1. Raw NULL-callback CFArray and CFDictionary keep arbitrary 32-bit integers without crashing.
+    let raw_array = call("CFArrayCreateMutable", [0, 0, 0, 0], &[]).0;
+    call("CFArrayAppendValue", [raw_array, 0x1234_5678, 0, 0], &[]);
+    assert_eq!(call("CFArrayGetCount", [raw_array, 0, 0, 0], &[]).0, 1);
+    assert_eq!(call("CFArrayGetValueAtIndex", [raw_array, 0, 0, 0], &[]).0, 0x1234_5678);
+    assert_eq!(call("CFArrayContainsValue", [raw_array, 0, 1, 0x1234_5678], &[]).0, 1);
+
+    let raw_dictionary = call("CFDictionaryCreateMutable", [0, 0, 0, 0], &[]).0;
+    call(
+        "CFDictionarySetValue",
+        [raw_dictionary, 0x0000_007B, 0xCAFE_BABE, 0],
+        &[],
+    );
+    assert_eq!(
+        call("CFDictionaryGetValue", [raw_dictionary, 0x7B, 0, 0], &[]).0,
+        0xCAFE_BABE
+    );
+    let found_out = alloc(4);
+    assert_eq!(
+        call(
+            "CFDictionaryGetValueIfPresent",
+            [raw_dictionary, 0x7B, found_out, 0],
+            &[]
+        )
+        .0,
+        1
+    );
+    assert_eq!(mem().read_u32(found_out), 0xCAFE_BABE);
+
+    // 2. Standard kCFTypeArrayCallBacks (exact address and by-value copy) bridge ObjC strings.
+    let array_callbacks = crate::iphone_32bit::data_address("kCFTypeArrayCallBacks").expect("callbacks");
+    assert_ne!(mem().read_u32(array_callbacks + 4), 0, "callable retain stub");
+    let copied_callbacks = alloc(20);
+    for index in 0..5u32 {
+        mem().write_u32(
+            copied_callbacks + index * 4,
+            mem().read_u32(array_callbacks + index * 4),
+        );
+    }
+    for table in [array_callbacks, copied_callbacks] {
+        let object_array = call("CFArrayCreateMutable", [0, 0, table, 0], &[]).0;
+        let greeting = guest_of(string::make("hello"));
+        call("CFArrayAppendValue", [object_array, greeting, 0, 0], &[]);
+        let fetched = call("CFArrayGetValueAtIndex", [object_array, 0, 0, 0], &[]).0;
+        assert_eq!(string::get(host_of(fetched)), "hello");
+    }
+
+    // 3. Copied CFType bag keeps object bridging intact; raw bag/heap preserve 32-bit integers.
+    let bag_callbacks = crate::iphone_32bit::data_address("kCFTypeBagCallBacks").expect("bag callbacks");
+    let object_bag = call("CFBagCreateMutable", [0, 0, bag_callbacks, 0], &[]).0;
+    call("CFBagAddValue", [object_bag, guest_of(string::make("ruby")), 0, 0], &[]);
+    let copied_bag = call("CFBagCreateCopy", [0, object_bag, 0, 0], &[]).0;
+    let bag_item = call("CFBagGetValue", [copied_bag, guest_of(string::make("ruby")), 0, 0], &[]).0;
+    assert_eq!(string::get(host_of(bag_item)), "ruby");
+
+    let raw_bag = call("CFBagCreateMutable", [0, 0, 0, 0], &[]).0;
+    call("CFBagAddValue", [raw_bag, 42, 0, 0], &[]);
+    call("CFBagAddValue", [raw_bag, 42, 0, 0], &[]);
+    assert_eq!(call("CFBagGetCountOfValue", [raw_bag, 42, 0, 0], &[]).0, 2);
+
+    let raw_heap = call("CFBinaryHeapCreate", [0, 0, 0, 0], &[]).0;
+    call("CFBinaryHeapAddValue", [raw_heap, 90, 0, 0], &[]);
+    call("CFBinaryHeapAddValue", [raw_heap, 15, 0, 0], &[]);
+    assert_eq!(call("CFBinaryHeapGetMinimum", [raw_heap, 0, 0, 0], &[]).0, 15);
+}
+
+#[test]
+fn cf_allocator_uses_guest_heap_on_32bit() {
+    setup();
+    let block = call("CFAllocatorAllocate", [0, 16, 0, 0], &[]).0;
+    assert_ne!(block, 0);
+    mem().write_u32(block, 0xA1B2_C3D4);
+    let grown = call("CFAllocatorReallocate", [0, block, 64, 0], &[]).0;
+    assert_ne!(grown, 0);
+    assert_eq!(mem().read_u32(grown), 0xA1B2_C3D4);
+    call("CFAllocatorDeallocate", [0, grown, 0, 0], &[]);
+}
+
+#[test]
+fn cf_gregorian_calendar_and_streams_bridge_32bit() {
+    setup();
+
+    // 28-byte ARMv7 CFGregorianUnits (seconds at offset 20) & 16-byte CFGregorianDate sret.
+    let units_out = alloc(28);
+    let zero_bits = 0.0f64.to_bits();
+    let day_bits = 86_405.5f64.to_bits();
+    call(
+        "CFAbsoluteTimeGetDifferenceAsGregorianUnits",
+        [units_out, day_bits as u32, (day_bits >> 32) as u32, zero_bits as u32],
+        &[(zero_bits >> 32) as u32, 0, 0x3F],
+    );
+    assert_eq!(mem().read_u32(units_out + 8), 1);
+    let seconds = f64::from_bits(mem().read_u64(units_out + 20));
+    assert!((seconds - 5.5).abs() < 1e-6, "got {seconds}");
+
+    let date_out = alloc(16);
+    call(
+        "CFAbsoluteTimeGetGregorianDate",
+        [date_out, zero_bits as u32, (zero_bits >> 32) as u32, 0],
+        &[],
+    );
+    assert_eq!(mem().read_u32(date_out) as i32, 2001);
+
+    // CFCalendarComposeAbsoluteTime / DecomposeAbsoluteTime variadic 32-bit calls.
+    let calendar_id_address = crate::iphone_32bit::data_address("kCFGregorianCalendar").expect("gregorian");
+    let calendar_id = mem().read_u32(calendar_id_address);
+    let calendar = call("CFCalendarCreateWithIdentifier", [0, calendar_id, 0, 0], &[]).0;
+    let time_out = alloc(8);
+    let format_spec = cstring("yMd");
+    assert_eq!(
+        call(
+            "CFCalendarComposeAbsoluteTime",
+            [calendar, time_out, format_spec, 2024],
+            &[7, 4],
+        )
+        .0,
+        1
+    );
+    let composed_bits = mem().read_u64(time_out);
+    let (year_out, month_out, day_out) = (alloc(4), alloc(4), alloc(4));
+    assert_eq!(
+        call(
+            "CFCalendarDecomposeAbsoluteTime",
+            [
+                calendar,
+                composed_bits as u32,
+                (composed_bits >> 32) as u32,
+                format_spec,
+            ],
+            &[year_out, month_out, day_out],
+        )
+        .0,
+        1
+    );
+    assert_eq!(
+        (
+            mem().read_u32(year_out) as i32,
+            mem().read_u32(month_out) as i32,
+            mem().read_u32(day_out) as i32
+        ),
+        (2024, 7, 4)
+    );
+
+    // CFWriteStreamGetError uses 8-byte sret on ARMv7, and CFBundleGetFunctionPointerForName finds stubs.
+    let writer = call("CFWriteStreamCreateWithAllocatedBuffers", [0, 0, 0, 0], &[]).0;
+    let error_out = alloc(8);
+    call("CFWriteStreamGetError", [error_out, writer, 0, 0], &[]);
+    assert_eq!((mem().read_u32(error_out), mem().read_u32(error_out + 4)), (0, 0));
+
+    let stub = call(
+        "CFBundleGetFunctionPointerForName",
+        [0, guest_of(string::make("CFArrayGetCount")), 0, 0],
+        &[],
+    )
+    .0;
+    assert_ne!(stub, 0);
+    assert_eq!(
+        call(
+            "CFBundleGetFunctionPointerForName",
+            [0, guest_of(string::make("CFNoSuchFunctionAnywhere")), 0, 0],
+            &[],
+        )
+        .0,
+        0
+    );
+}

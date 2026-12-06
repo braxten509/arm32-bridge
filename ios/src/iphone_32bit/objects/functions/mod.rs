@@ -53,8 +53,11 @@ pub const HOST_FUNCTIONS: &[(&str, &str, Varargs)] = &[
     ("NSLogv", "v@*", Varargs::VaList),
     // class_respondsToSelector(Class, SEL): BOOL
     ("class_respondsToSelector", "c#::", Varargs::None),
-    // CFStringAppendFormat(string, format options, format, ...)
+    // CFString*Format* functions (format string + variadic args or va_list)
+    ("CFStringCreateWithFormat", "@@@@", Varargs::Format),
+    ("CFStringCreateWithFormatAndArguments", "@@@@*", Varargs::VaList),
     ("CFStringAppendFormat", "v@@@", Varargs::Format),
+    ("CFStringAppendFormatAndArguments", "v@@@*", Varargs::VaList),
     // Keychain queries return CFTypeRef values through an `id *` out-parameter.
     ("SecItemAdd", "i@^@", Varargs::None),
     ("SecItemCopyMatching", "i@^@", Varargs::None),

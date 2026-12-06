@@ -1,18 +1,64 @@
-//! CoreFoundation toll-free bridge over Foundation types, encodings, bit vectors, and constants.
+//! CoreFoundation toll-free bridge over Foundation types, collections, URLs, run loops, and streams.
 //!
 //! Used by `crate::apple::register` at startup, `crate::apple::core_data::string` (character tables),
-//! and `crate::iphone_32bit::apple::core_foundation` (`CFRange`). Uses `crate::apple::core_data::{collections, string}`,
-//! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
+//! `crate::apple::media::web` (read/write stream hooks), and `crate::iphone_32bit::apple` (`CFRange`,
+//! calendar/container helpers, and C ABI structs).
 //!
-//! Main parts, in order: job submodules (`bit_vector`, `collections_bridge`, `encodings`,
-//! `strings`), companion tests, public re-exports, version/allocator state, `register`, and
-//! shared allocator/message helpers.
+//! Uses `crate::apple::core_data::{collections, string}`, `crate::apple::shared::object`,
+//! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: job submodules, companion tests, public re-exports, version/allocator
+//! state, `register`, and shared allocator/message helpers.
 
+mod arrays;
+mod attributed_strings;
+mod bags;
+mod base_allocator;
+mod binary_heaps;
 mod bit_vector;
+mod bundle_resources;
+mod bundles;
+mod calendars;
+mod callbacks;
+mod character_sets;
 mod collections_bridge;
+mod constants;
+mod data_numbers;
+mod dates;
+mod dictionaries;
 mod encodings;
+mod errors_uuids;
+mod file_security;
+mod formatter_constants;
+mod locales;
+mod number_formatters;
+mod plugins;
+mod ports;
+mod preferences;
+mod property_lists;
+pub(crate) mod read_streams;
+mod run_loop_control;
+mod run_loop_sources;
+mod sets;
+mod socket_registry;
+pub(crate) mod sockets;
+mod string_encodings;
+mod string_tokenizer;
+mod string_transforms;
 mod strings;
+mod strings_extras;
+mod strings_search;
+mod time_zones;
+mod trees;
+mod url_bookmarks;
+mod url_components;
+mod url_constants;
+mod url_resources;
+mod urls;
+pub(crate) mod write_streams;
 
+#[cfg(test)]
+mod core_foundation_extras_tests;
 #[cfg(test)]
 mod core_foundation_tests;
 
@@ -23,9 +69,25 @@ use crate::apple::shared::object::define_class;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::{leak, Registry};
 
+pub use bags::is_raw_bag;
+pub use base_allocator::CFAllocatorContext;
+pub use binary_heaps::{is_raw_binary_heap, CFBinaryHeapCompareContext};
+pub use calendars::{
+    calendar_add_values, calendar_compose_values, calendar_decompose_values, calendar_difference_values,
+};
+pub use callbacks::{FiveFieldCallBacks, SixFieldCallBacks};
 pub use collections_bridge::{number_get_value, CFRange};
+pub use dates::{CFGregorianDate, CFGregorianUnits};
+pub use dictionaries::{is_raw_dictionary_keys, is_raw_dictionary_values};
 pub use encodings::cf_encoding;
 pub(crate) use encodings::{MAC_ROMAN_HIGH, WINDOWS_LATIN1_HIGH};
+pub use ports::CFPortContext;
+pub use read_streams::{CFStreamClientContext, CFStreamError};
+pub use run_loop_control::CFRunLoopObserverContext;
+pub use run_loop_sources::{CFRunLoopSourceContext, CFRunLoopTimerContext};
+pub use sets::is_raw_set;
+pub use sockets::{CFSocketContext, CFSocketSignature};
+pub use trees::CFTreeContext;
 
 /// CoreFoundation version number matching iOS 8.2 (the version reported by `UIDevice`).
 const CF_VERSION: f64 = 1142.16;
@@ -33,7 +95,7 @@ const CF_VERSION: f64 = 1142.16;
 const FOUNDATION_VERSION: f64 = 1142.14;
 
 /// Named allocators besides `kCFAllocatorDefault` (`NULL`): Null, Malloc, and SystemDefault.
-static ALLOCATORS: OnceLock<[Id; 3]> = OnceLock::new();
+pub(super) static ALLOCATORS: OnceLock<[Id; 3]> = OnceLock::new();
 
 /// Registers CoreFoundation C functions, allocators, version numbers, and string constants.
 pub fn register(registry: &mut Registry) {
@@ -46,10 +108,52 @@ pub fn register(registry: &mut Registry) {
         registry.data(name, leak(object));
     }
 
+    constants::register(registry);
+    formatter_constants::register(registry);
+    url_constants::register(registry);
+    callbacks::register(registry);
+    base_allocator::register(registry, allocator_class);
     encodings::register(registry);
     strings::register(registry);
+    strings_extras::register(registry);
+    string_encodings::register(registry);
+    strings_search::register(registry);
+    string_transforms::register(registry);
+    string_tokenizer::register(registry);
     collections_bridge::register(registry);
+    arrays::register(registry);
+    data_numbers::register(registry);
+    dictionaries::register(registry);
+    bags::register(registry);
+    sets::register(registry);
+    trees::register(registry);
+    binary_heaps::register(registry);
+    attributed_strings::register(registry);
+    character_sets::register(registry);
     bit_vector::register(registry);
+    urls::register(registry);
+    url_components::register(registry);
+    url_resources::register(registry);
+    url_bookmarks::register(registry);
+    bundles::register(registry);
+    bundle_resources::register(registry);
+    plugins::register(registry);
+    dates::register(registry);
+    calendars::register(registry);
+    time_zones::register(registry);
+    locales::register(registry);
+    number_formatters::register(registry);
+    errors_uuids::register(registry);
+    preferences::register(registry);
+    property_lists::register(registry);
+    run_loop_control::register(registry);
+    run_loop_sources::register(registry);
+    ports::register(registry);
+    file_security::register(registry);
+    sockets::register(registry);
+    socket_registry::register(registry);
+    read_streams::register(registry);
+    write_streams::register(registry);
 
     registry.data("kCFCoreFoundationVersionNumber", leak(CF_VERSION));
     registry.data("NSFoundationVersionNumber", leak(FOUNDATION_VERSION));
@@ -103,11 +207,15 @@ pub fn register(registry: &mut Registry) {
 
 /// Reports whether a contents deallocator frees buffers with `malloc`'s `free`.
 ///
-/// `kCFAllocatorDefault` (0), `kCFAllocatorMalloc`, and `kCFAllocatorSystemDefault` free bytes;
-/// `kCFAllocatorNull` and unrecognized values leave ownership with the caller.
+/// `kCFAllocatorDefault` (0), `kCFAllocatorMalloc`, `kCFAllocatorMallocZone`, and
+/// `kCFAllocatorSystemDefault` free bytes; `kCFAllocatorNull` and unrecognized values leave
+/// ownership with the caller.
 pub(super) fn allocator_frees(deallocator: Id, function: &str) -> bool {
     let [null, malloc, system] = *ALLOCATORS.get().unwrap();
-    let frees = deallocator == 0 || deallocator == malloc || deallocator == system;
+    let frees = deallocator == 0
+        || deallocator == malloc
+        || deallocator == system
+        || base_allocator::is_malloc_zone_allocator(deallocator);
     if deallocator != null && !frees {
         crate::log!("{function}: deallocator {deallocator:#x} isn't an allocator; the bytes stay the caller's");
     }

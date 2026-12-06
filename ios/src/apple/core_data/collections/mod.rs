@@ -42,7 +42,7 @@ use crate::loader::symbols::Registry;
 
 pub use array::{
     array_autoreleased, array_from, array_from_raw, array_from_unretained, array_items, is_array, is_raw_array,
-    set_array_items,
+    mark_raw_array, replace_array_items_unretained, set_array_items,
 };
 pub use dictionary::{dictionary_from, dictionary_get, dictionary_pairs, is_dictionary};
 pub use enumerator::enumerator;

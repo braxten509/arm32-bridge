@@ -159,27 +159,17 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CFAbsoluteTimeGetDayOfWeek" => fn(p0: F64, p1: Obj) -> I32;
         "CFAbsoluteTimeGetDayOfYear" => fn(p0: F64, p1: Obj) -> I32;
         "CFAbsoluteTimeGetWeekOfYear" => fn(p0: F64, p1: Obj) -> I32;
-        "CFAllocatorAllocate" => fn(p0: Obj, p1: Long, p2: Word) -> Ptr;
-        "CFAllocatorDeallocate" => fn(p0: Obj, p1: Ptr);
         "CFAllocatorGetDefault" => fn() -> Obj;
         "CFAllocatorGetPreferredSizeForSize" => fn(p0: Obj, p1: Long, p2: Word) -> Long;
         "CFAllocatorGetTypeID" => fn() -> Word;
-        "CFAllocatorReallocate" => fn(p0: Obj, p1: Ptr, p2: Long, p3: Word) -> Ptr;
         "CFAllocatorSetDefault" => fn(p0: Obj);
         "CFArrayAppendArray" => fn(p0: Obj, p1: Obj, p2: CfRange);
-        "CFArrayAppendValue" => fn(p0: Obj, p1: Obj);
-        "CFArrayContainsValue" => fn(p0: Obj, p1: CfRange, p2: Obj) -> Bool;
         "CFArrayCreateCopy" => fn(p0: Obj, p1: Obj) -> Obj;
         "CFArrayCreateMutableCopy" => fn(p0: Obj, p1: Long, p2: Obj) -> Obj;
         "CFArrayExchangeValuesAtIndices" => fn(p0: Obj, p1: Long, p2: Long);
-        "CFArrayGetCountOfValue" => fn(p0: Obj, p1: CfRange, p2: Obj) -> Long;
-        "CFArrayGetFirstIndexOfValue" => fn(p0: Obj, p1: CfRange, p2: Obj) -> Long;
-        "CFArrayGetLastIndexOfValue" => fn(p0: Obj, p1: CfRange, p2: Obj) -> Long;
         "CFArrayGetTypeID" => fn() -> Word;
-        "CFArrayInsertValueAtIndex" => fn(p0: Obj, p1: Long, p2: Obj);
         "CFArrayRemoveAllValues" => fn(p0: Obj);
         "CFArrayRemoveValueAtIndex" => fn(p0: Obj, p1: Long);
-        "CFArraySetValueAtIndex" => fn(p0: Obj, p1: Long, p2: Obj);
         "CFAttributedStringBeginEditing" => fn(p0: Obj);
         "CFAttributedStringCreate" => fn(p0: Obj, p1: Obj, p2: Obj) -> Obj;
         "CFAttributedStringCreateCopy" => fn(p0: Obj, p1: Obj) -> Obj;
@@ -200,24 +190,13 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CFAttributedStringReplaceString" => fn(p0: Obj, p1: CfRange, p2: Obj);
         "CFAttributedStringSetAttribute" => fn(p0: Obj, p1: CfRange, p2: Obj, p3: Obj);
         "CFAttributedStringSetAttributes" => fn(p0: Obj, p1: CfRange, p2: Obj, p3: Bool);
-        "CFBagAddValue" => fn(p0: Obj, p1: Obj);
-        "CFBagContainsValue" => fn(p0: Obj, p1: Obj) -> Bool;
         "CFBagCreateCopy" => fn(p0: Obj, p1: Obj) -> Obj;
         "CFBagCreateMutableCopy" => fn(p0: Obj, p1: Long, p2: Obj) -> Obj;
         "CFBagGetCount" => fn(p0: Obj) -> Long;
-        "CFBagGetCountOfValue" => fn(p0: Obj, p1: Obj) -> Long;
         "CFBagGetTypeID" => fn() -> Word;
-        "CFBagGetValue" => fn(p0: Obj, p1: Obj) -> Obj;
         "CFBagRemoveAllValues" => fn(p0: Obj);
-        "CFBagRemoveValue" => fn(p0: Obj, p1: Obj);
-        "CFBagReplaceValue" => fn(p0: Obj, p1: Obj);
-        "CFBagSetValue" => fn(p0: Obj, p1: Obj);
-        "CFBinaryHeapAddValue" => fn(p0: Obj, p1: Ptr);
-        "CFBinaryHeapContainsValue" => fn(p0: Obj, p1: Ptr) -> Bool;
         "CFBinaryHeapCreateCopy" => fn(p0: Obj, p1: Long, p2: Obj) -> Obj;
         "CFBinaryHeapGetCount" => fn(p0: Obj) -> Long;
-        "CFBinaryHeapGetCountOfValue" => fn(p0: Obj, p1: Ptr) -> Long;
-        "CFBinaryHeapGetMinimum" => fn(p0: Obj) -> Ptr;
         "CFBinaryHeapGetTypeID" => fn() -> Word;
         "CFBinaryHeapRemoveAllValues" => fn(p0: Obj);
         "CFBinaryHeapRemoveMinimumValue" => fn(p0: Obj);
@@ -261,9 +240,7 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CFBundleCreateBundlesFromDirectory" => fn(p0: Obj, p1: Obj, p2: Obj) -> Obj;
         "CFBundleGetAllBundles" => fn() -> Obj;
         "CFBundleGetBundleWithIdentifier" => fn(p0: Obj) -> Obj;
-        "CFBundleGetDataPointerForName" => fn(p0: Obj, p1: Obj) -> Ptr;
         "CFBundleGetDevelopmentRegion" => fn(p0: Obj) -> Obj;
-        "CFBundleGetFunctionPointerForName" => fn(p0: Obj, p1: Obj) -> Ptr;
         "CFBundleGetIdentifier" => fn(p0: Obj) -> Obj;
         "CFBundleGetInfoDictionary" => fn(p0: Obj) -> Obj;
         "CFBundleGetLocalInfoDictionary" => fn(p0: Obj) -> Obj;
@@ -349,18 +326,10 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CFDateGetAbsoluteTime" => fn(p0: Obj) -> F64;
         "CFDateGetTimeIntervalSinceDate" => fn(p0: Obj, p1: Obj) -> F64;
         "CFDateGetTypeID" => fn() -> Word;
-        "CFDictionaryAddValue" => fn(p0: Obj, p1: Obj, p2: Obj);
-        "CFDictionaryContainsKey" => fn(p0: Obj, p1: Obj) -> Bool;
-        "CFDictionaryContainsValue" => fn(p0: Obj, p1: Obj) -> Bool;
         "CFDictionaryCreateCopy" => fn(p0: Obj, p1: Obj) -> Obj;
         "CFDictionaryCreateMutableCopy" => fn(p0: Obj, p1: Long, p2: Obj) -> Obj;
-        "CFDictionaryGetCountOfKey" => fn(p0: Obj, p1: Obj) -> Long;
-        "CFDictionaryGetCountOfValue" => fn(p0: Obj, p1: Obj) -> Long;
         "CFDictionaryGetTypeID" => fn() -> Word;
         "CFDictionaryRemoveAllValues" => fn(p0: Obj);
-        "CFDictionaryRemoveValue" => fn(p0: Obj, p1: Obj);
-        "CFDictionaryReplaceValue" => fn(p0: Obj, p1: Obj, p2: Obj);
-        "CFDictionarySetValue" => fn(p0: Obj, p1: Obj, p2: Obj);
         "CFErrorCopyDescription" => fn(p0: Obj) -> Obj;
         "CFErrorCopyFailureReason" => fn(p0: Obj) -> Obj;
         "CFErrorCopyRecoverySuggestion" => fn(p0: Obj) -> Obj;
@@ -521,10 +490,6 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CFNotificationCenterGetDarwinNotifyCenter" => fn() -> Obj;
         "CFNotificationCenterGetLocalCenter" => fn() -> Obj;
         "CFNotificationCenterGetTypeID" => fn() -> Word;
-        "CFNotificationCenterPostNotification" => fn(p0: Obj, p1: Obj, p2: Ptr, p3: Obj, p4: Bool);
-        "CFNotificationCenterPostNotificationWithOptions" => fn(p0: Obj, p1: Obj, p2: Ptr, p3: Obj, p4: Word);
-        "CFNotificationCenterRemoveEveryObserver" => fn(p0: Obj, p1: Ptr);
-        "CFNotificationCenterRemoveObserver" => fn(p0: Obj, p1: Ptr, p2: Obj, p3: Ptr);
         "CFNullGetTypeID" => fn() -> Word;
         "CFNumberCompare" => fn(p0: Obj, p1: Obj, p2: Ptr) -> Long;
         "CFNumberFormatterCopyProperty" => fn(p0: Obj, p1: Obj) -> Obj;
@@ -639,18 +604,11 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CFRunLoopTimerIsValid" => fn(p0: Obj) -> Bool;
         "CFRunLoopTimerSetNextFireDate" => fn(p0: Obj, p1: F64);
         "CFRunLoopWakeUp" => fn(p0: Obj);
-        "CFSetAddValue" => fn(p0: Obj, p1: Obj);
-        "CFSetContainsValue" => fn(p0: Obj, p1: Obj) -> Bool;
         "CFSetCreateCopy" => fn(p0: Obj, p1: Obj) -> Obj;
         "CFSetCreateMutableCopy" => fn(p0: Obj, p1: Long, p2: Obj) -> Obj;
         "CFSetGetCount" => fn(p0: Obj) -> Long;
-        "CFSetGetCountOfValue" => fn(p0: Obj, p1: Obj) -> Long;
         "CFSetGetTypeID" => fn() -> Word;
-        "CFSetGetValue" => fn(p0: Obj, p1: Obj) -> Obj;
         "CFSetRemoveAllValues" => fn(p0: Obj);
-        "CFSetRemoveValue" => fn(p0: Obj, p1: Obj);
-        "CFSetReplaceValue" => fn(p0: Obj, p1: Obj);
-        "CFSetSetValue" => fn(p0: Obj, p1: Obj);
         "CFShow" => fn(p0: Obj);
         "CFShowStr" => fn(p0: Obj);
         "CFSocketConnectToAddress" => fn(p0: Obj, p1: Obj, p2: F64) -> Long;
@@ -3148,40 +3106,92 @@ fn register_constants() {
         "kCFBundleInfoDictionaryVersionKey",
         "kCFBundleLocalizationsKey",
         "kCFBundleNameKey",
+        "kCFCalendarIdentifierBuddhist",
+        "kCFCalendarIdentifierChinese",
+        "kCFCalendarIdentifierCoptic",
+        "kCFCalendarIdentifierEthiopicAmeteAlem",
+        "kCFCalendarIdentifierEthiopicAmeteMihret",
+        "kCFCalendarIdentifierGregorian",
+        "kCFCalendarIdentifierHebrew",
+        "kCFCalendarIdentifierISO8601",
+        "kCFCalendarIdentifierIndian",
+        "kCFCalendarIdentifierIslamic",
+        "kCFCalendarIdentifierIslamicCivil",
+        "kCFCalendarIdentifierJapanese",
+        "kCFCalendarIdentifierPersian",
+        "kCFCalendarIdentifierRepublicOfChina",
         "kCFChineseCalendar",
         "kCFDNSServiceFailureKey",
+        "kCFDataURLDataLength",
+        "kCFDataURLMimeType",
+        "kCFDataURLTextEncodingName",
         "kCFDateFormatterAMSymbol",
+        "kCFDateFormatterAMSymbolKey",
+        "kCFDateFormatterAmbiguousYearStrategyKey",
         "kCFDateFormatterCalendar",
+        "kCFDateFormatterCalendarIdentifier",
+        "kCFDateFormatterCalendarIdentifierKey",
+        "kCFDateFormatterCalendarKey",
         "kCFDateFormatterCalendarName",
         "kCFDateFormatterDefaultDate",
+        "kCFDateFormatterDefaultDateKey",
         "kCFDateFormatterDefaultFormat",
+        "kCFDateFormatterDefaultFormatKey",
         "kCFDateFormatterDoesRelativeDateFormattingKey",
         "kCFDateFormatterEraSymbols",
+        "kCFDateFormatterEraSymbolsKey",
         "kCFDateFormatterGregorianStartDate",
+        "kCFDateFormatterGregorianStartDateKey",
         "kCFDateFormatterIsLenient",
+        "kCFDateFormatterIsLenientKey",
         "kCFDateFormatterLongEraSymbols",
+        "kCFDateFormatterLongEraSymbolsKey",
         "kCFDateFormatterMonthSymbols",
+        "kCFDateFormatterMonthSymbolsKey",
         "kCFDateFormatterPMSymbol",
+        "kCFDateFormatterPMSymbolKey",
         "kCFDateFormatterQuarterSymbols",
+        "kCFDateFormatterQuarterSymbolsKey",
         "kCFDateFormatterShortMonthSymbols",
+        "kCFDateFormatterShortMonthSymbolsKey",
         "kCFDateFormatterShortQuarterSymbols",
+        "kCFDateFormatterShortQuarterSymbolsKey",
         "kCFDateFormatterShortStandaloneMonthSymbols",
+        "kCFDateFormatterShortStandaloneMonthSymbolsKey",
         "kCFDateFormatterShortStandaloneQuarterSymbols",
+        "kCFDateFormatterShortStandaloneQuarterSymbolsKey",
         "kCFDateFormatterShortStandaloneWeekdaySymbols",
+        "kCFDateFormatterShortStandaloneWeekdaySymbolsKey",
         "kCFDateFormatterShortWeekdaySymbols",
+        "kCFDateFormatterShortWeekdaySymbolsKey",
         "kCFDateFormatterStandaloneMonthSymbols",
+        "kCFDateFormatterStandaloneMonthSymbolsKey",
         "kCFDateFormatterStandaloneQuarterSymbols",
+        "kCFDateFormatterStandaloneQuarterSymbolsKey",
         "kCFDateFormatterStandaloneWeekdaySymbols",
+        "kCFDateFormatterStandaloneWeekdaySymbolsKey",
         "kCFDateFormatterTimeZone",
+        "kCFDateFormatterTimeZoneKey",
         "kCFDateFormatterTwoDigitStartDate",
+        "kCFDateFormatterTwoDigitStartDateKey",
+        "kCFDateFormatterUsesCharacterDirection",
+        "kCFDateFormatterUsesCharacterDirectionKey",
         "kCFDateFormatterVeryShortMonthSymbols",
+        "kCFDateFormatterVeryShortMonthSymbolsKey",
         "kCFDateFormatterVeryShortStandaloneMonthSymbols",
+        "kCFDateFormatterVeryShortStandaloneMonthSymbolsKey",
         "kCFDateFormatterVeryShortStandaloneWeekdaySymbols",
+        "kCFDateFormatterVeryShortStandaloneWeekdaySymbolsKey",
         "kCFDateFormatterVeryShortWeekdaySymbols",
+        "kCFDateFormatterVeryShortWeekdaySymbolsKey",
         "kCFDateFormatterWeekdaySymbols",
+        "kCFDateFormatterWeekdaySymbolsKey",
+        "kCFEmptyString",
+        "kCFErrorDebugDescriptionKey",
         "kCFErrorDescriptionKey",
         "kCFErrorDomainCFNetwork",
         "kCFErrorDomainCocoa",
+        "kCFErrorDomainCoreFoundation",
         "kCFErrorDomainMach",
         "kCFErrorDomainOSStatus",
         "kCFErrorDomainPOSIX",
@@ -3202,6 +3212,11 @@ fn register_constants() {
         "kCFFTPResourceSize",
         "kCFFTPResourceType",
         "kCFFTPStatusCodeKey",
+        "kCFFileURLDirectoryContents",
+        "kCFFileURLExists",
+        "kCFFileURLLastModificationTime",
+        "kCFFileURLPOSIXMode",
+        "kCFFileURLSize",
         "kCFGetAddrInfoFailureKey",
         "kCFGregorianCalendar",
         "kCFHTTPAuthenticationAccountDomain",
@@ -3214,6 +3229,8 @@ fn register_constants() {
         "kCFHTTPAuthenticationSchemeNegotiate2",
         "kCFHTTPAuthenticationSchemeXMobileMeAuthToken",
         "kCFHTTPAuthenticationUsername",
+        "kCFHTTPURLStatusCode",
+        "kCFHTTPURLStatusLine",
         "kCFHTTPVersion1_0",
         "kCFHTTPVersion1_1",
         "kCFHebrewCalendar",
@@ -3226,22 +3243,40 @@ fn register_constants() {
         "kCFLocaleAlternateQuotationEndDelimiterKey",
         "kCFLocaleCalendar",
         "kCFLocaleCalendarIdentifier",
+        "kCFLocaleCalendarIdentifierKey",
+        "kCFLocaleCalendarKey",
         "kCFLocaleCollationIdentifier",
+        "kCFLocaleCollationIdentifierKey",
         "kCFLocaleCollatorIdentifier",
+        "kCFLocaleCollatorIdentifierKey",
         "kCFLocaleCountryCode",
+        "kCFLocaleCountryCodeKey",
         "kCFLocaleCurrencyCode",
+        "kCFLocaleCurrencyCodeKey",
+        "kCFLocaleCurrencySymbolKey",
         "kCFLocaleCurrentLocaleDidChangeNotification",
         "kCFLocaleDecimalSeparator",
+        "kCFLocaleDecimalSeparatorKey",
         "kCFLocaleExemplarCharacterSet",
+        "kCFLocaleExemplarCharacterSetKey",
         "kCFLocaleGroupingSeparator",
+        "kCFLocaleGroupingSeparatorKey",
         "kCFLocaleIdentifier",
+        "kCFLocaleIdentifierKey",
         "kCFLocaleLanguageCode",
+        "kCFLocaleLanguageCodeKey",
         "kCFLocaleMeasurementSystem",
+        "kCFLocaleMeasurementSystemKey",
         "kCFLocaleQuotationBeginDelimiterKey",
         "kCFLocaleQuotationEndDelimiterKey",
         "kCFLocaleScriptCode",
+        "kCFLocaleScriptCodeKey",
         "kCFLocaleUsesMetricSystem",
+        "kCFLocaleUsesMetricSystemKey",
         "kCFLocaleVariantCode",
+        "kCFLocaleVariantCodeKey",
+        "kCFManagedPreferencesMCXNotificationName",
+        "kCFManagedPreferencesMCXObjectName",
         "kCFNetworkProxiesExceptionsList",
         "kCFNetworkProxiesExcludeSimpleHostnames",
         "kCFNetworkProxiesFTPEnable",
@@ -3267,44 +3302,87 @@ fn register_constants() {
         "kCFNetworkProxiesSOCKSEnable",
         "kCFNetworkProxiesSOCKSPort",
         "kCFNetworkProxiesSOCKSProxy",
+        "kCFNotificationAnyName",
+        "kCFNotificationAnyObject",
+        "kCFNotificationAnyObserver",
         "kCFNumberFormatterAlwaysShowDecimalSeparator",
+        "kCFNumberFormatterAlwaysShowDecimalSeparatorKey",
         "kCFNumberFormatterCurrencyCode",
+        "kCFNumberFormatterCurrencyCodeKey",
         "kCFNumberFormatterCurrencyDecimalSeparator",
+        "kCFNumberFormatterCurrencyDecimalSeparatorKey",
         "kCFNumberFormatterCurrencyGroupingSeparator",
+        "kCFNumberFormatterCurrencyGroupingSeparatorKey",
         "kCFNumberFormatterCurrencySymbol",
+        "kCFNumberFormatterCurrencySymbolKey",
         "kCFNumberFormatterDecimalSeparator",
+        "kCFNumberFormatterDecimalSeparatorKey",
         "kCFNumberFormatterDefaultFormat",
+        "kCFNumberFormatterDefaultFormatKey",
         "kCFNumberFormatterExponentSymbol",
+        "kCFNumberFormatterExponentSymbolKey",
         "kCFNumberFormatterFormatWidth",
+        "kCFNumberFormatterFormatWidthKey",
         "kCFNumberFormatterGroupingSeparator",
+        "kCFNumberFormatterGroupingSeparatorKey",
         "kCFNumberFormatterGroupingSize",
+        "kCFNumberFormatterGroupingSizeKey",
         "kCFNumberFormatterInfinitySymbol",
+        "kCFNumberFormatterInfinitySymbolKey",
         "kCFNumberFormatterInternationalCurrencySymbol",
+        "kCFNumberFormatterInternationalCurrencySymbolKey",
         "kCFNumberFormatterIsLenient",
+        "kCFNumberFormatterIsLenientKey",
         "kCFNumberFormatterMaxFractionDigits",
+        "kCFNumberFormatterMaxFractionDigitsKey",
         "kCFNumberFormatterMaxIntegerDigits",
+        "kCFNumberFormatterMaxIntegerDigitsKey",
         "kCFNumberFormatterMaxSignificantDigits",
+        "kCFNumberFormatterMaxSignificantDigitsKey",
         "kCFNumberFormatterMinFractionDigits",
+        "kCFNumberFormatterMinFractionDigitsKey",
         "kCFNumberFormatterMinIntegerDigits",
+        "kCFNumberFormatterMinIntegerDigitsKey",
         "kCFNumberFormatterMinSignificantDigits",
+        "kCFNumberFormatterMinSignificantDigitsKey",
         "kCFNumberFormatterMinusSign",
+        "kCFNumberFormatterMinusSignKey",
         "kCFNumberFormatterMultiplier",
+        "kCFNumberFormatterMultiplierKey",
         "kCFNumberFormatterNaNSymbol",
+        "kCFNumberFormatterNaNSymbolKey",
         "kCFNumberFormatterNegativePrefix",
+        "kCFNumberFormatterNegativePrefixKey",
         "kCFNumberFormatterNegativeSuffix",
+        "kCFNumberFormatterNegativeSuffixKey",
         "kCFNumberFormatterPaddingCharacter",
+        "kCFNumberFormatterPaddingCharacterKey",
         "kCFNumberFormatterPaddingPosition",
+        "kCFNumberFormatterPaddingPositionKey",
         "kCFNumberFormatterPerMillSymbol",
+        "kCFNumberFormatterPerMillSymbolKey",
         "kCFNumberFormatterPercentSymbol",
+        "kCFNumberFormatterPercentSymbolKey",
         "kCFNumberFormatterPlusSign",
+        "kCFNumberFormatterPlusSignKey",
         "kCFNumberFormatterPositivePrefix",
+        "kCFNumberFormatterPositivePrefixKey",
         "kCFNumberFormatterPositiveSuffix",
+        "kCFNumberFormatterPositiveSuffixKey",
         "kCFNumberFormatterRoundingIncrement",
+        "kCFNumberFormatterRoundingIncrementKey",
         "kCFNumberFormatterRoundingMode",
+        "kCFNumberFormatterRoundingModeKey",
         "kCFNumberFormatterSecondaryGroupingSize",
+        "kCFNumberFormatterSecondaryGroupingSizeKey",
         "kCFNumberFormatterUseGroupingSeparator",
+        "kCFNumberFormatterUseGroupingSeparatorKey",
         "kCFNumberFormatterUseSignificantDigits",
+        "kCFNumberFormatterUseSignificantDigitsKey",
+        "kCFNumberFormatterUsesCharacterDirection",
+        "kCFNumberFormatterUsesCharacterDirectionKey",
         "kCFNumberFormatterZeroSymbol",
+        "kCFNumberFormatterZeroSymbolKey",
         "kCFPersianCalendar",
         "kCFPlugInDynamicRegisterFunctionKey",
         "kCFPlugInDynamicRegistrationKey",
@@ -3317,6 +3395,8 @@ fn register_constants() {
         "kCFPreferencesCurrentApplication",
         "kCFPreferencesCurrentHost",
         "kCFPreferencesCurrentUser",
+        "kCFPreferencesDidChangeNotificationName",
+        "kCFPreferencesDidChangeObject",
         "kCFProxyAutoConfigurationHTTPResponseKey",
         "kCFProxyAutoConfigurationJavaScriptKey",
         "kCFProxyAutoConfigurationURLKey",
@@ -3349,6 +3429,7 @@ fn register_constants() {
         "kCFStreamNetworkServiceTypeVoIP",
         "kCFStreamNetworkServiceTypeVoice",
         "kCFStreamPropertyAppendToFile",
+        "kCFStreamPropertyAutoErrorOnSystemChange",
         "kCFStreamPropertyConnectionIsCellular",
         "kCFStreamPropertyDataWritten",
         "kCFStreamPropertyFTPAttemptPersistentConnection",
@@ -3393,6 +3474,7 @@ fn register_constants() {
         "kCFStreamPropertySocketRemoteHostName",
         "kCFStreamPropertySocketRemoteNetService",
         "kCFStreamPropertySocketRemotePortNumber",
+        "kCFStreamPropertySocketSSLContext",
         "kCFStreamPropertySocketSecurityLevel",
         "kCFStreamSSLAllowsAnyRoot",
         "kCFStreamSSLAllowsExpiredCertificates",
@@ -3409,6 +3491,12 @@ fn register_constants() {
         "kCFStreamSocketSecurityLevelSSLv2",
         "kCFStreamSocketSecurityLevelSSLv3",
         "kCFStreamSocketSecurityLevelTLSv1",
+        "kCFStringFormatLocaleKey",
+        "kCFStringFormatSpecTypeKey",
+        "kCFStringFormatValueTypeKey",
+        "kCFStringGenderRuleType",
+        "kCFStringLocalizedFormatKey",
+        "kCFStringPluralRuleType",
         "kCFStringTransformFullwidthHalfwidth",
         "kCFStringTransformHiraganaKatakana",
         "kCFStringTransformLatinArabic",
@@ -3427,6 +3515,11 @@ fn register_constants() {
         "kCFStringTransformToXMLHex",
         "kCFTimeZoneSystemTimeZoneDidChangeNotification",
         "kCFURLAttributeModificationDateKey",
+        "kCFURLBookmarkOriginalPathKey",
+        "kCFURLBookmarkOriginalRelativePathComponentsArrayKey",
+        "kCFURLBookmarkOriginalRelativePathKey",
+        "kCFURLBookmarkOriginalVolumeCreationDateKey",
+        "kCFURLBookmarkOriginalVolumeNameKey",
         "kCFURLContentAccessDateKey",
         "kCFURLContentModificationDateKey",
         "kCFURLCreationDateKey",
@@ -3525,6 +3618,36 @@ fn register_constants() {
         "kCFURLVolumeURLForRemountingKey",
         "kCFURLVolumeURLKey",
         "kCFURLVolumeUUIDStringKey",
+        "kCFUserNotificationAlertHeaderKey",
+        "kCFUserNotificationAlertMessageKey",
+        "kCFUserNotificationAlertSourceKey",
+        "kCFUserNotificationAlertTopMostKey",
+        "kCFUserNotificationAlternateButtonTitleKey",
+        "kCFUserNotificationCheckBoxLabelsKey",
+        "kCFUserNotificationCheckBoxTitlesKey",
+        "kCFUserNotificationDefaultButtonTitleKey",
+        "kCFUserNotificationFlagsKey",
+        "kCFUserNotificationHelpAnchorKey",
+        "kCFUserNotificationHelpBookKey",
+        "kCFUserNotificationHelpBundlePathKey",
+        "kCFUserNotificationHelpBundleURLKey",
+        "kCFUserNotificationIconPathKey",
+        "kCFUserNotificationIconURLKey",
+        "kCFUserNotificationKeyboardTypesKey",
+        "kCFUserNotificationLocalizationPathKey",
+        "kCFUserNotificationLocalizationURLKey",
+        "kCFUserNotificationOtherButtonTitleKey",
+        "kCFUserNotificationPopUpSelectionKey",
+        "kCFUserNotificationPopUpTitlesKey",
+        "kCFUserNotificationProgressIndicatorValueKey",
+        "kCFUserNotificationSessionIDKey",
+        "kCFUserNotificationSoundPathKey",
+        "kCFUserNotificationSoundURLKey",
+        "kCFUserNotificationTextFieldLabelsKey",
+        "kCFUserNotificationTextFieldTitlesKey",
+        "kCFUserNotificationTextFieldValuesKey",
+        "kCFUserNotificationTimeoutKey",
+        "kCFUserNotificationTokenKey",
         "kCGColorBlack",
         "kCGColorClear",
         "kCGColorSpaceAdobeRGB1998",
@@ -4800,12 +4923,7 @@ fn register_constants() {
             object_constant(name);
         }
     }
-    for name in [
-        "CCrfc3394_ivLen",
-        "kCFAllocatorMallocZone",
-        "kCFAllocatorUseContext",
-        "kCFStreamErrorDomainWinSock",
-    ] {
+    for name in ["CCrfc3394_ivLen", "kCFStreamErrorDomainWinSock"] {
         if has_host_data(name) {
             word_constant(name);
         }
@@ -4829,8 +4947,6 @@ fn register_constants() {
         "NSFoundationVersionNumber",
         "SKDownloadTimeRemainingUnknown",
         "UIMinimumKeepAliveTimeout",
-        "kCFAbsoluteTimeIntervalSince1904",
-        "kCFAbsoluteTimeIntervalSince1970",
         "kCLDistanceFilterNone",
         "kCLHeadingFilterNone",
         "kCLLocationAccuracyBest",

@@ -59,6 +59,17 @@ pub fn array_from_unretained(list: &[Id]) -> Id {
     object
 }
 
+/// Marks an existing array object as storing raw non-object pointer/integer values.
+pub fn mark_raw_array(object: Id) {
+    if object != 0 {
+        RAW_ARRAYS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashSet::new)
+            .insert(object);
+    }
+}
+
 /// Reports whether `object` stores raw non-object pointer/integer values rather than Objective-C objects.
 pub fn is_raw_array(object: Id) -> bool {
     RAW_ARRAYS
@@ -99,9 +110,16 @@ pub fn array_items(object: Id) -> Vec<Id> {
     items(object).clone()
 }
 
-/// Replaces a mutable array's items with `list`, retaining every new entry.
+/// Replaces a mutable array's items with `list`, retaining every new entry for object arrays.
 pub fn set_array_items(object: Id, list: Vec<Id>) {
-    keep_all(&list);
+    if !is_raw_array(object) {
+        keep_all(&list);
+    }
+    *items(object) = list;
+}
+
+/// Replaces an array's backing list directly when the caller already manages element ownership.
+pub fn replace_array_items_unretained(object: Id, list: Vec<Id>) {
     *items(object) = list;
 }
 

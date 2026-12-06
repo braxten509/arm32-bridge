@@ -1,0 +1,225 @@
+//! CoreFoundation exported `kCFURL*` and `kCFUserNotification*` string constants.
+//!
+//! Used by `super::register` at startup alongside `super::constants` to publish URL resource,
+//! bookmark, volume, and user-notification string keys matching iOS 6.1 CoreFoundation.
+//!
+//! Uses `crate::apple::core_data::string` and `crate::loader::symbols`.
+//!
+//! Main parts, in order: the `URL_STRING_CONSTANTS` table and `register`.
+
+use crate::apple::core_data::string;
+use crate::loader::symbols::{leak, Registry};
+
+const URL_STRING_CONSTANTS: &[(&str, &str)] = &[
+    (
+        "kCFURLAttributeModificationDateKey",
+        "NSURLAttributeModificationDateKey",
+    ),
+    ("kCFURLBookmarkOriginalPathKey", "_NSURLPathKey"),
+    (
+        "kCFURLBookmarkOriginalRelativePathComponentsArrayKey",
+        "NSURLBookmarkOriginalRelativePathComponentsArrayKey",
+    ),
+    (
+        "kCFURLBookmarkOriginalRelativePathKey",
+        "NSURLBookmarkOriginalRelativePathKey",
+    ),
+    (
+        "kCFURLBookmarkOriginalVolumeCreationDateKey",
+        "NSURLBookmarkOriginalVolumeCreationDateKey",
+    ),
+    (
+        "kCFURLBookmarkOriginalVolumeNameKey",
+        "NSURLBookmarkOriginalVolumeNameKey",
+    ),
+    ("kCFURLContentAccessDateKey", "NSURLContentAccessDateKey"),
+    ("kCFURLContentModificationDateKey", "NSURLContentModificationDateKey"),
+    ("kCFURLCreationDateKey", "NSURLCreationDateKey"),
+    ("kCFURLCustomIconKey", "kCFURLCustomIconKey"),
+    ("kCFURLEffectiveIconKey", "kCFURLEffectiveIconKey"),
+    ("kCFURLFileAllocatedSizeKey", "NSURLFileAllocatedSizeKey"),
+    ("kCFURLFileDirectoryContents", "kCFURLFileDirectoryContents"),
+    ("kCFURLFileExists", "kCFURLFileExists"),
+    ("kCFURLFileLastModificationTime", "kCFURLFileLastModificationTime"),
+    ("kCFURLFileLength", "kCFURLFileLength"),
+    ("kCFURLFileOwnerID", "kCFURLFileOwnerID"),
+    ("kCFURLFilePOSIXMode", "kCFURLFilePOSIXMode"),
+    ("kCFURLFileResourceIdentifierKey", "NSURLFileResourceIdentifierKey"),
+    (
+        "kCFURLFileResourceTypeBlockSpecial",
+        "NSURLFileResourceTypeBlockSpecial",
+    ),
+    (
+        "kCFURLFileResourceTypeCharacterSpecial",
+        "NSURLFileResourceTypeCharacterSpecial",
+    ),
+    ("kCFURLFileResourceTypeDirectory", "NSURLFileResourceTypeDirectory"),
+    ("kCFURLFileResourceTypeKey", "NSURLFileResourceTypeKey"),
+    ("kCFURLFileResourceTypeNamedPipe", "NSURLFileResourceTypeNamedPipe"),
+    ("kCFURLFileResourceTypeRegular", "NSURLFileResourceTypeRegular"),
+    ("kCFURLFileResourceTypeSocket", "NSURLFileResourceTypeSocket"),
+    (
+        "kCFURLFileResourceTypeSymbolicLink",
+        "NSURLFileResourceTypeSymbolicLink",
+    ),
+    ("kCFURLFileResourceTypeUnknown", "NSURLFileResourceTypeUnknown"),
+    ("kCFURLFileSecurityKey", "NSURLFileSecurityKey"),
+    ("kCFURLFileSizeKey", "NSURLFileSizeKey"),
+    ("kCFURLHTTPStatusCode", "kCFURLHTTPStatusCode"),
+    ("kCFURLHTTPStatusLine", "kCFURLHTTPStatusLine"),
+    ("kCFURLHasHiddenExtensionKey", "NSURLHasHiddenExtensionKey"),
+    ("kCFURLIsAliasFileKey", "NSURLIsAliasFileKey"),
+    ("kCFURLIsDirectoryKey", "NSURLIsDirectoryKey"),
+    ("kCFURLIsExcludedFromBackupKey", "NSURLIsExcludedFromBackupKey"),
+    ("kCFURLIsExecutableKey", "NSURLIsExecutableKey"),
+    ("kCFURLIsHiddenKey", "NSURLIsHiddenKey"),
+    ("kCFURLIsMountTriggerKey", "NSURLIsMountTriggerKey"),
+    ("kCFURLIsPackageKey", "NSURLIsPackageKey"),
+    ("kCFURLIsReadableKey", "NSURLIsReadableKey"),
+    ("kCFURLIsRegularFileKey", "NSURLIsRegularFileKey"),
+    ("kCFURLIsSymbolicLinkKey", "NSURLIsSymbolicLinkKey"),
+    ("kCFURLIsSystemImmutableKey", "NSURLIsSystemImmutableKey"),
+    ("kCFURLIsUbiquitousItemKey", "NSURLIsUbiquitousItemKey"),
+    ("kCFURLIsUserImmutableKey", "NSURLIsUserImmutableKey"),
+    ("kCFURLIsVolumeKey", "NSURLIsVolumeKey"),
+    ("kCFURLIsWritableKey", "NSURLIsWritableKey"),
+    ("kCFURLKeysOfUnsetValuesKey", "NSURLKeysOfUnsetValuesKey"),
+    ("kCFURLLabelColorKey", "kCFURLLabelColorKey"),
+    ("kCFURLLabelNumberKey", "NSURLLabelNumberKey"),
+    ("kCFURLLinkCountKey", "NSURLLinkCountKey"),
+    ("kCFURLLocalizedLabelKey", "NSURLLocalizedLabelKey"),
+    ("kCFURLLocalizedNameKey", "NSURLLocalizedNameKey"),
+    ("kCFURLLocalizedTypeDescriptionKey", "NSURLLocalizedTypeDescriptionKey"),
+    ("kCFURLNameKey", "NSURLNameKey"),
+    ("kCFURLParentDirectoryURLKey", "NSURLParentDirectoryURLKey"),
+    ("kCFURLPathKey", "_NSURLPathKey"),
+    ("kCFURLPreferredIOBlockSizeKey", "NSURLPreferredIOBlockSizeKey"),
+    ("kCFURLTotalFileAllocatedSizeKey", "NSURLTotalFileAllocatedSizeKey"),
+    ("kCFURLTotalFileSizeKey", "NSURLTotalFileSizeKey"),
+    ("kCFURLTypeIdentifierKey", "NSURLTypeIdentifierKey"),
+    (
+        "kCFURLUbiquitousItemHasUnresolvedConflictsKey",
+        "NSURLUbiquitousItemHasUnresolvedConflictsKey",
+    ),
+    (
+        "kCFURLUbiquitousItemIsDownloadedKey",
+        "NSURLUbiquitousItemIsDownloadedKey",
+    ),
+    (
+        "kCFURLUbiquitousItemIsDownloadingKey",
+        "NSURLUbiquitousItemIsDownloadingKey",
+    ),
+    ("kCFURLUbiquitousItemIsUploadedKey", "NSURLUbiquitousItemIsUploadedKey"),
+    (
+        "kCFURLUbiquitousItemIsUploadingKey",
+        "NSURLUbiquitousItemIsUploadingKey",
+    ),
+    (
+        "kCFURLUbiquitousItemPercentDownloadedKey",
+        "NSURLUbiquitousItemPercentDownloadedKey",
+    ),
+    (
+        "kCFURLUbiquitousItemPercentUploadedKey",
+        "NSURLUbiquitousItemPercentUploadedKey",
+    ),
+    ("kCFURLVolumeAvailableCapacityKey", "NSURLVolumeAvailableCapacityKey"),
+    ("kCFURLVolumeCreationDateKey", "NSURLVolumeCreationDateKey"),
+    ("kCFURLVolumeIdentifierKey", "NSURLVolumeIdentifierKey"),
+    ("kCFURLVolumeIsAutomountedKey", "NSURLVolumeIsAutomountedKey"),
+    ("kCFURLVolumeIsBrowsableKey", "NSURLVolumeIsBrowsableKey"),
+    ("kCFURLVolumeIsEjectableKey", "NSURLVolumeIsEjectableKey"),
+    ("kCFURLVolumeIsInternalKey", "NSURLVolumeIsInternalKey"),
+    ("kCFURLVolumeIsJournalingKey", "NSURLVolumeIsJournalingKey"),
+    ("kCFURLVolumeIsLocalKey", "NSURLVolumeIsLocalKey"),
+    ("kCFURLVolumeIsReadOnlyKey", "NSURLVolumeIsReadOnlyKey"),
+    ("kCFURLVolumeIsRemovableKey", "NSURLVolumeIsRemovableKey"),
+    (
+        "kCFURLVolumeLocalizedFormatDescriptionKey",
+        "NSURLVolumeLocalizedFormatDescriptionKey",
+    ),
+    ("kCFURLVolumeLocalizedNameKey", "NSURLVolumeLocalizedNameKey"),
+    ("kCFURLVolumeMaximumFileSizeKey", "NSURLVolumeMaximumFileSizeKey"),
+    ("kCFURLVolumeNameKey", "NSURLVolumeNameKey"),
+    ("kCFURLVolumeResourceCountKey", "NSURLVolumeResourceCountKey"),
+    (
+        "kCFURLVolumeSupportsAdvisoryFileLockingKey",
+        "NSURLVolumeSupportsAdvisoryFileLockingKey",
+    ),
+    (
+        "kCFURLVolumeSupportsCasePreservedNamesKey",
+        "NSURLVolumeSupportsCasePreservedNamesKey",
+    ),
+    (
+        "kCFURLVolumeSupportsCaseSensitiveNamesKey",
+        "NSURLVolumeSupportsCaseSensitiveNamesKey",
+    ),
+    (
+        "kCFURLVolumeSupportsExtendedSecurityKey",
+        "NSURLVolumeSupportsExtendedSecurityKey",
+    ),
+    ("kCFURLVolumeSupportsHardLinksKey", "NSURLVolumeSupportsHardLinksKey"),
+    ("kCFURLVolumeSupportsJournalingKey", "NSURLVolumeSupportsJournalingKey"),
+    (
+        "kCFURLVolumeSupportsPersistentIDsKey",
+        "NSURLVolumeSupportsPersistentIDsKey",
+    ),
+    ("kCFURLVolumeSupportsRenamingKey", "NSURLVolumeSupportsRenamingKey"),
+    (
+        "kCFURLVolumeSupportsRootDirectoryDatesKey",
+        "NSURLVolumeSupportsRootDirectoryDatesKey",
+    ),
+    (
+        "kCFURLVolumeSupportsSparseFilesKey",
+        "NSURLVolumeSupportsSparseFilesKey",
+    ),
+    (
+        "kCFURLVolumeSupportsSymbolicLinksKey",
+        "NSURLVolumeSupportsSymbolicLinksKey",
+    ),
+    (
+        "kCFURLVolumeSupportsVolumeSizesKey",
+        "NSURLVolumeSupportsVolumeSizesKey",
+    ),
+    ("kCFURLVolumeSupportsZeroRunsKey", "NSURLVolumeSupportsZeroRunsKey"),
+    ("kCFURLVolumeTotalCapacityKey", "NSURLVolumeTotalCapacityKey"),
+    ("kCFURLVolumeURLForRemountingKey", "NSURLVolumeURLForRemountingKey"),
+    ("kCFURLVolumeURLKey", "NSURLVolumeURLKey"),
+    ("kCFURLVolumeUUIDStringKey", "NSURLVolumeUUIDStringKey"),
+    ("kCFUserNotificationAlertHeaderKey", "AlertHeader"),
+    ("kCFUserNotificationAlertMessageKey", "AlertMessage"),
+    ("kCFUserNotificationAlertSourceKey", "AlertSource"),
+    ("kCFUserNotificationAlertTopMostKey", "AlertTopMost"),
+    ("kCFUserNotificationAlternateButtonTitleKey", "AlternateButtonTitle"),
+    ("kCFUserNotificationCheckBoxLabelsKey", "CheckBoxTitles"),
+    ("kCFUserNotificationCheckBoxTitlesKey", "CheckBoxTitles"),
+    ("kCFUserNotificationDefaultButtonTitleKey", "DefaultButtonTitle"),
+    ("kCFUserNotificationFlagsKey", "Flags"),
+    ("kCFUserNotificationHelpAnchorKey", "HelpAnchor"),
+    ("kCFUserNotificationHelpBookKey", "HelpBook"),
+    ("kCFUserNotificationHelpBundlePathKey", "HelpBundlePath"),
+    ("kCFUserNotificationHelpBundleURLKey", "HelpBundleURL"),
+    ("kCFUserNotificationIconPathKey", "IconPath"),
+    ("kCFUserNotificationIconURLKey", "IconURL"),
+    ("kCFUserNotificationKeyboardTypesKey", "KeyboardTypes"),
+    ("kCFUserNotificationLocalizationPathKey", "LocalizationPath"),
+    ("kCFUserNotificationLocalizationURLKey", "LocalizationURL"),
+    ("kCFUserNotificationOtherButtonTitleKey", "OtherButtonTitle"),
+    ("kCFUserNotificationPopUpSelectionKey", "PopUpSelection"),
+    ("kCFUserNotificationPopUpTitlesKey", "PopUpTitles"),
+    ("kCFUserNotificationProgressIndicatorValueKey", "ProgressIndicatorValue"),
+    ("kCFUserNotificationSessionIDKey", "SessionID"),
+    ("kCFUserNotificationSoundPathKey", "SoundPath"),
+    ("kCFUserNotificationSoundURLKey", "SoundURL"),
+    ("kCFUserNotificationTextFieldLabelsKey", "TextFieldTitles"),
+    ("kCFUserNotificationTextFieldTitlesKey", "TextFieldTitles"),
+    ("kCFUserNotificationTextFieldValuesKey", "TextFieldValues"),
+    ("kCFUserNotificationTimeoutKey", "Timeout"),
+    ("kCFUserNotificationTokenKey", "Token"),
+];
+
+/// Registers all `kCFURL*` and `kCFUserNotification*` string constants.
+pub(super) fn register(registry: &mut Registry) {
+    for &(name, value) in URL_STRING_CONSTANTS {
+        registry.data(name, leak(string::make(value)));
+    }
+}

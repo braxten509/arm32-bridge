@@ -13,8 +13,10 @@
 use arm32_bridge::engine::runtime::{mem, ArgSource, Ret};
 use arm32_bridge::handler;
 
-use crate::apple::core_data::core_foundation::CFRange;
+use crate::apple::core_data::core_foundation::{is_raw_dictionary_keys, is_raw_dictionary_values, CFRange};
 use crate::apple::graphics::animation;
+
+use super::core_foundation_collections::{guest_item_to_host, host_item_to_guest, write_guest_words};
 
 use super::{
     host_fn, host_functions, object_to_guest, object_to_host, register_all, Bool, CStr, Handle, Long, Obj, Ptr, Word,
@@ -210,7 +212,6 @@ pub fn register() {
         "CFStringCompare" => fn(first: Obj, second: Obj, flags: Word) -> Long;
         "CFStringConvertNSStringEncodingToEncoding" => fn(encoding: Word) -> U32;
         "CFStringConvertEncodingToNSStringEncoding" => fn(encoding: U32) -> Word;
-        "CFDictionaryGetValue" => fn(dictionary: Obj, key: Obj) -> Obj;
         "CFBitVectorCreate" => fn(allocator: Ptr, bytes: Ptr, count: Long) -> Obj;
         "CFBitVectorCreateCopy" => fn(allocator: Ptr, vector: Obj) -> Obj;
         "CFBitVectorCreateMutable" => fn(allocator: Ptr, capacity: Long) -> Obj;
@@ -315,6 +316,20 @@ pub fn register() {
         })
         .unwrap(),
     );
+    // CFDictionaryGetValue(dictionary, key): preserves raw integer/pointer keys and values.
+    super::super::function(
+        "CFDictionaryGetValue",
+        handler!(|uc, args| {
+            let (dictionary, key_word) = (object_to_host(args.u32()), args.u32());
+            let Some(get) = host_fn!("CFDictionaryGetValue": unsafe extern "C" fn(usize, usize) -> usize) else {
+                return super::no_host_function(uc, "CFDictionaryGetValue");
+            };
+            let host_key = guest_item_to_host(key_word, is_raw_dictionary_keys(dictionary));
+            let value = unsafe { get(dictionary, host_key) };
+            Ret::U32(host_item_to_guest(value, is_raw_dictionary_values(dictionary)))
+        })
+        .unwrap(),
+    );
     // CFDictionaryGetKeysAndValues(dictionary, keys, values): either may be NULL.
     super::super::function(
         "CFDictionaryGetKeysAndValues",
@@ -329,8 +344,8 @@ pub fn register() {
             let count = unsafe { count(dictionary) }.max(0) as usize;
             let (mut keys, mut values) = (vec![0usize; count], vec![0usize; count]);
             unsafe { get(dictionary, keys.as_mut_ptr(), values.as_mut_ptr()) };
-            write_objects(keys_out, &keys);
-            write_objects(values_out, &values);
+            write_guest_words(keys_out, &keys, is_raw_dictionary_keys(dictionary));
+            write_guest_words(values_out, &values, is_raw_dictionary_values(dictionary));
             Ret::Void
         })
         .unwrap(),

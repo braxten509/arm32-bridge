@@ -19,6 +19,7 @@ use gamebridge_offline::{Request, Response};
 
 use super::http_message::{self, HttpMessageState};
 use super::transport::execute_http;
+use crate::apple::core_data::core_foundation::read_streams as streams;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
@@ -213,6 +214,9 @@ extern "C" fn cf_read_stream_get_type_id() -> usize {
 }
 
 extern "C" fn cf_read_stream_open(stream: Id) -> bool {
+    if let Some(result) = streams::open_read_stream(stream) {
+        return result;
+    }
     let (kind, request_message, body_stream) = {
         let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(state) = table.get(&stream) else {
@@ -284,6 +288,9 @@ fn drain_read_stream(stream: Id) -> Vec<u8> {
 }
 
 extern "C" fn cf_read_stream_read(stream: Id, buffer: *mut u8, max_length: isize) -> isize {
+    if let Some(result) = streams::read_from_stream(stream, buffer, max_length) {
+        return result;
+    }
     if buffer.is_null() || max_length <= 0 {
         return 0;
     }
@@ -307,6 +314,9 @@ extern "C" fn cf_read_stream_read(stream: Id, buffer: *mut u8, max_length: isize
 }
 
 extern "C" fn cf_read_stream_close(stream: Id) {
+    if streams::close_read_stream(stream) {
+        return;
+    }
     let mut table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(state) = table.get_mut(&stream) {
         state.closed = true;
@@ -314,6 +324,9 @@ extern "C" fn cf_read_stream_close(stream: Id) {
 }
 
 extern "C" fn cf_read_stream_has_bytes(stream: Id) -> bool {
+    if let Some(result) = streams::read_stream_has_bytes(stream) {
+        return result;
+    }
     let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     table
         .get(&stream)
@@ -321,6 +334,9 @@ extern "C" fn cf_read_stream_has_bytes(stream: Id) -> bool {
 }
 
 extern "C" fn cf_read_stream_status(stream: Id) -> isize {
+    if let Some(status) = streams::read_stream_status(stream) {
+        return status;
+    }
     let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(state) = table.get(&stream) else {
         return STREAM_STATUS_ERROR;
@@ -343,6 +359,9 @@ extern "C" fn cf_read_stream_copy_property(stream: Id, property_name: Id) -> Id 
         return 0;
     }
     let name = string::get(property_name);
+    if let Some(found) = streams::read_stream_copy_property(stream, &name) {
+        return found;
+    }
     let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(state) = table.get(&stream) else {
         return 0;
@@ -361,7 +380,11 @@ extern "C" fn cf_read_stream_set_property(stream: Id, property_name: Id, propert
     if stream == 0 || property_name == 0 {
         return false;
     }
-    store_read_property(stream, string::get(property_name), property_value)
+    let name = string::get(property_name);
+    if let Some(result) = streams::read_stream_set_property(stream, &name, property_value) {
+        return result;
+    }
+    store_read_property(stream, name, property_value)
 }
 
 fn run_cf_http_request(message: &HttpMessageState) -> Option<Response> {
