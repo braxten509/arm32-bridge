@@ -12,7 +12,7 @@
 //! Main parts, in order: host ABI constants/structs, `handler` dispatch, and vectored-I/O,
 //! process-VM, rlimit, and timex helpers.
 
-use super::files_directories::read_iovec_array;
+use super::modern_io::read_iovec_array;
 use super::{blocking, checked, failed, host_text, last_errno, set_errno};
 use crate::engine::memory::layout;
 use crate::engine::runtime::{self, mem, without_gil, ArgSource, Handler, Ret, Uc};
@@ -209,6 +209,11 @@ fn positioned_vector_io(uc: &Uc, fd: i32, vector: u32, count: i32, offset: i64, 
         Ok(parts) => parts,
         Err(error) => return failed(uc, error),
     };
+    if !write {
+        for part in &parts {
+            crate::engine::write_watch::prepare_kernel_write(part.iov_base as usize, part.iov_len);
+        }
+    }
     let (result, error) = without_gil(|| {
         let moved = if write {
             unsafe { pwritev(fd, parts.as_ptr(), parts.len() as i32, offset as libc::off_t) }
@@ -280,6 +285,11 @@ fn handle_process_vm_io(
         Ok(parts) => parts,
         Err(error) => return failed(uc, error),
     };
+    if !write {
+        for part in &local {
+            crate::engine::write_watch::prepare_kernel_write(part.iov_base as usize, part.iov_len);
+        }
+    }
     let same_process = pid == unsafe { libc::getpid() };
     let remote = if same_process {
         match read_iovec_array(remote_vector, remote_count as i32) {

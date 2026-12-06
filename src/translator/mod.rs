@@ -25,7 +25,7 @@ mod invalidation;
 pub use dispatch::{
     enabled, fallback_count, print_stats, property, run, seed_from_unicorn, set_property_fallback, Native,
 };
-pub use invalidation::{invalidate, invalidate_library};
+pub use invalidation::{evict_range, invalidate, invalidate_library};
 
 /// The CPSR bits MRS reads besides the flags (mode, A/I/F masks, E), as Unicorn
 /// has them: translated MRS returns what Unicorn's did. Set when an engine is made.

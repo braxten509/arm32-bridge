@@ -78,6 +78,8 @@ pub(super) struct Bindings {
     pub(super) vertex_array: u32,
     /// Element buffer binding per vertex array object (0 = the default one).
     pub(super) element_buffers: HashMap<u32, u32>,
+    /// Filtered `GL_EXTENSIONS` list cached per context for `glGetStringi` / `GL_NUM_EXTENSIONS`.
+    pub(super) extensions: Option<Vec<String>>,
 }
 
 /// What contexts sharing objects share.
@@ -160,31 +162,7 @@ pub fn host_function(slot: &AtomicUsize, name: &str) -> usize {
     address
 }
 
-/// Whether the host phone (or embedder) can execute GL function `name`.
-///
-/// Used by `eglGetProcAddress` and `dlsym` so probing an absent vendor extension returns `NULL`
-/// instead of handing out a stub that would panic on the first call.
-pub fn proc_available(name: &str) -> bool {
-    if matches!(
-        name,
-        "glMapBufferOES"
-            | "glUnmapBufferOES"
-            | "glMapBufferRange"
-            | "glFlushMappedBufferRange"
-            | "glFlushMappedBufferRangeEXT"
-            | "glUnmapBuffer"
-            | "glTexImage3DOES"
-            | "glTexSubImage3DOES"
-            | "glCompressedTexImage3DOES"
-            | "glCompressedTexSubImage3DOES"
-            | "glDebugMessageCallback"
-            | "glDebugMessageCallbackKHR"
-            | "glGetVertexAttribPointerv"
-            | "glGetBufferPointervOES"
-            | "glGetBufferPointerv"
-    ) {
-        return true;
-    }
+fn symbol_available(name: &str) -> bool {
     if HOST_LOOKUP.get().is_some_and(|embedder| embedder(name) != 0) {
         return true;
     }
@@ -195,6 +173,34 @@ pub fn proc_available(name: &str) -> bool {
     #[cfg(not(target_os = "android"))]
     {
         true
+    }
+}
+
+/// Whether the host phone (or embedder) can execute GL function `name`.
+///
+/// Used by `eglGetProcAddress` and `dlsym` so probing an absent vendor extension returns `NULL`
+/// instead of handing out a stub that would panic on the first call.
+pub fn proc_available(name: &str) -> bool {
+    match name {
+        "glMapBufferRange" | "glMapBufferRangeEXT" => {
+            symbol_available("glMapBufferRange")
+                && symbol_available("glUnmapBuffer")
+                && symbol_available("glBufferSubData")
+        }
+        "glFlushMappedBufferRange" | "glFlushMappedBufferRangeEXT" | "glUnmapBuffer" | "glUnmapBufferOES" => {
+            symbol_available("glBufferSubData")
+        }
+        "glMapBufferOES" => symbol_available("glGetBufferParameteriv") && symbol_available("glBufferSubData"),
+        "glTexImage3DOES"
+        | "glTexSubImage3DOES"
+        | "glCompressedTexImage3DOES"
+        | "glCompressedTexSubImage3DOES"
+        | "glDebugMessageCallback"
+        | "glDebugMessageCallbackKHR"
+        | "glGetVertexAttribPointerv"
+        | "glGetBufferPointervOES"
+        | "glGetBufferPointerv" => true,
+        _ => symbol_available(name),
     }
 }
 
@@ -413,8 +419,13 @@ pub(super) fn forget_vertex_arrays(count: i32, arrays: u32) {
 /// Maps `length` bytes at `offset` into a fresh guest copy. Unless the game
 /// said it will overwrite the range, the copy starts with the current contents,
 /// because the copy is uploaded whole.
-pub(super) fn map_into_copy(target: u32, offset: u32, length: u32, access: u32) -> u32 {
-    let copy = runtime::heap().malloc(length.max(1));
+pub(super) fn map_into_copy(
+    target: u32,
+    offset: u32,
+    length: u32,
+    access: u32,
+    allow_read_fallback: bool,
+) -> Option<u32> {
     if access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT) == 0 {
         let current = unsafe {
             host!("glMapBufferRange", fn(u32, isize, isize, u32) -> *mut c_void)(
@@ -425,19 +436,45 @@ pub(super) fn map_into_copy(target: u32, offset: u32, length: u32, access: u32) 
             )
         };
         if current.is_null() {
-            // A GLES2-only context can't read buffers back; drop the error that left.
-            unsafe {
-                host!("glGetError", fn() -> u32)();
-                std::ptr::write_bytes(guest_pointer(copy) as *mut u8, 0, length as usize);
+            if !allow_read_fallback {
+                return None;
             }
-        } else {
+            // A GLES2-only context can't read buffers back; drop the error that left.
+            unsafe { host!("glGetError", fn() -> u32)() };
+            let copy = runtime::heap().malloc(length.max(1));
+            if copy == 0 {
+                return None;
+            }
+            unsafe { std::ptr::write_bytes(guest_pointer(copy) as *mut u8, 0, length as usize) };
+            return Some(copy);
+        }
+        let copy = runtime::heap().malloc(length.max(1));
+        if copy != 0 {
             unsafe {
                 std::ptr::copy_nonoverlapping(current as *const u8, guest_pointer(copy) as *mut u8, length as usize);
-                host!("glUnmapBuffer", fn(u32) -> u8)(target);
             }
         }
+        unsafe { host!("glUnmapBuffer", fn(u32) -> u8)(target) };
+        return (copy != 0).then_some(copy);
     }
-    copy
+    let mut size = -1i32;
+    unsafe { host!("glGetBufferParameteriv", fn(u32, u32, *mut i32))(target, GL_BUFFER_SIZE, &mut size) };
+    if size < 0 || u64::from(offset).saturating_add(u64::from(length)) > size as u64 {
+        let rejected = unsafe {
+            host!("glMapBufferRange", fn(u32, isize, isize, u32) -> *mut c_void)(
+                target,
+                offset as isize,
+                length as isize,
+                access,
+            )
+        };
+        if !rejected.is_null() {
+            unsafe { host!("glUnmapBuffer", fn(u32) -> u8)(target) };
+        }
+        return None;
+    }
+    let copy = runtime::heap().malloc(length.max(1));
+    (copy != 0).then_some(copy)
 }
 
 /// Records a new mapping of the buffer bound to its target.

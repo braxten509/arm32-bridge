@@ -13,8 +13,11 @@
 //! Main parts, in order: submodules, `NAMES` export list, shared pixel-size helper, Android-only
 //! `host` module (`libEGL` FFI, handle table, `egl_handler`, and `handler`), PC stubs, and tests.
 
+mod extension_filter;
 #[cfg(target_os = "android")]
 mod extensions;
+#[cfg(target_os = "android")]
+mod window_frame_rate;
 #[cfg(target_os = "android")]
 mod window_sensors;
 
@@ -72,6 +75,8 @@ pub const NAMES: &[&str] = &[
     "eglGetSyncAttribKHR",
     "eglGetSystemTimeFrequencyNV",
     "eglGetSystemTimeNV",
+    "eglGetCompositorTimingSupportedANDROID",
+    "eglGetCompositorTimingANDROID",
     "eglGetFrameTimestampSupportedANDROID",
     "eglGetFrameTimestampsANDROID",
     "eglGetNextFrameIdANDROID",
@@ -92,6 +97,7 @@ pub const NAMES: &[&str] = &[
     "eglCreateStreamFromFileDescriptorKHR",
     "eglSetDamageRegionKHR",
     "eglSwapBuffersWithDamageKHR",
+    "eglSwapBuffersWithDamageEXT",
     "ANativeWindow_fromSurface",
     "ANativeWindow_toSurface",
     "ANativeWindow_acquire",
@@ -100,6 +106,8 @@ pub const NAMES: &[&str] = &[
     "ANativeWindow_getHeight",
     "ANativeWindow_getFormat",
     "ANativeWindow_setBuffersGeometry",
+    "ANativeWindow_setFrameRate",
+    "ANativeWindow_setFrameRateWithChangeStrategy",
     "ANativeWindow_lock",
     "ANativeWindow_unlockAndPost",
     "ALooper_forThread",
@@ -167,7 +175,7 @@ mod host {
     use std::sync::Mutex;
 
     use super::super::{gles, threads};
-    use super::{extensions, window_sensors};
+    use super::{extensions, window_frame_rate, window_sensors};
     use crate::android::performance_hint;
     use crate::engine::log;
     use crate::engine::runtime::{mem, shared, ArgSource, Handler, Ret};
@@ -394,9 +402,11 @@ mod host {
             "eglCreateWindowSurface" => handler!(|uc, args| {
                 let (display, config, window, attributes) =
                     (host(args.u32()), host(args.u32()), host(args.u32()), args.u32());
-                Ret::U32(guest(unsafe {
-                    eglCreateWindowSurface(display, config, window, int_pointer(attributes))
-                }))
+                let surface = unsafe { eglCreateWindowSurface(display, config, window, int_pointer(attributes)) };
+                if !surface.is_null() {
+                    window_frame_rate::apply_preferred_frame_rate(window, "eglCreateWindowSurface");
+                }
+                Ret::U32(guest(surface))
             }),
             "eglCreatePbufferSurface" => handler!(|uc, args| {
                 let (display, config, attributes) = (host(args.u32()), host(args.u32()), args.u32());
@@ -489,21 +499,48 @@ mod host {
                 Ret::U32(unsafe { eglSwapInterval(display, interval) })
             }),
             "eglQueryString" => handler!(|uc, args| {
+                const EGL_EXTENSIONS: i32 = 0x3055;
                 let (display, which) = (args.u32(), args.i32());
-                let key = format!("eglQueryString:{display:#x}:{which:#x}");
-                if let Some(&address) = shared().state.data_imports.get(&key) {
-                    return Ret::U32(address);
-                }
-                let text = unsafe { eglQueryString(host(display), which) };
+                let host_display = if display == 0 {
+                    std::ptr::null_mut()
+                } else {
+                    known_host(display).unwrap_or(1usize as Pointer)
+                };
+                let text = unsafe { eglQueryString(host_display, which) };
                 if text.is_null() {
                     return Ret::U32(0);
                 }
-                let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned();
-                Ret::U32(shared().cached_cstr(key, &text))
+                let raw = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned();
+                let filtered = if which == EGL_EXTENSIONS {
+                    super::extension_filter::filter_egl_extensions(&raw)
+                } else {
+                    raw
+                };
+                let key = format!("eglQueryString:{which:#x}:{filtered}");
+                if let Some(&address) = shared().state.data_imports.get(&key) {
+                    return Ret::U32(address);
+                }
+                Ret::U32(shared().cached_cstr(key, &filtered))
             }),
             "eglGetError" => handler!(|uc, args| Ret::U32(unsafe { eglGetError() } as u32)),
             _ => None,
         }
+    }
+
+    pub fn any_guest_window_frame_rate_set() -> bool {
+        window_frame_rate::any_guest_window_frame_rate_set()
+    }
+
+    pub fn note_activity_window_created(window: Pointer) {
+        window_frame_rate::note_activity_window_created(window);
+    }
+
+    pub fn apply_preferred_frame_rate(window: Pointer, source: &str) {
+        window_frame_rate::apply_preferred_frame_rate(window, source);
+    }
+
+    pub fn forget_window_frame_rate(window: Pointer) {
+        window_frame_rate::forget_window_frame_rate(window);
     }
 
     /// Whether the host phone can execute EGL function `name`.
@@ -511,8 +548,14 @@ mod host {
     /// Surface locking (`eglLockSurfaceKHR`/`eglUnlockSurfaceKHR`) is declined because
     /// `EGL_BITMAP_POINTER_KHR` cannot return a 64-bit host pointer through a 32-bit `*EGLint`.
     pub fn proc_available(name: &str) -> bool {
-        if matches!(name, "eglLockSurfaceKHR" | "eglUnlockSurfaceKHR") {
+        if matches!(name, "eglLockSurfaceKHR" | "eglUnlockSurfaceKHR") || !super::NAMES.contains(&name) {
             return false;
+        }
+        if name == "ANativeWindow_setFrameRate" {
+            return window_frame_rate::has_set_frame_rate();
+        }
+        if name == "ANativeWindow_setFrameRateWithChangeStrategy" {
+            return window_frame_rate::has_set_frame_rate_with_change_strategy();
         }
         if extensions::handler(name).is_some() {
             let Ok(symbol) = std::ffi::CString::new(name) else {
@@ -525,7 +568,10 @@ mod host {
 }
 
 #[cfg(target_os = "android")]
-pub use host::{current_context, forget_handle, handle_for, handler, object_for, proc_available};
+pub use host::{
+    any_guest_window_frame_rate_set, apply_preferred_frame_rate, current_context, forget_handle,
+    forget_window_frame_rate, handle_for, handler, note_activity_window_created, object_for, proc_available,
+};
 
 /// The host EGL context current on this thread (0 = none).
 #[cfg(not(target_os = "android"))]
@@ -540,7 +586,13 @@ pub fn object_for(_handle: u32) -> *mut c_void {
 
 #[cfg(not(target_os = "android"))]
 pub fn proc_available(name: &str) -> bool {
-    !matches!(name, "eglLockSurfaceKHR" | "eglUnlockSurfaceKHR")
+    !matches!(
+        name,
+        "eglLockSurfaceKHR"
+            | "eglUnlockSurfaceKHR"
+            | "ANativeWindow_setFrameRate"
+            | "ANativeWindow_setFrameRateWithChangeStrategy"
+    ) && NAMES.contains(&name)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -550,7 +602,18 @@ pub fn handler(_name: &str) -> Option<Handler> {
 
 #[cfg(test)]
 mod tests {
-    use super::window_pixel_bytes;
+    use super::extension_filter::filter_egl_extensions;
+    use super::{proc_available, window_pixel_bytes};
+
+    #[test]
+    fn filters_unsupported_egl_extensions() {
+        let raw =
+            "EGL_KHR_image_base EGL_ANDROID_native_fence_sync EGL_EXT_client_sync EGL_KHR_lock_surface3 EGL_KHR_fence_sync";
+        assert_eq!(filter_egl_extensions(raw), "EGL_KHR_image_base EGL_KHR_fence_sync");
+        assert!(proc_available("eglSwapBuffersWithDamageEXT"));
+        assert!(!proc_available("eglClientSignalSyncEXT"));
+        assert!(!proc_available("eglLockSurfaceKHR"));
+    }
 
     #[test]
     fn window_pixel_sizes_match_android_formats() {

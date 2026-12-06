@@ -1,42 +1,44 @@
-//! Vulkan `vkMapMemory` shadow guest buffers and diff-based coherent CPU/GPU synchronization.
+//! Vulkan `vkMapMemory` shadow guest buffers and dirty-page coherent CPU/GPU synchronization.
 //!
-//! Used by `super::special` and `super::special_memory`. Uses `super::handles`, `super::host_symbol`,
-//! `super::super::vulkan_generated`, and `crate::engine::runtime`.
+//! Used by `super::special`, `super::special_memory`, `super::special_commands`, and
+//! `super::special_data`. Uses `super::handles`, `super::host_symbol`, `super::memory_tracking`,
+//! `super::super::vulkan_generated`, and `crate::engine::{runtime, virtual_memory, write_watch}`.
 //!
 //! Host Vulkan maps device memory at arbitrary 64-bit addresses outside the 32-bit guest address
-//! space. Each active `vkMapMemory` range receives an alignment-matched shadow buffer in guest heap
-//! memory protected by a per-mapping mutex so parallel unmap/free cannot race with sync sweeps.
+//! space. Each `HOST_COHERENT` mapping receives a protected `memfd`-backed guest range paired with
+//! a private host read-write alias and a hardware `WriteWatch` so submit sweeps copy only touched
+//! pages while GPU readbacks scan only active shader-writable or submitted transfer sub-ranges.
 //!
-//! Host-coherent mappings keep a baseline snapshot so submit/unmap copies only CPU-modified bytes
-//! (preserving live GPU results) and wait sync pulls only GPU-modified bytes not overwritten by CPU.
-//!
-//! Main parts, in order: Vulkan constants, mapping state types, allocation/binding trackers,
-//! map/unmap/flush/invalidate handlers, coherent submit/wait diff helpers, and physical-device queries.
+//! Main parts, in order: Vulkan constants, mapping state types, resource/command trackers,
+//! map/unmap/flush/invalidate handlers, coherent submit/wait hooks, and cleanup helpers.
+
+#[path = "memory_sync.rs"]
+mod sync;
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
-use super::super::vulkan_generated::{
-    SIZE64_VK_PHYSICAL_DEVICE_MEMORY_PROPERTIES, SIZE64_VK_PHYSICAL_DEVICE_PROPERTIES,
+use self::sync::{
+    diff_ranges_host_to_guest, diff_slice_guest_to_host, diff_slice_host_to_guest, free_mapping, intersect_range,
+    physical_info_for_device, release_shadow_storage, sync_guest_to_host,
 };
-use super::{handles, host_symbol, VK_ERROR_MEMORY_MAP_FAILED, VK_ERROR_OUT_OF_HOST_MEMORY};
+use super::memory_tracking::{clip_intervals_to_mapping, MemoryTracker, VK_WHOLE_SIZE};
+use super::{host_symbol, VK_ERROR_MEMORY_MAP_FAILED, VK_ERROR_OUT_OF_HOST_MEMORY};
 use crate::engine::runtime::{self, mem};
+use crate::engine::virtual_memory::{self, InternalAliasedRegion};
+use crate::engine::write_watch::WriteWatch;
 
-const VK_WHOLE_SIZE: u64 = u64::MAX;
 const VK_MEMORY_PROPERTY_HOST_COHERENT_BIT: u32 = 0x0000_0004;
-const VK_BUFFER_USAGE_GPU_WRITABLE: u32 = 0x0000_0002 | 0x0000_0020; // TRANSFER_DST | STORAGE_BUFFER
-const VK_IMAGE_USAGE_GPU_WRITABLE: u32 = 0x0000_0002 | 0x0000_0008 | 0x0000_0010 | 0x0000_0020;
 const MIN_SHADOW_ALIGNMENT: usize = 64;
-const MAX_SHADOW_ALIGNMENT: usize = 65_536;
+const MAX_SHADOW_ALIGNMENT: usize = 1_048_576;
 const LIMITS_MIN_MAP_ALIGNMENT_OFFSET64: usize = 296 + 304;
 
 #[derive(Clone, Copy)]
 struct MemoryRecord {
     size: u64,
     is_coherent: bool,
-    gpu_writable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,10 +52,22 @@ struct ActiveMapping {
     size: usize,
     host_pointer: usize,
     alloc_base: u32,
+    aliased_region: Option<InternalAliasedRegion>,
+    residue: usize,
     guest_pointer: u32,
     is_coherent: bool,
-    gpu_writable: bool,
+    watch: Option<WriteWatch>,
     baseline: Vec<u8>,
+}
+
+impl ActiveMapping {
+    fn shadow_pointer(&self) -> *mut u8 {
+        if let Some(region) = self.aliased_region {
+            unsafe { (region.host_alias as *mut u8).add(self.residue) }
+        } else {
+            mem().host(self.guest_pointer)
+        }
+    }
 }
 
 type MappedEntry = Arc<Mutex<Option<ActiveMapping>>>;
@@ -62,12 +76,17 @@ type MappedEntry = Arc<Mutex<Option<ActiveMapping>>>;
 struct MemoryState {
     physical_info: HashMap<usize, PhysicalInfo>,
     allocations: HashMap<(usize, u64), MemoryRecord>,
-    buffer_writable: HashMap<(usize, u64), bool>,
-    image_writable: HashMap<(usize, u64), bool>,
+    tracker: MemoryTracker,
     mapped: HashMap<(usize, u64), MappedEntry>,
 }
 
 static STATE: Mutex<Option<MemoryState>> = Mutex::new(None);
+
+/// Runs a closure with mutable access to the global `MemoryTracker` under a single lock.
+pub(super) fn with_tracker<R>(action: impl FnOnce(&mut MemoryTracker) -> R) -> R {
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    action(&mut guard.get_or_insert_with(MemoryState::default).tracker)
+}
 
 /// Records a `vkAllocateMemory` allocation size and whether its memory type is host-coherent.
 pub(super) fn record_allocation(device: usize, memory: u64, size: u64, memory_type_index: u32) {
@@ -77,103 +96,160 @@ pub(super) fn record_allocation(device: usize, memory: u64, size: u64, memory_ty
     let physical_info = physical_info_for_device(device);
     let is_coherent = memory_type_index < 32 && ((physical_info.coherent_mask >> memory_type_index) & 1) != 0;
     let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
-    guard.get_or_insert_with(MemoryState::default).allocations.insert(
-        (device, memory),
-        MemoryRecord {
-            size,
-            is_coherent,
-            gpu_writable: false,
-        },
-    );
+    let state = guard.get_or_insert_with(MemoryState::default);
+    state
+        .allocations
+        .insert((device, memory), MemoryRecord { size, is_coherent });
+    state.tracker.record_allocation(device, memory, size);
 }
 
-/// Records whether a created `VkBuffer` may be written by the GPU.
-pub(super) fn record_buffer(device: usize, buffer: u64, usage: u32) {
-    if device == 0 || buffer == 0 {
-        return;
-    }
+/// Records a created `VkBuffer` size and usage flags for sub-range and transfer tracking.
+pub(super) fn record_buffer(device: usize, buffer: u64, size: u64, usage: u32) {
     let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     guard
         .get_or_insert_with(MemoryState::default)
-        .buffer_writable
-        .insert((device, buffer), (usage & VK_BUFFER_USAGE_GPU_WRITABLE) != 0);
+        .tracker
+        .record_buffer(device, buffer, size, usage);
 }
 
-/// Removes `VkBuffer` usage tracking on destroy.
+/// Removes `VkBuffer` tracking and writable sub-ranges on destroy.
 pub(super) fn forget_buffer(device: usize, buffer: u64) {
     let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(state) = guard.as_mut() {
-        state.buffer_writable.remove(&(device, buffer));
+        state.tracker.forget_buffer(device, buffer);
     }
 }
 
-/// Records whether a created `VkImage` may be written by the GPU.
-pub(super) fn record_image(device: usize, image: u64, usage: u32) {
-    if device == 0 || image == 0 {
-        return;
-    }
+/// Records a created `VkImage` creation flags, tiling mode, and usage flags.
+pub(super) fn record_image(device: usize, image: u64, flags: u32, tiling: u32, usage: u32) {
     let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     guard
         .get_or_insert_with(MemoryState::default)
-        .image_writable
-        .insert((device, image), (usage & VK_IMAGE_USAGE_GPU_WRITABLE) != 0);
+        .tracker
+        .record_image(device, image, flags, tiling, usage);
 }
 
-/// Removes `VkImage` usage tracking on destroy.
+/// Returns `(host_readable_writable, can_query_legacy_requirements)` for `image`.
+pub(super) fn image_binding_properties(device: usize, image: u64) -> (bool, bool) {
+    let guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .as_ref()
+        .map(|state| state.tracker.image_binding_properties(device, image))
+        .unwrap_or((false, false))
+}
+
+/// Removes `VkImage` tracking and writable sub-ranges on destroy.
 pub(super) fn forget_image(device: usize, image: u64) {
     let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(state) = guard.as_mut() {
-        state.image_writable.remove(&(device, image));
+        state.tracker.forget_image(device, image);
     }
 }
 
-/// Propagates GPU-writable usage from a bound `VkBuffer` onto its backing `VkDeviceMemory`.
-pub(super) fn note_buffer_bound(device: usize, buffer: u64, memory: u64) {
-    if device == 0 || buffer == 0 || memory == 0 {
+/// Records a regular `vkBindBufferMemory` binding onto `memory` at `memory_offset`.
+pub(super) fn note_buffer_bound(device: usize, buffer: u64, memory: u64, memory_offset: u64) {
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state
+            .tracker
+            .note_buffer_bound(device, buffer, memory, memory_offset, 0, None);
+    }
+}
+
+/// Records a sparse `vkQueueBindSparse` buffer binding with explicit resource and memory offsets.
+pub(super) fn note_buffer_sparse_bound(
+    device: usize,
+    buffer: u64,
+    resource_offset: u64,
+    size: u64,
+    memory: u64,
+    memory_offset: u64,
+) {
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state
+            .tracker
+            .note_buffer_bound(device, buffer, memory, memory_offset, resource_offset, Some(size));
+    }
+}
+
+/// Records a host-readable GPU-writable `VkImage` binding onto `memory`.
+pub(super) fn note_image_bound(device: usize, image: u64, memory: u64, memory_offset: u64, bound_size: u64) {
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state
+            .tracker
+            .note_image_bound(device, image, memory, memory_offset, bound_size);
+    }
+}
+
+/// Records an explicit GPU transfer or query write targeting `buffer` on `command_buffer`.
+pub(super) fn record_command_buffer_write(command_buffer: usize, buffer: u64, offset: u64, size: u64) {
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .get_or_insert_with(MemoryState::default)
+        .tracker
+        .record_command_buffer_write(command_buffer, buffer, offset, size);
+}
+
+/// Links secondary command buffers executed via `vkCmdExecuteCommands` onto `primary`.
+pub(super) fn record_command_buffer_children(primary: usize, secondaries: &[usize]) {
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .get_or_insert_with(MemoryState::default)
+        .tracker
+        .record_command_buffer_children(primary, secondaries);
+}
+
+/// Clears recorded writes and secondary links for reset or freed command buffers.
+pub(super) fn clear_command_buffers(command_buffers: &[usize]) {
+    if command_buffers.is_empty() {
         return;
     }
-    let mapped_entry = {
-        let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(state) = guard.as_mut() else {
-            return;
-        };
-        if !state.buffer_writable.get(&(device, buffer)).copied().unwrap_or(false) {
-            return;
-        }
-        mark_allocation_writable(state, device, memory)
-    };
-    if let Some(entry) = mapped_entry {
-        let mut lock = entry.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(active) = lock.as_mut() {
-            active.gpu_writable = true;
-        }
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state.tracker.clear_command_buffers(command_buffers);
     }
 }
 
-/// Propagates GPU-writable usage from a bound `VkImage` onto its backing `VkDeviceMemory`.
-pub(super) fn note_image_bound(device: usize, image: u64, memory: u64) {
-    if device == 0 || image == 0 || memory == 0 {
+/// Materializes submitted transfer writes and updates the fence sequence before `vkQueueSubmit`.
+pub(super) fn record_queue_submit(device: usize, queue: usize, command_buffers: &[usize], fence: u64) -> u64 {
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .get_or_insert_with(MemoryState::default)
+        .tracker
+        .record_queue_submit(device, queue, command_buffers, fence)
+}
+
+/// Rolls back a pre-registered `vkQueueSubmit` when the host driver rejects the submission.
+pub(super) fn rollback_queue_submit(device: usize, submit_sequence: u64, fence: u64) {
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state.tracker.rollback_queue_submit(device, submit_sequence, fence);
+    }
+}
+
+/// Clears tracked submit sequences for reset or destroyed fences.
+pub(super) fn forget_fences(device: usize, fences: &[u64]) {
+    if fences.is_empty() {
         return;
     }
-    let mapped_entry = {
-        let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(state) = guard.as_mut() else {
-            return;
-        };
-        if !state.image_writable.get(&(device, image)).copied().unwrap_or(false) {
-            return;
-        }
-        mark_allocation_writable(state, device, memory)
-    };
-    if let Some(entry) = mapped_entry {
-        let mut lock = entry.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(active) = lock.as_mut() {
-            active.gpu_writable = true;
-        }
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state.tracker.forget_fences(device, fences);
     }
 }
 
-/// Creates an alignment-matched guest shadow buffer for `vkMapMemory` and snapshots host bytes.
+/// Returns the latest recorded submit sequence on `device` (captured before blocking waits).
+pub(super) fn current_submit_sequence(device: usize) -> u64 {
+    let guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .as_ref()
+        .map(|state| state.tracker.current_submit_sequence(device))
+        .unwrap_or(0)
+}
+
+/// Creates an alignment-matched guest shadow buffer for `vkMapMemory` and snapshots host bytes once.
 pub(super) fn map_memory(device: usize, memory: u64, offset: u64, size: u64, flags: u32, out_pointer: u32) -> i32 {
     static MAP_SYMBOL: AtomicUsize = AtomicUsize::new(0);
     static UNMAP_SYMBOL: AtomicUsize = AtomicUsize::new(0);
@@ -222,38 +298,59 @@ pub(super) fn map_memory(device: usize, memory: u64, offset: u64, size: u64, fla
     let info = record.unwrap_or(MemoryRecord {
         size: offset.saturating_add(byte_length_u64),
         is_coherent: true,
-        gpu_writable: false,
     });
-    let mut baseline = Vec::new();
-    if info.is_coherent && baseline.try_reserve_exact(byte_length as usize).is_err() {
-        call_host_unmap(&UNMAP_SYMBOL, device, memory);
-        return VK_ERROR_OUT_OF_HOST_MEMORY;
-    }
-    let alloc_base = runtime::heap().memalign(alignment as u32, alloc_length);
+    let page_size = virtual_memory::host_page_size();
+    let (alloc_base, aliased_region) = if info.is_coherent {
+        let arena_align = (alignment as u32).max(page_size);
+        let rounded = alloc_length
+            .checked_add(page_size - 1)
+            .map(|value| value & !(page_size - 1));
+        match rounded.and_then(|size| virtual_memory::reserve_internal_aliased(mem(), size, arena_align)) {
+            Some(region) => (region.guest_base, Some(region)),
+            None => (runtime::heap().memalign(alignment as u32, alloc_length), None),
+        }
+    } else {
+        (runtime::heap().memalign(alignment as u32, alloc_length), None)
+    };
     if alloc_base == 0 {
         call_host_unmap(&UNMAP_SYMBOL, device, memory);
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     let guest_pointer = alloc_base + residue as u32;
     let byte_count = byte_length as usize;
+    let initial_shadow = if let Some(region) = aliased_region {
+        unsafe { (region.host_alias as *mut u8).add(residue) }
+    } else {
+        mem().host(guest_pointer)
+    };
     unsafe {
-        std::ptr::copy_nonoverlapping(host_pointer as *const u8, mem().host(guest_pointer), byte_count);
+        std::ptr::copy_nonoverlapping(host_pointer as *const u8, initial_shadow, byte_count);
     }
+
+    let mut baseline = Vec::new();
     if info.is_coherent {
-        baseline.resize(byte_count, 0);
-        unsafe {
-            std::ptr::copy_nonoverlapping(host_pointer as *const u8, baseline.as_mut_ptr(), byte_count);
+        if baseline.try_reserve_exact(byte_count).is_err() {
+            release_shadow_storage(alloc_base, aliased_region);
+            call_host_unmap(&UNMAP_SYMBOL, device, memory);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
+        // Copy from cached shadow RAM instead of reading uncached GPU memory a second time.
+        let cached_snapshot = unsafe { std::slice::from_raw_parts(initial_shadow as *const u8, byte_count) };
+        baseline.extend_from_slice(cached_snapshot);
     }
+    let watch = aliased_region
+        .and_then(|region| WriteWatch::register(mem().host(region.guest_base) as usize, region.size as usize));
 
     let entry = Arc::new(Mutex::new(Some(ActiveMapping {
         offset,
         size: byte_count,
         host_pointer: host_pointer as usize,
         alloc_base,
+        aliased_region,
+        residue,
         guest_pointer,
         is_coherent: info.is_coherent,
-        gpu_writable: info.gpu_writable,
+        watch,
         baseline,
     })));
     let previous = {
@@ -266,7 +363,7 @@ pub(super) fn map_memory(device: usize, memory: u64, offset: u64, size: u64, fla
     if let Some(old_entry) = previous {
         let old = old_entry.lock().unwrap_or_else(|poison| poison.into_inner()).take();
         if let Some(active) = old {
-            runtime::heap().free(active.alloc_base);
+            free_mapping(active);
         }
     }
     if out_pointer != 0 {
@@ -278,18 +375,24 @@ pub(super) fn map_memory(device: usize, memory: u64, offset: u64, size: u64, fla
 /// Flushes CPU-modified coherent bytes to host memory, calls host `vkUnmapMemory`, and frees shadow memory.
 pub(super) fn unmap_memory(device: usize, memory: u64) {
     static UNMAP_SYMBOL: AtomicUsize = AtomicUsize::new(0);
-    let entry = {
+    let (entry, writable_intervals) = {
         let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
-        guard.as_mut().and_then(|state| state.mapped.remove(&(device, memory)))
+        let Some(state) = guard.as_mut() else {
+            call_host_unmap(&UNMAP_SYMBOL, device, memory);
+            return;
+        };
+        let intervals = state.tracker.writable_ranges_for_memory(device, memory);
+        (state.mapped.remove(&(device, memory)), intervals)
     };
     if let Some(entry) = entry {
         let active = entry.lock().unwrap_or_else(|poison| poison.into_inner()).take();
         if let Some(mut active) = active {
             if active.is_coherent {
-                diff_copy_guest_to_host(&mut active);
+                let local_writable = clip_intervals_to_mapping(&writable_intervals, active.offset, active.size);
+                sync_guest_to_host(&mut active, false, &local_writable);
             }
             call_host_unmap(&UNMAP_SYMBOL, device, memory);
-            runtime::heap().free(active.alloc_base);
+            free_mapping(active);
             return;
         }
     }
@@ -299,19 +402,31 @@ pub(super) fn unmap_memory(device: usize, memory: u64) {
 /// Copies explicitly flushed guest ranges into host mapped pointers before `vkFlushMappedMemoryRanges`.
 pub(super) fn copy_ranges_guest_to_host(device: usize, ranges: &[(u64, u64, u64)]) {
     let entries = collect_range_entries(device, ranges);
-    let memory = mem();
-    for (entry, range_offset, range_size) in entries {
+    for (entry, range_offset, range_size, overlaps_writable) in entries {
         let mut guard = entry.lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(active) = guard.as_mut() else {
             continue;
         };
         if let Some((local_start, copy_length)) = intersect_range(active, range_offset, range_size) {
             unsafe {
-                let source = memory.host(active.guest_pointer).add(local_start);
+                let source = active.shadow_pointer().add(local_start) as *const u8;
                 let destination = (active.host_pointer as *mut u8).add(local_start);
-                std::ptr::copy_nonoverlapping(source, destination, copy_length);
-                if active.baseline.len() == active.size {
-                    std::ptr::copy_nonoverlapping(source, active.baseline.as_mut_ptr().add(local_start), copy_length);
+                if active.is_coherent && overlaps_writable && active.baseline.len() == active.size {
+                    diff_slice_guest_to_host(
+                        source,
+                        destination,
+                        active.baseline.as_mut_ptr().add(local_start),
+                        copy_length,
+                    );
+                } else {
+                    std::ptr::copy_nonoverlapping(source, destination, copy_length);
+                    if active.baseline.len() == active.size {
+                        std::ptr::copy_nonoverlapping(
+                            source,
+                            active.baseline.as_mut_ptr().add(local_start),
+                            copy_length,
+                        );
+                    }
                 }
             }
         }
@@ -321,8 +436,7 @@ pub(super) fn copy_ranges_guest_to_host(device: usize, ranges: &[(u64, u64, u64)
 /// Copies invalidated host ranges into guest shadow buffers after `vkInvalidateMappedMemoryRanges`.
 pub(super) fn copy_ranges_host_to_guest(device: usize, ranges: &[(u64, u64, u64)]) {
     let entries = collect_range_entries(device, ranges);
-    let memory = mem();
-    for (entry, range_offset, range_size) in entries {
+    for (entry, range_offset, range_size, overlaps_writable) in entries {
         let mut guard = entry.lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(active) = guard.as_mut() else {
             continue;
@@ -330,40 +444,80 @@ pub(super) fn copy_ranges_host_to_guest(device: usize, ranges: &[(u64, u64, u64)
         if let Some((local_start, copy_length)) = intersect_range(active, range_offset, range_size) {
             unsafe {
                 let source = (active.host_pointer as *const u8).add(local_start);
-                let destination = memory.host(active.guest_pointer).add(local_start);
-                std::ptr::copy_nonoverlapping(source, destination, copy_length);
-                if active.baseline.len() == active.size {
-                    std::ptr::copy_nonoverlapping(source, active.baseline.as_mut_ptr().add(local_start), copy_length);
+                let destination = active.shadow_pointer().add(local_start);
+                if active.is_coherent && overlaps_writable && active.baseline.len() == active.size {
+                    diff_slice_host_to_guest(
+                        source,
+                        destination,
+                        active.baseline.as_mut_ptr().add(local_start),
+                        copy_length,
+                    );
+                } else {
+                    std::ptr::copy_nonoverlapping(source, destination, copy_length);
+                    if active.baseline.len() == active.size {
+                        // Read from cached shadow destination rather than uncached GPU memory again.
+                        std::ptr::copy_nonoverlapping(
+                            destination as *const u8,
+                            active.baseline.as_mut_ptr().add(local_start),
+                            copy_length,
+                        );
+                    }
                 }
             }
         }
     }
 }
 
-/// Pushes only CPU-modified bytes of `HOST_COHERENT` shadow buffers on `device` before GPU submission.
+/// Pushes only CPU-modified pages/bytes of `HOST_COHERENT` shadow buffers on `device` before GPU submission.
 pub(super) fn sync_before_submit(device: usize) {
-    let entries = collect_device_entries(device);
-    for entry in entries {
+    let entries = collect_device_entries_with_writable(device, false);
+    for (entry, writable_intervals) in entries {
         let mut guard = entry.lock().unwrap_or_else(|poison| poison.into_inner());
         if let Some(active) = guard.as_mut() {
             if active.is_coherent {
-                diff_copy_guest_to_host(active);
+                let local_writable = clip_intervals_to_mapping(&writable_intervals, active.offset, active.size);
+                sync_guest_to_host(active, true, &local_writable);
             }
         }
     }
 }
 
-/// Pulls only GPU-modified bytes of writable `HOST_COHERENT` shadow buffers after GPU completion.
-pub(super) fn sync_after_wait(device: usize) {
-    let entries = collect_device_entries(device);
-    for entry in entries {
-        let mut guard = entry.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(active) = guard.as_mut() {
-            if active.is_coherent && active.gpu_writable {
-                diff_copy_host_to_guest(active);
-            }
-        }
+/// Pulls active writable GPU sub-ranges after `vkDeviceWaitIdle` and retires completed transfers.
+pub(super) fn sync_after_device_wait(device: usize, waited_sequence: u64) {
+    let synced_sequence = sync_device_writable_ranges(device);
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state
+            .tracker
+            .complete_device_wait(device, synced_sequence, waited_sequence);
     }
+}
+
+/// Pulls active writable GPU sub-ranges after `vkQueueWaitIdle` and retires completed queue transfers.
+pub(super) fn sync_after_queue_wait(device: usize, queue: usize, waited_sequence: u64) {
+    let synced_sequence = sync_device_writable_ranges(device);
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state
+            .tracker
+            .complete_queue_wait(device, queue, synced_sequence, waited_sequence);
+    }
+}
+
+/// Pulls active writable GPU sub-ranges after `vkWaitForFences` and retires confirmed fence transfers.
+pub(super) fn sync_after_fences_wait(device: usize, fences: &[u64], wait_all: bool) {
+    let synced_sequence = sync_device_writable_ranges(device);
+    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state
+            .tracker
+            .complete_fences_wait(device, fences, wait_all, synced_sequence);
+    }
+}
+
+/// Pulls active writable GPU sub-ranges after `vkGetFenceStatus` returns `VK_SUCCESS`.
+pub(super) fn sync_after_fence_status(device: usize, fence: u64) {
+    sync_after_fences_wait(device, &[fence], true);
 }
 
 /// Frees tracking and any active shadow buffer for `memory` on `vkFreeMemory`.
@@ -374,26 +528,26 @@ pub(super) fn forget_memory(device: usize, memory: u64) {
             return;
         };
         state.allocations.remove(&(device, memory));
+        state.tracker.forget_memory(device, memory);
         state.mapped.remove(&(device, memory))
     };
     if let Some(entry) = entry {
         let active = entry.lock().unwrap_or_else(|poison| poison.into_inner()).take();
         if let Some(active) = active {
-            runtime::heap().free(active.alloc_base);
+            free_mapping(active);
         }
     }
 }
 
 /// Frees all tracking and active shadow buffers owned by `device` on `vkDestroyDevice`.
-pub(super) fn cleanup_device(device: usize) {
+pub(super) fn cleanup_device(device: usize, command_buffers: &[usize]) {
     let entries: Vec<MappedEntry> = {
         let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(state) = guard.as_mut() else {
             return;
         };
         state.allocations.retain(|&(owner, _), _| owner != device);
-        state.buffer_writable.retain(|&(owner, _), _| owner != device);
-        state.image_writable.retain(|&(owner, _), _| owner != device);
+        state.tracker.cleanup_device(device, command_buffers);
         let mut removed = Vec::new();
         state.mapped.retain(|&(owner, _), entry| {
             if owner == device {
@@ -408,7 +562,7 @@ pub(super) fn cleanup_device(device: usize) {
     for entry in entries {
         let active = entry.lock().unwrap_or_else(|poison| poison.into_inner()).take();
         if let Some(active) = active {
-            runtime::heap().free(active.alloc_base);
+            free_mapping(active);
         }
     }
 }
@@ -427,14 +581,45 @@ pub(super) fn forget_physical_devices(physicals: &[usize]) {
     }
 }
 
-fn mark_allocation_writable(state: &mut MemoryState, device: usize, memory: u64) -> Option<MappedEntry> {
-    if let Some(record) = state.allocations.get_mut(&(device, memory)) {
-        record.gpu_writable = true;
+fn sync_device_writable_ranges(device: usize) -> u64 {
+    if device == 0 {
+        return 0;
     }
-    state.mapped.get(&(device, memory)).cloned()
+    let (synced_sequence, entries) = {
+        let guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(state) = guard.as_ref() else {
+            return 0;
+        };
+        let sequence = state.tracker.current_submit_sequence(device);
+        let mapped: Vec<(MappedEntry, Vec<(u64, u64)>)> = state
+            .mapped
+            .iter()
+            .filter_map(|(&(owner, memory), entry)| {
+                if owner != device {
+                    return None;
+                }
+                let intervals = state.tracker.writable_ranges_for_memory(device, memory);
+                if intervals.is_empty() {
+                    return None;
+                }
+                Some((Arc::clone(entry), intervals))
+            })
+            .collect();
+        (sequence, mapped)
+    };
+    for (entry, intervals) in entries {
+        let mut guard = entry.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(active) = guard.as_mut() {
+            if active.is_coherent {
+                let local_ranges = clip_intervals_to_mapping(&intervals, active.offset, active.size);
+                diff_ranges_host_to_guest(active, &local_ranges);
+            }
+        }
+    }
+    synced_sequence
 }
 
-fn collect_device_entries(device: usize) -> Vec<MappedEntry> {
+fn collect_device_entries_with_writable(device: usize, only_writable: bool) -> Vec<(MappedEntry, Vec<(u64, u64)>)> {
     if device == 0 {
         return Vec::new();
     }
@@ -445,12 +630,20 @@ fn collect_device_entries(device: usize) -> Vec<MappedEntry> {
     state
         .mapped
         .iter()
-        .filter(|&(&(owner, _), _)| owner == device)
-        .map(|(_, entry)| Arc::clone(entry))
+        .filter_map(|(&(owner, memory), entry)| {
+            if owner != device {
+                return None;
+            }
+            let intervals = state.tracker.writable_ranges_for_memory(device, memory);
+            if only_writable && intervals.is_empty() {
+                return None;
+            }
+            Some((Arc::clone(entry), intervals))
+        })
         .collect()
 }
 
-fn collect_range_entries(device: usize, ranges: &[(u64, u64, u64)]) -> Vec<(MappedEntry, u64, u64)> {
+fn collect_range_entries(device: usize, ranges: &[(u64, u64, u64)]) -> Vec<(MappedEntry, u64, u64, bool)> {
     let guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(state) = guard.as_ref() else {
         return Vec::new();
@@ -458,10 +651,14 @@ fn collect_range_entries(device: usize, ranges: &[(u64, u64, u64)]) -> Vec<(Mapp
     ranges
         .iter()
         .filter_map(|&(memory, offset, size)| {
-            state
-                .mapped
-                .get(&(device, memory))
-                .map(|entry| (Arc::clone(entry), offset, size))
+            let entry = state.mapped.get(&(device, memory))?;
+            let range_end = if size == VK_WHOLE_SIZE {
+                u64::MAX
+            } else {
+                offset.saturating_add(size)
+            };
+            let overlaps = state.tracker.range_overlaps_writable(device, memory, offset, range_end);
+            Some((Arc::clone(entry), offset, size, overlaps))
         })
         .collect()
 }
@@ -472,148 +669,4 @@ fn call_host_unmap(symbol: &AtomicUsize, device: usize, memory: u64) {
         let unmap_function: unsafe extern "C" fn(usize, u64) = unsafe { std::mem::transmute(raw_unmap) };
         unsafe { unmap_function(device, memory) };
     }
-}
-
-fn diff_copy_guest_to_host(active: &mut ActiveMapping) {
-    let size = active.size;
-    if size == 0 || active.host_pointer == 0 || active.baseline.len() != size {
-        return;
-    }
-    let guest_bytes = unsafe { std::slice::from_raw_parts(mem().host(active.guest_pointer), size) };
-    let host_bytes = unsafe { std::slice::from_raw_parts_mut(active.host_pointer as *mut u8, size) };
-    let base_bytes = active.baseline.as_mut_slice();
-    let chunks = size / 8;
-    for chunk in 0..chunks {
-        let offset = chunk * 8;
-        let guest_word = unsafe { (guest_bytes.as_ptr().add(offset) as *const u64).read_unaligned() };
-        let base_word = unsafe { (base_bytes.as_ptr().add(offset) as *const u64).read_unaligned() };
-        if guest_word != base_word {
-            for index in offset..offset + 8 {
-                if guest_bytes[index] != base_bytes[index] {
-                    host_bytes[index] = guest_bytes[index];
-                    base_bytes[index] = guest_bytes[index];
-                }
-            }
-        }
-    }
-    for index in chunks * 8..size {
-        if guest_bytes[index] != base_bytes[index] {
-            host_bytes[index] = guest_bytes[index];
-            base_bytes[index] = guest_bytes[index];
-        }
-    }
-}
-
-fn diff_copy_host_to_guest(active: &mut ActiveMapping) {
-    let size = active.size;
-    if size == 0 || active.host_pointer == 0 || active.baseline.len() != size {
-        return;
-    }
-    let guest_bytes = unsafe { std::slice::from_raw_parts_mut(mem().host(active.guest_pointer), size) };
-    let host_bytes = unsafe { std::slice::from_raw_parts(active.host_pointer as *const u8, size) };
-    let base_bytes = active.baseline.as_mut_slice();
-    let chunks = size / 8;
-    for chunk in 0..chunks {
-        let offset = chunk * 8;
-        let host_word = unsafe { (host_bytes.as_ptr().add(offset) as *const u64).read_unaligned() };
-        let base_word = unsafe { (base_bytes.as_ptr().add(offset) as *const u64).read_unaligned() };
-        if host_word != base_word {
-            for index in offset..offset + 8 {
-                let host_byte = host_bytes[index];
-                let base_byte = base_bytes[index];
-                if host_byte != base_byte && guest_bytes[index] == base_byte {
-                    guest_bytes[index] = host_byte;
-                    base_bytes[index] = host_byte;
-                }
-            }
-        }
-    }
-    for index in chunks * 8..size {
-        let host_byte = host_bytes[index];
-        let base_byte = base_bytes[index];
-        if host_byte != base_byte && guest_bytes[index] == base_byte {
-            guest_bytes[index] = host_byte;
-            base_bytes[index] = host_byte;
-        }
-    }
-}
-
-fn intersect_range(active: &ActiveMapping, range_offset: u64, range_size: u64) -> Option<(usize, usize)> {
-    let mapped_end = active.offset.saturating_add(active.size as u64);
-    let range_end = if range_size == VK_WHOLE_SIZE {
-        mapped_end
-    } else {
-        range_offset.saturating_add(range_size)
-    };
-    let start = active.offset.max(range_offset);
-    let end = mapped_end.min(range_end);
-    if end <= start {
-        return None;
-    }
-    Some(((start - active.offset) as usize, (end - start) as usize))
-}
-
-fn physical_info_for_device(device: usize) -> PhysicalInfo {
-    let default_info = PhysicalInfo {
-        coherent_mask: u32::MAX,
-        map_alignment: MIN_SHADOW_ALIGNMENT,
-    };
-    let physical = handles::physical_for_device(device);
-    if physical == 0 {
-        return default_info;
-    }
-    {
-        let guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(&info) = guard.as_ref().and_then(|state| state.physical_info.get(&physical)) {
-            return info;
-        }
-    }
-    let coherent_mask = query_coherent_mask(physical);
-    let map_alignment = query_map_alignment(physical);
-    let info = PhysicalInfo {
-        coherent_mask,
-        map_alignment,
-    };
-    let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
-    guard
-        .get_or_insert_with(MemoryState::default)
-        .physical_info
-        .insert(physical, info);
-    info
-}
-
-fn query_coherent_mask(physical: usize) -> u32 {
-    static MEMORY_PROPERTIES_SYMBOL: AtomicUsize = AtomicUsize::new(0);
-    let raw = host_symbol(&MEMORY_PROPERTIES_SYMBOL, "vkGetPhysicalDeviceMemoryProperties");
-    if raw == 0 {
-        return u32::MAX;
-    }
-    let mut buffer = [0u32; SIZE64_VK_PHYSICAL_DEVICE_MEMORY_PROPERTIES / 4];
-    let function: unsafe extern "C" fn(usize, *mut c_void) = unsafe { std::mem::transmute(raw) };
-    unsafe { function(physical, buffer.as_mut_ptr().cast()) };
-    let count = buffer[0].min(32);
-    let mut mask = 0u32;
-    for index in 0..count {
-        let flags = buffer[1 + index as usize * 2];
-        if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0 {
-            mask |= 1u32 << index;
-        }
-    }
-    mask
-}
-
-fn query_map_alignment(physical: usize) -> usize {
-    static PROPERTIES_SYMBOL: AtomicUsize = AtomicUsize::new(0);
-    let raw = host_symbol(&PROPERTIES_SYMBOL, "vkGetPhysicalDeviceProperties");
-    if raw == 0 {
-        return MIN_SHADOW_ALIGNMENT;
-    }
-    let mut buffer = [0u64; SIZE64_VK_PHYSICAL_DEVICE_PROPERTIES / 8];
-    let function: unsafe extern "C" fn(usize, *mut c_void) = unsafe { std::mem::transmute(raw) };
-    unsafe { function(physical, buffer.as_mut_ptr().cast()) };
-    let raw_alignment = buffer[LIMITS_MIN_MAP_ALIGNMENT_OFFSET64 / 8] as usize;
-    raw_alignment
-        .clamp(MIN_SHADOW_ALIGNMENT, MAX_SHADOW_ALIGNMENT)
-        .next_power_of_two()
-        .min(MAX_SHADOW_ALIGNMENT)
 }

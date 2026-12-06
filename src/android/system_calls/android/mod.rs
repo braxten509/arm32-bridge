@@ -105,6 +105,8 @@ pub const NAMES: &[&str] = &[
     "AChoreographer_getInstance",
     "AChoreographer_postFrameCallback",
     "AChoreographer_postFrameCallbackDelayed",
+    "AChoreographer_postFrameCallback64",
+    "AChoreographer_postFrameCallbackDelayed64",
     "AHardwareBuffer_acquire",
     "AHardwareBuffer_allocate",
     "AHardwareBuffer_describe",

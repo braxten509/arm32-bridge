@@ -22,6 +22,24 @@ use super::super::egl;
 /// Unmapped high-address range for 32-bit guest Vulkan dispatchable handle tokens.
 const HANDLE_BASE: u32 = 0xE400_0000;
 
+/// Cached field metadata for one `VkDescriptorUpdateTemplateEntry`.
+#[derive(Clone, Copy)]
+pub(super) struct DescriptorTemplateEntry {
+    pub(super) destination_binding: u32,
+    pub(super) destination_array_element: u32,
+    pub(super) descriptor_count: u32,
+    pub(super) descriptor_type: u32,
+    pub(super) offset: usize,
+    pub(super) stride: usize,
+}
+
+/// Cached byte span and entries for a `VkDescriptorUpdateTemplate`.
+#[derive(Clone, Default)]
+pub(super) struct DescriptorTemplateInfo {
+    pub(super) byte_span: usize,
+    pub(super) entries: Vec<DescriptorTemplateEntry>,
+}
+
 #[derive(Default)]
 struct HandleState {
     next_slot: u32,
@@ -35,7 +53,7 @@ struct HandleState {
     device_pools: HashMap<usize, HashSet<u64>>,
     pool_buffers: HashMap<(usize, u64), HashSet<usize>>,
     buffer_device: HashMap<usize, usize>,
-    template_spans: HashMap<(usize, u64), usize>,
+    templates: HashMap<(usize, u64), DescriptorTemplateInfo>,
 }
 
 static STATE: Mutex<Option<HandleState>> = Mutex::new(None);
@@ -207,6 +225,31 @@ pub(super) fn device_for_command_buffer(buffer: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Returns all live host `VkCommandBuffer` handles allocated from `(device, pool)`.
+pub(super) fn command_buffers_in_pool(device: usize, pool: u64) -> Vec<usize> {
+    let guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .as_ref()
+        .and_then(|table| table.pool_buffers.get(&(device, pool)))
+        .map(|buffers| buffers.iter().copied().collect())
+        .unwrap_or_default()
+}
+
+/// Returns all live host `VkCommandBuffer` handles owned by `device`.
+pub(super) fn command_buffers_for_device(device: usize) -> Vec<usize> {
+    let guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .as_ref()
+        .map(|table| {
+            table
+                .buffer_device
+                .iter()
+                .filter_map(|(&buffer, &owner)| (owner == device).then_some(buffer))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Forgets specific `VkCommandBuffer`s freed from `(device, pool)`.
 pub(super) fn forget_command_buffers(device: usize, pool: u64, buffers: &[usize]) {
     let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -268,42 +311,46 @@ pub(super) fn forget_device(device: usize) {
         }
     }
     table.buffer_device.retain(|_, owner| *owner != device);
-    table.template_spans.retain(|&(owner, _), _| owner != device);
+    table.templates.retain(|&(owner, _), _| owner != device);
     remove_token(table, device);
 }
 
-/// Records the total byte span read from `pData` by a `VkDescriptorUpdateTemplate`.
-pub(super) fn record_template_span(device: usize, template: u64, byte_span: usize) {
+/// Records the byte span and entries read from `pData` by a `VkDescriptorUpdateTemplate`.
+pub(super) fn record_template_info(device: usize, template: u64, info: DescriptorTemplateInfo) {
     if device == 0 || template == 0 {
         return;
     }
     let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     guard
         .get_or_insert_with(HandleState::default)
-        .template_spans
-        .insert((device, template), byte_span);
+        .templates
+        .insert((device, template), info);
 }
 
 /// Removes descriptor template metadata when destroyed.
 pub(super) fn forget_template(device: usize, template: u64) {
     let mut guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(table) = guard.as_mut() {
-        table.template_spans.remove(&(device, template));
+        table.templates.remove(&(device, template));
     }
 }
 
-/// Returns the recorded byte span of `pData` for `vkUpdateDescriptorSetWithTemplate`.
-pub(super) fn template_span(device: usize, template: u64) -> usize {
+/// Returns the recorded span and entries of `pData` for `vkUpdateDescriptorSetWithTemplate`.
+pub(super) fn template_info(device: usize, template: u64) -> DescriptorTemplateInfo {
     let guard = STATE.lock().unwrap_or_else(|poison| poison.into_inner());
     guard
         .as_ref()
-        .and_then(|table| table.template_spans.get(&(device, template)).copied())
-        .unwrap_or(0)
+        .and_then(|table| table.templates.get(&(device, template)).cloned())
+        .unwrap_or_default()
 }
 
 /// Translates a 32-bit guest `ANativeWindow*` handle into the 64-bit host pointer via `egl`.
 pub(in crate::android::system_calls) fn native_window_host(guest: u32) -> usize {
-    egl::object_for(guest) as usize
+    let window = egl::object_for(guest);
+    if !window.is_null() {
+        egl::apply_preferred_frame_rate(window, "vkCreateAndroidSurfaceKHR");
+    }
+    window as usize
 }
 
 /// Translates a 32-bit guest `AHardwareBuffer*` handle into the 64-bit host pointer via `egl`.

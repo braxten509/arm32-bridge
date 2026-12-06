@@ -11,11 +11,11 @@
 //! Main parts, in order: `handler` dispatch (paths/`*at`, `statvfs`/temp files, allocation and
 //! zero-copy I/O), and helper converters (`write_statvfs32`, `read_timespec_pair`).
 
-use super::files_directories::{
-    host_open_flags, host_pathconf_name, open_guest_path, path_limit, read_iovec_array, write_stat32, write_statfs32,
-    KERNEL_STATFS_SIZE, LIBC_STATFS_SIZE,
+use super::files_directories::{host_open_flags, host_pathconf_name, open_guest_path, path_limit, write_stat32};
+use super::modern_io::read_iovec_array;
+use super::storage_fallback::{
+    run_creat, run_link_at, run_path_create, run_path_read, run_realpath, run_rename_at, run_temp_template,
 };
-use super::storage_fallback::{run_creat, run_path_create, run_path_read, run_realpath, run_rename_at};
 use super::{checked, failed, guest_string_in_heap, host_text, last_errno, set_errno};
 use crate::engine::memory::GuestMem;
 use crate::engine::runtime::{self, mem, without_gil, ArgSource, Handler, Ret, Uc};
@@ -105,19 +105,22 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "chown" => handler!(|uc, args| {
             let (path, owner, group) = (args.u32(), args.u32(), args.u32());
-            checked(uc, unsafe { libc::chown(host_text(path), owner, group) } as i64)
+            run_path_read(uc, libc::AT_FDCWD, path, |folder_fd, target| unsafe {
+                libc::fchownat(folder_fd, target, owner, group, 0)
+            } as i64)
         }),
         "lchown" => handler!(|uc, args| {
             let (path, owner, group) = (args.u32(), args.u32(), args.u32());
-            checked(uc, unsafe { libc::lchown(host_text(path), owner, group) } as i64)
+            run_path_read(uc, libc::AT_FDCWD, path, |folder_fd, target| unsafe {
+                libc::fchownat(folder_fd, target, owner, group, libc::AT_SYMLINK_NOFOLLOW)
+            } as i64)
         }),
         "fchownat" => handler!(|uc, args| {
             let (directory_fd, path, owner, group, flags) =
                 (args.i32(), args.u32(), args.u32(), args.u32(), args.i32());
-            checked(
-                uc,
-                unsafe { libc::fchownat(directory_fd, host_text(path), owner, group, flags) } as i64,
-            )
+            run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::fchownat(folder_fd, target, owner, group, flags)
+            } as i64)
         }),
         "fdatasync" => handler!(|uc, args| {
             let fd = args.i32();
@@ -157,22 +160,14 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "link" => handler!(|uc, args| {
             let (existing, created) = (args.u32(), args.u32());
-            checked(uc, unsafe { libc::link(host_text(existing), host_text(created)) }
-                as i64)
+            run_link_at(uc, libc::AT_FDCWD, existing, libc::AT_FDCWD, created, 0)
         }),
         "linkat" => handler!(|uc, args| {
             let (old_directory_fd, old_path, new_directory_fd, new_path, flags) =
                 (args.i32(), args.u32(), args.i32(), args.u32(), args.i32());
-            checked(uc, unsafe {
-                libc::linkat(
-                    old_directory_fd,
-                    host_text(old_path),
-                    new_directory_fd,
-                    host_text(new_path),
-                    flags,
-                )
-            } as i64)
+            run_link_at(uc, old_directory_fd, old_path, new_directory_fd, new_path, flags)
         }),
+        // Android shared storage disallows symlinks; keep symlink creation out of the overlay.
         "symlink" => handler!(|uc, args| {
             let (target, link_path) = (args.u32(), args.u32());
             checked(uc, unsafe { libc::symlink(host_text(target), host_text(link_path)) }
@@ -202,33 +197,34 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 libc::mkdirat(folder_fd, target, mode as libc::mode_t)
             } as i64)
         }),
-        "mkfifo" => handler!(|uc, args| {
-            let (path, mode) = (args.u32(), args.u32());
-            checked(uc, unsafe { libc::mkfifo(host_text(path), mode as libc::mode_t) }
-                as i64)
-        }),
+        "mkfifo" => {
+            handler!(|uc, args| {
+                let (path, mode) = (args.u32(), args.u32());
+                run_path_create(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                    libc::mkfifo(target, mode as libc::mode_t)
+                } as i64)
+            })
+        }
         "mknod" => handler!(|uc, args| {
             let (path, mode, device) = (args.u32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::mknod(host_text(path), mode as libc::mode_t, device as libc::dev_t) } as i64,
-            )
+            run_path_create(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::mknod(target, mode as libc::mode_t, device as libc::dev_t)
+            } as i64)
         }),
         "mknodat" => handler!(|uc, args| {
             let (directory_fd, path, mode, device) = (args.i32(), args.u32(), args.u32(), args.u32());
-            checked(uc, unsafe {
-                libc::mknodat(
-                    directory_fd,
-                    host_text(path),
-                    mode as libc::mode_t,
-                    device as libc::dev_t,
-                )
+            run_path_create(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::mknodat(folder_fd, target, mode as libc::mode_t, device as libc::dev_t)
             } as i64)
         }),
         "readlinkat" => handler!(|uc, args| {
             let (directory_fd, path, buffer, size) = (args.i32(), args.u32(), args.u32(), args.u32());
+            let host_buffer = host_text(buffer);
+            if !host_buffer.is_null() && size > 0 {
+                crate::engine::write_watch::prepare_kernel_write(host_buffer as usize, size as usize);
+            }
             run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
-                libc::readlinkat(folder_fd, target, host_text(buffer), size as usize)
+                libc::readlinkat(folder_fd, target, host_buffer, size as usize)
             } as i64)
         }),
         "realpath" => handler!(|uc, args| {
@@ -249,21 +245,38 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "mkdtemp" => handler!(|uc, args| {
             let template = args.u32();
-            if template == 0 {
-                set_errno(uc, libc::EINVAL);
-                return Ret::U32(0);
-            }
-            let result = unsafe { libc::mkdtemp(host_text(template)) };
-            if result.is_null() {
-                set_errno(uc, last_errno());
+            if run_temp_template(uc, template, 0, |pointer| {
+                if unsafe { libc::mkdtemp(pointer) }.is_null() {
+                    -1
+                } else {
+                    0
+                }
+            })
+            .is_none()
+            {
                 return Ret::U32(0);
             }
             Ret::U32(template)
         }),
-        "mkstemp64" => handler!(|uc, args| checked(uc, unsafe { libc::mkstemp(host_text(args.u32())) } as i64)),
+        "mkstemp64" => handler!(|uc, args| {
+            let template = args.u32();
+            match run_temp_template(uc, template, 0, |pointer| unsafe { libc::mkstemp(pointer) } as i64) {
+                Some(fd) => Ret::U32(fd as u32),
+                None => Ret::U32(u32::MAX),
+            }
+        }),
         "mkstemps" => handler!(|uc, args| {
             let (template, suffix_length) = (args.u32(), args.i32());
-            checked(uc, unsafe { mkstemps(host_text(template), suffix_length) } as i64)
+            if suffix_length < 0 {
+                return failed(uc, libc::EINVAL);
+            }
+            match run_temp_template(uc, template, suffix_length as usize, |pointer| unsafe {
+                mkstemps(pointer, suffix_length)
+            } as i64)
+            {
+                Some(fd) => Ret::U32(fd as u32),
+                None => Ret::U32(u32::MAX),
+            }
         }),
         "truncate64" => {
             handler!(|uc, args| {
@@ -323,6 +336,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                     return Ret::U32(u32::MAX);
                 }
             };
+            for part in &parts {
+                crate::engine::write_watch::prepare_kernel_write(part.iov_base as usize, part.iov_len);
+            }
             let (result, error) = without_gil(|| {
                 let got = unsafe { libc::readv(fd, parts.as_ptr(), parts.len() as i32) };
                 (got as i64, last_errno())
@@ -378,7 +394,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "dup3" => handler!(|uc, args| {
             let (old_fd, new_fd, flags) = (args.i32(), args.i32(), args.u32());
-            checked(uc, unsafe { dup3(old_fd, new_fd, flags as i32) } as i64)
+            if old_fd != new_fd {
+                super::ashmem::note_close(new_fd);
+            }
+            let duplicated = unsafe { dup3(old_fd, new_fd, flags as i32) };
+            super::ashmem::note_duplicate(old_fd, duplicated);
+            checked(uc, duplicated as i64)
         }),
         "pipe2" => handler!(|uc, args| {
             let (out, flags) = (args.u32(), args.u32());
@@ -390,6 +411,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         _ => None,
     }
 }
+
+pub(super) const KERNEL_STATFS_SIZE: u32 = 84;
+pub(super) const LIBC_STATFS_SIZE: u32 = 88;
 
 /// Both ARM size arguments are accepted. The raw kernel layout ends at byte 84.
 pub(super) fn filesystem_status(uc: &Uc, fd: Option<i32>, path: u32, size: u32, out: u32) -> Ret {
@@ -450,6 +474,40 @@ fn handle_sendfile(uc: &Uc, output_fd: i32, input_fd: i32, offset_address: u32, 
 }
 
 /// Writes host `struct statvfs` into bionic ARM32's 44-byte `struct statvfs` / `statvfs64`.
+/// Writes a host `struct statfs` as bionic ARM32's 88-byte `struct statfs` / `statfs64`.
+fn write_statfs32(memory: GuestMem, out: u32, info: &libc::statfs) {
+    // The ARM kernel copies 84 bytes, even when userspace includes four bytes of tail padding.
+    memory.write_bytes(out, &[0; KERNEL_STATFS_SIZE as usize]);
+    memory.write_u32(out, info.f_type as u32);
+    memory.write_u32(out + 4, info.f_bsize as u32);
+    for (i, count) in [info.f_blocks, info.f_bfree, info.f_bavail, info.f_files, info.f_ffree]
+        .into_iter()
+        .enumerate()
+    {
+        memory.write_u64(out + 8 + i as u32 * 8, count as u64);
+    }
+    let fsid: [i32; 2] = unsafe { std::mem::transmute(info.f_fsid) };
+    memory.write_u32(out + 48, fsid[0] as u32);
+    memory.write_u32(out + 52, fsid[1] as u32);
+    memory.write_u32(out + 56, info.f_namelen as u32);
+    memory.write_u32(out + 60, info.f_frsize as u32);
+    memory.write_u32(out + 64, statfs_flags(info));
+}
+
+fn statfs_flags(info: &libc::statfs) -> u32 {
+    #[cfg(target_os = "android")]
+    {
+        info.f_flags as u32
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        // Rust's libc crate packs glibc's `f_flags` into the first word after `f_frsize`.
+        let pointer = std::ptr::from_ref(info).cast::<u8>();
+        let offset = std::mem::offset_of!(libc::statfs, f_frsize) + std::mem::size_of_val(&info.f_frsize);
+        unsafe { *pointer.add(offset).cast::<libc::__fsword_t>() as u32 }
+    }
+}
+
 fn write_statvfs32(memory: GuestMem, out: u32, info: &libc::statvfs) {
     let fields = [
         info.f_bsize as u32,

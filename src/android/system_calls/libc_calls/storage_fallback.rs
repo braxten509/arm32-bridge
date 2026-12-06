@@ -18,7 +18,7 @@ use super::storage_paths::{
     mark_overlay_active, mode_flags, overlay_shadows, prepare_create_parent, resolve_for_at, resolve_guest_path,
 };
 use super::{host_text, last_errno, set_errno};
-use crate::engine::runtime::{without_gil, Ret, Uc};
+use crate::engine::runtime::{mem, without_gil, Ret, Uc};
 
 /// Runs a non-creating path syscall (`stat`, `access`, `unlink`, `chmod`, etc.) with `/sdcard` fallback.
 pub(super) fn run_path_read(
@@ -354,39 +354,104 @@ pub(super) fn run_rename_at(
     new_directory_fd: i32,
     new_guest_path: u32,
 ) -> Ret {
+    run_two_path_at(
+        uc,
+        old_directory_fd,
+        old_guest_path,
+        new_directory_fd,
+        new_guest_path,
+        libc::AT_SYMLINK_NOFOLLOW,
+        true,
+        |source_fd, source_path, destination_fd, destination_path| unsafe {
+            libc::renameat(source_fd, source_path, destination_fd, destination_path)
+        },
+    )
+}
+
+/// Runs `linkat` / `link` with `/sdcard` fallback when source or destination lives in `sdcard_compat`.
+pub(super) fn run_link_at(
+    uc: &Uc,
+    old_directory_fd: i32,
+    old_guest_path: u32,
+    new_directory_fd: i32,
+    new_guest_path: u32,
+    flags: i32,
+) -> Ret {
+    let stat_flags = if (flags & libc::AT_SYMLINK_FOLLOW) != 0 {
+        0
+    } else {
+        libc::AT_SYMLINK_NOFOLLOW
+    };
+    run_two_path_at(
+        uc,
+        old_directory_fd,
+        old_guest_path,
+        new_directory_fd,
+        new_guest_path,
+        stat_flags,
+        false,
+        |source_fd, source_path, destination_fd, destination_path| unsafe {
+            libc::linkat(source_fd, source_path, destination_fd, destination_path, flags)
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_two_path_at(
+    uc: &Uc,
+    old_directory_fd: i32,
+    old_guest_path: u32,
+    new_directory_fd: i32,
+    new_guest_path: u32,
+    source_stat_flags: i32,
+    replaces_destination: bool,
+    mut operation: impl FnMut(i32, *const c_char, i32, *const c_char) -> i32,
+) -> Ret {
     let old_real = host_text(old_guest_path);
     let new_real = host_text(new_guest_path);
     let old_fallback = resolve_for_at(old_directory_fd, old_guest_path);
     let new_fallback = resolve_for_at(new_directory_fd, new_guest_path);
-    if let (Some(old_target), Some(new_target)) = (&old_fallback, &new_fallback) {
+    if let Some(old_target) = &old_fallback {
         if overlay_shadows(old_target) && has_safe_ancestors(old_target) {
-            match prepare_create_parent(new_target, libc::EACCES) {
-                Ok(true) => {
-                    let moved = unsafe {
-                        libc::renameat(
-                            libc::AT_FDCWD,
-                            old_target.text.as_ptr(),
-                            libc::AT_FDCWD,
-                            new_target.text.as_ptr(),
-                        )
-                    };
-                    if moved == 0 {
-                        mark_overlay_active();
-                        return Ret::U32(0);
+            let (destination_ready, destination_fd, destination_path) = if let Some(new_target) = &new_fallback {
+                match prepare_create_parent(new_target, libc::EACCES) {
+                    Ok(true) if has_safe_ancestors(new_target) => (true, libc::AT_FDCWD, new_target.text.as_ptr()),
+                    Ok(_) => (false, new_directory_fd, new_real as *const c_char),
+                    Err(error) => {
+                        set_errno(uc, error);
+                        return Ret::U32(u32::MAX);
                     }
-                    set_errno(uc, last_errno());
-                    return Ret::U32(u32::MAX);
                 }
-                Ok(false) => {}
-                Err(error) => {
-                    set_errno(uc, error);
-                    return Ret::U32(u32::MAX);
+            } else {
+                (true, new_directory_fd, new_real as *const c_char)
+            };
+            if destination_ready {
+                let status = operation(
+                    libc::AT_FDCWD,
+                    old_target.text.as_ptr(),
+                    destination_fd,
+                    destination_path,
+                );
+                if status == 0 {
+                    mark_overlay_active();
+                    return Ret::U32(0);
                 }
+                set_errno(uc, last_errno());
+                return Ret::U32(u32::MAX);
             }
         }
     }
-    let first = unsafe { libc::renameat(old_directory_fd, old_real, new_directory_fd, new_real) };
+    let first = operation(old_directory_fd, old_real, new_directory_fd, new_real);
     if first == 0 {
+        // Clear any stale overlay copy at the destination so later reads see the renamed real file.
+        if replaces_destination {
+            if let Some(new_target) = new_fallback
+                .as_ref()
+                .filter(|target| overlay_shadows(target) && has_safe_ancestors(target))
+            {
+                let _ = std::fs::remove_file(&new_target.path);
+            }
+        }
         return Ret::U32(0);
     }
     let first_errno = last_errno();
@@ -394,13 +459,12 @@ pub(super) fn run_rename_at(
         set_errno(uc, first_errno);
         return Ret::U32(u32::MAX);
     }
-    let mut info: libc::stat = unsafe { std::mem::zeroed() };
-    let real_source_exists =
-        unsafe { libc::fstatat(old_directory_fd, old_real, &mut info, libc::AT_SYMLINK_NOFOLLOW) } == 0;
-    let use_old_fallback = !real_source_exists
-        && old_fallback
-            .as_ref()
-            .is_some_and(|target| has_safe_ancestors(target) && std::fs::symlink_metadata(&target.path).is_ok());
+    let use_old_fallback = old_fallback.as_ref().is_some_and(|target| {
+        let mut info: libc::stat = unsafe { std::mem::zeroed() };
+        let real_source_exists =
+            unsafe { libc::fstatat(old_directory_fd, old_real, &mut info, source_stat_flags) } == 0;
+        !real_source_exists && has_safe_ancestors(target) && std::fs::symlink_metadata(&target.path).is_ok()
+    });
     let use_new_fallback = new_fallback.is_some() && (use_old_fallback || is_permission_error(first_errno));
     if !use_old_fallback && !use_new_fallback {
         set_errno(uc, first_errno);
@@ -429,11 +493,124 @@ pub(super) fn run_rename_at(
         (Some(target), true) => (libc::AT_FDCWD, target.text.as_ptr()),
         _ => (new_directory_fd, new_real as *const c_char),
     };
-    let retry = unsafe { libc::renameat(retry_old_fd, retry_old_path, retry_new_fd, retry_new_path) };
+    let retry = operation(retry_old_fd, retry_old_path, retry_new_fd, retry_new_path);
     if retry == 0 {
         mark_overlay_active();
         return Ret::U32(0);
     }
     set_errno(uc, choose_error(first_errno, last_errno()));
     Ret::U32(u32::MAX)
+}
+
+/// Runs `pathconf` with `/sdcard` fallback while preserving `errno == 0` indeterminate `-1` results.
+pub(super) fn run_path_limit(uc: &Uc, guest_path: u32, mut call: impl FnMut(*const c_char) -> libc::c_long) -> Ret {
+    let real_pointer = host_text(guest_path);
+    let fallback = resolve_guest_path(guest_path);
+    if let Some(target) = fallback.as_ref().filter(|item| overlay_shadows(item)) {
+        if has_safe_ancestors(target) {
+            super::clear_errno();
+            let value = call(target.text.as_ptr());
+            if value < 0 {
+                let error = last_errno();
+                if error != 0 {
+                    set_errno(uc, error);
+                }
+            }
+            return Ret::U32(value as i32 as u32);
+        }
+    }
+    super::clear_errno();
+    let first = call(real_pointer);
+    if first >= 0 {
+        return Ret::U32(first as i32 as u32);
+    }
+    let first_errno = last_errno();
+    if first_errno == 0 {
+        return Ret::U32(first as i32 as u32);
+    }
+    if let Some(target) = fallback.filter(|_| is_fallback_errno(first_errno)) {
+        if target.is_root && is_permission_error(first_errno) {
+            let _ = ensure_root_directory(&target.root);
+        }
+        if has_safe_ancestors(&target) {
+            super::clear_errno();
+            let retry = call(target.text.as_ptr());
+            if retry >= 0 {
+                return Ret::U32(retry as i32 as u32);
+            }
+            let retry_errno = last_errno();
+            if retry_errno != 0 {
+                let reported = if retry_errno == libc::EINVAL {
+                    retry_errno
+                } else {
+                    choose_error(first_errno, retry_errno)
+                };
+                set_errno(uc, reported);
+            }
+            return Ret::U32(retry as i32 as u32);
+        }
+    }
+    set_errno(uc, first_errno);
+    Ret::U32(first as i32 as u32)
+}
+
+/// Runs `mkstemp` / `mkstemps` / `mkdtemp` with `/sdcard` fallback, copying the randomized `XXXXXX`
+/// suffix back into the guest's template so follow-up operations hit the same path.
+pub(super) fn run_temp_template(
+    uc: &Uc,
+    guest_template: u32,
+    suffix_length: usize,
+    mut call: impl FnMut(*mut c_char) -> i64,
+) -> Option<i64> {
+    let real_pointer = host_text(guest_template);
+    if real_pointer.is_null() {
+        set_errno(uc, libc::EINVAL);
+        return None;
+    }
+    // Use raw C-string byte length (not lossy UTF-8) so non-UTF-8 paths copy back at the exact offset.
+    let guest_length = unsafe { libc::strlen(real_pointer) };
+    // Resolve before the first attempt so `target.text` keeps the unmodified `XXXXXX` template.
+    let fallback = resolve_guest_path(guest_template);
+    let first = call(real_pointer);
+    if first >= 0 {
+        return Some(first);
+    }
+    let first_errno = last_errno();
+    if !is_fallback_errno(first_errno) {
+        set_errno(uc, first_errno);
+        return None;
+    }
+    let Some(target) = fallback else {
+        set_errno(uc, first_errno);
+        return None;
+    };
+    match prepare_create_parent(&target, first_errno) {
+        Ok(true) => {}
+        Ok(false) => {
+            set_errno(uc, first_errno);
+            return None;
+        }
+        Err(prepare_error) => {
+            set_errno(uc, choose_error(first_errno, prepare_error));
+            return None;
+        }
+    }
+    let mut buffer = target.text.as_bytes_with_nul().to_vec();
+    let retry = call(buffer.as_mut_ptr().cast());
+    if retry >= 0 {
+        mark_overlay_active();
+        let needed = 6usize.saturating_add(suffix_length);
+        let fallback_length = buffer.len().saturating_sub(1);
+        if fallback_length >= needed && guest_length >= needed {
+            let source_start = fallback_length - needed;
+            let destination_start = guest_length - needed;
+            mem().write_bytes(
+                guest_template.wrapping_add(destination_start as u32),
+                &buffer[source_start..source_start + 6],
+            );
+        }
+        return Some(retry);
+    }
+    set_errno(uc, choose_error(first_errno, last_errno()));
+    None
 }

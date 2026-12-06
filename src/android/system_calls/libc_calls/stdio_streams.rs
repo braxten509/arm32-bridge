@@ -554,6 +554,8 @@ pub(super) fn read_from_file(buffer: u32, size: u32, count: u32, file: u32) -> u
         return 0;
     }
     let host = mem().host(buffer);
+    let total = (size as usize).saturating_mul(count as usize);
+    crate::engine::write_watch::prepare_kernel_write(host as usize, total);
     match host_file(file) {
         Some(HostFile::Stream(stream)) => {
             reconcile_guest_clearerr(file);

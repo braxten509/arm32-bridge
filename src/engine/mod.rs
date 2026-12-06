@@ -5,6 +5,10 @@
 //! Main parts, in order: ELF loader, logging, guest memory map, and execution runtime.
 
 pub mod elf;
+pub mod elf_modern;
+mod elf_relocations;
 pub mod log;
 pub mod memory;
 pub mod runtime;
+pub mod virtual_memory;
+pub mod write_watch;

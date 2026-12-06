@@ -8,6 +8,7 @@
 //! Main parts, in order: single and extra loads/stores, LDRD/STRD, shifted-register loads/stores,
 //! media/bitfield ops, divide, load/store multiple, and coprocessor/SVC dispatch.
 
+use super::parallel_math::{ParallelPrefix, ParallelShape};
 use super::{emit_exit, emit_exit_to, exit, host, offsets, shift, Flow, Result, Translator};
 use super::{LR, PC, SCRATCH_0, SCRATCH_1, SCRATCH_2, SCRATCH_3, SCRATCH_4, SCRATCH_6};
 
@@ -195,6 +196,63 @@ impl Translator {
     }
 
     pub(super) fn arm_media(&mut self, word: u32) -> Result<Flow> {
+        if word & 0x0F80_0F10 == 0x0600_0F10 {
+            // Parallel addition/subtraction (signed/unsigned normal, saturating, and halving).
+            let prefix = match (word >> 20) & 7 {
+                0b001 => ParallelPrefix::Signed,
+                0b010 => ParallelPrefix::SignedSaturating,
+                0b011 => ParallelPrefix::SignedHalving,
+                0b101 => ParallelPrefix::Unsigned,
+                0b110 => ParallelPrefix::UnsignedSaturating,
+                0b111 => ParallelPrefix::UnsignedHalving,
+                _ => return Err(()),
+            };
+            let shape = match (word >> 5) & 7 {
+                0b000 => ParallelShape::Add16,
+                0b001 => ParallelShape::AddSubExchange,
+                0b010 => ParallelShape::SubAddExchange,
+                0b011 => ParallelShape::Sub16,
+                0b100 => ParallelShape::Add8,
+                0b111 => ParallelShape::Sub8,
+                _ => return Err(()),
+            };
+            let (rn, rd, rm) = ((word >> 16) & 0xF, (word >> 12) & 0xF, word & 0xF);
+            if rd == PC || rn == PC || rm == PC {
+                return Err(());
+            }
+            self.parallel_arithmetic(prefix, shape, rd, rn, rm);
+            return Ok(Flow::Next);
+        }
+        if word & 0x0FF0_0FF0 == 0x0680_0FB0 {
+            // SEL Rd, Rn, Rm
+            let (rn, rd, rm) = ((word >> 16) & 0xF, (word >> 12) & 0xF, word & 0xF);
+            if rd == PC || rn == PC || rm == PC {
+                return Err(());
+            }
+            self.select_bytes(rd, rn, rm);
+            return Ok(Flow::Next);
+        }
+        if word & 0x0FF0_0090 == 0x0700_0010 {
+            // SMLAD{X} / SMLSD{X} / SMUAD{X} / SMUSD{X}: Rd=19:16, Ra=15:12, Rm=11:8, Rn=3:0
+            let (rd, ra, rm, rn) = ((word >> 16) & 0xF, (word >> 12) & 0xF, (word >> 8) & 0xF, word & 0xF);
+            if rd == PC || rm == PC || rn == PC {
+                return Err(());
+            }
+            let op2 = (word >> 5) & 3;
+            let accumulate = (ra != PC).then_some(ra);
+            self.dual_multiply(rd, rn, rm, accumulate, (op2 & 2) != 0, (op2 & 1) != 0);
+            return Ok(Flow::Next);
+        }
+        if word & 0x0FF0_00F0 == 0x0780_0010 {
+            // USAD8 / USADA8: Rd=19:16, Ra=15:12 (PC = USAD8), Rm=11:8, Rn=3:0
+            let (rd, ra, rm, rn) = ((word >> 16) & 0xF, (word >> 12) & 0xF, (word >> 8) & 0xF, word & 0xF);
+            if rd == PC || rm == PC || rn == PC {
+                return Err(());
+            }
+            let accumulate = (ra != PC).then_some(ra);
+            self.unsigned_sum_abs_diff(rd, rn, rm, accumulate);
+            return Ok(Flow::Next);
+        }
         if word & 0x0FA0_0030 == 0x06A0_0010 {
             // SSAT / USAT (U = bit 22): sat = 20-16, Rd = 15-12, imm5 = 11-7, sh = bit 6, Rn = 3-0
             let signed = (word >> 22) & 1 == 0;

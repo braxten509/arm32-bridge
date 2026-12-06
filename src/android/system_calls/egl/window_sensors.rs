@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 use super::super::{activity, jni_host};
 use super::host::{forget, guest, host, Pointer};
-use super::window_pixel_bytes;
+use super::{window_frame_rate, window_pixel_bytes};
 use crate::engine::runtime::{self, mem, ArgSource, Handler, Ret};
 use crate::handler;
 
@@ -121,9 +121,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
         "ANativeWindow_fromSurface" => handler!(|uc, args| {
             let (_env, surface) = (args.u32(), args.u32());
-            Ret::U32(guest(unsafe {
-                ANativeWindow_fromSurface(jni_host::env(), jni_host::to_host(surface))
-            }))
+            let window = unsafe { ANativeWindow_fromSurface(jni_host::env(), jni_host::to_host(surface)) };
+            window_frame_rate::note_window_acquired(window);
+            window_frame_rate::apply_preferred_frame_rate(window, "ANativeWindow_fromSurface");
+            Ret::U32(guest(window))
         }),
         "ANativeWindow_toSurface" => handler!(|uc, args| {
             let (_env, window) = (args.u32(), args.u32());
@@ -132,11 +133,15 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             }))
         }),
         "ANativeWindow_acquire" => handler!(|uc, args| {
-            unsafe { ANativeWindow_acquire(host(args.u32())) };
+            let window = host(args.u32());
+            unsafe { ANativeWindow_acquire(window) };
+            window_frame_rate::note_window_acquired(window);
             Ret::Void
         }),
         "ANativeWindow_release" => handler!(|uc, args| {
-            unsafe { ANativeWindow_release(host(args.u32())) };
+            let window = host(args.u32());
+            window_frame_rate::note_window_released(window);
+            unsafe { ANativeWindow_release(window) };
             Ret::Void
         }),
         "ANativeWindow_getWidth" => {
@@ -151,6 +156,18 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "ANativeWindow_setBuffersGeometry" => handler!(|uc, args| {
             let (window, width, height, format) = (host(args.u32()), args.i32(), args.i32(), args.i32());
             Ret::U32(unsafe { ANativeWindow_setBuffersGeometry(window, width, height, format) } as u32)
+        }),
+        "ANativeWindow_setFrameRate" => handler!(|uc, args| {
+            let (window, frame_rate, compatibility) = (host(args.u32()), args.f32(), args.i32() as i8);
+            Ret::U32(window_frame_rate::guest_set_frame_rate(window, frame_rate, compatibility, None) as u32)
+        }),
+        "ANativeWindow_setFrameRateWithChangeStrategy" => handler!(|uc, args| {
+            let (window, frame_rate, compatibility, change_strategy) =
+                (host(args.u32()), args.f32(), args.i32() as i8, args.i32() as i8);
+            Ret::U32(
+                window_frame_rate::guest_set_frame_rate(window, frame_rate, compatibility, Some(change_strategy))
+                    as u32,
+            )
         }),
         "ANativeWindow_lock" => handler!(|uc, args| {
             let (window, out_buffer, dirty_bounds) = (host(args.u32()), args.u32(), args.u32());

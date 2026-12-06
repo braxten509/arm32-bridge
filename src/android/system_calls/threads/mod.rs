@@ -35,7 +35,7 @@ use crate::handler;
 
 pub use attributes::{register_atfork, register_thread_atexit, run_thread_atexit};
 pub use linux_calls::linux_syscall;
-pub use pacing::{frame_shown, TARGET_REFRESH_RATE};
+pub use pacing::{frame_shown, target_window_refresh_rate, TARGET_REFRESH_RATE};
 pub use sync::lock_if_free;
 
 pub(super) const EPERM: u32 = 1;

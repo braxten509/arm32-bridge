@@ -12,8 +12,10 @@
 //! extended attributes, raw shims), and `handle_fcntl`.
 
 use super::files_directories::{guest_open_flags, host_open_flags};
+use super::storage_fallback::run_path_read;
 use super::{checked, failed, host_text, last_errno, set_errno, sync_errno};
 use crate::engine::runtime::{mem, without_gil, ArgSource, Handler, Ret, Uc};
+use crate::engine::write_watch;
 use crate::handler;
 
 const ARM_FCNTL_GET_LOCK64: i32 = 12;
@@ -49,8 +51,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "ftok" => handler!(|uc, args| {
             let (path, project_id) = (args.u32(), args.i32());
             let mut info: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::stat(host_text(path), &mut info) } != 0 {
-                sync_errno(uc);
+            let status = run_path_read(uc, libc::AT_FDCWD, path, |folder_fd, target| unsafe {
+                libc::fstatat(folder_fd, target, &mut info, 0)
+            } as i64);
+            if !matches!(status, Ret::U32(0)) {
                 return Ret::U32(u32::MAX);
             }
             let key = (((project_id as u32) & 0xFF) << 24)
@@ -76,13 +80,16 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "munlockall" => handler!(|uc, args| checked(uc, unsafe { libc::munlockall() } as i64)),
         "mincore" => handler!(|uc, args| {
             let (address, length, vector) = (args.u32(), args.u32(), args.u32());
-            checked(uc, unsafe {
-                libc::mincore(
-                    mem().host_or_null(address).cast(),
-                    length as usize,
-                    mem().host_or_null(vector),
-                )
-            } as i64)
+            let host_vector = mem().host_or_null(vector);
+            if !host_vector.is_null() && length > 0 {
+                let page_bytes = crate::engine::memory::PAGE as usize;
+                let pages = (length as usize).saturating_add(page_bytes - 1) / page_bytes;
+                write_watch::prepare_kernel_write(host_vector as usize, pages);
+            }
+            checked(
+                uc,
+                unsafe { libc::mincore(mem().host_or_null(address).cast(), length as usize, host_vector) } as i64,
+            )
         }),
         "msync" => handler!(|uc, args| {
             let (address, length, flags) = (args.u32(), args.u32(), args.i32());
@@ -100,59 +107,47 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         // ---- extended attributes ----
         "getxattr" => handler!(|uc, args| {
             let (path, attribute, value, size) = (args.u32(), args.u32(), args.u32(), args.u32());
-            checked(uc, unsafe {
-                libc::getxattr(
-                    host_text(path),
-                    host_text(attribute),
-                    mem().host_or_null(value).cast(),
-                    size as usize,
-                )
+            let host_value = mem().host_or_null(value);
+            if !host_value.is_null() && size > 0 {
+                write_watch::prepare_kernel_write(host_value as usize, size as usize);
+            }
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::getxattr(target, host_text(attribute), host_value.cast(), size as usize)
             } as i64)
         }),
         "lgetxattr" => handler!(|uc, args| {
             let (path, attribute, value, size) = (args.u32(), args.u32(), args.u32(), args.u32());
-            checked(uc, unsafe {
-                libc::lgetxattr(
-                    host_text(path),
-                    host_text(attribute),
-                    mem().host_or_null(value).cast(),
-                    size as usize,
-                )
+            let host_value = mem().host_or_null(value);
+            if !host_value.is_null() && size > 0 {
+                write_watch::prepare_kernel_write(host_value as usize, size as usize);
+            }
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::lgetxattr(target, host_text(attribute), host_value.cast(), size as usize)
             } as i64)
         }),
         "fgetxattr" => handler!(|uc, args| {
             let (fd, attribute, value, size) = (args.i32(), args.u32(), args.u32(), args.u32());
-            checked(uc, unsafe {
-                libc::fgetxattr(
-                    fd,
-                    host_text(attribute),
-                    mem().host_or_null(value).cast(),
-                    size as usize,
-                )
-            } as i64)
+            let host_value = mem().host_or_null(value);
+            if !host_value.is_null() && size > 0 {
+                write_watch::prepare_kernel_write(host_value as usize, size as usize);
+            }
+            checked(
+                uc,
+                unsafe { libc::fgetxattr(fd, host_text(attribute), host_value.cast(), size as usize) } as i64,
+            )
         }),
         "setxattr" => handler!(|uc, args| {
             let (path, attribute, value, size, flags) = (args.u32(), args.u32(), args.u32(), args.u32(), args.i32());
-            checked(uc, unsafe {
-                libc::setxattr(
-                    host_text(path),
-                    host_text(attribute),
-                    mem().host_or_null(value).cast(),
-                    size as usize,
-                    flags,
-                )
+            let host_value = mem().host_or_null(value).cast();
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::setxattr(target, host_text(attribute), host_value, size as usize, flags)
             } as i64)
         }),
         "lsetxattr" => handler!(|uc, args| {
             let (path, attribute, value, size, flags) = (args.u32(), args.u32(), args.u32(), args.u32(), args.i32());
-            checked(uc, unsafe {
-                libc::lsetxattr(
-                    host_text(path),
-                    host_text(attribute),
-                    mem().host_or_null(value).cast(),
-                    size as usize,
-                    flags,
-                )
+            let host_value = mem().host_or_null(value).cast();
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::lsetxattr(target, host_text(attribute), host_value, size as usize, flags)
             } as i64)
         }),
         "fsetxattr" => handler!(|uc, args| {
@@ -169,32 +164,43 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "listxattr" => handler!(|uc, args| {
             let (path, list, size) = (args.u32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::listxattr(host_text(path), host_text(list), size as usize) } as i64,
-            )
+            let host_list = host_text(list);
+            if !host_list.is_null() && size > 0 {
+                write_watch::prepare_kernel_write(host_list as usize, size as usize);
+            }
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::listxattr(target, host_list, size as usize)
+            } as i64)
         }),
         "llistxattr" => handler!(|uc, args| {
             let (path, list, size) = (args.u32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { libc::llistxattr(host_text(path), host_text(list), size as usize) } as i64,
-            )
+            let host_list = host_text(list);
+            if !host_list.is_null() && size > 0 {
+                write_watch::prepare_kernel_write(host_list as usize, size as usize);
+            }
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::llistxattr(target, host_list, size as usize)
+            } as i64)
         }),
         "flistxattr" => handler!(|uc, args| {
             let (fd, list, size) = (args.i32(), args.u32(), args.u32());
-            checked(uc, unsafe { libc::flistxattr(fd, host_text(list), size as usize) }
-                as i64)
+            let host_list = host_text(list);
+            if !host_list.is_null() && size > 0 {
+                write_watch::prepare_kernel_write(host_list as usize, size as usize);
+            }
+            checked(uc, unsafe { libc::flistxattr(fd, host_list, size as usize) } as i64)
         }),
         "removexattr" => handler!(|uc, args| {
             let (path, attribute) = (args.u32(), args.u32());
-            checked(uc, unsafe { libc::removexattr(host_text(path), host_text(attribute)) }
-                as i64)
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::removexattr(target, host_text(attribute))
+            } as i64)
         }),
         "lremovexattr" => handler!(|uc, args| {
             let (path, attribute) = (args.u32(), args.u32());
-            checked(uc, unsafe { libc::lremovexattr(host_text(path), host_text(attribute)) }
-                as i64)
+            run_path_read(uc, libc::AT_FDCWD, path, |_, target| unsafe {
+                libc::lremovexattr(target, host_text(attribute))
+            } as i64)
         }),
         "fremovexattr" => handler!(|uc, args| {
             let (fd, attribute) = (args.i32(), args.u32());
@@ -221,8 +227,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         // Raw Linux `getcwd` syscall returns byte count including NUL (or -1 with errno).
         "__getcwd" => handler!(|uc, args| {
             let (buffer, size) = (args.u32(), args.u32());
+            let host_buffer = mem().host_or_null(buffer);
+            if !host_buffer.is_null() && size > 0 {
+                write_watch::prepare_kernel_write(host_buffer as usize, size as usize);
+            }
             checked(uc, unsafe {
-                libc::syscall(libc::SYS_getcwd, mem().host_or_null(buffer), size as usize)
+                libc::syscall(libc::SYS_getcwd, host_buffer, size as usize)
             })
         }),
         _ => None,

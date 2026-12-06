@@ -20,14 +20,31 @@ use super::super::vulkan_generated::{
     write_vk_android_hardware_buffer_properties_android_from_host, OutputLink,
     SIZE32_VK_DESCRIPTOR_UPDATE_TEMPLATE_ENTRY,
 };
+use super::handles::{DescriptorTemplateEntry, DescriptorTemplateInfo};
+use super::memory_tracking::{
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
+    VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+};
 use super::{
-    guest_range_mapped, handles, host_symbol, host_symbol_for_device, read_vfp_f32, MarshalArena,
+    guest_range_mapped, handles, host_symbol, host_symbol_for_device, memory as vk_memory, read_vfp_f32, MarshalArena,
     VK_ERROR_EXTENSION_NOT_PRESENT,
 };
 use crate::engine::runtime::{mem, without_gil, ArgSource, Handler, Ret};
 use crate::handler;
 
 const VK_QUERY_RESULT_WAIT_BIT: u32 = 0x0000_0002;
+const VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: u32 = 4;
+const OFFSET_TEMPLATE_ENTRY_COUNT: u32 = 12;
+const OFFSET_TEMPLATE_ENTRIES: u32 = 16;
+const OFFSET_TEMPLATE_ENTRY_ARRAY_ELEMENT: u32 = 4;
+const OFFSET_TEMPLATE_ENTRY_DESCRIPTOR_COUNT: u32 = 8;
+const OFFSET_TEMPLATE_ENTRY_DESCRIPTOR_TYPE: u32 = 12;
+const OFFSET_TEMPLATE_ENTRY_OFFSET: u32 = 16;
+const OFFSET_TEMPLATE_ENTRY_STRIDE: u32 = 20;
+const OFFSET_DESCRIPTOR_BUFFER_INFO_OFFSET: u32 = 8;
+const OFFSET_DESCRIPTOR_BUFFER_INFO_RANGE: u32 = 16;
+const SIZE_DESCRIPTOR_BUFFER_INFO: usize = 24;
+const SIZE_DESCRIPTOR_TEXEL_VIEW: usize = 8;
 
 /// Dispatches raw-data, descriptor-template, AHardwareBuffer, and VFP-float Vulkan calls.
 pub(super) fn handler(name: &str) -> Option<Handler> {
@@ -156,6 +173,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                         mem().host_or_null(data_guest).cast(),
                     )
                 };
+                vk_memory::record_command_buffer_write(command_buffer, destination, offset, size);
             }
             Ret::Void
         }),
@@ -167,7 +185,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if raw == 0 {
                 return Ret::U32(VK_ERROR_EXTENSION_NOT_PRESENT as u32);
             }
-            let byte_span = compute_template_byte_span(create_info);
+            let template_info = build_template_info(create_info);
             let mut arena = MarshalArena::new();
             let host_info =
                 marshal_vk_descriptor_update_template_create_info_in(&mut arena, create_info) as *const c_void;
@@ -176,7 +194,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 unsafe { std::mem::transmute(raw) };
             let result = unsafe { function(device, host_info, std::ptr::null(), &mut host_template) };
             if result >= 0 {
-                handles::record_template_span(device, host_template, byte_span);
+                handles::record_template_info(device, host_template, template_info);
                 if out_template != 0 {
                     mem().write_u64(out_template, host_template);
                 }
@@ -203,12 +221,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 return Ret::Void;
             }
             let memory = mem();
+            let info = handles::template_info(device, template);
             let mut arena = MarshalArena::new();
             let host_data = if data_guest == 0 {
                 std::ptr::null()
             } else {
                 let direct = memory.host(data_guest);
-                let span = handles::template_span(device, template);
+                let span = info.byte_span;
                 if (direct as usize).is_multiple_of(8) || !guest_range_mapped(data_guest, span, 1) {
                     direct as *const c_void
                 } else {
@@ -219,6 +238,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             };
             let function: unsafe extern "C" fn(usize, u64, u64, *const c_void) = unsafe { std::mem::transmute(raw) };
             unsafe { function(device, descriptor_set, template, host_data) };
+            if data_guest != 0 && !info.entries.is_empty() {
+                apply_template_descriptor_updates(device, descriptor_set, data_guest, &info.entries);
+            }
             Ret::Void
         }),
         "vkGetAndroidHardwareBufferPropertiesANDROID" => handler!(|uc, args| {
@@ -306,34 +328,115 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     }
 }
 
-fn compute_template_byte_span(create_info: u32) -> usize {
+fn build_template_info(create_info: u32) -> DescriptorTemplateInfo {
     if create_info == 0 {
-        return 0;
+        return DescriptorTemplateInfo::default();
     }
     let memory = mem();
-    let count = memory.read_u32(create_info + 12) as usize;
-    let entries_guest = memory.read_u32(create_info + 16);
+    let count = memory.read_u32(create_info + OFFSET_TEMPLATE_ENTRY_COUNT) as usize;
+    let entries_guest = memory.read_u32(create_info + OFFSET_TEMPLATE_ENTRIES);
     if !guest_range_mapped(entries_guest, count, SIZE32_VK_DESCRIPTOR_UPDATE_TEMPLATE_ENTRY) {
-        return 0;
+        return DescriptorTemplateInfo::default();
     }
     let mut max_end = 0usize;
+    let mut entries = Vec::with_capacity(count);
     for i in 0..count {
         let base = entries_guest + (i * SIZE32_VK_DESCRIPTOR_UPDATE_TEMPLATE_ENTRY) as u32;
-        let descriptor_count = memory.read_u32(base + 8) as usize;
-        let descriptor_type = memory.read_u32(base + 12);
-        let offset = memory.read_u32(base + 16) as usize;
-        let stride = memory.read_u32(base + 20) as usize;
+        let destination_binding = memory.read_u32(base);
+        let destination_array_element = memory.read_u32(base + OFFSET_TEMPLATE_ENTRY_ARRAY_ELEMENT);
+        let descriptor_count = memory.read_u32(base + OFFSET_TEMPLATE_ENTRY_DESCRIPTOR_COUNT);
+        let descriptor_type = memory.read_u32(base + OFFSET_TEMPLATE_ENTRY_DESCRIPTOR_TYPE);
+        let offset = memory.read_u32(base + OFFSET_TEMPLATE_ENTRY_OFFSET) as usize;
+        let stride = memory.read_u32(base + OFFSET_TEMPLATE_ENTRY_STRIDE) as usize;
         if descriptor_count == 0 {
             continue;
         }
         let element_size = match descriptor_type {
-            4 | 5 => 8,
-            _ => 24,
+            VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER | VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER => {
+                SIZE_DESCRIPTOR_TEXEL_VIEW
+            }
+            _ => SIZE_DESCRIPTOR_BUFFER_INFO,
         };
         let end = offset
-            .saturating_add((descriptor_count - 1).saturating_mul(stride))
+            .saturating_add((descriptor_count as usize - 1).saturating_mul(stride))
             .saturating_add(element_size);
         max_end = max_end.max(end);
+        entries.push(DescriptorTemplateEntry {
+            destination_binding,
+            destination_array_element,
+            descriptor_count,
+            descriptor_type,
+            offset,
+            stride,
+        });
     }
-    max_end
+    DescriptorTemplateInfo {
+        byte_span: max_end,
+        entries,
+    }
+}
+
+fn apply_template_descriptor_updates(
+    device: usize,
+    descriptor_set: u64,
+    data_guest: u32,
+    entries: &[DescriptorTemplateEntry],
+) {
+    let memory = mem();
+    vk_memory::with_tracker(|tracker| {
+        for entry in entries {
+            let count = entry.descriptor_count as usize;
+            let multi_element_write = count > 1;
+            if entry.descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+                || entry.descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC
+            {
+                let dynamic = entry.descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+                for j in 0..count {
+                    let byte_offset = entry.offset.saturating_add(j.saturating_mul(entry.stride));
+                    let Some(address) = data_guest.checked_add(byte_offset as u32) else {
+                        continue;
+                    };
+                    if guest_range_mapped(address, 1, SIZE_DESCRIPTOR_BUFFER_INFO) {
+                        tracker.descriptors_mut().set_storage_buffer_slot(
+                            device,
+                            descriptor_set,
+                            entry.destination_binding,
+                            entry.destination_array_element.saturating_add(j as u32),
+                            memory.read_u64(address),
+                            memory.read_u64(address + OFFSET_DESCRIPTOR_BUFFER_INFO_OFFSET),
+                            memory.read_u64(address + OFFSET_DESCRIPTOR_BUFFER_INFO_RANGE),
+                            dynamic,
+                            multi_element_write,
+                        );
+                    }
+                }
+            } else if entry.descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER {
+                for j in 0..count {
+                    let byte_offset = entry.offset.saturating_add(j.saturating_mul(entry.stride));
+                    let Some(address) = data_guest.checked_add(byte_offset as u32) else {
+                        continue;
+                    };
+                    if guest_range_mapped(address, 1, SIZE_DESCRIPTOR_TEXEL_VIEW) {
+                        tracker.descriptors_mut().set_storage_texel_slot(
+                            device,
+                            descriptor_set,
+                            entry.destination_binding,
+                            entry.destination_array_element.saturating_add(j as u32),
+                            memory.read_u64(address),
+                            multi_element_write,
+                        );
+                    }
+                }
+            } else {
+                for j in 0..count {
+                    tracker.descriptors_mut().clear_slot(
+                        device,
+                        descriptor_set,
+                        entry.destination_binding,
+                        entry.destination_array_element.saturating_add(j as u32),
+                    );
+                }
+            }
+        }
+    });
 }

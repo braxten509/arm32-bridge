@@ -103,16 +103,26 @@ pub fn invalidate_library(uc: &Uc, start: u32, end: u32) {
     });
 }
 
+/// Drops all translated blocks overlapping `[start, end)` without reading guest memory.
+///
+/// Used when virtual-memory mappings are unmapped, remapped, replaced, or lose execute access.
+pub fn evict_range(uc: &Uc, start: u32, end: u32) {
+    drop_blocks(uc, |cache| {
+        cache
+            .blocks
+            .iter()
+            .filter(|&(&pc, &(_, block_end))| block_end > start && (pc & !1) < end)
+            .map(|(&pc, _)| pc)
+            .collect()
+    });
+}
+
 /// Copies up to `COPY_AHEAD` bytes starting at `first`, clamped to its mapped region.
 pub(super) fn copy_ahead(first: u32) -> Vec<u8> {
-    let region_end = if memory::custom_layout() {
-        memory::layout().region_end(first).unwrap_or(first)
-    } else {
-        memory::MAPPED_REGIONS
-            .iter()
-            .find(|&&(start, end, _)| (start..end).contains(&first))
-            .map_or(first, |&(_, end, _)| end)
-    };
+    if (memory::MMAP_BASE..memory::MMAP_END).contains(&first) {
+        return crate::engine::virtual_memory::copy_readable_bytes(guest_mem(), first, COPY_AHEAD);
+    }
+    let region_end = memory::readable_region_end(first).unwrap_or(first);
     let end = region_end.min(first.saturating_add(COPY_AHEAD));
     guest_mem().bytes(first, (end - first) as usize).to_vec()
 }

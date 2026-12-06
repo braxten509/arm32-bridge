@@ -146,7 +146,7 @@ impl Translator {
         Err(())
     }
 
-    fn arm_body(&mut self, word: u32) -> Result<Flow> {
+    pub(super) fn arm_body(&mut self, word: u32) -> Result<Flow> {
         match (word >> 25) & 7 {
             0b000 => {
                 let low = (word >> 4) & 0xF;
@@ -388,6 +388,16 @@ impl Translator {
                 return Err(());
             }
             self.emitter.clz_w(rd, rm);
+            return Ok(Flow::Next);
+        }
+        if word & 0x0F90_0FF0 == 0x0100_0050 {
+            // QADD / QSUB / QDADD / QDSUB Rd, Rm, Rn
+            let (rn, rd) = ((word >> 16) & 0xF, (word >> 12) & 0xF);
+            if rd == PC || rn == PC || rm == PC {
+                return Err(());
+            }
+            let operation = (word >> 21) & 3;
+            self.saturating_add_sub(rd, rm, rn, (operation & 1) != 0, (operation & 2) != 0);
             return Ok(Flow::Next);
         }
         if word & 0x0FF0_0090 == 0x0100_0080 || word & 0x0FF0_F090 == 0x0160_0080 {

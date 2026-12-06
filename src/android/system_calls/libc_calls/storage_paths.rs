@@ -115,7 +115,7 @@ pub(super) fn ensure_root_directory(root: &Path) -> Result<(), i32> {
     Ok(())
 }
 
-/// Ensures no existing intermediate component inside `target.root` is a symlink.
+/// Ensures no existing component inside `target.root` (including the final entry) is a symlink.
 pub(super) fn has_safe_ancestors(target: &FallbackTarget) -> bool {
     if let Ok(meta) = std::fs::symlink_metadata(&target.root) {
         if meta.file_type().is_symlink() {
@@ -123,8 +123,7 @@ pub(super) fn has_safe_ancestors(target: &FallbackTarget) -> bool {
         }
     }
     let mut current = target.root.clone();
-    let limit = target.relative_parts.len().saturating_sub(1);
-    for part in &target.relative_parts[..limit] {
+    for part in &target.relative_parts {
         current.push(OsStr::from_bytes(part));
         if let Ok(meta) = std::fs::symlink_metadata(&current) {
             if meta.file_type().is_symlink() {

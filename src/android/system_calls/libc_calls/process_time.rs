@@ -128,36 +128,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             write_wide_text(buffer, &wide);
             Ret::U32(wide.len() as u32)
         }),
-        // Timers are remembered but never fire: the bridge doesn't pass system signals
-        // (SIGALRM, SIGPROF) to game code, and a real one would end the app. Games use
-        // them for optional profiling (monstartup).
         "setitimer" => handler!(|uc, args| {
-            let (which, new, old) = (args.u32(), args.u32(), args.u32());
-            if which > 2 {
-                set_errno(uc, libc::EINVAL);
-                return Ret::U32(u32::MAX);
-            }
-            let mut shared = shared();
-            let timer = &mut shared.state.timers[which as usize];
-            if old != 0 {
-                for (i, word) in timer.iter().enumerate() {
-                    mem().write_u32(old + i as u32 * 4, *word);
-                }
-            }
-            if new != 0 {
-                for (i, word) in timer.iter_mut().enumerate() {
-                    *word = mem().read_u32(new + i as u32 * 4);
-                }
-                if timer.iter().any(|&word| word != 0) {
-                    log::line(&format!(
-                        "[bridge] setitimer({which}): remembered, but the bridge never fires system timers"
-                    ));
-                }
-            }
-            Ret::U32(0)
+            let (which, new_value, old_value) = (args.u32(), args.u32(), args.u32());
+            super::interval_timers::set_interval_timer(uc, which, new_value, old_value)
         }),
-        // Signals between game threads are in signals.rs; no timer signals.
-        "alarm" => handler!(|uc, args| Ret::U32(0)),
+        "alarm" => handler!(|uc, args| Ret::U32(super::interval_timers::set_alarm(args.u32()))),
 
         // ---- process and environment ----
         "getpid" => handler!(|uc, args| Ret::U32(unsafe { libc::getpid() } as u32)),

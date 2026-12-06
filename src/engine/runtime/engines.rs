@@ -78,6 +78,15 @@ pub fn set_thread_pointer(uc: &mut Uc, pointer: u32) {
     let _ = uc.reg_write(RegisterARM::C13_C0_3, pointer as u64);
 }
 
+/// Returns this thread's active guest thread pointer (`TPIDRURO`).
+pub fn thread_pointer(uc: &Uc) -> u32 {
+    let logical = uc.get_data().identity.tls_pointer.load(Ordering::Acquire);
+    if logical != crate::android::system_calls::threads::TLS_UNSET {
+        return logical as u32;
+    }
+    (platform().thread_pointer)(uc.get_data().tls_block)
+}
+
 /// The most recent phone functions called on this thread (for crash reports).
 pub fn recent_calls() -> Vec<&'static str> {
     let pointer = ENGINE.with(std::cell::Cell::get);
@@ -104,6 +113,7 @@ pub(super) fn release_engine(existing: *mut Uc) {
     let mut engine_box = unsafe { Box::from_raw(existing) };
     let _ = CURRENT_RUNNER.try_with(|current| current.borrow_mut().take());
     let thread = engine_box.get_data();
+    crate::engine::elf_modern::unregister_thread_tls(thread.tls_block, thread.identity.handle);
     if thread.id != 1
         && thread.stack_top != 0
         && thread.identity.custom_stack.is_none()
@@ -224,13 +234,15 @@ fn build_engine() -> Uc {
 
 fn adopt_engine(uc: &mut Uc) {
     let identity = crate::android::system_calls::threads::current_identity();
+    let tls_size = crate::engine::elf_modern::TLS_BLOCK_SIZE;
+    let tls_align = crate::engine::elf_modern::TLS_BLOCK_ALIGNMENT;
     let (id, stack_top, errno_slot, tls_block) = {
         let mut shared = shared();
         if let Some((base, size)) = identity.custom_stack {
             let id = shared.next_thread_id;
             shared.next_thread_id += 1;
             let errno_slot = shared.misc_alloc(8, 4);
-            let tls_block = shared.misc_alloc(0x100, 8);
+            let tls_block = shared.misc_alloc(tls_size, tls_align);
             let top = base.wrapping_add(size) & !7;
             (id, top, errno_slot, tls_block)
         } else if let Some(requested_size) = identity.requested_stack_size {
@@ -238,10 +250,10 @@ fn adopt_engine(uc: &mut Uc) {
             shared.next_thread_id += 1;
             let stack_top = shared.alloc_stack(requested_size);
             let errno_slot = shared.misc_alloc(8, 4);
-            let tls_block = shared.misc_alloc(0x100, 8);
+            let tls_block = shared.misc_alloc(tls_size, tls_align);
             (id, stack_top, errno_slot, tls_block)
         } else if let Some((id, stack_top, errno_slot, tls_block)) = shared.free_threads.pop() {
-            unsafe { std::ptr::write_bytes(mem().host(tls_block), 0, 0x100) };
+            unsafe { std::ptr::write_bytes(mem().host(tls_block), 0, tls_size as usize) };
             mem().write_u64(errno_slot, 0);
             (id, stack_top, errno_slot, tls_block)
         } else {
@@ -250,10 +262,11 @@ fn adopt_engine(uc: &mut Uc) {
             let stack_size = if id == 1 { MAIN_STACK_SIZE } else { THREAD_STACK_SIZE };
             let stack_top = shared.alloc_stack(stack_size);
             let errno_slot = shared.misc_alloc(8, 4);
-            let tls_block = shared.misc_alloc(0x100, 8);
+            let tls_block = shared.misc_alloc(tls_size, tls_align);
             (id, stack_top, errno_slot, tls_block)
         }
     };
+    crate::engine::elf_modern::initialize_thread_static_tls(tls_block);
     let (code_generation, clean) = {
         let old = uc.get_data_mut();
         (old.code_generation, old.clean.take())

@@ -153,17 +153,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "getitimer" => handler!(|uc, args| {
             let (which, out) = (args.u32(), args.u32());
-            if which > 2 {
-                return failed(uc, libc::EINVAL);
-            }
-            if out == 0 {
-                return failed(uc, libc::EFAULT);
-            }
-            let timer = shared().state.timers[which as usize];
-            for (index, word) in timer.iter().enumerate() {
-                mem().write_u32(out + index as u32 * 4, *word);
-            }
-            Ret::U32(0)
+            super::interval_timers::get_interval_timer(uc, which, out)
         }),
         "times" => handler!(|uc, args| {
             let out = args.u32();

@@ -10,6 +10,7 @@
 //! `signalfd`/`timerfd`, `termios`/PTY), and struct/signal-mask conversion helpers.
 
 use super::files_directories::host_open_flags;
+use super::storage_fallback::run_path_read;
 use super::{blocking, checked, failed, host_text, last_errno, set_errno, static_text, sync_errno};
 use crate::engine::runtime::{self, mem, without_gil, ArgSource, Handler, Ret, Uc};
 use crate::handler;
@@ -58,7 +59,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }
         "inotify_add_watch" => handler!(|uc, args| {
             let (fd, path, mask) = (args.i32(), args.u32(), args.u32());
-            checked(uc, unsafe { libc::inotify_add_watch(fd, host_text(path), mask) } as i64)
+            run_path_read(
+                uc,
+                libc::AT_FDCWD,
+                path,
+                |_, target| unsafe { libc::inotify_add_watch(fd, target, mask) } as i64,
+            )
         }),
         "inotify_rm_watch" => handler!(|uc, args| {
             let (fd, watch) = (args.i32(), args.i32());
@@ -71,6 +77,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "eventfd_read" => handler!(|uc, args| {
             let (fd, value_out) = (args.i32(), args.u32());
             let buffer = mem().host_or_null(value_out);
+            crate::engine::write_watch::prepare_kernel_write(buffer as usize, 8);
             let result = blocking(uc, || unsafe { libc::read(fd, buffer.cast(), 8) } as i64);
             if matches!(result, Ret::U32(8)) {
                 Ret::U32(0)

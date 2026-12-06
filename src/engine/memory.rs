@@ -21,7 +21,10 @@ pub const LIB_BASE: u32 = 0x0100_0000;
 pub const LIB_END: u32 = 0x1000_0000;
 /// The guest's malloc heap.
 pub const HEAP_BASE: u32 = 0x1000_0000;
-pub const HEAP_END: u32 = 0xC000_0000;
+pub const HEAP_END: u32 = 0x7000_0000;
+/// Page-tracked virtual-memory arena for `mmap`, `MAP_FIXED`, and shared-fd mappings.
+pub const MMAP_BASE: u32 = 0x7000_0000;
+pub const MMAP_END: u32 = 0xC000_0000;
 /// Small runtime-owned data: fake Java tables, data imports, thread data.
 pub const MISC_BASE: u32 = 0xC000_0000;
 pub const MISC_END: u32 = 0xD000_0000;
@@ -38,11 +41,12 @@ pub const KUSER_END: u32 = 0xFFFF_1000;
 /// faults when touched. Writes to code regions pay for a self-modifying-code
 /// check in Unicorn (see vendor/unicorn-engine-sys); the heap needs it for
 /// code games make while running.
-pub const MAPPED_REGIONS: [(u32, u32, bool); 6] = [
+pub const MAPPED_REGIONS: [(u32, u32, bool); 7] = [
     (STUB_BASE, STUB_BASE + STUB_SIZE, true),
     (LIB_BASE, LIB_END, true),
-    // Games with a JIT (Mono, ...) run code they write into heap blocks.
+    // Games with a JIT (Mono, ...) run code they write into heap or mmap blocks.
     (HEAP_BASE, HEAP_END, true),
+    (MMAP_BASE, MMAP_END, true),
     (MISC_BASE, MISC_END, false),
     (STACK_BASE, STACK_TOP, false),
     (KUSER_BASE, KUSER_END, true),
@@ -91,6 +95,7 @@ impl MemoryLayout {
         }
         regions.extend([
             (HEAP_BASE, HEAP_END, true),
+            (MMAP_BASE, MMAP_END, true),
             (MISC_BASE, MISC_END, false),
             (
                 stub_base,
@@ -157,14 +162,40 @@ impl MemoryLayout {
             .map(|&(_, end, _)| end)
     }
 
-    /// Whether every byte of [start, end) is mapped (it may cross from one
-    /// region into the next when they touch).
+    /// Whether every byte of `[start, end)` is mapped and readable.
     pub fn mapped(&self, start: u32, end: u64) -> bool {
-        let mut at = u64::from(start);
-        while at < end {
-            match self.region_end(at as u32) {
-                Some(region_end) => at = u64::from(region_end),
-                None => return false,
+        self.mapped_with_access(start, end, false)
+    }
+
+    /// Whether every byte of `[start, end)` is mapped and writable.
+    pub fn mapped_writable(&self, start: u32, end: u64) -> bool {
+        self.mapped_with_access(start, end, true)
+    }
+
+    fn mapped_with_access(&self, start: u32, end: u64, require_write: bool) -> bool {
+        let mut cursor = u64::from(start);
+        while cursor < end {
+            let address = cursor as u32;
+            if (MMAP_BASE..MMAP_END).contains(&address) {
+                let next = if require_write {
+                    crate::engine::virtual_memory::writable_end(address)
+                } else {
+                    crate::engine::virtual_memory::readable_end(address)
+                };
+                match next {
+                    Some(next) if u64::from(next) > cursor => cursor = u64::from(next),
+                    _ => return false,
+                }
+            } else {
+                match self.region_end(address) {
+                    Some(region_end) => {
+                        if require_write && fixed(address) {
+                            return false;
+                        }
+                        cursor = u64::from(region_end);
+                    }
+                    None => return false,
+                }
             }
         }
         true
@@ -291,10 +322,28 @@ pub fn fixed(address: u32) -> bool {
 /// Whether guest code may run at `address` (a region mapped as code).
 #[inline]
 pub fn executable(address: u32) -> bool {
+    if (MMAP_BASE..MMAP_END).contains(&address) {
+        return crate::engine::virtual_memory::is_executable(address);
+    }
     if custom_layout() {
         layout().executable(address)
     } else {
         android_executable(address)
+    }
+}
+
+/// Returns the end of the contiguous readable region containing `address`.
+pub fn readable_region_end(address: u32) -> Option<u32> {
+    if (MMAP_BASE..MMAP_END).contains(&address) {
+        return crate::engine::virtual_memory::readable_end(address);
+    }
+    if custom_layout() {
+        layout().region_end(address)
+    } else {
+        MAPPED_REGIONS
+            .iter()
+            .find(|&&(start, end, _)| (start..end).contains(&address))
+            .map(|&(_, end, _)| end)
     }
 }
 
@@ -337,7 +386,25 @@ impl GuestMem {
             start = region_end as usize;
         }
         unsafe { libc::mprotect((base as *mut u8).add(start).cast(), size - start, libc::PROT_NONE) };
+        if layout()
+            .regions
+            .iter()
+            .any(|&(region_start, region_end, _)| region_start == MMAP_BASE && region_end == MMAP_END)
+        {
+            unsafe {
+                libc::mprotect(
+                    (base as *mut u8).add(MMAP_BASE as usize).cast(),
+                    (MMAP_END - MMAP_BASE) as usize,
+                    libc::PROT_NONE,
+                )
+            };
+        }
         GuestMem { base: base as *mut u8 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_raw_for_test(base: *mut u8) -> GuestMem {
+        GuestMem { base }
     }
 
     /// Writes the kuser helpers at the addresses Linux uses, as the kernel

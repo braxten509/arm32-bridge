@@ -5,7 +5,8 @@
 //! `VK_KHR_swapchain`, and `VK_ANDROID_external_memory_android_hardware_buffer`).
 //!
 //! Uses `crate::engine::runtime`, `super::vulkan_generated` (generated from Khronos `vk.xml`),
-//! and its Android submodules (`handles`, `memory`, `special`, `special_memory`, `special_data`).
+//! and its Vulkan submodules (`handles`, `memory`, `memory_tracking`, `special`,
+//! `special_commands`, `special_descriptors`, `special_memory`, `special_data`).
 //!
 //! Main parts, in order: Android submodules, `NAMES` export list, Vulkan constants, `MarshalArena`,
 //! `handler()` dispatch, lazy `libvulkan.so` symbol loader, alias resolver, and VFP float helper.
@@ -14,10 +15,16 @@
 pub(super) mod handles;
 #[cfg(target_os = "android")]
 pub(super) mod memory;
+#[cfg(any(target_os = "android", test))]
+mod memory_tracking;
 #[cfg(target_os = "android")]
 mod special;
 #[cfg(target_os = "android")]
+mod special_commands;
+#[cfg(target_os = "android")]
 mod special_data;
+#[cfg(target_os = "android")]
+mod special_descriptors;
 #[cfg(target_os = "android")]
 mod special_memory;
 
@@ -311,6 +318,8 @@ pub fn handler(name: &str) -> Option<Handler> {
         let canonical = canonical_proc_name(name);
         special::handler(canonical)
             .or_else(|| special_memory::handler(canonical))
+            .or_else(|| special_commands::handler(canonical))
+            .or_else(|| special_descriptors::handler(canonical))
             .or_else(|| special_data::handler(canonical))
             .or_else(|| super::vulkan_generated::handler(canonical))
     }
@@ -520,10 +529,40 @@ pub(super) fn read_vfp_f32(uc: &Uc, index: usize) -> f32 {
 }
 
 #[cfg(target_os = "android")]
+static VULKAN_HANDLE: OnceLock<usize> = OnceLock::new();
+
+/// Whether host `libvulkan.so` is available on this device.
+pub fn available() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        vulkan_library() != 0
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Whether host `libvulkan.so` is already loaded without triggering `dlopen`.
+pub fn is_loaded() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        VULKAN_HANDLE.get().copied().is_some_and(|handle| handle != 0)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "android")]
 fn vulkan_library() -> usize {
-    static HANDLE: OnceLock<usize> = OnceLock::new();
-    *HANDLE.get_or_init(|| {
+    *VULKAN_HANDLE.get_or_init(|| {
         let handle = unsafe { libc::dlopen(c"libvulkan.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            // Clear host thread dlerror so probing Vulkan does not leak stale diagnostics.
+            let _ = unsafe { libc::dlerror() };
+        }
         handle as usize
     })
 }

@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use jni_sys::*;
 
-use crate::android::system_calls::threads::TARGET_REFRESH_RATE;
-use crate::android::system_calls::{jni, jni_host, signals};
+use crate::android::system_calls::threads::{target_window_refresh_rate, TARGET_REFRESH_RATE};
+use crate::android::system_calls::{egl, jni, jni_host, signals};
 use crate::android::{natives, performance_hint, sound_preload};
 use crate::engine::runtime::{call_guest, call_guest_with, engine, hold_gil, shared, Arg};
 use crate::engine::{elf, log, runtime};
@@ -544,6 +544,13 @@ fn ask_refresh_rate(env: *mut JNIEnv, owner: jobject) -> bool {
     } else {
         jcall!(env, CallObjectMethodA, holder, get_surface, std::ptr::null())
     };
+    if egl::any_guest_window_frame_rate_set() {
+        return true;
+    }
+    let Some(target_rate) = target_window_refresh_rate() else {
+        log::line("[bridge] skipped Surface.setFrameRate (per-game unlock disabled)");
+        return true;
+    };
     let surface_class = jcall!(env, FindClass, c"android/view/Surface".as_ptr());
     let is_valid = jcall!(env, GetMethodID, surface_class, c"isValid".as_ptr(), c"()Z".as_ptr());
     let set_frame_rate = jcall!(
@@ -565,12 +572,12 @@ fn ask_refresh_rate(env: *mut JNIEnv, owner: jobject) -> bool {
     {
         jcall!(env, ExceptionClear);
         log::line(&format!(
-            "[bridge] the game's surface ({found_in}) isn't ready for 120 Hz yet (will try again)"
+            "[bridge] the game's surface ({found_in}) isn't ready for {target_rate} Hz yet (will try again)"
         ));
         return false;
     }
     // FRAME_RATE_COMPATIBILITY_FIXED_SOURCE (1): the game really renders at this rate.
-    let arguments = [jvalue { f: TARGET_REFRESH_RATE }, jvalue { i: 1 }];
+    let arguments = [jvalue { f: target_rate }, jvalue { i: 1 }];
     jcall!(env, CallVoidMethodA, surface, set_frame_rate, arguments.as_ptr());
     if jcall!(env, ExceptionCheck) != 0 {
         jcall!(env, ExceptionDescribe);
@@ -579,7 +586,7 @@ fn ask_refresh_rate(env: *mut JNIEnv, owner: jobject) -> bool {
         return false;
     }
     log::line(&format!(
-        "[bridge] asked for {TARGET_REFRESH_RATE} Hz on the game surface ({found_in})"
+        "[bridge] asked for {target_rate} Hz on the game surface ({found_in})"
     ));
     true
 }
@@ -654,7 +661,8 @@ pub fn forward(env: *mut JNIEnv, symbol: &str, address: &AtomicU32, args: &[Host
         _ => result & 0xFFFF_FFFF,
     };
     if is_frame {
-        performance_hint::frame_done(started.elapsed(), Duration::from_secs_f32(1.0 / TARGET_REFRESH_RATE));
+        let target_rate = target_window_refresh_rate().unwrap_or(TARGET_REFRESH_RATE);
+        performance_hint::frame_done(started.elapsed(), Duration::from_secs_f32(1.0 / target_rate));
         count_frame(
             started.elapsed(),
             runtime::phone_time(uc) - phone_before,

@@ -10,11 +10,11 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::super::gles;
+use super::super::{gles, libc_calls};
 use super::sync::instant;
 use super::{fail_with, EAGAIN, EFAULT, EINTR, EINVAL, ETIMEDOUT};
 use crate::engine::log;
-use crate::engine::memory::layout;
+use crate::engine::memory::{self, layout, readable_region_end};
 use crate::engine::runtime::{
     self, mem, wait_until_bitset, wake_on_bitset, without_gil, ArgSource, Handler, Ret, Uc, Wait,
 };
@@ -31,8 +31,36 @@ const FUTEX_CLOCK_REALTIME: u32 = 256;
 /// A Linux system call by its ARM EABI number, from libc's syscall() or a
 /// raw `svc` in game code. Returns the kernel-style result (negative errno).
 pub fn linux_syscall(uc: &mut Uc, number: u32, arguments: [u32; 6]) -> i64 {
-    let [first, second, third, fourth, _, sixth] = arguments;
+    let [first, second, third, fourth, fifth, sixth] = arguments;
     match number {
+        // munmap(address, length)
+        91 => match libc_calls::unmap_guest_memory(uc, first, second) {
+            Ok(()) => 0,
+            Err(error) => -i64::from(error),
+        },
+        // mprotect(address, length, protection)
+        125 => match libc_calls::protect_guest_memory(uc, first, second, third) {
+            Ok(()) => 0,
+            Err(error) => -i64::from(error),
+        },
+        // mremap(old_address, old_size, new_size, flags, new_address)
+        163 => match libc_calls::remap_guest_memory(uc, first, second, third, fourth, fifth) {
+            Ok(address) => i64::from(address),
+            Err(error) => -i64::from(error),
+        },
+        // mmap2(address, length, protection, flags, fd, page_offset)
+        192 => {
+            let offset = u64::from(sixth) * u64::from(memory::PAGE);
+            match libc_calls::map_guest_memory(uc, first, second, third, fourth, fifth as i32, offset) {
+                Ok(address) => i64::from(address),
+                Err(error) => -i64::from(error),
+            }
+        }
+        // madvise(address, length, advice)
+        220 => match libc_calls::advise_guest_memory(uc, first, second, third as i32) {
+            Ok(()) => 0,
+            Err(error) => -i64::from(error),
+        },
         240 => futex(uc, first, second, third, fourth, sixth) as i64,
         224 => {
             let tid = uc.get_data().identity.host_tid.load(Ordering::Acquire);
@@ -76,6 +104,36 @@ pub fn linux_syscall(uc: &mut Uc, number: u32, arguments: [u32; 6]) -> i64 {
                 -(EAGAIN as i64)
             } else {
                 got as i64
+            }
+        }
+        // memfd_create(name, flags)
+        385 => {
+            const MAX_MEMFD_NAME: usize = 249;
+            if first == 0 {
+                return -(EFAULT as i64);
+            }
+            let Some(end) = readable_region_end(first) else {
+                return -(EFAULT as i64);
+            };
+            let limit = (end - first).min(MAX_MEMFD_NAME as u32 + 1) as usize;
+            let memory = mem();
+            let bytes = memory.bytes(first, limit);
+            let Some(nul_index) = bytes.iter().position(|&byte| byte == 0) else {
+                return -i64::from(if limit <= MAX_MEMFD_NAME {
+                    libc::EFAULT
+                } else {
+                    libc::EINVAL
+                });
+            };
+            let Ok(name) = std::ffi::CString::new(&bytes[..nul_index]) else {
+                return -(EINVAL as i64);
+            };
+            let descriptor = unsafe { libc::memfd_create(name.as_ptr(), second) };
+            if descriptor < 0 {
+                let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL);
+                -i64::from(error)
+            } else {
+                i64::from(descriptor)
             }
         }
         // ARM cacheflush(start, end, flags): code was written there (a JIT).

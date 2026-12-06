@@ -31,12 +31,16 @@ const SA_NODEFER: u32 = 0x4000_0000;
 const SA_RESETHAND: u32 = 0x8000_0000;
 pub(super) const SIGKILL: u32 = 9;
 pub(super) const SIGSTOP: u32 = 19;
+const SIGALRM: u32 = 14;
 const SIGCHLD: u32 = 17;
 const SIGCONT: u32 = 18;
 const SIGURG: u32 = 23;
+const SIGVTALRM: u32 = 26;
+const SIGPROF: u32 = 27;
 const SIGWINCH: u32 = 28;
 pub(super) const SI_TIMER: i32 = -2;
 pub(super) const SI_TKILL: i32 = -6;
+pub(super) const SI_KERNEL: i32 = 0x80;
 pub(super) const EAGAIN: u32 = 11;
 pub(super) const EFAULT: u32 = 14;
 pub(super) const EINVAL: u32 = 22;
@@ -120,7 +124,7 @@ pub(super) fn send(target: u32, signal: u32) -> u32 {
     send_with_metadata(target, signal, None)
 }
 
-/// Sends a process-directed signal to an eligible live guest thread or queues it process-wide.
+/// Sends a process-directed signal onto the shared process queue and wakes one eligible thread.
 pub(super) fn send_to_process(signal: u32, metadata: Option<SignalMetadata>) -> u32 {
     if signal > LAST_SIGNAL {
         return EINVAL;
@@ -139,6 +143,29 @@ pub(super) fn send_to_process(signal: u32, metadata: Option<SignalMetadata>) -> 
         let waited = identity.waiting_signals.load(Ordering::Acquire);
         (mask_bit & (!blocked | waited)) != 0
     };
+    let any_waited = live
+        .iter()
+        .any(|identity| (identity.waiting_signals.load(Ordering::Acquire) & mask_bit) != 0);
+    let any_unblocked = live
+        .iter()
+        .any(|identity| (identity.blocked.load(Ordering::Acquire) & mask_bit) == 0);
+    let timer_default_ignored =
+        metadata.is_some_and(|info| info.code == SI_KERNEL) && matches!(signal, SIGVTALRM | SIGPROF);
+    {
+        let mut runtime = shared();
+        let signals = &mut runtime.state.signals;
+        let action = signals.actions.get(&signal).copied().unwrap_or_default();
+        if (action.handler == SIG_IGN || (action.handler == SIG_DFL && timer_default_ignored))
+            && any_unblocked
+            && !any_waited
+        {
+            return 0;
+        }
+        let already_pending = (signals.process_pending & mask_bit) != 0;
+        merge_metadata(&mut signals.process_metadata, signal, already_pending, metadata);
+        signals.process_pending |= mask_bit;
+        PROCESS_PENDING.store(signals.process_pending, Ordering::SeqCst);
+    }
     if let Some(chosen) = caller
         .and_then(|handle| {
             live.iter()
@@ -146,22 +173,10 @@ pub(super) fn send_to_process(signal: u32, metadata: Option<SignalMetadata>) -> 
         })
         .or_else(|| live.iter().find(|identity| eligible(identity)))
     {
-        return send_with_metadata(chosen.handle, signal, metadata);
-    }
-    // Every live guest thread currently blocks `signal`; queue on the shared process mask.
-    {
-        let mut runtime = shared();
-        let signals = &mut runtime.state.signals;
-        let already_pending = (signals.process_pending & mask_bit) != 0;
-        merge_metadata(&mut signals.process_metadata, signal, already_pending, metadata);
-        signals.process_pending |= mask_bit;
-        PROCESS_PENDING.store(signals.process_pending, Ordering::SeqCst);
-    }
-    // Re-check in case a thread unblocked or started waiting concurrently.
-    for identity in threads::all_live_identities() {
-        if eligible(&identity) {
-            wake_target(&identity, caller);
-            break;
+        if (chosen.blocked.load(Ordering::Acquire) & mask_bit) == 0 {
+            wake_target(chosen, caller);
+        } else {
+            runtime::wake_thread(chosen.handle);
         }
     }
     0
@@ -184,8 +199,12 @@ pub(super) fn send_with_metadata(target: u32, signal: u32, metadata: Option<Sign
         let action = runtime.state.signals.actions.get(&signal).copied().unwrap_or_default();
         let blocked = identity.blocked.load(Ordering::SeqCst);
         let waited = identity.waiting_signals.load(Ordering::SeqCst);
-        // Drop unblocked SIG_IGN immediately; blocked arrivals stay queued so `sigwait` can take them.
-        if action.handler == SIG_IGN && (blocked & mask_bit) == 0 && (waited & mask_bit) == 0 {
+        // Drop unblocked SIG_IGN (and default-action interval profiling timers) immediately;
+        // blocked arrivals stay queued so `sigwait` can take them.
+        let ignored_default = action.handler == SIG_DFL
+            && metadata.is_some_and(|info| info.code == SI_KERNEL)
+            && matches!(signal, SIGVTALRM | SIGPROF);
+        if (action.handler == SIG_IGN || ignored_default) && (blocked & mask_bit) == 0 && (waited & mask_bit) == 0 {
             return 0;
         }
         let already_pending = (identity.pending.load(Ordering::SeqCst) & mask_bit) != 0;
@@ -389,7 +408,9 @@ fn run_handler(
         return false;
     }
     if action.handler == SIG_DFL {
-        if matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) {
+        let ignored_timer_default =
+            metadata.is_some_and(|info| info.code == SI_KERNEL) && matches!(signal, SIGVTALRM | SIGPROF);
+        if matches!(signal, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) || ignored_timer_default {
             return false;
         }
         log::line(&format!("[bridge] signal {signal} terminated guest (SIG_DFL)"));
@@ -436,7 +457,11 @@ fn run_handler(
     memory.write_u32(context + SIGMASK, blocked as u32);
     memory.write_u32(context + SIGMASK + 4, (blocked >> 32) as u32);
 
-    let before: Vec<u32> = (0..16).map(|register| uc.reg(register)).collect();
+    let is_timer =
+        metadata.is_some_and(|info| info.code == SI_TIMER) || matches!(signal, SIGALRM | SIGVTALRM | SIGPROF);
+    static TIMER_LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let log_delivery = !is_timer || TIMER_LOGS.fetch_add(1, Ordering::Relaxed) < 3;
+    let before = log_delivery.then(|| (0..16).map(|register| uc.reg(register)).collect::<Vec<u32>>());
     let arguments: &[u32] = if action.flags & SA_SIGINFO != 0 {
         &[signal, info, context]
     } else {
@@ -448,21 +473,23 @@ fn run_handler(
         log::line(&format!("[bridge] handler for signal {signal} stopped: {error}"));
     }
     uc.set_reg(13, interrupted_sp);
-    let after: Vec<u32> = (0..16).map(|register| uc.reg(register)).collect();
-    let changed: Vec<String> = (0..16)
-        .filter(|&register| before[register] != after[register])
-        .map(|register| format!("r{register} {:#x}->{:#x}", before[register], after[register]))
-        .collect();
-    log::line(&format!(
-        "[signal] {signal} ran on thread {} (depth {}); registers changed: {}",
-        current_handle(),
-        uc.get_data().depth,
-        if changed.is_empty() {
-            "none".to_string()
-        } else {
-            changed.join(", ")
-        }
-    ));
+    if let Some(before) = before {
+        let after: Vec<u32> = (0..16).map(|register| uc.reg(register)).collect();
+        let changed: Vec<String> = (0..16)
+            .filter(|&register| before[register] != after[register])
+            .map(|register| format!("r{register} {:#x}->{:#x}", before[register], after[register]))
+            .collect();
+        log::line(&format!(
+            "[signal] {signal} ran on thread {} (depth {}); registers changed: {}",
+            current_handle(),
+            uc.get_data().depth,
+            if changed.is_empty() {
+                "none".to_string()
+            } else {
+                changed.join(", ")
+            }
+        ));
+    }
     if memory.read_u32(context + MCONTEXT_PC) != resume & !1 {
         log::line(&format!(
             "[bridge] handler for signal {signal} moved the resume point; not supported"

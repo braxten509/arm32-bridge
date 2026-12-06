@@ -13,6 +13,7 @@
 use super::event_waits::ppoll_descriptors;
 use super::files_directories::{getcwd_into, poll_descriptors};
 use super::stdio_streams::{read_from_file, write_elements_to_file};
+use super::storage_fallback::run_path_read;
 use super::{back, checked, host_text};
 use crate::engine::log;
 use crate::engine::runtime::{mem, stop_with_fault, ArgSource, Handler, Ret, Uc};
@@ -99,9 +100,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if !verify_signed_io_size(uc, "pread", length, buffer_size) {
                 return Ret::U32(u32::MAX);
             }
+            let host = mem().host(buffer);
+            crate::engine::write_watch::prepare_kernel_write(host as usize, length as usize);
             checked(
                 uc,
-                unsafe { libc::pread(fd, mem().host(buffer).cast(), length as usize, offset as libc::off_t) } as i64,
+                unsafe { libc::pread(fd, host.cast(), length as usize, offset as libc::off_t) } as i64,
             )
         }),
         "__pread64_chk" => handler!(|uc, args| {
@@ -110,9 +113,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if !verify_signed_io_size(uc, "pread64", length, buffer_size) {
                 return Ret::U32(u32::MAX);
             }
+            let host = mem().host(buffer);
+            crate::engine::write_watch::prepare_kernel_write(host as usize, length as usize);
             checked(
                 uc,
-                unsafe { libc::pread(fd, mem().host(buffer).cast(), length as usize, offset as libc::off_t) } as i64,
+                unsafe { libc::pread(fd, host.cast(), length as usize, offset as libc::off_t) } as i64,
             )
         }),
         "__pwrite_chk" => handler!(|uc, args| {
@@ -142,10 +147,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if !verify_signed_io_size(uc, "readlink", size, buffer_size) {
                 return Ret::U32(u32::MAX);
             }
-            checked(
-                uc,
-                unsafe { libc::readlink(host_text(path), host_text(buffer), size as usize) } as i64,
-            )
+            let output = host_text(buffer);
+            crate::engine::write_watch::prepare_kernel_write(output as usize, size as usize);
+            run_path_read(uc, libc::AT_FDCWD, path, |folder_fd, target| unsafe {
+                libc::readlinkat(folder_fd, target, output, size as usize)
+            } as i64)
         }),
         "__readlinkat_chk" => handler!(|uc, args| {
             let (directory_fd, path, buffer, size, buffer_size) =
@@ -153,10 +159,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if !verify_signed_io_size(uc, "readlinkat", size, buffer_size) {
                 return Ret::U32(u32::MAX);
             }
-            checked(
-                uc,
-                unsafe { libc::readlinkat(directory_fd, host_text(path), host_text(buffer), size as usize) } as i64,
-            )
+            let output = host_text(buffer);
+            crate::engine::write_watch::prepare_kernel_write(output as usize, size as usize);
+            run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                libc::readlinkat(folder_fd, target, output, size as usize)
+            } as i64)
         }),
         _ => None,
     }

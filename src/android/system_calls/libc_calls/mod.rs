@@ -16,6 +16,7 @@ mod api28_iconv_catalog;
 mod api28_io_system;
 mod api28_search_glob;
 mod api28_tables;
+mod ashmem;
 mod characters_format;
 mod directory_walk;
 mod environment;
@@ -28,9 +29,11 @@ mod filesystem_extra;
 mod fortify_checks;
 mod getopt;
 mod gnu_helpers;
+mod interval_timers;
 mod linking_memory_map;
 mod memory_streams;
 mod memory_strings;
+mod modern_io;
 mod posix_spawn;
 mod posix_timers;
 mod process_control;
@@ -51,10 +54,14 @@ mod wide_locale;
 mod wide_stdio_errors;
 mod wide_strings;
 
+pub(super) use ashmem::ashmem_ioctl;
 pub(super) use environment::write_guest_environ_slot;
 pub(super) use events_termios::terminal_ioctl;
 pub(super) use getopt::GetoptState;
 pub(super) use gnu_helpers::register_malloc_hook_slot;
+pub(super) use linking_memory_map::{
+    advise_guest_memory, map_guest_memory, protect_guest_memory, remap_guest_memory, unmap_guest_memory,
+};
 pub(super) use posix_timers::record_timer_delivery;
 pub(super) use stdio_streams::write_to_file;
 #[cfg(target_os = "android")]
@@ -96,6 +103,7 @@ pub fn handler(name: &str) -> Option<Handler> {
         .or_else(|| api28_tables::handler(name))
         .or_else(|| api28_search_glob::handler(name))
         .or_else(|| api28_iconv_catalog::handler(name))
+        .or_else(|| modern_io::handler(name))
         .or_else(|| posix_spawn::handler(name))
         .or_else(|| sysv_ipc::handler(name))
         .or_else(|| linking_memory_map::handler(name))

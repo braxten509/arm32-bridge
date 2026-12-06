@@ -149,6 +149,28 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             };
             Ret::U64(unsafe { get() })
         }),
+        "eglGetCompositorTimingSupportedANDROID" => handler!(|uc, args| {
+            let (display, surface, name) = (host(args.u32()), host(args.u32()), args.i32());
+            let Some(get) = extension!(
+                "eglGetCompositorTimingSupportedANDROID",
+                fn(Pointer, Pointer, i32) -> u32
+            ) else {
+                return Ret::U32(0);
+            };
+            Ret::U32(unsafe { get(display, surface, name) })
+        }),
+        "eglGetCompositorTimingANDROID" => handler!(|uc, args| {
+            let (display, surface, count, names, values) =
+                (host(args.u32()), host(args.u32()), args.i32(), args.u32(), args.u32());
+            let Some(get) = extension!(
+                "eglGetCompositorTimingANDROID",
+                fn(Pointer, Pointer, i32, *const i32, *mut i64) -> u32
+            ) else {
+                return Ret::U32(0);
+            };
+            let values = mem().host_or_null(values) as *mut i64;
+            Ret::U32(unsafe { get(display, surface, count, int_pointer(names), values) })
+        }),
         "eglGetFrameTimestampSupportedANDROID" => handler!(|uc, args| {
             let (display, surface, timestamp) = (host(args.u32()), host(args.u32()), args.i32());
             let Some(get) = extension!("eglGetFrameTimestampSupportedANDROID", fn(Pointer, Pointer, i32) -> u32) else {
@@ -302,6 +324,20 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (display, surface, rectangles, count) = (host(args.u32()), host(args.u32()), args.u32(), args.i32());
             let Some(swap) = extension!(
                 "eglSwapBuffersWithDamageKHR",
+                fn(Pointer, Pointer, *const i32, i32) -> u32
+            ) else {
+                return Ret::U32(0);
+            };
+            let started = std::time::Instant::now();
+            let done = unsafe { swap(display, surface, int_pointer(rectangles), count) };
+            performance_hint::note_swap(started.elapsed());
+            threads::frame_shown();
+            Ret::U32(done)
+        }),
+        "eglSwapBuffersWithDamageEXT" => handler!(|uc, args| {
+            let (display, surface, rectangles, count) = (host(args.u32()), host(args.u32()), args.u32(), args.i32());
+            let Some(swap) = extension!(
+                "eglSwapBuffersWithDamageEXT",
                 fn(Pointer, Pointer, *const i32, i32) -> u32
             ) else {
                 return Ret::U32(0);

@@ -383,8 +383,10 @@ pub fn apply_manifest_compat(bytes: &mut Vec<u8>, raised_target: Option<(u32, u3
         return false;
     }
     let mut changed_any = false;
+    let effective_target = manifest::target_sdk(bytes);
     let add_cleartext = raised_target.is_some_and(|(old, new)| old < 28 && new >= 28);
-    let add_legacy_storage = raised_target.is_some_and(|(old, new)| old < 29 && new >= 29);
+    let add_legacy_storage = raised_target.is_some_and(|(old, new)| old < 29 && new >= 29)
+        || (raised_target.is_none() && effective_target == Some(29));
     if add_cleartext || add_legacy_storage {
         match manifest_edits::add_application_compat_flags(bytes, add_cleartext, add_legacy_storage) {
             Ok((changed, added)) => {
@@ -402,7 +404,6 @@ pub fn apply_manifest_compat(bytes: &mut Vec<u8>, raised_target: Option<(u32, u3
             Err(reason) => println!("warn AndroidManifest.xml: couldn't add application compatibility flags: {reason}"),
         }
     }
-    let effective_target = manifest::target_sdk(bytes);
     if needs_apache_http && effective_target.is_some_and(|sdk| sdk >= 28) {
         match manifest_edits::add_uses_library(bytes, APACHE_HTTP_LEGACY_LIBRARY, false) {
             Ok(changed) if changed != *bytes => {
@@ -542,5 +543,19 @@ mod tests {
             dex_name(next_dex_number(["AndroidManifest.xml"].into_iter())),
             "classes.dex"
         );
+    }
+
+    #[test]
+    fn manifest_compat_adds_legacy_external_storage_on_target_29() {
+        let mut target_29 = include_bytes!("testdata/target23.axml").to_vec();
+        assert_eq!(manifest::raise_target_sdk(&mut target_29, 29), Ok(Some((23, 29))));
+        assert!(apply_manifest_compat(&mut target_29, None, false));
+        // Second pass must be a no-op once the attribute is present.
+        assert!(!apply_manifest_compat(&mut target_29, None, false));
+
+        // Target 30+ without raising targetSdk must not inject the Android 10 flag.
+        let mut target_30 = include_bytes!("testdata/target23.axml").to_vec();
+        assert_eq!(manifest::raise_target_sdk(&mut target_30, 30), Ok(Some((23, 30))));
+        assert!(!apply_manifest_compat(&mut target_30, None, false));
     }
 }

@@ -600,7 +600,7 @@ fn sample_caller(uc: &mut Uc, name: &str) {
     if let (Some(pmip), true) = (pmip, resolve) {
         for &word in stack
             .iter()
-            .filter(|&&word| (memory::HEAP_BASE..memory::HEAP_END).contains(&word))
+            .filter(|&&word| (memory::HEAP_BASE..memory::MMAP_END).contains(&word))
         {
             if managed.len() >= 12 {
                 break;

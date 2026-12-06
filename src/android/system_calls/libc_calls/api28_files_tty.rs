@@ -12,6 +12,7 @@
 //! helpers, and pseudoterminal helpers.
 
 use super::files_directories::{host_open_flags, write_dirent};
+use super::storage_fallback::{run_path_create, run_path_read, run_temp_template};
 use super::{checked, clear_errno, failed, host_text, last_errno, set_errno, sync_errno};
 use crate::engine::memory::layout;
 use crate::engine::runtime::{self, call_guest, heap, mem, shared, without_gil, ArgSource, Handler, Ret, Uc};
@@ -41,35 +42,46 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         // ---- temp files and fifos ----
         "mkfifoat" => handler!(|uc, args| {
             let (directory_fd, path, mode) = (args.i32(), args.u32(), args.u32());
-            checked(
-                uc,
-                unsafe { mkfifoat(directory_fd, host_text(path), mode as libc::mode_t) } as i64,
-            )
+            run_path_create(uc, directory_fd, path, |folder_fd, target| unsafe {
+                mkfifoat(folder_fd, target, mode as libc::mode_t)
+            } as i64)
         }),
         "mkostemp" | "mkostemp64" => handler!(|uc, args| {
             let (template, flags) = (args.u32(), args.u32());
-            if template == 0 {
-                return failed(uc, libc::EINVAL);
-            }
-            checked(uc, unsafe { mkostemp(host_text(template), host_open_flags(flags)) }
+            let host_flags = host_open_flags(flags);
+            match run_temp_template(uc, template, 0, |pointer| unsafe { mkostemp(pointer, host_flags) }
                 as i64)
+            {
+                Some(fd) => Ret::U32(fd as u32),
+                None => Ret::U32(u32::MAX),
+            }
         }),
         "mkostemps" | "mkostemps64" => handler!(|uc, args| {
             let (template, suffix_length, flags) = (args.u32(), args.i32(), args.u32());
-            if template == 0 {
+            if suffix_length < 0 {
                 return failed(uc, libc::EINVAL);
             }
-            checked(
-                uc,
-                unsafe { mkostemps(host_text(template), suffix_length, host_open_flags(flags)) } as i64,
-            )
+            let host_flags = host_open_flags(flags);
+            match run_temp_template(uc, template, suffix_length as usize, |pointer| unsafe {
+                mkostemps(pointer, suffix_length, host_flags)
+            } as i64)
+            {
+                Some(fd) => Ret::U32(fd as u32),
+                None => Ret::U32(u32::MAX),
+            }
         }),
         "mkstemps64" => handler!(|uc, args| {
             let (template, suffix_length) = (args.u32(), args.i32());
-            if template == 0 {
+            if suffix_length < 0 {
                 return failed(uc, libc::EINVAL);
             }
-            checked(uc, unsafe { mkstemps(host_text(template), suffix_length) } as i64)
+            match run_temp_template(uc, template, suffix_length as usize, |pointer| unsafe {
+                mkstemps(pointer, suffix_length)
+            } as i64)
+            {
+                Some(fd) => Ret::U32(fd as u32),
+                None => Ret::U32(u32::MAX),
+            }
         }),
 
         // ---- timestamps ----
@@ -89,12 +101,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 Err(error) => return failed(uc, error),
             };
             let pointer = times.as_ref().map_or(std::ptr::null(), |pair| pair.as_ptr());
-            let status = if path == 0 {
-                unsafe { libc::futimens(directory_fd, pointer) }
+            if path == 0 {
+                checked(uc, unsafe { libc::futimens(directory_fd, pointer) } as i64)
             } else {
-                unsafe { libc::utimensat(directory_fd, host_text(path), pointer, 0) }
-            };
-            checked(uc, status as i64)
+                run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
+                    libc::utimensat(folder_fd, target, pointer, 0)
+                } as i64)
+            }
         }),
         "lutimes" => handler!(|uc, args| {
             let (path, times_address) = (args.u32(), args.u32());
@@ -103,10 +116,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 Err(error) => return failed(uc, error),
             };
             let pointer = times.as_ref().map_or(std::ptr::null(), |pair| pair.as_ptr());
-            checked(
-                uc,
-                unsafe { libc::utimensat(libc::AT_FDCWD, host_text(path), pointer, libc::AT_SYMLINK_NOFOLLOW) } as i64,
-            )
+            run_path_read(uc, libc::AT_FDCWD, path, |folder_fd, target| unsafe {
+                libc::utimensat(folder_fd, target, pointer, libc::AT_SYMLINK_NOFOLLOW)
+            } as i64)
         }),
 
         // ---- advisory file locks and directories ----
@@ -267,16 +279,19 @@ fn handle_scandirat(uc: &mut Uc, directory_fd: i32, path: u32, list_out: u32, fi
     if path == 0 || list_out == 0 {
         return failed(uc, libc::EFAULT);
     }
-    let fd = unsafe {
+    let fd = match run_path_read(uc, directory_fd, path, |folder_fd, target| unsafe {
         libc::openat(
-            directory_fd,
-            host_text(path),
+            folder_fd,
+            target,
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
             0,
         )
+    } as i64)
+    {
+        Ret::U32(value) => value as i32,
+        _ => -1,
     };
     if fd < 0 {
-        sync_errno(uc);
         return Ret::U32(u32::MAX);
     }
     let directory = unsafe { libc::fdopendir(fd) };

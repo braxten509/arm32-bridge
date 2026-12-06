@@ -135,6 +135,9 @@ pub(super) fn prepare_guest_msghdr(
     if name_length > 0 && (name_address == 0 || !guest_range_mapped(name_address, name_length)) {
         return Err(libc::EFAULT);
     }
+    if for_receive && name_length > 0 {
+        crate::engine::write_watch::prepare_kernel_write(pointer(name_address) as usize, name_length as usize);
+    }
     if iov_count > MAX_IOV_COUNT {
         return Err(libc::EMSGSIZE);
     }
@@ -151,8 +154,12 @@ pub(super) fn prepare_guest_msghdr(
             if length > 0 && (base == 0 || !guest_range_mapped(base, length)) {
                 return Err(libc::EFAULT);
             }
+            let host_base = pointer(base);
+            if for_receive && length > 0 {
+                crate::engine::write_watch::prepare_kernel_write(host_base as usize, length as usize);
+            }
             iovecs.push(libc::iovec {
-                iov_base: pointer(base).cast(),
+                iov_base: host_base.cast(),
                 iov_len: length as usize,
             });
         }

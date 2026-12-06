@@ -16,6 +16,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use super::interval_timers::{
+    active_remaining, collect_due_interval_timers, default_interval_timers, interval_clock_now, next_interval_wait,
+    IntervalTimer, MIN_INTERVAL_PERIOD,
+};
 use super::{failed, last_errno};
 use crate::android::system_calls::signals::{self, SignalMetadata};
 use crate::android::system_calls::threads;
@@ -50,10 +54,10 @@ struct TimerEntry {
     callback_pending: u32,
 }
 
-#[derive(Default)]
 struct TimerTable {
     next_id: u32,
     entries: HashMap<u32, TimerEntry>,
+    interval_timers: [IntervalTimer; 3],
 }
 
 enum TimerDelivery {
@@ -124,6 +128,41 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
     }
 }
 
+/// Queries `(interval, remaining, expirations)` for `ITIMER_REAL` (0), `_VIRTUAL` (1), or `_PROF` (2).
+pub(super) fn query_interval_timer(which: usize) -> (Duration, Duration, u64) {
+    let table = timers().0.lock().unwrap_or_else(|poison| poison.into_inner());
+    let timer = &table.interval_timers[which];
+    let now = interval_clock_now(timer.clock).unwrap_or(Duration::ZERO);
+    let remaining = active_remaining(timer.next_expiry, now);
+    (timer.interval, remaining, timer.expirations)
+}
+
+/// Updates an interval timer and returns its previous `(interval, remaining)` pair.
+pub(super) fn arm_interval_timer(which: usize, next: Option<(Duration, Duration)>) -> (Duration, Duration) {
+    let (table_lock, ready) = timers();
+    let mut table = table_lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    let timer = &mut table.interval_timers[which];
+    let now = interval_clock_now(timer.clock).unwrap_or(Duration::ZERO);
+    let previous = (timer.interval, active_remaining(timer.next_expiry, now));
+    if let Some((interval, initial)) = next {
+        if initial.is_zero() {
+            timer.interval = if which == 0 { Duration::ZERO } else { interval };
+            timer.next_expiry = None;
+            ready.notify_one();
+        } else {
+            timer.interval = if interval.is_zero() {
+                Duration::ZERO
+            } else {
+                interval.max(MIN_INTERVAL_PERIOD)
+            };
+            timer.next_expiry = Some(now.saturating_add(initial));
+            ensure_timer_service();
+            ready.notify_one();
+        }
+    }
+    previous
+}
+
 fn timers() -> &'static (Mutex<TimerTable>, Condvar) {
     static TIMERS: OnceLock<(Mutex<TimerTable>, Condvar)> = OnceLock::new();
     TIMERS.get_or_init(|| {
@@ -131,6 +170,7 @@ fn timers() -> &'static (Mutex<TimerTable>, Condvar) {
             Mutex::new(TimerTable {
                 next_id: 1,
                 entries: HashMap::new(),
+                interval_timers: default_interval_timers(),
             }),
             Condvar::new(),
         )
@@ -167,7 +207,7 @@ fn resolve_timer_clock(uc: &Uc, clock: i32) -> Result<i32, i32> {
     Ok(effective)
 }
 
-fn clock_now(clock: i32) -> Option<Duration> {
+pub(super) fn clock_now(clock: i32) -> Option<Duration> {
     let mut current = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     if unsafe { libc::clock_gettime(clock, &mut current) } != 0 {
         return None;
@@ -380,6 +420,14 @@ fn timer_service_loop() {
                     }
                     wait_duration = Some(wait_duration.map_or(remaining, |current| current.min(remaining)));
                 }
+                if !any_due {
+                    let (interval_due, interval_wait) = next_interval_wait(&table.interval_timers);
+                    if interval_due {
+                        any_due = true;
+                    } else if let Some(delay) = interval_wait {
+                        wait_duration = Some(wait_duration.map_or(delay, |current| current.min(delay)));
+                    }
+                }
                 if any_due {
                     break;
                 }
@@ -453,6 +501,9 @@ fn timer_service_loop() {
                     }
                     _ => {}
                 }
+            }
+            for (signal, metadata) in collect_due_interval_timers(&mut table.interval_timers) {
+                deliveries.push(TimerDelivery::ProcessSignal { signal, metadata });
             }
             deliveries
         };

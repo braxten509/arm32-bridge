@@ -4,15 +4,16 @@
 //! `crate::engine::{log, runtime}`, and `libandroid.so`.
 //!
 //! Frame callbacks (`AChoreographer_postFrameCallback*`) run through a one-shot token trampoline
-//! that truncates the 64-bit host timestamp to 32-bit `long` matching Android's ARM32 ABI.
-//! `ASurfaceTexture` and `AChoreographer` pointers share `egl`'s opaque handle table.
+//! that passes 32-bit `long` timestamps to legacy callbacks and full 64-bit `int64_t` timestamps
+//! (`r0`/`r1`, with `data` in `r2`) to API 29+ `*64` callbacks. `ASurfaceTexture` and
+//! `AChoreographer` pointers share `egl`'s opaque handle table.
 //!
 //! Main parts, in order: callback and refcount state, `libandroid` FFI declarations, `handler`
 //! dispatch, and private choreographer, errno, refcount, and network-resolver helpers.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use super::super::egl::{forget_handle, handle_for, object_for};
 use super::super::{jni_host, sockets};
@@ -20,10 +21,15 @@ use crate::engine::log;
 use crate::engine::runtime::{self, call_guest, engine, hold_gil, mem, ArgSource, Handler, Ret, Uc};
 use crate::handler;
 
+type FrameCallback64 = extern "C" fn(i64, *mut c_void);
+type PostFrameCallback64Function = unsafe extern "C" fn(*mut c_void, FrameCallback64, *mut c_void);
+type PostFrameCallbackDelayed64Function = unsafe extern "C" fn(*mut c_void, FrameCallback64, *mut c_void, u32);
+
 #[derive(Clone, Copy)]
 struct GuestFrameCallback {
     function: u32,
     data: u32,
+    wide_timestamp: bool,
 }
 
 #[derive(Default)]
@@ -86,7 +92,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "AChoreographer_postFrameCallback" => handler!(|uc, args| {
             let (choreographer, callback, data) = (object_for(args.u32()), args.u32(), args.u32());
             if !choreographer.is_null() && callback != 0 {
-                let token = register_frame_callback(callback, data);
+                let token = register_frame_callback(callback, data, false);
                 unsafe {
                     AChoreographer_postFrameCallback(choreographer, frame_callback_trampoline, token as *mut c_void)
                 };
@@ -97,7 +103,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let (choreographer, callback, data, delay_millis) =
                 (object_for(args.u32()), args.u32(), args.u32(), args.i32());
             if !choreographer.is_null() && callback != 0 {
-                let token = register_frame_callback(callback, data);
+                let token = register_frame_callback(callback, data, false);
                 unsafe {
                     AChoreographer_postFrameCallbackDelayed(
                         choreographer,
@@ -106,6 +112,47 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                         delay_millis as libc::c_long,
                     )
                 };
+            }
+            Ret::Void
+        }),
+        "AChoreographer_postFrameCallback64" => handler!(|uc, args| {
+            let (choreographer, callback, data) = (object_for(args.u32()), args.u32(), args.u32());
+            if !choreographer.is_null() && callback != 0 {
+                let token = register_frame_callback(callback, data, true);
+                if let Some(post_wide) = resolve_post_frame_callback64() {
+                    unsafe { post_wide(choreographer, frame_callback64_trampoline, token as *mut c_void) };
+                } else {
+                    unsafe {
+                        AChoreographer_postFrameCallback(choreographer, frame_callback_trampoline, token as *mut c_void)
+                    };
+                }
+            }
+            Ret::Void
+        }),
+        "AChoreographer_postFrameCallbackDelayed64" => handler!(|uc, args| {
+            let (choreographer, callback, data, delay_millis) =
+                (object_for(args.u32()), args.u32(), args.u32(), args.u32());
+            if !choreographer.is_null() && callback != 0 {
+                let token = register_frame_callback(callback, data, true);
+                if let Some(post_wide_delayed) = resolve_post_frame_callback_delayed64() {
+                    unsafe {
+                        post_wide_delayed(
+                            choreographer,
+                            frame_callback64_trampoline,
+                            token as *mut c_void,
+                            delay_millis,
+                        )
+                    };
+                } else {
+                    unsafe {
+                        AChoreographer_postFrameCallbackDelayed(
+                            choreographer,
+                            frame_callback_trampoline,
+                            token as *mut c_void,
+                            delay_millis as libc::c_long,
+                        )
+                    };
+                }
             }
             Ret::Void
         }),
@@ -243,16 +290,23 @@ fn track_surface_texture_release(surface_texture: *mut c_void) -> bool {
     false
 }
 
-fn register_frame_callback(function: u32, data: u32) -> usize {
+fn register_frame_callback(function: u32, data: u32, wide_timestamp: bool) -> usize {
     let mut guard = FRAME_CALLBACKS.lock().unwrap_or_else(|poison| poison.into_inner());
     let callbacks = guard.get_or_insert_with(FrameCallbacks::default);
     callbacks.next = callbacks.next.wrapping_add(1).max(1);
     let token = callbacks.next;
-    callbacks.pending.insert(token, GuestFrameCallback { function, data });
+    callbacks.pending.insert(
+        token,
+        GuestFrameCallback {
+            function,
+            data,
+            wide_timestamp,
+        },
+    );
     token
 }
 
-extern "C" fn frame_callback_trampoline(frame_time_nanos: libc::c_long, data: *mut c_void) {
+fn dispatch_frame_callback(frame_time_nanos: i64, data: *mut c_void) {
     let token = data as usize;
     let Some(callback) = FRAME_CALLBACKS
         .lock()
@@ -264,9 +318,57 @@ extern "C" fn frame_callback_trampoline(frame_time_nanos: libc::c_long, data: *m
     };
     let _lock = hold_gil();
     let uc = engine();
-    if let Err(error) = call_guest(uc, callback.function, &[frame_time_nanos as i32 as u32, callback.data]) {
+    let result = if callback.wide_timestamp {
+        // ARM32 AAPCS passes `(int64_t frameTimeNanos, void* data)` in `(r0 = low, r1 = high, r2 = data)`.
+        let bits = frame_time_nanos as u64;
+        call_guest(
+            uc,
+            callback.function,
+            &[bits as u32, (bits >> 32) as u32, callback.data],
+        )
+    } else {
+        call_guest(uc, callback.function, &[frame_time_nanos as i32 as u32, callback.data])
+    };
+    if let Err(error) = result {
         log::line(&format!("[bridge] AChoreographer frame callback failed: {error}"));
     }
+}
+
+extern "C" fn frame_callback_trampoline(frame_time_nanos: libc::c_long, data: *mut c_void) {
+    dispatch_frame_callback(frame_time_nanos as i64, data);
+}
+
+extern "C" fn frame_callback64_trampoline(frame_time_nanos: i64, data: *mut c_void) {
+    dispatch_frame_callback(frame_time_nanos, data);
+}
+
+fn resolve_post_frame_callback64() -> Option<PostFrameCallback64Function> {
+    static FUNCTION: OnceLock<Option<PostFrameCallback64Function>> = OnceLock::new();
+    *FUNCTION.get_or_init(|| {
+        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"AChoreographer_postFrameCallback64".as_ptr()) };
+        if symbol.is_null() {
+            let _ = unsafe { libc::dlerror() };
+            return None;
+        }
+        Some(unsafe { std::mem::transmute::<*mut c_void, PostFrameCallback64Function>(symbol) })
+    })
+}
+
+fn resolve_post_frame_callback_delayed64() -> Option<PostFrameCallbackDelayed64Function> {
+    static FUNCTION: OnceLock<Option<PostFrameCallbackDelayed64Function>> = OnceLock::new();
+    *FUNCTION.get_or_init(|| {
+        let symbol = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"AChoreographer_postFrameCallbackDelayed64".as_ptr(),
+            )
+        };
+        if symbol.is_null() {
+            let _ = unsafe { libc::dlerror() };
+            return None;
+        }
+        Some(unsafe { std::mem::transmute::<*mut c_void, PostFrameCallbackDelayed64Function>(symbol) })
+    })
 }
 
 fn clear_host_errno() {

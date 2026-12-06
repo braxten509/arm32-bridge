@@ -237,6 +237,7 @@ fn receive_from(uc: &Uc, fd: i32, buffer: u32, length: u32, flags: i32, address:
         pointer(address) as usize,
         pointer(address_length) as usize,
     );
+    crate::engine::write_watch::prepare_kernel_write(buffer, length as usize);
     blocking(uc, move || unsafe {
         libc::recvfrom(
             fd,
@@ -545,7 +546,8 @@ pub fn handler(name: &str) -> Option<Handler> {
                     mem().write_bytes(argument, &request_buffer[..IFREQ_SIZE]);
                     result
                 }
-                _ => super::libc_calls::terminal_ioctl(uc, fd, request, argument)
+                _ => super::libc_calls::ashmem_ioctl(uc, fd, request, argument)
+                    .or_else(|| super::libc_calls::terminal_ioctl(uc, fd, request, argument))
                     .unwrap_or_else(|| finish(uc, -1, libc::ENOTTY)),
             }
         }),

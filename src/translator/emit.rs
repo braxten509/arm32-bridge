@@ -155,6 +155,11 @@ impl Asm {
         self.emit(0x3500_0000 | rt);
     }
 
+    pub fn cbz_x_to(&mut self, rt: Reg, label: Label) {
+        self.fixups.push((self.code.len(), label, Fixup::Branch19));
+        self.emit(0xB400_0000 | rt);
+    }
+
     pub fn cbnz_x_to(&mut self, rt: Reg, label: Label) {
         self.fixups.push((self.code.len(), label, Fixup::Branch19));
         self.emit(0xB500_0000 | rt);
@@ -353,6 +358,10 @@ impl Asm {
 
     pub fn add_x(&mut self, rd: Reg, rn: Reg, rm: Reg) {
         self.emit(0x8B00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
+    pub fn sub_x(&mut self, rd: Reg, rn: Reg, rm: Reg) {
+        self.emit(0xCB00_0000 | (rm << 16) | (rn << 5) | rd);
     }
 
     pub fn adc_w(&mut self, rd: Reg, rn: Reg, rm: Reg) {

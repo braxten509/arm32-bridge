@@ -457,6 +457,8 @@ mod host {
         forward(activity, ON_WINDOW_FOCUS_CHANGED, &[focused as u32]);
     }
     extern "C" fn on_native_window_created(activity: *mut Activity, window: Pointer) {
+        egl::note_activity_window_created(window);
+        egl::apply_preferred_frame_rate(window, "onNativeWindowCreated");
         forward(activity, ON_NATIVE_WINDOW_CREATED, &[egl::handle_for(window)]);
     }
     extern "C" fn on_native_window_resized(activity: *mut Activity, window: Pointer) {
@@ -466,6 +468,7 @@ mod host {
         forward(activity, ON_NATIVE_WINDOW_REDRAW_NEEDED, &[egl::handle_for(window)]);
     }
     extern "C" fn on_native_window_destroyed(activity: *mut Activity, window: Pointer) {
+        egl::forget_window_frame_rate(window);
         forward(activity, ON_NATIVE_WINDOW_DESTROYED, &[egl::handle_for(window)]);
     }
     extern "C" fn on_input_queue_created(activity: *mut Activity, queue: Pointer) {

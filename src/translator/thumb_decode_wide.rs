@@ -8,6 +8,7 @@
 //! shifted-register and immediate data ops, branches/misc control, single loads/stores,
 //! register/extend/reverse ops, and coprocessor/NEON/VFP dispatch.
 
+use super::parallel_math::{ParallelPrefix, ParallelShape};
 use super::{
     cond, cp15_barrier, emit_exit_to, expand_immediate, host, offsets, shift, sign_extend, Flow, Operand, Result,
     Translator, ZR,
@@ -523,15 +524,54 @@ impl Translator {
             }
             return Ok(Flow::Next);
         }
+        if op1 & 0b1000 == 0b1000 && op2 & 0b1000 == 0 {
+            // Parallel addition and subtraction (signed/unsigned normal, saturating, halving).
+            if rn == PC || rd == SP || rn == SP || rm == SP {
+                return Err(());
+            }
+            let shape = match op1 & 7 {
+                0b000 => ParallelShape::Add8,
+                0b001 => ParallelShape::Add16,
+                0b010 => ParallelShape::AddSubExchange,
+                0b100 => ParallelShape::Sub8,
+                0b101 => ParallelShape::Sub16,
+                0b110 => ParallelShape::SubAddExchange,
+                _ => return Err(()),
+            };
+            let prefix = match op2 & 7 {
+                0b000 => ParallelPrefix::Signed,
+                0b001 => ParallelPrefix::SignedSaturating,
+                0b010 => ParallelPrefix::SignedHalving,
+                0b100 => ParallelPrefix::Unsigned,
+                0b101 => ParallelPrefix::UnsignedSaturating,
+                0b110 => ParallelPrefix::UnsignedHalving,
+                _ => return Err(()),
+            };
+            self.parallel_arithmetic(prefix, shape, rd, rn, rm);
+            return Ok(Flow::Next);
+        }
         if op1 & 0b1100 == 0b1000 && op2 & 0b1100 == 0b1000 {
-            // misc: REV, REV16, RBIT, REVSH, CLZ (Rn must equal Rm)
+            // Misc: QADD/QSUB/QDADD/QDSUB, REV/REV16/RBIT/REVSH, SEL, CLZ.
             match (op1 & 3, op2 & 3) {
+                (0b00, operation) => {
+                    if rn == PC || rd == SP || rn == SP || rm == SP {
+                        return Err(());
+                    }
+                    // Thumb-2 T1 computes `Rm +/- (2*)Rn` like ARM, with bit 1 = subtract and bit 0 = double.
+                    self.saturating_add_sub(rd, rm, rn, (operation & 2) != 0, (operation & 1) != 0);
+                }
                 (0b01, 0b00) => self.emitter.rev_w(rd, rm),
                 (0b01, 0b01) => self.emitter.rev16_w(rd, rm),
                 (0b01, 0b10) => self.emitter.rbit_w(rd, rm),
                 (0b01, 0b11) => {
                     self.emitter.rev16_w(rd, rm);
                     self.emitter.sxth_w(rd, rd);
+                }
+                (0b10, 0b00) => {
+                    if rn == PC || rd == SP || rn == SP || rm == SP {
+                        return Err(());
+                    }
+                    self.select_bytes(rd, rn, rm);
                 }
                 (0b11, 0b00) => self.emitter.clz_w(rd, rm),
                 _ => return Err(()),

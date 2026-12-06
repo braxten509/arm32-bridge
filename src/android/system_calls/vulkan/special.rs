@@ -26,8 +26,8 @@ use super::super::vulkan_generated::{
 };
 use super::{
     canonical_proc_name, guest_range_mapped, handles, host_device_proc, host_instance_proc, host_symbol,
-    host_symbol_for_device, host_symbol_for_instance, host_symbol_for_queue, memory as vk_memory, special_memory,
-    MarshalArena, VK_ERROR_EXTENSION_NOT_PRESENT,
+    host_symbol_for_device, host_symbol_for_instance, host_symbol_for_queue, memory as vk_memory, special_commands,
+    special_memory, MarshalArena, VK_ERROR_EXTENSION_NOT_PRESENT,
 };
 use crate::android::performance_hint;
 use crate::engine::runtime::{self, mem, without_gil, ArgSource, Handler, Ret};
@@ -226,7 +226,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "vkDestroyDevice" => handler!(|uc, args| {
             let (device, _allocator) = (handles::host_handle(args.u32()), args.u32());
-            vk_memory::cleanup_device(device);
+            let device_command_buffers = handles::command_buffers_for_device(device);
+            vk_memory::cleanup_device(device, &device_command_buffers);
             static ADDRESS: AtomicUsize = AtomicUsize::new(0);
             let raw = host_symbol(&ADDRESS, "vkDestroyDevice");
             if raw != 0 {
@@ -299,6 +300,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 let function: unsafe extern "C" fn(usize, u64, *const c_void) = unsafe { std::mem::transmute(raw) };
                 unsafe { function(device, pool, std::ptr::null()) };
             }
+            let pool_buffers = handles::command_buffers_in_pool(device, pool);
+            vk_memory::clear_command_buffers(&pool_buffers);
             handles::forget_command_pool(device, pool);
             Ret::Void
         }),
@@ -332,6 +335,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 unsafe { std::mem::transmute(raw) };
             let result = unsafe { function(device, host_info, buffers_pointer) };
             if result >= 0 && out_buffers != 0 {
+                vk_memory::clear_command_buffers(&host_buffers);
                 for (index, &buffer) in host_buffers.iter().enumerate() {
                     let token = handles::register_command_buffer(device, pool, buffer);
                     memory.write_u32(out_buffers + (index * 4) as u32, token);
@@ -365,6 +369,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 let function: unsafe extern "C" fn(usize, u64, u32, *const usize) = unsafe { std::mem::transmute(raw) };
                 unsafe { function(device, pool, count as u32, pointer) };
             }
+            vk_memory::clear_command_buffers(&host_buffers);
             handles::forget_command_buffers(device, pool, &host_buffers);
             Ret::Void
         }),
@@ -376,7 +381,10 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if raw == 0 {
                 return Ret::U32(VK_ERROR_EXTENSION_NOT_PRESENT as u32);
             }
-            vk_memory::sync_before_submit(handles::device_for_queue(queue));
+            let device = handles::device_for_queue(queue);
+            vk_memory::sync_before_submit(device);
+            let submitted_command_buffers =
+                special_commands::collect_submitted_command_buffers(submits_guest, count as usize);
             let mut arena = MarshalArena::new();
             let host_submits = if guest_range_mapped(submits_guest, count as usize, SIZE32_VK_SUBMIT_INFO) {
                 let table = arena.alloc(count as usize * SIZE64_VK_SUBMIT_INFO, ALIGN64_VK_SUBMIT_INFO);
@@ -391,9 +399,13 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             } else {
                 0
             };
+            let submit_sequence = vk_memory::record_queue_submit(device, queue, &submitted_command_buffers, fence);
             let function: unsafe extern "C" fn(usize, u32, *const c_void, u64) -> i32 =
                 unsafe { std::mem::transmute(raw) };
             let result = without_gil(move || unsafe { function(queue, count, host_submits as *const c_void, fence) });
+            if result < 0 {
+                vk_memory::rollback_queue_submit(device, submit_sequence, fence);
+            }
             Ret::U32(result as u32)
         }),
         "vkQueueBindSparse" => handler!(|uc, args| {
@@ -421,12 +433,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             } else {
                 0
             };
+            if valid_binds {
+                special_memory::record_sparse_binds(device, binds_guest, count as usize);
+            }
             let function: unsafe extern "C" fn(usize, u32, *const c_void, u64) -> i32 =
                 unsafe { std::mem::transmute(raw) };
             let result = without_gil(move || unsafe { function(queue, count, host_binds as *const c_void, fence) });
-            if result >= 0 && valid_binds {
-                special_memory::record_sparse_binds(device, binds_guest, count as usize);
-            }
             Ret::U32(result as u32)
         }),
         "vkQueueWaitIdle" => handler!(|uc, args| {
@@ -436,10 +448,12 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if raw == 0 {
                 return Ret::U32(VK_ERROR_EXTENSION_NOT_PRESENT as u32);
             }
+            let device = handles::device_for_queue(queue);
+            let waited_sequence = vk_memory::current_submit_sequence(device);
             let function: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(raw) };
             let result = without_gil(move || unsafe { function(queue) });
             if result == 0 {
-                vk_memory::sync_after_wait(handles::device_for_queue(queue));
+                vk_memory::sync_after_queue_wait(device, queue, waited_sequence);
             }
             Ret::U32(result as u32)
         }),
@@ -450,10 +464,11 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if raw == 0 {
                 return Ret::U32(VK_ERROR_EXTENSION_NOT_PRESENT as u32);
             }
+            let waited_sequence = vk_memory::current_submit_sequence(device);
             let function: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(raw) };
             let result = without_gil(move || unsafe { function(device) });
             if result == 0 {
-                vk_memory::sync_after_wait(device);
+                vk_memory::sync_after_device_wait(device, waited_sequence);
             }
             Ret::U32(result as u32)
         }),
@@ -488,7 +503,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let result =
                 without_gil(move || unsafe { function(device, count, pointer as *const u64, wait_all, timeout) });
             if result == 0 {
-                vk_memory::sync_after_wait(device);
+                vk_memory::sync_after_fences_wait(device, &host_fences, wait_all != 0);
             }
             Ret::U32(result as u32)
         }),
@@ -502,7 +517,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             let function: unsafe extern "C" fn(usize, u64) -> i32 = unsafe { std::mem::transmute(raw) };
             let result = unsafe { function(device, fence) };
             if result == 0 {
-                vk_memory::sync_after_wait(device);
+                vk_memory::sync_after_fence_status(device, fence);
             }
             Ret::U32(result as u32)
         }),

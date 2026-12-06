@@ -8,14 +8,19 @@
 
 use std::ffi::c_void;
 
+use super::super::gles_generated;
 use super::{
     array_pointer, bind_vertex_array, buffer_bound_to, element_buffer, forget_vertex_arrays, guest_pointer,
     guest_pointer_or_offset, index_pointer, map_into_copy, remember_mapping, unmap, upload, with_bindings, with_group,
-    Mapped, Syncs, GL_BUFFER_SIZE, GL_ELEMENT_ARRAY_BUFFER, GL_MAP_FLUSH_EXPLICIT_BIT, GL_MAP_WRITE_BIT, SYNCS,
+    Mapped, Syncs, GL_BUFFER_SIZE, GL_ELEMENT_ARRAY_BUFFER, GL_MAP_FLUSH_EXPLICIT_BIT, GL_MAP_READ_BIT,
+    GL_MAP_WRITE_BIT, SYNCS,
 };
 use crate::engine::log;
 use crate::engine::runtime::{self, mem, shared, ArgSource, Handler, Ret};
 use crate::handler;
+
+const GL_EXTENSIONS: u32 = 0x1F03;
+const GL_EXTENSION_COUNT: u32 = 0x821D;
 
 pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
@@ -170,12 +175,69 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if text.is_null() {
                 return Ret::U32(0);
             }
-            let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned();
-            let key = format!("glGetString:{which:#x}:{text}");
+            let raw = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned();
+            let filtered = if which == GL_EXTENSIONS {
+                filter_extension_string(&raw)
+            } else {
+                raw
+            };
+            let key = format!("glGetString:{which:#x}:{filtered}");
             if let Some(&address) = shared().state.data_imports.get(&key) {
                 return Ret::U32(address);
             }
-            Ret::U32(shared().cached_cstr(key, &text))
+            Ret::U32(shared().cached_cstr(key, &filtered))
+        }),
+        "glGetIntegerv" => handler!(|uc, args| {
+            let (parameter, output) = (args.u32(), args.u32());
+            if parameter == GL_EXTENSION_COUNT {
+                if let Some(extensions) = supported_extensions_for_context() {
+                    if output != 0 {
+                        mem().write_u32(output, extensions.len() as u32);
+                    }
+                }
+                return Ret::Void;
+            }
+            unsafe { host!("glGetIntegerv", fn(u32, *mut c_void))(parameter, guest_pointer(output)) };
+            Ret::Void
+        }),
+        "glGetInteger64v" => handler!(|uc, args| {
+            let (parameter, output) = (args.u32(), args.u32());
+            if parameter == GL_EXTENSION_COUNT {
+                if let Some(extensions) = supported_extensions_for_context() {
+                    if output != 0 {
+                        mem().write_u64(output, extensions.len() as u64);
+                    }
+                }
+                return Ret::Void;
+            }
+            unsafe { host!("glGetInteger64v", fn(u32, *mut c_void))(parameter, guest_pointer(output)) };
+            Ret::Void
+        }),
+        "glGetFloatv" => handler!(|uc, args| {
+            let (parameter, output) = (args.u32(), args.u32());
+            if parameter == GL_EXTENSION_COUNT {
+                if let Some(extensions) = supported_extensions_for_context() {
+                    if output != 0 {
+                        mem().write_u32(output, (extensions.len() as f32).to_bits());
+                    }
+                }
+                return Ret::Void;
+            }
+            unsafe { host!("glGetFloatv", fn(u32, *mut c_void))(parameter, guest_pointer(output)) };
+            Ret::Void
+        }),
+        "glGetBooleanv" => handler!(|uc, args| {
+            let (parameter, output) = (args.u32(), args.u32());
+            if parameter == GL_EXTENSION_COUNT {
+                if let Some(extensions) = supported_extensions_for_context() {
+                    if output != 0 {
+                        mem().write_u8(output, u8::from(!extensions.is_empty()));
+                    }
+                }
+                return Ret::Void;
+            }
+            unsafe { host!("glGetBooleanv", fn(u32, *mut c_void))(parameter, guest_pointer(output)) };
+            Ret::Void
         }),
         "glMapBufferOES" => handler!(|uc, args| {
             let (target, _access) = (args.u32(), args.u32());
@@ -184,7 +246,9 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             if size <= 0 {
                 return Ret::U32(0);
             }
-            let copy = map_into_copy(target, 0, size as u32, 0);
+            let Some(copy) = map_into_copy(target, 0, size as u32, 0, true) else {
+                return Ret::U32(0);
+            };
             remember_mapping(Mapped {
                 target,
                 copy,
@@ -194,12 +258,32 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             });
             Ret::U32(copy)
         }),
-        "glMapBufferRange" => handler!(|uc, args| {
-            let (target, offset, length, access) = (args.u32(), args.u32(), args.u32(), args.u32());
-            if length == 0 {
+        "glMapBufferRange" | "glMapBufferRangeEXT" => handler!(|uc, args| {
+            let (target, offset, length, access) = (args.u32(), args.i32(), args.i32(), args.u32());
+            let buffer = buffer_bound_to(target);
+            let already_mapped = buffer != 0 && with_group(|group| group.mapped.contains_key(&buffer));
+            if offset < 0
+                || length <= 0
+                || buffer == 0
+                || already_mapped
+                || (access & (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT)) == 0
+            {
+                let rejected = unsafe {
+                    host!("glMapBufferRange", fn(u32, isize, isize, u32) -> *mut c_void)(
+                        target,
+                        offset as isize,
+                        length as isize,
+                        access,
+                    )
+                };
+                if !rejected.is_null() {
+                    unsafe { host!("glUnmapBuffer", fn(u32) -> u8)(target) };
+                }
                 return Ret::U32(0);
             }
-            let copy = map_into_copy(target, offset, length, access);
+            let Some(copy) = map_into_copy(target, offset as u32, length as u32, access, false) else {
+                return Ret::U32(0);
+            };
             let upload_on_unmap = access & GL_MAP_WRITE_BIT != 0 && access & GL_MAP_FLUSH_EXPLICIT_BIT == 0;
             if access & 0x40 != 0 {
                 static PERSISTENT_REPORTED: std::sync::Once = std::sync::Once::new();
@@ -210,8 +294,8 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             remember_mapping(Mapped {
                 target,
                 copy,
-                offset,
-                length,
+                offset: offset as u32,
+                length: length as u32,
                 upload_on_unmap,
             });
             Ret::U32(copy)
@@ -229,15 +313,30 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "glUnmapBuffer" => handler!(|uc, args| Ret::U32(unmap(args.u32()))),
         "glGetStringi" => handler!(|uc, args| {
             let (which, index) = (args.u32(), args.u32());
-            let key = format!("glGetStringi:{which:#x}:{index}");
-            if let Some(&address) = shared().state.data_imports.get(&key) {
-                return Ret::U32(address);
+            if which == GL_EXTENSIONS {
+                let Some(extensions) = supported_extensions_for_context() else {
+                    let _ = unsafe { host!("glGetStringi", fn(u32, u32) -> *const libc::c_char)(which, index) };
+                    return Ret::U32(0);
+                };
+                let Some(name) = extensions.get(index as usize) else {
+                    let _ = unsafe { host!("glGetStringi", fn(u32, u32) -> *const libc::c_char)(which, u32::MAX) };
+                    return Ret::U32(0);
+                };
+                let key = format!("glGetStringi:ext:{name}");
+                if let Some(&address) = shared().state.data_imports.get(&key) {
+                    return Ret::U32(address);
+                }
+                return Ret::U32(shared().cached_cstr(key, name));
             }
             let text = unsafe { host!("glGetStringi", fn(u32, u32) -> *const libc::c_char)(which, index) };
             if text.is_null() {
                 return Ret::U32(0);
             }
             let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned();
+            let key = format!("glGetStringi:{which:#x}:{text}");
+            if let Some(&address) = shared().state.data_imports.get(&key) {
+                return Ret::U32(address);
+            }
             Ret::U32(shared().cached_cstr(key, &text))
         }),
         "glTransformFeedbackVaryings" => handler!(|uc, args| {
@@ -273,17 +372,26 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 host!("glCreateShaderProgramv", fn(u32, i32, *const *mut c_void) -> u32)(kind, count, pointers.as_ptr())
             })
         }),
+        "glCreateShaderProgramvEXT" => handler!(|uc, args| {
+            let (kind, count, strings) = (args.u32(), args.i32(), args.u32());
+            let pointers = string_array(strings, count);
+            Ret::U32(unsafe {
+                host!("glCreateShaderProgramvEXT", fn(u32, i32, *const *mut c_void) -> u32)(
+                    kind,
+                    count,
+                    pointers.as_ptr(),
+                )
+            })
+        }),
         "glFenceSync" => handler!(|uc, args| {
             let (condition, flags) = (args.u32(), args.u32());
             let sync = unsafe { host!("glFenceSync", fn(u32, u32) -> *mut c_void)(condition, flags) };
-            if sync.is_null() {
-                return Ret::U32(0);
-            }
-            let mut syncs = SYNCS.lock().unwrap();
-            let syncs = syncs.get_or_insert_with(Syncs::default);
-            syncs.next = syncs.next.wrapping_add(1).max(1);
-            syncs.objects.insert(syncs.next, sync as usize);
-            Ret::U32(syncs.next)
+            Ret::U32(register_sync(sync))
+        }),
+        "glFenceSyncAPPLE" => handler!(|uc, args| {
+            let (condition, flags) = (args.u32(), args.u32());
+            let sync = unsafe { host!("glFenceSyncAPPLE", fn(u32, u32) -> *mut c_void)(condition, flags) };
+            Ret::U32(register_sync(sync))
         }),
         "glDeleteSync" => handler!(|uc, args| {
             let handle = args.u32();
@@ -331,22 +439,31 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "glMultiDrawElementsEXT" => handler!(|uc, args| {
             let (mode, counts, kind, indices, draw_count) =
                 (args.u32(), args.u32(), args.u32(), args.u32(), args.i32());
-            let has_buffer = element_buffer() != 0;
-            let host_indices: Vec<*mut c_void> = (0..draw_count.max(0) as u32)
-                .map(|i| {
-                    let entry = mem().read_u32(indices + i * 4);
-                    if has_buffer {
-                        entry as usize as *mut c_void
-                    } else {
-                        guest_pointer(entry)
-                    }
-                })
-                .collect();
+            let host_indices = multi_draw_indices(indices, draw_count);
             unsafe {
                 host!(
                     "glMultiDrawElementsEXT",
                     fn(u32, *mut c_void, u32, *const *mut c_void, i32)
                 )(mode, guest_pointer(counts), kind, host_indices.as_ptr(), draw_count)
+            };
+            Ret::Void
+        }),
+        "glMultiDrawElementsBaseVertexEXT" => handler!(|uc, args| {
+            let (mode, counts, kind, indices, draw_count, base_vertex) =
+                (args.u32(), args.u32(), args.u32(), args.u32(), args.i32(), args.u32());
+            let host_indices = multi_draw_indices(indices, draw_count);
+            unsafe {
+                host!(
+                    "glMultiDrawElementsBaseVertexEXT",
+                    fn(u32, *mut c_void, u32, *const *mut c_void, i32, *mut c_void)
+                )(
+                    mode,
+                    guest_pointer(counts),
+                    kind,
+                    host_indices.as_ptr(),
+                    draw_count,
+                    guest_pointer(base_vertex),
+                )
             };
             Ret::Void
         }),
@@ -376,4 +493,81 @@ fn string_array(strings: u32, count: i32) -> Vec<*mut c_void> {
     (0..count.max(0) as u32)
         .map(|i| guest_pointer(mem().read_u32(strings + i * 4)))
         .collect()
+}
+
+fn multi_draw_indices(indices: u32, draw_count: i32) -> Vec<*mut c_void> {
+    let has_buffer = element_buffer() != 0;
+    (0..draw_count.max(0) as u32)
+        .map(|i| {
+            let entry = mem().read_u32(indices + i * 4);
+            if has_buffer {
+                entry as usize as *mut c_void
+            } else {
+                guest_pointer(entry)
+            }
+        })
+        .collect()
+}
+
+fn register_sync(sync: *mut c_void) -> u32 {
+    if sync.is_null() {
+        return 0;
+    }
+    let mut syncs = SYNCS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let syncs = syncs.get_or_insert_with(Syncs::default);
+    syncs.next = syncs.next.wrapping_add(1).max(1);
+    syncs.objects.insert(syncs.next, sync as usize);
+    syncs.next
+}
+
+/// Drops GL extensions that have unbridged entry points from a space-separated extension string.
+pub(super) fn filter_extension_string(text: &str) -> String {
+    text.split_ascii_whitespace()
+        .filter(|name| is_supported_extension(name))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_supported_extension(name: &str) -> bool {
+    !gles_generated::UNSUPPORTED_EXTENSIONS.contains(&name)
+}
+
+fn supported_extensions_for_context() -> Option<Vec<String>> {
+    if let Some(cached) = with_bindings(|bindings| bindings.extensions.clone()) {
+        return Some(cached);
+    }
+    let mut total = -1i32;
+    unsafe { host!("glGetIntegerv", fn(u32, *mut i32))(GL_EXTENSION_COUNT, &mut total) };
+    if total < 0 {
+        return None;
+    }
+    let mut supported = Vec::with_capacity(total as usize);
+    for index in 0..total as u32 {
+        let text = unsafe { host!("glGetStringi", fn(u32, u32) -> *const libc::c_char)(GL_EXTENSIONS, index) };
+        if text.is_null() {
+            continue;
+        }
+        let name = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy();
+        if is_supported_extension(&name) {
+            supported.push(name.into_owned());
+        }
+    }
+    with_bindings(|bindings| {
+        bindings.extensions = Some(supported.clone());
+    });
+    Some(supported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_extension_string;
+
+    #[test]
+    fn filters_only_unbridged_gl_extensions() {
+        let input = "GL_EXT_blend_func_extended GL_NV_draw_vulkan_image GL_KHR_debug GL_EXT_buffer_storage GL_QCOM_extended_get GL_OES_copy_image GL_EXT_external_buffer";
+        assert_eq!(
+            filter_extension_string(input),
+            "GL_EXT_blend_func_extended GL_OES_copy_image"
+        );
+    }
 }

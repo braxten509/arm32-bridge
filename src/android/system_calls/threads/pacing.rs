@@ -1,8 +1,9 @@
 //! Frame-rate limiter adjustment, sleep, and spin-yield pacing for guest threads.
 //!
-//! Used by `super::handler`, `super::super::egl` (`frame_shown`), and `crate::android::app`
-//! (`TARGET_REFRESH_RATE`). Uses `crate::engine::{log, runtime}`, `crate::translator::property`,
-//! and `super::super::signals::any_pending`.
+//! Used by `super::handler`, `super::super::egl` (`frame_shown`, `target_window_refresh_rate`),
+//! and `crate::android::app` (`target_window_refresh_rate`, `TARGET_REFRESH_RATE`). Uses
+//! `crate::engine::{log, runtime}`, `crate::translator::property`, and
+//! `super::super::signals::any_pending`.
 //!
 //! Short sleeps on the render thread are shortened to match the screen's refresh rate (or a
 //! per-game `debug.arm32bridge.unlock.<package>` cap), and tight `sched_yield` loops rest briefly
@@ -179,6 +180,44 @@ fn note_frame_split(pacing: &mut Pacing, last: Instant, now: Instant) {
     }
 }
 
+/// Preferred display refresh rate for `Surface` / `ANativeWindow`, honoring `debug.arm32bridge.unlock.<package>`.
+///
+/// Returns `None` when the per-game property is set to `0` (keep the game's original pacing),
+/// `Some(fps)` for an explicit positive rate, or `Some(TARGET_REFRESH_RATE)` (120 Hz) by default.
+pub fn target_window_refresh_rate() -> Option<f32> {
+    static RATE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *RATE.get_or_init(|| {
+        let (_, value) = read_unlock_setting();
+        parse_unlock_refresh_rate(value.as_deref())
+    })
+}
+
+fn read_unlock_setting() -> (String, Option<String>) {
+    // Only a per-game setting changes it (debug.arm32bridge.unlock.<package>); there is no global cap.
+    let package = std::fs::read("/proc/self/cmdline")
+        .ok()
+        .and_then(|line| {
+            line.split(|&byte| byte == 0)
+                .next()
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        })
+        .unwrap_or_default();
+    let setting = format!("debug.arm32bridge.unlock.{package}");
+    let value = translator::property(&setting).filter(|value| !value.trim().is_empty());
+    (setting, value)
+}
+
+fn parse_unlock_refresh_rate(raw: Option<&str>) -> Option<f32> {
+    match raw.map(str::trim) {
+        Some("0") => None,
+        Some(text) => match text.parse::<f32>() {
+            Ok(fps) if fps.is_finite() && fps > 1.0 => Some(fps),
+            _ => Some(TARGET_REFRESH_RATE),
+        },
+        None => Some(TARGET_REFRESH_RATE),
+    }
+}
+
 /// Adjusts a render-thread sleep to match the target screen refresh rate or per-game cap.
 ///
 /// Sleeps up to 100 ms made within 100 ms of the last frame are shortened to finish one target
@@ -189,27 +228,14 @@ fn frame_limit(wait: Duration) -> Duration {
     static FRAME: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     let frame = *FRAME.get_or_init(|| {
         let refresh = Duration::from_secs_f32(1.0 / TARGET_REFRESH_RATE);
-        // Only a per-game setting changes it (debug.arm32bridge.unlock.<package>); there is no global cap.
-        let package = std::fs::read("/proc/self/cmdline")
-            .ok()
-            .and_then(|line| {
-                line.split(|&byte| byte == 0)
-                    .next()
-                    .map(|name| String::from_utf8_lossy(name).into_owned())
-            })
-            .unwrap_or_default();
-        let setting = format!("debug.arm32bridge.unlock.{package}");
-        let value = translator::property(&setting).filter(|value| !value.trim().is_empty());
-        let frame = match value.as_deref().map(str::trim) {
-            Some("0") => None,
-            Some(fps) => match fps.parse::<f64>() {
-                Ok(fps) if fps > 1.0 => {
-                    let refreshes = (1.0 / fps / refresh.as_secs_f64() - 0.01).ceil().max(1.0);
-                    Some(refresh.mul_f64(refreshes))
-                }
-                _ => Some(refresh),
-            },
-            None => Some(refresh),
+        let (setting, value) = read_unlock_setting();
+        let frame = match parse_unlock_refresh_rate(value.as_deref()) {
+            None => None,
+            Some(fps) if (fps - TARGET_REFRESH_RATE).abs() < 0.01 => Some(refresh),
+            Some(fps) => {
+                let refreshes = (1.0 / f64::from(fps) / refresh.as_secs_f64() - 0.01).ceil().max(1.0);
+                Some(refresh.mul_f64(refreshes))
+            }
         };
         log::line(&match frame {
             None => format!("[bridge] game frame limiters kept ({setting}=0)"),
@@ -302,5 +328,23 @@ fn guest_sleep(duration: Duration) {
         if finished {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unlock_setting_parses_refresh_rates() {
+        assert_eq!(parse_unlock_refresh_rate(None), Some(TARGET_REFRESH_RATE));
+        assert_eq!(parse_unlock_refresh_rate(Some("0")), None);
+        assert_eq!(parse_unlock_refresh_rate(Some(" 0 ")), None);
+        assert_eq!(parse_unlock_refresh_rate(Some("60")), Some(60.0));
+        assert_eq!(parse_unlock_refresh_rate(Some("90.5")), Some(90.5));
+        assert_eq!(parse_unlock_refresh_rate(Some("inf")), Some(TARGET_REFRESH_RATE));
+        assert_eq!(parse_unlock_refresh_rate(Some("NaN")), Some(TARGET_REFRESH_RATE));
+        assert_eq!(parse_unlock_refresh_rate(Some("-60")), Some(TARGET_REFRESH_RATE));
+        assert_eq!(parse_unlock_refresh_rate(Some("invalid")), Some(TARGET_REFRESH_RATE));
     }
 }

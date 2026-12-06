@@ -107,11 +107,6 @@ pub struct State {
     pub jni_refs: jni_host::Refs,
     pub assets: android::Assets,
     pub sound: sles::Sound,
-    /// Blocks handed out by mmap: start -> length (page multiples).
-    pub mappings: std::collections::BTreeMap<u32, u32>,
-    /// setitimer's three timers (ITIMER_REAL, _VIRTUAL, _PROF), as the guest's
-    /// struct itimerval words: interval seconds and microseconds, then value.
-    pub timers: [[u32; 4]; 3],
 }
 
 /// Wraps a closure body as a `Handler` with the right parameter types.

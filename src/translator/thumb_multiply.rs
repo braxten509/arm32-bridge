@@ -7,7 +7,7 @@
 //! saturation (`SSAT`/`USAT`/`SSAT16`/`USAT16`), and 64-bit/most-significant multiply helpers.
 
 use super::{host, offsets, shift, Flow, Reg, Result, Translator, ZR};
-use super::{PC, SCRATCH_0, SCRATCH_2, SCRATCH_3, SCRATCH_4, SCRATCH_5, SCRATCH_6};
+use super::{PC, SCRATCH_0, SCRATCH_2, SCRATCH_3, SCRATCH_4, SCRATCH_5, SCRATCH_6, SP};
 
 impl Translator {
     pub(super) fn multiply(&mut self, first_half: u32, second_half: u32) -> Result<Flow> {
@@ -45,6 +45,22 @@ impl Translator {
                 // SMUL<x><y> / SMLA<x><y>: N (bit 5) picks Rn's top half, M (bit 4) Rm's.
                 let accumulate = (ra != PC).then_some(ra);
                 self.halfword_multiply(rd, rn, op2 >> 1 == 1, rm, op2 & 1 == 1, accumulate);
+            }
+            (0b010, 0) | (0b010, 1) | (0b100, 0) | (0b100, 1) => {
+                // SMLAD{X} / SMUAD{X} (op1=010) and SMLSD{X} / SMUSD{X} (op1=100).
+                if rd == SP || rn == SP || rm == SP || ra == SP {
+                    return Err(());
+                }
+                let accumulate = (ra != PC).then_some(ra);
+                self.dual_multiply(rd, rn, rm, accumulate, op1 == 0b100, op2 == 1);
+            }
+            (0b111, 0) => {
+                // USAD8 (ra=PC) / USADA8.
+                if rd == SP || rn == SP || rm == SP || ra == SP {
+                    return Err(());
+                }
+                let accumulate = (ra != PC).then_some(ra);
+                self.unsigned_sum_abs_diff(rd, rn, rm, accumulate);
             }
             _ => return Err(()),
         }

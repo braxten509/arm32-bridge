@@ -38,6 +38,15 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
             };
             Ret::Void
         }),
+        "glEGLImageTargetTextureStorageEXT" => handler!(|uc, args| {
+            let (texture, image, attributes) = (args.u32(), egl::object_for(args.u32()), guest_pointer(args.u32()));
+            unsafe {
+                host!("glEGLImageTargetTextureStorageEXT", fn(u32, *mut c_void, *mut c_void))(
+                    texture, image, attributes,
+                )
+            };
+            Ret::Void
+        }),
         "glBufferStorageExternalEXT" => handler!(|uc, args| {
             let (target, offset, size, client_buffer, flags) = (
                 args.u32(),

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Generates src/android/system_calls/gles_generated.rs from the NDK's OpenGL ES 1, 2 and 3.x headers.
 
-Every prototype becomes a handler that reads the 32-bit caller's arguments, turns guest pointers into host
-pointers, and calls the real (64-bit) GL function, looked up at run time.
+Every compatible core and extension prototype becomes a handler that reads the 32-bit caller's
+arguments, turns guest pointers into host pointers, and calls the real (64-bit) GL function.
 
-Functions needing special treatment are listed in SPECIAL and written by hand under src/android/system_calls/gles/.
-Run it by hand when the NDK's headers change; the generated file is checked in and uses `gles`'s pointer helpers.
+Functions needing special treatment are listed in SPECIAL and written by hand under
+src/android/system_calls/gles/. Extensions with any skipped prototype are emitted in
+`UNSUPPORTED_EXTENSIONS` so `glGetString`/`glGetStringi` never advertise unbridged entry points.
 
-Main parts, in order: the tables (extensions, hand-written calls, pointer kinds, types), `parse()` (reads
-prototypes from a header), `convert()` (one prototype to one handler line), then the loop that writes the file.
+Main parts, in order: the tables (hand-written calls, pointer kinds, types), header parsers,
+`convert()` (one prototype to one handler arm), and the loop that writes `gles_generated.rs`.
 
 usage: tools/gen_gles.py <ndk sysroot include dir> <output.rs>
 """
@@ -18,73 +19,16 @@ import sys
 
 INCLUDE, OUTPUT = sys.argv[1], sys.argv[2]
 
-# GLES2 extension functions worth bridging (core GLES2, core GLES1 and every
-# GLES1 OES extension are always included).
-EXTENSIONS = {
-    "glGenVertexArraysOES",
-    "glBindVertexArrayOES",
-    "glDeleteVertexArraysOES",
-    "glIsVertexArrayOES",
-    "glDiscardFramebufferEXT",
-    "glBeginPerfMonitorAMD",
-    "glCopyTexSubImage3DOES",
-    "glCoverageMaskNV",
-    "glCoverageOperationNV",
-    "glDeletePerfMonitorsAMD",
-    "glEndPerfMonitorAMD",
-    "glFramebufferTexture3DOES",
-    "glGenPerfMonitorsAMD",
-    "glGetPerfMonitorCounterDataAMD",
-    "glGetPerfMonitorCounterInfoAMD",
-    "glGetPerfMonitorCounterStringAMD",
-    "glGetPerfMonitorCountersAMD",
-    "glGetPerfMonitorGroupStringAMD",
-    "glGetPerfMonitorGroupsAMD",
-    "glGetProgramBinaryOES",
-    "glProgramBinaryOES",
-    "glSelectPerfMonitorCountersAMD",
-    "glBlendBarrierKHR",
-    "glBlendEquationSeparateiEXT",
-    "glBlendEquationiEXT",
-    "glBlendFuncSeparateiEXT",
-    "glBlendFunciEXT",
-    "glColorMaskiEXT",
-    "glCopyImageSubDataEXT",
-    "glDebugMessageControlKHR",
-    "glDebugMessageInsertKHR",
-    "glDisableiEXT",
-    "glEnableiEXT",
-    "glFramebufferTextureEXT",
-    "glGetDebugMessageLogKHR",
-    "glGetObjectLabelKHR",
-    "glGetSamplerParameterIivEXT",
-    "glGetSamplerParameterIuivEXT",
-    "glGetTexParameterIivEXT",
-    "glGetTexParameterIuivEXT",
-    "glIsEnablediEXT",
-    "glMinSampleShadingOES",
-    "glObjectLabelKHR",
-    "glPatchParameteriEXT",
-    "glPopDebugGroupKHR",
-    "glPrimitiveBoundingBoxEXT",
-    "glPushDebugGroupKHR",
-    "glSamplerParameterIivEXT",
-    "glSamplerParameterIuivEXT",
-    "glTexBufferEXT",
-    "glTexBufferRangeEXT",
-    "glTexParameterIivEXT",
-    "glTexParameterIuivEXT",
-    "glTexStorage3DMultisampleOES",
-    "glBufferStorageEXT",
-    "glFramebufferTextureMultiviewOVR",
-    "glFramebufferTextureMultisampleMultiviewOVR",
-}
-# Hand-written in gles.rs.
+# Hand-written in src/android/system_calls/gles/{dispatch,extensions,textures}.rs.
 SPECIAL = {
     "glVertexAttribPointer",
     "glDrawElements",
     "glShaderSource",
     "glGetString",
+    "glGetIntegerv",
+    "glGetInteger64v",
+    "glGetFloatv",
+    "glGetBooleanv",
     "glMapBufferOES",
     "glUnmapBufferOES",
     "glBindBuffer",
@@ -102,10 +46,12 @@ SPECIAL = {
     "glWeightPointerOES",
     "glGetPointerv",
     "glMultiDrawElementsEXT",
+    "glMultiDrawElementsBaseVertexEXT",
     "glExtGetBufferPointervQCOM",
     "glBindVertexArray",
     "glDeleteVertexArrays",
     "glMapBufferRange",
+    "glMapBufferRangeEXT",
     "glFlushMappedBufferRange",
     "glFlushMappedBufferRangeEXT",
     "glUnmapBuffer",
@@ -114,7 +60,9 @@ SPECIAL = {
     "glTransformFeedbackVaryings",
     "glGetUniformIndices",
     "glCreateShaderProgramv",
+    "glCreateShaderProgramvEXT",
     "glFenceSync",
+    "glFenceSyncAPPLE",
     "glDeleteSync",
     "glDeleteSyncAPPLE",
     "glDebugMessageCallback",
@@ -128,6 +76,32 @@ SPECIAL = {
     "glEGLImageTargetRenderbufferStorageOES",
     "glBufferStorageExternalEXT",
     "glEGLImageTargetTexStorageEXT",
+    "glEGLImageTargetTextureStorageEXT",
+    "glTexStorage2D",
+    "glTexStorage2DEXT",
+    "glTexImage3DOES",
+    "glTexSubImage3DOES",
+    "glCompressedTexImage3DOES",
+    "glCompressedTexSubImage3DOES",
+    "glTexImage2D",
+    "glTexSubImage2D",
+    "glCompressedTexImage2D",
+    "glCompressedTexSubImage2D",
+    "glCopyTexImage2D",
+    "glDeleteTextures",
+}
+
+# Platform-specific Win32 handles that do not apply on Android.
+SKIPPED_PLATFORM = {
+    "glImportMemoryWin32HandleEXT",
+    "glImportSemaphoreWin32HandleEXT",
+}
+
+# Extensions whose entry points are stubbed or cannot uphold their full guest contract.
+STUBBED_EXTENSIONS = {
+    "GL_EXT_buffer_storage",
+    "GL_KHR_debug",
+    "GL_QCOM_extended_get",
 }
 
 # Pointer arguments that are an offset into a bound buffer when one is bound
@@ -146,7 +120,7 @@ PIXEL_UNPACK = {
     "glCompressedTexImage3D",
     "glCompressedTexSubImage3D",
 }
-PIXEL_PACK = {"glReadPixels", "glReadnPixels", "glReadnPixelsEXT"}
+PIXEL_PACK = {"glReadPixels", "glReadnPixels", "glReadnPixelsEXT", "glReadnPixelsKHR"}
 ARRAY_POINTERS = {"glVertexAttribIPointer"}
 
 INTEGER = {
@@ -163,38 +137,62 @@ INTEGER = {
     "GLushort": ("u16", "a.u32() as u16"),
     "GLfloat": ("f32", "a.f32()"),
     "GLclampf": ("f32", "a.f32()"),
+    "GLdouble": ("f64", "a.f64()"),
     "GLintptr": ("isize", "a.i32() as isize"),
     "GLsizeiptr": ("isize", "a.i32() as isize"),
     "GLint64": ("i64", "a.i64()"),
     "GLuint64": ("u64", "a.u64()"),
+    "GLint64EXT": ("i64", "a.i64()"),
+    "GLuint64EXT": ("u64", "a.u64()"),
     "GLsync": ("*mut c_void", "sync_host(a.u32())"),
 }
-RETURNS = {"void": None, "GLenum": "u32", "GLuint": "u32", "GLint": "i32", "GLboolean": "u8", "GLbitfield": "u32"}
+RETURNS = {
+    "void": None,
+    "GLenum": "u32",
+    "GLuint": "u32",
+    "GLint": "i32",
+    "GLsizei": "i32",
+    "GLboolean": "u8",
+    "GLbitfield": "u32",
+    "GLfloat": "f32",
+    "GLuint64": "u64",
+    "GLint64": "i64",
+}
 
-prototype = re.compile(r"GL_API(?:CALL)?\s+(.+?)\s*GL_APIENTRY\s+(\w+)\s*\((.*?)\);", re.S)
+PROTOTYPE = re.compile(r"GL_API(?:CALL)?\s+(.+?)\s*GL_APIENTRY\s+(\w+)\s*\((.*?)\);", re.S)
+EXTENSION_GUARD = re.compile(r"^#ifndef (GL_[A-Za-z0-9_]+)\s*$", re.M)
 
 
-def parse(path, only=None):
+def parse(path, track_extensions=False):
+    """Yields `(extension_name, result, name, parameters)` for every GL prototype in `path`."""
     text = open(path).read()
-    for match in prototype.finditer(text):
+    guards = [(match.start(), match.group(1)) for match in EXTENSION_GUARD.finditer(text)] if track_extensions else []
+    guard_index = 0
+    current_extension = None
+    for match in PROTOTYPE.finditer(text):
+        while guard_index < len(guards) and guards[guard_index][0] < match.start():
+            current_extension = guards[guard_index][1]
+            guard_index += 1
         result, name, parameters = match.group(1).strip(), match.group(2), match.group(3).strip()
-        if only is not None and name not in only:
-            continue
-        yield result, name, parameters
+        yield current_extension, result, name, parameters
 
 
 def convert(result, name, parameters):
+    """Builds one Rust dispatch match arm for a GL prototype, or None if types need hand-written code."""
     if result not in RETURNS:
         return None
     params = [] if parameters in ("", "void") else [piece.strip() for piece in parameters.split(",")]
     rust_types, reads = [], []
     for param in params:
-        if param.count("*") > 1:
+        has_array = "[" in param
+        if param.count("*") > 1 or (has_array and "*" in param):
             # Arrays of pointers hold 32-bit guest pointers; write these by hand.
             return None
-        if "*" in param:
-            parameter_name = param.replace("*", " ").split()[-1]
-            if parameter_name in BUFFER_POINTERS and name.startswith("glDraw"):
+        if "*" in param or has_array:
+            cleaned = re.sub(r"\[[^\]]*\]", "", param)
+            parameter_name = cleaned.replace("*", " ").split()[-1]
+            is_draw = name.startswith("glDraw") or name.startswith("glMultiDraw")
+            if parameter_name in BUFFER_POINTERS and is_draw and "void" in cleaned:
                 read = BUFFER_POINTERS[parameter_name]
             elif name in PIXEL_UNPACK and parameter_name in ("pixels", "data"):
                 read = "unpack_pointer"
@@ -223,31 +221,42 @@ def convert(result, name, parameters):
     )
     if returned is None:
         body += f"unsafe {{ {call} }}; Ret::Void"
+    elif returned == "f32":
+        body += f"Ret::F32(unsafe {{ {call} }})"
+    elif returned in ("u64", "i64"):
+        body += f"Ret::U64(unsafe {{ {call} }} as u64)"
     else:
         body += f"Ret::U32(unsafe {{ {call} }} as u32)"
     return f'        "{name}" => handler!(|uc, a| {{ {body} }}),'
 
 
 lines = []
-names = []
+seen = set()
+unsupported_extensions = set(STUBBED_EXTENSIONS)
 sources = (
     list(parse(f"{INCLUDE}/GLES2/gl2.h"))
-    + list(parse(f"{INCLUDE}/GLES2/gl2ext.h", EXTENSIONS))
+    + list(parse(f"{INCLUDE}/GLES2/gl2ext.h", track_extensions=True))
     + list(parse(f"{INCLUDE}/GLES3/gl3.h"))
     + list(parse(f"{INCLUDE}/GLES3/gl31.h"))
     + list(parse(f"{INCLUDE}/GLES3/gl32.h"))
     + list(parse(f"{INCLUDE}/GLES/gl.h"))
-    + list(parse(f"{INCLUDE}/GLES/glext.h"))
+    + list(parse(f"{INCLUDE}/GLES/glext.h", track_extensions=True))
 )
-for result, name, parameters in sources:
-    if name in SPECIAL or name in names:
+for extension, result, name, parameters in sources:
+    if name in SKIPPED_PLATFORM:
+        if extension:
+            unsupported_extensions.add(extension)
+        continue
+    if name in SPECIAL or name in seen:
         continue
     arm = convert(result, name, parameters)
     if arm is None:
-        print(f"skipped {name}: unsupported types", file=sys.stderr)
+        print(f"skipped {name} ({extension}): unsupported types", file=sys.stderr)
+        if extension:
+            unsupported_extensions.add(extension)
         continue
     lines.append(arm)
-    names.append(name)
+    seen.add(name)
 
 with open(OUTPUT, "w") as out:
     out.write("// Generated by tools/gen_gles.py from the NDK's GLES1, GLES2 and GLES3.x headers. Do not edit.\n")
@@ -258,7 +267,12 @@ with open(OUTPUT, "w") as out:
         "pack_pointer, sync_host,\n    unpack_pointer,\n};\n"
     )
     out.write("use crate::engine::runtime::{ArgSource, Handler, Ret};\nuse crate::handler;\n\n")
+    out.write("/// GL extensions whose headers contain entry points that are not bridged.\n")
+    out.write("pub const UNSUPPORTED_EXTENSIONS: &[&str] = &[\n")
+    for extension in sorted(unsupported_extensions):
+        out.write(f'    "{extension}",\n')
+    out.write("];\n\n")
     out.write("pub fn handler(name: &str) -> Option<Handler> {\n    match name {\n")
     out.write("\n".join(lines))
     out.write("\n        _ => None,\n    }\n}\n")
-print(f"generated {len(names)} GL handlers", file=sys.stderr)
+print(f"generated {len(seen)} GL handlers; {len(unsupported_extensions)} filtered extensions", file=sys.stderr)

@@ -18,6 +18,9 @@ use crate::engine::runtime;
 
 #[path = "arm.rs"]
 mod arm;
+#[cfg(test)]
+#[path = "arm64_test_runner.rs"]
+mod arm64_test_runner;
 #[path = "arm_memory.rs"]
 mod arm_memory;
 #[path = "neon.rs"]
@@ -27,6 +30,11 @@ mod neon_operations;
 #[cfg(test)]
 #[path = "neon_tests.rs"]
 mod neon_tests;
+#[path = "parallel_math.rs"]
+mod parallel_math;
+#[cfg(test)]
+#[path = "parallel_math_tests.rs"]
+mod parallel_math_tests;
 #[path = "thumb_alu.rs"]
 mod thumb_alu;
 #[path = "thumb_decode_narrow.rs"]

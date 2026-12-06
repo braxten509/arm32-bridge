@@ -25,7 +25,9 @@ use crate::engine::log;
 use crate::engine::memory::{self, Bump, GuestHeap, GuestMem};
 
 pub use call_guest::{call_guest, call_guest_with, lay_out_arguments, start_guest, Arg, ArgSource, Args, VaList};
-pub use engines::{drop_engine, engine, guest_registers, lose_engine_slot, recent_calls, set_thread_pointer};
+pub use engines::{
+    drop_engine, engine, guest_registers, lose_engine_slot, recent_calls, set_thread_pointer, thread_pointer,
+};
 pub use guest_lock::{
     become_helper, gil_held, hold_gil, lock_wait_time, phone_time, preempt_flag_address, preempt_requested,
     resume_point, share_gil, try_hold_gil, wait_on, wait_until, wait_until_bitset, wake_on, wake_on_bitset,
