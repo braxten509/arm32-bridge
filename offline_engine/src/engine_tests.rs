@@ -470,5 +470,50 @@ fn review_hardening_guards_partial_recording_conditionals_and_import_integrity()
     engine.export_vault(&no_index_archive).unwrap();
     assert!(Vault::import_bundle(&no_index_archive, &import_target).is_err());
 
+    // Gzip-compressed Storm8 login must both auto-detect storm8 and enqueue catalog art URLs.
+    let gzip_root = temp_folder("gzip-storm8-crawl");
+    let gzip_engine = OfflineEngine::open(EngineOptions {
+        files_folder: gzip_root.clone(),
+        library_folder: None,
+        apk_path: None,
+        build_id: "1".into(),
+    })
+    .unwrap();
+    gzip_engine.set_mode(OfflineMode::Record).unwrap();
+    let login_json = json!({
+        "callResult": {"success": true},
+        "gameData": {
+            "userInfo": {"cash": 1000, "favor": 10},
+            "appConstants": {
+                "serverImagePathRoot": "https://cdn.bakery.example.com/bs",
+                "itemImagePath": "items/%s"
+            },
+            "items": {
+                "1": {"id": 1, "image": "pie.s8i"}
+            }
+        }
+    })
+    .to_string();
+    let login_gzipped = encode_gzip(login_json.as_bytes()).unwrap();
+    let login_response = Response::from_parts(
+        200,
+        vec![
+            ("Content-Type".into(), "application/json".into()),
+            ("Content-Encoding".into(), "gzip".into()),
+        ],
+        login_gzipped,
+    );
+    gzip_engine
+        .record_exchange(
+            &get_request("bs.teamlava.com", "/api.php?method=login"),
+            &login_response,
+        )
+        .unwrap();
+    let status = gzip_engine.status_json();
+    assert_eq!(status["game_family"], "storm8");
+    assert_eq!(status["crawl"]["total"], 1);
+    assert_eq!(status["crawl"]["pending"], 1);
+
+    let _ = std::fs::remove_dir_all(&gzip_root);
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -317,8 +317,9 @@ internal fun VaultProgressCard(
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Saved data", color = PrimaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            val fileWord = if (status.vaultEntries == 1) "file" else "files"
             Text(
-                "${status.vaultEntries} files · ${formatOfflineBytes(status.vaultBytes)}",
+                "${status.vaultEntries} $fileWord · ${formatOfflineBytes(status.vaultBytes)}",
                 color = Muted,
                 fontSize = 13.sp,
             )

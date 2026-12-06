@@ -17,7 +17,7 @@ use crate::config::{unix_timestamp, HostAction, OfflineMode, VaultConfig};
 use crate::crawler::{parse_catalog_urls, CrawlQueue, CrawlStatus, MAX_SINGLE_CRAWL_BYTES, MAX_TOTAL_VAULT_BYTES};
 use crate::diagnostics::{DiagnosticKind, DiagnosticsStore};
 use crate::families::{find_family, fingerprint_exchange, FamilyServer};
-use crate::http::{apply_conditional_and_range, effective_port, split_url, Request, Response};
+use crate::http::{apply_conditional_and_range, decode_compressed_body, effective_port, split_url, Request, Response};
 use crate::matching::match_vault;
 use crate::pack::{Pack, PACK_FILE};
 use crate::privacy::{is_ad_or_tracker_host, skip_capture_reason};
@@ -194,14 +194,17 @@ impl OfflineEngine {
 
         // Record the exact missing file in diagnostics.json for honest reporting.
         let blocking = !is_optional_art_path(request.path());
+        let display_target = if request.uri.contains("://") {
+            request.uri.clone()
+        } else {
+            format!("{host}{}", request.uri)
+        };
         self.record_diagnostic(
             DiagnosticKind::MissingFile,
             format!("{} {}{}", request.normalized_method(), host, request.normalized_path()),
             format!(
-                "Missing offline response for {} {}{}",
-                request.normalized_method(),
-                host,
-                request.uri
+                "Missing offline response for {} {display_target}",
+                request.normalized_method()
             ),
             blocking,
         );
@@ -258,9 +261,16 @@ impl OfflineEngine {
             }
         }
 
-        // Queue any catalog URLs declared inside this JSON/manifest response.
+        // Queue any catalog URLs declared inside this JSON/manifest response (decompressing gzip/deflate first).
         let full_url = build_full_url(request);
-        let discovered = parse_catalog_urls(&full_url, &body);
+        let encoding = response.header("Content-Encoding").unwrap_or("");
+        let decoded = if encoding.is_empty() {
+            None
+        } else {
+            decode_compressed_body(encoding, &body)
+        };
+        let catalog_bytes = decoded.as_deref().unwrap_or(&body);
+        let discovered = parse_catalog_urls(&full_url, catalog_bytes);
         let mut queue = self.crawl_queue.lock().unwrap_or_else(|poison| poison.into_inner());
         queue.mark_done_if_present(&full_url);
         let added = queue.enqueue(discovered);

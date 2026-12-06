@@ -22,6 +22,7 @@ pub mod native_http;
 pub mod pack;
 pub mod privacy;
 pub mod socket_http;
+pub mod storm8;
 pub mod vault;
 
 use std::path::Path;
@@ -209,6 +210,21 @@ pub fn global_diagnostics_json() -> Value {
         Some(engine) => engine.diagnostics_json(),
         None => json!({ "issues": [] }),
     }
+}
+
+/// Writes an informational offline-engine diagnostic line to Android logcat or stderr.
+pub(crate) fn log_line(text: &str) {
+    #[cfg(target_os = "android")]
+    {
+        #[link(name = "log")]
+        extern "C" {
+            fn __android_log_write(priority: i32, tag: *const libc::c_char, text: *const libc::c_char) -> i32;
+        }
+        let body = std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default();
+        unsafe { __android_log_write(4, c"arm32bridge".as_ptr(), body.as_ptr()) };
+    }
+    #[cfg(not(target_os = "android"))]
+    eprintln!("[gamebridge] {text}");
 }
 
 #[cfg(test)]

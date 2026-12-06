@@ -1,7 +1,7 @@
 //! Saved farm state and game-rule replay for the offline Storm8 server.
 //!
-//! Used by `storm8.rs` to replay change events reported by the game and compute coins, gems,
-//! experience, storage, and mastery. Uses `super::catalog`, `serde_json`, and `crate::engine::log`.
+//! Used by `storm8/mod.rs` to replay change events reported by the game and compute coins, gems,
+//! experience, storage, and mastery. Uses `super::catalog`, `serde_json`, and `crate::log_line`.
 //!
 //! Main parts, in order: board `Cell` parsing/formatting, `Farm` state and JSON serialization,
 //! helper rule checks, and change-event replay (`apply_events`, `apply`).
@@ -363,7 +363,7 @@ impl Farm {
                 fields.first().and_then(|version_text| version_text.parse::<i64>().ok()),
                 fields.get(1).and_then(|time_text| time_text.parse::<i64>().ok()),
             ) else {
-                crate::engine::log::line(&format!("[offline] storm8: unreadable change event {event:?}"));
+                crate::log_line(&format!("[offline] storm8: unreadable change event {event:?}"));
                 continue;
             };
             if version <= self.version || fields.len() < 3 {
@@ -626,7 +626,7 @@ impl Farm {
             }
             _ if QUIET_EVENT_CODES.contains(&code) => {}
             other => {
-                crate::engine::log::line(&format!("[offline] storm8: unknown change event {other}"));
+                crate::log_line(&format!("[offline] storm8: unknown change event {other}"));
                 if !self.unknown_events.iter().any(|seen| seen == other) {
                     self.unknown_events.push(other.to_string());
                 }
@@ -646,13 +646,13 @@ impl Farm {
     }
 
     fn missing(&self, code: &str, args: &[&str]) {
-        crate::engine::log::line(&format!(
+        crate::log_line(&format!(
             "[offline] storm8: {code} {} has no cell on the saved farm",
             args.join(",")
         ));
     }
 
     fn unknown_item(&self, code: &str, id: i64) {
-        crate::engine::log::line(&format!("[offline] storm8: {code} names unknown item {id}"));
+        crate::log_line(&format!("[offline] storm8: {code} names unknown item {id}"));
     }
 }

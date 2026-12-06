@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::offline_servers::tests::pack_of;
-use crate::offline_servers::Pack;
+use crate::offline_servers::{Pack, Request, Response};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};

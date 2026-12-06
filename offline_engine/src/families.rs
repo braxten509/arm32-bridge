@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Once, RwLock};
 
 use crate::config::HostAction;
 use crate::diagnostics::DiagnosticKind;
@@ -73,8 +73,17 @@ pub fn register_family(factory: Arc<dyn FamilyFactory>) {
     list.push(factory);
 }
 
+/// Registers built-in game-family stand-ins once so 32-bit, 64-bit, and iPhone share them.
+fn ensure_builtin_families() {
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| {
+        register_family(Arc::new(crate::storm8::Storm8Factory));
+    });
+}
+
 /// Looks up a registered game-family factory by `family_id`.
 pub fn find_family(family_id: &str) -> Option<Arc<dyn FamilyFactory>> {
+    ensure_builtin_families();
     let list = FACTORIES.read().unwrap_or_else(|poison| poison.into_inner());
     list.iter()
         .find(|factory| factory.family_id().eq_ignore_ascii_case(family_id))
@@ -83,6 +92,7 @@ pub fn find_family(family_id: &str) -> Option<Arc<dyn FamilyFactory>> {
 
 /// Runs all registered family fingerprinters against a recorded `(request, response)` exchange.
 pub fn fingerprint_exchange(request: &Request, response: &Response) -> Option<DetectedFamily> {
+    ensure_builtin_families();
     let list = FACTORIES.read().unwrap_or_else(|poison| poison.into_inner());
     list.iter().find_map(|factory| factory.fingerprint(request, response))
 }
