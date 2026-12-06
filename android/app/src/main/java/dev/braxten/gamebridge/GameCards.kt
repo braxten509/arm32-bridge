@@ -235,24 +235,26 @@ internal fun MainActivity.GameCard(
                         installIphoneApp(game)
                     }
                 }
-            } else if (game.file != null && !busy) {
+            } else if (!busy && (game.file != null || (state == CardState.Done && game.action == Action.Convert))) {
                 when (state) {
                     CardState.Ready -> {
-                        MenuItem(
-                            when (game.action) {
-                                Action.UnpackIphone -> "Unpack"
-                                Action.Install -> "Install"
-                                else -> "Convert"
-                            },
-                        ) {
-                            close()
-                            onConvert()
+                        if (game.file != null) {
+                            MenuItem(
+                                when (game.action) {
+                                    Action.UnpackIphone -> "Unpack"
+                                    Action.Install -> "Install"
+                                    else -> "Convert"
+                                },
+                            ) {
+                                close()
+                                onConvert()
+                            }
                         }
                     }
 
                     CardState.Done -> {
-                        if (game.action ==
-                            Action.Convert
+                        if (game.action == Action.Convert &&
+                            (game.file != null || Games.isConverted(this@GameCard, game.packageName))
                         ) {
                             MenuItem("Convert again") {
                                 close()
@@ -262,16 +264,20 @@ internal fun MainActivity.GameCard(
                     }
 
                     is CardState.Failed -> {
-                        MenuItem("Try again") {
-                            close()
-                            onConvert()
+                        if (game.file != null || Games.isConverted(this@GameCard, game.packageName)) {
+                            MenuItem("Try again") {
+                                close()
+                                onConvert()
+                            }
                         }
                     }
 
                     CardState.OtherCopy -> {
-                        MenuItem("Replace") {
-                            close()
-                            onReplace()
+                        if (game.file != null) {
+                            MenuItem("Replace") {
+                                close()
+                                onReplace()
+                            }
                         }
                     }
 

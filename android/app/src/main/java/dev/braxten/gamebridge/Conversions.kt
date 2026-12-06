@@ -62,7 +62,7 @@ object Conversions {
         game: Game,
         replace: Boolean = false,
     ) {
-        if (busy || Backups.restoring || game.file == null) return
+        if (busy || Backups.restoring || (game.file == null && !Games.isConverted(context, game.packageName))) return
         busy = true
         val appContext = context.applicationContext
         val key = game.stateKey

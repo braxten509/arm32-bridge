@@ -60,8 +60,8 @@ use crate::dex_phone_ids::apply_restricted_phone_ids;
 pub use crate::dex_phone_ids::patch_restricted_phone_ids;
 use crate::dex_queries::download_screens;
 pub use crate::dex_queries::{
-    defines_compat_class, defines_offline_class, fetches_own_data, is_compat_dex, is_offline_dex,
-    starts_expansion_download, uses_apache_http, uses_expansion_prefs,
+    defines_compat_class, defines_offline_class, defines_pacer_class, fetches_own_data, is_compat_dex, is_offline_dex,
+    is_pacer_dex, starts_expansion_download, uses_apache_http, uses_expansion_prefs,
 };
 use crate::dex_reader::{instruction_length, instructions, methods, Dex};
 pub use crate::dex_runtime_shims::{

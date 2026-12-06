@@ -54,11 +54,12 @@ pub struct BundleContext {
     pub allow_split_offline_shims: bool,
 }
 
-/// The bridge library, and the settings file text to put next to it (empty for none).
+/// The bridge library, settings file text, and any preserved legacy offline pack.
 #[derive(Clone, Copy)]
 pub struct Bridge<'a> {
     pub library: &'a [u8],
     pub settings: &'a str,
+    pub preserved_pack: Option<&'a [u8]>,
 }
 
 /// What happens to a piece's native libraries.
@@ -108,18 +109,25 @@ pub fn rewrite<R: Read + Seek>(
 ) -> Result<(), Failure> {
     let paced = matches!(native, Native::Paced { .. });
     let adds_loader = matches!(native, Native::Paced { loader: true, .. });
+    let replaces_pacer_library = matches!(native, Native::Paced { helper: Some(_), .. });
     let has_code = archive.file_names().any(|name| name == "classes.dex");
     let dex_contiguous = dex_numbering_contiguous(archive.file_names());
     let carries_native_engine = matches!(
         native,
         Native::Bridged { bridge: Some(_), .. } | Native::Paced { helper: Some(_), .. }
     );
+    let preserved_pack = match &native {
+        Native::Bridged {
+            bridge: Some(bridge), ..
+        } => bridge.preserved_pack.map(|bytes| bytes.to_vec()),
+        _ => None,
+    };
     let offline_pack = match &options.offline_pack {
         Some(folder) if carries_native_engine => Some(
             offline::pack_folder(folder)
                 .map_err(|problem| Failure::Other(format!("offline pack {}: {problem}", folder.display())))?,
         ),
-        _ => None,
+        _ => preserved_pack,
     };
     let read = |archive: &mut ZipArchive<R>, name: &str| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -146,6 +154,10 @@ pub fn rewrite<R: Read + Seek>(
         .iter()
         .any(|bytes| dex::defines_compat_class(bytes) && !dex::is_compat_dex(bytes));
     let compat_dex_count = dex_preview.iter().filter(|bytes| dex::is_compat_dex(bytes)).count();
+    let has_merged_pacer = dex_preview
+        .iter()
+        .any(|bytes| dex::defines_pacer_class(bytes) && !dex::is_pacer_dex(bytes));
+    let pacer_dex_count = dex_preview.iter().filter(|bytes| dex::is_pacer_dex(bytes)).count();
     let has_merged_offline = dex_preview
         .iter()
         .any(|bytes| dex::defines_offline_class(bytes) && !dex::is_offline_dex(bytes));
@@ -177,6 +189,7 @@ pub fn rewrite<R: Read + Seek>(
     drop(dex_preview);
     let mut adds_compat = false;
     let mut replaced_compat_dex = false;
+    let mut replaced_pacer_dex = false;
     let mut replaced_offline_dex = false;
     let mut applied_shims = false;
     let mut skipped_offline_dexes: Vec<String> = Vec::new();
@@ -205,6 +218,11 @@ pub fn rewrite<R: Read + Seek>(
             continue;
         }
         if name.starts_with("lib/") {
+            if (replaces_pacer_library && name == format!("lib/arm64-v8a/{PACER_FILE}"))
+                || (offline_pack.is_some() && name == format!("lib/arm64-v8a/{}", offline::PACK_FILE))
+            {
+                continue;
+            }
             // A 64-bit game keeps its libraries; stored ones stay page-aligned (Android maps them straight from the APK).
             if entry.compression() == CompressionMethod::Stored {
                 drop(entry);
@@ -241,6 +259,12 @@ pub fn rewrite<R: Read + Seek>(
                         bytes = COMPAT_DEX.to_vec();
                         replaced_compat_dex = true;
                         println!("fix {name}: legacy compatibility helper updated");
+                    }
+                } else if dex::is_pacer_dex(&bytes) {
+                    if adds_loader && !replaced_pacer_dex && !has_merged_pacer && pacer_dex_count == 1 {
+                        bytes = PACER_DEX.to_vec();
+                        replaced_pacer_dex = true;
+                        println!("fix {name}: frame helper loader updated");
                     }
                 } else if dex::is_offline_dex(&bytes) {
                     if !replaced_offline_dex && !has_merged_offline && offline_dex_count == 1 {
@@ -367,7 +391,7 @@ pub fn rewrite<R: Read + Seek>(
                     writer.start_file(format!("lib/arm64-v8a/{PACER_FILE}"), stored(LIBRARY_ALIGNMENT_64))?;
                     writer.write_all(helper)?;
                 }
-                if loader {
+                if loader && !replaced_pacer_dex && !has_merged_pacer && pacer_dex_count == 0 {
                     let file = dex_name(next_dex);
                     next_dex += 1;
                     writer.start_file(file.as_str(), deflated)?;
@@ -616,38 +640,5 @@ pub fn dex_name(number: u32) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn next_dex_names() {
-        assert_eq!(
-            dex_name(next_dex_number(["classes.dex", "res/a.xml"].into_iter())),
-            "classes2.dex"
-        );
-        assert_eq!(
-            dex_name(next_dex_number(
-                ["classes.dex", "classes2.dex", "classes10.dex"].into_iter()
-            )),
-            "classes11.dex"
-        );
-        assert_eq!(
-            dex_name(next_dex_number(["AndroidManifest.xml"].into_iter())),
-            "classes.dex"
-        );
-    }
-
-    #[test]
-    fn manifest_compat_adds_legacy_external_storage_on_target_29() {
-        let mut target_29 = include_bytes!("testdata/target23.axml").to_vec();
-        assert_eq!(manifest::raise_target_sdk(&mut target_29, 29), Ok(Some((23, 29))));
-        assert!(apply_manifest_compat(&mut target_29, None, false));
-        // Second pass must be a no-op once the attribute is present.
-        assert!(!apply_manifest_compat(&mut target_29, None, false));
-
-        // Target 30+ without raising targetSdk must not inject the Android 10 flag.
-        let mut target_30 = include_bytes!("testdata/target23.axml").to_vec();
-        assert_eq!(manifest::raise_target_sdk(&mut target_30, 30), Ok(Some((23, 30))));
-        assert!(!apply_manifest_compat(&mut target_30, None, false));
-    }
-}
+#[path = "rewrite_tests.rs"]
+mod tests;

@@ -24,10 +24,12 @@ const ARM32_ABIS: [&str; 2] = ["armeabi-v7a", "armeabi"];
 /// Four-byte magic prefix of every ELF binary (`\x7fELF`).
 const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
 
-/// Files read from one 32-bit ABI folder: ELF libraries vs non-ELF `.so` data blobs.
+/// Files read from one 32-bit ABI folder (or recovered from an already-converted APK).
 struct AbiFiles {
     libraries: Vec<(String, Vec<u8>)>,
     data_files: Vec<(String, Vec<u8>)>,
+    existing_settings: String,
+    existing_offline_pack: Option<Vec<u8>>,
 }
 
 /// The library file name if `name` is a library directly in lib/<abi>/.
@@ -67,6 +69,73 @@ fn has_elf_magic(bytes: &[u8]) -> bool {
     bytes.starts_with(ELF_MAGIC)
 }
 
+/// True when an APK or bundle already holds Game Bridge's 32-bit bridge library under `abi`.
+fn is_bridged_converted<'a>(abi: &str, names: impl Iterator<Item = &'a String> + Clone) -> bool {
+    names
+        .clone()
+        .any(|name| library_in(abi, name).as_deref() == Some(BRIDGE_FILE))
+}
+
+/// Reads an already-converted 32-bit APK's original `*-arm32.so` libraries, non-ELF data files,
+/// settings file, and legacy offline pack while skipping old bridge and stand-in copies.
+fn read_bridged_libraries<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    abi: &str,
+    standin_names: &std::collections::HashSet<String>,
+) -> Result<AbiFiles, Failure> {
+    let names: Vec<String> = archive.file_names().map(String::from).collect();
+    let mut libraries = Vec::new();
+    let mut data_files = Vec::new();
+    let mut existing_settings = String::new();
+    let mut existing_offline_pack = None;
+    for name in &names {
+        let Some(file) = library_in(abi, name) else {
+            continue;
+        };
+        if file == BRIDGE_FILE || standin_names.contains(&file) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        archive.by_name(name)?.read_to_end(&mut bytes)?;
+        if file == fixes::SETTINGS_FILE {
+            existing_settings = String::from_utf8_lossy(&bytes).into_owned();
+        } else if file == offline::PACK_FILE {
+            existing_offline_pack = Some(bytes);
+        } else if let Some(stem) = file.strip_suffix("-arm32.so") {
+            libraries.push((format!("{stem}.so"), bytes));
+        } else {
+            data_files.push((file, bytes));
+        }
+    }
+    Ok(AbiFiles {
+        libraries,
+        data_files,
+        existing_settings,
+        existing_offline_pack,
+    })
+}
+
+fn collect_standin_names<'a>(abi: &str, names: impl Iterator<Item = &'a String>) -> std::collections::HashSet<String> {
+    names
+        .filter_map(|name| library_in(abi, name))
+        .filter_map(|file| file.strip_suffix("-arm32.so").map(|stem| format!("{stem}.so")))
+        .collect()
+}
+
+fn merge_settings(existing: &str, generated: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in existing.lines().chain(generated.lines()) {
+        if !line.trim().is_empty() && !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    }
+}
+
 fn read_libraries<R: Read + Seek>(archive: &mut ZipArchive<R>, abi: &str) -> Result<AbiFiles, Failure> {
     let names: Vec<String> = archive.file_names().map(String::from).collect();
     let mut libraries = Vec::new();
@@ -82,7 +151,12 @@ fn read_libraries<R: Read + Seek>(archive: &mut ZipArchive<R>, abi: &str) -> Res
             }
         }
     }
-    Ok(AbiFiles { libraries, data_files })
+    Ok(AbiFiles {
+        libraries,
+        data_files,
+        existing_settings: String::new(),
+        existing_offline_pack: None,
+    })
 }
 
 /// Ensures native library and non-ELF `.so` file names never collide with each other or with Game Bridge files.
@@ -140,29 +214,37 @@ pub fn convert(options: &Options) -> Result<(), Failure> {
     let mut archive = ZipArchive::new(File::open(&options.input)?)?;
     let carries_game_data = std::fs::metadata(&options.input)?.len() > dex::PLAY_EXPANSION_APK_LIMIT;
     let names: Vec<String> = archive.file_names().map(String::from).collect();
-    let abi = match bits(names.iter()) {
-        Bits::SixtyFour => {
-            let helper = read_pacer(options)?;
-            println!("abi arm64-v8a");
-            println!("step Adding the frame helper");
-            let native = Native::Paced {
-                helper: Some(&helper),
-                loader: true,
-            };
-            return rewrite(
-                &mut archive,
-                &options.output,
-                options,
-                carries_game_data,
-                native,
-                &[],
-                &BundleContext::default(),
-            );
-        }
-        Bits::None => return Err(Failure::No32),
-        Bits::ThirtyTwo(abi) => abi,
+    let already_bridged = is_bridged_converted(&options.abi, names.iter());
+    let mut abi_files = if already_bridged {
+        let standins = collect_standin_names(&options.abi, names.iter());
+        println!("abi {}", options.abi);
+        read_bridged_libraries(&mut archive, &options.abi, &standins)?
+    } else {
+        let abi = match bits(names.iter()) {
+            Bits::SixtyFour => {
+                let helper = read_pacer(options)?;
+                println!("abi arm64-v8a");
+                println!("step Adding the frame helper");
+                let native = Native::Paced {
+                    helper: Some(&helper),
+                    loader: true,
+                };
+                return rewrite(
+                    &mut archive,
+                    &options.output,
+                    options,
+                    carries_game_data,
+                    native,
+                    &[],
+                    &BundleContext::default(),
+                );
+            }
+            Bits::None => return Err(Failure::No32),
+            Bits::ThirtyTwo(abi) => abi,
+        };
+        println!("abi {abi}");
+        read_libraries(&mut archive, abi)?
     };
-    let mut abi_files = read_libraries(&mut archive, abi)?;
     if abi_files.libraries.is_empty() {
         return Err(Failure::No32);
     }
@@ -170,17 +252,18 @@ pub fn convert(options: &Options) -> Result<(), Failure> {
         abi_files.libraries.iter().map(|(file, _)| file.as_str()),
         abi_files.data_files.iter().map(|(file, _)| file.as_str()),
     )?;
-    println!("abi {abi}");
 
     println!("step Checking which phone functions the game needs");
     report_missing(&options.work, &abi_files.libraries)?;
 
     let applied = known_fixes(&mut abi_files.libraries);
+    let combined_settings = merge_settings(&abi_files.existing_settings, &applied.settings);
     println!("step Swapping in the bridge");
     let parts = Parts::read(options)?;
     let bridge = Bridge {
         library: &parts.bridge,
-        settings: &applied.settings,
+        settings: &combined_settings,
+        preserved_pack: abi_files.existing_offline_pack.as_deref(),
     };
     let native = Native::Bridged {
         bridge: Some(bridge),
@@ -209,10 +292,15 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
     println!("step Reading the game");
     let carries_game_data = std::fs::metadata(&options.input)?.len() > dex::PLAY_EXPANSION_APK_LIMIT;
     let every_name: Vec<String> = bundle.pieces.iter().flat_map(|piece| piece.names()).collect();
-    let (abi, helper) = match bits(every_name.iter()) {
-        Bits::SixtyFour => ("arm64-v8a", Some(read_pacer(options)?)),
-        Bits::None => return Err(Failure::No32),
-        Bits::ThirtyTwo(abi) => (abi, None),
+    let already_bridged = is_bridged_converted(&options.abi, every_name.iter());
+    let (abi, helper) = if already_bridged {
+        (options.abi.as_str(), None)
+    } else {
+        match bits(every_name.iter()) {
+            Bits::SixtyFour => ("arm64-v8a", Some(read_pacer(options)?)),
+            Bits::None => return Err(Failure::No32),
+            Bits::ThirtyTwo(abi) => (abi, None),
+        }
     };
     println!("abi {abi}");
     // A piece of only libraries for other phones (config.x86.apk, or the old
@@ -255,9 +343,14 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
         }
         return copy_game_data(options, &bundle);
     }
+    let standin_names = already_bridged.then(|| collect_standin_names(abi, every_name.iter()));
     let mut piece_files = Vec::new();
     for piece in &mut bundle.pieces {
-        piece_files.push(read_libraries(&mut piece.archive, abi)?);
+        if let Some(standins) = &standin_names {
+            piece_files.push(read_bridged_libraries(&mut piece.archive, abi, standins)?);
+        } else {
+            piece_files.push(read_libraries(&mut piece.archive, abi)?);
+        }
     }
 
     let all_libraries: Vec<(String, Vec<u8>)> = piece_files
@@ -279,8 +372,13 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
     report_missing(&options.work, &all_libraries)?;
 
     let mut settings = String::new();
+    let mut preserved_pack: Option<Vec<u8>> = None;
     for files in &mut piece_files {
-        settings.push_str(&known_fixes(&mut files.libraries).settings);
+        settings = merge_settings(&settings, &files.existing_settings);
+        settings = merge_settings(&settings, &known_fixes(&mut files.libraries).settings);
+        if preserved_pack.is_none() {
+            preserved_pack = files.existing_offline_pack.clone();
+        }
     }
     println!("step Swapping in the bridge");
     let parts = Parts::read(options)?;
@@ -293,6 +391,7 @@ pub fn convert_bundle(options: &Options, mut bundle: bundle::Bundle) -> Result<(
         let bridge = (!bridge_added && !files.libraries.is_empty()).then_some(Bridge {
             library: &parts.bridge,
             settings: &settings,
+            preserved_pack: preserved_pack.as_deref(),
         });
         bridge_added |= bridge.is_some();
         let native = Native::Bridged {
@@ -458,5 +557,56 @@ mod tests {
         assert!(check_native_name_collisions(["libUE4.so"], [BRIDGE_FILE]).is_err());
         assert!(check_native_name_collisions(["libUE4.so"], ["libUE4.so"]).is_err());
         assert!(check_native_name_collisions(["libUE4.so", "libUE4.so"], []).is_err());
+    }
+
+    #[test]
+    fn reads_already_bridged_apk_libraries_and_preserves_embedded_files() {
+        let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer
+            .start_file(format!("lib/arm64-v8a/{BRIDGE_FILE}"), options)
+            .unwrap();
+        writer.write_all(&minimal_elf_bytes()).unwrap();
+        writer.start_file("lib/arm64-v8a/libUE4.so", options).unwrap();
+        writer.write_all(&minimal_elf_bytes()).unwrap();
+        writer.start_file("lib/arm64-v8a/libUE4-arm32.so", options).unwrap();
+        writer.write_all(&minimal_elf_bytes()).unwrap();
+        writer.start_file("lib/arm64-v8a/libgabriel.so", options).unwrap();
+        writer.write_all(b"non-elf-xigncode-blob").unwrap();
+        writer
+            .start_file(format!("lib/arm64-v8a/{}", fixes::SETTINGS_FILE), options)
+            .unwrap();
+        writer.write_all(b"key_one=1\n").unwrap();
+        writer
+            .start_file(format!("lib/arm64-v8a/{}", offline::PACK_FILE), options)
+            .unwrap();
+        writer.write_all(b"old-offline-pack").unwrap();
+        let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+        let names: Vec<String> = archive.file_names().map(String::from).collect();
+
+        assert!(is_bridged_converted("arm64-v8a", names.iter()));
+        let standin_names = collect_standin_names("arm64-v8a", names.iter());
+        assert!(standin_names.contains("libUE4.so"));
+        assert!(!standin_names.contains("libgabriel.so"));
+
+        let Ok(extracted) = read_bridged_libraries(&mut archive, "arm64-v8a", &standin_names) else {
+            panic!("reading bridged test archive failed");
+        };
+        assert_eq!(extracted.libraries.len(), 1);
+        assert_eq!(extracted.libraries[0].0, "libUE4.so");
+        assert_eq!(extracted.data_files.len(), 1);
+        assert_eq!(extracted.data_files[0].0, "libgabriel.so");
+        assert_eq!(extracted.data_files[0].1, b"non-elf-xigncode-blob");
+        assert_eq!(extracted.existing_settings, "key_one=1\n");
+        assert_eq!(
+            extracted.existing_offline_pack.as_deref(),
+            Some(b"old-offline-pack".as_slice())
+        );
+
+        assert_eq!(merge_settings("key_one=1\n", ""), "key_one=1\n");
+        assert_eq!(
+            merge_settings("key_one=1\n", "key_one=1\nkey_two=2\n"),
+            "key_one=1\nkey_two=2\n"
+        );
     }
 }

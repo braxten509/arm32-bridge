@@ -7,7 +7,10 @@ package dev.braxten.gamebridge
 import android.content.Context
 import android.content.pm.PackageManager
 import java.io.File
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 /** Progress of one conversion: 0-100 and what is happening. */
 class Progress(
@@ -222,8 +225,11 @@ class Converter(
         report: (Progress) -> Unit,
         minimumTarget: Int?,
     ): Attempt {
+        val (inputFile, isBundle) =
+            resolveInput(game, work)
+                ?: return Attempt.Ended(Outcome.Failed("Could not read the installed game's APK."))
         // A bundle converts into a folder of pieces (plus obb/ with its game data).
-        val unsigned = File(work, if (game.isBundle) "unsigned" else "unsigned.apk")
+        val unsigned = File(work, if (isBundle) "unsigned" else "unsigned.apk")
         val missing = mutableListOf<String>()
         var error: String? = null
         report(Progress(0, "Starting"))
@@ -231,7 +237,7 @@ class Converter(
         val process =
             ProcessBuilder(
                 File(libraries, "libapkconvert.so").path,
-                game.file!!.path,
+                inputFile.path,
                 unsigned.path,
                 "--bridge",
                 File(libraries, "libarm32_bridge.so").path,
@@ -257,7 +263,7 @@ class Converter(
 
         report(Progress(75, "Signing"))
         val pieces =
-            if (game.isBundle) {
+            if (isBundle) {
                 unsigned
                     .listFiles { file ->
                         file.name.endsWith(".apk")
@@ -308,6 +314,54 @@ class Converter(
         }
         report(Progress(100, "Installed"))
         return Attempt.Ended(Outcome.Installed(missing))
+    }
+
+    /** Resolves `game`'s APK or bundle input, falling back to Android's installed APKs when no file is on storage. */
+    private fun resolveInput(
+        game: Game,
+        work: File,
+    ): Pair<File, Boolean>? {
+        game.file?.let { return it to game.isBundle }
+        val info =
+            runCatching { context.packageManager.getApplicationInfo(game.packageName, 0) }.getOrNull()
+                ?: return null
+        val baseApk = File(info.sourceDir).takeIf { it.isFile } ?: return null
+        val splits =
+            info.splitSourceDirs
+                .orEmpty()
+                .map(::File)
+                .filter { it.isFile }
+        if (splits.isEmpty()) return baseApk to false
+        val bundleFile = File(work, "installed.apks")
+        val allPieces = listOf(baseApk) + splits
+        ZipOutputStream(bundleFile.outputStream().buffered()).use { zip ->
+            for (piece in allPieces) {
+                val entry =
+                    ZipEntry(piece.name).apply {
+                        method = ZipEntry.STORED
+                        size = piece.length()
+                        compressedSize = piece.length()
+                        crc = crc32Of(piece)
+                    }
+                zip.putNextEntry(entry)
+                piece.inputStream().use { input -> input.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+        return bundleFile to true
+    }
+
+    private fun crc32Of(file: File): Long {
+        val checksum = CRC32()
+        val buffer = ByteArray(64 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                checksum.update(buffer, 0, count)
+            }
+        }
+        return checksum.value
     }
 
     /**
