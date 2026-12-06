@@ -532,6 +532,35 @@ impl GuestMem {
     pub fn null_terminated(&self, guest: u32) -> &CStr {
         unsafe { CStr::from_ptr(self.host(guest) as *const libc::c_char) }
     }
+
+    /// Reads a NUL-terminated guest byte string without touching unmapped or unreadable pages.
+    pub fn try_null_terminated_bytes(&self, guest: u32, max_length: usize) -> Option<Vec<u8>> {
+        if guest == 0 {
+            return None;
+        }
+        let mut cursor = guest;
+        let mut collected = Vec::new();
+        while collected.len() < max_length {
+            let end = readable_region_end(cursor)?;
+            if end <= cursor {
+                return None;
+            }
+            let remaining = max_length - collected.len();
+            let chunk_length = ((end - cursor) as usize).min(remaining);
+            let slice = self.bytes(cursor, chunk_length);
+            if let Some(zero_position) = slice.iter().position(|&byte| byte == 0) {
+                collected.extend_from_slice(&slice[..zero_position]);
+                return Some(collected);
+            }
+            collected.extend_from_slice(slice);
+            if end == u32::MAX || collected.len() >= max_length {
+                return None;
+            }
+            cursor = end;
+        }
+        None
+    }
+
     pub fn string(&self, guest: u32) -> String {
         if guest == 0 {
             return "(null)".to_string();

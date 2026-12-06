@@ -21,13 +21,13 @@ use crate::handler;
 pub(super) const DIRENT_SIZE: u32 = 280;
 pub(super) const DIRENT_NAME: u32 = 19;
 
+const MAX_SPECIAL_PATH_BYTES: usize = 64;
+
 pub(super) fn emulated_cpu_file(path: u32) -> Option<i32> {
-    if path == 0 {
-        return None;
-    }
-    let contents = match mem().string(path).as_str() {
-        "/proc/cpuinfo" => cpuinfo_text().into_bytes(),
-        "/proc/self/auxv" => vec![0; 8],
+    let raw = mem().try_null_terminated_bytes(path, MAX_SPECIAL_PATH_BYTES)?;
+    let contents = match raw.as_slice() {
+        b"/proc/cpuinfo" => cpuinfo_text().into_bytes(),
+        b"/proc/self/auxv" => vec![0; 8],
         _ => return None,
     };
     let fd = unsafe { libc::memfd_create(c"cpu".as_ptr(), libc::MFD_CLOEXEC) };
@@ -505,7 +505,7 @@ pub(super) fn open_guest_path(uc: &mut Uc, directory: i32, path: u32, flags: u32
 }
 
 fn stat_guest_path(uc: &Uc, path: u32, out: u32, no_follow: bool) -> Ret {
-    if out == 0 {
+    if out == 0 || crate::engine::memory::readable_region_end(out).is_none() {
         return failed(uc, libc::EFAULT);
     }
     let mut info: libc::stat = unsafe { std::mem::zeroed() };

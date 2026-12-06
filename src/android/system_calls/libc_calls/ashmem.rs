@@ -92,7 +92,7 @@ pub(super) fn open_ashmem_descriptor(flags: i32) -> Result<i32, i32> {
 
 /// Intercepts guest `open("/dev/ashmem")` calls before hitting host SELinux restrictions.
 pub(super) fn open_ashmem(path: u32, flags: i32) -> Option<Result<i32, i32>> {
-    if path == 0 || mem().string(path) != "/dev/ashmem" {
+    if mem().try_null_terminated_bytes(path, ASHMEM_NAME_LENGTH).as_deref() != Some(b"/dev/ashmem") {
         return None;
     }
     Some(open_ashmem_descriptor(flags))

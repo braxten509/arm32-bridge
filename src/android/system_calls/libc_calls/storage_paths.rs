@@ -18,6 +18,9 @@ use std::sync::Mutex;
 
 use crate::engine::runtime::mem;
 
+const MAX_INSPECT_PATH_BYTES: usize = 65_536;
+const MAX_INSPECT_MODE_BYTES: usize = 64;
+
 const LEGACY_PREFIXES: &[&[u8]] = &[
     b"/sdcard",
     b"/storage/emulated/0",
@@ -86,11 +89,9 @@ pub(super) fn choose_error(first_errno: i32, retry_errno: i32) -> i32 {
 }
 
 pub(super) fn mode_flags(guest_mode: u32) -> (bool, bool) {
-    if guest_mode == 0 {
+    let Some(bytes) = mem().try_null_terminated_bytes(guest_mode, MAX_INSPECT_MODE_BYTES) else {
         return (false, false);
-    }
-    let memory = mem();
-    let bytes = memory.null_terminated(guest_mode).to_bytes();
+    };
     let creates = bytes.iter().any(|&byte| matches!(byte, b'w' | b'a'));
     let writes = creates || bytes.contains(&b'+');
     (creates, writes)
@@ -170,10 +171,7 @@ pub(super) fn prepare_create_parent(target: &FallbackTarget, first_errno: i32) -
 }
 
 pub(super) fn resolve_for_at(directory_fd: i32, guest_path: u32) -> Option<FallbackTarget> {
-    if guest_path == 0 {
-        return None;
-    }
-    let raw = mem().null_terminated(guest_path).to_bytes().to_vec();
+    let raw = mem().try_null_terminated_bytes(guest_path, MAX_INSPECT_PATH_BYTES)?;
     if directory_fd != libc::AT_FDCWD && !raw.starts_with(b"/") {
         return None;
     }
@@ -181,10 +179,7 @@ pub(super) fn resolve_for_at(directory_fd: i32, guest_path: u32) -> Option<Fallb
 }
 
 pub(super) fn resolve_guest_path(guest_path: u32) -> Option<FallbackTarget> {
-    if guest_path == 0 {
-        return None;
-    }
-    let raw = mem().null_terminated(guest_path).to_bytes().to_vec();
+    let raw = mem().try_null_terminated_bytes(guest_path, MAX_INSPECT_PATH_BYTES)?;
     resolve_path_bytes(&raw)
 }
 

@@ -18,7 +18,10 @@ use super::storage_paths::{
     mark_overlay_active, mode_flags, overlay_shadows, prepare_create_parent, resolve_for_at, resolve_guest_path,
 };
 use super::{host_text, last_errno, set_errno};
+use crate::engine::memory::readable_region_end;
 use crate::engine::runtime::{mem, without_gil, Ret, Uc};
+
+const MAX_TEMPLATE_BYTES: usize = 65_536;
 
 /// Runs a non-creating path syscall (`stat`, `access`, `unlink`, `chmod`, etc.) with `/sdcard` fallback.
 pub(super) fn run_path_read(
@@ -177,6 +180,10 @@ pub(super) fn run_creat(uc: &Uc, guest_path: u32, mode: libc::mode_t) -> Ret {
 
 /// Runs blocking `fopen` with `/sdcard` fallback and returns the host `FILE*` (or null with errno synced).
 pub(super) fn run_fopen(uc: &Uc, guest_path: u32, guest_mode: u32) -> *mut libc::FILE {
+    if readable_region_end(guest_path).is_none() || readable_region_end(guest_mode).is_none() {
+        set_errno(uc, libc::EFAULT);
+        return std::ptr::null_mut();
+    }
     let real_path = host_text(guest_path) as usize;
     let mode_pointer = host_text(guest_mode) as usize;
     let fallback = resolve_guest_path(guest_path);
@@ -228,6 +235,10 @@ pub(super) fn run_fopen(uc: &Uc, guest_path: u32, guest_mode: u32) -> *mut libc:
 
 /// Runs blocking `freopen` with `/sdcard` fallback; falls back via `fopen` because failed `freopen` closes `stream`.
 pub(super) fn run_freopen(uc: &Uc, guest_path: u32, guest_mode: u32, stream: *mut libc::FILE) -> *mut libc::FILE {
+    if readable_region_end(guest_path).is_none() || readable_region_end(guest_mode).is_none() {
+        set_errno(uc, libc::EFAULT);
+        return std::ptr::null_mut();
+    }
     let real_path = host_text(guest_path) as usize;
     let mode_pointer = host_text(guest_mode) as usize;
     let stream_address = stream as usize;
@@ -292,6 +303,10 @@ pub(super) fn run_freopen(uc: &Uc, guest_path: u32, guest_mode: u32, stream: *mu
 
 /// Runs `opendir` with `/sdcard` fallback and returns the host `DIR*` (or null with errno synced).
 pub(super) fn run_opendir(uc: &Uc, guest_path: u32) -> *mut libc::DIR {
+    if readable_region_end(guest_path).is_none() {
+        set_errno(uc, libc::EFAULT);
+        return std::ptr::null_mut();
+    }
     let real_path = host_text(guest_path);
     let first = unsafe { libc::opendir(real_path) };
     if !first.is_null() {
@@ -317,6 +332,10 @@ pub(super) fn run_opendir(uc: &Uc, guest_path: u32) -> *mut libc::DIR {
 
 /// Runs `realpath` with `/sdcard` fallback into `host_buffer`.
 pub(super) fn run_realpath(uc: &Uc, guest_path: u32, host_buffer: *mut c_char) -> *mut c_char {
+    if readable_region_end(guest_path).is_none() {
+        set_errno(uc, libc::EFAULT);
+        return std::ptr::null_mut();
+    }
     let real_path = host_text(guest_path);
     let fallback = resolve_guest_path(guest_path);
     if let Some(target) = fallback.as_ref().filter(|item| overlay_shadows(item)) {
@@ -567,8 +586,12 @@ pub(super) fn run_temp_template(
         set_errno(uc, libc::EINVAL);
         return None;
     }
-    // Use raw C-string byte length (not lossy UTF-8) so non-UTF-8 paths copy back at the exact offset.
-    let guest_length = unsafe { libc::strlen(real_pointer) };
+    // Use bounded safe C-string read so unmapped pointers fail with EFAULT instead of SIGSEGV.
+    let Some(template_bytes) = mem().try_null_terminated_bytes(guest_template, MAX_TEMPLATE_BYTES) else {
+        set_errno(uc, libc::EFAULT);
+        return None;
+    };
+    let guest_length = template_bytes.len();
     // Resolve before the first attempt so `target.text` keeps the unmodified `XXXXXX` template.
     let fallback = resolve_guest_path(guest_template);
     let first = call(real_pointer);
