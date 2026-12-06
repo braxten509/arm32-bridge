@@ -15,6 +15,8 @@ use super::super::standard;
 
 /// Number of line segments used to approximate an ellipse perimeter.
 const ELLIPSE_SEGMENTS: usize = 64;
+const CUBIC_STEPS: usize = 24;
+const QUAD_CONTROL_WEIGHT: f64 = 2.0 / 3.0;
 
 /// Flattening density (segments per radian) and upper bound for circular arcs.
 const ARC_SEGMENTS_PER_RADIAN: f64 = 16.0;
@@ -29,16 +31,27 @@ const SUBPIXEL_GRID: f64 = 4.0;
 const SUBPIXEL_STEPS: usize = 4;
 const SUBPIXEL_WEIGHT: f32 = 1.0 / 16.0;
 
-/// Figures (subpaths): points joined by lines, maybe closed.
+/// Original unflattened path command recorded alongside flattened figures for `CGPathApply`.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::apple::graphics::drawing) enum PathCommand {
+    MoveTo((f64, f64)),
+    LineTo((f64, f64)),
+    QuadCurveTo((f64, f64), (f64, f64)),
+    CurveTo((f64, f64), (f64, f64), (f64, f64)),
+    CloseSubpath,
+}
+
+/// Figures (subpaths): points joined by lines, maybe closed, plus original curve commands.
 #[derive(Clone, Default)]
 pub struct Outline {
-    pub(super) figures: Vec<Figure>,
+    pub(in crate::apple::graphics::drawing) figures: Vec<Figure>,
+    pub(in crate::apple::graphics::drawing) commands: Vec<PathCommand>,
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Figure {
-    pub(super) points: Vec<(f64, f64)>,
-    pub(super) closed: bool,
+pub(in crate::apple::graphics::drawing) struct Figure {
+    pub(in crate::apple::graphics::drawing) points: Vec<(f64, f64)>,
+    pub(in crate::apple::graphics::drawing) closed: bool,
 }
 
 impl Outline {
@@ -46,6 +59,23 @@ impl Outline {
     pub(in crate::apple::graphics::drawing) fn shift(&mut self, (shift_x, shift_y): (f64, f64)) {
         for point in self.figures.iter_mut().flat_map(|figure| figure.points.iter_mut()) {
             (point.0, point.1) = (point.0 + shift_x, point.1 + shift_y);
+        }
+        for command in &mut self.commands {
+            match command {
+                PathCommand::MoveTo(point) | PathCommand::LineTo(point) => {
+                    *point = (point.0 + shift_x, point.1 + shift_y);
+                }
+                PathCommand::QuadCurveTo(control, end) => {
+                    *control = (control.0 + shift_x, control.1 + shift_y);
+                    *end = (end.0 + shift_x, end.1 + shift_y);
+                }
+                PathCommand::CurveTo(control_one, control_two, end) => {
+                    *control_one = (control_one.0 + shift_x, control_one.1 + shift_y);
+                    *control_two = (control_two.0 + shift_x, control_two.1 + shift_y);
+                    *end = (end.0 + shift_x, end.1 + shift_y);
+                }
+                PathCommand::CloseSubpath => {}
+            }
         }
     }
 
@@ -65,6 +95,7 @@ impl Outline {
 
     /// Starts a new subpath at `point`, replacing an unused single-point move.
     pub(crate) fn move_to(&mut self, point: (f64, f64)) {
+        self.commands.push(PathCommand::MoveTo(point));
         match self.figures.last_mut() {
             Some(figure) if figure.points.len() == 1 && !figure.closed => figure.points[0] = point,
             _ => self.figures.push(Figure {
@@ -76,6 +107,12 @@ impl Outline {
 
     /// Appends a straight segment to `point`, starting a subpath if needed.
     pub(crate) fn line_to(&mut self, point: (f64, f64)) {
+        self.commands.push(PathCommand::LineTo(point));
+        self.push_flattened_point(point);
+    }
+
+    /// Appends a flattened point to the active figure without recording a `LineTo` command.
+    pub(in crate::apple::graphics::drawing) fn push_flattened_point(&mut self, point: (f64, f64)) {
         match self.figures.last_mut() {
             Some(figure) if !figure.closed => figure.points.push(point),
             Some(figure) => {
@@ -85,7 +122,10 @@ impl Outline {
                     closed: false,
                 });
             }
-            None => self.move_to(point),
+            None => self.figures.push(Figure {
+                points: vec![point],
+                closed: false,
+            }),
         }
     }
 
@@ -93,6 +133,71 @@ impl Outline {
     pub(crate) fn close(&mut self) {
         if let Some(figure) = self.figures.last_mut() {
             figure.closed = true;
+            self.commands.push(PathCommand::CloseSubpath);
+        }
+    }
+
+    /// Flattens a cubic Bezier curve from `start_user` through `(control_one, control_two)` to `end`.
+    pub(in crate::apple::graphics::drawing) fn append_cubic_curve(
+        &mut self,
+        control_one: (f64, f64),
+        control_two: (f64, f64),
+        end: (f64, f64),
+        map: &dyn Fn((f64, f64)) -> (f64, f64),
+        start_user: Option<(f64, f64)>,
+    ) {
+        let Some((x0, y0)) = start_user else {
+            self.move_to(map(end));
+            return;
+        };
+        self.commands
+            .push(PathCommand::CurveTo(map(control_one), map(control_two), map(end)));
+        self.flatten_cubic_points((x0, y0), control_one, control_two, end, map);
+    }
+
+    /// Flattens a quadratic Bezier curve from `start_user` via `control` to `end`.
+    pub(in crate::apple::graphics::drawing) fn append_quad_curve(
+        &mut self,
+        control: (f64, f64),
+        end: (f64, f64),
+        map: &dyn Fn((f64, f64)) -> (f64, f64),
+        start_user: Option<(f64, f64)>,
+    ) {
+        let Some(start) = start_user else {
+            self.move_to(map(end));
+            return;
+        };
+        self.commands.push(PathCommand::QuadCurveTo(map(control), map(end)));
+        let control_one = (
+            start.0 + QUAD_CONTROL_WEIGHT * (control.0 - start.0),
+            start.1 + QUAD_CONTROL_WEIGHT * (control.1 - start.1),
+        );
+        let control_two = (
+            end.0 + QUAD_CONTROL_WEIGHT * (control.0 - end.0),
+            end.1 + QUAD_CONTROL_WEIGHT * (control.1 - end.1),
+        );
+        self.flatten_cubic_points(start, control_one, control_two, end, map);
+    }
+
+    fn flatten_cubic_points(
+        &mut self,
+        start: (f64, f64),
+        control_one: (f64, f64),
+        control_two: (f64, f64),
+        end: (f64, f64),
+        map: &dyn Fn((f64, f64)) -> (f64, f64),
+    ) {
+        for i in 1..=CUBIC_STEPS {
+            let progress = i as f64 / CUBIC_STEPS as f64;
+            let inverse = 1.0 - progress;
+            let weight0 = inverse * inverse * inverse;
+            let weight1 = 3.0 * inverse * inverse * progress;
+            let weight2 = 3.0 * inverse * progress * progress;
+            let weight3 = progress * progress * progress;
+            self.push_flattened_point(map((
+                weight0 * start.0 + weight1 * control_one.0 + weight2 * control_two.0 + weight3 * end.0,
+                weight0 * start.1 + weight1 * control_one.1 + weight2 * control_two.1 + weight3 * end.1,
+            )));
         }
     }
 
@@ -104,10 +209,16 @@ impl Outline {
             rect.origin.x + rect.size.width,
             rect.origin.y + rect.size.height,
         );
+        let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(map);
         self.figures.push(Figure {
-            points: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(map).to_vec(),
+            points: corners.to_vec(),
             closed: true,
         });
+        self.commands.push(PathCommand::MoveTo(corners[0]));
+        self.commands.push(PathCommand::LineTo(corners[1]));
+        self.commands.push(PathCommand::LineTo(corners[2]));
+        self.commands.push(PathCommand::LineTo(corners[3]));
+        self.commands.push(PathCommand::CloseSubpath);
     }
 
     /// Adds a rectangle with round corners (the radius at most half the
@@ -175,7 +286,7 @@ impl Outline {
     }
 
     /// Returns the current subpath point, or `None` when the outline is empty.
-    pub(super) fn current(&self) -> Option<(f64, f64)> {
+    pub(in crate::apple::graphics::drawing) fn current(&self) -> Option<(f64, f64)> {
         let figure = self.figures.last()?;
         if figure.closed {
             figure.points.first().copied()
@@ -185,12 +296,28 @@ impl Outline {
     }
 
     /// Appends every figure from `other` after transforming each point with `map`.
-    pub(super) fn append(&mut self, other: &Outline, map: &dyn Fn((f64, f64)) -> (f64, f64)) {
+    pub(in crate::apple::graphics::drawing) fn append(
+        &mut self,
+        other: &Outline,
+        map: &dyn Fn((f64, f64)) -> (f64, f64),
+    ) {
         for figure in &other.figures {
             self.figures.push(Figure {
                 points: figure.points.iter().map(|&point| map(point)).collect(),
                 closed: figure.closed,
             });
+        }
+        for &command in &other.commands {
+            let mapped = match command {
+                PathCommand::MoveTo(point) => PathCommand::MoveTo(map(point)),
+                PathCommand::LineTo(point) => PathCommand::LineTo(map(point)),
+                PathCommand::QuadCurveTo(control, end) => PathCommand::QuadCurveTo(map(control), map(end)),
+                PathCommand::CurveTo(control_one, control_two, end) => {
+                    PathCommand::CurveTo(map(control_one), map(control_two), map(end))
+                }
+                PathCommand::CloseSubpath => PathCommand::CloseSubpath,
+            };
+            self.commands.push(mapped);
         }
     }
 
@@ -285,17 +412,24 @@ impl Outline {
         let rect = standard(rect);
         let (radius_x, radius_y) = (rect.size.width / 2.0, rect.size.height / 2.0);
         let (center_x, center_y) = (rect.origin.x + radius_x, rect.origin.y + radius_y);
-        let points = (0..ELLIPSE_SEGMENTS)
+        let points: Vec<(f64, f64)> = (0..ELLIPSE_SEGMENTS)
             .map(|i| {
                 let angle = TAU * i as f64 / ELLIPSE_SEGMENTS as f64;
                 map((center_x + radius_x * angle.cos(), center_y + radius_y * angle.sin()))
             })
             .collect();
+        if let Some(&first) = points.first() {
+            self.commands.push(PathCommand::MoveTo(first));
+            for &point in &points[1..] {
+                self.commands.push(PathCommand::LineTo(point));
+            }
+            self.commands.push(PathCommand::CloseSubpath);
+        }
         self.figures.push(Figure { points, closed: true });
     }
 
     /// Edges of the filled shape (every figure closed).
-    pub(super) fn edges(&self) -> Vec<((f64, f64), (f64, f64))> {
+    pub(in crate::apple::graphics::drawing) fn edges(&self) -> Vec<((f64, f64), (f64, f64))> {
         let mut edges = Vec::new();
         for figure in &self.figures {
             let count = figure.points.len();

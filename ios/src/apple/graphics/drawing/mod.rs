@@ -14,15 +14,24 @@
 mod canvas_bitmap;
 mod canvas_paint;
 mod canvas_state;
+mod color_extras;
 mod color_space;
 mod compose;
+mod constants;
 mod context_calls;
+mod context_extras;
+mod context_text;
 mod generated_images;
+mod graphics_font;
 mod image_decode;
+mod image_extras;
 mod image_objects;
+mod patterns;
+mod pdf;
 mod picture_files;
 mod pixel_format;
 mod render;
+mod shading_layer;
 mod shapes;
 mod text;
 mod ui_image;
@@ -31,6 +40,8 @@ mod ui_image;
 mod bitmap_fast_tests;
 #[cfg(test)]
 mod bitmap_perf_tests;
+#[cfg(test)]
+mod core_graphics_tests;
 #[cfg(test)]
 mod drawing_tests;
 #[cfg(test)]
@@ -50,9 +61,11 @@ pub use context_calls::{
 };
 #[cfg(test)]
 pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
+pub(crate) use context_extras::context_color_component_count;
 pub use generated_images::{color_picture, darker_image, dot_picture, glossy_image, glow_image, Gloss, DOT_PIXELS};
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, make_image, make_image_shared};
+pub(crate) use patterns::pattern_is_colored;
 pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
     unpin_files,
@@ -118,10 +131,19 @@ use pixel_format::context_supported;
 /// Registers Core Graphics classes, C drawing/image functions, `UIImage` methods, shapes, and text.
 pub fn register(registry: &mut Registry) {
     let ui_image = image_objects::register_classes();
+    constants::register(registry);
     ui_image::register(ui_image, registry);
     image_objects::register_functions(registry);
+    image_extras::register(registry);
     color_space::register(registry);
+    color_extras::register(registry);
     context_calls::register(registry);
+    context_extras::register(registry);
+    context_text::register(registry);
+    graphics_font::register(registry);
+    shading_layer::register(registry);
+    patterns::register(registry);
+    pdf::register(registry);
     shapes::register(registry);
     text::register();
 }

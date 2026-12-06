@@ -240,7 +240,7 @@ pub(super) fn glyph_id_for_name(font: Id, glyph_name: &str) -> u16 {
     0
 }
 
-fn postscript_name_to_character(name: &str) -> Option<char> {
+pub(crate) fn postscript_name_to_character(name: &str) -> Option<char> {
     let mut characters = name.chars();
     if let (Some(character), None) = (characters.next(), characters.next()) {
         return Some(character);

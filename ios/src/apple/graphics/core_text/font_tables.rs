@@ -130,7 +130,7 @@ pub(super) extern "C" fn font_copy_default_cascade_list(font: Id, _languages: Id
     retained_copy(array)
 }
 
-fn sfnt_tables(bytes: &[u8]) -> Vec<(u32, usize, usize)> {
+pub(crate) fn sfnt_tables(bytes: &[u8]) -> Vec<(u32, usize, usize)> {
     if bytes.len() < SFNT_HEADER_BYTES {
         return Vec::new();
     }

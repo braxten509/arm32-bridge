@@ -12,6 +12,9 @@
 
 use std::sync::{Mutex, OnceLock};
 
+use super::color_extras::{
+    color_release, color_space_component_count, convert_space_to_rgba, record_color_space, register_indexed_palette,
+};
 use super::image_objects::{classes, complain, nothing, state, wrap};
 use super::pixel_format::{palette_ref, Palette, Space};
 use crate::apple::core_data::collections;
@@ -71,7 +74,7 @@ pub(super) fn register(registry: &mut Registry) {
     );
     registry.function("CGColorSpaceRelease", nothing as usize);
     registry.function("CGColorCreate", color_create as usize);
-    registry.function("CGColorRelease", nothing as usize);
+    registry.function("CGColorRelease", color_release as usize);
     registry.function(
         "CGGradientCreateWithColorComponents",
         gradient_create_with_color_components as usize,
@@ -147,23 +150,27 @@ pub(super) extern "C" fn space_create_indexed(base: Id, last: usize, table: *con
         .chunks_exact(3)
         .map(|entry| [entry[0], entry[1], entry[2]])
         .collect();
-    space_object(Space::Indexed(palette_ref(&colours)))
+    let space = space_object(Space::Indexed(palette_ref(&colours)));
+    register_indexed_palette(space, base, last + 1, bytes.to_vec());
+    space
 }
 
 pub(super) extern "C" fn space_get_number_of_components(space: Id) -> usize {
-    space_components(space_of(space))
+    color_space_component_count(space)
 }
 
 /// Creates a `CGColor` (sharing `UIColor`'s `{ isa, r, g, b, a }` layout) from `components`.
 pub(super) extern "C" fn color_create(space: Id, components: *const f64) -> Id {
-    let space = space_of(space);
-    if space == Space::None || components.is_null() {
+    let component_count = color_space_component_count(space);
+    if component_count == 0 || components.is_null() {
         return 0;
     }
-    let values = unsafe { std::slice::from_raw_parts(components, space_components(space) + 1) };
-    let [red, green, blue, alpha] = to_rgba(space, values);
-    let object = runtime::alloc_instance(runtime::class_named("UIColor"));
-    unsafe { *((object + 8) as *mut [f64; 4]) = [red, green, blue, alpha] };
+    let values = unsafe { std::slice::from_raw_parts(components, component_count + 1) };
+    let Some(rgba) = convert_space_to_rgba(space, values) else {
+        return 0;
+    };
+    let object = make_color(rgba);
+    record_color_space(object, space);
     object
 }
 

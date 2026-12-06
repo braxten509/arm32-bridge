@@ -17,7 +17,7 @@ use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
 use super::super::{canvas, classes, complain, state, wrap, Canvas};
-use super::outline::Outline;
+use super::outline::{Outline, PathCommand};
 
 /// Number of line segments used to flatten a cubic Bezier curve.
 const CUBIC_CURVE_STEPS: usize = 24;
@@ -55,6 +55,11 @@ pub fn path_curve(path: Id, control1: Point, control2: Point, end: Point) {
             outline.move_to((end.x, end.y));
             return;
         };
+        outline.commands.push(PathCommand::CurveTo(
+            (control1.x, control1.y),
+            (control2.x, control2.y),
+            (end.x, end.y),
+        ));
         for i in 1..=CUBIC_CURVE_STEPS {
             let progress = i as f64 / CUBIC_CURVE_STEPS as f64;
             let inverse = 1.0 - progress;
@@ -64,7 +69,7 @@ pub fn path_curve(path: Id, control1: Point, control2: Point, end: Point) {
                 3.0 * inverse * progress * progress,
                 progress * progress * progress,
             );
-            outline.line_to((
+            outline.push_flattened_point((
                 weight0 * x0 + weight1 * control1.x + weight2 * control2.x + weight3 * end.x,
                 weight0 * y0 + weight1 * control1.y + weight2 * control2.y + weight3 * end.y,
             ));
@@ -74,17 +79,34 @@ pub fn path_curve(path: Id, control1: Point, control2: Point, end: Point) {
 
 /// Appends a quadratic Bezier curve from the current point via `control` to `end`.
 pub fn path_quad(path: Id, control: Point, end: Point) {
-    let start = path_current(path).unwrap_or(end);
-    // The same curve as a cubic one.
-    let control1 = Point {
-        x: start.x + 2.0 / 3.0 * (control.x - start.x),
-        y: start.y + 2.0 / 3.0 * (control.y - start.y),
-    };
-    let control2 = Point {
-        x: end.x + 2.0 / 3.0 * (control.x - end.x),
-        y: end.y + 2.0 / 3.0 * (control.y - end.y),
-    };
-    path_curve(path, control1, control2, end);
+    edit(path, |outline| {
+        let Some((x0, y0)) = outline.current() else {
+            outline.move_to((end.x, end.y));
+            return;
+        };
+        outline
+            .commands
+            .push(PathCommand::QuadCurveTo((control.x, control.y), (end.x, end.y)));
+        let control1 = (x0 + 2.0 / 3.0 * (control.x - x0), y0 + 2.0 / 3.0 * (control.y - y0));
+        let control2 = (
+            end.x + 2.0 / 3.0 * (control.x - end.x),
+            end.y + 2.0 / 3.0 * (control.y - end.y),
+        );
+        for i in 1..=CUBIC_CURVE_STEPS {
+            let progress = i as f64 / CUBIC_CURVE_STEPS as f64;
+            let inverse = 1.0 - progress;
+            let (weight0, weight1, weight2, weight3) = (
+                inverse * inverse * inverse,
+                3.0 * inverse * inverse * progress,
+                3.0 * inverse * progress * progress,
+                progress * progress * progress,
+            );
+            outline.push_flattened_point((
+                weight0 * x0 + weight1 * control1.0 + weight2 * control2.0 + weight3 * end.x,
+                weight0 * y0 + weight1 * control1.1 + weight2 * control2.1 + weight3 * end.y,
+            ));
+        }
+    });
 }
 
 /// Appends a circular arc around `center` from `start` to `end`.
@@ -207,6 +229,23 @@ pub fn path_apply(path: Id, transform: Transform) {
         for figure in &mut outline.figures {
             for point in &mut figure.points {
                 *point = geometry::apply(transform, point.0, point.1);
+            }
+        }
+        for command in &mut outline.commands {
+            match command {
+                PathCommand::MoveTo(point) | PathCommand::LineTo(point) => {
+                    *point = geometry::apply(transform, point.0, point.1);
+                }
+                PathCommand::QuadCurveTo(control, end) => {
+                    *control = geometry::apply(transform, control.0, control.1);
+                    *end = geometry::apply(transform, end.0, end.1);
+                }
+                PathCommand::CurveTo(control_one, control_two, end) => {
+                    *control_one = geometry::apply(transform, control_one.0, control_one.1);
+                    *control_two = geometry::apply(transform, control_two.0, control_two.1);
+                    *end = geometry::apply(transform, end.0, end.1);
+                }
+                PathCommand::CloseSubpath => {}
             }
         }
     });
@@ -360,7 +399,7 @@ extern "C" fn path_retain(path: Id) -> Id {
 extern "C" fn path_release(_path: Id) {}
 
 /// Edits a CGPath; points pass through its optional transform `matrix`.
-fn edit_path(
+pub(super) fn edit_path(
     function: &str,
     path: Id,
     matrix: *const Transform,

@@ -33,6 +33,7 @@ struct Provider {
     data: usize,
     size: usize,
     release: usize,
+    release_info: Option<extern "C" fn(usize)>,
     held: RwLock<Option<Held>>,
     /// The last reference went: the game's bytes may be gone too.
     released: AtomicBool,
@@ -90,6 +91,23 @@ pub(in crate::apple::graphics::drawing) fn picture_provider(bitmap: Arc<Bitmap>)
     make_provider(holding(Held::Picture(bitmap)))
 }
 
+/// Creates a reference-counted `CGDataProvider` owning `bytes` with an optional `releaseInfo` hook.
+pub(in crate::apple::graphics::drawing) fn make_bytes_provider(
+    bytes: Vec<u8>,
+    info: usize,
+    release_info: Option<extern "C" fn(usize)>,
+) -> Id {
+    make_provider(Provider {
+        info,
+        data: 0,
+        size: bytes.len(),
+        release: 0,
+        release_info,
+        held: RwLock::new(Some(Held::Bytes(bytes))),
+        released: Default::default(),
+    })
+}
+
 /// Registers `CGDataProvider` methods and provider/image creation C functions.
 pub(super) fn register(registry: &mut Registry) {
     methods(
@@ -127,6 +145,7 @@ pub(super) extern "C" fn data_provider_create_with_data(
         data: data as usize,
         size,
         release,
+        release_info: None,
         held: RwLock::new(None),
         released: Default::default(),
     })
@@ -277,6 +296,8 @@ fn free_provider(provider: Id) {
     if entry.release != 0 {
         let release: extern "C" fn(usize, usize, usize) = unsafe { std::mem::transmute(entry.release) };
         release(entry.info, entry.data, entry.size);
+    } else if let Some(release_info) = entry.release_info {
+        release_info(entry.info);
     }
 }
 
@@ -292,6 +313,7 @@ fn holding(held: Held) -> Provider {
         data: 0,
         size: 0,
         release: 0,
+        release_info: None,
         held: RwLock::new(Some(held)),
         released: Default::default(),
     }

@@ -22,8 +22,8 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect, Size, Transform, Transform3D};
 
 use super::{
-    host_fn, host_functions, object_to_guest, object_to_host, register_all, AffinePtr, Bool, ColorPtr, Float,
-    GuestStruct, Obj, Ptr, Sel, Word, F64, I32, U32,
+    host_fn, host_functions, object_to_guest, object_to_host, register_all, AffinePtr, Bool, Float, GuestStruct, Obj,
+    Ptr, Sel, Word, F64, I32, U32,
 };
 
 const MAX_DASH_LENGTHS: usize = 64;
@@ -110,7 +110,6 @@ pub fn register() {
         "CGColorSpaceCreateIndexed" => fn(base: Obj, last: Word, table: Ptr) -> Obj;
         "CGColorSpaceGetNumberOfComponents" => fn(space: Obj) -> Word;
         "CGColorSpaceRelease" => fn(space: Obj);
-        "CGColorCreate" => fn(space: Obj, components: ColorPtr) -> Obj;
         "CGColorRelease" => fn(color: Obj);
         "CGColorGetNumberOfComponents" => fn(color: Obj) -> Word;
         "CGColorGetAlpha" => fn(color: Obj) -> Float;
@@ -138,8 +137,6 @@ pub fn register() {
         "CGContextSetRGBStrokeColor" => fn(context: Obj, red: Float, green: Float, blue: Float, alpha: Float);
         "CGContextSetGrayFillColor" => fn(context: Obj, gray: Float, alpha: Float);
         "CGContextSetGrayStrokeColor" => fn(context: Obj, gray: Float, alpha: Float);
-        "CGContextSetFillColor" => fn(context: Obj, components: ColorPtr);
-        "CGContextSetStrokeColor" => fn(context: Obj, components: ColorPtr);
         "CGContextSetFillColorSpace" => fn(context: Obj, space: Obj);
         "CGContextSetStrokeColorSpace" => fn(context: Obj, space: Obj);
         "CGContextSetAlpha" => fn(context: Obj, alpha: Float);
@@ -206,6 +203,17 @@ pub fn register() {
     for name in ["CGRectZero", "CGRectNull"] {
         super::struct_constant::<Rect>(name);
     }
+    super::super::data("CGRectInfinite", || {
+        let guest = super::super::alloc_permanent(16, 4);
+        Rect::new(
+            -(f32::MAX as f64) / 2.0,
+            -(f32::MAX as f64) / 2.0,
+            f32::MAX as f64,
+            f32::MAX as f64,
+        )
+        .write_guest(guest);
+        guest
+    });
     super::struct_constant::<Point>("CGPointZero");
     super::struct_constant::<Size>("CGSizeZero");
     super::struct_constant::<[f64; 4]>("UIEdgeInsetsZero");

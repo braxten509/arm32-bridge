@@ -172,6 +172,13 @@ pub(crate) fn is_custom_font_registered(tag: &str) -> bool {
         .any(|entry| entry.tag == tag)
 }
 
+/// Parses owned SFNT/TrueType/OpenType bytes into a reusable `LoadedFace` (validates before leaking).
+pub(crate) fn load_face_from_bytes(raw: &[u8]) -> Option<LoadedFace> {
+    Face::parse(raw, 0).ok()?;
+    let leaked: &'static [u8] = Box::leak(raw.to_vec().into_boxed_slice());
+    parse_face_bytes(leaked)
+}
+
 /// Parses leaked SFNT/TrueType/OpenType `bytes` into a reusable `LoadedFace`.
 pub(crate) fn parse_face_bytes(bytes: &'static [u8]) -> Option<LoadedFace> {
     let face = Face::parse(bytes, 0).ok()?;

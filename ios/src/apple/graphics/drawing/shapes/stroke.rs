@@ -28,7 +28,7 @@ const LINE_JOIN_ROUND: i32 = 1;
 /// How a stroke is drawn, in user space: half its width, CGLineCap (butt
 /// 0, round 1, square 2), CGLineJoin (miter 0, round 1, bevel 2), the miter
 /// limit and the dash (phase, lengths on and off).
-pub(super) struct Pen<'a> {
+pub(in crate::apple::graphics::drawing) struct Pen<'a> {
     pub half: f64,
     pub cap: i32,
     pub join: i32,

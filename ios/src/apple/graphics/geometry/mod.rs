@@ -18,6 +18,7 @@ use crate::loader::symbols::{leak, Registry};
 
 pub use affine::{apply, concat, invert, tidy, Transform, IDENTITY};
 pub use decompose::{decompose, recompose, Decomposed};
+pub(crate) use rectangles::NULL_RECT;
 pub(crate) use text::numbers;
 #[cfg(test)]
 pub(crate) use transform_3d::transform_3d_make_rotation;

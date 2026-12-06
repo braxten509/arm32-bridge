@@ -16,8 +16,8 @@ mod string_drawing;
 mod text_tests;
 
 pub(crate) use fonts::{
-    all_available_fonts, is_bold_name, is_custom_font_registered, load_face_from_path, loaded_face_named,
-    register_custom_font, system_loaded_face, unregister_custom_font, LoadedFace,
+    all_available_fonts, is_bold_name, is_custom_font_registered, load_face_from_bytes, load_face_from_path,
+    loaded_face_named, register_custom_font, system_loaded_face, unregister_custom_font, LoadedFace,
 };
 pub use labels::{text_box, text_pictures, TextLook};
 pub use string_drawing::register;

@@ -477,3 +477,72 @@ fn generated_core_text_wrappers_round_trip_on_32_bit() {
     call("CFRelease", [style, 0, 0, 0], &[]);
     call("CFRelease", [font, 0, 0, 0], &[]);
 }
+
+#[test]
+fn generated_core_graphics_wrappers_round_trip_on_32_bit() {
+    setup();
+    let _ = super::super::objects::wire::test_bridge();
+
+    // 32-bit CGRectInfinite uses FLT_MAX so CGRectIsInfinite is true and CGRectIsNull is false.
+    let infinite_addr = iphone_32bit::data_address("CGRectInfinite").expect("CGRectInfinite");
+    let infinite_words = [
+        mem().read_u32(infinite_addr),
+        mem().read_u32(infinite_addr + 4),
+        mem().read_u32(infinite_addr + 8),
+        mem().read_u32(infinite_addr + 12),
+    ];
+    assert_eq!(call("CGRectIsInfinite", infinite_words, &[]).0, 1);
+    assert_eq!(call("CGRectIsNull", infinite_words, &[]).0, 0);
+
+    // kCGColorSpaceSRGB constant + CGColorSpaceCreateWithName + CGColorSpaceGetModel.
+    let srgb_name_addr = iphone_32bit::data_address("kCGColorSpaceSRGB").expect("kCGColorSpaceSRGB");
+    let srgb_name = mem().read_u32(srgb_name_addr);
+    let (srgb, _) = call("CGColorSpaceCreateWithName", [srgb_name, 0, 0, 0], &[]);
+    assert_ne!(srgb, 0);
+    assert_eq!(call("CGColorSpaceGetModel", [srgb, 0, 0, 0], &[]).0, 1);
+
+    // CGFontCreateWithFontName + CGFontCopyTableTags + CFArrayGetValueAtIndex (raw tags safe!).
+    let font_name = super::object_to_guest(crate::apple::core_data::string::make("Helvetica"));
+    let (font, _) = call("CGFontCreateWithFontName", [font_name, 0, 0, 0], &[]);
+    assert_ne!(font, 0);
+    let (units, _) = call("CGFontGetUnitsPerEm", [font, 0, 0, 0], &[]);
+    assert!(units > 0);
+    let (tags, _) = call("CGFontCopyTableTags", [font, 0, 0, 0], &[]);
+    assert_ne!(tags, 0);
+    let (tag_count, _) = call("CFArrayGetCount", [tags, 0, 0, 0], &[]);
+    if tag_count > 0 {
+        assert_ne!(call("CFArrayGetValueAtIndex", [tags, 0, 0, 0], &[]).0, 0);
+    }
+    call("CFRelease", [tags, 0, 0, 0], &[]);
+    call("CGFontRelease", [font, 0, 0, 0], &[]);
+
+    // CGPDFContextCreate -> CGPDFContextBeginPage/EndPage/Close -> CGPDFDocumentCreateWithProvider on ARM32.
+    let (out_data, _) = call("CFDataCreateMutable", [0, 0, 0, 0], &[]);
+    let (consumer, _) = call("CGDataConsumerCreateWithCFData", [out_data, 0, 0, 0], &[]);
+    let media_box = alloc(16);
+    mem().write_u32(media_box, 0.0_f32.to_bits());
+    mem().write_u32(media_box + 4, 0.0_f32.to_bits());
+    mem().write_u32(media_box + 8, 200.0_f32.to_bits());
+    mem().write_u32(media_box + 12, 300.0_f32.to_bits());
+    let (pdf_context, _) = call("CGPDFContextCreate", [consumer, media_box, 0, 0], &[]);
+    assert_ne!(pdf_context, 0);
+    call("CGPDFContextBeginPage", [pdf_context, 0, 0, 0], &[]);
+    call("CGPDFContextEndPage", [pdf_context, 0, 0, 0], &[]);
+    call("CGPDFContextClose", [pdf_context, 0, 0, 0], &[]);
+    call("CGContextRelease", [pdf_context, 0, 0, 0], &[]);
+    call("CGDataConsumerRelease", [consumer, 0, 0, 0], &[]);
+
+    let (provider, _) = call("CGDataProviderCreateWithCFData", [out_data, 0, 0, 0], &[]);
+    let (doc, _) = call("CGPDFDocumentCreateWithProvider", [provider, 0, 0, 0], &[]);
+    assert_ne!(doc, 0);
+    assert_eq!(call("CGPDFDocumentGetNumberOfPages", [doc, 0, 0, 0], &[]).0, 1);
+    let (page, _) = call("CGPDFDocumentGetPage", [doc, 1, 0, 0], &[]);
+    assert_ne!(page, 0);
+    let box_out = alloc(16);
+    call("CGPDFPageGetBoxRect", [box_out, page, 0, 0], &[]);
+    assert!((f32::from_bits(mem().read_u32(box_out + 8)) - 200.0).abs() < 1e-3);
+    assert!((f32::from_bits(mem().read_u32(box_out + 12)) - 300.0).abs() < 1e-3);
+    call("CGPDFDocumentRelease", [doc, 0, 0, 0], &[]);
+    call("CGDataProviderRelease", [provider, 0, 0, 0], &[]);
+    call("CFRelease", [out_data, 0, 0, 0], &[]);
+}

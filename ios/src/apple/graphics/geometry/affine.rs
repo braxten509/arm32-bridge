@@ -109,6 +109,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CGRectApplyAffineTransform", rect_apply_affine_transform as usize);
     registry.function("CGPointApplyAffineTransform", point_apply_affine_transform as usize);
     registry.function("CGSizeApplyAffineTransform", size_apply_affine_transform as usize);
+    registry.function("CGAffineTransformMake", transform_make as usize);
+    registry.function("CGAffineTransformEqualToTransform", transform_equal as usize);
     registry.function("CGAffineTransformMakeRotation", transform_make_rotation as usize);
     registry.function("CGAffineTransformMakeScale", transform_make_scale as usize);
     registry.function("CGAffineTransformMakeTranslation", transform_make_translation as usize);
@@ -119,6 +121,28 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CGAffineTransformIsIdentity", transform_is_identity as usize);
     registry.function("CGAffineTransformInvert", transform_invert as usize);
     registry.data("CGAffineTransformIdentity", leak(IDENTITY));
+}
+
+extern "C" fn transform_make(
+    scale_x: f64,
+    skew_y: f64,
+    skew_x: f64,
+    scale_y: f64,
+    translate_x: f64,
+    translate_y: f64,
+) -> Transform {
+    Transform {
+        a: scale_x,
+        b: skew_y,
+        c: skew_x,
+        d: scale_y,
+        tx: translate_x,
+        ty: translate_y,
+    }
+}
+
+extern "C" fn transform_equal(first: Transform, second: Transform) -> bool {
+    first == second
 }
 
 extern "C" fn transform_make_rotation(angle: f64) -> Transform {

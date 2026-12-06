@@ -25,6 +25,10 @@ mod core_video;
 mod data_consumer;
 mod generated;
 mod graphics;
+mod graphics_callbacks;
+mod graphics_extras;
+mod graphics_pdf;
+mod graphics_providers;
 mod network_callbacks;
 mod openal;
 mod opengl;
@@ -236,6 +240,14 @@ pub fn has_host_data(name: &str) -> bool {
     host_data(name).is_some()
 }
 
+/// Looks up a 64-bit host function address by name without caching.
+pub fn host_symbol(name: &str) -> Option<usize> {
+    match symbols::lookup(name) {
+        Some((address, symbols::Kind::Function)) => Some(address),
+        _ => None,
+    }
+}
+
 /// Looks up and caches a 64-bit host function address from the symbol registry.
 pub fn host_address(slot: &AtomicUsize, name: &str) -> Option<usize> {
     let cached = slot.load(Ordering::Relaxed);
@@ -381,6 +393,10 @@ pub fn register() {
     opengl::register();
     openal::register();
     graphics::register();
+    graphics_extras::register();
+    graphics_callbacks::register();
+    graphics_providers::register();
+    graphics_pdf::register();
     data_consumer::register();
     network_callbacks::register();
     core_foundation::register();

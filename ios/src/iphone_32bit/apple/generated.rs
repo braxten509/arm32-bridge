@@ -1080,7 +1080,6 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CGPDFDocumentRetain" => fn(p0: Obj) -> Obj;
         "CGPDFDocumentUnlockWithPassword" => fn(p0: Obj, p1: Ptr) -> Bool;
         "CGPDFObjectGetType" => fn(p0: Obj) -> I32;
-        "CGPDFObjectGetValue" => fn(p0: Obj, p1: I32, p2: Ptr) -> Bool;
         "CGPDFOperatorTableCreate" => fn() -> Obj;
         "CGPDFOperatorTableRelease" => fn(p0: Obj);
         "CGPDFOperatorTableRetain" => fn(p0: Obj) -> Obj;
@@ -1093,7 +1092,6 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CGPDFPageGetTypeID" => fn() -> Word;
         "CGPDFPageRelease" => fn(p0: Obj);
         "CGPDFPageRetain" => fn(p0: Obj) -> Obj;
-        "CGPDFScannerCreate" => fn(p0: Obj, p1: Obj, p2: Ptr) -> Obj;
         "CGPDFScannerGetContentStream" => fn(p0: Obj) -> Obj;
         "CGPDFScannerPopArray" => fn(p0: Obj, p1: ObjOut) -> Bool;
         "CGPDFScannerPopBoolean" => fn(p0: Obj, p1: Ptr) -> Bool;
@@ -1110,7 +1108,6 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CGPDFStreamGetDictionary" => fn(p0: Obj) -> Obj;
         "CGPDFStringCopyDate" => fn(p0: Obj) -> Obj;
         "CGPDFStringCopyTextString" => fn(p0: Obj) -> Obj;
-        "CGPDFStringGetBytePtr" => fn(p0: Obj) -> Ptr;
         "CGPDFStringGetLength" => fn(p0: Obj) -> Word;
         "CGPathAddCurveToPoint" => fn(p0: Obj, p1: AffinePtr, p2: Float, p3: Float, p4: Float, p5: Float, p6: Float, p7: Float);
         "CGPathAddPath" => fn(p0: Obj, p1: AffinePtr, p2: Obj);
@@ -4920,9 +4917,6 @@ fn register_constants() {
         if has_host_data(name) {
             u32_constant(name);
         }
-    }
-    if has_host_data("CGRectInfinite") {
-        struct_constant::<Rect>("CGRectInfinite");
     }
     if has_host_data("UILayoutFittingCompressedSize") {
         struct_constant::<Size>("UILayoutFittingCompressedSize");

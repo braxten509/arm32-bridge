@@ -658,6 +658,9 @@ fn free_context(context: Id) {
     if let Some(mut canvas_guard) = locked(context) {
         canvas_guard.close();
     }
+    super::pdf::finalize_pdf_context_on_drop(context);
+    super::context_text::clear_context_extras(context);
+    super::image_extras::run_context_release_callback(context);
 }
 
 extern "C" fn context_set_text_matrix(context: Id, matrix: Transform) {
@@ -681,7 +684,7 @@ extern "C" fn context_get_text_position(context: Id) -> Point {
     })
 }
 
-fn make_context(canvas: Canvas) -> Id {
+pub(super) fn make_context(canvas: Canvas) -> Id {
     let object = wrap(classes().context, ContextState(Mutex::new(canvas)));
     counted::track(object, free_context);
     object

@@ -383,6 +383,7 @@ fn free_image(object: Id) {
             counted::release(provider);
         }
     }
+    super::image_extras::clear_image_options(object);
 }
 
 /// Samples a mask at `(across, down)` in `0..1`, returning opacity `0..1` (`1 - sample` for masks).

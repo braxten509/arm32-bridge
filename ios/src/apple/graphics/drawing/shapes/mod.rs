@@ -13,6 +13,7 @@ mod canvas_drawing;
 mod consumers;
 mod context_state;
 mod outline;
+mod path_extras;
 mod paths;
 mod providers;
 mod stroke;
@@ -34,14 +35,17 @@ pub use providers::{provider_bytes, release_provider, retain_provider};
 
 pub(super) use blend::{clear_source_counts, composite};
 pub(super) use context_state::{begin_layer_in, end_layer_in, set_shadow_and_alpha_in};
+pub(super) use path_extras::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline};
 pub(super) use paths::draw_path_on;
-pub(super) use providers::picture_provider;
+pub(super) use providers::{make_bytes_provider, picture_provider};
+pub(super) use stroke::Pen;
 
 /// Registers Core Graphics path, context state, drawing, color, provider, consumer, and image functions.
 pub fn register(registry: &mut Registry) {
     canvas_drawing::register(registry);
     consumers::register(registry);
     context_state::register(registry);
+    path_extras::register(registry);
     paths::register(registry);
     providers::register(registry);
 }
