@@ -422,7 +422,7 @@ object Backups {
     /** Where iPhone games keep their home folders (IosGameActivity gives each files/ios/<name>). */
     internal fun iosHomes(context: Context) = File(context.filesDir, "ios")
 
-    /** A home folder's files worth keeping: Documents and Library without Library/Caches, as iOS backs up (tmp and our run log stay out). */
+    /** A home folder's files worth keeping: Documents, Library without Library/Caches, and gamebridge-offline vaults. */
     internal fun saveFiles(home: File): List<File> =
         home
             .walkTopDown()
@@ -430,7 +430,12 @@ object Backups {
             .filter { it.isFile }
             .filter { file ->
                 val path = file.relativeTo(home).invariantSeparatorsPath
-                (path.startsWith("Documents/") || path.startsWith("Library/")) && !path.startsWith("Library/Caches/")
+                val isIosData =
+                    (path.startsWith("Documents/") || path.startsWith("Library/")) &&
+                        !path.startsWith("Library/Caches/")
+                val isOfflineVault =
+                    path.startsWith("gamebridge-offline/") && !path.endsWith(".tmp")
+                isIosData || isOfflineVault
             }.toList()
 
     /** A drive's Game Bridge folder, and the name of its copy in the backup ("Games", "Games on 1A2B-3C4D"); its list of files is "<copy>.txt". */

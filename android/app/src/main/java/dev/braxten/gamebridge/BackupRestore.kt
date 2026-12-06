@@ -354,6 +354,20 @@ fun Backups.restore(
                     }
             if (same) fetch.add(size) else fetch.place(target) { copy(path, it) }
         }
+        val offlineVaultPath = "offline/vault.bin"
+        if (files.containsKey(offlineVaultPath)) {
+            if (isCancelled()) throw BackupStopped()
+            onProgress("Restoring offline data…", null)
+            val source =
+                find(context, tree, game.folder, offlineVaultPath)
+                    ?: throw IllegalStateException("$offlineVaultPath is missing from the backup")
+            OfflineBridge.importAndroidVaultFromDocument(
+                context,
+                game.packageName,
+                source,
+                info.hashes[offlineVaultPath],
+            ) { bytes -> fetch.add(bytes) }
+        }
         original?.let { (_, copy) ->
             if (isCancelled()) throw BackupStopped()
             val target = copy.target

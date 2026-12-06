@@ -193,6 +193,16 @@ class Converter(
             .also { android.util.Log.i("gamebridge", "$packageName installed copy signed by others: $it") }
     }
 
+    /** Returns Game Bridge's own signing certificate SHA-256 hex for pinning offline providers. */
+    private fun ownCertificateSha256(): String? {
+        val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+        val info = runCatching { context.packageManager.getPackageInfo(context.packageName, flags) }.getOrNull()
+        val first = info?.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(first.toByteArray())
+        return OfflineVaultArchive.digestHex(digest)
+    }
+
     private sealed class Attempt(
         val outcome: Outcome,
     ) {
@@ -217,6 +227,7 @@ class Converter(
         val missing = mutableListOf<String>()
         var error: String? = null
         report(Progress(0, "Starting"))
+        val gameBridgeCertificate = ownCertificateSha256()
         val process =
             ProcessBuilder(
                 File(libraries, "libapkconvert.so").path,
@@ -230,6 +241,7 @@ class Converter(
                 File(libraries, Games.PACER_FILE).path,
                 "--work",
                 work.path,
+                *(gameBridgeCertificate?.let { arrayOf("--gamebridge-cert", it) } ?: emptyArray()),
                 *(minimumTarget?.let { arrayOf("--min-target-sdk", it.toString()) } ?: emptyArray()),
             ).redirectErrorStream(true).start()
         process.inputStream.bufferedReader().forEachLine { line ->

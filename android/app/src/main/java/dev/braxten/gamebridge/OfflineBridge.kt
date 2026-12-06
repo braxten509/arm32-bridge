@@ -1,0 +1,507 @@
+// Offline vault controller for both converted Android games (via ContentProvider IPC) and iPhone games.
+// Used by BackupWriter.kt, BackupRestore.kt, and OfflineSheet.kt. Uses OfflineVaultArchive.kt and Backups.kt.
+// Main parts: mode/readiness/status models, Android provider IPC, iPhone local vault store, and backup streaming.
+
+package dev.braxten.gamebridge
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+
+/** Active offline behavior for one game. */
+enum class OfflineMode(
+    val wireName: String,
+    val label: String,
+) {
+    Off("off", "Off"),
+    Record("record", "Record"),
+    Offline("offline", "Offline Play"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): OfflineMode =
+            when (value?.trim()?.lowercase()) {
+                "record" -> Record
+                "offline" -> Offline
+                else -> Off
+            }
+    }
+}
+
+/** Plain readiness state reported for a game's offline vault. */
+enum class OfflineReadiness(
+    val label: String,
+) {
+    NotConfigured("Not set up"),
+    Ready("Ready"),
+    MissingOptionalArt("Missing optional art"),
+    Blocked("Needs attention"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): OfflineReadiness =
+            when (value?.trim()?.lowercase()) {
+                "ready" -> Ready
+                "playable_missing_optional_art" -> MissingOptionalArt
+                "blocked" -> Blocked
+                else -> NotConfigured
+            }
+    }
+}
+
+/** One structured diagnostic finding reported by the game's offline engine. */
+class OfflineIssue(
+    val kind: String,
+    val target: String,
+    val detail: String,
+    val blocking: Boolean,
+)
+
+/** Snapshot of one game's offline vault, crawler counts, and diagnostics. */
+class OfflineStatus(
+    val supported: Boolean,
+    val mode: OfflineMode,
+    val readiness: OfflineReadiness,
+    val gameFamily: String?,
+    val hasEmbeddedPack: Boolean,
+    val networkReminderPending: Boolean,
+    val vaultEntries: Int,
+    val vaultBytes: Long,
+    val crawlerRunning: Boolean,
+    val crawlTotal: Int,
+    val crawlDone: Int,
+    val crawlPending: Int,
+    val crawlAlreadyInApk: Int,
+    val crawlServerGone: Int,
+    val crawlFailedRetryable: Int,
+    val issues: List<OfflineIssue>,
+) {
+    val hasSavedData get() = vaultEntries > 0 || hasEmbeddedPack || vaultBytes > 0L
+
+    companion object {
+        fun unsupported(): OfflineStatus =
+            OfflineStatus(
+                supported = false,
+                mode = OfflineMode.Off,
+                readiness = OfflineReadiness.NotConfigured,
+                gameFamily = null,
+                hasEmbeddedPack = false,
+                networkReminderPending = false,
+                vaultEntries = 0,
+                vaultBytes = 0L,
+                crawlerRunning = false,
+                crawlTotal = 0,
+                crawlDone = 0,
+                crawlPending = 0,
+                crawlAlreadyInApk = 0,
+                crawlServerGone = 0,
+                crawlFailedRetryable = 0,
+                issues = emptyList(),
+            )
+    }
+}
+
+/**
+ * Talks to converted Android games over their certificate-pinned `GameBridgeOfflineProvider`, and
+ * manages iPhone games' `<home>/gamebridge-offline/` folders directly inside Game Bridge's storage.
+ */
+object OfflineBridge {
+    private const val AUTHORITY_SUFFIX = ".gamebridge.offline"
+    private const val VAULT_FOLDER_NAME = "gamebridge-offline"
+    private const val STREAM_BUFFER_BYTES = 64 * 1024
+
+    /** True when `game` can use the Offline Play panel (installed converted Android game or unpacked iPhone game). */
+    fun supportsGame(
+        context: Context,
+        game: Game,
+    ): Boolean =
+        if (game.action == Action.PlayIphone) {
+            game.file != null
+        } else {
+            resolveProviderAuthority(context, game.packageName) != null
+        }
+
+    /** Returns the package whose Android App Info / Network permission screen controls `game`. */
+    fun networkSettingsPackage(
+        context: Context,
+        game: Game,
+    ): String = if (game.action == Action.PlayIphone) context.packageName else game.packageName
+
+    /** Opens Android App Info for the exact package controlling `game`'s Network permission. */
+    fun openNetworkPermissions(
+        context: Context,
+        game: Game,
+    ) {
+        val targetPackage = networkSettingsPackage(context, game)
+        val intent =
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", targetPackage, null),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
+
+    /** Best-effort check of whether `INTERNET` is currently granted to the package controlling `game`. */
+    fun isNetworkGranted(
+        context: Context,
+        game: Game,
+    ): Boolean {
+        val targetPackage = networkSettingsPackage(context, game)
+        return context.packageManager.checkPermission(Manifest.permission.INTERNET, targetPackage) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Reads the latest offline mode, vault stats, crawl progress, and diagnostics for `game`. */
+    fun queryStatus(
+        context: Context,
+        game: Game,
+    ): OfflineStatus {
+        if (game.action == Action.PlayIphone) {
+            val home = iphoneHomeFolder(context, game) ?: return OfflineStatus.unsupported()
+            return readLocalVaultStatus(File(home, VAULT_FOLDER_NAME))
+        }
+        return queryAndroidStatus(context, game.packageName)
+    }
+
+    /** Switches `game` between `Off`, `Record`, and `Offline Play`, returning the refreshed status. */
+    fun setMode(
+        context: Context,
+        game: Game,
+        mode: OfflineMode,
+    ): OfflineStatus {
+        if (game.action == Action.PlayIphone) {
+            val home = iphoneHomeFolder(context, game) ?: return OfflineStatus.unsupported()
+            writeLocalVaultMode(File(home, VAULT_FOLDER_NAME), mode)
+            return readLocalVaultStatus(File(home, VAULT_FOLDER_NAME))
+        }
+        val authority = resolveProviderAuthority(context, game.packageName) ?: return OfflineStatus.unsupported()
+        val reply =
+            runCatching {
+                context.contentResolver.call(providerUri(authority), "set_mode", mode.wireName, null)
+            }.getOrNull() ?: return queryAndroidStatus(context, game.packageName)
+        return parseStatusJson(reply.getString("json"), reply.getBoolean("crawler_running", false))
+    }
+
+    /** Starts or resumes background catalog art downloading for an Android game. */
+    fun startCrawl(
+        context: Context,
+        game: Game,
+    ): Boolean {
+        if (game.action == Action.PlayIphone) return false
+        val authority = resolveProviderAuthority(context, game.packageName) ?: return false
+        val reply =
+            runCatching {
+                context.contentResolver.call(providerUri(authority), "start_crawl", null, null)
+            }.getOrNull()
+        return reply?.getBoolean("ok", false) == true
+    }
+
+    /** Pauses background catalog art downloading for an Android game. */
+    fun pauseCrawl(
+        context: Context,
+        game: Game,
+    ): Boolean {
+        if (game.action == Action.PlayIphone) return false
+        val authority = resolveProviderAuthority(context, game.packageName) ?: return false
+        val reply =
+            runCatching {
+                context.contentResolver.call(providerUri(authority), "pause_crawl", null, null)
+            }.getOrNull()
+        return reply?.getBoolean("ok", false) == true
+    }
+
+    /** Exports `game`'s offline vault archive directly to a picked document URI. */
+    fun exportPackToUri(
+        context: Context,
+        game: Game,
+        targetUri: Uri,
+    ): Result<Long> =
+        runCatching {
+            if (game.action == Action.PlayIphone) {
+                val home = iphoneHomeFolder(context, game) ?: error("iPhone game folder is missing.")
+                val vaultFolder = File(home, VAULT_FOLDER_NAME)
+                if (!vaultFolder.isDirectory) error("No saved offline data to export yet.")
+                context.contentResolver.openOutputStream(targetUri, "wt")!!.use { output ->
+                    OfflineVaultArchive.exportFolderToStream(vaultFolder, output).first
+                }
+            } else {
+                exportAndroidVaultToDocument(context, game.packageName, targetUri).first
+            }
+        }
+
+    /** Imports an offline vault pack from a picked document URI into `game`. */
+    fun importPackFromUri(
+        context: Context,
+        game: Game,
+        sourceUri: Uri,
+    ): Result<OfflineStatus> =
+        runCatching {
+            if (game.action == Action.PlayIphone) {
+                val home = iphoneHomeFolder(context, game) ?: error("iPhone game folder is missing.")
+                val vaultFolder = File(home, VAULT_FOLDER_NAME)
+                context.contentResolver.openInputStream(sourceUri)!!.use { input ->
+                    OfflineVaultArchive.importStreamToFolder(input, vaultFolder)
+                }
+                readLocalVaultStatus(vaultFolder)
+            } else {
+                importAndroidVaultFromDocument(context, game.packageName, sourceUri, expectedHash = null)
+                queryAndroidStatus(context, game.packageName)
+            }
+        }
+
+    /** True when a converted Android game has an offline vault worth including in Game Bridge Backups. */
+    fun hasAndroidVaultToBackUp(
+        context: Context,
+        packageName: String,
+    ): Boolean {
+        val status = queryAndroidStatus(context, packageName)
+        return status.supported && (status.vaultEntries > 0 || status.mode != OfflineMode.Off)
+    }
+
+    /** Streams a converted Android game's offline vault to `targetUri`, returning `(bytes, sha256Hex)`. */
+    fun exportAndroidVaultToDocument(
+        context: Context,
+        packageName: String,
+        targetUri: Uri,
+        onBytes: (Long) -> Unit = {},
+    ): Pair<Long, String> {
+        val authority =
+            resolveProviderAuthority(context, packageName)
+                ?: throw IllegalStateException("Offline helper is unavailable for $packageName.")
+        val exportUri = Uri.parse("content://$authority/vault/export")
+        val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        try {
+            val descriptor =
+                context.contentResolver.openFileDescriptor(exportUri, "r")
+                    ?: throw IllegalStateException("Could not open offline vault for export.")
+            descriptor.use { parcel ->
+                java.io.FileInputStream(parcel.fileDescriptor).use { input ->
+                    context.contentResolver.openOutputStream(targetUri, "wt")!!.use { output ->
+                        val buffer = ByteArray(STREAM_BUFFER_BYTES)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            digest.update(buffer, 0, count)
+                            total += count.toLong()
+                            onBytes(count.toLong())
+                        }
+                        output.flush()
+                    }
+                }
+            }
+        } finally {
+            runCatching { context.contentResolver.call(providerUri(authority), "cleanup_export", null, null) }
+        }
+        return total to OfflineVaultArchive.digestHex(digest)
+    }
+
+    /** Streams a backup or exported vault archive into a converted Android game and commits it atomically. */
+    fun importAndroidVaultFromDocument(
+        context: Context,
+        packageName: String,
+        sourceUri: Uri,
+        expectedHash: String?,
+        onBytes: (Long) -> Unit = {},
+    ) {
+        val authority =
+            resolveProviderAuthority(context, packageName)
+                ?: throw IllegalStateException("Offline helper is unavailable for $packageName.")
+        val importUri = Uri.parse("content://$authority/vault/import")
+        val digest = MessageDigest.getInstance("SHA-256")
+        val descriptor =
+            context.contentResolver.openFileDescriptor(importUri, "wt")
+                ?: throw IllegalStateException("Could not open offline vault for import.")
+        descriptor.use { parcel ->
+            java.io.FileOutputStream(parcel.fileDescriptor).use { output ->
+                context.contentResolver.openInputStream(sourceUri)!!.use { input ->
+                    val buffer = ByteArray(STREAM_BUFFER_BYTES)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        digest.update(buffer, 0, count)
+                        onBytes(count.toLong())
+                    }
+                    output.flush()
+                }
+            }
+        }
+        if (expectedHash != null && OfflineVaultArchive.digestHex(digest) != expectedHash) {
+            throw IllegalStateException("Offline vault backup is damaged (checksum mismatch).")
+        }
+        val reply =
+            context.contentResolver.call(providerUri(authority), "commit_import", null, null)
+                ?: throw IllegalStateException("Offline vault commit failed.")
+        if (!reply.getBoolean("ok", false)) {
+            throw IllegalStateException("Offline vault import was rejected.")
+        }
+    }
+
+    private fun queryAndroidStatus(
+        context: Context,
+        packageName: String,
+    ): OfflineStatus {
+        val authority = resolveProviderAuthority(context, packageName) ?: return OfflineStatus.unsupported()
+        val reply =
+            runCatching {
+                context.contentResolver.call(providerUri(authority), "status", null, null)
+            }.getOrNull() ?: return OfflineStatus.unsupported()
+        return parseStatusJson(reply.getString("json"), reply.getBoolean("crawler_running", false))
+    }
+
+    private fun resolveProviderAuthority(
+        context: Context,
+        packageName: String,
+    ): String? {
+        if (packageName.isBlank()) return null
+        val authority = "$packageName$AUTHORITY_SUFFIX"
+        val info =
+            runCatching {
+                context.packageManager.resolveContentProvider(
+                    authority,
+                    PackageManager.ComponentInfoFlags.of(0),
+                )
+            }.getOrNull() ?: return null
+        return authority.takeIf { info.packageName == packageName }
+    }
+
+    private fun providerUri(authority: String): Uri = Uri.parse("content://$authority")
+
+    private fun iphoneHomeFolder(
+        context: Context,
+        game: Game,
+    ): File? {
+        val folderName = game.file?.nameWithoutExtension?.takeIf { it.isNotBlank() } ?: return null
+        return File(Backups.iosHomes(context), folderName)
+    }
+
+    private fun writeLocalVaultMode(
+        vaultFolder: File,
+        mode: OfflineMode,
+    ) {
+        vaultFolder.mkdirs()
+        val configFile = File(vaultFolder, "config.json")
+        val json =
+            runCatching { JSONObject(configFile.readText(StandardCharsets.UTF_8)) }.getOrNull()
+                ?: JSONObject().put("version", 1)
+        json.put("mode", mode.wireName)
+        if (mode == OfflineMode.Record) {
+            json.put("network_reminder_pending", true)
+        } else if (mode == OfflineMode.Offline) {
+            json.put("network_reminder_pending", false)
+        }
+        val temporary = File(vaultFolder, "config.json.tmp")
+        temporary.writeText(json.toString(2), StandardCharsets.UTF_8)
+        if (!temporary.renameTo(configFile)) {
+            configFile.writeText(json.toString(2), StandardCharsets.UTF_8)
+            temporary.delete()
+        }
+    }
+
+    private fun readLocalVaultStatus(vaultFolder: File): OfflineStatus {
+        val config =
+            runCatching { JSONObject(File(vaultFolder, "config.json").readText(StandardCharsets.UTF_8)) }.getOrNull()
+        val mode = OfflineMode.fromWire(config?.optString("mode"))
+        val family = config?.optString("game_family")?.takeIf { it.isNotBlank() && it != "null" }
+        val reminder = config?.optBoolean("network_reminder_pending", false) == true
+
+        val blobsFolder = File(vaultFolder, "blobs")
+        var blobBytes = 0L
+        var blobCount = 0
+        if (blobsFolder.isDirectory) {
+            blobsFolder.listFiles()?.forEach { file ->
+                if (file.isFile) {
+                    blobCount++
+                    blobBytes += file.length()
+                }
+            }
+        }
+
+        val diagnosticsJson =
+            runCatching {
+                JSONObject(File(vaultFolder, "diagnostics.json").readText(StandardCharsets.UTF_8))
+            }.getOrNull()
+        val issues = parseIssues(diagnosticsJson?.optJSONArray("issues"))
+        val hasBlocker = issues.any { it.blocking }
+        val hasOptionalMissing = issues.any { !it.blocking && it.kind == "server_gone" }
+        val readiness =
+            when {
+                blobCount == 0 && family == null -> OfflineReadiness.NotConfigured
+                hasBlocker -> OfflineReadiness.Blocked
+                hasOptionalMissing -> OfflineReadiness.MissingOptionalArt
+                else -> OfflineReadiness.Ready
+            }
+        return OfflineStatus(
+            supported = true,
+            mode = mode,
+            readiness = readiness,
+            gameFamily = family,
+            hasEmbeddedPack = false,
+            networkReminderPending = reminder,
+            vaultEntries = blobCount,
+            vaultBytes = blobBytes,
+            crawlerRunning = false,
+            crawlTotal = 0,
+            crawlDone = 0,
+            crawlPending = 0,
+            crawlAlreadyInApk = 0,
+            crawlServerGone = 0,
+            crawlFailedRetryable = 0,
+            issues = issues,
+        )
+    }
+
+    private fun parseStatusJson(
+        raw: String?,
+        crawlerRunning: Boolean,
+    ): OfflineStatus {
+        val json = runCatching { JSONObject(raw.orEmpty()) }.getOrNull() ?: return OfflineStatus.unsupported()
+        val crawl = json.optJSONObject("crawl")
+        val diagnostics = json.optJSONObject("diagnostics")
+        val family = json.optString("game_family").takeIf { it.isNotBlank() && it != "null" }
+        return OfflineStatus(
+            supported = true,
+            mode = OfflineMode.fromWire(json.optString("mode")),
+            readiness = OfflineReadiness.fromWire(json.optString("readiness")),
+            gameFamily = family,
+            hasEmbeddedPack = json.optBoolean("has_embedded_pack", false),
+            networkReminderPending = json.optBoolean("network_reminder_pending", false),
+            vaultEntries = json.optInt("vault_entries", 0),
+            vaultBytes = json.optLong("vault_bytes", 0L),
+            crawlerRunning = crawlerRunning,
+            crawlTotal = crawl?.optInt("total", 0) ?: 0,
+            crawlDone = crawl?.optInt("done", 0) ?: 0,
+            crawlPending = crawl?.optInt("pending", 0) ?: 0,
+            crawlAlreadyInApk = crawl?.optInt("already_in_apk", 0) ?: 0,
+            crawlServerGone = crawl?.optInt("server_gone", 0) ?: 0,
+            crawlFailedRetryable = crawl?.optInt("failed_retryable", 0) ?: 0,
+            issues = parseIssues(diagnostics?.optJSONArray("issues")),
+        )
+    }
+
+    private fun parseIssues(array: JSONArray?): List<OfflineIssue> {
+        if (array == null) return emptyList()
+        val result = ArrayList<OfflineIssue>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            result +=
+                OfflineIssue(
+                    kind = item.optString("kind", ""),
+                    target = item.optString("target", ""),
+                    detail = item.optString("detail", ""),
+                    blocking = item.optBoolean("blocking", false),
+                )
+        }
+        return result
+    }
+}

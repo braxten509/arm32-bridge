@@ -254,6 +254,22 @@ internal fun Backups.backUpAll(
                 files[item.path] = size
                 written[item.path] = hash
             }
+            // Stream any private Android offline vault through the game's locked ContentProvider.
+            if (!plan.folder.startsWith("ios/") && OfflineBridge.hasAndroidVaultToBackUp(context, plan.folder)) {
+                find(context, tree, gameFolder, INFO)
+                    ?.let { DocumentsContract.deleteDocument(context.contentResolver, it) }
+                val vaultPath = "offline/vault.bin"
+                val parent = made.getOrPut("offline") { child(context, tree, gameFolder, "offline", directory = true) }
+                val target =
+                    if (vaultPath in present) {
+                        child(context, tree, parent, "vault.bin", directory = false)
+                    } else {
+                        make(context, parent, "vault.bin", directory = false)
+                    }
+                val (size, hash) = OfflineBridge.exportAndroidVaultToDocument(context, plan.folder, target)
+                files[vaultPath] = size
+                written[vaultPath] = hash
+            }
             // Files of an earlier backup this one doesn't have (an old version's data file, a deleted save) go.
             // Old copies of original files stay until the Game Bridge folder's copy holds them.
             present.keys.filter { it !in files && it != INFO && it != "icon.png" && !isOldCopy(it) }.forEach { path ->
