@@ -4,40 +4,25 @@
 
 package dev.braxten.gamebridge
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 import android.os.Environment
-import android.provider.DocumentsContract
 import android.provider.Settings
-import android.text.format.DateUtils
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,18 +33,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,24 +48,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -101,8 +73,17 @@ internal fun MainActivity.Screen() {
     var games by remember { mutableStateOf<List<Game>?>(null) }
     // The spare copies in Game Bridge/Originals, shown on the switch's other side.
     var originals by remember { mutableStateOf<List<Game>?>(null) }
-    // Back to the games when the last spare copy goes (not before the list is known, which would undo a kept choice).
-    LaunchedEffect(originals?.isEmpty()) { if (originals?.isEmpty() == true) MainActivity.showOriginals = false }
+    val hiddenKeys = HiddenGames.keys(this@Screen)
+    val visibleGames = games?.filterNot { it.stateKey in hiddenKeys }
+    val hiddenGames = games.orEmpty().filter { it.stateKey in hiddenKeys }
+    // Back to Games when the active secondary tab empties (not before the list is known).
+    LaunchedEffect(originals?.isEmpty(), games != null && hiddenGames.isEmpty()) {
+        if (MainActivity.activeTab == HomeTab.Originals && originals?.isEmpty() == true) {
+            MainActivity.activeTab = HomeTab.Games
+        } else if (MainActivity.activeTab == HomeTab.Hidden && games != null && hiddenGames.isEmpty()) {
+            MainActivity.activeTab = HomeTab.Games
+        }
+    }
     // Shown instead of the games until both permissions are given.
     var setup by remember { mutableStateOf<Setup?>(null) }
     // True while the phone is being searched (the refresh button waits).
@@ -142,11 +123,12 @@ internal fun MainActivity.Screen() {
             // Each iPhone game gets its own app (made or updated in the background; Android may ask).
             // Wait until any restore window closes so Android install prompts don't overlap.
             result.first?.let { found ->
+                val visibleFound = found.games.filterNot { it.stateKey in HiddenGames.keys(this@Screen) }
                 if (restoring || Backups.restoreState != null) {
-                    pendingIphoneApps = found.games
+                    pendingIphoneApps = visibleFound
                 } else {
                     pendingIphoneApps = null
-                    updateIphoneApps(found.games)
+                    updateIphoneApps(visibleFound)
                 }
             }
             if (searchAgain) refresh()
@@ -243,7 +225,7 @@ internal fun MainActivity.Screen() {
             }
         }
     }
-    ObserveOfflineAutoSwitch(games)
+    ObserveOfflineAutoSwitch(visibleGames)
 
     // The game whose "Reset progress…" (or for an iPhone game, "Undo reset") box is showing.
     var resetting by remember { mutableStateOf<Pair<Game, Boolean>?>(null) }
@@ -351,7 +333,7 @@ internal fun MainActivity.Screen() {
         }
     }
     if (backingUp) {
-        BackupSheet(games.orEmpty(), onDismiss = { backingUp = false }, onRestore = {
+        BackupSheet(visibleGames.orEmpty(), onDismiss = { backingUp = false }, onRestore = {
             backingUp = false
             restoring =
                 true
@@ -389,7 +371,7 @@ internal fun MainActivity.Screen() {
                 modifier = Modifier.weight(1f).padding(start = 18.dp, top = 22.dp, bottom = 4.dp),
             )
             // Asked again as files move, so the button goes as soon as the last one has.
-            val outside = games.orEmpty().filter(Games::needsMove)
+            val outside = visibleGames.orEmpty().filter(Games::needsMove)
             val moved = Conversions.moved
             if (setup == null && (outside.isNotEmpty() || moved != null)) {
                 MoveAllButton(
@@ -416,28 +398,34 @@ internal fun MainActivity.Screen() {
                 onClick = ::refresh,
             )
         }
-        // Only once Originals holds a spare copy.
+        // Secondary tabs appear only once Originals or Hidden holds a card.
         val spares = if (setup == null) originals.orEmpty() else emptyList()
-        val onOriginals = MainActivity.showOriginals && spares.isNotEmpty()
+        val hidden = if (setup == null) hiddenGames else emptyList()
+        val currentTab =
+            when {
+                MainActivity.activeTab == HomeTab.Originals && spares.isNotEmpty() -> HomeTab.Originals
+                MainActivity.activeTab == HomeTab.Hidden && hidden.isNotEmpty() -> HomeTab.Hidden
+                else -> HomeTab.Games
+            }
         Text(
-            if (onOriginals) {
-                "Spare copies kept in ${Games.FOLDER}/Originals."
-            } else {
-                "Game APKs, XAPKs, IPAs and data files on this phone."
+            when (currentTab) {
+                HomeTab.Originals -> "Spare copies kept in ${Games.FOLDER}/Originals."
+                HomeTab.Hidden -> "Hidden from Game Bridge. Tap Show to bring a game back."
+                HomeTab.Games -> "Game APKs, XAPKs, IPAs and data files on this phone."
             },
             color = Muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(start = 18.dp, bottom = 14.dp),
         )
-        if (spares.isNotEmpty()) {
-            TabSwitch(spares.size, onOriginals) { MainActivity.showOriginals = it }
+        if (spares.isNotEmpty() || hidden.isNotEmpty()) {
+            HomeTabSwitch(spares.size, hidden.size, currentTab) { MainActivity.activeTab = it }
         }
         when {
             setup != null -> {
                 SetupSteps(setup!!)
             }
 
-            onOriginals -> {
+            currentTab == HomeTab.Originals -> {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
@@ -453,6 +441,10 @@ internal fun MainActivity.Screen() {
                 }
             }
 
+            currentTab == HomeTab.Hidden -> {
+                HiddenGamesGrid(hidden)
+            }
+
             games == null -> {
                 Message("Looking for games…")
             }
@@ -463,6 +455,10 @@ internal fun MainActivity.Screen() {
                 )
             }
 
+            visibleGames.isNullOrEmpty() -> {
+                Message("All found games are hidden. Open Hidden above to bring one back.")
+            }
+
             else -> {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
@@ -470,7 +466,7 @@ internal fun MainActivity.Screen() {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(games!!, key = { it.file?.path ?: it.packageName }) { game ->
+                    items(visibleGames, key = { it.file?.path ?: it.packageName }) { game ->
                         GameCard(game, states[game.stateKey] ?: CardState.Ready, busy, onConvert = {
                             when (game.action) {
                                 Action.PlayIphone -> IphoneGames.play(this@Screen, game)
@@ -486,7 +482,15 @@ internal fun MainActivity.Screen() {
                             move(
                                 listOf(game),
                             )
-                        }, onToOriginals = { move(listOf(game), Games::moveToOriginals) }, onOpen = {
+                        }, onToOriginals = { move(listOf(game), Games::moveToOriginals) }, onHide = {
+                            HiddenGames.hide(this@Screen, game)
+                            Toast
+                                .makeText(
+                                    this@Screen,
+                                    "Hid ${game.label}. Find it under Hidden to bring it back.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                        }, onOpen = {
                             packageManager.getLaunchIntentForPackage(game.packageName)?.let(::startActivity)
                         })
                     }

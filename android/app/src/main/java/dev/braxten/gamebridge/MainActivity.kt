@@ -181,8 +181,8 @@ class MainActivity : ComponentActivity() {
          */
         internal var installsAtStart: Boolean? = null
 
-        /** The switch under the title is on "Originals": kept while the app runs (turning the phone rebuilds the screen), starts on "Games". */
-        internal var showOriginals by mutableStateOf(false)
+        /** Which tab under the title is active: kept while the app runs (turning the phone rebuilds the screen). */
+        internal var activeTab by mutableStateOf(HomeTab.Games)
     }
 
     /** Starts the app again in a new process (Android's settings changes take effect then). */
@@ -208,7 +208,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(
-                colorScheme = darkColorScheme(primary = Accent, background = Background, surface = CardColor),
+                colorScheme =
+                    darkColorScheme(
+                        primary = Accent,
+                        onPrimary = Color.White,
+                        background = Background,
+                        surface = CardColor,
+                    ),
             ) {
                 Screen()
             }

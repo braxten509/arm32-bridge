@@ -1,6 +1,6 @@
 // The game cards of the Game Bridge app: one card per game with its picture, state and buttons.
 // Used by MainScreen.kt. Uses the colors in MainActivity.kt, the dialogs in GameDialogs.kt, and Games.kt.
-// Main parts: GameCard (the card), CardTop, TabSwitch, SpareCard, CardContent (the state text) and CardButton.
+// Main parts: GameCard (the card), CardTop, SpareCard, CardContent (the state text) and CardButton.
 
 package dev.braxten.gamebridge
 
@@ -125,6 +125,7 @@ internal fun MainActivity.GameCard(
     onReset: (undo: Boolean) -> Unit,
     onMove: () -> Unit,
     onToOriginals: () -> Unit,
+    onHide: () -> Unit,
     onOpen: () -> Unit,
 ) {
     // Outside the Game Bridge folder: Move comes before anything else (an installed game keeps Open).
@@ -299,6 +300,10 @@ internal fun MainActivity.GameCard(
                     onReset(false)
                 }
             }
+            MenuItem("Hide from Game Bridge") {
+                close()
+                onHide()
+            }
             if (game.action != Action.PlayIphone &&
                 (installed || game.file != null)
             ) {
@@ -335,52 +340,6 @@ internal fun MainActivity.CardTop(game: Game) {
         overflow = TextOverflow.Ellipsis,
         textAlign = TextAlign.Center,
     )
-}
-
-/**
- * "Games" | "Originals (N)" under the title, as wide as the grid: a pill with the chosen side
- * filled in the accent blue.
- */
-@Composable
-internal fun MainActivity.TabSwitch(
-    originals: Int,
-    onOriginals: Boolean,
-    onChoose: (Boolean) -> Unit,
-) {
-    Row(
-        Modifier
-            .padding(
-                start = 12.dp,
-                end = 12.dp,
-                bottom = 12.dp,
-            ).fillMaxWidth()
-            .height(40.dp)
-            .clip(CircleShape)
-            .background(CardColor)
-            .padding(3.dp),
-    ) {
-        listOf(false to "Games", true to "Originals ($originals)").forEach { (side, text) ->
-            val chosen = side == onOriginals
-            Box(
-                Modifier
-                    .weight(
-                        1f,
-                    ).fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(if (chosen) Accent else Color.Transparent)
-                    .clickable { onChoose(side) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text,
-                    color = if (chosen) Color.White else Muted,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
 }
 
 /**

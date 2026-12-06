@@ -480,7 +480,7 @@ internal fun MainActivity.MoveAllButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val colors = ButtonDefaults.buttonColors(containerColor = Accent)
+    val colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White)
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -489,8 +489,9 @@ internal fun MainActivity.MoveAllButton(
             if (counting) {
                 ButtonDefaults.buttonColors(
                     containerColor = Accent,
+                    contentColor = Color.White,
                     disabledContainerColor = Accent,
-                    disabledContentColor = colors.contentColor,
+                    disabledContentColor = Color.White,
                 )
             } else {
                 colors
