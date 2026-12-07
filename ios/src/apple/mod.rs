@@ -100,6 +100,7 @@ pub fn register(registry: &mut Registry) {
     media::core_video::register(registry);
     media::video_assets::register(registry);
     media::photos::register(registry);
+    shared::sdk_constants::register(registry);
     immutable_copies();
 }
 

@@ -81,6 +81,6 @@ pub fn register(registry: &mut Registry) {
         "kEAGLDrawablePropertyColorFormat",
         leak(string::make("EAGLDrawablePropertyColorFormat")),
     );
-    registry.data("kEAGLColorFormatRGBA8", leak(string::make("EAGLColorFormatRGBA8")));
-    registry.data("kEAGLColorFormatRGB565", leak(string::make("EAGLColorFormatRGB565")));
+    registry.data("kEAGLColorFormatRGBA8", leak(string::make("EAGLColorFormat8888")));
+    registry.data("kEAGLColorFormatRGB565", leak(string::make("EAGLColorFormat565")));
 }

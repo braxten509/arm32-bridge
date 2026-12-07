@@ -290,7 +290,11 @@ pub(super) extern "C" fn storage_from_drawable(this: Id, _: Sel, target: Enum, l
     }
     let properties = runtime::send(layer, "drawableProperties", &[]);
     let color = collections::dictionary_get(properties, string::make("EAGLDrawablePropertyColorFormat"));
-    let format = if color != 0 && string::get(color) == "EAGLColorFormatRGB565" {
+    let format = if color != 0
+        && matches!(
+            string::get(color).as_str(),
+            "EAGLColorFormat565" | "EAGLColorFormatRGB565"
+        ) {
         opengl::RGB565
     } else {
         opengl::RGBA8

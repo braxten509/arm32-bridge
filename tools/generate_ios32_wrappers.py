@@ -85,8 +85,10 @@ def collect_handwritten_symbols() -> tuple[set[str], set[str]]:
     # Core Animation string constants are registered dynamically via animation::CONSTANT_NAMES.
     animation_constants = REPO_ROOT / "ios/src/apple/graphics/animation/constants.rs"
     if animation_constants.is_file():
-        for match in re.finditer(r'"(kCA[A-Za-z0-9_]+)"', animation_constants.read_text()):
-            data_symbols.add(match.group(1))
+        block = re.search(r"pub\s+const\s+CONSTANT_NAMES[^=]*=\s*&\[(.*?)\];", animation_constants.read_text(), re.S)
+        if block:
+            for match in re.finditer(r'"(kCA[A-Za-z0-9_]+)"', block.group(1)):
+                data_symbols.add(match.group(1))
 
     return functions, data_symbols
 

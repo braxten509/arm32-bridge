@@ -28,6 +28,7 @@ pub const CONSTANT_NAMES: &[&str] = &[
     "kCAAnimationCubicPaced",
     "kCAAnimationRotateAuto",
     "kCAAnimationRotateAutoReverse",
+    "kCATransition",
     "kCATransitionFade",
     "kCATransitionMoveIn",
     "kCATransitionPush",
@@ -68,7 +69,6 @@ const CONSTANT_VALUES: &[(&str, &str)] = &[
     ("kCAAnimationCubicPaced", "cubicPaced"),
     ("kCAAnimationRotateAuto", "auto"),
     ("kCAAnimationRotateAutoReverse", "autoReverse"),
-    // `kCATransition` is already bridged to 32-bit via `iphone_32bit::apple::generated`.
     ("kCATransition", "transition"),
     ("kCATransitionFade", "fade"),
     ("kCATransitionMoveIn", "moveIn"),

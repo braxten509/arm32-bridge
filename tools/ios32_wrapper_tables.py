@@ -140,9 +140,18 @@ GEOMETRY_CONSTANTS = {
 
 # Post-iOS-6.1 object string constants that our 64-bit host implements and 32-bit games may import.
 EXTRA_OBJECT_CONSTANTS = (
+    "NSAttachmentAttributeName",
+    "NSBaselineOffsetAttributeName",
+    "NSExpansionAttributeName",
+    "NSLinkAttributeName",
+    "NSObliquenessAttributeName",
+    "NSWritingDirectionAttributeName",
     "SKStoreProductParameterAffiliateToken",
     "SKStoreProductParameterCampaignToken",
     "SKStoreProductParameterProviderToken",
+    "UIApplicationOpenSettingsURLString",
+    "UIApplicationOpenURLOptionsAnnotationKey",
+    "UIApplicationOpenURLOptionsSourceApplicationKey",
     "kAudioSession_AudioRouteKey_ChannelDescriptions",
     "kAudioSession_AudioRouteKey_Name",
     "kAudioSession_AudioRouteKey_UID",
