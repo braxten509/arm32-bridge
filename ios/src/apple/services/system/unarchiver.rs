@@ -61,6 +61,17 @@ struct Reader {
     failed: bool,
     delegate: Id,
     class_map: HashMap<String, Class>,
+    kept_bytes: Vec<Id>,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        for holder in self.kept_bytes.drain(..) {
+            if holder != 0 {
+                counted::release(holder);
+            }
+        }
+    }
 }
 
 static GLOBAL_CLASS_MAP: Mutex<Option<HashMap<String, Class>>> = Mutex::new(None);
@@ -173,6 +184,7 @@ fn reader_for(value: Value) -> Option<Reader> {
         failed: false,
         delegate: 0,
         class_map: HashMap::new(),
+        kept_bytes: Vec::new(),
     })
 }
 
@@ -444,7 +456,12 @@ extern "C" fn decode_bytes_for_key(this: Id, _: Sel, key: Id, returned_length: *
             if bytes.is_empty() {
                 return std::ptr::null();
             }
-            let holder = counted::autorelease(data::make(&bytes));
+            let holder = data::make(&bytes);
+            if let Some(state) = state_of::<Reader>(this) {
+                guard(state).kept_bytes.push(holder);
+            } else {
+                counted::autorelease(holder);
+            }
             runtime::send(holder, "bytes", &[]) as *const u8
         }
         _ => {

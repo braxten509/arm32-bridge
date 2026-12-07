@@ -12,10 +12,13 @@
 
 mod bundle;
 mod bundle_extras;
+mod cloud;
 mod defaults;
 mod notifications;
 mod process;
 
+#[cfg(test)]
+mod cloud_tests;
 #[cfg(test)]
 mod foundation_tests;
 
@@ -112,6 +115,7 @@ const MAPPED_CONSTANTS: &[(&str, &str)] = &[
 /// Registers Foundation folders, bundles, defaults, notifications, process info, and constants.
 pub fn register(registry: &mut Registry) {
     bundle::register(registry);
+    cloud::register();
     defaults::register();
     notifications::register();
     process::register(registry);

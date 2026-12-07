@@ -121,9 +121,21 @@ pub(super) fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()
         let target = fs::read_link(source)?;
         symlink(target, destination)
     } else if metadata.is_dir() {
+        if let Ok(canonical_source) = fs::canonicalize(source) {
+            if let Some(parent) = destination.parent() {
+                if let Ok(canonical_parent) = fs::canonicalize(parent) {
+                    if canonical_parent.starts_with(&canonical_source) {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "cannot copy a directory into itself",
+                        ));
+                    }
+                }
+            }
+        }
+        let children: Vec<_> = fs::read_dir(source)?.collect::<std::io::Result<_>>()?;
         fs::create_dir(destination)?;
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
+        for entry in children {
             copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
         }
         Ok(())
@@ -332,30 +344,52 @@ extern "C" fn replace_item_url(
         return false;
     }
     let original_path = Path::new(&original);
-    if backup_name != 0 {
+    let replacement_path = Path::new(&replacement);
+    if fs::symlink_metadata(replacement_path).is_err() {
+        set_error(error, format!("can't replace {original}: missing {replacement}"));
+        return false;
+    }
+    let backup_path = if backup_name != 0 {
         let name = string::get(backup_name);
-        if !name.is_empty() && original_path.exists() {
-            if let Some(parent) = original_path.parent() {
-                let backup = parent.join(name);
-                if let Err(io_error) = fs::rename(original_path, &backup) {
-                    set_error(error, format!("can't create backup {}: {io_error}", backup.display()));
-                    return false;
-                }
-            }
+        if !name.is_empty() && fs::symlink_metadata(original_path).is_ok() {
+            original_path.parent().map(|parent| (parent.join(name), true))
+        } else {
+            None
         }
-    } else if let Ok(metadata) = fs::symlink_metadata(original_path) {
-        if metadata.is_dir() {
-            let _ = fs::remove_dir_all(original_path);
+    } else if fs::symlink_metadata(original_path).is_ok_and(|metadata| metadata.is_dir()) {
+        static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let id = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        original_path.parent().map(|parent| {
+            (
+                parent.join(format!(".gamebridge-replace-{}-{id}", std::process::id())),
+                false,
+            )
+        })
+    } else {
+        None
+    };
+    if let Some((ref staged, _)) = backup_path {
+        if let Err(io_error) = fs::rename(original_path, staged) {
+            set_error(error, format!("can't stage original {original}: {io_error}"));
+            return false;
         }
     }
-    match fs::rename(&replacement, original_path) {
+    match fs::rename(replacement_path, original_path) {
         Ok(()) => {
+            if let Some((staged, keep_backup)) = backup_path {
+                if !keep_backup {
+                    let _ = fs::remove_dir_all(staged);
+                }
+            }
             if !resulting_url.is_null() {
                 unsafe { *resulting_url = original_url };
             }
             true
         }
         Err(io_error) => {
+            if let Some((staged, _)) = backup_path {
+                let _ = fs::rename(staged, original_path);
+            }
             set_error(error, format!("can't replace {original}: {io_error}"));
             false
         }

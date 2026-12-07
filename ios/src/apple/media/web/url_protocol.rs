@@ -1,0 +1,331 @@
+//! Foundation `NSCachedURLResponse`, `NSURLCache` in-memory backing, and `NSURLProtocol`.
+//!
+//! Registered by `super::register` so games and SDKs can store cached URL responses in memory,
+//! query usage, register protocol classes, and attach custom properties to `NSURLRequest`s.
+//!
+//! Uses `crate::apple::core_data::{data, string}`, `crate::apple::shared::{counted, object,
+//! properties, stubs}`, and `crate::apple_objects::runtime`.
+//!
+//! Main parts, in order: cache/protocol tables, `register`, `NSCachedURLResponse` handlers,
+//! `NSURLCache` handlers, and `NSURLProtocol` handlers.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use crate::apple::core_data::{data, string};
+use crate::apple::shared::counted;
+use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::stubs;
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+
+static URL_CACHE_ENTRIES: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);
+static REGISTERED_PROTOCOLS: Mutex<Vec<Class>> = Mutex::new(Vec::new());
+static REQUEST_PROPERTIES: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);
+
+/// Registers `NSCachedURLResponse`, `NSURLCache` entry methods, and `NSURLProtocol`.
+pub(super) fn register() {
+    let cached = define_class("NSCachedURLResponse", "NSObject", 8);
+    methods(
+        cached,
+        &[
+            ("initWithResponse:data:", cached_init as usize),
+            (
+                "initWithResponse:data:userInfo:storagePolicy:",
+                cached_init_full as usize,
+            ),
+            ("response", cached_response as usize),
+            ("data", cached_data as usize),
+            ("userInfo", cached_user_info as usize),
+            ("storagePolicy", cached_storage_policy as usize),
+            ("copyWithZone:", cached_copy as usize),
+        ],
+    );
+
+    let cache = runtime::class_named("NSURLCache");
+    if cache != 0 {
+        methods(
+            cache,
+            &[
+                ("cachedResponseForRequest:", cache_get as usize),
+                ("storeCachedResponse:forRequest:", cache_store as usize),
+                ("removeCachedResponseForRequest:", cache_remove as usize),
+                ("removeAllCachedResponses", cache_remove_all as usize),
+                ("currentMemoryUsage", cache_memory_usage as usize),
+            ],
+        );
+    }
+
+    let protocol = define_class("NSURLProtocol", "NSObject", 8);
+    class_methods(
+        protocol,
+        &[
+            ("registerClass:", protocol_register_class as usize),
+            ("unregisterClass:", protocol_unregister_class as usize),
+            ("canInitWithRequest:", stubs::return_false as usize),
+            ("canonicalRequestForRequest:", protocol_canonical_request as usize),
+            (
+                "requestIsCacheEquivalent:toRequest:",
+                protocol_requests_equivalent as usize,
+            ),
+            ("propertyForKey:inRequest:", protocol_get_property as usize),
+            ("setProperty:forKey:inRequest:", protocol_set_property as usize),
+            ("removePropertyForKey:inRequest:", protocol_remove_property as usize),
+        ],
+    );
+    methods(
+        protocol,
+        &[
+            ("initWithRequest:cachedResponse:client:", protocol_init as usize),
+            ("client", protocol_client as usize),
+            ("request", protocol_request as usize),
+            ("cachedResponse", protocol_cached_response as usize),
+            ("startLoading", stubs::return_nothing as usize),
+            ("stopLoading", stubs::return_nothing as usize),
+        ],
+    );
+}
+
+fn request_cache_key(request: Id) -> Option<String> {
+    if request == 0 {
+        return None;
+    }
+    let url = runtime::send(request, "URL", &[]);
+    if url == 0 {
+        return None;
+    }
+    let text = string::get(runtime::send(url, "absoluteString", &[]));
+    (!text.is_empty()).then_some(text)
+}
+
+extern "C" fn cached_init(this: Id, selector: Sel, response: Id, payload: Id) -> Id {
+    cached_init_full(this, selector, response, payload, 0, 0)
+}
+
+extern "C" fn cached_init_full(this: Id, _: Sel, response: Id, payload: Id, user_info: Id, policy: usize) -> Id {
+    property_set_object(this, "response", response);
+    let copied_data = if payload == 0 {
+        data::make(&[])
+    } else {
+        runtime::send(payload, "copy", &[])
+    };
+    property_set_object(this, "data", copied_data);
+    let copied_info = if user_info == 0 {
+        0
+    } else {
+        runtime::send(user_info, "copy", &[])
+    };
+    property_set_object(this, "userInfo", copied_info);
+    property_set(this, "storagePolicy", policy as u64);
+    this
+}
+
+extern "C" fn cached_response(this: Id, _: Sel) -> Id {
+    property_get(this, "response").unwrap_or(0) as Id
+}
+
+extern "C" fn cached_data(this: Id, _: Sel) -> Id {
+    property_get(this, "data").unwrap_or(0) as Id
+}
+
+extern "C" fn cached_user_info(this: Id, _: Sel) -> Id {
+    property_get(this, "userInfo").unwrap_or(0) as Id
+}
+
+extern "C" fn cached_storage_policy(this: Id, _: Sel) -> usize {
+    property_get(this, "storagePolicy").unwrap_or(0) as usize
+}
+
+extern "C" fn cached_copy(this: Id, _: Sel, _zone: usize) -> Id {
+    counted::retain(this)
+}
+
+extern "C" fn cache_get(this: Id, _: Sel, request: Id) -> Id {
+    let Some(key) = request_cache_key(request) else {
+        return 0;
+    };
+    URL_CACHE_ENTRIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&(this, key)).copied())
+        .unwrap_or(0)
+}
+
+extern "C" fn cache_store(this: Id, _: Sel, cached: Id, request: Id) {
+    if cached == 0 {
+        return;
+    }
+    let Some(key) = request_cache_key(request) else {
+        return;
+    };
+    counted::keep(cached);
+    let previous = URL_CACHE_ENTRIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert((this, key), cached);
+    if let Some(old) = previous {
+        counted::release(old);
+    }
+}
+
+extern "C" fn cache_remove(this: Id, _: Sel, request: Id) {
+    let Some(key) = request_cache_key(request) else {
+        return;
+    };
+    let previous = URL_CACHE_ENTRIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&(this, key)));
+    if let Some(old) = previous {
+        counted::release(old);
+    }
+}
+
+extern "C" fn cache_remove_all(this: Id, _: Sel) {
+    let mut removed = Vec::new();
+    if let Some(table) = URL_CACHE_ENTRIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        table.retain(|&(owner, _), &mut entry| {
+            if owner == this {
+                removed.push(entry);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    for old in removed {
+        counted::release(old);
+    }
+}
+
+extern "C" fn cache_memory_usage(this: Id, _: Sel) -> usize {
+    let entries: Vec<Id> = URL_CACHE_ENTRIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|table| {
+            table
+                .iter()
+                .filter(|&(&(owner, _), _)| owner == this)
+                .map(|(_, &entry)| entry)
+                .collect()
+        })
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .map(|entry| {
+            let payload = cached_data(entry, 0);
+            if payload == 0 {
+                0
+            } else {
+                runtime::send(payload, "length", &[])
+            }
+        })
+        .sum()
+}
+
+extern "C" fn protocol_register_class(_: Class, _: Sel, candidate: Class) -> bool {
+    if candidate == 0 {
+        return false;
+    }
+    let mut guard = REGISTERED_PROTOCOLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !guard.contains(&candidate) {
+        guard.push(candidate);
+    }
+    true
+}
+
+extern "C" fn protocol_unregister_class(_: Class, _: Sel, candidate: Class) {
+    REGISTERED_PROTOCOLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|&existing| existing != candidate);
+}
+
+extern "C" fn protocol_canonical_request(_: Class, _: Sel, request: Id) -> Id {
+    request
+}
+
+extern "C" fn protocol_requests_equivalent(_: Class, _: Sel, first: Id, second: Id) -> bool {
+    match (request_cache_key(first), request_cache_key(second)) {
+        (Some(left), Some(right)) => left == right,
+        _ => first == second,
+    }
+}
+
+extern "C" fn protocol_get_property(_: Class, _: Sel, key: Id, request: Id) -> Id {
+    if key == 0 || request == 0 {
+        return 0;
+    }
+    REQUEST_PROPERTIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&(request, string::get(key))).copied())
+        .unwrap_or(0)
+}
+
+extern "C" fn protocol_set_property(_: Class, _: Sel, value: Id, key: Id, request: Id) {
+    if key == 0 || request == 0 {
+        return;
+    }
+    if value != 0 {
+        counted::keep(value);
+    }
+    let previous = {
+        let mut guard = REQUEST_PROPERTIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let table = guard.get_or_insert_with(HashMap::new);
+        if value == 0 {
+            table.remove(&(request, string::get(key)))
+        } else {
+            table.insert((request, string::get(key)), value)
+        }
+    };
+    if let Some(old) = previous {
+        counted::release(old);
+    }
+}
+
+extern "C" fn protocol_remove_property(_: Class, _: Sel, key: Id, request: Id) {
+    if key == 0 || request == 0 {
+        return;
+    }
+    let previous = REQUEST_PROPERTIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&(request, string::get(key))));
+    if let Some(old) = previous {
+        counted::release(old);
+    }
+}
+
+extern "C" fn protocol_init(this: Id, _: Sel, request: Id, cached: Id, client: Id) -> Id {
+    property_set_object(this, "request", request);
+    property_set_object(this, "cachedResponse", cached);
+    property_set_object(this, "client", client);
+    this
+}
+
+extern "C" fn protocol_client(this: Id, _: Sel) -> Id {
+    property_get(this, "client").unwrap_or(0) as Id
+}
+
+extern "C" fn protocol_request(this: Id, _: Sel) -> Id {
+    property_get(this, "request").unwrap_or(0) as Id
+}
+
+extern "C" fn protocol_cached_response(this: Id, _: Sel) -> Id {
+    property_get(this, "cachedResponse").unwrap_or(0) as Id
+}

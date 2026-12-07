@@ -8,6 +8,7 @@
 //! Main parts, in order: submodule declarations (`operation`, `queue`, and tests), shared timing
 //! and layout constants, and `register`.
 
+mod invocation_operation;
 mod operation;
 mod queue;
 
@@ -24,8 +25,9 @@ pub(super) const POLL: Duration = Duration::from_millis(20);
 pub(super) const INSTANCE_SIZE: usize = 16;
 pub(super) const STATE_OFFSET: usize = 8;
 
-/// Registers `NSOperation`, `NSBlockOperation`, and `NSOperationQueue`.
+/// Registers `NSOperation`, `NSBlockOperation`, `NSInvocationOperation`, and `NSOperationQueue`.
 pub fn register(_registry: &mut Registry) {
     operation::register();
+    invocation_operation::register();
     queue::register();
 }

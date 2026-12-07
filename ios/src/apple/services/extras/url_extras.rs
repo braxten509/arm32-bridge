@@ -126,16 +126,22 @@ extern "C" fn url_set_resource_value(this: Id, _: Sel, value: Id, key: Id, _erro
         return false;
     }
     let cache_key = (url_text(this), string::get(key));
-    let mut guard = RESOURCE_VALUES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let table = guard.get_or_insert_with(HashMap::new);
-    if let Some(previous) = table.remove(&cache_key) {
-        if previous != 0 {
-            counted::release(previous);
-        }
-    }
     if value != 0 {
         counted::keep(value);
-        table.insert(cache_key, value);
+    }
+    let previous = {
+        let mut guard = RESOURCE_VALUES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let table = guard.get_or_insert_with(HashMap::new);
+        if value != 0 {
+            table.insert(cache_key, value)
+        } else {
+            table.remove(&cache_key)
+        }
+    };
+    if let Some(old) = previous {
+        if old != 0 {
+            counted::release(old);
+        }
     }
     true
 }

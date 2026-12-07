@@ -10,6 +10,7 @@
 
 mod cfnetwork;
 mod connection;
+mod cookies_and_cache;
 mod escape;
 mod ftp_stream;
 mod http_authentication;
@@ -26,6 +27,7 @@ mod service_text_records;
 mod session;
 mod socket_stream;
 mod transport;
+mod url_protocol;
 
 #[cfg(test)]
 mod network_tests;
@@ -55,6 +57,8 @@ pub fn register(registry: &mut Registry) {
     connection::register();
     session::register();
     response::register();
+    cookies_and_cache::register();
+    url_protocol::register();
 }
 
 /// Fetches a GET URL string through the shared offline engine (used by `NSData`).

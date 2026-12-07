@@ -329,21 +329,23 @@ pub fn store_weak(location: *mut Id, object: Id) -> Id {
     if location.is_null() {
         return object;
     }
+    let mut guard = weak();
     let old = unsafe { std::mem::replace(&mut *location, object) };
     let tracks_old = counted_class(old) || game_class_of(old);
     let tracks_new = counted_class(object) || game_class_of(object);
     if tracks_old || tracks_new {
-        let mut guard = weak();
         let table = guard.get_or_insert_with(HashMap::new);
         if let Some(list) = table.get_mut(&old) {
             list.retain(|&slot| slot != location as usize);
         }
-        if counted_class(object) && is_tracked(object) {
-            table.entry(object).or_default().push(location as usize);
-        } else if counted_class(object) {
-            // Already gone: a weak reference to it reads nil, as on Apple.
-            unsafe { *location = 0 };
-            return 0;
+        if counted_class(object) {
+            if is_tracked(object) {
+                table.entry(object).or_default().push(location as usize);
+            } else {
+                // Already gone: a weak reference to it reads nil, as on Apple.
+                unsafe { *location = 0 };
+                return 0;
+            }
         } else if game_class_of(object) {
             match game_count(object) {
                 Some(0) => {
@@ -366,11 +368,29 @@ pub fn load_weak_retained(location: *const Id) -> Id {
     // Under the weak lock, so the object cannot be cleared halfway through loading.
     let _guard = weak();
     let object = unsafe { *location };
-    if counted_class(object) && !is_tracked(object) {
+    if object == 0 {
         return 0;
     }
-    if game_class_of(object) && game_count(object) == Some(0) {
-        return 0;
+    if counted_class(object) {
+        let mut live_guard = live();
+        let Some(entry) = live_guard.as_mut().and_then(|entries| entries.get_mut(&object)) else {
+            return 0;
+        };
+        if entry.count == 0 {
+            return 0;
+        }
+        entry.count += 1;
+        return object;
+    }
+    if game_class_of(object) {
+        let mut shard = game(object);
+        if let Some(entry) = shard.as_mut().and_then(|entries| entries.get_mut(&object)) {
+            if entry.count == 0 {
+                return 0;
+            }
+            entry.count += 1;
+        }
+        return object;
     }
     retain(object)
 }

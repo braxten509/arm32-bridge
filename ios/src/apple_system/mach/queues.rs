@@ -51,6 +51,8 @@ struct ConcurrentState {
     barrier_running: bool,
     /// `dispatch_suspend` count: no queued block or barrier starts while above 0.
     suspended: u32,
+    /// Sequence numbers of barriers temporarily parked in `SUSPENSIONS` due to a suspended target.
+    parked_barriers: Vec<u64>,
     waiting: VecDeque<Job>,
 }
 
@@ -417,6 +419,11 @@ fn concurrent_queue(queue: usize) -> Option<&'static ConcurrentQueue> {
 
 fn enqueue_concurrent(runner: usize, queue: &'static ConcurrentQueue, work: Job) {
     let mut state = queue.state.lock().unwrap();
+    if work.barrier {
+        if let Some(position) = state.parked_barriers.iter().position(|&order| order == work.order) {
+            state.parked_barriers.swap_remove(position);
+        }
+    }
     let place = state.waiting.partition_point(|other| other.order <= work.order);
     state.waiting.insert(place, work);
     drain_concurrent(runner, queue, state);
@@ -428,12 +435,17 @@ fn drain_concurrent(runner: usize, queue: &'static ConcurrentQueue, mut state: M
     }
     let mut ready = Vec::new();
     while let Some(front) = state.waiting.front() {
+        if state.parked_barriers.iter().any(|&order| order < front.order) {
+            break;
+        }
         if front.barrier {
             if state.active > 0 || state.barrier_running {
                 break;
             }
+            let job = state.waiting.pop_front().unwrap();
             state.barrier_running = true;
-            ready.push(state.waiting.pop_front().unwrap());
+            state.parked_barriers.push(job.order);
+            ready.push(job);
             break;
         }
         if state.barrier_running {
@@ -445,12 +457,21 @@ fn drain_concurrent(runner: usize, queue: &'static ConcurrentQueue, mut state: M
     drop(state);
     for work in ready {
         let is_barrier = work.barrier;
+        let work_order = work.order;
         WORKERS.run(Box::new(move || {
-            if let Some(work) = try_hold(work, runner) {
+            let ran = if let Some(work) = try_hold(work, runner) {
                 run_job(work);
-            }
+                true
+            } else {
+                false
+            };
             let mut state = queue.state.lock().unwrap();
             if is_barrier {
+                if ran {
+                    if let Some(position) = state.parked_barriers.iter().position(|&order| order == work_order) {
+                        state.parked_barriers.swap_remove(position);
+                    }
+                }
                 state.barrier_running = false;
             } else {
                 state.active = state.active.saturating_sub(1);

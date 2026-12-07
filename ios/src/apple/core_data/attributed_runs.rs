@@ -14,7 +14,8 @@ use std::sync::Mutex;
 
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
-use crate::apple::shared::properties::property_set;
+use crate::apple::shared::counted;
+use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
 
 #[derive(Clone)]
@@ -109,24 +110,65 @@ pub(super) fn runs_of(this: Id, total: usize) -> Vec<AttributeRun> {
     }
 }
 
+fn retain_runs(runs: &[AttributeRun]) {
+    for run in runs {
+        for &(_, value) in &run.attributes {
+            if value != 0 {
+                counted::keep(value);
+            }
+        }
+    }
+}
+
+fn release_runs(runs: Vec<AttributeRun>) {
+    for run in runs {
+        for (_, value) in run.attributes {
+            if value != 0 {
+                counted::release(value);
+            }
+        }
+    }
+}
+
 pub(super) fn save_runs(this: Id, plain: &str, runs: Vec<AttributeRun>) {
-    property_set(this, "string", string::make(plain) as u64);
+    let existing_text = property_get(this, "string").unwrap_or(0) as Id;
+    if existing_text == 0 || string::get(existing_text) != plain {
+        let mutable_class = runtime::class_named("NSMutableString");
+        let updated = if existing_text != 0
+            && mutable_class != 0
+            && runtime::send(existing_text, "isKindOfClass:", &[mutable_class]) & 0xFF != 0
+        {
+            runtime::send(existing_text, "setString:", &[string::make(plain)]);
+            existing_text
+        } else {
+            string::make(plain)
+        };
+        if updated != existing_text {
+            property_set_object(this, "string", updated);
+        }
+    }
     let normalized = normalize_runs(runs);
-    RUN_TABLES
+    retain_runs(&normalized);
+    let previous = RUN_TABLES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(this, normalized);
+    if let Some(old) = previous {
+        release_runs(old);
+    }
 }
 
 pub(super) fn remove_runs(this: Id) {
-    if let Some(table) = RUN_TABLES
+    let previous = RUN_TABLES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
-    {
-        table.remove(&this);
+        .and_then(|table| table.remove(&this));
+    if let Some(old) = previous {
+        release_runs(old);
     }
+    property_set_object(this, "string", 0);
 }
 
 pub(super) fn slice_runs(runs: &[AttributeRun], start: usize, end: usize) -> Vec<AttributeRun> {

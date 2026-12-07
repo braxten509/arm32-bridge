@@ -9,91 +9,28 @@
 //! Main parts, in order: stream status constants, backing storage enum and `StreamState`,
 //! `register`, state helpers, and `NSStream` / `NSInputStream` / `NSOutputStream` methods.
 
-use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 
+use super::stream_events::{
+    open_and_seek, post_event, ready_event, StreamBacking, StreamState, EVENT_END_ENCOUNTERED, EVENT_ERROR_OCCURRED,
+    EVENT_OPEN_COMPLETED, STREAM_STATUS_AT_END, STREAM_STATUS_CLOSED, STREAM_STATUS_ERROR, STREAM_STATUS_NOT_OPEN,
+    STREAM_STATUS_OPEN,
+};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const STREAM_INSTANCE_SIZE: usize = 16;
 const STREAM_SLOT_OFFSET: usize = 8;
 
-const STREAM_STATUS_NOT_OPEN: usize = 0;
-const STREAM_STATUS_OPEN: usize = 2;
-const STREAM_STATUS_AT_END: usize = 5;
-const STREAM_STATUS_CLOSED: usize = 6;
-const STREAM_STATUS_ERROR: usize = 7;
-
 const DATA_WRITTEN_KEY: &str = "kCFStreamPropertyDataWritten";
 const DATA_WRITTEN_ALIAS: &str = "NSStreamDataWrittenToMemoryStreamKey";
 const FILE_OFFSET_KEY: &str = "kCFStreamPropertyFileCurrentOffset";
 const FILE_OFFSET_ALIAS: &str = "NSStreamFileCurrentOffsetKey";
-
-enum StreamBacking {
-    None,
-    InputData {
-        bytes: Vec<u8>,
-        offset: usize,
-    },
-    InputFile {
-        path: String,
-        file: Option<File>,
-        pending_offset: u64,
-    },
-    OutputMemory {
-        bytes: Vec<u8>,
-    },
-    OutputBuffer {
-        pointer: usize,
-        capacity: usize,
-        written: usize,
-    },
-    OutputFile {
-        path: String,
-        append: bool,
-        file: Option<File>,
-        pending_offset: Option<u64>,
-    },
-}
-
-struct StreamState {
-    status: usize,
-    error: Id,
-    delegate: Id,
-    properties: HashMap<String, Id>,
-    backing: StreamBacking,
-}
-
-impl Default for StreamState {
-    fn default() -> Self {
-        Self {
-            status: STREAM_STATUS_NOT_OPEN,
-            error: 0,
-            delegate: 0,
-            properties: HashMap::new(),
-            backing: StreamBacking::None,
-        }
-    }
-}
-
-impl Drop for StreamState {
-    fn drop(&mut self) {
-        if self.error != 0 {
-            counted::release(self.error);
-        }
-        for (_, value) in self.properties.drain() {
-            if value != 0 {
-                counted::release(value);
-            }
-        }
-    }
-}
 
 /// Registers `NSStream`, `NSInputStream`, and `NSOutputStream` and their Objective-C methods.
 pub(super) fn register() {
@@ -116,8 +53,8 @@ pub(super) fn register() {
             ("setDelegate:", stream_set_delegate as usize),
             ("propertyForKey:", stream_property_for_key as usize),
             ("setProperty:forKey:", stream_set_property as usize),
-            ("scheduleInRunLoop:forMode:", stubs::return_nothing as usize),
-            ("removeFromRunLoop:forMode:", stubs::return_nothing as usize),
+            ("scheduleInRunLoop:forMode:", stream_schedule as usize),
+            ("removeFromRunLoop:forMode:", stream_unschedule as usize),
             ("streamStatus", stream_status as usize),
             ("streamError", stream_error as usize),
         ],
@@ -229,62 +166,76 @@ extern "C" fn stream_dealloc(this: Id, _: Sel) {
 }
 
 extern "C" fn stream_open(this: Id, _: Sel) {
-    let mut state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.status != STREAM_STATUS_NOT_OPEN {
-        return;
-    }
-    match &mut state.backing {
-        StreamBacking::InputData { .. }
-        | StreamBacking::OutputMemory { .. }
-        | StreamBacking::OutputBuffer { .. }
-        | StreamBacking::None => {
-            state.status = STREAM_STATUS_OPEN;
+    let events = {
+        let mut guard = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = &mut *guard;
+        if state.status != STREAM_STATUS_NOT_OPEN {
+            return;
         }
-        StreamBacking::InputFile {
-            path,
-            file,
-            pending_offset,
-        } => match File::open(path.as_str()) {
-            Ok(mut opened) => {
-                if *pending_offset > 0 {
-                    if let Err(io_error) = opened.seek(SeekFrom::Start(*pending_offset)) {
-                        set_stream_error(&mut state, io_error);
-                        return;
-                    }
-                }
-                *file = Some(opened);
+        let outcome: std::io::Result<()> = match &mut state.backing {
+            StreamBacking::InputFile {
+                path,
+                file,
+                pending_offset,
+            } => open_and_seek(
+                File::open(path.as_str()),
+                (*pending_offset > 0).then_some(*pending_offset),
+            )
+            .map(|opened| *file = Some(opened)),
+            StreamBacking::OutputFile {
+                path,
+                append,
+                file,
+                pending_offset,
+            } => {
+                let mut options = OpenOptions::new();
+                options.create(true).write(true).append(*append).truncate(!*append);
+                open_and_seek(options.open(path.as_str()), *pending_offset).map(|opened| *file = Some(opened))
+            }
+            _ => Ok(()),
+        };
+        let open_ok = match outcome {
+            Ok(()) => {
                 state.status = STREAM_STATUS_OPEN;
+                true
             }
-            Err(io_error) => set_stream_error(&mut state, io_error),
-        },
-        StreamBacking::OutputFile {
-            path,
-            append,
-            file,
-            pending_offset,
-        } => {
-            let mut options = OpenOptions::new();
-            options.create(true).write(true);
-            if *append {
-                options.append(true);
-            } else {
-                options.truncate(true);
+            Err(io_error) => {
+                set_stream_error(state, io_error);
+                false
             }
-            match options.open(path.as_str()) {
-                Ok(mut opened) => {
-                    if let Some(offset) = *pending_offset {
-                        if let Err(io_error) = opened.seek(SeekFrom::Start(offset)) {
-                            set_stream_error(&mut state, io_error);
-                            return;
-                        }
-                    }
-                    *file = Some(opened);
-                    state.status = STREAM_STATUS_OPEN;
-                }
-                Err(io_error) => set_stream_error(&mut state, io_error),
-            }
+        };
+        if !state.scheduled {
+            [0, 0]
+        } else if open_ok {
+            [EVENT_OPEN_COMPLETED, ready_event(&state.backing)]
+        } else {
+            [EVENT_ERROR_OCCURRED, 0]
         }
+    };
+    for event in events {
+        post_event(this, event);
     }
+}
+
+extern "C" fn stream_schedule(this: Id, _: Sel, _run_loop: Id, _mode: Id) {
+    let event = {
+        let mut state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.scheduled = true;
+        match state.status {
+            STREAM_STATUS_OPEN => ready_event(&state.backing),
+            STREAM_STATUS_AT_END => EVENT_END_ENCOUNTERED,
+            STREAM_STATUS_ERROR => EVENT_ERROR_OCCURRED,
+            _ => 0,
+        }
+    };
+    post_event(this, event);
+}
+
+extern "C" fn stream_unschedule(this: Id, _: Sel, _run_loop: Id, _mode: Id) {
+    state_of(this)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .scheduled = false;
 }
 
 extern "C" fn stream_close(this: Id, _: Sel) {
@@ -391,14 +342,19 @@ extern "C" fn stream_set_property(this: Id, _: Sel, value: Id, key: Id) -> bool 
             _ => false,
         };
     }
-    if let Some(previous) = state.properties.remove(&name) {
-        if previous != 0 {
-            counted::release(previous);
-        }
-    }
     if value != 0 {
         counted::keep(value);
-        state.properties.insert(name, value);
+    }
+    let previous = if value != 0 {
+        state.properties.insert(name, value)
+    } else {
+        state.properties.remove(&name)
+    };
+    drop(state);
+    if let Some(old) = previous {
+        if old != 0 {
+            counted::release(old);
+        }
     }
     true
 }

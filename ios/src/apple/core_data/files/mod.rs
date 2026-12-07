@@ -12,6 +12,7 @@ mod file_handle;
 mod file_manager;
 mod file_manager_extras;
 mod locale;
+mod stream_events;
 mod streams;
 
 #[cfg(test)]
