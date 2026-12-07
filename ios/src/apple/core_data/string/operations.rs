@@ -1,7 +1,7 @@
 //! `NSString` comparison, searching, slicing, case conversion, trimming, and numeric parsing.
 //!
-//! Used by `super::register` to register text operations on `NSString`, and by `super::plain_units`
-//! to verify that a string subclass still uses our `is_equal` implementation.
+//! Used by `super::register` to register text operations on `NSString`, by `super::creation`
+//! for `NSMutableString` occurrence replacement, and by `super::plain_units` to verify `is_equal`.
 //!
 //! Uses `super` helpers, `crate::apple::core_data::{collections, scanner}`,
 //! `crate::apple::shared::object::methods`, `crate::apple_objects::runtime`, and
@@ -65,6 +65,10 @@ pub(super) fn register_methods(string: Class) {
                 "stringByReplacingOccurrencesOfString:withString:",
                 by_replacing_occurrences as usize,
             ),
+            (
+                "stringByReplacingOccurrencesOfString:withString:options:range:",
+                by_replacing_occurrences_options as usize,
+            ),
             ("stringByTrimmingCharactersInSet:", by_trimming as usize),
         ],
     );
@@ -72,6 +76,71 @@ pub(super) fn register_methods(string: Class) {
 
 pub(super) extern "C" fn is_equal(this: Id, selector: Sel, other: Id) -> bool {
     is_equal_to_string(this, selector, other)
+}
+
+/// Replaces non-overlapping UTF-16 occurrences of `target` in `range`, returning new units and count.
+pub(super) fn replace_occurrences_in_units(
+    haystack: &[u16],
+    target: &[u16],
+    replacement: &[u16],
+    options: usize,
+    range: Range,
+) -> (Vec<u16>, usize) {
+    let end = range.location.saturating_add(range.length).min(haystack.len());
+    let begin = range.location.min(end);
+    if target.is_empty() || target.len() > end - begin {
+        return (haystack.to_vec(), 0);
+    }
+    let case_insensitive = options & OPTION_CASE_INSENSITIVE != 0;
+    let backwards = options & OPTION_BACKWARDS != 0;
+    let anchored = options & OPTION_ANCHORED != 0;
+    let matches_at = |position: usize| {
+        target.iter().enumerate().all(|(offset, &expected)| {
+            fold_ascii_unit(haystack[position + offset], case_insensitive)
+                == fold_ascii_unit(expected, case_insensitive)
+        })
+    };
+    let mut positions = Vec::new();
+    if anchored {
+        let candidate = if backwards { end - target.len() } else { begin };
+        if matches_at(candidate) {
+            positions.push(candidate);
+        }
+    } else if backwards {
+        let mut cursor = end;
+        while cursor >= begin + target.len() {
+            let candidate = cursor - target.len();
+            if matches_at(candidate) {
+                positions.push(candidate);
+                cursor = candidate;
+            } else {
+                cursor -= 1;
+            }
+        }
+        positions.reverse();
+    } else {
+        let mut cursor = begin;
+        while cursor + target.len() <= end {
+            if matches_at(cursor) {
+                positions.push(cursor);
+                cursor += target.len();
+            } else {
+                cursor += 1;
+            }
+        }
+    }
+    if positions.is_empty() {
+        return (haystack.to_vec(), 0);
+    }
+    let mut output = Vec::with_capacity(haystack.len());
+    let mut copied_until = 0;
+    for &position in &positions {
+        output.extend_from_slice(&haystack[copied_until..position]);
+        output.extend_from_slice(replacement);
+        copied_until = position + target.len();
+    }
+    output.extend_from_slice(&haystack[copied_until..]);
+    (output, positions.len())
 }
 
 extern "C" fn is_equal_to_string(this: Id, _: Sel, other: Id) -> bool {
@@ -391,6 +460,20 @@ extern "C" fn by_replacing_occurrences(this: Id, _: Sel, target: Id, replacement
         return make(&get(this));
     }
     make(&get(this).replace(target_text.as_str(), &get(replacement)))
+}
+
+extern "C" fn by_replacing_occurrences_options(
+    this: Id,
+    _: Sel,
+    target: Id,
+    replacement: Id,
+    options: usize,
+    range: Range,
+) -> Id {
+    let (updated, _) = replace_occurrences_in_units(&units(this), &units(target), &units(replacement), options, range);
+    let object = make("");
+    set(object, updated);
+    object
 }
 
 /// Removes characters belonging to `characters` from both ends without dropping other characters.

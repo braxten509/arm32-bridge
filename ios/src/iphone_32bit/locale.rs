@@ -30,6 +30,14 @@ const REUSED: &[&str] = &[
     "strtold",
     "setlocale",
     "wcslen",
+    "wcscat",
+    "wcschr",
+    "wcscmp",
+    "wcscpy",
+    "wcsncmp",
+    "wcsncpy",
+    "wcsrchr",
+    "wcsstr",
     "wmemchr",
     "wmemcmp",
     "wmemcpy",
@@ -209,6 +217,7 @@ fn locales() {
     );
     // int __mb_cur_max (Darwin's MB_CUR_MAX), matching ___mb_cur_max_l.
     super::data_bytes("__mb_cur_max", UTF8_MAX_BYTES.to_le_bytes().to_vec(), 4);
+    function("localeconv", handler!(|_uc, _args| Ret::U32(default_lconv())).unwrap());
     function("localeconv_l", handler!(|uc, args| Ret::U32(default_lconv())).unwrap());
     function(
         "iswctype_l",

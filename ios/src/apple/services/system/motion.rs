@@ -9,12 +9,17 @@
 
 use std::sync::Once;
 
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::loader::symbols::{leak, Registry};
 
-/// Registers `CMMotionManager` and its availability, data, interval, and start/stop methods.
-pub(super) fn register() {
+const MOTION_ERROR_DOMAIN: &str = "CMErrorDomain";
+
+/// Registers `CMErrorDomain` and `CMMotionManager` with its availability, data, interval, and start/stop methods.
+pub(super) fn register(registry: &mut Registry) {
+    registry.data(MOTION_ERROR_DOMAIN, leak(string::make(MOTION_ERROR_DOMAIN)));
     let motion = define_class("CMMotionManager", "NSObject", 8);
     let mut list: Vec<(&str, usize)> = vec![
         ("isDeviceMotionAvailable", stubs::return_false as usize),

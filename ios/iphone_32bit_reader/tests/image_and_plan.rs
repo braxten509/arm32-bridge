@@ -517,6 +517,19 @@ fn malformed_streams_and_commands_are_refused() {
         with(|options| options.rebase = vec![0x11, 0x21, 0x80, 0x0A, 0x51]),
         InvalidReference
     );
+    // Normal pointer bind into the read-only code segment stays rejected.
+    assert_eq!(
+        with(|options| options.bind = vec![0x11, 0x40, b'_', b'x', 0, 0x71, 0x80, 0x0A, 0x90]),
+        InvalidReference
+    );
+    // Weak pointer bind into executable __TEXT is accepted (ld64 inline template switch tables).
+    let weak_in_text = Image32::parse(&build(&ImageOptions {
+        weak: vec![0x40, b'_', b'w', 0, 0x51, 0x71, 0x80, 0x0A, 0x90],
+        ..ImageOptions::default()
+    }))
+    .unwrap();
+    assert_eq!(weak_in_text.binds.len(), 1);
+    assert_eq!(weak_in_text.binds[0].segment, 1);
     // 4-byte slot that starts 2 bytes before the segment end.
     assert_eq!(
         with(|options| options.bind = vec![0x11, 0x40, b'_', b'x', 0, 0x72, 0xFE, 0x1F, 0x90]),

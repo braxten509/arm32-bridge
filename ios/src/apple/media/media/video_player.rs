@@ -17,9 +17,9 @@ use crate::apple::core_data::string;
 use crate::apple::screens::views;
 use crate::apple::shared::object::{self, class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
-use crate::apple::shared::stubs::{ignore_integer, ignore_object};
+use crate::apple::shared::stubs::{ignore_integer, ignore_object, return_nothing};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::MALLOC_BLOCK_CLASS;
+use crate::apple_system::mach::{self, BlockHeader, MALLOC_BLOCK_CLASS};
 use crate::loader::symbols::{leak, Registry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -32,6 +32,8 @@ const DEFAULT_TIMESCALE: i32 = 600;
 const STATUS_READY_TO_PLAY: isize = 1;
 const BLOCK_IS_GLOBAL_FLAG: i32 = 1 << 28;
 const BOOL_BYTE_MASK: usize = 0xFF;
+/// Delay between repeated end-of-video notices when a looping movie is skipped headlessly.
+const REPEATED_VIDEO_SKIP_DELAY_SECONDS: f64 = 0.25;
 
 static VIDEO_SCREEN: OnceLock<VideoScreen> = OnceLock::new();
 /// Currently active video on the phone player, held across player calls to preserve ordering.
@@ -49,12 +51,29 @@ pub struct VideoScreen {
 }
 
 /// `CMTime` ABI layout (24 bytes, returned indirectly through `x8` on arm64).
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct CmTime {
     value: i64,
     timescale: i32,
     flags: u32,
     epoch: i64,
+}
+
+#[cfg(test)]
+impl CmTime {
+    pub(super) fn valid(value: i64, timescale: i32) -> Self {
+        Self {
+            value,
+            timescale,
+            flags: TIME_VALID,
+            epoch: 0,
+        }
+    }
+
+    pub(super) fn seconds(self) -> f64 {
+        cm_time_get_seconds(self)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -198,7 +217,20 @@ pub(super) fn register(registry: &mut Registry) {
         &[
             ("asset", item_asset as usize),
             ("status", ready_status as usize),
-            ("currentTime", zero_time as usize),
+            ("currentTime", item_current_time as usize),
+            ("seekToTime:", item_seek_to_time as usize),
+            ("seekToTime:completionHandler:", item_seek_to_time_completion as usize),
+            (
+                "seekToTime:toleranceBefore:toleranceAfter:",
+                item_seek_to_time_tolerance as usize,
+            ),
+            (
+                "seekToTime:toleranceBefore:toleranceAfter:completionHandler:",
+                item_seek_to_time_tolerance_completion as usize,
+            ),
+            ("seekToDate:", item_seek_to_date as usize),
+            ("seekToDate:completionHandler:", item_seek_to_date_completion as usize),
+            ("cancelPendingSeeks", return_nothing as usize),
             ("addObserver:forKeyPath:options:context:", item_add_observer as usize),
         ],
     );
@@ -217,7 +249,17 @@ pub(super) fn register(registry: &mut Registry) {
             ("setVolume:", player_ignore_float as usize),
             ("setActionAtItemEnd:", ignore_integer as usize),
             ("status", ready_status as usize),
-            ("currentTime", zero_time as usize),
+            ("currentTime", player_current_time as usize),
+            ("seekToTime:", player_seek_to_time as usize),
+            ("seekToTime:completionHandler:", player_seek_to_time_completion as usize),
+            (
+                "seekToTime:toleranceBefore:toleranceAfter:",
+                player_seek_to_time_tolerance as usize,
+            ),
+            (
+                "seekToTime:toleranceBefore:toleranceAfter:completionHandler:",
+                player_seek_to_time_tolerance_completion as usize,
+            ),
         ],
     );
     let player_layer = define_class("AVPlayerLayer", "CALayer", 8);
@@ -234,6 +276,7 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// Takes `player`'s video off the phone screen when the game stops or detaches it.
 pub(super) fn close_video_of(player: Id) {
+    bump_skip_generation(player_item(player, 0));
     let mut active = showing();
     if let Some(current) = *active {
         if current.player == player {
@@ -281,12 +324,15 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
         tell_ended(player, item);
         return;
     }
-    crate::log!("video {path} skipped (no screen for videos here); telling the game it ended");
+    if property_get(item, "skipCount").unwrap_or(0) == 0 {
+        crate::log!("video {path} skipped (no screen for videos here); telling the game it ended");
+    }
     tell_ended(player, item);
 }
 
 pub(super) fn pause_video_of(player: Id) {
     property_set(player, "rate", 0);
+    bump_skip_generation(player_item(player, 0));
     let mut active = showing();
     if let Some(current) = active.as_mut() {
         if current.player == player && !current.paused {
@@ -307,13 +353,62 @@ fn tell_ended(player: Id, item: Id) {
         return movie_player_ended(player);
     }
     property_set(player, "rate", 0);
-    struct Ended(Id);
-    let ended = Box::into_raw(Box::new(Ended(item))) as usize;
+    let prior_skips = property_get(item, "skipCount").unwrap_or(0);
+    property_set(item, "skipCount", prior_skips.saturating_add(1));
+    let generation = bump_skip_generation(item);
+    if prior_skips > 0 {
+        run_loop::post_after(
+            REPEATED_VIDEO_SKIP_DELAY_SECONDS,
+            Box::new(move || {
+                if property_get(item, "skipGeneration").unwrap_or(0) == generation {
+                    foundation::post("AVPlayerItemDidPlayToEndTimeNotification", item, 0);
+                }
+            }),
+        );
+        return;
+    }
+    struct Ended(Id, u64);
+    let ended = Box::into_raw(Box::new(Ended(item, generation))) as usize;
     let block = make_callback(ended, |data| {
-        let item = unsafe { Box::from_raw(data as *mut Ended) }.0;
-        foundation::post("AVPlayerItemDidPlayToEndTimeNotification", item, 0);
+        let Ended(item, expected) = *unsafe { Box::from_raw(data as *mut Ended) };
+        if property_get(item, "skipGeneration").unwrap_or(0) == expected {
+            foundation::post("AVPlayerItemDidPlayToEndTimeNotification", item, 0);
+        }
     });
     run_loop::post(run_loop::Work::Block(block));
+}
+
+fn bump_skip_generation(item: Id) -> u64 {
+    if item == 0 {
+        return 0;
+    }
+    let next = property_get(item, "skipGeneration").unwrap_or(0).wrapping_add(1);
+    property_set(item, "skipGeneration", next);
+    next
+}
+
+fn store_item_time(item: Id, time: CmTime) {
+    if item == 0 {
+        return;
+    }
+    property_set(item, "seekValue", time.value as u64);
+    property_set(item, "seekTimescale", time.timescale as u32 as u64);
+    property_set(item, "seekFlags", u64::from(time.flags));
+    property_set(item, "seekEpoch", time.epoch as u64);
+}
+
+fn finish_seek_later(completion: usize) {
+    if completion == 0 {
+        return;
+    }
+    let copied = mach::block_copy(completion as *mut BlockHeader) as usize;
+    let callback = make_callback(copied, |block| {
+        let header = block as *const BlockHeader;
+        let invoke: extern "C" fn(usize, u8) = unsafe { std::mem::transmute((*header).invoke) };
+        invoke(block, 1);
+        mach::block_release(block as *mut BlockHeader);
+    });
+    run_loop::post(run_loop::Work::Block(callback));
 }
 
 extern "C" fn asset_with_url(class: Class, _selector: Sel, url: Id, _options: Id) -> Id {
@@ -392,13 +487,98 @@ extern "C" fn player_set_rate(this: Id, _selector: Sel, rate: f32) {
 
 extern "C" fn player_ignore_float(_this: Id, _selector: Sel, _value: f32) {}
 
-extern "C" fn zero_time(_this: Id, _selector: Sel) -> CmTime {
+extern "C" fn item_current_time(this: Id, _selector: Sel) -> CmTime {
+    if this != 0 {
+        if let Some(flags) = property_get(this, "seekFlags") {
+            return CmTime {
+                value: property_get(this, "seekValue").unwrap_or(0) as i64,
+                timescale: property_get(this, "seekTimescale").unwrap_or(DEFAULT_TIMESCALE as u64) as u32 as i32,
+                flags: flags as u32,
+                epoch: property_get(this, "seekEpoch").unwrap_or(0) as i64,
+            };
+        }
+    }
     CmTime {
         value: 0,
         timescale: DEFAULT_TIMESCALE,
         flags: TIME_VALID,
         epoch: 0,
     }
+}
+
+extern "C" fn player_current_time(this: Id, selector: Sel) -> CmTime {
+    item_current_time(player_item(this, selector), selector)
+}
+
+extern "C" fn item_seek_to_time(this: Id, _selector: Sel, time: CmTime) {
+    store_item_time(this, time);
+}
+
+extern "C" fn item_seek_to_time_completion(this: Id, _selector: Sel, time: CmTime, completion: usize) {
+    store_item_time(this, time);
+    finish_seek_later(completion);
+}
+
+extern "C" fn item_seek_to_time_tolerance(
+    this: Id,
+    _selector: Sel,
+    time: CmTime,
+    _tolerance_before: CmTime,
+    _tolerance_after: CmTime,
+) {
+    store_item_time(this, time);
+}
+
+extern "C" fn item_seek_to_time_tolerance_completion(
+    this: Id,
+    _selector: Sel,
+    time: CmTime,
+    _tolerance_before: CmTime,
+    _tolerance_after: CmTime,
+    completion: usize,
+) {
+    store_item_time(this, time);
+    finish_seek_later(completion);
+}
+
+extern "C" fn item_seek_to_date(_this: Id, _selector: Sel, _date: Id) -> bool {
+    true
+}
+
+extern "C" fn item_seek_to_date_completion(_this: Id, _selector: Sel, _date: Id, completion: usize) -> bool {
+    finish_seek_later(completion);
+    true
+}
+
+extern "C" fn player_seek_to_time(this: Id, selector: Sel, time: CmTime) {
+    store_item_time(player_item(this, selector), time);
+}
+
+extern "C" fn player_seek_to_time_completion(this: Id, selector: Sel, time: CmTime, completion: usize) {
+    store_item_time(player_item(this, selector), time);
+    finish_seek_later(completion);
+}
+
+extern "C" fn player_seek_to_time_tolerance(
+    this: Id,
+    selector: Sel,
+    time: CmTime,
+    _tolerance_before: CmTime,
+    _tolerance_after: CmTime,
+) {
+    store_item_time(player_item(this, selector), time);
+}
+
+extern "C" fn player_seek_to_time_tolerance_completion(
+    this: Id,
+    selector: Sel,
+    time: CmTime,
+    _tolerance_before: CmTime,
+    _tolerance_after: CmTime,
+    completion: usize,
+) {
+    store_item_time(player_item(this, selector), time);
+    finish_seek_later(completion);
 }
 
 /// Converts a `CMTime` to seconds, returning `NaN` for invalid or indefinite values.

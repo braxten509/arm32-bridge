@@ -9,14 +9,14 @@
 //! `apple_objects::runtime`, `apple_system::mach::test_blocks`, and `loader::run`.
 //!
 //! Main parts, in order: completion-block lifetime tests, target/selection tests, table view
-//! tests, keyboard notification tests, and progress-bar slide tests.
+//! tests, keyboard notification tests, progress-bar slide tests, and navigation controller tests.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
 use super::control::{targets_add, targets_remove};
-use super::helpers::{frame_of, new_object, new_view_named, send_point};
+use super::helpers::{frame_of, new_object, new_view_named, send_point, set_frame};
 use super::labels::label_look;
 use super::tables::{deselect_in, select_in};
 use crate::apple::core_data::{collections, progress, run_loop, string};
@@ -414,4 +414,95 @@ fn progress_bars_animate_their_fill() {
     progress::slide_to(bar, 1.0, now + 0.1);
     progress::slide_over(bar, now + 0.25);
     assert!(shown(now + 0.25) < 1.0, "still on its way: {}", shown(now + 0.25));
+}
+
+/// `UINavigationController` lazily hosts the top controller's view and swaps it on push/pop.
+#[test]
+fn navigation_controller_hosts_and_swaps_top_controller_views() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    static EVENTS: Mutex<Vec<(Id, &'static str)>> = Mutex::new(Vec::new());
+    extern "C" fn will_appear(this: Id, _: Sel, _animated: bool) {
+        EVENTS.lock().unwrap().push((this, "willAppear"));
+    }
+    extern "C" fn did_appear(this: Id, _: Sel, _animated: bool) {
+        EVENTS.lock().unwrap().push((this, "didAppear"));
+    }
+    extern "C" fn will_disappear(this: Id, _: Sel, _animated: bool) {
+        EVENTS.lock().unwrap().push((this, "willDisappear"));
+    }
+    extern "C" fn did_disappear(this: Id, _: Sel, _animated: bool) {
+        EVENTS.lock().unwrap().push((this, "didDisappear"));
+    }
+    let page_class = define_class("NavHostedTestController", "UIViewController", 8);
+    methods(
+        page_class,
+        &[
+            ("viewWillAppear:", will_appear as usize),
+            ("viewDidAppear:", did_appear as usize),
+            ("viewWillDisappear:", will_disappear as usize),
+            ("viewDidDisappear:", did_disappear as usize),
+        ],
+    );
+    let root = new_object("NavHostedTestController");
+    let detail = new_object("NavHostedTestController");
+    let navigation = runtime::send(
+        runtime::send(runtime::class_named("UINavigationController"), "alloc", &[]),
+        "initWithRootViewController:",
+        &[root],
+    );
+    assert_eq!(runtime::send(root, "isViewLoaded", &[]) & 0xFF, 0, "lazy root view");
+    assert_eq!(runtime::send(root, "navigationController", &[]), navigation);
+    assert_eq!(runtime::send(root, "parentViewController", &[]), navigation);
+
+    EVENTS.lock().unwrap().clear();
+    let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
+    runtime::send(window, "setRootViewController:", &[navigation]);
+    runtime::send(window, "makeKeyAndVisible", &[]);
+
+    let container = runtime::send(navigation, "view", &[]);
+    let root_view = runtime::send(root, "view", &[]);
+    assert_eq!(runtime::send(root_view, "superview", &[]), container);
+    assert_eq!(frame_of(root_view).size, frame_of(container).size);
+    assert_eq!(
+        std::mem::take(&mut *EVENTS.lock().unwrap()),
+        [(root, "willAppear"), (root, "didAppear")]
+    );
+
+    runtime::send(navigation, "pushViewController:animated:", &[detail, 0]);
+    let detail_view = runtime::send(detail, "view", &[]);
+    assert_eq!(runtime::send(root_view, "superview", &[]), 0);
+    assert_eq!(runtime::send(detail_view, "superview", &[]), container);
+    assert_eq!(runtime::send(detail, "navigationController", &[]), navigation);
+    assert_eq!(runtime::send(detail, "parentViewController", &[]), navigation);
+    assert_eq!(
+        std::mem::take(&mut *EVENTS.lock().unwrap()),
+        [
+            (root, "willDisappear"),
+            (root, "didDisappear"),
+            (detail, "willAppear"),
+            (detail, "didAppear"),
+        ]
+    );
+
+    set_frame(container, Rect::new(0.0, 0.0, 568.0, 320.0));
+    runtime::send(navigation, "viewWillLayoutSubviews", &[]);
+    assert_eq!(frame_of(detail_view), Rect::new(0.0, 0.0, 568.0, 320.0));
+
+    let popped = runtime::send(navigation, "popViewControllerAnimated:", &[0]);
+    assert_eq!(popped, detail);
+    assert_eq!(runtime::send(detail_view, "superview", &[]), 0);
+    assert_eq!(runtime::send(root_view, "superview", &[]), container);
+    assert_eq!(frame_of(root_view), Rect::new(0.0, 0.0, 568.0, 320.0));
+    assert_eq!(runtime::send(detail, "navigationController", &[]), 0);
+    assert_eq!(runtime::send(detail, "parentViewController", &[]), 0);
+    assert_eq!(
+        std::mem::take(&mut *EVENTS.lock().unwrap()),
+        [
+            (detail, "willDisappear"),
+            (detail, "didDisappear"),
+            (root, "willAppear"),
+            (root, "didAppear"),
+        ]
+    );
 }

@@ -189,6 +189,9 @@ struct Context<'a> {
     segments: &'a [SegmentSpan],
     dylib_count: usize,
     what: &'static str,
+    /// Weak bind streams emitted by older Apple `ld64` include `BIND_TYPE_POINTER`
+    /// slots for inline ARM `switch` jump tables inside weak C++ templates in `__TEXT`.
+    allow_executable_pointer: bool,
 }
 
 impl Context<'_> {
@@ -246,7 +249,8 @@ impl Context<'_> {
                 format!("{}: text fix-up at {address:#x} in a non-code segment", self.what),
             );
         }
-        if !kind.is_text() && !span.writable {
+        let pointer_allowed = span.writable || (self.allow_executable_pointer && span.executable);
+        if !kind.is_text() && !pointer_allowed {
             return fail(
                 InvalidReference,
                 format!("{}: pointer fix-up at {address:#x} in a read-only segment", self.what),
@@ -287,6 +291,7 @@ pub(crate) fn decode_rebases(bytes: &[u8], segments: &[SegmentSpan]) -> Result<V
         segments,
         dylib_count: 0,
         what: "rebase stream",
+        allow_executable_pointer: false,
     };
     let mut stream = Stream::new(bytes, "rebase stream");
     let mut rebases = Vec::new();
@@ -372,6 +377,7 @@ pub(crate) fn decode_binds(
         segments,
         dylib_count,
         what,
+        allow_executable_pointer: source == BindSource::Weak,
     };
     let mut stream = Stream::new(bytes, what);
     let mut output = BindOutput {

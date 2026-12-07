@@ -293,27 +293,34 @@ pub(super) fn screen_turn(geometry: Geometry) -> Option<Transform> {
     })
 }
 
+/// Places `view` upright to fill the oriented screen inside `window`'s coordinate space.
+///
+/// The compositor and touch delivery always rotate legacy windows by `screen_turn(geometry)`,
+/// so the center comes from inverting `turn` at the screen midpoint rather than reading
+/// `window.frame.size` (which some legacy landscape apps size to landscape or 3.5-inch bounds).
 pub(super) fn place_upright_in(geometry: Geometry, window: Id, view: Id) {
     let (wide, high, _) = geometry.oriented;
     let Some(turn) = screen_turn(geometry) else {
         send_rect(view, "setFrame:", Rect::new(0.0, 0.0, wide, high));
         return;
     };
+    let state = view_state(window);
     let upright = geometry::invert(Transform {
         tx: 0.0,
         ty: 0.0,
         ..turn
     })
     .unwrap_or(IDENTITY);
-    let window_size = view_state(window).frame.size;
+    let back = geometry::invert(turn).unwrap_or(IDENTITY);
+    let (center_x, center_y) = geometry::apply(back, wide / 2.0, high / 2.0);
     send_transform(view, "setTransform:", upright);
     send_rect(view, "setBounds:", Rect::new(0.0, 0.0, wide, high));
     send_point(
         view,
         "setCenter:",
         Point {
-            x: window_size.width / 2.0,
-            y: window_size.height / 2.0,
+            x: center_x - state.frame.origin.x + state.bounds_origin.x,
+            y: center_y - state.frame.origin.y + state.bounds_origin.y,
         },
     );
 }

@@ -16,7 +16,7 @@ use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, GuestCpu, Ret, U
 use arm32_bridge::iphone_32bit;
 use arm32_bridge::translator::send_cache;
 
-use super::test_support::{alloc, call, cstring, setup, three_words, words};
+use super::test_support::{alloc, call, cstring, errno, setup, three_words, words};
 
 #[test]
 fn signals_use_darwins_numbers_and_layouts() {
@@ -339,4 +339,121 @@ fn vm_allocate_at_taken_address_answers_no_space() {
     assert_eq!(call("vm_allocate", [TASK, address, 4096, 0], &[]).0, 3);
     assert_eq!(mem().read_u32(heap_block), 0x1234_5678);
     call("vm_deallocate", [TASK, block, 8192, 0], &[]);
+}
+
+#[test]
+fn darwin_mmap_mprotect_munmap_and_alarm_work() {
+    const PROT_READ_WRITE: u32 = 3;
+    const PROT_READ: u32 = 1;
+    const DARWIN_MAP_PRIVATE_ANON: u32 = 0x1002;
+    const VM_TAG_DESCRIPTOR: u32 = 0x4D00_0000;
+    let mapped = call(
+        "mmap",
+        [0, 4096, PROT_READ_WRITE, DARWIN_MAP_PRIVATE_ANON],
+        &[VM_TAG_DESCRIPTOR, 0, 0],
+    )
+    .0;
+    assert_ne!(
+        mapped,
+        u32::MAX,
+        "anonymous Darwin mmap must succeed even with a VM tag fd"
+    );
+    mem().write_bytes(mapped, b"mapped");
+    assert_eq!(mem().bytes(mapped, 6), b"mapped");
+    assert_eq!(call("mprotect", [mapped, 4096, PROT_READ, 0], &[]).0, 0);
+    assert_eq!(call("munmap", [mapped, 4096, 0, 0], &[]).0, 0);
+    assert_eq!(call("alarm", [0, 0, 0, 0], &[]).0, 0);
+}
+
+#[test]
+fn is_guest32_program_matches_header_even_when_body_is_truncated() {
+    let mut thin_arm32 = Vec::new();
+    thin_arm32.extend_from_slice(&0xFEED_FACEu32.to_le_bytes());
+    thin_arm32.extend_from_slice(&12u32.to_le_bytes());
+    thin_arm32.extend_from_slice(&9u32.to_le_bytes());
+    assert!(super::is_guest32_program(&thin_arm32));
+
+    let mut thin_arm64 = Vec::new();
+    thin_arm64.extend_from_slice(&0xFEED_FACFu32.to_le_bytes());
+    thin_arm64.extend_from_slice(&0x0100_000Cu32.to_le_bytes());
+    thin_arm64.extend_from_slice(&0u32.to_le_bytes());
+    assert!(!super::is_guest32_program(&thin_arm64));
+
+    assert!(!super::is_guest32_program(b"not a macho header"));
+}
+
+#[test]
+fn darwin_named_semaphores_cancel_type_localeconv_and_wide_strings_work() {
+    const DARWIN_OPEN_CREATE: u32 = 0x0200;
+    const DARWIN_OPEN_EXCLUSIVE: u32 = 0x0800;
+    const DARWIN_ENOENT: u32 = 2;
+    const DARWIN_EEXIST: u32 = 17;
+    const DARWIN_EINVAL: u32 = 22;
+    const DARWIN_EAGAIN: u32 = 35;
+    const PTHREAD_CANCEL_ASYNCHRONOUS: u32 = 0;
+    const PTHREAD_CANCEL_DEFERRED: u32 = 2;
+
+    setup();
+    let name = cstring("/gamebridge_test_sem");
+    assert_eq!(call("sem_open", [name, 0, 0, 0], &[]).0, u32::MAX);
+    assert_eq!(errno(), DARWIN_ENOENT);
+
+    let semaphore = call("sem_open", [name, DARWIN_OPEN_CREATE, 0o600, 1], &[]).0;
+    assert_ne!(semaphore, u32::MAX);
+    assert_eq!(
+        call(
+            "sem_open",
+            [name, DARWIN_OPEN_CREATE | DARWIN_OPEN_EXCLUSIVE, 0o600, 1],
+            &[]
+        )
+        .0,
+        u32::MAX
+    );
+    assert_eq!(errno(), DARWIN_EEXIST);
+    let reopened = call("sem_open", [name, 0, 0, 0], &[]).0;
+    assert_eq!(reopened, semaphore);
+
+    assert_eq!(call("sem_trywait", [semaphore, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("sem_trywait", [semaphore, 0, 0, 0], &[]).0, u32::MAX);
+    assert_eq!(errno(), DARWIN_EAGAIN);
+    assert_eq!(call("sem_post", [semaphore, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("sem_wait", [semaphore, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("sem_unlink", [name, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("sem_close", [reopened, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("sem_close", [semaphore, 0, 0, 0], &[]).0, 0);
+
+    let previous_type = alloc(4);
+    assert_eq!(
+        call(
+            "pthread_setcanceltype",
+            [PTHREAD_CANCEL_ASYNCHRONOUS, previous_type, 0, 0],
+            &[]
+        )
+        .0,
+        0
+    );
+    assert_eq!(mem().read_u32(previous_type), PTHREAD_CANCEL_DEFERRED);
+    assert_eq!(call("pthread_setcanceltype", [99, 0, 0, 0], &[]).0, DARWIN_EINVAL);
+
+    let locale_conventions = call("localeconv", [0, 0, 0, 0], &[]).0;
+    assert_eq!(mem().string(mem().read_u32(locale_conventions)), ".");
+
+    let buffer = alloc(64);
+    let hello = alloc(16);
+    let world = alloc(16);
+    for (i, code) in [b'h', b'i', 0].iter().enumerate() {
+        mem().write_u32(hello + i as u32 * 4, u32::from(*code));
+    }
+    for (i, code) in [b'!', 0].iter().enumerate() {
+        mem().write_u32(world + i as u32 * 4, u32::from(*code));
+    }
+    assert_eq!(call("wcscpy", [buffer, hello, 0, 0], &[]).0, buffer);
+    assert_eq!(call("wcscat", [buffer, world, 0, 0], &[]).0, buffer);
+    assert_eq!(call("wcslen", [buffer, 0, 0, 0], &[]).0, 3);
+    assert_eq!(call("wcschr", [buffer, u32::from(b'!'), 0, 0], &[]).0, buffer + 8);
+    assert_eq!(call("wcsrchr", [buffer, u32::from(b'h'), 0, 0], &[]).0, buffer);
+    assert_eq!(call("wcsstr", [buffer, world, 0, 0], &[]).0, buffer + 8);
+    assert_eq!(call("wcsncmp", [buffer, hello, 2, 0], &[]).0, 0);
+    assert_ne!(call("wcscmp", [buffer, hello, 0, 0], &[]).0, 0);
+    assert!(super::data_address("NSURLErrorFailingURLStringErrorKey").is_some());
 }

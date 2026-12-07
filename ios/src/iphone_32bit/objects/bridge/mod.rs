@@ -11,6 +11,7 @@
 //! Main parts, in order: job submodules and re-exports, `GuestSide` and core enums/constants,
 //! the `Bridge` state table and its basic selector/buffer accessors, and test modules.
 
+mod block_signatures;
 mod blocks;
 mod guest_send;
 mod host_dispatch;
@@ -50,8 +51,8 @@ use crate::apple_objects::runtime;
 
 use super::classes::GuestClasses;
 
-pub(crate) use blocks::wrapper_guest;
 pub use blocks::{in_wrapper_scope, set_block_owner};
+pub(crate) use blocks::{set_wrapper_fallback_signature, wrapper_guest};
 pub(crate) use guest_send::throw_in_guest;
 pub use guest_send::{allow_jump, send_from_guest, take_jump, take_pending_throw};
 pub use host_dispatch::{dispatch_from_host, forward_host_message};

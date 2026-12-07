@@ -23,6 +23,8 @@ use std::ffi::CString;
 use crate::engine::memory;
 use crate::engine::runtime::{self, GuestCpu, Uc};
 
+pub use bsd::map_darwin_memory;
+
 const SYS_EXIT: u32 = 1;
 const EFAULT: u32 = 14;
 const ENAMETOOLONG: u32 = 63;

@@ -19,10 +19,13 @@ use crate::apple_system::io;
 use crate::loader;
 use crate::loader::symbols::Registry;
 
+const NS_APPLICATION_DIRECTORY: usize = 1;
 const NS_LIBRARY_DIRECTORY: usize = 5;
 const NS_DOCUMENT_DIRECTORY: usize = 9;
 const NS_CACHES_DIRECTORY: usize = 13;
 const NS_APPLICATION_SUPPORT_DIRECTORY: usize = 14;
+const NS_ALL_APPLICATIONS_DIRECTORY: usize = 100;
+const NS_ALL_LIBRARIES_DIRECTORY: usize = 101;
 const BUNDLE_INSTANCE_SIZE: usize = 16;
 const BUNDLE_PATH_OFFSET: usize = 8;
 
@@ -99,6 +102,7 @@ pub(super) fn register(registry: &mut Registry) {
         &[
             ("mainBundle", main_bundle as usize),
             ("bundleWithPath:", bundle_with_path as usize),
+            ("bundleWithURL:", bundle_with_url as usize),
             (
                 "preferredLocalizationsFromArray:",
                 preferred_localizations_from as usize,
@@ -113,20 +117,48 @@ pub(super) fn register(registry: &mut Registry) {
         bundle,
         &[
             ("initWithPath:", bundle_init_with_path as usize),
+            ("initWithURL:", bundle_init_with_url as usize),
             ("bundlePath", bundle_path as usize),
             ("bundleURL", bundle_url as usize),
             ("resourcePath", bundle_path as usize),
+            ("resourceURL", bundle_url as usize),
             ("executablePath", executable_path as usize),
+            ("executableURL", executable_url as usize),
             ("bundleIdentifier", bundle_identifier_method as usize),
             ("infoDictionary", info_dictionary as usize),
             ("localizedInfoDictionary", info_dictionary as usize),
             ("objectForInfoDictionaryKey:", object_for_info_key as usize),
             ("pathForResource:ofType:", path_for_resource as usize),
             ("pathForResource:ofType:inDirectory:", path_for_resource_in as usize),
+            (
+                "pathForResource:ofType:inDirectory:forLocalization:",
+                path_for_resource_localized as usize,
+            ),
+            ("URLForResource:withExtension:", url_for_resource as usize),
+            (
+                "URLForResource:withExtension:subdirectory:",
+                url_for_resource_in as usize,
+            ),
+            (
+                "URLForResource:withExtension:subdirectory:localization:",
+                url_for_resource_localized as usize,
+            ),
             ("localizedStringForKey:value:table:", localized_string as usize),
             ("preferredLocalizations", preferred_localizations as usize),
             ("localizations", localizations as usize),
             ("pathsForResourcesOfType:inDirectory:", paths_for_resources as usize),
+            (
+                "pathsForResourcesOfType:inDirectory:forLocalization:",
+                paths_for_resources_localized as usize,
+            ),
+            (
+                "URLsForResourcesWithExtension:subdirectory:",
+                urls_for_resources as usize,
+            ),
+            (
+                "URLsForResourcesWithExtension:subdirectory:localization:",
+                urls_for_resources_localized as usize,
+            ),
         ],
     );
 }
@@ -209,7 +241,7 @@ fn language_folders(place: &str) -> Arc<Vec<String>> {
 }
 
 /// Searches the bundle folder and its `.lproj` subfolders, preferring `~iphone`/`~ipad` variants.
-fn find_resource(this: Id, name: Id, kind: Id, folder: Id) -> Option<String> {
+fn find_resource(this: Id, name: Id, kind: Id, folder: Id, localization: Id) -> Option<String> {
     let stem = string::get(name);
     let kind = string::get(kind);
     let kind = kind.trim_start_matches('.');
@@ -246,10 +278,13 @@ fn find_resource(this: Id, name: Id, kind: Id, folder: Id) -> Option<String> {
         format!("{base}/{folder}")
     };
     let languages = language_folders(&place);
+    let requested = Some(string::get(localization)).filter(|language| !language.is_empty());
     let mut places = vec![place.clone()];
-    for language in pick_localization(&languages)
-        .into_iter()
-        .chain(["English".into(), "en".into(), "Base".into()])
+    for language in
+        requested
+            .into_iter()
+            .chain(pick_localization(&languages))
+            .chain(["English".into(), "en".into(), "Base".into()])
     {
         let lproj = format!("{place}/{language}.lproj");
         if !places.contains(&lproj) {
@@ -307,8 +342,21 @@ fn strings_table(base: &str, table: &str) -> Arc<HashMap<String, String>> {
 extern "C" fn search_path_for_directories(directory: usize, _domains: usize, _expand: bool) -> Id {
     let home = home();
     let path = match directory {
+        NS_APPLICATION_DIRECTORY | NS_ALL_APPLICATIONS_DIRECTORY => {
+            // On iOS `<sandbox>/<Name>.app` sits next to `<sandbox>/Applications`, and early UE3
+            // strips `/Applications` to find `<Name>.app`. Anchor to the loaded bundle's parent.
+            let root = loader::try_app_folder()
+                .and_then(|folder| {
+                    Path::new(&folder)
+                        .parent()
+                        .map(|parent| parent.to_string_lossy().into_owned())
+                })
+                .filter(|parent| !parent.is_empty())
+                .unwrap_or_else(|| home.clone());
+            format!("{root}/Applications")
+        }
         NS_DOCUMENT_DIRECTORY => format!("{home}/Documents"),
-        NS_LIBRARY_DIRECTORY => format!("{home}/Library"),
+        NS_LIBRARY_DIRECTORY | NS_ALL_LIBRARIES_DIRECTORY => format!("{home}/Library"),
         NS_CACHES_DIRECTORY => format!("{home}/Library/Caches"),
         NS_APPLICATION_SUPPORT_DIRECTORY => format!("{home}/Library/Application Support"),
         other => {
@@ -335,11 +383,28 @@ extern "C" fn main_bundle(_: Class, _: Sel) -> Id {
     })
 }
 
+fn file_url_from_path(path: Id) -> Id {
+    if path == 0 {
+        return 0;
+    }
+    runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[path])
+}
+
 extern "C" fn bundle_with_path(_: Class, _: Sel, path: Id) -> Id {
     bundle_for_path(path, None).unwrap_or(0)
 }
 
+extern "C" fn bundle_with_url(_: Class, _: Sel, url: Id) -> Id {
+    let path = if url == 0 { 0 } else { runtime::send(url, "path", &[]) };
+    bundle_for_path(path, None).unwrap_or(0)
+}
+
 extern "C" fn bundle_init_with_path(this: Id, _: Sel, path: Id) -> Id {
+    bundle_for_path(path, Some(this)).unwrap_or(0)
+}
+
+extern "C" fn bundle_init_with_url(this: Id, _: Sel, url: Id) -> Id {
+    let path = if url == 0 { 0 } else { runtime::send(url, "path", &[]) };
     bundle_for_path(path, Some(this)).unwrap_or(0)
 }
 
@@ -349,8 +414,7 @@ extern "C" fn bundle_path(this: Id, _: Sel) -> Id {
 
 /// `-[NSBundle bundleURL]`: returns a file URL for the bundle's directory.
 extern "C" fn bundle_url(this: Id, _: Sel) -> Id {
-    let path = string::make(&bundle_path_of(this));
-    runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[path])
+    file_url_from_path(string::make(&bundle_path_of(this)))
 }
 
 /// `CFBundleGetMainBundle`: returns the same object as `+[NSBundle mainBundle]`.
@@ -370,6 +434,10 @@ extern "C" fn executable_path(_this: Id, _: Sel) -> Id {
     string::make(&loader::program_path())
 }
 
+extern "C" fn executable_url(this: Id, selector: Sel) -> Id {
+    file_url_from_path(executable_path(this, selector))
+}
+
 extern "C" fn bundle_identifier_method(_this: Id, _: Sel) -> Id {
     string::make(&bundle_identifier())
 }
@@ -383,15 +451,47 @@ extern "C" fn object_for_info_key(_this: Id, _: Sel, key: Id) -> Id {
 }
 
 extern "C" fn path_for_resource(this: Id, _: Sel, name: Id, kind: Id) -> Id {
-    find_resource(this, name, kind, 0)
+    find_resource(this, name, kind, 0, 0)
         .map(|path| string::make(&path))
         .unwrap_or(0)
 }
 
 extern "C" fn path_for_resource_in(this: Id, _: Sel, name: Id, kind: Id, folder: Id) -> Id {
-    find_resource(this, name, kind, folder)
+    find_resource(this, name, kind, folder, 0)
         .map(|path| string::make(&path))
         .unwrap_or(0)
+}
+
+extern "C" fn path_for_resource_localized(this: Id, _: Sel, name: Id, kind: Id, folder: Id, localization: Id) -> Id {
+    find_resource(this, name, kind, folder, localization)
+        .map(|path| string::make(&path))
+        .unwrap_or(0)
+}
+
+extern "C" fn url_for_resource(this: Id, selector: Sel, name: Id, extension: Id) -> Id {
+    file_url_from_path(path_for_resource(this, selector, name, extension))
+}
+
+extern "C" fn url_for_resource_in(this: Id, selector: Sel, name: Id, extension: Id, folder: Id) -> Id {
+    file_url_from_path(path_for_resource_in(this, selector, name, extension, folder))
+}
+
+extern "C" fn url_for_resource_localized(
+    this: Id,
+    selector: Sel,
+    name: Id,
+    extension: Id,
+    folder: Id,
+    localization: Id,
+) -> Id {
+    file_url_from_path(path_for_resource_localized(
+        this,
+        selector,
+        name,
+        extension,
+        folder,
+        localization,
+    ))
 }
 
 /// Looks up `key` in `table` (default `"Localizable"`), falling back to `value` or `key`.
@@ -448,8 +548,8 @@ extern "C" fn preferred_localizations_for(class: Class, selector: Sel, offered: 
     preferred_localizations_from(class, selector, offered)
 }
 
-/// Lists all matching resource paths in a bundle folder and its active `.lproj` folder.
-extern "C" fn paths_for_resources(this: Id, _: Sel, kind: Id, folder: Id) -> Id {
+/// Lists all matching resource paths in a bundle folder and its active (or requested) `.lproj` folder.
+fn matching_resource_paths(this: Id, kind: Id, folder: Id, localization: Id) -> Vec<Id> {
     let base = bundle_path_of(this);
     let folder = string::get(folder);
     let kind = string::get(kind);
@@ -462,11 +562,15 @@ extern "C" fn paths_for_resources(this: Id, _: Sel, kind: Id, folder: Id) -> Id 
         }
     };
     let mut places = vec![place(base.clone())];
-    let languages: Vec<String> = collections::array_items(localizations(this, 0))
-        .into_iter()
-        .map(string::get)
-        .collect();
-    if let Some(language) = pick_localization(&languages) {
+    let requested = Some(string::get(localization)).filter(|language| !language.is_empty());
+    let picked = requested.or_else(|| {
+        let languages: Vec<String> = collections::array_items(localizations(this, 0))
+            .into_iter()
+            .map(string::get)
+            .collect();
+        pick_localization(&languages)
+    });
+    if let Some(language) = picked {
         places.push(place(format!("{base}/{language}.lproj")));
     }
     let mut found = Vec::new();
@@ -490,5 +594,29 @@ extern "C" fn paths_for_resources(this: Id, _: Sel, kind: Id, folder: Id) -> Id 
             }
         }
     }
-    collections::array_from(&found)
+    found
+}
+
+extern "C" fn paths_for_resources(this: Id, _: Sel, kind: Id, folder: Id) -> Id {
+    collections::array_from(&matching_resource_paths(this, kind, folder, 0))
+}
+
+extern "C" fn paths_for_resources_localized(this: Id, _: Sel, kind: Id, folder: Id, localization: Id) -> Id {
+    collections::array_from(&matching_resource_paths(this, kind, folder, localization))
+}
+
+extern "C" fn urls_for_resources(this: Id, _: Sel, extension: Id, folder: Id) -> Id {
+    let urls: Vec<Id> = matching_resource_paths(this, extension, folder, 0)
+        .into_iter()
+        .map(file_url_from_path)
+        .collect();
+    collections::array_from(&urls)
+}
+
+extern "C" fn urls_for_resources_localized(this: Id, _: Sel, extension: Id, folder: Id, localization: Id) -> Id {
+    let urls: Vec<Id> = matching_resource_paths(this, extension, folder, localization)
+        .into_iter()
+        .map(file_url_from_path)
+        .collect();
+    collections::array_from(&urls)
 }

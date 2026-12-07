@@ -5,8 +5,8 @@
 //! `-loadView`, and modal transition style).
 //!
 //! Uses `super::coder`, `crate::apple::core_data::{collections, plist, string}`,
-//! `crate::apple::screens::views`, `crate::apple::shared::object`, and
-//! `crate::apple_objects::runtime`.
+//! `crate::apple::screens::views`, `crate::apple::shared::object`, `crate::apple_objects::runtime`,
+//! and `crate::loader`.
 //!
 //! Main parts, in order: instance-size constant, public `UIViewController` entry points,
 //! `register` and `main_bundle`, nib instantiation helpers, and `UIStoryboard`/`UIStoryboardScene`
@@ -20,6 +20,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::screens::views::{load_default_view, property_get, property_set, property_set_object};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader;
 
 const ROOT_INSTANCE_SIZE: usize = 8;
 
@@ -45,25 +46,26 @@ pub extern "C" fn controller_set_modal_transition_style(this: Id, _: Sel, style:
 }
 
 /// `-[UIViewController loadView]`: loads the view from a storyboard/controller nib or makes a plain view.
+///
+/// When `nibName` is empty (such as after `-init` or `-initWithNibName:nil bundle:`), probes the
+/// controller's bundle for `<ClassWithoutController>.nib` and then `<Class>.nib`, matching UIKit.
 pub extern "C" fn controller_load_view(this: Id, _: Sel) {
-    let nib_name = get_text(this, "nibName");
-    if nib_name.is_empty() {
-        // No nib: UIKit's plain view (a game's -loadView calling super gets it too).
-        load_default_view(this);
-        return;
-    }
+    let explicit_name = get_text(this, "nibName");
     let storyboard = get_id(this, "storyboard");
-    let (name, bundle) = if storyboard != 0 {
+    let (name, bundle) = if explicit_name.is_empty() {
+        let Some(found) = implicit_nib_for(this) else {
+            // No nib: UIKit's plain view (a game's -loadView calling super gets it too).
+            load_default_view(this);
+            return;
+        };
+        found
+    } else if storyboard != 0 {
         (
-            format!("{}/{nib_name}", get_text(storyboard, "folder")),
+            format!("{}/{explicit_name}", get_text(storyboard, "folder")),
             get_id(storyboard, "bundle"),
         )
     } else {
-        let bundle = match get_id(this, "nibBundle") {
-            0 => main_bundle(),
-            bundle => bundle,
-        };
-        (nib_name, bundle)
+        (explicit_name, controller_bundle(this))
     };
     let objects = instantiate_nib(&name, bundle, this, get_id(this, "externalObjectsForViewLoading"));
     if property_get(this, "view").is_none() {
@@ -160,6 +162,42 @@ extern "C" fn controller_storyboard(this: Id, _: Sel) -> Id {
 
 extern "C" fn controller_set_storyboard(this: Id, _: Sel, storyboard: Id) {
     property_set(this, "storyboard", storyboard as u64);
+}
+
+fn controller_bundle(this: Id) -> Id {
+    match get_id(this, "nibBundle") {
+        0 => main_bundle(),
+        bundle => bundle,
+    }
+}
+
+/// Searches the controller's bundle for an implicit class-named nib when `nibName` was left nil.
+fn implicit_nib_for(this: Id) -> Option<(String, Id)> {
+    let bundle = match get_id(this, "nibBundle") {
+        0 if loader::try_app_folder().is_some() => main_bundle(),
+        0 => return None,
+        bundle => bundle,
+    };
+    let class_name = string::describe_class_of(this);
+    if class_name.is_empty() || class_name == "UIViewController" {
+        return None;
+    }
+    let stripped = class_name
+        .strip_suffix("Controller")
+        .filter(|prefix| !prefix.is_empty())
+        .map(str::to_string);
+    let extension = string::make("nib");
+    for candidate in stripped.into_iter().chain(std::iter::once(class_name)) {
+        let found = runtime::send(
+            bundle,
+            "pathForResource:ofType:",
+            &[string::make(&candidate), extension],
+        );
+        if found != 0 {
+            return Some((candidate, bundle));
+        }
+    }
+    None
 }
 
 fn nib_class() -> Class {

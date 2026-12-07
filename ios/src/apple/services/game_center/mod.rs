@@ -34,10 +34,19 @@ pub use player::ask_authenticate_handler_again;
 pub(super) const COMMUNICATIONS_FAILURE: isize = 3;
 /// `GKErrorNotAuthenticated`.
 const NOT_AUTHENTICATED: isize = 6;
+const SELF_NAMED_CONSTANTS: &[&str] = &[
+    "GKPlayerAuthenticationDidChangeNotificationName",
+    "GKPlayerDidChangeNotificationName",
+    "GKSessionErrorDomain",
+    "GKVoiceChatServiceErrorDomain",
+];
 
-/// Registers `GKErrorDomain` and all GameKit classes across player, screen, match, and voice modules.
+/// Registers GameKit string constants and all classes across player, screen, match, and voice modules.
 pub fn register(registry: &mut Registry) {
     registry.data("GKErrorDomain", leak(error_domain()));
+    for name in SELF_NAMED_CONSTANTS {
+        registry.data(name, leak(string::make(name)));
+    }
     player::register();
     screens::register();
     matches::register();

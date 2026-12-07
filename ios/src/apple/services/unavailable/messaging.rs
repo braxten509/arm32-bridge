@@ -10,16 +10,26 @@
 //! handlers, and `TWTweetComposeViewController` handlers.
 
 use super::get_id;
+use crate::apple::core_data::string;
 use crate::apple::screens::controls::{call_block_later, tell};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::mach;
+use crate::loader::symbols::{leak, Registry};
 
-/// Registers `TWTweetComposeViewController`, `MFMailComposeViewController`, and
-/// `MFMessageComposeViewController`.
-pub(super) fn register() {
+const MESSAGING_CONSTANTS: &[&str] = &[
+    "MFMailComposeErrorDomain",
+    "MFMessageComposeViewControllerTextMessageAvailabilityDidChangeNotification",
+    "MFMessageComposeViewControllerTextMessageAvailabilityKey",
+];
+
+/// Registers MessageUI string constants and compose view controller classes.
+pub(super) fn register(registry: &mut Registry) {
+    for name in MESSAGING_CONSTANTS {
+        registry.data(name, leak(string::make(name)));
+    }
     let tweet = define_class("TWTweetComposeViewController", "UIViewController", 8);
     class_methods(tweet, &[("canSendTweet", stubs::class_return_false as usize)]);
     methods(

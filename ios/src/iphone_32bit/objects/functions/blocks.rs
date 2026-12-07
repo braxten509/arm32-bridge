@@ -13,7 +13,8 @@
 //! block copy/release/export functions, sibling assign/dispose handlers, and private byref helpers.
 
 use super::super::bridge::{
-    GuestSide, Special, BLOCK_HAS_COPY_DISPOSE, BLOCK_IS_GLOBAL, BLOCK_NEEDS_FREE, BLOCK_REFCOUNT_MASK,
+    set_wrapper_fallback_signature, GuestSide, Special, BLOCK_HAS_COPY_DISPOSE, BLOCK_IS_GLOBAL, BLOCK_NEEDS_FREE,
+    BLOCK_REFCOUNT_MASK,
 };
 use super::{ok, Ctx, Words};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -119,12 +120,15 @@ pub fn release_guest_block(guest: &dyn GuestSide, block: u32) -> Result<(), Stri
     Ok(())
 }
 
-/// Promotes `block` to the heap and returns its host wrapper block for C APIs like `dispatch_async`.
+/// Promotes `block` to the heap and returns its host wrapper block for `void (^)(void)` C APIs.
 pub fn block_to_host(context: &Ctx, block: u32) -> Result<usize, String> {
     let heap = block_copy(context, block)?;
     let host = context.lock().host_object_for(context.g, heap);
     // The host wrapper retains its own reference to the guest block, so release our temporary one.
     block_release(context, heap)?;
+    if let Ok(wrapper) = host {
+        set_wrapper_fallback_signature(wrapper, c"v@?");
+    }
     host
 }
 

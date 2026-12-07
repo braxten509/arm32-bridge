@@ -41,6 +41,8 @@ const DARWIN_ESRCH: u32 = 3;
 const DARWIN_EINVAL: u32 = 22;
 const PTHREAD_CANCEL_ENABLE: u32 = 1;
 const PTHREAD_CANCEL_DISABLE: u32 = 0;
+const PTHREAD_CANCEL_DEFERRED: u32 = 2;
+const PTHREAD_CANCEL_ASYNCHRONOUS: u32 = 0;
 const PTHREAD_CANCELED: u32 = 1;
 const PTHREAD_STACK_MIN: u32 = 16384;
 const STACK_PAGE_SIZE: u32 = 4096;
@@ -50,6 +52,7 @@ const STACK_PAGE_SIZE: u32 = 4096;
 struct CancelTable {
     pending: HashSet<u32>,
     disabled: HashMap<u32, bool>,
+    asynchronous: HashMap<u32, bool>,
 }
 
 static CANCEL_TABLE: Mutex<Option<CancelTable>> = Mutex::new(None);
@@ -418,6 +421,32 @@ pub(super) fn register() {
             });
             if old_state != 0 {
                 mem().write_u32(old_state, previous);
+            }
+            Ret::U32(0)
+        })
+        .unwrap(),
+    );
+    function(
+        "pthread_setcanceltype",
+        handler!(|_uc, args| {
+            let (cancel_type, old_type) = (args.u32(), args.u32());
+            if cancel_type != PTHREAD_CANCEL_DEFERRED && cancel_type != PTHREAD_CANCEL_ASYNCHRONOUS {
+                return Ret::U32(DARWIN_EINVAL);
+            }
+            let current = threads::current_handle();
+            let previous = with_cancel_table(|table| {
+                let was_asynchronous = table
+                    .asynchronous
+                    .insert(current, cancel_type == PTHREAD_CANCEL_ASYNCHRONOUS)
+                    .unwrap_or(false);
+                if was_asynchronous {
+                    PTHREAD_CANCEL_ASYNCHRONOUS
+                } else {
+                    PTHREAD_CANCEL_DEFERRED
+                }
+            });
+            if old_type != 0 {
+                mem().write_u32(old_type, previous);
             }
             Ret::U32(0)
         })

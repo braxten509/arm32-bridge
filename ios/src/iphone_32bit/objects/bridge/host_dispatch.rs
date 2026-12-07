@@ -17,7 +17,7 @@ use super::super::classes::{GuestEntry, Lookup};
 use super::super::convert::{self, HostFrame};
 use super::super::encoding::Signature;
 use super::super::{forward, functions};
-use super::blocks::wrapper_guest;
+use super::blocks::{wrapper_fallback_signature, wrapper_guest};
 use super::lifecycle::{class_to_initialize, construct_pending, initialize};
 use super::proxies::Session;
 use super::{guest_cstr, lock, u32_at, Bridge, GuestSide, BLOCK_HAS_COPY_DISPOSE, BLOCK_HAS_SIGNATURE};
@@ -79,22 +79,7 @@ pub fn dispatch_from_host(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, frame: 
     let mut state = lock(bridge);
     let host_self = frame.x[0] as usize;
     if let Some(block) = wrapper_guest(host_self) {
-        // A host call of a guest block: the block's own signature says how.
-        let flags = functions::load_flags(guest, block + BLOCK_FLAGS_OFFSET);
-        let descriptor = u32_at(guest, block + BLOCK_DESCRIPTOR_OFFSET);
-        if flags & BLOCK_HAS_SIGNATURE == 0 {
-            return Err(format!(
-                "the host called guest block {block:#x}, which has no type signature"
-            ));
-        }
-        let signature_slot = descriptor
-            + DESCRIPTOR_BASE_BYTES
-            + if flags & BLOCK_HAS_COPY_DISPOSE != 0 {
-                DESCRIPTOR_COPY_DISPOSE_BYTES
-            } else {
-                0
-            };
-        let signature = Signature::parse(&guest_cstr(guest, u32_at(guest, signature_slot)))?;
+        let signature = guest_block_signature(guest, host_self, block)?;
         let invoke = u32_at(guest, block + BLOCK_INVOKE_OFFSET);
         let call = convert::prepare_guest_call(
             &signature,
@@ -217,4 +202,35 @@ pub fn dispatch_from_host(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, frame: 
             guest,
         },
     )
+}
+
+/// Resolves a guest block's Objective-C type signature, falling back to the API-boundary signature.
+///
+/// Older Apple compilers (such as GCC 4.2) omit `BLOCK_HAS_SIGNATURE` or leave the descriptor's
+/// signature pointer null, so empty descriptor signatures fall back to the host wrapper metadata.
+fn guest_block_signature(guest: &dyn GuestSide, host_self: usize, block: u32) -> Result<Signature, String> {
+    let flags = functions::load_flags(guest, block + BLOCK_FLAGS_OFFSET);
+    if flags & BLOCK_HAS_SIGNATURE != 0 {
+        let descriptor = u32_at(guest, block + BLOCK_DESCRIPTOR_OFFSET);
+        let signature_slot = descriptor
+            + DESCRIPTOR_BASE_BYTES
+            + if flags & BLOCK_HAS_COPY_DISPOSE != 0 {
+                DESCRIPTOR_COPY_DISPOSE_BYTES
+            } else {
+                0
+            };
+        let signature_address = u32_at(guest, signature_slot);
+        if signature_address != 0 {
+            let text = guest_cstr(guest, signature_address);
+            if !text.is_empty() {
+                return Signature::parse(&text);
+            }
+        }
+    }
+    if let Some(fallback) = wrapper_fallback_signature(host_self) {
+        return Signature::parse(fallback);
+    }
+    Err(format!(
+        "the host called guest block {block:#x}, which has no type signature"
+    ))
 }

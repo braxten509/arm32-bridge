@@ -35,7 +35,7 @@ pub(super) const MAX_DEPTH: usize = 256;
 const STATE_OFFSET: usize = 8;
 
 /// Registers keyed coders, `NSObject` coding hooks, time zones, pasteboard, and motion sensors.
-pub fn register(_registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     if runtime::class_named("NSCoder") == 0 {
         define_class("NSCoder", "NSObject", 8);
     }
@@ -54,7 +54,7 @@ pub fn register(_registry: &mut Registry) {
 
     time_zone::register();
     pasteboard::register();
-    motion::register();
+    motion::register(registry);
 }
 
 pub(super) fn guard<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {

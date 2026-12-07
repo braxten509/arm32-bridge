@@ -261,3 +261,69 @@ fn padding_replacing_and_lines() {
     );
     assert_eq!(*block.lines.lock().unwrap(), ["one", "two", "", "three", "four"]);
 }
+
+/// `NSMutableString` supports inserting, deleting, replacing ranges, and optioned replacement.
+#[test]
+fn mutable_string_insert_delete_and_replace_work() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    let mutable = send(make("door.png"), "mutableCopy", &[]);
+    send(mutable, "insertString:atIndex:", &[make("_01"), 4]);
+    assert_eq!(get(mutable), "door_01.png");
+
+    let delete: extern "C" fn(Id, Sel, Range) =
+        unsafe { std::mem::transmute(imp_for(mutable, sel("deleteCharactersInRange:")).expect("delete missing")) };
+    delete(
+        mutable,
+        sel("deleteCharactersInRange:"),
+        Range { location: 4, length: 1 },
+    );
+    assert_eq!(get(mutable), "door01.png");
+
+    let replace_range: extern "C" fn(Id, Sel, Range, Id) = unsafe {
+        std::mem::transmute(imp_for(mutable, sel("replaceCharactersInRange:withString:")).expect("replace missing"))
+    };
+    replace_range(
+        mutable,
+        sel("replaceCharactersInRange:withString:"),
+        Range { location: 4, length: 2 },
+        make("12"),
+    );
+    assert_eq!(get(mutable), "door12.png");
+
+    let replace_all: extern "C" fn(Id, Sel, Id, Id, usize, Range) -> usize = unsafe {
+        std::mem::transmute(
+            imp_for(mutable, sel("replaceOccurrencesOfString:withString:options:range:"))
+                .expect("replaceOccurrences missing"),
+        )
+    };
+    let count = replace_all(
+        mutable,
+        sel("replaceOccurrencesOfString:withString:options:range:"),
+        make("O"),
+        make("a"),
+        1,
+        Range { location: 0, length: 4 },
+    );
+    assert_eq!(count, 2);
+    assert_eq!(get(mutable), "daar12.png");
+
+    let immutable_replace: extern "C" fn(Id, Sel, Id, Id, usize, Range) -> Id = unsafe {
+        std::mem::transmute(
+            imp_for(
+                make("aaa"),
+                sel("stringByReplacingOccurrencesOfString:withString:options:range:"),
+            )
+            .expect("immutable replaceOccurrences missing"),
+        )
+    };
+    let result = immutable_replace(
+        make("aaa"),
+        sel("stringByReplacingOccurrencesOfString:withString:options:range:"),
+        make("aa"),
+        make("b"),
+        4,
+        Range { location: 0, length: 3 },
+    );
+    assert_eq!(get(result), "ab");
+}

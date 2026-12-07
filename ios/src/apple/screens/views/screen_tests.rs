@@ -368,3 +368,44 @@ fn touches_follow_turned_and_scaled_views() {
     assert!(near((inside.x, inside.y), (5.0, 5.0)), "{inside:?}");
     assert_eq!(touch::hit_test(plain, Point { x: 260.0, y: 60.0 }), plain);
 }
+
+/// Upright overlays stay centered on screen even when a legacy landscape window has landscape or smaller bounds.
+#[test]
+fn place_upright_centers_in_mismatched_legacy_windows() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    for orientation in [
+        "UIInterfaceOrientationLandscapeRight",
+        "UIInterfaceOrientationLandscapeLeft",
+    ] {
+        let geometry = old_landscape(orientation);
+        let turn = screen_turn(geometry).unwrap();
+        for window_frame in [
+            Rect::new(0.0, 0.0, 568.0, 320.0),
+            Rect::new(0.0, 0.0, 320.0, 480.0),
+            Rect::default(),
+        ] {
+            let window = new_test_view("UIWindow", window_frame);
+            let overlay = new_test_view("UIView", Rect::default());
+            attach(window, overlay, None);
+            place_upright_in(geometry, window, overlay);
+            let to_screen = concat(touch::view_to_window(overlay), turn);
+            assert!(
+                near(apply(to_screen, 0.0, 0.0), (0.0, 0.0)),
+                "{orientation} {window_frame:?}: {to_screen:?}"
+            );
+            assert!(
+                near(apply(to_screen, 568.0, 320.0), (568.0, 320.0)),
+                "{orientation} {window_frame:?}: {to_screen:?}"
+            );
+            let button = new_test_view("UIView", Rect::new(234.0, 140.0, 100.0, 40.0));
+            attach(overlay, button, None);
+            let center_tap = touch::screen_to_window_with(Some(turn), Point { x: 284.0, y: 160.0 });
+            assert_eq!(
+                touch::hit_test(window, center_tap),
+                button,
+                "{orientation} {window_frame:?}"
+            );
+        }
+    }
+}

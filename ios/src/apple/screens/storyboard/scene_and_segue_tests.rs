@@ -443,3 +443,46 @@ fn the_main_storyboard_makes_and_shows_the_window() {
     // No main storyboard: nothing is made.
     assert_eq!(load_main_interface_from(&Value::Dict(vec![]), bundle, delegate), 0);
 }
+
+/// `-loadView` probes `<ClassWithoutController>.nib` then `<Class>.nib` when `nibName` is nil.
+#[test]
+fn load_view_finds_implicit_class_named_nib() {
+    setup();
+    let app = test_app("implicit-nib");
+    std::fs::write(format!("{app}/ImplicitFullViewController.nib"), b"stub").unwrap();
+    std::fs::write(format!("{app}/ImplicitStrippedView.nib"), b"stub").unwrap();
+    std::fs::write(format!("{app}/ImplicitStrippedViewController.nib"), b"stub").unwrap();
+    let bundle = bundle_at(&app);
+
+    let full_class = crate::apple::shared::object::define_class("ImplicitFullViewController", "UIViewController", 8);
+    let full_view = plain_view(120.0, 240.0);
+    view_nib("ImplicitFullViewController", full_view);
+    let full = runtime::send(
+        runtime::send(full_class, "alloc", &[]),
+        "initWithNibName:bundle:",
+        &[0, bundle],
+    );
+    assert_eq!(runtime::send(full, "view", &[]), full_view);
+
+    let stripped_class =
+        crate::apple::shared::object::define_class("ImplicitStrippedViewController", "UIViewController", 8);
+    let stripped_view = plain_view(150.0, 300.0);
+    view_nib("ImplicitStrippedView", stripped_view);
+    view_nib("ImplicitStrippedViewController", plain_view(99.0, 99.0));
+    let stripped = runtime::send(
+        runtime::send(stripped_class, "alloc", &[]),
+        "initWithNibName:bundle:",
+        &[0, bundle],
+    );
+    assert_eq!(runtime::send(stripped, "view", &[]), stripped_view);
+
+    let bare_class = crate::apple::shared::object::define_class("ImplicitBareViewController", "UIViewController", 8);
+    let bare = runtime::send(
+        runtime::send(bare_class, "alloc", &[]),
+        "initWithNibName:bundle:",
+        &[0, bundle],
+    );
+    let fallback_view = runtime::send(bare, "view", &[]);
+    assert_ne!(fallback_view, 0);
+    assert_eq!(string::describe_class_of(fallback_view), "UIView");
+}

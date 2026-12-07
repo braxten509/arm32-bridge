@@ -17,6 +17,7 @@ mod images;
 mod numbers;
 mod process;
 mod scheduling;
+mod semaphores;
 mod text;
 mod threads;
 
@@ -45,6 +46,8 @@ const REUSED: &[&str] = &[
     "posix_memalign",
     "aligned_alloc",
     "valloc",
+    "munmap",
+    "mprotect",
     "memcpy",
     "memmove",
     "memset",
@@ -148,6 +151,7 @@ const REUSED: &[&str] = &[
     "rename",
     "mkdir",
     "rmdir",
+    "fchmod",
     "access",
     "chdir",
     "getcwd",
@@ -174,6 +178,7 @@ const REUSED: &[&str] = &[
     "getenv",
     "setenv",
     "unsetenv",
+    "alarm",
     "pause",
     "_exit",
     "abort",
@@ -303,6 +308,7 @@ pub fn register() {
     process::register();
     images::register();
     threads::register();
+    semaphores::register();
     scheduling::register();
     atomics::register();
     data::register();

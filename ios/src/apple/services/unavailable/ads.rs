@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 use super::super::extras;
 use super::{delegate, get_id};
+use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::controls::{later, tell};
 use crate::apple::screens::views::{screen_points, view_state_mut};
@@ -21,9 +22,18 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::loader::symbols::{leak, Registry};
 
 /// `ADErrorInventoryUnavailable`: reported by iAd when no ad is available.
 const AD_INVENTORY_UNAVAILABLE: isize = 3;
+const AD_ERROR_DOMAIN: &str = "ADErrorDomain";
+const AD_CONSTANTS: &[(&str, &str)] = &[
+    ("ADErrorDomain", AD_ERROR_DOMAIN),
+    ("ADBannerContentSizeIdentifier320x50", "ADBannerContentSize320x50"),
+    ("ADBannerContentSizeIdentifier480x32", "ADBannerContentSize480x32"),
+    ("ADBannerContentSizeIdentifierLandscape", "ADBannerContentSizeLandscape"),
+    ("ADBannerContentSizeIdentifierPortrait", "ADBannerContentSizePortrait"),
+];
 const MEDIUM_RECTANGLE_AD_TYPE: isize = 1;
 const MEDIUM_RECTANGLE_WIDTH: f64 = 300.0;
 const MEDIUM_RECTANGLE_HEIGHT: f64 = 250.0;
@@ -31,8 +41,11 @@ const LANDSCAPE_BANNER_HEIGHT: f64 = 32.0;
 const PORTRAIT_BANNER_HEIGHT: f64 = 50.0;
 const ZERO_ADVERTISING_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
-/// Registers `ASIdentifierManager`, `ADBannerView`, and `ADInterstitialAd`.
-pub(super) fn register() {
+/// Registers iAd string constants and `ASIdentifierManager`, `ADBannerView`, and `ADInterstitialAd`.
+pub(super) fn register(registry: &mut Registry) {
+    for (name, value) in AD_CONSTANTS {
+        registry.data(name, leak(string::make(value)));
+    }
     let ads = define_class("ASIdentifierManager", "NSObject", 8);
     class_methods(ads, &[("sharedManager", shared_identifier_manager as usize)]);
     methods(
@@ -87,7 +100,7 @@ pub(super) fn register() {
 }
 
 fn no_ad_error() -> Id {
-    extras::error("ADErrorDomain", AD_INVENTORY_UNAVAILABLE, "Ad inventory unavailable")
+    extras::error(AD_ERROR_DOMAIN, AD_INVENTORY_UNAVAILABLE, "Ad inventory unavailable")
 }
 
 /// Computes the iAd banner size for this screen: 300x250 medium rect or full-width banner.

@@ -23,7 +23,9 @@ pub use loader::{
     bind_target, initializers, load, prepare, run_initializers, slice_choice, start_block, start_state, startup_words,
     BindTarget, Loaded, Program, Provided, Start,
 };
-pub use syscalls::{darwin_errno, decode_syscall, linux_errno_from_darwin, syscall_return, with_carry, AppleCall};
+pub use syscalls::{
+    darwin_errno, decode_syscall, linux_errno_from_darwin, map_darwin_memory, syscall_return, with_carry, AppleCall,
+};
 
 /// Where 32-bit iPhone programs keep stand-ins and return traps: above runtime data, below the stack.
 pub const STUB_BASE: u32 = 0xD000_0000;

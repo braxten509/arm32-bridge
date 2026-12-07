@@ -214,6 +214,7 @@ fn perform_block(uc: &mut Uc, args: &mut Args) -> Ret {
     let Some(perform) = host_fn!("CFRunLoopPerformBlock": Perform) else {
         return super::no_host_function(uc, "CFRunLoopPerformBlock");
     };
+    crate::iphone_32bit::objects::bridge::set_wrapper_fallback_signature(block, c"v@?");
     unsafe { perform(run_loop, mode, block) };
     Ret::Void
 }
@@ -324,6 +325,7 @@ fn timer_create_with_handler(uc: &mut Uc, args: &mut Args) -> Ret {
     let flags = args.u32() as usize;
     let order = args.i32() as isize;
     let block = object_to_host(args.u32());
+    crate::iphone_32bit::objects::bridge::set_wrapper_fallback_signature(block, c"v@?@");
     type Create = unsafe extern "C" fn(usize, f64, f64, usize, isize, usize) -> usize;
     let Some(create) = host_fn!("CFRunLoopTimerCreateWithHandler": Create) else {
         return super::no_host_function(uc, "CFRunLoopTimerCreateWithHandler");

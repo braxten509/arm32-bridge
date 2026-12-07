@@ -20,12 +20,25 @@ use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
+use crate::loader::symbols::{leak, Registry};
 
 /// `ACErrorAccountNotFound`: reported when no account of the requested type exists.
 const ACCOUNT_NOT_FOUND: isize = 6;
+const ACCOUNTS_ERROR_DOMAIN: &str = "com.apple.accounts";
+const ACCOUNT_CONSTANTS: &[(&str, &str)] = &[
+    (
+        "ACAccountStoreDidChangeNotification",
+        "ACAccountStoreDidChangeNotification",
+    ),
+    ("ACAccountTypeIdentifierSinaWeibo", "com.apple.sinaweibo"),
+    ("ACErrorDomain", ACCOUNTS_ERROR_DOMAIN),
+];
 
-/// Registers `ACAccountStore`, `ACAccountType`, and `ACAccount`.
-pub(super) fn register() {
+/// Registers Accounts string constants and `ACAccountStore`, `ACAccountType`, and `ACAccount`.
+pub(super) fn register(registry: &mut Registry) {
+    for (name, value) in ACCOUNT_CONSTANTS {
+        registry.data(name, leak(string::make(value)));
+    }
     let store = define_class("ACAccountStore", "NSObject", 8);
     methods(
         store,
@@ -104,7 +117,7 @@ fn answer_no_access(handler: usize) {
     let handler = mach::block_copy(handler as *mut _) as usize;
     let call = media::make_callback(handler, |handler| {
         let error = extras::error(
-            "com.apple.accounts",
+            ACCOUNTS_ERROR_DOMAIN,
             ACCOUNT_NOT_FOUND,
             "The operation couldn’t be completed. (com.apple.accounts error 6.)",
         );

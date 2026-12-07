@@ -8,11 +8,14 @@
 //! Main parts, in order: host block-keeper fixtures, heap copy and invoke test, byref pass-through
 //! test, atomic/saturated refcount test, and host-owned block lifetime test.
 
-use super::super::bridge::{dispatch_from_host, set_block_owner, Bridge, Special, BLOCK_NEEDS_FREE};
-use super::super::convert::HostArgs;
+use super::super::bridge::{
+    dispatch_from_host, set_block_owner, set_wrapper_fallback_signature, Bridge, Special, BLOCK_HAS_COPY_DISPOSE,
+    BLOCK_HAS_SIGNATURE, BLOCK_IS_GLOBAL, BLOCK_NEEDS_FREE,
+};
+use super::super::convert::{HostArgs, HostFrame};
 use super::super::mirror;
 use super::super::testing::Fake;
-use super::{call_function, Ctx};
+use super::{block_to_host, call_function, Ctx};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 use guest32_image::ObjcMetadata32;
@@ -241,4 +244,101 @@ fn exported_blocks_live_as_long_as_their_host_owners() {
         unsafe { std::mem::transmute(*((*((kept + 24) as *const usize) + 24) as *const usize)) };
     dispose(kept);
     assert!(guest.freed.lock().unwrap().contains(&heap));
+}
+
+#[test]
+fn signatureless_blocks_use_api_fallback_signatures() {
+    let guest = Fake::new();
+    let bridge: &'static Mutex<Bridge> =
+        Box::leak(Box::new(Mutex::new(Bridge::new(&ObjcMetadata32::default()).unwrap())));
+    let (stack_isa, malloc_isa, global_isa) = (guest.words(&[0; 5]), guest.words(&[0; 5]), guest.words(&[0; 5]));
+    {
+        let mut bridge_guard = bridge.lock().unwrap();
+        bridge_guard.set_special(stack_isa, Special::StackBlock);
+        bridge_guard.set_special(malloc_isa, Special::MallocBlock);
+        bridge_guard.set_special(global_isa, Special::GlobalBlock);
+    }
+    let context = Ctx { bridge, g: guest };
+    let call = |name: &str, words: &[u32]| {
+        let read_word = |i: u32| words.get(i as usize).copied().unwrap_or(0);
+        call_function(&context, name, &read_word).unwrap() as u32
+    };
+    let _hook = mirror::DISPATCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    set_block_owner(guest);
+
+    // GCC 4.2 style descriptor: BLOCK_HAS_SIGNATURE | BLOCK_HAS_COPY_DISPOSE with a null signature slot.
+    let copy_helper = 0x4501;
+    let dispose_helper = 0x4511;
+    let invoke_null_signature = 0x4521;
+    guest.code(copy_helper, |_| 0);
+    guest.code(dispose_helper, |_| 0);
+    let captured_argument: &'static Mutex<u32> = Box::leak(Box::new(Mutex::new(0)));
+    guest.code(invoke_null_signature, move |words| {
+        *captured_argument.lock().unwrap() = words[1];
+        0
+    });
+    let descriptor = guest.words(&[0, 20, copy_helper, dispose_helper, 0]);
+    let flags = BLOCK_HAS_SIGNATURE | BLOCK_HAS_COPY_DISPOSE;
+    let stack_block = guest.words(&[stack_isa, flags, 0, invoke_null_signature, descriptor]);
+    let heap_block = call("_Block_copy", &[stack_block]);
+
+    // Without an API fallback, dispatch reports a missing signature rather than an empty-string parse error.
+    let raw_wrapper = bridge.lock().unwrap().host_object_for(guest, heap_block).unwrap();
+    let mut missing_frame = HostFrame::default();
+    missing_frame.x[0] = raw_wrapper as u64;
+    let error = dispatch_from_host(bridge, guest, &mut missing_frame).unwrap_err();
+    assert!(error.contains("no type signature"), "unexpected error: {error}");
+
+    // With a fallback signature attached, a host _Block_copy preserves it and delivers the integer argument.
+    set_wrapper_fallback_signature(raw_wrapper, c"v@?i");
+    let copied_wrapper = mach::block_copy(raw_wrapper as *mut _) as usize;
+    let mut typed_frame = HostFrame::default();
+    typed_frame.x[0] = copied_wrapper as u64;
+    typed_frame.x[1] = 42;
+    dispatch_from_host(bridge, guest, &mut typed_frame).unwrap();
+    assert_eq!(*captured_argument.lock().unwrap(), 42);
+    mach::block_release(copied_wrapper as *mut _);
+
+    // A global block lacking BLOCK_HAS_SIGNATURE exported via block_to_host defaults to `void (^)(void)`.
+    let global_runs: &'static Mutex<u32> = Box::leak(Box::new(Mutex::new(0)));
+    let invoke_global = 0x4531;
+    guest.code(invoke_global, move |_| {
+        *global_runs.lock().unwrap() += 1;
+        0
+    });
+    let global_descriptor = guest.words(&[0, 20]);
+    let global_block = guest.words(&[global_isa, BLOCK_IS_GLOBAL, 0, invoke_global, global_descriptor]);
+    let global_wrapper = block_to_host(&context, global_block).unwrap();
+    let mut global_frame = HostFrame::default();
+    global_frame.x[0] = global_wrapper as u64;
+    dispatch_from_host(bridge, guest, &mut global_frame).unwrap();
+    assert_eq!(*global_runs.lock().unwrap(), 1);
+
+    // Passing a null-signature stack block through a framework selector attaches its fallback automatically.
+    let host_class = {
+        let mut state = runtime::lock();
+        let class = state.define_class("SignaturelessBlockKeeper", 0, 16);
+        let keep = state.sel("setCompletionHandler:");
+        state.add_method(class, keep, host_keep as usize);
+        class
+    };
+    let keeper = bridge
+        .lock()
+        .unwrap()
+        .guest_object(guest, runtime::alloc_instance(host_class))
+        .unwrap();
+    let set_handler = bridge.lock().unwrap().guest_selector(guest, "setCompletionHandler:");
+    *KEPT.lock().unwrap() = 0;
+    call("objc_msgSend", &[keeper, set_handler, stack_block]);
+    let kept = *KEPT.lock().unwrap();
+    assert_ne!(kept, 0);
+    let mut selector_frame = HostFrame::default();
+    selector_frame.x[0] = kept as u64;
+    selector_frame.x[1] = 99;
+    dispatch_from_host(bridge, guest, &mut selector_frame).unwrap();
+    assert_eq!(*captured_argument.lock().unwrap(), 99);
+    mach::block_release(kept as *mut _);
+    call("_Block_release", &[heap_block]);
 }

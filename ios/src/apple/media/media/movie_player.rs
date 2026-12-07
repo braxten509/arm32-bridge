@@ -1,12 +1,13 @@
-//! `MPMoviePlayerController` stand-in backed by the shared phone video screen.
+//! `MPMoviePlayerController` and `MPMoviePlayerViewController` stand-ins backed by the video screen.
 //!
 //! Used by `super::register`, `super::video_player` (when a movie ends), and `super::media_tests`.
 //! Uses `super::video_player`, `crate::apple::shared::{object, properties, stubs}`,
-//! `crate::apple_objects::runtime`, `crate::fw::{collections, foundation, geometry, runloop,
-//! string}`, and `crate::loader::symbols`.
+//! `crate::apple_objects::runtime`, `crate::apple::{core_data, graphics}`, and
+//! `crate::loader::symbols`.
 //!
 //! Main parts, in order: playback-state constants, `register`, `movie_player_ended`, test helper
-//! for synchronous notifications, and private `MPMoviePlayerController` methods.
+//! for synchronous notifications, `MPMoviePlayerController` methods, and
+//! `MPMoviePlayerViewController` plus `UIViewController` presentation category methods.
 
 use super::video_player::{close_video_of, make_callback, pause_video_of, show_video};
 use crate::apple::core_data::collections;
@@ -27,6 +28,12 @@ const MOVIE_PAUSED: u64 = 2;
 const REPEAT_MODE_ONE: u64 = 1;
 /// `MPMovieLoadStatePlayable | MPMovieLoadStatePlaythroughOK`.
 const LOAD_STATE_READY: isize = 3;
+/// `MPMovieControlStyleDefault` (embedded controls).
+const CONTROL_STYLE_DEFAULT: u64 = 1;
+/// `MPMovieControlStyleFullscreen` (default inside `MPMoviePlayerViewController`).
+const CONTROL_STYLE_FULLSCREEN: u64 = 2;
+/// `MPMovieScalingModeAspectFit`.
+const SCALING_MODE_ASPECT_FIT: u64 = 1;
 
 #[cfg(test)]
 thread_local! {
@@ -34,7 +41,8 @@ thread_local! {
     static NOTICES_AT_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Registers `MPMoviePlayerController` and the exported MediaPlayer notification constants.
+/// Registers `MPMoviePlayerController`, `MPMoviePlayerViewController`, `UIViewController` movie
+/// presentation helpers, and exported MediaPlayer notification constants.
 pub(super) fn register(registry: &mut Registry) {
     let movie = define_class("MPMoviePlayerController", "NSObject", 8);
     methods(
@@ -62,16 +70,50 @@ pub(super) fn register(registry: &mut Registry) {
             ("setRepeatMode:", movie_set_repeat_mode as usize),
             ("shouldAutoplay", movie_should_autoplay as usize),
             ("setShouldAutoplay:", movie_set_should_autoplay as usize),
-            ("setControlStyle:", ignore_integer as usize),
-            ("setScalingMode:", ignore_integer as usize),
-            ("setMovieSourceType:", ignore_integer as usize),
+            ("controlStyle", movie_control_style as usize),
+            ("setControlStyle:", movie_set_control_style as usize),
+            ("scalingMode", movie_scaling_mode as usize),
+            ("setScalingMode:", movie_set_scaling_mode as usize),
+            ("movieSourceType", movie_source_type as usize),
+            ("setMovieSourceType:", movie_set_source_type as usize),
             ("setMovieControlMode:", ignore_integer as usize),
             ("setUseApplicationAudioSession:", ignore_integer as usize),
-            ("setFullscreen:", ignore_integer as usize),
-            ("setFullscreen:animated:", movie_ignore_two_booleans as usize),
+            ("isFullscreen", movie_is_fullscreen as usize),
+            ("setFullscreen:", movie_set_fullscreen as usize),
+            ("setFullscreen:animated:", movie_set_fullscreen_animated as usize),
             ("setBackgroundColor:", ignore_object as usize),
         ],
     );
+
+    let movie_controller = define_class("MPMoviePlayerViewController", "UIViewController", 8);
+    methods(
+        movie_controller,
+        &[
+            ("init", movie_controller_init as usize),
+            ("initWithContentURL:", movie_controller_init_with_url as usize),
+            ("moviePlayer", movie_controller_player as usize),
+            ("view", movie_controller_view as usize),
+            ("loadView", movie_controller_load_view as usize),
+            ("viewDidAppear:", movie_controller_did_appear as usize),
+            ("shouldAutorotateToInterfaceOrientation:", return_true as usize),
+        ],
+    );
+    let view_controller = runtime::class_named("UIViewController");
+    if view_controller != 0 {
+        methods(
+            view_controller,
+            &[
+                (
+                    "presentMoviePlayerViewControllerAnimated:",
+                    view_controller_present_movie as usize,
+                ),
+                (
+                    "dismissMoviePlayerViewControllerAnimated",
+                    view_controller_dismiss_movie as usize,
+                ),
+            ],
+        );
+    }
 
     // The movie player's notification names and keys are their own text.
     for name in [
@@ -279,4 +321,127 @@ extern "C" fn movie_should_autoplay(this: Id, _selector: Sel) -> bool {
     property_get(this, "shouldAutoplay").unwrap_or(1) != 0
 }
 
-extern "C" fn movie_ignore_two_booleans(_this: Id, _selector: Sel, _fullscreen: u8, _animated: u8) {}
+extern "C" fn movie_control_style(this: Id, _selector: Sel) -> isize {
+    property_get(this, "controlStyle").unwrap_or(CONTROL_STYLE_DEFAULT) as isize
+}
+
+extern "C" fn movie_set_control_style(this: Id, _selector: Sel, style: isize) {
+    property_set(this, "controlStyle", style as u64);
+}
+
+extern "C" fn movie_scaling_mode(this: Id, _selector: Sel) -> isize {
+    property_get(this, "scalingMode").unwrap_or(SCALING_MODE_ASPECT_FIT) as isize
+}
+
+extern "C" fn movie_set_scaling_mode(this: Id, _selector: Sel, mode: isize) {
+    property_set(this, "scalingMode", mode as u64);
+}
+
+extern "C" fn movie_source_type(this: Id, _selector: Sel) -> isize {
+    property_get(this, "movieSourceType").unwrap_or(0) as isize
+}
+
+extern "C" fn movie_set_source_type(this: Id, _selector: Sel, source_type: isize) {
+    property_set(this, "movieSourceType", source_type as u64);
+}
+
+extern "C" fn movie_is_fullscreen(this: Id, _selector: Sel) -> bool {
+    property_get(this, "fullscreen").unwrap_or(0) != 0
+}
+
+extern "C" fn movie_set_fullscreen(this: Id, _selector: Sel, fullscreen: u8) {
+    property_set(this, "fullscreen", (fullscreen != 0) as u64);
+}
+
+extern "C" fn movie_set_fullscreen_animated(this: Id, _selector: Sel, fullscreen: u8, _animated: u8) {
+    property_set(this, "fullscreen", (fullscreen != 0) as u64);
+}
+
+/// Allocates and configures the owned `MPMoviePlayerController` for a movie view controller.
+fn attach_movie_player(controller: Id, url: Id) -> Id {
+    let allocated = runtime::send(runtime::class_named("MPMoviePlayerController") as Id, "alloc", &[]);
+    let player = runtime::send(allocated, "initWithContentURL:", &[url]);
+    property_set(player, "controlStyle", CONTROL_STYLE_FULLSCREEN);
+    property_set(controller, "moviePlayer", player as u64);
+    let view = runtime::send(player, "view", &[]);
+    property_set(controller, "view", view as u64);
+    player
+}
+
+/// Starts autoplay once per movie controller when presented or shown while stopped.
+fn autoplay_movie_controller(controller: Id) {
+    if controller == 0
+        || property_get(controller, "autoplayed").unwrap_or(0) != 0
+        || !runtime::responds(controller, "moviePlayer")
+    {
+        return;
+    }
+    let player = runtime::send(controller, "moviePlayer", &[]);
+    if player != 0
+        && property_get(player, "shouldAutoplay").unwrap_or(1) != 0
+        && property_get(player, "playbackState").unwrap_or(MOVIE_STOPPED) == MOVIE_STOPPED
+    {
+        property_set(controller, "autoplayed", 1);
+        runtime::send(player, "prepareToPlay", &[]);
+    }
+}
+
+extern "C" fn movie_controller_init(this: Id, _selector: Sel) -> Id {
+    movie_controller_init_with_url(this, 0, 0)
+}
+
+extern "C" fn movie_controller_init_with_url(this: Id, _selector: Sel, url: Id) -> Id {
+    attach_movie_player(this, url);
+    this
+}
+
+extern "C" fn movie_controller_player(this: Id, _selector: Sel) -> Id {
+    if let Some(player) = property_get(this, "moviePlayer") {
+        if player != 0 {
+            return player as Id;
+        }
+    }
+    attach_movie_player(this, 0)
+}
+
+extern "C" fn movie_controller_load_view(this: Id, _selector: Sel) {
+    let player = movie_controller_player(this, 0);
+    let view = runtime::send(player, "view", &[]);
+    property_set(this, "view", view as u64);
+}
+
+extern "C" fn movie_controller_view(this: Id, _selector: Sel) -> Id {
+    let player = movie_controller_player(this, 0);
+    let view = runtime::send(player, "view", &[]);
+    property_set(this, "view", view as u64);
+    view
+}
+
+extern "C" fn movie_controller_did_appear(this: Id, _selector: Sel, _animated: u8) {
+    autoplay_movie_controller(this);
+}
+
+extern "C" fn view_controller_present_movie(this: Id, _selector: Sel, movie_controller: Id) {
+    if movie_controller == 0 {
+        return;
+    }
+    // Present without slide delay so an immediately ended/skipped movie can dismiss cleanly.
+    runtime::send(
+        this,
+        "presentViewController:animated:completion:",
+        &[movie_controller, 0, 0],
+    );
+    autoplay_movie_controller(movie_controller);
+}
+
+extern "C" fn view_controller_dismiss_movie(this: Id, _selector: Sel) {
+    let presented = runtime::send(this, "presentedViewController", &[]);
+    let target = if presented != 0 { presented } else { this };
+    if runtime::responds(target, "moviePlayer") {
+        let player = runtime::send(target, "moviePlayer", &[]);
+        if player != 0 && property_get(player, "playbackState").unwrap_or(MOVIE_STOPPED) != MOVIE_STOPPED {
+            runtime::send(player, "stop", &[]);
+        }
+    }
+    runtime::send(this, "dismissViewControllerAnimated:completion:", &[0, 0]);
+}

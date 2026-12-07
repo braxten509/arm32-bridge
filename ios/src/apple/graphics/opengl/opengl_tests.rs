@@ -11,6 +11,7 @@ use super::extensions::{get_integerv, SAME_AS_STANDARD};
 use super::framebuffers::{bind_framebuffer, glGenRenderbuffers, renderbuffer_storage};
 use super::merged_textures::{astc, picture_key, read_merged_list};
 use super::register;
+use super::shaders::move_global_initializers;
 use crate::loader::symbols::Registry;
 
 #[test]
@@ -68,4 +69,35 @@ fn merged_list_and_astc_sizes() {
     assert_eq!(astc(1, 1, (12, 12)), (16, 0x93BD));
     assert_eq!(picture_key(b""), 0xcbf2_9ce4_8422_2325);
     assert_eq!(picture_key(b"a"), 0xaf63_dc4c_8601_ec8c);
+}
+
+#[test]
+fn conditional_global_initializers_stay_guarded_in_main() {
+    let source = "\
+#if NEED_VERTEX_COLOR
+\t#if USE_FALLBACK
+\t\tvec4 VertexColor = vec4(1, 1, 1, 1);
+\t#else
+\t\tattribute vec4 VertexColor;
+\t#endif
+#endif
+/*
+vec4 CommentedOut = vec4(0.0);
+*/
+void main()
+{
+\tgl_Position = vec4(0.0);
+}
+";
+    let fixed = move_global_initializers(source);
+    assert!(
+        fixed.contains("vec4 VertexColor;\n#define GAMEBRIDGE_GLOBAL_INIT_0 1"),
+        "{fixed}"
+    );
+    assert!(
+        fixed.contains("{\n#ifdef GAMEBRIDGE_GLOBAL_INIT_0\nVertexColor = vec4(1, 1, 1, 1);\n#endif\n"),
+        "{fixed}"
+    );
+    assert!(fixed.contains("vec4 CommentedOut = vec4(0.0);"), "{fixed}");
+    assert!(!fixed.contains("CommentedOut = vec4(0.0);\n#endif"), "{fixed}");
 }

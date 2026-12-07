@@ -280,6 +280,25 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    // mmap(addr, len, prot, flags, fd, off_t offset): translates Darwin MAP_* flags and 64-bit offset.
+    function(
+        "mmap",
+        handler!(|uc, args| {
+            let (address, length, protection, flags, descriptor, offset) =
+                (args.u32(), args.u32(), args.u32(), args.u32(), args.u32(), args.u64());
+            iphone_32bit::map_darwin_memory(
+                uc,
+                address,
+                length,
+                protection,
+                flags,
+                descriptor,
+                offset as u32,
+                (offset >> 32) as u32,
+            )
+        })
+        .unwrap(),
+    );
     // reallocf: realloc that frees the original block when reallocation fails.
     function(
         "reallocf",

@@ -10,7 +10,8 @@
 //! and internal copy, dispose, and retention helpers.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::ffi::{c_char, CStr};
+use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -39,6 +40,9 @@ struct HostBlock {
     guest: usize,
     /// The bridge that made it (`Bridge::id`): kept blocks are per bridge.
     owner: usize,
+    /// NUL-terminated UTF-8 block type encoding from the API boundary, consulted
+    /// only when a guest block carries no descriptor signature of its own.
+    fallback_signature: AtomicPtr<c_char>,
 }
 
 #[repr(C)]
@@ -84,6 +88,38 @@ thread_local! {
 /// The guest block a host block runs, if it is one of the bridge's.
 pub(crate) fn wrapper_guest(host: usize) -> Option<u32> {
     live_wrappers(|live| live.contains(&host)).then(|| unsafe { (*(host as *const HostBlock)).guest as u32 })
+}
+
+/// Returns the fallback Objective-C block signature recorded on a live wrapper, if any.
+pub(super) fn wrapper_fallback_signature(host: usize) -> Option<&'static str> {
+    if !live_wrappers(|live| live.contains(&host)) {
+        return None;
+    }
+    let pointer = unsafe { (*(host as *const HostBlock)).fallback_signature.load(Ordering::Acquire) };
+    (!pointer.is_null()).then(|| unsafe { CStr::from_ptr(pointer) }.to_str().ok())?
+}
+
+/// Records an API-boundary fallback signature on a live host block wrapper if unset.
+pub(crate) fn set_wrapper_fallback_signature(host: usize, signature: &'static CStr) {
+    if live_wrappers(|live| live.contains(&host)) {
+        store_fallback_if_unset(host as *const HostBlock, signature);
+    }
+}
+
+/// Records a fallback signature on any wrapper of `guest_block` created since `mark` or kept globally.
+pub(super) fn set_guest_fallback_signature(bridge_id: usize, mark: usize, guest_block: u32, signature: &'static CStr) {
+    if let Some(kept) = kept_wrappers(|kept| kept.get(&(bridge_id, guest_block)).copied()) {
+        store_fallback_if_unset(kept as *const HostBlock, signature);
+    }
+    SCOPED_WRAPPERS.with(|wrappers| {
+        let wrappers = wrappers.borrow();
+        let start = mark.min(wrappers.len());
+        for wrapper in &wrappers[start..] {
+            if wrapper.owner == bridge_id && wrapper.guest as u32 == guest_block {
+                store_fallback_if_unset(&**wrapper as *const HostBlock, signature);
+            }
+        }
+    });
 }
 
 /// The guest memory the host-side block helpers use (see `HostBlock`).
@@ -185,6 +221,7 @@ impl Bridge {
             descriptor: &WRAPPER_DESCRIPTOR,
             guest: block as usize,
             owner: self.id,
+            fallback_signature: AtomicPtr::new(std::ptr::null_mut()),
         });
         let host = &*wrapper as *const HostBlock as usize;
         live_wrappers(|live| live.insert(host));
@@ -237,8 +274,21 @@ fn keep_forever(wrapper: Box<HostBlock>) {
     });
 }
 
+fn store_fallback_if_unset(block: *const HostBlock, signature: &'static CStr) {
+    let _ = unsafe {
+        (*block).fallback_signature.compare_exchange(
+            std::ptr::null_mut(),
+            signature.as_ptr().cast_mut(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+    };
+}
+
 extern "C" fn wrapper_copy(destination: *mut HostBlock, source: *const HostBlock) {
     let guest_block = unsafe { (*source).guest as u32 };
+    let fallback = unsafe { (*source).fallback_signature.load(Ordering::Acquire) };
+    unsafe { (*destination).fallback_signature.store(fallback, Ordering::Release) };
     if let Some(guest) = *BLOCK_OWNER.read().unwrap_or_else(|poisoned| poisoned.into_inner()) {
         retain_guest_block(guest, guest_block);
     }

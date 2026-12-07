@@ -9,12 +9,13 @@
 
 use super::audio_session::{audio_session_get_property, audio_session_initialize, four_byte_code, interrupt_now};
 use super::movie_player::set_notices_at_once;
-use crate::apple::core_data::collections;
-use crate::apple::core_data::invocation;
-use crate::apple::core_data::string;
+use super::video_player::CmTime;
+use crate::apple::core_data::{collections, invocation, run_loop, string};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach::{BlockHeader, MALLOC_BLOCK_CLASS};
 use crate::loader::run;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, Once};
 
 static INTERRUPTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -183,11 +184,98 @@ fn the_movie_player_posts_load_and_playback_state_changes() {
     set_notices_at_once(false);
 }
 
+/// Verifies `MPMoviePlayerViewController` owns a fullscreen `MPMoviePlayerController` and supports presentation.
+#[test]
+fn movie_player_view_controller_wraps_player_and_presents() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    let url = runtime::send(
+        runtime::class_named("NSURL"),
+        "fileURLWithPath:",
+        &[string::make("/nowhere/intro.mp4")],
+    );
+    let subclass = define_class("TestVideoViewController", "MPMoviePlayerViewController", 8);
+    let controller = runtime::send(runtime::send(subclass, "alloc", &[]), "initWithContentURL:", &[url]);
+    assert_ne!(controller, 0);
+    let player = runtime::send(controller, "moviePlayer", &[]);
+    assert_ne!(player, 0);
+    assert_eq!(runtime::send(player, "contentURL", &[]), url);
+    assert_eq!(runtime::send(player, "controlStyle", &[]), 2);
+    assert_eq!(
+        runtime::send(controller, "view", &[]),
+        runtime::send(player, "view", &[])
+    );
+    runtime::send(player, "setShouldAutoplay:", &[0]);
+    let host = runtime::send(
+        runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+        "init",
+        &[],
+    );
+    runtime::send(host, "presentMoviePlayerViewControllerAnimated:", &[controller]);
+    assert_eq!(runtime::send(host, "presentedViewController", &[]), controller);
+    runtime::send(host, "dismissMoviePlayerViewControllerAnimated", &[]);
+    assert_eq!(runtime::send(host, "presentedViewController", &[]), 0);
+}
+
 extern "C" fn native_listener(data: usize, state: u32) {
     INTERRUPTIONS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push(format!("listener {data:#x} {state}"));
+}
+
+/// Verifies `AVPlayerItem` and `AVPlayer` `seekToTime:` update `currentTime` and invoke completion blocks.
+#[test]
+fn player_item_and_player_seek_to_time_update_current_time() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    let url = runtime::send(
+        runtime::class_named("NSURL"),
+        "fileURLWithPath:",
+        &[string::make("/loop.m4v")],
+    );
+    let item = runtime::send(runtime::class_named("AVPlayerItem"), "playerItemWithURL:", &[url]);
+    let player = runtime::send(runtime::class_named("AVPlayer"), "playerWithPlayerItem:", &[item]);
+
+    let seek_selector = runtime::sel("seekToTime:");
+    let current_selector = runtime::sel("currentTime");
+    let item_seek: extern "C" fn(Id, Sel, CmTime) =
+        unsafe { std::mem::transmute(runtime::imp_for(item, seek_selector).expect("AVPlayerItem seekToTime:")) };
+    let player_current: extern "C" fn(Id, Sel) -> CmTime =
+        unsafe { std::mem::transmute(runtime::imp_for(player, current_selector).expect("AVPlayer currentTime")) };
+    let target = CmTime::valid(1200, 600);
+    item_seek(item, seek_selector, target);
+    let observed = player_current(player, current_selector);
+    assert_eq!((observed.seconds() * 10.0).round() as i64, 20);
+
+    static FINISHED: AtomicU8 = AtomicU8::new(0);
+    extern "C" fn seek_done(_block: usize, finished: u8) {
+        FINISHED.store(finished, Ordering::SeqCst);
+    }
+    static DESCRIPTOR: [usize; 4] = [0, std::mem::size_of::<BlockHeader>(), 0, 0];
+    let block = BlockHeader {
+        isa: &raw const MALLOC_BLOCK_CLASS as usize,
+        flags: 1 << 28,
+        reserved: 0,
+        invoke: seek_done as usize,
+        descriptor: &DESCRIPTOR,
+    };
+    let completion_selector = runtime::sel("seekToTime:completionHandler:");
+    let player_seek: extern "C" fn(Id, Sel, CmTime, usize) = unsafe {
+        std::mem::transmute(
+            runtime::imp_for(player, completion_selector).expect("AVPlayer seekToTime:completionHandler:"),
+        )
+    };
+    player_seek(
+        player,
+        completion_selector,
+        CmTime::valid(300, 600),
+        &block as *const BlockHeader as usize,
+    );
+    run_loop::run_main_loop_briefly();
+    assert_eq!(FINISHED.load(Ordering::SeqCst), 1);
+    let after_player_seek = player_current(player, current_selector);
+    assert_eq!((after_player_seek.seconds() * 10.0).round() as i64, 5);
 }
 
 extern "C" fn delegate_begin(_this: Id, _selector: Sel) {

@@ -39,19 +39,32 @@ static SOURCES: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
 /// Moves non-constant global variable initializers into the top of `void main()`.
 ///
 /// Apple's GLSL compiler allows global variables to initialize from uniforms, whereas standard
-/// OpenGL ES GLSL requires constant expressions there.
+/// OpenGL ES GLSL requires constant expressions there. Declarations inside preprocessor
+/// conditionals get a per-declaration `#define` guard so `void main()` only runs the moved
+/// assignment when the declaration's own branch was active.
 pub fn move_global_initializers(source: &str) -> String {
     let mut depth = 0i32;
+    let mut preprocessor_depth = 0usize;
+    let mut in_block_comment = false;
+    let mut in_macro_continuation = false;
+    let mut guard_index = 0usize;
     let mut out = Vec::new();
     let mut moved = Vec::new();
     for line in source.lines() {
-        let trimmed = line.trim();
-        if depth == 0
-            && !trimmed.starts_with('#')
-            && trimmed.ends_with(';')
-            && !trimmed.contains('{')
-            && !trimmed.contains("//")
-        {
+        let code = strip_comments(line, &mut in_block_comment);
+        let trimmed = code.trim();
+        if in_macro_continuation {
+            in_macro_continuation = line.trim_end().ends_with('\\');
+            out.push(line.to_string());
+            continue;
+        }
+        if let Some(directive) = trimmed.strip_prefix('#').map(str::trim_start) {
+            update_preprocessor_depth(directive, &mut preprocessor_depth);
+            in_macro_continuation = line.trim_end().ends_with('\\');
+            out.push(line.to_string());
+            continue;
+        }
+        if depth == 0 && trimmed.ends_with(';') && !trimmed.contains('{') && !line.contains("//") {
             let statement = &trimmed[..trimmed.len() - 1];
             if let Some((left, value)) = statement.split_once('=') {
                 let words: Vec<&str> = left.split_whitespace().collect();
@@ -87,12 +100,20 @@ pub fn move_global_initializers(source: &str) -> String {
                     && !several
                 {
                     out.push(format!("{};", left.trim_end()));
-                    moved.push(format!("{} = {};", rest[1], value.trim()));
+                    let assignment = format!("{} = {};", rest[1], value.trim());
+                    if preprocessor_depth > 0 {
+                        let guard = format!("GAMEBRIDGE_GLOBAL_INIT_{guard_index}");
+                        guard_index += 1;
+                        out.push(format!("#define {guard} 1"));
+                        moved.push(format!("#ifdef {guard}\n{assignment}\n#endif"));
+                    } else {
+                        moved.push(assignment);
+                    }
                     continue;
                 }
             }
         }
-        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+        depth += code.matches('{').count() as i32 - code.matches('}').count() as i32;
         out.push(line.to_string());
     }
     let mut text = out.join("\n");
@@ -232,4 +253,43 @@ fn find_main_body(text: &str) -> Option<usize> {
         from = start + 4;
     }
     None
+}
+
+fn update_preprocessor_depth(directive: &str, preprocessor_depth: &mut usize) {
+    let keyword = directive
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .next()
+        .unwrap_or("");
+    match keyword {
+        "if" | "ifdef" | "ifndef" => *preprocessor_depth += 1,
+        "endif" => *preprocessor_depth = preprocessor_depth.saturating_sub(1),
+        _ => {}
+    }
+}
+
+/// Removes `//` and `/* ... */` comments from one GLSL line while carrying multi-line state.
+fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
+    let bytes = line.as_bytes();
+    let mut result = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if *in_block_comment {
+            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                *in_block_comment = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            break;
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            *in_block_comment = true;
+            i += 2;
+        } else {
+            let character = line[i..].chars().next().unwrap();
+            result.push(character);
+            i += character.len_utf8();
+        }
+    }
+    result
 }

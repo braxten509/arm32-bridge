@@ -7,15 +7,16 @@
 //! `screens::views`, `shared::{counted, object, properties, stubs}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, `UIViewController` extra property/method handlers, and
-//! `UINavigationController` stack push/pop/bar/delegate handlers.
+//! `UINavigationController` view hosting, stack push/pop, bar, and delegate handlers.
 
 use super::bars::BAR_HEIGHT;
 use super::helpers::{
-    copied, get_flag, get_id, later, new_object, new_view, new_view_named, pair_property, tell, OBJECT_INSTANCE_SIZE,
+    copied, get_flag, get_id, later, new_object, new_view, new_view_named, pair_property, set_frame, tell,
+    OBJECT_INSTANCE_SIZE,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::screens::views::screen_points;
+use crate::apple::screens::views::{load_default_view, screen_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
@@ -57,6 +58,8 @@ pub(super) fn register() {
         nav,
         &[
             ("init", nav_init as usize),
+            ("loadView", nav_load_view as usize),
+            ("viewWillLayoutSubviews", nav_will_layout as usize),
             ("gamebridgeShown", nav_shown as usize),
             ("initWithRootViewController:", nav_init_with_root as usize),
             (
@@ -119,8 +122,6 @@ pair_property!(
     "popoverSize.w",
     "popoverSize.h"
 );
-define_property!(nav_bar_hidden, nav_set_bar_hidden, "navigationBarHidden", bool, false);
-define_property!(nav_toolbar_hidden, nav_set_toolbar_hidden, "toolbarHidden", bool, true);
 define_property!(nav_delegate, nav_set_delegate, "delegate", assign, 0);
 
 extern "C" fn controller_navigation_item(this: Id, _: Sel) -> Id {
@@ -174,31 +175,151 @@ fn nav_tell_shown(this: Id, top: Id, animated: bool) {
     });
 }
 
-/// Announces the top controller when the navigation controller first appears on screen.
+/// Loads the container view and attaches the current top controller's view when present.
+extern "C" fn nav_load_view(this: Id, _: Sel) {
+    load_default_view(this);
+    sync_top_view(this);
+}
+
+/// Keeps the hosted top controller view and any attached bars aligned with the container bounds.
+extern "C" fn nav_will_layout(this: Id, _: Sel) {
+    layout_hosted_view(this);
+}
+
+/// Ensures the top controller view is attached and notifies the delegate on first display.
 extern "C" fn nav_shown(this: Id, _: Sel) {
+    sync_top_view(this);
     if !get_flag(this, "onScreen", false) {
         property_set(this, "onScreen", 1);
         nav_tell_shown(this, nav_stack(this).last().copied().unwrap_or(0), false);
     }
 }
 
-/// Replaces the navigation stack, updating `navigationController` back-links and notifying the delegate.
+/// Resizes the hosted top controller view and any attached navigation bar or toolbar to fit.
+fn layout_hosted_view(this: Id) {
+    let container = get_id(this, "view");
+    if container == 0 {
+        return;
+    }
+    let size = view_state(container).frame.size;
+    let hosted = get_id(this, "hostedView");
+    if hosted != 0 {
+        let content_frame = Rect::new(0.0, 0.0, size.width, size.height);
+        if view_state(hosted).frame != content_frame {
+            set_frame(hosted, content_frame);
+        }
+    }
+    let bar = get_id(this, "navigationBar");
+    if bar != 0 && view_state(bar).superview == container {
+        let bar_frame = Rect::new(0.0, 0.0, size.width, BAR_HEIGHT);
+        if view_state(bar).frame != bar_frame {
+            set_frame(bar, bar_frame);
+        }
+    }
+    let toolbar = get_id(this, "toolbar");
+    if toolbar != 0 && view_state(toolbar).superview == container {
+        let toolbar_frame = Rect::new(0.0, (size.height - BAR_HEIGHT).max(0.0), size.width, BAR_HEIGHT);
+        if view_state(toolbar).frame != toolbar_frame {
+            set_frame(toolbar, toolbar_frame);
+        }
+    }
+}
+
+/// Attaches the top stack controller's view inside `this.view` once the container view is loaded.
+fn sync_top_view(this: Id) {
+    let container = get_id(this, "view");
+    if container == 0 {
+        return;
+    }
+    let top = nav_stack(this).last().copied().unwrap_or(0);
+    let new_view = if top != 0 { runtime::send(top, "view", &[]) } else { 0 };
+    // Loading `top.view` may push or pop re-entrantly; let the newer stack win.
+    if nav_stack(this).last().copied().unwrap_or(0) != top {
+        return;
+    }
+    let old_view = get_id(this, "hostedView");
+    if old_view != 0 && old_view != new_view {
+        property_set(this, "hostedView", 0);
+        if view_state(old_view).superview == container {
+            runtime::send(old_view, "removeFromSuperview", &[]);
+        }
+    }
+    if new_view != 0 {
+        property_set(this, "hostedView", new_view as u64);
+        layout_hosted_view(this);
+        if view_state(new_view).superview != container {
+            runtime::send(container, "insertSubview:atIndex:", &[new_view, 0]);
+        }
+    }
+}
+
+/// Replaces the navigation stack, links child controllers, swaps hosted views, and notifies delegates.
 fn nav_set_stack(this: Id, list: &[Id], animated: bool) {
     let old = nav_stack(this);
-    for &controller in old.iter().filter(|controller| !list.contains(controller)) {
-        if get_id(controller, "navigationController") == this {
-            property_set(controller, "navigationController", 0);
+    let removed: Vec<Id> = old
+        .iter()
+        .copied()
+        .filter(|controller| !list.contains(controller))
+        .collect();
+    let added: Vec<Id> = list
+        .iter()
+        .copied()
+        .filter(|controller| get_id(*controller, "parentController") != this)
+        .collect();
+    for &controller in &removed {
+        if get_id(controller, "parentController") == this {
+            runtime::send(controller, "willMoveToParentViewController:", &[0]);
         }
     }
     for &controller in list {
         property_set(controller, "navigationController", this as u64);
     }
+    for &controller in &added {
+        runtime::send(this, "addChildViewController:", &[controller]);
+    }
     property_set(this, "viewControllers", collections::array_from(list) as u64);
     // Autorelease old stack members so a popped controller stays alive for its caller.
     old.iter().for_each(|&controller| _ = counted::autorelease(controller));
     let top = list.last().copied().unwrap_or(0);
-    if get_flag(this, "onScreen", false) && old.last().copied().unwrap_or(0) != top {
-        nav_tell_shown(this, top, animated);
+    if old.last().copied().unwrap_or(0) != top {
+        let delegate = if get_flag(this, "onScreen", false) && top != 0 {
+            get_id(this, "delegate")
+        } else {
+            0
+        };
+        let arguments = [this, top, animated as usize];
+        if delegate != 0 {
+            tell(
+                delegate,
+                "navigationController:willShowViewController:animated:",
+                &arguments,
+            );
+        }
+        sync_top_view(this);
+        if delegate != 0 {
+            later(move || {
+                tell(
+                    delegate,
+                    "navigationController:didShowViewController:animated:",
+                    &arguments,
+                );
+            });
+        }
+    }
+    for &controller in &removed {
+        if get_id(controller, "navigationController") == this {
+            property_set(controller, "navigationController", 0);
+        }
+        if get_id(controller, "parentController") == this {
+            counted::retain(controller);
+            runtime::send(controller, "removeFromParentViewController", &[]);
+            _ = counted::autorelease(controller);
+        }
+    }
+    for &controller in &added {
+        if get_id(controller, "parentController") == this {
+            runtime::send(controller, "didMoveToParentViewController:", &[this]);
+        }
     }
 }
 
@@ -243,7 +364,7 @@ extern "C" fn nav_push(this: Id, _: Sel, controller: Id, animated: u8) {
     stack.push(controller);
     nav_set_stack(this, &stack, animated != 0);
     crate::log!(
-        "navigation controller {this:#x} shows {} (not drawn yet)",
+        "navigation controller {this:#x} shows {}",
         string::describe_class_of(controller)
     );
 }
@@ -310,10 +431,35 @@ extern "C" fn nav_toolbar(this: Id, _: Sel) -> Id {
     bar
 }
 
+fn update_bar_visibility(this: Id, flag_key: &'static str, bar_key: &'static str, hidden: bool) {
+    property_set(this, flag_key, u64::from(hidden));
+    let bar = get_id(this, bar_key);
+    if bar != 0 {
+        property_set(bar, "hidden", u64::from(hidden));
+    }
+    layout_hosted_view(this);
+}
+
+extern "C" fn nav_bar_hidden(this: Id, _: Sel) -> bool {
+    get_flag(this, "navigationBarHidden", false)
+}
+
+extern "C" fn nav_set_bar_hidden(this: Id, _: Sel, hidden: u8) {
+    update_bar_visibility(this, "navigationBarHidden", "navigationBar", hidden != 0);
+}
+
 extern "C" fn nav_set_bar_hidden_animated(this: Id, _: Sel, hidden: u8, _animated: u8) {
-    property_set(this, "navigationBarHidden", (hidden != 0) as u64);
+    update_bar_visibility(this, "navigationBarHidden", "navigationBar", hidden != 0);
+}
+
+extern "C" fn nav_toolbar_hidden(this: Id, _: Sel) -> bool {
+    get_flag(this, "toolbarHidden", true)
+}
+
+extern "C" fn nav_set_toolbar_hidden(this: Id, _: Sel, hidden: u8) {
+    update_bar_visibility(this, "toolbarHidden", "toolbar", hidden != 0);
 }
 
 extern "C" fn nav_set_toolbar_hidden_animated(this: Id, _: Sel, hidden: u8, _animated: u8) {
-    property_set(this, "toolbarHidden", (hidden != 0) as u64);
+    update_bar_visibility(this, "toolbarHidden", "toolbar", hidden != 0);
 }

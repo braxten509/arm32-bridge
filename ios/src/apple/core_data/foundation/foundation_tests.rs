@@ -126,6 +126,25 @@ fn bundles_open_existing_folders_only() {
         &[string::make("hero"), string::make("png")],
     );
     assert_eq!(string::get(found), format!("{path}/hero.png"));
+    let found_url = runtime::send(
+        bundle,
+        "URLForResource:withExtension:",
+        &[string::make("hero"), string::make("png")],
+    );
+    assert_eq!(
+        string::get(runtime::send(found_url, "path", &[])),
+        format!("{path}/hero.png")
+    );
+    assert_eq!(
+        runtime::send(
+            bundle,
+            "URLForResource:withExtension:",
+            &[string::make("missing"), string::make("png")],
+        ),
+        0
+    );
+    let resource_url = runtime::send(bundle, "resourceURL", &[]);
+    assert_eq!(runtime::send(class, "bundleWithURL:", &[resource_url]), bundle);
     // Multi-part suffixes match full file endings.
     std::fs::write(folder.join("Art.bundle/Deck.uispec.plist"), b"plist").unwrap();
     std::fs::write(folder.join("Art.bundle/Info.plist"), b"plist").unwrap();
@@ -138,6 +157,15 @@ fn bundles_open_existing_folders_only() {
         listed("plist"),
         [format!("{path}/Deck.uispec.plist"), format!("{path}/Info.plist")]
     );
+    let url_paths: Vec<String> = collections::array_items(runtime::send(
+        bundle,
+        "URLsForResourcesWithExtension:subdirectory:",
+        &[string::make("uispec.plist"), 0],
+    ))
+    .into_iter()
+    .map(|url| string::get(runtime::send(url, "path", &[])))
+    .collect();
+    assert_eq!(url_paths, [format!("{path}/Deck.uispec.plist")]);
     // Same folder returns the same bundle; missing folders and plain files return nil.
     assert_eq!(
         runtime::send(class, "bundleWithPath:", &[string::make(&format!("{path}/"))]),

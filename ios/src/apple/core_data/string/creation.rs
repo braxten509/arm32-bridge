@@ -9,6 +9,7 @@
 //! Main parts, in order: `register_methods`, initializers and factories, character/length getters,
 //! copying/hashing/description, and mutable setters.
 
+use super::operations::replace_occurrences_in_units;
 use super::{cf_hash, constant_class, make_in, mutable_class, set, string_class, string_class_for, text, units, Range};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -47,6 +48,13 @@ pub(super) fn register_methods(string: Class, mutable: Class) {
             ("initWithCapacity:", init_with_capacity as usize),
             ("appendString:", append_string as usize),
             ("setString:", set_string as usize),
+            ("insertString:atIndex:", insert_string as usize),
+            ("deleteCharactersInRange:", delete_characters as usize),
+            ("replaceCharactersInRange:withString:", replace_characters as usize),
+            (
+                "replaceOccurrencesOfString:withString:options:range:",
+                replace_occurrences as usize,
+            ),
         ],
     );
 }
@@ -176,4 +184,43 @@ extern "C" fn append_string(this: Id, _: Sel, other: Id) {
 
 extern "C" fn set_string(this: Id, _: Sel, other: Id) {
     set(this, units(other));
+}
+
+extern "C" fn insert_string(this: Id, _: Sel, other: Id, index: usize) {
+    let mut value = units(this);
+    let position = index.min(value.len());
+    value.splice(position..position, units(other));
+    set(this, value);
+}
+
+extern "C" fn delete_characters(this: Id, _: Sel, range: Range) {
+    let mut value = units(this);
+    let end = range.location.saturating_add(range.length).min(value.len());
+    let start = range.location.min(end);
+    value.drain(start..end);
+    set(this, value);
+}
+
+extern "C" fn replace_characters(this: Id, _: Sel, range: Range, other: Id) {
+    let mut value = units(this);
+    let end = range.location.saturating_add(range.length).min(value.len());
+    let start = range.location.min(end);
+    value.splice(start..end, units(other));
+    set(this, value);
+}
+
+extern "C" fn replace_occurrences(
+    this: Id,
+    _: Sel,
+    target: Id,
+    replacement: Id,
+    options: usize,
+    range: Range,
+) -> usize {
+    let (updated, count) =
+        replace_occurrences_in_units(&units(this), &units(target), &units(replacement), options, range);
+    if count > 0 {
+        set(this, updated);
+    }
+    count
 }

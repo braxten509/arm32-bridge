@@ -219,7 +219,12 @@ pub fn load(program: &Program) -> Result<Loaded, String> {
                     BindTarget::StandIn => {
                         loaded.binds_to_stubs += 1;
                         if !provided.function {
-                            missing_functions.insert(name.to_string());
+                            if bind.weak_import || weak_library {
+                                loaded.weak_missing += 1;
+                                weak_left_empty.insert(name.to_string());
+                            } else {
+                                missing_functions.insert(name.to_string());
+                            }
                         }
                         runtime::stub_for(name)
                     }
@@ -253,8 +258,12 @@ pub fn load(program: &Program) -> Result<Loaded, String> {
 /// image or using flat/weak lookup also check there first. Next come loaded guest library exports,
 /// registered data, and registered functions.
 ///
-/// A weak import (flag or `LC_LOAD_WEAK_DYLIB`) that nothing provides resolves to 0. Otherwise, a
-/// lazily bound name gets a stopping stand-in, and a pointer-only name gets 64 zero bytes.
+/// A weak import (flag or `LC_LOAD_WEAK_DYLIB`) that nothing provides resolves to 0 for normal
+/// pointer slots (preserving `if (symbol != NULL)` checks) and to a stopping stand-in for lazy
+/// call stubs so calling an unimplemented weak import reports its name instead of jumping to 0.
+///
+/// Strong unprovided imports get a stopping stand-in when bound lazily, or 64 zero bytes when
+/// referenced only as a pointer.
 pub fn bind_target(
     exports: &HashMap<String, u32>,
     bind: &Bind32,
@@ -280,7 +289,11 @@ pub fn bind_target(
         return BindTarget::StandIn;
     }
     if bind.weak_import || weak_library {
-        return BindTarget::Missing;
+        return if bind.source == BindSource::Lazy {
+            BindTarget::StandIn
+        } else {
+            BindTarget::Missing
+        };
     }
     if provided.called_lazily {
         BindTarget::StandIn

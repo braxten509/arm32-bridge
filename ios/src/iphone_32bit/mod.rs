@@ -79,6 +79,9 @@ use crate::loader::{macho, trap};
 
 pub use arm32_bridge::engine::runtime::{mem as guest_memory, Arg, ArgSource, Args, Ret};
 
+/// Mach-O magic number for little-endian 32-bit images (`MH_MAGIC`).
+const MACH_MAGIC_32: u32 = 0xFEED_FACE;
+
 /// Embedded libc++, libc++abi, and SjLj unwinder for Apple's armv7 ABI, built by `build.rs`.
 const CXX_LIBRARY: &[u8] = include_bytes!(env!("GUEST32_CXX_LIBRARY"));
 
@@ -214,9 +217,26 @@ pub fn main_image_span() -> Option<(u32, u32)> {
     IMAGE_SPAN.get().copied()
 }
 
-/// Reports whether `file` has no arm64 slice but does contain a loadable 32-bit Mach-O image.
+/// Reports whether `file` has no arm64 slice and starts with a 32-bit ARM Mach-O slice header.
+///
+/// Defers full parsing to `run` so 32-bit image errors (such as encryption or malformed opcodes)
+/// are reported directly instead of falling through to the 64-bit loader's error message.
 pub fn is_guest32_program(file: &[u8]) -> bool {
-    macho::thin_arm64(file).is_err() && guest32_image::Image32::parse(file).is_ok()
+    if macho::thin_arm64(file).is_ok() {
+        return false;
+    }
+    let Ok(slice) = guest32_image::choose_slice(file, &guest32_image::SliceChoice::default()) else {
+        return false;
+    };
+    let Some(header) = usize::try_from(slice.file_offset)
+        .ok()
+        .and_then(|start| start.checked_add(8).and_then(|end| file.get(start..end)))
+    else {
+        return false;
+    };
+    let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
+    let cpu_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    magic == MACH_MAGIC_32 && cpu_type == guest32_image::CPU_TYPE_ARM
 }
 
 /// Runs a 32-bit game from its `.app` folder and executable path until exit or fault.

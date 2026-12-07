@@ -23,7 +23,8 @@ use super::super::classes::{CachedSend, HostSend, Lookup, Super};
 use super::super::convert::{self, CallPlan, GuestRet};
 use super::super::encoding::{Signature, Ty};
 use super::super::{forward, functions, mirror};
-use super::blocks::{end_wrapper_scope, wrapper_mark};
+use super::block_signatures::fallback_block_signature;
+use super::blocks::{end_wrapper_scope, set_guest_fallback_signature, wrapper_mark};
 use super::lanes::{count_forwarded, count_looked_up, count_message, offer_to_lane, Route};
 use super::lifecycle::{class_to_initialize, construct_pending, destruct, initialize};
 use super::lookup::{host_signature, Target};
@@ -371,18 +372,19 @@ fn send_unobserved(
             }
             // The host may keep a block argument: stack blocks move to the heap first.
             let mut replaced: Vec<(u32, u32)> = Vec::new();
-            let block_words: Vec<u32> = signature
+            let block_arguments: Vec<(usize, u32)> = signature
                 .args
                 .iter()
                 .zip(signature.guest_arg_words())
-                .filter(|(kind, _)| **kind == Ty::Block)
-                .map(|(_, at)| at)
+                .enumerate()
+                .filter(|(_, (kind, _))| **kind == Ty::Block)
+                .map(|(argument_index, (_, at))| (argument_index, at))
                 .collect();
-            if !block_words.is_empty() {
+            if !block_arguments.is_empty() {
                 let stack_isa = state.special_isa(Special::StackBlock);
                 drop(state);
                 let context = functions::Ctx { bridge, g: guest };
-                for at in block_words {
+                for &(_, at) in &block_arguments {
                     let block = get(at);
                     if block != 0 && stack_isa.is_some_and(|isa| u32_at(guest, block) == isa) {
                         replaced.push((at, functions::block_copy(&context, block)?));
@@ -406,6 +408,14 @@ fn send_unobserved(
                     guest,
                 },
             )?;
+            for (argument_index, at) in block_arguments {
+                let block = get(at);
+                if block != 0 {
+                    if let Some(fallback) = fallback_block_signature(&class, &name, argument_index) {
+                        set_guest_fallback_signature(state.id, mark, block, fallback);
+                    }
+                }
+            }
             let host_receiver = call.args.x[0] as usize;
             drop(state);
             // An exception the host method raises is thrown in the game once it returns.

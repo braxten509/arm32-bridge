@@ -24,9 +24,9 @@ use crate::loader::symbols::Registry;
 
 /// Registers Accounts, AdSupport, Twitter, CoreLocation, iAd, MessageUI, and SafariServices classes.
 pub fn register(registry: &mut Registry) {
-    accounts::register();
-    ads::register();
-    messaging::register();
+    accounts::register(registry);
+    ads::register(registry);
+    messaging::register(registry);
     location::register(registry);
     safari::register();
 }

@@ -215,34 +215,60 @@ fn syscall_sigaltstack(old_stack: u32) -> SyscallOutcome {
     Ok((0, 0))
 }
 
-/// Forwards `SYS_mmap` through the shared `mmap64` handler so full 64-bit offsets and region tracking work.
-fn syscall_mmap(uc: &mut Uc, args: [u32; 7]) -> SyscallOutcome {
-    let linux_flags = convert_darwin_mmap_flags(args[3]);
+/// Maps guest memory using Darwin protection/flag bits and a 64-bit byte offset via `mmap64`.
+///
+/// Clears any Darwin `VM_MAKE_TAG` descriptor to `-1` for anonymous mappings and records errno
+/// in the guest thread's Darwin errno slot on failure.
+pub fn map_darwin_memory(
+    uc: &mut Uc,
+    address: u32,
+    length: u32,
+    protection: u32,
+    flags: u32,
+    descriptor: u32,
+    offset_low: u32,
+    offset_high: u32,
+) -> Ret {
+    let linux_flags = convert_darwin_mmap_flags(flags);
     let Some(handler) = system_calls::handler_for("mmap64") else {
-        return Err(DARWIN_ENOSYS);
+        write_darwin_errno(uc, DARWIN_ENOSYS);
+        return Ret::U32(u32::MAX);
     };
     let scratch = runtime::heap().malloc(16);
     if scratch == 0 {
-        return Err(DARWIN_ENOMEM);
+        write_darwin_errno(uc, DARWIN_ENOMEM);
+        return Ret::U32(u32::MAX);
     }
+    let normalized_descriptor = if linux_flags & libc::MAP_ANONYMOUS as u32 != 0 {
+        u32::MAX
+    } else {
+        descriptor
+    };
     let memory = mem();
-    memory.write_u32(scratch, args[4]);
-    memory.write_u32(scratch + 4, args[5]);
-    memory.write_u32(scratch + 8, args[6]);
+    memory.write_u32(scratch, normalized_descriptor);
+    memory.write_u32(scratch + 4, offset_low);
+    memory.write_u32(scratch + 8, offset_high);
+    write_darwin_errno(uc, 0);
+    let result = handler(uc, &mut Args::new([address, length, protection, linux_flags], scratch));
+    runtime::heap().free(scratch);
+    result
+}
+
+fn write_darwin_errno(uc: &Uc, code: u32) {
     let errno_slot = uc.get_data().errno_slot;
     if errno_slot != 0 {
-        memory.write_u32(errno_slot, 0);
+        mem().write_u32(errno_slot, code);
     }
-    let result = handler(uc, &mut Args::new([args[0], args[1], args[2], linux_flags], scratch));
-    runtime::heap().free(scratch);
+}
+
+/// Forwards `SYS_mmap` through `map_darwin_memory` so full 64-bit offsets and region tracking work.
+fn syscall_mmap(uc: &mut Uc, args: [u32; 7]) -> SyscallOutcome {
+    let result = map_darwin_memory(uc, args[0], args[1], args[2], args[3], args[4], args[5], args[6]);
     match result {
         Ret::U32(address) if address != u32::MAX => Ok((address, 0)),
         _ => {
-            let recorded = if errno_slot != 0 {
-                memory.read_u32(errno_slot)
-            } else {
-                0
-            };
+            let errno_slot = uc.get_data().errno_slot;
+            let recorded = if errno_slot != 0 { mem().read_u32(errno_slot) } else { 0 };
             Err(if recorded != 0 { recorded } else { DARWIN_ENOMEM })
         }
     }

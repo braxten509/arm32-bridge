@@ -138,11 +138,29 @@ fn weak_imports_nothing_provides_bind_to_zero() {
     assert_eq!(
         bind_target(
             &exports,
+            &bind("_gone", BindSource::Normal, library, false),
+            true,
+            &nothing
+        ),
+        BindTarget::Missing
+    );
+    assert_eq!(
+        bind_target(
+            &exports,
             &bind("_gone", BindSource::Lazy, library, false),
             true,
             &called
         ),
-        BindTarget::Missing
+        BindTarget::StandIn
+    );
+    assert_eq!(
+        bind_target(
+            &exports,
+            &bind("_gone", BindSource::Lazy, library, true),
+            false,
+            &called
+        ),
+        BindTarget::StandIn
     );
     assert_eq!(
         bind_target(

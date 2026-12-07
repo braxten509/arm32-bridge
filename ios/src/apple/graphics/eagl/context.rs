@@ -243,7 +243,15 @@ pub(super) extern "C" fn set_current(_: Class, _: Sel, context: Id) -> bool {
     let (ok, es1) = unsafe {
         let mut state = state_of(context).lock().unwrap();
         let surface = surface_for(egl, context, &mut state);
-        let ok = eglMakeCurrent(egl.display, surface, surface, state.egl);
+        let mut ok = eglMakeCurrent(egl.display, surface, surface, state.egl);
+        // Many Android EGL drivers advertise EGL_KHR_surfaceless_context only for ES 2/3 and
+        // reject ES 1 with EGL_BAD_MATCH (0x3009); fall back to the context's 1x1 pbuffer.
+        if ok == 0 && state.es1 && surface == 0 {
+            let pbuffer = hidden_surface(egl, &mut state);
+            if pbuffer != 0 {
+                ok = eglMakeCurrent(egl.display, pbuffer, pbuffer, state.egl);
+            }
+        }
         if ok != 0 {
             state.owner = me;
         }
