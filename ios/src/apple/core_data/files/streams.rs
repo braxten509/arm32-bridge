@@ -14,9 +14,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 
 use super::stream_events::{
-    open_and_seek, post_event, ready_event, StreamBacking, StreamState, EVENT_END_ENCOUNTERED, EVENT_ERROR_OCCURRED,
-    EVENT_OPEN_COMPLETED, STREAM_STATUS_AT_END, STREAM_STATUS_CLOSED, STREAM_STATUS_ERROR, STREAM_STATUS_NOT_OPEN,
-    STREAM_STATUS_OPEN,
+    open_and_seek, post_event, post_to_loops, ready_event, StreamBacking, StreamState, EVENT_END_ENCOUNTERED,
+    EVENT_ERROR_OCCURRED, EVENT_OPEN_COMPLETED, STREAM_STATUS_AT_END, STREAM_STATUS_CLOSED, STREAM_STATUS_ERROR,
+    STREAM_STATUS_NOT_OPEN, STREAM_STATUS_OPEN,
 };
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
@@ -204,23 +204,36 @@ extern "C" fn stream_open(this: Id, _: Sel) {
                 false
             }
         };
-        if !state.scheduled {
+        let loops = state.target_loops();
+        let events = if loops.is_empty() {
             [0, 0]
         } else if open_ok {
             [EVENT_OPEN_COMPLETED, ready_event(&state.backing)]
         } else {
             [EVENT_ERROR_OCCURRED, 0]
-        }
+        };
+        (loops, events)
     };
-    for event in events {
-        post_event(this, event);
+    for event in events.1 {
+        post_to_loops(this, &events.0, event);
     }
 }
 
-extern "C" fn stream_schedule(this: Id, _: Sel, _run_loop: Id, _mode: Id) {
+/// Reports whether `stream` is still open and scheduled on `target_loop`.
+pub(super) fn stream_can_deliver(stream: Id, target_loop: Id) -> bool {
+    let state = state_of(stream).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.status != STREAM_STATUS_CLOSED
+        && state
+            .schedules
+            .iter()
+            .any(|&(scheduled_loop, _)| scheduled_loop == target_loop)
+}
+
+extern "C" fn stream_schedule(this: Id, _: Sel, target_loop: Id, mode: Id) {
+    let mode_name = if mode == 0 { String::new() } else { string::get(mode) };
     let event = {
         let mut state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.scheduled = true;
+        state.add_schedule(target_loop, mode_name);
         match state.status {
             STREAM_STATUS_OPEN => ready_event(&state.backing),
             STREAM_STATUS_AT_END => EVENT_END_ENCOUNTERED,
@@ -228,14 +241,15 @@ extern "C" fn stream_schedule(this: Id, _: Sel, _run_loop: Id, _mode: Id) {
             _ => 0,
         }
     };
-    post_event(this, event);
+    post_event(this, target_loop, event);
 }
 
-extern "C" fn stream_unschedule(this: Id, _: Sel, _run_loop: Id, _mode: Id) {
+extern "C" fn stream_unschedule(this: Id, _: Sel, target_loop: Id, mode: Id) {
+    let mode_name = if mode == 0 { String::new() } else { string::get(mode) };
     state_of(this)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .scheduled = false;
+        .remove_schedule(target_loop, &mode_name);
 }
 
 extern "C" fn stream_close(this: Id, _: Sel) {
@@ -445,42 +459,49 @@ extern "C" fn input_read(this: Id, _: Sel, buffer: *mut u8, max_length: usize) -
     if buffer.is_null() && max_length > 0 {
         return -1;
     }
-    let mut state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.status == STREAM_STATUS_AT_END {
-        return 0;
-    }
-    if state.status != STREAM_STATUS_OPEN {
-        return -1;
-    }
-    if max_length == 0 {
-        return 0;
-    }
-    let target = unsafe { std::slice::from_raw_parts_mut(buffer, max_length) };
-    match &mut state.backing {
-        StreamBacking::InputData { bytes, offset } => {
-            let remaining = bytes.len().saturating_sub(*offset);
-            if remaining == 0 {
-                state.status = STREAM_STATUS_AT_END;
-                return 0;
-            }
-            let count = remaining.min(max_length);
-            target[..count].copy_from_slice(&bytes[*offset..*offset + count]);
-            *offset += count;
-            count as isize
+    let (result, loops, follow_up) = {
+        let mut state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.status == STREAM_STATUS_AT_END {
+            return 0;
         }
-        StreamBacking::InputFile { file: Some(file), .. } => match file.read(target) {
-            Ok(0) => {
-                state.status = STREAM_STATUS_AT_END;
-                0
+        if state.status != STREAM_STATUS_OPEN {
+            return -1;
+        }
+        if max_length == 0 {
+            return 0;
+        }
+        let target = unsafe { std::slice::from_raw_parts_mut(buffer, max_length) };
+        let state = &mut *state;
+        let outcome = match &mut state.backing {
+            StreamBacking::InputData { bytes, offset } => {
+                let remaining = bytes.len().saturating_sub(*offset);
+                if remaining == 0 {
+                    state.status = STREAM_STATUS_AT_END;
+                    (0, EVENT_END_ENCOUNTERED)
+                } else {
+                    let count = remaining.min(max_length);
+                    target[..count].copy_from_slice(&bytes[*offset..*offset + count]);
+                    *offset += count;
+                    (count as isize, ready_event(&state.backing))
+                }
             }
-            Ok(count) => count as isize,
-            Err(io_error) => {
-                set_stream_error(&mut state, io_error);
-                -1
-            }
-        },
-        _ => -1,
-    }
+            StreamBacking::InputFile { file: Some(file), .. } => match file.read(target) {
+                Ok(0) => {
+                    state.status = STREAM_STATUS_AT_END;
+                    (0, EVENT_END_ENCOUNTERED)
+                }
+                Ok(count) => (count as isize, ready_event(&state.backing)),
+                Err(io_error) => {
+                    set_stream_error(state, io_error);
+                    (-1, EVENT_ERROR_OCCURRED)
+                }
+            },
+            _ => (-1, 0),
+        };
+        (outcome.0, state.target_loops(), outcome.1)
+    };
+    post_to_loops(this, &loops, follow_up);
+    result
 }
 
 /// Returns `false` because callers must fall back to `-read:maxLength:` when no direct buffer is exposed.
@@ -552,50 +573,58 @@ extern "C" fn output_write(this: Id, _: Sel, buffer: *const u8, max_length: usiz
     if buffer.is_null() && max_length > 0 {
         return -1;
     }
-    let mut state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.status == STREAM_STATUS_AT_END {
-        return 0;
-    }
-    if state.status != STREAM_STATUS_OPEN {
-        return -1;
-    }
-    if max_length == 0 {
-        return 0;
-    }
-    let source = unsafe { std::slice::from_raw_parts(buffer, max_length) };
-    match &mut state.backing {
-        StreamBacking::OutputMemory { bytes } => {
-            bytes.extend_from_slice(source);
-            max_length as isize
+    let (result, loops, follow_up) = {
+        let mut state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.status == STREAM_STATUS_AT_END {
+            return 0;
         }
-        StreamBacking::OutputBuffer {
-            pointer,
-            capacity,
-            written,
-        } => {
-            let remaining = capacity.saturating_sub(*written);
-            if remaining == 0 {
-                state.status = STREAM_STATUS_AT_END;
-                return 0;
-            }
-            let count = remaining.min(max_length);
-            let destination = unsafe { std::slice::from_raw_parts_mut((*pointer as *mut u8).add(*written), count) };
-            destination.copy_from_slice(&source[..count]);
-            *written += count;
-            if *written == *capacity {
-                state.status = STREAM_STATUS_AT_END;
-            }
-            count as isize
+        if state.status != STREAM_STATUS_OPEN {
+            return -1;
         }
-        StreamBacking::OutputFile { file: Some(file), .. } => match file.write(source) {
-            Ok(count) => count as isize,
-            Err(io_error) => {
-                set_stream_error(&mut state, io_error);
-                -1
+        if max_length == 0 {
+            return 0;
+        }
+        let source = unsafe { std::slice::from_raw_parts(buffer, max_length) };
+        let state = &mut *state;
+        let outcome = match &mut state.backing {
+            StreamBacking::OutputMemory { bytes } => {
+                bytes.extend_from_slice(source);
+                (max_length as isize, ready_event(&state.backing))
             }
-        },
-        _ => -1,
-    }
+            StreamBacking::OutputBuffer {
+                pointer,
+                capacity,
+                written,
+            } => {
+                let remaining = capacity.saturating_sub(*written);
+                if remaining == 0 {
+                    state.status = STREAM_STATUS_AT_END;
+                    (0, EVENT_END_ENCOUNTERED)
+                } else {
+                    let count = remaining.min(max_length);
+                    let destination =
+                        unsafe { std::slice::from_raw_parts_mut((*pointer as *mut u8).add(*written), count) };
+                    destination.copy_from_slice(&source[..count]);
+                    *written += count;
+                    if *written == *capacity {
+                        state.status = STREAM_STATUS_AT_END;
+                    }
+                    (count as isize, ready_event(&state.backing))
+                }
+            }
+            StreamBacking::OutputFile { file: Some(file), .. } => match file.write(source) {
+                Ok(count) => (count as isize, ready_event(&state.backing)),
+                Err(io_error) => {
+                    set_stream_error(state, io_error);
+                    (-1, EVENT_ERROR_OCCURRED)
+                }
+            },
+            _ => (-1, 0),
+        };
+        (outcome.0, state.target_loops(), outcome.1)
+    };
+    post_to_loops(this, &loops, follow_up);
+    result
 }
 
 extern "C" fn output_has_space(this: Id, _: Sel) -> bool {

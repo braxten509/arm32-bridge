@@ -19,7 +19,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::paragraph_style;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::{leak, Registry};
@@ -103,6 +103,7 @@ pub fn register(registry: &mut Registry) {
             ("mutableString", mutable_string as usize),
         ],
     );
+    super::attributed_runs::register_backing_string();
     paragraph_style::register();
     for (name, value) in ATTRIBUTE_NAMES {
         registry.data(name, leak(string::make(value)));
@@ -397,15 +398,7 @@ extern "C" fn replace_characters(this: Id, _: Sel, range: Range, with: Id) {
 }
 
 extern "C" fn mutable_string(this: Id, _: Sel) -> Id {
-    let existing = property_get(this, "string").unwrap_or(0) as Id;
-    let mutable_class = runtime::class_named("NSMutableString");
-    if existing != 0 && mutable_class != 0 && runtime::send(existing, "isKindOfClass:", &[mutable_class]) & 0xFF != 0 {
-        return existing;
-    }
-    let source = if existing == 0 { string::make("") } else { existing };
-    let copy = runtime::send(source, "mutableCopy", &[]);
-    property_set_object(this, "string", copy);
-    copy
+    super::attributed_runs::backing_mutable_string(this)
 }
 
 extern "C" fn attributed_substring(this: Id, _: Sel, range: Range) -> Id {

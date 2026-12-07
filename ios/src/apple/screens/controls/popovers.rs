@@ -9,16 +9,23 @@
 //! Main parts, in order: picker key constants, `register`, popover handlers, and photo-picker
 //! property/cancellation handlers.
 
-use super::helpers::{get_id, later, pair_property, tell, OBJECT_INSTANCE_SIZE};
+use super::helpers::{
+    get_float, get_id, later, new_view_named, pair_property, screen_rect, set_frame, tell, OBJECT_INSTANCE_SIZE,
+};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::screens::views::view_state;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_set};
+use crate::apple::shared::properties::{define_property, property_set, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
 const DEFAULT_VIDEO_MAX_DURATION: f64 = 600.0;
+const DEFAULT_POPOVER_WIDTH: f64 = 320.0;
+const DEFAULT_POPOVER_HEIGHT: f64 = 420.0;
+const POPOVER_MARGIN: f64 = 12.0;
+const TOUCH_UP_INSIDE: usize = 1 << 6;
 
 const IMAGE_PICKER_KEYS: [&str; 7] = [
     "UIImagePickerControllerMediaType",
@@ -61,6 +68,7 @@ pub(super) fn register(registry: &mut Registry) {
                 popover_present_from_item as usize,
             ),
             ("dismissPopoverAnimated:", popover_dismiss as usize),
+            ("gamebridgeBackdropTapped:", popover_backdrop_tapped as usize),
         ],
     );
     let _ = (popover_set_visible_unused, popover_set_arrow_unused);
@@ -153,11 +161,109 @@ extern "C" fn popover_set_size_animated(this: Id, selector: Sel, size: Size, _an
     popover_set_size(this, selector, size);
 }
 
-/// Marks the popover visible and defers `gamebridgeAnswerShown` on its content controller if present.
-fn popover_present(this: Id) {
+fn host_window_for(view: Id) -> Id {
+    let mut current = view;
+    for _ in 0..128 {
+        if current == 0 {
+            break;
+        }
+        let parent = view_state(current).superview;
+        if parent == 0 {
+            return current;
+        }
+        current = parent;
+    }
+    let app = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
+    if app == 0 {
+        0
+    } else {
+        runtime::send(app, "keyWindow", &[])
+    }
+}
+
+fn color_rgba(red: f64, green: f64, blue: f64, alpha: f64) -> Id {
+    let class = runtime::class_named("UIColor");
+    let selector = runtime::sel("colorWithRed:green:blue:alpha:");
+    match runtime::imp_for(class, selector) {
+        Some(imp) => {
+            let function: extern "C" fn(Class, Sel, f64, f64, f64, f64) -> Id = unsafe { std::mem::transmute(imp) };
+            function(class, selector, red, green, blue, alpha)
+        }
+        None => 0,
+    }
+}
+
+/// Presents the popover's content controller inside a dismissible modal overlay container.
+fn popover_present(this: Id, anchor: Option<Rect>, in_view: Id) {
+    popover_teardown(this);
     let content = get_id(this, "contentViewController");
-    crate::log!("popover shows {} (not drawn yet)", string::describe_class_of(content));
     property_set(this, "visible", 1);
+    let host = host_window_for(in_view);
+    if host != 0 && content != 0 {
+        let bounds = {
+            let frame = view_state(host).frame;
+            if frame.size.width > 0.0 && frame.size.height > 0.0 {
+                Rect::new(0.0, 0.0, frame.size.width, frame.size.height)
+            } else {
+                screen_rect()
+            }
+        };
+        let backdrop = new_view_named("UIControl", bounds);
+        let dim = color_rgba(0.0, 0.0, 0.0, 0.35);
+        if dim != 0 {
+            runtime::send(backdrop, "setBackgroundColor:", &[dim]);
+        }
+        runtime::send(
+            backdrop,
+            "addTarget:action:forControlEvents:",
+            &[this, runtime::sel("gamebridgeBackdropTapped:"), TOUCH_UP_INSIDE],
+        );
+        let requested_w = get_float(this, "size.w", DEFAULT_POPOVER_WIDTH);
+        let requested_h = get_float(this, "size.h", DEFAULT_POPOVER_HEIGHT);
+        let card_w = (if requested_w > 0.0 {
+            requested_w
+        } else {
+            DEFAULT_POPOVER_WIDTH
+        })
+        .min((bounds.size.width - POPOVER_MARGIN * 2.0).max(80.0));
+        let card_h = (if requested_h > 0.0 {
+            requested_h
+        } else {
+            DEFAULT_POPOVER_HEIGHT
+        })
+        .min((bounds.size.height - POPOVER_MARGIN * 2.0).max(80.0));
+        let (x, y) = match anchor {
+            Some(rect) => (
+                (rect.origin.x + (rect.size.width - card_w) * 0.5).clamp(
+                    POPOVER_MARGIN,
+                    (bounds.size.width - card_w - POPOVER_MARGIN).max(POPOVER_MARGIN),
+                ),
+                (rect.origin.y + rect.size.height + 6.0).clamp(
+                    POPOVER_MARGIN,
+                    (bounds.size.height - card_h - POPOVER_MARGIN).max(POPOVER_MARGIN),
+                ),
+            ),
+            None => (
+                (bounds.size.width - card_w).max(0.0) * 0.5,
+                (bounds.size.height - card_h).max(0.0) * 0.5,
+            ),
+        };
+        let card = new_view_named("UIView", Rect::new(x, y, card_w, card_h));
+        let surface = color_rgba(0.97, 0.97, 0.98, 1.0);
+        if surface != 0 {
+            runtime::send(card, "setBackgroundColor:", &[surface]);
+        }
+        let content_view = runtime::send(content, "view", &[]);
+        if content_view != 0 {
+            set_frame(content_view, Rect::new(0.0, 0.0, card_w, card_h));
+            tell(content, "viewWillAppear:", &[0]);
+            runtime::send(card, "addSubview:", &[content_view]);
+            tell(content, "viewDidAppear:", &[0]);
+        }
+        runtime::send(backdrop, "addSubview:", &[card]);
+        runtime::send(host, "addSubview:", &[backdrop]);
+        property_set_object(this, "popoverBackdrop", backdrop);
+    }
     if content != 0 && runtime::responds(content, "gamebridgeAnswerShown") {
         later(move || {
             runtime::send(content, "gamebridgeAnswerShown", &[]);
@@ -165,15 +271,43 @@ fn popover_present(this: Id) {
     }
 }
 
-extern "C" fn popover_present_from_rect(this: Id, _: Sel, _rect: Rect, _view: Id, _arrows: usize, _animated: u8) {
-    popover_present(this);
+fn popover_teardown(this: Id) {
+    let backdrop = get_id(this, "popoverBackdrop");
+    if backdrop != 0 {
+        let content = get_id(this, "contentViewController");
+        if content != 0 {
+            tell(content, "viewWillDisappear:", &[0]);
+        }
+        runtime::send(backdrop, "removeFromSuperview", &[]);
+        property_set_object(this, "popoverBackdrop", 0);
+        if content != 0 {
+            tell(content, "viewDidDisappear:", &[0]);
+        }
+    }
+}
+
+extern "C" fn popover_backdrop_tapped(this: Id, _: Sel, _sender: Id) {
+    let delegate = get_id(this, "delegate");
+    if let Some(allowed) = tell(delegate, "popoverControllerShouldDismissPopover:", &[this]) {
+        if allowed & 0xFF == 0 {
+            return;
+        }
+    }
+    popover_teardown(this);
+    property_set(this, "visible", 0);
+    tell(delegate, "popoverControllerDidDismissPopover:", &[this]);
+}
+
+extern "C" fn popover_present_from_rect(this: Id, _: Sel, rect: Rect, view: Id, _arrows: usize, _animated: u8) {
+    popover_present(this, Some(rect), view);
 }
 
 extern "C" fn popover_present_from_item(this: Id, _: Sel, _item: Id, _arrows: usize, _animated: u8) {
-    popover_present(this);
+    popover_present(this, None, 0);
 }
 
 extern "C" fn popover_dismiss(this: Id, _: Sel, _animated: u8) {
+    popover_teardown(this);
     property_set(this, "visible", 0);
 }
 

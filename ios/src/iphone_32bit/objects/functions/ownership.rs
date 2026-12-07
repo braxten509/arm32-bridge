@@ -197,16 +197,49 @@ pub(super) fn store_weak(context: &Ctx, location: u32, object: u32) -> u32 {
     object
 }
 
+/// Implements `objc_loadWeakRetained(location)` without a read-then-retain race against teardown.
+pub(super) fn load_weak_retained(context: &Ctx, location: u32) -> Result<u64, String> {
+    if location == 0 {
+        return ok(0);
+    }
+    enum WeakOutcome {
+        Zero,
+        Retained(u32),
+        Fallback(u32),
+    }
+    let outcome: Result<WeakOutcome, String> = with_weak(|_| {
+        let object = context.word(location);
+        if object == 0 {
+            return Ok(WeakOutcome::Zero);
+        }
+        let host = context.lock().host_object_for(context.g, object)?;
+        match crate::apple::shared::counted::try_retain_live(host) {
+            Some(true) => Ok(WeakOutcome::Retained(object)),
+            Some(false) => Ok(WeakOutcome::Zero),
+            None => Ok(WeakOutcome::Fallback(object)),
+        }
+    });
+    match outcome? {
+        WeakOutcome::Zero => ok(0),
+        WeakOutcome::Retained(object) => ok(object),
+        WeakOutcome::Fallback(object) => ok(context.retain(object)?),
+    }
+}
+
 /// Tears down a deallocating game object's associated objects and weak reference slots.
 ///
 /// Matches Apple's `objc_destructInstance` step after C++ ivar destructors run.
 pub(in super::super) fn object_dying(context: &Ctx, object: u32) -> Result<(), String> {
     remove_associated(context, object)?;
-    for slot in with_weak(|table| table.remove(&object)).unwrap_or_default() {
-        if context.word(slot) == object {
-            context.set_word(slot, 0);
+    with_weak(|table| {
+        if let Some(slots) = table.remove(&object) {
+            for slot in slots {
+                if context.word(slot) == object {
+                    context.set_word(slot, 0);
+                }
+            }
         }
-    }
+    });
     Ok(())
 }
 

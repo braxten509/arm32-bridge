@@ -13,9 +13,11 @@
 mod accessibility;
 mod alert_drawing;
 mod alerts;
+mod bar_layout;
 mod bars;
 mod button_layout;
 mod buttons;
+mod collection_layout;
 mod collections;
 mod control;
 mod fonts;
@@ -36,6 +38,8 @@ mod web_views;
 mod alerts_tests;
 #[cfg(test)]
 mod buttons_tests;
+#[cfg(test)]
+mod controls_drawing_tests;
 #[cfg(test)]
 mod scroll_drag_tests;
 #[cfg(test)]

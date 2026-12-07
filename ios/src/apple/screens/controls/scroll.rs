@@ -11,8 +11,8 @@
 //! scroll/tracking queries, `register`, sibling geometry helpers, and `UIScrollView` methods.
 
 use super::helpers::{
-    class_is, get_flag, get_float, get_id, insets_property, mark_not_drawn, pair_property, send_point,
-    super_init_frame, tell, view_class, Insets,
+    class_is, get_flag, get_float, get_id, insets_property, pair_property, send_point, super_init_frame, tell,
+    view_class, Insets,
 };
 use super::scroll_drag;
 use super::scroll_motion::{self, SlideEnd};
@@ -97,15 +97,24 @@ pub(super) fn register() {
                 scroll_set_shows_horizontal as usize,
             ),
             ("zoomScale", scroll_zoom as usize),
-            ("setZoomScale:", scroll_set_zoom as usize),
+            ("setZoomScale:", scroll_set_zoom_clamped as usize),
+            ("setZoomScale:animated:", scroll_set_zoom_animated as usize),
+            ("zoomToRect:animated:", scroll_zoom_to_rect as usize),
             ("minimumZoomScale", scroll_min_zoom as usize),
             ("setMinimumZoomScale:", scroll_set_min_zoom as usize),
             ("maximumZoomScale", scroll_max_zoom as usize),
             ("setMaximumZoomScale:", scroll_set_max_zoom as usize),
+            ("bouncesZoom", scroll_bounces_zoom as usize),
+            ("setBouncesZoom:", scroll_set_bounces_zoom as usize),
+            ("isZooming", scroll_is_zooming as usize),
+            ("isZoomBouncing", scroll_is_zoom_bouncing as usize),
             ("isDragging", scroll_is_dragging as usize),
             ("isTracking", scroll_is_tracking as usize),
             ("isDecelerating", scroll_is_decelerating as usize),
-            ("setScrollsToTop:", stubs::ignore_bool as usize),
+            ("isDirectionalLockEnabled", scroll_directional_lock as usize),
+            ("setDirectionalLockEnabled:", scroll_set_directional_lock as usize),
+            ("scrollsToTop", scroll_scrolls_to_top as usize),
+            ("setScrollsToTop:", scroll_set_scrolls_to_top as usize),
             ("delaysContentTouches", scroll_delays_content as usize),
             ("setDelaysContentTouches:", scroll_set_delays_content as usize),
             ("canCancelContentTouches", scroll_can_cancel as usize),
@@ -118,17 +127,21 @@ pub(super) fn register() {
                 "touchesShouldCancelInContentView:",
                 scroll_touches_should_cancel as usize,
             ),
-            ("setDecelerationRate:", stubs::ignore_double as usize),
-            ("setIndicatorStyle:", stubs::ignore_integer as usize),
+            ("decelerationRate", scroll_deceleration_rate as usize),
+            ("setDecelerationRate:", scroll_set_deceleration_rate as usize),
+            ("indicatorStyle", scroll_indicator_style as usize),
+            ("setIndicatorStyle:", scroll_set_indicator_style as usize),
+            ("panGestureRecognizer", scroll_pan_gesture as usize),
+            ("pinchGestureRecognizer", scroll_pinch_gesture as usize),
             ("flashScrollIndicators", stubs::return_nothing as usize),
         ],
     );
+    let _ = scroll_set_zoom;
 }
 
-/// Initializes a `UIScrollView` (or table/collection subclass) and marks it undrawn.
+/// Initializes a `UIScrollView` (or table/collection subclass) with `UIView` frame state.
 pub(super) extern "C" fn scroll_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
     super_init_frame(this, "UIView", frame);
-    mark_not_drawn(this);
     this
 }
 
@@ -311,7 +324,104 @@ extern "C" fn scroll_touches_should_cancel(_this: Id, _: Sel, view: Id) -> bool 
     !(class_is(view, "UIControl") && runtime::send(view, "isEnabled", &[]) & 0xFF != 0)
 }
 
-extern "C" fn scroll_rect_visible(_this: Id, _: Sel, _rect: Rect, _animated: u8) {}
+define_property!(scroll_bounces_zoom, scroll_set_bounces_zoom, "bouncesZoom", bool, true);
+define_property!(
+    scroll_directional_lock,
+    scroll_set_directional_lock,
+    "directionalLockEnabled",
+    bool,
+    false
+);
+define_property!(
+    scroll_scrolls_to_top,
+    scroll_set_scrolls_to_top,
+    "scrollsToTop",
+    bool,
+    true
+);
+define_property!(
+    scroll_deceleration_rate,
+    scroll_set_deceleration_rate,
+    "decelerationRate",
+    f64,
+    0.998
+);
+define_property!(
+    scroll_indicator_style,
+    scroll_set_indicator_style,
+    "indicatorStyle",
+    isize,
+    0
+);
+
+extern "C" fn scroll_set_zoom_clamped(this: Id, _: Sel, scale: f64) {
+    let low = get_float(this, "minimumZoomScale", 1.0);
+    let high = get_float(this, "maximumZoomScale", 1.0).max(low);
+    let clamped = scale.clamp(low, high);
+    scroll_set_zoom(this, 0, clamped);
+    tell(get_id(this, "delegate"), "scrollViewDidZoom:", &[this]);
+}
+
+extern "C" fn scroll_set_zoom_animated(this: Id, selector: Sel, scale: f64, _animated: u8) {
+    scroll_set_zoom_clamped(this, selector, scale);
+}
+
+extern "C" fn scroll_zoom_to_rect(this: Id, _: Sel, rect: Rect, animated: u8) {
+    let size = view_state(this).frame.size;
+    if rect.size.width > 0.0 && rect.size.height > 0.0 && size.width > 0.0 && size.height > 0.0 {
+        let ratio = (size.width / rect.size.width).min(size.height / rect.size.height);
+        scroll_set_zoom_clamped(this, 0, ratio);
+    }
+    scroll_rect_visible(this, 0, rect, animated);
+}
+
+extern "C" fn scroll_is_zooming(this: Id, _: Sel) -> bool {
+    get_flag(this, "zooming", false)
+}
+
+extern "C" fn scroll_is_zoom_bouncing(this: Id, _: Sel) -> bool {
+    get_flag(this, "zoomBouncing", false)
+}
+
+fn lazy_gesture(this: Id, key: &'static str, class_name: &str) -> Id {
+    let existing = get_id(this, key);
+    if existing != 0 {
+        return existing;
+    }
+    let class = runtime::class_named(class_name);
+    if class == 0 {
+        return 0;
+    }
+    let recognizer = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
+    crate::apple::shared::properties::property_set_object(this, key, recognizer);
+    recognizer
+}
+
+extern "C" fn scroll_pan_gesture(this: Id, _: Sel) -> Id {
+    lazy_gesture(this, "panGestureRecognizer", "UIPanGestureRecognizer")
+}
+
+extern "C" fn scroll_pinch_gesture(this: Id, _: Sel) -> Id {
+    lazy_gesture(this, "pinchGestureRecognizer", "UIPinchGestureRecognizer")
+}
+
+extern "C" fn scroll_rect_visible(this: Id, _: Sel, rect: Rect, animated: u8) {
+    let state = view_state(this);
+    let mut offset = state.bounds_origin;
+    let size = state.frame.size;
+    if rect.origin.x < offset.x {
+        offset.x = rect.origin.x;
+    } else if rect.origin.x + rect.size.width > offset.x + size.width {
+        offset.x = rect.origin.x + rect.size.width - size.width;
+    }
+    if rect.origin.y < offset.y {
+        offset.y = rect.origin.y;
+    } else if rect.origin.y + rect.size.height > offset.y + size.height {
+        offset.y = rect.origin.y + rect.size.height - size.height;
+    }
+    let target = clamp_content_offset(this, offset);
+    scroll_set_content_offset_animated(this, 0, target, animated);
+}
 
 extern "C" fn scroll_is_dragging(this: Id, _: Sel) -> bool {
     get_flag(this, "dragging", false)

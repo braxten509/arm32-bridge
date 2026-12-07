@@ -165,6 +165,29 @@ fn deliver_delegate_outcome(raw: usize) {
 
 fn start_connection(connection: Id) {
     let request_object = property_get(connection, "request").unwrap_or(0) as Id;
+    if let Some(protocol) = super::url_protocol::try_start_protocol(
+        request_object,
+        Box::new(move |response_object, body, error_object| {
+            if response_object != 0 {
+                crate::apple::shared::counted::keep(response_object);
+            }
+            if error_object != 0 {
+                crate::apple::shared::counted::keep(error_object);
+            }
+            run_loop::post(run_loop::Work::Native(Box::new(move || {
+                deliver_protocol_outcome(connection, response_object, body, error_object);
+                if response_object != 0 {
+                    crate::apple::shared::counted::release(response_object);
+                }
+                if error_object != 0 {
+                    crate::apple::shared::counted::release(error_object);
+                }
+            })));
+        }),
+    ) {
+        property_set(connection, "protocol", protocol as u64);
+        return;
+    }
     if global_mode() == OfflineMode::Off {
         let url = property_get(request_object, "url").unwrap_or(0) as Id;
         crate::log!("web request {} refused: offline", string::describe(url));
@@ -240,8 +263,52 @@ extern "C" fn connection_init_start(this: Id, _selector: Sel, request: Id, deleg
     this
 }
 
+fn deliver_protocol_outcome(connection: Id, response_object: Id, body: Vec<u8>, error_object: Id) {
+    if is_cancelled(connection) {
+        return;
+    }
+    let delegate = property_get(connection, "delegate").unwrap_or(0) as Id;
+    if delegate == 0 {
+        disconnect(connection);
+        return;
+    }
+    if error_object != 0 {
+        if runtime::responds(delegate, "connection:didFailWithError:") {
+            runtime::send(delegate, "connection:didFailWithError:", &[connection, error_object]);
+        }
+        disconnect(connection);
+        return;
+    }
+    if response_object != 0 && runtime::responds(delegate, "connection:didReceiveResponse:") {
+        runtime::send(
+            delegate,
+            "connection:didReceiveResponse:",
+            &[connection, response_object],
+        );
+    }
+    if is_cancelled(connection) {
+        return;
+    }
+    if !body.is_empty() && runtime::responds(delegate, "connection:didReceiveData:") {
+        let chunk = data::make(&body);
+        runtime::send(delegate, "connection:didReceiveData:", &[connection, chunk]);
+    }
+    if is_cancelled(connection) {
+        return;
+    }
+    if runtime::responds(delegate, "connectionDidFinishLoading:") {
+        runtime::send(delegate, "connectionDidFinishLoading:", &[connection]);
+    }
+    disconnect(connection);
+}
+
 extern "C" fn connection_cancel(this: Id, _selector: Sel) {
     property_set(this, "cancelled", 1);
+    let protocol = property_get(this, "protocol").unwrap_or(0) as Id;
+    if protocol != 0 {
+        property_set(this, "protocol", 0);
+        super::url_protocol::stop_protocol(protocol);
+    }
     disconnect(this);
 }
 

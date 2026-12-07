@@ -156,8 +156,8 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
         // A button's part pressed or disabled is drawn darker (its draw mode).
         pictures.extend(image_shown(views::image_view_drawn(view, image), mode, bounds));
     }
-    // A label that draws itself has its text in its layer's contents.
-    if Classes::is(view, classes.label) && !views::draws_itself(view) {
+    // A label or text view that draws itself has its text in its layer's contents.
+    if (Classes::is(view, classes.label) || Classes::is(view, classes.text_view)) && !views::draws_itself(view) {
         pictures.extend(text_shown(
             label_look_kept(view, (bounds.size.width, bounds.size.height)),
             bounds,

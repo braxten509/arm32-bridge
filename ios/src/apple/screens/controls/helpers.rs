@@ -129,11 +129,6 @@ pub fn call_block_later(block: usize, arguments: [usize; 3]) {
     });
 }
 
-/// Marks a view as not drawn so touch hit-testing treats it appropriately.
-pub(super) fn mark_not_drawn(view: Id) {
-    property_set(view, "notDrawn", 1);
-}
-
 /// Reads an object identifier property, defaulting to nil (`0`).
 pub(super) fn get_id(this: Id, key: &'static str) -> Id {
     property_get(this, key).unwrap_or(0) as Id

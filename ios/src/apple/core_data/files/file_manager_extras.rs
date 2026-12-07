@@ -333,67 +333,69 @@ extern "C" fn replace_item_url(
     original_url: Id,
     new_url: Id,
     backup_name: Id,
-    _options: usize,
+    options: usize,
     resulting_url: *mut Id,
     error: *mut Id,
 ) -> bool {
-    let original = path_of(url_path_id(original_url));
-    let replacement = path_of(url_path_id(new_url));
+    let (original, replacement) = (path_of(url_path_id(original_url)), path_of(url_path_id(new_url)));
     if original.is_empty() || replacement.is_empty() {
         set_error(error, "replaceItemAtURL: missing file URL".into());
         return false;
     }
-    let original_path = Path::new(&original);
-    let replacement_path = Path::new(&replacement);
+    let (original_path, replacement_path) = (Path::new(&original), Path::new(&replacement));
     if fs::symlink_metadata(replacement_path).is_err() {
         set_error(error, format!("can't replace {original}: missing {replacement}"));
         return false;
     }
-    let backup_path = if backup_name != 0 {
-        let name = string::get(backup_name);
-        if !name.is_empty() && fs::symlink_metadata(original_path).is_ok() {
-            original_path.parent().map(|parent| (parent.join(name), true))
-        } else {
-            None
-        }
-    } else if fs::symlink_metadata(original_path).is_ok_and(|metadata| metadata.is_dir()) {
-        static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-        let id = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        original_path.parent().map(|parent| {
-            (
-                parent.join(format!(".gamebridge-replace-{}-{id}", std::process::id())),
-                false,
-            )
-        })
-    } else {
-        None
-    };
+    let keep_named = options & (1 << 1) != 0;
+    let backup_path = stage_backup_path(original_path, backup_name, keep_named);
     if let Some((ref staged, _)) = backup_path {
+        let same = staged == replacement_path
+            || fs::canonicalize(staged)
+                .ok()
+                .zip(fs::canonicalize(replacement_path).ok())
+                .is_some_and(|(left, right)| left == right);
+        if same {
+            set_error(error, "replaceItemAtURL: backup path collides with replacement".into());
+            return false;
+        }
         if let Err(io_error) = fs::rename(original_path, staged) {
             set_error(error, format!("can't stage original {original}: {io_error}"));
             return false;
         }
     }
-    match fs::rename(replacement_path, original_path) {
-        Ok(()) => {
-            if let Some((staged, keep_backup)) = backup_path {
-                if !keep_backup {
-                    let _ = fs::remove_dir_all(staged);
-                }
-            }
-            if !resulting_url.is_null() {
-                unsafe { *resulting_url = original_url };
-            }
-            true
+    if let Err(io_error) = fs::rename(replacement_path, original_path) {
+        if let Some((staged, _)) = backup_path {
+            let _ = fs::rename(staged, original_path);
         }
-        Err(io_error) => {
-            if let Some((staged, _)) = backup_path {
-                let _ = fs::rename(staged, original_path);
-            }
-            set_error(error, format!("can't replace {original}: {io_error}"));
-            false
-        }
+        set_error(error, format!("can't replace {original}: {io_error}"));
+        return false;
     }
+    if let Some((staged, false)) = backup_path {
+        let _ = fs::remove_dir_all(&staged).or_else(|_| fs::remove_file(&staged));
+    }
+    if !resulting_url.is_null() {
+        unsafe { *resulting_url = original_url };
+    }
+    true
+}
+
+fn stage_backup_path(original: &Path, backup_name: Id, keep_named: bool) -> Option<(std::path::PathBuf, bool)> {
+    let metadata = fs::symlink_metadata(original).ok()?;
+    let parent = original.parent()?;
+    if backup_name != 0 {
+        let name = string::get(backup_name);
+        return (!name.is_empty()).then(|| (parent.join(name), keep_named));
+    }
+    if metadata.is_dir() {
+        static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let id = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Some((
+            parent.join(format!(".gamebridge-replace-{}-{id}", std::process::id())),
+            false,
+        ));
+    }
+    None
 }
 
 extern "C" fn create_symlink_url(_this: Id, _: Sel, link_url: Id, destination_url: Id, error: *mut Id) -> bool {

@@ -252,7 +252,7 @@ extern "C" fn text_get(this: Id, _: Sel) -> Id {
 extern "C" fn text_set(this: Id, _: Sel, text: Id) {
     property_set(this, "text", copied(text) as u64);
     runtime::send(this, "setNeedsDisplay", &[]);
-    if text != 0 && !class_is(this, "UILabel") && !class_is(this, "UITextField") {
+    if text != 0 && !class_is(this, "UILabel") && !class_is(this, "UITextField") && !class_is(this, "UITextView") {
         not_drawn(&format!(
             "{} text \"{}\"",
             string::describe_class_of(this),

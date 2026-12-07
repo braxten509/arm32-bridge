@@ -53,6 +53,8 @@ struct ConcurrentState {
     suspended: u32,
     /// Sequence numbers of barriers temporarily parked in `SUSPENSIONS` due to a suspended target.
     parked_barriers: Vec<u64>,
+    /// Sequence numbers of ordinary blocks popped or parked so barriers cannot overtake them.
+    parked_readers: Vec<u64>,
     waiting: VecDeque<Job>,
 }
 
@@ -423,6 +425,8 @@ fn enqueue_concurrent(runner: usize, queue: &'static ConcurrentQueue, work: Job)
         if let Some(position) = state.parked_barriers.iter().position(|&order| order == work.order) {
             state.parked_barriers.swap_remove(position);
         }
+    } else if let Some(position) = state.parked_readers.iter().position(|&order| order == work.order) {
+        state.parked_readers.swap_remove(position);
     }
     let place = state.waiting.partition_point(|other| other.order <= work.order);
     state.waiting.insert(place, work);
@@ -439,7 +443,10 @@ fn drain_concurrent(runner: usize, queue: &'static ConcurrentQueue, mut state: M
             break;
         }
         if front.barrier {
-            if state.active > 0 || state.barrier_running {
+            if state.active > 0
+                || state.barrier_running
+                || state.parked_readers.iter().any(|&order| order < front.order)
+            {
                 break;
             }
             let job = state.waiting.pop_front().unwrap();
@@ -451,8 +458,10 @@ fn drain_concurrent(runner: usize, queue: &'static ConcurrentQueue, mut state: M
         if state.barrier_running {
             break;
         }
+        let job = state.waiting.pop_front().unwrap();
         state.active += 1;
-        ready.push(state.waiting.pop_front().unwrap());
+        state.parked_readers.push(job.order);
+        ready.push(job);
     }
     drop(state);
     for work in ready {
@@ -474,6 +483,11 @@ fn drain_concurrent(runner: usize, queue: &'static ConcurrentQueue, mut state: M
                 }
                 state.barrier_running = false;
             } else {
+                if ran {
+                    if let Some(position) = state.parked_readers.iter().position(|&order| order == work_order) {
+                        state.parked_readers.swap_remove(position);
+                    }
+                }
                 state.active = state.active.saturating_sub(1);
             }
             drain_concurrent(runner, queue, state);

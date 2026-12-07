@@ -172,7 +172,7 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
         }),
         ("objc_loadWeak", |context, words| ok(context.word(words(0)))),
         ("objc_loadWeakRetained", |context, words| {
-            ok(context.retain(context.word(words(0)))?)
+            ownership::load_weak_retained(context, words(0))
         }),
         ("objc_destroyWeak", |context, words| {
             ok(ownership::store_weak(context, words(0), 0))

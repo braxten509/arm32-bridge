@@ -9,14 +9,23 @@
 //! Main parts, in order: `AttributeRun` type and run table, dictionary conversion helpers, run
 //! slicing/splicing helpers, and per-index / per-attribute effective-range lookup.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::shared::counted;
-use crate::apple::shared::properties::{property_get, property_set_object};
-use crate::apple_objects::runtime::{self, Id};
+use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple_objects::runtime::{self, Id, Sel};
+
+const BACKING_STRING_CLASS: &str = "_GBAttributedMutableString";
+const STRING_INSTANCE_SIZE: usize = 16;
+
+thread_local! {
+    static SYNCING_BACKING: Cell<bool> = const { Cell::new(false) };
+}
 
 #[derive(Clone)]
 pub(super) struct AttributeRun {
@@ -101,9 +110,30 @@ pub(super) fn runs_of(this: Id, total: usize) -> Vec<AttributeRun> {
         .as_ref()
         .and_then(|table| table.get(&this).cloned());
     match stored {
-        Some(runs) if runs.iter().map(|run| run.length).sum::<usize>() == total => runs,
-        _ if total == 0 => Vec::new(),
-        _ => vec![AttributeRun {
+        Some(runs) => {
+            let sum: usize = runs.iter().map(|run| run.length).sum();
+            if sum == total {
+                runs
+            } else if total == 0 {
+                Vec::new()
+            } else if sum > total {
+                slice_runs(&runs, 0, total)
+            } else {
+                let mut adjusted = runs;
+                let extra = total - sum;
+                if let Some(last) = adjusted.last_mut() {
+                    last.length += extra;
+                } else {
+                    adjusted.push(AttributeRun {
+                        length: extra,
+                        attributes: Vec::new(),
+                    });
+                }
+                adjusted
+            }
+        }
+        None if total == 0 => Vec::new(),
+        None => vec![AttributeRun {
             length: total,
             attributes: Vec::new(),
         }],
@@ -138,7 +168,11 @@ pub(super) fn save_runs(this: Id, plain: &str, runs: Vec<AttributeRun>) {
             && mutable_class != 0
             && runtime::send(existing_text, "isKindOfClass:", &[mutable_class]) & 0xFF != 0
         {
-            runtime::send(existing_text, "setString:", &[string::make(plain)]);
+            SYNCING_BACKING.with(|flag| {
+                let previous = flag.replace(true);
+                super_set_string(existing_text, string::make(plain));
+                flag.set(previous);
+            });
             existing_text
         } else {
             string::make(plain)
@@ -168,7 +202,126 @@ pub(super) fn remove_runs(this: Id) {
     if let Some(old) = previous {
         release_runs(old);
     }
+    let existing = property_get(this, "string").unwrap_or(0) as Id;
+    if existing != 0 {
+        property_set(existing, "attributedOwner", 0);
+    }
     property_set_object(this, "string", 0);
+}
+
+/// Registers the private `NSMutableString` proxy returned by `-[NSMutableAttributedString mutableString]`.
+pub(super) fn register_backing_string() {
+    let backing = define_class(BACKING_STRING_CLASS, "NSMutableString", STRING_INSTANCE_SIZE);
+    methods(
+        backing,
+        &[
+            (
+                "replaceCharactersInRange:withString:",
+                backing_replace_characters as usize,
+            ),
+            ("setString:", backing_set_string as usize),
+            ("appendString:", backing_append_string as usize),
+            ("insertString:atIndex:", backing_insert_string as usize),
+            ("deleteCharactersInRange:", backing_delete_characters as usize),
+        ],
+    );
+}
+
+/// Returns a linked mutable backing string that forwards mutations back into `owner`'s attribute runs.
+pub(super) fn backing_mutable_string(owner: Id) -> Id {
+    let existing = property_get(owner, "string").unwrap_or(0) as Id;
+    let backing_class = runtime::class_named(BACKING_STRING_CLASS);
+    if existing != 0 && backing_class != 0 && runtime::send(existing, "isKindOfClass:", &[backing_class]) & 0xFF != 0 {
+        return existing;
+    }
+    let text = if existing == 0 {
+        String::new()
+    } else {
+        string::get(existing)
+    };
+    let allocated = runtime::alloc_instance(backing_class);
+    let initialized = super_init_with_string(allocated, string::make(&text));
+    property_set(initialized, "attributedOwner", owner as u64);
+    property_set_object(owner, "string", initialized);
+    initialized
+}
+
+fn super_init_with_string(this: Id, text: Id) -> Id {
+    let mutable_class = runtime::class_named("NSMutableString");
+    let selector = runtime::sel("initWithString:");
+    if let Some(imp) = runtime::lock().lookup(mutable_class, selector) {
+        let function: extern "C" fn(Id, Sel, Id) -> Id = unsafe { std::mem::transmute(imp) };
+        function(this, selector, text)
+    } else {
+        this
+    }
+}
+
+fn super_set_string(this: Id, text: Id) {
+    let mutable_class = runtime::class_named("NSMutableString");
+    let selector = runtime::sel("setString:");
+    if let Some(imp) = runtime::lock().lookup(mutable_class, selector) {
+        let function: extern "C" fn(Id, Sel, Id) = unsafe { std::mem::transmute(imp) };
+        function(this, selector, text);
+    }
+}
+
+fn super_replace_characters(this: Id, range: Range, replacement: Id) {
+    let mutable_class = runtime::class_named("NSMutableString");
+    let selector = runtime::sel("replaceCharactersInRange:withString:");
+    if let Some(imp) = runtime::lock().lookup(mutable_class, selector) {
+        let function: extern "C" fn(Id, Sel, Range, Id) = unsafe { std::mem::transmute(imp) };
+        function(this, selector, range, replacement);
+    }
+}
+
+fn forward_owner_replace(this: Id, range: Range, replacement: Id) {
+    let owner = property_get(this, "attributedOwner").unwrap_or(0) as Id;
+    if owner == 0 || SYNCING_BACKING.with(|flag| flag.get()) {
+        super_replace_characters(this, range, replacement);
+        return;
+    }
+    let selector = runtime::sel("replaceCharactersInRange:withString:");
+    if let Some(imp) = runtime::imp_for(owner, selector) {
+        let function: extern "C" fn(Id, Sel, Range, Id) = unsafe { std::mem::transmute(imp) };
+        function(owner, selector, range, replacement);
+    }
+}
+
+extern "C" fn backing_replace_characters(this: Id, _: Sel, range: Range, replacement: Id) {
+    forward_owner_replace(this, range, replacement);
+}
+
+extern "C" fn backing_set_string(this: Id, _: Sel, replacement: Id) {
+    let length = runtime::send(this, "length", &[]);
+    forward_owner_replace(this, Range { location: 0, length }, replacement);
+}
+
+extern "C" fn backing_append_string(this: Id, _: Sel, suffix: Id) {
+    let length = runtime::send(this, "length", &[]);
+    forward_owner_replace(
+        this,
+        Range {
+            location: length,
+            length: 0,
+        },
+        suffix,
+    );
+}
+
+extern "C" fn backing_insert_string(this: Id, _: Sel, inserted: Id, index: usize) {
+    forward_owner_replace(
+        this,
+        Range {
+            location: index,
+            length: 0,
+        },
+        inserted,
+    );
+}
+
+extern "C" fn backing_delete_characters(this: Id, _: Sel, range: Range) {
+    forward_owner_replace(this, range, string::make(""));
 }
 
 pub(super) fn slice_runs(runs: &[AttributeRun], start: usize, end: usize) -> Vec<AttributeRun> {

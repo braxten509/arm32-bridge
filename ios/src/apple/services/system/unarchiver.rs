@@ -110,7 +110,8 @@ pub(super) fn register() {
             ("decodeDoubleForKey:", decode_double as usize),
             ("decodeBytesForKey:returnedLength:", decode_bytes_for_key as usize),
             ("decodeValueOfObjCType:at:", decode_value_of_type as usize),
-            ("finishDecoding", stubs::return_nothing as usize),
+            ("finishDecoding", finish_decoding as usize),
+            ("dealloc", reader_dealloc as usize),
             ("allowsKeyedCoding", stubs::return_true as usize),
         ],
     );
@@ -128,6 +129,7 @@ pub(super) fn unarchive(value: &Value) -> Option<Id> {
     set_state(coder, reader);
     let object = decode_object(coder, root);
     let failed = reader_of(coder).is_some_and(|state| guard(state).failed);
+    finish_decoding(coder, 0);
     (!failed && (object != 0 || root == 0)).then_some(object)
 }
 
@@ -469,6 +471,28 @@ extern "C" fn decode_bytes_for_key(this: Id, _: Sel, key: Id, returned_length: *
                 unsafe { *returned_length = 0 };
             }
             std::ptr::null()
+        }
+    }
+}
+
+extern "C" fn finish_decoding(this: Id, _: Sel) {
+    let drained = state_of::<Reader>(this)
+        .map(|state| std::mem::take(&mut guard(state).kept_bytes))
+        .unwrap_or_default();
+    for holder in drained {
+        if holder != 0 {
+            counted::autorelease(holder);
+        }
+    }
+}
+
+extern "C" fn reader_dealloc(this: Id, _: Sel) {
+    let drained = state_of::<Reader>(this)
+        .map(|state| std::mem::take(&mut guard(state).kept_bytes))
+        .unwrap_or_default();
+    for holder in drained {
+        if holder != 0 {
+            counted::release(holder);
         }
     }
 }

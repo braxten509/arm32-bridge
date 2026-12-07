@@ -9,7 +9,7 @@
 //! Main parts, in order: `register`, `UIViewController` extra property/method handlers, and
 //! `UINavigationController` view hosting, stack push/pop, bar, and delegate handlers.
 
-use super::bars::BAR_HEIGHT;
+use super::bars::{refresh_bar, BAR_HEIGHT};
 use super::helpers::{
     copied, get_flag, get_id, later, new_object, new_view, new_view_named, pair_property, set_frame, tell,
     OBJECT_INSTANCE_SIZE,
@@ -142,7 +142,7 @@ extern "C" fn controller_set_title(this: Id, _: Sel, title: Id) {
     let title = copied(title);
     property_set(this, "title", title as u64);
     if let Some(item) = property_get(this, "navigationItem") {
-        property_set(item as Id, "title", title as u64);
+        runtime::send(item as Id, "setTitle:", &[title]);
     }
 }
 
@@ -214,6 +214,7 @@ fn layout_hosted_view(this: Id) {
         let bar_frame = Rect::new(0.0, 0.0, size.width, BAR_HEIGHT);
         if view_state(bar).frame != bar_frame {
             set_frame(bar, bar_frame);
+            refresh_bar(bar);
         }
     }
     let toolbar = get_id(this, "toolbar");
@@ -221,8 +222,49 @@ fn layout_hosted_view(this: Id) {
         let toolbar_frame = Rect::new(0.0, (size.height - BAR_HEIGHT).max(0.0), size.width, BAR_HEIGHT);
         if view_state(toolbar).frame != toolbar_frame {
             set_frame(toolbar, toolbar_frame);
+            refresh_bar(toolbar);
         }
     }
+}
+
+/// Attaches visible navigation/tool bars to `container` and syncs their item lists with the stack.
+fn sync_bars(this: Id) {
+    let container = get_id(this, "view");
+    if container == 0 {
+        return;
+    }
+    let stack = nav_stack(this);
+    let nav_hidden = get_flag(this, "navigationBarHidden", false);
+    if !nav_hidden || get_id(this, "navigationBar") != 0 {
+        let bar = nav_bar(this, 0);
+        property_set(bar, "owningNavigationController", this as u64);
+        property_set(bar, "hidden", u64::from(nav_hidden));
+        if !nav_hidden && view_state(bar).superview != container {
+            runtime::send(container, "addSubview:", &[bar]);
+        }
+        let items: Vec<Id> = stack
+            .iter()
+            .map(|&controller| runtime::send(controller, "navigationItem", &[]))
+            .collect();
+        runtime::send(bar, "setItems:", &[collections::array_from(&items)]);
+    }
+    let top = stack.last().copied().unwrap_or(0);
+    let toolbar_hidden =
+        get_flag(this, "toolbarHidden", true) || (top != 0 && get_flag(top, "hidesBottomBarWhenPushed", false));
+    if !toolbar_hidden || get_id(this, "toolbar") != 0 {
+        let toolbar = nav_toolbar(this, 0);
+        property_set(toolbar, "hidden", u64::from(toolbar_hidden));
+        if !toolbar_hidden && view_state(toolbar).superview != container {
+            runtime::send(container, "addSubview:", &[toolbar]);
+        }
+        let items = if top != 0 {
+            runtime::send(top, "toolbarItems", &[])
+        } else {
+            0
+        };
+        runtime::send(toolbar, "setItems:", &[items]);
+    }
+    layout_hosted_view(this);
 }
 
 /// Attaches the top stack controller's view inside `this.view` once the container view is loaded.
@@ -251,6 +293,7 @@ fn sync_top_view(this: Id) {
             runtime::send(container, "insertSubview:atIndex:", &[new_view, 0]);
         }
     }
+    sync_bars(this);
 }
 
 /// Replaces the navigation stack, links child controllers, swaps hosted views, and notifies delegates.
@@ -336,7 +379,9 @@ extern "C" fn nav_init_with_root(this: Id, _: Sel, root: Id) -> Id {
 extern "C" fn nav_init_with_classes(this: Id, _: Sel, bar: Class, toolbar: Class) -> Id {
     nav_set_stack(this, &[], false);
     if bar != 0 {
-        property_set(this, "navigationBar", new_view(bar, Rect::default()) as u64);
+        let instance = new_view(bar, Rect::default());
+        property_set(instance, "owningNavigationController", this as u64);
+        property_set(this, "navigationBar", instance as u64);
     }
     if toolbar != 0 {
         property_set(this, "toolbar", new_view(toolbar, Rect::default()) as u64);
@@ -417,6 +462,7 @@ extern "C" fn nav_bar(this: Id, _: Sel) -> Id {
     }
     let (w, _, _) = screen_points();
     let bar = new_view_named("UINavigationBar", Rect::new(0.0, 0.0, w, BAR_HEIGHT));
+    property_set(bar, "owningNavigationController", this as u64);
     property_set(this, "navigationBar", bar as u64);
     bar
 }
@@ -437,7 +483,7 @@ fn update_bar_visibility(this: Id, flag_key: &'static str, bar_key: &'static str
     if bar != 0 {
         property_set(bar, "hidden", u64::from(hidden));
     }
-    layout_hosted_view(this);
+    sync_bars(this);
 }
 
 extern "C" fn nav_bar_hidden(this: Id, _: Sel) -> bool {

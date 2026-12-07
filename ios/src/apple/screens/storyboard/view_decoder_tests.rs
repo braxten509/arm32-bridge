@@ -209,7 +209,7 @@ fn decoding_skips_the_games_init_with_frame_but_keeps_ours() {
         "UITextView",
         vec![("UIBounds", Held::Rect(Rect::new(0.0, 0.0, 40.0, 20.0)))],
     );
-    assert_eq!(property_get(text, "notDrawn"), Some(1), "UITextView's own setup ran");
+    assert_eq!(property_get(text, "editable"), Some(1), "UITextView's own setup ran");
 }
 
 /// Decodes `UILabel` text, font, colors, shadow, alignment, and system font traits.

@@ -1,19 +1,25 @@
-//! `UICollectionView`, controller, reusable/cell views, and flow layout stand-ins.
+//! `UICollectionView`, controller, reusable/cell views, and delegate registration hooks.
 //!
-//! Used by `super::register` during UIKit control setup so games using collection views can
-//! register/dequeue cells, query selection and sections, run batch updates, and read layout metrics.
+//! Computes real flow-layout item frames on `reloadData`, adds dequeued cells as positioned
+//! subviews, recycles cells across reloads, updates `UIScrollView` `contentSize`, supports nib
+//! registration, exposes layout attributes, and routes tap selection to the delegate.
 //!
-//! Uses `super::{control, helpers, labels, scroll, tables}`, `core_data::{collections, string}`,
-//! `graphics::geometry`, `shared::{object, properties, stubs}`, `apple_objects::runtime`,
-//! `apple_system::mach`, and `loader::symbols`.
+//! Uses `super::{collection_layout, control, helpers, labels, scroll, tables}`,
+//! `core_data::{collections, string}`, `graphics::geometry`, `shared::{counted, object,
+//! properties, stubs}`, `apple_objects::runtime`, `apple_system::mach`, and `loader::symbols`.
 //!
-//! Main parts, in order: default item/spacing constants, `register`, collection view methods,
-//! controller/cell methods, and `UICollectionViewFlowLayout` handlers.
+//! Main parts, in order: `register`, generated properties, collection view layout/data methods,
+//! and controller/cell/layout hook handlers.
 
+use super::collection_layout::{
+    compute_flow_layout, delegate_allows, flow_size, instantiate_nib_view, make_cell_attributes, make_index_path,
+    make_supplementary_attributes, pop_reusable, rect_contains, recycle_cells, register_layout_classes,
+    split_index_path, with_state, DEFAULT_ITEM_SIDE,
+};
 use super::control;
 use super::helpers::{
-    call_block_later, call_rect, class_is, get_float, get_id, insets_property, mark_not_drawn, new_view, not_drawn,
-    pair_property, screen_rect, super_init_frame, tell, text_of, view_class, OBJECT_INSTANCE_SIZE,
+    call_block_later, call_rect, class_is, get_flag, get_id, new_view, screen_rect, set_float, set_frame,
+    super_init_frame, tell, text_of, view_class, OBJECT_INSTANCE_SIZE,
 };
 use super::labels;
 use super::scroll::scroll_init_with_frame;
@@ -22,6 +28,7 @@ use super::tables::{
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple::shared::stubs;
@@ -29,10 +36,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::call_block;
 use crate::loader::symbols::{leak, Registry};
 
-const DEFAULT_ITEM_SIDE: f64 = 50.0;
-const DEFAULT_FLOW_SPACING: f64 = 10.0;
-
-/// Registers collection view, controller, cell, and layout classes plus section kind constants.
+/// Registers collection view, controller, cell, layout, and layout-attribute classes.
 pub(super) fn register(registry: &mut Registry) {
     let collection = view_class("UICollectionView", "UIScrollView");
     methods(
@@ -66,6 +70,14 @@ pub(super) fn register(registry: &mut Registry) {
                 collection_register_supplementary as usize,
             ),
             (
+                "registerNib:forCellWithReuseIdentifier:",
+                collection_register_cell_nib as usize,
+            ),
+            (
+                "registerNib:forSupplementaryViewOfKind:withReuseIdentifier:",
+                collection_register_supplementary_nib as usize,
+            ),
+            (
                 "dequeueReusableCellWithReuseIdentifier:forIndexPath:",
                 collection_dequeue_cell as usize,
             ),
@@ -74,20 +86,31 @@ pub(super) fn register(registry: &mut Registry) {
                 collection_dequeue_supplementary as usize,
             ),
             ("reloadData", collection_reload as usize),
-            ("reloadItemsAtIndexPaths:", stubs::ignore_object as usize),
-            ("reloadSections:", stubs::ignore_object as usize),
-            ("insertItemsAtIndexPaths:", stubs::ignore_object as usize),
-            ("deleteItemsAtIndexPaths:", stubs::ignore_object as usize),
-            ("insertSections:", stubs::ignore_object as usize),
-            ("deleteSections:", stubs::ignore_object as usize),
+            ("reloadItemsAtIndexPaths:", collection_reload_after_change as usize),
+            ("reloadSections:", collection_reload_after_change as usize),
+            ("insertItemsAtIndexPaths:", collection_reload_after_change as usize),
+            ("deleteItemsAtIndexPaths:", collection_reload_after_change as usize),
+            ("insertSections:", collection_reload_after_change as usize),
+            ("deleteSections:", collection_reload_after_change as usize),
+            ("moveItemAtIndexPath:toIndexPath:", collection_move_item as usize),
+            ("moveSection:toSection:", collection_move_section as usize),
             ("performBatchUpdates:completion:", collection_batch as usize),
             ("numberOfSections", collection_number_of_sections as usize),
             ("numberOfItemsInSection:", collection_items_in_section as usize),
-            ("cellForItemAtIndexPath:", nil_with_object as usize),
-            ("indexPathForCell:", nil_with_object as usize),
+            ("cellForItemAtIndexPath:", collection_cell_for_path as usize),
+            ("indexPathForCell:", collection_path_for_cell as usize),
+            ("indexPathForItemAtPoint:", collection_path_at_point as usize),
+            (
+                "layoutAttributesForItemAtIndexPath:",
+                collection_attributes_for_item as usize,
+            ),
+            (
+                "layoutAttributesForSupplementaryElementOfKind:atIndexPath:",
+                collection_attributes_for_supplementary as usize,
+            ),
             ("indexPathsForSelectedItems", collection_selected_items as usize),
-            ("indexPathsForVisibleItems", empty_array as usize),
-            ("visibleCells", empty_array as usize),
+            ("indexPathsForVisibleItems", collection_visible_paths as usize),
+            ("visibleCells", collection_visible_cells as usize),
             (
                 "selectItemAtIndexPath:animated:scrollPosition:",
                 collection_select as usize,
@@ -97,6 +120,7 @@ pub(super) fn register(registry: &mut Registry) {
                 "scrollToItemAtIndexPath:atScrollPosition:animated:",
                 collection_scroll_to as usize,
             ),
+            ("touchesEnded:withEvent:", collection_touches_ended as usize),
         ],
     );
 
@@ -123,7 +147,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("initWithFrame:", reusable_init_with_frame as usize),
             ("reuseIdentifier", tables::reuse_identifier_getter()),
             ("prepareForReuse", stubs::return_nothing as usize),
-            ("applyLayoutAttributes:", stubs::ignore_object as usize),
+            ("applyLayoutAttributes:", reusable_apply_attributes as usize),
         ],
     );
 
@@ -140,56 +164,12 @@ pub(super) fn register(registry: &mut Registry) {
         ],
     );
 
-    let layout = define_class("UICollectionViewLayout", "NSObject", OBJECT_INSTANCE_SIZE);
-    methods(
-        layout,
-        &[
-            ("collectionView", layout_collection_view as usize),
-            ("invalidateLayout", stubs::return_nothing as usize),
-            ("collectionViewContentSize", layout_content_size as usize),
-        ],
-    );
-    let _ = layout_set_collection_view_unused;
-
-    let flow = define_class(
-        "UICollectionViewFlowLayout",
-        "UICollectionViewLayout",
-        OBJECT_INSTANCE_SIZE,
-    );
-    methods(
-        flow,
-        &[
-            ("itemSize", flow_item_size as usize),
-            ("setItemSize:", flow_set_item_size as usize),
-            ("estimatedItemSize", flow_estimated_size as usize),
-            ("setEstimatedItemSize:", flow_set_estimated_size as usize),
-            ("headerReferenceSize", flow_header_size as usize),
-            ("setHeaderReferenceSize:", flow_set_header_size as usize),
-            ("footerReferenceSize", flow_footer_size as usize),
-            ("setFooterReferenceSize:", flow_set_footer_size as usize),
-            ("sectionInset", flow_section_inset as usize),
-            ("setSectionInset:", flow_set_section_inset as usize),
-            ("minimumLineSpacing", flow_line_spacing as usize),
-            ("setMinimumLineSpacing:", flow_set_line_spacing as usize),
-            ("minimumInteritemSpacing", flow_item_spacing as usize),
-            ("setMinimumInteritemSpacing:", flow_set_item_spacing as usize),
-            ("scrollDirection", flow_direction as usize),
-            ("setScrollDirection:", flow_set_direction as usize),
-        ],
-    );
-    let _ = flow_item_size_raw;
-
-    for (name, value) in [
-        (
-            "UICollectionElementKindSectionHeader",
-            "UICollectionElementKindSectionHeader",
-        ),
-        (
-            "UICollectionElementKindSectionFooter",
-            "UICollectionElementKindSectionFooter",
-        ),
+    register_layout_classes(layout_invalidate as usize, layout_attributes_for_item as usize);
+    for name in [
+        "UICollectionElementKindSectionHeader",
+        "UICollectionElementKindSectionFooter",
     ] {
-        registry.data(name, leak(string::make(value)));
+        registry.data(name, leak(string::make(name)));
     }
 }
 
@@ -218,65 +198,6 @@ define_property!(
     collection_background_view,
     collection_set_background_view,
     "backgroundView",
-    id,
-    0
-);
-insets_property!(flow_section_inset, flow_set_section_inset, "sectionInset");
-pair_property!(
-    flow_item_size_raw,
-    flow_set_item_size,
-    Size,
-    width,
-    height,
-    "itemSize.w",
-    "itemSize.h"
-);
-pair_property!(
-    flow_estimated_size,
-    flow_set_estimated_size,
-    Size,
-    width,
-    height,
-    "estimatedSize.w",
-    "estimatedSize.h"
-);
-pair_property!(
-    flow_header_size,
-    flow_set_header_size,
-    Size,
-    width,
-    height,
-    "headerSize.w",
-    "headerSize.h"
-);
-pair_property!(
-    flow_footer_size,
-    flow_set_footer_size,
-    Size,
-    width,
-    height,
-    "footerSize.w",
-    "footerSize.h"
-);
-define_property!(
-    flow_line_spacing,
-    flow_set_line_spacing,
-    "minimumLineSpacing",
-    f64,
-    DEFAULT_FLOW_SPACING
-);
-define_property!(
-    flow_item_spacing,
-    flow_set_item_spacing,
-    "minimumInteritemSpacing",
-    f64,
-    DEFAULT_FLOW_SPACING
-);
-define_property!(flow_direction, flow_set_direction, "scrollDirection", isize, 0);
-define_property!(
-    layout_collection_view,
-    layout_set_collection_view_unused,
-    "collectionView",
     id,
     0
 );
@@ -314,44 +235,77 @@ extern "C" fn collection_register_supplementary(this: Id, _: Sel, class: Class, 
     register_class(this, format!("{}:{}", text_of(kind), text_of(identifier)), class);
 }
 
-fn flow_size(layout: Id, width_key: &'static str, height_key: &'static str, default: Size) -> Size {
-    if layout == 0 {
-        return default;
+fn store_nib(this: Id, key: String, nib: Id) {
+    if nib != 0 {
+        counted::keep(nib);
     }
-    Size {
-        width: get_float(layout, width_key, default.width),
-        height: get_float(layout, height_key, default.height),
+    let previous = with_state(this, |state| {
+        if nib == 0 {
+            state.registered_nibs.remove(&key)
+        } else {
+            state.registered_nibs.insert(key, nib)
+        }
+    });
+    if let Some(old) = previous {
+        counted::release(old);
     }
 }
 
+extern "C" fn collection_register_cell_nib(this: Id, _: Sel, nib: Id, identifier: Id) {
+    store_nib(this, format!("cell:{}", text_of(identifier)), nib);
+}
+
+extern "C" fn collection_register_supplementary_nib(this: Id, _: Sel, nib: Id, kind: Id, identifier: Id) {
+    store_nib(this, format!("{}:{}", text_of(kind), text_of(identifier)), nib);
+}
+
 fn collection_make(this: Id, key: String, size: Size) -> Id {
-    let Some(class) = registered_class(this, &key) else {
-        crate::log!("collection view {this:#x}: no class registered for \"{key}\"");
-        return 0;
-    };
-    let view = new_view(
-        class,
-        Rect {
-            origin: Point::default(),
-            size,
-        },
-    );
+    let recycled = pop_reusable(this, &key, size);
+    if recycled != 0 {
+        return recycled;
+    }
     let identifier = key.split_once(':').map(|(_, suffix)| suffix).unwrap_or("");
+    let bounds = Rect {
+        origin: Point::default(),
+        size,
+    };
+    let from_nib = instantiate_nib_view(this, &key);
+    let view = if from_nib != 0 {
+        set_frame(from_nib, bounds);
+        from_nib
+    } else {
+        let Some(class) = registered_class(this, &key) else {
+            crate::log!("collection view {this:#x}: no class or nib registered for \"{key}\"");
+            return 0;
+        };
+        new_view(class, bounds)
+    };
     property_set(view, "reuseIdentifier", string::make(identifier) as u64);
     view
 }
 
-extern "C" fn collection_dequeue_cell(this: Id, _: Sel, identifier: Id, _path: Id) -> Id {
-    let layout = get_id(this, "collectionViewLayout");
-    let size = flow_size(
-        layout,
-        "itemSize.w",
-        "itemSize.h",
-        Size {
-            width: DEFAULT_ITEM_SIDE,
-            height: DEFAULT_ITEM_SIDE,
-        },
-    );
+extern "C" fn collection_dequeue_cell(this: Id, _: Sel, identifier: Id, path: Id) -> Id {
+    let computed = split_index_path(path).and_then(|key| {
+        with_state(this, |state| {
+            state
+                .item_frames
+                .iter()
+                .find(|&&(entry, _)| entry == key)
+                .map(|&(_, rect)| rect.size)
+        })
+    });
+    let default = Size {
+        width: DEFAULT_ITEM_SIDE,
+        height: DEFAULT_ITEM_SIDE,
+    };
+    let size = computed.unwrap_or_else(|| {
+        flow_size(
+            get_id(this, "collectionViewLayout"),
+            "itemSize.w",
+            "itemSize.h",
+            default,
+        )
+    });
     collection_make(this, format!("cell:{}", text_of(identifier)), size)
 }
 
@@ -366,9 +320,67 @@ extern "C" fn collection_dequeue_supplementary(this: Id, _: Sel, kind: Id, ident
     collection_make(this, format!("{kind_text}:{}", text_of(identifier)), size)
 }
 
+fn rebuild_cells(this: Id, clear: bool) {
+    if clear {
+        clear_selection(this);
+    }
+    recycle_cells(this);
+    let source = get_id(this, "dataSource");
+    if source == 0 {
+        with_state(this, |state| {
+            state.item_frames.clear();
+            state.header_frames.clear();
+            state.footer_frames.clear();
+            state.content_size = Size::default();
+        });
+        return;
+    }
+    let sections = collection_number_of_sections(this, 0).max(0) as usize;
+    let counts: Vec<isize> = (0..sections)
+        .map(|section| collection_items_in_section(this, 0, section as isize).max(0))
+        .collect();
+    let (item_frames, header_frames, footer_frames, content_size) = compute_flow_layout(this, &counts);
+    with_state(this, |state| {
+        state.item_frames = item_frames.clone();
+        state.header_frames = header_frames;
+        state.footer_frames = footer_frames;
+        state.content_size = content_size;
+    });
+    set_float(this, "contentSize.w", content_size.width);
+    set_float(this, "contentSize.h", content_size.height);
+
+    let mut placed = Vec::with_capacity(item_frames.len());
+    for ((section, item), rect) in item_frames {
+        let path = make_index_path(section, item);
+        let Some(cell) = tell(source, "collectionView:cellForItemAtIndexPath:", &[this, path]) else {
+            continue;
+        };
+        if cell == 0 {
+            continue;
+        }
+        set_frame(cell, rect);
+        let attributes = make_cell_attributes(path, rect);
+        runtime::send(cell, "applyLayoutAttributes:", &[attributes]);
+        runtime::send(this, "addSubview:", &[cell]);
+        placed.push(((section, item), cell));
+    }
+    with_state(this, |state| state.visible_cells = placed);
+}
+
 extern "C" fn collection_reload(this: Id, _: Sel) {
-    clear_selection(this);
-    not_drawn(&format!("collection view {this:#x} contents"));
+    rebuild_cells(this, true);
+}
+
+extern "C" fn collection_reload_after_change(this: Id, _: Sel, _changed: Id) {
+    rebuild_cells(this, false);
+}
+
+extern "C" fn collection_move_item(this: Id, _: Sel, _from: Id, _to: Id) {
+    rebuild_cells(this, false);
+}
+
+extern "C" fn collection_move_section(this: Id, _: Sel, _from: isize, _to: isize) {
+    rebuild_cells(this, false);
 }
 
 extern "C" fn collection_number_of_sections(this: Id, _: Sel) -> isize {
@@ -389,6 +401,89 @@ extern "C" fn collection_items_in_section(this: Id, _: Sel, section: isize) -> i
     .unwrap_or(0)
 }
 
+extern "C" fn collection_cell_for_path(this: Id, _: Sel, path: Id) -> Id {
+    let Some(target) = split_index_path(path) else {
+        return 0;
+    };
+    with_state(this, |state| {
+        state
+            .visible_cells
+            .iter()
+            .find(|&&(entry, _)| entry == target)
+            .map_or(0, |&(_, cell)| cell)
+    })
+}
+
+extern "C" fn collection_path_for_cell(this: Id, _: Sel, target: Id) -> Id {
+    if target == 0 {
+        return 0;
+    }
+    with_state(this, |state| {
+        state
+            .visible_cells
+            .iter()
+            .find(|&&(_, cell)| cell == target)
+            .map(|&(key, _)| key)
+    })
+    .map_or(0, |(section, item)| make_index_path(section, item))
+}
+
+extern "C" fn collection_path_at_point(this: Id, _: Sel, point: Point) -> Id {
+    with_state(this, |state| {
+        state
+            .item_frames
+            .iter()
+            .find(|&&(_, rect)| rect_contains(rect, point))
+            .map(|&(key, _)| key)
+    })
+    .map_or(0, |(section, item)| make_index_path(section, item))
+}
+
+extern "C" fn collection_attributes_for_item(this: Id, _: Sel, path: Id) -> Id {
+    let Some(target) = split_index_path(path) else {
+        return 0;
+    };
+    let rect = with_state(this, |state| {
+        state
+            .item_frames
+            .iter()
+            .find(|&&(entry, _)| entry == target)
+            .map(|&(_, frame)| frame)
+    });
+    rect.map_or(0, |frame| make_cell_attributes(path, frame))
+}
+
+extern "C" fn collection_attributes_for_supplementary(this: Id, _: Sel, kind: Id, path: Id) -> Id {
+    let Some((section, _)) = split_index_path(path) else {
+        return 0;
+    };
+    let is_footer = text_of(kind).ends_with("Footer");
+    let rect = with_state(this, |state| {
+        if is_footer {
+            state.footer_frames.get(&section).copied()
+        } else {
+            state.header_frames.get(&section).copied()
+        }
+    });
+    rect.map_or(0, |frame| make_supplementary_attributes(kind, path, frame))
+}
+
+extern "C" fn collection_visible_paths(this: Id, _: Sel) -> Id {
+    let keys: Vec<(isize, isize)> = with_state(this, |state| state.visible_cells.iter().map(|&(key, _)| key).collect());
+    let paths: Vec<Id> = keys
+        .into_iter()
+        .map(|(section, item)| make_index_path(section, item))
+        .collect();
+    collections::array_from(&paths)
+}
+
+extern "C" fn collection_visible_cells(this: Id, _: Sel) -> Id {
+    let cells: Vec<Id> = with_state(this, |state| {
+        state.visible_cells.iter().map(|&(_, cell)| cell).collect()
+    });
+    collections::array_from(&cells)
+}
+
 /// Runs `updates` immediately and invokes `completion(YES)` asynchronously on the main loop.
 extern "C" fn collection_batch(_this: Id, _: Sel, updates: usize, completion: usize) {
     if updates != 0 {
@@ -399,17 +494,68 @@ extern "C" fn collection_batch(_this: Id, _: Sel, updates: usize, completion: us
 
 extern "C" fn collection_select(this: Id, _: Sel, path: Id, _animated: u8, _position: usize) {
     select_path(this, path);
+    let cell = collection_cell_for_path(this, 0, path);
+    if cell != 0 {
+        runtime::send(cell, "setSelected:", &[1]);
+    }
 }
 
 extern "C" fn collection_deselect(this: Id, _: Sel, path: Id, _animated: u8) {
     deselect_path(this, path);
+    let cell = collection_cell_for_path(this, 0, path);
+    if cell != 0 {
+        runtime::send(cell, "setSelected:", &[0]);
+    }
 }
 
 extern "C" fn collection_selected_items(this: Id, _: Sel) -> Id {
     collections::array_from(&selected(this))
 }
 
-extern "C" fn collection_scroll_to(_this: Id, _: Sel, _path: Id, _position: usize, _animated: u8) {}
+extern "C" fn collection_scroll_to(this: Id, _: Sel, path: Id, _position: usize, animated: u8) {
+    let Some(target) = split_index_path(path) else {
+        return;
+    };
+    let rect = with_state(this, |state| {
+        state
+            .item_frames
+            .iter()
+            .find(|&&(entry, _)| entry == target)
+            .map(|&(_, frame)| frame)
+    });
+    if let Some(frame) = rect {
+        let selector = runtime::sel("scrollRectToVisible:animated:");
+        if let Some(imp) = runtime::imp_for(this, selector) {
+            let function: extern "C" fn(Id, Sel, Rect, u8) = unsafe { std::mem::transmute(imp) };
+            function(this, selector, frame, animated);
+        }
+    }
+}
+
+extern "C" fn collection_touches_ended(this: Id, _: Sel, touches: Id, _event: Id) {
+    if touches == 0 || !get_flag(this, "allowsSelection", true) {
+        return;
+    }
+    let touch = runtime::send(touches, "anyObject", &[]);
+    if touch == 0 {
+        return;
+    }
+    let selector = runtime::sel("locationInView:");
+    let Some(imp) = runtime::imp_for(touch, selector) else {
+        return;
+    };
+    let locate: extern "C" fn(Id, Sel, Id) -> Point = unsafe { std::mem::transmute(imp) };
+    let path = collection_path_at_point(this, 0, locate(touch, selector, this));
+    if path == 0 || !delegate_allows(this, "collectionView:shouldSelectItemAtIndexPath:", path) {
+        return;
+    }
+    collection_select(this, 0, path, 0, 0);
+    tell(
+        get_id(this, "delegate"),
+        "collectionView:didSelectItemAtIndexPath:",
+        &[this, path],
+    );
+}
 
 extern "C" fn collection_controller_init_layout(this: Id, _: Sel, layout: Id) -> Id {
     property_set(this, "layout", layout as u64);
@@ -446,35 +592,36 @@ extern "C" fn collection_controller_layout(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn reusable_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
-    super_init_frame(this, "UIView", frame);
-    mark_not_drawn(this);
-    this
+    super_init_frame(this, "UIView", frame)
+}
+
+extern "C" fn reusable_apply_attributes(this: Id, _: Sel, attributes: Id) {
+    if attributes == 0 {
+        return;
+    }
+    let selector = runtime::sel("frame");
+    if let Some(imp) = runtime::imp_for(attributes, selector) {
+        let function: extern "C" fn(Id, Sel) -> Rect = unsafe { std::mem::transmute(imp) };
+        set_frame(this, function(attributes, selector));
+    }
 }
 
 extern "C" fn collection_cell_content(this: Id, _: Sel) -> Id {
     cell_content_view(this)
 }
 
-extern "C" fn flow_item_size(this: Id, _: Sel) -> Size {
-    flow_size(
-        this,
-        "itemSize.w",
-        "itemSize.h",
-        Size {
-            width: DEFAULT_ITEM_SIDE,
-            height: DEFAULT_ITEM_SIDE,
-        },
-    )
+extern "C" fn layout_invalidate(this: Id, _: Sel) {
+    let collection = get_id(this, "collectionView");
+    if collection != 0 {
+        rebuild_cells(collection, false);
+    }
 }
 
-extern "C" fn layout_content_size(_this: Id, _: Sel) -> Size {
-    Size::default()
-}
-
-extern "C" fn nil_with_object(_this: Id, _: Sel, _value: Id) -> Id {
-    0
-}
-
-extern "C" fn empty_array(_this: Id, _: Sel) -> Id {
-    collections::array_from(&[])
+extern "C" fn layout_attributes_for_item(this: Id, _: Sel, path: Id) -> Id {
+    let collection = get_id(this, "collectionView");
+    if collection == 0 {
+        0
+    } else {
+        collection_attributes_for_item(collection, 0, path)
+    }
 }

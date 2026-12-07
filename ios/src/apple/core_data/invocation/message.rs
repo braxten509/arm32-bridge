@@ -82,6 +82,40 @@ pub fn invocation_result(this: Id) -> Option<Vec<u8>> {
     invocation(this).map(|state| state.result.clone())
 }
 
+/// Writes an object argument (`index >= 2`), converting host IDs to 32-bit guest words for ARMv7.
+pub(crate) fn invocation_set_object_argument(this: Id, index: usize, object: Id) {
+    let Some(state) = invocation(this) else { return };
+    if index >= state.arguments.len() {
+        return;
+    }
+    let word = if is_armv7(state) {
+        guest_invocations().map_or(0, |guest| guest.object_to_guest(object) as usize)
+    } else {
+        object
+    };
+    store_word(state, index, word);
+    keep_argument(state, index);
+}
+
+/// Reads an object or class return value, converting 32-bit guest words to host IDs for ARMv7.
+pub(crate) fn invocation_return_object(this: Id) -> Id {
+    let Some(state) = invocation(this) else { return 0 };
+    if is_armv7(state) {
+        let word = u32::from_le_bytes(state.result[..ARMV7_WORD_BYTES].try_into().unwrap());
+        guest_invocations().map_or(0, |guest| guest.object_to_host(word))
+    } else {
+        usize::from_le_bytes(state.result[..ARM64_WORD_BYTES].try_into().unwrap())
+    }
+}
+
+/// Returns the raw return-value bytes sized to the signature along with the bare ObjC encoding.
+pub(crate) fn invocation_return_bytes(this: Id) -> Option<(Vec<u8>, String)> {
+    let state = invocation(this)?;
+    let (raw_type, value_type) = state.types.parts.first()?;
+    let size = value_type.size.min(state.result.len());
+    Some((state.result[..size].to_vec(), bare_type(raw_type).to_string()))
+}
+
 pub(crate) fn guest_invocations() -> Option<Arc<dyn GuestInvocations>> {
     let hooks = GUEST.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     if hooks.is_none() {

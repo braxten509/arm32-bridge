@@ -1,30 +1,30 @@
 //! `UIToolbar`, `UINavigationBar`, `UIBarItem`, `UIBarButtonItem`, and `UINavigationItem`.
 //!
-//! Used by `super::register` during UIKit control setup and by `navigation` when creating
-//! navigation bars, toolbars, and controller navigation items.
+//! Used by `super::register` during UIKit control setup and by `navigation` when creating and
+//! refreshing navigation bars, toolbars, and controller navigation items.
 //!
-//! Uses `super::helpers`, `core_data::collections`, `graphics::geometry`,
-//! `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
+//! Uses `super::{bar_layout, helpers}`, `core_data::collections`, `graphics::geometry`,
+//! `shared::{counted, object, properties, stubs}`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: bar height constant, `register`, bar property/method handlers, bar
-//! item initializers and properties, and `UINavigationItem` item-list handlers.
+//! Main parts, in order: re-exported `BAR_HEIGHT` and `refresh_bar`, `register`, generated
+//! properties, bar push/pop handlers, bar item handlers, and `UINavigationItem` handlers.
 
-use super::helpers::{
-    copied, get_id, ignore_object_integer, mark_not_drawn, super_init_frame, view_class, OBJECT_INSTANCE_SIZE,
-};
+use super::bar_layout::apply_bar_background;
+pub(super) use super::bar_layout::{refresh_bar, BAR_HEIGHT};
+use super::helpers::{copied, get_id, ignore_object_integer, super_init_frame, view_class, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple::shared::stubs;
-use crate::apple_objects::runtime::{Id, Sel};
-
-pub(super) const BAR_HEIGHT: f64 = 44.0;
+use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Registers `UIToolbar`, `UINavigationBar`, `UIBarItem`, `UIBarButtonItem`, and `UINavigationItem`.
 pub(super) fn register() {
     let bar_common: &[(&str, usize)] = &[
         ("initWithFrame:", bar_init_with_frame as usize),
+        ("layoutSubviews", bar_layout_subviews as usize),
         ("items", bar_items as usize),
         ("setItems:", bar_set_items as usize),
         ("setItems:animated:", bar_set_items_animated as usize),
@@ -59,10 +59,13 @@ pub(super) fn register() {
         nav_bar_class,
         &[
             ("topItem", bar_top_item as usize),
+            ("backItem", bar_back_item as usize),
             ("titleTextAttributes", bar_title_attributes as usize),
             ("setTitleTextAttributes:", bar_set_title_attributes as usize),
             ("setBackgroundImage:forBarMetrics:", bar_ignore_image_metrics as usize),
-            ("pushNavigationItem:animated:", ignore_object_bool as usize),
+            ("pushNavigationItem:animated:", bar_push_item as usize),
+            ("popNavigationItemAnimated:", bar_pop_item as usize),
+            ("gamebridgeBackTapped:", bar_back_tapped as usize),
         ],
     );
 
@@ -110,7 +113,7 @@ pub(super) fn register() {
             ),
         ],
     );
-    let _ = item_set_action_unused;
+    let _ = (item_set_action_unused, bar_set_items_raw);
 
     let nav_item = define_class("UINavigationItem", "NSObject", OBJECT_INSTANCE_SIZE);
     methods(
@@ -118,7 +121,7 @@ pub(super) fn register() {
         &[
             ("initWithTitle:", navigation_item_init_title as usize),
             ("title", item_title as usize),
-            ("setTitle:", item_set_title as usize),
+            ("setTitle:", nav_item_set_title as usize),
             ("rightBarButtonItem", nav_item_right as usize),
             ("setRightBarButtonItem:", nav_item_set_right as usize),
             ("setRightBarButtonItem:animated:", nav_item_set_right_animated as usize),
@@ -143,12 +146,18 @@ pub(super) fn register() {
             ("setPrompt:", nav_item_set_prompt as usize),
         ],
     );
+    let _ = (
+        nav_item_set_right_raw,
+        nav_item_set_left_raw,
+        nav_item_set_hides_back_raw,
+        nav_item_set_title_view_raw,
+    );
 }
 
-define_property!(bar_items, bar_set_items, "items", id, 0);
-define_property!(bar_style, bar_set_style, "barStyle", isize, 0);
+define_property!(bar_items, bar_set_items_raw, "items", id, 0);
+define_property!(bar_style, bar_set_style_raw, "barStyle", isize, 0);
 define_property!(bar_tint, bar_set_tint, "tintColor", id, 0);
-define_property!(bar_bar_tint, bar_set_bar_tint, "barTintColor", id, 0);
+define_property!(bar_bar_tint, bar_set_bar_tint_raw, "barTintColor", id, 0);
 define_property!(bar_translucent, bar_set_translucent, "translucent", bool, true);
 define_property!(bar_delegate, bar_set_delegate, "delegate", assign, 0);
 define_property!(
@@ -169,27 +178,54 @@ define_property!(item_enabled, item_set_enabled, "enabled", bool, true);
 define_property!(item_tint, item_set_tint, "tintColor", id, 0);
 define_property!(item_possible_titles, item_set_possible_titles, "possibleTitles", id, 0);
 define_property!(view_tag_like, view_set_tag_like, "tag", isize, 0);
-define_property!(nav_item_right, nav_item_set_right, "rightBarButtonItem", id, 0);
-define_property!(nav_item_left, nav_item_set_left, "leftBarButtonItem", id, 0);
+define_property!(nav_item_right, nav_item_set_right_raw, "rightBarButtonItem", id, 0);
+define_property!(nav_item_left, nav_item_set_left_raw, "leftBarButtonItem", id, 0);
 define_property!(nav_item_back, nav_item_set_back, "backBarButtonItem", id, 0);
 define_property!(
     nav_item_hides_back,
-    nav_item_set_hides_back,
+    nav_item_set_hides_back_raw,
     "hidesBackButton",
     bool,
     false
 );
-define_property!(nav_item_title_view, nav_item_set_title_view, "titleView", id, 0);
+define_property!(nav_item_title_view, nav_item_set_title_view_raw, "titleView", id, 0);
 define_property!(nav_item_prompt, nav_item_set_prompt, "prompt", id, 0);
+
+fn refresh_owning_bar(item: Id) {
+    let bar = get_id(item, "owningBar");
+    if bar != 0 {
+        refresh_bar(bar);
+    }
+}
 
 extern "C" fn bar_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
     super_init_frame(this, "UIView", frame);
-    mark_not_drawn(this);
+    apply_bar_background(this);
     this
+}
+
+extern "C" fn bar_layout_subviews(this: Id, _: Sel) {
+    refresh_bar(this);
+}
+
+extern "C" fn bar_set_items(this: Id, _: Sel, items: Id) {
+    property_set(this, "items", items as u64);
+    refresh_bar(this);
 }
 
 extern "C" fn bar_set_items_animated(this: Id, _: Sel, items: Id, _animated: u8) {
     property_set(this, "items", items as u64);
+    refresh_bar(this);
+}
+
+extern "C" fn bar_set_style(this: Id, selector: Sel, style: isize) {
+    bar_set_style_raw(this, selector, style);
+    refresh_bar(this);
+}
+
+extern "C" fn bar_set_bar_tint(this: Id, selector: Sel, color: Id) {
+    bar_set_bar_tint_raw(this, selector, color);
+    refresh_bar(this);
 }
 
 extern "C" fn bar_size_that_fits(_this: Id, _: Sel, size: Size) -> Size {
@@ -206,11 +242,46 @@ extern "C" fn bar_top_item(this: Id, _: Sel) -> Id {
         .unwrap_or(0)
 }
 
+extern "C" fn bar_back_item(this: Id, _: Sel) -> Id {
+    let items = collections::array_items(get_id(this, "items"));
+    items.len().checked_sub(2).map(|index| items[index]).unwrap_or(0)
+}
+
+extern "C" fn bar_push_item(this: Id, _: Sel, item: Id, _animated: u8) {
+    if item == 0 {
+        return;
+    }
+    let mut items = collections::array_items(get_id(this, "items"));
+    items.push(item);
+    property_set(this, "items", collections::array_from(&items) as u64);
+    refresh_bar(this);
+}
+
+extern "C" fn bar_pop_item(this: Id, _: Sel, _animated: u8) -> Id {
+    let mut items = collections::array_items(get_id(this, "items"));
+    let popped = items.pop().unwrap_or(0);
+    if popped != 0 {
+        counted::keep(popped);
+        property_set(this, "items", collections::array_from(&items) as u64);
+        refresh_bar(this);
+        counted::autorelease(popped)
+    } else {
+        0
+    }
+}
+
+extern "C" fn bar_back_tapped(this: Id, _: Sel, _sender: Id) {
+    let controller = get_id(this, "owningNavigationController");
+    if controller != 0 {
+        runtime::send(controller, "popViewControllerAnimated:", &[1]);
+    } else {
+        bar_pop_item(this, 0, 1);
+    }
+}
+
 extern "C" fn bar_ignore_image_metrics(_this: Id, _: Sel, _image: Id, _metrics: isize) {}
 
 extern "C" fn bar_ignore_image_position_metrics(_this: Id, _: Sel, _image: Id, _position: isize, _metrics: isize) {}
-
-extern "C" fn ignore_object_bool(_this: Id, _: Sel, _value: Id, _flag: u8) {}
 
 extern "C" fn ignore_object_two_integers(_this: Id, _: Sel, _value: Id, _first: isize, _second: isize) {}
 
@@ -260,16 +331,44 @@ extern "C" fn navigation_item_init_title(this: Id, _: Sel, title: Id) -> Id {
     this
 }
 
+extern "C" fn nav_item_set_title(this: Id, _: Sel, title: Id) {
+    property_set(this, "title", copied(title) as u64);
+    refresh_owning_bar(this);
+}
+
+extern "C" fn nav_item_set_right(this: Id, _: Sel, item: Id) {
+    property_set(this, "rightBarButtonItem", item as u64);
+    refresh_owning_bar(this);
+}
+
 extern "C" fn nav_item_set_right_animated(this: Id, _: Sel, item: Id, _animated: u8) {
     property_set(this, "rightBarButtonItem", item as u64);
+    refresh_owning_bar(this);
+}
+
+extern "C" fn nav_item_set_left(this: Id, _: Sel, item: Id) {
+    property_set(this, "leftBarButtonItem", item as u64);
+    refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_left_animated(this: Id, _: Sel, item: Id, _animated: u8) {
     property_set(this, "leftBarButtonItem", item as u64);
+    refresh_owning_bar(this);
+}
+
+extern "C" fn nav_item_set_hides_back(this: Id, _: Sel, hides: u8) {
+    property_set(this, "hidesBackButton", (hides != 0) as u64);
+    refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_hides_back_animated(this: Id, _: Sel, hides: u8, _animated: u8) {
     property_set(this, "hidesBackButton", (hides != 0) as u64);
+    refresh_owning_bar(this);
+}
+
+extern "C" fn nav_item_set_title_view(this: Id, _: Sel, view: Id) {
+    property_set(this, "titleView", view as u64);
+    refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_right_items(this: Id, _: Sel) -> Id {
@@ -283,17 +382,13 @@ extern "C" fn nav_item_left_items(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn nav_item_set_right_items(this: Id, _: Sel, items: Id) {
-    property_set(
-        this,
-        "rightBarButtonItem",
-        collections::array_items(items).first().copied().unwrap_or(0) as u64,
-    );
+    let first = collections::array_items(items).first().copied().unwrap_or(0);
+    property_set(this, "rightBarButtonItem", first as u64);
+    refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_left_items(this: Id, _: Sel, items: Id) {
-    property_set(
-        this,
-        "leftBarButtonItem",
-        collections::array_items(items).first().copied().unwrap_or(0) as u64,
-    );
+    let first = collections::array_items(items).first().copied().unwrap_or(0);
+    property_set(this, "leftBarButtonItem", first as u64);
+    refresh_owning_bar(this);
 }

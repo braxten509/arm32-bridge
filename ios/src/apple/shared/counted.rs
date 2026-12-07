@@ -114,6 +114,49 @@ pub fn is_tracked(object: Id) -> bool {
     counted_class(object) && live().as_ref().is_some_and(|entries| entries.contains_key(&object))
 }
 
+/// Reports whether `object` is a known live tracked host or 32-bit game object without dereferencing it.
+pub fn is_known_live(object: Id) -> bool {
+    if object == 0 {
+        return false;
+    }
+    if live()
+        .as_ref()
+        .and_then(|entries| entries.get(&object))
+        .is_some_and(|entry| entry.count > 0)
+    {
+        return true;
+    }
+    game(object)
+        .as_ref()
+        .and_then(|entries| entries.get(&object))
+        .is_some_and(|entry| entry.count > 0)
+}
+
+/// Atomically retains `object` if it is tracked in `LIVE` or `GAME` and its count is above zero.
+///
+/// Returns `Some(true)` on retain, `Some(false)` when tracked with count zero (deallocating), or
+/// `None` when `object` is not tracked in either table.
+pub fn try_retain_live(object: Id) -> Option<bool> {
+    if object == 0 {
+        return Some(false);
+    }
+    if let Some(entry) = live().as_mut().and_then(|entries| entries.get_mut(&object)) {
+        if entry.count == 0 {
+            return Some(false);
+        }
+        entry.count += 1;
+        return Some(true);
+    }
+    if let Some(entry) = game(object).as_mut().and_then(|entries| entries.get_mut(&object)) {
+        if entry.count == 0 {
+            return Some(false);
+        }
+        entry.count += 1;
+        return Some(true);
+    }
+    None
+}
+
 /// Returns the current reference count of a tracked host object, if still live.
 pub fn count(object: Id) -> Option<usize> {
     live()
@@ -206,10 +249,22 @@ pub fn watch_game_object(object: Id) {
 
 /// Removes a 32-bit game object after the game's own `-dealloc` has freed it.
 pub fn forget_game_object(object: Id) {
+    // Lock weak slots before the game-object shard (matching `load_weak_retained` lock order)
+    // so a concurrent weak load never observes a missing entry for a still-populated weak slot.
+    let mut weak_guard = weak();
     if let Some(entries) = game(object).as_mut() {
         entries.remove(&object);
     }
-    clear_weak(object);
+    if let Some(slots) = weak_guard.as_mut().and_then(|table| table.remove(&object)) {
+        for slot in slots {
+            let pointer = slot as *mut Id;
+            unsafe {
+                if *pointer == object {
+                    *pointer = 0;
+                }
+            }
+        }
+    }
 }
 
 /// Returns the current reference count of a tracked 32-bit game object.

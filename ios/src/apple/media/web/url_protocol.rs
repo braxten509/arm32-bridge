@@ -19,9 +19,26 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
+type ProtocolCallback = Box<dyn FnOnce(Id, Vec<u8>, Id) + Send>;
+
+struct ProtocolClientState {
+    response: Id,
+    body: Vec<u8>,
+    on_done: Option<ProtocolCallback>,
+}
+
+impl Drop for ProtocolClientState {
+    fn drop(&mut self) {
+        if self.response != 0 {
+            counted::release(self.response);
+        }
+    }
+}
+
 static URL_CACHE_ENTRIES: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);
 static REGISTERED_PROTOCOLS: Mutex<Vec<Class>> = Mutex::new(Vec::new());
 static REQUEST_PROPERTIES: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);
+static PROTOCOL_CLIENTS: Mutex<Option<HashMap<Id, ProtocolClientState>>> = Mutex::new(None);
 
 /// Registers `NSCachedURLResponse`, `NSURLCache` entry methods, and `NSURLProtocol`.
 pub(super) fn register() {
@@ -84,6 +101,96 @@ pub(super) fn register() {
             ("stopLoading", stubs::return_nothing as usize),
         ],
     );
+
+    let client = define_class("_GBURLProtocolClient", "NSObject", 8);
+    methods(
+        client,
+        &[
+            (
+                "URLProtocol:didReceiveResponse:cacheStoragePolicy:",
+                client_did_receive_response as usize,
+            ),
+            ("URLProtocol:didLoadData:", client_did_load_data as usize),
+            ("URLProtocolDidFinishLoading:", client_did_finish as usize),
+            ("URLProtocol:didFailWithError:", client_did_fail as usize),
+            (
+                "URLProtocol:wasRedirectedToRequest:redirectResponse:",
+                client_was_redirected as usize,
+            ),
+            ("URLProtocol:cachedResponseIsValid:", client_cached_valid as usize),
+        ],
+    );
+}
+
+/// Attempts to handle `request` through the most recently registered `NSURLProtocol` subclass.
+///
+/// Returns the started protocol instance when a subclass accepts `canInitWithRequest:`, or `None`
+/// immediately when no protocols are registered or none accepts `request`.
+pub(super) fn try_start_protocol(request: Id, on_done: ProtocolCallback) -> Option<Id> {
+    if request == 0 {
+        return None;
+    }
+    let candidates: Vec<Class> = {
+        let guard = REGISTERED_PROTOCOLS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_empty() {
+            return None;
+        }
+        guard.iter().rev().copied().collect()
+    };
+    let chosen = candidates
+        .into_iter()
+        .find(|&candidate| runtime::send(candidate, "canInitWithRequest:", &[request]) & 0xFF != 0)?;
+    let canonical = runtime::send(chosen, "canonicalRequestForRequest:", &[request]);
+    let effective = if canonical != 0 { canonical } else { request };
+    let client = runtime::alloc_instance(runtime::class_named("_GBURLProtocolClient"));
+    PROTOCOL_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            client,
+            ProtocolClientState {
+                response: 0,
+                body: Vec::new(),
+                on_done: Some(on_done),
+            },
+        );
+    let allocated = runtime::send(chosen, "alloc", &[]);
+    let instance = runtime::send(
+        allocated,
+        "initWithRequest:cachedResponse:client:",
+        &[effective, 0, client],
+    );
+    if instance == 0 {
+        let removed = PROTOCOL_CLIENTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_mut()
+            .and_then(|table| table.remove(&client));
+        drop(removed);
+        return None;
+    }
+    runtime::send(instance, "startLoading", &[]);
+    Some(instance)
+}
+
+/// Stops an in-flight protocol instance and discards any pending client completion callback.
+pub(super) fn stop_protocol(instance: Id) {
+    if instance == 0 {
+        return;
+    }
+    let client = runtime::send(instance, "client", &[]);
+    if client != 0 {
+        let removed = PROTOCOL_CLIENTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_mut()
+            .and_then(|table| table.remove(&client));
+        drop(removed);
+    }
+    runtime::send(instance, "stopLoading", &[]);
 }
 
 fn request_cache_key(request: Id) -> Option<String> {
@@ -144,12 +251,24 @@ extern "C" fn cache_get(this: Id, _: Sel, request: Id) -> Id {
     let Some(key) = request_cache_key(request) else {
         return 0;
     };
-    URL_CACHE_ENTRIES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|table| table.get(&(this, key)).copied())
-        .unwrap_or(0)
+    let found = {
+        let guard = URL_CACHE_ENTRIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = guard
+            .as_ref()
+            .and_then(|table| table.get(&(this, key)).copied())
+            .unwrap_or(0);
+        if entry != 0 {
+            counted::keep(entry);
+        }
+        entry
+    };
+    if found != 0 {
+        counted::autorelease(found)
+    } else {
+        0
+    }
 }
 
 extern "C" fn cache_store(this: Id, _: Sel, cached: Id, request: Id) {
@@ -206,21 +325,30 @@ extern "C" fn cache_remove_all(this: Id, _: Sel) {
 }
 
 extern "C" fn cache_memory_usage(this: Id, _: Sel) -> usize {
-    let entries: Vec<Id> = URL_CACHE_ENTRIES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .map(|table| {
-            table
-                .iter()
-                .filter(|&(&(owner, _), _)| owner == this)
-                .map(|(_, &entry)| entry)
-                .collect()
-        })
-        .unwrap_or_default();
-    entries
-        .into_iter()
-        .map(|entry| {
+    let entries: Vec<Id> = {
+        let guard = URL_CACHE_ENTRIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot: Vec<Id> = guard
+            .as_ref()
+            .map(|table| {
+                table
+                    .iter()
+                    .filter(|&(&(owner, _), _)| owner == this)
+                    .map(|(_, &entry)| entry)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for &entry in &snapshot {
+            if entry != 0 {
+                counted::keep(entry);
+            }
+        }
+        snapshot
+    };
+    let total = entries
+        .iter()
+        .map(|&entry| {
             let payload = cached_data(entry, 0);
             if payload == 0 {
                 0
@@ -228,7 +356,13 @@ extern "C" fn cache_memory_usage(this: Id, _: Sel) -> usize {
                 runtime::send(payload, "length", &[])
             }
         })
-        .sum()
+        .sum();
+    for entry in entries {
+        if entry != 0 {
+            counted::release(entry);
+        }
+    }
+    total
 }
 
 extern "C" fn protocol_register_class(_: Class, _: Sel, candidate: Class) -> bool {
@@ -266,12 +400,24 @@ extern "C" fn protocol_get_property(_: Class, _: Sel, key: Id, request: Id) -> I
     if key == 0 || request == 0 {
         return 0;
     }
-    REQUEST_PROPERTIES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|table| table.get(&(request, string::get(key))).copied())
-        .unwrap_or(0)
+    let found = {
+        let guard = REQUEST_PROPERTIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let value = guard
+            .as_ref()
+            .and_then(|table| table.get(&(request, string::get(key))).copied())
+            .unwrap_or(0);
+        if value != 0 {
+            counted::keep(value);
+        }
+        value
+    };
+    if found != 0 {
+        counted::autorelease(found)
+    } else {
+        0
+    }
 }
 
 extern "C" fn protocol_set_property(_: Class, _: Sel, value: Id, key: Id, request: Id) {
@@ -328,4 +474,76 @@ extern "C" fn protocol_request(this: Id, _: Sel) -> Id {
 
 extern "C" fn protocol_cached_response(this: Id, _: Sel) -> Id {
     property_get(this, "cachedResponse").unwrap_or(0) as Id
+}
+
+extern "C" fn client_did_receive_response(this: Id, _: Sel, _protocol: Id, response: Id, _policy: usize) {
+    if response != 0 {
+        counted::keep(response);
+    }
+    let previous = PROTOCOL_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.get_mut(&this))
+        .map(|state| std::mem::replace(&mut state.response, response))
+        .unwrap_or(response);
+    if previous != 0 {
+        counted::release(previous);
+    }
+}
+
+extern "C" fn client_did_load_data(this: Id, _: Sel, _protocol: Id, chunk: Id) {
+    if chunk == 0 {
+        return;
+    }
+    let bytes = data::bytes(chunk);
+    if let Some(state) = PROTOCOL_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.get_mut(&this))
+    {
+        state.body.extend_from_slice(&bytes);
+    }
+}
+
+extern "C" fn client_did_finish(this: Id, _: Sel, _protocol: Id) {
+    let removed = PROTOCOL_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&this));
+    if let Some(mut state) = removed {
+        let response = std::mem::replace(&mut state.response, 0);
+        let body = std::mem::take(&mut state.body);
+        if let Some(callback) = state.on_done.take() {
+            callback(response, body, 0);
+        }
+        if response != 0 {
+            counted::release(response);
+        }
+    }
+}
+
+extern "C" fn client_did_fail(this: Id, _: Sel, _protocol: Id, error: Id) {
+    let removed = PROTOCOL_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&this));
+    if let Some(mut state) = removed {
+        if let Some(callback) = state.on_done.take() {
+            callback(0, Vec::new(), error);
+        }
+    }
+}
+
+extern "C" fn client_was_redirected(_this: Id, _: Sel, _protocol: Id, _request: Id, _response: Id) {}
+
+extern "C" fn client_cached_valid(this: Id, _: Sel, protocol: Id, cached: Id) {
+    if cached != 0 {
+        client_did_receive_response(this, 0, protocol, cached_response(cached, 0), 0);
+        client_did_load_data(this, 0, protocol, cached_data(cached, 0));
+    }
+    client_did_finish(this, 0, protocol);
 }

@@ -2,18 +2,20 @@
 //!
 //! Used by `super::streams` so `streams.rs` stays concise while scheduled streams deliver
 //! standard `stream:handleEvent:` notifications (`OpenCompleted`, `HasBytesAvailable`,
-//! `HasSpaceAvailable`, `ErrorOccurred`, `EndEncountered`) on the main run loop.
+//! `HasSpaceAvailable`, `ErrorOccurred`, `EndEncountered`) on their scheduled run loops.
 //!
-//! Uses `crate::apple::core_data::run_loop`, `crate::apple::shared::counted`,
-//! `crate::apple_objects::runtime`, and `crate::apple_system::mach::BlockHeader`.
+//! Uses `super::streams::stream_can_deliver`, `crate::apple::core_data::run_loop`,
+//! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, and
+//! `crate::apple_system::mach::BlockHeader`.
 //!
 //! Main parts, in order: stream status/event constants, `StreamBacking` and `StreamState` types,
-//! `open_and_seek`, `ready_event`, `post_event`, and the block invocation callback.
+//! `open_and_seek`, readiness/follow-up event helpers, `post_events`, and the callback block.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
 
+use super::streams::stream_can_deliver;
 use crate::apple::core_data::run_loop;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
@@ -64,9 +66,42 @@ pub(super) struct StreamState {
     pub(super) status: usize,
     pub(super) error: Id,
     pub(super) delegate: Id,
-    pub(super) scheduled: bool,
+    pub(super) schedules: Vec<(Id, String)>,
     pub(super) properties: HashMap<String, Id>,
     pub(super) backing: StreamBacking,
+}
+
+impl StreamState {
+    /// Returns the distinct run loop objects currently hosting this stream.
+    pub(super) fn target_loops(&self) -> Vec<Id> {
+        let mut loops = Vec::new();
+        for &(target_loop, _) in &self.schedules {
+            if !loops.contains(&target_loop) {
+                loops.push(target_loop);
+            }
+        }
+        loops
+    }
+
+    /// Adds a `(run_loop, mode)` schedule entry if not already present.
+    pub(super) fn add_schedule(&mut self, target_loop: Id, mode: String) {
+        if !self
+            .schedules
+            .iter()
+            .any(|(existing_loop, existing_mode)| *existing_loop == target_loop && *existing_mode == mode)
+        {
+            self.schedules.push((target_loop, mode));
+        }
+    }
+
+    /// Removes matching `(run_loop, mode)` schedule entries (wildcarding nil loop or empty mode).
+    pub(super) fn remove_schedule(&mut self, target_loop: Id, mode: &str) {
+        self.schedules.retain(|(existing_loop, existing_mode)| {
+            let loop_matches = target_loop == 0 || *existing_loop == target_loop;
+            let mode_matches = mode.is_empty() || existing_mode == mode;
+            !(loop_matches && mode_matches)
+        });
+    }
 }
 
 impl Default for StreamState {
@@ -75,7 +110,7 @@ impl Default for StreamState {
             status: STREAM_STATUS_NOT_OPEN,
             error: 0,
             delegate: 0,
-            scheduled: false,
+            schedules: Vec::new(),
             properties: HashMap::new(),
             backing: StreamBacking::None,
         }
@@ -99,6 +134,7 @@ impl Drop for StreamState {
 struct StreamEventBlock {
     header: BlockHeader,
     stream: Id,
+    target_loop: Id,
     event: usize,
 }
 
@@ -111,7 +147,7 @@ pub(super) fn open_and_seek(opened: std::io::Result<File>, offset: Option<u64>) 
     Ok(file)
 }
 
-/// Returns the initial readiness event for an open stream backing.
+/// Returns the readiness event for an open stream backing.
 pub(super) fn ready_event(backing: &StreamBacking) -> usize {
     match backing {
         StreamBacking::InputData { bytes, offset } if *offset < bytes.len() => EVENT_HAS_BYTES_AVAILABLE,
@@ -121,12 +157,13 @@ pub(super) fn ready_event(backing: &StreamBacking) -> usize {
             EVENT_HAS_SPACE_AVAILABLE
         }
         StreamBacking::OutputBuffer { capacity, written, .. } if *written < *capacity => EVENT_HAS_SPACE_AVAILABLE,
+        StreamBacking::OutputBuffer { .. } => EVENT_END_ENCOUNTERED,
         _ => 0,
     }
 }
 
-/// Posts a deferred `-[delegate stream:handleEvent:]` call onto the main run loop.
-pub(super) fn post_event(stream: Id, event: usize) {
+/// Posts one deferred `-[delegate stream:handleEvent:]` call onto `target_loop` (or the main loop).
+pub(super) fn post_event(stream: Id, target_loop: Id, event: usize) {
     if stream == 0 || event == 0 {
         return;
     }
@@ -140,16 +177,34 @@ pub(super) fn post_event(stream: Id, event: usize) {
             descriptor: std::ptr::null(),
         },
         stream,
+        target_loop,
         event,
     }));
-    run_loop::post(run_loop::Work::Block(block as usize));
+    let work = run_loop::Work::Block(block as usize);
+    if target_loop != 0 {
+        run_loop::post_to_object(target_loop, work);
+    } else {
+        run_loop::post(work);
+    }
+}
+
+/// Posts `event` to every run loop recorded for `stream`.
+pub(super) fn post_to_loops(stream: Id, loops: &[Id], event: usize) {
+    if event == 0 {
+        return;
+    }
+    for &target_loop in loops {
+        post_event(stream, target_loop, event);
+    }
 }
 
 extern "C" fn invoke_stream_event(block: *mut StreamEventBlock) {
     let boxed = unsafe { Box::from_raw(block) };
-    let delegate = runtime::send(boxed.stream, "delegate", &[]);
-    if delegate != 0 && runtime::responds(delegate, "stream:handleEvent:") {
-        runtime::send(delegate, "stream:handleEvent:", &[boxed.stream, boxed.event]);
+    if stream_can_deliver(boxed.stream, boxed.target_loop) {
+        let delegate = runtime::send(boxed.stream, "delegate", &[]);
+        if delegate != 0 && runtime::responds(delegate, "stream:handleEvent:") {
+            runtime::send(delegate, "stream:handleEvent:", &[boxed.stream, boxed.event]);
+        }
     }
     counted::release(boxed.stream);
 }

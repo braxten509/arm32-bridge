@@ -10,16 +10,18 @@
 //! `register_text_view`, shared keyboard method table, and text input property handlers.
 
 use super::fonts::{font, SYSTEM_FONT};
-use super::helpers::{get_id, mark_not_drawn, super_init_frame, view_class, Insets};
+use super::helpers::{get_id, super_init_frame, view_class, Insets};
 use super::labels;
-use crate::apple::core_data::string;
+use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{Class, Id, Sel};
 
 const DEFAULT_TEXT_FIELD_FONT_SIZE: f64 = 12.0;
+const FIELD_HORIZONTAL_PADDING: f64 = 6.0;
+const CLEAR_BUTTON_SIZE: f64 = 19.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -42,17 +44,42 @@ pub(super) fn register_text_field() {
             ("font", text_field_font as usize),
             ("placeholder", text_placeholder as usize),
             ("setPlaceholder:", text_set_placeholder as usize),
+            ("attributedPlaceholder", text_attributed_placeholder as usize),
+            ("setAttributedPlaceholder:", text_set_attributed_placeholder as usize),
             ("borderStyle", text_border as usize),
             ("setBorderStyle:", text_set_border as usize),
             ("clearButtonMode", text_clear_mode as usize),
             ("setClearButtonMode:", text_set_clear_mode as usize),
             ("clearsOnBeginEditing", text_clears_on_begin as usize),
             ("setClearsOnBeginEditing:", text_set_clears_on_begin as usize),
-            ("setLeftView:", stubs::ignore_object as usize),
-            ("setRightView:", stubs::ignore_object as usize),
-            ("setLeftViewMode:", stubs::ignore_integer as usize),
-            ("setRightViewMode:", stubs::ignore_integer as usize),
-            ("setBackground:", stubs::ignore_object as usize),
+            ("clearsOnInsertion", text_clears_on_insertion as usize),
+            ("setClearsOnInsertion:", text_set_clears_on_insertion as usize),
+            ("allowsEditingTextAttributes", text_allows_attributes as usize),
+            ("setAllowsEditingTextAttributes:", text_set_allows_attributes as usize),
+            ("typingAttributes", text_typing_attributes as usize),
+            ("setTypingAttributes:", text_set_typing_attributes as usize),
+            ("isEditing", text_is_editing as usize),
+            ("leftView", text_left_view as usize),
+            ("setLeftView:", text_set_left_view as usize),
+            ("rightView", text_right_view as usize),
+            ("setRightView:", text_set_right_view as usize),
+            ("leftViewMode", text_left_view_mode as usize),
+            ("setLeftViewMode:", text_set_left_view_mode as usize),
+            ("rightViewMode", text_right_view_mode as usize),
+            ("setRightViewMode:", text_set_right_view_mode as usize),
+            ("background", text_background as usize),
+            ("setBackground:", text_set_background as usize),
+            ("disabledBackground", text_disabled_background as usize),
+            ("setDisabledBackground:", text_set_disabled_background as usize),
+            ("borderRectForBounds:", rect_identity as usize),
+            ("textRectForBounds:", rect_inset_for_text as usize),
+            ("placeholderRectForBounds:", rect_inset_for_text as usize),
+            ("editingRectForBounds:", rect_inset_for_text as usize),
+            ("clearButtonRectForBounds:", rect_clear_button as usize),
+            ("leftViewRectForBounds:", rect_left_view as usize),
+            ("rightViewRectForBounds:", rect_right_view as usize),
+            ("drawTextInRect:", ignore_rect as usize),
+            ("drawPlaceholderInRect:", ignore_rect as usize),
         ],
     );
 }
@@ -67,7 +94,16 @@ pub(super) fn register_text_view() {
         &[
             ("initWithFrame:", text_view_init_with_frame as usize),
             ("text", text_or_empty as usize),
+            ("hasText", text_has_text as usize),
             ("font", text_field_font as usize),
+            ("attributedText", text_attributed_text as usize),
+            ("setAttributedText:", text_set_attributed_text as usize),
+            ("allowsEditingTextAttributes", text_allows_attributes as usize),
+            ("setAllowsEditingTextAttributes:", text_set_allows_attributes as usize),
+            ("clearsOnInsertion", text_clears_on_insertion as usize),
+            ("setClearsOnInsertion:", text_set_clears_on_insertion as usize),
+            ("typingAttributes", text_typing_attributes as usize),
+            ("setTypingAttributes:", text_set_typing_attributes as usize),
             ("isEditable", text_editable as usize),
             ("setEditable:", text_set_editable as usize),
             ("isSelectable", text_selectable as usize),
@@ -75,7 +111,8 @@ pub(super) fn register_text_view() {
             ("selectedRange", text_selected_range as usize),
             ("setSelectedRange:", text_set_selected_range as usize),
             ("scrollRangeToVisible:", text_scroll_range as usize),
-            ("setDataDetectorTypes:", stubs::ignore_integer as usize),
+            ("dataDetectorTypes", text_data_detectors as usize),
+            ("setDataDetectorTypes:", text_set_data_detectors as usize),
             ("setTextContainerInset:", ignore_insets as usize),
         ],
     );
@@ -166,6 +203,137 @@ define_property!(
 );
 define_property!(text_editable, text_set_editable, "editable", bool, true);
 define_property!(text_selectable, text_set_selectable, "selectable", bool, true);
+define_property!(
+    text_clears_on_insertion,
+    text_set_clears_on_insertion,
+    "clearsOnInsertion",
+    bool,
+    false
+);
+define_property!(
+    text_allows_attributes,
+    text_set_allows_attributes,
+    "allowsEditingTextAttributes",
+    bool,
+    false
+);
+define_property!(
+    text_typing_attributes,
+    text_set_typing_attributes,
+    "typingAttributes",
+    copy,
+    0
+);
+define_property!(text_left_view, text_set_left_view, "leftView", id, 0);
+define_property!(text_right_view, text_set_right_view, "rightView", id, 0);
+define_property!(text_left_view_mode, text_set_left_view_mode, "leftViewMode", isize, 0);
+define_property!(
+    text_right_view_mode,
+    text_set_right_view_mode,
+    "rightViewMode",
+    isize,
+    0
+);
+define_property!(text_background, text_set_background, "backgroundImage", id, 0);
+define_property!(
+    text_disabled_background,
+    text_set_disabled_background,
+    "disabledBackground",
+    id,
+    0
+);
+define_property!(
+    text_data_detectors,
+    text_set_data_detectors,
+    "dataDetectorTypes",
+    isize,
+    0
+);
+
+extern "C" fn text_attributed_placeholder(this: Id, _: Sel) -> Id {
+    get_id(this, "attributedPlaceholder")
+}
+
+extern "C" fn text_set_attributed_placeholder(this: Id, _: Sel, value: Id) {
+    property_set_object(this, "attributedPlaceholder", value);
+    if value != 0 {
+        property_set_object(this, "placeholder", string::make(&attributed::text(value)));
+    }
+}
+
+extern "C" fn text_attributed_text(this: Id, _: Sel) -> Id {
+    get_id(this, "attributedText")
+}
+
+extern "C" fn text_set_attributed_text(this: Id, _: Sel, value: Id) {
+    property_set_object(this, "attributedText", value);
+    let plain = if value == 0 {
+        string::make("")
+    } else {
+        string::make(&attributed::text(value))
+    };
+    property_set_object(this, "text", plain);
+}
+
+extern "C" fn text_has_text(this: Id, _: Sel) -> bool {
+    !string::get(get_id(this, "text")).is_empty()
+}
+
+extern "C" fn text_is_editing(this: Id, _: Sel) -> bool {
+    property_get(this, "firstResponder").unwrap_or(0) != 0
+}
+
+extern "C" fn rect_identity(_this: Id, _: Sel, bounds: Rect) -> Rect {
+    bounds
+}
+
+extern "C" fn rect_inset_for_text(_this: Id, _: Sel, bounds: Rect) -> Rect {
+    Rect::new(
+        bounds.origin.x + FIELD_HORIZONTAL_PADDING,
+        bounds.origin.y,
+        (bounds.size.width - FIELD_HORIZONTAL_PADDING * 2.0).max(0.0),
+        bounds.size.height,
+    )
+}
+
+extern "C" fn rect_clear_button(_this: Id, _: Sel, bounds: Rect) -> Rect {
+    Rect::new(
+        (bounds.origin.x + bounds.size.width - CLEAR_BUTTON_SIZE - FIELD_HORIZONTAL_PADDING).max(bounds.origin.x),
+        bounds.origin.y + (bounds.size.height - CLEAR_BUTTON_SIZE).max(0.0) * 0.5,
+        CLEAR_BUTTON_SIZE,
+        CLEAR_BUTTON_SIZE,
+    )
+}
+
+extern "C" fn rect_left_view(this: Id, _: Sel, bounds: Rect) -> Rect {
+    let view = get_id(this, "leftView");
+    if view == 0 {
+        return Rect::default();
+    }
+    let size = crate::apple::screens::views::view_state(view).frame.size;
+    Rect::new(
+        bounds.origin.x,
+        bounds.origin.y + (bounds.size.height - size.height).max(0.0) * 0.5,
+        size.width,
+        size.height,
+    )
+}
+
+extern "C" fn rect_right_view(this: Id, _: Sel, bounds: Rect) -> Rect {
+    let view = get_id(this, "rightView");
+    if view == 0 {
+        return Rect::default();
+    }
+    let size = crate::apple::screens::views::view_state(view).frame.size;
+    Rect::new(
+        (bounds.origin.x + bounds.size.width - size.width).max(bounds.origin.x),
+        bounds.origin.y + (bounds.size.height - size.height).max(0.0) * 0.5,
+        size.width,
+        size.height,
+    )
+}
+
+extern "C" fn ignore_rect(_this: Id, _: Sel, _rect: Rect) {}
 
 extern "C" fn text_or_empty(this: Id, _: Sel) -> Id {
     match get_id(this, "text") {
@@ -197,7 +365,8 @@ extern "C" fn text_scroll_range(_this: Id, _: Sel, _range: Range) {}
 
 extern "C" fn text_view_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
     super_init_frame(this, "UIView", frame);
-    mark_not_drawn(this);
+    property_set(this, "numberOfLines", 0);
+    property_set(this, "editable", 1);
     this
 }
 

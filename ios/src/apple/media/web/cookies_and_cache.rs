@@ -23,6 +23,8 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const ACCEPT_POLICY_ALWAYS: usize = 0;
 /// `NSHTTPCookieAcceptPolicyNever`.
 const ACCEPT_POLICY_NEVER: usize = 1;
+/// `NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain`.
+const ACCEPT_POLICY_MAIN_DOMAIN: usize = 2;
 
 static COOKIES: Mutex<Vec<Id>> = Mutex::new(Vec::new());
 static COOKIE_POLICY: AtomicUsize = AtomicUsize::new(ACCEPT_POLICY_ALWAYS);
@@ -106,13 +108,74 @@ fn cookie_identity(cookie: Id) -> (String, String, String) {
     )
 }
 
-fn domain_matches(cookie_domain: &str, request_host: &str) -> bool {
+fn domain_allows_origin(cookie_domain: &str, origin_host: &str) -> bool {
     let domain = cookie_domain.trim_start_matches('.').to_ascii_lowercase();
-    let host = request_host.to_ascii_lowercase();
+    let host = origin_host.to_ascii_lowercase();
     if domain.is_empty() || host.is_empty() {
+        return false;
+    }
+    if host == domain {
         return true;
     }
-    host == domain || (host.ends_with(&domain) && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+    if !domain.contains('.') {
+        return false;
+    }
+    host.ends_with(&domain) && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+}
+
+fn cookie_is_host_only(cookie: Id) -> bool {
+    let flag = cookie_property(cookie, "HostOnly");
+    if flag != 0 {
+        return string::get(flag).eq_ignore_ascii_case("true");
+    }
+    let raw = string::get(cookie_domain(cookie, 0));
+    !raw.is_empty() && !raw.starts_with('.')
+}
+
+fn domain_matches(cookie: Id, request_host: &str) -> bool {
+    let raw = string::get(cookie_domain(cookie, 0));
+    let domain = raw.trim_start_matches('.').to_ascii_lowercase();
+    let host = request_host.to_ascii_lowercase();
+    if domain.is_empty() || host.is_empty() {
+        return domain.is_empty() && host.is_empty();
+    }
+    if cookie_is_host_only(cookie) {
+        host == domain
+    } else {
+        host == domain || (host.ends_with(&domain) && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+    }
+}
+
+fn cookie_is_expired(cookie: Id, now: f64) -> bool {
+    let expires = cookie_expires_date(cookie, 0);
+    if expires == 0 {
+        return false;
+    }
+    let selector = runtime::sel("timeIntervalSinceReferenceDate");
+    let Some(imp) = runtime::imp_for(expires, selector) else {
+        return false;
+    };
+    let function: extern "C" fn(Id, Sel) -> f64 = unsafe { std::mem::transmute(imp) };
+    function(expires, selector) <= now
+}
+
+fn snapshot_cookies() -> Vec<Id> {
+    let guard = COOKIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let list = guard.clone();
+    for &cookie in &list {
+        if cookie != 0 {
+            counted::keep(cookie);
+        }
+    }
+    list
+}
+
+fn release_all(cookies: Vec<Id>) {
+    for cookie in cookies {
+        if cookie != 0 {
+            counted::release(cookie);
+        }
+    }
 }
 
 fn path_matches(cookie_path: &str, request_path: &str) -> bool {
@@ -133,7 +196,8 @@ fn parse_set_cookie_line(line: &str, default_domain: &str, default_path: &str) -
         return None;
     }
     let value = raw_value.trim();
-    let mut domain = default_domain.to_string();
+    let mut domain = default_domain.to_ascii_lowercase();
+    let mut explicit_domain = false;
     let mut path = default_path.to_string();
     let mut secure = false;
     let mut http_only = false;
@@ -145,7 +209,18 @@ fn parse_set_cookie_line(line: &str, default_domain: &str, default_path: &str) -
         }
         match trimmed.split_once('=') {
             Some((key, entry_value)) => match key.trim().to_ascii_lowercase().as_str() {
-                "domain" if !entry_value.trim().is_empty() => domain = entry_value.trim().to_string(),
+                "domain" if !entry_value.trim().is_empty() => {
+                    let candidate = entry_value.trim().to_ascii_lowercase();
+                    if !default_domain.is_empty() && !domain_allows_origin(&candidate, default_domain) {
+                        return None;
+                    }
+                    domain = if candidate.starts_with('.') {
+                        candidate
+                    } else {
+                        format!(".{candidate}")
+                    };
+                    explicit_domain = true;
+                }
                 "path" if !entry_value.trim().is_empty() => path = entry_value.trim().to_string(),
                 "max-age" => max_age = entry_value.trim().parse::<f64>().ok(),
                 _ => {}
@@ -162,6 +237,10 @@ fn parse_set_cookie_line(line: &str, default_domain: &str, default_path: &str) -
         (string::make("Value"), string::make(value)),
         (string::make("Domain"), string::make(&domain)),
         (string::make("Path"), string::make(&path)),
+        (
+            string::make("HostOnly"),
+            string::make(if explicit_domain { "FALSE" } else { "TRUE" }),
+        ),
     ];
     if secure {
         pairs.push((string::make("Secure"), string::make("TRUE")));
@@ -394,8 +473,16 @@ extern "C" fn cookie_description(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn storage_cookies(_this: Id, _: Sel) -> Id {
-    let list = COOKIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-    collections::array_from(&list)
+    let now = extras::now_since_2001();
+    let list = snapshot_cookies();
+    let live: Vec<Id> = list
+        .iter()
+        .copied()
+        .filter(|&cookie| !cookie_is_expired(cookie, now))
+        .collect();
+    let result = collections::array_from(&live);
+    release_all(list);
+    result
 }
 
 extern "C" fn storage_cookies_for_url(_this: Id, _: Sel, url: Id) -> Id {
@@ -405,23 +492,28 @@ extern "C" fn storage_cookies_for_url(_this: Id, _: Sel, url: Id) -> Id {
     let host = string::get(runtime::send(url, "host", &[]));
     let path = string::get(runtime::send(url, "path", &[]));
     let secure = string::get(runtime::send(url, "scheme", &[])).eq_ignore_ascii_case("https");
-    let list = COOKIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let now = extras::now_since_2001();
+    let list = snapshot_cookies();
     let matched: Vec<Id> = list
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|&cookie| {
-            let domain_ok = domain_matches(&string::get(cookie_domain(cookie, 0)), &host);
-            let path_ok = path_matches(&string::get(cookie_path(cookie, 0)), &path);
-            let secure_ok = !cookie_is_secure(cookie, 0) || secure;
-            domain_ok && path_ok && secure_ok
+            !cookie_is_expired(cookie, now)
+                && domain_matches(cookie, &host)
+                && path_matches(&string::get(cookie_path(cookie, 0)), &path)
+                && (!cookie_is_secure(cookie, 0) || secure)
         })
         .collect();
-    collections::array_from(&matched)
+    let result = collections::array_from(&matched);
+    release_all(list);
+    result
 }
 
 extern "C" fn storage_set_cookie(_this: Id, _: Sel, cookie: Id) {
     if cookie == 0 || COOKIE_POLICY.load(Ordering::Relaxed) == ACCEPT_POLICY_NEVER {
         return;
     }
+    let expired = cookie_is_expired(cookie, extras::now_since_2001());
     let target = cookie_identity(cookie);
     let mut guard = COOKIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut removed = Vec::new();
@@ -433,12 +525,12 @@ extern "C" fn storage_set_cookie(_this: Id, _: Sel, cookie: Id) {
             true
         }
     });
-    counted::keep(cookie);
-    guard.push(cookie);
-    drop(guard);
-    for old in removed {
-        counted::release(old);
+    if !expired {
+        counted::keep(cookie);
+        guard.push(cookie);
     }
+    drop(guard);
+    release_all(removed);
 }
 
 extern "C" fn storage_delete_cookie(_this: Id, _: Sel, cookie: Id) {
@@ -462,8 +554,37 @@ extern "C" fn storage_delete_cookie(_this: Id, _: Sel, cookie: Id) {
     }
 }
 
-extern "C" fn storage_set_cookies_for_url(this: Id, _: Sel, cookies: Id, _url: Id, _main_url: Id) {
+extern "C" fn storage_set_cookies_for_url(this: Id, _: Sel, cookies: Id, url: Id, main_url: Id) {
+    let policy = COOKIE_POLICY.load(Ordering::Relaxed);
+    if policy == ACCEPT_POLICY_NEVER {
+        return;
+    }
+    let origin_host = if url == 0 {
+        String::new()
+    } else {
+        string::get(runtime::send(url, "host", &[]))
+    };
+    let main_host = if main_url == 0 {
+        String::new()
+    } else {
+        string::get(runtime::send(main_url, "host", &[]))
+    };
+    if policy == ACCEPT_POLICY_MAIN_DOMAIN
+        && !origin_host.is_empty()
+        && !main_host.is_empty()
+        && !domain_allows_origin(&main_host, &origin_host)
+        && !domain_allows_origin(&origin_host, &main_host)
+    {
+        return;
+    }
     for cookie in collections::array_items(cookies) {
+        if cookie == 0 {
+            continue;
+        }
+        let raw_domain = string::get(cookie_domain(cookie, 0));
+        if !origin_host.is_empty() && !raw_domain.is_empty() && !domain_allows_origin(&raw_domain, &origin_host) {
+            continue;
+        }
         storage_set_cookie(this, 0, cookie);
     }
 }

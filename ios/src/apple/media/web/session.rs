@@ -326,7 +326,7 @@ extern "C" fn session_download_task_request_handler(this: Id, _selector: Sel, re
 }
 
 extern "C" fn task_resume(this: Id, _selector: Sel) {
-    let request_to_run = {
+    let (request_object, request_to_run) = {
         let mut table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(record) = table.get_mut(&this) else {
             return;
@@ -336,8 +336,32 @@ extern "C" fn task_resume(this: Id, _selector: Sel) {
         }
         record.started = true;
         record.state = TASK_STATE_RUNNING;
-        record.parsed_request.clone()
+        (record.request_object, record.parsed_request.clone())
     };
+
+    if let Some(protocol) = super::url_protocol::try_start_protocol(
+        request_object,
+        Box::new(move |response_object, body, error_object| {
+            if response_object != 0 {
+                crate::apple::shared::counted::keep(response_object);
+            }
+            if error_object != 0 {
+                crate::apple::shared::counted::keep(error_object);
+            }
+            run_loop::post(run_loop::Work::Native(Box::new(move || {
+                deliver_protocol_task(this, response_object, body, error_object);
+                if response_object != 0 {
+                    crate::apple::shared::counted::release(response_object);
+                }
+                if error_object != 0 {
+                    crate::apple::shared::counted::release(error_object);
+                }
+            })));
+        }),
+    ) {
+        property_set(this, "protocol", protocol as u64);
+        return;
+    }
 
     let Some(parsed_request) = request_to_run else {
         post_task_delivery(this, None);
@@ -371,6 +395,11 @@ extern "C" fn task_cancel(this: Id, _selector: Sel) {
     };
     if handler_to_release != 0 {
         block_release(handler_to_release as *mut BlockHeader);
+    }
+    let protocol = property_get(this, "protocol").unwrap_or(0) as Id;
+    if protocol != 0 {
+        property_set(this, "protocol", 0);
+        super::url_protocol::stop_protocol(protocol);
     }
 }
 
@@ -541,6 +570,80 @@ fn deliver_task(raw: usize) {
                     );
                 }
             }
+        }
+    }
+    if runtime::responds(delegate, "URLSession:task:didCompleteWithError:") {
+        runtime::send(
+            delegate,
+            "URLSession:task:didCompleteWithError:",
+            &[session, task, ns_error],
+        );
+    }
+    runtime::send(delegate, "release", &[]);
+}
+
+fn deliver_protocol_task(task: Id, ns_response: Id, body: Vec<u8>, ns_error: Id) {
+    let snapshot = {
+        let mut table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(record) = table.get_mut(&task) else {
+            return;
+        };
+        let handler = record.completion_handler;
+        record.completion_handler = 0;
+        if record.cancelled {
+            record.state = TASK_STATE_COMPLETED;
+            drop(table);
+            if handler != 0 {
+                block_release(handler as *mut BlockHeader);
+            }
+            return;
+        }
+        let length = if ns_error == 0 { body.len() as i64 } else { 0 };
+        record.response_object = ns_response;
+        record.error_object = ns_error;
+        record.bytes_received = length;
+        record.bytes_expected = length;
+        record.state = TASK_STATE_COMPLETED;
+        (record.session, record.kind, record.identifier, handler)
+    };
+    let (session, kind, identifier, handler) = snapshot;
+    let payload_object = if ns_error != 0 {
+        0
+    } else {
+        match kind {
+            TaskKind::Data => data::make(&body),
+            TaskKind::Download => {
+                let temporary_folder = format!("{}/tmp", foundation::home());
+                let _ = std::fs::create_dir_all(&temporary_folder);
+                let file_path = format!("{temporary_folder}/gb-download-{identifier}.bin");
+                let _ = std::fs::write(&file_path, &body);
+                runtime::send(
+                    runtime::class_named("NSURL"),
+                    "fileURLWithPath:",
+                    &[string::make(&file_path)],
+                )
+            }
+        }
+    };
+    if handler != 0 {
+        let header = handler as *const BlockHeader;
+        let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
+        invoke(handler, payload_object, ns_response, ns_error);
+        block_release(handler as *mut BlockHeader);
+        return;
+    }
+    let delegate = property_get(session, "delegate").unwrap_or(0) as Id;
+    if delegate == 0 {
+        return;
+    }
+    runtime::send(delegate, "retain", &[]);
+    if ns_error == 0 && payload_object != 0 {
+        let selector = match kind {
+            TaskKind::Data => "URLSession:dataTask:didReceiveData:",
+            TaskKind::Download => "URLSession:downloadTask:didFinishDownloadingToURL:",
+        };
+        if runtime::responds(delegate, selector) {
+            runtime::send(delegate, selector, &[session, task, payload_object]);
         }
     }
     if runtime::responds(delegate, "URLSession:task:didCompleteWithError:") {
