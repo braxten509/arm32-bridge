@@ -58,6 +58,28 @@ void main() {
     assert!(rewritten.contains("float weight;"), "{rewritten}");
     assert!(rewritten.contains("float pair[2];"), "{rewritten}");
     assert!(rewritten[..main_position].contains("// void main() { fake(); }"));
+
+    let dual_main = "\
+uniform float uniform_gamma;
+float gain = uniform_gamma;
+float untouched = uniform_gamma; /* starts block
+comment */
+#ifdef ALT
+void main() { gl_FragColor = vec4(gain); }
+#else
+void main() { gl_FragColor = vec4(gain * 2.0); }
+#endif
+";
+    let rewritten_dual = move_global_initializers(dual_main);
+    assert_eq!(
+        rewritten_dual.matches("gain = uniform_gamma;").count(),
+        2,
+        "{rewritten_dual}"
+    );
+    assert!(
+        rewritten_dual.contains("/* starts block\ncomment */"),
+        "{rewritten_dual}"
+    );
 }
 
 #[test]
@@ -79,6 +101,15 @@ fn layer_extras_and_glkit_classes_and_math_behave_consistently() {
         unsafe { std::mem::transmute(runtime::imp_for(layer, hit_selector).expect("hitTest:")) };
     assert_eq!(hit_test(layer, hit_selector, Point { x: 20.0, y: 20.0 }), layer);
     assert_eq!(hit_test(layer, hit_selector, Point { x: 200.0, y: 20.0 }), 0);
+
+    let child = runtime::send(runtime::class_named("CALayer"), "layer", &[]);
+    let set_bounds_selector = runtime::sel("setBounds:");
+    let set_bounds: extern "C" fn(Id, Sel, Rect) =
+        unsafe { std::mem::transmute(runtime::imp_for(child, set_bounds_selector).expect("setBounds:")) };
+    set_frame(child, set_frame_selector, Rect::new(0.0, 0.0, 200.0, 50.0));
+    set_bounds(child, set_bounds_selector, Rect::new(0.0, 0.0, 100.0, 50.0));
+    runtime::send(layer, "addSublayer:", &[child]);
+    assert_eq!(hit_test(layer, hit_selector, Point { x: 150.0, y: 25.0 }), child);
 
     runtime::send(layer, "setNeedsLayout", &[]);
     assert_eq!(runtime::send(layer, "needsLayout", &[]) & 0xFF, 1);
@@ -120,6 +151,15 @@ fn layer_extras_and_glkit_classes_and_math_behave_consistently() {
     assert!((normal[0] - 0.5).abs() < 1e-5);
     assert!((normal[4] - 0.25).abs() < 1e-5);
     assert!((normal[8] - 0.2).abs() < 1e-5);
+
+    let tiny = Matrix4 {
+        values: [
+            1e-5, 0.0, 0.0, 0.0, 0.0, 1e-5, 0.0, 0.0, 0.0, 0.0, 1e-5, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    };
+    set_modelview(transform, set_modelview_selector, tiny);
+    let tiny_normal = get_normal(transform, normal_selector).values;
+    assert!((tiny_normal[0] - 100_000.0).abs() < 1.0, "{tiny_normal:?}");
 
     let mut invertible = 0u8;
     let inverse = matrix4_invert(scaled, &mut invertible);

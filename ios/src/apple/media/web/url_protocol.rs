@@ -22,6 +22,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 type ProtocolCallback = Box<dyn FnOnce(Id, Vec<u8>, Id) + Send>;
 
 struct ProtocolClientState {
+    owner: Id,
     protocol: Id,
     response: Id,
     body: Vec<u8>,
@@ -44,6 +45,7 @@ static URL_CACHE_ENTRIES: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(
 static REGISTERED_PROTOCOLS: Mutex<Vec<Class>> = Mutex::new(Vec::new());
 static REQUEST_PROPERTIES: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);
 static PROTOCOL_CLIENTS: Mutex<Option<HashMap<Id, ProtocolClientState>>> = Mutex::new(None);
+static ACTIVE_PROTOCOLS: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
 
 /// Registers `NSCachedURLResponse`, `NSURLCache` entry methods, and `NSURLProtocol`.
 pub(super) fn register() {
@@ -129,28 +131,31 @@ pub(super) fn register() {
 
 /// Attempts to handle `request` through the most recently registered `NSURLProtocol` subclass.
 ///
-/// Returns the started protocol instance when a subclass accepts `canInitWithRequest:`, or `None`
-/// immediately when no protocols are registered or none accepts `request`.
-pub(super) fn try_start_protocol(request: Id, on_done: ProtocolCallback) -> Option<Id> {
-    start_protocol_with_depth(request, 0, on_done)
+/// Tracks the active protocol atomically under `owner` so cancellation, completion, and redirects
+/// never double-release or cancel a superseded redirect instance.
+pub(super) fn try_start_protocol(owner: Id, request: Id, on_done: ProtocolCallback) -> bool {
+    start_protocol_with_depth(owner, 0, request, 0, on_done)
 }
 
-fn start_protocol_with_depth(request: Id, redirects: u8, on_done: ProtocolCallback) -> Option<Id> {
+fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u8, on_done: ProtocolCallback) -> bool {
     if request == 0 || redirects >= 8 {
-        return None;
+        return false;
     }
     let candidates: Vec<Class> = {
         let guard = REGISTERED_PROTOCOLS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.is_empty() {
-            return None;
+            return false;
         }
         guard.iter().rev().copied().collect()
     };
-    let chosen = candidates
+    let Some(chosen) = candidates
         .into_iter()
-        .find(|&candidate| runtime::send(candidate, "canInitWithRequest:", &[request]) & 0xFF != 0)?;
+        .find(|&candidate| runtime::send(candidate, "canInitWithRequest:", &[request]) & 0xFF != 0)
+    else {
+        return false;
+    };
     let canonical = runtime::send(chosen, "canonicalRequestForRequest:", &[request]);
     let effective = if canonical != 0 { canonical } else { request };
     let client = runtime::alloc_instance(runtime::class_named("_GBURLProtocolClient"));
@@ -161,6 +166,7 @@ fn start_protocol_with_depth(request: Id, redirects: u8, on_done: ProtocolCallba
         .insert(
             client,
             ProtocolClientState {
+                owner,
                 protocol: 0,
                 response: 0,
                 body: Vec::new(),
@@ -182,7 +188,7 @@ fn start_protocol_with_depth(request: Id, redirects: u8, on_done: ProtocolCallba
             .and_then(|table| table.remove(&client));
         drop(removed);
         counted::release(client);
-        return None;
+        return false;
     }
     if let Some(state) = PROTOCOL_CLIENTS
         .lock()
@@ -192,16 +198,53 @@ fn start_protocol_with_depth(request: Id, redirects: u8, on_done: ProtocolCallba
     {
         state.protocol = instance;
     }
-    // Retain one extra reference returned to the caller so synchronous completion cannot dangle it.
     counted::keep(instance);
-    // Release our local alloc reference to `client`; `instance` holds it via `property_set_object`.
     counted::release(client);
+    let (installed, previous) = {
+        let mut active = ACTIVE_PROTOCOLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let table = active.get_or_insert_with(HashMap::new);
+        if replacing != 0 && table.get(&owner).copied() != Some(replacing) {
+            (false, 0)
+        } else {
+            (true, table.insert(owner, instance).unwrap_or(0))
+        }
+    };
+    if previous != 0 {
+        counted::release(previous);
+    }
+    if !installed {
+        stop_protocol(instance);
+        return false;
+    }
     runtime::send(instance, "startLoading", &[]);
-    Some(instance)
+    true
 }
 
-/// Stops an in-flight protocol instance, drops pending callback state, and releases the caller's ref.
-pub(super) fn stop_protocol(instance: Id) {
+/// Releases the active protocol reference for `owner` once delivery finishes (if not cancelled).
+pub(super) fn finish_protocol(owner: Id) {
+    let removed = ACTIVE_PROTOCOLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&owner));
+    if let Some(instance) = removed {
+        counted::release(instance);
+    }
+}
+
+/// Atomically claims and stops `owner`'s active protocol (including after redirects).
+pub(super) fn cancel_protocol(owner: Id) {
+    let removed = ACTIVE_PROTOCOLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&owner));
+    if let Some(instance) = removed {
+        stop_protocol(instance);
+    }
+}
+
+fn stop_protocol(instance: Id) {
     if instance == 0 {
         return;
     }
@@ -576,10 +619,14 @@ extern "C" fn client_was_redirected(this: Id, _: Sel, _protocol: Id, request: Id
         return;
     };
     let next_depth = state.redirects.saturating_add(1);
+    let owner = state.owner;
+    let current = state.protocol;
     if request != 0 {
         let holder = std::sync::Arc::new(std::sync::Mutex::new(Some(callback)));
         let forwarded = holder.clone();
-        if let Some(next_instance) = start_protocol_with_depth(
+        if start_protocol_with_depth(
+            owner,
+            current,
             request,
             next_depth,
             Box::new(move |next_response, body, error| {
@@ -588,7 +635,6 @@ extern "C" fn client_was_redirected(this: Id, _: Sel, _protocol: Id, request: Id
                 }
             }),
         ) {
-            counted::release(next_instance);
             return;
         }
         let pending = holder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();

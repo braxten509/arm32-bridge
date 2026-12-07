@@ -13,20 +13,31 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use super::drawing;
+use super::eagl;
 use super::glkit_math::{matrix3_invert_and_transpose, register_math_symbols, Matrix3, Matrix4, IDENTITY_4};
+use super::opengl::{
+    glBindTexture, glGenTextures, glGetIntegerv, glTexImage2D, glTexParameteri, CLAMP_TO_EDGE, LINEAR, RGBA,
+    TEXTURE_BINDING_TWO_DIMENSIONAL, TEXTURE_MAG_FILTER, TEXTURE_MIN_FILTER, TEXTURE_WRAP_HORIZONTAL,
+    TEXTURE_WRAP_VERTICAL, UNSIGNED_BYTE,
+};
+use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Rect;
-use crate::apple::screens::controls::call_block_later;
-use crate::apple::screens::views::{image_info, screen_points, view_state};
+use crate::apple::screens::views::{screen_points, view_state};
+use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols::Registry;
 
 const VIEW_INSTANCE_SIZE: usize = 16;
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const TEXTURE_TARGET_TWO_DIMENSIONAL: u32 = 0x0DE1;
+const TEXTURE_LOADER_ERROR_DOMAIN: &str = "GLKTextureLoaderErrorDomain";
+const TEXTURE_LOADER_NO_CONTEXT_ERROR: isize = 12;
 
 static TRANSFORM_MATRICES: Mutex<Option<HashMap<(Id, &'static str), Matrix4>>> = Mutex::new(None);
 
@@ -341,20 +352,122 @@ extern "C" fn glk_controller_load_view(this: Id, _: Sel) {
 
 extern "C" fn glk_controller_draw(_this: Id, _: Sel, _view: Id, _rect: Rect) {}
 
-fn make_texture_info(width: u32, height: u32) -> Id {
+fn write_loader_error(error_out: *mut Id, message: &str) {
+    if !error_out.is_null() {
+        let error = extras::error(TEXTURE_LOADER_ERROR_DOMAIN, TEXTURE_LOADER_NO_CONTEXT_ERROR, message);
+        unsafe { *error_out = error };
+    }
+}
+
+fn upload_bitmap_texture(bitmap: &drawing::Bitmap) -> Option<u32> {
+    if eagl::current_egl_context() == 0 || bitmap.width == 0 || bitmap.height == 0 || bitmap.bits_per_pixel != 32 {
+        return None;
+    }
+    let row_bytes = bitmap.width * 4;
+    if bitmap.bytes_per_row < row_bytes || bitmap.data.len() < bitmap.bytes_per_row * bitmap.height {
+        return None;
+    }
+    let packed: Vec<u8>;
+    let pixel_pointer = if bitmap.bytes_per_row == row_bytes {
+        bitmap.data.as_ptr()
+    } else {
+        packed = (0..bitmap.height)
+            .flat_map(|row| {
+                let start = row * bitmap.bytes_per_row;
+                &bitmap.data[start..start + row_bytes]
+            })
+            .copied()
+            .collect();
+        packed.as_ptr()
+    };
+    let mut previous = 0i32;
+    let mut created = 0u32;
+    unsafe {
+        glGetIntegerv(TEXTURE_BINDING_TWO_DIMENSIONAL, &mut previous);
+        glGenTextures(1, &mut created);
+        if created == 0 {
+            return None;
+        }
+        glBindTexture(TEXTURE_TARGET_TWO_DIMENSIONAL, created);
+        glTexParameteri(TEXTURE_TARGET_TWO_DIMENSIONAL, TEXTURE_MIN_FILTER, LINEAR as i32);
+        glTexParameteri(TEXTURE_TARGET_TWO_DIMENSIONAL, TEXTURE_MAG_FILTER, LINEAR as i32);
+        glTexParameteri(
+            TEXTURE_TARGET_TWO_DIMENSIONAL,
+            TEXTURE_WRAP_HORIZONTAL,
+            CLAMP_TO_EDGE as i32,
+        );
+        glTexParameteri(
+            TEXTURE_TARGET_TWO_DIMENSIONAL,
+            TEXTURE_WRAP_VERTICAL,
+            CLAMP_TO_EDGE as i32,
+        );
+        glTexImage2D(
+            TEXTURE_TARGET_TWO_DIMENSIONAL,
+            0,
+            RGBA as i32,
+            bitmap.width as i32,
+            bitmap.height as i32,
+            0,
+            RGBA,
+            UNSIGNED_BYTE,
+            pixel_pointer.cast(),
+        );
+        glBindTexture(TEXTURE_TARGET_TWO_DIMENSIONAL, previous as u32);
+    }
+    Some(created)
+}
+
+fn info_from_ui_image(image: Id, error_out: *mut Id) -> Id {
+    if !error_out.is_null() {
+        unsafe { *error_out = 0 };
+    }
+    if image == 0 {
+        write_loader_error(error_out, "GLKTextureLoader could not decode image");
+        return 0;
+    }
+    let cg_image = drawing::image_cg(image);
+    let Some(bitmap) = drawing::image_bitmap(cg_image) else {
+        write_loader_error(error_out, "GLKTextureLoader image has no backing bitmap");
+        return 0;
+    };
+    let Some(texture) = upload_bitmap_texture(&bitmap) else {
+        write_loader_error(error_out, "GLKTextureLoader requires an active OpenGL ES context");
+        return 0;
+    };
     let info = runtime::alloc_instance(runtime::class_named("GLKTextureInfo"));
+    property_set(info, "textureName", texture as u64);
     property_set(info, "textureTarget", TEXTURE_TARGET_TWO_DIMENSIONAL as u64);
-    property_set(info, "textureWidth", width as u64);
-    property_set(info, "textureHeight", height as u64);
+    property_set(info, "textureWidth", bitmap.width as u64);
+    property_set(info, "textureHeight", bitmap.height as u64);
     counted::autorelease(info)
 }
 
-fn info_from_ui_image(image: Id) -> Id {
-    if image == 0 {
-        return 0;
+fn deliver_texture_async(info: Id, error: Id, handler: usize) {
+    if handler == 0 {
+        return;
     }
-    let (width, height) = image_info(image).map_or((0, 0), |metadata| metadata.pixels);
-    make_texture_info(width, height)
+    let copied = block_copy(handler as *mut BlockHeader) as usize;
+    if copied == 0 {
+        return;
+    }
+    if info != 0 {
+        counted::keep(info);
+    }
+    if error != 0 {
+        counted::keep(error);
+    }
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        let header = copied as *const BlockHeader;
+        let invoke: extern "C" fn(usize, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
+        invoke(copied, info, error);
+        block_release(copied as *mut BlockHeader);
+        if info != 0 {
+            counted::release(info);
+        }
+        if error != 0 {
+            counted::release(error);
+        }
+    })));
 }
 
 extern "C" fn texture_name(this: Id, _: Sel) -> u32 {
@@ -397,9 +510,9 @@ extern "C" fn loader_init_sharegroup(this: Id, _: Sel, _group: Id) -> Id {
     this
 }
 
-extern "C" fn loader_from_file(_: Class, _: Sel, path: Id, _options: Id, _error: *mut Id) -> Id {
+extern "C" fn loader_from_file(_: Class, _: Sel, path: Id, _options: Id, error: *mut Id) -> Id {
     let image = runtime::send(runtime::class_named("UIImage"), "imageWithContentsOfFile:", &[path]);
-    info_from_ui_image(image)
+    info_from_ui_image(image, error)
 }
 
 extern "C" fn loader_from_url(class: Class, selector: Sel, url: Id, options: Id, error: *mut Id) -> Id {
@@ -407,34 +520,38 @@ extern "C" fn loader_from_url(class: Class, selector: Sel, url: Id, options: Id,
     loader_from_file(class, selector, path, options, error)
 }
 
-extern "C" fn loader_from_data(_: Class, _: Sel, bytes: Id, _options: Id, _error: *mut Id) -> Id {
+extern "C" fn loader_from_data(_: Class, _: Sel, bytes: Id, _options: Id, error: *mut Id) -> Id {
     let image = runtime::send(runtime::class_named("UIImage"), "imageWithData:", &[bytes]);
-    info_from_ui_image(image)
+    info_from_ui_image(image, error)
 }
 
-extern "C" fn loader_from_cg_image(_: Class, _: Sel, cg_image: Id, _options: Id, _error: *mut Id) -> Id {
+extern "C" fn loader_from_cg_image(_: Class, _: Sel, cg_image: Id, _options: Id, error: *mut Id) -> Id {
     let image = runtime::send(runtime::class_named("UIImage"), "imageWithCGImage:", &[cg_image]);
-    info_from_ui_image(image)
+    info_from_ui_image(image, error)
 }
 
 extern "C" fn loader_async_file(_this: Id, _: Sel, path: Id, options: Id, _queue: usize, handler: usize) {
-    let info = loader_from_file(0, 0, path, options, std::ptr::null_mut());
-    call_block_later(handler, [info, 0, 0]);
+    let mut error = 0;
+    let info = loader_from_file(0, 0, path, options, &mut error);
+    deliver_texture_async(info, error, handler);
 }
 
 extern "C" fn loader_async_url(_this: Id, _: Sel, url: Id, options: Id, _queue: usize, handler: usize) {
-    let info = loader_from_url(0, 0, url, options, std::ptr::null_mut());
-    call_block_later(handler, [info, 0, 0]);
+    let mut error = 0;
+    let info = loader_from_url(0, 0, url, options, &mut error);
+    deliver_texture_async(info, error, handler);
 }
 
 extern "C" fn loader_async_data(_this: Id, _: Sel, bytes: Id, options: Id, _queue: usize, handler: usize) {
-    let info = loader_from_data(0, 0, bytes, options, std::ptr::null_mut());
-    call_block_later(handler, [info, 0, 0]);
+    let mut error = 0;
+    let info = loader_from_data(0, 0, bytes, options, &mut error);
+    deliver_texture_async(info, error, handler);
 }
 
 extern "C" fn loader_async_cg_image(_this: Id, _: Sel, cg_image: Id, options: Id, _queue: usize, handler: usize) {
-    let info = loader_from_cg_image(0, 0, cg_image, options, std::ptr::null_mut());
-    call_block_later(handler, [info, 0, 0]);
+    let mut error = 0;
+    let info = loader_from_cg_image(0, 0, cg_image, options, &mut error);
+    deliver_texture_async(info, error, handler);
 }
 
 fn lazy_property(this: Id, key: &'static str, class_name: &str) -> Id {

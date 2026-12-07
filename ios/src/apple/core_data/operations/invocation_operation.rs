@@ -213,11 +213,15 @@ fn box_value_bytes(bytes: &[u8], encoding: &str, armv7: bool) -> Id {
     if value_class == 0 || host_bytes.is_empty() {
         return 0;
     }
-    runtime::send(
+    let boxed = runtime::send(
         value_class,
         "valueWithBytes:objCType:",
         &[host_bytes.as_ptr() as usize, encoding_text.as_ptr() as usize],
-    )
+    );
+    if armv7 && boxed != 0 {
+        crate::apple::shared::properties::property_set(boxed, "guestEncoding", 1);
+    }
+    boxed
 }
 
 fn run_invocation_result(target_invocation: Id) -> (bool, Id, bool) {

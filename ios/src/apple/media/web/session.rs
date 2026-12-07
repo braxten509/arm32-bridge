@@ -339,7 +339,8 @@ extern "C" fn task_resume(this: Id, _selector: Sel) {
         (record.request_object, record.parsed_request.clone())
     };
 
-    if let Some(protocol) = super::url_protocol::try_start_protocol(
+    if super::url_protocol::try_start_protocol(
+        this,
         request_object,
         Box::new(move |response_object, body, error_object| {
             if response_object != 0 {
@@ -359,7 +360,6 @@ extern "C" fn task_resume(this: Id, _selector: Sel) {
             })));
         }),
     ) {
-        property_set(this, "protocol", protocol as u64);
         return;
     }
 
@@ -396,11 +396,7 @@ extern "C" fn task_cancel(this: Id, _selector: Sel) {
     if handler_to_release != 0 {
         block_release(handler_to_release as *mut BlockHeader);
     }
-    let protocol = property_get(this, "protocol").unwrap_or(0) as Id;
-    if protocol != 0 {
-        property_set(this, "protocol", 0);
-        super::url_protocol::stop_protocol(protocol);
-    }
+    super::url_protocol::cancel_protocol(this);
 }
 
 extern "C" fn task_suspend(this: Id, _selector: Sel) {
@@ -579,11 +575,7 @@ fn finish_task_callbacks(
 }
 
 fn deliver_protocol_task(task: Id, ns_response: Id, body: Vec<u8>, ns_error: Id) {
-    let protocol = property_get(task, "protocol").unwrap_or(0) as Id;
-    if protocol != 0 {
-        property_set(task, "protocol", 0);
-        crate::apple::shared::counted::release(protocol);
-    }
+    super::url_protocol::finish_protocol(task);
     let snapshot = {
         let mut table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(record) = table.get_mut(&task) else {

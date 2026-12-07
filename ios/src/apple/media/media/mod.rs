@@ -8,9 +8,13 @@
 //! companion tests (`media_tests`), public re-exports, and `register`.
 
 mod audio_session;
+mod media_extras;
 mod movie_player;
+mod music_library;
 mod video_player;
 
+#[cfg(test)]
+mod media_library_tests;
 #[cfg(test)]
 mod media_tests;
 
@@ -22,9 +26,11 @@ pub use video_player::{
     VideoScreen,
 };
 
-/// Registers the movie player, audio session, and `AVPlayer` classes and symbols.
+/// Registers the movie player, audio session, `AVPlayer`, and MediaPlayer library classes and symbols.
 pub fn register(registry: &mut Registry) {
     movie_player::register(registry);
     audio_session::register(registry);
     video_player::register(registry);
+    media_extras::register();
+    music_library::register();
 }

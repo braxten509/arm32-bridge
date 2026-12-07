@@ -51,6 +51,7 @@ pub fn move_global_initializers(source: &str) -> String {
     let mut out = Vec::new();
     let mut moved = Vec::new();
     for line in source.lines() {
+        let was_in_block_comment = in_block_comment;
         let code = strip_comments(line, &mut in_block_comment);
         let trimmed = code.trim();
         if in_macro_continuation {
@@ -107,7 +108,9 @@ pub fn move_global_initializers(source: &str) -> String {
                     }
                 });
                 if let Some(variable) = target_name {
-                    if rest.len() == 2
+                    if !was_in_block_comment
+                        && !in_block_comment
+                        && rest.len() == 2
                         && plain_name(rest[0])
                         && !NOT_PLAIN.contains(&rest[0])
                         && !value.trim_start().starts_with('=')
@@ -142,13 +145,15 @@ pub fn move_global_initializers(source: &str) -> String {
     if moved.is_empty() {
         return source.to_string();
     }
-    match find_main_body(&text) {
-        Some(position) => {
-            text.insert_str(position, &format!("\n{}\n", moved.join("\n")));
-            text
-        }
-        None => source.to_string(),
+    let positions = find_main_bodies(&text);
+    if positions.is_empty() {
+        return source.to_string();
     }
+    let injection = format!("\n{}\n", moved.join("\n"));
+    for position in positions.into_iter().rev() {
+        text.insert_str(position, &injection);
+    }
+    text
 }
 
 /// Drains and logs pending GL errors up to a small per-run cap.
@@ -333,9 +338,10 @@ fn mask_comments(text: &str) -> String {
     String::from_utf8_lossy(&masked).into_owned()
 }
 
-/// Returns the byte offset immediately after the opening `{` of `void main()`.
-fn find_main_body(text: &str) -> Option<usize> {
+/// Returns the byte offsets immediately after the opening `{` of every `void main()` body.
+fn find_main_bodies(text: &str) -> Vec<usize> {
     let clean = mask_comments(text);
+    let mut positions = Vec::new();
     let mut from = 0;
     while let Some(found) = clean[from..].find("main") {
         let start = from + found;
@@ -348,15 +354,19 @@ fn find_main_body(text: &str) -> Option<usize> {
         });
         let after = clean[start + 4..].trim_start();
         if void_ok && after.starts_with('(') {
-            let close = start + 4 + clean[start + 4..].find(')')?;
-            let brace = close + clean[close..].find('{')?;
-            if clean[close + 1..brace].trim().is_empty() {
-                return Some(brace + 1);
+            if let Some(relative_close) = clean[start + 4..].find(')') {
+                let close = start + 4 + relative_close;
+                if let Some(relative_brace) = clean[close..].find('{') {
+                    let brace = close + relative_brace;
+                    if clean[close + 1..brace].trim().is_empty() {
+                        positions.push(brace + 1);
+                    }
+                }
             }
         }
         from = start + 4;
     }
-    None
+    positions
 }
 
 fn update_preprocessor_depth(directive: &str, preprocessor_depth: &mut usize) {

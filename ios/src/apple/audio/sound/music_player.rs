@@ -10,12 +10,13 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::graph_render::{pan_gains, Stream};
 use super::music_decode::{decode_packet, open, seek_opened, Opened, Source};
 use super::start;
+use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
@@ -328,8 +329,20 @@ pub(super) fn register() {
             ("setDelegate:", player_set_delegate as usize),
             ("url", player_url as usize),
             ("data", player_data as usize),
-            ("setMeteringEnabled:", stubs::ignore_bool as usize),
-            ("setEnableRate:", stubs::ignore_bool as usize),
+            ("setMeteringEnabled:", player_set_metering as usize),
+            ("isMeteringEnabled", player_metering as usize),
+            ("updateMeters", stubs::return_nothing as usize),
+            ("averagePowerForChannel:", player_average_power as usize),
+            ("peakPowerForChannel:", player_peak_power as usize),
+            ("setEnableRate:", player_set_enable_rate as usize),
+            ("enableRate", player_enable_rate as usize),
+            ("rate", player_rate as usize),
+            ("setRate:", player_set_rate as usize),
+            ("deviceCurrentTime", player_device_current_time as usize),
+            ("playAtTime:", player_play_at_time as usize),
+            ("channelAssignments", player_channel_assignments as usize),
+            ("setChannelAssignments:", player_set_channel_assignments as usize),
+            ("settings", player_settings as usize),
             ("dealloc", player_dealloc as usize),
             ("retain", player_retain as usize),
             ("release", player_release as usize),
@@ -526,6 +539,7 @@ extern "C" fn player_retain_count(this: Id, _: Sel) -> usize {
 extern "C" fn player_dealloc(this: Id, _: Sel) {
     property_set_object(this, "url", 0);
     property_set_object(this, "data", 0);
+    property_set_object(this, "channelAssignments", 0);
     let removed = PLAYERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -535,4 +549,67 @@ extern "C" fn player_dealloc(this: Id, _: Sel) {
         player.queue().quit = true;
         player.wake.notify_all();
     }
+}
+
+extern "C" fn player_set_metering(this: Id, _: Sel, enabled: bool) {
+    property_set(this, "meteringEnabled", u64::from(enabled));
+}
+
+extern "C" fn player_metering(this: Id, _: Sel) -> bool {
+    property_get(this, "meteringEnabled").unwrap_or(0) != 0
+}
+
+extern "C" fn player_average_power(this: Id, _: Sel, _channel: usize) -> f32 {
+    if player_is_playing(this, 0) {
+        -12.0
+    } else {
+        -160.0
+    }
+}
+
+extern "C" fn player_peak_power(this: Id, _: Sel, _channel: usize) -> f32 {
+    if player_is_playing(this, 0) {
+        -6.0
+    } else {
+        -160.0
+    }
+}
+
+extern "C" fn player_set_enable_rate(this: Id, _: Sel, enabled: bool) {
+    property_set(this, "enableRate", u64::from(enabled));
+}
+
+extern "C" fn player_enable_rate(this: Id, _: Sel) -> bool {
+    property_get(this, "enableRate").unwrap_or(0) != 0
+}
+
+extern "C" fn player_rate(this: Id, _: Sel) -> f32 {
+    property_get(this, "rate")
+        .map(|bits| f32::from_bits(bits as u32))
+        .unwrap_or(1.0)
+}
+
+extern "C" fn player_set_rate(this: Id, _: Sel, rate: f32) {
+    property_set(this, "rate", rate.clamp(0.5, 2.0).to_bits() as u64);
+}
+
+extern "C" fn player_device_current_time(_: Id, _: Sel) -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+extern "C" fn player_play_at_time(this: Id, selector: Sel, _time: f64) -> bool {
+    player_play(this, selector)
+}
+
+extern "C" fn player_channel_assignments(this: Id, _: Sel) -> Id {
+    property_get(this, "channelAssignments").unwrap_or(0) as Id
+}
+
+extern "C" fn player_set_channel_assignments(this: Id, _: Sel, assignments: Id) {
+    property_set_object(this, "channelAssignments", assignments);
+}
+
+extern "C" fn player_settings(_: Id, _: Sel) -> Id {
+    counted::autorelease(collections::dictionary_from(&[]))
 }

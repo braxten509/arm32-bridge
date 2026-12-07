@@ -200,12 +200,14 @@ pub extern "C" fn math_unproject(
 }
 
 extern "C" fn matrix3_invert(matrix: Matrix3, invertible: *mut u8) -> Matrix3 {
-    let entries = matrix.values;
+    let entries = matrix.values.map(f64::from);
+    let max_entry = entries.iter().fold(0.0f64, |peak, value| peak.max(value.abs()));
     let cofactor_zero = entries[4] * entries[8] - entries[7] * entries[5];
     let cofactor_one = entries[7] * entries[2] - entries[1] * entries[8];
     let cofactor_two = entries[1] * entries[5] - entries[4] * entries[2];
     let determinant = entries[0] * cofactor_zero + entries[3] * cofactor_one + entries[6] * cofactor_two;
-    let ok = (determinant as f64).abs() > SINGULAR_EPSILON;
+    let threshold = SINGULAR_EPSILON * max_entry * max_entry * max_entry;
+    let ok = max_entry > 0.0 && determinant.is_finite() && determinant.abs() > threshold;
     if !invertible.is_null() {
         unsafe { *invertible = u8::from(ok) };
     }
@@ -215,15 +217,15 @@ extern "C" fn matrix3_invert(matrix: Matrix3, invertible: *mut u8) -> Matrix3 {
     let scale = 1.0 / determinant;
     Matrix3 {
         values: [
-            cofactor_zero * scale,
-            cofactor_one * scale,
-            cofactor_two * scale,
-            (entries[6] * entries[5] - entries[3] * entries[8]) * scale,
-            (entries[0] * entries[8] - entries[6] * entries[2]) * scale,
-            (entries[3] * entries[2] - entries[0] * entries[5]) * scale,
-            (entries[3] * entries[7] - entries[6] * entries[4]) * scale,
-            (entries[6] * entries[1] - entries[0] * entries[7]) * scale,
-            (entries[0] * entries[4] - entries[3] * entries[1]) * scale,
+            (cofactor_zero * scale) as f32,
+            (cofactor_one * scale) as f32,
+            (cofactor_two * scale) as f32,
+            ((entries[6] * entries[5] - entries[3] * entries[8]) * scale) as f32,
+            ((entries[0] * entries[8] - entries[6] * entries[2]) * scale) as f32,
+            ((entries[3] * entries[2] - entries[0] * entries[5]) * scale) as f32,
+            ((entries[3] * entries[7] - entries[6] * entries[4]) * scale) as f32,
+            ((entries[6] * entries[1] - entries[0] * entries[7]) * scale) as f32,
+            ((entries[0] * entries[4] - entries[3] * entries[1]) * scale) as f32,
         ],
     }
 }

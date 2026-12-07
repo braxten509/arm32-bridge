@@ -165,7 +165,8 @@ fn deliver_delegate_outcome(raw: usize) {
 
 fn start_connection(connection: Id) {
     let request_object = property_get(connection, "request").unwrap_or(0) as Id;
-    if let Some(protocol) = super::url_protocol::try_start_protocol(
+    if super::url_protocol::try_start_protocol(
+        connection,
         request_object,
         Box::new(move |response_object, body, error_object| {
             if response_object != 0 {
@@ -185,7 +186,6 @@ fn start_connection(connection: Id) {
             })));
         }),
     ) {
-        property_set(connection, "protocol", protocol as u64);
         return;
     }
     if global_mode() == OfflineMode::Off {
@@ -264,11 +264,7 @@ extern "C" fn connection_init_start(this: Id, _selector: Sel, request: Id, deleg
 }
 
 fn deliver_protocol_outcome(connection: Id, response_object: Id, body: Vec<u8>, error_object: Id) {
-    let protocol = property_get(connection, "protocol").unwrap_or(0) as Id;
-    if protocol != 0 {
-        property_set(connection, "protocol", 0);
-        crate::apple::shared::counted::release(protocol);
-    }
+    super::url_protocol::finish_protocol(connection);
     if is_cancelled(connection) {
         return;
     }
@@ -309,11 +305,7 @@ fn deliver_protocol_outcome(connection: Id, response_object: Id, body: Vec<u8>, 
 
 extern "C" fn connection_cancel(this: Id, _selector: Sel) {
     property_set(this, "cancelled", 1);
-    let protocol = property_get(this, "protocol").unwrap_or(0) as Id;
-    if protocol != 0 {
-        property_set(this, "protocol", 0);
-        super::url_protocol::stop_protocol(protocol);
-    }
+    super::url_protocol::cancel_protocol(this);
     disconnect(this);
 }
 

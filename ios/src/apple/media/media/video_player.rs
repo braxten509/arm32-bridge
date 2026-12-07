@@ -17,7 +17,7 @@ use crate::apple::core_data::string;
 use crate::apple::screens::views;
 use crate::apple::shared::object::{self, class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
-use crate::apple::shared::stubs::{ignore_integer, ignore_object, return_nothing};
+use crate::apple::shared::stubs::{ignore_object, return_nothing};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{self, BlockHeader, MALLOC_BLOCK_CLASS};
 use crate::loader::symbols::{leak, Registry};
@@ -247,7 +247,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("rate", player_rate as usize),
             ("setRate:", player_set_rate as usize),
             ("setVolume:", player_ignore_float as usize),
-            ("setActionAtItemEnd:", ignore_integer as usize),
+            ("setActionAtItemEnd:", player_set_action_at_end as usize),
             ("status", ready_status as usize),
             ("currentTime", player_current_time as usize),
             ("seekToTime:", player_seek_to_time as usize),
@@ -272,6 +272,10 @@ pub(super) fn register(registry: &mut Registry) {
             ("player", layer_player as usize),
         ],
     );
+}
+
+extern "C" fn player_set_action_at_end(this: Id, _: Sel, action: isize) {
+    property_set(this, "actionAtItemEnd", action as u64);
 }
 
 /// Takes `player`'s video off the phone screen when the game stops or detaches it.

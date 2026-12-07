@@ -219,10 +219,27 @@ extern "C" fn layer_contains_point(this: Id, _: Sel, point: Point) -> bool {
         && point.y <= bounds.origin.y + bounds.size.height
 }
 
-fn hit_test_recursive(layer: Id, point: Point, depth: usize) -> Id {
+fn superlayer_to_local(layer: Id, point: Point) -> Option<Point> {
+    let frame = layer_geometry::frame(layer);
+    let bounds = layer_geometry::bounds(layer);
+    if frame.size.width.abs() <= f64::EPSILON || frame.size.height.abs() <= f64::EPSILON {
+        return None;
+    }
+    let scale_x = bounds.size.width / frame.size.width;
+    let scale_y = bounds.size.height / frame.size.height;
+    Some(Point {
+        x: (point.x - frame.origin.x) * scale_x + bounds.origin.x,
+        y: (point.y - frame.origin.y) * scale_y + bounds.origin.y,
+    })
+}
+
+fn hit_test_recursive(layer: Id, point_in_superlayer: Point, depth: usize) -> Id {
     if layer == 0 || depth >= 64 || super::appearance::hidden(layer) {
         return 0;
     }
+    let Some(local) = superlayer_to_local(layer, point_in_superlayer) else {
+        return 0;
+    };
     let children = hierarchy::children(layer);
     for child in children.into_iter().rev() {
         let child_id = match child {
@@ -232,18 +249,12 @@ fn hit_test_recursive(layer: Id, point: Point, depth: usize) -> Id {
         if child_id == 0 {
             continue;
         }
-        let child_frame = layer_geometry::frame(child_id);
-        let child_bounds = layer_geometry::bounds(child_id);
-        let local = Point {
-            x: point.x - child_frame.origin.x + child_bounds.origin.x,
-            y: point.y - child_frame.origin.y + child_bounds.origin.y,
-        };
         let hit = hit_test_recursive(child_id, local, depth + 1);
         if hit != 0 {
             return hit;
         }
     }
-    if layer_contains_point(layer, 0, point) {
+    if layer_contains_point(layer, 0, local) {
         layer
     } else {
         0

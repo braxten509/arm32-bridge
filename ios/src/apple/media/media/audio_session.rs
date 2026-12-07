@@ -147,10 +147,13 @@ pub(super) fn register(registry: &mut Registry) {
             ("category", session_category as usize),
             ("setActive:error:", yes_with_error as usize),
             ("setActive:withOptions:error:", yes_with_options_error as usize),
-            ("setMode:error:", yes_with_error as usize),
-            ("setPreferredSampleRate:error:", yes_with_double_error as usize),
-            ("setPreferredHardwareSampleRate:error:", yes_with_double_error as usize),
-            ("setPreferredIOBufferDuration:error:", yes_with_double_error as usize),
+            ("setMode:error:", session_set_mode as usize),
+            ("setPreferredSampleRate:error:", session_set_sample_rate as usize),
+            (
+                "setPreferredHardwareSampleRate:error:",
+                session_set_sample_rate as usize,
+            ),
+            ("setPreferredIOBufferDuration:error:", session_set_io_buffer as usize),
             ("isOtherAudioPlaying", return_false as usize),
             ("otherAudioPlaying", return_false as usize),
             ("secondaryAudioShouldBeSilencedHint", return_false as usize),
@@ -416,10 +419,39 @@ extern "C" fn session_set_category_options(
     this: Id,
     selector: Sel,
     category: Id,
-    _options: usize,
+    options: usize,
     error: usize,
 ) -> bool {
+    property_set(this, "categoryOptions", options as u64);
     session_set_category(this, selector, category, error)
+}
+
+extern "C" fn session_set_mode(this: Id, _: Sel, mode: Id, error: usize) -> bool {
+    if error != 0 {
+        unsafe { *(error as *mut Id) = 0 };
+    }
+    property_set(this, "mode", mode as u64);
+    true
+}
+
+extern "C" fn session_set_sample_rate(this: Id, _: Sel, rate: f64, error: usize) -> bool {
+    if error != 0 {
+        unsafe { *(error as *mut Id) = 0 };
+    }
+    if rate > 0.0 {
+        property_set(this, "preferredSampleRate", rate.to_bits());
+    }
+    true
+}
+
+extern "C" fn session_set_io_buffer(this: Id, _: Sel, duration: f64, error: usize) -> bool {
+    if error != 0 {
+        unsafe { *(error as *mut Id) = 0 };
+    }
+    if duration > 0.0 {
+        property_set(this, "preferredIOBufferDuration", duration.to_bits());
+    }
+    true
 }
 
 extern "C" fn session_category(this: Id, _selector: Sel) -> Id {
@@ -431,10 +463,6 @@ extern "C" fn yes_with_error(_this: Id, _selector: Sel, _value: usize, _error: u
 }
 
 extern "C" fn yes_with_options_error(_this: Id, _selector: Sel, _value: usize, _options: usize, _error: usize) -> bool {
-    true
-}
-
-extern "C" fn yes_with_double_error(_this: Id, _selector: Sel, _value: f64, _error: usize) -> bool {
     true
 }
 

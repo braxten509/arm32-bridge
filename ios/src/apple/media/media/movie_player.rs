@@ -16,8 +16,8 @@ use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
-use crate::apple::shared::stubs::{ignore_double, ignore_integer, ignore_object, return_true};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::stubs::{ignore_double, return_true};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
@@ -64,8 +64,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("playableDuration", movie_zero_seconds as usize),
             ("currentPlaybackTime", movie_zero_seconds as usize),
             ("setCurrentPlaybackTime:", ignore_double as usize),
-            ("setInitialPlaybackTime:", ignore_double as usize),
-            ("setEndPlaybackTime:", ignore_double as usize),
+            ("setInitialPlaybackTime:", movie_set_initial_time as usize),
+            ("setEndPlaybackTime:", movie_set_end_time as usize),
             ("repeatMode", movie_repeat_mode as usize),
             ("setRepeatMode:", movie_set_repeat_mode as usize),
             ("shouldAutoplay", movie_should_autoplay as usize),
@@ -76,12 +76,12 @@ pub(super) fn register(registry: &mut Registry) {
             ("setScalingMode:", movie_set_scaling_mode as usize),
             ("movieSourceType", movie_source_type as usize),
             ("setMovieSourceType:", movie_set_source_type as usize),
-            ("setMovieControlMode:", ignore_integer as usize),
-            ("setUseApplicationAudioSession:", ignore_integer as usize),
+            ("setMovieControlMode:", movie_set_control_mode as usize),
+            ("setUseApplicationAudioSession:", movie_set_use_app_session as usize),
             ("isFullscreen", movie_is_fullscreen as usize),
             ("setFullscreen:", movie_set_fullscreen as usize),
             ("setFullscreen:animated:", movie_set_fullscreen_animated as usize),
-            ("setBackgroundColor:", ignore_object as usize),
+            ("setBackgroundColor:", movie_set_background_color as usize),
         ],
     );
 
@@ -133,6 +133,26 @@ pub(super) fn register(registry: &mut Registry) {
         registry.data(name, leak(string::make(name)));
     }
     registry.data("MPMediaItemPropertyPersistentID", leak(string::make("persistentID")));
+}
+
+extern "C" fn movie_set_initial_time(this: Id, _: Sel, value: f64) {
+    property_set(this, "initialPlaybackTime", value.to_bits());
+}
+
+extern "C" fn movie_set_end_time(this: Id, _: Sel, value: f64) {
+    property_set(this, "endPlaybackTime", value.to_bits());
+}
+
+extern "C" fn movie_set_control_mode(this: Id, _: Sel, mode: isize) {
+    property_set(this, "movieControlMode", mode as u64);
+}
+
+extern "C" fn movie_set_use_app_session(this: Id, _: Sel, enabled: isize) {
+    property_set(this, "useApplicationAudioSession", u64::from(enabled != 0));
+}
+
+extern "C" fn movie_set_background_color(this: Id, _: Sel, color: Id) {
+    property_set_object(this, "backgroundColor", color);
 }
 
 /// Restarts a repeating movie or posts `MPMoviePlayerPlaybackDidFinishNotification` on end.

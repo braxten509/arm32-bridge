@@ -394,9 +394,40 @@ extern "C" fn value_get(this: Id, selector: Sel, out: *mut usize) {
     }
 }
 
+fn guest_objc_type(kind: &str) -> Option<&'static std::ffi::CStr> {
+    if kind.starts_with("{CGPoint=") {
+        Some(c"{CGPoint=ff}")
+    } else if kind.starts_with("{CGSize=") {
+        Some(c"{CGSize=ff}")
+    } else if kind.starts_with("{UIOffset=") {
+        Some(c"{UIOffset=ff}")
+    } else if kind.starts_with("{CGRect=") {
+        Some(c"{CGRect={CGPoint=ff}{CGSize=ff}}")
+    } else if kind.starts_with("{UIEdgeInsets=") {
+        Some(c"{UIEdgeInsets=ffff}")
+    } else if kind.starts_with("{CGAffineTransform=") {
+        Some(c"{CGAffineTransform=ffffff}")
+    } else if kind.starts_with("{CATransform3D=") {
+        Some(c"{CATransform3D=ffffffffffffffff}")
+    } else if kind.starts_with("{_NSRange=") {
+        Some(c"{_NSRange=II}")
+    } else {
+        None
+    }
+}
+
 extern "C" fn value_objc_type(this: Id, _: Sel) -> *const c_char {
     match boxed(this) {
-        Some(held) => held.kind.as_ptr(),
+        Some(held) => {
+            if crate::apple::shared::properties::property_get(this, "guestEncoding") == Some(1) {
+                if let Ok(kind) = held.kind.to_str() {
+                    if let Some(narrowed) = guest_objc_type(kind) {
+                        return narrowed.as_ptr();
+                    }
+                }
+            }
+            held.kind.as_ptr()
+        }
         None => c"^v".as_ptr(),
     }
 }
