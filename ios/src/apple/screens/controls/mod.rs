@@ -20,18 +20,24 @@ mod buttons;
 mod collection_layout;
 mod collections;
 mod control;
+mod controller_and_table_extras;
+mod documents;
 mod fonts;
 mod helpers;
 mod labels;
 mod navigation;
 mod notifications;
+mod page_and_split;
 mod popovers;
 mod scroll;
 mod scroll_drag;
 mod scroll_motion;
+mod search_and_layout;
 mod sliders;
 mod tables;
+mod tabs;
 mod text_inputs;
+mod view_extras;
 mod web_views;
 
 #[cfg(test)]
@@ -79,9 +85,15 @@ pub fn register(registry: &mut Registry) {
     web_views::register();
     bars::register();
     navigation::register();
+    tabs::register();
+    page_and_split::register();
+    documents::register();
+    search_and_layout::register();
     tables::register();
     collections::register(registry);
     alerts::register();
     popovers::register(registry);
     notifications::register();
+    view_extras::register();
+    controller_and_table_extras::register();
 }

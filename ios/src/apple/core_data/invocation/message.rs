@@ -108,6 +108,11 @@ pub(crate) fn invocation_return_object(this: Id) -> Id {
     }
 }
 
+/// Returns whether `this` uses the 32-bit ARMv7 guest ABI layout.
+pub(crate) fn invocation_is_armv7(this: Id) -> bool {
+    invocation(this).as_deref().is_some_and(is_armv7)
+}
+
 /// Returns the raw return-value bytes sized to the signature along with the bare ObjC encoding.
 pub(crate) fn invocation_return_bytes(this: Id) -> Option<(Vec<u8>, String)> {
     let state = invocation(this)?;

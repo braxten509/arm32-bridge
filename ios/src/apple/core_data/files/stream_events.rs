@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
 
-use super::streams::stream_can_deliver;
+use super::streams::{stream_can_deliver, stream_delegate_retained};
 use crate::apple::core_data::run_loop;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
@@ -65,7 +65,8 @@ pub(super) enum StreamBacking {
 pub(super) struct StreamState {
     pub(super) status: usize,
     pub(super) error: Id,
-    pub(super) delegate: Id,
+    /// Zeroing weak slot storing the stream's explicit delegate (`0` means `self`).
+    pub(super) delegate_slot: Box<Id>,
     pub(super) schedules: Vec<(Id, String)>,
     pub(super) properties: HashMap<String, Id>,
     pub(super) backing: StreamBacking,
@@ -109,7 +110,7 @@ impl Default for StreamState {
         Self {
             status: STREAM_STATUS_NOT_OPEN,
             error: 0,
-            delegate: 0,
+            delegate_slot: Box::new(0),
             schedules: Vec::new(),
             properties: HashMap::new(),
             backing: StreamBacking::None,
@@ -119,6 +120,8 @@ impl Default for StreamState {
 
 impl Drop for StreamState {
     fn drop(&mut self) {
+        let slot: *mut Id = &mut *self.delegate_slot;
+        counted::store_weak(slot, 0);
         if self.error != 0 {
             counted::release(self.error);
         }
@@ -201,9 +204,12 @@ pub(super) fn post_to_loops(stream: Id, loops: &[Id], event: usize) {
 extern "C" fn invoke_stream_event(block: *mut StreamEventBlock) {
     let boxed = unsafe { Box::from_raw(block) };
     if stream_can_deliver(boxed.stream, boxed.target_loop) {
-        let delegate = runtime::send(boxed.stream, "delegate", &[]);
+        let (delegate, should_release) = stream_delegate_retained(boxed.stream);
         if delegate != 0 && runtime::responds(delegate, "stream:handleEvent:") {
             runtime::send(delegate, "stream:handleEvent:", &[boxed.stream, boxed.event]);
+        }
+        if should_release && delegate != 0 {
+            counted::release(delegate);
         }
     }
     counted::release(boxed.stream);

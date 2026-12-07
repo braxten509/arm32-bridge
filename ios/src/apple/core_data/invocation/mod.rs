@@ -20,7 +20,8 @@ use crate::loader::symbols::Registry;
 pub use call::{call, capture, place_result};
 pub use encoding::{parse_signature, parse_signature_in, parse_type, parse_type_in, Layout, Signature, Type};
 pub(crate) use message::{
-    guest_invocations, invocation_return_bytes, invocation_return_object, invocation_set_object_argument,
+    guest_invocations, invocation_is_armv7, invocation_return_bytes, invocation_return_object,
+    invocation_set_object_argument,
 };
 pub use message::{
     invocation_arguments, invocation_result, new_invocation, set_guest_invocations, set_invocation_arguments,

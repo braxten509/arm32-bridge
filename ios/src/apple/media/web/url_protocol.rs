@@ -22,8 +22,10 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 type ProtocolCallback = Box<dyn FnOnce(Id, Vec<u8>, Id) + Send>;
 
 struct ProtocolClientState {
+    protocol: Id,
     response: Id,
     body: Vec<u8>,
+    redirects: u8,
     on_done: Option<ProtocolCallback>,
 }
 
@@ -31,6 +33,9 @@ impl Drop for ProtocolClientState {
     fn drop(&mut self) {
         if self.response != 0 {
             counted::release(self.response);
+        }
+        if self.protocol != 0 {
+            counted::release(self.protocol);
         }
     }
 }
@@ -127,7 +132,11 @@ pub(super) fn register() {
 /// Returns the started protocol instance when a subclass accepts `canInitWithRequest:`, or `None`
 /// immediately when no protocols are registered or none accepts `request`.
 pub(super) fn try_start_protocol(request: Id, on_done: ProtocolCallback) -> Option<Id> {
-    if request == 0 {
+    start_protocol_with_depth(request, 0, on_done)
+}
+
+fn start_protocol_with_depth(request: Id, redirects: u8, on_done: ProtocolCallback) -> Option<Id> {
+    if request == 0 || redirects >= 8 {
         return None;
     }
     let candidates: Vec<Class> = {
@@ -152,8 +161,10 @@ pub(super) fn try_start_protocol(request: Id, on_done: ProtocolCallback) -> Opti
         .insert(
             client,
             ProtocolClientState {
+                protocol: 0,
                 response: 0,
                 body: Vec::new(),
+                redirects,
                 on_done: Some(on_done),
             },
         );
@@ -170,8 +181,19 @@ pub(super) fn try_start_protocol(request: Id, on_done: ProtocolCallback) -> Opti
             .as_mut()
             .and_then(|table| table.remove(&client));
         drop(removed);
+        counted::release(client);
         return None;
     }
+    if let Some(state) = PROTOCOL_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.get_mut(&client))
+    {
+        state.protocol = instance;
+    }
+    // Release our local alloc reference to `client`; `instance` holds it via `property_set_object`.
+    counted::release(client);
     runtime::send(instance, "startLoading", &[]);
     Some(instance)
 }
@@ -538,7 +560,43 @@ extern "C" fn client_did_fail(this: Id, _: Sel, _protocol: Id, error: Id) {
     }
 }
 
-extern "C" fn client_was_redirected(_this: Id, _: Sel, _protocol: Id, _request: Id, _response: Id) {}
+extern "C" fn client_was_redirected(this: Id, _: Sel, _protocol: Id, request: Id, response: Id) {
+    let removed = PROTOCOL_CLIENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&this));
+    let Some(mut state) = removed else {
+        return;
+    };
+    let Some(callback) = state.on_done.take() else {
+        return;
+    };
+    let next_depth = state.redirects.saturating_add(1);
+    if request != 0 {
+        let holder = std::sync::Arc::new(std::sync::Mutex::new(Some(callback)));
+        let forwarded = holder.clone();
+        if start_protocol_with_depth(
+            request,
+            next_depth,
+            Box::new(move |next_response, body, error| {
+                if let Some(done) = forwarded.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+                    done(next_response, body, error);
+                }
+            }),
+        )
+        .is_some()
+        {
+            return;
+        }
+        let pending = holder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        if let Some(done) = pending {
+            done(response, Vec::new(), 0);
+        }
+    } else {
+        callback(response, Vec::new(), 0);
+    }
+}
 
 extern "C" fn client_cached_valid(this: Id, _: Sel, protocol: Id, cached: Id) {
     if cached != 0 {

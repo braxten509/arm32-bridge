@@ -535,96 +535,18 @@ fn deliver_task(raw: usize) {
         }
     }
 
-    if handler != 0 {
-        let header = handler as *const BlockHeader;
-        let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
-        invoke(handler, payload_object, ns_response, ns_error);
-        block_release(handler as *mut BlockHeader);
-        return;
-    }
-
-    let delegate = property_get(session, "delegate").unwrap_or(0) as Id;
-    if delegate == 0 {
-        return;
-    }
-    runtime::send(delegate, "retain", &[]);
-    if ns_error == 0 {
-        match kind {
-            TaskKind::Data => {
-                if payload_object != 0 && runtime::responds(delegate, "URLSession:dataTask:didReceiveData:") {
-                    runtime::send(
-                        delegate,
-                        "URLSession:dataTask:didReceiveData:",
-                        &[session, task, payload_object],
-                    );
-                }
-            }
-            TaskKind::Download => {
-                if payload_object != 0
-                    && runtime::responds(delegate, "URLSession:downloadTask:didFinishDownloadingToURL:")
-                {
-                    runtime::send(
-                        delegate,
-                        "URLSession:downloadTask:didFinishDownloadingToURL:",
-                        &[session, task, payload_object],
-                    );
-                }
-            }
-        }
-    }
-    if runtime::responds(delegate, "URLSession:task:didCompleteWithError:") {
-        runtime::send(
-            delegate,
-            "URLSession:task:didCompleteWithError:",
-            &[session, task, ns_error],
-        );
-    }
-    runtime::send(delegate, "release", &[]);
+    finish_task_callbacks(session, task, kind, handler, payload_object, ns_response, ns_error);
 }
 
-fn deliver_protocol_task(task: Id, ns_response: Id, body: Vec<u8>, ns_error: Id) {
-    let snapshot = {
-        let mut table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(record) = table.get_mut(&task) else {
-            return;
-        };
-        let handler = record.completion_handler;
-        record.completion_handler = 0;
-        if record.cancelled {
-            record.state = TASK_STATE_COMPLETED;
-            drop(table);
-            if handler != 0 {
-                block_release(handler as *mut BlockHeader);
-            }
-            return;
-        }
-        let length = if ns_error == 0 { body.len() as i64 } else { 0 };
-        record.response_object = ns_response;
-        record.error_object = ns_error;
-        record.bytes_received = length;
-        record.bytes_expected = length;
-        record.state = TASK_STATE_COMPLETED;
-        (record.session, record.kind, record.identifier, handler)
-    };
-    let (session, kind, identifier, handler) = snapshot;
-    let payload_object = if ns_error != 0 {
-        0
-    } else {
-        match kind {
-            TaskKind::Data => data::make(&body),
-            TaskKind::Download => {
-                let temporary_folder = format!("{}/tmp", foundation::home());
-                let _ = std::fs::create_dir_all(&temporary_folder);
-                let file_path = format!("{temporary_folder}/gb-download-{identifier}.bin");
-                let _ = std::fs::write(&file_path, &body);
-                runtime::send(
-                    runtime::class_named("NSURL"),
-                    "fileURLWithPath:",
-                    &[string::make(&file_path)],
-                )
-            }
-        }
-    };
+fn finish_task_callbacks(
+    session: Id,
+    task: Id,
+    kind: TaskKind,
+    handler: usize,
+    payload_object: Id,
+    ns_response: Id,
+    ns_error: Id,
+) {
     if handler != 0 {
         let header = handler as *const BlockHeader;
         let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
@@ -654,4 +576,65 @@ fn deliver_protocol_task(task: Id, ns_response: Id, body: Vec<u8>, ns_error: Id)
         );
     }
     runtime::send(delegate, "release", &[]);
+}
+
+fn deliver_protocol_task(task: Id, ns_response: Id, body: Vec<u8>, ns_error: Id) {
+    let snapshot = {
+        let mut table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(record) = table.get_mut(&task) else {
+            return;
+        };
+        let handler = record.completion_handler;
+        record.completion_handler = 0;
+        if record.cancelled {
+            record.state = TASK_STATE_COMPLETED;
+            drop(table);
+            if handler != 0 {
+                block_release(handler as *mut BlockHeader);
+            }
+            return;
+        }
+        let length = if ns_error == 0 { body.len() as i64 } else { 0 };
+        if ns_response != 0 {
+            crate::apple::shared::counted::keep(ns_response);
+        }
+        if ns_error != 0 {
+            crate::apple::shared::counted::keep(ns_error);
+        }
+        let previous_response = std::mem::replace(&mut record.response_object, ns_response);
+        let previous_error = std::mem::replace(&mut record.error_object, ns_error);
+        record.bytes_received = length;
+        record.bytes_expected = length;
+        record.state = TASK_STATE_COMPLETED;
+        (
+            record.session,
+            record.kind,
+            record.identifier,
+            handler,
+            previous_response,
+            previous_error,
+        )
+    };
+    let (session, kind, identifier, handler, previous_response, previous_error) = snapshot;
+    for old in [previous_response, previous_error] {
+        if old != 0 {
+            crate::apple::shared::counted::release(old);
+        }
+    }
+    let payload_object = if ns_error != 0 {
+        0
+    } else if matches!(kind, TaskKind::Data) {
+        data::make(&body)
+    } else {
+        let temporary_folder = format!("{}/tmp", foundation::home());
+        let _ = std::fs::create_dir_all(&temporary_folder);
+        let file_path = format!("{temporary_folder}/gb-download-{identifier}.bin");
+        let _ = std::fs::write(&file_path, &body);
+        runtime::send(
+            runtime::class_named("NSURL"),
+            "fileURLWithPath:",
+            &[string::make(&file_path)],
+        )
+    };
+    finish_task_callbacks(session, task, kind, handler, payload_object, ns_response, ns_error);
 }

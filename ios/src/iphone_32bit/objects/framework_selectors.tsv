@@ -1770,6 +1770,7 @@ errorWithDomain:code:userInfo:	@@:@i@
 escapedPatternForString:	@@:@
 escapedTemplateForString:	@@:@
 estimatedDataRate	f@:
+estimatedItemSize	{CGSize=ff}@:
 estimatedOutputFileLength	q@:
 evaluateWithObject:	c@:@
 evaluateWithObject:substitutionVariables:	c@:@@
@@ -5214,6 +5215,7 @@ setEntityMigrationPolicyClassName:	v@:@
 setEnvMode:	v@:i
 setEra:	v@:i
 setEraSymbols:	v@:@
+setEstimatedItemSize:	v@:{CGSize=ff}
 setEvent:	v@:@
 setEventStore:	v@:@
 setEvictsObjectsWithDiscardedContent:	v@:c

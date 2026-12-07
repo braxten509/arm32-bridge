@@ -121,6 +121,7 @@ pub(super) fn register(registry: &mut Registry) {
                 collection_scroll_to as usize,
             ),
             ("touchesEnded:withEvent:", collection_touches_ended as usize),
+            ("setContentOffset:", collection_set_content_offset as usize),
         ],
     );
 
@@ -349,8 +350,20 @@ fn rebuild_cells(this: Id, clear: bool) {
     set_float(this, "contentSize.w", content_size.width);
     set_float(this, "contentSize.h", content_size.height);
 
-    let mut placed = Vec::with_capacity(item_frames.len());
+    let bounds = super::helpers::frame_of(this).size;
+    let offset_x = super::helpers::get_float(this, "contentOffset.x", 0.0);
+    let offset_y = super::helpers::get_float(this, "contentOffset.y", 0.0);
+    let has_viewport = bounds.width > 0.0 && bounds.height > 0.0;
+    let mut placed = Vec::new();
     for ((section, item), rect) in item_frames {
+        if has_viewport
+            && (rect.origin.x + rect.size.width <= offset_x
+                || rect.origin.x >= offset_x + bounds.width
+                || rect.origin.y + rect.size.height <= offset_y
+                || rect.origin.y >= offset_y + bounds.height)
+        {
+            continue;
+        }
         let path = make_index_path(section, item);
         let Some(cell) = tell(source, "collectionView:cellForItemAtIndexPath:", &[this, path]) else {
             continue;
@@ -555,6 +568,18 @@ extern "C" fn collection_touches_ended(this: Id, _: Sel, touches: Id, _event: Id
         "collectionView:didSelectItemAtIndexPath:",
         &[this, path],
     );
+}
+
+extern "C" fn collection_set_content_offset(this: Id, _: Sel, offset: Point) {
+    let parent = runtime::class_named("UIScrollView");
+    let selector = runtime::sel("setContentOffset:");
+    if let Some(imp) = runtime::lock().lookup(parent, selector) {
+        let function: extern "C" fn(Id, Sel, Point) = unsafe { std::mem::transmute(imp) };
+        function(this, selector, offset);
+    }
+    if get_id(this, "dataSource") != 0 && !with_state(this, |state| state.item_frames.is_empty()) {
+        rebuild_cells(this, false);
+    }
 }
 
 extern "C" fn collection_controller_init_layout(this: Id, _: Sel, layout: Id) -> Id {

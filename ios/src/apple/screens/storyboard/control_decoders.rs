@@ -37,6 +37,10 @@ pub(super) fn register() {
         ("UIActivityIndicatorView", spinner_init_with_coder as usize),
         ("UISlider", slider_init_with_coder as usize),
         ("UIWebView", web_view_init_with_coder as usize),
+        ("UISearchBar", search_bar_init_with_coder as usize),
+        ("UITabBarItem", tab_bar_item_init_with_coder as usize),
+        ("UINavigationController", nav_controller_init_with_coder as usize),
+        ("UITabBarController", tab_controller_init_with_coder as usize),
     ] {
         methods(runtime::class_named(class), &[("initWithCoder:", decoder)]);
     }
@@ -45,6 +49,83 @@ pub(super) fn register() {
         button_content,
         &[("initWithCoder:", button_content_init_with_coder as usize)],
     );
+}
+
+/// `-[UISearchBar initWithCoder:]`: decodes text, placeholder, prompt, and cancel button state.
+extern "C" fn search_bar_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let this = super_init_with_coder(this, "UISearchBar", coder);
+    if this == 0 {
+        return 0;
+    }
+    for (key, setter) in [
+        ("UIText", "setText:"),
+        ("UIPlaceholder", "setPlaceholder:"),
+        ("UIPrompt", "setPrompt:"),
+    ] {
+        if let Some(value) = object_for(coder, key) {
+            own_send(this, setter, &[value]);
+        }
+    }
+    if let Some(show) = bool_for(coder, "UIShowsCancelButton") {
+        own_send(this, "setShowsCancelButton:", &[usize::from(show)]);
+    }
+    this
+}
+
+/// `-[UITabBarItem initWithCoder:]`: decodes title, badge value, image, and tag.
+extern "C" fn tab_bar_item_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    if this == 0 {
+        return 0;
+    }
+    for (key, setter) in [
+        ("UITitle", "setTitle:"),
+        ("UIBadgeValue", "setBadgeValue:"),
+        ("UIImage", "setImage:"),
+        ("UISelectedImage", "setSelectedImage:"),
+    ] {
+        if let Some(value) = object_for(coder, key) {
+            own_send(this, setter, &[value]);
+        }
+    }
+    if let Some(tag) = integer_for(coder, "UITag") {
+        own_send(this, "setTag:", &[tag as usize]);
+    }
+    this
+}
+
+/// `-[UINavigationController initWithCoder:]`: decodes child view controllers and bar visibility.
+extern "C" fn nav_controller_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let this = super_init_with_coder(this, "UINavigationController", coder);
+    if this == 0 {
+        return 0;
+    }
+    if let Some(hidden) = bool_for(coder, "UINavigationBarHidden") {
+        own_send(this, "setNavigationBarHidden:", &[usize::from(hidden)]);
+    }
+    if let Some(shown) = bool_for(coder, "UIToolbarShown") {
+        own_send(this, "setToolbarHidden:", &[usize::from(!shown)]);
+    }
+    if let Some(controllers) = object_for(coder, "UIViewControllers") {
+        own_send(this, "setViewControllers:", &[controllers]);
+    }
+    this
+}
+
+/// `-[UITabBarController initWithCoder:]`: decodes child view controllers and initial tab selection.
+extern "C" fn tab_controller_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let this = super_init_with_coder(this, "UITabBarController", coder);
+    if this == 0 {
+        return 0;
+    }
+    if let Some(controllers) = object_for(coder, "UIViewControllers") {
+        own_send(this, "setViewControllers:", &[controllers]);
+    }
+    if let Some(index) = integer_for(coder, "UISelectedIndex") {
+        if index >= 0 {
+            own_send(this, "setSelectedIndex:", &[index as usize]);
+        }
+    }
+    this
 }
 
 /// `-[UIScrollView initWithCoder:]`: decodes paging, bounce, indicators, content size, and zoom.

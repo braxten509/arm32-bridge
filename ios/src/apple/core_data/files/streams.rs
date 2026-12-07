@@ -263,18 +263,35 @@ extern "C" fn stream_close(this: Id, _: Sel) {
     state.status = STREAM_STATUS_CLOSED;
 }
 
+/// Returns `(delegate, owned)` using a zeroing weak load so torn-down delegates are skipped.
+pub(super) fn stream_delegate_retained(stream: Id) -> (Id, bool) {
+    let state = state_of(stream).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let slot: *const Id = &*state.delegate_slot;
+    let explicit = counted::load_weak_retained(slot);
+    if explicit != 0 {
+        (explicit, true)
+    } else if unsafe { *slot } == 0 {
+        (stream, false)
+    } else {
+        (0, false)
+    }
+}
+
 extern "C" fn stream_delegate(this: Id, _: Sel) -> Id {
     let state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.delegate == 0 {
+    let loaded = counted::load_weak_retained(&*state.delegate_slot as *const Id);
+    if loaded == 0 {
         this
     } else {
-        state.delegate
+        counted::autorelease(loaded)
     }
 }
 
 extern "C" fn stream_set_delegate(this: Id, _: Sel, delegate: Id) {
     let mut state = state_of(this).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    state.delegate = if delegate == this { 0 } else { delegate };
+    let stored = if delegate == this { 0 } else { delegate };
+    let slot: *mut Id = &mut *state.delegate_slot;
+    counted::store_weak(slot, stored);
 }
 
 extern "C" fn stream_property_for_key(this: Id, _: Sel, key: Id) -> Id {

@@ -50,6 +50,12 @@ pub(super) fn register() {
         CONNECTION_INSTANCE_SIZE,
     );
     methods(outlet, &[("connect", outlet_connect as usize)]);
+    let outlet_collection = define_class(
+        "UIRuntimeOutletCollectionConnection",
+        "UIRuntimeConnection",
+        CONNECTION_INSTANCE_SIZE,
+    );
+    methods(outlet_collection, &[("connect", outlet_collection_connect as usize)]);
     let event = define_class(
         "UIRuntimeEventConnection",
         "UIRuntimeConnection",
@@ -178,6 +184,27 @@ fn set_outlet(object: Id, key: &str, value: Id) {
 extern "C" fn outlet_connect(this: Id, _: Sel) {
     let [label, source, destination, _] = *connection_fields(this);
     set_outlet(source, &string::get(label), destination);
+}
+
+extern "C" fn outlet_collection_connect(this: Id, _: Sel) {
+    let [label, source, destination, _] = *connection_fields(this);
+    if source == 0 || destination == 0 {
+        return;
+    }
+    let key = string::get(label);
+    if key.is_empty() {
+        return;
+    }
+    let current = if runtime::responds(source, &key) {
+        runtime::send(source, &key, &[])
+    } else {
+        0
+    };
+    let mut items = collections::array_items(current);
+    if !items.contains(&destination) {
+        items.push(destination);
+    }
+    set_outlet(source, &key, collections::array_from(&items));
 }
 
 extern "C" fn event_connect(this: Id, _: Sel) {

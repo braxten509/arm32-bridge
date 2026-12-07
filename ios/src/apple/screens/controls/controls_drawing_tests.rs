@@ -163,6 +163,132 @@ fn collection_view_computes_flow_grid_reuses_cells_and_answers_hit_queries() {
     runtime::send(collection, "reloadData", &[]);
     let reloaded = collections::array_items(runtime::send(collection, "visibleCells", &[]));
     assert!(reloaded.contains(&first_cell), "reloadData should recycle cells");
+
+    let compact = runtime::send(runtime::class_named("UICollectionView"), "alloc", &[]);
+    let compact = init_collection(compact, init_selector, Rect::new(0.0, 0.0, 200.0, 60.0), layout);
+    runtime::send(
+        compact,
+        "registerClass:forCellWithReuseIdentifier:",
+        &[runtime::class_named("UICollectionViewCell"), string::make("tile")],
+    );
+    runtime::send(compact, "setDataSource:", &[source]);
+    runtime::send(compact, "reloadData", &[]);
+    assert_eq!(
+        collections::array_items(runtime::send(compact, "visibleCells", &[])).len(),
+        2,
+        "offscreen second row should be culled"
+    );
+}
+
+#[test]
+fn tab_bar_document_search_collation_constraints_and_outlet_collections_work() {
+    setup();
+    let first = new_object("UIViewController");
+    runtime::send(first, "setTitle:", &[string::make("Play")]);
+    let second = new_object("UIViewController");
+    runtime::send(second, "setTitle:", &[string::make("Shop")]);
+    let tabs = new_object("UITabBarController");
+    runtime::send(
+        tabs,
+        "setViewControllers:",
+        &[collections::array_from(&[first, second])],
+    );
+    let _ = runtime::send(tabs, "view", &[]);
+    assert_eq!(runtime::send(tabs, "selectedIndex", &[]), 0);
+    assert_eq!(runtime::send(first, "tabBarController", &[]), tabs);
+    let tab_bar = runtime::send(tabs, "tabBar", &[]);
+    let tab_buttons = view_state(tab_bar).subviews.clone();
+    assert_eq!(tab_buttons.len(), 2);
+    runtime::send(tab_bar, "gamebridgeTabTapped:", &[tab_buttons[1]]);
+    assert_eq!(runtime::send(tabs, "selectedIndex", &[]), 1);
+    assert_eq!(runtime::send(tabs, "selectedViewController", &[]), second);
+
+    let folder = std::env::temp_dir().join(format!("arm32_bridge_document_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let document_path = folder.join("slot.sav");
+    std::fs::write(&document_path, b"payload").unwrap();
+    let document_url = runtime::send(
+        runtime::class_named("NSURL"),
+        "fileURLWithPath:",
+        &[string::make(&document_path.to_string_lossy())],
+    );
+    let document = runtime::send(
+        runtime::send(runtime::class_named("UIDocument"), "alloc", &[]),
+        "initWithFileURL:",
+        &[document_url],
+    );
+    assert_eq!(string::get(runtime::send(document, "localizedName", &[])), "slot");
+    runtime::send(document, "openWithCompletionHandler:", &[0]);
+    assert_eq!(runtime::send(document, "documentState", &[]), 0);
+    runtime::send(document, "updateChangeCount:", &[0]);
+    assert_ne!(runtime::send(document, "hasUnsavedChanges", &[]) & 0xFF, 0);
+    runtime::send(document, "closeWithCompletionHandler:", &[0]);
+    assert_eq!(runtime::send(document, "documentState", &[]), 1);
+    let _ = std::fs::remove_dir_all(&folder);
+
+    let search = new_view_named("UISearchBar", Rect::new(0.0, 0.0, 260.0, 44.0));
+    runtime::send(search, "setText:", &[string::make("dragon")]);
+    assert_eq!(string::get(runtime::send(search, "text", &[])), "dragon");
+    runtime::send(search, "setShowsCancelButton:animated:", &[1, 0]);
+    assert_ne!(runtime::send(search, "showsCancelButton", &[]) & 0xFF, 0);
+
+    let collation = runtime::send(
+        runtime::class_named("UILocalizedIndexedCollation"),
+        "currentCollation",
+        &[],
+    );
+    assert_eq!(
+        collections::array_items(runtime::send(collation, "sectionTitles", &[])).len(),
+        27
+    );
+    let unsorted = collections::array_from(&[string::make("zeta"), string::make("Alpha")]);
+    let sorted = runtime::send(
+        collation,
+        "sortedArrayFromArray:collationStringSelector:",
+        &[unsorted, runtime::sel("description")],
+    );
+    assert_eq!(string::get(collections::array_items(sorted)[0]), "Alpha");
+    assert_eq!(
+        runtime::send(
+            collation,
+            "sectionForObject:collationStringSelector:",
+            &[string::make("99"), runtime::sel("description")],
+        ),
+        26
+    );
+
+    let range = new_object("UITextRange");
+    assert_ne!(runtime::send(range, "isEmpty", &[]) & 0xFF, 0);
+
+    let parent = new_view_named("UIView", Rect::new(0.0, 0.0, 100.0, 100.0));
+    let child_one = new_view_named("UIView", Rect::default());
+    let child_two = new_view_named("UIView", Rect::default());
+    runtime::send(parent, "addSubview:", &[child_one]);
+    runtime::send(parent, "addSubview:", &[child_two]);
+    runtime::send(parent, "exchangeSubviewAtIndex:withSubviewAtIndex:", &[0, 1]);
+    assert_eq!(view_state(parent).subviews, vec![child_two, child_one]);
+    let constraint_class = runtime::class_named("NSLayoutConstraint");
+    let make_selector = runtime::sel("constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:");
+    let make_imp = runtime::imp_for(constraint_class, make_selector).unwrap();
+    let make_constraint: extern "C" fn(Class, Sel, Id, isize, isize, Id, isize, f64, f64) -> Id =
+        unsafe { std::mem::transmute(make_imp) };
+    let constraint = make_constraint(constraint_class, make_selector, child_one, 1, 0, parent, 1, 1.0, 12.0);
+    runtime::send(parent, "addConstraint:", &[constraint]);
+    assert_eq!(
+        collections::array_items(runtime::send(parent, "constraints", &[])).len(),
+        1
+    );
+    let rect_operation = runtime::send(
+        runtime::send(runtime::class_named("NSInvocationOperation"), "alloc", &[]),
+        "initWithTarget:selector:object:",
+        &[parent, runtime::sel("frame"), 0],
+    );
+    runtime::send(rect_operation, "start", &[]);
+    let boxed_frame = runtime::send(rect_operation, "result", &[]);
+    assert_ne!(boxed_frame, 0);
+    assert_ne!(runtime::class_named("UIRuntimeOutletCollectionConnection"), 0);
+    assert_ne!(runtime::class_named("UIAcceleration"), 0);
 }
 
 #[test]

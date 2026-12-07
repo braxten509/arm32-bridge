@@ -25,12 +25,19 @@ use crate::loader::try_app_folder;
 
 const NIB_FILE_OFFSET: usize = 8;
 const NIB_INSTANCE_SIZE: usize = 16;
+const KEYED_PLIST_MAGIC: &[u8; 8] = b"bplist00";
 
 /// Parsed nib archives cached by `(bundle_folder, nib_name)` so repeated loads skip disk parsing.
-static READ_NIBS: Mutex<Option<HashMap<(String, String), Arc<Archive>>>> = Mutex::new(None);
+static READ_NIBS: Mutex<Option<HashMap<(String, String), NibPayload>>> = Mutex::new(None);
+
+#[derive(Clone)]
+enum NibPayload {
+    Archive(Arc<Archive>),
+    KeyedPlist(Arc<Vec<u8>>),
+}
 
 struct NibFile {
-    archive: Arc<Archive>,
+    payload: NibPayload,
     bundle: Id,
 }
 
@@ -115,17 +122,24 @@ fn nib_file(nib: Id) -> Option<&'static NibFile> {
 }
 
 fn set_nib_file(nib: Id, archive: Archive, bundle: Id) -> Id {
-    set_shared_nib_file(nib, Arc::new(archive), bundle)
+    set_shared_nib_file(nib, NibPayload::Archive(Arc::new(archive)), bundle)
 }
 
-fn set_shared_nib_file(nib: Id, archive: Arc<Archive>, bundle: Id) -> Id {
-    unsafe { *((nib + NIB_FILE_OFFSET) as *mut *const NibFile) = Box::into_raw(Box::new(NibFile { archive, bundle })) };
+fn set_shared_nib_file(nib: Id, payload: NibPayload, bundle: Id) -> Id {
+    unsafe { *((nib + NIB_FILE_OFFSET) as *mut *const NibFile) = Box::into_raw(Box::new(NibFile { payload, bundle })) };
     nib
 }
 
+fn parse_nib_payload(bytes: &[u8]) -> Result<NibPayload, String> {
+    if bytes.starts_with(KEYED_PLIST_MAGIC) {
+        return Ok(NibPayload::KeyedPlist(Arc::new(bytes.to_vec())));
+    }
+    parse(bytes).map(|archive| NibPayload::Archive(Arc::new(archive)))
+}
+
 fn nib_from_bytes(bytes: &[u8], bundle: Id, place: &str) -> Id {
-    match parse(bytes) {
-        Ok(archive) => set_nib_file(runtime::alloc_instance(runtime::class_named("UINib")), archive, bundle),
+    match parse_nib_payload(bytes) {
+        Ok(payload) => set_shared_nib_file(runtime::alloc_instance(runtime::class_named("UINib")), payload, bundle),
         Err(error) => {
             crate::log!("UINib: {place} can't be read: {error}");
             0
@@ -187,13 +201,55 @@ fn find_nib(folder: &str, name: &str) -> Option<(String, Vec<u8>)> {
 /// Decodes connections, top-level objects, visible windows, all objects, accessibility entries,
 /// and key-value pairs; applies configurations and connections; wakes non-placeholder objects;
 /// shows visible windows; and finishes the coder.
+fn instantiate_keyed_nib(bytes: &[u8], owner: Id) -> Id {
+    let raw = counted::autorelease(data::make(bytes));
+    let unarchiver = runtime::send(
+        runtime::send(runtime::class_named("NSKeyedUnarchiver"), "alloc", &[]),
+        "initForReadingWithData:",
+        &[raw],
+    );
+    if unarchiver == 0 {
+        return collections::array_from(&[]);
+    }
+    let root = |key: &str| {
+        let decoded = runtime::send(unarchiver, "decodeObjectForKey:", &[string::make(key)]);
+        collections::array_items(decoded)
+    };
+    let connections = root("UINibConnectionsKey");
+    let top = root("UINibTopLevelObjectsKey");
+    let windows = root("UINibVisibleWindowsKey");
+    let objects = root("UINibObjectsKey");
+    for connection in connections {
+        if connection != 0 && runtime::responds(connection, "connect") {
+            runtime::send(connection, "connect", &[]);
+        }
+    }
+    for object in objects {
+        if object != 0 && object != owner && runtime::responds(object, "awakeFromNib") {
+            runtime::send(object, "awakeFromNib", &[]);
+        }
+    }
+    for window in windows {
+        if window != 0 && runtime::responds(window, "makeKeyAndVisible") {
+            runtime::send(window, "makeKeyAndVisible", &[]);
+        }
+    }
+    runtime::send(unarchiver, "finishDecoding", &[]);
+    let filtered: Vec<Id> = top.into_iter().filter(|&item| item != 0 && item != owner).collect();
+    collections::array_from(&filtered)
+}
+
 fn instantiate(file: &NibFile, owner: Id, options: Id) -> Id {
+    let archive = match &file.payload {
+        NibPayload::Archive(archive) => archive.clone(),
+        NibPayload::KeyedPlist(bytes) => return instantiate_keyed_nib(bytes, owner),
+    };
     let externals = if options == 0 {
         0
     } else {
         runtime::send(options, "objectForKey:", &[string::make("UINibExternalObjects")])
     };
-    let coder = new_coder(file.archive.clone(), file.bundle, owner, externals);
+    let coder = new_coder(archive, file.bundle, owner, externals);
     let root = |key: &str| collections::array_items(decode_object(coder, 0, string::make(key)));
     let connections = root("UINibConnectionsKey");
     let top = root("UINibTopLevelObjectsKey");
@@ -253,15 +309,14 @@ extern "C" fn nib_with_name(_: Class, _: Sel, name: Id, bundle: Id) -> Id {
         crate::log!("UINib: no nib named {name} in {folder}");
         return 0;
     };
-    match parse(&bytes) {
-        Ok(archive) => {
-            let archive = Arc::new(archive);
+    match parse_nib_payload(&bytes) {
+        Ok(payload) => {
             READ_NIBS
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get_or_insert_with(Default::default)
-                .insert(key, archive.clone());
-            set_shared_nib_file(runtime::alloc_instance(runtime::class_named("UINib")), archive, bundle)
+                .insert(key, payload.clone());
+            set_shared_nib_file(runtime::alloc_instance(runtime::class_named("UINib")), payload, bundle)
         }
         Err(error) => {
             crate::log!("UINib: {path} can't be read: {error}");
