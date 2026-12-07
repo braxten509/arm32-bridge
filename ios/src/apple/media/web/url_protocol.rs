@@ -115,15 +115,24 @@ pub(super) fn try_start_protocol(owner: Id, request: Id, on_done: ProtocolCallba
     start_protocol_with_depth(owner, 0, request, 0, on_done)
 }
 
-fn clear_starting(owner: Id, replacing: Id) {
+fn clear_starting(owner: Id, replacing: Id) -> bool {
     if replacing != 0 {
-        return;
+        return false;
     }
     let mut active = ACTIVE_PROTOCOLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(table) = active.as_mut() {
-        if matches!(table.get(&owner), Some(ActiveSlot::Starting | ActiveSlot::Cancelled)) {
+    let Some(table) = active.as_mut() else {
+        return false;
+    };
+    match table.get(&owner).copied() {
+        Some(ActiveSlot::Cancelled) => {
             table.remove(&owner);
+            true
         }
+        Some(ActiveSlot::Starting) => {
+            table.remove(&owner);
+            false
+        }
+        _ => false,
     }
 }
 
@@ -151,8 +160,7 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
         .into_iter()
         .find(|&candidate| runtime::send(candidate, "canInitWithRequest:", &[request]) & 0xFF != 0)
     else {
-        clear_starting(owner, replacing);
-        return false;
+        return clear_starting(owner, replacing);
     };
     let canonical = runtime::send(chosen, "canonicalRequestForRequest:", &[request]);
     let effective = if canonical != 0 { canonical } else { request };
@@ -186,8 +194,7 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
             .and_then(|table| table.remove(&client));
         drop(removed);
         counted::release(client);
-        clear_starting(owner, replacing);
-        return false;
+        return clear_starting(owner, replacing);
     }
     if let Some(state) = PROTOCOL_CLIENTS
         .lock()
@@ -197,9 +204,11 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
     {
         state.protocol = instance;
     }
+    // Hold one ref for `ACTIVE_PROTOCOLS` plus one local ref across `startLoading` before publishing.
+    counted::keep(instance);
     counted::keep(instance);
     counted::release(client);
-    let (installed, previous) = {
+    let (installed, was_cancelled, previous) = {
         let mut active = ACTIVE_PROTOCOLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let table = active.get_or_insert_with(HashMap::new);
         let expected = if replacing == 0 {
@@ -212,12 +221,13 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
                 Some(ActiveSlot::Active(previous_instance)) => previous_instance,
                 _ => 0,
             };
-            (true, old)
+            (true, false, old)
         } else {
-            if replacing == 0 && table.get(&owner).copied() == Some(ActiveSlot::Cancelled) {
+            let cancelled = replacing == 0 && table.get(&owner).copied() == Some(ActiveSlot::Cancelled);
+            if cancelled {
                 table.remove(&owner);
             }
-            (false, 0)
+            (false, cancelled, 0)
         }
     };
     if previous != 0 {
@@ -225,10 +235,18 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
     }
     if !installed {
         stop_protocol(instance);
-        return false;
+        counted::release(instance);
+        return was_cancelled;
     }
-    counted::keep(instance);
-    runtime::send(instance, "startLoading", &[]);
+    let still_active = ACTIVE_PROTOCOLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&owner).copied())
+        == Some(ActiveSlot::Active(instance));
+    if still_active {
+        runtime::send(instance, "startLoading", &[]);
+    }
     counted::release(instance);
     true
 }

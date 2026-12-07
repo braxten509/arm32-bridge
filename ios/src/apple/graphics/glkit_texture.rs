@@ -12,16 +12,17 @@
 use super::drawing;
 use super::eagl;
 use super::opengl::{
-    core_function, glBindBuffer, glBindTexture, glGenTextures, glGetError, glGetIntegerv, glPixelStorei, glTexImage2D,
-    glTexParameteri, CLAMP_TO_EDGE, LINEAR, PIXEL_UNPACK_BUFFER, PIXEL_UNPACK_BUFFER_BINDING, RGBA,
-    TEXTURE_BINDING_TWO_DIMENSIONAL, TEXTURE_MAG_FILTER, TEXTURE_MIN_FILTER, TEXTURE_WRAP_HORIZONTAL,
-    TEXTURE_WRAP_VERTICAL, UNPACK_ALIGNMENT, UNPACK_ROW_LENGTH, UNPACK_SKIP_PIXELS, UNPACK_SKIP_ROWS, UNSIGNED_BYTE,
+    glBindBuffer, glBindTexture, glGenTextures, glGetIntegerv, glPixelStorei, glTexImage2D, glTexParameteri,
+    CLAMP_TO_EDGE, LINEAR, PIXEL_UNPACK_BUFFER, PIXEL_UNPACK_BUFFER_BINDING, RGBA, TEXTURE_BINDING_TWO_DIMENSIONAL,
+    TEXTURE_MAG_FILTER, TEXTURE_MIN_FILTER, TEXTURE_WRAP_HORIZONTAL, TEXTURE_WRAP_VERTICAL, UNPACK_ALIGNMENT,
+    UNPACK_ROW_LENGTH, UNPACK_SKIP_PIXELS, UNPACK_SKIP_ROWS, UNSIGNED_BYTE,
 };
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 
 const TEXTURE_TARGET_TWO_DIMENSIONAL: u32 = 0x0DE1;
+const MAX_TEXTURE_SIZE_ENUM: u32 = 0x0D33;
 const TEXTURE_LOADER_ERROR_DOMAIN: &str = "GLKTextureLoaderErrorDomain";
 const TEXTURE_LOADER_NO_CONTEXT_ERROR: isize = 12;
 
@@ -50,9 +51,13 @@ pub(super) fn upload_bitmap_texture(bitmap: &drawing::Bitmap) -> Option<u32> {
     let mut unpack_skip_rows = 0i32;
     let mut unpack_skip_pixels = 0i32;
     let mut created = 0u32;
+    let mut max_size = 0i32;
     let is_es1 = eagl::current_is_es1();
     unsafe {
-        while glGetError() != 0 {}
+        glGetIntegerv(MAX_TEXTURE_SIZE_ENUM, &mut max_size);
+        if max_size > 0 && (bitmap.width as i32 > max_size || bitmap.height as i32 > max_size) {
+            return None;
+        }
         glGetIntegerv(TEXTURE_BINDING_TWO_DIMENSIONAL, &mut previous);
         glGetIntegerv(UNPACK_ALIGNMENT, &mut unpack_alignment);
         glPixelStorei(UNPACK_ALIGNMENT, 1);
@@ -65,10 +70,9 @@ pub(super) fn upload_bitmap_texture(bitmap: &drawing::Bitmap) -> Option<u32> {
             glPixelStorei(UNPACK_ROW_LENGTH, 0);
             glPixelStorei(UNPACK_SKIP_ROWS, 0);
             glPixelStorei(UNPACK_SKIP_PIXELS, 0);
-            while glGetError() != 0 {}
         }
         glGenTextures(1, &mut created);
-        let uploaded = if created != 0 {
+        if created != 0 {
             glBindTexture(TEXTURE_TARGET_TWO_DIMENSIONAL, created);
             glTexParameteri(TEXTURE_TARGET_TWO_DIMENSIONAL, TEXTURE_MIN_FILTER, LINEAR as i32);
             glTexParameteri(TEXTURE_TARGET_TWO_DIMENSIONAL, TEXTURE_MAG_FILTER, LINEAR as i32);
@@ -93,10 +97,7 @@ pub(super) fn upload_bitmap_texture(bitmap: &drawing::Bitmap) -> Option<u32> {
                 UNSIGNED_BYTE,
                 pixels.as_ptr().cast(),
             );
-            glGetError() == 0
-        } else {
-            false
-        };
+        }
         glBindTexture(TEXTURE_TARGET_TWO_DIMENSIONAL, previous as u32);
         glPixelStorei(UNPACK_ALIGNMENT, unpack_alignment);
         if !is_es1 {
@@ -104,17 +105,7 @@ pub(super) fn upload_bitmap_texture(bitmap: &drawing::Bitmap) -> Option<u32> {
             glPixelStorei(UNPACK_ROW_LENGTH, unpack_row);
             glPixelStorei(UNPACK_SKIP_ROWS, unpack_skip_rows);
             glPixelStorei(UNPACK_SKIP_PIXELS, unpack_skip_pixels);
-            while glGetError() != 0 {}
-        }
-        if !uploaded {
-            if created != 0 {
-                if let Some(delete_address) = core_function("glDeleteTextures") {
-                    let delete_textures: unsafe extern "C" fn(i32, *const u32) = std::mem::transmute(delete_address);
-                    delete_textures(1, &created);
-                }
-            }
-            return None;
         }
     }
-    Some(created)
+    (created != 0).then_some(created)
 }

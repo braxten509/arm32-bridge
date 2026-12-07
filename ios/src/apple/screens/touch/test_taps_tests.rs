@@ -8,13 +8,16 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 
 use super::test_taps::{
     arm_test_taps, disarm_test_taps, lifted, line_logged, next_test_tap, parse_test_taps, screen_settled_with,
-    tap_can_lift, taps_lock_available, TestTap, Trigger,
+    settled_target, tap_can_lift, tap_should_lift, taps_lock_available, view_needs_frame_wait, TestTap, Trigger,
 };
-use crate::apple::graphics::geometry::Point;
+use crate::apple::graphics::geometry::{Point, Rect, Transform};
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::loader::run;
 
 /// Serializes tests that arm the shared global `IOS_TAPS` list.
 static ARMED_TAPS: Mutex<()> = Mutex::new(());
@@ -219,4 +222,65 @@ fn settled_every_step_waits_for_the_screen_to_settle() {
     screen_settled_with(|_| true);
     assert_eq!(sent(), [7.0], "then for the box that opened meanwhile");
     disarm_test_taps();
+}
+
+fn setup() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+}
+
+fn make_view(class_name: &str, frame: Rect) -> Id {
+    let allocated = runtime::send(runtime::class_named(class_name), "alloc", &[]);
+    let selector = runtime::sel("initWithFrame:");
+    let init: extern "C" fn(Id, Sel, Rect) -> Id =
+        unsafe { std::mem::transmute(runtime::imp_for(allocated, selector).expect("initWithFrame:")) };
+    init(allocated, selector, frame)
+}
+
+#[test]
+fn settled_target_transforms_rotated_landscape_screen_points() {
+    setup();
+    let window = make_view("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    let button = make_view("UIButton", Rect::new(10.0, 400.0, 60.0, 40.0));
+    runtime::send(window, "addSubview:", &[button]);
+    // 90-degree clockwise window-to-screen turn: (x, y) -> (480 - y, x).
+    let turn = Transform {
+        a: 0.0,
+        b: 1.0,
+        c: -1.0,
+        d: 0.0,
+        tx: 480.0,
+        ty: 0.0,
+    };
+    // Window point (40, 420) sits at rotated screen point (60, 40).
+    let screen_point = Point { x: 60.0, y: 40.0 };
+    assert_eq!(settled_target(window, Some(turn), screen_point), button);
+    assert_ne!(
+        settled_target(window, None, screen_point),
+        button,
+        "untransformed point misses the rotated button"
+    );
+    counted::release(button);
+    counted::release(window);
+}
+
+#[test]
+fn uikit_controls_and_alerts_lift_without_waiting_for_gl_frame() {
+    setup();
+    let button = make_view("UIButton", Rect::new(0.0, 0.0, 80.0, 40.0));
+    let alert = make_view("UIAlertView", Rect::new(0.0, 0.0, 260.0, 140.0));
+    let label = make_view("UILabel", Rect::new(10.0, 10.0, 240.0, 30.0));
+    runtime::send(alert, "addSubview:", &[label]);
+    let plain = make_view("UIView", Rect::new(0.0, 0.0, 100.0, 100.0));
+
+    assert!(!view_needs_frame_wait(button));
+    assert!(!view_needs_frame_wait(label));
+    assert!(view_needs_frame_wait(plain));
+    assert!(tap_should_lift(false, 41, 41), "UIKit button lifts immediately");
+    assert!(!tap_should_lift(true, 41, 41), "GL view still waits for next frame");
+
+    counted::release(plain);
+    counted::release(label);
+    counted::release(alert);
+    counted::release(button);
 }

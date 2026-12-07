@@ -287,9 +287,12 @@ pub extern "C" fn sec_key_raw_verify(
 /// Registers Security key, random, certificate, policy, and trust C entry points.
 pub fn register(registry: &mut Registry) {
     let _ = CLASS.set(define_class("__SecKey", "NSObject", KEY_INSTANCE_SIZE));
-    let _ = define_class("__SecCertificate", "NSObject", TRUST_OBJECT_SIZE);
-    let _ = define_class("__SecPolicy", "NSObject", TRUST_OBJECT_SIZE);
-    let _ = define_class("__SecTrust", "NSObject", TRUST_OBJECT_SIZE);
+    let certificate_class = define_class("__SecCertificate", "NSObject", TRUST_OBJECT_SIZE);
+    let policy_class = define_class("__SecPolicy", "NSObject", TRUST_OBJECT_SIZE);
+    let trust_class = define_class("__SecTrust", "NSObject", TRUST_OBJECT_SIZE);
+    counted::count_class(certificate_class);
+    counted::count_class(policy_class);
+    counted::count_class(trust_class);
     registry.data("kSecRandomDefault", leak(0usize));
     registry.function("SecKeyRawVerify", sec_key_raw_verify as usize);
     registry.function("SecKeyGetBlockSize", sec_key_get_block_size as usize);
@@ -320,8 +323,17 @@ pub extern "C" fn sec_random_copy_bytes(_random: usize, count: usize, bytes: *mu
     }
 }
 
+fn cleanup_certificate(certificate: Id) {
+    property_set_object(certificate, "derData", 0);
+}
+
+fn cleanup_trust(trust: Id) {
+    property_set_object(trust, "certificates", 0);
+}
+
 extern "C" fn sec_certificate_create(_allocator: usize, raw_data: Id) -> Id {
-    if raw_data == 0 {
+    let data_class = runtime::class_named("NSData");
+    if raw_data == 0 || data_class == 0 || runtime::send(raw_data, "isKindOfClass:", &[data_class]) & 0xFF == 0 {
         return 0;
     }
     let raw = data::bytes(raw_data);
@@ -330,6 +342,7 @@ extern "C" fn sec_certificate_create(_allocator: usize, raw_data: Id) -> Id {
     }
     let copy = data::make(&raw);
     let certificate = runtime::alloc_instance(runtime::class_named("__SecCertificate"));
+    counted::track(certificate, cleanup_certificate);
     property_set_object(certificate, "derData", copy);
     counted::release(copy);
     certificate
@@ -347,11 +360,15 @@ extern "C" fn sec_certificate_copy_data(certificate: Id) -> Id {
 }
 
 extern "C" fn sec_policy_basic_x509() -> Id {
-    runtime::alloc_instance(runtime::class_named("__SecPolicy"))
+    let policy = runtime::alloc_instance(runtime::class_named("__SecPolicy"));
+    counted::track(policy, |_| {});
+    policy
 }
 
 extern "C" fn sec_policy_ssl(_server: u8, _hostname: Id) -> Id {
-    runtime::alloc_instance(runtime::class_named("__SecPolicy"))
+    let policy = runtime::alloc_instance(runtime::class_named("__SecPolicy"));
+    counted::track(policy, |_| {});
+    policy
 }
 
 extern "C" fn sec_trust_create(certificates: Id, _policies: Id, trust_out: *mut Id) -> i32 {
@@ -365,6 +382,7 @@ extern "C" fn sec_trust_create(certificates: Id, _policies: Id, trust_out: *mut 
     };
     let stored = collections::array_from(&list);
     let trust = runtime::alloc_instance(runtime::class_named("__SecTrust"));
+    counted::track(trust, cleanup_trust);
     property_set_object(trust, "certificates", stored);
     counted::release(stored);
     unsafe { *trust_out = trust };

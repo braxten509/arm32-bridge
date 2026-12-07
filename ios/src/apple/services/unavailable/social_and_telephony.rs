@@ -141,9 +141,11 @@ fn register_telephony() {
     );
 
     let network_info = define_class("CTTelephonyNetworkInfo", "NSObject", 8);
+    counted::count_class(network_info);
     methods(
         network_info,
         &[
+            ("init", telephony_init as usize),
             ("subscriberCellularProvider", telephony_carrier as usize),
             (
                 "subscriberCellularProviderDidUpdateNotifier",
@@ -345,8 +347,9 @@ extern "C" fn compose_set_completion(this: Id, _: Sel, handler: usize) {
 }
 
 extern "C" fn compose_answer_shown(this: Id, _: Sel) {
-    // SLComposeViewControllerResultCancelled = 0.
+    // SLComposeViewControllerResultCancelled = 0; clear after posting so captured state frees promptly.
     post_block_one_word(compose_completion(this, 0), 0);
+    replace_copied_block(this, "completionHandler", 0);
 }
 
 extern "C" fn compose_dealloc(this: Id, _: Sel) {
@@ -380,8 +383,17 @@ extern "C" fn telephony_set_notifier(this: Id, _: Sel, block: usize) {
     replace_copied_block(this, "updateNotifier", block);
 }
 
-extern "C" fn telephony_dealloc(this: Id, _: Sel) {
+fn cleanup_telephony(this: Id) {
     replace_copied_block(this, "updateNotifier", 0);
     property_set_object(this, "carrier", 0);
+}
+
+extern "C" fn telephony_init(this: Id, _: Sel) -> Id {
+    counted::track(this, cleanup_telephony);
+    this
+}
+
+extern "C" fn telephony_dealloc(this: Id, _: Sel) {
+    cleanup_telephony(this);
     call_super_dealloc(this, "NSObject");
 }

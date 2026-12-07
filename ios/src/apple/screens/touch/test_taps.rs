@@ -15,14 +15,15 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::super::views::{key_window, view_state};
+use super::super::views::{key_window, view_state, window_turn};
 use super::delivery::deliver_now;
+use super::geometry::screen_to_window_with;
 use super::hit_test::hit_test;
 use super::objects::Phase;
 use crate::apple::core_data::run_loop;
-use crate::apple::graphics::geometry::Point;
+use crate::apple::graphics::geometry::{Point, Transform};
 use crate::apple::graphics::{eagl, pictures};
-use crate::apple_objects::runtime;
+use crate::apple_objects::runtime::{self, Id};
 
 const SWIPE_STEPS: usize = 6;
 const SWIPE_STEP_MILLIS: u64 = 25;
@@ -107,14 +108,20 @@ pub fn line_logged(text: &str) {
 
 /// Fires the next `ready` or due `settled` test tap when the settled screen accepts touches there.
 pub fn screen_settled() {
-    screen_settled_with(|location| {
-        let window = key_window();
-        let mut handler = if window == 0 { 0 } else { hit_test(window, location) };
-        while handler != 0 && !runtime::responds(handler, "touchesBegan:withEvent:") {
-            handler = view_state(handler).superview;
-        }
-        handler != 0
-    });
+    screen_settled_with(|location| settled_target(key_window(), window_turn(), location) != 0);
+}
+
+/// Returns the nearest touch-handling view under screen-space `location` after applying `turn`.
+pub(super) fn settled_target(window: Id, turn: Option<Transform>, location: Point) -> Id {
+    let mut handler = if window == 0 {
+        0
+    } else {
+        hit_test(window, screen_to_window_with(turn, location))
+    };
+    while handler != 0 && !runtime::responds(handler, "touchesBegan:withEvent:") {
+        handler = view_state(handler).superview;
+    }
+    handler
 }
 
 pub(super) fn taps_armed() -> bool {
@@ -290,6 +297,33 @@ pub(super) fn tap_can_lift(pressed: usize, now: usize) -> bool {
     now == 0 || now > pressed
 }
 
+/// Reports whether tapping `view` should wait for a new OpenGL frame before lifting the finger.
+///
+/// UIKit controls, alerts, and action sheets respond immediately on the main run loop even when
+/// a game's OpenGL render loop is paused behind them, so waiting for a new GL frame stalls 30 s.
+pub(super) fn view_needs_frame_wait(view: Id) -> bool {
+    let control = runtime::class_named("UIControl");
+    let alert = runtime::class_named("UIAlertView");
+    let sheet = runtime::class_named("UIActionSheet");
+    let mut current = view;
+    let mut steps = 0usize;
+    while current != 0 && steps < 64 {
+        for class in [control, alert, sheet] {
+            if class != 0 && runtime::send(current, "isKindOfClass:", &[class]) & 0xFF != 0 {
+                return false;
+            }
+        }
+        current = view_state(current).superview;
+        steps += 1;
+    }
+    true
+}
+
+/// Reports whether a test tap may lift given its frame-wait requirement and GL frame counters.
+pub(super) fn tap_should_lift(needs_frame_wait: bool, pressed: usize, now: usize) -> bool {
+    !needs_frame_wait || tap_can_lift(pressed, now)
+}
+
 fn drawn_after(to: Point) -> String {
     format!("screen drawn after tap at {:.0},{:.0}", to.x, to.y)
 }
@@ -332,7 +366,16 @@ fn send_test_tap(tap: TestTap) {
     // Track the GL frame count when the finger went down (`usize::MAX` until pressed).
     let pressed = Arc::new(AtomicUsize::new(usize::MAX));
     let pressed_at = pressed.clone();
+    let wait_for_frame = Arc::new(AtomicBool::new(true));
+    let wait_flag = wait_for_frame.clone();
     run_loop::post(run_loop::Work::Native(Box::new(move || {
+        let window = key_window();
+        let target = if window == 0 {
+            0
+        } else {
+            hit_test(window, screen_to_window_with(window_turn(), from))
+        };
+        wait_for_frame.store(view_needs_frame_wait(target), Ordering::SeqCst);
         deliver_now(finger, Phase::Began, from);
         pressed_at.store(eagl::frames_shown(), Ordering::SeqCst);
     })));
@@ -353,10 +396,12 @@ fn send_test_tap(tap: TestTap) {
         } else {
             std::thread::sleep(Duration::from_millis(TAP_HOLD_MILLIS));
         }
-        // Wait for at least one rendered GL frame (up to 30 s) so frame-polled games see the press.
+        // Wait for at least one rendered GL frame (up to 30 s) only for non-UIKit frame-polled views.
         for _ in 0..MAX_FRAME_POLL_ATTEMPTS {
             let pressed_frame = pressed.load(Ordering::SeqCst);
-            if pressed_frame != usize::MAX && tap_can_lift(pressed_frame, eagl::frames_shown()) {
+            if pressed_frame != usize::MAX
+                && tap_should_lift(wait_flag.load(Ordering::SeqCst), pressed_frame, eagl::frames_shown())
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(FRAME_POLL_MILLIS));

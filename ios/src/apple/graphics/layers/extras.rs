@@ -220,6 +220,16 @@ extern "C" fn layer_contains_point(this: Id, _: Sel, point: Point) -> bool {
 }
 
 fn superlayer_to_local(layer: Id, point: Point) -> Option<Point> {
+    let affine_selector = runtime::sel("affineTransform");
+    if let Some(affine_imp) = runtime::imp_for(layer, affine_selector) {
+        let get_affine: extern "C" fn(Id, Sel) -> crate::apple::graphics::geometry::Transform =
+            unsafe { std::mem::transmute(affine_imp) };
+        let affine = get_affine(layer, affine_selector);
+        let determinant = affine.a * affine.d - affine.b * affine.c;
+        if !determinant.is_finite() || determinant.abs() <= 1e-12 {
+            return None;
+        }
+    }
     let selector = runtime::sel("convertPoint:fromLayer:");
     let implementation = runtime::imp_for(layer, selector)?;
     let parent = runtime::send(layer, "superlayer", &[]);
