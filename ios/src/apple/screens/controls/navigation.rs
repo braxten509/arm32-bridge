@@ -234,11 +234,15 @@ fn sync_bars(this: Id) {
         return;
     }
     let stack = nav_stack(this);
-    let nav_hidden = get_flag(this, "navigationBarHidden", false);
-    if !nav_hidden || get_id(this, "navigationBar") != 0 {
+    let existing_bar = get_id(this, "navigationBar");
+    let nav_hidden = if existing_bar != 0 {
+        get_flag(existing_bar, "hidden", false)
+    } else {
+        get_flag(this, "navigationBarHidden", false)
+    };
+    if !nav_hidden || existing_bar != 0 {
         let bar = nav_bar(this, 0);
         property_set(bar, "owningNavigationController", this as u64);
-        property_set(bar, "hidden", u64::from(nav_hidden));
         if !nav_hidden && view_state(bar).superview != container {
             runtime::send(container, "addSubview:", &[bar]);
         }
@@ -249,11 +253,24 @@ fn sync_bars(this: Id) {
         runtime::send(bar, "setItems:", &[collections::array_from(&items)]);
     }
     let top = stack.last().copied().unwrap_or(0);
-    let toolbar_hidden =
-        get_flag(this, "toolbarHidden", true) || (top != 0 && get_flag(top, "hidesBottomBarWhenPushed", false));
-    if !toolbar_hidden || get_id(this, "toolbar") != 0 {
+    let existing_toolbar = get_id(this, "toolbar");
+    let was_hidden_by_push = get_flag(this, "toolbarHiddenByPush", false);
+    let base_toolbar_hidden = if existing_toolbar != 0 && !was_hidden_by_push {
+        get_flag(existing_toolbar, "hidden", true)
+    } else {
+        get_flag(this, "toolbarHidden", true)
+    };
+    let hidden_by_push = top != 0 && get_flag(top, "hidesBottomBarWhenPushed", false);
+    if hidden_by_push && !was_hidden_by_push {
+        property_set(this, "toolbarHidden", u64::from(base_toolbar_hidden));
+    }
+    property_set(this, "toolbarHiddenByPush", u64::from(hidden_by_push));
+    let toolbar_hidden = base_toolbar_hidden || hidden_by_push;
+    if !toolbar_hidden || existing_toolbar != 0 {
         let toolbar = nav_toolbar(this, 0);
-        property_set(toolbar, "hidden", u64::from(toolbar_hidden));
+        if hidden_by_push || was_hidden_by_push {
+            property_set(toolbar, "hidden", u64::from(toolbar_hidden));
+        }
         if !toolbar_hidden && view_state(toolbar).superview != container {
             runtime::send(container, "addSubview:", &[toolbar]);
         }
@@ -463,6 +480,7 @@ extern "C" fn nav_bar(this: Id, _: Sel) -> Id {
     let (w, _, _) = screen_points();
     let bar = new_view_named("UINavigationBar", Rect::new(0.0, 0.0, w, BAR_HEIGHT));
     property_set(bar, "owningNavigationController", this as u64);
+    property_set(bar, "hidden", u64::from(get_flag(this, "navigationBarHidden", false)));
     property_set(this, "navigationBar", bar as u64);
     bar
 }
@@ -473,12 +491,16 @@ extern "C" fn nav_toolbar(this: Id, _: Sel) -> Id {
     }
     let (w, h, _) = screen_points();
     let bar = new_view_named("UIToolbar", Rect::new(0.0, h - BAR_HEIGHT, w, BAR_HEIGHT));
+    property_set(bar, "hidden", u64::from(get_flag(this, "toolbarHidden", true)));
     property_set(this, "toolbar", bar as u64);
     bar
 }
 
 fn update_bar_visibility(this: Id, flag_key: &'static str, bar_key: &'static str, hidden: bool) {
     property_set(this, flag_key, u64::from(hidden));
+    if bar_key == "toolbar" {
+        property_set(this, "toolbarHiddenByPush", 0);
+    }
     let bar = get_id(this, bar_key);
     if bar != 0 {
         property_set(bar, "hidden", u64::from(hidden));
@@ -487,7 +509,12 @@ fn update_bar_visibility(this: Id, flag_key: &'static str, bar_key: &'static str
 }
 
 extern "C" fn nav_bar_hidden(this: Id, _: Sel) -> bool {
-    get_flag(this, "navigationBarHidden", false)
+    let bar = get_id(this, "navigationBar");
+    if bar != 0 {
+        get_flag(bar, "hidden", false)
+    } else {
+        get_flag(this, "navigationBarHidden", false)
+    }
 }
 
 extern "C" fn nav_set_bar_hidden(this: Id, _: Sel, hidden: u8) {
@@ -499,7 +526,12 @@ extern "C" fn nav_set_bar_hidden_animated(this: Id, _: Sel, hidden: u8, _animate
 }
 
 extern "C" fn nav_toolbar_hidden(this: Id, _: Sel) -> bool {
-    get_flag(this, "toolbarHidden", true)
+    let bar = get_id(this, "toolbar");
+    if bar != 0 {
+        get_flag(bar, "hidden", true)
+    } else {
+        get_flag(this, "toolbarHidden", true)
+    }
 }
 
 extern "C" fn nav_set_toolbar_hidden(this: Id, _: Sel, hidden: u8) {

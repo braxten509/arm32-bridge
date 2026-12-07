@@ -27,6 +27,8 @@ const PROXY_OBJECT_BYTES: u32 = 8;
 const CONSTANT_STRING_UTF16_FLAG: u32 = 0x10;
 const MIN_HOST_POINTER: usize = 0x10000;
 const MAX_HOST_POINTER: usize = 1 << 48;
+/// Clears ARM64 top-byte-ignore tags (such as Android Scudo `0xb4`) before bounds checks.
+const ADDRESS_TAG_MASK: usize = 0x00ff_ffff_ffff_ffff;
 
 /// Converts with the bridge state and guest memory (see `convert`).
 pub(super) struct Session<'a> {
@@ -102,7 +104,8 @@ impl Boundary for Session<'_> {
 /// Whether host pointer `value` is an object of the host runtime (checked
 /// as a plausible pointer before its class is read).
 pub fn is_host_object(value: usize) -> bool {
-    if !(MIN_HOST_POINTER..MAX_HOST_POINTER).contains(&value) || !value.is_multiple_of(8) {
+    let untagged = value & ADDRESS_TAG_MASK;
+    if !(MIN_HOST_POINTER..MAX_HOST_POINTER).contains(&untagged) || !untagged.is_multiple_of(8) {
         return false;
     }
     // Data that only looks like a pointer (NDR_record, handles) may point at

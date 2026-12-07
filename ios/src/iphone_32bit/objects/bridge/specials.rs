@@ -81,6 +81,39 @@ pub(super) fn try_special_host_send<'a>(
     name: &str,
     get: &dyn Fn(u32) -> u32,
 ) -> Result<SpecialOutcome<'a>, String> {
+    // `performSelector:` / `performSelector:withObject:` / `performSelector:withObject:withObject:`:
+    // dispatch dynamically through the 32-bit bridge so the target selector's actual encoding
+    // governs arguments and return conversion (a `void` setter must not return stale `x0` as `id`).
+    if matches!(
+        name,
+        "performSelector:" | "performSelector:withObject:" | "performSelector:withObject:withObject:"
+    ) {
+        let target_selector = get(first + 2);
+        if target_selector == 0 {
+            return Ok(SpecialOutcome::Handled(GuestRet { r0: 0, r1: 0 }));
+        }
+        let argument_count = match name {
+            "performSelector:" => 0,
+            "performSelector:withObject:" => 1,
+            _ => 2,
+        };
+        let first_object = if argument_count >= 1 { get(first + 3) } else { 0 };
+        let second_object = if argument_count >= 2 { get(first + 4) } else { 0 };
+        drop(state);
+        let forwarded = |index: u32| match index {
+            0 => receiver,
+            1 => target_selector,
+            2 => first_object,
+            3 => second_object,
+            _ => 0,
+        };
+        return Ok(SpecialOutcome::Handled(send_from_guest(
+            bridge,
+            guest,
+            SendKind::Normal,
+            &forwarded,
+        )?));
+    }
     // `+instanceMethodForSelector:` / `-methodForSelector:`: the game calls
     // the answer itself, so it is guest code: a game method's own
     // function, else `objc_msgSend`'s stub (`stret`'s for struct results),

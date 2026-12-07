@@ -489,3 +489,40 @@ fn foundation_review_regressions_streams_cookies_protocol_and_attributed_proxy()
     assert!(!folder.join("save.bak").exists(), "backup removed without keep flag");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn direct_navigation_bar_hide_survives_push_and_controller_unhide_restores_it() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+
+    let navigation = runtime::send(
+        runtime::send(runtime::class_named("UINavigationController"), "alloc", &[]),
+        "init",
+        &[],
+    );
+    let bar = runtime::send(navigation, "navigationBar", &[]);
+    runtime::send(bar, "setHidden:", &[1]);
+
+    let root = runtime::send(
+        runtime::send(runtime::class_named("UIViewController"), "alloc", &[]),
+        "init",
+        &[],
+    );
+    runtime::send(navigation, "pushViewController:animated:", &[root, 0]);
+    let _ = runtime::send(navigation, "view", &[]);
+
+    assert_ne!(
+        runtime::send(bar, "isHidden", &[]) & 0xFF,
+        0,
+        "pushing a root controller must not unhide a bar hidden via [navigationBar setHidden:YES]"
+    );
+    assert_ne!(
+        runtime::send(navigation, "isNavigationBarHidden", &[]) & 0xFF,
+        0,
+        "navigationBarHidden must reflect a directly hidden navigationBar"
+    );
+
+    runtime::send(navigation, "setNavigationBarHidden:animated:", &[0, 0]);
+    assert_eq!(runtime::send(bar, "isHidden", &[]) & 0xFF, 0);
+    assert_eq!(runtime::send(navigation, "isNavigationBarHidden", &[]) & 0xFF, 0);
+}

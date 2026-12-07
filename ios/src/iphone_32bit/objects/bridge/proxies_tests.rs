@@ -496,3 +496,49 @@ fn spellcrafts_news_bar_is_hidden_when_it_joins_window() {
     mirror::call_host(implementation, &args);
     assert_eq!((MOVES.load(SeqCst), HIDDEN.load(SeqCst)), (3, 2));
 }
+
+/// Guest `performSelector:withObject:` targeting a host `void` setter (such as AdMob's
+/// `-[GADWebView performSelector:@selector(setMediaPlaybackAllowsAirPlay:) withObject:nil]`)
+/// must use the target selector's void/scalar encoding instead of boxing stale `x0` as an object.
+#[test]
+fn perform_selector_from_guest_uses_target_void_and_object_signatures() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    let fake = Fake::new();
+    let metadata = ObjcMetadata32::default();
+    let bridge: &'static Mutex<Bridge> = Box::leak(Box::new(Mutex::new(Bridge::new(&metadata).unwrap())));
+    let selector = |name: &str| bridge.lock().unwrap().guest_selector(fake, name);
+    let web_class = bridge.lock().unwrap().framework_class(fake, "UIWebView").0;
+    let allocated = send(bridge, fake, &[web_class, selector("alloc")]).unwrap() as u32;
+    let web_view = send(bridge, fake, &[allocated, selector("init")]).unwrap() as u32;
+    let airplay_setter = selector("setMediaPlaybackAllowsAirPlay:");
+    let airplay_getter = selector("mediaPlaybackAllowsAirPlay");
+
+    let setter_result = send(
+        bridge,
+        fake,
+        &[web_view, selector("performSelector:withObject:"), airplay_setter, 0],
+    )
+    .expect("void setter via performSelector:withObject: must not fail");
+    assert_eq!(setter_result, 0);
+    let getter_after_no = send(bridge, fake, &[web_view, selector("performSelector:"), airplay_getter]).unwrap();
+    assert_eq!(getter_after_no & 0xff, 0);
+
+    send(
+        bridge,
+        fake,
+        &[web_view, selector("performSelector:withObject:"), airplay_setter, 1],
+    )
+    .expect("scalar YES via performSelector:withObject: must reach bool setter");
+    let getter_after_yes = send(bridge, fake, &[web_view, selector("performSelector:"), airplay_getter]).unwrap();
+    assert_eq!(getter_after_yes & 0xff, 1);
+
+    let description = send(
+        bridge,
+        fake,
+        &[web_view, selector("performSelector:"), selector("description")],
+    )
+    .expect("object-returning selector via performSelector: must still return a guest object")
+        as u32;
+    assert_ne!(description, 0);
+}
