@@ -24,11 +24,14 @@ import time
 from pathlib import Path
 
 DEFAULT_RUN_SECONDS = 35
+DEFAULT_FRAME_EVERY = 60
 DEFAULT_ADB_TIMEOUT = 60
-TRANSFER_TIMEOUT = 300
+TRANSFER_TIMEOUT = 900
 DEFAULT_OUTPUT_FOLDER = "build/ipa-batch-report"
 
-FRAME_PATTERN = re.compile(r"graphics:\s+(?:frame\s+(\d+)\s+shown|(\d+)\s+frames\s+shown)")
+FRAME_PATTERN = re.compile(
+    r"(?:graphics:\s+(?:frame\s+(\d+)\s+shown|(\d+)\s+frames\s+shown)|MILESTONE:\s+the game showed\s+(\d+)\s+frames)"
+)
 PICTURE_PATTERN = re.compile(r"\bpictures:\s+(\d+)\s+shown\b")
 MISSING_FUNCTIONS_LINE = re.compile(r"\bmissing functions:[ \t]*(.*)")
 MISSING_DATA_LINE = re.compile(r"\bmissing data:[ \t]*(.*)")
@@ -66,7 +69,7 @@ def run_adb(
 
 def summarize_log(text: str) -> dict[str, object]:
     """Extracts frame, picture, missing-symbol, and translator-fallback metrics from one run log."""
-    frames = [int(match.group(1) or match.group(2)) for match in FRAME_PATTERN.finditer(text)]
+    frames = [int(match.group(1) or match.group(2) or match.group(3)) for match in FRAME_PATTERN.finditer(text)]
     picture_counts = [int(match.group(1)) for match in PICTURE_PATTERN.finditer(text)]
     missing_functions: set[str] = set()
     for match in MISSING_FUNCTIONS_LINE.finditer(text):
@@ -165,9 +168,10 @@ def run_single_archive(
                 f"IOS_HOME={quoted_home}"
                 f" IOS_SOUND_FILE={quoted_sound}"
                 f" IOS_FRAMES_DIR={quoted_frames}"
+                f" IOS_FRAME_EVERY={DEFAULT_FRAME_EVERY}"
                 " IOS_LIST_MISSING=1"
                 f" IOS_RUN_SECONDS={int(run_seconds)}"
-                f" {quoted_runner} {shlex.quote(app_bundle)}"
+                f" {quoted_runner} run {shlex.quote(app_bundle)}"
             )
             try:
                 outcome = run_adb(serial, "shell", command, check=False, timeout=run_seconds + 45)
@@ -303,10 +307,16 @@ def main(arguments: list[str] | None = None) -> int:
         run_adb(options.serial, "shell", f"mkdir -p {shlex.quote(remote_root)}")
         run_adb(options.serial, "push", str(options.runner), remote_runner, timeout=TRANSFER_TIMEOUT)
         run_adb(options.serial, "shell", f"chmod 755 {shlex.quote(remote_runner)}")
-        for archive in archives:
+        for index, archive in enumerate(archives, start=1):
             slug = allocate_slug(archive, used_slugs)
-            results.append(
-                run_single_archive(archive, slug, remote_root, options.serial, options.seconds, options.output)
+            print(f"[{index}/{len(archives)}] testing {archive.name}...", flush=True)
+            row = run_single_archive(archive, slug, remote_root, options.serial, options.seconds, options.output)
+            results.append(row)
+            print(
+                f"[{index}/{len(archives)}] done {archive.name}: exit={row['exit_code']}"
+                f" frames={row.get('last_sampled_frame', '-')}"
+                f" error={row.get('error', 'none')}",
+                flush=True,
             )
     finally:
         try:
