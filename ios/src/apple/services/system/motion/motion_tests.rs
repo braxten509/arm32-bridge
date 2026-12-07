@@ -347,9 +347,22 @@ fn motion_manager_pull_updates_cover_all_four_sensors_frames_and_attitude_math()
         assert!((send_f64(arbitrary_motion, "heading") - UNAVAILABLE_HEADING).abs() < EPSILON);
         let magnetic_attitude = runtime::send(magnetic_motion, "attitude", &[]);
         assert!((send_f64(magnetic_attitude, "yaw") - (-HALF_PI)).abs() < EPSILON);
+        let arbitrary_attitude = runtime::send(arbitrary_motion, "attitude", &[]);
+        assert!(send_f64(arbitrary_attitude, "yaw").abs() < EPSILON);
         counted::pool_pop(heading_pool);
 
+        // Restarting XArbitraryZVertical at a rotated bearing (+90 deg yaw) establishes a fresh yaw=0 reference.
+        deliver_attitude(0.0, 0.0, QUARTER_TURN_COMPONENT, QUARTER_TURN_COMPONENT, false, 19.5);
+        runtime::send(arbitrary_manager, "stopDeviceMotionUpdates", &[]);
+        runtime::send(arbitrary_manager, "startDeviceMotionUpdates", &[]);
+        let restarted_pool = counted::pool_push();
+        let restarted_motion = runtime::send(arbitrary_manager, "deviceMotion", &[]);
+        let restarted_attitude = runtime::send(restarted_motion, "attitude", &[]);
+        assert!(send_f64(restarted_attitude, "yaw").abs() < EPSILON);
+        counted::pool_pop(restarted_pool);
+
         // Upright portrait: +90 degrees pitch around +X -> gravity = (0, -1, 0), +0.5 g user accel +X.
+        deliver_attitude(QUARTER_TURN_COMPONENT, 0.0, 0.0, QUARTER_TURN_COMPONENT, false, 20.0);
         deliver_attitude(QUARTER_TURN_COMPONENT, 0.0, 0.0, QUARTER_TURN_COMPONENT, true, 20.0);
         deliver_accelerometer(0.5, -1.0, 0.0, 20.0);
         deliver_gyroscope(0.1, -0.2, 0.3, 20.0);
@@ -448,10 +461,39 @@ fn motion_manager_push_handlers_respect_queue_suspension_generation_and_dispose_
         assert_eq!(gyroscope_block.last_error.load(Ordering::SeqCst), 0);
         assert!((f64::from_bits(gyroscope_block.last_z_bits.load(Ordering::SeqCst) as u64) - 3.5).abs() < EPSILON);
 
-        // Background NSBlockOperation disposal must release the delivered CMGyroData sample once the worker drops it.
+        // Reading queue.operations snapshot must not prevent CoreMotion sample disposal after completion.
+        let snapshot_pool = counted::pool_push();
+        let _snapshot = runtime::send(background_queue, "operations", &[]);
+        counted::pool_pop(snapshot_pool);
         let delivered_gyro_sample = gyroscope_block.last_sample.load(Ordering::SeqCst);
         assert_ne!(delivered_gyro_sample, 0);
         assert!(wait_until(|| !counted::is_tracked(delivered_gyro_sample)));
+
+        // Filling a suspended queue's in-flight budget must not starve a restarted channel on a new queue.
+        let suspended_queue = runtime::send(runtime::send(queues, "alloc", &[]), "init", &[]);
+        runtime::send(suspended_queue, "setSuspended:", &[1]);
+        runtime::send(
+            manager,
+            "startAccelerometerUpdatesToQueue:withHandler:",
+            &[
+                suspended_queue,
+                &*accelerometer_block as *const TestMotionBlock as usize,
+            ],
+        );
+        deliver_accelerometer(0.1, 0.2, 0.3, 30.5);
+        run_loop::run_main_loop_briefly();
+        deliver_accelerometer(0.2, 0.3, 0.4, 30.6);
+        run_loop::run_main_loop_briefly();
+        runtime::send(manager, "stopAccelerometerUpdates", &[]);
+
+        runtime::send(
+            manager,
+            "startAccelerometerUpdatesToQueue:withHandler:",
+            &[main_queue, &*accelerometer_block as *const TestMotionBlock as usize],
+        );
+        deliver_accelerometer(0.4, 0.5, 0.6, 30.7);
+        run_loop::run_main_loop_briefly();
+        assert_eq!(accelerometer_block.hits.load(Ordering::SeqCst), 2);
 
         // Stopping a channel while a delivery is queued on a suspended queue suppresses the stale handler.
         runtime::send(main_queue, "setSuspended:", &[1]);
@@ -460,7 +502,9 @@ fn motion_manager_push_handlers_respect_queue_suspension_generation_and_dispose_
         runtime::send(manager, "stopAccelerometerUpdates", &[]);
         runtime::send(main_queue, "setSuspended:", &[0]);
         run_loop::run_main_loop_briefly();
-        assert_eq!(accelerometer_block.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(accelerometer_block.hits.load(Ordering::SeqCst), 2);
+        runtime::send(suspended_queue, "cancelAllOperations", &[]);
+        runtime::send(suspended_queue, "setSuspended:", &[0]);
 
         runtime::send(manager, "stopGyroUpdates", &[]);
         counted::release(manager);

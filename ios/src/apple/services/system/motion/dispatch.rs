@@ -1,13 +1,16 @@
 //! Queued `NSOperationQueue` block delivery for CoreMotion push handlers.
 //!
 //! Used by `super::mod` during main-thread sensor flushes to dispatch copied handler blocks onto
-//! their target `NSOperationQueue` while checking channel generations and bounding in-flight work.
+//! their target `NSOperationQueue` while checking channel generations and releasing delivery
+//! resources immediately on completion or cancellation.
 //!
 //! Uses `super::{begin_in_flight, finish_in_flight, is_channel_generation_live, SensorChannel}`,
 //! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!
 //! Main parts, in order: `PendingDelivery` and block layout types, static block descriptor,
 //! `dispatch_delivery`, and private block copy/dispose/invoke trampolines.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{begin_in_flight, finish_in_flight, is_channel_generation_live, SensorChannel};
 use crate::apple::shared::counted;
@@ -29,9 +32,9 @@ struct QueuedMotionDelivery {
     manager_id: Id,
     kind: SensorChannel,
     generation: u64,
-    handler: usize,
-    sample: Id,
-    tracks_in_flight: bool,
+    handler: AtomicUsize,
+    sample: AtomicUsize,
+    in_flight_active: AtomicBool,
 }
 
 #[repr(C)]
@@ -67,9 +70,9 @@ pub(super) fn dispatch_delivery(delivery: PendingDelivery) {
             manager_id: delivery.manager_id,
             kind: delivery.kind,
             generation: delivery.generation,
-            handler: delivery.handler,
-            sample: delivery.sample,
-            tracks_in_flight: true,
+            handler: AtomicUsize::new(delivery.handler),
+            sample: AtomicUsize::new(delivery.sample),
+            in_flight_active: AtomicBool::new(false),
         };
         runtime::send(
             delivery.queue,
@@ -93,35 +96,61 @@ fn invoke_motion_handler(handler: usize, sample: Id) {
     callback(handler, sample, 0);
 }
 
+fn release_delivery_resources(delivery: &QueuedMotionDelivery) {
+    let handler = delivery.handler.swap(0, Ordering::AcqRel);
+    let sample = delivery.sample.swap(0, Ordering::AcqRel);
+    let was_in_flight = delivery.in_flight_active.swap(false, Ordering::AcqRel);
+    if handler != 0 {
+        block_release(handler as *mut BlockHeader);
+    }
+    if sample != 0 {
+        counted::release(sample);
+    }
+    if was_in_flight {
+        finish_in_flight(delivery.manager_id, delivery.kind, delivery.generation);
+    }
+}
+
 extern "C" fn copy_queued_motion(destination: *mut BlockHeader, source: *const BlockHeader) {
     unsafe {
         let source = &*(source as *const QueuedMotionDelivery);
-        let destination = &mut *(destination as *mut QueuedMotionDelivery);
-        destination.handler = block_copy(source.handler as *mut BlockHeader) as usize;
-        destination.sample = counted::retain(source.sample);
-        if destination.tracks_in_flight {
-            begin_in_flight(destination.manager_id, destination.kind);
-        }
+        let destination = &*(destination as *const QueuedMotionDelivery);
+        let handler = source.handler.load(Ordering::Acquire);
+        let sample = source.sample.load(Ordering::Acquire);
+        destination
+            .handler
+            .store(block_copy(handler as *mut BlockHeader) as usize, Ordering::Release);
+        destination.sample.store(counted::retain(sample), Ordering::Release);
+        destination.in_flight_active.store(true, Ordering::Release);
+        begin_in_flight(destination.manager_id, destination.kind, destination.generation);
     }
 }
 
 extern "C" fn dispose_queued_motion(block: *mut BlockHeader) {
-    unsafe {
-        let delivery = &*(block as *const QueuedMotionDelivery);
-        block_release(delivery.handler as *mut BlockHeader);
-        counted::release(delivery.sample);
-        if delivery.tracks_in_flight {
-            finish_in_flight(delivery.manager_id, delivery.kind);
-        }
-    }
+    let delivery = unsafe { &*(block as *const QueuedMotionDelivery) };
+    release_delivery_resources(delivery);
 }
 
 extern "C" fn run_queued_motion(block: usize) {
     let delivery = unsafe { &*(block as *const QueuedMotionDelivery) };
-    if !is_channel_generation_live(delivery.manager_id, delivery.kind, delivery.generation) {
-        return;
+    let handler = delivery.handler.swap(0, Ordering::AcqRel);
+    let sample = delivery.sample.swap(0, Ordering::AcqRel);
+    let was_in_flight = delivery.in_flight_active.swap(false, Ordering::AcqRel);
+    if handler != 0
+        && sample != 0
+        && is_channel_generation_live(delivery.manager_id, delivery.kind, delivery.generation)
+    {
+        let pool = counted::pool_push();
+        invoke_motion_handler(handler, sample);
+        counted::pool_pop(pool);
     }
-    let pool = counted::pool_push();
-    invoke_motion_handler(delivery.handler, delivery.sample);
-    counted::pool_pop(pool);
+    if handler != 0 {
+        block_release(handler as *mut BlockHeader);
+    }
+    if sample != 0 {
+        counted::release(sample);
+    }
+    if was_in_flight {
+        finish_in_flight(delivery.manager_id, delivery.kind, delivery.generation);
+    }
 }

@@ -168,21 +168,22 @@ pub(super) extern "C" fn queue_wait_all(this: Id, _: Sel) {
         crate::log!("NSOperationQueue waitUntilAllOperationsAreFinished on the main queue from the main thread; returned at once");
         return;
     }
-    let mut guard = QUEUE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    loop {
-        let state = queue(this);
-        if state.running.is_empty() && state.waiting.is_empty() {
-            return;
-        }
-        // Timeout covers operations whose dependencies finish on a different queue.
-        // Release the 32-bit guest lock while waiting so queue workers can enter guest blocks.
-        guard = waiting(|| {
-            QUEUE_CHANGED
+    // Acquire and drop `QUEUE_LOCK` inside `waiting` so the 32-bit guest lock is never reacquired
+    // while `QUEUE_LOCK` is held (preventing AB-BA deadlock with workers calling `operationCount`).
+    waiting(|| {
+        let mut guard = QUEUE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            let state = queue(this);
+            if state.running.is_empty() && state.waiting.is_empty() {
+                return;
+            }
+            // Timeout covers operations whose dependencies finish on a different queue.
+            guard = QUEUE_CHANGED
                 .wait_timeout(guard, QUEUE_WAIT_TIMEOUT)
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .0
-        });
-    }
+                .0;
+        }
+    });
 }
 
 pub(super) extern "C" fn queue_set_limit(this: Id, _: Sel, limit: isize) {

@@ -22,6 +22,7 @@ mod image_view;
 mod layer;
 mod layout;
 mod presentation;
+mod responder;
 mod screen;
 mod transitions;
 mod view;
@@ -53,7 +54,7 @@ pub(crate) use animations::will_change;
 pub use application::ignoring_touches;
 #[cfg(test)]
 pub(crate) use controller::controller_transition;
-pub(crate) use controller::{load_default_view, next_responder, pass_touch};
+pub(crate) use controller::load_default_view;
 #[cfg(test)]
 pub(crate) use device::reset_orientation_for_tests;
 pub(crate) use device::{built_for_ios6, update_orientation_from_gravity};
@@ -65,6 +66,7 @@ pub use image_view::{image_view_animating_at, image_view_drawn, image_view_shown
 pub use layout::{display_pass, layout_pass};
 pub(crate) use layout::{display_tree, draws_itself};
 pub use presentation::modal_transition_running;
+pub(crate) use responder::{next_responder, pass_touch};
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, window_turn};
 pub(crate) use view::{send_rect, view_frame};
@@ -77,7 +79,7 @@ pub fn register(registry: &mut Registry) {
     application::register_notifications();
     screen::register();
     device::register();
-    controller::register_responder();
+    responder::register();
     view::register();
     window::register(registry);
     controller::register();

@@ -498,7 +498,13 @@ extern "C" fn block_operation_add(this: Id, _: Sel, block: usize) {
 }
 
 extern "C" fn block_operation_blocks(this: Id, _: Sel) -> Id {
-    let blocks = with_state(|| operation(this).blocks.clone());
+    let blocks: Vec<Id> = with_state(|| {
+        operation(this)
+            .blocks
+            .iter()
+            .map(|&block| counted::autorelease_block(block_copy(block as *mut BlockHeader) as usize))
+            .collect()
+    });
     collections::array_from(&blocks)
 }
 

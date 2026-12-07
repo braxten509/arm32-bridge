@@ -24,8 +24,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use attitude::{
-    attitude_for_reference_frame, attitude_from_gravity, gravity_from_quaternion, heading_for_reference_frame,
-    AttitudeState, CalibratedMagneticField, Quaternion, Triple,
+    attitude_for_reference_frame, attitude_from_gravity, attitude_from_quaternion, gravity_from_quaternion,
+    heading_for_reference_frame, AttitudeState, CalibratedMagneticField, Quaternion, Triple,
+    REFERENCE_FRAME_ARBITRARY_VERTICAL, REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL,
 };
 use dispatch::{dispatch_delivery, PendingDelivery};
 use samples::{
@@ -85,6 +86,7 @@ pub(super) struct ManagerState {
     pub(super) magnetometer: ChannelState,
     pub(super) device_motion: ChannelState,
     pub(super) reference_frame: usize,
+    pub(super) initial_yaw_offset: Option<f64>,
     pub(super) shows_device_movement_display: bool,
 }
 
@@ -117,7 +119,8 @@ pub(super) struct MotionHub {
     gyroscope_sequence: u64,
     magnetometer: Option<(CalibratedMagneticField, f64)>,
     magnetometer_sequence: u64,
-    attitude: Option<(Quaternion, bool, f64)>,
+    game_attitude: Option<(Quaternion, f64)>,
+    magnetic_attitude: Option<(Quaternion, f64)>,
     attitude_sequence: u64,
     gravity_filter: Option<Triple>,
     pending_shake_peak: Option<(f64, f64)>,
@@ -154,6 +157,7 @@ impl ReleasedResources {
         }
         channel.active = false;
         channel.generation = channel.generation.wrapping_add(1);
+        channel.in_flight = 0;
         channel.last_delivered_timestamp = None;
         channel.last_delivered_sequence = 0;
         channel.last_cached_sequence = 0;
@@ -261,8 +265,10 @@ pub fn deliver_attitude(x: f64, y: f64, z: f64, w: f64, magnetic: bool, timestam
         hub.hardware.device_motion = true;
         if magnetic {
             hub.hardware.magnetic_attitude = true;
+            hub.magnetic_attitude = Some((Quaternion { x, y, z, w }, timestamp));
+        } else {
+            hub.game_attitude = Some((Quaternion { x, y, z, w }, timestamp));
         }
-        hub.attitude = Some((Quaternion { x, y, z, w }, magnetic, timestamp));
         hub.attitude_sequence = hub.attitude_sequence.wrapping_add(1);
         hub.device_motion_sequence = hub.device_motion_sequence.wrapping_add(1);
     }
@@ -340,11 +346,7 @@ pub(super) fn channel_sequence_and_timestamp(hub: &MotionHub, kind: SensorChanne
     }
 }
 
-pub(super) fn build_channel_sample(
-    hub: &MotionHub,
-    kind: SensorChannel,
-    reference_frame: usize,
-) -> Option<(Id, u64, f64)> {
+pub(super) fn build_channel_sample(hub: &mut MotionHub, manager_id: Id, kind: SensorChannel) -> Option<(Id, u64, f64)> {
     match kind {
         SensorChannel::Accelerometer => hub.accelerometer.map(|(sample, timestamp)| {
             (
@@ -371,8 +373,12 @@ pub(super) fn build_channel_sample(
             if hub.device_motion_sequence == 0 {
                 return None;
             }
+            let reference_frame = hub
+                .managers
+                .get(&manager_id)
+                .map_or(REFERENCE_FRAME_ARBITRARY_VERTICAL, |manager| manager.reference_frame);
             let timestamp = device_motion_timestamp(hub);
-            let (attitude, has_magnetic_reading) = current_attitude_state(hub, reference_frame);
+            let (attitude, has_magnetic_reading) = current_attitude_state(hub, manager_id, reference_frame);
             let gravity = current_gravity(hub);
             let user_acceleration = match hub.accelerometer {
                 Some((sample, _)) => Triple {
@@ -451,26 +457,40 @@ fn flush_on_main_thread() {
     counted::pool_pop(pool);
 }
 
+fn latest_attitude(hub: &MotionHub) -> Option<(Quaternion, f64)> {
+    match (hub.magnetic_attitude, hub.game_attitude) {
+        (Some((magnetic, magnetic_time)), Some((game, game_time))) => {
+            if magnetic_time >= game_time {
+                Some((magnetic, magnetic_time))
+            } else {
+                Some((game, game_time))
+            }
+        }
+        (Some(entry), None) | (None, Some(entry)) => Some(entry),
+        (None, None) => None,
+    }
+}
+
 fn device_motion_timestamp(hub: &MotionHub) -> f64 {
-    match (hub.accelerometer, hub.attitude) {
-        (Some((_, accelerometer_timestamp)), Some((_, _, attitude_timestamp))) => {
+    match (hub.accelerometer, latest_attitude(hub)) {
+        (Some((_, accelerometer_timestamp)), Some((_, attitude_timestamp))) => {
             accelerometer_timestamp.max(attitude_timestamp)
         }
         (Some((_, accelerometer_timestamp)), None) => accelerometer_timestamp,
-        (None, Some((_, _, attitude_timestamp))) => attitude_timestamp,
+        (None, Some((_, attitude_timestamp))) => attitude_timestamp,
         (None, None) => hub.gyroscope.map_or(0.0, |(_, timestamp)| timestamp),
     }
 }
 
 fn orientation_gravity_vector(hub: &MotionHub) -> Option<Triple> {
-    if let Some((quaternion, _, _)) = hub.attitude {
+    if let Some((quaternion, _)) = latest_attitude(hub) {
         return Some(gravity_from_quaternion(quaternion));
     }
     hub.accelerometer.map(|(sample, _)| sample)
 }
 
 fn current_gravity(hub: &MotionHub) -> Triple {
-    if let Some((quaternion, _, _)) = hub.attitude {
+    if let Some((quaternion, _)) = latest_attitude(hub) {
         gravity_from_quaternion(quaternion)
     } else if let Some(filtered) = hub.gravity_filter {
         filtered
@@ -481,12 +501,31 @@ fn current_gravity(hub: &MotionHub) -> Triple {
     }
 }
 
-fn current_attitude_state(hub: &MotionHub, reference_frame: usize) -> (AttitudeState, bool) {
-    if let Some((quaternion, magnetic, _)) = hub.attitude {
-        (attitude_for_reference_frame(quaternion, reference_frame), magnetic)
+fn current_attitude_state(hub: &mut MotionHub, manager_id: Id, reference_frame: usize) -> (AttitudeState, bool) {
+    let source = if reference_frame == REFERENCE_FRAME_ARBITRARY_VERTICAL {
+        hub.game_attitude
+            .map(|(quaternion, _)| (quaternion, false))
+            .or_else(|| hub.magnetic_attitude.map(|(quaternion, _)| (quaternion, true)))
     } else {
-        (attitude_from_gravity(current_gravity(hub)), false)
-    }
+        hub.magnetic_attitude
+            .map(|(quaternion, _)| (quaternion, true))
+            .or_else(|| hub.game_attitude.map(|(quaternion, _)| (quaternion, false)))
+    };
+    let Some((quaternion, magnetic)) = source else {
+        return (attitude_from_gravity(current_gravity(hub)), false);
+    };
+    let yaw_offset = if reference_frame == REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL {
+        None
+    } else {
+        let raw_yaw = attitude_from_quaternion(quaternion).yaw;
+        hub.managers
+            .get_mut(&manager_id)
+            .map(|manager| *manager.initial_yaw_offset.get_or_insert(raw_yaw))
+    };
+    (
+        attitude_for_reference_frame(quaternion, reference_frame, yaw_offset),
+        magnetic,
+    )
 }
 
 fn effective_interval(configured: f64) -> f64 {
@@ -510,27 +549,26 @@ fn collect_pending_deliveries(hub: &mut MotionHub) -> Vec<PendingDelivery> {
             let Some((sequence, timestamp)) = channel_sequence_and_timestamp(hub, kind) else {
                 continue;
             };
-            let Some(reference_frame) = hub.managers.get(&manager_id).and_then(|manager| {
+            let should_send = hub.managers.get(&manager_id).is_some_and(|manager| {
                 let channel = manager.channel(kind);
                 if !channel.active
                     || channel.handler == 0
                     || channel.last_delivered_sequence == sequence
                     || channel.in_flight >= MAX_IN_FLIGHT_DELIVERIES
                 {
-                    return None;
+                    return false;
                 }
-                let ready = match channel.last_delivered_timestamp {
+                match channel.last_delivered_timestamp {
                     Some(previous) if timestamp >= previous => {
                         timestamp - previous >= effective_interval(channel.update_interval)
                     }
                     _ => true,
-                };
-                ready.then_some(manager.reference_frame)
-            }) else {
+                }
+            });
+            if !should_send {
                 continue;
-            };
-            let Some((sample, built_sequence, built_timestamp)) = build_channel_sample(hub, kind, reference_frame)
-            else {
+            }
+            let Some((sample, built_sequence, built_timestamp)) = build_channel_sample(hub, manager_id, kind) else {
                 continue;
             };
             let Some(manager) = hub.managers.get_mut(&manager_id) else {
@@ -566,17 +604,22 @@ pub(super) fn is_channel_generation_live(manager_id: Id, kind: SensorChannel, ge
     })
 }
 
-pub(super) fn begin_in_flight(manager_id: Id, kind: SensorChannel) {
-    let mut hub = lock_hub();
-    if let Some(manager) = hub.managers.get_mut(&manager_id) {
-        manager.channel_mut(kind).in_flight += 1;
-    }
-}
-
-pub(super) fn finish_in_flight(manager_id: Id, kind: SensorChannel) {
+pub(super) fn begin_in_flight(manager_id: Id, kind: SensorChannel, generation: u64) {
     let mut hub = lock_hub();
     if let Some(manager) = hub.managers.get_mut(&manager_id) {
         let channel = manager.channel_mut(kind);
-        channel.in_flight = channel.in_flight.saturating_sub(1);
+        if channel.generation == generation {
+            channel.in_flight += 1;
+        }
+    }
+}
+
+pub(super) fn finish_in_flight(manager_id: Id, kind: SensorChannel, generation: u64) {
+    let mut hub = lock_hub();
+    if let Some(manager) = hub.managers.get_mut(&manager_id) {
+        let channel = manager.channel_mut(kind);
+        if channel.generation == generation {
+            channel.in_flight = channel.in_flight.saturating_sub(1);
+        }
     }
 }

@@ -43,7 +43,6 @@ class IosSensors(
     private val magnetometer: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
     private val magneticRotationVector: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
     private val gameRotationVector: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-    private val rotationVector: Sensor? = magneticRotationVector ?: gameRotationVector
     private val quaternion = FloatArray(QUATERNION_COMPONENTS)
     private var listening = false
 
@@ -57,7 +56,7 @@ class IosSensors(
         get() = magnetometer != null
 
     val hasDeviceMotion: Boolean
-        get() = accelerometer != null || rotationVector != null
+        get() = accelerometer != null || magneticRotationVector != null || gameRotationVector != null
 
     val hasMagneticAttitude: Boolean
         get() = magneticRotationVector != null
@@ -66,7 +65,14 @@ class IosSensors(
     fun start() {
         if (listening) return
         val manager = sensorManager ?: return
-        val sensors = listOfNotNull(accelerometer, gyroscope, magnetometer, rotationVector)
+        val sensors =
+            listOfNotNull(
+                accelerometer,
+                gyroscope,
+                magnetometer,
+                magneticRotationVector,
+                gameRotationVector,
+            )
         if (sensors.isEmpty()) return
         var registeredAny = false
         for (sensor in sensors) {

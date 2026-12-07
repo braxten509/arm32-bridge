@@ -4,7 +4,7 @@
 //! `services::system::motion` (forwarding live Android accelerometer samples on the main thread),
 //! and motion unit tests.
 //!
-//! Uses `super::controller`, `crate::apple::core_data::string`, `crate::apple::screens::touch`,
+//! Uses `super::responder`, `crate::apple::core_data::string`, `crate::apple::screens::touch`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: throttling/shake constants, `AccelerationState` and `ShakeState` types,
@@ -12,7 +12,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use super::controller::deliver_motion_event;
+use super::responder::deliver_motion_event;
 use crate::apple::core_data::string;
 use crate::apple::screens::touch;
 use crate::apple::shared::counted;

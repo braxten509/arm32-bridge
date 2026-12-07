@@ -145,8 +145,12 @@ pub(super) fn attitude_from_quaternion(raw: Quaternion) -> AttitudeState {
 ///
 /// Android's `TYPE_ROTATION_VECTOR` uses East-North-Up (+Y North), whereas Apple's
 /// `CMAttitudeReferenceFrameXMagneticNorthZVertical` uses North-West-Up (+X North), which differs
-/// by a -90 degree rotation around +Z.
-pub(super) fn attitude_for_reference_frame(raw: Quaternion, reference_frame: usize) -> AttitudeState {
+/// by a -90 degree rotation around +Z. Arbitrary frames zero horizontal yaw against `yaw_offset`.
+pub(super) fn attitude_for_reference_frame(
+    raw: Quaternion,
+    reference_frame: usize,
+    yaw_offset: Option<f64>,
+) -> AttitudeState {
     let normalized = normalize_quaternion(raw);
     if reference_frame == REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL {
         let east_north_up_to_north_west_up = Quaternion {
@@ -156,6 +160,15 @@ pub(super) fn attitude_for_reference_frame(raw: Quaternion, reference_frame: usi
             w: QUARTER_TURN_COMPONENT,
         };
         attitude_from_quaternion(multiply_quaternions(east_north_up_to_north_west_up, normalized))
+    } else if let Some(offset) = yaw_offset {
+        let half_angle = -offset * 0.5;
+        let yaw_rotation = Quaternion {
+            x: 0.0,
+            y: 0.0,
+            z: half_angle.sin(),
+            w: half_angle.cos(),
+        };
+        attitude_from_quaternion(multiply_quaternions(yaw_rotation, normalized))
     } else {
         attitude_from_quaternion(normalized)
     }

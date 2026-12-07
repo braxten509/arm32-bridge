@@ -161,6 +161,7 @@ fn start_channel(this: Id, kind: SensorChannel, queue: Id, handler: usize, refer
             let manager = hub.managers.entry(this).or_default();
             if let Some(frame) = reference_frame {
                 manager.reference_frame = frame;
+                manager.initial_yaw_offset = None;
             }
             let channel = manager.channel_mut(kind);
             released.take_channel(channel);
@@ -189,6 +190,7 @@ fn stop_channel(this: Id, kind: SensorChannel) {
             released.take_channel(manager.channel_mut(kind));
             if kind == SensorChannel::DeviceMotion {
                 manager.reference_frame = REFERENCE_FRAME_NONE;
+                manager.initial_yaw_offset = None;
             }
         }
     }
@@ -199,13 +201,10 @@ fn pull_channel_sample(this: Id, kind: SensorChannel) -> Id {
     let mut released = ReleasedResources::new();
     let result = {
         let mut hub = lock_hub();
-        let Some((active, reference_frame)) = hub
+        let active = hub
             .managers
             .get(&this)
-            .map(|manager| (manager.channel(kind).active, manager.reference_frame))
-        else {
-            return 0;
-        };
+            .is_some_and(|manager| manager.channel(kind).active);
         if !active {
             0
         } else if let Some((sequence, _)) = channel_sequence_and_timestamp(&hub, kind) {
@@ -216,7 +215,7 @@ fn pull_channel_sample(this: Id, kind: SensorChannel) -> Id {
             });
             if let Some(existing) = cached {
                 counted::retain(existing)
-            } else if let Some((fresh, built_sequence, _)) = build_channel_sample(&hub, kind, reference_frame) {
+            } else if let Some((fresh, built_sequence, _)) = build_channel_sample(&mut hub, this, kind) {
                 if let Some(manager) = hub.managers.get_mut(&this) {
                     let channel = manager.channel_mut(kind);
                     let previous = std::mem::replace(&mut channel.cached_sample, fresh);

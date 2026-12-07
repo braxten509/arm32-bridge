@@ -79,10 +79,12 @@ pub fn is_raw_array(object: Id) -> bool {
         .is_some_and(|set| set.contains(&object))
 }
 
-/// Creates a new `NSArray` whose retained 32-bit game entries are autoreleased for the current pool.
+/// Creates a new `NSArray` whose retained tracked entries are autoreleased for the current pool.
 pub fn array_autoreleased(list: &[Id]) -> Id {
     let object = array_from(list);
-    list.iter().for_each(|&object| counted::game_autorelease(object));
+    list.iter().for_each(|&object| {
+        counted::autorelease(object);
+    });
     object
 }
 

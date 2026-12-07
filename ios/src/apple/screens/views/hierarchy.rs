@@ -13,6 +13,7 @@
 
 use super::controller::linked_controller_view;
 use super::layout::request_layout_for_change;
+use super::responder::resign_if_first_responder;
 use super::screen::{current_geometry, Geometry};
 use super::view::{send_rect, view_frame, view_state, view_state_mut};
 use super::window::{appeared, appearing, disappeared, disappearing, on_screen, take_out};
@@ -48,6 +49,7 @@ pub(crate) fn window_of(view: Id) -> Id {
 pub(crate) fn detach(view: Id) {
     let parent = view_state(view).superview;
     if parent != 0 {
+        resign_if_first_responder(view);
         view_state_mut(parent).subviews.retain(|&child| child != view);
         view_state_mut(view).superview = 0;
         request_layout_for_change(parent);
