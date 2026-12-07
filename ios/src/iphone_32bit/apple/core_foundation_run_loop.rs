@@ -189,6 +189,7 @@ fn observer_create_with_handler(uc: &mut Uc, args: &mut Args) -> Ret {
     let Some(create) = host_fn!("CFRunLoopObserverCreateWithHandler": Create) else {
         return super::no_host_function(uc, "CFRunLoopObserverCreateWithHandler");
     };
+    crate::iphone_32bit::objects::bridge::set_wrapper_fallback_signature(block, c"v@?@I");
     Ret::U32(object_to_guest(unsafe { create(0, activities, repeats, order, block) }))
 }
 

@@ -51,6 +51,8 @@ use crate::apple_objects::runtime;
 
 use super::classes::GuestClasses;
 
+#[cfg(test)]
+pub(crate) use block_signatures::fallback_block_signature;
 pub use blocks::{in_wrapper_scope, set_block_owner};
 pub(crate) use blocks::{set_wrapper_fallback_signature, wrapper_guest};
 pub(crate) use guest_send::throw_in_guest;

@@ -9,8 +9,8 @@
 //! test, atomic/saturated refcount test, and host-owned block lifetime test.
 
 use super::super::bridge::{
-    dispatch_from_host, set_block_owner, set_wrapper_fallback_signature, Bridge, Special, BLOCK_HAS_COPY_DISPOSE,
-    BLOCK_HAS_SIGNATURE, BLOCK_IS_GLOBAL, BLOCK_NEEDS_FREE,
+    dispatch_from_host, fallback_block_signature, set_block_owner, set_wrapper_fallback_signature, Bridge, Special,
+    BLOCK_HAS_COPY_DISPOSE, BLOCK_HAS_SIGNATURE, BLOCK_IS_GLOBAL, BLOCK_NEEDS_FREE,
 };
 use super::super::convert::{HostArgs, HostFrame};
 use super::super::mirror;
@@ -341,4 +341,69 @@ fn signatureless_blocks_use_api_fallback_signatures() {
     assert_eq!(*captured_argument.lock().unwrap(), 99);
     mach::block_release(kept as *mut _);
     call("_Block_release", &[heap_block]);
+}
+
+#[test]
+fn generated_fallback_block_signatures_resolve_conflicts_and_subclasses() {
+    crate::loader::run::setup();
+    assert_eq!(
+        fallback_block_signature("NSArray", "enumerateObjectsUsingBlock:", 2),
+        Some(c"v@?@I^c")
+    );
+    assert_eq!(
+        fallback_block_signature("NSMutableArray", "enumerateObjectsUsingBlock:", 2),
+        Some(c"v@?@I^c")
+    );
+    assert_eq!(
+        fallback_block_signature("NSSet", "enumerateObjectsUsingBlock:", 2),
+        Some(c"v@?@^c")
+    );
+    assert_eq!(
+        fallback_block_signature("NSMutableSet", "enumerateObjectsUsingBlock:", 2),
+        Some(c"v@?@^c")
+    );
+    assert_eq!(
+        fallback_block_signature("NSCountedSet", "enumerateObjectsUsingBlock:", 2),
+        Some(c"v@?@^c")
+    );
+    assert_eq!(
+        fallback_block_signature("NSDictionary", "enumerateKeysAndObjectsUsingBlock:", 2),
+        Some(c"v@?@@^c")
+    );
+    assert_eq!(
+        fallback_block_signature("NSArray", "sortedArrayUsingComparator:", 2),
+        Some(c"i@?@@")
+    );
+    assert_eq!(
+        fallback_block_signature("UIView", "animateWithDuration:animations:completion:", 3),
+        Some(c"v@?")
+    );
+    assert_eq!(
+        fallback_block_signature("UIView", "animateWithDuration:animations:completion:", 4),
+        Some(c"v@?c")
+    );
+    assert_eq!(
+        fallback_block_signature("AVPlayer", "seekToTime:completionHandler:", 3),
+        Some(c"v@?c")
+    );
+    assert_eq!(
+        fallback_block_signature("AVPlayer", "addPeriodicTimeObserverForInterval:queue:usingBlock:", 4),
+        Some(c"v@?{CMTime=qiIq}")
+    );
+    assert_eq!(
+        fallback_block_signature("SLComposeViewController", "setCompletionHandler:", 2),
+        Some(c"v@?i")
+    );
+    assert_eq!(
+        fallback_block_signature("UIActivityViewController", "setCompletionHandler:", 2),
+        Some(c"v@?@c")
+    );
+    assert_eq!(
+        fallback_block_signature(
+            "UIView",
+            "animateKeyframesWithDuration:delay:options:animations:completion:",
+            6
+        ),
+        Some(c"v@?c")
+    );
 }

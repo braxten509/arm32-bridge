@@ -5,147 +5,107 @@
 //! `BLOCK_HAS_SIGNATURE`, or with that bit set and a null descriptor signature pointer.
 //!
 //! Modern Clang blocks supply their own descriptor signature, so these entries are only
-//! consulted when a block has none.
+//! consulted when a block has none. Uses `block_signatures.tsv` (generated from Apple's iOS 6.1
+//! SDK headers by `tools/generate_ios32_block_signatures.py`) and `apple_objects::runtime`.
 //!
-//! Main parts, in order: `fallback_block_signature` mapping `(class_name, selector, argument_index)`
-//! to the Apple C-string block encoding (argument index `2` is the first selector parameter).
+//! Main parts, in order: embedded TSV constant, `SignatureTable` storage, public
+//! `fallback_block_signature`, and private TSV table builder.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
+use std::sync::OnceLock;
+
+use rustc_hash::FxHashMap;
+
+use crate::apple_objects::runtime;
+
+const TABLE_TEXT: &str = include_str!("block_signatures.tsv");
+const MAX_SUPERCLASS_DEPTH: usize = 32;
+
+struct SignatureTable {
+    general: FxHashMap<(&'static str, usize), &'static CStr>,
+    scoped: FxHashMap<(&'static str, &'static str, usize), &'static CStr>,
+}
 
 /// Returns the expected block Objective-C type encoding for a framework method parameter, if known.
 ///
 /// `argument_index` counts inside the full method encoding (`0` = `self`, `1` = `_cmd`, `2` = first
-/// parameter). Only used when the guest block carries no non-empty descriptor signature of its own.
-pub(super) fn fallback_block_signature(
+/// parameter). Checks class-specific overrides along `class_name`'s superclass chain first, then
+/// falls back to the general selector table.
+pub(crate) fn fallback_block_signature(
     class_name: &str,
     selector: &str,
     argument_index: usize,
 ) -> Option<&'static CStr> {
-    let signature = match (selector, argument_index) {
-        ("addExecutionBlock:", 2)
-        | ("addOperationWithBlock:", 2)
-        | ("blockOperationWithBlock:", 2)
-        | ("setCompletionBlock:", 2)
-        | ("beginBackgroundTaskWithExpirationHandler:", 2)
-        | ("presentViewController:animated:completion:", 4)
-        | ("dismissViewControllerAnimated:completion:", 3)
-        | ("animateWithDuration:animations:", 3)
-        | ("animateWithDuration:animations:completion:", 3)
-        | ("animateWithDuration:delay:options:animations:completion:", 5)
-        | ("animateKeyframesWithDuration:delay:options:animations:completion:", 5)
-        | (
-            "animateWithDuration:delay:usingSpringWithDamping:initialSpringVelocity:options:animations:completion:",
-            7,
-        )
-        | ("transitionWithView:duration:options:animations:completion:", 5)
-        | ("transitionFromViewController:toViewController:duration:options:animations:completion:", 6)
-        | ("performBatchUpdates:completion:", 2)
-        | ("segueWithIdentifier:source:destination:performHandler:", 5)
-        | ("loadValuesAsynchronouslyForKeys:completionHandler:", 3)
-        | ("showBannerWithTitle:message:completionHandler:", 4)
-        | ("showBannerWithTitle:message:duration:completionHandler:", 5) => c"v@?",
-
-        ("animateWithDuration:animations:completion:", 4)
-        | ("animateWithDuration:delay:options:animations:completion:", 6)
-        | ("animateKeyframesWithDuration:delay:options:animations:completion:", 6)
-        | (
-            "animateWithDuration:delay:usingSpringWithDamping:initialSpringVelocity:options:animations:completion:",
-            8,
-        )
-        | ("transitionWithView:duration:options:animations:completion:", 6)
-        | ("transitionFromView:toView:duration:options:completion:", 6)
-        | ("transitionFromViewController:toViewController:duration:options:animations:completion:", 7)
-        | ("performBatchUpdates:completion:", 3)
-        | ("requestAccessForMediaType:completionHandler:", 3)
-        | ("seekToTime:completionHandler:", 3)
-        | ("seekToTime:toleranceBefore:toleranceAfter:completionHandler:", 5)
-        | ("seekToDate:completionHandler:", 3) => c"v@?c",
-
-        ("setCompletionHandler:", 2) => c"v@?i",
-
-        ("requestAccessToAccountsWithType:options:completion:", 4)
-        | ("requestAccessToAccountsWithType:withCompletionHandler:", 3)
-        | ("loadProductWithParameters:completionBlock:", 3) => c"v@?c@",
-
-        ("queryActivityWithCompletionHandler:", 2) | ("queryPlayerGroupActivity:withCompletionHandler:", 3) => c"v@?i@",
-
-        ("setPlayerStateUpdateHandler:", 2)
-        | ("setInviteeResponseHandler:", 2)
-        | ("setRecipientResponseHandler:", 2) => c"v@?@i",
-
-        ("addObserverForName:object:queue:usingBlock:", 5)
-        | ("authenticateWithCompletionHandler:", 2)
-        | ("reportAchievementWithCompletionHandler:", 2)
-        | ("reportAchievements:withCompletionHandler:", 3)
-        | ("resetAchievementsWithCompletionHandler:", 2)
-        | ("reportScoreWithCompletionHandler:", 2)
-        | ("reportScores:withCompletionHandler:", 3)
-        | ("addPlayersToMatch:matchRequest:completionHandler:", 4)
-        | ("removeWithCompletionHandler:", 2)
-        | ("endMatchInTurnWithMatchData:completionHandler:", 3)
-        | ("saveCurrentTurnWithMatchData:completionHandler:", 3)
-        | ("endTurnWithNextParticipant:matchData:completionHandler:", 4)
-        | ("endTurnWithNextParticipants:turnTimeout:matchData:completionHandler:", 5)
-        | ("participantQuitInTurnWithOutcome:nextParticipant:matchData:completionHandler:", 5)
-        | ("participantQuitOutOfTurnWithOutcome:withCompletionHandler:", 3)
-        | ("assetForURL:resultBlock:failureBlock:", 3 | 4)
-        | ("groupForURL:resultBlock:failureBlock:", 3 | 4)
-        | ("addAssetsGroupAlbumWithName:resultBlock:failureBlock:", 3 | 4)
-        | ("enumerateGroupsWithTypes:usingBlock:failureBlock:", 4) => c"v@?@",
-
-        ("setAuthenticateHandler:", 2)
-        | ("setInviteHandler:", 2)
-        | ("loadPlayersForIdentifiers:withCompletionHandler:", 3)
-        | ("loadFriendsWithCompletionHandler:", 2)
-        | ("loadFriendPlayersWithCompletionHandler:", 2)
-        | ("loadDefaultLeaderboardIdentifierWithCompletionHandler:", 2)
-        | ("loadAchievementsWithCompletionHandler:", 2)
-        | ("loadAchievementDescriptionsWithCompletionHandler:", 2)
-        | ("loadLeaderboardsWithCompletionHandler:", 2)
-        | ("loadScoresWithCompletionHandler:", 2)
-        | ("loadReceivedChallengesWithCompletionHandler:", 2)
-        | ("loadMatchesWithCompletionHandler:", 2)
-        | ("loadMatchDataWithCompletionHandler:", 2)
-        | ("loadMatchWithID:withCompletionHandler:", 3)
-        | ("findMatchForRequest:withCompletionHandler:", 3)
-        | ("findPlayersForHostedMatchRequest:withCompletionHandler:", 3)
-        | ("findPlayersForHostedRequest:withCompletionHandler:", 3)
-        | ("matchForInvite:completionHandler:", 3)
-        | ("writeImageDataToSavedPhotosAlbum:metadata:completionBlock:", 4)
-        | ("writeImageToSavedPhotosAlbum:metadata:completionBlock:", 4)
-        | ("writeImageToSavedPhotosAlbum:orientation:completionBlock:", 4)
-        | ("writeVideoAtPathToSavedPhotosAlbum:completionBlock:", 3)
-        | ("startAccelerometerUpdatesToQueue:withHandler:", 3)
-        | ("startDeviceMotionUpdatesToQueue:withHandler:", 3)
-        | ("startDeviceMotionUpdatesUsingReferenceFrame:toQueue:withHandler:", 4)
-        | ("startGyroUpdatesToQueue:withHandler:", 3) => c"v@?@@",
-
-        ("loadCategoriesWithCompletionHandler:", 2)
-        | ("sendAsynchronousRequest:queue:completionHandler:", 4)
-        | ("dataTaskWithURL:completionHandler:", 3)
-        | ("dataTaskWithRequest:completionHandler:", 3)
-        | ("downloadTaskWithURL:completionHandler:", 3)
-        | ("downloadTaskWithRequest:completionHandler:", 3) => c"v@?@@@",
-
-        ("enumerateObjectsUsingBlock:", 2) => {
-            if matches!(class_name, "NSSet" | "NSMutableSet" | "NSCountedSet") {
-                c"v@?@^c"
-            } else {
-                c"v@?@I^c"
+    let table = signature_table();
+    if let Some(&signature) = table.scoped.get(&(class_name, selector, argument_index)) {
+        return Some(signature);
+    }
+    if !class_name.is_empty() && !table.scoped.is_empty() {
+        let runtime_state = runtime::lock();
+        if let Some(mut class) = runtime_state.by_name.get(class_name).copied() {
+            for _ in 0..MAX_SUPERCLASS_DEPTH {
+                let Some(record) = runtime_state.classes.get(&class) else {
+                    break;
+                };
+                if let Some(&signature) = table.scoped.get(&(record.name.as_str(), selector, argument_index)) {
+                    return Some(signature);
+                }
+                if record.superclass == 0 || record.superclass == class {
+                    break;
+                }
+                class = record.superclass;
             }
         }
-        ("enumerateKeysAndObjectsUsingBlock:", 2) => c"v@?@@^c",
-        ("enumerateIndexesUsingBlock:", 2) => c"v@?I^c",
-        ("enumerateLinesUsingBlock:", 2) | ("enumerateGroupsWithTypes:usingBlock:failureBlock:", 3) => c"v@?@^c",
-        ("indexOfObjectPassingTest:", 2) | ("indexesOfObjectsPassingTest:", 2) => c"c@?@I^c",
-        ("objectsPassingTest:", 2) => c"c@?@^c",
-        ("sortUsingComparator:", 2)
-        | ("sortedArrayUsingComparator:", 2)
-        | ("keysSortedByValueUsingComparator:", 2)
-        | ("initWithKey:ascending:comparator:", 4)
-        | ("sortDescriptorWithKey:ascending:comparator:", 4) => c"i@?@@",
+    }
+    table.general.get(&(selector, argument_index)).copied()
+}
 
-        _ => return None,
-    };
-    Some(signature)
+/// Parses `block_signatures.tsv` once into deduplicated static `CStr` lookup maps.
+fn signature_table() -> &'static SignatureTable {
+    static TABLE: OnceLock<SignatureTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut general: FxHashMap<(&'static str, usize), &'static CStr> = FxHashMap::default();
+        let mut scoped: FxHashMap<(&'static str, &'static str, usize), &'static CStr> = FxHashMap::default();
+        let mut leaked_encodings: FxHashMap<&'static str, &'static CStr> = FxHashMap::default();
+
+        for line in TABLE_TEXT.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut columns = line.split('\t');
+            let Some(key) = columns.next() else {
+                continue;
+            };
+            let Some(argument_index) = columns.next().and_then(|text| text.parse::<usize>().ok()) else {
+                continue;
+            };
+            let Some(encoding_text) = columns.next() else {
+                continue;
+            };
+            let encoding = *leaked_encodings.entry(encoding_text).or_insert_with(|| {
+                let owned = CString::new(encoding_text).expect("block signature encoding contains interior nul");
+                Box::leak(owned.into_boxed_c_str())
+            });
+            if let Some((class_name, selector)) = split_class_scope(key) {
+                scoped.insert((class_name, selector, argument_index), encoding);
+            } else {
+                general.insert((key, argument_index), encoding);
+            }
+        }
+
+        SignatureTable { general, scoped }
+    })
+}
+
+/// Splits a `ClassName:selector` override key without confusing it with a selector's own colons.
+fn split_class_scope(key: &str) -> Option<(&str, &str)> {
+    let first_byte = *key.as_bytes().first()?;
+    if !first_byte.is_ascii_uppercase() {
+        return None;
+    }
+    let (class_name, selector) = key.split_once(':')?;
+    if selector.is_empty() {
+        return None;
+    }
+    Some((class_name, selector))
 }
