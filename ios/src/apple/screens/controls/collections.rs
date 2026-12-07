@@ -350,9 +350,10 @@ fn rebuild_cells(this: Id, clear: bool) {
     set_float(this, "contentSize.w", content_size.width);
     set_float(this, "contentSize.h", content_size.height);
 
-    let bounds = super::helpers::frame_of(this).size;
-    let offset_x = super::helpers::get_float(this, "contentOffset.x", 0.0);
-    let offset_y = super::helpers::get_float(this, "contentOffset.y", 0.0);
+    let view = crate::apple::screens::views::view_state(this);
+    let bounds = view.frame.size;
+    let offset_x = view.bounds_origin.x;
+    let offset_y = view.bounds_origin.y;
     let has_viewport = bounds.width > 0.0 && bounds.height > 0.0;
     let mut placed = Vec::new();
     for ((section, item), rect) in item_frames {
@@ -573,7 +574,9 @@ extern "C" fn collection_touches_ended(this: Id, _: Sel, touches: Id, _event: Id
 extern "C" fn collection_set_content_offset(this: Id, _: Sel, offset: Point) {
     let parent = runtime::class_named("UIScrollView");
     let selector = runtime::sel("setContentOffset:");
-    if let Some(imp) = runtime::lock().lookup(parent, selector) {
+    // Drop the runtime mutex before calling super, since `-setContentOffset:` sends `-setBounds:`.
+    let imp = runtime::lock().lookup(parent, selector);
+    if let Some(imp) = imp {
         let function: extern "C" fn(Id, Sel, Point) = unsafe { std::mem::transmute(imp) };
         function(this, selector, offset);
     }

@@ -579,6 +579,11 @@ fn finish_task_callbacks(
 }
 
 fn deliver_protocol_task(task: Id, ns_response: Id, body: Vec<u8>, ns_error: Id) {
+    let protocol = property_get(task, "protocol").unwrap_or(0) as Id;
+    if protocol != 0 {
+        property_set(task, "protocol", 0);
+        crate::apple::shared::counted::release(protocol);
+    }
     let snapshot = {
         let mut table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(record) = table.get_mut(&task) else {

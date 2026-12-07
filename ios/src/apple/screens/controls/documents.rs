@@ -292,6 +292,7 @@ extern "C" fn document_save(this: Id, _: Sel, url: Id, operation: isize, complet
 
 extern "C" fn document_close(this: Id, _: Sel, completion: usize) {
     let url = get_id(this, "fileURL");
+    let mut ok = true;
     if document_has_unsaved(this, 0) && url != 0 {
         let mut error: Id = 0;
         let file_type = runtime::send(this, "savingFileType", &[]);
@@ -300,17 +301,21 @@ extern "C" fn document_close(this: Id, _: Sel, completion: usize) {
             "contentsForType:error:",
             &[file_type, (&mut error as *mut Id) as usize],
         );
-        if contents != 0 {
-            let _ = runtime::send(
+        ok = contents != 0
+            && runtime::send(
                 this,
                 "writeContents:toURL:forSaveOperation:originalContentsURL:error:",
                 &[contents, url, 1, url, (&mut error as *mut Id) as usize],
-            );
+            ) & 0xFF
+                != 0;
+        if ok {
+            property_set(this, "changeCount", 0);
         }
-        property_set(this, "changeCount", 0);
     }
-    property_set(this, "documentState", DOCUMENT_STATE_CLOSED as u64);
-    call_block_later(completion, [1, 0, 0]);
+    if ok {
+        property_set(this, "documentState", DOCUMENT_STATE_CLOSED as u64);
+    }
+    call_block_later(completion, [usize::from(ok), 0, 0]);
 }
 
 extern "C" fn document_revert(this: Id, _: Sel, url: Id, completion: usize) {

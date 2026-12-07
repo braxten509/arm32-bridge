@@ -11,10 +11,11 @@
 //! Main parts, in order: instance-layout constants, `register`, outlet and action connections,
 //! key-value pairs, accessibility configurations, and image placeholder resolution.
 
+use std::cell::RefCell;
 use std::ffi::CString;
 use std::path::Path;
 
-use super::decoder::{decode_integer, with_state};
+use super::decoder::with_state;
 use super::log_once;
 use crate::apple::core_data::{collections, exception, string};
 use crate::apple::graphics::drawing;
@@ -30,7 +31,48 @@ const CONNECTION_INSTANCE_SIZE: usize = 40;
 const PAIR_INSTANCE_SIZE: usize = 32;
 const ACCESS_INSTANCE_SIZE: usize = 48;
 const IMAGE_PLACEHOLDER_INSTANCE_SIZE: usize = 16;
+const PROXY_OBJECT_INSTANCE_SIZE: usize = 16;
 const MIN_BLANK_IMAGE_SIDE: f64 = 1.0;
+
+thread_local! {
+    static KEYED_PROXIES: RefCell<Vec<KeyedProxyContext>> = const { RefCell::new(Vec::new()) };
+}
+
+struct KeyedProxyContext {
+    owner: Id,
+    externals: Id,
+    resolved: Vec<Id>,
+}
+
+/// Runs a keyed-plist nib decode with `UIProxyObject` lookup enabled and returns resolved placeholders.
+pub(super) fn with_keyed_proxies<Output>(owner: Id, externals: Id, body: impl FnOnce() -> Output) -> (Output, Vec<Id>) {
+    KEYED_PROXIES.with(|stack| {
+        stack.borrow_mut().push(KeyedProxyContext {
+            owner,
+            externals,
+            resolved: Vec::new(),
+        });
+    });
+    struct PopGuard;
+    impl Drop for PopGuard {
+        fn drop(&mut self) {
+            KEYED_PROXIES.with(|stack| {
+                stack.borrow_mut().pop();
+            });
+        }
+    }
+    let guard = PopGuard;
+    let output = body();
+    let resolved = KEYED_PROXIES.with(|stack| {
+        stack
+            .borrow_mut()
+            .last_mut()
+            .map(|entry| std::mem::take(&mut entry.resolved))
+            .unwrap_or_default()
+    });
+    drop(guard);
+    (output, resolved)
+}
 
 /// Registers nib connection, attribute, accessibility, and image placeholder classes.
 pub(super) fn register() {
@@ -89,6 +131,8 @@ pub(super) fn register() {
         image_placeholder,
         &[("initWithCoder:", image_placeholder_init_with_coder as usize)],
     );
+    let proxy = define_class("UIProxyObject", "NSObject", PROXY_OBJECT_INSTANCE_SIZE);
+    methods(proxy, &[("initWithCoder:", proxy_init_with_coder as usize)]);
 }
 
 // ----- connections: UIRuntimeConnection { isa, label, source, destination, event mask } -----
@@ -101,7 +145,7 @@ extern "C" fn connection_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     let label = runtime::send(coder, "decodeObjectForKey:", &[string::make("UILabel")]);
     let source = runtime::send(coder, "decodeObjectForKey:", &[string::make("UISource")]);
     let destination = runtime::send(coder, "decodeObjectForKey:", &[string::make("UIDestination")]);
-    let mask = decode_integer(coder, 0, string::make("UIEventMask")) as usize;
+    let mask = runtime::send(coder, "decodeIntegerForKey:", &[string::make("UIEventMask")]);
     *connection_fields(this) = [label, source, destination, mask];
     this
 }
@@ -371,4 +415,41 @@ fn named_picture(coder: Id, name: Id) -> Id {
     }
     log_once(format!("UINib: picture {name} is not in {folder}"));
     0
+}
+
+extern "C" fn proxy_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let key = runtime::send(
+        coder,
+        "decodeObjectForKey:",
+        &[string::make("UIProxiedObjectIdentifier")],
+    );
+    let identifier = string::get(key);
+    let context = KEYED_PROXIES.with(|stack| stack.borrow().last().map(|entry| (entry.owner, entry.externals)));
+    let resolved = match (context, identifier.as_str()) {
+        (Some((owner, _)), "IBFilesOwner") => owner,
+        (_, "IBFirstResponder") => 0,
+        (Some((_, externals)), name) if !name.is_empty() => {
+            let found = if externals == 0 {
+                0
+            } else {
+                runtime::send(externals, "objectForKey:", &[string::make(name)])
+            };
+            if found == 0 {
+                log_once(format!(
+                    "UINib: no object given for the placeholder {name} (UINibExternalObjects)"
+                ));
+            }
+            found
+        }
+        _ => 0,
+    };
+    KEYED_PROXIES.with(|stack| {
+        if let Some(entry) = stack.borrow_mut().last_mut() {
+            if resolved != 0 && !entry.resolved.contains(&resolved) {
+                entry.resolved.push(resolved);
+            }
+        }
+    });
+    counted::release(this);
+    resolved
 }

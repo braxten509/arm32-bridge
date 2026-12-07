@@ -333,17 +333,63 @@ extern "C" fn value_pointer(this: Id, _: Sel) -> usize {
     unsafe { *((this + SECOND_WORD_OFFSET) as *const usize) }
 }
 
-/// Copies the boxed value out to `out`: struct bytes as stored, or 4/8-byte pointer by memory space.
+fn narrow_host_value_for_guest(kind: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    let f64_count = if kind.starts_with("{CGPoint=") || kind.starts_with("{CGSize=") || kind.starts_with("{UIOffset=") {
+        Some(2)
+    } else if kind.starts_with("{CGRect=") || kind.starts_with("{UIEdgeInsets=") {
+        Some(4)
+    } else if kind.starts_with("{CGAffineTransform=") {
+        Some(6)
+    } else if kind.starts_with("{CATransform3D=") {
+        Some(16)
+    } else {
+        None
+    };
+    if let Some(count) = f64_count {
+        if bytes.len() == count * 8 {
+            let mut narrowed = Vec::with_capacity(count * 4);
+            for index in 0..count {
+                let value = f64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().ok()?) as f32;
+                narrowed.extend_from_slice(&value.to_le_bytes());
+            }
+            return Some(narrowed);
+        }
+    }
+    if kind.starts_with("{_NSRange=") && bytes.len() == 16 {
+        let location = u64::from_le_bytes(bytes[0..8].try_into().ok()?) as u32;
+        let length = u64::from_le_bytes(bytes[8..16].try_into().ok()?) as u32;
+        let mut narrowed = Vec::with_capacity(8);
+        narrowed.extend_from_slice(&location.to_le_bytes());
+        narrowed.extend_from_slice(&length.to_le_bytes());
+        return Some(narrowed);
+    }
+    if matches!(kind.as_bytes().first().copied(), Some(b'^' | b'*' | b':')) && bytes.len() == 8 {
+        let word = u64::from_le_bytes(bytes[0..8].try_into().ok()?) as u32;
+        return Some(word.to_le_bytes().to_vec());
+    }
+    None
+}
+
+/// Copies the boxed value out to `out`: narrows 64-bit host structs for 32-bit guest destinations.
 extern "C" fn value_get(this: Id, selector: Sel, out: *mut usize) {
     if out.is_null() {
         return;
     }
+    let to_guest = system::guest_memory_at(out as usize).is_some();
     match boxed(this) {
-        Some(held) => unsafe { std::ptr::copy_nonoverlapping(held.bytes.as_ptr(), out as *mut u8, held.bytes.len()) },
+        Some(held) => {
+            if to_guest {
+                if let Ok(kind) = held.kind.to_str() {
+                    if let Some(narrowed) = narrow_host_value_for_guest(kind, &held.bytes) {
+                        unsafe { std::ptr::copy_nonoverlapping(narrowed.as_ptr(), out as *mut u8, narrowed.len()) };
+                        return;
+                    }
+                }
+            }
+            unsafe { std::ptr::copy_nonoverlapping(held.bytes.as_ptr(), out as *mut u8, held.bytes.len()) }
+        }
         // A 32-bit game's pointer is 4 bytes.
-        None if system::guest_memory_at(out as usize).is_some() => unsafe {
-            (out as *mut u32).write_unaligned(value_pointer(this, selector) as u32)
-        },
+        None if to_guest => unsafe { (out as *mut u32).write_unaligned(value_pointer(this, selector) as u32) },
         None => unsafe { out.write_unaligned(value_pointer(this, selector)) },
     }
 }

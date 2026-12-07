@@ -65,8 +65,10 @@ pub(super) enum StreamBacking {
 pub(super) struct StreamState {
     pub(super) status: usize,
     pub(super) error: Id,
-    /// Zeroing weak slot storing the stream's explicit delegate (`0` means `self`).
+    /// Zeroing weak slot storing the stream's explicit delegate (`0` means nil/cleared).
     pub(super) delegate_slot: Box<Id>,
+    /// Distinguishes an unset delegate (defaults to `self`) from a cleared explicit delegate.
+    pub(super) has_explicit_delegate: bool,
     pub(super) schedules: Vec<(Id, String)>,
     pub(super) properties: HashMap<String, Id>,
     pub(super) backing: StreamBacking,
@@ -111,6 +113,7 @@ impl Default for StreamState {
             status: STREAM_STATUS_NOT_OPEN,
             error: 0,
             delegate_slot: Box::new(0),
+            has_explicit_delegate: false,
             schedules: Vec::new(),
             properties: HashMap::new(),
             backing: StreamBacking::None,

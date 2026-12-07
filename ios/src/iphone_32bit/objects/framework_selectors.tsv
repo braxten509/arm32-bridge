@@ -104,6 +104,7 @@ W	f@:
 X	f@:
 Y	f@:
 Z	f@:
+_unhighlight	v@:
 abbreviation	@@:
 abbreviationDictionary	@@:
 abbreviationForDate:	@@:@
@@ -181,6 +182,7 @@ actionSheetCancel:	v@:@
 actionSheetStyle	i@:
 actions	@@:
 actionsForTarget:forControlEvent:	@@:@I
+activateConstraints:	v@:@
 activeInputModes	@@:
 activeProcessorCount	I@:
 activityDidFinish:	v@:c
@@ -629,6 +631,7 @@ bannerViewActionShouldBegin:willLeaveApplication:	c@:@c
 bannerViewDidLoadAd:	v@:@
 bannerViewWillLoadAd:	v@:@
 barStyle	i@:
+barTintColor	@@:
 baseURL	@@:
 baseWritingDirection	i@:
 baseWritingDirectionForPosition:inDirection:	i@:@i
@@ -842,6 +845,12 @@ caseInsensitiveCompare:	i@:@
 caseSensitive	c@:
 category	@@:
 categoryOptions	I@:
+ccTouchCancelled:withEvent:	v@:@@
+ccTouchEnded:withEvent:	v@:@@
+ccTouchMoved:withEvent:	v@:@@
+ccTouchesCancelled:withEvent:	v@:@@
+ccTouchesMoved:withEvent:	v@:@@
+cdAudioSourceFileDidChange:	v@:@
 cellForItemAtIndexPath:	@@:@
 cellForRowAtIndexPath:	@@:@
 center	{CGPoint=ff}@:
@@ -1301,6 +1310,7 @@ daylightSavingTimeOffsetForDate:	d@:@
 daysOfTheMonth	@@:
 daysOfTheWeek	@@:
 daysOfTheYear	@@:
+deactivateConstraints:	v@:@
 dealloc	v@:
 debugDescription	@@:
 debugLabel	@@:
@@ -1458,6 +1468,11 @@ deviceMotionUpdateInterval	d@:
 deviceWithUniqueID:	@@:@
 devices	@@:
 devicesWithMediaType:	@@:@
+dialog:didFailWithError:	v@:@@
+dialog:shouldOpenURLInExternalBrowser:	c@:@@
+dialogCompleteWithUrl:	v@:@
+dialogDidNotComplete:	v@:@
+dialogDidNotCompleteWithUrl:	v@:@
 dictationRecognitionFailed	v@:
 dictationRecordingDidEnd	v@:
 dictionary	@@:
@@ -2181,6 +2196,7 @@ hostWithName:address:port:	@@:@@I
 hostWithName:netService:	@@:@@
 hostWithName:netServiceName:netServiceDomain:	@@:@@@
 hour	i@:
+hudWasHidden:	v@:@
 hyphenationFactor	f@:
 iPodMusicPlayer	@@:
 icon	@@:
@@ -3816,6 +3832,8 @@ performActivity	v@:
 performAsynchronousFileAccessUsingBlock:	v@:@?
 performBatchUpdates:completion:	v@:@?@?
 performBlock:	v@:@?
+performBlock:waitUntilDone:	v@:@?c
+performBlock:withObject:waitUntilDone:	v@:@?@c
 performBlockAndWait:	v@:@?
 performCustomValidationForEntityMapping:manager:error:	c@:@@^@
 performDefaultHandlingForAuthenticationChallenge:	v@:@
@@ -3927,6 +3945,7 @@ pointCount	I@:
 pointForCaptureDevicePointOfInterest:	{CGPoint=ff}@:{CGPoint=ff}
 pointForMapPoint:	{CGPoint=ff}@:{MKMapPoint=dd}
 pointInside:withEvent:	c@:{CGPoint=ff}@
+pointMostlyInside:withEvent:	c@:{CGPoint=ff}@
 pointSize	f@:
 pointerArrayWithOptions:	@@:I
 pointerArrayWithPointerFunctions:	@@:@
@@ -4159,6 +4178,7 @@ providesPreciseDurationAndTiming	c@:
 providesPresentationContextTransitionStyle	c@:
 proximity	i@:
 proximityState	c@:
+proxyForJson	@@:
 proxyType	@@:
 publicID	@@:
 publish	v@:
@@ -4658,6 +4678,7 @@ searchBarResultsListButtonClicked:	v@:@
 searchBarSearchButtonClicked:	v@:@
 searchBarShouldBeginEditing:	c@:@
 searchBarShouldEndEditing:	c@:@
+searchBarStyle	i@:
 searchBarTextDidBeginEditing:	v@:@
 searchBarTextDidEndEditing:	v@:@
 searchContentsController	@@:
@@ -4956,6 +4977,7 @@ setBackgroundVerticalPositionAdjustment:forBarMetrics:	v@:fi
 setBackgroundView:	v@:@
 setBadgeValue:	v@:@
 setBarStyle:	v@:i
+setBarTintColor:	v@:@
 setBaseWritingDirection:	v@:i
 setBaseWritingDirection:forRange:	v@:i@
 setBaselineAdjustment:	v@:i
@@ -5787,6 +5809,7 @@ setScrollEnabled:	v@:c
 setScrollIndicatorInsets:	v@:{UIEdgeInsets=ffff}
 setScrollMode:	v@:@
 setScrollsToTop:	v@:c
+setSearchBarStyle:	v@:i
 setSearchFieldBackgroundImage:forState:	v@:@I
 setSearchFieldBackgroundPositionAdjustment:	v@:{UIOffset=ff}
 setSearchResultsButtonSelected:	v@:c
@@ -6006,6 +6029,7 @@ setTotalCostLimit:	v@:I
 setTrackID:	v@:i
 setTrackImage:	v@:@
 setTrackTintColor:	v@:@
+setTracking:	v@:c
 setTransform3D:	v@:{CATransform3D=ffffffffffffffff}
 setTransform:	v@:{CGAffineTransform=ffffff}
 setTransform:	v@:@	class:GLKEffectPropertyLight
@@ -6822,6 +6846,7 @@ updateConstraintsIfNeeded	v@:
 updateCurrentPageDisplay	v@:
 updateInterval	d@:
 updateMeters	v@:
+updateProjection	v@:
 updateValue:forCharacteristic:onSubscribedCentrals:	c@:@@@
 updateViewConstraints	v@:
 updateWithValues:version:	v@:@Q
@@ -7098,22 +7123,3 @@ zeroSymbol	@@:
 zone	^{_NSZone=}@:
 zoomScale	f@:
 zoomToRect:animated:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}c
-_unhighlight	v@:
-ccTouchCancelled:withEvent:	v@:@@
-ccTouchEnded:withEvent:	v@:@@
-ccTouchMoved:withEvent:	v@:@@
-ccTouchesCancelled:withEvent:	v@:@@
-ccTouchesMoved:withEvent:	v@:@@
-cdAudioSourceFileDidChange:	v@:@
-dialog:didFailWithError:	v@:@@
-dialog:shouldOpenURLInExternalBrowser:	c@:@@
-dialogCompleteWithUrl:	v@:@
-dialogDidNotComplete:	v@:@
-dialogDidNotCompleteWithUrl:	v@:@
-hudWasHidden:	v@:@
-performBlock:waitUntilDone:	v@:@?c
-performBlock:withObject:waitUntilDone:	v@:@?@c
-pointMostlyInside:withEvent:	c@:{CGPoint=ff}@
-proxyForJson	@@:
-setTracking:	v@:c
-updateProjection	v@:

@@ -307,6 +307,7 @@ fn refresh_tab_bar(bar: Id) {
             &[bar, runtime::sel("gamebridgeTabTapped:"), TOUCH_UP_INSIDE],
         );
         runtime::send(bar, "addSubview:", &[button]);
+        counted::release(button);
     }
 }
 
@@ -420,7 +421,9 @@ fn tab_sync_selected(this: Id) {
         .iter()
         .map(|&controller| runtime::send(controller, "tabBarItem", &[]))
         .collect();
-    property_set_object(bar, "items", collections::array_from(&items));
+    let item_array = collections::array_from(&items);
+    property_set_object(bar, "items", item_array);
+    counted::release(item_array);
     property_set(bar, "selectedItem", items.get(index).copied().unwrap_or(0) as u64);
     refresh_tab_bar(bar);
     if container == 0 {
@@ -486,7 +489,9 @@ fn tab_apply_controllers(this: Id, list: &[Id]) {
             runtime::send(controller, "didMoveToParentViewController:", &[this]);
         }
     }
-    property_set_object(this, "viewControllers", collections::array_from(list));
+    let controller_array = collections::array_from(list);
+    property_set_object(this, "viewControllers", controller_array);
+    counted::release(controller_array);
     let current = property_get(this, "selectedIndex").unwrap_or(NOT_FOUND as u64) as usize;
     let next = if list.is_empty() {
         NOT_FOUND

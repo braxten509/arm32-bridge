@@ -15,6 +15,10 @@ pub mod drawing;
 pub mod eagl;
 pub mod frame_slots;
 pub mod geometry;
+pub mod glkit;
+pub mod glkit_math;
+#[cfg(test)]
+mod glkit_tests;
 pub mod image_files;
 pub mod layers;
 pub mod opengl;

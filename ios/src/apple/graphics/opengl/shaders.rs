@@ -64,7 +64,7 @@ pub fn move_global_initializers(source: &str) -> String {
             out.push(line.to_string());
             continue;
         }
-        if depth == 0 && trimmed.ends_with(';') && !trimmed.contains('{') && !line.contains("//") {
+        if depth == 0 && trimmed.ends_with(';') && !trimmed.contains('{') {
             let statement = &trimmed[..trimmed.len() - 1];
             if let Some((left, value)) = statement.split_once('=') {
                 let words: Vec<&str> = left.split_whitespace().collect();
@@ -81,6 +81,11 @@ pub fn move_global_initializers(source: &str) -> String {
                             .chars()
                             .all(|character| character.is_ascii_alphanumeric() || character == '_')
                 };
+                let array_name = |word: &str| {
+                    word.split_once('[')
+                        .and_then(|(base, tail)| tail.ends_with(']').then_some(base))
+                        .is_some_and(plain_name)
+                };
                 let several = {
                     let mut level = 0i32;
                     value.chars().any(|character| {
@@ -92,24 +97,41 @@ pub fn move_global_initializers(source: &str) -> String {
                         character == ',' && level == 0
                     })
                 };
-                if rest.len() == 2
-                    && plain_name(rest[0])
-                    && plain_name(rest[1])
-                    && !NOT_PLAIN.contains(&rest[0])
-                    && !value.trim_start().starts_with('=')
-                    && !several
-                {
-                    out.push(format!("{};", left.trim_end()));
-                    let assignment = format!("{} = {};", rest[1], value.trim());
-                    if preprocessor_depth > 0 {
-                        let guard = format!("GAMEBRIDGE_GLOBAL_INIT_{guard_index}");
-                        guard_index += 1;
-                        out.push(format!("#define {guard} 1"));
-                        moved.push(format!("#ifdef {guard}\n{assignment}\n#endif"));
+                let target_name = rest.get(1).copied().and_then(|token| {
+                    if plain_name(token) {
+                        Some(token)
+                    } else if array_name(token) {
+                        token.split('[').next()
                     } else {
-                        moved.push(assignment);
+                        None
                     }
-                    continue;
+                });
+                if let Some(variable) = target_name {
+                    if rest.len() == 2
+                        && plain_name(rest[0])
+                        && !NOT_PLAIN.contains(&rest[0])
+                        && !value.trim_start().starts_with('=')
+                        && !several
+                    {
+                        let assignments = if array_name(rest[1]) {
+                            expand_array_initializer(variable, value.trim())
+                        } else {
+                            Some(vec![format!("{variable} = {};", value.trim())])
+                        };
+                        if let Some(lines) = assignments {
+                            out.push(format!("{};", left.trim_end()));
+                            let joined = lines.join("\n");
+                            if preprocessor_depth > 0 {
+                                let guard = format!("GAMEBRIDGE_GLOBAL_INIT_{guard_index}");
+                                guard_index += 1;
+                                out.push(format!("#define {guard} 1"));
+                                moved.push(format!("#ifdef {guard}\n{joined}\n#endif"));
+                            } else {
+                                moved.push(joined);
+                            }
+                            continue;
+                        }
+                    }
                 }
             }
         }
@@ -236,17 +258,99 @@ pub(super) extern "C" fn debug_marker(_length: i32, _marker: *const u8) {}
 
 pub(super) extern "C" fn debug_pop() {}
 
+/// Expands `type[N](e0, e1, ...)` into per-element assignments for GLSL ES compatibility.
+fn expand_array_initializer(name: &str, value: &str) -> Option<Vec<String>> {
+    let open = value.find('(')?;
+    if !value.ends_with(')') || !value[..open].contains('[') {
+        return None;
+    }
+    let inner = &value[open + 1..value.len() - 1];
+    let mut elements = Vec::new();
+    let mut level = 0i32;
+    let mut start = 0usize;
+    for (index, character) in inner.char_indices() {
+        match character {
+            '(' | '[' => level += 1,
+            ')' | ']' => level -= 1,
+            ',' if level == 0 => {
+                elements.push(inner[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        elements.push(tail);
+    }
+    if elements.is_empty() {
+        return None;
+    }
+    Some(
+        elements
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| format!("{name}[{index}] = {item};"))
+            .collect(),
+    )
+}
+
+/// Replaces comment characters with spaces while keeping byte offsets identical to `text`.
+fn mask_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut masked = vec![b' '; bytes.len()];
+    let mut i = 0;
+    let mut in_block = false;
+    let mut in_line = false;
+    while i < bytes.len() {
+        if in_line {
+            if bytes[i] == b'\n' {
+                in_line = false;
+                masked[i] = b'\n';
+            }
+            i += 1;
+        } else if in_block {
+            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                in_block = false;
+                i += 2;
+            } else {
+                if bytes[i] == b'\n' {
+                    masked[i] = b'\n';
+                }
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            in_line = true;
+            i += 2;
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            in_block = true;
+            i += 2;
+        } else {
+            masked[i] = bytes[i];
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&masked).into_owned()
+}
+
 /// Returns the byte offset immediately after the opening `{` of `void main()`.
 fn find_main_body(text: &str) -> Option<usize> {
+    let clean = mask_comments(text);
     let mut from = 0;
-    while let Some(found) = text[from..].find("main") {
+    while let Some(found) = clean[from..].find("main") {
         let start = from + found;
-        let before = text[..start].trim_end();
-        let after = text[start + 4..].trim_start();
-        if before.ends_with("void") && after.starts_with('(') {
-            let close = start + 4 + text[start + 4..].find(')')?;
-            let brace = close + text[close..].find('{')?;
-            if text[close + 1..brace].trim().is_empty() {
+        let before = clean[..start].trim_end();
+        let void_ok = before.strip_suffix("void").is_some_and(|prefix| {
+            prefix
+                .chars()
+                .next_back()
+                .is_none_or(|character| !character.is_ascii_alphanumeric() && character != '_')
+        });
+        let after = clean[start + 4..].trim_start();
+        if void_ok && after.starts_with('(') {
+            let close = start + 4 + clean[start + 4..].find(')')?;
+            let brace = close + clean[close..].find('{')?;
+            if clean[close + 1..brace].trim().is_empty() {
                 return Some(brace + 1);
             }
         }

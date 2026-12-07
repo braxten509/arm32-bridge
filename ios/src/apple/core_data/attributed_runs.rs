@@ -249,7 +249,8 @@ pub(super) fn backing_mutable_string(owner: Id) -> Id {
 fn super_init_with_string(this: Id, text: Id) -> Id {
     let mutable_class = runtime::class_named("NSMutableString");
     let selector = runtime::sel("initWithString:");
-    if let Some(imp) = runtime::lock().lookup(mutable_class, selector) {
+    let imp = runtime::lock().lookup(mutable_class, selector);
+    if let Some(imp) = imp {
         let function: extern "C" fn(Id, Sel, Id) -> Id = unsafe { std::mem::transmute(imp) };
         function(this, selector, text)
     } else {
@@ -260,7 +261,8 @@ fn super_init_with_string(this: Id, text: Id) -> Id {
 fn super_set_string(this: Id, text: Id) {
     let mutable_class = runtime::class_named("NSMutableString");
     let selector = runtime::sel("setString:");
-    if let Some(imp) = runtime::lock().lookup(mutable_class, selector) {
+    let imp = runtime::lock().lookup(mutable_class, selector);
+    if let Some(imp) = imp {
         let function: extern "C" fn(Id, Sel, Id) = unsafe { std::mem::transmute(imp) };
         function(this, selector, text);
     }
@@ -269,7 +271,8 @@ fn super_set_string(this: Id, text: Id) {
 fn super_replace_characters(this: Id, range: Range, replacement: Id) {
     let mutable_class = runtime::class_named("NSMutableString");
     let selector = runtime::sel("replaceCharactersInRange:withString:");
-    if let Some(imp) = runtime::lock().lookup(mutable_class, selector) {
+    let imp = runtime::lock().lookup(mutable_class, selector);
+    if let Some(imp) = imp {
         let function: extern "C" fn(Id, Sel, Range, Id) = unsafe { std::mem::transmute(imp) };
         function(this, selector, range, replacement);
     }

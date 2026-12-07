@@ -192,13 +192,15 @@ fn start_protocol_with_depth(request: Id, redirects: u8, on_done: ProtocolCallba
     {
         state.protocol = instance;
     }
+    // Retain one extra reference returned to the caller so synchronous completion cannot dangle it.
+    counted::keep(instance);
     // Release our local alloc reference to `client`; `instance` holds it via `property_set_object`.
     counted::release(client);
     runtime::send(instance, "startLoading", &[]);
     Some(instance)
 }
 
-/// Stops an in-flight protocol instance and discards any pending client completion callback.
+/// Stops an in-flight protocol instance, drops pending callback state, and releases the caller's ref.
 pub(super) fn stop_protocol(instance: Id) {
     if instance == 0 {
         return;
@@ -213,6 +215,7 @@ pub(super) fn stop_protocol(instance: Id) {
         drop(removed);
     }
     runtime::send(instance, "stopLoading", &[]);
+    counted::release(instance);
 }
 
 fn request_cache_key(request: Id) -> Option<String> {
@@ -560,7 +563,7 @@ extern "C" fn client_did_fail(this: Id, _: Sel, _protocol: Id, error: Id) {
     }
 }
 
-extern "C" fn client_was_redirected(this: Id, _: Sel, _protocol: Id, request: Id, response: Id) {
+extern "C" fn client_was_redirected(this: Id, _: Sel, _protocol: Id, request: Id, _response: Id) {
     let removed = PROTOCOL_CLIENTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -576,7 +579,7 @@ extern "C" fn client_was_redirected(this: Id, _: Sel, _protocol: Id, request: Id
     if request != 0 {
         let holder = std::sync::Arc::new(std::sync::Mutex::new(Some(callback)));
         let forwarded = holder.clone();
-        if start_protocol_with_depth(
+        if let Some(next_instance) = start_protocol_with_depth(
             request,
             next_depth,
             Box::new(move |next_response, body, error| {
@@ -584,17 +587,16 @@ extern "C" fn client_was_redirected(this: Id, _: Sel, _protocol: Id, request: Id
                     done(next_response, body, error);
                 }
             }),
-        )
-        .is_some()
-        {
+        ) {
+            counted::release(next_instance);
             return;
         }
         let pending = holder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         if let Some(done) = pending {
-            done(response, Vec::new(), 0);
+            done(0, Vec::new(), super::transport::offline_error());
         }
     } else {
-        callback(response, Vec::new(), 0);
+        callback(0, Vec::new(), super::transport::offline_error());
     }
 }
 

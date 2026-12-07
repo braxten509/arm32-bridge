@@ -158,8 +158,14 @@ fn host_value_for_return(bytes: &[u8], encoding: &str, armv7: bool) -> Option<(V
         if encoding.starts_with("{UIEdgeInsets=") {
             return Some((widen_f32_fields(bytes, 4)?, "{UIEdgeInsets=dddd}".into()));
         }
+        if encoding.starts_with("{UIOffset=") {
+            return Some((widen_f32_fields(bytes, 2)?, "{UIOffset=dd}".into()));
+        }
         if encoding.starts_with("{CGAffineTransform=") {
             return Some((widen_f32_fields(bytes, 6)?, "{CGAffineTransform=dddddd}".into()));
+        }
+        if encoding.starts_with("{CATransform3D=") {
+            return Some((widen_f32_fields(bytes, 16)?, "{CATransform3D=dddddddddddddddd}".into()));
         }
         if encoding.starts_with("{_NSRange=") {
             if bytes.len() < 8 {

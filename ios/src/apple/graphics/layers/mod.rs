@@ -13,6 +13,7 @@
 
 mod actions;
 mod appearance;
+mod extras;
 mod geometry;
 mod hierarchy;
 mod key_value;
@@ -53,5 +54,6 @@ pub fn register() {
     appearance::register(layer);
     timing::register(layer);
     key_value::register(layer);
+    extras::register(layer);
     subclasses::register();
 }

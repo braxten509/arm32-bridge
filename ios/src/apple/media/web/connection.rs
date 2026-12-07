@@ -264,6 +264,11 @@ extern "C" fn connection_init_start(this: Id, _selector: Sel, request: Id, deleg
 }
 
 fn deliver_protocol_outcome(connection: Id, response_object: Id, body: Vec<u8>, error_object: Id) {
+    let protocol = property_get(connection, "protocol").unwrap_or(0) as Id;
+    if protocol != 0 {
+        property_set(connection, "protocol", 0);
+        crate::apple::shared::counted::release(protocol);
+    }
     if is_cancelled(connection) {
         return;
     }

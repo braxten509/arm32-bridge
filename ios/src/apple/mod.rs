@@ -67,6 +67,7 @@ pub fn register(registry: &mut Registry) {
     core_data::security_key::register(registry);
     graphics::opengl::register(registry);
     graphics::eagl::register(registry);
+    graphics::glkit::register(registry);
     core_data::files::register(registry);
     services::services::register(registry);
     media::web::register(registry);

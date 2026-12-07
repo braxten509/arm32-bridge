@@ -10,8 +10,7 @@
 
 use crate::apple::graphics::layers;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::define_property;
-use crate::apple::shared::stubs::return_nothing;
+use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple_objects::runtime::{Id, Sel};
 
 const LAYER_INSTANCE_SIZE: usize = 8;
@@ -29,7 +28,7 @@ pub(super) fn register() {
             ("setContentsScale:", layer_set_contents_scale as usize),
             ("delegate", layer_delegate as usize),
             ("setDelegate:", layer_set_delegate as usize),
-            ("setNeedsDisplay", return_nothing as usize),
+            ("setNeedsDisplay", layer_set_needs_display as usize),
             // Geometry, looks, sublayers and animations live in graphics::layers.
         ],
     );
@@ -41,6 +40,10 @@ pub(super) fn register() {
             ("setDrawableProperties:", layer_set_drawable_properties as usize),
         ],
     );
+}
+
+extern "C" fn layer_set_needs_display(this: Id, _: Sel) {
+    property_set(this, "layerNeedsDisplay", 1);
 }
 
 extern "C" fn layer_init(this: Id, _selector: Sel) -> Id {
