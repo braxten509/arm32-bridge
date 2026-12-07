@@ -187,7 +187,8 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn base64_decode(text: &str) -> Vec<u8> {
+/// Decodes standard Base64 text bytes, ignoring non-alphabet characters such as whitespace.
+pub fn base64_decode(text: &str) -> Vec<u8> {
     let mut output = Vec::new();
     let mut accumulator = 0u32;
     let mut bits = 0;

@@ -23,6 +23,7 @@ const DARWIN_RLIMIT_AS: i32 = 5;
 const DARWIN_RLIMIT_MEMLOCK: i32 = 6;
 const DARWIN_RLIMIT_NPROC: i32 = 7;
 const DARWIN_RLIMIT_NOFILE: i32 = 8;
+const DARWIN_RLIM_INFINITY: u64 = 0x7FFF_FFFF_FFFF_FFFF;
 
 const CS_PATH: i32 = 1;
 const CONFSTR_DARWIN_USER_FOLDER: i32 = 65536;
@@ -248,12 +249,40 @@ fn host_rlimit_resource(darwin_resource: i32) -> Option<i32> {
     })
 }
 
+fn rlimit_to_darwin(value: libc::rlim_t) -> u64 {
+    if value == libc::RLIM_INFINITY {
+        DARWIN_RLIM_INFINITY
+    } else {
+        value as u64
+    }
+}
+
+fn rlimit_from_darwin(value: u64) -> libc::rlim_t {
+    if value == DARWIN_RLIM_INFINITY {
+        libc::RLIM_INFINITY
+    } else {
+        value as libc::rlim_t
+    }
+}
+
 extern "C" fn ios_getrlimit(resource: i32, limit: *mut libc::rlimit) -> i32 {
     let Some(host) = host_rlimit_resource(resource) else {
         super::set_errno(libc::EINVAL);
         return -1;
     };
-    unsafe { libc::getrlimit(host as _, limit) }
+    if limit.is_null() {
+        super::set_errno(libc::EFAULT);
+        return -1;
+    }
+    let mut host_limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    let result = unsafe { libc::getrlimit(host as _, &mut host_limit) };
+    if result == 0 {
+        unsafe {
+            (*limit).rlim_cur = rlimit_to_darwin(host_limit.rlim_cur) as libc::rlim_t;
+            (*limit).rlim_max = rlimit_to_darwin(host_limit.rlim_max) as libc::rlim_t;
+        }
+    }
+    result
 }
 
 extern "C" fn ios_setrlimit(resource: i32, limit: *const libc::rlimit) -> i32 {
@@ -261,7 +290,17 @@ extern "C" fn ios_setrlimit(resource: i32, limit: *const libc::rlimit) -> i32 {
         super::set_errno(libc::EINVAL);
         return -1;
     };
-    unsafe { libc::setrlimit(host as _, limit) }
+    if limit.is_null() {
+        super::set_errno(libc::EFAULT);
+        return -1;
+    }
+    let host_limit = unsafe {
+        libc::rlimit {
+            rlim_cur: rlimit_from_darwin((*limit).rlim_cur as u64),
+            rlim_max: rlimit_from_darwin((*limit).rlim_max as u64),
+        }
+    };
+    unsafe { libc::setrlimit(host as _, &host_limit) }
 }
 
 extern "C" fn ios_confstr(name: i32, buffer: *mut u8, length: usize) -> usize {

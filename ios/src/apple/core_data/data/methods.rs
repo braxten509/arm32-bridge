@@ -113,6 +113,7 @@ pub(super) fn register_methods(data_class: Class, mutable_data_class: Class) {
             ("replaceBytesInRange:withBytes:length:", data_replace_bytes as usize),
         ],
     );
+    super::extras::register_methods(data_class, mutable_data_class);
 }
 
 pub(super) extern "C" fn data_length(this: Id, _: Sel) -> usize {
@@ -160,7 +161,7 @@ extern "C" fn data_with_contents_of_file(class: Class, _: Sel, path: Id) -> Id {
 }
 
 /// Returns the local path for a file URL, or `0` for non-file URLs (offline device behavior).
-fn file_url_path(url: Id) -> Id {
+pub(super) fn file_url_path(url: Id) -> Id {
     if url == 0 || !runtime::responds(url, "isFileURL") || runtime::send(url, "isFileURL", &[]) & 0xFF == 0 {
         return 0;
     }
@@ -315,7 +316,7 @@ extern "C" fn data_base64(this: Id, _: Sel, _options: usize) -> Id {
     string::make(&plist::base64_encode(store(this).as_slice()))
 }
 
-extern "C" fn data_write_to_file(this: Id, _: Sel, path: Id, _atomically: bool) -> bool {
+pub(super) extern "C" fn data_write_to_file(this: Id, _: Sel, path: Id, _atomically: bool) -> bool {
     let path = string::get(path);
     let temporary = format!("{path}.part");
     std::fs::write(&temporary, store(this).as_slice())
@@ -446,13 +447,13 @@ fn file_error(error: &std::io::Error, path: &str, writing: bool) -> Id {
     )
 }
 
-fn set_error(output: *mut Id, error: Id) {
+pub(super) fn set_error(output: *mut Id, error: Id) {
     if !output.is_null() {
         unsafe { *output = error };
     }
 }
 
-extern "C" fn data_with_contents_of_file_options(
+pub(super) extern "C" fn data_with_contents_of_file_options(
     class: Class,
     _: Sel,
     path: Id,
@@ -473,7 +474,7 @@ extern "C" fn data_with_contents_of_file_options(
     }
 }
 
-extern "C" fn data_init_with_contents_of_file_options(
+pub(super) extern "C" fn data_init_with_contents_of_file_options(
     this: Id,
     _: Sel,
     path: Id,
@@ -494,7 +495,13 @@ extern "C" fn data_init_with_contents_of_file_options(
 }
 
 /// Writes data to `path`, honoring `NSDataWritingAtomic` (1) and `NSDataWritingWithoutOverwriting` (2).
-extern "C" fn data_write_to_file_options(this: Id, _: Sel, path: Id, options: usize, error: *mut Id) -> bool {
+pub(super) extern "C" fn data_write_to_file_options(
+    this: Id,
+    _: Sel,
+    path: Id,
+    options: usize,
+    error: *mut Id,
+) -> bool {
     let path = string::get(path);
     if options & WRITE_OPTION_WITHOUT_OVERWRITING != 0 && std::path::Path::new(&path).exists() {
         set_error(

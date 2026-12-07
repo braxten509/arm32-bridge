@@ -14,16 +14,18 @@ use std::cmp::Ordering;
 
 use super::array::{array_from, array_items};
 use super::dictionary::{dictionary_init_objects_keys_count, dictionary_pairs, is_dictionary, table_get};
+use super::number::{is_number, number_as_i64};
 use super::{
     compare_with_block, compare_with_selector, init_with_contents_of_file, keys_equal, merge_sort, raise_named,
     write_to_file,
 };
 use crate::apple::core_data::{plist, string};
+use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
-pub(super) fn register_methods(dictionary: Class) {
+pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
     methods(
         dictionary,
         &[
@@ -31,12 +33,23 @@ pub(super) fn register_methods(dictionary: Class) {
                 "enumerateKeysAndObjectsUsingBlock:",
                 dictionary_enumerate_block as usize,
             ),
+            (
+                "enumerateKeysAndObjectsWithOptions:usingBlock:",
+                dictionary_enumerate_block_options as usize,
+            ),
+            ("keysOfEntriesPassingTest:", dictionary_keys_passing as usize),
+            (
+                "keysOfEntriesWithOptions:passingTest:",
+                dictionary_keys_passing_options as usize,
+            ),
             ("objectsForKeys:notFoundMarker:", dictionary_objects_for_keys as usize),
             ("isEqualToDictionary:", dictionary_is_equal as usize),
             ("isEqual:", dictionary_is_equal as usize),
             ("allKeysForObject:", dictionary_keys_for_object as usize),
             ("initWithContentsOfFile:", init_with_contents_of_file as usize),
+            ("initWithContentsOfURL:", dictionary_init_with_contents_of_url as usize),
             ("writeToFile:atomically:", write_to_file as usize),
+            ("writeToURL:atomically:", dictionary_write_to_url as usize),
             ("initWithObjects:forKeys:", dictionary_init_objects_for_keys as usize),
             (
                 "keysSortedByValueUsingSelector:",
@@ -46,11 +59,33 @@ pub(super) fn register_methods(dictionary: Class) {
                 "keysSortedByValueUsingComparator:",
                 dictionary_keys_sorted_by_comparator as usize,
             ),
+            (
+                "keysSortedByValueWithOptions:usingComparator:",
+                dictionary_keys_sorted_by_comparator_options as usize,
+            ),
             ("description", dictionary_description as usize),
+            ("descriptionWithLocale:", dictionary_description_locale as usize),
+            ("descriptionWithLocale:indent:", dictionary_description_indent as usize),
             (
                 "descriptionInStringsFileFormat",
                 dictionary_strings_file_format as usize,
             ),
+            ("fileSize", dictionary_file_size as usize),
+            ("fileType", dictionary_file_type as usize),
+            ("fileModificationDate", dictionary_file_modification_date as usize),
+            ("fileCreationDate", dictionary_file_creation_date as usize),
+            ("filePosixPermissions", dictionary_file_posix_permissions as usize),
+            ("fileOwnerAccountName", dictionary_file_owner_name as usize),
+            ("fileOwnerAccountID", dictionary_file_owner_id as usize),
+            ("fileGroupOwnerAccountName", dictionary_file_group_name as usize),
+            ("fileGroupOwnerAccountID", dictionary_file_group_id as usize),
+            ("fileSystemNumber", dictionary_file_system_number as usize),
+            ("fileSystemFileNumber", dictionary_file_system_file_number as usize),
+            ("fileExtensionHidden", dictionary_file_extension_hidden as usize),
+            ("fileHFSCreatorCode", dictionary_file_hfs_creator as usize),
+            ("fileHFSTypeCode", dictionary_file_hfs_type as usize),
+            ("fileIsImmutable", dictionary_file_is_immutable as usize),
+            ("fileIsAppendOnly", dictionary_file_is_append_only as usize),
         ],
     );
     class_methods(
@@ -65,7 +100,12 @@ pub(super) fn register_methods(dictionary: Class) {
                 dictionary_with_contents_of_file as usize,
             ),
             ("dictionaryWithContentsOfURL:", dictionary_with_contents_of_url as usize),
+            ("sharedKeySetForKeys:", dictionary_shared_key_set as usize),
         ],
+    );
+    class_methods(
+        mutable_dictionary,
+        &[("dictionaryWithSharedKeySet:", dictionary_with_shared_key_set as usize)],
     );
 }
 
@@ -201,4 +241,144 @@ extern "C" fn dictionary_strings_file_format(this: Id, _: Sel) -> Id {
         .map(|(key, value)| format!("{} = {};\n", quote(key), quote(value)))
         .collect();
     string::make(&lines)
+}
+
+extern "C" fn dictionary_init_with_contents_of_url(this: Id, selector: Sel, url: Id) -> Id {
+    if url == 0 {
+        return 0;
+    }
+    let path = runtime::send(url, "path", &[]);
+    if path == 0 {
+        return 0;
+    }
+    init_with_contents_of_file(this, selector, path)
+}
+
+extern "C" fn dictionary_write_to_url(this: Id, selector: Sel, url: Id, atomically: u8) -> bool {
+    if url == 0 || runtime::send(url, "isFileURL", &[]) & 0xFF == 0 {
+        return false;
+    }
+    let path = runtime::send(url, "path", &[]);
+    path != 0 && write_to_file(this, selector, path, atomically)
+}
+
+extern "C" fn dictionary_enumerate_block_options(this: Id, selector: Sel, _options: usize, block: usize) {
+    if block != 0 {
+        dictionary_enumerate_block(this, selector, block);
+    }
+}
+
+extern "C" fn dictionary_keys_passing(this: Id, _: Sel, block: usize) -> Id {
+    if block == 0 {
+        return extras::set_from(&[]);
+    }
+    let header = block as *const BlockHeader;
+    let invoke: extern "C" fn(usize, Id, Id, *mut u8) -> u8 = unsafe { std::mem::transmute((*header).invoke) };
+    let mut matched = Vec::new();
+    let mut stop = 0u8;
+    for (key, value) in dictionary_pairs(this) {
+        if invoke(block, key, value, &mut stop) != 0 {
+            matched.push(key);
+        }
+        if stop != 0 {
+            break;
+        }
+    }
+    extras::set_from(&matched)
+}
+
+extern "C" fn dictionary_keys_passing_options(this: Id, selector: Sel, _options: usize, block: usize) -> Id {
+    dictionary_keys_passing(this, selector, block)
+}
+
+extern "C" fn dictionary_keys_sorted_by_comparator_options(
+    this: Id,
+    selector: Sel,
+    _options: usize,
+    block: usize,
+) -> Id {
+    dictionary_keys_sorted_by_comparator(this, selector, block)
+}
+
+extern "C" fn dictionary_description_locale(this: Id, selector: Sel, _locale: Id) -> Id {
+    dictionary_description(this, selector)
+}
+
+extern "C" fn dictionary_description_indent(this: Id, selector: Sel, _locale: Id, _indent: usize) -> Id {
+    dictionary_description(this, selector)
+}
+
+extern "C" fn dictionary_shared_key_set(_: Class, _: Sel, keys: Id) -> Id {
+    array_from(&array_items(keys))
+}
+
+extern "C" fn dictionary_with_shared_key_set(class: Class, _: Sel, _key_set: Id) -> Id {
+    runtime::send(class, "dictionary", &[])
+}
+
+fn attribute_object(this: Id, key: &str) -> Id {
+    table_get(this, string::make(key))
+}
+
+fn attribute_i64(this: Id, key: &str) -> i64 {
+    let value = attribute_object(this, key);
+    if is_number(value) {
+        number_as_i64(value)
+    } else {
+        0
+    }
+}
+
+extern "C" fn dictionary_file_size(this: Id, _: Sel) -> u64 {
+    attribute_i64(this, "NSFileSize") as u64
+}
+extern "C" fn dictionary_file_type(this: Id, _: Sel) -> Id {
+    attribute_object(this, "NSFileType")
+}
+extern "C" fn dictionary_file_modification_date(this: Id, _: Sel) -> Id {
+    attribute_object(this, "NSFileModificationDate")
+}
+extern "C" fn dictionary_file_creation_date(this: Id, _: Sel) -> Id {
+    let created = attribute_object(this, "NSFileCreationDate");
+    if created != 0 {
+        created
+    } else {
+        attribute_object(this, "NSFileModificationDate")
+    }
+}
+extern "C" fn dictionary_file_posix_permissions(this: Id, _: Sel) -> usize {
+    attribute_i64(this, "NSFilePosixPermissions") as usize
+}
+extern "C" fn dictionary_file_owner_name(this: Id, _: Sel) -> Id {
+    attribute_object(this, "NSFileOwnerAccountName")
+}
+extern "C" fn dictionary_file_owner_id(this: Id, _: Sel) -> Id {
+    attribute_object(this, "NSFileOwnerAccountID")
+}
+extern "C" fn dictionary_file_group_name(this: Id, _: Sel) -> Id {
+    attribute_object(this, "NSFileGroupOwnerAccountName")
+}
+extern "C" fn dictionary_file_group_id(this: Id, _: Sel) -> Id {
+    attribute_object(this, "NSFileGroupOwnerAccountID")
+}
+extern "C" fn dictionary_file_system_number(this: Id, _: Sel) -> isize {
+    attribute_i64(this, "NSFileSystemNumber") as isize
+}
+extern "C" fn dictionary_file_system_file_number(this: Id, _: Sel) -> usize {
+    attribute_i64(this, "NSFileSystemFileNumber") as usize
+}
+extern "C" fn dictionary_file_extension_hidden(this: Id, _: Sel) -> bool {
+    attribute_i64(this, "NSFileExtensionHidden") != 0
+}
+extern "C" fn dictionary_file_hfs_creator(this: Id, _: Sel) -> u32 {
+    attribute_i64(this, "NSFileHFSCreatorCode") as u32
+}
+extern "C" fn dictionary_file_hfs_type(this: Id, _: Sel) -> u32 {
+    attribute_i64(this, "NSFileHFSTypeCode") as u32
+}
+extern "C" fn dictionary_file_is_immutable(this: Id, _: Sel) -> bool {
+    attribute_i64(this, "NSFileImmutable") != 0
+}
+extern "C" fn dictionary_file_is_append_only(this: Id, _: Sel) -> bool {
+    attribute_i64(this, "NSFileAppendOnly") != 0
 }

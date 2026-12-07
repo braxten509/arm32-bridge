@@ -9,7 +9,10 @@
 //! Main parts, in order: payload constants, public `set_from`, internal storage helpers and
 //! `register`, variadic constructors, and Objective-C set query/mutation methods.
 
-use crate::apple::core_data::collections;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use crate::apple::core_data::{collections, predicate, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -17,6 +20,9 @@ use crate::apple_system::mach::BlockHeader;
 
 const PAYLOAD_OFFSET: usize = 8;
 const FAST_ENUMERATION_WORDS: usize = 8;
+
+/// Per-element multiplicities for `NSCountedSet` instances keyed by `(set_id, stored_item_id)`.
+static COUNTED_SET_COUNTS: Mutex<Option<HashMap<Id, Vec<(Id, usize)>>>> = Mutex::new(None);
 
 /// Creates a new `NSSet` containing the unique non-nil objects in `list`.
 pub fn set_from(list: &[Id]) -> Id {
@@ -56,14 +62,28 @@ pub(super) fn register() {
             ("mutableCopyWithZone:", set_mutable_copy as usize),
             ("countByEnumeratingWithState:objects:count:", set_enumerate as usize),
             ("initWithObjects:", ios_set_init_with_objects as usize),
+            ("initWithObjects:count:", set_init_with_objects_count as usize),
             ("initWithArray:", set_init_with_array as usize),
+            ("initWithSet:", set_init_with_set as usize),
+            ("initWithSet:copyItems:", set_init_with_set_copy as usize),
+            ("isEqualToSet:", set_is_equal as usize),
+            ("isEqual:", set_is_equal as usize),
             ("intersectsSet:", set_intersects as usize),
             ("isSubsetOfSet:", set_is_subset as usize),
             ("setByAddingObject:", set_adding as usize),
             ("setByAddingObjectsFromSet:", set_adding_set as usize),
             ("setByAddingObjectsFromArray:", set_adding_array as usize),
             ("objectsPassingTest:", set_objects_passing as usize),
+            ("objectsWithOptions:passingTest:", set_objects_passing_options as usize),
             ("enumerateObjectsUsingBlock:", set_enumerate_block as usize),
+            (
+                "enumerateObjectsWithOptions:usingBlock:",
+                set_enumerate_block_options as usize,
+            ),
+            ("makeObjectsPerformSelector:", set_make_perform as usize),
+            ("makeObjectsPerformSelector:withObject:", set_make_perform_with as usize),
+            ("description", set_description as usize),
+            ("descriptionWithLocale:", set_description_locale as usize),
         ],
     );
     class_methods(mutable, &[("setWithCapacity:", set_with_capacity as usize)]);
@@ -78,6 +98,28 @@ pub(super) fn register() {
             ("unionSet:", set_union as usize),
             ("minusSet:", set_minus as usize),
             ("intersectSet:", set_intersect as usize),
+            ("setSet:", set_set_set as usize),
+            ("filterUsingPredicate:", set_filter_predicate as usize),
+        ],
+    );
+    let counted_set = define_class("NSCountedSet", "NSMutableSet", 16);
+    class_methods(
+        counted_set,
+        &[
+            ("setWithArray:", counted_set_with_array as usize),
+            ("setWithObjects:count:", counted_set_with_objects_count as usize),
+        ],
+    );
+    methods(
+        counted_set,
+        &[
+            ("initWithArray:", counted_set_init_with_array as usize),
+            ("initWithObjects:count:", counted_set_init_with_objects_count as usize),
+            ("addObjectsFromArray:", counted_set_add_from_array as usize),
+            ("countForObject:", counted_set_count_for as usize),
+            ("addObject:", counted_set_add as usize),
+            ("removeObject:", counted_set_remove as usize),
+            ("removeAllObjects", counted_set_remove_all as usize),
         ],
     );
 }
@@ -393,4 +435,220 @@ extern "C" fn set_enumerate_block(this: Id, _: Sel, block: usize) {
             break;
         }
     }
+}
+
+extern "C" fn set_enumerate_block_options(this: Id, selector: Sel, _options: usize, block: usize) {
+    if block != 0 {
+        set_enumerate_block(this, selector, block);
+    }
+}
+
+extern "C" fn set_objects_passing_options(this: Id, selector: Sel, _options: usize, block: usize) -> Id {
+    if block == 0 {
+        return set_empty(runtime::class_named("NSSet"), 0);
+    }
+    set_objects_passing(this, selector, block)
+}
+
+extern "C" fn set_init_with_objects_count(this: Id, _: Sel, list: *const Id, count: usize) -> Id {
+    if !list.is_null() {
+        for index in 0..count {
+            add(this, unsafe { *list.add(index) });
+        }
+    }
+    this
+}
+
+extern "C" fn set_init_with_set(this: Id, selector: Sel, other: Id) -> Id {
+    set_init_with_set_copy(this, selector, other, 0)
+}
+
+extern "C" fn set_init_with_set_copy(this: Id, _: Sel, other: Id, copy_items: u8) -> Id {
+    if other != 0 {
+        for item in collections::array_items(runtime::send(other, "allObjects", &[])) {
+            let entry = if copy_items != 0 && item != 0 {
+                runtime::send(item, "copyWithZone:", &[0])
+            } else {
+                item
+            };
+            add(this, entry);
+        }
+    }
+    this
+}
+
+extern "C" fn set_is_equal(this: Id, _: Sel, other: Id) -> bool {
+    if other == 0 {
+        return false;
+    }
+    let set_class = runtime::class_named("NSSet");
+    let same_kind = {
+        let runtime_state = runtime::lock();
+        runtime_state.is_subclass(runtime_state.class_of(other), set_class)
+    };
+    if !same_kind {
+        return false;
+    }
+    let left = items(this).clone();
+    let right = collections::array_items(runtime::send(other, "allObjects", &[]));
+    left.len() == right.len()
+        && left
+            .iter()
+            .all(|&entry| right.iter().any(|&other_item| same(entry, other_item)))
+}
+
+extern "C" fn set_make_perform(this: Id, _: Sel, selector: Sel) {
+    let name = runtime::lock().sel_name(selector);
+    for item in collections::hash_order(items(this)) {
+        runtime::send(item, &name, &[]);
+    }
+}
+
+extern "C" fn set_make_perform_with(this: Id, _: Sel, selector: Sel, argument: Id) {
+    let name = runtime::lock().sel_name(selector);
+    for item in collections::hash_order(items(this)) {
+        runtime::send(item, &name, &[argument]);
+    }
+}
+
+extern "C" fn set_description(this: Id, _: Sel) -> Id {
+    let parts: Vec<String> = collections::hash_order(items(this))
+        .into_iter()
+        .map(string::describe)
+        .collect();
+    string::make(&format!("{{({})}}", parts.join(", ")))
+}
+
+extern "C" fn set_description_locale(this: Id, selector: Sel, _locale: Id) -> Id {
+    set_description(this, selector)
+}
+
+extern "C" fn set_set_set(this: Id, selector: Sel, other: Id) {
+    let incoming = if other == 0 {
+        Vec::new()
+    } else {
+        collections::array_items(runtime::send(other, "allObjects", &[]))
+    };
+    set_remove_all(this, selector);
+    for item in incoming {
+        runtime::send(this, "addObject:", &[item]);
+    }
+}
+
+extern "C" fn set_filter_predicate(this: Id, _: Sel, predicate_id: Id) {
+    remove_where(this, |entry| !predicate::matches(predicate_id, entry));
+}
+
+extern "C" fn counted_set_with_array(class: Class, selector: Sel, array: Id) -> Id {
+    counted_set_init_with_array(runtime::alloc_instance(class), selector, array)
+}
+
+extern "C" fn counted_set_init_with_array(this: Id, _: Sel, array: Id) -> Id {
+    for item in collections::array_items(array) {
+        counted_set_add(this, 0, item);
+    }
+    this
+}
+
+extern "C" fn counted_set_with_objects_count(class: Class, selector: Sel, list: *const Id, count: usize) -> Id {
+    counted_set_init_with_objects_count(runtime::alloc_instance(class), selector, list, count)
+}
+
+extern "C" fn counted_set_init_with_objects_count(this: Id, _: Sel, list: *const Id, count: usize) -> Id {
+    if !list.is_null() {
+        for index in 0..count {
+            counted_set_add(this, 0, unsafe { *list.add(index) });
+        }
+    }
+    this
+}
+
+extern "C" fn counted_set_add_from_array(this: Id, _: Sel, array: Id) {
+    for item in collections::array_items(array) {
+        counted_set_add(this, 0, item);
+    }
+}
+
+extern "C" fn counted_set_count_for(this: Id, _: Sel, item: Id) -> usize {
+    if item == 0 {
+        return 0;
+    }
+    let stored = items(this)
+        .clone()
+        .into_iter()
+        .find(|&entry| same(entry, item))
+        .unwrap_or(0);
+    if stored == 0 {
+        return 0;
+    }
+    COUNTED_SET_COUNTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|map| map.get(&this))
+        .and_then(|list| list.iter().find(|&&(key, _)| key == stored).map(|&(_, count)| count))
+        .unwrap_or(1)
+}
+
+extern "C" fn counted_set_add(this: Id, _: Sel, item: Id) {
+    if item == 0 {
+        return;
+    }
+    let existing = items(this).clone().into_iter().find(|&entry| same(entry, item));
+    let key = match existing {
+        Some(stored) => stored,
+        None => {
+            counted::keep(item);
+            items(this).push(item);
+            item
+        }
+    };
+    let mut guard = COUNTED_SET_COUNTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let list = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
+    match list.iter_mut().find(|(stored, _)| *stored == key) {
+        Some((_, count)) => *count += 1,
+        None => list.push((key, if existing.is_some() { 2 } else { 1 })),
+    }
+}
+
+extern "C" fn counted_set_remove(this: Id, _: Sel, item: Id) {
+    if item == 0 {
+        return;
+    }
+    let Some(stored) = items(this).clone().into_iter().find(|&entry| same(entry, item)) else {
+        return;
+    };
+    let drop_member = {
+        let mut guard = COUNTED_SET_COUNTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let list = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
+        if let Some(position) = list.iter().position(|&(key, _)| key == stored) {
+            if list[position].1 > 1 {
+                list[position].1 -= 1;
+                false
+            } else {
+                list.remove(position);
+                true
+            }
+        } else {
+            true
+        }
+    };
+    if drop_member {
+        remove_where(this, |entry| entry == stored);
+    }
+}
+
+extern "C" fn counted_set_remove_all(this: Id, selector: Sel) {
+    if let Some(map) = COUNTED_SET_COUNTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        map.remove(&this);
+    }
+    set_remove_all(this, selector);
 }

@@ -168,10 +168,26 @@ pub(super) fn register_class_pair(context: &Ctx, words: Words) -> Result<u64, St
     ok(0)
 }
 
-/// Implements `objc_disposeClassPair(class)`.
+/// Implements `objc_disposeClassPair(class)` for runtime-allocated dynamic class pairs only.
 pub(super) fn dispose_class_pair(context: &Ctx, words: Words) -> Result<u64, String> {
     let class = words(0);
     if class == 0 {
+        return ok(0);
+    }
+    let partner = context.lock().classes.class(class).map(|entry| entry.partner);
+    let was_dynamic = {
+        let mut extras = CLASS_EXTRA_SIZES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = extras.as_mut().and_then(|table| table.remove(&class)).is_some();
+        if removed {
+            if let (Some(table), Some(meta)) = (extras.as_mut(), partner) {
+                table.remove(&meta);
+            }
+        }
+        removed
+    };
+    if !was_dynamic {
         return ok(0);
     }
     if let Some(pending) = PENDING_CLASSES
@@ -182,7 +198,7 @@ pub(super) fn dispose_class_pair(context: &Ctx, words: Words) -> Result<u64, Str
         pending.remove(&class);
     }
     let mut bridge = context.lock();
-    let mirror_class = bridge.mirror_of(class);
+    let mirror_class = bridge.take_mirror(class);
     bridge.classes.remove_class_pair(class);
     if let Some(host_class) = mirror_class {
         runtime::lock().dispose_class_pair(host_class);
@@ -302,18 +318,21 @@ pub(super) fn class_conforms_to_protocol(context: &Ctx, words: Words) -> Result<
     }
     let target = context.cstr(context.word(protocol + PROTOCOL_NAME_OFFSET));
     for _ in 0..MAX_SUPERCLASS_DEPTH {
-        let (protocols, next) = {
+        let found = {
             let bridge = context.lock();
-            match bridge.classes.class(class) {
-                Some(entry) => (entry.protocols.clone(), entry.superclass.clone()),
-                None => {
-                    let host_class = Bridge::host_class_named(&class_name(context, class), false);
-                    let host_protocol = runtime::protocol_named(&target);
-                    return ok(u32::from(
-                        host_class != 0 && host_protocol != 0 && runtime::conforms(host_class, host_protocol),
-                    ));
-                }
-            }
+            bridge
+                .classes
+                .class(class)
+                .map(|entry| (entry.protocols.clone(), entry.superclass.clone(), entry.meta))
+        };
+        let Some((protocols, next, is_meta)) = found else {
+            let read_only = context.word(class + CLASS_DATA_OFFSET) & super::reflection::CLASS_DATA_MASK;
+            let meta = read_only != 0 && context.word(read_only) & CLASS_RO_META_FLAG != 0;
+            let host_class = Bridge::host_class_named(&class_name(context, class), meta);
+            let host_protocol = runtime::protocol_named(&target);
+            return ok(u32::from(
+                host_class != 0 && host_protocol != 0 && runtime::conforms(host_class, host_protocol),
+            ));
         };
         if protocols
             .into_iter()
@@ -324,7 +343,7 @@ pub(super) fn class_conforms_to_protocol(context: &Ctx, words: Words) -> Result<
         match next {
             Super::Game(parent) => class = parent,
             Super::Framework(name) => {
-                let host_class = Bridge::host_class_named(&name, false);
+                let host_class = Bridge::host_class_named(&name, is_meta);
                 let host_protocol = runtime::protocol_named(&target);
                 return ok(u32::from(
                     host_class != 0 && host_protocol != 0 && runtime::conforms(host_class, host_protocol),

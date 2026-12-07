@@ -223,26 +223,34 @@ impl GuestClasses {
         self.selector_types.get(selector).map(String::as_str)
     }
 
-    pub fn lookup(&self, mut class: u32, selector: &str) -> Lookup<'_> {
+    pub fn lookup(&self, class: u32, selector: &str) -> Lookup<'_> {
+        self.lookup_with_owner(class, selector).1
+    }
+
+    /// Looks up `selector` starting at `class`, returning the declaring game class when found there.
+    pub fn lookup_with_owner(&self, mut class: u32, selector: &str) -> (u32, Lookup<'_>) {
         for _ in 0..MAX_SUPERCLASS_DEPTH {
             let Some(record) = self.classes.get(&class) else {
-                return Lookup::Missing;
+                return (class, Lookup::Missing);
             };
             if let Some(method) = record.methods.get(selector) {
-                return Lookup::Guest(method);
+                return (class, Lookup::Guest(method));
             }
             match &record.superclass {
                 Super::Game(next) => class = *next,
                 Super::Framework(name) => {
-                    return Lookup::Framework {
-                        class: name.clone(),
-                        meta: record.meta,
-                    };
+                    return (
+                        class,
+                        Lookup::Framework {
+                            class: name.clone(),
+                            meta: record.meta,
+                        },
+                    );
                 }
-                Super::None => return Lookup::Missing,
+                Super::None => return (class, Lookup::Missing),
             }
         }
-        Lookup::Missing
+        (class, Lookup::Missing)
     }
 
     /// The game method an earlier message to `class` with the selector at

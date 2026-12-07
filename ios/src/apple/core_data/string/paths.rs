@@ -9,7 +9,7 @@
 //! path-form queries.
 
 use super::{get, make};
-use crate::apple::core_data::collections;
+use crate::apple::core_data::{collections, foundation, plist};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 
@@ -29,7 +29,12 @@ pub(super) fn register_methods(string: Class) {
             ("stringByDeletingPathExtension", by_deleting_path_extension as usize),
             ("isAbsolutePath", is_absolute_path as usize),
             ("stringByStandardizingPath", by_standardizing_path as usize),
-            ("stringByExpandingTildeInPath", by_standardizing_path as usize),
+            ("stringByExpandingTildeInPath", by_expanding_tilde as usize),
+            ("stringByAbbreviatingWithTildeInPath", by_abbreviating_tilde as usize),
+            ("stringByResolvingSymlinksInPath", by_resolving_symlinks as usize),
+            ("stringsByAppendingPaths:", strings_by_appending_paths as usize),
+            ("propertyList", property_list as usize),
+            ("propertyListFromStringsFileFormat", property_list_from_strings as usize),
         ],
     );
     class_methods(string, &[("pathWithComponents:", path_with_components as usize)]);
@@ -111,6 +116,101 @@ extern "C" fn is_absolute_path(this: Id, _: Sel) -> bool {
     get(this).starts_with(['/', '~'])
 }
 
+fn home_folder() -> String {
+    if std::env::var_os("IOS_HOME").is_some() || crate::loader::try_loaded().is_some() {
+        foundation::home()
+    } else {
+        std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
+    }
+}
+
+fn expand_tilde_text(path: &str) -> String {
+    if path == "~" {
+        home_folder()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        format!("{}/{rest}", home_folder().trim_end_matches('/'))
+    } else {
+        path.to_string()
+    }
+}
+
+fn standardize_text(path: &str) -> String {
+    let expanded = expand_tilde_text(path);
+    let absolute = expanded.starts_with('/');
+    let mut stack: Vec<&str> = Vec::new();
+    for part in expanded.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if let Some(&top) = stack.last() {
+                    if top != ".." {
+                        stack.pop();
+                    } else if !absolute {
+                        stack.push("..");
+                    }
+                } else if !absolute {
+                    stack.push("..");
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+    if absolute {
+        format!("/{}", stack.join("/"))
+    } else {
+        stack.join("/")
+    }
+}
+
 extern "C" fn by_standardizing_path(this: Id, _: Sel) -> Id {
-    this
+    make(&standardize_text(&get(this)))
+}
+
+extern "C" fn by_expanding_tilde(this: Id, _: Sel) -> Id {
+    make(&expand_tilde_text(&get(this)))
+}
+
+extern "C" fn by_abbreviating_tilde(this: Id, _: Sel) -> Id {
+    let value = get(this);
+    let home = home_folder();
+    let trimmed_home = home.trim_end_matches('/');
+    if value == trimmed_home || value == format!("{trimmed_home}/") {
+        make("~")
+    } else if let Some(rest) = value.strip_prefix(&format!("{trimmed_home}/")) {
+        make(&format!("~/{rest}"))
+    } else {
+        make(&value)
+    }
+}
+
+extern "C" fn by_resolving_symlinks(this: Id, _: Sel) -> Id {
+    let standardized = standardize_text(&get(this));
+    match std::fs::canonicalize(&standardized) {
+        Ok(resolved) => make(&resolved.to_string_lossy()),
+        Err(_) => make(&standardized),
+    }
+}
+
+extern "C" fn strings_by_appending_paths(this: Id, selector: Sel, paths: Id) -> Id {
+    let appended: Vec<Id> = collections::array_items(paths)
+        .into_iter()
+        .map(|part| by_appending_path_component(this, selector, part))
+        .collect();
+    collections::array_from(&appended)
+}
+
+extern "C" fn property_list(this: Id, _: Sel) -> Id {
+    let text = get(this);
+    match plist::parse(text.as_bytes()) {
+        Some(value) => plist::to_object(&value),
+        None => 0,
+    }
+}
+
+extern "C" fn property_list_from_strings(this: Id, _: Sel) -> Id {
+    let text = get(this);
+    match plist::parse_strings(text.as_bytes()) {
+        Some(value) => plist::to_object(&value),
+        None => 0,
+    }
 }

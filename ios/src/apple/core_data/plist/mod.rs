@@ -23,7 +23,7 @@ use crate::apple_objects::runtime::{self, Id};
 
 pub use binary::to_binary;
 pub use serialization::register;
-pub use xml_format::{base64_encode, to_xml};
+pub use xml_format::{base64_decode, base64_encode, to_xml};
 
 /// One node in a parsed or constructed Apple property list.
 #[derive(Debug, Clone)]

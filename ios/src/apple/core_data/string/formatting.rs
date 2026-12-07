@@ -19,6 +19,7 @@ use crate::loader::varargs;
 // `stringWithFormat:` and friends take extra arguments in stack slots.
 crate::apple_system::libc::variadic!(ios_string_with_format, 3, ios_string_with_format_impl);
 crate::apple_system::libc::variadic!(ios_init_with_format, 3, ios_init_with_format_impl);
+crate::apple_system::libc::variadic!(ios_init_with_format_locale, 4, ios_init_with_format_locale_impl);
 crate::apple_system::libc::variadic!(ios_append_format, 3, ios_append_format_impl);
 crate::apple_system::libc::variadic!(ios_by_appending_format, 3, ios_by_appending_format_impl);
 
@@ -35,10 +36,21 @@ pub(super) fn register_methods(string: Class, mutable: Class) {
         &[
             ("initWithFormat:", ios_init_with_format as usize),
             ("initWithFormat:arguments:", init_with_format_arguments as usize),
+            ("initWithFormat:locale:", ios_init_with_format_locale as usize),
+            (
+                "initWithFormat:locale:arguments:",
+                init_with_format_locale_arguments as usize,
+            ),
             ("stringByAppendingFormat:", ios_by_appending_format as usize),
         ],
     );
-    class_methods(string, &[("stringWithFormat:", ios_string_with_format as usize)]);
+    class_methods(
+        string,
+        &[
+            ("stringWithFormat:", ios_string_with_format as usize),
+            ("localizedStringWithFormat:", ios_string_with_format as usize),
+        ],
+    );
     methods(mutable, &[("appendFormat:", ios_append_format as usize)]);
 }
 
@@ -67,6 +79,22 @@ extern "C" fn ios_by_appending_format_impl(this: Id, _: Sel, format: Id, argumen
     make(&value)
 }
 
+#[no_mangle]
+extern "C" fn ios_init_with_format_locale_impl(this: Id, _: Sel, format: Id, _locale: Id, arguments: *const u64) -> Id {
+    set(this, format_object(format, arguments).encode_utf16().collect());
+    this
+}
+
 extern "C" fn init_with_format_arguments(this: Id, _: Sel, format: Id, arguments: *const u64) -> Id {
+    ios_init_with_format_impl(this, 0, format, arguments)
+}
+
+extern "C" fn init_with_format_locale_arguments(
+    this: Id,
+    _: Sel,
+    format: Id,
+    _locale: Id,
+    arguments: *const u64,
+) -> Id {
     ios_init_with_format_impl(this, 0, format, arguments)
 }

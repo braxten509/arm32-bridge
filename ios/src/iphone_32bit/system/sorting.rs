@@ -35,6 +35,7 @@ const DARWIN_RLIMIT_AS: i32 = 5;
 const DARWIN_RLIMIT_MEMLOCK: i32 = 6;
 const DARWIN_RLIMIT_NPROC: i32 = 7;
 const DARWIN_RLIMIT_NOFILE: i32 = 8;
+const DARWIN_RLIM_INFINITY: u64 = 0x7FFF_FFFF_FFFF_FFFF;
 
 const CS_PATH: i32 = 1;
 const CONFSTR_DARWIN_USER_FOLDER: i32 = 65536;
@@ -199,8 +200,18 @@ pub(super) fn register() {
             let result = unsafe { libc::getrlimit(host_resource as _, &mut limit) };
             if result == 0 && out != 0 {
                 let memory = mem();
-                memory.write_u64(out, limit.rlim_cur as u64);
-                memory.write_u64(out + 8, limit.rlim_max as u64);
+                let current = if limit.rlim_cur == libc::RLIM_INFINITY {
+                    DARWIN_RLIM_INFINITY
+                } else {
+                    limit.rlim_cur as u64
+                };
+                let maximum = if limit.rlim_max == libc::RLIM_INFINITY {
+                    DARWIN_RLIM_INFINITY
+                } else {
+                    limit.rlim_max as u64
+                };
+                memory.write_u64(out, current);
+                memory.write_u64(out + 8, maximum);
             }
             checked(uc, result as i64)
         })
@@ -219,9 +230,19 @@ pub(super) fn register() {
                 return Ret::U32(u32::MAX);
             }
             let memory = mem();
+            let raw_current = memory.read_u64(input);
+            let raw_maximum = memory.read_u64(input + 8);
             let limit = libc::rlimit {
-                rlim_cur: memory.read_u64(input) as libc::rlim_t,
-                rlim_max: memory.read_u64(input + 8) as libc::rlim_t,
+                rlim_cur: if raw_current == DARWIN_RLIM_INFINITY {
+                    libc::RLIM_INFINITY
+                } else {
+                    raw_current as libc::rlim_t
+                },
+                rlim_max: if raw_maximum == DARWIN_RLIM_INFINITY {
+                    libc::RLIM_INFINITY
+                } else {
+                    raw_maximum as libc::rlim_t
+                },
             };
             checked(uc, unsafe { libc::setrlimit(host_resource as _, &limit) } as i64)
         })

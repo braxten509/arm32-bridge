@@ -13,6 +13,7 @@
 //! shared plist file reading/writing methods.
 
 mod array;
+mod array_extras;
 mod array_operations;
 mod cache;
 mod dictionary;
@@ -21,12 +22,16 @@ mod enumerator;
 mod hash_order;
 mod index_set;
 mod number;
+mod ordered_set;
+mod pointer_tables;
 mod value;
 
 #[cfg(test)]
 mod collection_tests;
 #[cfg(test)]
 mod index_and_hash_tests;
+#[cfg(test)]
+mod ordered_and_tables_tests;
 #[cfg(test)]
 mod value_tests;
 
@@ -103,8 +108,11 @@ pub fn register(_registry: &mut Registry) {
     enumerator::register(array_class, dictionary_class);
     array::register_methods(array_class, mutable_array_class);
     array_operations::register_methods(array_class, mutable_array_class);
+    array_extras::register_methods(array_class, mutable_array_class);
     dictionary::register_methods(dictionary_class, mutable_dictionary_class);
-    dictionary_operations::register_methods(dictionary_class);
+    dictionary_operations::register_methods(dictionary_class, mutable_dictionary_class);
+    ordered_set::register();
+    pointer_tables::register();
     cache::register();
 }
 

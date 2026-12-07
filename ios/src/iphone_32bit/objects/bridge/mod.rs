@@ -218,6 +218,14 @@ impl Bridge {
         self.mirrors.insert(guest_class, host_mirror);
     }
 
+    /// Removes and returns the host mirror class recorded for a disposed guest class.
+    pub(crate) fn take_mirror(&mut self, guest_class: u32) -> Option<usize> {
+        let host = self.mirrors.remove(&guest_class)?;
+        self.to_host.remove(&guest_class);
+        self.to_guest.remove(&host);
+        Some(host)
+    }
+
     /// Returns all guest `protocol_t` addresses registered with this bridge.
     pub(crate) fn guest_protocols(&self) -> Vec<u32> {
         let mut list: Vec<u32> = self.protocols.values().copied().collect();

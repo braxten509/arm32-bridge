@@ -302,6 +302,24 @@ extern "C" fn cblas_sgemm(
     }
 }
 
+/// Computes the starting offset for a BLAS strided vector, honoring negative increments.
+fn blas_offset(length: usize, step: isize, index: usize) -> isize {
+    let start = if step < 0 {
+        length.saturating_sub(1) as isize * -step
+    } else {
+        0
+    };
+    start + index as isize * step
+}
+
+unsafe fn read_blas(base: *const f32, length: usize, step: isize, index: usize) -> f32 {
+    *base.offset(blas_offset(length, step, index))
+}
+
+unsafe fn write_blas(base: *mut f32, length: usize, step: isize, index: usize, value: f32) {
+    *base.offset(blas_offset(length, step, index)) = value;
+}
+
 #[allow(clippy::too_many_arguments)]
 extern "C" fn cblas_sgemv(
     order: i32,
@@ -337,25 +355,33 @@ extern "C" fn cblas_sgemv(
                 column * leading + row
             };
             unsafe {
-                sum += *matrix.add(matrix_index) * read_strided(input_vector, input_step, input_index);
+                sum += *matrix.add(matrix_index) * read_blas(input_vector, input_length, input_step, input_index);
             }
         }
         unsafe {
             let previous = if beta == 0.0 {
                 0.0
             } else {
-                beta * read_strided(output_vector, output_step, output_index)
+                beta * read_blas(output_vector, output_length, output_step, output_index)
             };
-            write_strided(output_vector, output_step, output_index, alpha * sum + previous);
+            write_blas(
+                output_vector,
+                output_length,
+                output_step,
+                output_index,
+                alpha * sum + previous,
+            );
         }
     }
 }
 
 extern "C" fn cblas_sdot(count: i32, first: *const f32, step_first: i32, second: *const f32, step_second: i32) -> f32 {
+    let length = count.max(0) as usize;
     let mut sum = 0.0f32;
-    for index in 0..count.max(0) as usize {
+    for index in 0..length {
         unsafe {
-            sum += read_strided(first, step_first as isize, index) * read_strided(second, step_second as isize, index);
+            sum += read_blas(first, length, step_first as isize, index)
+                * read_blas(second, length, step_second as isize, index);
         }
     }
     sum
@@ -369,17 +395,22 @@ extern "C" fn cblas_saxpy(
     target: *mut f32,
     step_target: i32,
 ) {
-    for index in 0..count.max(0) as usize {
+    let length = count.max(0) as usize;
+    for index in 0..length {
         unsafe {
-            let value = alpha * read_strided(source, step_source as isize, index)
-                + read_strided(target, step_target as isize, index);
-            write_strided(target, step_target as isize, index, value);
+            let value = alpha * read_blas(source, length, step_source as isize, index)
+                + read_blas(target, length, step_target as isize, index);
+            write_blas(target, length, step_target as isize, index, value);
         }
     }
 }
 
 extern "C" fn cblas_sscal(count: i32, alpha: f32, target: *mut f32, step_target: i32) {
-    for index in 0..count.max(0) as usize {
+    if step_target <= 0 {
+        return;
+    }
+    let length = count.max(0) as usize;
+    for index in 0..length {
         unsafe {
             let value = alpha * read_strided(target, step_target as isize, index);
             write_strided(target, step_target as isize, index, value);
@@ -388,8 +419,12 @@ extern "C" fn cblas_sscal(count: i32, alpha: f32, target: *mut f32, step_target:
 }
 
 extern "C" fn cblas_snrm2(count: i32, input: *const f32, step: i32) -> f32 {
+    if step <= 0 {
+        return 0.0;
+    }
+    let length = count.max(0) as usize;
     let mut sum = 0.0f32;
-    for index in 0..count.max(0) as usize {
+    for index in 0..length {
         let value = unsafe { read_strided(input, step as isize, index) };
         sum += value * value;
     }
@@ -397,10 +432,11 @@ extern "C" fn cblas_snrm2(count: i32, input: *const f32, step: i32) -> f32 {
 }
 
 extern "C" fn cblas_scopy(count: i32, source: *const f32, step_source: i32, target: *mut f32, step_target: i32) {
-    for index in 0..count.max(0) as usize {
+    let length = count.max(0) as usize;
+    for index in 0..length {
         unsafe {
-            let value = read_strided(source, step_source as isize, index);
-            write_strided(target, step_target as isize, index, value);
+            let value = read_blas(source, length, step_source as isize, index);
+            write_blas(target, length, step_target as isize, index, value);
         }
     }
 }

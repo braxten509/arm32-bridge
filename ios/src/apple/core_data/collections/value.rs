@@ -16,6 +16,7 @@ use std::ffi::{c_char, CString};
 use super::{return_self_copy, PAYLOAD_OFFSET, SECOND_WORD_OFFSET};
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, Transform3D};
+use crate::apple::media::core_video::{CmTime, CmTimeRange};
 use crate::apple::services::system;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -26,6 +27,14 @@ pub const RECT_TYPE: &str = "{CGRect={CGPoint=dd}{CGSize=dd}}";
 pub const TRANSFORM_TYPE: &str = "{CGAffineTransform=dddddd}";
 pub const THREE_DIMENSIONAL_TRANSFORM_TYPE: &str = "{CATransform3D=dddddddddddddddd}";
 pub const RANGE_TYPE: &str = "{_NSRange=QQ}";
+const EDGE_INSETS_TYPE: &str = "{UIEdgeInsets=dddd}";
+const OFFSET_TYPE: &str = "{UIOffset=dd}";
+const TIME_TYPE: &str = "{CMTime=qiIq}";
+const TIME_RANGE_TYPE: &str = "{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}";
+const TIME_MAPPING_TYPE: &str =
+    "{CMTimeMapping={CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}}";
+const COORDINATE_TYPE: &str = "{CLLocationCoordinate2D=dd}";
+const COORDINATE_SPAN_TYPE: &str = "{MKCoordinateSpan=dd}";
 
 const KIND_POINTER: usize = 3;
 const KIND_STRUCT: usize = 4;
@@ -36,6 +45,29 @@ const ARCHIVE_SPECIAL_POINT: i64 = 1;
 const ARCHIVE_SPECIAL_SIZE: i64 = 2;
 const ARCHIVE_SPECIAL_RECT: i64 = 3;
 const ARCHIVE_SPECIAL_RANGE: i64 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct EdgeInsets {
+    top: f64,
+    left: f64,
+    bottom: f64,
+    right: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct DoublePair {
+    first: f64,
+    second: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct TimeMapping {
+    source: CmTimeRange,
+    target: CmTimeRange,
+}
 
 /// A struct held by value: its Objective-C type encoding and raw bytes.
 struct Boxed {
@@ -76,6 +108,13 @@ pub(super) fn register_methods(value_class: Class) {
             ("valueWithCGRect:", value_with_rect as usize),
             ("valueWithCGAffineTransform:", value_with_transform as usize),
             ("valueWithCATransform3D:", value_with_transform_3d as usize),
+            ("valueWithUIEdgeInsets:", value_with_edge_insets as usize),
+            ("valueWithUIOffset:", value_with_offset as usize),
+            ("valueWithCMTime:", value_with_time as usize),
+            ("valueWithCMTimeRange:", value_with_time_range as usize),
+            ("valueWithCMTimeMapping:", value_with_time_mapping as usize),
+            ("valueWithMKCoordinate:", value_with_coordinate as usize),
+            ("valueWithMKCoordinateSpan:", value_with_coordinate_span as usize),
             ("valueWithRange:", value_with_range as usize),
             ("valueWithBytes:objCType:", value_with_bytes_type as usize),
             ("value:withObjCType:", value_with_bytes_type as usize),
@@ -94,6 +133,13 @@ pub(super) fn register_methods(value_class: Class) {
             ("CGRectValue", value_rect as usize),
             ("CGAffineTransformValue", value_transform as usize),
             ("CATransform3DValue", value_transform_3d as usize),
+            ("UIEdgeInsetsValue", value_edge_insets as usize),
+            ("UIOffsetValue", value_double_pair as usize),
+            ("CMTimeValue", value_time as usize),
+            ("CMTimeRangeValue", value_time_range as usize),
+            ("CMTimeMappingValue", value_time_mapping as usize),
+            ("MKCoordinateValue", value_double_pair as usize),
+            ("MKCoordinateSpanValue", value_double_pair as usize),
             ("rangeValue", value_range as usize),
             ("isEqual:", value_is_equal as usize),
             ("isEqualToValue:", value_is_equal as usize),
@@ -152,6 +198,34 @@ extern "C" fn value_with_transform_3d(class: Class, _: Sel, value: Transform3D) 
     value_with_bytes(class, THREE_DIMENSIONAL_TRANSFORM_TYPE, bytes_of(&value))
 }
 
+extern "C" fn value_with_edge_insets(class: Class, _: Sel, value: EdgeInsets) -> Id {
+    value_with_bytes(class, EDGE_INSETS_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_offset(class: Class, _: Sel, value: DoublePair) -> Id {
+    value_with_bytes(class, OFFSET_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_time(class: Class, _: Sel, value: CmTime) -> Id {
+    value_with_bytes(class, TIME_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_time_range(class: Class, _: Sel, value: CmTimeRange) -> Id {
+    value_with_bytes(class, TIME_RANGE_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_time_mapping(class: Class, _: Sel, value: TimeMapping) -> Id {
+    value_with_bytes(class, TIME_MAPPING_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_coordinate(class: Class, _: Sel, value: DoublePair) -> Id {
+    value_with_bytes(class, COORDINATE_TYPE, bytes_of(&value))
+}
+
+extern "C" fn value_with_coordinate_span(class: Class, _: Sel, value: DoublePair) -> Id {
+    value_with_bytes(class, COORDINATE_SPAN_TYPE, bytes_of(&value))
+}
+
 extern "C" fn value_with_range(class: Class, _: Sel, value: Range) -> Id {
     value_with_bytes(class, RANGE_TYPE, bytes_of(&value))
 }
@@ -193,6 +267,26 @@ extern "C" fn value_range(this: Id, _: Sel) -> Range {
         },
         _ => Range { location: 0, length: 0 },
     }
+}
+
+extern "C" fn value_edge_insets(this: Id, _: Sel) -> EdgeInsets {
+    value_struct(this)
+}
+
+extern "C" fn value_double_pair(this: Id, _: Sel) -> DoublePair {
+    value_struct(this)
+}
+
+extern "C" fn value_time(this: Id, _: Sel) -> CmTime {
+    value_struct(this)
+}
+
+extern "C" fn value_time_range(this: Id, _: Sel) -> CmTimeRange {
+    value_struct(this)
+}
+
+extern "C" fn value_time_mapping(this: Id, _: Sel) -> TimeMapping {
+    value_struct(this)
 }
 
 /// Reads `bytes` according to C type encoding `kind`, respecting 32-bit guest pointer/long sizes.

@@ -14,8 +14,10 @@
 
 mod creation;
 mod encoding;
+mod encoding_extras;
 mod formatting;
 mod operations;
+mod operations_extras;
 mod paths;
 
 #[cfg(test)]
@@ -92,6 +94,7 @@ pub fn register(registry: &mut Registry) {
     encoding::register_methods(string);
     formatting::register_methods(string, mutable);
     operations::register_methods(string);
+    operations_extras::register_methods(string);
     paths::register_methods(string);
 }
 

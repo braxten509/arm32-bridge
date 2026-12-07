@@ -160,9 +160,25 @@ pub(super) fn register_methods(number_class: Class, decimal_class: Class) {
     methods(
         number_class,
         &[
+            ("initWithChar:", number_init_char as usize),
+            ("initWithUnsignedChar:", number_init_unsigned_char as usize),
+            ("initWithShort:", number_init_short as usize),
+            ("initWithUnsignedShort:", number_init_unsigned_short as usize),
             ("initWithInt:", number_init_int as usize),
+            ("initWithUnsignedInt:", number_init_unsigned_int as usize),
+            ("initWithLong:", number_init_long as usize),
+            ("initWithLongLong:", number_init_long as usize),
+            ("initWithInteger:", number_init_long as usize),
+            ("initWithUnsignedLong:", number_init_unsigned_long_long as usize),
+            ("initWithUnsignedInteger:", number_init_unsigned_long_long as usize),
+            ("initWithUnsignedLongLong:", number_init_unsigned_long_long as usize),
             ("initWithBool:", number_init_bool as usize),
             ("initWithFloat:", number_init_float as usize),
+            ("initWithDouble:", number_init_double as usize),
+            ("charValue", number_char_value as usize),
+            ("unsignedCharValue", number_unsigned_char_value as usize),
+            ("shortValue", number_short_value as usize),
+            ("unsignedShortValue", number_unsigned_short_value as usize),
             ("intValue", number_int_value as usize),
             ("integerValue", number_int_value as usize),
             ("longValue", number_int_value as usize),
@@ -171,8 +187,6 @@ pub(super) fn register_methods(number_class: Class, decimal_class: Class) {
             ("unsignedIntegerValue", number_int_value as usize),
             ("unsignedLongLongValue", number_int_value as usize),
             ("unsignedLongValue", number_int_value as usize),
-            ("unsignedShortValue", number_unsigned_short_value as usize),
-            ("initWithUnsignedLongLong:", number_init_unsigned_long_long as usize),
             ("objCType", number_objc_type as usize),
             ("boolValue", number_bool_value as usize),
             ("floatValue", number_float_value as usize),
@@ -183,6 +197,7 @@ pub(super) fn register_methods(number_class: Class, decimal_class: Class) {
             ("compare:", number_compare as usize),
             ("stringValue", number_string_value as usize),
             ("description", number_string_value as usize),
+            ("descriptionWithLocale:", number_description_locale as usize),
             ("copyWithZone:", return_self_copy as usize),
         ],
     );
@@ -269,12 +284,40 @@ extern "C" fn number_with_unsigned_long(_: Class, _: Sel, value: u64) -> Id {
     typed_number(KIND_INT, unsigned_code(value), value)
 }
 
-extern "C" fn number_init_int(this: Id, _: Sel, value: i32) -> Id {
+fn store_number(this: Id, kind: usize, code: u8, bits: u64) -> Id {
     unsafe {
-        *((this + PAYLOAD_OFFSET) as *mut usize) = KIND_INT | (b'i' as usize) << TYPE_CODE_SHIFT;
-        *((this + SECOND_WORD_OFFSET) as *mut i64) = value as i64;
+        *((this + PAYLOAD_OFFSET) as *mut usize) = kind | (code as usize) << TYPE_CODE_SHIFT;
+        *((this + SECOND_WORD_OFFSET) as *mut u64) = bits;
     }
     this
+}
+
+extern "C" fn number_init_char(this: Id, _: Sel, value: i8) -> Id {
+    store_number(this, KIND_INT, b'c', value as i64 as u64)
+}
+
+extern "C" fn number_init_unsigned_char(this: Id, _: Sel, value: u8) -> Id {
+    store_number(this, KIND_INT, b's', value as u64)
+}
+
+extern "C" fn number_init_short(this: Id, _: Sel, value: i16) -> Id {
+    store_number(this, KIND_INT, b's', value as i64 as u64)
+}
+
+extern "C" fn number_init_unsigned_short(this: Id, _: Sel, value: u16) -> Id {
+    store_number(this, KIND_INT, b'i', value as u64)
+}
+
+extern "C" fn number_init_int(this: Id, _: Sel, value: i32) -> Id {
+    store_number(this, KIND_INT, b'i', value as i64 as u64)
+}
+
+extern "C" fn number_init_unsigned_int(this: Id, _: Sel, value: u32) -> Id {
+    store_number(this, KIND_INT, b'q', value as u64)
+}
+
+extern "C" fn number_init_long(this: Id, _: Sel, value: i64) -> Id {
+    store_number(this, KIND_INT, b'q', value as u64)
 }
 
 extern "C" fn number_init_bool(this: Id, _: Sel, value: u8) -> Id {
@@ -286,19 +329,31 @@ extern "C" fn number_init_bool(this: Id, _: Sel, value: u8) -> Id {
 }
 
 extern "C" fn number_init_float(this: Id, _: Sel, value: f32) -> Id {
-    unsafe {
-        *((this + PAYLOAD_OFFSET) as *mut usize) = KIND_FLOAT | (b'f' as usize) << TYPE_CODE_SHIFT;
-        *((this + SECOND_WORD_OFFSET) as *mut u64) = (value as f64).to_bits();
-    }
-    this
+    store_number(this, KIND_FLOAT, b'f', (value as f64).to_bits())
+}
+
+extern "C" fn number_init_double(this: Id, _: Sel, value: f64) -> Id {
+    store_number(this, KIND_FLOAT, b'd', value.to_bits())
 }
 
 extern "C" fn number_init_unsigned_long_long(this: Id, _: Sel, value: u64) -> Id {
-    unsafe {
-        *((this + PAYLOAD_OFFSET) as *mut usize) = KIND_INT | (unsigned_code(value) as usize) << TYPE_CODE_SHIFT;
-        *((this + SECOND_WORD_OFFSET) as *mut u64) = value;
-    }
-    this
+    store_number(this, KIND_INT, unsigned_code(value), value)
+}
+
+extern "C" fn number_char_value(this: Id, _: Sel) -> i8 {
+    number_as_i64(this) as i8
+}
+
+extern "C" fn number_unsigned_char_value(this: Id, _: Sel) -> u8 {
+    number_as_i64(this) as u8
+}
+
+extern "C" fn number_short_value(this: Id, _: Sel) -> i16 {
+    number_as_i64(this) as i16
+}
+
+extern "C" fn number_description_locale(this: Id, selector: Sel, _locale: Id) -> Id {
+    number_string_value(this, selector)
 }
 
 extern "C" fn number_int_value(this: Id, _: Sel) -> i64 {

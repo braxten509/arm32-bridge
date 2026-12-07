@@ -7,7 +7,7 @@
 //! queries (`class_getSuperclass`, `objc_copyClassNamesForImage`, etc.), runtime class
 //! creation (`objc_allocateClassPair`, `objc_registerClassPair`), and instance construction.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use crate::loader::symbols::Registry;
@@ -25,6 +25,10 @@ const POINTER_BYTES: usize = 8;
 /// Classes made by objc_allocateClassPair/objc_initializeClassPair that are
 /// not registered yet (their names cannot be found until then).
 static PENDING: Mutex<Option<HashSet<Class>>> = Mutex::new(None);
+/// All runtime-created class pairs (both caller-provided and heap-allocated).
+static DYNAMIC_PAIRS: Mutex<Option<HashSet<Class>>> = Mutex::new(None);
+/// Heap-allocated `(class -> meta)` pairs owned by `objc_allocateClassPair` and freed on dispose.
+static OWNED_PAIRS: Mutex<Option<HashMap<Class, Class>>> = Mutex::new(None);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("class_getSuperclass", get_superclass as usize);
@@ -136,6 +140,12 @@ pub(super) extern "C" fn allocate_class_pair(superclass: Class, name: *const lib
             libc::free(class as *mut _);
             libc::free(meta as *mut _);
         }
+    } else {
+        OWNED_PAIRS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(class, meta);
     }
     made
 }
@@ -222,10 +232,29 @@ pub(super) extern "C" fn dispose_class_pair(class: Class) {
     if class == 0 {
         return;
     }
+    let was_dynamic = DYNAMIC_PAIRS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .is_some_and(|set| set.remove(&class));
+    if !was_dynamic {
+        return;
+    }
     if let Some(pending_set) = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
         pending_set.remove(&class);
     }
     lock().dispose_class_pair(class);
+    if let Some(meta) = OWNED_PAIRS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&class))
+    {
+        unsafe {
+            libc::free(class as *mut _);
+            libc::free(meta as *mut _);
+        }
+    }
 }
 
 pub(super) extern "C" fn read_class_pair(class: Class, _image_info: usize) -> Class {
@@ -313,6 +342,11 @@ fn make_class_pair(superclass: Class, name: *const libc::c_char, class: Class, m
     }
     runtime.build_class_pair(class, meta, &name, superclass, 0);
     PENDING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert(class);
+    DYNAMIC_PAIRS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashSet::new)

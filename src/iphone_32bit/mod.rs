@@ -32,7 +32,10 @@ pub const STUB_BASE: u32 = 0xD000_0000;
 
 /// Stand-ins for ELF guest libraries that call Android's bionic handlers use this prefix.
 const BIONIC_PREFIX: &str = "bionic:";
-/// Darwin compatibility suffixes whose ABI matches the base POSIX handler.
+/// Darwin compatibility suffixes whose ABI matches the base POSIX handler on iOS.
+///
+/// iOS defines `__DARWIN_ONLY_64_BIT_INO_T = 1` in `<sys/cdefs.h>`, so unsuffixed `stat`/`statfs`
+/// and `$INODE64` variants share the exact same 64-bit-inode layout on both armv7 and arm64.
 const DARWIN_SYMBOL_SUFFIXES: &[&str] = &[
     "$UNIX2003",
     "$INODE64",

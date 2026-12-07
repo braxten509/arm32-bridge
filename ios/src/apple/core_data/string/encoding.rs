@@ -19,16 +19,16 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 
-const NS_ASCII: usize = 1;
-const NS_UTF8: usize = 4;
-const NS_ISO_LATIN1: usize = 5;
-const NS_UTF16: usize = 10;
-const NS_UTF16_LE: usize = 0x9400_0100;
-const NS_UTF32_LE: usize = 0x9C00_0100;
-const NS_UTF32: usize = 0x8C00_0100;
-const NS_WINDOWS_LATIN1: usize = 12;
+pub(super) const NS_ASCII: usize = 1;
+pub(super) const NS_UTF8: usize = 4;
+pub(super) const NS_ISO_LATIN1: usize = 5;
+pub(super) const NS_UTF16: usize = 10;
+pub(super) const NS_UTF16_LE: usize = 0x9400_0100;
+pub(super) const NS_UTF32_LE: usize = 0x9C00_0100;
+pub(super) const NS_UTF32: usize = 0x8C00_0100;
+pub(super) const NS_WINDOWS_LATIN1: usize = 12;
 /// `NSMacOSRomanStringEncoding`: iOS's `+defaultCStringEncoding`.
-const NS_MAC_ROMAN: usize = 30;
+pub(super) const NS_MAC_ROMAN: usize = 30;
 const FILE_READ_ERROR_CODE: isize = 260;
 const UTF16_BOM: u16 = 0xFEFF;
 const HIGH_BYTE_START: usize = 0x80;
@@ -157,6 +157,15 @@ pub(super) fn register_methods(string: Class) {
             ("stringWithContentsOfFile:", with_contents as usize),
         ],
     );
+    super::encoding_extras::register_methods(string);
+}
+
+pub(super) fn can_encode_high_table(all: &[u16], encoding: usize) -> Option<bool> {
+    let high = high_table(encoding)?;
+    Some(String::from_utf16_lossy(all).chars().all(|character| {
+        let code = character as u32;
+        code <= 0x7F || high.iter().any(|&mapped| mapped != 0 && mapped as u32 == code)
+    }))
 }
 
 /// Returns the lookup table for bytes `0x80..=0xFF` of a supported single-byte encoding.
@@ -244,7 +253,7 @@ fn read_text_file(path: &str) -> Option<(Vec<u16>, usize)> {
     }
 }
 
-fn file_error(error: *mut Id, path: &str) {
+pub(super) fn file_error(error: *mut Id, path: &str) {
     if !error.is_null() {
         unsafe {
             *error = extras::error(
@@ -256,7 +265,7 @@ fn file_error(error: *mut Id, path: &str) {
     }
 }
 
-extern "C" fn init_with_contents_used(this: Id, _: Sel, path: Id, used: *mut usize, error: *mut Id) -> Id {
+pub(super) extern "C" fn init_with_contents_used(this: Id, _: Sel, path: Id, used: *mut usize, error: *mut Id) -> Id {
     let path_text = get(path);
     match read_text_file(&path_text) {
         Some((value, encoding)) => {
@@ -273,7 +282,13 @@ extern "C" fn init_with_contents_used(this: Id, _: Sel, path: Id, used: *mut usi
     }
 }
 
-extern "C" fn init_with_contents_encoding(this: Id, _: Sel, path: Id, encoding: usize, error: *mut Id) -> Id {
+pub(super) extern "C" fn init_with_contents_encoding(
+    this: Id,
+    _: Sel,
+    path: Id,
+    encoding: usize,
+    error: *mut Id,
+) -> Id {
     let path_text = get(path);
     match std::fs::read(&path_text)
         .ok()
@@ -312,7 +327,7 @@ extern "C" fn init_with_data_encoding(this: Id, _: Sel, raw_data: Id, encoding: 
     }
 }
 
-extern "C" fn write_to_file_encoding(
+pub(super) extern "C" fn write_to_file_encoding(
     this: Id,
     _: Sel,
     path: Id,
@@ -342,13 +357,13 @@ extern "C" fn utf8_string(this: Id, _: Sel) -> usize {
     }
 }
 
-extern "C" fn cstring_using(this: Id, _: Sel, encoding: usize) -> usize {
+pub(super) extern "C" fn cstring_using(this: Id, _: Sel, encoding: usize) -> usize {
     let mut bytes = encode(&units(this), encoding);
     bytes.extend_from_slice(&[0, 0, 0, 0]);
     Box::leak(bytes.into_boxed_slice()).as_ptr() as usize
 }
 
-extern "C" fn get_cstring(this: Id, _: Sel, buffer: *mut u8, size: usize, encoding: usize) -> bool {
+pub(super) extern "C" fn get_cstring(this: Id, _: Sel, buffer: *mut u8, size: usize, encoding: usize) -> bool {
     let bytes = encode(&units(this), encoding);
     if bytes.len() + 1 > size {
         return false;
