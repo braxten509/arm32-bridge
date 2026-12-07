@@ -81,6 +81,7 @@ pub(super) fn host_signature(
             arrays: entry.arrays,
             host_bytes: entry.host_bytes,
             not_found: entry.not_found,
+            format_arg: entry.format_arg,
         };
         return Ok((entry.signature.clone(), options));
     }

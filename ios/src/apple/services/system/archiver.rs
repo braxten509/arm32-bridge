@@ -31,6 +31,8 @@ const BINARY_PLIST_FORMAT_VERSION_ONE: usize = 200;
 const MAX_CLASS_CHAIN_LENGTH: usize = 64;
 const MAX_EXACT_DOUBLE_INTEGER: f64 = 9.0e18;
 
+static GLOBAL_CLASS_NAMES: Mutex<Option<HashMap<Class, String>>> = Mutex::new(None);
+
 #[derive(Default)]
 struct Frame {
     entries: Vec<(String, Value)>,
@@ -49,6 +51,8 @@ struct Writer {
     failed: bool,
     /// How many objects are being written inside one another.
     depth: usize,
+    delegate: Id,
+    class_names: HashMap<Class, String>,
 }
 
 impl Writer {
@@ -61,6 +65,8 @@ impl Writer {
             data,
             failed: false,
             depth: 0,
+            delegate: 0,
+            class_names: HashMap::new(),
         }
     }
 
@@ -113,12 +119,18 @@ pub(super) fn register() {
         &[
             ("archiveRootObject:toFile:", archive_root_object as usize),
             ("archivedDataWithRootObject:", archived_data_with_root_object as usize),
+            ("setClassName:forClass:", class_set_class_name as usize),
+            ("classNameForClass:", class_get_class_name as usize),
         ],
     );
     methods(
         archiver,
         &[
             ("initForWritingWithMutableData:", writer_init as usize),
+            ("delegate", archiver_delegate as usize),
+            ("setDelegate:", archiver_set_delegate as usize),
+            ("setClassName:forClass:", instance_set_class_name as usize),
+            ("classNameForClass:", instance_get_class_name as usize),
             ("encodeObject:forKey:", encode_object_for_key as usize),
             ("encodeConditionalObject:forKey:", encode_object_for_key as usize),
             ("encodeObject:", encode_object_unkeyed as usize),
@@ -130,6 +142,7 @@ pub(super) fn register() {
             ("encodeInt64:forKey:", encode_int64 as usize),
             ("encodeFloat:forKey:", encode_float as usize),
             ("encodeDouble:forKey:", encode_double as usize),
+            ("encodeBytes:length:forKey:", encode_bytes_for_key as usize),
             ("encodeValueOfObjCType:at:", encode_value_of_type as usize),
             ("finishEncoding", finish_encoding as usize),
             ("outputFormat", output_format as usize),
@@ -258,7 +271,7 @@ pub(super) fn encode_object(coder: Id, object: Id) -> u64 {
         guard(state).frames.push(Frame::default());
         runtime::send(object, "encodeWithCoder:", &[coder]);
         let entries = guard(state).frames.pop().map(|frame| frame.entries).unwrap_or_default();
-        Some((entries, class_chain(object)))
+        Some((entries, class_chain(coder, object)))
     } else {
         // Apple raises here (the object doesn't adopt NSCoding).
         crate::log!(
@@ -307,15 +320,27 @@ fn chain(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| name.to_string()).collect()
 }
 
-/// Collects an object's archive class (via `-classForKeyedArchiver`) and superclass names.
-fn class_chain(object: Id) -> Vec<String> {
+fn mapped_class_name(coder: Id, class: Class) -> Option<String> {
+    if let Some(state) = state_of::<Writer>(coder) {
+        if let Some(name) = guard(state).class_names.get(&class).cloned() {
+            return Some(name);
+        }
+    }
+    guard(&GLOBAL_CLASS_NAMES)
+        .as_ref()
+        .and_then(|table| table.get(&class).cloned())
+}
+
+/// Collects an object's archive class (via `-classForKeyedArchiver` and class-name maps) and chain.
+fn class_chain(coder: Id, object: Id) -> Vec<String> {
     let mut output = Vec::new();
     let mut class = match runtime::send(object, "classForKeyedArchiver", &[]) {
         0 => runtime::lock().class_of(object),
         named => named,
     };
     while class != 0 && output.len() < MAX_CLASS_CHAIN_LENGTH {
-        output.push(runtime::lock().class_name(class));
+        let name = mapped_class_name(coder, class).unwrap_or_else(|| runtime::lock().class_name(class));
+        output.push(name);
         class = runtime::send(class, "superclass", &[]);
     }
     output
@@ -366,6 +391,65 @@ extern "C" fn encode_float(this: Id, _: Sel, value: f32, key: Id) {
 
 extern "C" fn encode_double(this: Id, _: Sel, value: f64, key: Id) {
     put(this, key, Value::Real(value));
+}
+
+extern "C" fn encode_bytes_for_key(this: Id, _: Sel, bytes: *const u8, length: usize, key: Id) {
+    let slice = if bytes.is_null() || length == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()
+    };
+    put(this, key, Value::Data(slice));
+}
+
+extern "C" fn archiver_delegate(this: Id, _: Sel) -> Id {
+    state_of::<Writer>(this).map_or(0, |state| guard(state).delegate)
+}
+
+extern "C" fn archiver_set_delegate(this: Id, _: Sel, delegate: Id) {
+    if let Some(state) = writer_of(this) {
+        guard(state).delegate = delegate;
+    }
+}
+
+extern "C" fn class_set_class_name(_: Class, _: Sel, coded_name: Id, target_class: Class) {
+    if target_class == 0 {
+        return;
+    }
+    let mut table = guard(&GLOBAL_CLASS_NAMES);
+    let map = table.get_or_insert_with(HashMap::new);
+    if coded_name == 0 {
+        map.remove(&target_class);
+    } else {
+        map.insert(target_class, string::get(coded_name));
+    }
+}
+
+extern "C" fn class_get_class_name(_: Class, _: Sel, target_class: Class) -> Id {
+    guard(&GLOBAL_CLASS_NAMES)
+        .as_ref()
+        .and_then(|map| map.get(&target_class))
+        .map_or(0, |name| string::make(name))
+}
+
+extern "C" fn instance_set_class_name(this: Id, _: Sel, coded_name: Id, target_class: Class) {
+    if target_class == 0 {
+        return;
+    }
+    if let Some(state) = writer_of(this) {
+        let mut writer = guard(state);
+        if coded_name == 0 {
+            writer.class_names.remove(&target_class);
+        } else {
+            writer.class_names.insert(target_class, string::get(coded_name));
+        }
+    }
+}
+
+extern "C" fn instance_get_class_name(this: Id, _: Sel, target_class: Class) -> Id {
+    state_of::<Writer>(this)
+        .and_then(|state| guard(state).class_names.get(&target_class).cloned())
+        .map_or(0, |name| string::make(&name))
 }
 
 extern "C" fn encode_value_of_type(this: Id, _: Sel, kind: *const libc::c_char, at: usize) {

@@ -85,6 +85,35 @@ pub fn pick_localization(offered: &[String]) -> Option<String> {
         .cloned()
 }
 
+/// Returns the folder path list for an `NSSearchPathDirectory` constant.
+pub fn search_paths_for_directory(directory: usize) -> Vec<String> {
+    let home = home();
+    let path = match directory {
+        NS_APPLICATION_DIRECTORY | NS_ALL_APPLICATIONS_DIRECTORY => {
+            // On iOS `<sandbox>/<Name>.app` sits next to `<sandbox>/Applications`, and early UE3
+            // strips `/Applications` to find `<Name>.app`. Anchor to the loaded bundle's parent.
+            let root = loader::try_app_folder()
+                .and_then(|folder| {
+                    Path::new(&folder)
+                        .parent()
+                        .map(|parent| parent.to_string_lossy().into_owned())
+                })
+                .filter(|parent| !parent.is_empty())
+                .unwrap_or_else(|| home.clone());
+            format!("{root}/Applications")
+        }
+        NS_DOCUMENT_DIRECTORY => format!("{home}/Documents"),
+        NS_LIBRARY_DIRECTORY | NS_ALL_LIBRARIES_DIRECTORY => format!("{home}/Library"),
+        NS_CACHES_DIRECTORY => format!("{home}/Library/Caches"),
+        NS_APPLICATION_SUPPORT_DIRECTORY => format!("{home}/Library/Application Support"),
+        other => {
+            crate::log!("NSSearchPathForDirectoriesInDomains: folder kind {other} not known, answered none");
+            return Vec::new();
+        }
+    };
+    vec![path]
+}
+
 /// Registers folder search C functions, `CFBundle` functions, and the `NSBundle` class.
 pub(super) fn register(registry: &mut Registry) {
     registry.function(
@@ -161,6 +190,44 @@ pub(super) fn register(registry: &mut Registry) {
             ),
         ],
     );
+    super::bundle_extras::register(bundle);
+}
+
+pub(super) fn all_cached_bundles() -> Vec<Id> {
+    let mut list = Vec::new();
+    if loader::try_loaded().is_some() {
+        list.push(main_bundle(0, 0));
+    }
+    if let Some(table) = BUNDLES.lock().unwrap().as_ref() {
+        for &bundle in table.values() {
+            if !list.contains(&bundle) {
+                list.push(bundle);
+            }
+        }
+    }
+    list
+}
+
+pub(super) fn info_for_bundle(this: Id) -> Id {
+    if loader::try_loaded().is_some() && this == main_bundle(0, 0) {
+        return info_dictionary_object();
+    }
+    let path = format!("{}/Info.plist", bundle_path_of(this));
+    match std::fs::read(&path).ok().and_then(|bytes| plist::parse(&bytes)) {
+        Some(value) => plist::to_object(&value),
+        None => collections::dictionary_from(&[]),
+    }
+}
+
+pub(super) fn bundle_path_of(this: Id) -> String {
+    string::get(unsafe { *((this + BUNDLE_PATH_OFFSET) as *const Id) })
+}
+
+pub(super) fn file_url_from_path(path: Id) -> Id {
+    if path == 0 {
+        return 0;
+    }
+    runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[path])
 }
 
 fn app_folder() -> String {
@@ -178,10 +245,6 @@ fn info_dictionary_object() -> Id {
             }
         }
     })
-}
-
-fn bundle_path_of(this: Id) -> String {
-    string::get(unsafe { *((this + BUNDLE_PATH_OFFSET) as *const Id) })
 }
 
 /// Resolves an existing folder to its cached `NSBundle` (relative paths resolve inside app folder).
@@ -340,31 +403,11 @@ fn strings_table(base: &str, table: &str) -> Arc<HashMap<String, String>> {
 }
 
 extern "C" fn search_path_for_directories(directory: usize, _domains: usize, _expand: bool) -> Id {
-    let home = home();
-    let path = match directory {
-        NS_APPLICATION_DIRECTORY | NS_ALL_APPLICATIONS_DIRECTORY => {
-            // On iOS `<sandbox>/<Name>.app` sits next to `<sandbox>/Applications`, and early UE3
-            // strips `/Applications` to find `<Name>.app`. Anchor to the loaded bundle's parent.
-            let root = loader::try_app_folder()
-                .and_then(|folder| {
-                    Path::new(&folder)
-                        .parent()
-                        .map(|parent| parent.to_string_lossy().into_owned())
-                })
-                .filter(|parent| !parent.is_empty())
-                .unwrap_or_else(|| home.clone());
-            format!("{root}/Applications")
-        }
-        NS_DOCUMENT_DIRECTORY => format!("{home}/Documents"),
-        NS_LIBRARY_DIRECTORY | NS_ALL_LIBRARIES_DIRECTORY => format!("{home}/Library"),
-        NS_CACHES_DIRECTORY => format!("{home}/Library/Caches"),
-        NS_APPLICATION_SUPPORT_DIRECTORY => format!("{home}/Library/Application Support"),
-        other => {
-            crate::log!("NSSearchPathForDirectoriesInDomains: folder kind {other} not known, answered none");
-            return collections::array_from(&[]);
-        }
-    };
-    collections::array_from(&[string::make(&path)])
+    let items: Vec<Id> = search_paths_for_directory(directory)
+        .iter()
+        .map(|path| string::make(path))
+        .collect();
+    collections::array_from(&items)
 }
 
 extern "C" fn home_directory() -> Id {
@@ -381,13 +424,6 @@ extern "C" fn main_bundle(_: Class, _: Sel) -> Id {
         unsafe { *((object + BUNDLE_PATH_OFFSET) as *mut Id) = string::make(&app_folder()) };
         object
     })
-}
-
-fn file_url_from_path(path: Id) -> Id {
-    if path == 0 {
-        return 0;
-    }
-    runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[path])
 }
 
 extern "C" fn bundle_with_path(_: Class, _: Sel, path: Id) -> Id {

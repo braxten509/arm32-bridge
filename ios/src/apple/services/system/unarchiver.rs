@@ -21,6 +21,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::string;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -58,7 +59,11 @@ struct Reader {
     /// Plain containers being filled, and whether a member pointed back at one.
     open: HashMap<u64, bool>,
     failed: bool,
+    delegate: Id,
+    class_map: HashMap<String, Class>,
 }
+
+static GLOBAL_CLASS_MAP: Mutex<Option<HashMap<String, Class>>> = Mutex::new(None);
 
 /// Registers `NSKeyedUnarchiver` class and instance methods.
 pub(super) fn register() {
@@ -68,12 +73,18 @@ pub(super) fn register() {
         &[
             ("unarchiveObjectWithFile:", unarchive_object_with_file as usize),
             ("unarchiveObjectWithData:", unarchive_object_with_data as usize),
+            ("setClass:forClassName:", class_set_class as usize),
+            ("classForClassName:", class_get_class as usize),
         ],
     );
     methods(
         unarchiver,
         &[
             ("initForReadingWithData:", reader_init as usize),
+            ("delegate", unarchiver_delegate as usize),
+            ("setDelegate:", unarchiver_set_delegate as usize),
+            ("setClass:forClassName:", instance_set_class as usize),
+            ("classForClassName:", instance_get_class as usize),
             ("decodeObjectForKey:", decode_object_for_key as usize),
             ("decodeObjectOfClass:forKey:", decode_object_of_class_for_key as usize),
             ("decodeObjectOfClasses:forKey:", decode_object_of_class_for_key as usize),
@@ -86,6 +97,7 @@ pub(super) fn register() {
             ("decodeInt64ForKey:", decode_int64 as usize),
             ("decodeFloatForKey:", decode_float as usize),
             ("decodeDoubleForKey:", decode_double as usize),
+            ("decodeBytesForKey:returnedLength:", decode_bytes_for_key as usize),
             ("decodeValueOfObjCType:at:", decode_value_of_type as usize),
             ("finishDecoding", stubs::return_nothing as usize),
             ("allowsKeyedCoding", stubs::return_true as usize),
@@ -159,6 +171,8 @@ fn reader_for(value: Value) -> Option<Reader> {
         depth: 0,
         open: HashMap::new(),
         failed: false,
+        delegate: 0,
+        class_map: HashMap::new(),
     })
 }
 
@@ -301,10 +315,22 @@ fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, n
             .collect(),
         _ => vec![name.to_string()],
     };
+    let resolve_class = |class_name: &str| -> Class {
+        if let Some(&mapped) = guard(state).class_map.get(class_name) {
+            return mapped;
+        }
+        if let Some(&mapped) = guard(&GLOBAL_CLASS_MAP)
+            .as_ref()
+            .and_then(|table| table.get(class_name))
+        {
+            return mapped;
+        }
+        runtime::class_named(class_name)
+    };
     let Some(found) = names
         .iter()
         .filter(|class_name| !PLAIN_CLASSES.contains(&class_name.as_str()))
-        .map(|class_name| runtime::class_named(class_name))
+        .map(|class_name| resolve_class(class_name))
         .find(|&class_id| class_id != 0)
     else {
         // Apple raises NSInvalidUnarchiveOperationException.
@@ -407,6 +433,87 @@ extern "C" fn decode_float(this: Id, _: Sel, key: Id) -> f32 {
 
 extern "C" fn decode_double(this: Id, _: Sel, key: Id) -> f64 {
     entry_real(key_entry(this, key))
+}
+
+extern "C" fn decode_bytes_for_key(this: Id, _: Sel, key: Id, returned_length: *mut usize) -> *const u8 {
+    match key_entry(this, key) {
+        Some(Value::Data(bytes)) => {
+            if !returned_length.is_null() {
+                unsafe { *returned_length = bytes.len() };
+            }
+            if bytes.is_empty() {
+                return std::ptr::null();
+            }
+            let holder = counted::autorelease(data::make(&bytes));
+            runtime::send(holder, "bytes", &[]) as *const u8
+        }
+        _ => {
+            if !returned_length.is_null() {
+                unsafe { *returned_length = 0 };
+            }
+            std::ptr::null()
+        }
+    }
+}
+
+extern "C" fn unarchiver_delegate(this: Id, _: Sel) -> Id {
+    state_of::<Reader>(this).map_or(0, |state| guard(state).delegate)
+}
+
+extern "C" fn unarchiver_set_delegate(this: Id, _: Sel, delegate: Id) {
+    if let Some(state) = reader_of(this) {
+        guard(state).delegate = delegate;
+    }
+}
+
+extern "C" fn class_set_class(_: Class, _: Sel, target_class: Class, coded_name: Id) {
+    if coded_name == 0 {
+        return;
+    }
+    let name = string::get(coded_name);
+    let mut table = guard(&GLOBAL_CLASS_MAP);
+    let map = table.get_or_insert_with(HashMap::new);
+    if target_class == 0 {
+        map.remove(&name);
+    } else {
+        map.insert(name, target_class);
+    }
+}
+
+extern "C" fn class_get_class(_: Class, _: Sel, coded_name: Id) -> Class {
+    if coded_name == 0 {
+        return 0;
+    }
+    let name = string::get(coded_name);
+    guard(&GLOBAL_CLASS_MAP)
+        .as_ref()
+        .and_then(|map| map.get(&name).copied())
+        .unwrap_or(0)
+}
+
+extern "C" fn instance_set_class(this: Id, _: Sel, target_class: Class, coded_name: Id) {
+    if coded_name == 0 {
+        return;
+    }
+    if let Some(state) = reader_of(this) {
+        let name = string::get(coded_name);
+        let mut reader = guard(state);
+        if target_class == 0 {
+            reader.class_map.remove(&name);
+        } else {
+            reader.class_map.insert(name, target_class);
+        }
+    }
+}
+
+extern "C" fn instance_get_class(this: Id, _: Sel, coded_name: Id) -> Class {
+    if coded_name == 0 {
+        return 0;
+    }
+    let name = string::get(coded_name);
+    state_of::<Reader>(this)
+        .and_then(|state| guard(state).class_map.get(&name).copied())
+        .unwrap_or(0)
 }
 
 extern "C" fn decode_value_of_type(this: Id, _: Sel, kind: *const libc::c_char, at: usize) {

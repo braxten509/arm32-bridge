@@ -256,6 +256,14 @@ extern "C" fn data_init_base64_data(this: Id, _: Sel, raw_data: Id, options: usi
 }
 
 extern "C" fn data_replace_bytes_same_length(this: Id, _: Sel, range: string::Range, raw_bytes: *const u8) {
+    // Copy the source bytes before growing storage so pointers aliasing `mutableBytes` stay valid.
+    let slice_copy: Vec<u8> = if range.length == 0 {
+        Vec::new()
+    } else if raw_bytes.is_null() {
+        vec![0; range.length]
+    } else {
+        unsafe { std::slice::from_raw_parts(raw_bytes, range.length) }.to_vec()
+    };
     let all = store(this);
     let end = range.location.saturating_add(range.length);
     if end > all.len() {
@@ -264,11 +272,6 @@ extern "C" fn data_replace_bytes_same_length(this: Id, _: Sel, range: string::Ra
     if range.length == 0 {
         return;
     }
-    let slice_copy: Vec<u8> = if raw_bytes.is_null() {
-        vec![0; range.length]
-    } else {
-        unsafe { std::slice::from_raw_parts(raw_bytes, range.length) }.to_vec()
-    };
     let mut updated = all.as_slice().to_vec();
     updated[range.location..end].copy_from_slice(&slice_copy);
     all.set(&updated);

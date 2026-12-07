@@ -198,7 +198,11 @@ pub(super) fn try_special_host_send<'a>(
                 get(first + 2),
             )?))
         }
-        "sortUsingFunction:context:" | "sortedArrayUsingFunction:context:" if !meta => {
+        "sortUsingFunction:context:"
+        | "sortedArrayUsingFunction:context:"
+        | "sortedArrayUsingFunction:context:hint:"
+            if !meta =>
+        {
             drop(state);
             let in_place = name == "sortUsingFunction:context:";
             Ok(SpecialOutcome::Handled(sort_with_game_function(
@@ -208,6 +212,31 @@ pub(super) fn try_special_host_send<'a>(
                 get(first + 2),
                 get(first + 3),
                 in_place,
+            )?))
+        }
+        "getObjects:" if !meta => {
+            drop(state);
+            Ok(SpecialOutcome::Handled(collection_get_objects(
+                bridge,
+                guest,
+                receiver,
+                get(first + 2),
+            )?))
+        }
+        "removeObjectsFromIndices:numIndices:" if !meta => {
+            drop(state);
+            Ok(SpecialOutcome::Handled(array_remove_indices(
+                bridge,
+                guest,
+                receiver,
+                get(first + 2),
+                get(first + 3),
+            )?))
+        }
+        "availableStringEncodings" if meta => {
+            drop(state);
+            Ok(SpecialOutcome::Handled(guest_string_encodings(
+                bridge, guest, receiver,
             )?))
         }
         "getObjects:andKeys:" if !meta => {
@@ -319,4 +348,89 @@ fn dictionary_objects_and_keys(
         );
     }
     Ok(GuestRet { r0: 0, r1: 0 })
+}
+
+/// `-getObjects:` on a framework array or ordered set: fills `output` with all guest ids.
+fn collection_get_objects(
+    bridge: &Mutex<Bridge>,
+    guest: &dyn GuestSide,
+    receiver: u32,
+    output: u32,
+) -> Result<GuestRet, String> {
+    if output == 0 {
+        return Ok(GuestRet { r0: 0, r1: 0 });
+    }
+    let collection = lock(bridge).host_object_for(guest, receiver)?;
+    let count = runtime::send(collection, "count", &[]);
+    if count == 0 {
+        return Ok(GuestRet { r0: 0, r1: 0 });
+    }
+    let mut hosts = vec![0usize; count];
+    runtime::send(collection, "getObjects:", &[hosts.as_mut_ptr() as usize]);
+    let mut state = lock(bridge);
+    let guests = hosts
+        .iter()
+        .map(|&host| state.guest_object(guest, host))
+        .collect::<Result<Vec<u32>, String>>()?;
+    guest.write(
+        output,
+        &guests.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>(),
+    );
+    Ok(GuestRet { r0: 0, r1: 0 })
+}
+
+/// `-removeObjectsFromIndices:numIndices:` on a framework mutable array: widens 32-bit indices.
+fn array_remove_indices(
+    bridge: &Mutex<Bridge>,
+    guest: &dyn GuestSide,
+    receiver: u32,
+    indices: u32,
+    count: u32,
+) -> Result<GuestRet, String> {
+    if indices == 0 || count == 0 {
+        return Ok(GuestRet { r0: 0, r1: 0 });
+    }
+    let byte_count = count
+        .checked_mul(4)
+        .ok_or_else(|| format!("an index array of {count} elements"))?;
+    let raw = guest.read(indices, byte_count);
+    let widened: Vec<usize> = raw
+        .chunks_exact(4)
+        .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()) as usize)
+        .collect();
+    let array = lock(bridge).host_object_for(guest, receiver)?;
+    runtime::send(
+        array,
+        "removeObjectsFromIndices:numIndices:",
+        &[widened.as_ptr() as usize, widened.len()],
+    );
+    Ok(GuestRet { r0: 0, r1: 0 })
+}
+
+/// `+[NSString availableStringEncodings]`: materializes a zero-terminated 32-bit array in guest RAM.
+fn guest_string_encodings(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, receiver: u32) -> Result<GuestRet, String> {
+    if let Some(cached) = lock(bridge).string_encodings {
+        return Ok(GuestRet { r0: cached, r1: 0 });
+    }
+    let host_class = lock(bridge).host_object_for(guest, receiver)?;
+    let pointer = runtime::send(host_class, "availableStringEncodings", &[]) as *const usize;
+    if pointer.is_null() {
+        return Ok(GuestRet { r0: 0, r1: 0 });
+    }
+    let mut values: Vec<u32> = Vec::new();
+    for offset in 0..256 {
+        let encoding = unsafe { *pointer.add(offset) };
+        values.push(encoding as u32);
+        if encoding == 0 {
+            break;
+        }
+    }
+    if values.last().copied() != Some(0) {
+        values.push(0);
+    }
+    let bytes: Vec<u8> = values.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let address = guest.alloc(bytes.len() as u32);
+    guest.write(address, &bytes);
+    lock(bridge).string_encodings = Some(address);
+    Ok(GuestRet { r0: address, r1: 0 })
 }

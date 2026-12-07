@@ -10,16 +10,21 @@
 
 mod file_handle;
 mod file_manager;
+mod file_manager_extras;
 mod locale;
+mod streams;
 
 #[cfg(test)]
 mod files_tests;
+#[cfg(test)]
+mod streams_tests;
 
 use crate::loader::symbols::Registry;
 
-/// Registers `NSFileManager`, `NSFileHandle`, `NSLocale`, and file attribute string constants.
+/// Registers `NSFileManager`, `NSFileHandle`, `NSLocale`, `NSStream`, and file attribute constants.
 pub fn register(registry: &mut Registry) {
     file_manager::register(registry);
     file_handle::register();
     locale::register();
+    streams::register();
 }

@@ -11,8 +11,9 @@
 use super::super::string;
 use super::calendar_math::{add_months, cal_date, cal_wall, kind_of, split_wall, wall_of, Kind, SECONDS_PER_DAY};
 use super::component_math::{
-    add_components, components_of, difference, wall_from_components, SLOTS, UNIT_CALENDAR, UNIT_DAY, UNIT_HOUR,
-    UNIT_MINUTE, UNIT_MONTH, UNIT_SECOND, UNIT_SLOTS, UNIT_TIME_ZONE, UNIT_WEEKDAY, UNIT_YEAR,
+    add_components, components_of, difference, wall_from_components, SLOTS, UNIT_CALENDAR, UNIT_DAY, UNIT_ERA,
+    UNIT_HOUR, UNIT_MINUTE, UNIT_MONTH, UNIT_QUARTER, UNIT_SECOND, UNIT_SLOTS, UNIT_TIME_ZONE, UNIT_WEEK, UNIT_WEEKDAY,
+    UNIT_WEEKDAY_ORDINAL, UNIT_WEEK_OF_MONTH, UNIT_WEEK_OF_YEAR, UNIT_YEAR, UNIT_YEAR_FOR_WEEK,
 };
 use super::components::{components, make_components};
 use super::time_zone::{date_seconds, local_zone, unix_to_wall, wall_to_unix, zone_offset};
@@ -74,7 +75,14 @@ pub(super) fn register() {
             ("startOfDayForDate:", calendar_start_of_day as usize),
             ("isDate:inSameDayAsDate:", calendar_is_same_day as usize),
             ("isDateInToday:", calendar_is_today as usize),
+            ("minimumRangeOfUnit:", calendar_minimum_range as usize),
+            ("maximumRangeOfUnit:", calendar_maximum_range as usize),
             ("rangeOfUnit:inUnit:forDate:", calendar_range_of_unit as usize),
+            (
+                "rangeOfUnit:startDate:interval:forDate:",
+                calendar_range_start_interval as usize,
+            ),
+            ("ordinalityOfUnit:inUnit:forDate:", calendar_ordinality as usize),
         ],
     );
 }
@@ -348,4 +356,140 @@ extern "C" fn calendar_range_of_unit(this: Id, _: Sel, smaller: u64, larger: u64
             range(i64::MAX, 0)
         }
     }
+}
+
+extern "C" fn calendar_minimum_range(_this: Id, _: Sel, unit: u64) -> string::Range {
+    let make = |location: usize, length: usize| string::Range { location, length };
+    match unit {
+        UNIT_ERA => make(0, 2),
+        UNIT_YEAR | UNIT_YEAR_FOR_WEEK => make(1, 10_000),
+        UNIT_QUARTER => make(1, 4),
+        UNIT_MONTH => make(1, 12),
+        UNIT_DAY => make(1, 28),
+        UNIT_HOUR => make(0, 24),
+        UNIT_MINUTE | UNIT_SECOND => make(0, 60),
+        UNIT_WEEK | UNIT_WEEK_OF_YEAR => make(1, 52),
+        UNIT_WEEK_OF_MONTH | UNIT_WEEKDAY_ORDINAL => make(1, 4),
+        UNIT_WEEKDAY => make(1, 7),
+        _ => make(usize::MAX, 0),
+    }
+}
+
+extern "C" fn calendar_maximum_range(_this: Id, _: Sel, unit: u64) -> string::Range {
+    let make = |location: usize, length: usize| string::Range { location, length };
+    match unit {
+        UNIT_ERA => make(0, 2),
+        UNIT_YEAR | UNIT_YEAR_FOR_WEEK => make(1, 10_000),
+        UNIT_QUARTER => make(1, 4),
+        UNIT_MONTH => make(1, 12),
+        UNIT_DAY => make(1, 31),
+        UNIT_HOUR => make(0, 24),
+        UNIT_MINUTE | UNIT_SECOND => make(0, 60),
+        UNIT_WEEK | UNIT_WEEK_OF_YEAR => make(1, 53),
+        UNIT_WEEK_OF_MONTH => make(1, 6),
+        UNIT_WEEKDAY_ORDINAL => make(1, 5),
+        UNIT_WEEKDAY => make(1, 7),
+        _ => make(usize::MAX, 0),
+    }
+}
+
+extern "C" fn calendar_range_start_interval(
+    this: Id,
+    _: Sel,
+    unit: u64,
+    start_out: *mut Id,
+    interval_out: *mut f64,
+    date: Id,
+) -> bool {
+    if date == 0 {
+        return false;
+    }
+    let state = calendar(this);
+    let wall = wall_in(this, date);
+    let now = cal_date(state.kind, wall);
+    let (days, hour, minute, second, _) = split_wall(wall);
+    let (start_wall, end_wall) = match unit {
+        UNIT_YEAR => {
+            let start = cal_wall(state.kind, now.era, now.year, 1, 1, 0, 0, 0, 0);
+            (start, add_months(state.kind, start, 12))
+        }
+        UNIT_QUARTER => {
+            let quarter_month = ((now.month - 1) / 3) * 3 + 1;
+            let start = cal_wall(state.kind, now.era, now.year, quarter_month, 1, 0, 0, 0, 0);
+            (start, add_months(state.kind, start, 3))
+        }
+        UNIT_MONTH => {
+            let start = cal_wall(state.kind, now.era, now.year, now.month, 1, 0, 0, 0, 0);
+            (start, add_months(state.kind, start, 1))
+        }
+        UNIT_WEEK | UNIT_WEEK_OF_MONTH | UNIT_WEEK_OF_YEAR => {
+            let weekday = super::calendar_math::weekday_of(days);
+            let back = (weekday - state.first_weekday).rem_euclid(7);
+            let start = wall_of(days - back, 0, 0, 0, 0);
+            (start, wall_of(days - back + 7, 0, 0, 0, 0))
+        }
+        UNIT_DAY | UNIT_WEEKDAY => (wall_of(days, 0, 0, 0, 0), wall_of(days + 1, 0, 0, 0, 0)),
+        UNIT_HOUR => (wall_of(days, hour, 0, 0, 0), wall_of(days, hour, 0, 0, 0) + 3600.0),
+        UNIT_MINUTE => (
+            wall_of(days, hour, minute, 0, 0),
+            wall_of(days, hour, minute, 0, 0) + 60.0,
+        ),
+        UNIT_SECOND => (
+            wall_of(days, hour, minute, second, 0),
+            wall_of(days, hour, minute, second, 0) + 1.0,
+        ),
+        _ => return false,
+    };
+    let start_unix = wall_to_unix(state.zone, start_wall);
+    let end_unix = wall_to_unix(state.zone, end_wall);
+    if !start_out.is_null() {
+        unsafe { *start_out = extras::date(start_unix - SINCE_1970) };
+    }
+    if !interval_out.is_null() {
+        unsafe { *interval_out = (end_unix - start_unix).max(0.0) };
+    }
+    true
+}
+
+extern "C" fn calendar_ordinality(this: Id, _: Sel, smaller: u64, larger: u64, date: Id) -> usize {
+    if date == 0 {
+        return usize::MAX;
+    }
+    let state = calendar(this);
+    let wall = wall_in(this, date);
+    let now = cal_date(state.kind, wall);
+    let (days, hour, minute, second, _) = split_wall(wall);
+    let weekday = super::calendar_math::weekday_of(days);
+    let result: Option<i64> = match (smaller, larger) {
+        (UNIT_DAY, UNIT_MONTH) => Some(now.day),
+        (UNIT_DAY, UNIT_YEAR) => {
+            let year_start = split_wall(cal_wall(state.kind, now.era, now.year, 1, 1, 0, 0, 0, 0)).0;
+            Some(days - year_start + 1)
+        }
+        (UNIT_DAY | UNIT_WEEKDAY, UNIT_WEEK | UNIT_WEEK_OF_MONTH | UNIT_WEEK_OF_YEAR) => {
+            Some((weekday - state.first_weekday).rem_euclid(7) + 1)
+        }
+        (UNIT_WEEKDAY, UNIT_MONTH) => Some((now.day - 1) / 7 + 1),
+        (UNIT_WEEK | UNIT_WEEK_OF_MONTH, UNIT_MONTH) => {
+            let slots = components_of(state.kind, wall, state.first_weekday, state.min_days);
+            Some(slots[super::component_math::WEEK_OF_MONTH])
+        }
+        (UNIT_WEEK | UNIT_WEEK_OF_YEAR, UNIT_YEAR) => {
+            let slots = components_of(state.kind, wall, state.first_weekday, state.min_days);
+            Some(slots[super::component_math::WEEK_OF_YEAR])
+        }
+        (UNIT_MONTH, UNIT_YEAR) => Some(now.month),
+        (UNIT_MONTH, UNIT_QUARTER) => Some((now.month - 1) % 3 + 1),
+        (UNIT_QUARTER, UNIT_YEAR) => Some((now.month - 1) / 3 + 1),
+        (UNIT_HOUR, UNIT_DAY) => Some(hour + 1),
+        (UNIT_MINUTE, UNIT_HOUR) => Some(minute + 1),
+        (UNIT_MINUTE, UNIT_DAY) => Some(hour * 60 + minute + 1),
+        (UNIT_SECOND, UNIT_MINUTE) => Some(second + 1),
+        (UNIT_SECOND, UNIT_HOUR) => Some(minute * 60 + second + 1),
+        (UNIT_SECOND, UNIT_DAY) => Some(hour * 3600 + minute * 60 + second + 1),
+        _ => None,
+    };
+    result
+        .filter(|&value| value >= 1)
+        .map_or(usize::MAX, |value| value as usize)
 }

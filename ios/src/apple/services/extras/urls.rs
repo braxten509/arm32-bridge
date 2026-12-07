@@ -9,8 +9,9 @@
 //! Main parts, in order: payload constants, RFC 3986 `Parts` struct, `register`,
 //! internal URL parsing/resolution helpers, and Objective-C `NSURL` methods.
 
-use crate::apple::core_data::collections;
-use crate::apple::core_data::string;
+use std::path::Path;
+
+use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -34,6 +35,7 @@ pub(super) fn register() {
         &[
             ("fileURLWithPath:", url_file as usize),
             ("fileURLWithPath:isDirectory:", url_file_directory as usize),
+            ("fileURLWithPathComponents:", url_file_with_components as usize),
             ("URLWithString:", url_with_string as usize),
             ("URLWithString:relativeToURL:", url_with_string_relative as usize),
         ],
@@ -43,20 +45,26 @@ pub(super) fn register() {
         &[
             ("initWithString:", url_init_with_string as usize),
             ("initWithString:relativeToURL:", url_init_with_string_relative as usize),
+            ("initWithScheme:host:path:", url_init_scheme_host_path as usize),
             ("initFileURLWithPath:", url_init_file as usize),
+            ("initFileURLWithPath:isDirectory:", url_init_file_directory as usize),
             ("absoluteString", url_absolute_string as usize),
             ("description", url_absolute_string as usize),
             ("path", url_path as usize),
             ("scheme", url_scheme as usize),
             ("host", url_host as usize),
             ("isFileURL", url_is_file as usize),
+            ("isFileReferenceURL", stubs::return_false as usize),
+            ("filePathURL", url_file_path_url as usize),
+            ("fileReferenceURL", url_file_reference_url as usize),
             ("query", url_query as usize),
             ("fragment", url_fragment as usize),
+            ("parameterString", url_parameter_string as usize),
             ("port", url_port as usize),
             ("resourceSpecifier", url_resource_specifier as usize),
             ("relativeString", url_absolute_string as usize),
             ("relativePath", url_path as usize),
-            ("standardizedURL", url_self as usize),
+            ("standardizedURL", url_standardized as usize),
             ("absoluteURL", url_self as usize),
             ("baseURL", stubs::return_nil as usize),
             ("user", stubs::return_nil as usize),
@@ -66,15 +74,23 @@ pub(super) fn register() {
             ("pathComponents", url_path_components as usize),
             ("lastPathComponent", url_last_component as usize),
             ("URLByAppendingPathComponent:", url_appending_component as usize),
+            (
+                "URLByAppendingPathComponent:isDirectory:",
+                url_appending_component_directory as usize,
+            ),
+            ("URLByAppendingPathExtension:", url_appending_extension as usize),
+            ("URLByDeletingPathExtension", url_deleting_extension as usize),
+            ("URLByStandardizingPath", url_standardizing_path as usize),
+            ("URLByResolvingSymlinksInPath", url_resolving_symlinks as usize),
             ("isEqual:", url_is_equal as usize),
-            ("setResourceValue:forKey:error:", url_set_resource_value as usize),
         ],
     );
+    super::url_extras::register(url_class);
 }
 
 // ----- NSURL: { isa, text } (file links keep the plain path) -----
 
-fn url(text: &str, file: bool) -> Id {
+pub(super) fn url(text: &str, file: bool) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSURL"));
     let full = if file && !text.starts_with("file://") {
         format!("file://{text}")
@@ -85,7 +101,7 @@ fn url(text: &str, file: bool) -> Id {
     object
 }
 
-fn url_text(object: Id) -> String {
+pub(super) fn url_text(object: Id) -> String {
     string::get(unsafe { *((object + PAYLOAD_OFFSET) as *const Id) })
 }
 
@@ -260,7 +276,7 @@ extern "C" fn url_absolute_string(this: Id, _: Sel) -> Id {
     string::make(&url_text(this))
 }
 
-extern "C" fn url_path(this: Id, _: Sel) -> Id {
+pub(super) extern "C" fn url_path(this: Id, _: Sel) -> Id {
     let text = url_text(this);
     let rest = match text.find("://") {
         Some(index) => &text[index + 3..],
@@ -343,7 +359,7 @@ extern "C" fn url_path_components(this: Id, selector: Sel) -> Id {
     runtime::send(url_path(this, selector), "pathComponents", &[])
 }
 
-extern "C" fn url_is_file(this: Id, _: Sel) -> bool {
+pub(super) extern "C" fn url_is_file(this: Id, _: Sel) -> bool {
     url_text(this).starts_with("file://")
 }
 
@@ -366,6 +382,148 @@ extern "C" fn url_is_equal(this: Id, _: Sel, other: Id) -> bool {
     other != 0 && runtime::class_named("NSURL") == lock().class_of(other) && url_text(this) == url_text(other)
 }
 
-extern "C" fn url_set_resource_value(_this: Id, _: Sel, _value: Id, _key: Id, _error: usize) -> bool {
-    true
+extern "C" fn url_file_with_components(_: Class, _: Sel, components: Id) -> Id {
+    if components == 0 {
+        return 0;
+    }
+    let path = runtime::send(runtime::class_named("NSString"), "pathWithComponents:", &[components]);
+    if path == 0 {
+        0
+    } else {
+        url(&string::get(path), true)
+    }
+}
+
+extern "C" fn url_init_file_directory(this: Id, selector: Sel, path: Id, _directory: u8) -> Id {
+    url_init_file(this, selector, path)
+}
+
+extern "C" fn url_init_scheme_host_path(_this: Id, _: Sel, scheme: Id, host: Id, path: Id) -> Id {
+    let scheme_text = if scheme == 0 {
+        String::new()
+    } else {
+        string::get(scheme)
+    };
+    let host_text = if host == 0 { String::new() } else { string::get(host) };
+    let path_text = if path == 0 { String::new() } else { string::get(path) };
+    if !path_text.is_empty() && !path_text.starts_with('/') {
+        return 0;
+    }
+    let mut full = String::new();
+    if !scheme_text.is_empty() {
+        full.push_str(&scheme_text);
+        full.push(':');
+    }
+    if !host_text.is_empty() {
+        full.push_str("//");
+        full.push_str(&host_text);
+    }
+    full.push_str(&path_text);
+    url(&full, false)
+}
+
+extern "C" fn url_file_path_url(this: Id, _: Sel) -> Id {
+    if url_is_file(this, 0) {
+        this
+    } else {
+        0
+    }
+}
+
+extern "C" fn url_file_reference_url(this: Id, _: Sel) -> Id {
+    if url_is_file(this, 0) && Path::new(&string::get(url_path(this, 0))).exists() {
+        this
+    } else {
+        0
+    }
+}
+
+extern "C" fn url_parameter_string(this: Id, _: Sel) -> Id {
+    let text = url_text(this);
+    let before = text.split(['?', '#']).next().unwrap_or("");
+    match before.split_once(';') {
+        Some((_, parameter)) => string::make(parameter),
+        None => 0,
+    }
+}
+
+extern "C" fn url_standardized(this: Id, _: Sel) -> Id {
+    let text = url_text(this);
+    let parts = split_link(&text);
+    let normalized = remove_dot_segments(parts.path);
+    let mut output = String::new();
+    if let Some(scheme) = parts.scheme {
+        output.push_str(scheme);
+        output.push(':');
+    }
+    if let Some(authority) = parts.authority {
+        output.push_str("//");
+        output.push_str(authority);
+    }
+    output.push_str(&normalized);
+    if let Some(query) = parts.query {
+        output.push('?');
+        output.push_str(query);
+    }
+    if let Some(fragment) = parts.fragment {
+        output.push('#');
+        output.push_str(fragment);
+    }
+    url(&output, false)
+}
+
+extern "C" fn url_appending_component_directory(this: Id, selector: Sel, part: Id, is_directory: u8) -> Id {
+    let joined = url_appending_component(this, selector, part);
+    if is_directory != 0 {
+        let text = url_text(joined);
+        if !text.ends_with('/') {
+            return url(&format!("{text}/"), false);
+        }
+    }
+    joined
+}
+
+extern "C" fn url_appending_extension(this: Id, _: Sel, extension: Id) -> Id {
+    if extension == 0 {
+        return this;
+    }
+    let suffix = string::get(extension);
+    if suffix.is_empty() {
+        return this;
+    }
+    let text = url_text(this);
+    let trimmed = text.trim_end_matches('/');
+    url(&format!("{trimmed}.{suffix}"), false)
+}
+
+extern "C" fn url_deleting_extension(this: Id, _: Sel) -> Id {
+    let path = url_path(this, 0);
+    let stripped = string::get(runtime::send(path, "stringByDeletingPathExtension", &[]));
+    if url_is_file(this, 0) {
+        url(&stripped, true)
+    } else {
+        let text = url_text(this);
+        match text.rfind('.') {
+            Some(dot) if text.rfind('/').is_none_or(|slash| dot > slash) => url(&text[..dot], false),
+            _ => this,
+        }
+    }
+}
+
+extern "C" fn url_standardizing_path(this: Id, selector: Sel) -> Id {
+    if url_is_file(this, 0) {
+        let standardized = runtime::send(url_path(this, 0), "stringByStandardizingPath", &[]);
+        url(&string::get(standardized), true)
+    } else {
+        url_standardized(this, selector)
+    }
+}
+
+extern "C" fn url_resolving_symlinks(this: Id, _: Sel) -> Id {
+    if url_is_file(this, 0) {
+        let resolved = runtime::send(url_path(this, 0), "stringByResolvingSymlinksInPath", &[]);
+        url(&string::get(resolved), true)
+    } else {
+        this
+    }
 }

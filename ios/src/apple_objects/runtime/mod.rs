@@ -271,6 +271,10 @@ impl Runtime {
         self.cache.clear();
         self.chain_done.remove(&class);
         self.chain_done.remove(&meta);
+        subclass_cache()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|&(sub, sup), _| sub != class && sub != meta && sup != class && sup != meta);
         dispatch::METHODS_CHANGED.fetch_add(1, Ordering::Release);
     }
 

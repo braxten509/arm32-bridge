@@ -123,6 +123,44 @@ const CURRENCY_NAMES: &[(&str, &str, &str)] = &[
     ("USD", "US Dollar", "$"),
 ];
 
+/// Common Windows LCID codes mapped to canonical locale identifiers.
+const WINDOWS_LOCALE_CODES: &[(u32, &str)] = &[
+    (0x0401, "ar_SA"),
+    (0x0404, "zh_TW"),
+    (0x0405, "cs_CZ"),
+    (0x0406, "da_DK"),
+    (0x0407, "de_DE"),
+    (0x0408, "el_GR"),
+    (0x0409, "en_US"),
+    (0x040A, "es_ES"),
+    (0x040B, "fi_FI"),
+    (0x040C, "fr_FR"),
+    (0x040D, "he_IL"),
+    (0x040E, "hu_HU"),
+    (0x0410, "it_IT"),
+    (0x0411, "ja_JP"),
+    (0x0412, "ko_KR"),
+    (0x0413, "nl_NL"),
+    (0x0414, "nb_NO"),
+    (0x0415, "pl_PL"),
+    (0x0416, "pt_BR"),
+    (0x0419, "ru_RU"),
+    (0x041D, "sv_SE"),
+    (0x041E, "th_TH"),
+    (0x041F, "tr_TR"),
+    (0x0422, "uk_UA"),
+    (0x042A, "vi_VN"),
+    (0x0804, "zh_CN"),
+    (0x0809, "en_GB"),
+    (0x0816, "pt_PT"),
+    (0x0C09, "en_AU"),
+    (0x1009, "en_CA"),
+];
+
+const DIRECTION_LEFT_TO_RIGHT: usize = 1;
+const DIRECTION_RIGHT_TO_LEFT: usize = 2;
+const DIRECTION_TOP_TO_BOTTOM: usize = 3;
+
 static LOCALE: OnceLock<Id> = OnceLock::new();
 
 /// Registers the `NSLocale` class and its class and instance methods.
@@ -136,6 +174,40 @@ pub(super) fn register() {
             ("systemLocale", current_locale as usize),
             ("preferredLanguages", preferred_languages as usize),
             ("localeWithLocaleIdentifier:", locale_with_identifier as usize),
+            ("availableLocaleIdentifiers", available_locale_identifiers as usize),
+            ("ISOLanguageCodes", iso_language_codes as usize),
+            ("ISOCountryCodes", iso_country_codes as usize),
+            ("ISOCurrencyCodes", iso_currency_codes as usize),
+            ("commonISOCurrencyCodes", iso_currency_codes as usize),
+            (
+                "canonicalLanguageIdentifierFromString:",
+                canonical_language_identifier as usize,
+            ),
+            (
+                "canonicalLocaleIdentifierFromString:",
+                canonical_locale_identifier as usize,
+            ),
+            (
+                "componentsFromLocaleIdentifier:",
+                components_from_locale_identifier as usize,
+            ),
+            (
+                "localeIdentifierFromComponents:",
+                locale_identifier_from_components as usize,
+            ),
+            (
+                "characterDirectionForLanguage:",
+                character_direction_for_language as usize,
+            ),
+            ("lineDirectionForLanguage:", line_direction_for_language as usize),
+            (
+                "localeIdentifierFromWindowsLocaleCode:",
+                locale_from_windows_code as usize,
+            ),
+            (
+                "windowsLocaleCodeFromLocaleIdentifier:",
+                windows_code_from_locale as usize,
+            ),
         ],
     );
     methods(
@@ -293,6 +365,22 @@ extern "C" fn locale_object_for_key(this: Id, _selector: Sel, key: Id) -> Id {
                 ".".into()
             }
         }
+        "kCFLocaleGroupingSeparatorKey" => {
+            if matches!(language.as_str(), "de" | "es" | "it" | "pt" | "nl" | "da" | "tr") {
+                ".".into()
+            } else if matches!(language.as_str(), "fr" | "ru" | "sv" | "fi" | "nb" | "pl") {
+                "\u{00A0}".into()
+            } else {
+                ",".into()
+            }
+        }
+        "kCFLocaleMeasurementSystemKey" => {
+            if matches!(country.as_deref(), Some("US" | "LR" | "MM")) {
+                "U.S.".into()
+            } else {
+                "Metric".into()
+            }
+        }
         "kCFLocaleVariantCodeKey" => return 0,
         _ => {
             crate::log!("NSLocale objectForKey {key}: not known");
@@ -324,4 +412,202 @@ extern "C" fn locale_init_with_identifier(this: Id, _selector: Sel, identifier: 
 
 extern "C" fn locale_with_identifier(class: Class, selector: Sel, identifier: Id) -> Id {
     locale_init_with_identifier(runtime::alloc_instance(class), selector, identifier)
+}
+
+fn titlecase_script(script: &str) -> String {
+    let mut characters = script.chars();
+    match characters.next() {
+        Some(first) => format!(
+            "{}{}",
+            first.to_ascii_uppercase(),
+            characters.as_str().to_ascii_lowercase()
+        ),
+        None => String::new(),
+    }
+}
+
+fn format_canonical(raw: &str, separator: char, keep_keywords: bool) -> String {
+    let (base, keywords) = match raw.split_once('@') {
+        Some((before, after)) => (before, Some(after)),
+        None => (raw, None),
+    };
+    let (language, script, country) = locale_parts(base);
+    let mut parts = Vec::new();
+    if !language.is_empty() {
+        parts.push(language);
+    }
+    if let Some(script_code) = script {
+        parts.push(titlecase_script(&script_code));
+    }
+    if let Some(country_code) = country {
+        parts.push(country_code);
+    }
+    let mut joined = parts.join(&separator.to_string());
+    if keep_keywords {
+        if let Some(extra) = keywords {
+            if !extra.is_empty() {
+                joined.push('@');
+                joined.push_str(extra);
+            }
+        }
+    }
+    joined
+}
+
+extern "C" fn available_locale_identifiers(_class: Class, _selector: Sel) -> Id {
+    let mut identifiers: Vec<String> = LANGUAGE_NAMES.iter().map(|&(code, _, _)| code.to_string()).collect();
+    for &(_, composite) in WINDOWS_LOCALE_CODES {
+        if !identifiers.iter().any(|existing| existing == composite) {
+            identifiers.push(composite.to_string());
+        }
+    }
+    identifiers.sort();
+    let items: Vec<Id> = identifiers.iter().map(|code| string::make(code)).collect();
+    collections::array_from(&items)
+}
+
+extern "C" fn iso_language_codes(_class: Class, _selector: Sel) -> Id {
+    let items: Vec<Id> = LANGUAGE_NAMES.iter().map(|&(code, _, _)| string::make(code)).collect();
+    collections::array_from(&items)
+}
+
+extern "C" fn iso_country_codes(_class: Class, _selector: Sel) -> Id {
+    let items: Vec<Id> = COUNTRY_NAMES.iter().map(|&(code, _)| string::make(code)).collect();
+    collections::array_from(&items)
+}
+
+extern "C" fn iso_currency_codes(_class: Class, _selector: Sel) -> Id {
+    let items: Vec<Id> = CURRENCY_NAMES.iter().map(|&(code, _, _)| string::make(code)).collect();
+    collections::array_from(&items)
+}
+
+extern "C" fn canonical_language_identifier(_class: Class, _selector: Sel, raw: Id) -> Id {
+    if raw == 0 {
+        return 0;
+    }
+    string::make(&format_canonical(&string::get(raw), '-', false))
+}
+
+extern "C" fn canonical_locale_identifier(_class: Class, _selector: Sel, raw: Id) -> Id {
+    if raw == 0 {
+        return 0;
+    }
+    string::make(&format_canonical(&string::get(raw), '_', true))
+}
+
+extern "C" fn components_from_locale_identifier(_class: Class, _selector: Sel, raw: Id) -> Id {
+    if raw == 0 {
+        return 0;
+    }
+    let text = string::get(raw);
+    let (language, script, country) = locale_parts(&text);
+    let mut pairs = Vec::new();
+    if !language.is_empty() {
+        pairs.push((string::make("kCFLocaleLanguageCodeKey"), string::make(&language)));
+    }
+    if let Some(script_code) = script {
+        pairs.push((
+            string::make("kCFLocaleScriptCodeKey"),
+            string::make(&titlecase_script(&script_code)),
+        ));
+    }
+    if let Some(country_code) = country {
+        pairs.push((string::make("kCFLocaleCountryCodeKey"), string::make(&country_code)));
+    }
+    if let Some((_, keywords)) = text.split_once('@') {
+        for entry in keywords.split(';') {
+            if let Some((key, value)) = entry.split_once('=') {
+                let mapped = match key.trim() {
+                    "calendar" => "kCFLocaleCalendarKey",
+                    "currency" => "currency",
+                    "collation" => "collation",
+                    other => other,
+                };
+                if !mapped.is_empty() && !value.trim().is_empty() {
+                    pairs.push((string::make(mapped), string::make(value.trim())));
+                }
+            }
+        }
+    }
+    collections::dictionary_from(&pairs)
+}
+
+extern "C" fn locale_identifier_from_components(_class: Class, _selector: Sel, dictionary: Id) -> Id {
+    if dictionary == 0 {
+        return 0;
+    }
+    let read = |key: &str| -> Option<String> {
+        let value = collections::dictionary_get(dictionary, string::make(key));
+        (value != 0).then(|| string::get(value)).filter(|text| !text.is_empty())
+    };
+    let mut parts = Vec::new();
+    if let Some(language) = read("kCFLocaleLanguageCodeKey") {
+        parts.push(language.to_lowercase());
+    }
+    if let Some(script) = read("kCFLocaleScriptCodeKey") {
+        parts.push(titlecase_script(&script));
+    }
+    if let Some(country) = read("kCFLocaleCountryCodeKey") {
+        parts.push(country.to_uppercase());
+    }
+    if let Some(variant) = read("kCFLocaleVariantCodeKey") {
+        parts.push(variant.to_uppercase());
+    }
+    let mut output = parts.join("_");
+    let mut keywords = Vec::new();
+    if let Some(calendar_name) = read("kCFLocaleCalendarKey") {
+        keywords.push(format!("calendar={calendar_name}"));
+    }
+    if let Some(collation) = read("collation") {
+        keywords.push(format!("collation={collation}"));
+    }
+    if let Some(currency) = read("currency") {
+        keywords.push(format!("currency={currency}"));
+    }
+    if !keywords.is_empty() {
+        output.push('@');
+        output.push_str(&keywords.join(";"));
+    }
+    string::make(&output)
+}
+
+extern "C" fn character_direction_for_language(_class: Class, _selector: Sel, language: Id) -> usize {
+    let code = locale_parts(&string::get(language)).0;
+    if matches!(
+        code.as_str(),
+        "ar" | "he" | "iw" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv"
+    ) {
+        DIRECTION_RIGHT_TO_LEFT
+    } else {
+        DIRECTION_LEFT_TO_RIGHT
+    }
+}
+
+extern "C" fn line_direction_for_language(_class: Class, _selector: Sel, _language: Id) -> usize {
+    DIRECTION_TOP_TO_BOTTOM
+}
+
+extern "C" fn locale_from_windows_code(_class: Class, _selector: Sel, code: u32) -> Id {
+    WINDOWS_LOCALE_CODES
+        .iter()
+        .find(|&&(windows_code, _)| windows_code == code)
+        .map_or(0, |&(_, identifier)| string::make(identifier))
+}
+
+extern "C" fn windows_code_from_locale(_class: Class, _selector: Sel, identifier: Id) -> u32 {
+    if identifier == 0 {
+        return 0;
+    }
+    let canonical = format_canonical(&string::get(identifier), '_', false);
+    if let Some(&(windows_code, _)) = WINDOWS_LOCALE_CODES
+        .iter()
+        .find(|&&(_, candidate)| candidate == canonical)
+    {
+        return windows_code;
+    }
+    let language = locale_parts(&canonical).0;
+    WINDOWS_LOCALE_CODES
+        .iter()
+        .find(|&&(_, candidate)| locale_parts(candidate).0 == language)
+        .map_or(0, |&(windows_code, _)| windows_code)
 }

@@ -48,6 +48,8 @@ pub struct FrameworkSelector {
     pub host_bytes: bool,
     /// The integer result is an index that may be `NSNotFound` (`not-found`).
     pub not_found: bool,
+    /// Optional index in `signature.args` holding the format string when it is not last (`format-at:N`).
+    pub format_arg: Option<usize>,
 }
 
 pub struct FrameworkSelectors {
@@ -107,6 +109,23 @@ impl FrameworkSelectors {
             };
             let (real_float, host_bytes) = (notes.contains(&"float"), notes.contains(&"host-bytes"));
             let not_found = notes.contains(&"not-found");
+            let format_arg = notes
+                .iter()
+                .find_map(|note| note.strip_prefix("format-at:"))
+                .map(|value| {
+                    value
+                        .parse::<usize>()
+                        .map_err(|error| format!("line {}: bad format-at value {value}: {error}", number + 1))
+                })
+                .transpose()?;
+            if let Some(index) = format_arg {
+                if index >= signature.args.len() {
+                    return Err(format!(
+                        "line {}: format-at:{index} is out of range for {selector}",
+                        number + 1
+                    ));
+                }
+            }
             let entry = FrameworkSelector {
                 encoding,
                 signature,
@@ -115,6 +134,7 @@ impl FrameworkSelectors {
                 arrays,
                 host_bytes,
                 not_found,
+                format_arg,
             };
             if let Some(class) = notes.iter().find_map(|note| note.strip_prefix("class:")) {
                 let rows = by_class.entry(selector).or_default();

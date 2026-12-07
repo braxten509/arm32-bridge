@@ -209,6 +209,7 @@ pub fn forget_game_object(object: Id) {
     if let Some(entries) = game(object).as_mut() {
         entries.remove(&object);
     }
+    clear_weak(object);
 }
 
 /// Returns the current reference count of a tracked 32-bit game object.
@@ -329,7 +330,9 @@ pub fn store_weak(location: *mut Id, object: Id) -> Id {
         return object;
     }
     let old = unsafe { std::mem::replace(&mut *location, object) };
-    if counted_class(old) || counted_class(object) {
+    let tracks_old = counted_class(old) || game_class_of(old);
+    let tracks_new = counted_class(object) || game_class_of(object);
+    if tracks_old || tracks_new {
         let mut guard = weak();
         let table = guard.get_or_insert_with(HashMap::new);
         if let Some(list) = table.get_mut(&old) {
@@ -341,6 +344,15 @@ pub fn store_weak(location: *mut Id, object: Id) -> Id {
             // Already gone: a weak reference to it reads nil, as on Apple.
             unsafe { *location = 0 };
             return 0;
+        } else if game_class_of(object) {
+            match game_count(object) {
+                Some(0) => {
+                    unsafe { *location = 0 };
+                    return 0;
+                }
+                Some(_) => table.entry(object).or_default().push(location as usize),
+                None => {}
+            }
         }
     }
     object
@@ -355,6 +367,9 @@ pub fn load_weak_retained(location: *const Id) -> Id {
     let _guard = weak();
     let object = unsafe { *location };
     if counted_class(object) && !is_tracked(object) {
+        return 0;
+    }
+    if game_class_of(object) && game_count(object) == Some(0) {
         return 0;
     }
     retain(object)

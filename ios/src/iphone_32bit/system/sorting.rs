@@ -196,9 +196,13 @@ pub(super) fn register() {
                 mem().write_u32(uc.get_data().errno_slot, DARWIN_EINVAL);
                 return Ret::U32(u32::MAX);
             };
+            if out == 0 {
+                mem().write_u32(uc.get_data().errno_slot, DARWIN_EFAULT);
+                return Ret::U32(u32::MAX);
+            }
             let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
             let result = unsafe { libc::getrlimit(host_resource as _, &mut limit) };
-            if result == 0 && out != 0 {
+            if result == 0 {
                 let memory = mem();
                 let current = if limit.rlim_cur == libc::RLIM_INFINITY {
                     DARWIN_RLIM_INFINITY

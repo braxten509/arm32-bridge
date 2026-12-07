@@ -11,6 +11,7 @@ mod accelerate_matrix;
 #[cfg(test)]
 mod accelerate_tests;
 pub mod attributed;
+mod attributed_runs;
 pub mod changes;
 pub mod coalesced;
 pub mod collections;
@@ -27,6 +28,7 @@ pub mod keychain;
 pub mod locks;
 pub mod numbers;
 pub mod operations;
+mod paragraph_style;
 pub mod plist;
 pub mod predicate;
 pub mod progress;

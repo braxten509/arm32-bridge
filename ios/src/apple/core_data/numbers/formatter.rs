@@ -143,6 +143,7 @@ pub fn register(_registry: &mut Registry) {
             ("setGeneratesDecimalNumbers:", formatter_set_generates_decimals as usize),
         ],
     );
+    super::formatter_extras::register(class);
 }
 
 /// Extracts the exact numeric value of an `NSNumber` or `-doubleValue`-capable object.
@@ -543,4 +544,6 @@ extern "C" fn formatter_localized_string(class: Class, _: Sel, number: Id, style
     formatter_string_from_number(object, 0, number)
 }
 
-extern "C" fn formatter_set_default_behavior(_: Class, _: Sel, _behavior: usize) {}
+extern "C" fn formatter_set_default_behavior(_: Class, _: Sel, behavior: usize) {
+    super::formatter_extras::set_default_behavior(behavior);
+}

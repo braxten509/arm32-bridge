@@ -8,6 +8,7 @@
 //! `parsing`, and `formatter` (`register`).
 
 mod formatter;
+mod formatter_extras;
 mod formatting;
 mod locale;
 mod parsing;

@@ -1,13 +1,13 @@
 //! Foundation `NSHashTable` and `NSMapTable` pointer/object collection stand-ins.
 //!
 //! Registered by `super::register` at startup so games referencing `NSHashTable` or `NSMapTable`
-//! (with strong, weak, or pointer-personality options) work cleanly across 64-bit and 32-bit iOS.
+//! (with strong, zeroing-weak, or pointer-personality options) work safely without dangling pointers.
 //!
 //! Uses `super::{array, dictionary, enumerator}` helpers, `crate::apple::services::extras`,
 //! `crate::apple::shared::{counted, object}`, and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `NSPointerFunctions` option constants, state types, `register`,
-//! `NSHashTable` handlers, and `NSMapTable` handlers.
+//! Main parts, in order: `NSPointerFunctions` option constants, zeroing `Entry` storage types,
+//! `register`, `NSHashTable` handlers, and `NSMapTable` handlers.
 
 use super::array::array_from;
 use super::dictionary::dictionary_from;
@@ -18,21 +18,124 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const OPTION_OBJECT_POINTER_PERSONALITY: usize = 512;
-const OPTION_WEAK_MEMORY: usize = 5;
 const OPTION_STRONG_MEMORY: usize = 0;
+const OPTION_ZEROING_WEAK_MEMORY: usize = 1;
+const OPTION_WEAK_MEMORY: usize = 5;
+const OPTION_OBJECT_POINTER_PERSONALITY: usize = 512;
+const OPTION_COPY_IN: usize = 1 << 16;
 const MEMORY_MASK: usize = 0xFF;
 const FAST_ENUMERATION_WORDS: usize = 8;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StorageMode {
+    Strong,
+    Weak,
+    Unretained,
+}
+
+/// Pinned heap slot so zeroing weak references stay registered at a stable address.
+struct Entry {
+    slot: Box<Id>,
+    mode: StorageMode,
+}
+
+impl Entry {
+    fn new(options: usize, item: Id) -> Self {
+        let mode = mode_for(options);
+        let mut slot = Box::new(0usize);
+        match mode {
+            StorageMode::Strong => {
+                let stored = if options & OPTION_COPY_IN != 0 && item != 0 && runtime::responds(item, "copy") {
+                    runtime::send(item, "copy", &[])
+                } else {
+                    if item != 0 {
+                        counted::keep(item);
+                    }
+                    item
+                };
+                *slot = stored;
+            }
+            StorageMode::Weak => {
+                counted::store_weak(slot.as_mut() as *mut Id, item);
+            }
+            StorageMode::Unretained => {
+                *slot = item;
+            }
+        }
+        Self { slot, mode }
+    }
+
+    fn load(&self) -> Option<HeldItem> {
+        match self.mode {
+            StorageMode::Weak => {
+                let value = counted::load_weak_retained(self.slot.as_ref() as *const Id);
+                (value != 0).then_some(HeldItem { value, retained: true })
+            }
+            StorageMode::Strong | StorageMode::Unretained => {
+                let value = *self.slot;
+                (value != 0).then_some(HeldItem { value, retained: false })
+            }
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.load().is_some()
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        match self.mode {
+            StorageMode::Weak => {
+                counted::store_weak(self.slot.as_mut() as *mut Id, 0);
+            }
+            StorageMode::Strong => {
+                let value = *self.slot;
+                *self.slot = 0;
+                if value != 0 {
+                    counted::release(value);
+                }
+            }
+            StorageMode::Unretained => {}
+        }
+    }
+}
+
+/// Temporary reference keeping a loaded weak object alive across equality checks or return.
+struct HeldItem {
+    value: Id,
+    retained: bool,
+}
+
+impl HeldItem {
+    fn into_return(mut self) -> Id {
+        let value = self.value;
+        if self.retained {
+            self.retained = false;
+            counted::autorelease(value)
+        } else {
+            value
+        }
+    }
+}
+
+impl Drop for HeldItem {
+    fn drop(&mut self) {
+        if self.retained && self.value != 0 {
+            counted::release(self.value);
+        }
+    }
+}
+
 struct HashTableState {
     options: usize,
-    items: Vec<Id>,
+    items: Vec<Entry>,
 }
 
 struct MapTableState {
     key_options: usize,
     value_options: usize,
-    pairs: Vec<(Id, Id)>,
+    pairs: Vec<(Entry, Entry)>,
 }
 
 /// Registers `NSHashTable` and `NSMapTable` classes and Objective-C methods.
@@ -51,6 +154,7 @@ pub(super) fn register() {
         &[
             ("init", hash_init as usize),
             ("initWithOptions:capacity:", hash_init_options as usize),
+            ("dealloc", hash_dealloc as usize),
             ("count", hash_count as usize),
             ("allObjects", hash_all_objects as usize),
             ("anyObject", hash_any_object as usize),
@@ -92,6 +196,7 @@ pub(super) fn register() {
         &[
             ("init", map_init as usize),
             ("initWithKeyOptions:valueOptions:capacity:", map_init_options as usize),
+            ("dealloc", map_dealloc as usize),
             ("count", map_count as usize),
             ("objectForKey:", map_object_for_key as usize),
             ("setObject:forKey:", map_set_object as usize),
@@ -106,15 +211,19 @@ pub(super) fn register() {
     );
 }
 
-fn is_strong(options: usize) -> bool {
-    (options & MEMORY_MASK) == OPTION_STRONG_MEMORY
+fn mode_for(options: usize) -> StorageMode {
+    match options & MEMORY_MASK {
+        OPTION_STRONG_MEMORY => StorageMode::Strong,
+        OPTION_WEAK_MEMORY | OPTION_ZEROING_WEAK_MEMORY => StorageMode::Weak,
+        _ => StorageMode::Unretained,
+    }
 }
 
-fn same_by_options(options: usize, first: Id, second: Id) -> bool {
+fn same_by_options(options: usize, left: Id, right: Id) -> bool {
     if options & OPTION_OBJECT_POINTER_PERSONALITY != 0 {
-        first == second
+        left == right
     } else {
-        keys_equal(first, second)
+        keys_equal(left, right)
     }
 }
 
@@ -145,6 +254,32 @@ fn map_state(object: Id) -> &'static mut MapTableState {
     }
 }
 
+fn compact_hash(this: Id) -> Vec<HeldItem> {
+    let state = hash_state(this);
+    let mut alive = Vec::with_capacity(state.items.len());
+    state.items.retain(|entry| match entry.load() {
+        Some(held) => {
+            alive.push(held);
+            true
+        }
+        None => false,
+    });
+    alive
+}
+
+fn compact_map(this: Id) -> Vec<(HeldItem, HeldItem)> {
+    let state = map_state(this);
+    let mut alive = Vec::with_capacity(state.pairs.len());
+    state.pairs.retain(|(key, value)| match (key.load(), value.load()) {
+        (Some(held_key), Some(held_value)) => {
+            alive.push((held_key, held_value));
+            true
+        }
+        _ => false,
+    });
+    alive
+}
+
 extern "C" fn hash_with_options(class: Class, _: Sel, options: usize) -> Id {
     let object = runtime::alloc_instance(class);
     hash_state(object).options = options;
@@ -165,16 +300,43 @@ extern "C" fn hash_init_options(this: Id, _: Sel, options: usize, _capacity: usi
     this
 }
 
+fn free_boxed<T>(this: Id) {
+    unsafe {
+        let slot = (this + PAYLOAD_OFFSET) as *mut *mut T;
+        if !(*slot).is_null() {
+            let owned = Box::from_raw(*slot);
+            *slot = std::ptr::null_mut();
+            drop(owned);
+        }
+    }
+}
+
+fn find_map_key(this: Id, key: Id) -> Option<Id> {
+    let key_options = map_state(this).key_options;
+    compact_map(this)
+        .into_iter()
+        .find(|(stored_key, _)| same_by_options(key_options, stored_key.value, key))
+        .map(|(stored_key, _)| stored_key.value)
+}
+
+extern "C" fn hash_dealloc(this: Id, _: Sel) {
+    free_boxed::<HashTableState>(this);
+}
+
 extern "C" fn hash_count(this: Id, _: Sel) -> usize {
-    hash_state(this).items.len()
+    let state = hash_state(this);
+    state.items.retain(Entry::is_alive);
+    state.items.len()
 }
 
 extern "C" fn hash_all_objects(this: Id, _: Sel) -> Id {
-    array_from(&hash_state(this).items)
+    let alive = compact_hash(this);
+    let raw: Vec<Id> = alive.iter().map(|item| item.value).collect();
+    array_from(&raw)
 }
 
 extern "C" fn hash_any_object(this: Id, _: Sel) -> Id {
-    hash_state(this).items.first().copied().unwrap_or(0)
+    compact_hash(this).into_iter().next().map_or(0, HeldItem::into_return)
 }
 
 extern "C" fn hash_member(this: Id, _: Sel, item: Id) -> Id {
@@ -182,15 +344,20 @@ extern "C" fn hash_member(this: Id, _: Sel, item: Id) -> Id {
         return 0;
     }
     let options = hash_state(this).options;
-    let snapshot = hash_state(this).items.clone();
-    snapshot
+    compact_hash(this)
         .into_iter()
-        .find(|&existing| same_by_options(options, existing, item))
-        .unwrap_or(0)
+        .find(|existing| same_by_options(options, existing.value, item))
+        .map_or(0, HeldItem::into_return)
 }
 
-extern "C" fn hash_contains(this: Id, selector: Sel, item: Id) -> bool {
-    hash_member(this, selector, item) != 0
+extern "C" fn hash_contains(this: Id, _: Sel, item: Id) -> bool {
+    if item == 0 {
+        return false;
+    }
+    let options = hash_state(this).options;
+    compact_hash(this)
+        .iter()
+        .any(|existing| same_by_options(options, existing.value, item))
 }
 
 extern "C" fn hash_add(this: Id, _: Sel, item: Id) {
@@ -198,15 +365,13 @@ extern "C" fn hash_add(this: Id, _: Sel, item: Id) {
         return;
     }
     let options = hash_state(this).options;
-    let snapshot = hash_state(this).items.clone();
-    if !snapshot
+    let alive = compact_hash(this);
+    if !alive
         .iter()
-        .any(|&existing| same_by_options(options, existing, item))
+        .any(|existing| same_by_options(options, existing.value, item))
     {
-        if is_strong(options) {
-            counted::keep(item);
-        }
-        hash_state(this).items.push(item);
+        drop(alive);
+        hash_state(this).items.push(Entry::new(options, item));
     }
 }
 
@@ -215,43 +380,41 @@ extern "C" fn hash_remove(this: Id, _: Sel, item: Id) {
         return;
     }
     let options = hash_state(this).options;
-    let position = hash_state(this)
-        .items
-        .clone()
-        .into_iter()
-        .position(|existing| same_by_options(options, existing, item));
-    if let Some(index) = position {
-        let removed = hash_state(this).items.remove(index);
-        if is_strong(options) {
-            counted::game_release(removed);
+    let alive = compact_hash(this);
+    let matched = alive
+        .iter()
+        .find(|existing| same_by_options(options, existing.value, item))
+        .map(|existing| existing.value);
+    drop(alive);
+    if let Some(target) = matched {
+        if let Some(index) = hash_state(this).items.iter().position(|entry| *entry.slot == target) {
+            hash_state(this).items.remove(index);
         }
     }
 }
 
 extern "C" fn hash_remove_all(this: Id, _: Sel) {
-    let state = hash_state(this);
-    let strong = is_strong(state.options);
-    let removed = std::mem::take(&mut state.items);
-    if strong {
-        for item in removed {
-            counted::game_release(item);
-        }
-    }
+    hash_state(this).items.clear();
 }
 
 extern "C" fn hash_enumerator(this: Id, _: Sel) -> Id {
-    enumerator(hash_state(this).items.clone())
+    let alive = compact_hash(this);
+    let raw: Vec<Id> = alive.into_iter().map(HeldItem::into_return).collect();
+    enumerator(raw)
 }
 
 extern "C" fn hash_set_representation(this: Id, _: Sel) -> Id {
-    extras::set_from(&hash_state(this).items)
+    let alive = compact_hash(this);
+    let raw: Vec<Id> = alive.iter().map(|item| item.value).collect();
+    extras::set_from(&raw)
 }
 
 extern "C" fn hash_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let options = hash_state(this).options;
+    let alive = compact_hash(this);
     let copy = hash_with_options(runtime::class_named("NSHashTable"), 0, options);
-    for item in hash_state(this).items.clone() {
-        hash_add(copy, 0, item);
+    for item in &alive {
+        hash_add(copy, 0, item.value);
     }
     copy
 }
@@ -261,37 +424,39 @@ extern "C" fn hash_intersects(this: Id, _: Sel, other: Id) -> bool {
         return false;
     }
     let options = hash_state(this).options;
-    let right = hash_state(other).items.clone();
-    hash_state(this)
-        .items
-        .clone()
-        .into_iter()
-        .any(|left| right.iter().any(|&candidate| same_by_options(options, left, candidate)))
+    let left_items = compact_hash(this);
+    let right_items = compact_hash(other);
+    left_items.iter().any(|left| {
+        right_items
+            .iter()
+            .any(|right| same_by_options(options, left.value, right.value))
+    })
 }
 
 extern "C" fn hash_is_subset(this: Id, _: Sel, other: Id) -> bool {
+    let left_items = compact_hash(this);
     if other == 0 {
-        return hash_state(this).items.is_empty();
+        return left_items.is_empty();
     }
     let options = hash_state(this).options;
-    let right = hash_state(other).items.clone();
-    hash_state(this)
-        .items
-        .clone()
-        .into_iter()
-        .all(|left| right.iter().any(|&candidate| same_by_options(options, left, candidate)))
+    let right_items = compact_hash(other);
+    left_items.iter().all(|left| {
+        right_items
+            .iter()
+            .any(|right| same_by_options(options, left.value, right.value))
+    })
 }
 
 extern "C" fn hash_is_equal(this: Id, selector: Sel, other: Id) -> bool {
-    other != 0 && hash_state(this).items.len() == hash_state(other).items.len() && hash_is_subset(this, selector, other)
+    other != 0 && hash_count(this, selector) == hash_count(other, selector) && hash_is_subset(this, selector, other)
 }
 
 extern "C" fn hash_union(this: Id, _: Sel, other: Id) {
     if other == 0 {
         return;
     }
-    for item in hash_state(other).items.clone() {
-        hash_add(this, 0, item);
+    for item in &compact_hash(other) {
+        hash_add(this, 0, item.value);
     }
 }
 
@@ -299,26 +464,24 @@ extern "C" fn hash_minus(this: Id, _: Sel, other: Id) {
     if other == 0 {
         return;
     }
-    for item in hash_state(other).items.clone() {
-        hash_remove(this, 0, item);
+    for item in &compact_hash(other) {
+        hash_remove(this, 0, item.value);
     }
 }
 
 extern "C" fn hash_intersect(this: Id, _: Sel, other: Id) {
-    let right = if other == 0 {
-        Vec::new()
-    } else {
-        hash_state(other).items.clone()
-    };
+    let right_items = if other == 0 { Vec::new() } else { compact_hash(other) };
     let options = hash_state(this).options;
-    let remove: Vec<Id> = hash_state(this)
-        .items
-        .clone()
+    let remove: Vec<HeldItem> = compact_hash(this)
         .into_iter()
-        .filter(|&left| !right.iter().any(|&candidate| same_by_options(options, left, candidate)))
+        .filter(|left| {
+            !right_items
+                .iter()
+                .any(|right| same_by_options(options, left.value, right.value))
+        })
         .collect();
-    for item in remove {
-        hash_remove(this, 0, item);
+    for item in &remove {
+        hash_remove(this, 0, item.value);
     }
 }
 
@@ -329,7 +492,8 @@ extern "C" fn hash_fast_enum(
     buffer: *mut Id,
     length: usize,
 ) -> usize {
-    fast_enumerate_slice(&hash_state(this).items, state, buffer, length)
+    let alive: Vec<Id> = compact_hash(this).into_iter().map(HeldItem::into_return).collect();
+    fast_enumerate_slice(&alive, state, buffer, length)
 }
 
 extern "C" fn map_with_options(class: Class, _: Sel, key_options: usize, value_options: usize) -> Id {
@@ -368,8 +532,14 @@ extern "C" fn map_init_options(this: Id, _: Sel, key_options: usize, value_optio
     this
 }
 
+extern "C" fn map_dealloc(this: Id, _: Sel) {
+    free_boxed::<MapTableState>(this);
+}
+
 extern "C" fn map_count(this: Id, _: Sel) -> usize {
-    map_state(this).pairs.len()
+    let state = map_state(this);
+    state.pairs.retain(|(key, value)| key.is_alive() && value.is_alive());
+    state.pairs.len()
 }
 
 extern "C" fn map_object_for_key(this: Id, _: Sel, key: Id) -> Id {
@@ -377,11 +547,10 @@ extern "C" fn map_object_for_key(this: Id, _: Sel, key: Id) -> Id {
         return 0;
     }
     let key_options = map_state(this).key_options;
-    let snapshot = map_state(this).pairs.clone();
-    snapshot
+    compact_map(this)
         .into_iter()
-        .find(|&(stored_key, _)| same_by_options(key_options, stored_key, key))
-        .map_or(0, |(_, value)| value)
+        .find(|(stored_key, _)| same_by_options(key_options, stored_key.value, key))
+        .map_or(0, |(_, value)| value.into_return())
 }
 
 extern "C" fn map_set_object(this: Id, _: Sel, value: Id, key: Id) {
@@ -396,90 +565,71 @@ extern "C" fn map_set_object(this: Id, _: Sel, value: Id, key: Id) {
         let state = map_state(this);
         (state.key_options, state.value_options)
     };
-    let existing = map_state(this)
-        .pairs
-        .clone()
-        .into_iter()
-        .position(|(stored_key, _)| same_by_options(key_options, stored_key, key));
-    if is_strong(value_options) {
-        counted::keep(value);
-    }
-    match existing {
-        Some(index) => {
-            let old = std::mem::replace(&mut map_state(this).pairs[index].1, value);
-            if is_strong(value_options) {
-                counted::game_release(old);
-            }
-        }
-        None => {
-            if is_strong(key_options) {
-                counted::keep(key);
-            }
-            map_state(this).pairs.push((key, value));
+    let matched_key = find_map_key(this, key);
+    let replacement = Entry::new(value_options, value);
+    if let Some(target_key) = matched_key {
+        if let Some(index) = map_state(this)
+            .pairs
+            .iter()
+            .position(|(entry_key, _)| *entry_key.slot == target_key)
+        {
+            map_state(this).pairs[index].1 = replacement;
+            return;
         }
     }
+    map_state(this).pairs.push((Entry::new(key_options, key), replacement));
 }
 
 extern "C" fn map_remove_key(this: Id, _: Sel, key: Id) {
     if key == 0 {
         return;
     }
-    let (key_options, value_options) = {
-        let state = map_state(this);
-        (state.key_options, state.value_options)
-    };
-    let existing = map_state(this)
-        .pairs
-        .clone()
-        .into_iter()
-        .position(|(stored_key, _)| same_by_options(key_options, stored_key, key));
-    if let Some(index) = existing {
-        let (removed_key, removed_value) = map_state(this).pairs.remove(index);
-        if is_strong(key_options) {
-            counted::game_release(removed_key);
-        }
-        if is_strong(value_options) {
-            counted::game_release(removed_value);
+    if let Some(target_key) = find_map_key(this, key) {
+        if let Some(index) = map_state(this)
+            .pairs
+            .iter()
+            .position(|(entry_key, _)| *entry_key.slot == target_key)
+        {
+            map_state(this).pairs.remove(index);
         }
     }
 }
 
 extern "C" fn map_remove_all(this: Id, _: Sel) {
-    let state = map_state(this);
-    let (strong_key, strong_value) = (is_strong(state.key_options), is_strong(state.value_options));
-    let removed = std::mem::take(&mut state.pairs);
-    for (removed_key, removed_value) in removed {
-        if strong_key {
-            counted::game_release(removed_key);
-        }
-        if strong_value {
-            counted::game_release(removed_value);
-        }
-    }
+    map_state(this).pairs.clear();
 }
 
 extern "C" fn map_key_enumerator(this: Id, _: Sel) -> Id {
-    let keys: Vec<Id> = map_state(this).pairs.iter().map(|&(key, _)| key).collect();
+    let keys: Vec<Id> = compact_map(this)
+        .into_iter()
+        .map(|(key, _)| key.into_return())
+        .collect();
     enumerator(keys)
 }
 
 extern "C" fn map_object_enumerator(this: Id, _: Sel) -> Id {
-    let values: Vec<Id> = map_state(this).pairs.iter().map(|&(_, value)| value).collect();
+    let values: Vec<Id> = compact_map(this)
+        .into_iter()
+        .map(|(_, value)| value.into_return())
+        .collect();
     enumerator(values)
 }
 
 extern "C" fn map_dictionary_representation(this: Id, _: Sel) -> Id {
-    dictionary_from(&map_state(this).pairs)
+    let alive = compact_map(this);
+    let raw: Vec<(Id, Id)> = alive.iter().map(|(key, value)| (key.value, value.value)).collect();
+    dictionary_from(&raw)
 }
 
 extern "C" fn map_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    let (key_options, value_options, pairs) = {
+    let (key_options, value_options) = {
         let state = map_state(this);
-        (state.key_options, state.value_options, state.pairs.clone())
+        (state.key_options, state.value_options)
     };
+    let alive = compact_map(this);
     let copy = map_with_options(runtime::class_named("NSMapTable"), 0, key_options, value_options);
-    for (key, value) in pairs {
-        map_set_object(copy, 0, value, key);
+    for (key, value) in &alive {
+        map_set_object(copy, 0, value.value, key.value);
     }
     copy
 }
@@ -491,7 +641,10 @@ extern "C" fn map_fast_enum(
     buffer: *mut Id,
     length: usize,
 ) -> usize {
-    let keys: Vec<Id> = map_state(this).pairs.iter().map(|&(key, _)| key).collect();
+    let keys: Vec<Id> = compact_map(this)
+        .into_iter()
+        .map(|(key, _)| key.into_return())
+        .collect();
     fast_enumerate_slice(&keys, state, buffer, length)
 }
 

@@ -72,9 +72,12 @@ pub(super) fn register(registry: &mut Registry) {
             ("dateByAddingTimeInterval:", date_by_adding as usize),
             ("addTimeInterval:", date_by_adding as usize),
             ("compare:", date_compare as usize),
+            ("earlierDate:", date_earlier as usize),
+            ("laterDate:", date_later as usize),
             ("isEqual:", date_is_equal as usize),
             ("isEqualToDate:", date_is_equal as usize),
             ("description", date_description as usize),
+            ("descriptionWithLocale:", date_description_with_locale as usize),
         ],
     );
     registry.function("CFAbsoluteTimeGetCurrent", absolute_time_get_current as usize);
@@ -175,8 +178,28 @@ extern "C" fn date_is_equal(this: Id, _: Sel, other: Id) -> bool {
     other != 0 && date_value(this) == date_value(other)
 }
 
+extern "C" fn date_earlier(this: Id, _: Sel, other: Id) -> Id {
+    if other == 0 || date_value(this) <= date_value(other) {
+        this
+    } else {
+        other
+    }
+}
+
+extern "C" fn date_later(this: Id, _: Sel, other: Id) -> Id {
+    if other == 0 || date_value(this) >= date_value(other) {
+        this
+    } else {
+        other
+    }
+}
+
 extern "C" fn date_description(this: Id, _: Sel) -> Id {
     string::make(&format!("{:.3} seconds since 1970", date_value(this) + SINCE_1970))
+}
+
+extern "C" fn date_description_with_locale(this: Id, selector: Sel, _locale: Id) -> Id {
+    date_description(this, selector)
 }
 
 extern "C" fn absolute_time_get_current() -> f64 {

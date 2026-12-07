@@ -12,6 +12,7 @@
 mod dates;
 mod errors;
 mod sets;
+mod url_extras;
 mod urls;
 mod uuids;
 

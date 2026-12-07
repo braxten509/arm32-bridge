@@ -11,6 +11,7 @@
 //! and tests), public re-exports, Foundation string constant tables, and `register`.
 
 mod bundle;
+mod bundle_extras;
 mod defaults;
 mod notifications;
 mod process;
@@ -21,7 +22,7 @@ mod foundation_tests;
 use crate::apple::core_data::string;
 use crate::loader::symbols::{leak, Registry};
 
-pub use bundle::{bundle_identifier, home, pick_localization};
+pub use bundle::{bundle_identifier, home, pick_localization, search_paths_for_directory};
 pub use defaults::save_changed_defaults;
 pub use notifications::{notification_registrations_naming, post};
 pub use process::UNCAUGHT_EXCEPTION_HANDLER;

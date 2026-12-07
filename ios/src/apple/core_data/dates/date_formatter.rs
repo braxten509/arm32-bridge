@@ -99,6 +99,7 @@ pub(super) fn register() {
             ("copyWithZone:", formatter_copy as usize),
         ],
     );
+    super::date_formatter_extras::register(date_formatter);
 }
 
 pub(super) extern "C" fn formatter_two_digit_start(this: Id, _: Sel) -> Id {
@@ -512,7 +513,9 @@ extern "C" fn formatter_format_from_template(_: Class, _: Sel, template: Id, _op
     string::make(&joined)
 }
 
-extern "C" fn formatter_set_default_behavior(_: Class, _: Sel, _behavior: usize) {}
+extern "C" fn formatter_set_default_behavior(_: Class, _: Sel, behavior: usize) {
+    super::date_formatter_extras::set_default_behavior(behavior);
+}
 
 extern "C" fn formatter_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let source = formatter(this);

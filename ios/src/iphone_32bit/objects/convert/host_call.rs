@@ -39,6 +39,8 @@ pub struct HostCallOptions {
     pub host_bytes: bool,
     /// Whether an integer result is an index that may equal `NSNotFound`.
     pub not_found: bool,
+    /// Explicit `signature.args` index of the format string when not adjacent to varargs/`va_list`.
+    pub format_arg: Option<usize>,
 }
 
 /// Precomputed argument word offsets and host types for a cached guest-to-host send.
@@ -230,8 +232,9 @@ pub fn prepare_planned(
     for (index, (argument_type, offset)) in signature.args.iter().zip(plan.words.iter().copied()).enumerate() {
         if options.varargs == Varargs::VaList && Some(offset) == last_word && index >= 1 {
             // Convert the guest 32-bit va_list into an arm64 8-byte-slot va_list.
-            let format_offset = plan.words[index - 1];
-            let text = format_text(&signature.args[index - 1], words(format_offset), boundary)?;
+            let format_index = options.format_arg.unwrap_or(index - 1);
+            let format_offset = plan.words[format_index];
+            let text = format_text(&signature.args[format_index], words(format_offset), boundary)?;
             let needed: u32 = format_kinds(&text)
                 .iter()
                 .map(|kind| if matches!(kind, FormatArg::Long) { 2 } else { 1 })
@@ -337,8 +340,9 @@ pub fn prepare_planned(
             }
         }
         Varargs::Format => {
-            let offset = *plan.words.last().unwrap();
-            let text = format_text(signature.args.last().unwrap(), words(offset), boundary)?;
+            let format_index = options.format_arg.unwrap_or(signature.args.len() - 1);
+            let offset = plan.words[format_index];
+            let text = format_text(&signature.args[format_index], words(offset), boundary)?;
             let mut cursor = next_word;
             let slots = format_slots(
                 &text,

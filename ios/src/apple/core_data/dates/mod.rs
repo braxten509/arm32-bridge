@@ -13,6 +13,7 @@ mod calendar_math;
 mod component_math;
 mod components;
 mod date_formatter;
+mod date_formatter_extras;
 mod format_pattern;
 mod parse_pattern;
 mod time_zone;

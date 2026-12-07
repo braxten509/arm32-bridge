@@ -2422,8 +2422,8 @@ initWithFireDate:interval:target:selector:userInfo:repeats:	@@:@d@:@c
 initWithFloat:	@@:f	float
 initWithFormat:	@@:@	format
 initWithFormat:arguments:	@@:@*	va-list
-initWithFormat:locale:	@@:@@	format
-initWithFormat:locale:arguments:	@@:@@*	va-list
+initWithFormat:locale:	@@:@@	format,format-at:2
+initWithFormat:locale:arguments:	@@:@@*	va-list,format-at:2
 initWithFrame:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}
 initWithFrame:collectionViewLayout:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithFrame:context:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
@@ -3664,7 +3664,7 @@ orderedSetWithOrderedSet:	@@:@
 orderedSetWithOrderedSet:range:copyItems:	@@:@{_NSRange=II}c
 orderedSetWithSet:	@@:@
 orderedSetWithSet:copyItems:	@@:@c
-ordinalityOfUnit:inUnit:forDate:	I@:II@
+ordinalityOfUnit:inUnit:forDate:	I@:II@	not-found
 organizationName	@@:
 organizer	@@:
 orientation	i@:

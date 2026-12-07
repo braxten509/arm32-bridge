@@ -172,6 +172,8 @@ pub struct Bridge {
     pub(super) framework_initializers: bool,
     /// Bytes the next game instance gets past its ivars (`NSAllocateObject`).
     pub(super) extra_bytes: u32,
+    /// Cached guest zero-terminated `uint32_t` array for `+[NSString availableStringEncodings]`.
+    pub(super) string_encodings: Option<u32>,
 }
 
 impl Bridge {
@@ -205,6 +207,7 @@ impl Bridge {
             kept_copies: HashMap::default(),
             init_state: HashMap::default(),
             extra_bytes: 0,
+            string_encodings: None,
         })
     }
 

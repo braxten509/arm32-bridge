@@ -49,6 +49,8 @@ struct ConcurrentQueue {
 struct ConcurrentState {
     active: usize,
     barrier_running: bool,
+    /// `dispatch_suspend` count: no queued block or barrier starts while above 0.
+    suspended: u32,
     waiting: VecDeque<Job>,
 }
 
@@ -148,12 +150,6 @@ pub(crate) extern "C" fn dispatch_queue_create(_label: usize, attributes: usize)
             .unwrap()
             .get_or_insert_with(Default::default)
             .insert(queue, state);
-        SUSPENSIONS
-            .lock()
-            .unwrap()
-            .get_or_insert_with(Default::default)
-            .concurrent
-            .insert(queue, 0);
     }
     queue
 }
@@ -222,6 +218,10 @@ pub(crate) fn suspend_queue(queue: usize) -> bool {
         let mut jobs = state.jobs.lock().unwrap();
         jobs.suspended += 1;
         jobs.suspended
+    } else if let Some(state) = concurrent_queue(queue) {
+        let mut inner = state.state.lock().unwrap();
+        inner.suspended += 1;
+        inner.suspended
     } else {
         match suspensions.concurrent.get_mut(&queue) {
             Some(count) => {
@@ -249,6 +249,14 @@ pub(crate) fn resume_queue(queue: usize) -> bool {
         }
         jobs.suspended -= 1;
         jobs.suspended > 0
+    } else if let Some(state) = concurrent_queue(queue) {
+        let mut inner = state.state.lock().unwrap();
+        if inner.suspended == 0 {
+            crate::log!("dispatch_resume on a queue that wasn't suspended; ignored");
+            return true;
+        }
+        inner.suspended -= 1;
+        inner.suspended > 0
     } else {
         match suspensions.concurrent.get_mut(&queue) {
             None => return false,
@@ -270,6 +278,8 @@ pub(crate) fn resume_queue(queue: usize) -> bool {
     }
     if let Some(state) = serial_queue(queue) {
         start_worker(queue, state, state.jobs.lock().unwrap());
+    } else if let Some(state) = concurrent_queue(queue) {
+        drain_concurrent(queue, state, state.state.lock().unwrap());
     }
     ANY_SUSPENDED.fetch_sub(1, Ordering::SeqCst);
     true
@@ -407,11 +417,15 @@ fn concurrent_queue(queue: usize) -> Option<&'static ConcurrentQueue> {
 
 fn enqueue_concurrent(runner: usize, queue: &'static ConcurrentQueue, work: Job) {
     let mut state = queue.state.lock().unwrap();
-    state.waiting.push_back(work);
+    let place = state.waiting.partition_point(|other| other.order <= work.order);
+    state.waiting.insert(place, work);
     drain_concurrent(runner, queue, state);
 }
 
 fn drain_concurrent(runner: usize, queue: &'static ConcurrentQueue, mut state: MutexGuard<'_, ConcurrentState>) {
+    if state.suspended > 0 {
+        return;
+    }
     let mut ready = Vec::new();
     while let Some(front) = state.waiting.front() {
         if front.barrier {
@@ -519,9 +533,12 @@ fn start_worker(queue: usize, state: &'static SerialQueue, mut jobs: MutexGuard<
 }
 
 fn is_suspended(suspensions: &Suspensions, queue: usize) -> bool {
-    match serial_queue(queue) {
-        Some(state) => state.jobs.lock().unwrap().suspended > 0,
-        None => suspensions.concurrent.get(&queue).is_some_and(|&count| count > 0),
+    if let Some(state) = serial_queue(queue) {
+        state.jobs.lock().unwrap().suspended > 0
+    } else if let Some(state) = concurrent_queue(queue) {
+        state.state.lock().unwrap().suspended > 0
+    } else {
+        suspensions.concurrent.get(&queue).is_some_and(|&count| count > 0)
     }
 }
 
@@ -540,7 +557,8 @@ fn try_hold(work: Job, runner: usize) -> Option<Job> {
 fn try_hold_locked(suspensions: &mut Suspensions, work: Job, runner: usize) -> Option<Job> {
     let mut current = work.sent_to;
     for _ in 0..MAX_TARGET_CHAIN_DEPTH {
-        let own_worker_keeps_it = current == runner && serial_queue(current).is_some();
+        let own_worker_keeps_it =
+            current == runner && (serial_queue(current).is_some() || concurrent_queue(current).is_some());
         if !own_worker_keeps_it && is_suspended(suspensions, current) {
             let held = suspensions.held.entry(current).or_default();
             let place = held.partition_point(|other| other.order <= work.order);

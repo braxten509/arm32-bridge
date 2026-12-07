@@ -71,17 +71,71 @@ pub(super) fn register(registry: &mut Registry) {
             ),
         ],
     );
+    super::file_manager_extras::register(manager);
 }
 
-fn path_of(object: Id) -> String {
+pub(super) fn path_of(object: Id) -> String {
     string::get(object)
 }
 
-fn set_error(error: *mut Id, message: String) {
+pub(super) fn set_error(error: *mut Id, message: String) {
     crate::log!("file manager: {message}");
     if !error.is_null() {
         unsafe { *error = extras::error("NSCocoaErrorDomain", FILE_ERROR_CODE, &message) };
     }
+}
+
+/// Converts Unix filesystem metadata into an `NSFileAttributes` dictionary.
+pub(super) fn attributes_from_metadata(metadata: &std::fs::Metadata) -> Id {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let kind = if metadata.file_type().is_symlink() {
+        "NSFileTypeSymbolicLink"
+    } else if metadata.is_dir() {
+        "NSFileTypeDirectory"
+    } else {
+        "NSFileTypeRegular"
+    };
+    let timestamp = |result: std::io::Result<std::time::SystemTime>| -> Id {
+        let unix = result
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs_f64())
+            .unwrap_or(0.0);
+        let date = runtime::send(runtime::class_named("NSDate"), "alloc", &[]);
+        unsafe { *((date + DATE_VALUE_OFFSET) as *mut f64) = unix - APPLE_EPOCH_OFFSET_SECONDS };
+        date
+    };
+    let modified = timestamp(metadata.modified());
+    let created = timestamp(metadata.created().or_else(|_| metadata.modified()));
+    collections::dictionary_from(&[
+        (
+            string::make("NSFileSize"),
+            collections::number_int(metadata.len() as i64),
+        ),
+        (string::make("NSFileType"), string::make(kind)),
+        (string::make("NSFileModificationDate"), modified),
+        (string::make("NSFileCreationDate"), created),
+        (
+            string::make("NSFilePosixPermissions"),
+            collections::number_int((metadata.permissions().mode() & 0o7777) as i64),
+        ),
+        (
+            string::make("NSFileOwnerAccountID"),
+            collections::number_int(metadata.uid() as i64),
+        ),
+        (
+            string::make("NSFileGroupOwnerAccountID"),
+            collections::number_int(metadata.gid() as i64),
+        ),
+        (
+            string::make("NSFileSystemNumber"),
+            collections::number_int(metadata.dev() as i64),
+        ),
+        (
+            string::make("NSFileSystemFileNumber"),
+            collections::number_int(metadata.ino() as i64),
+        ),
+    ])
 }
 
 extern "C" fn default_manager(_class: Class, _selector: Sel) -> Id {
@@ -158,10 +212,11 @@ extern "C" fn move_item(_this: Id, _selector: Sel, from: Id, to: Id, error: *mut
 }
 
 extern "C" fn copy_item(_this: Id, _selector: Sel, from: Id, to: Id, error: *mut Id) -> bool {
-    match std::fs::copy(path_of(from), path_of(to)) {
-        Ok(_) => true,
+    let (source, destination) = (path_of(from), path_of(to));
+    match super::file_manager_extras::copy_tree(std::path::Path::new(&source), std::path::Path::new(&destination)) {
+        Ok(()) => true,
         Err(io_error) => {
-            set_error(error, format!("can't copy {}: {io_error}", path_of(from)));
+            set_error(error, format!("can't copy {source}: {io_error}"));
             false
         }
     }
@@ -186,35 +241,8 @@ extern "C" fn contents_of_directory(_this: Id, _selector: Sel, path: Id, error: 
 }
 
 extern "C" fn attributes_of_item(_this: Id, _selector: Sel, path: Id, error: *mut Id) -> Id {
-    match std::fs::metadata(path_of(path)) {
-        Ok(metadata) => {
-            use std::os::unix::fs::PermissionsExt;
-            let kind = if metadata.is_dir() {
-                "NSFileTypeDirectory"
-            } else {
-                "NSFileTypeRegular"
-            };
-            let modified = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_secs_f64())
-                .unwrap_or(0.0);
-            let date = runtime::send(runtime::class_named("NSDate"), "alloc", &[]);
-            unsafe { *((date + DATE_VALUE_OFFSET) as *mut f64) = modified - APPLE_EPOCH_OFFSET_SECONDS };
-            collections::dictionary_from(&[
-                (
-                    string::make("NSFileSize"),
-                    collections::number_int(metadata.len() as i64),
-                ),
-                (string::make("NSFileType"), string::make(kind)),
-                (string::make("NSFileModificationDate"), date),
-                (
-                    string::make("NSFilePosixPermissions"),
-                    collections::number_int((metadata.permissions().mode() & 0o7777) as i64),
-                ),
-            ])
-        }
+    match std::fs::symlink_metadata(path_of(path)) {
+        Ok(metadata) => attributes_from_metadata(&metadata),
         Err(io_error) => {
             set_error(error, format!("can't read {}: {io_error}", path_of(path)));
             0
