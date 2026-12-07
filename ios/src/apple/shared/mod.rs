@@ -11,6 +11,8 @@
 
 pub mod bridge_hooks;
 pub mod counted;
+#[cfg(test)]
+mod counted_tests;
 pub mod object;
 pub mod properties;
 pub mod sdk_constants;

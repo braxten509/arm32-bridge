@@ -9,8 +9,7 @@
 //! `-dealloc` at safe points. All other objects cost only a lock-free class check on retain/release.
 //!
 //! Main parts, in order: constants, entry and hook types, global/thread-local state, host-object
-//! counting, 32-bit game-object counting, weak references, autorelease pools, private helpers,
-//! and unit tests.
+//! counting, 32-bit game-object counting, weak references, autorelease pools, and private helpers.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -23,7 +22,13 @@ use crate::apple_system::mach::{block_release, BlockHeader};
 /// Maximum number of host classes whose instances use real reference counting.
 const MAX_COUNTED_CLASSES: usize = 256;
 /// Low-bit alignment mask for real heap object pointers (filters tagged pointers).
-const POINTER_ALIGNMENT_MASK: usize = 7;
+pub(super) const POINTER_ALIGNMENT_MASK: usize = 7;
+/// Clears the ARM64 top-byte-ignore tag (Android Scudo `0xb4` or MTE tags) without touching the address.
+const ADDRESS_TAG_MASK: usize = 0x00ff_ffff_ffff_ffff;
+/// Smallest non-zero-page user-space object address after stripping the top-byte tag.
+const MINIMUM_OBJECT_ADDRESS: usize = 0x1000;
+/// Bit width of the ARM64 top-byte-ignore tag so bit 55 (user vs kernel space) aligns with the sign bit.
+const TOP_BYTE_TAG_BITS: u32 = 8;
 /// Open-addressing slot count for mirror classes belonging to a 32-bit game.
 const GAME_CLASS_SLOTS: usize = 16384;
 /// Number of hash bits addressing `GAME_CLASSES` (`1 << 14 == 16384`).
@@ -537,10 +542,19 @@ fn live() -> MutexGuard<'static, Option<HashMap<Id, Entry>>> {
     LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Rejects null, zero-page, unaligned, and kernel-space values while allowing ARM64 top-byte heap tags.
+#[inline]
+pub(super) fn is_plausible_object(object: Id) -> bool {
+    let untagged = object & ADDRESS_TAG_MASK;
+    untagged >= MINIMUM_OBJECT_ADDRESS
+        && untagged & POINTER_ALIGNMENT_MASK == 0
+        && ((untagged << TOP_BYTE_TAG_BITS) as isize) >= 0
+}
+
 /// Checks without locking whether `object` is an instance of a counted host class.
 #[inline]
 fn counted_class(object: Id) -> bool {
-    if object == 0 || object & POINTER_ALIGNMENT_MASK != 0 || (object as isize) < 0 {
+    if !is_plausible_object(object) {
         return false;
     }
     let class_pointer = unsafe { *(object as *const usize) };
@@ -558,7 +572,7 @@ fn class_slot(class: usize) -> usize {
 /// Checks without locking whether `object` is an instance of a registered 32-bit game class.
 #[inline]
 fn game_class_of(object: Id) -> bool {
-    if object == 0 || object & POINTER_ALIGNMENT_MASK != 0 || (object as isize) < 0 {
+    if !is_plausible_object(object) {
         return false;
     }
     let class_pointer = unsafe { *(object as *const usize) };
@@ -649,92 +663,5 @@ fn clear_weak(object: Id) {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FAKE_COUNTED_CLASS: usize = 0x7000_0000;
-    const FAKE_UNCOUNTED_CLASS: usize = 0x1234;
-    const STRESS_THREADS: usize = 8;
-    const STRESS_ITERATIONS: usize = 2000;
-
-    static CLEANED: Mutex<Vec<Id>> = Mutex::new(Vec::new());
-
-    fn note(object: Id) {
-        CLEANED.lock().unwrap().push(object);
-    }
-
-    fn cleaned(object: Id) -> usize {
-        CLEANED.lock().unwrap().iter().filter(|&&entry| entry == object).count()
-    }
-
-    /// Allocates a fake object of a counted class (only its leading class pointer is read).
-    fn fake_object() -> Id {
-        count_class(FAKE_COUNTED_CLASS);
-        Box::leak(Box::new(FAKE_COUNTED_CLASS)) as *mut usize as Id
-    }
-
-    #[test]
-    fn counts_pools_and_holders_free_once_at_the_right_time() {
-        let (image, kept) = (fake_object(), fake_object());
-        let other = Box::leak(Box::new(FAKE_UNCOUNTED_CLASS)) as *mut usize as Id;
-        track(image, note);
-        // A factory's result: +1 and autoreleased, then retained by its user.
-        let mark = pool_mark();
-        autorelease(image);
-        retain(image);
-        pool_drain(mark);
-        assert_eq!(count(image), Some(1));
-        release(image);
-        assert_eq!(cleaned(image), 1);
-        release(image); // extra releases do nothing more
-        assert_eq!(cleaned(image), 1);
-        // Kept by a holder: survives its creator's release and the pool.
-        track(kept, note);
-        let token = pool_push();
-        autorelease(kept);
-        keep(kept);
-        pool_pop(token);
-        assert_eq!((count(kept), cleaned(kept)), (Some(1), 0));
-        // Objects that are not listed are left alone.
-        retain(other);
-        release(other);
-        assert_eq!(count(other), None);
-        // A weak reference: loading it gives +1; once the object goes it reads nil.
-        let weak_target = fake_object();
-        track(weak_target, note);
-        let mut slot: Id = 0;
-        store_weak(&mut slot, weak_target);
-        assert_eq!(load_weak_retained(&slot), weak_target);
-        assert_eq!(count(weak_target), Some(2));
-        release(weak_target);
-        release(weak_target);
-        assert_eq!((slot, load_weak_retained(&slot)), (0, 0));
-        store_weak(&mut slot, 0);
-    }
-
-    #[test]
-    fn counting_from_many_threads_frees_exactly_once() {
-        let object = fake_object();
-        track(object, note);
-        let threads: Vec<_> = (0..STRESS_THREADS)
-            .map(|_| {
-                std::thread::spawn(move || {
-                    for _ in 0..STRESS_ITERATIONS {
-                        retain(object);
-                        release(object);
-                    }
-                })
-            })
-            .collect();
-        for handle in threads {
-            handle.join().unwrap();
-        }
-        assert_eq!((count(object), cleaned(object)), (Some(1), 0));
-        release(object);
-        assert_eq!(cleaned(object), 1);
     }
 }

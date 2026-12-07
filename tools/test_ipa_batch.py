@@ -4,7 +4,7 @@ Pushes `ios-run` once to a unique temporary directory on a connected Android dev
 each `.ipa` archive. Each archive is pushed one at a time and cleaned up afterward to keep phone
 storage low.
 
-Records exit code, sampled OpenGL frame count, UIKit picture counts, missing functions/data,
+Records exit code, OpenGL frames shown, UIKit picture counts, missing functions/data,
 unrecognized selectors, and translator fallbacks, and pulls the final frame image into a report
 directory.
 
@@ -32,6 +32,7 @@ DEFAULT_OUTPUT_FOLDER = "build/ipa-batch-report"
 FRAME_PATTERN = re.compile(
     r"(?:graphics:\s+(?:frame\s+(\d+)\s+shown|(\d+)\s+frames\s+shown)|MILESTONE:\s+the game showed\s+(\d+)\s+frames)"
 )
+FRAME_FILE_PATTERN = re.compile(r"(\d+)\.png$")
 PICTURE_PATTERN = re.compile(r"\bpictures:\s+(\d+)\s+shown\b")
 MISSING_FUNCTIONS_LINE = re.compile(r"\bmissing functions:[ \t]*(.*)")
 MISSING_DATA_LINE = re.compile(r"\bmissing data:[ \t]*(.*)")
@@ -86,7 +87,7 @@ def summarize_log(text: str) -> dict[str, object]:
     fallback_counts = [int(match.group(1)) for match in FALLBACK_COUNT_PATTERN.finditer(text)]
     fallback_total = max(fallback_counts, default=0) + len(FALLBACK_LINE_PATTERN.findall(text))
     return {
-        "last_sampled_frame": max(frames, default=0),
+        "frames_shown": max(frames, default=0),
         "picture_events": len(picture_counts),
         "max_pictures_shown": max(picture_counts, default=0),
         "missing_functions": sorted(missing_functions),
@@ -96,6 +97,19 @@ def summarize_log(text: str) -> dict[str, object]:
         "missing_selectors": missing_selectors,
         "translator_fallbacks": fallback_total,
     }
+
+
+def pick_latest_frame(paths: list[str]) -> str | None:
+    """Returns the frame PNG with the highest trailing frame number (falling back to filename order)."""
+    candidates = [entry.strip() for entry in paths if entry.strip()]
+    if not candidates:
+        return None
+
+    def sort_key(entry: str) -> tuple[int, int, str]:
+        match = FRAME_FILE_PATTERN.search(entry)
+        return (1, int(match.group(1)), entry) if match else (0, 0, entry)
+
+    return max(candidates, key=sort_key)
 
 
 def allocate_slug(path: Path, used_slugs: set[str]) -> str:
@@ -188,12 +202,13 @@ def run_single_archive(
                 exit_code = 124
 
             (entry_folder / "run.log").write_text(combined, encoding="utf-8")
-            latest = run_adb(
+            frame_listing = run_adb(
                 serial,
                 "shell",
-                f"ls -1 {quoted_frames}/*.png 2>/dev/null | sort | tail -n 1",
+                f"ls -1 {quoted_frames}/*.png 2>/dev/null",
                 check=False,
-            ).stdout.strip()
+            ).stdout.splitlines()
+            latest = pick_latest_frame(frame_listing)
             pulled_frame = None
             if latest:
                 destination = entry_folder / "last-frame.png"
@@ -246,7 +261,7 @@ def format_markdown_summary(results: list[dict[str, object]]) -> str:
         "# Batch IPA Smoke Test Report",
         "",
         (
-            "| Archive | Exit | Last Sampled Frame | Pictures (events/max)"
+            "| Archive | Exit | Frames Shown | Pictures (events/max)"
             " | Missing Fns | Missing Data | Missing Selectors | Fallbacks | Cleanup |"
         ),
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
@@ -259,7 +274,7 @@ def format_markdown_summary(results: list[dict[str, object]]) -> str:
             )
             continue
         lines.append(
-            f"| {row['archive']} | {row['exit_code']} | {row['last_sampled_frame']}"
+            f"| {row['archive']} | {row['exit_code']} | {row['frames_shown']}"
             f" | {row['picture_events']}/{row['max_pictures_shown']}"
             f" | {row['missing_functions_count']} | {row['missing_data_count']}"
             f" | {len(row['missing_selectors'])} | {row['translator_fallbacks']} | {cleanup_text} |"
@@ -314,7 +329,7 @@ def main(arguments: list[str] | None = None) -> int:
             results.append(row)
             print(
                 f"[{index}/{len(archives)}] done {archive.name}: exit={row['exit_code']}"
-                f" frames={row.get('last_sampled_frame', '-')}"
+                f" frames={row.get('frames_shown', '-')}"
                 f" error={row.get('error', 'none')}",
                 flush=True,
             )
@@ -333,7 +348,8 @@ def main(arguments: list[str] | None = None) -> int:
     markdown = format_markdown_summary(results)
     (options.output / "summary.md").write_text(markdown, encoding="utf-8")
     print(markdown, end="")
-    return 0
+    all_passed = all(row.get("exit_code") == 0 and row.get("cleanup_ok", True) for row in results)
+    return 0 if all_passed else 1
 
 
 if __name__ == "__main__":
