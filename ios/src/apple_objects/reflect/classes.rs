@@ -32,10 +32,13 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("class_respondsToSelector", class_responds_to_selector as usize);
     registry.function("objc_getMetaClass", get_meta_class as usize);
     registry.function("objc_getRequiredClass", get_required_class as usize);
+    registry.function("objc_getClassList", get_class_list as usize);
+    registry.function("objc_copyClassList", copy_class_list as usize);
     registry.function("objc_copyClassNamesForImage", copy_class_names_for_image as usize);
     registry.function("objc_allocateClassPair", allocate_class_pair as usize);
     registry.function("objc_initializeClassPair", initialize_class_pair as usize);
     registry.function("objc_registerClassPair", register_class_pair as usize);
+    registry.function("objc_disposeClassPair", dispose_class_pair as usize);
     registry.function("objc_readClassPair", read_class_pair as usize);
     registry.function("objc_constructInstance", construct_instance as usize);
     registry.function("NSAllocateObject", allocate_object as usize);
@@ -172,6 +175,57 @@ pub(super) extern "C" fn register_class_pair(class: Class) {
     if let Some(old) = runtime.by_name.insert(name.clone(), class) {
         crate::log!("objc_registerClassPair: {name} replaces a stand-in class ({old:#x})");
     }
+}
+
+extern "C" fn get_class_list(buffer: *mut Class, buffer_count: i32) -> i32 {
+    let classes = registered_classes();
+    if !buffer.is_null() && buffer_count > 0 {
+        let copy = classes.len().min(buffer_count as usize);
+        for (index, &class) in classes.iter().take(copy).enumerate() {
+            unsafe { *buffer.add(index) = class };
+        }
+    }
+    classes.len() as i32
+}
+
+extern "C" fn copy_class_list(count: *mut u32) -> usize {
+    let classes = registered_classes();
+    if !count.is_null() {
+        unsafe { *count = classes.len() as u32 };
+    }
+    if classes.is_empty() {
+        return 0;
+    }
+    let list = unsafe { libc::calloc(classes.len() + 1, POINTER_BYTES) } as *mut Class;
+    for (index, &class) in classes.iter().enumerate() {
+        unsafe { *list.add(index) = class };
+    }
+    list as usize
+}
+
+fn registered_classes() -> Vec<Class> {
+    let runtime = lock();
+    runtime
+        .by_name
+        .values()
+        .copied()
+        .filter(|class| {
+            runtime
+                .classes
+                .get(class)
+                .is_some_and(|record| !record.meta && !record.placeholder)
+        })
+        .collect()
+}
+
+pub(super) extern "C" fn dispose_class_pair(class: Class) {
+    if class == 0 {
+        return;
+    }
+    if let Some(pending_set) = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+        pending_set.remove(&class);
+    }
+    lock().dispose_class_pair(class);
 }
 
 pub(super) extern "C" fn read_class_pair(class: Class, _image_info: usize) -> Class {

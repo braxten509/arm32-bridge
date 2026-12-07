@@ -6,6 +6,10 @@
 //! Main parts, in order: text and collections, dates/numbers/data formats, run loop and async
 //! primitives, and predicates/CoreFoundation/files/security modules.
 
+pub mod accelerate;
+mod accelerate_matrix;
+#[cfg(test)]
+mod accelerate_tests;
 pub mod attributed;
 pub mod changes;
 pub mod coalesced;

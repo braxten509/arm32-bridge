@@ -21,10 +21,13 @@ mod extras_tests;
 use std::sync::OnceLock;
 
 use crate::apple::core_data::collections;
-use crate::apple::core_data::string;
+use crate::apple::core_data::string::{self, Range};
+use crate::apple::graphics::geometry;
 use crate::apple::shared::object::{class_methods, define_class};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
+
+const PROTOCOL_NAME_OFFSET: usize = 8;
 
 pub use dates::{date, date_value, now_since_2001};
 pub use errors::{error, error_in};
@@ -51,6 +54,10 @@ pub fn register(registry: &mut Registry) {
     registry.function("NSStringFromClass", string_from_class as usize);
     registry.function("NSSelectorFromString", selector_from_string as usize);
     registry.function("NSStringFromSelector", string_from_selector as usize);
+    registry.function("NSProtocolFromString", protocol_from_string as usize);
+    registry.function("NSStringFromProtocol", string_from_protocol as usize);
+    registry.function("NSStringFromRange", string_from_range as usize);
+    registry.function("NSRangeFromString", range_from_string as usize);
     registry.data("kCFBooleanTrue", leak(collections::number_bool(true)));
     registry.data("kCFBooleanFalse", leak(collections::number_bool(false)));
     registry.data("kCFAllocatorDefault", leak(0usize));
@@ -98,4 +105,34 @@ extern "C" fn string_from_selector(selector: Sel) -> Id {
     }
     let name = lock().sel_name(selector);
     string::make(&name)
+}
+
+extern "C" fn protocol_from_string(name: Id) -> usize {
+    if name == 0 {
+        return 0;
+    }
+    runtime::protocol_named(&string::get(name))
+}
+
+extern "C" fn string_from_protocol(protocol: usize) -> Id {
+    if protocol == 0 {
+        return 0;
+    }
+    let name = unsafe { runtime::cstr(*((protocol + PROTOCOL_NAME_OFFSET) as *const usize)) };
+    string::make(&name)
+}
+
+extern "C" fn string_from_range(range: Range) -> Id {
+    string::make(&format!("{{{}, {}}}", range.location, range.length))
+}
+
+extern "C" fn range_from_string(text: Id) -> Range {
+    if text == 0 {
+        return Range { location: 0, length: 0 };
+    }
+    let [location, length] = geometry::numbers(&string::get(text));
+    Range {
+        location: location.max(0.0) as usize,
+        length: length.max(0.0) as usize,
+    }
 }

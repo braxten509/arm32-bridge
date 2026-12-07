@@ -15,6 +15,8 @@
 mod blocks;
 mod ownership;
 mod reflection;
+mod reflection_extras;
+mod reflection_protocols;
 
 #[cfg(test)]
 mod blocks_tests;
@@ -226,6 +228,9 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
         ("dispatch_once_f", dispatch::once_function),
         ("dispatch_async", dispatch::run_async),
         ("dispatch_sync", dispatch::run_sync),
+        ("dispatch_barrier_async", dispatch::barrier_async),
+        ("dispatch_barrier_sync", dispatch::barrier_sync),
+        ("dispatch_apply", dispatch::apply),
         ("dispatch_get_global_queue", dispatch::global_queue),
         ("dispatch_queue_create", dispatch::queue_create),
         ("dispatch_set_target_queue", dispatch::set_target_queue),
@@ -271,6 +276,19 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
             let class = reflection::class_named(context, &context.cstr(words(0)));
             ok(if class == 0 { 0 } else { context.word(class) })
         }),
+        ("objc_getRequiredClass", reflection_extras::required_class),
+        ("objc_getClassList", reflection_extras::get_class_list),
+        ("objc_copyClassList", reflection_extras::copy_class_list),
+        (
+            "objc_copyClassNamesForImage",
+            reflection_extras::copy_class_names_for_image,
+        ),
+        ("objc_allocateClassPair", reflection_protocols::allocate_class_pair),
+        ("objc_registerClassPair", reflection_protocols::register_class_pair),
+        ("objc_disposeClassPair", reflection_protocols::dispose_class_pair),
+        ("objc_readClassPair", reflection_protocols::read_class_pair),
+        ("class_isMetaClass", reflection_extras::is_meta_class),
+        ("object_getIndexedIvars", reflection_extras::object_indexed_ivars),
         ("NSClassFromString", |context, words| {
             let text = context.lock().object_text(context.g, words(0)).unwrap_or_default();
             ok(reflection::class_named(context, &text))
@@ -314,6 +332,7 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
             ok(size.unwrap_or_else(|| reflection::framework_instance_size(context, words(0))))
         }),
         ("class_getInstanceVariable", reflection::instance_variable),
+        ("class_copyIvarList", reflection_extras::copy_ivar_list),
         ("ivar_getOffset", |context, words| {
             ok(context.word(context.word(words(0))))
         }),
@@ -336,6 +355,16 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
         // Ivar layouts only mattered for garbage collection, which iOS never shipped.
         ("class_getIvarLayout", |_, _| ok(0)),
         ("class_addMethod", reflection::add_method),
+        ("class_replaceMethod", reflection_extras::replace_method),
+        ("class_copyMethodList", reflection_extras::copy_method_list),
+        (
+            "class_getMethodImplementation",
+            reflection_extras::method_implementation,
+        ),
+        (
+            "class_getMethodImplementation_stret",
+            reflection_extras::method_implementation,
+        ),
         ("class_getInstanceMethod", |context, words| {
             reflection::method(context, words(0), words(1))
         }),
@@ -349,12 +378,39 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
         ("method_getImplementation", |context, words| {
             ok(context.word(words(0) + 8))
         }),
+        ("method_setImplementation", reflection_extras::set_method_implementation),
+        (
+            "method_exchangeImplementations",
+            reflection_extras::exchange_method_implementations,
+        ),
+        (
+            "method_getNumberOfArguments",
+            reflection_extras::method_number_of_arguments,
+        ),
+        ("method_copyReturnType", reflection_extras::method_copy_return_type),
+        ("method_getReturnType", reflection_extras::method_get_return_type),
+        ("method_copyArgumentType", reflection_extras::method_copy_argument_type),
+        ("method_getArgumentType", reflection_extras::method_get_argument_type),
         (
             "method_getTypeEncoding",
             |context, words| ok(context.word(words(0) + 4)),
         ),
         ("method_getName", |context, words| ok(context.word(words(0)))),
+        ("objc_getProtocol", reflection_protocols::get_protocol),
+        ("objc_copyProtocolList", reflection_protocols::copy_protocol_list),
+        ("protocol_getName", reflection_protocols::protocol_get_name),
+        ("protocol_isEqual", reflection_protocols::protocol_is_equal),
+        (
+            "protocol_conformsToProtocol",
+            reflection_protocols::protocol_conforms_to_protocol,
+        ),
         ("protocol_getMethodDescription", reflection::method_description),
+        ("class_copyProtocolList", reflection_protocols::class_copy_protocol_list),
+        ("class_addProtocol", reflection_protocols::class_add_protocol),
+        (
+            "class_conformsToProtocol",
+            reflection_protocols::class_conforms_to_protocol,
+        ),
         ("class_copyPropertyList", reflection::copy_property_list),
         ("class_getProperty", reflection::class_property),
         ("property_getName", |context, words| {
@@ -363,6 +419,14 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
         ("property_getAttributes", |context, words| {
             ok(if words(0) == 0 { 0 } else { context.word(words(0) + 4) })
         }),
+        (
+            "property_copyAttributeValue",
+            reflection_extras::property_copy_attribute_value,
+        ),
+        (
+            "property_copyAttributeList",
+            reflection_extras::property_copy_attribute_list,
+        ),
         ("NSAllocateObject", |context, words| {
             if words(0) == 0 {
                 return ok(0);

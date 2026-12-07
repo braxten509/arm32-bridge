@@ -69,11 +69,17 @@ pub(super) fn register(registry: &mut Registry) {
         "OSAtomicCompareAndSwap32Barrier",
         os_atomic_compare_and_swap_32 as usize,
     );
+    registry.function("OSAtomicCompareAndSwap64", os_atomic_compare_and_swap_64 as usize);
+    registry.function(
+        "OSAtomicCompareAndSwap64Barrier",
+        os_atomic_compare_and_swap_64 as usize,
+    );
     registry.function(
         "OSAtomicCompareAndSwapPtrBarrier",
         os_atomic_compare_and_swap_pointer as usize,
     );
     registry.function("OSAtomicCompareAndSwapPtr", os_atomic_compare_and_swap_pointer as usize);
+    registry.function("pthread_main_np", pthread_main_np as usize);
     registry.function("OSMemoryBarrier", os_memory_barrier as usize);
     registry.function("OSSpinLockLock", os_spin_lock as usize);
     registry.function("OSSpinLockUnlock", os_spin_unlock as usize);
@@ -101,12 +107,24 @@ extern "C" fn os_atomic_compare_and_swap_32(old: i32, new: i32, value: *const At
     }
 }
 
+extern "C" fn os_atomic_compare_and_swap_64(old: i64, new: i64, value: *const AtomicI64) -> bool {
+    unsafe {
+        (*value)
+            .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+}
+
 extern "C" fn os_atomic_compare_and_swap_pointer(old: usize, new: usize, value: *const AtomicUsize) -> bool {
     unsafe {
         (*value)
             .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
     }
+}
+
+extern "C" fn pthread_main_np() -> i32 {
+    i32::from(crate::apple::core_data::run_loop::is_main_thread())
 }
 
 extern "C" fn os_atomic_add_64(amount: i64, value: *const AtomicI64) -> i64 {

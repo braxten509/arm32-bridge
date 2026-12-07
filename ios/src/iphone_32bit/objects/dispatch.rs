@@ -19,7 +19,7 @@ use crate::iphone_32bit::apple::{handle_to_guest, handle_to_host};
 use crate::loader::symbols;
 
 use super::bridge::in_wrapper_scope;
-use super::functions::{block_to_host, Ctx};
+use super::functions::{block_to_host, block_to_host_with_signature, Ctx};
 
 const BLOCK_INVOKE_OFFSET: u32 = 12;
 const ONCE_NOT_STARTED: i32 = 0;
@@ -72,6 +72,39 @@ pub fn run_sync(context: &Ctx, words: Words) -> Result<u64, String> {
     in_wrapper_scope(context.g, || {
         let block = block_to_host(context, words(1))?;
         context.g.without_guest_lock(&mut || send(queue, block));
+        Ok(0)
+    })
+}
+
+/// `dispatch_barrier_async(queue, block)`.
+pub fn barrier_async(context: &Ctx, words: Words) -> Result<u64, String> {
+    let queue = queue_to_host(words(0))?;
+    let send: extern "C" fn(usize, usize) = unsafe { std::mem::transmute(host_function("dispatch_barrier_async")?) };
+    in_wrapper_scope(context.g, || {
+        send(queue, block_to_host(context, words(1))?);
+        Ok(0)
+    })
+}
+
+/// `dispatch_barrier_sync(queue, block)`.
+pub fn barrier_sync(context: &Ctx, words: Words) -> Result<u64, String> {
+    let queue = queue_to_host(words(0))?;
+    let send: extern "C" fn(usize, usize) = unsafe { std::mem::transmute(host_function("dispatch_barrier_sync")?) };
+    in_wrapper_scope(context.g, || {
+        let block = block_to_host(context, words(1))?;
+        context.g.without_guest_lock(&mut || send(queue, block));
+        Ok(0)
+    })
+}
+
+/// `dispatch_apply(iterations, queue, block)` where `block` takes one `size_t` index.
+pub fn apply(context: &Ctx, words: Words) -> Result<u64, String> {
+    let iterations = words(0) as usize;
+    let queue = queue_or_default(words(1))?;
+    let send: extern "C" fn(usize, usize, usize) = unsafe { std::mem::transmute(host_function("dispatch_apply")?) };
+    in_wrapper_scope(context.g, || {
+        let block = block_to_host_with_signature(context, words(2), c"v@?I")?;
+        context.g.without_guest_lock(&mut || send(iterations, queue, block));
         Ok(0)
     })
 }

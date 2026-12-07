@@ -238,6 +238,42 @@ impl Runtime {
         old
     }
 
+    /// Swaps the implementations of two `MethodObject` handles and updates their owning classes.
+    pub fn exchange_methods(&mut self, first: usize, second: usize) {
+        if first == 0 || second == 0 || first == second {
+            return;
+        }
+        let first_imp = unsafe { (*(first as *const MethodObject)).imp };
+        let second_imp = unsafe { (*(second as *const MethodObject)).imp };
+        self.set_method_imp(first, second_imp);
+        self.set_method_imp(second, first_imp);
+    }
+
+    /// Returns all protocol pointers known to the runtime.
+    pub fn protocol_pointers(&self) -> Vec<usize> {
+        self.protocols.values().copied().collect()
+    }
+
+    /// Removes a runtime-allocated class pair (`class` and its metaclass partner) from all tables.
+    pub fn dispose_class_pair(&mut self, class: Class) {
+        let Some(record) = self.classes.remove(&class) else {
+            return;
+        };
+        if self.by_name.get(&record.name) == Some(&class) {
+            self.by_name.remove(&record.name);
+        }
+        let meta = record.partner;
+        self.classes.remove(&meta);
+        self.method_objects
+            .retain(|&(owner, _), _| owner != class && owner != meta);
+        self.method_owner
+            .retain(|_, &mut (owner, _)| owner != class && owner != meta);
+        self.cache.clear();
+        self.chain_done.remove(&class);
+        self.chain_done.remove(&meta);
+        dispatch::METHODS_CHANGED.fetch_add(1, Ordering::Release);
+    }
+
     pub fn class_name(&self, class: Class) -> String {
         self.classes
             .get(&class)

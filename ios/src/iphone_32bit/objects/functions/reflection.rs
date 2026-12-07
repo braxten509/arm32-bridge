@@ -14,30 +14,36 @@ use super::super::mirror;
 use super::{ok, Ctx, Words};
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime;
-use guest32_image::Property32;
+use guest32_image::{Ivar32, Property32};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// Offset of the `data` (`class_ro_t *`) pointer inside 32-bit `class_t`.
-const CLASS_DATA_OFFSET: u32 = 16;
+pub(super) const CLASS_DATA_OFFSET: u32 = 16;
 /// Mask clearing low flag bits on `class_t.data`.
-const CLASS_DATA_MASK: u32 = !3;
+pub(super) const CLASS_DATA_MASK: u32 = !3;
 /// Offset of `instanceSize` inside 32-bit `class_ro_t`.
-const CLASS_RO_INSTANCE_SIZE_OFFSET: u32 = 8;
+pub(super) const CLASS_RO_INSTANCE_SIZE_OFFSET: u32 = 8;
 /// Offset of `name` inside 32-bit `class_ro_t`.
-const CLASS_RO_NAME_OFFSET: u32 = 16;
+pub(super) const CLASS_RO_NAME_OFFSET: u32 = 16;
 /// `RO_META` flag bit in `class_ro_t.flags`.
-const CLASS_RO_META_FLAG: u32 = 1;
+pub(super) const CLASS_RO_META_FLAG: u32 = 1;
 /// Size in bytes of a 32-bit `ivar_t` record.
 const IVAR_ENTRY_BYTES: u32 = 20;
 /// Size in bytes of a 32-bit `property_t` record (`{ name, attributes }`).
 const PROPERTY_ENTRY_BYTES: u32 = 8;
 /// Size in bytes of a 32-bit `method_t` record (`{ name, types, imp }`).
 const METHOD_ENTRY_BYTES: u32 = 12;
+/// Offset of `imp` inside a 32-bit `method_t` record.
+const METHOD_IMP_OFFSET: u32 = 8;
 /// Maximum superclass walk iterations in `class_getProperty`.
 const MAX_SUPERCLASS_DEPTH: usize = 256;
 /// Maximum protocol inheritance depth in `protocol_getMethodDescription`.
-const MAX_PROTOCOL_DEPTH: u32 = 16;
+pub(super) const MAX_PROTOCOL_DEPTH: u32 = 16;
+
+static IVARS: Mutex<Option<HashMap<(u32, String), u32>>> = Mutex::new(None);
+static METHODS: Mutex<Option<HashMap<(u32, String), u32>>> = Mutex::new(None);
+static METHOD_OWNERS: Mutex<Option<HashMap<u32, (u32, String)>>> = Mutex::new(None);
 
 /// Looks up a class by name: the game's own class, else a host framework class copy, else `0`.
 pub(super) fn class_named(context: &Ctx, name: &str) -> u32 {
@@ -103,7 +109,6 @@ pub(super) fn framework_instance_size(context: &Ctx, class: u32) -> u32 {
 
 /// Implements `class_getInstanceVariable(class, name)` by caching a guest `ivar_t` record.
 pub(super) fn instance_variable(context: &Ctx, words: Words) -> Result<u64, String> {
-    static IVARS: Mutex<Option<HashMap<(u32, String), u32>>> = Mutex::new(None);
     let (mut class, name) = (words(0), context.cstr(words(1)));
     let found = {
         let bridge = context.lock();
@@ -121,10 +126,15 @@ pub(super) fn instance_variable(context: &Ctx, words: Words) -> Result<u64, Stri
         matched
     };
     let Some((owner, ivar)) = found else { return ok(0) };
+    ok(ivar_entry(context, owner, &ivar))
+}
+
+/// Returns or caches a permanent 32-bit `ivar_t` record for `(owner, ivar)`.
+pub(super) fn ivar_entry(context: &Ctx, owner: u32, ivar: &Ivar32) -> u32 {
     let mut cache_guard = IVARS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let cache = cache_guard.get_or_insert_with(HashMap::new);
-    if let Some(&existing) = cache.get(&(owner, name.clone())) {
-        return ok(existing);
+    if let Some(&existing) = cache.get(&(owner, ivar.name.clone())) {
+        return existing;
     }
     let (name_cstring, type_cstring) = (context.name(&ivar.name), context.name(&ivar.type_encoding));
     let entry = context.g.alloc_permanent(IVAR_ENTRY_BYTES);
@@ -139,8 +149,8 @@ pub(super) fn instance_variable(context: &Ctx, words: Words) -> Result<u64, Stri
         entry,
         &fields.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>(),
     );
-    cache.insert((owner, name), entry);
-    ok(entry)
+    cache.insert((owner, ivar.name.clone()), entry);
+    entry
 }
 
 /// Implements `class_copyPropertyList(class, *count)` using the game's property metadata.
@@ -236,7 +246,6 @@ pub(super) fn add_method(context: &Ctx, words: Words) -> Result<u64, String> {
 
 /// Implements `class_getInstanceMethod` / `class_getClassMethod` via a cached `method_t` copy.
 pub(super) fn method(context: &Ctx, class: u32, selector: u32) -> Result<u64, String> {
-    static METHODS: Mutex<Option<HashMap<(u32, String), u32>>> = Mutex::new(None);
     if class == 0 || selector == 0 {
         return ok(0);
     }
@@ -257,15 +266,32 @@ pub(super) fn method(context: &Ctx, class: u32, selector: u32) -> Result<u64, St
     let Some((implementation, types)) = found else {
         return ok(0);
     };
+    let entry = cache_method_entry(context, &mut bridge, class, &name, implementation, &types);
+    ok(entry)
+}
+
+/// Allocates or updates a cached 32-bit `method_t` record for `(class, name)`.
+pub(super) fn cache_method_entry(
+    context: &Ctx,
+    bridge: &mut Bridge,
+    class: u32,
+    name: &str,
+    implementation: u32,
+    types: &str,
+) -> u32 {
     let mut cache_guard = METHODS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let cache = cache_guard.get_or_insert_with(HashMap::new);
-    let key = (class, name.clone());
+    let key = (class, name.to_string());
     let entry = *cache
         .entry(key)
         .or_insert_with(|| context.g.alloc_permanent(METHOD_ENTRY_BYTES));
-    let types_cstring = bridge.guest_selector(context.g, &types);
-    let canonical = bridge.guest_selector(context.g, &name);
-    drop(bridge);
+    METHOD_OWNERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(entry, (class, name.to_string()));
+    let types_cstring = bridge.guest_selector(context.g, types);
+    let canonical = bridge.guest_selector(context.g, name);
     context.g.write(
         entry,
         &[canonical, types_cstring, implementation]
@@ -273,7 +299,28 @@ pub(super) fn method(context: &Ctx, class: u32, selector: u32) -> Result<u64, St
             .flat_map(|word| word.to_le_bytes())
             .collect::<Vec<_>>(),
     );
-    ok(entry)
+    entry
+}
+
+/// Updates the `imp` field of a cached `method_t` entry for `(class, name)` if one exists.
+pub(super) fn update_cached_method_imp(context: &Ctx, class: u32, name: &str, implementation: u32) {
+    let entry = METHODS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|cache| cache.get(&(class, name.to_string())).copied());
+    if let Some(entry) = entry {
+        context.set_word(entry + METHOD_IMP_OFFSET, implementation);
+    }
+}
+
+/// Returns the `(class, selector_name)` owning cached `method_t` handle `entry`, if tracked.
+pub(super) fn method_owner(entry: u32) -> Option<(u32, String)> {
+    METHOD_OWNERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|owners| owners.get(&entry).cloned())
 }
 
 /// Implements `protocol_getMethodDescription(result, protocol, sel, required, instance)`.

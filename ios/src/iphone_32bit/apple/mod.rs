@@ -12,6 +12,7 @@
 //! dispatch macros (`host_fn!`, `host_functions!`), public lookup/constant/data-heap helpers,
 //! `register`, and internal helpers.
 
+mod accelerate;
 mod arguments;
 pub mod audio;
 mod audio_extras;
@@ -426,6 +427,7 @@ pub fn register() {
     audio_queue::register();
     xml::register();
     sqlite::register();
+    accelerate::register();
     generated::register();
 }
 

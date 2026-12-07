@@ -213,6 +213,31 @@ impl Bridge {
         self.specials.insert(isa, kind);
     }
 
+    /// Records the host mirror class for a runtime-created guest class.
+    pub(crate) fn set_mirror(&mut self, guest_class: u32, host_mirror: usize) {
+        self.mirrors.insert(guest_class, host_mirror);
+    }
+
+    /// Returns all guest `protocol_t` addresses registered with this bridge.
+    pub(crate) fn guest_protocols(&self) -> Vec<u32> {
+        let mut list: Vec<u32> = self.protocols.values().copied().collect();
+        list.sort_unstable();
+        list.dedup();
+        list
+    }
+
+    /// Returns the guest `protocol_t` address for `host_protocol`, if paired.
+    pub(crate) fn guest_protocol(&self, host_protocol: usize) -> Option<u32> {
+        self.protocols.get(&host_protocol).copied()
+    }
+
+    /// Pairs a guest `protocol_t` address with its host `protocol_t` mirror.
+    pub(crate) fn register_guest_protocol(&mut self, guest_protocol: u32, host_protocol: usize) {
+        self.to_host.insert(guest_protocol, host_protocol);
+        self.to_guest.insert(host_protocol, guest_protocol);
+        self.protocols.insert(host_protocol, guest_protocol);
+    }
+
     pub fn special(&self, isa: u32) -> Option<Special> {
         self.specials.get(&isa).copied()
     }

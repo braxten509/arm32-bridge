@@ -456,6 +456,10 @@ pub(super) fn register() {
         "pthread_testcancel",
         handler!(|uc, _args| check_pending_cancel(uc).unwrap_or(Ret::Void)).unwrap(),
     );
+    function(
+        "pthread_main_np",
+        handler!(|_uc, _args| Ret::U32(u32::from(crate::apple::core_data::run_loop::is_main_thread()))).unwrap(),
+    );
 }
 
 fn check_pending_cancel(uc: &mut arm32_bridge::engine::runtime::Uc) -> Option<Ret> {

@@ -10,6 +10,7 @@ mod attributes;
 #[cfg(test)]
 mod extra_tests;
 mod locale;
+mod posix_extras;
 
 pub use locale::with_guest_ctype;
 
@@ -130,6 +131,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("atexit", ios_atexit as usize);
     locale::register(registry);
     attributes::register(registry);
+    posix_extras::register(registry);
 }
 
 pub(super) fn set_errno(linux: i32) {

@@ -16,22 +16,62 @@ mod reflect_tests;
 
 use crate::loader::symbols::Registry;
 
-use super::runtime::{lock, Class, ClassObject, Imp, Sel};
+use super::runtime::{cstr, lock, Class, ClassObject, Imp, MethodObject, Sel};
 
 pub(crate) use metadata::get_instance_variable;
 pub use metadata::{attribute_string, parse_attributes, MethodDescription};
 
 const CLASS_DATA_MASK: usize = !7;
+const POINTER_BYTES: usize = 8;
+const DEFAULT_METHOD_ARGUMENTS: u32 = 2;
 
 /// Registers all Objective-C reflection functions (methods, classes, ivars, protocols, properties).
 pub fn register(registry: &mut Registry) {
     registry.function("class_getInstanceMethod", get_instance_method as usize);
     registry.function("class_getClassMethod", get_class_method as usize);
+    registry.function("class_getMethodImplementation", get_method_implementation as usize);
+    registry.function(
+        "class_getMethodImplementation_stret",
+        get_method_implementation as usize,
+    );
+    registry.function("class_copyMethodList", copy_method_list as usize);
     registry.function("class_addMethod", add_method as usize);
     registry.function("class_replaceMethod", replace_method as usize);
     registry.function("method_setImplementation", method_set_implementation as usize);
+    registry.function(
+        "method_exchangeImplementations",
+        method_exchange_implementations as usize,
+    );
+    registry.function("method_getNumberOfArguments", method_get_number_of_arguments as usize);
+    registry.function("method_copyReturnType", method_copy_return_type as usize);
+    registry.function("method_getReturnType", method_get_return_type as usize);
+    registry.function("method_copyArgumentType", method_copy_argument_type as usize);
+    registry.function("method_getArgumentType", method_get_argument_type as usize);
     classes::register(registry);
     metadata::register(registry);
+}
+
+/// Splits an Objective-C method type encoding into `[return_type, arg0, arg1, ...]`.
+pub(crate) fn split_method_encoding(encoding: &str) -> Vec<String> {
+    let bytes = encoding.as_bytes();
+    let mut index = 0;
+    let mut parts = Vec::new();
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let start = index;
+        index = skip_encoded_type(bytes, index);
+        if index > start {
+            parts.push(encoding[start..index].to_string());
+        } else {
+            index += 1;
+        }
+    }
+    parts
 }
 
 pub(super) unsafe fn read<T: Copy>(address: usize) -> T {
@@ -107,6 +147,183 @@ pub(super) extern "C" fn method_set_implementation(method: usize, implementation
         return 0;
     }
     lock().set_method_imp(method, implementation)
+}
+
+pub(super) extern "C" fn method_exchange_implementations(first: usize, second: usize) {
+    lock().exchange_methods(first, second);
+}
+
+extern "C" fn get_method_implementation(class: Class, selector: Sel) -> Imp {
+    if class == 0 || selector == 0 {
+        return 0;
+    }
+    lock().lookup(class, selector).unwrap_or(0)
+}
+
+extern "C" fn copy_method_list(class: Class, count: *mut u32) -> usize {
+    let set_count = |total: usize| {
+        if !count.is_null() {
+            unsafe { *count = total as u32 };
+        }
+    };
+    set_count(0);
+    if class == 0 {
+        return 0;
+    }
+    let mut runtime = lock();
+    let selectors: Vec<Sel> = match runtime.classes.get(&class) {
+        Some(record) => record.methods.keys().copied().collect(),
+        None => return 0,
+    };
+    if selectors.is_empty() {
+        return 0;
+    }
+    let methods: Vec<usize> = selectors
+        .into_iter()
+        .map(|selector| runtime.method_object(class, selector, 0))
+        .collect();
+    let list = unsafe { libc::calloc(methods.len() + 1, POINTER_BYTES) } as *mut usize;
+    for (index, &method) in methods.iter().enumerate() {
+        unsafe { *list.add(index) = method };
+    }
+    set_count(methods.len());
+    list as usize
+}
+
+extern "C" fn method_get_number_of_arguments(method: usize) -> u32 {
+    if method == 0 {
+        return 0;
+    }
+    let parts = method_encoding_parts(method);
+    if parts.len() > 1 {
+        return (parts.len() - 1) as u32;
+    }
+    let selector_name = lock().sel_name(unsafe { (*(method as *const MethodObject)).name });
+    let colons = selector_name.bytes().filter(|&byte| byte == b':').count() as u32;
+    DEFAULT_METHOD_ARGUMENTS + colons
+}
+
+extern "C" fn method_copy_return_type(method: usize) -> *mut libc::c_char {
+    let part = method_encoding_parts(method)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "@".to_string());
+    alloc_cstring(&part)
+}
+
+extern "C" fn method_get_return_type(method: usize, destination: *mut libc::c_char, destination_length: usize) {
+    let part = method_encoding_parts(method)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "@".to_string());
+    write_cstring(destination, destination_length, &part);
+}
+
+extern "C" fn method_copy_argument_type(method: usize, index: u32) -> *mut libc::c_char {
+    let parts = method_encoding_parts(method);
+    match parts.get(index as usize + 1) {
+        Some(part) => alloc_cstring(part),
+        None => std::ptr::null_mut(),
+    }
+}
+
+extern "C" fn method_get_argument_type(
+    method: usize,
+    index: u32,
+    destination: *mut libc::c_char,
+    destination_length: usize,
+) {
+    let parts = method_encoding_parts(method);
+    let text = parts.get(index as usize + 1).map(String::as_str).unwrap_or("");
+    write_cstring(destination, destination_length, text);
+}
+
+fn method_encoding_parts(method: usize) -> Vec<String> {
+    if method == 0 {
+        return Vec::new();
+    }
+    let types = unsafe { (*(method as *const MethodObject)).types };
+    if types == 0 {
+        return Vec::new();
+    }
+    split_method_encoding(&unsafe { cstr(types) })
+}
+
+fn alloc_cstring(text: &str) -> *mut libc::c_char {
+    let block = unsafe { libc::calloc(text.len() + 1, 1) } as *mut u8;
+    if !block.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), block, text.len()) };
+    }
+    block as *mut libc::c_char
+}
+
+fn write_cstring(destination: *mut libc::c_char, length: usize, text: &str) {
+    if destination.is_null() || length == 0 {
+        return;
+    }
+    let copy = text.len().min(length - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), destination as *mut u8, copy);
+        *(destination as *mut u8).add(copy) = 0;
+    }
+}
+
+fn skip_encoded_type(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && matches!(bytes[index], b'r' | b'n' | b'N' | b'o' | b'O' | b'R' | b'V') {
+        index += 1;
+    }
+    if index >= bytes.len() {
+        return index;
+    }
+    match bytes[index] {
+        b'^' => skip_encoded_type(bytes, index + 1),
+        b'@' => {
+            index += 1;
+            if index < bytes.len() && bytes[index] == b'?' {
+                index += 1;
+            } else if index < bytes.len() && bytes[index] == b'"' {
+                index += 1;
+                while index < bytes.len() && bytes[index] != b'"' {
+                    index += 1;
+                }
+                if index < bytes.len() {
+                    index += 1;
+                }
+            }
+            index
+        }
+        b'{' | b'(' | b'[' => {
+            let open = bytes[index];
+            let close = match open {
+                b'{' => b'}',
+                b'(' => b')',
+                _ => b']',
+            };
+            let mut depth = 0usize;
+            while index < bytes.len() {
+                if bytes[index] == open {
+                    depth += 1;
+                } else if bytes[index] == close {
+                    depth -= 1;
+                    index += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                index += 1;
+            }
+            index
+        }
+        b'b' => {
+            index += 1;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            index
+        }
+        _ => index + 1,
+    }
 }
 
 /// Our own lasting copy of a C string (Apple copies a new method's type

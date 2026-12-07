@@ -50,6 +50,9 @@ pub(super) fn register() {
             )
         });
     }
+    for name in ["OSAtomicCompareAndSwap64", "OSAtomicCompareAndSwap64Barrier"] {
+        function(name, |_uc, args| atomic_compare_and_swap_64(args));
+    }
     for (name, operation) in [
         ("OSAtomicOr32", 0),
         ("OSAtomicOr32Barrier", 0),
@@ -131,4 +134,26 @@ fn atomic_add_64(args: &mut Args) -> Ret {
     let updated = current.wrapping_add(amount);
     memory.write_u64(pointer, updated as u64);
     Ret::U64(updated as u64)
+}
+
+fn atomic_compare_and_swap_64(args: &mut Args) -> Ret {
+    let (old, new, pointer) = (args.i64(), args.i64(), args.u32());
+    let memory = mem();
+    if pointer.is_multiple_of(8) {
+        let slot = unsafe { &*(memory.host(pointer) as *const AtomicI64) };
+        let swapped = slot
+            .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+        return Ret::U32(u32::from(swapped));
+    }
+    let _guard = UNALIGNED_ATOMIC_64
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = memory.read_u64(pointer) as i64;
+    if current == old {
+        memory.write_u64(pointer, new as u64);
+        Ret::U32(1)
+    } else {
+        Ret::U32(0)
+    }
 }

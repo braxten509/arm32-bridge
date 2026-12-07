@@ -8,6 +8,14 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+const DARWIN_SYMBOL_SUFFIXES: &[&str] = &[
+    "$UNIX2003",
+    "$INODE64",
+    "$NOCANCEL",
+    "$DARWIN_EXTSN",
+    "$DARWIN_EXTSN_NOCANCEL",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Function,
@@ -48,7 +56,13 @@ pub fn with<R>(action: impl FnOnce(&mut Registry) -> R) -> R {
 /// Looks up an Apple symbol name such as "_malloc" or "_OBJC_CLASS_$_NSObject".
 pub fn lookup(apple_name: &str) -> Option<(usize, Kind)> {
     let name = apple_name.strip_prefix('_').unwrap_or(apple_name);
-    with(|table| table.get(name))
+    with(|table| {
+        table.get(name).or_else(|| {
+            DARWIN_SYMBOL_SUFFIXES
+                .iter()
+                .find_map(|suffix| name.strip_suffix(suffix).and_then(|base| table.get(base)))
+        })
+    })
 }
 
 /// Gives the address of a value that lives for the rest of the run.

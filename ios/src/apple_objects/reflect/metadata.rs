@@ -107,10 +107,14 @@ pub(crate) extern "C" fn get_instance_variable(class: Class, name: *const libc::
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("class_getInstanceVariable", get_instance_variable as usize);
+    registry.function("class_copyIvarList", copy_ivar_list as usize);
     registry.function("object_getIvar", object_get_ivar as usize);
     registry.function("object_getIndexedIvars", object_get_indexed_ivars as usize);
     registry.function("objc_getProtocol", get_protocol as usize);
+    registry.function("objc_copyProtocolList", copy_protocol_list as usize);
     registry.function("protocol_getName", protocol_get_name as usize);
+    registry.function("protocol_conformsToProtocol", protocol_conforms_to_protocol as usize);
+    registry.function("protocol_isEqual", protocol_is_equal as usize);
     registry.function(
         "protocol_getMethodDescription",
         protocol_get_method_description as usize,
@@ -121,8 +125,12 @@ pub(super) fn register(registry: &mut Registry) {
     );
     registry.function("protocol_copyProtocolList", protocol_copy_protocols as usize);
     registry.function("class_addProtocol", add_protocol as usize);
+    registry.function("class_conformsToProtocol", class_conforms_to_protocol as usize);
+    registry.function("class_copyProtocolList", class_copy_protocol_list as usize);
     registry.function("class_addProperty", add_property as usize);
+    registry.function("class_copyPropertyList", copy_property_list as usize);
     registry.function("property_copyAttributeList", copy_attribute_list as usize);
+    registry.function("property_copyAttributeValue", copy_attribute_value as usize);
 }
 
 pub(super) extern "C" fn object_get_ivar(object: Id, ivar: usize) -> Id {
@@ -404,4 +412,107 @@ extern "C" fn copy_attribute_list(property: usize, count: *mut u32) -> usize {
     }
     set_count(pairs.len());
     block
+}
+
+extern "C" fn copy_ivar_list(class: Class, count: *mut u32) -> usize {
+    let mut found = Vec::new();
+    if class != 0 && lock().classes.contains_key(&class) {
+        unsafe {
+            let ivars = read::<usize>(class_read_only(class) + CLASS_RO_IVARS_OFFSET);
+            if ivars != 0 {
+                let entry_size = read::<u32>(ivars) as usize;
+                let total = read::<u32>(ivars + LIST_COUNT_OFFSET) as usize;
+                for index in 0..total {
+                    found.push(ivars + LIST_HEADER_BYTES + index * entry_size);
+                }
+            }
+        }
+    }
+    malloc_list(&found, 1, count)
+}
+
+extern "C" fn copy_protocol_list(count: *mut u32) -> usize {
+    let protocols = lock().protocol_pointers();
+    malloc_list(&protocols, 1, count)
+}
+
+extern "C" fn protocol_conforms_to_protocol(protocol: usize, other: usize) -> bool {
+    if protocol == 0 || other == 0 {
+        return false;
+    }
+    let target = unsafe { cstr(read::<usize>(other + PROTOCOL_NAME_OFFSET)) };
+    runtime::protocol_matches(protocol, &target, 0)
+}
+
+extern "C" fn protocol_is_equal(protocol: usize, other: usize) -> bool {
+    if protocol == other {
+        return true;
+    }
+    if protocol == 0 || other == 0 {
+        return false;
+    }
+    let left = unsafe { cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) };
+    let right = unsafe { cstr(read::<usize>(other + PROTOCOL_NAME_OFFSET)) };
+    left == right
+}
+
+extern "C" fn class_conforms_to_protocol(class: Class, protocol: usize) -> bool {
+    if class == 0 || protocol == 0 {
+        return false;
+    }
+    runtime::conforms(class, protocol)
+}
+
+extern "C" fn class_copy_protocol_list(class: Class, count: *mut u32) -> usize {
+    let protocols = if class == 0 {
+        Vec::new()
+    } else {
+        lock()
+            .classes
+            .get(&class)
+            .map(|record| record.protocols.clone())
+            .unwrap_or_default()
+    };
+    malloc_list(&protocols, 1, count)
+}
+
+extern "C" fn copy_property_list(class: Class, count: *mut u32) -> usize {
+    let mut properties = Vec::new();
+    if class != 0 && lock().classes.contains_key(&class) {
+        if let Some(added) = ADDED_PROPERTIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|table| table.get(&class))
+        {
+            properties.extend(added.iter().map(|(_, property)| *property));
+        }
+        unsafe {
+            let list = read::<usize>(class_read_only(class) + CLASS_RO_PROPERTIES_OFFSET);
+            if list != 0 {
+                let entry_size = read::<u32>(list) as usize;
+                let total = read::<u32>(list + LIST_COUNT_OFFSET) as usize;
+                for index in 0..total {
+                    properties.push(list + LIST_HEADER_BYTES + index * entry_size);
+                }
+            }
+        }
+    }
+    malloc_list(&properties, 1, count)
+}
+
+extern "C" fn copy_attribute_value(property: usize, attribute_name: *const libc::c_char) -> *mut libc::c_char {
+    if property == 0 || attribute_name.is_null() {
+        return std::ptr::null_mut();
+    }
+    let wanted = unsafe { cstr(attribute_name as usize) };
+    let pairs = parse_attributes(&unsafe { cstr(read::<usize>(property + PROPERTY_ATTRIBUTES_OFFSET)) });
+    let Some((_, value)) = pairs.into_iter().find(|(name, _)| name == &wanted) else {
+        return std::ptr::null_mut();
+    };
+    let block = unsafe { libc::calloc(value.len() + 1, 1) } as *mut u8;
+    if !block.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), block, value.len()) };
+    }
+    block as *mut libc::c_char
 }

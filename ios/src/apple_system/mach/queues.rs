@@ -82,6 +82,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("dispatch_queue_create", dispatch_queue_create as usize);
     registry.function("dispatch_async", dispatch_async as usize);
     registry.function("dispatch_sync", dispatch_sync as usize);
+    registry.function("dispatch_barrier_async", dispatch_barrier_async as usize);
+    registry.function("dispatch_barrier_sync", dispatch_barrier_sync as usize);
+    registry.function("dispatch_apply", dispatch_apply as usize);
     registry.function("dispatch_release", dispatch_noop as usize);
     registry.function("dispatch_retain", dispatch_noop as usize);
     registry.function("dispatch_set_target_queue", dispatch_set_target_queue as usize);
@@ -130,6 +133,29 @@ pub(crate) extern "C" fn dispatch_queue_create(_label: usize, attributes: usize)
 /// Copies `block` and enqueues it on `queue`; the queue releases its copy after running it.
 pub(crate) extern "C" fn dispatch_async(queue: usize, block: usize) {
     send_copied(queue, block_copy(block as *mut BlockHeader) as usize);
+}
+
+/// Runs `block` asynchronously as a barrier on `queue`.
+pub(crate) extern "C" fn dispatch_barrier_async(queue: usize, block: usize) {
+    dispatch_async(queue, block);
+}
+
+/// Runs `block` synchronously as a barrier on `queue`.
+pub(crate) extern "C" fn dispatch_barrier_sync(queue: usize, block: usize) {
+    dispatch_sync(queue, block);
+}
+
+/// Invokes `block(index)` for `index` in `0..iterations` on `queue`, waiting until all finish.
+pub(crate) extern "C" fn dispatch_apply(iterations: usize, queue: usize, block: usize) {
+    if iterations == 0 || block == 0 {
+        return;
+    }
+    let before = CURRENT_QUEUE.with(|cell| cell.replace(queue));
+    let invoke: extern "C" fn(usize, usize) = unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
+    for index in 0..iterations {
+        invoke(block, index);
+    }
+    CURRENT_QUEUE.with(|cell| cell.set(before));
 }
 
 /// Enqueues a block already copied for the queue; the queue releases it once it has run.

@@ -32,6 +32,14 @@ pub const STUB_BASE: u32 = 0xD000_0000;
 
 /// Stand-ins for ELF guest libraries that call Android's bionic handlers use this prefix.
 const BIONIC_PREFIX: &str = "bionic:";
+/// Darwin compatibility suffixes whose ABI matches the base POSIX handler.
+const DARWIN_SYMBOL_SUFFIXES: &[&str] = &[
+    "$UNIX2003",
+    "$INODE64",
+    "$NOCANCEL",
+    "$DARWIN_EXTSN",
+    "$DARWIN_EXTSN_NOCANCEL",
+];
 
 pub static APPLE32: PlatformHooks = PlatformHooks {
     name: "iPhone (32-bit)",
@@ -81,13 +89,23 @@ pub fn register_data(name: &str, make: DataMaker) {
     with_registry(|registry| registry.data.insert(name.to_string(), Arc::new(make)));
 }
 
-/// The registered handler for function `name`.
+/// The registered handler for function `name`, falling back to its base name without Darwin suffixes.
 pub fn function(name: &str) -> Option<Handler> {
-    with_registry(|registry| registry.functions.get(name).copied())
+    with_registry(|registry| {
+        if let Some(&handler) = registry.functions.get(name) {
+            return Some(handler);
+        }
+        strip_darwin_suffix(name)
+            .filter(|base| registry.functions.contains_key(*base))
+            .map(|_| darwin_suffix_call as Handler)
+    })
 }
 
 pub fn provides_function(name: &str) -> bool {
-    with_registry(|registry| registry.functions.contains_key(name))
+    with_registry(|registry| {
+        registry.functions.contains_key(name)
+            || strip_darwin_suffix(name).is_some_and(|base| registry.functions.contains_key(base))
+    })
 }
 
 pub fn provides_data(name: &str) -> bool {
@@ -173,11 +191,28 @@ fn thread_pointer(tls_block: u32) -> u32 {
     tls_block & !3
 }
 
+fn strip_darwin_suffix(name: &str) -> Option<&str> {
+    DARWIN_SYMBOL_SUFFIXES
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+}
+
 fn resolve_stub(name: &str) -> Option<Handler> {
     if name.starts_with(BIONIC_PREFIX) {
         return Some(bionic_call);
     }
-    Some(with_registry(|registry| registry.functions.get(name).copied()).unwrap_or(missing_function))
+    Some(function(name).unwrap_or(missing_function))
+}
+
+/// Dispatches a Darwin-suffixed symbol (`$UNIX2003`, `$INODE64`, etc.) via its base handler.
+fn darwin_suffix_call(uc: &mut Uc, args: &mut Args) -> Ret {
+    let original = uc.get_data().current_call;
+    let base = strip_darwin_suffix(original).unwrap_or(original);
+    let handler = with_registry(|registry| registry.functions.get(base).copied()).unwrap_or(missing_function);
+    uc.get_data_mut().current_call = base;
+    let result = handler(uc, args);
+    uc.get_data_mut().current_call = original;
+    result
 }
 
 /// Dispatches a bionic-built guest library call under Android's EABI and errno rules.

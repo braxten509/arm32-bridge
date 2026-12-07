@@ -18,6 +18,7 @@ mod numbers;
 mod process;
 mod scheduling;
 mod semaphores;
+mod sorting;
 mod text;
 mod threads;
 
@@ -310,6 +311,7 @@ pub fn register() {
     threads::register();
     semaphores::register();
     scheduling::register();
+    sorting::register();
     atomics::register();
     data::register();
 }

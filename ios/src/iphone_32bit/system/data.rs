@@ -114,6 +114,18 @@ pub(super) fn register() {
     data_words("mach_task_self_", vec![MACH_TASK_PORT]);
     // Offset of NSObject's single ivar, isa.
     data_words("OBJC_IVAR_$_NSObject.isa", vec![0]);
+    // POSIX environment and getopt globals (empty environment, getopt initial defaults).
+    data("environ", || {
+        let array = alloc_permanent(4, 4);
+        mem().write_u32(array, 0);
+        let slot = alloc_permanent(4, 4);
+        mem().write_u32(slot, array);
+        slot
+    });
+    data_words("optarg", vec![0]);
+    data_words("optind", vec![1]);
+    data_words("opterr", vec![1]);
+    data_words("optopt", vec![0]);
 }
 
 fn make_rune_locale() -> u32 {

@@ -97,6 +97,8 @@ pub struct GuestClass {
     pub methods: HashMap<String, GuestMethod>,
     /// Declared properties, its categories' first (as Apple's runtime attaches them).
     pub properties: Vec<Property32>,
+    /// Guest `protocol_t` addresses adopted by this class and its categories.
+    pub protocols: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -145,6 +147,7 @@ impl GuestClasses {
                     ivars: class.instance.ivars.clone(),
                     methods: method_map(&class.instance.methods),
                     properties: class.instance.properties.clone(),
+                    protocols: class.instance.protocols.clone(),
                 },
             );
             table.classes.insert(
@@ -161,6 +164,7 @@ impl GuestClasses {
                     ivars: Vec::new(),
                     methods: method_map(&class.meta.methods),
                     properties: class.meta.properties.clone(),
+                    protocols: Vec::new(),
                 },
             );
             table.by_name.insert(class.name.clone(), class.address);
@@ -180,6 +184,11 @@ impl GuestClasses {
                     class
                         .properties
                         .splice(0..0, category.instance_properties.iter().cloned());
+                    for &protocol in &category.protocols {
+                        if !class.protocols.contains(&protocol) {
+                            class.protocols.push(protocol);
+                        }
+                    }
                 }
                 ClassTarget::External(name) => {
                     for (meta, list) in [(false, &category.instance_methods), (true, &category.class_methods)] {
@@ -417,6 +426,136 @@ impl GuestClasses {
         self.refused_resolutions.clear();
         self.forget_sends();
         true
+    }
+
+    /// Every registered non-metaclass game class, sorted deterministically by name.
+    pub fn all_classes(&self) -> Vec<&GuestClass> {
+        let mut names: Vec<&String> = self.by_name.keys().collect();
+        names.sort();
+        names
+            .into_iter()
+            .filter_map(|name| self.classes.get(&self.by_name[name]))
+            .collect()
+    }
+
+    /// Every method declared directly on `class` (not inherited), sorted by selector name.
+    pub fn methods_of(&self, class: u32) -> Vec<(String, GuestMethod)> {
+        let Some(record) = self.classes.get(&class) else {
+            return Vec::new();
+        };
+        let mut list: Vec<(String, GuestMethod)> = record
+            .methods
+            .iter()
+            .map(|(name, method)| (name.clone(), method.clone()))
+            .collect();
+        list.sort_by(|left, right| left.0.cmp(&right.0));
+        list
+    }
+
+    /// Adds a runtime-allocated class pair (`objc_allocateClassPair`); hidden by name until published.
+    pub fn add_dynamic_class_pair(&mut self, instance: GuestClass, metaclass: GuestClass, publish: bool) {
+        let address = instance.address;
+        let name = instance.name.clone();
+        self.classes.insert(address, instance);
+        self.classes.insert(metaclass.address, metaclass);
+        if publish {
+            self.by_name.insert(name, address);
+        }
+        self.forget_sends();
+    }
+
+    /// Publishes a previously allocated dynamic class by name (`objc_registerClassPair`).
+    pub fn publish_class(&mut self, address: u32) -> bool {
+        let Some(record) = self.classes.get(&address) else {
+            return false;
+        };
+        if record.meta {
+            return false;
+        }
+        self.by_name.insert(record.name.clone(), address);
+        self.forget_sends();
+        true
+    }
+
+    /// Removes a runtime-allocated class pair (`objc_disposeClassPair`).
+    pub fn remove_class_pair(&mut self, address: u32) -> bool {
+        let Some(record) = self.classes.remove(&address) else {
+            return false;
+        };
+        if self.by_name.get(&record.name) == Some(&address) {
+            self.by_name.remove(&record.name);
+        }
+        self.classes.remove(&record.partner);
+        self.forget_sends();
+        true
+    }
+
+    /// Records `protocol` on `class` unless already present.
+    pub fn add_protocol(&mut self, class: u32, protocol: u32) -> bool {
+        let Some(record) = self.classes.get_mut(&class) else {
+            return false;
+        };
+        if record.protocols.contains(&protocol) {
+            return false;
+        }
+        record.protocols.push(protocol);
+        true
+    }
+
+    /// Replaces `selector`'s implementation on `class`, or adds it if absent (`class_replaceMethod`).
+    pub fn replace_or_add_method(
+        &mut self,
+        class: u32,
+        selector: &str,
+        implementation: u32,
+        types: &str,
+    ) -> Option<u32> {
+        let record = self.classes.get_mut(&class)?;
+        let old = record.methods.get(selector).map(|method| method.imp);
+        let kept_types = record
+            .methods
+            .get(selector)
+            .map(|method| method.types.clone())
+            .filter(|existing| !existing.is_empty())
+            .unwrap_or_else(|| types.to_string());
+        record.methods.insert(
+            selector.to_string(),
+            GuestMethod {
+                imp: implementation,
+                types: kept_types,
+            },
+        );
+        self.refused_resolutions.retain(|(owner, _)| *owner != class);
+        self.forget_sends();
+        old
+    }
+
+    /// Replaces or adds a framework-class method override (`class_replaceMethod` on a host class).
+    pub fn replace_framework_method(
+        &mut self,
+        class: &str,
+        meta: bool,
+        selector: &str,
+        implementation: u32,
+        types: &str,
+    ) -> Option<u32> {
+        let methods = self.framework_categories.entry((class.to_string(), meta)).or_default();
+        let old = methods.get(selector).map(|method| method.imp);
+        let kept_types = methods
+            .get(selector)
+            .map(|method| method.types.clone())
+            .filter(|existing| !existing.is_empty())
+            .unwrap_or_else(|| types.to_string());
+        methods.insert(
+            selector.to_string(),
+            GuestMethod {
+                imp: implementation,
+                types: kept_types,
+            },
+        );
+        self.refused_resolutions.clear();
+        self.forget_sends();
+        old
     }
 
     /// A game method's code replaced (`game_fixes`): answers the old code.

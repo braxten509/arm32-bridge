@@ -230,6 +230,39 @@ pub fn register() {
         "SCNetworkReachabilityUnscheduleFromRunLoop" => fn(target: Handle, run_loop: Obj, mode: Obj) -> Bool;
         "SCNetworkReachabilitySetDispatchQueue" => fn(target: Handle, queue: Word) -> Bool;
     });
+    super::super::function(
+        "NSStringFromRange",
+        handler!(|uc, args| {
+            let (location, length) = (args.u32() as usize, args.u32() as usize);
+            #[repr(C)]
+            struct HostRange {
+                location: usize,
+                length: usize,
+            }
+            let Some(format_range) = host_fn!("NSStringFromRange": unsafe extern "C" fn(HostRange) -> usize) else {
+                return super::no_host_function(uc, "NSStringFromRange");
+            };
+            Ret::U32(object_to_guest(unsafe { format_range(HostRange { location, length }) }))
+        })
+        .unwrap(),
+    );
+    super::super::function(
+        "NSRangeFromString",
+        handler!(|uc, args| {
+            let text = object_to_host(args.u32());
+            #[repr(C)]
+            struct HostRange {
+                location: usize,
+                length: usize,
+            }
+            let Some(parse_range) = host_fn!("NSRangeFromString": unsafe extern "C" fn(usize) -> HostRange) else {
+                return super::no_host_function(uc, "NSRangeFromString");
+            };
+            let range = unsafe { parse_range(text) };
+            Ret::U64(u64::from(range.location as u32) | (u64::from(range.length as u32) << 32))
+        })
+        .unwrap(),
+    );
     // CFRelease(object): a data provider's release callback is guest code
     // the host runs from inside the release, before this returns.
     super::super::function(

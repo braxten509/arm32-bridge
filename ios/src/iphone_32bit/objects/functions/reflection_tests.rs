@@ -249,3 +249,78 @@ fn property_lists_come_from_the_game_metadata() {
     assert_eq!(guest.u32_at(count), 0);
     assert_eq!(call("class_copyPropertyList", &[meta, count]), 0);
 }
+
+#[test]
+fn dynamic_class_pairs_method_swizzling_and_class_lists_work_on_32bit() {
+    crate::loader::run::setup();
+    let guest = Fake::new();
+    let bridge: &'static Mutex<Bridge> =
+        Box::leak(Box::new(Mutex::new(Bridge::new(&ObjcMetadata32::default()).unwrap())));
+    let context = Ctx { bridge, g: guest };
+    let call = |name: &str, words: &[u32]| {
+        let read_word = |i: u32| words.get(i as usize).copied().unwrap_or(0);
+        call_function(&context, name, &read_word).unwrap() as u32
+    };
+    let text = |address: u32| unsafe { runtime::cstr(guest.host_address(address)) };
+
+    let parent = call("objc_getClass", &[guest.text("NSObject")]);
+    assert_ne!(parent, 0);
+    let dynamic_name = guest.text("Phase3DynamicGuestClass");
+    let dynamic_class = call("objc_allocateClassPair", &[parent, dynamic_name, 16]);
+    assert_ne!(dynamic_class, 0);
+    // Hidden by name until objc_registerClassPair runs.
+    assert_eq!(call("objc_getClass", &[dynamic_name]), 0);
+    assert_eq!(call("object_getIndexedIvars", &[dynamic_class]), dynamic_class + 20);
+
+    let first_selector = call("sel_registerName", &[guest.text("alpha")]);
+    let second_selector = call("sel_registerName", &[guest.text("beta:")]);
+    assert_eq!(
+        call(
+            "class_addMethod",
+            &[dynamic_class, first_selector, 0x5101, guest.text("i8@0:4")]
+        ),
+        1
+    );
+    assert_eq!(
+        call(
+            "class_addMethod",
+            &[dynamic_class, second_selector, 0x5201, guest.text("v12@0:4@8")]
+        ),
+        1
+    );
+    call("objc_registerClassPair", &[dynamic_class]);
+    assert_eq!(call("objc_getClass", &[dynamic_name]), dynamic_class);
+    assert_eq!(call("objc_getRequiredClass", &[dynamic_name]), dynamic_class);
+
+    // class_copyMethodList lists both methods and method_exchangeImplementations swaps their IMPs.
+    let method_count = guest.words(&[0]);
+    let method_list = call("class_copyMethodList", &[dynamic_class, method_count]);
+    assert_eq!(guest.u32_at(method_count), 2);
+    assert_ne!(method_list, 0);
+    let first_method = call("class_getInstanceMethod", &[dynamic_class, first_selector]);
+    let second_method = call("class_getInstanceMethod", &[dynamic_class, second_selector]);
+    assert_eq!(call("method_getNumberOfArguments", &[second_method]), 3);
+    assert_eq!(text(call("method_copyReturnType", &[first_method])), "i");
+    assert_eq!(text(call("method_copyArgumentType", &[second_method, 2])), "@");
+
+    call("method_exchangeImplementations", &[first_method, second_method]);
+    assert_eq!(
+        call("class_getMethodImplementation", &[dynamic_class, first_selector]),
+        0x5201
+    );
+    assert_eq!(
+        call("class_getMethodImplementation", &[dynamic_class, second_selector]),
+        0x5101
+    );
+
+    // objc_getClassList includes the dynamically registered class.
+    let total = call("objc_getClassList", &[0, 0]);
+    assert!(total > 10);
+    let class_buffer = guest.alloc(total * 4);
+    assert_eq!(call("objc_getClassList", &[class_buffer, total]), total);
+    let listed: Vec<u32> = (0..total).map(|i| guest.u32_at(class_buffer + 4 * i)).collect();
+    assert!(listed.contains(&dynamic_class));
+
+    call("objc_disposeClassPair", &[dynamic_class]);
+    assert_eq!(call("objc_getClass", &[dynamic_name]), 0);
+}
