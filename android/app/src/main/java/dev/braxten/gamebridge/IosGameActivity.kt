@@ -124,16 +124,16 @@ class IosGameActivity :
             IosSensors(
                 context = this,
                 onAccelerometer = { x, y, z, timestamp ->
-                    if (started) nativeAccelerometer(x, y, z, timestamp)
+                    if (started && !away) nativeAccelerometer(x, y, z, timestamp)
                 },
                 onGyroscope = { x, y, z, timestamp ->
-                    if (started) nativeGyroscope(x, y, z, timestamp)
+                    if (started && !away) nativeGyroscope(x, y, z, timestamp)
                 },
                 onMagnetometer = { x, y, z, accuracy, timestamp ->
-                    if (started) nativeMagnetometer(x, y, z, accuracy, timestamp)
+                    if (started && !away) nativeMagnetometer(x, y, z, accuracy, timestamp)
                 },
-                onAttitude = { x, y, z, w, timestamp ->
-                    if (started) nativeAttitude(x, y, z, w, timestamp)
+                onAttitude = { x, y, z, w, magnetic, timestamp ->
+                    if (started && !away) nativeAttitude(x, y, z, w, magnetic, timestamp)
                 },
             )
         setContentView(root)
@@ -185,6 +185,7 @@ class IosGameActivity :
             } else {
                 nativeResize(width, height)
             }
+            syncSensors()
             return
         }
         if (!screenRules.surfaceReady(width, height)) return
@@ -204,14 +205,20 @@ class IosGameActivity :
         nativeSetSettings(GameSettings.env(filesDir, gameId(File(app))))
         nativeSetScreenRate(Math.round(topRefreshRate()))
         sensors?.let {
-            nativeSetSensors(it.hasAccelerometer, it.hasGyroscope, it.hasMagnetometer, it.hasDeviceMotion)
+            nativeSetSensors(
+                it.hasAccelerometer,
+                it.hasGyroscope,
+                it.hasMagnetometer,
+                it.hasDeviceMotion,
+                it.hasMagneticAttitude,
+            )
         }
         if (!nativeStart(holder.surface, app, home, width, height)) {
             finish()
             return
         }
         startedApp = app
-        if (resumed) sensors?.start()
+        syncSensors()
         watchForStop(name)
     }
 
@@ -324,7 +331,7 @@ class IosGameActivity :
     // and it goes on from there unless the game is holding it.
     override fun onPause() {
         resumed = false
-        sensors?.stop()
+        syncSensors()
         super.onPause()
         videoPlayer?.let { videoLeftAt = it.currentPosition }
         stopWatchingCalls()
@@ -333,7 +340,7 @@ class IosGameActivity :
     override fun onResume() {
         super.onResume()
         resumed = true
-        if (started) sensors?.start()
+        syncSensors()
         watchCalls()
         val player = videoPlayer ?: return
         if (videoLeftAt > 0) player.seekTo(videoLeftAt)
@@ -368,12 +375,21 @@ class IosGameActivity :
         nativeAudioInterruption(inCall, !inCall)
     }
 
+    private fun syncSensors() {
+        if (started && resumed && !away) {
+            sensors?.start()
+        } else {
+            sensors?.stop()
+        }
+    }
+
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         // The game pauses (told it is in the background, like on iOS) and
         // lets go of the window before this returns; it carries on when the
         // player comes back. Android may still close it while away.
         if (started && !away) {
             away = true
+            syncSensors()
             nativePause()
         }
     }
@@ -555,6 +571,7 @@ class IosGameActivity :
         gyroscope: Boolean,
         magnetometer: Boolean,
         deviceMotion: Boolean,
+        magneticAttitude: Boolean,
     )
 
     private external fun nativeAccelerometer(
@@ -584,6 +601,7 @@ class IosGameActivity :
         y: Double,
         z: Double,
         w: Double,
+        magnetic: Boolean,
         timestamp: Double,
     )
 

@@ -8,7 +8,7 @@
 //! Main parts, in order: poller and state globals, `Operation` struct, `register` and queue-facing
 //! lifecycle helpers, and `NSOperation` / `NSBlockOperation` Objective-C method handlers.
 
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::{queue, INSTANCE_SIZE, POLL, STATE_OFFSET};
@@ -20,6 +20,9 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
 
 const SLOWEST_POLL: Duration = Duration::from_secs(1);
+const DEFAULT_RETAIN_COUNT: usize = 1;
+
+static BLOCK_OPERATION_CLASS: OnceLock<Class> = OnceLock::new();
 
 /// Every operation's state sits behind this lock (lock order: `QUEUE_LOCK`, then `STATE`).
 static STATE: Mutex<()> = Mutex::new(());
@@ -84,13 +87,24 @@ pub(super) fn register() {
         ],
     );
     let block_operation_class = define_class("NSBlockOperation", "NSOperation", INSTANCE_SIZE);
+    counted::count_class(block_operation_class);
+    let _ = BLOCK_OPERATION_CLASS.set(block_operation_class);
     class_methods(
         block_operation_class,
-        &[("blockOperationWithBlock:", block_operation_with_block as usize)],
+        &[
+            ("alloc", block_operation_alloc as usize),
+            ("allocWithZone:", block_operation_alloc_with_zone as usize),
+            ("blockOperationWithBlock:", block_operation_with_block as usize),
+        ],
     );
     methods(
         block_operation_class,
         &[
+            ("retain", block_operation_retain as usize),
+            ("release", block_operation_release as usize),
+            ("autorelease", block_operation_autorelease as usize),
+            ("retainCount", block_operation_retain_count as usize),
+            ("dealloc", block_operation_dealloc as usize),
             ("addExecutionBlock:", block_operation_add as usize),
             ("executionBlocks", block_operation_blocks as usize),
             ("main", block_operation_main as usize),
@@ -214,7 +228,7 @@ pub(super) fn watch(target: Id) {
 }
 
 pub(super) fn block_operation(class: Class, block: usize) -> Id {
-    let object = runtime::alloc_instance(class);
+    let object = alloc_block_operation(class);
     if block != 0 {
         let block = block_copy(block as *mut BlockHeader) as usize;
         with_state(|| operation(object).blocks.push(block));
@@ -273,7 +287,7 @@ fn changing<R>(target: Id, key: &str, change: impl FnOnce() -> R) -> R {
 }
 
 /// Runs a blocking wait without holding the 32-bit guest lock in GIL mode.
-fn waiting<R>(wait: impl FnOnce() -> R) -> R {
+pub(super) fn waiting<R>(wait: impl FnOnce() -> R) -> R {
     use arm32_bridge::engine::runtime::{gil_held, parallel, without_gil};
     if !parallel() && gil_held() {
         without_gil(wait)
@@ -414,8 +428,66 @@ extern "C" fn operation_set_name(this: Id, _: Sel, name: Id) {
     with_state(|| operation(this).name = name);
 }
 
+fn alloc_block_operation(class: Class) -> Id {
+    let object = runtime::alloc_instance(class);
+    if BLOCK_OPERATION_CLASS.get().copied() == Some(class) {
+        counted::track(object, clean_up_block_operation);
+    }
+    object
+}
+
+fn clean_up_block_operation(object: Id) {
+    let owned = with_state(|| {
+        let slot = (object + STATE_OFFSET) as *mut *mut Operation;
+        let pointer = unsafe { std::mem::replace(&mut *slot, std::ptr::null_mut()) };
+        (!pointer.is_null()).then(|| unsafe { Box::from_raw(pointer) })
+    });
+    if let Some(state) = owned {
+        for block in state.blocks {
+            block_release(block as *mut BlockHeader);
+        }
+        if state.completion != 0 {
+            block_release(state.completion as *mut BlockHeader);
+        }
+        for dependency in state.dependencies {
+            counted::release(dependency);
+        }
+    }
+    runtime::object_finished(object);
+}
+
+extern "C" fn block_operation_alloc(class: Class, _: Sel) -> Id {
+    alloc_block_operation(class)
+}
+
+extern "C" fn block_operation_alloc_with_zone(class: Class, _: Sel, _zone: usize) -> Id {
+    alloc_block_operation(class)
+}
+
+extern "C" fn block_operation_retain(this: Id, _: Sel) -> Id {
+    counted::retain(this)
+}
+
+extern "C" fn block_operation_release(this: Id, _: Sel) {
+    counted::release(this);
+}
+
+extern "C" fn block_operation_autorelease(this: Id, _: Sel) -> Id {
+    counted::autorelease(this)
+}
+
+extern "C" fn block_operation_retain_count(this: Id, _: Sel) -> usize {
+    counted::count(this).unwrap_or(DEFAULT_RETAIN_COUNT)
+}
+
+extern "C" fn block_operation_dealloc(this: Id, _: Sel) {
+    if !counted::is_tracked(this) {
+        clean_up_block_operation(this);
+    }
+}
+
 extern "C" fn block_operation_with_block(class: Class, _: Sel, block: usize) -> Id {
-    block_operation(class, block)
+    counted::autorelease(block_operation(class, block))
 }
 
 extern "C" fn block_operation_add(this: Id, _: Sel, block: usize) {

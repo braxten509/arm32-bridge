@@ -41,6 +41,8 @@ const TRANSITION_OPTION_SHIFT: usize = 20;
 const TRANSITION_OPTION_MASK: usize = 7;
 
 static CONTROLLER_CHILDREN: Mutex<Option<HashMap<Id, Vec<Id>>>> = Mutex::new(None);
+/// Per-window leaked weak-reference slot (`Box<Id>`) tracking the current first responder.
+static FIRST_RESPONDERS: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
 
 // A broken view hierarchy that points back at itself must not spin.
 thread_local! {
@@ -105,9 +107,12 @@ pub(super) fn deliver_motion_event(selector: &'static str, subtype: isize, event
     if window == 0 {
         return;
     }
-    let target = active_motion_responder(window);
+    let (target, retained) = active_motion_responder(window);
     if target != 0 && runtime::responds(target, selector) {
         runtime::send(target, selector, &[subtype as usize, event]);
+    }
+    if retained {
+        counted::release(target);
     }
 }
 
@@ -148,10 +153,10 @@ pub(super) fn register_responder() {
     methods(
         responder,
         &[
-            ("becomeFirstResponder", return_true as usize),
-            ("resignFirstResponder", return_true as usize),
+            ("becomeFirstResponder", responder_become_first as usize),
+            ("resignFirstResponder", responder_resign_first as usize),
             ("canBecomeFirstResponder", return_false as usize),
-            ("isFirstResponder", return_false as usize),
+            ("isFirstResponder", responder_is_first as usize),
             ("nextResponder", responder_next_responder as usize),
             ("touchesBegan:withEvent:", responder_touches_began as usize),
             ("touchesMoved:withEvent:", responder_touches_moved as usize),
@@ -494,10 +499,87 @@ fn pass_motion(this: Id, name: &'static str, subtype: isize, event: Id) {
     }
 }
 
-fn active_motion_responder(window: Id) -> Id {
+fn first_responder_slot(window: Id) -> *mut Id {
+    let mut table = FIRST_RESPONDERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let address = *table
+        .get_or_insert_with(HashMap::new)
+        .entry(window)
+        .or_insert_with(|| Box::into_raw(Box::new(0usize)) as usize);
+    address as *mut Id
+}
+
+fn responder_window(object: Id) -> Id {
+    if object == 0 {
+        return 0;
+    }
+    if class_is(object, "UIWindow") {
+        return object;
+    }
+    if class_is(object, "UIView") {
+        let window = super::hierarchy::window_of(object);
+        if window != 0 {
+            return window;
+        }
+    }
+    if class_is(object, "UIViewController") {
+        let view = property_get(object, "view").unwrap_or(0) as Id;
+        if view != 0 {
+            let window = super::hierarchy::window_of(view);
+            if window != 0 {
+                return window;
+            }
+        }
+    }
+    key_window()
+}
+
+extern "C" fn responder_become_first(this: Id, _selector: Sel) -> bool {
+    let window = responder_window(this);
+    if window != 0 && this != 0 {
+        counted::store_weak(first_responder_slot(window), this);
+    }
+    true
+}
+
+extern "C" fn responder_resign_first(this: Id, _selector: Sel) -> bool {
+    let window = responder_window(this);
+    if window != 0 {
+        let slot = first_responder_slot(window);
+        let current = counted::load_weak_retained(slot);
+        if current == this {
+            counted::store_weak(slot, 0);
+        }
+        if current != 0 {
+            counted::release(current);
+        }
+    }
+    true
+}
+
+extern "C" fn responder_is_first(this: Id, _selector: Sel) -> bool {
+    if this == 0 {
+        return false;
+    }
+    let window = responder_window(this);
+    if window == 0 {
+        return false;
+    }
+    let current = counted::load_weak_retained(first_responder_slot(window));
+    let matches = current == this;
+    if current != 0 {
+        counted::release(current);
+    }
+    matches
+}
+
+fn active_motion_responder(window: Id) -> (Id, bool) {
+    let first = counted::load_weak_retained(first_responder_slot(window));
+    if first != 0 {
+        return (first, true);
+    }
     let mut current = property_get(window, "rootViewController").unwrap_or(0) as Id;
     if current == 0 {
-        return window;
+        return (window, false);
     }
     for _ in 0..MAX_FORWARDING_DEPTH {
         let presented = property_get(current, "presented").unwrap_or(0) as Id;
@@ -521,7 +603,7 @@ fn active_motion_responder(window: Id) -> Id {
         }
         break;
     }
-    current
+    (current, false)
 }
 
 extern "C" fn responder_motion_began(this: Id, _selector: Sel, subtype: isize, event: Id) {

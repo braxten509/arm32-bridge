@@ -10,7 +10,7 @@
 use crate::loader::symbols::Registry;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-pub(super) const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
+pub(crate) const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
 pub(super) const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 
 const BLOCK_REFCOUNT_MASK: i32 = 0xfffe;

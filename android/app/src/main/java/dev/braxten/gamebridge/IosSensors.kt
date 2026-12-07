@@ -9,6 +9,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
 
 /**
  * Listens to Android's motion sensors while a game is on screen and forwards samples in Apple's units.
@@ -16,14 +17,14 @@ import android.hardware.SensorManager
  * Android's accelerometer reports proper acceleration in m/s^2 along (+X right, +Y up, +Z out of screen),
  * whereas Apple's UIAcceleration and CMAcceleration report gravity-signed values in standard-gravity
  * units (-android / 9.80665). Gyroscope (rad/s), magnetometer (uT), and rotation-vector quaternion share
- * the same right-handed hardware axes on portrait phones.
+ * the same right-handed hardware axes on portrait phones; sensor timestamps are mapped onto CLOCK_MONOTONIC.
  */
 class IosSensors(
     context: Context,
     private val onAccelerometer: (Double, Double, Double, Double) -> Unit,
     private val onGyroscope: (Double, Double, Double, Double) -> Unit,
     private val onMagnetometer: (Double, Double, Double, Int, Double) -> Unit,
-    private val onAttitude: (Double, Double, Double, Double, Double) -> Unit,
+    private val onAttitude: (Double, Double, Double, Double, Boolean, Double) -> Unit,
 ) : SensorEventListener {
     companion object {
         private const val STANDARD_GRAVITY = 9.80665
@@ -40,9 +41,9 @@ class IosSensors(
     private val accelerometer: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val gyroscope: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     private val magnetometer: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-    private val rotationVector: Sensor? =
-        sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+    private val magneticRotationVector: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    private val gameRotationVector: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+    private val rotationVector: Sensor? = magneticRotationVector ?: gameRotationVector
     private val quaternion = FloatArray(QUATERNION_COMPONENTS)
     private var listening = false
 
@@ -56,7 +57,10 @@ class IosSensors(
         get() = magnetometer != null
 
     val hasDeviceMotion: Boolean
-        get() = accelerometer != null
+        get() = accelerometer != null || rotationVector != null
+
+    val hasMagneticAttitude: Boolean
+        get() = magneticRotationVector != null
 
     /** Registers sensor listeners at game rate while the game activity is visible. */
     fun start() {
@@ -64,10 +68,13 @@ class IosSensors(
         val manager = sensorManager ?: return
         val sensors = listOfNotNull(accelerometer, gyroscope, magnetometer, rotationVector)
         if (sensors.isEmpty()) return
+        var registeredAny = false
         for (sensor in sensors) {
-            manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+            if (manager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)) {
+                registeredAny = true
+            }
         }
-        listening = true
+        listening = registeredAny
     }
 
     /** Unregisters all sensor listeners when the game pauses or closes. */
@@ -79,7 +86,8 @@ class IosSensors(
 
     override fun onSensorChanged(event: SensorEvent) {
         if (!listening || event.values.size < MIN_VECTOR_COMPONENTS) return
-        val timestamp = event.timestamp / NANOSECONDS_PER_SECOND
+        val monotonicNanos = event.timestamp - SystemClock.elapsedRealtimeNanos() + System.nanoTime()
+        val timestamp = monotonicNanos / NANOSECONDS_PER_SECOND
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {
                 val x = -event.values[0].toDouble() / STANDARD_GRAVITY
@@ -121,6 +129,7 @@ class IosSensors(
                     quaternion[2].toDouble(),
                     quaternion[3].toDouble(),
                     quaternion[0].toDouble(),
+                    event.sensor.type == Sensor.TYPE_ROTATION_VECTOR,
                     timestamp,
                 )
             }

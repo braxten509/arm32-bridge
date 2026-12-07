@@ -2173,6 +2173,7 @@ headerHeight	f@:
 headerReferenceSize	{CGSize=ff}@:
 headerViewForSection:	@@:i
 heading	@@:
+heading	d@:	class:CMDeviceMotion
 headingAccuracy	d@:
 headingAvailable	c@:
 headingFilter	d@:

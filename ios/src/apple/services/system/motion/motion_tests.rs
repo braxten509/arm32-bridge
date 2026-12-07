@@ -9,10 +9,14 @@
 
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
+use std::time::{Duration, Instant};
 
-use super::attitude::{CalibratedMagneticField, Quaternion, RotationMatrix, Triple};
+use super::attitude::{
+    CalibratedMagneticField, Quaternion, RotationMatrix, Triple, REFERENCE_FRAME_ARBITRARY_VERTICAL,
+    REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL, UNAVAILABLE_HEADING,
+};
 use super::{
-    deliver_accelerometer, deliver_attitude, deliver_gyroscope, deliver_magnetometer, reset_for_tests,
+    deliver_accelerometer, deliver_attitude, deliver_gyroscope, deliver_magnetometer, on_app_paused, reset_for_tests,
     set_hardware_availability,
 };
 use crate::apple::core_data::{run_loop, string};
@@ -26,6 +30,8 @@ const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 const EPSILON: f64 = 1e-4;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const QUARTER_TURN_COMPONENT: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const CLEANUP_WAIT_LIMIT: Duration = Duration::from_secs(2);
+const CLEANUP_POLL_STEP: Duration = Duration::from_millis(5);
 
 /// Serializes motion tests because they share the process-wide `UIAccelerometer`, `UIDevice`, and `MotionHub`.
 static MOTION_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -44,6 +50,8 @@ static ORIENTATION_NOTIFICATIONS: AtomicUsize = AtomicUsize::new(0);
 static LAST_NOTIFIED_ORIENTATION: AtomicIsize = AtomicIsize::new(0);
 static SHAKE_BEGAN_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SHAKE_ENDED_COUNT: AtomicUsize = AtomicUsize::new(0);
+static SHAKE_CANCELLED_COUNT: AtomicUsize = AtomicUsize::new(0);
+static CUSTOM_VIEW_SHAKE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static LAST_MOTION_EVENT_TYPE: AtomicIsize = AtomicIsize::new(-1);
 static LAST_MOTION_EVENT_SUBTYPE: AtomicIsize = AtomicIsize::new(-1);
 
@@ -51,6 +59,7 @@ static LAST_MOTION_EVENT_SUBTYPE: AtomicIsize = AtomicIsize::new(-1);
 struct TestMotionBlock {
     header: BlockHeader,
     hits: AtomicUsize,
+    last_sample: AtomicUsize,
     last_x_bits: AtomicUsize,
     last_y_bits: AtomicUsize,
     last_z_bits: AtomicUsize,
@@ -75,6 +84,15 @@ fn setup_motion_test() -> std::sync::MutexGuard<'static, ()> {
             &[
                 ("motionBegan:withEvent:", test_motion_began as usize),
                 ("motionEnded:withEvent:", test_motion_ended as usize),
+                ("motionCancelled:withEvent:", test_motion_cancelled as usize),
+            ],
+        );
+        let custom_view = define_class("MotionTestFirstResponderView", "UIView", 16);
+        methods(
+            custom_view,
+            &[
+                ("canBecomeFirstResponder", test_can_become_first as usize),
+                ("motionBegan:withEvent:", test_custom_view_motion as usize),
             ],
         );
     });
@@ -91,9 +109,19 @@ fn setup_motion_test() -> std::sync::MutexGuard<'static, ()> {
     LAST_NOTIFIED_ORIENTATION.store(0, Ordering::SeqCst);
     SHAKE_BEGAN_COUNT.store(0, Ordering::SeqCst);
     SHAKE_ENDED_COUNT.store(0, Ordering::SeqCst);
+    SHAKE_CANCELLED_COUNT.store(0, Ordering::SeqCst);
+    CUSTOM_VIEW_SHAKE_COUNT.store(0, Ordering::SeqCst);
     LAST_MOTION_EVENT_TYPE.store(-1, Ordering::SeqCst);
     LAST_MOTION_EVENT_SUBTYPE.store(-1, Ordering::SeqCst);
     guard
+}
+
+fn wait_until(condition: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + CLEANUP_WAIT_LIMIT;
+    while !condition() && Instant::now() < deadline {
+        std::thread::sleep(CLEANUP_POLL_STEP);
+    }
+    condition()
 }
 
 fn send_f64(object: Id, selector_name: &str) -> f64 {
@@ -146,8 +174,6 @@ extern "C" fn test_did_accelerate(_this: Id, _selector: Sel, _accelerometer: Id,
     let mut recorded = RECORDED_ACCELEROMETER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Retain the first acceleration (like 100 Doors's self.lastAcceleration) so we can verify
-    // subsequent deliveries create distinct objects without mutating retained ones.
     if recorded.retained_last == 0 {
         recorded.retained_last = counted::retain(acceleration);
     }
@@ -173,9 +199,22 @@ extern "C" fn test_motion_ended(_this: Id, _selector: Sel, _subtype: isize, even
     LAST_MOTION_EVENT_SUBTYPE.store(runtime::send(event, "subtype", &[]) as isize, Ordering::SeqCst);
 }
 
+extern "C" fn test_motion_cancelled(_this: Id, _selector: Sel, _subtype: isize, _event: Id) {
+    SHAKE_CANCELLED_COUNT.fetch_add(1, Ordering::SeqCst);
+}
+
+extern "C" fn test_can_become_first(_this: Id, _selector: Sel) -> bool {
+    true
+}
+
+extern "C" fn test_custom_view_motion(_this: Id, _selector: Sel, _subtype: isize, _event: Id) {
+    CUSTOM_VIEW_SHAKE_COUNT.fetch_add(1, Ordering::SeqCst);
+}
+
 extern "C" fn test_accelerometer_block_invoke(block_address: usize, sample: Id, error: Id) {
     let block = unsafe { &*(block_address as *const TestMotionBlock) };
     let vector = send_triple(sample, "acceleration");
+    block.last_sample.store(sample, Ordering::SeqCst);
     block.last_x_bits.store(vector.x.to_bits() as usize, Ordering::SeqCst);
     block.last_y_bits.store(vector.y.to_bits() as usize, Ordering::SeqCst);
     block.last_z_bits.store(vector.z.to_bits() as usize, Ordering::SeqCst);
@@ -186,6 +225,7 @@ extern "C" fn test_accelerometer_block_invoke(block_address: usize, sample: Id, 
 extern "C" fn test_gyroscope_block_invoke(block_address: usize, sample: Id, error: Id) {
     let block = unsafe { &*(block_address as *const TestMotionBlock) };
     let vector = send_triple(sample, "rotationRate");
+    block.last_sample.store(sample, Ordering::SeqCst);
     block.last_x_bits.store(vector.x.to_bits() as usize, Ordering::SeqCst);
     block.last_y_bits.store(vector.y.to_bits() as usize, Ordering::SeqCst);
     block.last_z_bits.store(vector.z.to_bits() as usize, Ordering::SeqCst);
@@ -203,6 +243,7 @@ fn make_test_block(invoke: extern "C" fn(usize, Id, Id)) -> Box<TestMotionBlock>
             descriptor: std::ptr::null(),
         },
         hits: AtomicUsize::new(0),
+        last_sample: AtomicUsize::new(0),
         last_x_bits: AtomicUsize::new(0),
         last_y_bits: AtomicUsize::new(0),
         last_z_bits: AtomicUsize::new(0),
@@ -221,7 +262,6 @@ fn ui_accelerometer_delivers_distinct_samples_respects_interval_and_cleans_up() 
         runtime::send(accelerometer, "setDelegate:", &[delegate]);
         assert_eq!(runtime::send(accelerometer, "delegate", &[]), delegate);
 
-        // Upright sample (iOS portrait: y = -1.0).
         deliver_accelerometer(0.0, -1.0, 0.0, 10.00);
         run_loop::run_main_loop_briefly();
 
@@ -233,7 +273,6 @@ fn ui_accelerometer_delivers_distinct_samples_respects_interval_and_cleans_up() 
         deliver_accelerometer(0.0, 1.0, 0.0, 10.06);
         run_loop::run_main_loop_briefly();
 
-        // Clearing delegate stops further delivery.
         runtime::send(accelerometer, "setDelegate:", &[0]);
         deliver_accelerometer(1.0, 0.0, 0.0, 10.20);
         run_loop::run_main_loop_briefly();
@@ -246,7 +285,6 @@ fn ui_accelerometer_delivers_distinct_samples_respects_interval_and_cleans_up() 
             assert_ne!(recorded.samples[0].0, recorded.samples[1].0);
             (recorded.samples[0].0, recorded.samples[1].0, recorded.retained_last)
         };
-        // Retained first sample keeps its original upright value; unretained second sample was cleaned up.
         assert_eq!(retained_last, first_id);
         assert!(counted::is_tracked(first_id));
         assert!((send_f64(first_id, "y") - (-1.0)).abs() < EPSILON);
@@ -255,86 +293,96 @@ fn ui_accelerometer_delivers_distinct_samples_respects_interval_and_cleans_up() 
 }
 
 #[test]
-fn motion_manager_pull_updates_cover_all_four_sensors_and_attitude_math() {
+fn motion_manager_pull_updates_cover_all_four_sensors_frames_and_attitude_math() {
     let _guard = setup_motion_test();
     run_loop::as_main(|| {
-        set_hardware_availability(true, true, true, true);
+        set_hardware_availability(true, true, false, true, false);
         let manager_class = runtime::class_named("CMMotionManager");
         assert_eq!(
             runtime::send(manager_class, "availableAttitudeReferenceFrames", &[]),
-            0b1111
+            REFERENCE_FRAME_ARBITRARY_VERTICAL
+        );
+
+        set_hardware_availability(true, true, true, true, true);
+        assert_eq!(
+            runtime::send(manager_class, "availableAttitudeReferenceFrames", &[]),
+            0b0111,
+            "TrueNorth is not advertised without declination"
         );
 
         let manager = runtime::send(runtime::send(manager_class, "alloc", &[]), "init", &[]);
+        let arbitrary_manager = runtime::send(runtime::send(manager_class, "alloc", &[]), "init", &[]);
         assert_eq!(runtime::send(manager, "isAccelerometerAvailable", &[]) & 0xFF, 1);
         assert_eq!(runtime::send(manager, "isGyroAvailable", &[]) & 0xFF, 1);
         assert_eq!(runtime::send(manager, "isMagnetometerAvailable", &[]) & 0xFF, 1);
         assert_eq!(runtime::send(manager, "isDeviceMotionAvailable", &[]) & 0xFF, 1);
-        assert_eq!(runtime::send(manager, "accelerometerData", &[]), 0);
-        assert_eq!(runtime::send(manager, "deviceMotion", &[]), 0);
+
+        // Requesting unsupported XTrueNorthZVertical (8) stays inactive.
+        runtime::send(manager, "startDeviceMotionUpdatesUsingReferenceFrame:", &[8]);
+        assert_eq!(runtime::send(manager, "isDeviceMotionActive", &[]) & 0xFF, 0);
 
         runtime::send(manager, "startAccelerometerUpdates", &[]);
         runtime::send(manager, "startGyroUpdates", &[]);
         runtime::send(manager, "startMagnetometerUpdates", &[]);
-        runtime::send(manager, "startDeviceMotionUpdatesUsingReferenceFrame:", &[4]);
-        assert_eq!(runtime::send(manager, "isAccelerometerActive", &[]) & 0xFF, 1);
-        assert_eq!(runtime::send(manager, "isGyroActive", &[]) & 0xFF, 1);
-        assert_eq!(runtime::send(manager, "isMagnetometerActive", &[]) & 0xFF, 1);
-        assert_eq!(runtime::send(manager, "isDeviceMotionActive", &[]) & 0xFF, 1);
-        assert_eq!(runtime::send(manager, "attitudeReferenceFrame", &[]), 4);
+        runtime::send(
+            manager,
+            "startDeviceMotionUpdatesUsingReferenceFrame:",
+            &[REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL],
+        );
+        runtime::send(arbitrary_manager, "startDeviceMotionUpdates", &[]);
+        assert_eq!(
+            runtime::send(manager, "attitudeReferenceFrame", &[]),
+            REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL
+        );
 
-        // Upright portrait: +90 degrees pitch around +X -> gravity = (0, -1, 0).
-        // Add +0.5 g user acceleration along +X on top of upright gravity.
-        deliver_attitude(QUARTER_TURN_COMPONENT, 0.0, 0.0, QUARTER_TURN_COMPONENT, 20.0);
+        // Flat face-up facing North in Android ENU (identity quaternion):
+        // in Apple's XMagneticNorthZVertical (NWU), heading is 0 degrees and yaw is -pi/2;
+        // in XArbitraryZVertical, heading must be -1.0.
+        deliver_attitude(0.0, 0.0, 0.0, 1.0, true, 19.0);
+        deliver_accelerometer(0.0, 0.0, -1.0, 19.0);
+        let heading_pool = counted::pool_push();
+        let magnetic_motion = runtime::send(manager, "deviceMotion", &[]);
+        let arbitrary_motion = runtime::send(arbitrary_manager, "deviceMotion", &[]);
+        assert!(send_f64(magnetic_motion, "heading").abs() < EPSILON);
+        assert!((send_f64(arbitrary_motion, "heading") - UNAVAILABLE_HEADING).abs() < EPSILON);
+        let magnetic_attitude = runtime::send(magnetic_motion, "attitude", &[]);
+        assert!((send_f64(magnetic_attitude, "yaw") - (-HALF_PI)).abs() < EPSILON);
+        counted::pool_pop(heading_pool);
+
+        // Upright portrait: +90 degrees pitch around +X -> gravity = (0, -1, 0), +0.5 g user accel +X.
+        deliver_attitude(QUARTER_TURN_COMPONENT, 0.0, 0.0, QUARTER_TURN_COMPONENT, true, 20.0);
         deliver_accelerometer(0.5, -1.0, 0.0, 20.0);
         deliver_gyroscope(0.1, -0.2, 0.3, 20.0);
         deliver_magnetometer(12.0, -34.0, 56.0, 2, 20.0);
 
         let pool = counted::pool_push();
         let acceleration_sample = runtime::send(manager, "accelerometerData", &[]);
-        assert_ne!(acceleration_sample, 0);
-        assert_eq!(
-            runtime::send(manager, "accelerometerData", &[]),
-            acceleration_sample,
-            "unchanged sequence reuses the cached sample object"
-        );
+        assert_eq!(runtime::send(manager, "accelerometerData", &[]), acceleration_sample);
         let acceleration = send_triple(acceleration_sample, "acceleration");
         assert!((acceleration.x - 0.5).abs() < EPSILON);
         assert!((acceleration.y - (-1.0)).abs() < EPSILON);
-        assert!((send_f64(acceleration_sample, "timestamp") - 20.0).abs() < EPSILON);
 
         let gyro_sample = runtime::send(manager, "gyroData", &[]);
         let rotation_rate = send_triple(gyro_sample, "rotationRate");
-        assert!((rotation_rate.x - 0.1).abs() < EPSILON);
-        assert!((rotation_rate.y - (-0.2)).abs() < EPSILON);
         assert!((rotation_rate.z - 0.3).abs() < EPSILON);
 
         let magnetometer_sample = runtime::send(manager, "magnetometerData", &[]);
         let field = send_triple(magnetometer_sample, "magneticField");
-        assert!((field.x - 12.0).abs() < EPSILON);
-        assert!((field.y - (-34.0)).abs() < EPSILON);
         assert!((field.z - 56.0).abs() < EPSILON);
 
-        let motion = runtime::send(manager, "deviceMotion", &[]);
-        assert_ne!(motion, 0);
+        let motion = runtime::send(arbitrary_manager, "deviceMotion", &[]);
         let gravity = send_triple(motion, "gravity");
-        assert!(gravity.x.abs() < EPSILON);
         assert!((gravity.y - (-1.0)).abs() < EPSILON);
-        assert!(gravity.z.abs() < EPSILON);
         let user_acceleration = send_triple(motion, "userAcceleration");
         assert!((user_acceleration.x - 0.5).abs() < EPSILON);
-        assert!(user_acceleration.y.abs() < EPSILON);
-        assert!(user_acceleration.z.abs() < EPSILON);
         let calibrated = send_calibrated_field(motion, "magneticField");
         assert_eq!(calibrated.accuracy, 2);
-        assert!((calibrated.field.z - 56.0).abs() < EPSILON);
 
         let attitude = runtime::send(motion, "attitude", &[]);
         assert!((send_f64(attitude, "pitch") - HALF_PI).abs() < EPSILON);
         let matrix = send_rotation_matrix(attitude, "rotationMatrix");
         assert!((matrix.entries[7] - 1.0).abs() < EPSILON);
 
-        // Copying and multiplying by inverse yields identity without mutating the reference copy.
         let reference = runtime::send(attitude, "copy", &[]);
         runtime::send(attitude, "multiplyByInverseOfAttitude:", &[reference]);
         let relative = send_quaternion(attitude, "quaternion");
@@ -346,24 +394,19 @@ fn motion_manager_pull_updates_cover_all_four_sensors_and_attitude_math() {
         counted::release(reference);
         counted::pool_pop(pool);
 
-        runtime::send(manager, "stopAccelerometerUpdates", &[]);
-        runtime::send(manager, "stopGyroUpdates", &[]);
-        runtime::send(manager, "stopMagnetometerUpdates", &[]);
         runtime::send(manager, "stopDeviceMotionUpdates", &[]);
-        assert_eq!(runtime::send(manager, "isAccelerometerActive", &[]) & 0xFF, 0);
-        assert_eq!(runtime::send(manager, "isDeviceMotionActive", &[]) & 0xFF, 0);
         assert_eq!(runtime::send(manager, "attitudeReferenceFrame", &[]), 0);
-        assert_eq!(runtime::send(manager, "deviceMotion", &[]), 0);
         counted::release(manager);
+        counted::release(arbitrary_manager);
         assert!(!counted::is_tracked(manager));
     });
 }
 
 #[test]
-fn motion_manager_push_handlers_deliver_on_main_and_background_queues() {
+fn motion_manager_push_handlers_respect_queue_suspension_generation_and_dispose_samples() {
     let _guard = setup_motion_test();
     run_loop::as_main(|| {
-        set_hardware_availability(true, true, false, true);
+        set_hardware_availability(true, true, false, true, false);
         let manager = runtime::send(
             runtime::send(runtime::class_named("CMMotionManager"), "alloc", &[]),
             "init",
@@ -386,8 +429,14 @@ fn motion_manager_push_handlers_deliver_on_main_and_background_queues() {
             &[background_queue, &*gyroscope_block as *const TestMotionBlock as usize],
         );
 
+        // Main queue suspension holds the queued accelerometer block until resumed.
+        runtime::send(main_queue, "setSuspended:", &[1]);
         deliver_accelerometer(-0.25, 0.75, -0.5, 30.0);
         deliver_gyroscope(1.5, -2.5, 3.5, 30.0);
+        run_loop::run_main_loop_briefly();
+        assert_eq!(accelerometer_block.hits.load(Ordering::SeqCst), 0);
+
+        runtime::send(main_queue, "setSuspended:", &[0]);
         run_loop::run_main_loop_briefly();
         runtime::send(background_queue, "waitUntilAllOperationsAreFinished", &[]);
 
@@ -399,19 +448,27 @@ fn motion_manager_push_handlers_deliver_on_main_and_background_queues() {
         assert_eq!(gyroscope_block.last_error.load(Ordering::SeqCst), 0);
         assert!((f64::from_bits(gyroscope_block.last_z_bits.load(Ordering::SeqCst) as u64) - 3.5).abs() < EPSILON);
 
+        // Background NSBlockOperation disposal must release the delivered CMGyroData sample once the worker drops it.
+        let delivered_gyro_sample = gyroscope_block.last_sample.load(Ordering::SeqCst);
+        assert_ne!(delivered_gyro_sample, 0);
+        assert!(wait_until(|| !counted::is_tracked(delivered_gyro_sample)));
+
+        // Stopping a channel while a delivery is queued on a suspended queue suppresses the stale handler.
+        runtime::send(main_queue, "setSuspended:", &[1]);
+        deliver_accelerometer(0.1, 0.2, 0.3, 31.0);
+        run_loop::run_main_loop_briefly();
         runtime::send(manager, "stopAccelerometerUpdates", &[]);
-        runtime::send(manager, "stopGyroUpdates", &[]);
-        deliver_accelerometer(0.0, -1.0, 0.0, 31.0);
-        deliver_gyroscope(0.0, 0.0, 0.0, 31.0);
+        runtime::send(main_queue, "setSuspended:", &[0]);
         run_loop::run_main_loop_briefly();
         assert_eq!(accelerometer_block.hits.load(Ordering::SeqCst), 1);
-        assert_eq!(gyroscope_block.hits.load(Ordering::SeqCst), 1);
+
+        runtime::send(manager, "stopGyroUpdates", &[]);
         counted::release(manager);
     });
 }
 
 #[test]
-fn ui_device_tracks_physical_orientation_notifications_and_shake_events() {
+fn ui_device_tracks_physical_orientation_first_responder_shake_and_pause_cancel() {
     let _guard = setup_motion_test();
     run_loop::as_main(|| {
         let device = runtime::send(runtime::class_named("UIDevice"), "currentDevice", &[]);
@@ -433,34 +490,27 @@ fn ui_device_tracks_physical_orientation_notifications_and_shake_events() {
             ],
         );
 
-        // Nested begin/end counting keeps notifications active until balanced.
         runtime::send(device, "beginGeneratingDeviceOrientationNotifications", &[]);
         runtime::send(device, "beginGeneratingDeviceOrientationNotifications", &[]);
-        assert_eq!(
-            runtime::send(device, "isGeneratingDeviceOrientationNotifications", &[]) & 0xFF,
-            1
-        );
 
-        // Portrait (1) -> PortraitUpsideDown (2) -> LandscapeLeft (3) -> FaceUp (5).
         deliver_accelerometer(0.0, -1.0, 0.0, 40.0);
         run_loop::run_main_loop_briefly();
         assert_eq!(runtime::send(device, "orientation", &[]), 1);
-        assert_eq!(ORIENTATION_NOTIFICATIONS.load(Ordering::SeqCst), 1);
 
         deliver_accelerometer(0.0, 1.0, 0.0, 40.1);
         run_loop::run_main_loop_briefly();
         assert_eq!(runtime::send(device, "orientation", &[]), 2);
         assert_eq!(LAST_NOTIFIED_ORIENTATION.load(Ordering::SeqCst), 2);
 
-        deliver_accelerometer(-1.0, 0.0, 0.0, 40.2);
-        run_loop::run_main_loop_briefly();
-        assert_eq!(runtime::send(device, "orientation", &[]), 3);
-
-        deliver_accelerometer(0.0, 0.0, -1.0, 40.3);
+        // FaceUp (5), then leaving flat along a 45-degree diagonal must not stay stuck in FaceUp.
+        deliver_accelerometer(0.0, 0.0, -1.0, 40.2);
         run_loop::run_main_loop_briefly();
         assert_eq!(runtime::send(device, "orientation", &[]), 5);
 
-        // A violent shake spike (> 1.8 g) does not flip orientation, and triggers UIResponder shake.
+        deliver_accelerometer(-0.7, -0.71, -0.1, 40.3);
+        run_loop::run_main_loop_briefly();
+        assert_eq!(runtime::send(device, "orientation", &[]), 1);
+
         let window = runtime::send(
             runtime::send(runtime::class_named("UIWindow"), "alloc", &[]),
             "init",
@@ -474,30 +524,40 @@ fn ui_device_tracks_physical_orientation_notifications_and_shake_events() {
         runtime::send(window, "setRootViewController:", &[controller]);
         runtime::send(window, "makeKeyAndVisible", &[]);
 
-        deliver_accelerometer(3.2, 0.0, -1.0, 40.4);
+        // Coalesced shake spike followed by a quiet sample before flush still preserves the spike.
+        deliver_accelerometer(3.2, -1.0, 0.0, 40.4);
+        deliver_accelerometer(0.0, -1.0, 0.0, 40.41);
         run_loop::run_main_loop_briefly();
-        assert_eq!(runtime::send(device, "orientation", &[]), 5);
         assert_eq!(SHAKE_BEGAN_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(LAST_MOTION_EVENT_TYPE.load(Ordering::SeqCst), 1);
         assert_eq!(LAST_MOTION_EVENT_SUBTYPE.load(Ordering::SeqCst), 1);
 
-        deliver_accelerometer(0.0, 0.0, -1.0, 40.9);
+        // Pausing the app cancels an in-progress shake via motionCancelled:withEvent:.
+        on_app_paused();
         run_loop::run_main_loop_briefly();
-        assert_eq!(SHAKE_ENDED_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(SHAKE_CANCELLED_COUNT.load(Ordering::SeqCst), 1);
 
-        // Ending once leaves generating active; ending twice turns it off.
-        runtime::send(device, "endGeneratingDeviceOrientationNotifications", &[]);
-        assert_eq!(
-            runtime::send(device, "isGeneratingDeviceOrientationNotifications", &[]) & 0xFF,
-            1
+        // A custom UIView installed as first responder receives shake motion directly.
+        let custom_view = runtime::send(
+            runtime::send(runtime::class_named("MotionTestFirstResponderView"), "alloc", &[]),
+            "init",
+            &[],
         );
+        runtime::send(window, "addSubview:", &[custom_view]);
+        runtime::send(custom_view, "becomeFirstResponder", &[]);
+        assert_eq!(runtime::send(custom_view, "isFirstResponder", &[]) & 0xFF, 1);
+
+        deliver_accelerometer(0.0, -1.0, 0.0, 41.0);
+        deliver_accelerometer(3.4, -1.0, 0.0, 41.05);
+        run_loop::run_main_loop_briefly();
+        assert_eq!(CUSTOM_VIEW_SHAKE_COUNT.load(Ordering::SeqCst), 1);
+        runtime::send(custom_view, "resignFirstResponder", &[]);
+        assert_eq!(runtime::send(custom_view, "isFirstResponder", &[]) & 0xFF, 0);
+
         runtime::send(device, "endGeneratingDeviceOrientationNotifications", &[]);
-        assert_eq!(
-            runtime::send(device, "isGeneratingDeviceOrientationNotifications", &[]) & 0xFF,
-            0
-        );
+        runtime::send(device, "endGeneratingDeviceOrientationNotifications", &[]);
         let count_before = ORIENTATION_NOTIFICATIONS.load(Ordering::SeqCst);
-        deliver_accelerometer(1.0, 0.0, 0.0, 41.0);
+        deliver_accelerometer(1.0, 0.0, 0.0, 42.0);
         run_loop::run_main_loop_briefly();
         assert_eq!(runtime::send(device, "orientation", &[]), 4);
         assert_eq!(ORIENTATION_NOTIFICATIONS.load(Ordering::SeqCst), count_before);

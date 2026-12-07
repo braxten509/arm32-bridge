@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::operation::{self, ask, block_operation, finished_now, operation_wait, watch, with_state};
+use super::operation::{self, ask, block_operation, finished_now, operation_wait, waiting, watch, with_state};
 use super::{INSTANCE_SIZE, NO_LIMIT, STATE_OFFSET};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::counted;
@@ -175,10 +175,13 @@ pub(super) extern "C" fn queue_wait_all(this: Id, _: Sel) {
             return;
         }
         // Timeout covers operations whose dependencies finish on a different queue.
-        guard = QUEUE_CHANGED
-            .wait_timeout(guard, QUEUE_WAIT_TIMEOUT)
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .0;
+        // Release the 32-bit guest lock while waiting so queue workers can enter guest blocks.
+        guard = waiting(|| {
+            QUEUE_CHANGED
+                .wait_timeout(guard, QUEUE_WAIT_TIMEOUT)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0
+        });
     }
 }
 
@@ -284,6 +287,7 @@ extern "C" fn queue_current(class: Class, selector: Sel) -> Id {
 extern "C" fn queue_add_block(this: Id, _: Sel, block: usize) {
     let target = block_operation(runtime::class_named("NSBlockOperation"), block);
     queue_add_operation(this, 0, target);
+    counted::release(target);
 }
 
 extern "C" fn queue_operations(this: Id, _: Sel) -> Id {

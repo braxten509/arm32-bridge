@@ -3,16 +3,20 @@
 //! Used by `super::register` to expose the full `CMMotionManager` API across accelerometer,
 //! gyroscope, magnetometer, and fused device-motion sensors.
 //!
-//! Uses `super::{build_channel_sample, channel_sequence_and_timestamp, lock_hub, schedule_flush,
-//! HardwareAvailability, ReleasedResources, SensorChannel}`, `crate::apple::shared::{counted,
-//! object}`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
+//! Uses `super::attitude`, `super::{build_channel_sample, channel_sequence_and_timestamp, lock_hub,
+//! schedule_flush, HardwareAvailability, ReleasedResources, SensorChannel}`,
+//! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`, and
+//! `crate::apple_system::mach`.
 //!
-//! Main parts, in order: manager/reference-frame constants, `register_manager`, channel start/stop
-//! and pull-sample helpers, and `CMMotionManager` Objective-C methods.
+//! Main parts, in order: manager constants, `register_manager`, channel start/stop and pull-sample
+//! helpers, and `CMMotionManager` Objective-C methods.
 
 use std::sync::OnceLock;
 
-use super::attitude::DEFAULT_RETAIN_COUNT;
+use super::attitude::{
+    DEFAULT_RETAIN_COUNT, REFERENCE_FRAME_ARBITRARY_VERTICAL, REFERENCE_FRAME_CORRECTED_VERTICAL,
+    REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL, REFERENCE_FRAME_NONE,
+};
 use super::{
     build_channel_sample, channel_sequence_and_timestamp, lock_hub, schedule_flush, HardwareAvailability,
     ReleasedResources, SensorChannel,
@@ -23,15 +27,6 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, BlockHeader};
 
 const MANAGER_INSTANCE_SIZE: usize = 8;
-const REFERENCE_FRAME_NONE: usize = 0;
-/// `CMAttitudeReferenceFrameXArbitraryZVertical`.
-const REFERENCE_FRAME_ARBITRARY_VERTICAL: usize = 1;
-/// `CMAttitudeReferenceFrameXArbitraryCorrectedZVertical`.
-const REFERENCE_FRAME_CORRECTED_VERTICAL: usize = 1 << 1;
-/// `CMAttitudeReferenceFrameXMagneticNorthZVertical`.
-const REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL: usize = 1 << 2;
-/// `CMAttitudeReferenceFrameXTrueNorthZVertical`.
-const REFERENCE_FRAME_TRUE_NORTH_VERTICAL: usize = 1 << 3;
 
 static MANAGER_CLASS: OnceLock<Class> = OnceLock::new();
 
@@ -123,15 +118,16 @@ pub(super) fn register_manager() {
     );
 }
 
+/// Reports only the reference frames this bridge can genuinely produce from Android sensors.
+///
+/// `XTrueNorthZVertical` is intentionally omitted because magnetic declination is not computed.
 fn available_reference_frames(hardware: HardwareAvailability) -> usize {
     if !hardware.device_motion {
         return REFERENCE_FRAME_NONE;
     }
     let mut frames = REFERENCE_FRAME_ARBITRARY_VERTICAL;
-    if hardware.magnetometer {
-        frames |= REFERENCE_FRAME_CORRECTED_VERTICAL
-            | REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL
-            | REFERENCE_FRAME_TRUE_NORTH_VERTICAL;
+    if hardware.magnetic_attitude {
+        frames |= REFERENCE_FRAME_CORRECTED_VERTICAL | REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL;
     }
     frames
 }
@@ -154,7 +150,9 @@ fn start_channel(this: Id, kind: SensorChannel, queue: Id, handler: usize, refer
     let mut released = ReleasedResources::new();
     let should_schedule = {
         let mut hub = lock_hub();
-        if !sensor_available(hub.hardware, kind) {
+        let frame_supported =
+            reference_frame.is_none_or(|frame| (available_reference_frames(hub.hardware) & frame) != 0);
+        if !sensor_available(hub.hardware, kind) || !frame_supported {
             if copied_handler != 0 {
                 released.handlers.push(copied_handler);
             }
@@ -201,10 +199,13 @@ fn pull_channel_sample(this: Id, kind: SensorChannel) -> Id {
     let mut released = ReleasedResources::new();
     let result = {
         let mut hub = lock_hub();
-        let active = hub
+        let Some((active, reference_frame)) = hub
             .managers
             .get(&this)
-            .is_some_and(|manager| manager.channel(kind).active);
+            .map(|manager| (manager.channel(kind).active, manager.reference_frame))
+        else {
+            return 0;
+        };
         if !active {
             0
         } else if let Some((sequence, _)) = channel_sequence_and_timestamp(&hub, kind) {
@@ -215,7 +216,7 @@ fn pull_channel_sample(this: Id, kind: SensorChannel) -> Id {
             });
             if let Some(existing) = cached {
                 counted::retain(existing)
-            } else if let Some((fresh, built_sequence, _)) = build_channel_sample(&hub, kind) {
+            } else if let Some((fresh, built_sequence, _)) = build_channel_sample(&hub, kind, reference_frame) {
                 if let Some(manager) = hub.managers.get_mut(&this) {
                     let channel = manager.channel_mut(kind);
                     let previous = std::mem::replace(&mut channel.cached_sample, fresh);

@@ -1,12 +1,13 @@
 //! CoreMotion C-layout vector/matrix types, attitude math, and the `CMAttitude` class.
 //!
 //! Used by `super::{mod, samples, motion_tests}` to compute Euler angles, quaternions, rotation
-//! matrices, gravity separation, and relative attitude transforms (`multiplyByInverseOfAttitude:`).
+//! matrices, gravity separation, reference-frame transforms, and `multiplyByInverseOfAttitude:`.
 //!
 //! Uses `crate::apple::shared::{counted, object}` and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: math constants, C-layout value structs and `AttitudeState`, pure attitude
-//! math helpers, `register_attitude` and `make_attitude`, and `CMAttitude` Objective-C methods.
+//! Main parts, in order: layout/matrix/frame constants, C-layout value structs and `AttitudeState`,
+//! pure attitude math helpers, `register_attitude` and `make_attitude`, private math helpers, and
+//! `CMAttitude` Objective-C methods.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -21,11 +22,30 @@ pub(super) const DEFAULT_RETAIN_COUNT: usize = 1;
 pub(super) const MAGNETIC_ACCURACY_UNCALIBRATED: i32 = -1;
 pub(super) const UNAVAILABLE_HEADING: f64 = -1.0;
 
+pub(super) const REFERENCE_FRAME_NONE: usize = 0;
+/// `CMAttitudeReferenceFrameXArbitraryZVertical`.
+pub(super) const REFERENCE_FRAME_ARBITRARY_VERTICAL: usize = 1;
+/// `CMAttitudeReferenceFrameXArbitraryCorrectedZVertical`.
+pub(super) const REFERENCE_FRAME_CORRECTED_VERTICAL: usize = 1 << 1;
+/// `CMAttitudeReferenceFrameXMagneticNorthZVertical`.
+pub(super) const REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL: usize = 1 << 2;
+
+const ROW_ONE_COLUMN_ONE: usize = 0;
+const ROW_ONE_COLUMN_TWO: usize = 1;
+const ROW_TWO_COLUMN_ONE: usize = 3;
+const ROW_TWO_COLUMN_TWO: usize = 4;
+const ROW_THREE_COLUMN_ONE: usize = 6;
+const ROW_THREE_COLUMN_TWO: usize = 7;
+const ROW_THREE_COLUMN_THREE: usize = 8;
+
 /// Cosine-pitch threshold below which Z-X-Y Euler extraction uses gimbal-lock yaw fallback.
 const GIMBAL_LOCK_COSINE_EPSILON: f64 = 1e-6;
 /// Minimum vector norm accepted when normalizing a quaternion or gravity vector.
 const MINIMUM_NORM_EPSILON: f64 = 1e-12;
 const FULL_CIRCLE_DEGREES: f64 = 360.0;
+const QUARTER_TURN_DEGREES: f64 = 90.0;
+/// `sin(45 deg) == cos(45 deg)`, used for the -90-degree Z rotation converting ENU to NWU.
+const QUARTER_TURN_COMPONENT: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -101,13 +121,16 @@ pub(super) fn attitude_from_quaternion(raw: Quaternion) -> AttitudeState {
     let quaternion = normalize_quaternion(raw);
     let rotation_matrix = rotation_matrix_from_quaternion(quaternion);
     let entries = rotation_matrix.entries;
-    let sine_pitch = entries[7].clamp(-1.0, 1.0);
+    let sine_pitch = entries[ROW_THREE_COLUMN_TWO].clamp(-1.0, 1.0);
     let pitch = sine_pitch.asin();
     let cosine_pitch = pitch.cos();
     let (roll, yaw) = if cosine_pitch.abs() > GIMBAL_LOCK_COSINE_EPSILON {
-        ((-entries[6]).atan2(entries[8]), (-entries[1]).atan2(entries[4]))
+        (
+            (-entries[ROW_THREE_COLUMN_ONE]).atan2(entries[ROW_THREE_COLUMN_THREE]),
+            (-entries[ROW_ONE_COLUMN_TWO]).atan2(entries[ROW_TWO_COLUMN_TWO]),
+        )
     } else {
-        (0.0, entries[3].atan2(entries[0]))
+        (0.0, entries[ROW_TWO_COLUMN_ONE].atan2(entries[ROW_ONE_COLUMN_ONE]))
     };
     AttitudeState {
         roll,
@@ -115,6 +138,26 @@ pub(super) fn attitude_from_quaternion(raw: Quaternion) -> AttitudeState {
         yaw,
         quaternion,
         rotation_matrix,
+    }
+}
+
+/// Converts an Android ENU rotation-vector quaternion into the requested Apple reference frame.
+///
+/// Android's `TYPE_ROTATION_VECTOR` uses East-North-Up (+Y North), whereas Apple's
+/// `CMAttitudeReferenceFrameXMagneticNorthZVertical` uses North-West-Up (+X North), which differs
+/// by a -90 degree rotation around +Z.
+pub(super) fn attitude_for_reference_frame(raw: Quaternion, reference_frame: usize) -> AttitudeState {
+    let normalized = normalize_quaternion(raw);
+    if reference_frame == REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL {
+        let east_north_up_to_north_west_up = Quaternion {
+            x: 0.0,
+            y: 0.0,
+            z: -QUARTER_TURN_COMPONENT,
+            w: QUARTER_TURN_COMPONENT,
+        };
+        attitude_from_quaternion(multiply_quaternions(east_north_up_to_north_west_up, normalized))
+    } else {
+        attitude_from_quaternion(normalized)
     }
 }
 
@@ -150,18 +193,25 @@ pub(super) fn attitude_from_gravity(gravity: Triple) -> AttitudeState {
 pub(super) fn gravity_from_quaternion(raw: Quaternion) -> Triple {
     let entries = rotation_matrix_from_quaternion(normalize_quaternion(raw)).entries;
     Triple {
-        x: -entries[6],
-        y: -entries[7],
-        z: -entries[8],
+        x: -entries[ROW_THREE_COLUMN_ONE],
+        y: -entries[ROW_THREE_COLUMN_TWO],
+        z: -entries[ROW_THREE_COLUMN_THREE],
     }
 }
 
-/// Computes magnetic heading in degrees `[0, 360)` from a fused attitude when calibrated.
-pub(super) fn heading_from_attitude(attitude: &AttitudeState, has_magnetometer: bool) -> f64 {
-    if !has_magnetometer {
+/// Computes `CMDeviceMotion.heading` matching Apple's reference-frame contract.
+///
+/// Arbitrary frames always report `-1.0`; magnetic-north frames with a calibrated magnetic
+/// rotation vector report heading in `[0, 360)` degrees clockwise from Magnetic North.
+pub(super) fn heading_for_reference_frame(
+    attitude: &AttitudeState,
+    reference_frame: usize,
+    has_magnetic_reading: bool,
+) -> f64 {
+    if reference_frame != REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL || !has_magnetic_reading {
         return UNAVAILABLE_HEADING;
     }
-    (-attitude.yaw.to_degrees()).rem_euclid(FULL_CIRCLE_DEGREES)
+    (-(attitude.yaw.to_degrees() + QUARTER_TURN_DEGREES)).rem_euclid(FULL_CIRCLE_DEGREES)
 }
 
 /// Registers the reference-counted `CMAttitude` Objective-C class and its methods.

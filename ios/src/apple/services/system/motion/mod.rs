@@ -4,14 +4,15 @@
 //! readings via JNI), and `motion_tests`. Coalesces high-rate sensor events onto the main run loop
 //! and dispatches active `CMMotionManager` handlers onto their target `NSOperationQueue`.
 //!
-//! Uses sibling `attitude`, `manager`, and `samples`, `crate::apple::core_data::{run_loop, string}`,
-//! `crate::apple::screens::views`, `crate::apple::shared::counted`, `crate::apple_objects::runtime`,
-//! `crate::apple_system::mach`, and `crate::loader::symbols`.
+//! Uses sibling `attitude`, `dispatch`, `manager`, and `samples`, `crate::apple::core_data::{run_loop,
+//! string}`, `crate::apple::screens::views`, `crate::apple::shared::counted`,
+//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: submodule declarations, timing/block constants, hub and queue-delivery
-//! types, public hardware ingestion and registration API, main-thread flush, and queue dispatch.
+//! Main parts, in order: submodule declarations, timing/queue constants, hub state types, public
+//! hardware ingestion and registration API, and main-thread sensor flush helpers.
 
 mod attitude;
+mod dispatch;
 mod manager;
 mod samples;
 
@@ -23,9 +24,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use attitude::{
-    attitude_from_gravity, attitude_from_quaternion, gravity_from_quaternion, heading_from_attitude, AttitudeState,
-    CalibratedMagneticField, Quaternion, Triple,
+    attitude_for_reference_frame, attitude_from_gravity, gravity_from_quaternion, heading_for_reference_frame,
+    AttitudeState, CalibratedMagneticField, Quaternion, Triple,
 };
+use dispatch::{dispatch_delivery, PendingDelivery};
 use samples::{
     make_accelerometer_data, make_device_motion, make_gyroscope_data, make_magnetometer_data, register_sample_classes,
 };
@@ -33,7 +35,7 @@ use samples::{
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::screens::views;
 use crate::apple::shared::counted;
-use crate::apple_objects::runtime::{self, Id};
+use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols::{leak, Registry};
 
@@ -42,7 +44,8 @@ const DEFAULT_UPDATE_INTERVAL: f64 = 1.0 / 60.0;
 const MINIMUM_UPDATE_INTERVAL: f64 = 1.0 / 100.0;
 /// Low-pass filter weight separating sustained gravity from quick user motion when no rotation vector exists.
 const GRAVITY_LOW_PASS_ALPHA: f64 = 0.8;
-const BLOCK_HAS_COPY_DISPOSE: i32 = 1 << 25;
+/// Maximum queued CoreMotion handler operations allowed per channel so suspended queues stay bounded.
+const MAX_IN_FLIGHT_DELIVERIES: usize = 2;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct HardwareAvailability {
@@ -50,6 +53,7 @@ pub(super) struct HardwareAvailability {
     pub(super) gyroscope: bool,
     pub(super) magnetometer: bool,
     pub(super) device_motion: bool,
+    pub(super) magnetic_attitude: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,6 +67,8 @@ pub(super) enum SensorChannel {
 #[derive(Default)]
 pub(super) struct ChannelState {
     pub(super) active: bool,
+    pub(super) generation: u64,
+    pub(super) in_flight: usize,
     pub(super) update_interval: f64,
     pub(super) queue: Id,
     pub(super) handler: usize,
@@ -111,9 +117,10 @@ pub(super) struct MotionHub {
     gyroscope_sequence: u64,
     magnetometer: Option<(CalibratedMagneticField, f64)>,
     magnetometer_sequence: u64,
-    attitude: Option<(Quaternion, f64)>,
+    attitude: Option<(Quaternion, bool, f64)>,
     attitude_sequence: u64,
     gravity_filter: Option<Triple>,
+    pending_shake_peak: Option<(f64, f64)>,
     device_motion_sequence: u64,
     last_uikit_accelerometer_sequence: u64,
     last_device_orientation_sequence: u64,
@@ -146,6 +153,7 @@ impl ReleasedResources {
             self.samples.push(std::mem::replace(&mut channel.cached_sample, 0));
         }
         channel.active = false;
+        channel.generation = channel.generation.wrapping_add(1);
         channel.last_delivered_timestamp = None;
         channel.last_delivered_sequence = 0;
         channel.last_cached_sequence = 0;
@@ -164,49 +172,28 @@ impl ReleasedResources {
     }
 }
 
-struct PendingDelivery {
-    queue: Id,
-    handler: usize,
-    sample: Id,
-}
-
-#[repr(C)]
-struct QueuedMotionDelivery {
-    header: BlockHeader,
-    handler: usize,
-    sample: Id,
-}
-
-#[repr(C)]
-struct BlockDescriptor {
-    reserved: usize,
-    size: usize,
-    copy: extern "C" fn(*mut BlockHeader, *const BlockHeader),
-    dispose: extern "C" fn(*mut BlockHeader),
-}
-
-static QUEUED_MOTION_DESCRIPTOR: BlockDescriptor = BlockDescriptor {
-    reserved: 0,
-    size: std::mem::size_of::<QueuedMotionDelivery>(),
-    copy: copy_queued_motion,
-    dispose: dispose_queued_motion,
-};
-
 static HUB: OnceLock<Mutex<MotionHub>> = OnceLock::new();
 static FLUSH_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Records which hardware motion sensors exist on the host device.
-pub fn set_hardware_availability(accelerometer: bool, gyroscope: bool, magnetometer: bool, device_motion: bool) {
+pub fn set_hardware_availability(
+    accelerometer: bool,
+    gyroscope: bool,
+    magnetometer: bool,
+    device_motion: bool,
+    magnetic_attitude: bool,
+) {
     let mut hub = lock_hub();
     hub.hardware = HardwareAvailability {
         accelerometer,
         gyroscope,
         magnetometer,
         device_motion,
+        magnetic_attitude,
     };
 }
 
-/// Ingests one accelerometer reading (in Apple g-units and uptime seconds) from any thread.
+/// Ingests one accelerometer reading (in Apple g-units and monotonic seconds) from any thread.
 pub fn deliver_accelerometer(x: f64, y: f64, z: f64, timestamp: f64) {
     let sample = Triple { x, y, z };
     {
@@ -223,12 +210,23 @@ pub fn deliver_accelerometer(x: f64, y: f64, z: f64, timestamp: f64) {
             },
             None => sample,
         });
+        let gravity = current_gravity(&hub);
+        let delta_x = sample.x - gravity.x;
+        let delta_y = sample.y - gravity.y;
+        let delta_z = sample.z - gravity.z;
+        let user_magnitude = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
+        hub.pending_shake_peak = Some(match hub.pending_shake_peak {
+            Some((peak_magnitude, peak_timestamp)) if peak_magnitude >= user_magnitude => {
+                (peak_magnitude, peak_timestamp)
+            }
+            _ => (user_magnitude, timestamp),
+        });
         hub.device_motion_sequence = hub.device_motion_sequence.wrapping_add(1);
     }
     schedule_flush();
 }
 
-/// Ingests one gyroscope reading (in rad/s and uptime seconds) from any thread.
+/// Ingests one gyroscope reading (in rad/s and monotonic seconds) from any thread.
 pub fn deliver_gyroscope(x: f64, y: f64, z: f64, timestamp: f64) {
     {
         let mut hub = lock_hub();
@@ -239,7 +237,7 @@ pub fn deliver_gyroscope(x: f64, y: f64, z: f64, timestamp: f64) {
     schedule_flush();
 }
 
-/// Ingests one magnetometer reading (in microteslas, accuracy, and uptime seconds) from any thread.
+/// Ingests one magnetometer reading (in microteslas, accuracy, and monotonic seconds) from any thread.
 pub fn deliver_magnetometer(x: f64, y: f64, z: f64, accuracy: i32, timestamp: f64) {
     {
         let mut hub = lock_hub();
@@ -256,16 +254,35 @@ pub fn deliver_magnetometer(x: f64, y: f64, z: f64, accuracy: i32, timestamp: f6
     schedule_flush();
 }
 
-/// Ingests one fused attitude quaternion (`x, y, z, w` and uptime seconds) from any thread.
-pub fn deliver_attitude(x: f64, y: f64, z: f64, w: f64, timestamp: f64) {
+/// Ingests one fused attitude quaternion (`x, y, z, w`, magnetic flag, and monotonic seconds).
+pub fn deliver_attitude(x: f64, y: f64, z: f64, w: f64, magnetic: bool, timestamp: f64) {
     {
         let mut hub = lock_hub();
         hub.hardware.device_motion = true;
-        hub.attitude = Some((Quaternion { x, y, z, w }, timestamp));
+        if magnetic {
+            hub.hardware.magnetic_attitude = true;
+        }
+        hub.attitude = Some((Quaternion { x, y, z, w }, magnetic, timestamp));
         hub.attitude_sequence = hub.attitude_sequence.wrapping_add(1);
         hub.device_motion_sequence = hub.device_motion_sequence.wrapping_add(1);
     }
     schedule_flush();
+}
+
+/// Clears transient sensor history and cancels any active shake when the game moves to background.
+pub fn on_app_paused() {
+    {
+        let mut hub = lock_hub();
+        hub.gravity_filter = None;
+        hub.pending_shake_peak = None;
+        for manager in hub.managers.values_mut() {
+            manager.accelerometer.last_delivered_timestamp = None;
+            manager.gyroscope.last_delivered_timestamp = None;
+            manager.magnetometer.last_delivered_timestamp = None;
+            manager.device_motion.last_delivered_timestamp = None;
+        }
+    }
+    run_loop::post(run_loop::Work::Native(Box::new(views::cancel_shake_for_pause)));
 }
 
 /// Registers `CMErrorDomain`, `CMMotionManager`, and the CoreMotion sample data classes.
@@ -317,18 +334,17 @@ pub(super) fn channel_sequence_and_timestamp(hub: &MotionHub, kind: SensorChanne
         SensorChannel::Magnetometer => hub
             .magnetometer
             .map(|(_, timestamp)| (hub.magnetometer_sequence, timestamp)),
-        SensorChannel::DeviceMotion => (hub.device_motion_sequence > 0).then(|| {
-            let timestamp = hub
-                .accelerometer
-                .map(|(_, stamp)| stamp)
-                .or_else(|| hub.attitude.map(|(_, stamp)| stamp))
-                .unwrap_or(0.0);
-            (hub.device_motion_sequence, timestamp)
-        }),
+        SensorChannel::DeviceMotion => {
+            (hub.device_motion_sequence > 0).then(|| (hub.device_motion_sequence, device_motion_timestamp(hub)))
+        }
     }
 }
 
-pub(super) fn build_channel_sample(hub: &MotionHub, kind: SensorChannel) -> Option<(Id, u64, f64)> {
+pub(super) fn build_channel_sample(
+    hub: &MotionHub,
+    kind: SensorChannel,
+    reference_frame: usize,
+) -> Option<(Id, u64, f64)> {
     match kind {
         SensorChannel::Accelerometer => hub.accelerometer.map(|(sample, timestamp)| {
             (
@@ -355,13 +371,8 @@ pub(super) fn build_channel_sample(hub: &MotionHub, kind: SensorChannel) -> Opti
             if hub.device_motion_sequence == 0 {
                 return None;
             }
-            let timestamp = hub
-                .accelerometer
-                .map(|(_, stamp)| stamp)
-                .or_else(|| hub.attitude.map(|(_, stamp)| stamp))
-                .or_else(|| hub.gyroscope.map(|(_, stamp)| stamp))
-                .unwrap_or(0.0);
-            let attitude = current_attitude_state(hub);
+            let timestamp = device_motion_timestamp(hub);
+            let (attitude, has_magnetic_reading) = current_attitude_state(hub, reference_frame);
             let gravity = current_gravity(hub);
             let user_acceleration = match hub.accelerometer {
                 Some((sample, _)) => Triple {
@@ -375,7 +386,7 @@ pub(super) fn build_channel_sample(hub: &MotionHub, kind: SensorChannel) -> Opti
             let magnetic_field = hub
                 .magnetometer
                 .map_or_else(CalibratedMagneticField::default, |(field, _)| field);
-            let heading = heading_from_attitude(&attitude, hub.hardware.magnetometer && hub.attitude.is_some());
+            let heading = heading_for_reference_frame(&attitude, reference_frame, has_magnetic_reading);
             Some((
                 make_device_motion(
                     attitude,
@@ -397,17 +408,14 @@ pub(super) fn build_channel_sample(hub: &MotionHub, kind: SensorChannel) -> Opti
 fn flush_on_main_thread() {
     FLUSH_PENDING.store(false, Ordering::Release);
 
-    let (uikit_sample, orientation_gravity, deliveries) = {
+    let (uikit_sample, orientation_gravity) = {
         let mut hub = lock_hub();
         let uikit_sample = if hub.accelerometer_sequence != hub.last_uikit_accelerometer_sequence {
             hub.last_uikit_accelerometer_sequence = hub.accelerometer_sequence;
+            let shake_peak = hub.pending_shake_peak.take();
             hub.accelerometer.map(|(sample, timestamp)| {
-                let gravity = current_gravity(&hub);
-                let delta_x = sample.x - gravity.x;
-                let delta_y = sample.y - gravity.y;
-                let delta_z = sample.z - gravity.z;
-                let user_magnitude = (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z).sqrt();
-                (sample, timestamp, user_magnitude)
+                let (peak_magnitude, peak_timestamp) = shake_peak.unwrap_or((0.0, timestamp));
+                (sample, timestamp, peak_magnitude, peak_timestamp)
             })
         } else {
             None
@@ -420,33 +428,49 @@ fn flush_on_main_thread() {
         } else {
             None
         };
-
-        let deliveries = collect_pending_deliveries(&mut hub);
-        (uikit_sample, orientation_gravity, deliveries)
+        (uikit_sample, orientation_gravity)
     };
 
     let pool = counted::pool_push();
-    if let Some((sample, timestamp, user_magnitude)) = uikit_sample {
-        views::deliver_accelerometer_sample(sample.x, sample.y, sample.z, timestamp, user_magnitude);
+    if let Some((sample, timestamp, peak_magnitude, peak_timestamp)) = uikit_sample {
+        views::deliver_accelerometer_sample(sample.x, sample.y, sample.z, timestamp, peak_magnitude, peak_timestamp);
     }
     if let Some(gravity) = orientation_gravity {
         views::update_orientation_from_gravity(gravity.x, gravity.y, gravity.z);
     }
+
+    // Collect CoreMotion deliveries after UIKit callbacks so a UIKit handler that stops or replaces
+    // a CMMotionManager channel prevents stale deliveries immediately.
+    let deliveries = {
+        let mut hub = lock_hub();
+        collect_pending_deliveries(&mut hub)
+    };
     for delivery in deliveries {
         dispatch_delivery(delivery);
     }
     counted::pool_pop(pool);
 }
 
+fn device_motion_timestamp(hub: &MotionHub) -> f64 {
+    match (hub.accelerometer, hub.attitude) {
+        (Some((_, accelerometer_timestamp)), Some((_, _, attitude_timestamp))) => {
+            accelerometer_timestamp.max(attitude_timestamp)
+        }
+        (Some((_, accelerometer_timestamp)), None) => accelerometer_timestamp,
+        (None, Some((_, _, attitude_timestamp))) => attitude_timestamp,
+        (None, None) => hub.gyroscope.map_or(0.0, |(_, timestamp)| timestamp),
+    }
+}
+
 fn orientation_gravity_vector(hub: &MotionHub) -> Option<Triple> {
-    if let Some((quaternion, _)) = hub.attitude {
+    if let Some((quaternion, _, _)) = hub.attitude {
         return Some(gravity_from_quaternion(quaternion));
     }
     hub.accelerometer.map(|(sample, _)| sample)
 }
 
 fn current_gravity(hub: &MotionHub) -> Triple {
-    if let Some((quaternion, _)) = hub.attitude {
+    if let Some((quaternion, _, _)) = hub.attitude {
         gravity_from_quaternion(quaternion)
     } else if let Some(filtered) = hub.gravity_filter {
         filtered
@@ -457,11 +481,11 @@ fn current_gravity(hub: &MotionHub) -> Triple {
     }
 }
 
-fn current_attitude_state(hub: &MotionHub) -> AttitudeState {
-    if let Some((quaternion, _)) = hub.attitude {
-        attitude_from_quaternion(quaternion)
+fn current_attitude_state(hub: &MotionHub, reference_frame: usize) -> (AttitudeState, bool) {
+    if let Some((quaternion, magnetic, _)) = hub.attitude {
+        (attitude_for_reference_frame(quaternion, reference_frame), magnetic)
     } else {
-        attitude_from_gravity(current_gravity(hub))
+        (attitude_from_gravity(current_gravity(hub)), false)
     }
 }
 
@@ -486,22 +510,27 @@ fn collect_pending_deliveries(hub: &mut MotionHub) -> Vec<PendingDelivery> {
             let Some((sequence, timestamp)) = channel_sequence_and_timestamp(hub, kind) else {
                 continue;
             };
-            let should_send = hub.managers.get(&manager_id).is_some_and(|manager| {
+            let Some(reference_frame) = hub.managers.get(&manager_id).and_then(|manager| {
                 let channel = manager.channel(kind);
-                if !channel.active || channel.handler == 0 || channel.last_delivered_sequence == sequence {
-                    return false;
+                if !channel.active
+                    || channel.handler == 0
+                    || channel.last_delivered_sequence == sequence
+                    || channel.in_flight >= MAX_IN_FLIGHT_DELIVERIES
+                {
+                    return None;
                 }
-                match channel.last_delivered_timestamp {
+                let ready = match channel.last_delivered_timestamp {
                     Some(previous) if timestamp >= previous => {
                         timestamp - previous >= effective_interval(channel.update_interval)
                     }
                     _ => true,
-                }
-            });
-            if !should_send {
+                };
+                ready.then_some(manager.reference_frame)
+            }) else {
                 continue;
-            }
-            let Some((sample, built_sequence, built_timestamp)) = build_channel_sample(hub, kind) else {
+            };
+            let Some((sample, built_sequence, built_timestamp)) = build_channel_sample(hub, kind, reference_frame)
+            else {
                 continue;
             };
             let Some(manager) = hub.managers.get_mut(&manager_id) else {
@@ -511,80 +540,43 @@ fn collect_pending_deliveries(hub: &mut MotionHub) -> Vec<PendingDelivery> {
             let channel = manager.channel_mut(kind);
             channel.last_delivered_sequence = built_sequence;
             channel.last_delivered_timestamp = Some(built_timestamp);
+            let generation = channel.generation;
             let handler = block_copy(channel.handler as *mut BlockHeader) as usize;
             let queue = channel.queue;
             if queue != 0 {
                 counted::retain(queue);
             }
-            deliveries.push(PendingDelivery { queue, handler, sample });
+            deliveries.push(PendingDelivery {
+                manager_id,
+                kind,
+                generation,
+                queue,
+                handler,
+                sample,
+            });
         }
     }
     deliveries
 }
 
-fn dispatch_delivery(delivery: PendingDelivery) {
-    let queues_class = runtime::class_named("NSOperationQueue");
-    let main_queue = if queues_class != 0 {
-        runtime::send(queues_class, "mainQueue", &[])
-    } else {
-        0
-    };
-    if delivery.queue == 0 || delivery.queue == main_queue {
-        invoke_motion_handler(delivery.handler, delivery.sample);
-    } else {
-        let mut block = QueuedMotionDelivery {
-            header: BlockHeader {
-                isa: 0,
-                flags: BLOCK_HAS_COPY_DISPOSE,
-                reserved: 0,
-                invoke: run_queued_motion as usize,
-                descriptor: &QUEUED_MOTION_DESCRIPTOR as *const BlockDescriptor as *const [usize; 4],
-            },
-            handler: delivery.handler,
-            sample: delivery.sample,
-        };
-        runtime::send(
-            delivery.queue,
-            "addOperationWithBlock:",
-            &[&mut block as *mut QueuedMotionDelivery as usize],
-        );
-    }
-    block_release(delivery.handler as *mut BlockHeader);
-    counted::release(delivery.sample);
-    if delivery.queue != 0 {
-        counted::release(delivery.queue);
+pub(super) fn is_channel_generation_live(manager_id: Id, kind: SensorChannel, generation: u64) -> bool {
+    lock_hub().managers.get(&manager_id).is_some_and(|manager| {
+        let channel = manager.channel(kind);
+        channel.active && channel.generation == generation
+    })
+}
+
+pub(super) fn begin_in_flight(manager_id: Id, kind: SensorChannel) {
+    let mut hub = lock_hub();
+    if let Some(manager) = hub.managers.get_mut(&manager_id) {
+        manager.channel_mut(kind).in_flight += 1;
     }
 }
 
-fn invoke_motion_handler(handler: usize, sample: Id) {
-    if handler == 0 {
-        return;
+pub(super) fn finish_in_flight(manager_id: Id, kind: SensorChannel) {
+    let mut hub = lock_hub();
+    if let Some(manager) = hub.managers.get_mut(&manager_id) {
+        let channel = manager.channel_mut(kind);
+        channel.in_flight = channel.in_flight.saturating_sub(1);
     }
-    let invoke = unsafe { (*(handler as *const BlockHeader)).invoke };
-    let callback: extern "C" fn(usize, Id, Id) = unsafe { std::mem::transmute(invoke) };
-    callback(handler, sample, 0);
-}
-
-extern "C" fn copy_queued_motion(destination: *mut BlockHeader, source: *const BlockHeader) {
-    unsafe {
-        let source = &*(source as *const QueuedMotionDelivery);
-        let destination = &mut *(destination as *mut QueuedMotionDelivery);
-        destination.handler = block_copy(source.handler as *mut BlockHeader) as usize;
-        destination.sample = counted::retain(source.sample);
-    }
-}
-
-extern "C" fn dispose_queued_motion(block: *mut BlockHeader) {
-    unsafe {
-        let delivery = &*(block as *const QueuedMotionDelivery);
-        block_release(delivery.handler as *mut BlockHeader);
-        counted::release(delivery.sample);
-    }
-}
-
-extern "C" fn run_queued_motion(block: usize) {
-    let delivery = unsafe { &*(block as *const QueuedMotionDelivery) };
-    let pool = counted::pool_push();
-    invoke_motion_handler(delivery.handler, delivery.sample);
-    counted::pool_pop(pool);
 }

@@ -21,6 +21,7 @@ mod mach_tests;
 
 use crate::loader::symbols::Registry;
 
+pub(crate) use blocks::BLOCK_HAS_COPY_DISPOSE;
 pub use blocks::{block_copy, block_release, call_block, BlockHeader, MALLOC_BLOCK_CLASS};
 pub(crate) use dispatch::TIMED_OUT;
 pub(crate) use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};

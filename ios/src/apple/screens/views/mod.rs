@@ -46,9 +46,9 @@ use crate::apple::graphics::geometry;
 use crate::loader::symbols::Registry;
 
 pub use crate::apple::shared::properties::{content_stamp, property_get, property_set, property_set_object};
-pub(crate) use accelerometer::deliver_sample as deliver_accelerometer_sample;
 #[cfg(test)]
 pub(crate) use accelerometer::reset_for_tests as reset_accelerometer_for_tests;
+pub(crate) use accelerometer::{cancel_shake_for_pause, deliver_sample as deliver_accelerometer_sample};
 pub(crate) use animations::will_change;
 pub use application::ignoring_touches;
 #[cfg(test)]

@@ -1,15 +1,14 @@
 //! `UIAccelerometer`, `UIAcceleration`, and shake-gesture delivery for UIKit apps.
 //!
-//! Used by `views::mod` (`register` and `deliver_accelerometer_sample` re-export),
+//! Used by `views::mod` (`register`, `deliver_accelerometer_sample`, and `cancel_shake_for_pause`),
 //! `services::system::motion` (forwarding live Android accelerometer samples on the main thread),
 //! and motion unit tests.
 //!
-//! Uses `super::{controller, window}`, `crate::apple::core_data::string`,
-//! `crate::apple::screens::touch`, `crate::apple::shared::{counted, object, properties}`, and
-//! `crate::apple_objects::runtime`.
+//! Uses `super::controller`, `crate::apple::core_data::string`, `crate::apple::screens::touch`,
+//! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: throttling/shake constants, `AccelerationState` and `ShakeState` types,
-//! shared statics, `register` and `deliver_sample`, Objective-C methods, and private helpers.
+//! shared statics, `register` and delivery helpers, private helpers, and Objective-C methods.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -18,7 +17,7 @@ use crate::apple::core_data::string;
 use crate::apple::screens::touch;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const ACCELEROMETER_INSTANCE_SIZE: usize = 8;
@@ -54,6 +53,8 @@ struct ShakeState {
 
 static SHARED_ACCELEROMETER: OnceLock<Id> = OnceLock::new();
 static ACCELERATION_CLASS: OnceLock<Class> = OnceLock::new();
+/// Leaked zeroing weak-reference slot (`Box<Id>`) holding `UIAccelerometer.delegate`.
+static DELEGATE_WEAK_SLOT: OnceLock<usize> = OnceLock::new();
 static LAST_DELIVERED_TIMESTAMP: Mutex<Option<f64>> = Mutex::new(None);
 static SHAKE_STATE: Mutex<ShakeState> = Mutex::new(ShakeState {
     shaking: false,
@@ -105,13 +106,20 @@ pub(super) fn register() {
 ///
 /// Allocates a fresh autoreleased `UIAcceleration` per delivery so delegates that retain the
 /// previous sample (such as for shake deltas) observe distinct immutable readings.
-pub(crate) fn deliver_sample(x: f64, y: f64, z: f64, timestamp: f64, user_acceleration_magnitude: f64) {
-    update_shake_gesture(user_acceleration_magnitude, timestamp);
+pub(crate) fn deliver_sample(
+    x: f64,
+    y: f64,
+    z: f64,
+    timestamp: f64,
+    shake_peak_magnitude: f64,
+    shake_peak_timestamp: f64,
+) {
+    update_shake_gesture(shake_peak_magnitude, shake_peak_timestamp);
 
     let Some(&shared) = SHARED_ACCELEROMETER.get() else {
         return;
     };
-    let delegate = property_get(shared, "delegate").unwrap_or(0) as Id;
+    let delegate = counted::load_weak_retained(delegate_slot());
     if delegate == 0 {
         return;
     }
@@ -124,49 +132,59 @@ pub(crate) fn deliver_sample(x: f64, y: f64, z: f64, timestamp: f64, user_accele
     } else {
         configured_interval.max(MINIMUM_UPDATE_INTERVAL)
     };
-    {
+    let should_deliver = {
         let mut last = LAST_DELIVERED_TIMESTAMP
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(previous) = *last {
-            if timestamp >= previous && timestamp - previous < effective_interval {
-                return;
-            }
+        let throttled = last.is_some_and(|previous| timestamp >= previous && timestamp - previous < effective_interval);
+        if !throttled {
+            *last = Some(timestamp);
         }
-        *last = Some(timestamp);
-    }
-
-    let retained_delegate = match counted::try_retain_live(delegate) {
-        Some(false) => {
-            property_set(shared, "delegate", 0);
-            return;
-        }
-        Some(true) => true,
-        None => false,
+        !throttled
     };
 
-    if runtime::responds(delegate, "accelerometer:didAccelerate:") {
+    if should_deliver && runtime::responds(delegate, "accelerometer:didAccelerate:") {
         let sample = make_acceleration(x, y, z, timestamp);
         counted::autorelease(sample);
         runtime::send(delegate, "accelerometer:didAccelerate:", &[shared, sample]);
     }
+    counted::release(delegate);
+}
 
-    if retained_delegate {
-        counted::release(delegate);
+/// Resets throttling and cancels any in-progress shake gesture when the game moves to the background.
+pub(crate) fn cancel_shake_for_pause() {
+    *LAST_DELIVERED_TIMESTAMP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    let was_shaking = {
+        let mut state = SHAKE_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = state.shaking;
+        state.shaking = false;
+        state.last_spike_timestamp = 0.0;
+        previous
+    };
+    if was_shaking {
+        let event = touch::make_motion_event(0.0, MOTION_SUBTYPE_SHAKE);
+        deliver_motion_event("motionCancelled:withEvent:", MOTION_SUBTYPE_SHAKE, event);
     }
 }
 
-/// Resets throttling and shake state between unit tests.
+/// Resets throttling, delegate, and shake state between unit tests.
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {
     *LAST_DELIVERED_TIMESTAMP
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     *SHAKE_STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = ShakeState::default();
+    counted::store_weak(delegate_slot(), 0);
     if let Some(&shared) = SHARED_ACCELEROMETER.get() {
-        property_set(shared, "delegate", 0);
-        property_set(shared, "updateInterval", 0.0_f64.to_bits());
+        crate::apple::shared::properties::property_set(shared, "updateInterval", 0.0_f64.to_bits());
     }
+}
+
+fn delegate_slot() -> *mut Id {
+    let address = *DELEGATE_WEAK_SLOT.get_or_init(|| Box::into_raw(Box::new(0usize)) as usize);
+    address as *mut Id
 }
 
 /// Tracks high-pass acceleration peaks to fire `motionBegan:withEvent:` and `motionEnded:withEvent:`.
@@ -244,12 +262,16 @@ extern "C" fn accelerometer_shared(_class: Class, _selector: Sel) -> Id {
     *SHARED_ACCELEROMETER.get_or_init(|| runtime::alloc_instance(runtime::class_named("UIAccelerometer")))
 }
 
-extern "C" fn accelerometer_delegate(this: Id, _selector: Sel) -> Id {
-    property_get(this, "delegate").unwrap_or(0) as Id
+extern "C" fn accelerometer_delegate(_this: Id, _selector: Sel) -> Id {
+    let delegate = counted::load_weak_retained(delegate_slot());
+    if delegate != 0 {
+        counted::release(delegate);
+    }
+    delegate
 }
 
-extern "C" fn accelerometer_set_delegate(this: Id, _selector: Sel, delegate: Id) {
-    property_set(this, "delegate", delegate as u64);
+extern "C" fn accelerometer_set_delegate(_this: Id, _selector: Sel, delegate: Id) {
+    counted::store_weak(delegate_slot(), delegate);
     *LAST_DELIVERED_TIMESTAMP
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;

@@ -197,7 +197,7 @@ fn classify_orientation(x: f64, y: f64, z: f64, current: isize) -> Option<isize>
         } else {
             ORIENTATION_LANDSCAPE_RIGHT
         })
-    } else if current != ORIENTATION_UNKNOWN {
+    } else if !was_flat && current != ORIENTATION_UNKNOWN {
         Some(current)
     } else if absolute_y >= absolute_x {
         Some(if normalized_y <= 0.0 {

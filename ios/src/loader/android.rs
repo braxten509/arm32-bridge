@@ -253,12 +253,14 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSetSensors(
     gyroscope: jboolean,
     magnetometer: jboolean,
     device_motion: jboolean,
+    magnetic_attitude: jboolean,
 ) {
     crate::apple::services::system::set_hardware_availability(
         accelerometer != 0,
         gyroscope != 0,
         magnetometer != 0,
         device_motion != 0,
+        magnetic_attitude != 0,
     );
 }
 
@@ -302,7 +304,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeMagnetometer
     crate::apple::services::system::deliver_magnetometer(x, y, z, accuracy, timestamp);
 }
 
-/// Delivers one fused attitude quaternion (`x, y, z, w` and uptime seconds) from Android sensors.
+/// Delivers one fused attitude quaternion (`x, y, z, w`, magnetic flag, and monotonic seconds).
 #[no_mangle]
 pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAttitude(
     _environment: *mut JNIEnv,
@@ -311,9 +313,10 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAttitude(
     y: jdouble,
     z: jdouble,
     w: jdouble,
+    magnetic: jboolean,
     timestamp: jdouble,
 ) {
-    crate::apple::services::system::deliver_attitude(x, y, z, w, timestamp);
+    crate::apple::services::system::deliver_attitude(x, y, z, w, magnetic != 0, timestamp);
 }
 
 /// Delivers an Android audio focus loss or gain as an iOS audio session interruption.
@@ -346,6 +349,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePause
     crate::apple::graphics::eagl::release_window();
     release_native_window(NATIVE_WINDOW.swap(0, Ordering::SeqCst));
     crate::apple::audio::sound::set_away(true);
+    crate::apple::services::system::on_app_paused();
     crate::apple::services::app::change_state(true);
 }
 
