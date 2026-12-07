@@ -21,7 +21,7 @@ use super::presentation;
 use super::screen::{current_interface, screen_bounds};
 use super::transitions::{add_options_transition, SHOW_HIDE_TRANSITION_VIEWS};
 use super::view::{view_layer, view_state};
-use super::window::{controllers_in, did_appear, did_disappear, will_appear, will_disappear};
+use super::window::{controllers_in, did_appear, did_disappear, key_window, will_appear, will_disappear};
 use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::storyboard;
@@ -99,6 +99,18 @@ pub(crate) fn pass_touch(this: Id, name: &'static str, touches: Id, event: Id) {
     }
 }
 
+/// Delivers a motion gesture event (`motionBegan:withEvent:` / `motionEnded:withEvent:`) to the active responder.
+pub(super) fn deliver_motion_event(selector: &'static str, subtype: isize, event: Id) {
+    let window = key_window();
+    if window == 0 {
+        return;
+    }
+    let target = active_motion_responder(window);
+    if target != 0 && runtime::responds(target, selector) {
+        runtime::send(target, selector, &[subtype as usize, event]);
+    }
+}
+
 /// Creates a default full-screen autoresizing `UIView` and assigns it to `controller`.
 pub(crate) fn load_default_view(controller: Id) {
     let view = runtime::send(runtime::class_named("UIView"), "alloc", &[]);
@@ -145,6 +157,9 @@ pub(super) fn register_responder() {
             ("touchesMoved:withEvent:", responder_touches_moved as usize),
             ("touchesEnded:withEvent:", responder_touches_ended as usize),
             ("touchesCancelled:withEvent:", responder_touches_cancelled as usize),
+            ("motionBegan:withEvent:", responder_motion_began as usize),
+            ("motionEnded:withEvent:", responder_motion_ended as usize),
+            ("motionCancelled:withEvent:", responder_motion_cancelled as usize),
         ],
     );
 }
@@ -465,6 +480,60 @@ extern "C" fn responder_touches_ended(this: Id, _selector: Sel, touches: Id, eve
 
 extern "C" fn responder_touches_cancelled(this: Id, _selector: Sel, touches: Id, event: Id) {
     pass_touch(this, "touchesCancelled:withEvent:", touches, event);
+}
+
+fn pass_motion(this: Id, name: &'static str, subtype: isize, event: Id) {
+    if TOUCH_FORWARDING.with(Cell::get) >= MAX_FORWARDING_DEPTH {
+        return;
+    }
+    TOUCH_FORWARDING.with(|depth| depth.set(depth.get() + 1));
+    let _depth = ForwardingDepth;
+    let next = runtime::send(this, "nextResponder", &[]);
+    if next != 0 && next != this && runtime::responds(next, name) {
+        runtime::send(next, name, &[subtype as usize, event]);
+    }
+}
+
+fn active_motion_responder(window: Id) -> Id {
+    let mut current = property_get(window, "rootViewController").unwrap_or(0) as Id;
+    if current == 0 {
+        return window;
+    }
+    for _ in 0..MAX_FORWARDING_DEPTH {
+        let presented = property_get(current, "presented").unwrap_or(0) as Id;
+        if presented != 0 && presented != current {
+            current = presented;
+            continue;
+        }
+        if runtime::responds(current, "topViewController") {
+            let top = runtime::send(current, "topViewController", &[]);
+            if top != 0 && top != current {
+                current = top;
+                continue;
+            }
+        }
+        if runtime::responds(current, "selectedViewController") {
+            let selected = runtime::send(current, "selectedViewController", &[]);
+            if selected != 0 && selected != current {
+                current = selected;
+                continue;
+            }
+        }
+        break;
+    }
+    current
+}
+
+extern "C" fn responder_motion_began(this: Id, _selector: Sel, subtype: isize, event: Id) {
+    pass_motion(this, "motionBegan:withEvent:", subtype, event);
+}
+
+extern "C" fn responder_motion_ended(this: Id, _selector: Sel, subtype: isize, event: Id) {
+    pass_motion(this, "motionEnded:withEvent:", subtype, event);
+}
+
+extern "C" fn responder_motion_cancelled(this: Id, _selector: Sel, subtype: isize, event: Id) {
+    pass_motion(this, "motionCancelled:withEvent:", subtype, event);
 }
 
 extern "C" fn controller_init(this: Id, _selector: Sel) -> Id {

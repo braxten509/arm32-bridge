@@ -27,6 +27,9 @@ use crate::loader::symbols::Registry;
 
 pub use encoding::{guest_memory, set_guest_memory, GuestMemory};
 pub(crate) use encoding::{guest_memory_at, type_size};
+pub use motion::{
+    deliver_accelerometer, deliver_attitude, deliver_gyroscope, deliver_magnetometer, set_hardware_availability,
+};
 
 /// Objects nested deeper than this are treated as runaway recursion.
 pub(super) const MAX_DEPTH: usize = 256;

@@ -1,20 +1,26 @@
-//! `UIDevice` stand-in, iOS version reporting, and persistent device identifier.
+//! `UIDevice` stand-in, live physical orientation notifications, iOS version reporting, and device ID.
 //!
-//! Used by `views::mod` (`register` and `built_for_ios6` re-export) and `screens::controls`
-//! (choosing iOS 6 vs iOS 7+ alert appearance). Uses `super::screen`,
-//! `crate::apple::core_data::{foundation, plist, string}`, `crate::apple::services::extras`,
-//! `crate::apple::shared::{object, stubs}`, `crate::apple_objects::runtime`, and `crate::apple_system::io`.
+//! Used by `views::mod` (`register`, `built_for_ios6`, and `update_orientation_from_gravity`),
+//! `screens::controls` (choosing iOS 6 vs iOS 7+ alert appearance), and `services::system::motion`
+//! (feeding gravity vectors from Android hardware sensors).
 //!
-//! Main parts, in order: constants and device singleton, `built_for_ios6` and `register`,
-//! version/UUID helpers, and `UIDevice` Objective-C methods.
+//! Uses `super::screen`, `crate::apple::core_data::{foundation, plist, string}`,
+//! `crate::apple::services::extras`, `crate::apple::shared::{object, properties, stubs}`,
+//! `crate::apple_objects::runtime`, and `crate::apple_system::io`.
+//!
+//! Main parts, in order: orientation/device constants and shared statics, `built_for_ios6`,
+//! `update_orientation_from_gravity`, `register`, orientation/version/UUID helpers, and `UIDevice`
+//! Objective-C methods.
 
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use super::screen::{app_info, current_interface, plist_text, sdk_major};
 use crate::apple::core_data::{foundation, plist, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::stubs::{ignore_bool, return_false, return_nothing, return_true};
+use crate::apple::shared::properties::define_property;
+use crate::apple::shared::stubs::{return_false, return_nothing, return_true};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::io;
 
@@ -26,13 +32,75 @@ const BATTERY_STATE_FULL: isize = 3;
 const UUID_STRING_LENGTH: usize = 36;
 const UUID_BYTE_COUNT: usize = 16;
 
+/// `UIDeviceOrientationUnknown`.
+const ORIENTATION_UNKNOWN: isize = 0;
+/// `UIDeviceOrientationPortrait`.
+const ORIENTATION_PORTRAIT: isize = 1;
+/// `UIDeviceOrientationPortraitUpsideDown`.
+const ORIENTATION_PORTRAIT_UPSIDE_DOWN: isize = 2;
+/// `UIDeviceOrientationLandscapeLeft` (home button on right, top edge on left).
+const ORIENTATION_LANDSCAPE_LEFT: isize = 3;
+/// `UIDeviceOrientationLandscapeRight` (home button on left, top edge on right).
+const ORIENTATION_LANDSCAPE_RIGHT: isize = 4;
+/// `UIDeviceOrientationFaceUp`.
+const ORIENTATION_FACE_UP: isize = 5;
+/// `UIDeviceOrientationFaceDown`.
+const ORIENTATION_FACE_DOWN: isize = 6;
+
+/// Lower acceleration magnitude (in g) below which freefall samples do not flip orientation.
+const MINIMUM_GRAVITY_MAGNITUDE: f64 = 0.5;
+/// Upper acceleration magnitude (in g) above which shake spikes do not flip orientation.
+const MAXIMUM_GRAVITY_MAGNITUDE: f64 = 1.8;
+/// Normalized `|z|` threshold required to enter `FaceUp` or `FaceDown`.
+const FLAT_ENTER_THRESHOLD: f64 = 0.82;
+/// Normalized `|z|` threshold below which the device leaves `FaceUp` or `FaceDown`.
+const FLAT_EXIT_THRESHOLD: f64 = 0.72;
+/// Axis dominance multiplier preventing flicker near 45-degree portrait/landscape diagonals.
+const AXIS_HYSTERESIS_RATIO: f64 = 1.15;
+const ORIENTATION_NOTIFICATION: &str = "UIDeviceOrientationDidChangeNotification";
+
 static CURRENT_DEVICE: OnceLock<Id> = OnceLock::new();
+/// Latest physical orientation derived from hardware gravity (`0` until a sensor reading arrives).
+static PHYSICAL_ORIENTATION: AtomicIsize = AtomicIsize::new(ORIENTATION_UNKNOWN);
+/// Active nesting depth of `-beginGeneratingDeviceOrientationNotifications`.
+static ORIENTATION_GENERATING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Reports whether the app was built with the iOS 6 SDK or older.
 ///
 /// Used by UIKit controls (alerts and action sheets) that switch between iOS 6 and iOS 7+ styling.
 pub(crate) fn built_for_ios6() -> bool {
     system_version_for(app_info()) == "6.1"
+}
+
+/// Updates physical `UIDevice.orientation` from an iOS-signed gravity vector and notifies observers.
+///
+/// Must be called on the main thread. Ignores freefall and violent shake magnitudes so orientation
+/// stays steady during shake gestures, and applies hysteresis near flat and 45-degree boundaries.
+pub(crate) fn update_orientation_from_gravity(x: f64, y: f64, z: f64) {
+    let previous = PHYSICAL_ORIENTATION.load(Ordering::Acquire);
+    let Some(next) = classify_orientation(x, y, z, previous) else {
+        return;
+    };
+    if next == previous {
+        return;
+    }
+    PHYSICAL_ORIENTATION.store(next, Ordering::Release);
+    if ORIENTATION_GENERATING_COUNT.load(Ordering::Acquire) > 0 {
+        let center = runtime::send(runtime::class_named("NSNotificationCenter"), "defaultCenter", &[]);
+        let device = current_device(runtime::class_named("UIDevice"), 0);
+        runtime::send(
+            center,
+            "postNotificationName:object:",
+            &[string::make(ORIENTATION_NOTIFICATION), device],
+        );
+    }
+}
+
+/// Resets physical orientation and notification-generation nesting between unit tests.
+#[cfg(test)]
+pub(crate) fn reset_orientation_for_tests() {
+    PHYSICAL_ORIENTATION.store(ORIENTATION_UNKNOWN, Ordering::Release);
+    ORIENTATION_GENERATING_COUNT.store(0, Ordering::Release);
 }
 
 /// Registers `UIDevice` and its Objective-C methods.
@@ -50,14 +118,29 @@ pub(super) fn register() {
             ("userInterfaceIdiom", device_idiom as usize),
             ("orientation", device_orientation as usize),
             ("isMultitaskingSupported", return_true as usize),
-            ("isGeneratingDeviceOrientationNotifications", return_true as usize),
-            ("beginGeneratingDeviceOrientationNotifications", return_nothing as usize),
-            ("endGeneratingDeviceOrientationNotifications", return_nothing as usize),
-            ("setBatteryMonitoringEnabled:", ignore_bool as usize),
-            ("isBatteryMonitoringEnabled", return_false as usize),
+            (
+                "isGeneratingDeviceOrientationNotifications",
+                device_generating_orientation as usize,
+            ),
+            (
+                "beginGeneratingDeviceOrientationNotifications",
+                device_begin_orientation as usize,
+            ),
+            (
+                "endGeneratingDeviceOrientationNotifications",
+                device_end_orientation as usize,
+            ),
+            ("setBatteryMonitoringEnabled:", device_set_battery_monitoring as usize),
+            ("isBatteryMonitoringEnabled", device_battery_monitoring as usize),
             ("batteryLevel", device_battery_level as usize),
             ("batteryState", device_battery_state as usize),
-            ("setProximityMonitoringEnabled:", ignore_bool as usize),
+            (
+                "setProximityMonitoringEnabled:",
+                device_set_proximity_monitoring as usize,
+            ),
+            ("isProximityMonitoringEnabled", device_proximity_monitoring as usize),
+            ("proximityState", return_false as usize),
+            ("playInputClick", return_nothing as usize),
             ("uniqueIdentifier", device_unique_identifier as usize),
             ("identifierForVendor", device_identifier_for_vendor as usize),
         ],
@@ -76,6 +159,58 @@ pub(super) fn system_version_for(info: Option<&plist::Value>) -> &'static str {
         "6.1"
     } else {
         "8.2"
+    }
+}
+
+/// Maps an iOS-signed gravity vector `(x, y, z)` to a `UIDeviceOrientation` constant.
+fn classify_orientation(x: f64, y: f64, z: f64, current: isize) -> Option<isize> {
+    let magnitude = (x * x + y * y + z * z).sqrt();
+    if !(MINIMUM_GRAVITY_MAGNITUDE..=MAXIMUM_GRAVITY_MAGNITUDE).contains(&magnitude) {
+        return None;
+    }
+    let normalized_x = x / magnitude;
+    let normalized_y = y / magnitude;
+    let normalized_z = z / magnitude;
+    let was_flat = matches!(current, ORIENTATION_FACE_UP | ORIENTATION_FACE_DOWN);
+
+    if normalized_z <= -FLAT_ENTER_THRESHOLD {
+        return Some(ORIENTATION_FACE_UP);
+    }
+    if normalized_z >= FLAT_ENTER_THRESHOLD {
+        return Some(ORIENTATION_FACE_DOWN);
+    }
+    if was_flat && normalized_z.abs() >= FLAT_EXIT_THRESHOLD {
+        return Some(current);
+    }
+
+    let absolute_x = normalized_x.abs();
+    let absolute_y = normalized_y.abs();
+    if absolute_y > absolute_x * AXIS_HYSTERESIS_RATIO {
+        Some(if normalized_y < 0.0 {
+            ORIENTATION_PORTRAIT
+        } else {
+            ORIENTATION_PORTRAIT_UPSIDE_DOWN
+        })
+    } else if absolute_x > absolute_y * AXIS_HYSTERESIS_RATIO {
+        Some(if normalized_x < 0.0 {
+            ORIENTATION_LANDSCAPE_LEFT
+        } else {
+            ORIENTATION_LANDSCAPE_RIGHT
+        })
+    } else if current != ORIENTATION_UNKNOWN {
+        Some(current)
+    } else if absolute_y >= absolute_x {
+        Some(if normalized_y <= 0.0 {
+            ORIENTATION_PORTRAIT
+        } else {
+            ORIENTATION_PORTRAIT_UPSIDE_DOWN
+        })
+    } else {
+        Some(if normalized_x < 0.0 {
+            ORIENTATION_LANDSCAPE_LEFT
+        } else {
+            ORIENTATION_LANDSCAPE_RIGHT
+        })
     }
 }
 
@@ -102,6 +237,21 @@ fn stable_id() -> String {
     let _ = std::fs::write(&path, &text);
     text
 }
+
+define_property!(
+    device_battery_monitoring,
+    device_set_battery_monitoring,
+    "batteryMonitoringEnabled",
+    bool,
+    false
+);
+define_property!(
+    device_proximity_monitoring,
+    device_set_proximity_monitoring,
+    "proximityMonitoringEnabled",
+    bool,
+    false
+);
 
 extern "C" fn current_device(_class: Class, _selector: Sel) -> Id {
     *CURRENT_DEVICE.get_or_init(|| runtime::alloc_instance(runtime::class_named("UIDevice")))
@@ -138,12 +288,32 @@ extern "C" fn device_idiom(_this: Id, _selector: Sel) -> isize {
     }
 }
 
-/// Reports the device orientation matching the active interface orientation.
+/// Reports the physical orientation derived from motion sensors, falling back to interface orientation.
 ///
-/// UIKit assigns the same numeric value (3) to `UIInterfaceOrientationLandscapeRight` and
-/// `UIDeviceOrientationLandscapeLeft`, so the interface orientation number matches directly.
+/// Before any sensor sample arrives, UIKit's interface orientation number matches
+/// `UIDeviceOrientation` directly (for example, value 3 is both interface landscape-right and
+/// device landscape-left).
 extern "C" fn device_orientation(_this: Id, _selector: Sel) -> isize {
-    current_interface().orientation
+    let physical = PHYSICAL_ORIENTATION.load(Ordering::Acquire);
+    if physical != ORIENTATION_UNKNOWN {
+        physical
+    } else {
+        current_interface().orientation
+    }
+}
+
+extern "C" fn device_generating_orientation(_this: Id, _selector: Sel) -> bool {
+    ORIENTATION_GENERATING_COUNT.load(Ordering::Acquire) > 0
+}
+
+extern "C" fn device_begin_orientation(_this: Id, _selector: Sel) {
+    ORIENTATION_GENERATING_COUNT.fetch_add(1, Ordering::AcqRel);
+}
+
+extern "C" fn device_end_orientation(_this: Id, _selector: Sel) {
+    let _ = ORIENTATION_GENERATING_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        Some(count.saturating_sub(1))
+    });
 }
 
 extern "C" fn device_battery_level(_this: Id, _selector: Sel) -> f32 {

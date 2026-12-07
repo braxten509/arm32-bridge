@@ -1,4 +1,4 @@
-//! `UIApplication` UI methods, touch-ignoring guard, `UIActivityIndicatorView`, `UIAccelerometer`, and `UILocalNotification`.
+//! `UIApplication` UI methods, touch-ignoring guard, `UIActivityIndicatorView`, and `UILocalNotification`.
 //!
 //! Used by `views::mod` (`register`, `register_notifications`, and `ignoring_touches` re-export)
 //! and `screens::touch` (checking `ignoring_touches`).
@@ -9,10 +9,10 @@
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: constants and touch-ignoring state, `ignoring_touches`, registration
-//! helpers, `UIApplication` methods, and spinner/accelerometer/notification methods.
+//! helpers, `UIApplication` methods, and spinner/notification methods.
 
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use super::screen::current_interface;
@@ -22,12 +22,12 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::controls;
 use crate::apple::services::app;
-use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs::{
     ignore_bool, ignore_integer, ignore_object, return_false_for_object, return_nothing, return_true,
 };
-use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
@@ -88,7 +88,7 @@ pub(super) fn register_notifications() {
     );
 }
 
-/// Registers `UIActivityIndicatorView`, `UIAccelerometer`, `UIApplication` UI methods, and `UIBackgroundTaskInvalid`.
+/// Registers `UIActivityIndicatorView`, `UIApplication` UI methods, and `UIBackgroundTaskInvalid`.
 pub(super) fn register(registry: &mut Registry) {
     let spinner = define_class("UIActivityIndicatorView", "UIView", VIEW_INSTANCE_SIZE);
     methods(
@@ -104,18 +104,6 @@ pub(super) fn register(registry: &mut Registry) {
             ("setActivityIndicatorViewStyle:", spinner_set_style as usize),
             ("color", spinner_color as usize),
             ("setColor:", spinner_set_color as usize),
-        ],
-    );
-
-    let accelerometer = define_class("UIAccelerometer", "NSObject", OBJECT_INSTANCE_SIZE);
-    class_methods(accelerometer, &[("sharedAccelerometer", accelerometer_shared as usize)]);
-    methods(
-        accelerometer,
-        &[
-            ("delegate", accelerometer_delegate as usize),
-            ("setDelegate:", accelerometer_set_delegate as usize),
-            ("updateInterval", accelerometer_interval as usize),
-            ("setUpdateInterval:", accelerometer_set_interval as usize),
         ],
     );
 
@@ -294,28 +282,6 @@ extern "C" fn spinner_start(this: Id, _selector: Sel) {
 extern "C" fn spinner_stop(this: Id, _selector: Sel) {
     property_set(this, "animating", 0);
 }
-
-// The accelerometer (UIAccelerometer): it keeps its settings and never
-// reports a tilt (the phone's sensors aren't wired to it).
-extern "C" fn accelerometer_shared(_class: Class, _selector: Sel) -> Id {
-    static SHARED: OnceLock<usize> = OnceLock::new();
-    *SHARED.get_or_init(|| runtime::alloc_instance(runtime::class_named("UIAccelerometer")))
-}
-
-define_property!(
-    accelerometer_delegate,
-    accelerometer_set_delegate,
-    "delegate",
-    assign,
-    0
-);
-define_property!(
-    accelerometer_interval,
-    accelerometer_set_interval,
-    "updateInterval",
-    f64,
-    0.0
-);
 
 // A local notification only keeps what the game sets; scheduling one does
 // nothing, so it never shows.

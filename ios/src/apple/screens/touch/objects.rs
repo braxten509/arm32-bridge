@@ -23,6 +23,10 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 pub(super) const STATIONARY: u64 = 2;
 /// `UIEventTypeTouches`.
 const UI_EVENT_TYPE_TOUCHES: isize = 0;
+/// `UIEventTypeMotion`.
+const UI_EVENT_TYPE_MOTION: isize = 1;
+/// `UIEventSubtypeNone`.
+const UI_EVENT_SUBTYPE_NONE: isize = 0;
 /// Maximum interval in seconds between consecutive taps of a multi-tap.
 const TAP_GAP: f64 = 0.35;
 /// Maximum distance in points between consecutive taps of a multi-tap.
@@ -31,6 +35,8 @@ const OBJECT_INSTANCE_SIZE: usize = 8;
 
 /// Singleton touches `UIEvent`, updated on each touch change just as UIKit keeps one event.
 static EVENT: OnceLock<usize> = OnceLock::new();
+/// Singleton motion `UIEvent` used for UIKit shake callbacks (`motionBegan:withEvent:`, etc.).
+static MOTION_EVENT: OnceLock<usize> = OnceLock::new();
 /// Last lifted finger: `(timestamp, window_point, tap_count)` for computing `tapCount`.
 static LAST_TAP: Mutex<Option<(f64, Point, usize)>> = Mutex::new(None);
 
@@ -104,6 +110,15 @@ pub fn location_in(touch: Id, view: Id) -> Point {
     touch_location_in_view(touch, 0, view)
 }
 
+/// Returns the shared motion `UIEvent` populated with `timestamp` and `subtype`.
+pub(crate) fn make_motion_event(timestamp: f64, subtype: isize) -> Id {
+    let event = *MOTION_EVENT.get_or_init(|| runtime::alloc_instance(runtime::class_named("UIEvent")) as usize) as Id;
+    property_set(event, "type", UI_EVENT_TYPE_MOTION as u64);
+    property_set(event, "subtype", subtype as u64);
+    property_set(event, "timestamp", timestamp.to_bits());
+    event
+}
+
 /// Registers the `UITouch` and `UIEvent` classes and their Objective-C methods.
 pub(super) fn register_classes() {
     let touch_class = define_class("UITouch", "NSObject", OBJECT_INSTANCE_SIZE);
@@ -128,6 +143,7 @@ pub(super) fn register_classes() {
             ("touchesForWindow:", event_all_touches as usize),
             ("timestamp", event_timestamp as usize),
             ("type", event_type as usize),
+            ("subtype", event_subtype as usize),
         ],
     );
 }
@@ -244,6 +260,14 @@ extern "C" fn event_timestamp(this: Id, _: Sel) -> f64 {
     f64::from_bits(property_get(this, "timestamp").unwrap_or(0))
 }
 
-extern "C" fn event_type(_this: Id, _: Sel) -> isize {
-    UI_EVENT_TYPE_TOUCHES
+extern "C" fn event_type(this: Id, _: Sel) -> isize {
+    property_get(this, "type")
+        .map(|value| value as isize)
+        .unwrap_or(UI_EVENT_TYPE_TOUCHES)
+}
+
+extern "C" fn event_subtype(this: Id, _: Sel) -> isize {
+    property_get(this, "subtype")
+        .map(|value| value as isize)
+        .unwrap_or(UI_EVENT_SUBTYPE_NONE)
 }

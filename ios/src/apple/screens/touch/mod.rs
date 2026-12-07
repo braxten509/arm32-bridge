@@ -37,6 +37,7 @@ pub(crate) use geometry::{point_in_view, view_step, view_to_screen, view_to_wind
 #[cfg(test)]
 pub(crate) use hit_test::hit_test;
 pub(crate) use hit_test::{view_hit_test, view_point_inside};
+pub(crate) use objects::make_motion_event;
 pub use objects::{location_in, Phase};
 pub use test_taps::{line_logged, schedule_test_taps, screen_settled};
 

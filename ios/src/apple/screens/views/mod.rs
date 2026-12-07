@@ -10,6 +10,7 @@
 //! Main parts, in order: submodule declarations, public and crate re-exports preserving the
 //! `views` surface, and `register` wiring every UIKit class in dependency order.
 
+mod accelerometer;
 mod animations;
 mod application;
 mod color;
@@ -45,12 +46,17 @@ use crate::apple::graphics::geometry;
 use crate::loader::symbols::Registry;
 
 pub use crate::apple::shared::properties::{content_stamp, property_get, property_set, property_set_object};
+pub(crate) use accelerometer::deliver_sample as deliver_accelerometer_sample;
+#[cfg(test)]
+pub(crate) use accelerometer::reset_for_tests as reset_accelerometer_for_tests;
 pub(crate) use animations::will_change;
 pub use application::ignoring_touches;
 #[cfg(test)]
 pub(crate) use controller::controller_transition;
 pub(crate) use controller::{load_default_view, next_responder, pass_touch};
-pub(crate) use device::built_for_ios6;
+#[cfg(test)]
+pub(crate) use device::reset_orientation_for_tests;
+pub(crate) use device::{built_for_ios6, update_orientation_from_gravity};
 pub(crate) use hierarchy::{convert_rect, detach, window_of};
 #[cfg(test)]
 pub use image::clear_app_files;
@@ -79,5 +85,6 @@ pub fn register(registry: &mut Registry) {
     color::register();
     image::register();
     image_view::register();
+    accelerometer::register();
     application::register(registry);
 }

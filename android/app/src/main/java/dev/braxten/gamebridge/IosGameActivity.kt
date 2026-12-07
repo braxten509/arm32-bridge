@@ -1,6 +1,6 @@
 // The full-screen Android screen that runs an iPhone game, in its own process.
 // Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
-// Uses IosPicturesView.kt, KeyboardInput.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
+// Uses IosPicturesView.kt, IosSensors.kt, KeyboardInput.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
 // Main parts: lifecycle (create, pause, resume), the game surface, touches, video, sound interruptions, and the native calls.
 
 package dev.braxten.gamebridge
@@ -73,6 +73,12 @@ class IosGameActivity :
     /** Takes the phone keyboard's letters while the game edits text. */
     private lateinit var keyboard: KeyboardInput
 
+    /** Hardware motion sensors forwarded to UIAccelerometer, CoreMotion, and UIDevice. */
+    private var sensors: IosSensors? = null
+
+    /** True while this activity is between onResume and onPause. */
+    private var resumed = false
+
     /** True once the crash-report pipe has fired so closing after a crash never triggers auto-offline. */
     private var crashed = false
 
@@ -114,6 +120,22 @@ class IosGameActivity :
         root.addView(pictures)
         keyboard = KeyboardInput(this) { if (started) nativeType(it) }
         root.addView(keyboard, FrameLayout.LayoutParams(1, 1))
+        sensors =
+            IosSensors(
+                context = this,
+                onAccelerometer = { x, y, z, timestamp ->
+                    if (started) nativeAccelerometer(x, y, z, timestamp)
+                },
+                onGyroscope = { x, y, z, timestamp ->
+                    if (started) nativeGyroscope(x, y, z, timestamp)
+                },
+                onMagnetometer = { x, y, z, accuracy, timestamp ->
+                    if (started) nativeMagnetometer(x, y, z, accuracy, timestamp)
+                },
+                onAttitude = { x, y, z, w, timestamp ->
+                    if (started) nativeAttitude(x, y, z, w, timestamp)
+                },
+            )
         setContentView(root)
         // The keyboard covers the game's lower part; the game's window keeps its size.
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
@@ -181,11 +203,15 @@ class IosGameActivity :
         // The settings on in its card's Settings… (saved, so they hold after a restart).
         nativeSetSettings(GameSettings.env(filesDir, gameId(File(app))))
         nativeSetScreenRate(Math.round(topRefreshRate()))
+        sensors?.let {
+            nativeSetSensors(it.hasAccelerometer, it.hasGyroscope, it.hasMagnetometer, it.hasDeviceMotion)
+        }
         if (!nativeStart(holder.surface, app, home, width, height)) {
             finish()
             return
         }
         startedApp = app
+        if (resumed) sensors?.start()
         watchForStop(name)
     }
 
@@ -264,6 +290,7 @@ class IosGameActivity :
      * (games save then), or after 10 seconds. Leaving with Home keeps it, so it goes on where it was.
      */
     override fun onDestroy() {
+        sensors?.stop()
         super.onDestroy()
         screens--
         if (isFinishing && started) endWhenSettled(System.currentTimeMillis() + 10_000)
@@ -296,6 +323,8 @@ class IosGameActivity :
     // back again, loads it paused at the start; so its place is kept here,
     // and it goes on from there unless the game is holding it.
     override fun onPause() {
+        resumed = false
+        sensors?.stop()
         super.onPause()
         videoPlayer?.let { videoLeftAt = it.currentPosition }
         stopWatchingCalls()
@@ -303,6 +332,8 @@ class IosGameActivity :
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        if (started) sensors?.start()
         watchCalls()
         val player = videoPlayer ?: return
         if (videoLeftAt > 0) player.seekTo(videoLeftAt)
@@ -518,6 +549,43 @@ class IosGameActivity :
     private external fun nativeSetSettings(settings: String)
 
     private external fun nativeSetScreenRate(hz: Int)
+
+    private external fun nativeSetSensors(
+        accelerometer: Boolean,
+        gyroscope: Boolean,
+        magnetometer: Boolean,
+        deviceMotion: Boolean,
+    )
+
+    private external fun nativeAccelerometer(
+        x: Double,
+        y: Double,
+        z: Double,
+        timestamp: Double,
+    )
+
+    private external fun nativeGyroscope(
+        x: Double,
+        y: Double,
+        z: Double,
+        timestamp: Double,
+    )
+
+    private external fun nativeMagnetometer(
+        x: Double,
+        y: Double,
+        z: Double,
+        accuracy: Int,
+        timestamp: Double,
+    )
+
+    private external fun nativeAttitude(
+        x: Double,
+        y: Double,
+        z: Double,
+        w: Double,
+        timestamp: Double,
+    )
 
     private external fun nativePicturesUp(number: Long)
 

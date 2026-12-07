@@ -1,7 +1,7 @@
-//! `UISearchBar`, `UILocalizedIndexedCollation`, `UITextRange`, `NSLayoutConstraint`, and `UIAcceleration`.
+//! `UISearchBar`, `UILocalizedIndexedCollation`, `UITextRange`, and `NSLayoutConstraint`.
 //!
 //! Used by `super::register` during UIKit control setup to provide the search, collation, text
-//! range, Auto Layout constraint, and acceleration classes referenced by iOS 6 apps.
+//! range, and Auto Layout constraint classes referenced by iOS 6 apps.
 //!
 //! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::geometry`,
 //! `shared::{counted, object, properties}`, and `apple_objects::runtime`.
@@ -33,13 +33,12 @@ const DEFAULT_PRIORITY: f32 = 1000.0;
 static COLLATION_SINGLETON: OnceLock<Id> = OnceLock::new();
 
 /// Registers `UISearchBar`, `UILocalizedIndexedCollation`, `UITextRange`, `UITextPosition`,
-/// `NSLayoutConstraint`, and `UIAcceleration`.
+/// and `NSLayoutConstraint`.
 pub(super) fn register() {
     register_search_bar();
     register_collation();
     register_text_range();
     register_layout_constraint();
-    register_acceleration();
 }
 
 fn register_search_bar() {
@@ -190,25 +189,6 @@ fn register_layout_constraint() {
     );
 }
 
-fn register_acceleration() {
-    let acceleration = define_class("UIAcceleration", "NSObject", OBJECT_INSTANCE_SIZE);
-    methods(
-        acceleration,
-        &[
-            ("timestamp", acceleration_timestamp as usize),
-            ("x", acceleration_x as usize),
-            ("y", acceleration_y as usize),
-            ("z", acceleration_z as usize),
-        ],
-    );
-    let _ = (
-        acceleration_set_timestamp_unused,
-        acceleration_set_x_unused,
-        acceleration_set_y_unused,
-        acceleration_set_z_unused,
-    );
-}
-
 define_property!(search_prompt, search_set_prompt, "prompt", copy, 0);
 define_property!(search_delegate, search_set_delegate, "delegate", assign, 0);
 define_property!(search_bar_style, search_set_bar_style, "barStyle", isize, 0);
@@ -340,16 +320,6 @@ define_property!(
 );
 define_property!(constraint_constant, constraint_set_constant, "constant", f64, 0.0);
 define_property!(constraint_active, constraint_set_active, "active", bool, false);
-define_property!(
-    acceleration_timestamp,
-    acceleration_set_timestamp_unused,
-    "timestamp",
-    f64,
-    0.0
-);
-define_property!(acceleration_x, acceleration_set_x_unused, "x", f64, 0.0);
-define_property!(acceleration_y, acceleration_set_y_unused, "y", f64, 0.0);
-define_property!(acceleration_z, acceleration_set_z_unused, "z", f64, 0.0);
 
 fn ensure_search_field(bar: Id) -> Id {
     let existing = get_id(bar, "searchField");

@@ -1,9 +1,9 @@
 //! Android JNI entry points that connect the Game Bridge phone app to the iOS runtime.
 //!
 //! Used by `IosGameActivity` in the Android phone app to start, pause, resume, resize, and send
-//! touches or callbacks into a running iPhone game. Uses `loader::{report, run, trap}`, `jni_sys`,
-//! `libc`, and iOS framework hooks (`eagl`, `media`, `pictures`, `runloop`, `sound`, `touch`,
-//! `typing`, `app`).
+//! touches, sensors, or callbacks into a running iPhone game. Uses `loader::{report, run, trap}`,
+//! `jni_sys`, `libc`, and iOS framework hooks (`eagl`, `media`, `motion`, `pictures`, `runloop`,
+//! `sound`, `touch`, `typing`, `app`).
 //!
 //! Main parts, in order: shared Java and window statics, the thread-detach guard, exported JNI
 //! entry points, and private helpers for calling back into the Android activity.
@@ -242,6 +242,78 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSetSc
     if refresh_rate > 0 {
         std::env::set_var("IOS_SCREEN_HZ", refresh_rate.to_string());
     }
+}
+
+/// Records which hardware motion sensors exist on this Android device before the game starts.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSetSensors(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    accelerometer: jboolean,
+    gyroscope: jboolean,
+    magnetometer: jboolean,
+    device_motion: jboolean,
+) {
+    crate::apple::services::system::set_hardware_availability(
+        accelerometer != 0,
+        gyroscope != 0,
+        magnetometer != 0,
+        device_motion != 0,
+    );
+}
+
+/// Delivers one accelerometer reading (in Apple g-units and uptime seconds) from Android sensors.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAccelerometer(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    x: jdouble,
+    y: jdouble,
+    z: jdouble,
+    timestamp: jdouble,
+) {
+    crate::apple::services::system::deliver_accelerometer(x, y, z, timestamp);
+}
+
+/// Delivers one gyroscope reading (in rad/s and uptime seconds) from Android sensors.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeGyroscope(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    x: jdouble,
+    y: jdouble,
+    z: jdouble,
+    timestamp: jdouble,
+) {
+    crate::apple::services::system::deliver_gyroscope(x, y, z, timestamp);
+}
+
+/// Delivers one magnetometer reading (in microteslas, accuracy, and uptime seconds) from Android sensors.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeMagnetometer(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    x: jdouble,
+    y: jdouble,
+    z: jdouble,
+    accuracy: jint,
+    timestamp: jdouble,
+) {
+    crate::apple::services::system::deliver_magnetometer(x, y, z, accuracy, timestamp);
+}
+
+/// Delivers one fused attitude quaternion (`x, y, z, w` and uptime seconds) from Android sensors.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAttitude(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    x: jdouble,
+    y: jdouble,
+    z: jdouble,
+    w: jdouble,
+    timestamp: jdouble,
+) {
+    crate::apple::services::system::deliver_attitude(x, y, z, w, timestamp);
 }
 
 /// Delivers an Android audio focus loss or gain as an iOS audio session interruption.
