@@ -178,19 +178,21 @@ fn observer_create(uc: &mut Uc, args: &mut Args) -> Ret {
 }
 
 fn observer_create_with_handler(uc: &mut Uc, args: &mut Args) -> Ret {
-    let (_allocator, activities, repeats, order, block) = (
+    let (_allocator, activities, repeats, order, guest_block) = (
         args.u32(),
         args.u32() as usize,
         args.u32() & 0xFF != 0,
         args.i32() as isize,
-        object_to_host(args.u32()),
+        args.u32(),
     );
     type Create = unsafe extern "C" fn(usize, usize, bool, isize, usize) -> usize;
     let Some(create) = host_fn!("CFRunLoopObserverCreateWithHandler": Create) else {
         return super::no_host_function(uc, "CFRunLoopObserverCreateWithHandler");
     };
-    crate::iphone_32bit::objects::bridge::set_wrapper_fallback_signature(block, c"v@?@I");
-    Ret::U32(object_to_guest(unsafe { create(0, activities, repeats, order, block) }))
+    let created = crate::iphone_32bit::objects::wire::with_promoted_block(uc, guest_block, c"v@?@I", |block| unsafe {
+        create(0, activities, repeats, order, block)
+    });
+    Ret::U32(object_to_guest(created))
 }
 
 fn observer_get_context(uc: &mut Uc, args: &mut Args) -> Ret {
@@ -206,17 +208,14 @@ fn observer_get_context(uc: &mut Uc, args: &mut Args) -> Ret {
 }
 
 fn perform_block(uc: &mut Uc, args: &mut Args) -> Ret {
-    let (run_loop, mode, block) = (
-        object_to_host(args.u32()),
-        object_to_host(args.u32()),
-        object_to_host(args.u32()),
-    );
+    let (run_loop, mode, guest_block) = (object_to_host(args.u32()), object_to_host(args.u32()), args.u32());
     type Perform = unsafe extern "C" fn(usize, usize, usize);
     let Some(perform) = host_fn!("CFRunLoopPerformBlock": Perform) else {
         return super::no_host_function(uc, "CFRunLoopPerformBlock");
     };
-    crate::iphone_32bit::objects::bridge::set_wrapper_fallback_signature(block, c"v@?");
-    unsafe { perform(run_loop, mode, block) };
+    crate::iphone_32bit::objects::wire::with_promoted_block(uc, guest_block, c"v@?", |block| unsafe {
+        perform(run_loop, mode, block)
+    });
     Ret::Void
 }
 
@@ -325,15 +324,15 @@ fn timer_create_with_handler(uc: &mut Uc, args: &mut Args) -> Ret {
     let interval = args.f64();
     let flags = args.u32() as usize;
     let order = args.i32() as isize;
-    let block = object_to_host(args.u32());
-    crate::iphone_32bit::objects::bridge::set_wrapper_fallback_signature(block, c"v@?@");
+    let guest_block = args.u32();
     type Create = unsafe extern "C" fn(usize, f64, f64, usize, isize, usize) -> usize;
     let Some(create) = host_fn!("CFRunLoopTimerCreateWithHandler": Create) else {
         return super::no_host_function(uc, "CFRunLoopTimerCreateWithHandler");
     };
-    Ret::U32(object_to_guest(unsafe {
+    let created = crate::iphone_32bit::objects::wire::with_promoted_block(uc, guest_block, c"v@?@", |block| unsafe {
         create(0, fire_date, interval, flags, order, block)
-    }))
+    });
+    Ret::U32(object_to_guest(created))
 }
 
 fn timer_get_context(uc: &mut Uc, args: &mut Args) -> Ret {

@@ -179,6 +179,32 @@ pub fn test_bridge() -> &'static Mutex<Bridge> {
     BRIDGE.get_or_init(|| Mutex::new(Bridge::new(&ObjcMetadata32::default()).unwrap()))
 }
 
+/// Promotes a 32-bit guest block to the heap, attaches `fallback` if signatureless, and runs `work`
+/// inside a wrapper scope so temporary wrappers clean up once the host C function returns.
+pub(crate) fn with_promoted_block<R>(
+    engine: &mut Uc,
+    guest_block: u32,
+    fallback: &'static std::ffi::CStr,
+    work: impl FnOnce(usize) -> R,
+) -> R {
+    if guest_block == 0 {
+        return work(0);
+    }
+    let Some(bridge) = bridge() else {
+        return work(0);
+    };
+    with_engine(engine, || {
+        let context = Ctx { bridge, g: &Translator };
+        let mut outcome: Option<R> = None;
+        let _ = bridge::in_wrapper_scope(context.g, || {
+            let host_block = functions::block_to_host_with_signature(&context, guest_block, fallback).unwrap_or(0);
+            outcome = Some(work(host_block));
+            Ok(())
+        });
+        outcome.expect("work closure ran inside wrapper scope")
+    })
+}
+
 /// Registers the Objective-C runtime functions (before loading).
 pub fn register() {
     for name in functions::functions()

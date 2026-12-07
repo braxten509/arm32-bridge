@@ -120,10 +120,11 @@ def resolve_rows(
         rows.append((selector, argument_index, default_encoding))
         seen_general.add(key)
 
+        has_conflict = len(set(owners.values())) > 1
         overrides: dict[str, str] = {
             owner: encoding
             for owner, encoding in sorted(owners.items())
-            if owner and encoding != default_encoding and owner in index.objc_classes
+            if owner and owner in index.objc_classes and (has_conflict or encoding != default_encoding)
         }
         # Propagate overrides to known SDK subclasses so lookup works even before runtime defines them.
         for class_name in sorted(index.objc_classes):
@@ -134,7 +135,8 @@ def resolve_rows(
             while ancestor and ancestor not in visited:
                 visited.add(ancestor)
                 if ancestor in overrides:
-                    overrides[class_name] = overrides[ancestor]
+                    if overrides[ancestor] != default_encoding:
+                        overrides[class_name] = overrides[ancestor]
                     break
                 if ancestor in owners:
                     break

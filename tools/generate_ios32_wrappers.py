@@ -39,6 +39,11 @@ from ios32_wrapper_tables import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT_PATH = REPO_ROOT / "ios/src/iphone_32bit/apple/generated.rs"
 HANDWRITTEN_ROOT = REPO_ROOT / "ios/src/iphone_32bit"
+# Constants declared `float` in iOS 6.1 headers that widened to `CGFloat` (`f64`) on 64-bit iOS 7+.
+CGFLOAT_SCALAR_CONSTANTS = {
+    "UIScrollViewDecelerationRateFast",
+    "UIScrollViewDecelerationRateNormal",
+}
 
 
 def collect_handwritten_symbols() -> tuple[set[str], set[str]]:
@@ -232,7 +237,7 @@ def classify_data_constant(index: ios32_headers.SdkIndex, node: dict) -> tuple[s
         return ("word", "")
     if _is_object_ref_name(index, qualified_type, desugared):
         return ("object", "")
-    if index.is_cgfloat_type(qualified_type):
+    if index.is_cgfloat_type(qualified_type) or node.get("name", "") in CGFLOAT_SCALAR_CONSTANTS:
         return ("float", "")
     if desugared == "double":
         return ("double", "")

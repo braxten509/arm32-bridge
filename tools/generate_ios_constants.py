@@ -30,8 +30,24 @@ APPLE_SOURCE_ROOT = REPO_ROOT / "ios/src/apple"
 DEFAULT_OUTPUT_PATH = REPO_ROOT / "ios/src/apple/shared/sdk_constants.tsv"
 
 MACH_MAGIC_32 = 0xFEEDFACE
+MACH_HEADER_32_BYTES = 28
+MACH_COMMAND_COUNT_OFFSET = 16
+LOAD_COMMAND_HEADER_BYTES = 8
 LOAD_COMMAND_SEGMENT_32 = 0x1
+SEGMENT_32_HEADER_BYTES = 56
+SEGMENT_32_SECTION_COUNT_OFFSET = 48
+SECTION_32_ENTRY_BYTES = 68
+SECTION_NAME_BYTES = 16
+SECTION_FIELDS_OFFSET = 32
 LOAD_COMMAND_SYMTAB = 0x2
+SYMTAB_COMMAND_BYTES = 24
+SYMTAB_FIELDS_OFFSET = 8
+NLIST_32_BYTES = 12
+CFSTRING_32_BYTES = 16
+WORD_32_BYTES = 4
+WORD_64_BYTES = 8
+SIZE_32_BYTES = 8
+SECTION_TYPE_MASK = 0xFF
 SECTION_TYPE_ZEROFILL = 0x1
 SYMBOL_TYPE_MASK = 0x0E
 SYMBOL_TYPE_SECTION = 0x0E
@@ -182,32 +198,40 @@ def _scan_macho_binary(
 ) -> None:
     """Parses one 32-bit i386 simulator Mach-O binary and records matching target constants."""
     data = binary_path.read_bytes()
-    if len(data) < 28 or struct.unpack_from("<I", data, 0)[0] != MACH_MAGIC_32:
+    if len(data) < MACH_HEADER_32_BYTES or struct.unpack_from("<I", data, 0)[0] != MACH_MAGIC_32:
         return
-    command_count = struct.unpack_from("<I", data, 16)[0]
-    cursor = 28
+    command_count = struct.unpack_from("<I", data, MACH_COMMAND_COUNT_OFFSET)[0]
+    cursor = MACH_HEADER_32_BYTES
     sections: list[tuple[str, str, int, int, int, int]] = []
     symbol_table: tuple[int, int, int, int] | None = None
 
     for _ in range(command_count):
-        if cursor + 8 > len(data):
+        if cursor + LOAD_COMMAND_HEADER_BYTES > len(data):
             break
         command, command_size = struct.unpack_from("<II", data, cursor)
-        if command_size < 8:
+        if command_size < LOAD_COMMAND_HEADER_BYTES:
             break
-        if command == LOAD_COMMAND_SEGMENT_32 and cursor + 56 <= len(data):
-            section_count = struct.unpack_from("<I", data, cursor + 48)[0]
-            section_cursor = cursor + 56
+        if command == LOAD_COMMAND_SEGMENT_32 and cursor + SEGMENT_32_HEADER_BYTES <= len(data):
+            section_count = struct.unpack_from("<I", data, cursor + SEGMENT_32_SECTION_COUNT_OFFSET)[0]
+            section_cursor = cursor + SEGMENT_32_HEADER_BYTES
             for _ in range(section_count):
-                if section_cursor + 68 > len(data):
+                if section_cursor + SECTION_32_ENTRY_BYTES > len(data):
                     break
-                section_name = data[section_cursor : section_cursor + 16].split(b"\x00", 1)[0].decode("latin1")
-                segment_name = data[section_cursor + 16 : section_cursor + 32].split(b"\x00", 1)[0].decode("latin1")
-                address, size, offset, _, _, _, flags = struct.unpack_from("<IIIIIII", data, section_cursor + 32)
+                section_name = (
+                    data[section_cursor : section_cursor + SECTION_NAME_BYTES].split(b"\x00", 1)[0].decode("latin1")
+                )
+                segment_name = (
+                    data[section_cursor + SECTION_NAME_BYTES : section_cursor + SECTION_FIELDS_OFFSET]
+                    .split(b"\x00", 1)[0]
+                    .decode("latin1")
+                )
+                address, size, offset, _, _, _, flags = struct.unpack_from(
+                    "<IIIIIII", data, section_cursor + SECTION_FIELDS_OFFSET
+                )
                 sections.append((segment_name, section_name, address, size, offset, flags))
-                section_cursor += 68
-        elif command == LOAD_COMMAND_SYMTAB and cursor + 24 <= len(data):
-            symbol_table = struct.unpack_from("<IIII", data, cursor + 8)
+                section_cursor += SECTION_32_ENTRY_BYTES
+        elif command == LOAD_COMMAND_SYMTAB and cursor + SYMTAB_COMMAND_BYTES <= len(data):
+            symbol_table = struct.unpack_from("<IIII", data, cursor + SYMTAB_FIELDS_OFFSET)
         cursor += command_size
 
     if symbol_table is None:
@@ -216,8 +240,8 @@ def _scan_macho_binary(
     cfstring_ranges = [(address, address + size) for _, name, address, size, _, _ in sections if name == "__cfstring"]
 
     for index in range(symbol_count):
-        entry_offset = symbol_offset + index * 12
-        if entry_offset + 12 > len(data):
+        entry_offset = symbol_offset + index * NLIST_32_BYTES
+        if entry_offset + NLIST_32_BYTES > len(data):
             break
         name_index, symbol_type, _, _, symbol_address = struct.unpack_from("<IBBHI", data, entry_offset)
         if (
@@ -248,7 +272,7 @@ def _vm_to_initialized_offset(
 ) -> int | None:
     """Translates a Mach-O virtual address into a file offset inside an initialized section."""
     for _, _, base, size, offset, flags in sections:
-        if base <= address < base + size and (flags & 0xFF) != SECTION_TYPE_ZEROFILL:
+        if base <= address < base + size and (flags & SECTION_TYPE_MASK) != SECTION_TYPE_ZEROFILL:
             return offset + (address - base)
     return None
 
@@ -262,13 +286,13 @@ def _decode_constant(
 ) -> tuple[str, str] | None:
     """Decodes one target constant from Mach-O section bytes into `(tsv_kind, encoded_value)`."""
     if target_kind == "object_constant":
-        if file_offset + 4 > len(data):
+        if file_offset + WORD_32_BYTES > len(data):
             return None
         pointer = struct.unpack_from("<I", data, file_offset)[0]
         if not any(low <= pointer < high for low, high in cfstring_ranges):
             return None
         cfstring_offset = _vm_to_initialized_offset(pointer, sections)
-        if cfstring_offset is None or cfstring_offset + 16 > len(data):
+        if cfstring_offset is None or cfstring_offset + CFSTRING_32_BYTES > len(data):
             return None
         _, flags, character_pointer, length = struct.unpack_from("<IIII", data, cfstring_offset)
         character_offset = _vm_to_initialized_offset(character_pointer, sections)
@@ -285,20 +309,20 @@ def _decode_constant(
             text = data[character_offset : character_offset + length].decode("utf-8", errors="replace")
         return ("string", json.dumps(text, ensure_ascii=False))
 
-    if target_kind == "u32_constant" and file_offset + 4 <= len(data):
+    if target_kind == "u32_constant" and file_offset + WORD_32_BYTES <= len(data):
         return ("u32", str(struct.unpack_from("<I", data, file_offset)[0]))
-    if target_kind == "u64_constant" and file_offset + 8 <= len(data):
+    if target_kind == "u64_constant" and file_offset + WORD_64_BYTES <= len(data):
         return ("u64", str(struct.unpack_from("<Q", data, file_offset)[0]))
-    if target_kind == "word_constant" and file_offset + 4 <= len(data):
+    if target_kind == "word_constant" and file_offset + WORD_32_BYTES <= len(data):
         return ("usize", str(struct.unpack_from("<I", data, file_offset)[0]))
-    if target_kind == "double_constant" and file_offset + 8 <= len(data):
+    if target_kind == "double_constant" and file_offset + WORD_64_BYTES <= len(data):
         bits = struct.unpack_from("<Q", data, file_offset)[0]
         return ("f64", f"0x{bits:016x}")
-    if target_kind == "float_constant" and file_offset + 4 <= len(data):
+    if target_kind == "float_constant" and file_offset + WORD_32_BYTES <= len(data):
         widened = float(struct.unpack_from("<f", data, file_offset)[0])
         bits = struct.unpack("<Q", struct.pack("<d", widened))[0]
         return ("f64", f"0x{bits:016x}")
-    if target_kind == "struct_constant::<Size>" and file_offset + 8 <= len(data):
+    if target_kind == "struct_constant::<Size>" and file_offset + SIZE_32_BYTES <= len(data):
         width_f32, height_f32 = struct.unpack_from("<ff", data, file_offset)
         width_bits = struct.unpack("<Q", struct.pack("<d", float(width_f32)))[0]
         height_bits = struct.unpack("<Q", struct.pack("<d", float(height_f32)))[0]

@@ -69,8 +69,13 @@ fn apple_scalar_and_size_constants_match_ios61_values() {
 
     let (rate_address, _) =
         symbols::lookup("UIScrollViewDecelerationRateNormal").expect("UIScrollViewDecelerationRateNormal");
-    let deceleration = f32::from_bits(unsafe { *(rate_address as *const u32) });
+    let deceleration = unsafe { *(rate_address as *const f64) };
     assert!((deceleration - 0.998).abs() < 1e-5, "got {deceleration}");
+
+    let (fast_address, _) =
+        symbols::lookup("UIScrollViewDecelerationRateFast").expect("UIScrollViewDecelerationRateFast");
+    let fast_deceleration = unsafe { *(fast_address as *const f64) };
+    assert!((fast_deceleration - 0.99).abs() < 1e-5, "got {fast_deceleration}");
 }
 
 #[test]

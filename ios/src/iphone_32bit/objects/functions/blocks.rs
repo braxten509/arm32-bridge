@@ -120,16 +120,25 @@ pub fn release_guest_block(guest: &dyn GuestSide, block: u32) -> Result<(), Stri
     Ok(())
 }
 
-/// Promotes `block` to the heap and returns its host wrapper block for `void (^)(void)` C APIs.
-pub fn block_to_host(context: &Ctx, block: u32) -> Result<usize, String> {
+/// Promotes `block` to the heap and returns its host wrapper block with `fallback` signature.
+pub fn block_to_host_with_signature(
+    context: &Ctx,
+    block: u32,
+    fallback: &'static std::ffi::CStr,
+) -> Result<usize, String> {
     let heap = block_copy(context, block)?;
     let host = context.lock().host_object_for(context.g, heap);
     // The host wrapper retains its own reference to the guest block, so release our temporary one.
     block_release(context, heap)?;
     if let Ok(wrapper) = host {
-        set_wrapper_fallback_signature(wrapper, c"v@?");
+        set_wrapper_fallback_signature(wrapper, fallback);
     }
     host
+}
+
+/// Promotes `block` to the heap and returns its host wrapper block for `void (^)(void)` C APIs.
+pub fn block_to_host(context: &Ctx, block: u32) -> Result<usize, String> {
+    block_to_host_with_signature(context, block, c"v@?")
 }
 
 /// Implements `_Block_object_assign(destination, object, flags)` for block copy helpers.

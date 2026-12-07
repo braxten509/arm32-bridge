@@ -4938,6 +4938,8 @@ fn register_constants() {
     }
     for name in [
         "UINavigationControllerHideShowBarDuration",
+        "UIScrollViewDecelerationRateFast",
+        "UIScrollViewDecelerationRateNormal",
         "UITableViewAutomaticDimension",
         "UIViewNoIntrinsicMetric",
     ] {
@@ -4997,8 +4999,6 @@ fn register_constants() {
         "UIAccessibilityLayoutChangedNotification",
         "UIAccessibilityPageScrolledNotification",
         "UIAccessibilityScreenChangedNotification",
-        "UIScrollViewDecelerationRateFast",
-        "UIScrollViewDecelerationRateNormal",
         "kABGroupNameProperty",
         "kABPersonAddressProperty",
         "kABPersonBirthdayProperty",

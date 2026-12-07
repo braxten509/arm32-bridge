@@ -63,10 +63,14 @@ enumerateObjectsAtIndexes:options:usingBlock:	4	v@?@I^c
 enumerateObjectsUsingBlock:	2	v@?@I^c
 NSCountedSet:enumerateObjectsUsingBlock:	2	v@?@^c
 NSMutableSet:enumerateObjectsUsingBlock:	2	v@?@^c
+NSArray:enumerateObjectsUsingBlock:	2	v@?@I^c
+NSOrderedSet:enumerateObjectsUsingBlock:	2	v@?@I^c
 NSSet:enumerateObjectsUsingBlock:	2	v@?@^c
 enumerateObjectsWithOptions:usingBlock:	3	v@?@I^c
 NSCountedSet:enumerateObjectsWithOptions:usingBlock:	3	v@?@^c
 NSMutableSet:enumerateObjectsWithOptions:usingBlock:	3	v@?@^c
+NSArray:enumerateObjectsWithOptions:usingBlock:	3	v@?@I^c
+NSOrderedSet:enumerateObjectsWithOptions:usingBlock:	3	v@?@I^c
 NSSet:enumerateObjectsWithOptions:usingBlock:	3	v@?@^c
 enumerateRangesInRange:options:usingBlock:	4	v@?{_NSRange=II}^c
 enumerateRangesUsingBlock:	2	v@?{_NSRange=II}^c
@@ -174,6 +178,8 @@ setAuthenticateHandler:	2	v@?@@
 setCallEventHandler:	2	v@?@
 setCompletionBlock:	2	v@?
 setCompletionHandler:	2	v@?i
+SLComposeViewController:setCompletionHandler:	2	v@?i
+TWTweetComposeViewController:setCompletionHandler:	2	v@?i
 UIActivityViewController:setCompletionHandler:	2	v@?@c
 setDefaultLeaderboard:withCompletionHandler:	3	v@?@
 setDefaultLeaderboardCategoryID:completionHandler:	3	v@?@

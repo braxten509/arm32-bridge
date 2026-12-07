@@ -39,7 +39,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub use blocks::{
-    block_copy, block_release, block_to_host, count_release, count_retain, load_flags, release_guest_block,
+    block_copy, block_release, block_to_host, block_to_host_with_signature, count_release, count_retain, load_flags,
+    release_guest_block,
 };
 pub(super) use ownership::{describe_exception, object_dying};
 pub(super) use reflection::{class_name, superclass};

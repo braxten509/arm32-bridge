@@ -9,13 +9,13 @@
 //! test, atomic/saturated refcount test, and host-owned block lifetime test.
 
 use super::super::bridge::{
-    dispatch_from_host, fallback_block_signature, set_block_owner, set_wrapper_fallback_signature, Bridge, Special,
-    BLOCK_HAS_COPY_DISPOSE, BLOCK_HAS_SIGNATURE, BLOCK_IS_GLOBAL, BLOCK_NEEDS_FREE,
+    dispatch_from_host, fallback_block_signature, set_block_owner, set_wrapper_fallback_signature, Bridge, GuestSide,
+    Special, BLOCK_HAS_COPY_DISPOSE, BLOCK_HAS_SIGNATURE, BLOCK_IS_GLOBAL, BLOCK_NEEDS_FREE,
 };
 use super::super::convert::{HostArgs, HostFrame};
 use super::super::mirror;
 use super::super::testing::Fake;
-use super::{block_to_host, call_function, Ctx};
+use super::{block_to_host, block_to_host_with_signature, call_function, Ctx};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 use guest32_image::ObjcMetadata32;
@@ -340,6 +340,17 @@ fn signatureless_blocks_use_api_fallback_signatures() {
     dispatch_from_host(bridge, guest, &mut selector_frame).unwrap();
     assert_eq!(*captured_argument.lock().unwrap(), 99);
     mach::block_release(kept as *mut _);
+    // Promoting a signatureless stack block via block_to_host_with_signature survives stack clobbering.
+    let clobbered_stack = guest.words(&[stack_isa, flags, 0, invoke_null_signature, descriptor]);
+    let promoted = block_to_host_with_signature(&context, clobbered_stack, c"v@?i").unwrap();
+    let promoted_copy = mach::block_copy(promoted as *mut _) as usize;
+    guest.write(clobbered_stack + 12, &0u32.to_le_bytes());
+    let mut promoted_frame = HostFrame::default();
+    promoted_frame.x[0] = promoted_copy as u64;
+    promoted_frame.x[1] = 77;
+    dispatch_from_host(bridge, guest, &mut promoted_frame).unwrap();
+    assert_eq!(*captured_argument.lock().unwrap(), 77);
+    mach::block_release(promoted_copy as *mut _);
     call("_Block_release", &[heap_block]);
 }
 
