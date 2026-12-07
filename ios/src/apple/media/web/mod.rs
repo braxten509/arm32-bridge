@@ -27,6 +27,7 @@ mod service_text_records;
 mod session;
 mod socket_stream;
 mod transport;
+mod url_cache_entries;
 mod url_protocol;
 
 #[cfg(test)]

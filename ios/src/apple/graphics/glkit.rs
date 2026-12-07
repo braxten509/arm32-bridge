@@ -14,17 +14,11 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::drawing;
-use super::eagl;
 use super::glkit_math::{matrix3_invert_and_transpose, register_math_symbols, Matrix3, Matrix4, IDENTITY_4};
-use super::opengl::{
-    glBindTexture, glGenTextures, glGetIntegerv, glTexImage2D, glTexParameteri, CLAMP_TO_EDGE, LINEAR, RGBA,
-    TEXTURE_BINDING_TWO_DIMENSIONAL, TEXTURE_MAG_FILTER, TEXTURE_MIN_FILTER, TEXTURE_WRAP_HORIZONTAL,
-    TEXTURE_WRAP_VERTICAL, UNSIGNED_BYTE,
-};
+use super::glkit_texture::{upload_bitmap_texture, write_loader_error};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::views::{screen_points, view_state};
-use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -36,8 +30,6 @@ use crate::loader::symbols::Registry;
 const VIEW_INSTANCE_SIZE: usize = 16;
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const TEXTURE_TARGET_TWO_DIMENSIONAL: u32 = 0x0DE1;
-const TEXTURE_LOADER_ERROR_DOMAIN: &str = "GLKTextureLoaderErrorDomain";
-const TEXTURE_LOADER_NO_CONTEXT_ERROR: isize = 12;
 
 static TRANSFORM_MATRICES: Mutex<Option<HashMap<(Id, &'static str), Matrix4>>> = Mutex::new(None);
 
@@ -351,71 +343,6 @@ extern "C" fn glk_controller_load_view(this: Id, _: Sel) {
 }
 
 extern "C" fn glk_controller_draw(_this: Id, _: Sel, _view: Id, _rect: Rect) {}
-
-fn write_loader_error(error_out: *mut Id, message: &str) {
-    if !error_out.is_null() {
-        let error = extras::error(TEXTURE_LOADER_ERROR_DOMAIN, TEXTURE_LOADER_NO_CONTEXT_ERROR, message);
-        unsafe { *error_out = error };
-    }
-}
-
-fn upload_bitmap_texture(bitmap: &drawing::Bitmap) -> Option<u32> {
-    if eagl::current_egl_context() == 0 || bitmap.width == 0 || bitmap.height == 0 || bitmap.bits_per_pixel != 32 {
-        return None;
-    }
-    let row_bytes = bitmap.width * 4;
-    if bitmap.bytes_per_row < row_bytes || bitmap.data.len() < bitmap.bytes_per_row * bitmap.height {
-        return None;
-    }
-    let packed: Vec<u8>;
-    let pixel_pointer = if bitmap.bytes_per_row == row_bytes {
-        bitmap.data.as_ptr()
-    } else {
-        packed = (0..bitmap.height)
-            .flat_map(|row| {
-                let start = row * bitmap.bytes_per_row;
-                &bitmap.data[start..start + row_bytes]
-            })
-            .copied()
-            .collect();
-        packed.as_ptr()
-    };
-    let mut previous = 0i32;
-    let mut created = 0u32;
-    unsafe {
-        glGetIntegerv(TEXTURE_BINDING_TWO_DIMENSIONAL, &mut previous);
-        glGenTextures(1, &mut created);
-        if created == 0 {
-            return None;
-        }
-        glBindTexture(TEXTURE_TARGET_TWO_DIMENSIONAL, created);
-        glTexParameteri(TEXTURE_TARGET_TWO_DIMENSIONAL, TEXTURE_MIN_FILTER, LINEAR as i32);
-        glTexParameteri(TEXTURE_TARGET_TWO_DIMENSIONAL, TEXTURE_MAG_FILTER, LINEAR as i32);
-        glTexParameteri(
-            TEXTURE_TARGET_TWO_DIMENSIONAL,
-            TEXTURE_WRAP_HORIZONTAL,
-            CLAMP_TO_EDGE as i32,
-        );
-        glTexParameteri(
-            TEXTURE_TARGET_TWO_DIMENSIONAL,
-            TEXTURE_WRAP_VERTICAL,
-            CLAMP_TO_EDGE as i32,
-        );
-        glTexImage2D(
-            TEXTURE_TARGET_TWO_DIMENSIONAL,
-            0,
-            RGBA as i32,
-            bitmap.width as i32,
-            bitmap.height as i32,
-            0,
-            RGBA,
-            UNSIGNED_BYTE,
-            pixel_pointer.cast(),
-        );
-        glBindTexture(TEXTURE_TARGET_TWO_DIMENSIONAL, previous as u32);
-    }
-    Some(created)
-}
 
 fn info_from_ui_image(image: Id, error_out: *mut Id) -> Id {
     if !error_out.is_null() {

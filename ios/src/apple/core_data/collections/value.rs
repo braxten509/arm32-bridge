@@ -379,6 +379,12 @@ extern "C" fn value_get(this: Id, selector: Sel, out: *mut usize) {
     match boxed(this) {
         Some(held) => {
             if to_guest {
+                let tag = crate::apple::shared::properties::property_get(this, "guestEncoding").unwrap_or(0);
+                if (tag == 2 || tag == 3) && held.bytes.len() == 8 {
+                    let narrowed = u64::from_le_bytes(held.bytes[0..8].try_into().unwrap()) as u32;
+                    unsafe { (out as *mut u32).write_unaligned(narrowed) };
+                    return;
+                }
                 if let Ok(kind) = held.kind.to_str() {
                     if let Some(narrowed) = narrow_host_value_for_guest(kind, &held.bytes) {
                         unsafe { std::ptr::copy_nonoverlapping(narrowed.as_ptr(), out as *mut u8, narrowed.len()) };
@@ -419,12 +425,17 @@ fn guest_objc_type(kind: &str) -> Option<&'static std::ffi::CStr> {
 extern "C" fn value_objc_type(this: Id, _: Sel) -> *const c_char {
     match boxed(this) {
         Some(held) => {
-            if crate::apple::shared::properties::property_get(this, "guestEncoding") == Some(1) {
-                if let Ok(kind) = held.kind.to_str() {
-                    if let Some(narrowed) = guest_objc_type(kind) {
-                        return narrowed.as_ptr();
+            match crate::apple::shared::properties::property_get(this, "guestEncoding") {
+                Some(2) => return c"l".as_ptr(),
+                Some(3) => return c"L".as_ptr(),
+                Some(1) => {
+                    if let Ok(kind) = held.kind.to_str() {
+                        if let Some(narrowed) = guest_objc_type(kind) {
+                            return narrowed.as_ptr();
+                        }
                     }
                 }
+                _ => {}
             }
             held.kind.as_ptr()
         }

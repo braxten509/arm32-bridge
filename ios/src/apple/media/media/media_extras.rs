@@ -125,6 +125,8 @@ fn register_audio_session_extras() {
 }
 
 fn register_av_player_extras() {
+    let observer = define_class("_GBAVPlayerTimeObserver", "NSObject", 8);
+    counted::count_class(observer);
     let player = runtime::class_named("AVPlayer");
     if player == 0 {
         return;
@@ -372,18 +374,37 @@ extern "C" fn player_action_at_end(this: Id, _: Sel) -> isize {
     property_get(this, "actionAtItemEnd").unwrap_or(0) as isize
 }
 
+fn release_observer_token(token: Id) {
+    let removed = TIME_OBSERVERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&token));
+    if let Some(copied) = removed {
+        if copied != 0 {
+            block_release(copied as *mut BlockHeader);
+        }
+    }
+}
+
 fn record_time_observer(block: usize) -> Id {
-    let token = runtime::alloc_instance(runtime::class_named("NSObject"));
+    let token = runtime::alloc_instance(runtime::class_named("_GBAVPlayerTimeObserver"));
+    counted::track(token, release_observer_token);
     let copied = if block == 0 {
         0
     } else {
         block_copy(block as *mut BlockHeader) as usize
     };
-    TIME_OBSERVERS
+    let replaced = TIME_OBSERVERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(token, copied);
+    if let Some(old) = replaced {
+        if old != 0 {
+            block_release(old as *mut BlockHeader);
+        }
+    }
     counted::autorelease(token)
 }
 
@@ -396,18 +417,8 @@ extern "C" fn player_add_boundary_observer(_: Id, _: Sel, _times: Id, _queue: us
 }
 
 extern "C" fn player_remove_observer(_: Id, _: Sel, token: Id) {
-    if token == 0 {
-        return;
-    }
-    let removed = TIME_OBSERVERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_mut()
-        .and_then(|table| table.remove(&token));
-    if let Some(copied) = removed {
-        if copied != 0 {
-            block_release(copied as *mut BlockHeader);
-        }
+    if token != 0 {
+        release_observer_token(token);
     }
 }
 

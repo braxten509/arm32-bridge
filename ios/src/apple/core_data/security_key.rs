@@ -8,11 +8,15 @@
 //! arithmetic types, public verification and C entry points (`verify`, `key_object`,
 //! `sec_key_raw_verify`, `register`), private DER/arithmetic helpers, and unit tests.
 
+use std::io::Read;
 use std::sync::OnceLock;
 
+use super::{collections, data};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::define_class;
+use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
-use crate::loader::symbols::Registry;
+use crate::loader::symbols::{leak, Registry};
 
 /// `errSecSuccess`: operation succeeded.
 pub const SUCCESS: i32 = 0;
@@ -52,6 +56,9 @@ const KEY_INSTANCE_SIZE: usize = 16;
 const KEY_POINTER_OFFSET: usize = 8;
 /// Minimum overhead in PKCS#1 v1.5 block framing (`00 01`, at least 8 `FF` bytes, `00`).
 const PKCS1_MIN_OVERHEAD: usize = 11;
+/// `kSecTrustResultRecoverableTrustFailure`: safe offline default without trusting unverified chains.
+const TRUST_RESULT_RECOVERABLE_FAILURE: u32 = 5;
+const TRUST_OBJECT_SIZE: usize = 8;
 
 static CLASS: OnceLock<usize> = OnceLock::new();
 
@@ -277,11 +284,122 @@ pub extern "C" fn sec_key_raw_verify(
     verify(key, padding, data, signature)
 }
 
-/// Registers the `__SecKey` class and `SecKeyRawVerify` / `SecKeyGetBlockSize` C functions.
+/// Registers Security key, random, certificate, policy, and trust C entry points.
 pub fn register(registry: &mut Registry) {
     let _ = CLASS.set(define_class("__SecKey", "NSObject", KEY_INSTANCE_SIZE));
+    let _ = define_class("__SecCertificate", "NSObject", TRUST_OBJECT_SIZE);
+    let _ = define_class("__SecPolicy", "NSObject", TRUST_OBJECT_SIZE);
+    let _ = define_class("__SecTrust", "NSObject", TRUST_OBJECT_SIZE);
+    registry.data("kSecRandomDefault", leak(0usize));
     registry.function("SecKeyRawVerify", sec_key_raw_verify as usize);
     registry.function("SecKeyGetBlockSize", sec_key_get_block_size as usize);
+    registry.function("SecRandomCopyBytes", sec_random_copy_bytes as usize);
+    registry.function("SecCertificateCreateWithData", sec_certificate_create as usize);
+    registry.function("SecCertificateCopyData", sec_certificate_copy_data as usize);
+    registry.function("SecPolicyCreateBasicX509", sec_policy_basic_x509 as usize);
+    registry.function("SecPolicyCreateSSL", sec_policy_ssl as usize);
+    registry.function("SecTrustCreateWithCertificates", sec_trust_create as usize);
+    registry.function("SecTrustEvaluate", sec_trust_evaluate as usize);
+    registry.function("SecTrustGetCertificateCount", sec_trust_cert_count as usize);
+    registry.function("SecTrustGetCertificateAtIndex", sec_trust_cert_at as usize);
+    registry.function("SecTrustCopyPublicKey", sec_trust_copy_public_key as usize);
+}
+
+/// Fills `count` bytes from `/dev/urandom` (`SecRandomCopyBytes`), returning `0` on success.
+pub extern "C" fn sec_random_copy_bytes(_random: usize, count: usize, bytes: *mut u8) -> i32 {
+    if count == 0 {
+        return SUCCESS;
+    }
+    if bytes.is_null() {
+        return -1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts_mut(bytes, count) };
+    match std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(slice)) {
+        Ok(()) => SUCCESS,
+        Err(_) => -1,
+    }
+}
+
+extern "C" fn sec_certificate_create(_allocator: usize, raw_data: Id) -> Id {
+    if raw_data == 0 {
+        return 0;
+    }
+    let raw = data::bytes(raw_data);
+    if raw.is_empty() {
+        return 0;
+    }
+    let copy = data::make(&raw);
+    let certificate = runtime::alloc_instance(runtime::class_named("__SecCertificate"));
+    property_set_object(certificate, "derData", copy);
+    counted::release(copy);
+    certificate
+}
+
+extern "C" fn sec_certificate_copy_data(certificate: Id) -> Id {
+    if certificate == 0 {
+        return 0;
+    }
+    let stored = property_get(certificate, "derData").unwrap_or(0) as Id;
+    if stored == 0 {
+        return 0;
+    }
+    data::make(&data::bytes(stored))
+}
+
+extern "C" fn sec_policy_basic_x509() -> Id {
+    runtime::alloc_instance(runtime::class_named("__SecPolicy"))
+}
+
+extern "C" fn sec_policy_ssl(_server: u8, _hostname: Id) -> Id {
+    runtime::alloc_instance(runtime::class_named("__SecPolicy"))
+}
+
+extern "C" fn sec_trust_create(certificates: Id, _policies: Id, trust_out: *mut Id) -> i32 {
+    if certificates == 0 || trust_out.is_null() {
+        return PARAM_ERROR;
+    }
+    let list = if runtime::responds(certificates, "count") {
+        collections::array_items(certificates)
+    } else {
+        vec![certificates]
+    };
+    let stored = collections::array_from(&list);
+    let trust = runtime::alloc_instance(runtime::class_named("__SecTrust"));
+    property_set_object(trust, "certificates", stored);
+    counted::release(stored);
+    unsafe { *trust_out = trust };
+    SUCCESS
+}
+
+extern "C" fn sec_trust_evaluate(trust: Id, result_out: *mut u32) -> i32 {
+    if trust == 0 {
+        return PARAM_ERROR;
+    }
+    if !result_out.is_null() {
+        unsafe { *result_out = TRUST_RESULT_RECOVERABLE_FAILURE };
+    }
+    SUCCESS
+}
+
+extern "C" fn sec_trust_cert_count(trust: Id) -> isize {
+    if trust == 0 {
+        return 0;
+    }
+    collections::array_items(property_get(trust, "certificates").unwrap_or(0) as Id).len() as isize
+}
+
+extern "C" fn sec_trust_cert_at(trust: Id, index: isize) -> Id {
+    if trust == 0 || index < 0 {
+        return 0;
+    }
+    collections::array_items(property_get(trust, "certificates").unwrap_or(0) as Id)
+        .get(index as usize)
+        .copied()
+        .unwrap_or(0)
+}
+
+extern "C" fn sec_trust_copy_public_key(_trust: Id) -> Id {
+    0
 }
 
 /// Builds a SHA-2 `DigestInfo` prefix from its total length, hash OID index, and digest length.

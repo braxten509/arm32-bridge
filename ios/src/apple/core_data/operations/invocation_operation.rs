@@ -219,7 +219,12 @@ fn box_value_bytes(bytes: &[u8], encoding: &str, armv7: bool) -> Id {
         &[host_bytes.as_ptr() as usize, encoding_text.as_ptr() as usize],
     );
     if armv7 && boxed != 0 {
-        crate::apple::shared::properties::property_set(boxed, "guestEncoding", 1);
+        let tag = match encoding {
+            "l" => 2,
+            "L" => 3,
+            _ => 1,
+        };
+        crate::apple::shared::properties::property_set(boxed, "guestEncoding", tag);
     }
     boxed
 }

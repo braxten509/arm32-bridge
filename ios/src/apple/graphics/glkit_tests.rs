@@ -161,6 +161,16 @@ fn layer_extras_and_glkit_classes_and_math_behave_consistently() {
     let tiny_normal = get_normal(transform, normal_selector).values;
     assert!((tiny_normal[0] - 100_000.0).abs() < 1.0, "{tiny_normal:?}");
 
+    let stretched = Matrix4 {
+        values: [
+            1e8, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    };
+    set_modelview(transform, set_modelview_selector, stretched);
+    let stretched_normal = get_normal(transform, normal_selector).values;
+    assert!((stretched_normal[0] - 1e-8).abs() < 1e-11, "{stretched_normal:?}");
+    assert!((stretched_normal[4] - 1.0).abs() < 1e-5, "{stretched_normal:?}");
+
     let mut invertible = 0u8;
     let inverse = matrix4_invert(scaled, &mut invertible);
     assert_eq!(invertible, 1);

@@ -117,17 +117,26 @@ pub(super) fn register(registry: &mut Registry) {
             // The status is already decided (denied), so asking does nothing.
             ("requestWhenInUseAuthorization", stubs::return_nothing as usize),
             ("requestAlwaysAuthorization", stubs::return_nothing as usize),
-            ("setPausesLocationUpdatesAutomatically:", stubs::ignore_bool as usize),
+            ("pausesLocationUpdatesAutomatically", location_pauses as usize),
+            ("setPausesLocationUpdatesAutomatically:", location_set_pauses as usize),
             ("setAllowsBackgroundLocationUpdates:", stubs::ignore_bool as usize),
-            ("setActivityType:", stubs::ignore_integer as usize),
-            ("setHeadingOrientation:", stubs::ignore_integer as usize),
+            ("activityType", location_activity_type as usize),
+            ("setActivityType:", location_set_activity_type as usize),
+            ("headingOrientation", location_heading_orientation as usize),
+            ("setHeadingOrientation:", location_set_heading_orientation as usize),
+            ("maximumRegionMonitoringDistance", location_max_region_distance as usize),
             ("startMonitoringForRegion:", stubs::ignore_object as usize),
+            (
+                "startMonitoringForRegion:desiredAccuracy:",
+                location_start_monitoring_region_accuracy as usize,
+            ),
             ("stopMonitoringForRegion:", stubs::ignore_object as usize),
             ("monitoredRegions", stubs::return_nil as usize),
             (
                 "allowDeferredLocationUpdatesUntilTraveled:timeout:",
                 ignore_two_doubles as usize,
             ),
+            ("disallowDeferredLocationUpdates", stubs::return_nothing as usize),
         ],
     );
     // CLLocationAccuracy values (meters; negative ones are special).
@@ -148,6 +157,27 @@ pub(super) fn register(registry: &mut Registry) {
 
 define_property!(location_accuracy, location_set_accuracy, "desiredAccuracy", f64, -1.0);
 define_property!(location_distance, location_set_distance, "distanceFilter", f64, -1.0);
+define_property!(location_pauses, location_set_pauses, "pausesAutomatically", bool, true);
+define_property!(
+    location_activity_type,
+    location_set_activity_type,
+    "activityType",
+    isize,
+    1
+);
+define_property!(
+    location_heading_orientation,
+    location_set_heading_orientation,
+    "headingOrientation",
+    isize,
+    0
+);
+
+extern "C" fn location_max_region_distance(_: Id, _: Sel) -> f64 {
+    UNKNOWN_LOCATION_METRIC
+}
+
+extern "C" fn location_start_monitoring_region_accuracy(_: Id, _: Sel, _region: Id, _accuracy: f64) {}
 define_property!(
     location_heading_filter,
     location_set_heading_filter,

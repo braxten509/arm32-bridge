@@ -27,7 +27,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const PLAYBACK_STOPPED: isize = 0;
 const PLAYBACK_PLAYING: isize = 1;
 const PLAYBACK_PAUSED: isize = 2;
-const NOT_FOUND: usize = usize::MAX;
+const NOT_FOUND: usize = isize::MAX as usize;
 const MEDIA_TYPE_MUSIC: usize = 1;
 const GROUPING_TITLE: isize = 0;
 const GROUPING_ALBUM: isize = 1;

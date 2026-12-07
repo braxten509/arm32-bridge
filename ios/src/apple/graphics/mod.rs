@@ -19,6 +19,7 @@ pub mod glkit;
 pub mod glkit_math;
 #[cfg(test)]
 mod glkit_tests;
+mod glkit_texture;
 pub mod image_files;
 pub mod layers;
 pub mod opengl;

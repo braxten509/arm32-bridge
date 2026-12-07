@@ -18,18 +18,28 @@ use super::{
 use crate::apple::graphics::drawing::{make_image, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach;
 
 const PLACEHOLDER_MEDAL_SIDE: usize = 64;
 const PLACEHOLDER_MEDAL_COLOR: [u8; 4] = [0x9a, 0x9a, 0x9a, 0xff];
+const DEFAULT_LEADERBOARD_TIME_SCOPE: isize = 2;
+const DEFAULT_LEADERBOARD_RANGE_START: usize = 1;
+const DEFAULT_LEADERBOARD_RANGE_LENGTH: usize = 25;
 
 /// The local player's authenticateHandler (a copy), kept as iOS 6 keeps it.
 /// Read and copied under this lock, so another thread setting a new one
 /// cannot let it go in between (Apple's atomic copy property).
 static AUTHENTICATE_HANDLER: Mutex<usize> = Mutex::new(0);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LeaderboardRange {
+    location: usize,
+    length: usize,
+}
 
 /// Re-invokes a stored `authenticateHandler` when returning to the foreground.
 ///
@@ -64,6 +74,7 @@ pub(super) fn register() {
             ("playerID", stubs::return_nil as usize),
             ("alias", stubs::return_nil as usize),
             ("displayName", stubs::return_nil as usize),
+            ("friends", stubs::return_nil as usize),
             ("authenticateHandler", authenticate_handler as usize),
             ("setAuthenticateHandler:", set_authenticate_handler as usize),
             ("authenticateWithCompletionHandler:", error_only as usize),
@@ -72,6 +83,14 @@ pub(super) fn register() {
             (
                 "loadDefaultLeaderboardIdentifierWithCompletionHandler:",
                 nothing_then_error as usize,
+            ),
+            (
+                "loadDefaultLeaderboardCategoryIDWithCompletionHandler:",
+                nothing_then_error as usize,
+            ),
+            (
+                "setDefaultLeaderboardCategoryID:completionHandler:",
+                object_then_error_only as usize,
             ),
             ("registerListener:", stubs::ignore_object as usize),
             ("unregisterListener:", stubs::ignore_object as usize),
@@ -104,6 +123,13 @@ pub(super) fn register() {
             ("percentComplete", percent_complete as usize),
             ("setPercentComplete:", set_percent_complete as usize),
             ("isCompleted", stubs::return_false as usize),
+            ("isHidden", stubs::return_false as usize),
+            ("lastReportedDate", stubs::return_nil as usize),
+            ("issueChallengeToPlayers:message:", ignore_two_objects as usize),
+            (
+                "selectChallengeablePlayerIDs:withCompletionHandler:",
+                object_then_nothing_and_error as usize,
+            ),
             ("showsCompletionBanner", stubs::return_false as usize),
             ("setShowsCompletionBanner:", stubs::ignore_bool as usize),
         ],
@@ -158,16 +184,53 @@ pub(super) fn register() {
                 "loadCategoriesWithCompletionHandler:",
                 class_two_nothings_then_error as usize,
             ),
+            (
+                "setDefaultLeaderboard:withCompletionHandler:",
+                class_report_error_only as usize,
+            ),
         ],
     );
     methods(
         leaderboard,
-        &[("loadScoresWithCompletionHandler:", nothing_then_error as usize)],
+        &[
+            ("initWithPlayerIDs:", leaderboard_init_with_players as usize),
+            ("category", identifier as usize),
+            ("setCategory:", set_identifier as usize),
+            ("identifier", identifier as usize),
+            ("setIdentifier:", set_identifier as usize),
+            ("groupIdentifier", stubs::return_nil as usize),
+            ("title", stubs::return_nil as usize),
+            ("isLoading", stubs::return_false as usize),
+            ("localPlayerScore", stubs::return_nil as usize),
+            ("scores", stubs::return_nil as usize),
+            ("maxRange", zero_count as usize),
+            ("playerScope", leaderboard_player_scope as usize),
+            ("setPlayerScope:", leaderboard_set_player_scope as usize),
+            ("timeScope", leaderboard_time_scope as usize),
+            ("setTimeScope:", leaderboard_set_time_scope as usize),
+            ("range", leaderboard_range as usize),
+            ("setRange:", leaderboard_set_range as usize),
+            ("loadScoresWithCompletionHandler:", nothing_then_error as usize),
+        ],
     );
 }
 
-define_property!(identifier, set_identifier, "identifier", assign, 0);
+define_property!(identifier, set_identifier, "identifier", copy, 0);
 define_property!(percent_complete, set_percent_complete, "percentComplete", f64, 0.0);
+define_property!(
+    leaderboard_player_scope,
+    leaderboard_set_player_scope,
+    "playerScope",
+    isize,
+    0
+);
+define_property!(
+    leaderboard_time_scope,
+    leaderboard_set_time_scope,
+    "timeScope",
+    isize,
+    DEFAULT_LEADERBOARD_TIME_SCOPE
+);
 
 extern "C" fn local_player(_: Class, _: Sel) -> Id {
     static PLAYER: OnceLock<Id> = OnceLock::new();
@@ -242,4 +305,34 @@ extern "C" fn placeholder_achievement_image(_: Class, _: Sel) -> Id {
     let image = runtime::send(runtime::class_named("UIImage"), "imageWithCGImage:", &[picture]);
     counted::release(picture);
     image
+}
+
+extern "C" fn object_then_error_only(_: Id, _: Sel, _value: Id, handler: usize) {
+    answer_later(handler, [offline_error(), 0, 0]);
+}
+
+extern "C" fn object_then_nothing_and_error(_: Id, _: Sel, _value: Id, handler: usize) {
+    answer_later(handler, [0, offline_error(), 0]);
+}
+
+extern "C" fn ignore_two_objects(_: Id, _: Sel, _: Id, _: Id) {}
+
+extern "C" fn zero_count(_: Id, _: Sel) -> usize {
+    0
+}
+
+extern "C" fn leaderboard_init_with_players(this: Id, _: Sel, players: Id) -> Id {
+    property_set_object(this, "playerIdentifiers", players);
+    this
+}
+
+extern "C" fn leaderboard_range(this: Id, _: Sel) -> LeaderboardRange {
+    let location = property_get(this, "rangeLocation").unwrap_or(DEFAULT_LEADERBOARD_RANGE_START as u64) as usize;
+    let length = property_get(this, "rangeLength").unwrap_or(DEFAULT_LEADERBOARD_RANGE_LENGTH as u64) as usize;
+    LeaderboardRange { location, length }
+}
+
+extern "C" fn leaderboard_set_range(this: Id, _: Sel, range: LeaderboardRange) {
+    property_set(this, "rangeLocation", range.location as u64);
+    property_set(this, "rangeLength", range.length as u64);
 }

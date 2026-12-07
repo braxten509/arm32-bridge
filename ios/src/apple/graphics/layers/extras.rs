@@ -220,17 +220,12 @@ extern "C" fn layer_contains_point(this: Id, _: Sel, point: Point) -> bool {
 }
 
 fn superlayer_to_local(layer: Id, point: Point) -> Option<Point> {
-    let frame = layer_geometry::frame(layer);
-    let bounds = layer_geometry::bounds(layer);
-    if frame.size.width.abs() <= f64::EPSILON || frame.size.height.abs() <= f64::EPSILON {
-        return None;
-    }
-    let scale_x = bounds.size.width / frame.size.width;
-    let scale_y = bounds.size.height / frame.size.height;
-    Some(Point {
-        x: (point.x - frame.origin.x) * scale_x + bounds.origin.x,
-        y: (point.y - frame.origin.y) * scale_y + bounds.origin.y,
-    })
+    let selector = runtime::sel("convertPoint:fromLayer:");
+    let implementation = runtime::imp_for(layer, selector)?;
+    let parent = runtime::send(layer, "superlayer", &[]);
+    let convert: extern "C" fn(Id, Sel, Point, Id) -> Point = unsafe { std::mem::transmute(implementation) };
+    let local = convert(layer, selector, point, parent);
+    (local.x.is_finite() && local.y.is_finite()).then_some(local)
 }
 
 fn hit_test_recursive(layer: Id, point_in_superlayer: Point, depth: usize) -> Id {

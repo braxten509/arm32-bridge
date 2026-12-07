@@ -14,7 +14,10 @@ mod ads;
 mod location;
 mod messaging;
 mod safari;
+mod social_and_telephony;
 
+#[cfg(test)]
+mod social_and_telephony_tests;
 #[cfg(test)]
 mod unavailable_tests;
 
@@ -29,6 +32,7 @@ pub fn register(registry: &mut Registry) {
     messaging::register(registry);
     location::register(registry);
     safari::register();
+    social_and_telephony::register();
 }
 
 pub(super) fn get_id(this: Id, key: &'static str) -> Id {

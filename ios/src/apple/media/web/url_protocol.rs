@@ -12,10 +12,11 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use super::url_cache_entries::{self, cached_data, cached_response, request_cache_key};
 use crate::apple::core_data::{data, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -41,44 +42,21 @@ impl Drop for ProtocolClientState {
     }
 }
 
-static URL_CACHE_ENTRIES: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveSlot {
+    Starting,
+    Cancelled,
+    Active(Id),
+}
+
 static REGISTERED_PROTOCOLS: Mutex<Vec<Class>> = Mutex::new(Vec::new());
 static REQUEST_PROPERTIES: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);
 static PROTOCOL_CLIENTS: Mutex<Option<HashMap<Id, ProtocolClientState>>> = Mutex::new(None);
-static ACTIVE_PROTOCOLS: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
+static ACTIVE_PROTOCOLS: Mutex<Option<HashMap<Id, ActiveSlot>>> = Mutex::new(None);
 
 /// Registers `NSCachedURLResponse`, `NSURLCache` entry methods, and `NSURLProtocol`.
 pub(super) fn register() {
-    let cached = define_class("NSCachedURLResponse", "NSObject", 8);
-    methods(
-        cached,
-        &[
-            ("initWithResponse:data:", cached_init as usize),
-            (
-                "initWithResponse:data:userInfo:storagePolicy:",
-                cached_init_full as usize,
-            ),
-            ("response", cached_response as usize),
-            ("data", cached_data as usize),
-            ("userInfo", cached_user_info as usize),
-            ("storagePolicy", cached_storage_policy as usize),
-            ("copyWithZone:", cached_copy as usize),
-        ],
-    );
-
-    let cache = runtime::class_named("NSURLCache");
-    if cache != 0 {
-        methods(
-            cache,
-            &[
-                ("cachedResponseForRequest:", cache_get as usize),
-                ("storeCachedResponse:forRequest:", cache_store as usize),
-                ("removeCachedResponseForRequest:", cache_remove as usize),
-                ("removeAllCachedResponses", cache_remove_all as usize),
-                ("currentMemoryUsage", cache_memory_usage as usize),
-            ],
-        );
-    }
+    url_cache_entries::register();
 
     let protocol = define_class("NSURLProtocol", "NSObject", 8);
     class_methods(
@@ -137,6 +115,18 @@ pub(super) fn try_start_protocol(owner: Id, request: Id, on_done: ProtocolCallba
     start_protocol_with_depth(owner, 0, request, 0, on_done)
 }
 
+fn clear_starting(owner: Id, replacing: Id) {
+    if replacing != 0 {
+        return;
+    }
+    let mut active = ACTIVE_PROTOCOLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(table) = active.as_mut() {
+        if matches!(table.get(&owner), Some(ActiveSlot::Starting | ActiveSlot::Cancelled)) {
+            table.remove(&owner);
+        }
+    }
+}
+
 fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u8, on_done: ProtocolCallback) -> bool {
     if request == 0 || redirects >= 8 {
         return false;
@@ -150,10 +140,18 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
         }
         guard.iter().rev().copied().collect()
     };
+    if replacing == 0 {
+        ACTIVE_PROTOCOLS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(owner, ActiveSlot::Starting);
+    }
     let Some(chosen) = candidates
         .into_iter()
         .find(|&candidate| runtime::send(candidate, "canInitWithRequest:", &[request]) & 0xFF != 0)
     else {
+        clear_starting(owner, replacing);
         return false;
     };
     let canonical = runtime::send(chosen, "canonicalRequestForRequest:", &[request]);
@@ -188,6 +186,7 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
             .and_then(|table| table.remove(&client));
         drop(removed);
         counted::release(client);
+        clear_starting(owner, replacing);
         return false;
     }
     if let Some(state) = PROTOCOL_CLIENTS
@@ -203,10 +202,22 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
     let (installed, previous) = {
         let mut active = ACTIVE_PROTOCOLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let table = active.get_or_insert_with(HashMap::new);
-        if replacing != 0 && table.get(&owner).copied() != Some(replacing) {
-            (false, 0)
+        let expected = if replacing == 0 {
+            ActiveSlot::Starting
         } else {
-            (true, table.insert(owner, instance).unwrap_or(0))
+            ActiveSlot::Active(replacing)
+        };
+        if table.get(&owner).copied() == Some(expected) {
+            let old = match table.insert(owner, ActiveSlot::Active(instance)) {
+                Some(ActiveSlot::Active(previous_instance)) => previous_instance,
+                _ => 0,
+            };
+            (true, old)
+        } else {
+            if replacing == 0 && table.get(&owner).copied() == Some(ActiveSlot::Cancelled) {
+                table.remove(&owner);
+            }
+            (false, 0)
         }
     };
     if previous != 0 {
@@ -216,7 +227,9 @@ fn start_protocol_with_depth(owner: Id, replacing: Id, request: Id, redirects: u
         stop_protocol(instance);
         return false;
     }
+    counted::keep(instance);
     runtime::send(instance, "startLoading", &[]);
+    counted::release(instance);
     true
 }
 
@@ -227,20 +240,32 @@ pub(super) fn finish_protocol(owner: Id) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
         .and_then(|table| table.remove(&owner));
-    if let Some(instance) = removed {
+    if let Some(ActiveSlot::Active(instance)) = removed {
         counted::release(instance);
     }
 }
 
-/// Atomically claims and stops `owner`'s active protocol (including after redirects).
+/// Atomically claims and stops `owner`'s active protocol (or marks an in-flight start cancelled).
 pub(super) fn cancel_protocol(owner: Id) {
-    let removed = ACTIVE_PROTOCOLS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_mut()
-        .and_then(|table| table.remove(&owner));
-    if let Some(instance) = removed {
-        stop_protocol(instance);
+    let to_stop = {
+        let mut active = ACTIVE_PROTOCOLS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        active
+            .as_mut()
+            .and_then(|table| match table.get(&owner).copied() {
+                Some(ActiveSlot::Starting) => {
+                    table.insert(owner, ActiveSlot::Cancelled);
+                    None
+                }
+                Some(ActiveSlot::Active(instance)) => {
+                    table.remove(&owner);
+                    Some(instance)
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+    if to_stop != 0 {
+        stop_protocol(to_stop);
     }
 }
 
@@ -259,178 +284,6 @@ fn stop_protocol(instance: Id) {
     }
     runtime::send(instance, "stopLoading", &[]);
     counted::release(instance);
-}
-
-fn request_cache_key(request: Id) -> Option<String> {
-    if request == 0 {
-        return None;
-    }
-    let url = runtime::send(request, "URL", &[]);
-    if url == 0 {
-        return None;
-    }
-    let text = string::get(runtime::send(url, "absoluteString", &[]));
-    (!text.is_empty()).then_some(text)
-}
-
-extern "C" fn cached_init(this: Id, selector: Sel, response: Id, payload: Id) -> Id {
-    cached_init_full(this, selector, response, payload, 0, 0)
-}
-
-extern "C" fn cached_init_full(this: Id, _: Sel, response: Id, payload: Id, user_info: Id, policy: usize) -> Id {
-    property_set_object(this, "response", response);
-    let copied_data = if payload == 0 {
-        data::make(&[])
-    } else {
-        runtime::send(payload, "copy", &[])
-    };
-    property_set_object(this, "data", copied_data);
-    let copied_info = if user_info == 0 {
-        0
-    } else {
-        runtime::send(user_info, "copy", &[])
-    };
-    property_set_object(this, "userInfo", copied_info);
-    property_set(this, "storagePolicy", policy as u64);
-    this
-}
-
-extern "C" fn cached_response(this: Id, _: Sel) -> Id {
-    property_get(this, "response").unwrap_or(0) as Id
-}
-
-extern "C" fn cached_data(this: Id, _: Sel) -> Id {
-    property_get(this, "data").unwrap_or(0) as Id
-}
-
-extern "C" fn cached_user_info(this: Id, _: Sel) -> Id {
-    property_get(this, "userInfo").unwrap_or(0) as Id
-}
-
-extern "C" fn cached_storage_policy(this: Id, _: Sel) -> usize {
-    property_get(this, "storagePolicy").unwrap_or(0) as usize
-}
-
-extern "C" fn cached_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    counted::retain(this)
-}
-
-extern "C" fn cache_get(this: Id, _: Sel, request: Id) -> Id {
-    let Some(key) = request_cache_key(request) else {
-        return 0;
-    };
-    let found = {
-        let guard = URL_CACHE_ENTRIES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = guard
-            .as_ref()
-            .and_then(|table| table.get(&(this, key)).copied())
-            .unwrap_or(0);
-        if entry != 0 {
-            counted::keep(entry);
-        }
-        entry
-    };
-    if found != 0 {
-        counted::autorelease(found)
-    } else {
-        0
-    }
-}
-
-extern "C" fn cache_store(this: Id, _: Sel, cached: Id, request: Id) {
-    if cached == 0 {
-        return;
-    }
-    let Some(key) = request_cache_key(request) else {
-        return;
-    };
-    counted::keep(cached);
-    let previous = URL_CACHE_ENTRIES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert((this, key), cached);
-    if let Some(old) = previous {
-        counted::release(old);
-    }
-}
-
-extern "C" fn cache_remove(this: Id, _: Sel, request: Id) {
-    let Some(key) = request_cache_key(request) else {
-        return;
-    };
-    let previous = URL_CACHE_ENTRIES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_mut()
-        .and_then(|table| table.remove(&(this, key)));
-    if let Some(old) = previous {
-        counted::release(old);
-    }
-}
-
-extern "C" fn cache_remove_all(this: Id, _: Sel) {
-    let mut removed = Vec::new();
-    if let Some(table) = URL_CACHE_ENTRIES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_mut()
-    {
-        table.retain(|&(owner, _), &mut entry| {
-            if owner == this {
-                removed.push(entry);
-                false
-            } else {
-                true
-            }
-        });
-    }
-    for old in removed {
-        counted::release(old);
-    }
-}
-
-extern "C" fn cache_memory_usage(this: Id, _: Sel) -> usize {
-    let entries: Vec<Id> = {
-        let guard = URL_CACHE_ENTRIES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let snapshot: Vec<Id> = guard
-            .as_ref()
-            .map(|table| {
-                table
-                    .iter()
-                    .filter(|&(&(owner, _), _)| owner == this)
-                    .map(|(_, &entry)| entry)
-                    .collect()
-            })
-            .unwrap_or_default();
-        for &entry in &snapshot {
-            if entry != 0 {
-                counted::keep(entry);
-            }
-        }
-        snapshot
-    };
-    let total = entries
-        .iter()
-        .map(|&entry| {
-            let payload = cached_data(entry, 0);
-            if payload == 0 {
-                0
-            } else {
-                runtime::send(payload, "length", &[])
-            }
-        })
-        .sum();
-    for entry in entries {
-        if entry != 0 {
-            counted::release(entry);
-        }
-    }
-    total
 }
 
 extern "C" fn protocol_register_class(_: Class, _: Sel, candidate: Class) -> bool {

@@ -14,7 +14,7 @@ use crate::apple::core_data::foundation;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stubs::return_false;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
@@ -430,7 +430,7 @@ extern "C" fn session_set_mode(this: Id, _: Sel, mode: Id, error: usize) -> bool
     if error != 0 {
         unsafe { *(error as *mut Id) = 0 };
     }
-    property_set(this, "mode", mode as u64);
+    property_set_object(this, "mode", mode);
     true
 }
 
