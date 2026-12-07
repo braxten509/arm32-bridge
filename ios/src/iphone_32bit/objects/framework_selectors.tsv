@@ -104,6 +104,7 @@ W	f@:
 X	f@:
 Y	f@:
 Z	f@:
+_connectInterfaceBuilderEventConnection:	v@:@
 _unhighlight	v@:
 abbreviation	@@:
 abbreviationDictionary	@@:
@@ -285,6 +286,7 @@ addressCheckingResultWithRange:components:	@@:{_NSRange=II}@
 addressComponents	@@:
 addressDictionary	@@:
 addresses	@@:
+addsContentToExistingCollection	c@:
 adjustsFontSizeToFitWidth	c@:
 adjustsImageWhenDisabled	c@:
 adjustsImageWhenHighlighted	c@:
@@ -1793,6 +1795,7 @@ event	@@:
 eventEditViewController:didCompleteWithAction:	v@:@i
 eventEditViewControllerDefaultCalendarForNewEvents:	@@:@
 eventIdentifier	@@:
+eventMask	I@:
 eventStore	@@:
 eventStoreIdentifier	@@:
 eventViewController:didCompleteWithAction:	v@:@i
@@ -3836,6 +3839,7 @@ performBlock:	v@:@?
 performBlock:waitUntilDone:	v@:@?c
 performBlock:withObject:waitUntilDone:	v@:@?@c
 performBlockAndWait:	v@:@?
+performConnect	v@:
 performCustomValidationForEntityMapping:manager:error:	c@:@@^@
 performDefaultHandlingForAuthenticationChallenge:	v@:@
 performFetch:	c@:^@
@@ -4589,6 +4593,7 @@ runActionForKey:object:arguments:	v@:@@@
 runLoopModes	@@:
 runMode:beforeDate:	c@:@@
 runUntilDate:	v@:@
+runtimeCollectionClassName	@@:
 sampleBufferCallbackQueue	@@:
 sampleBufferDelegate	@@:
 samplePresentationTimeForTrackTime:	{CMTime=qiIq}@:{CMTime=qiIq}
@@ -4854,6 +4859,7 @@ setActivityType:	v@:i
 setAdaptive:	v@:c
 setAdditive:	v@:c
 setAddressBook:	v@:^v
+setAddsContentToExistingCollection:	v@:c
 setAdjustsFontSizeToFitWidth:	v@:c
 setAdjustsImageWhenDisabled:	v@:c
 setAdjustsImageWhenHighlighted:	v@:c
@@ -5790,6 +5796,7 @@ setRoundingMode:	v@:I
 setRouteButtonImage:forState:	v@:@I
 setRowHeight:	v@:f
 setRunLoopModes:	v@:@
+setRuntimeCollectionClassName:	v@:@
 setSampleBufferDelegate:queue:	v@:@@
 setScale:	v@:f
 setScale:	v@:f	float,class:CAEmitterLayer

@@ -1,15 +1,19 @@
 //! Objective-C methods for `UIGestureRecognizer` subclasses and `UIView` attachment.
 //!
 //! Used by `super::register`, `super::dispatch` (`recognizers_of`, `remove_hysteresis`), and
-//! `super::gestures_tests`. Uses `super::{dispatch, state}`, `screens::touch`,
-//! `core_data::collections`, `graphics::geometry`, `shared::{object, stubs}`, and
+//! `super::gestures_tests`. Uses `super::{dispatch, state}`, `screens::{storyboard::coder, touch}`,
+//! `core_data::collections`, `graphics::geometry`, `shared::{object, properties, stubs}`, and
 //! `apple_objects::runtime`.
 //!
 //! Main parts, in order: public `recognizers_of`, class registration (`register`), pan/spread
-//! coordinate helpers, recognizer Objective-C methods, and `UIView` attachment methods.
+//! coordinate helpers, recognizer Objective-C methods, `-initWithCoder:` nib decoders, and
+//! `UIView` attachment methods.
 
 use std::collections::HashMap;
 
+use super::super::storyboard::coder::{
+    bool_for, float_for, integer_for, object_for, own_send, own_send_bool, own_send_double, super_init_with_coder,
+};
 use super::super::touch::view_to_window;
 use super::dispatch::{fire, turn_on_or_off};
 use super::state::{
@@ -19,8 +23,13 @@ use super::state::{
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{apply, invert, Point, IDENTITY};
 use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
+
+const TAP_HELPER_TAPS_KEY: &str = "tapHelperTaps";
+const TAP_HELPER_TOUCHES_KEY: &str = "tapHelperTouches";
+const TAP_HELPER_MOVEMENT_KEY: &str = "tapHelperMovement";
 
 /// Returns all gesture recognizers attached to `view`, in attachment order.
 pub fn recognizers_of(view: Id) -> Vec<Id> {
@@ -40,6 +49,7 @@ pub(super) fn register() {
         base,
         &[
             ("init", init as usize),
+            ("initWithCoder:", gesture_init_with_coder as usize),
             ("initWithTarget:action:", init_with_target as usize),
             ("addTarget:action:", add_target as usize),
             ("removeTarget:action:", remove_target as usize),
@@ -58,11 +68,14 @@ pub(super) fn register() {
             ("touchesCancelled:withEvent:", ignore_touch as usize),
         ],
     );
+    let tap_helper = define_class("UITapRecognizer", "NSObject", RECOGNIZER_INSTANCE_SIZE);
+    methods(tap_helper, &[("initWithCoder:", tap_helper_init_with_coder as usize)]);
     let tap = define_class(
         "UITapGestureRecognizer",
         "UIGestureRecognizer",
         RECOGNIZER_INSTANCE_SIZE,
     );
+    methods(tap, &[("initWithCoder:", tap_init_with_coder as usize)]);
     let pan = define_class(
         "UIPanGestureRecognizer",
         "UIGestureRecognizer",
@@ -71,6 +84,7 @@ pub(super) fn register() {
     methods(
         pan,
         &[
+            ("initWithCoder:", pan_init_with_coder as usize),
             ("translationInView:", translation_in_view as usize),
             ("setTranslation:inView:", set_translation as usize),
             ("velocityInView:", velocity_in_view as usize),
@@ -81,11 +95,13 @@ pub(super) fn register() {
         "UIGestureRecognizer",
         RECOGNIZER_INSTANCE_SIZE,
     );
+    methods(swipe, &[("initWithCoder:", swipe_init_with_coder as usize)]);
     let press = define_class(
         "UILongPressGestureRecognizer",
         "UIGestureRecognizer",
         RECOGNIZER_INSTANCE_SIZE,
     );
+    methods(press, &[("initWithCoder:", long_press_init_with_coder as usize)]);
     let pinch = define_class(
         "UIPinchGestureRecognizer",
         "UIGestureRecognizer",
@@ -338,6 +354,131 @@ extern "C" fn spread_velocity(this: Id, _: Sel) -> f64 {
 }
 
 extern "C" fn ignore_touch(_this: Id, _: Sel, _touches: Id, _event: Id) {}
+
+/// Decodes UIKit's archived `UITapRecognizer` helper nested under `_imp` in tap/long-press nibs.
+extern "C" fn tap_helper_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    if this == 0 {
+        return 0;
+    }
+    if let Some(taps) = integer_for(coder, "UITapRecognizer.numberOfTapsRequired") {
+        property_set(this, TAP_HELPER_TAPS_KEY, taps as u64);
+    }
+    if let Some(touches) = integer_for(coder, "UITapRecognizer.numberOfTouchesRequired") {
+        property_set(this, TAP_HELPER_TOUCHES_KEY, touches as u64);
+    }
+    if let Some(movement) = float_for(coder, "UITapRecognizer.allowableMovement") {
+        property_set(this, TAP_HELPER_MOVEMENT_KEY, movement.to_bits());
+    }
+    this
+}
+
+/// Copies any archived fields decoded by a nested `UITapRecognizer` onto `recognizer`.
+fn apply_tap_helper(recognizer: Id, helper: Id) {
+    if helper == 0 {
+        return;
+    }
+    if let Some(taps) = property_get(helper, TAP_HELPER_TAPS_KEY) {
+        own_send(recognizer, "setNumberOfTapsRequired:", &[taps as usize]);
+    }
+    if let Some(touches) = property_get(helper, TAP_HELPER_TOUCHES_KEY) {
+        own_send(recognizer, "setNumberOfTouchesRequired:", &[touches as usize]);
+    }
+    if let Some(bits) = property_get(helper, TAP_HELPER_MOVEMENT_KEY) {
+        if runtime::responds(recognizer, "setAllowableMovement:") {
+            own_send_double(recognizer, "setAllowableMovement:", f64::from_bits(bits));
+        } else {
+            property_set(recognizer, "allowableMovement", bits);
+        }
+    }
+}
+
+extern "C" fn gesture_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    if this == 0 {
+        return 0;
+    }
+    ensure(this);
+    if let Some(disabled) = bool_for(coder, "UIGestureRecognizer.disabled") {
+        own_send_bool(this, "setEnabled:", !disabled);
+    }
+    for (key, setter) in [
+        ("UIGestureRecognizer.cancelsTouchesInView", "setCancelsTouchesInView:"),
+        ("UIGestureRecognizer.delaysTouchesBegan", "setDelaysTouchesBegan:"),
+        ("UIGestureRecognizer.delaysTouchesEnded", "setDelaysTouchesEnded:"),
+    ] {
+        if let Some(flag) = bool_for(coder, key) {
+            own_send_bool(this, setter, flag);
+        }
+    }
+    this
+}
+
+extern "C" fn tap_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let this = super_init_with_coder(this, "UITapGestureRecognizer", coder);
+    if this == 0 {
+        return 0;
+    }
+    if let Some(helper) = object_for(coder, "UITapGestureRecognizer._imp") {
+        apply_tap_helper(this, helper);
+    }
+    if let Some(taps) = integer_for(coder, "UITapGestureRecognizer.numberOfTapsRequired") {
+        own_send(this, "setNumberOfTapsRequired:", &[taps as usize]);
+    }
+    if let Some(touches) = integer_for(coder, "UITapGestureRecognizer.numberOfTouchesRequired") {
+        own_send(this, "setNumberOfTouchesRequired:", &[touches as usize]);
+    }
+    this
+}
+
+extern "C" fn pan_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let this = super_init_with_coder(this, "UIPanGestureRecognizer", coder);
+    if this == 0 {
+        return 0;
+    }
+    if let Some(minimum) = integer_for(coder, "UIPanGestureRecognizer.minimumNumberOfTouches") {
+        own_send(this, "setMinimumNumberOfTouches:", &[minimum as usize]);
+    }
+    if let Some(maximum) = integer_for(coder, "UIPanGestureRecognizer.maximumNumberOfTouches") {
+        own_send(this, "setMaximumNumberOfTouches:", &[maximum as usize]);
+    }
+    this
+}
+
+extern "C" fn swipe_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let this = super_init_with_coder(this, "UISwipeGestureRecognizer", coder);
+    if this == 0 {
+        return 0;
+    }
+    if let Some(touches) = integer_for(coder, "UISwipeGestureRecognizer.numberOfTouchesRequired") {
+        own_send(this, "setNumberOfTouchesRequired:", &[touches as usize]);
+    }
+    if let Some(direction) = integer_for(coder, "UISwipeGestureRecognizer.direction") {
+        own_send(this, "setDirection:", &[direction as usize]);
+    }
+    this
+}
+
+extern "C" fn long_press_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let this = super_init_with_coder(this, "UILongPressGestureRecognizer", coder);
+    if this == 0 {
+        return 0;
+    }
+    if let Some(helper) = object_for(coder, "UILongPressGestureRecognizer._imp") {
+        apply_tap_helper(this, helper);
+    }
+    if let Some(taps) = integer_for(coder, "UILongPressGestureRecognizer.numberOfTapsRequired") {
+        own_send(this, "setNumberOfTapsRequired:", &[taps as usize]);
+    }
+    if let Some(touches) = integer_for(coder, "UILongPressGestureRecognizer.numberOfTouchesRequired") {
+        own_send(this, "setNumberOfTouchesRequired:", &[touches as usize]);
+    }
+    if let Some(duration) = float_for(coder, "UILongPressGestureRecognizer.minimumPressDuration") {
+        own_send_double(this, "setMinimumPressDuration:", duration);
+    }
+    if let Some(movement) = float_for(coder, "UILongPressGestureRecognizer.allowableMovement") {
+        own_send_double(this, "setAllowableMovement:", movement);
+    }
+    this
+}
 
 pub(super) extern "C" fn view_add(this: Id, _: Sel, recognizer: Id) {
     if recognizer == 0 {

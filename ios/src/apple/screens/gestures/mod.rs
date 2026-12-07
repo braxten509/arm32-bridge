@@ -4,8 +4,9 @@
 //! `held`, `tap_gap_passed`) to feed touches to attached recognizers and coordinate view touch
 //! holds and cancellations.
 //!
-//! Uses sibling `touch` and `views`, `core_data::{collections, run_loop}`, `graphics::geometry`,
-//! `services::extras`, `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
+//! Uses sibling `storyboard::coder`, `touch`, and `views`, `core_data::{collections, run_loop}`,
+//! `graphics::geometry`, `services::extras`, `shared::{object, properties, stubs}`, and
+//! `apple_objects::runtime`.
 //!
 //! Main parts, in order: job submodules (`dispatch`, `methods`, `rules`, `state`, and tests),
 //! public and crate-internal re-exports, and `register` for installing recognizer classes.

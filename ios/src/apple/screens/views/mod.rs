@@ -66,7 +66,7 @@ pub use image_view::{image_view_animating_at, image_view_drawn, image_view_shown
 pub use layout::{display_pass, layout_pass};
 pub(crate) use layout::{display_tree, draws_itself};
 pub use presentation::modal_transition_running;
-pub(crate) use responder::{next_responder, pass_touch};
+pub(crate) use responder::{first_responder_for, next_responder, pass_touch};
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, window_turn};
 pub(crate) use view::{send_rect, view_frame};

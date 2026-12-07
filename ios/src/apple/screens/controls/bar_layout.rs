@@ -155,7 +155,7 @@ fn make_bar_button(item: Id, bar: Id, fallback_title: &str) -> (Id, f64) {
     runtime::send(button, "setEnabled:", &[usize::from(get_flag(item, "enabled", true))]);
     let target = get_id(item, "target");
     let action = property_get(item, "action").unwrap_or(0) as Sel;
-    if target != 0 && action != 0 {
+    if action != 0 {
         runtime::send(
             button,
             "addTarget:action:forControlEvents:",

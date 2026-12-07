@@ -10,7 +10,7 @@
 //! Main parts, in order: submodule declarations and companion test suites, public re-exports,
 //! test nib stand-in constant, and `register`.
 
-mod coder;
+pub(in crate::apple::screens) mod coder;
 mod control_decoders;
 mod launch;
 mod scenes;

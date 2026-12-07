@@ -5,7 +5,7 @@
 //! `collections`).
 //!
 //! Uses `super::{helpers, labels}`, `core_data::run_loop`, `graphics::geometry`,
-//! `screens::{touch, views}`, `services::extras`, `shared::{counted, object, properties}`,
+//! `screens::{touch, typing, views}`, `services::extras`, `shared::{counted, object, properties}`,
 //! and `apple_objects::runtime`.
 //!
 //! Main parts, in order: control event constants and state tables, `Target` type, crate-internal
@@ -19,7 +19,8 @@ use super::labels;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::touch;
-use crate::apple::screens::views::{next_responder, pass_touch};
+use crate::apple::screens::typing;
+use crate::apple::screens::views::{first_responder_for, next_responder, pass_touch};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -339,27 +340,50 @@ extern "C" fn control_remove_target(this: Id, _: Sel, target: Id, action: Sel, e
     }
 }
 
-/// Sends an action directly to `target` or walks the responder chain starting at `sender`.
+fn find_action_receiver(start: Id, name: &str) -> Id {
+    let mut current = start;
+    for _ in 0..MAX_RESPONDER_DEPTH {
+        if current == 0 {
+            break;
+        }
+        if runtime::responds(current, name) {
+            return current;
+        }
+        current = next_responder(current);
+    }
+    0
+}
+
+/// Sends an action directly to `target`, or walks from the active first responder then `sender`.
 fn send_action(sender: Id, action: Sel, target: Id, event: Id) {
     let name = lock().sel_name(action);
     let mut receiver = target;
+    let mut retained_first = 0;
     if receiver == 0 {
-        // The first object up the chain that handles the action; none (or a chain too long
-        // to be real) means the action is dropped.
-        let mut current = sender;
-        for _ in 0..MAX_RESPONDER_DEPTH {
-            if current == 0 {
-                break;
+        // Check the window's active first responder first (for bar buttons and global actions),
+        // then fall back to the sender's own responder chain.
+        let (first, retained) = first_responder_for(sender);
+        if retained {
+            retained_first = first;
+        }
+        if first != 0 {
+            receiver = find_action_receiver(first, &name);
+        }
+        if receiver == 0 {
+            let typing_first = typing::first_responder();
+            if typing_first != 0 && typing_first != first {
+                receiver = find_action_receiver(typing_first, &name);
             }
-            if runtime::responds(current, &name) {
-                receiver = current;
-                break;
-            }
-            current = next_responder(current);
+        }
+        if receiver == 0 {
+            receiver = find_action_receiver(sender, &name);
         }
     }
     if receiver != 0 {
         runtime::send(receiver, &name, &[sender, event]);
+    }
+    if retained_first != 0 {
+        counted::release(retained_first);
     }
 }
 

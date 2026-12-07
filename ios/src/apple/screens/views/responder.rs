@@ -100,6 +100,16 @@ pub(super) fn resign_if_first_responder(view: Id) {
     }
 }
 
+/// Returns the weak-loaded retained first responder for `sender`'s window (or key window), if any.
+pub(crate) fn first_responder_for(sender: Id) -> (Id, bool) {
+    let window = responder_window(sender);
+    if window == 0 {
+        return (0, false);
+    }
+    let first = counted::load_weak_retained(first_responder_slot(window));
+    (first, first != 0)
+}
+
 /// Delivers a motion gesture event (`motionBegan:withEvent:` / `motionEnded:withEvent:`) to the active responder.
 pub(super) fn deliver_motion_event(selector: &'static str, subtype: isize, event: Id) {
     let window = key_window();

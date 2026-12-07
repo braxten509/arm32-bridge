@@ -1,8 +1,8 @@
 //! Shared `NSCoder` message wrappers, framework-method dispatch, and property helpers for decoders.
 //!
 //! Used by `super::view_decoders`, `super::control_decoders`, `super::scenes`, `super::segues`,
-//! and `super::launch` so every `-initWithCoder:` implementation reads coders purely through
-//! Objective-C messages and can target either framework implementations or subclass overrides.
+//! `super::launch`, and `crate::apple::screens::gestures` so every `-initWithCoder:` reads coders
+//! purely through Objective-C messages and can target framework methods or subclass overrides.
 //!
 //! Uses `crate::apple::core_data::string`, `crate::apple::graphics::geometry`,
 //! `crate::apple::screens::{controls::Insets, views::property_get}`,
@@ -59,7 +59,7 @@ pub(super) fn decode_insets(coder: Id, key: &str) -> Insets {
 }
 
 /// Returns the object stored for `key` when `coder` contains a value for it.
-pub(super) fn object_for(coder: Id, key: &str) -> Option<Id> {
+pub(in crate::apple::screens) fn object_for(coder: Id, key: &str) -> Option<Id> {
     contains(coder, key).then(|| decode_object(coder, key))
 }
 
@@ -69,15 +69,23 @@ pub(super) fn text_for(coder: Id, key: &str) -> Option<String> {
         .map(string::get)
 }
 
-pub(super) fn bool_for(coder: Id, key: &str) -> Option<bool> {
+pub(in crate::apple::screens) fn bool_for(coder: Id, key: &str) -> Option<bool> {
     contains(coder, key).then(|| decode_bool(coder, key))
 }
 
-pub(super) fn integer_for(coder: Id, key: &str) -> Option<isize> {
+pub(in crate::apple::screens) fn integer_for(coder: Id, key: &str) -> Option<isize> {
     contains(coder, key).then(|| decode_integer(coder, key))
 }
 
-pub(super) fn double_for(coder: Id, key: &str) -> Option<f64> {
+pub(in crate::apple::screens) fn float_for(coder: Id, key: &str) -> Option<f64> {
+    contains(coder, key).then(|| {
+        coder_call::<f32>(coder, "decodeFloatForKey:", key)
+            .map(f64::from)
+            .unwrap_or_else(|| decode_double(coder, key))
+    })
+}
+
+pub(in crate::apple::screens) fn double_for(coder: Id, key: &str) -> Option<f64> {
     contains(coder, key).then(|| decode_double(coder, key))
 }
 
@@ -91,7 +99,7 @@ pub(super) fn framework_imp(object: Id, name: &str) -> Option<(usize, Sel)> {
     Some((implementation, selector))
 }
 
-pub(super) fn own_send(object: Id, name: &str, arguments: &[usize]) {
+pub(in crate::apple::screens) fn own_send(object: Id, name: &str, arguments: &[usize]) {
     let Some((implementation, selector)) = framework_imp(object, name) else {
         return;
     };
@@ -109,7 +117,15 @@ pub(super) fn own_send(object: Id, name: &str, arguments: &[usize]) {
     }
 }
 
-pub(super) fn own_send_double(object: Id, name: &str, value: f64) {
+pub(in crate::apple::screens) fn own_send_bool(object: Id, name: &str, value: bool) {
+    if let Some((implementation, selector)) = framework_imp(object, name) {
+        unsafe {
+            std::mem::transmute::<usize, extern "C" fn(Id, Sel, u8)>(implementation)(object, selector, u8::from(value))
+        }
+    }
+}
+
+pub(in crate::apple::screens) fn own_send_double(object: Id, name: &str, value: f64) {
     if let Some((implementation, selector)) = framework_imp(object, name) {
         unsafe { std::mem::transmute::<usize, extern "C" fn(Id, Sel, f64)>(implementation)(object, selector, value) }
     }
@@ -153,7 +169,7 @@ pub(super) fn decoder_send(object: Id, name: &str, arguments: &[usize], by_messa
 }
 
 /// Invokes `[super initWithCoder:coder]` starting from `class`'s superclass.
-pub(super) fn super_init_with_coder(this: Id, class: &str, coder: Id) -> Id {
+pub(in crate::apple::screens) fn super_init_with_coder(this: Id, class: &str, coder: Id) -> Id {
     let selector = runtime::sel("initWithCoder:");
     let class = runtime::class_named(class); // before taking the lock: it locks too
     let implementation = {

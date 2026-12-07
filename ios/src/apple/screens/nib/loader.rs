@@ -3,8 +3,9 @@
 //! Used by `super::register` (via `register`), `crate::apple::services::app` (via `load_main_nib`),
 //! and UIKit callers invoking `+[UINib nibWithNibName:bundle:]` or `-[NSBundle loadNibNamed:...]`.
 //!
-//! Uses `super::archive`, `super::decoder`, `crate::apple::core_data::{collections, data, plist,
-//! string}`, `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
+//! Uses `super::{archive, decoder, outlet_collection, placeholders}`,
+//! `crate::apple::core_data::{collections, data, plist, string}`,
+//! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::io`, and `crate::loader::try_app_folder`.
 //!
 //! Main parts, in order: cache and layout constants, `NibFile`, public main-nib helpers, `register`,
@@ -15,8 +16,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::archive::{parse, Archive};
-use super::connections::with_keyed_proxies;
 use super::decoder::{decode_object, finish_coder, new_coder, with_state};
+use super::outlet_collection::with_nib_placeholders;
+use super::placeholders::with_keyed_proxies;
 use crate::apple::core_data::{collections, data, plist, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -227,17 +229,23 @@ fn instantiate_keyed_nib(bytes: &[u8], owner: Id, externals: Id) -> Id {
                 root("UINibKeyValuePairsKey"),
             )
         });
-    for (list, message) in [
-        (&accessibility, "applyConfiguration"),
-        (&attributes, "apply"),
-        (&connections, "connect"),
-    ] {
-        for &item in list {
-            if item != 0 && runtime::responds(item, message) {
-                runtime::send(item, message, &[]);
+    let mut held_placeholders = placeholders.clone();
+    if owner != 0 && !held_placeholders.contains(&owner) {
+        held_placeholders.push(owner);
+    }
+    with_nib_placeholders(&held_placeholders, || {
+        for (list, message) in [
+            (&accessibility, "applyConfiguration"),
+            (&attributes, "apply"),
+            (&connections, "connect"),
+        ] {
+            for &item in list {
+                if item != 0 && runtime::responds(item, message) {
+                    runtime::send(item, message, &[]);
+                }
             }
         }
-    }
+    });
     let is_real = |object: &Id| *object != 0 && *object != owner && !placeholders.contains(object);
     for object in objects.iter().filter(|object| is_real(object)) {
         if runtime::responds(*object, "awakeFromNib") {
@@ -273,18 +281,20 @@ fn instantiate(file: &NibFile, owner: Id, options: Id) -> Id {
     let objects = root("UINibObjectsKey");
     let accessibility = root("UINibAccessibilityConfigurationsKey");
     let attributes = root("UINibKeyValuePairsKey");
-    for (list, message) in [
-        (&accessibility, "applyConfiguration"),
-        (&attributes, "apply"),
-        (&connections, "connect"),
-    ] {
-        for &item in list.iter() {
-            if item != 0 && runtime::responds(item, message) {
-                runtime::send(item, message, &[]);
+    let placeholders = with_state(coder, |state| state.placeholders.clone()).unwrap_or_default();
+    with_nib_placeholders(&placeholders, || {
+        for (list, message) in [
+            (&accessibility, "applyConfiguration"),
+            (&attributes, "apply"),
+            (&connections, "connect"),
+        ] {
+            for &item in list.iter() {
+                if item != 0 && runtime::responds(item, message) {
+                    runtime::send(item, message, &[]);
+                }
             }
         }
-    }
-    let placeholders = with_state(coder, |state| state.placeholders.clone()).unwrap_or_default();
+    });
     let real = |object: &Id| *object != 0 && !placeholders.contains(object);
     for object in objects.iter().filter(|object| real(object)) {
         if runtime::responds(*object, "awakeFromNib") {

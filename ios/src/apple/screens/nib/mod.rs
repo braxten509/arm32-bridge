@@ -12,6 +12,8 @@ mod archive;
 mod connections;
 mod decoder;
 mod loader;
+mod outlet_collection;
+mod placeholders;
 
 #[cfg(test)]
 mod archive_tests;
@@ -36,6 +38,8 @@ pub use loader::{load_main_nib, load_main_nib_from, main_nib_name};
 pub fn register(_registry: &mut Registry) {
     decoder::register();
     connections::register();
+    outlet_collection::register();
+    placeholders::register();
     loader::register();
 }
 

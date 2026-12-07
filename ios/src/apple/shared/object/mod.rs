@@ -234,12 +234,22 @@ pub fn unrecognized_selector_exception(this: Id, selector: &str) -> Id {
     exception_named("NSInvalidArgumentException", &reason)
 }
 
-pub(super) fn capitalized(key: &str) -> String {
+pub fn capitalized(key: &str) -> String {
     let mut chars = key.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// Reads a directly accessible object ivar backing `key` (host or 32-bit guest), if one exists.
+pub fn object_ivar(this: Id, key: &str) -> Option<Id> {
+    let field = fields::ivar_for(this, key)?;
+    field
+        .kind
+        .starts_with('@')
+        .then(|| fields::read_field(&field))
+        .flatten()
 }
 
 pub(super) fn exception_named(name: &str, reason: &str) -> Id {
