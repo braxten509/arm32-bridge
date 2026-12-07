@@ -318,6 +318,7 @@ def main(arguments: list[str] | None = None) -> int:
     remote_runner = f"{remote_root}/ios-run"
     results: list[dict[str, object]] = []
     used_slugs: set[str] = set()
+    root_cleanup_ok = True
     try:
         run_adb(options.serial, "shell", f"mkdir -p {shlex.quote(remote_root)}")
         run_adb(options.serial, "push", str(options.runner), remote_runner, timeout=TRANSFER_TIMEOUT)
@@ -337,18 +338,20 @@ def main(arguments: list[str] | None = None) -> int:
         try:
             cleanup = run_adb(options.serial, "shell", f"rm -rf {shlex.quote(remote_root)}", check=False)
             if cleanup.returncode != 0:
+                root_cleanup_ok = False
                 print(
                     f"warning: failed to remove {remote_root}: {(cleanup.stderr or cleanup.returncode)}",
                     file=sys.stderr,
                 )
         except subprocess.TimeoutExpired:
+            root_cleanup_ok = False
             print(f"warning: timed out removing {remote_root}", file=sys.stderr)
 
     (options.output / "summary.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     markdown = format_markdown_summary(results)
     (options.output / "summary.md").write_text(markdown, encoding="utf-8")
     print(markdown, end="")
-    all_passed = all(row.get("exit_code") == 0 and row.get("cleanup_ok", True) for row in results)
+    all_passed = root_cleanup_ok and all(row.get("exit_code") == 0 and row.get("cleanup_ok", True) for row in results)
     return 0 if all_passed else 1
 
 

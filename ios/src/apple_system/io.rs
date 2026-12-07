@@ -508,20 +508,22 @@ extern "C" fn ios_close(descriptor: i32) -> i32 {
 }
 
 pub fn register(registry: &mut Registry) {
-    // Duplicate fd 0 once so repeated `register` calls in Android tests do not trip Bionic fdsan.
-    static STDIN_FILE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let stdin = *STDIN_FILE.get_or_init(|| {
+    // Duplicate fd 0 per registry (matching stdout/stderr) so repeated `register` calls do not trip
+    // Android fdsan and a guest `fclose(stdin)` cannot invalidate a cached stream for later runs.
+    let stdin = {
         let duplicate = unsafe { libc::dup(0) };
         if duplicate < 0 {
-            return 0;
+            0
+        } else {
+            let file = unsafe { libc::fdopen(duplicate, c"r".as_ptr()) };
+            if file.is_null() {
+                unsafe { libc::close(duplicate) };
+                0
+            } else {
+                file as usize
+            }
         }
-        let file = unsafe { libc::fdopen(duplicate, c"r".as_ptr()) };
-        if file.is_null() {
-            unsafe { libc::close(duplicate) };
-            return 0;
-        }
-        file as usize
-    });
+    };
     let stdout = output::game_file(1) as usize;
     let stderr = output::game_file(2) as usize;
     let stdout_cell = leak(stdout);
