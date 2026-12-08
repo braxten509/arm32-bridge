@@ -1,115 +1,152 @@
-> [!NOTE]
-> **This project was made with AI.** The code, the docs and this README were written by an AI coding assistant
-> (Anthropic's Claude), directed and tested on a real phone by Braxten Chenay. Expect rough edges.
-
 # Game Bridge (arm32-bridge)
 
-Play old 32-bit Android games on new phones that can only run 64-bit apps.
+## Project Summary
 
-Newer phones like the Pixel 10 have processors without a 32-bit mode, so many older games (made before 2019 or
-so) won't install at all ("App not compatible"). Game Bridge converts such a game on the phone itself: it swaps
-the game's 32-bit code for a bridge that translates it to 64-bit while the game runs, then installs the result.
-The game keeps its own look, sound and save files.
+Game Bridge lets modern 64-bit-only Android phones (like the Pixel 10) play older 32-bit Android games and (in VERY early experimental stages) 64-bit or 32-bit **iPhone games** directly on the device without root. It converts 32-bit Android apps by pairing them with an on-device ARM32-to-ARM64 translator, runs iPhone games through a native Mach-O loader and Apple compatibility layer, and can also lift frame-rate caps on 64-bit (and 32-bit) Android/iOS games. It includes an offline play engine for games whose original servers have shut down, along with on-device and external folder backups.
 
-## Download
+## Diagrams
 
-Get `GameBridge-<version>.apk` from the [Releases page](https://github.com/braxten509/arm32-bridge/releases)
-and open it on your phone. No root needed.
+For the complete system data model, storage layout, and runtime tables, see the **[Full Data Model & Entity-Relationship Diagram](docs/entity_relationship_diagram.md)**.
 
-**Needs:** a 64-bit ARM Android phone with Android 12 or newer. Only tested on a Pixel 10 with Android 17
-(GrapheneOS). If your phone still runs 32-bit apps, you don't need this; install the game normally.
+### 1. From Downloaded Game to Playing
 
-## How to use it
-
-1. Download the game you own as an APK file (or a bundle: `.xapk`, `.apkm`, `.apks`) onto the phone.
-2. Open Game Bridge. The first time, it asks for two things in Android's settings:
-   - **All files access**, so it can find game files in Downloads and your other folders.
-   - **Install unknown apps**, so it can install the converted game. (Game Bridge restarts itself once after
-     this.)
-3. Your 32-bit games show up as cards. Tap **Convert**, wait, then tap **Install** on Android's screen.
-4. Tap **Open** and play. Press and hold a card for more (Convert again, Remove, Delete file).
-
-**Games with a game data file.** Some bigger games (Assassin's Creed Pirates, for example) come as an APK plus a
-second, big file with their pictures, sounds and levels. Download sites call it the "cache", "OBB" or "data" file;
-it ends in `.obb` (like `main.253.com.ubisoft.assassin.pirates.obb`) and often comes in a `.zip` with the APK. The
-game won't start without it. Put the file, or the `.zip` it came in, in Downloads (or get the game as a bundle,
-which includes it), and Game Bridge copies it into place when it installs the game. For games it knows (Pirates),
-it also checks that it's the right, undamaged file. If a game needs one and Game Bridge can't find it, the card
-says **Needs game data**; tap it for what to do.
-
-**Backups.** The round button next to refresh backs up every converted game with its game data files
-to a folder you pick with Android's folder picker: a WebDAV folder through DAVx5, Google Drive, or any other
-storage app that offers folders there. Tick "Also back up the original files" to save the downloaded files too.
-Backing up again only sends what changed. Restore lists the games in the backup and puts one back with a tap
-(the game, its data files, and its original file in Download). Keep Game Bridge open while a backup runs.
-iPhone games' saves go in the same backup (Game Bridge/ios/<game>/), and with the box ticked the game folder
-too. Restoring one closes the game, puts its saves back (the replaced ones stay in the app's ios-replaced
-folder until the next restore) and copies the game folder back if it is no longer on the phone.
-If an iPhone game stops by mistake, a message shows over it and a report is saved in
-Download/Game Bridge/logs. An Apple feature the iPhone layer doesn't have yet answers "nothing" and
-the game carries on (the log notes it).
-
-**64-bit games: lifting their frame limit.** Downloaded 64-bit games show up too (apps that say they are games,
-are built with a known game engine like Unity or Unreal, or have code of their own that both draws and plays
-sound, like Plants vs. Zombies 2 and its mods). **Convert** keeps the game's own code and adds a small
-helper that lifts its frame limit, the way the bridge does for 32-bit games: it asks the phone for 120 Hz,
-shortens the game's waits between frames, and for Unity games raises Unity's frame rate setting (30 by default) to
-120. The game is signed again, so the Play Store won't update it. Only tested so far with Taverns & Quests
-(Unity) on the PC's Android emulator; Unreal games get only the general part for now.
-
-## Games that have worked so far
-
-> [!WARNING]
-> **Most games have never been tried.** Only the games below have been tested, all on one phone (Pixel 10,
-> Android 17). Any other game may not start, may crash partway through, may have missing sound or graphics, or
-> may run much slower than it would on a phone with 32-bit support. Even the games below can behave differently
-> on other phones or other versions of the game. Treat everything else as an experiment.
-
-| Game | Version tested | How it runs |
-|---|---|---|
-| Card Wars | 1.12.9 | plays |
-| Puzzle Craft | 1.1.3 | plays |
-| Puzzle Craft 2 | 1.5.2 | plays |
-| Assassin's Creed Pirates | 2.9.1 | plays (needs its game data file; Game Bridge adds a smoothness fix and a 60 fps cap) |
-| Broken Age | 2.2.2 | plays |
-| Angry Birds Classic | 8.0.3 | plays |
-
-When a game uses phone functions the bridge doesn't know yet, the converter lists them; the game may then fail
-when it reaches them.
-
-## Good to know
-
-- **No games are included.** Bring your own copies of games you own. This project is not connected to any game
-  maker or store.
-- **Converted games are signed by Game Bridge, not by their maker.** If the original game is still installed
-  (for example from the Play Store), its card says **Already installed · tap to replace**. Replace removes the
-  installed copy (Android asks first), then installs the converted one. Its saved progress is lost unless the game
-  saves online.
-- **Old games get a small label change.** Android 17 refuses games made for Android 6 or older, so Game Bridge
-  marks them as made for Android 7. Most games don't notice; a very old game could act differently.
-- **Each phone has its own key.** Game Bridge makes a signing key for games on the phone and keeps it there. If
-  you uninstall Game Bridge, later updates of a converted game need that game uninstalled first.
-- **Full-size icons.** Phones draw app icons in one shape (a circle on Pixels) and shrink old games' square
-  icons into a white circle. Converted games get a modern icon made from their own picture, so it fills the shape.
-- Online features, store purchases and license checks inside games may not work.
-- Speed depends on the game. Most run at full speed; heavy 3D games can stutter during loading.
-
-## For developers
-
-The bridge loads the game's 32-bit ARM libraries into a 64-bit process, translates their code to ARM64 as it runs
-(`src/translator/`, see [docs/translator.md](docs/translator.md)) with [Unicorn](https://www.unicorn-engine.org/)
-as a fallback, and answers the game's calls to the phone (libc, OpenGL ES, OpenSL ES, JNI and more) with 64-bit
-code. `converter/` (apk-convert) rewrites an APK or bundle to load the bridge.
-
-```sh
-./build-phone.sh                      # bridge for the phone (arm64 Android), needs NDK 30
-tools/convert.sh game.apk             # convert on the PC and install over adb
-tools/build-app.sh [--install]        # build the Game Bridge app (owner build, PC debug key)
-tools/build-app.sh --public           # release build, signed with the release key (tools/release-key.sh)
-cargo build --release                 # PC build, for quick tests with tests/guest
+```mermaid
+flowchart LR
+    A["Downloaded Game File (.apk, .xapk, .ipa, .app, .obb)"] --> B["Game Bridge App (Scans and lists cards)"]
+    B --> C["Convert or Unpack (Rewrites APK or sets up iOS sandbox)"]
+    C --> D["Install or Launch (Signed on-device, no root)"]
+    D --> E["Play on Phone (Saves, offline vault, backups)"]
 ```
 
-More notes: [docs/no-root-plan.md](docs/no-root-plan.md) (how the app installs without root).
+### 2. The Four Game Paths
+
+```mermaid
+flowchart TD
+    Root["Game Bridge"] --> A32["32-bit Android Game"]
+    Root --> A64["64-bit Android Game"]
+    Root --> I64["64-bit iPhone Game"]
+    Root --> I32["32-bit iPhone Game"]
+
+    A32 --> A32R["APK Converter + ARM32-to-ARM64 Translator (src/translator, src/android)"]
+    A64 --> A64R["Frame-Rate Helper (pacer/)"]
+    I64 --> I64R["Native Mach-O Loader + Apple Layer (ios/)"]
+    I32 --> I32R["Apple Layer + Shared 32-bit Translator (ios/src/iphone_32bit, src/translator)"]
+```
+
+### 3. High-Level Entity-Relationship Diagram
+
+```mermaid
+erDiagram
+    GAME_BRIDGE_APP {
+        string package_name PK "dev.braxten.gamebridge"
+        string files_dir "App-private storage"
+        string backup_tree_uri "SAF backup folder URI"
+    }
+
+    DOWNLOADED_GAME_FILE {
+        string file_path PK "Shared storage path"
+        enum format "apk, xapk, apkm, apks, ipa, app, obb"
+        enum arch "arm32, arm64, ios64, ios32"
+        int size_bytes
+    }
+
+    GAMES_SCAN_CACHE {
+        string file_path PK,FK "Indexed by downloaded file path"
+        string display_name
+        string package_or_bundle_id
+        string icon_path "Cached icon PNG"
+    }
+
+    APP_PREFERENCES {
+        string pref_file PK "7 SharedPreferences XML files"
+        string key PK
+        string value
+    }
+
+    SIGNING_KEY {
+        string alias PK "Android KeyStore RSA key"
+        string cert_sha256 "Signs v1/v2 APKs and pins IPC"
+    }
+
+    CONVERTER_PIPELINE {
+        string job_id PK "libapkconvert.so run"
+        string input_path FK
+        enum mode "bridge32, pacer64"
+        bool embed_offline_pack
+    }
+
+    CONVERTED_ANDROID_APK {
+        string package_name PK "Installed game package"
+        string obb_dir "Android/obb/package"
+        enum runtime_lib "libarm32_bridge.so or libgamebridge_pacer.so"
+        string signer_sha256 FK
+    }
+
+    IPHONE_HOME_SANDBOX {
+        string game_name PK "files/ios/name"
+        string bundle_id UK "CFBundleIdentifier"
+        enum arch "ios64 or ios32"
+        string settings_path "game-settings/bundleId"
+    }
+
+    OFFLINE_VAULT {
+        string vault_dir PK "gamebridge-offline/"
+        string owner_id FK "Android package or iOS game"
+        bool record_live_http
+        int stored_entries "Captured responses & state"
+    }
+
+    BACKUP_TREE {
+        string saf_root PK "External/cloud Game Bridge/"
+        string fingerprints_sha256 "Incremental sync hashes"
+        bool include_originals "Optional Games/ copy"
+    }
+
+    GAME_BRIDGE_APP ||--|| GAMES_SCAN_CACHE : "caches scan results"
+    GAME_BRIDGE_APP ||--|{ APP_PREFERENCES : "persists settings"
+    GAME_BRIDGE_APP ||--|| SIGNING_KEY : "owns signing key"
+    GAME_BRIDGE_APP ||--o{ IPHONE_HOME_SANDBOX : "manages iOS sandboxes"
+    GAME_BRIDGE_APP ||..o| BACKUP_TREE : "mirrors & restores via SAF"
+
+    DOWNLOADED_GAME_FILE }o..o{ GAMES_SCAN_CACHE : "indexed in"
+    DOWNLOADED_GAME_FILE ||--o| CONVERTER_PIPELINE : "feeds"
+    SIGNING_KEY ||..o{ CONVERTED_ANDROID_APK : "signs"
+    CONVERTER_PIPELINE ||--o{ CONVERTED_ANDROID_APK : "produces"
+
+    CONVERTED_ANDROID_APK ||--o| OFFLINE_VAULT : "owns Android vault"
+    IPHONE_HOME_SANDBOX ||--o| OFFLINE_VAULT : "owns iOS vault"
+    GAME_BRIDGE_APP ||..o{ OFFLINE_VAULT : "controls via IPC or files"
+
+    DOWNLOADED_GAME_FILE }o..o| BACKUP_TREE : "backed up to Games/"
+    CONVERTED_ANDROID_APK }o..o| BACKUP_TREE : "backed up with OBB & vault"
+    IPHONE_HOME_SANDBOX }o..o| BACKUP_TREE : "backed up with saves"
+```
+
+## Demo Video or GIF
+
+[![Watch Game Bridge demo video](docs/demo-poster.png)](docs/demo.mp4)
+
+[Watch the demo video (MP4)](docs/demo.mp4)
+
+This is a demo showing an old 32-bit game called "Assasin's Creed: Pirates" successfully running on a Pixel 10 GrapheneOS android system. It also includes optimizations the original game did not have, including allowing the game to run at 60 fps instead of the 30 fps cap it had when the game was live.
+
+## What Did You Learn?
+
+- **The importance of structure and code-cleanliness in large AI projects.** While it was built by AI, a common problem in programs where AI is the programmer is that it compounds dumber-and-dumber organization/code decisions (especially a lack of any semblance of modularity) and you will notice that the same AI in the same codebase 1-2 months later seems to be making the most rookie mistakes. I have found that enforcing good structure via a small harness (in the project it's the STRUCTURE.md file) along with some styling rules makes a monumental difference. One of the reasons is that even tohugh I may not be thoroughly reading the code, being able to read and undersrtand the project structure, such as folder and file names, helps me guide the AI and point out dumb decisions it makes and correct it. The code *also* must follow code-cleanliness rules that make it so I can read and critique its decisions.
+- **AI is an awful architect.** If you have ever tried to have AI make something that *just works*, it often has many bugs on the first run, and then when you want to change things but want it to make decisions, it becomes even worse. **Do not let AI drive the project**, it will absolutely fail you and the outcome will be very disappointing. The human is the architect, not the AI.
+- **You still need to think.** The moment you start just acceptng every decision AI proposes or even let it make most decisions autonomously, you will find yourself quite disapointed with the outcome (similar to the point above). Even with you being the architect, it's essential that you are *reading* the things the AI reports and asking it to explain so that the outcome can be somewhat decent. Critique it, ask questions and make the AI consider if the code/functionality would work in a difficult situation (it often won't). AI does not replace humans nor thinking.
+
+## Does This Project Integrate With AI?
+
+No. Game Bridge runs locally on the phone and does not integrate with AI.
+
+## How Did You Use AI to Build This Project?
+
+- AI did all the coding, I did all the thinking, decision making, leading of the architecture, most of the testing, etc.
+
+## Why This Project Is Interesting to Me
+
+I just switched from iOS to Android and I was really disappointed to see that some of the old Android games I used to love were no longer player without a massive entire-system emulator. I also wanted to still play some old 32bit iOS games, and so I made this program to make that a possibilty.
 
 ## License
 

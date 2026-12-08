@@ -184,6 +184,7 @@ STRUCTURE.md
 AGENTS.md
 CLAUDE.md
 README.md
+LOG.md
 LICENSE
 .gitignore
 .editorconfig
@@ -249,5 +250,7 @@ tools/standin/*
 tools/*
 docs/*.md
 docs/structure_old_files.txt
+docs/demo.mp4
+docs/demo-poster.png
 vendor/**
 ```
