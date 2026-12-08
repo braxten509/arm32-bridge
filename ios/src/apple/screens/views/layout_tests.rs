@@ -19,8 +19,10 @@ use super::screen::{screen_bounds, screen_points};
 use super::view::{send_rect, view_init_with_frame, view_set_frame, view_state};
 use super::window::{window_make_key_and_visible, window_set_root_controller};
 use crate::apple::core_data::run_loop;
+use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::{drawing, layers};
+use crate::apple::screens::typing::TEST_LOCK;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -167,6 +169,8 @@ fn children_added_during_controller_layout_do_not_restart_the_parent_layout() {
 /// Checks deferred layout passes, controller layout hooks, and immediate `-layoutIfNeeded`.
 #[test]
 fn views_are_laid_out_once_per_change_before_the_next_frame() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let layout_pass = || run_loop::as_main(layout_pass);
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static EVENTS: Mutex<Vec<(Id, &'static str)>> = Mutex::new(Vec::new());
@@ -265,6 +269,7 @@ fn views_are_laid_out_once_per_change_before_the_next_frame() {
 /// Checks that views added by a timer are laid out within the same run-loop turn.
 #[test]
 fn view_added_by_timer_is_laid_out_in_the_same_turn() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static LAID_OUT: Mutex<Vec<Id>> = Mutex::new(Vec::new());
@@ -294,15 +299,27 @@ fn view_added_by_timer_is_laid_out_in_the_same_turn() {
         Rect::new(0.0, 0.0, 10.0, 10.0),
     );
     *PARTS.lock().unwrap() = Some((window, view));
-    let selector = runtime::sel("performSelector:withObject:afterDelay:");
-    let perform: extern "C" fn(Id, Sel, Sel, Id, f64) =
-        unsafe { std::mem::transmute(runtime::imp_for(view, selector).unwrap()) };
-    perform(view, selector, runtime::sel("addNow:"), 0, 0.0);
-    run_loop::run_main_loop_briefly();
-    assert!(
-        LAID_OUT.lock().unwrap().contains(&view),
-        "not laid out in the turn its timer added it"
-    );
+    let timer_class = runtime::class_named("NSTimer");
+    let selector = runtime::sel("timerWithTimeInterval:target:selector:userInfo:repeats:");
+    let make_timer: extern "C" fn(Class, Sel, f64, Id, Sel, Id, u8) -> Id =
+        unsafe { std::mem::transmute(runtime::imp_for(timer_class, selector).unwrap()) };
+    let timer = make_timer(timer_class, selector, 0.0, view, runtime::sel("addNow:"), 0, 0);
+    let main_loop = runtime::send(runtime::class_named("NSRunLoop"), "mainRunLoop", &[]);
+    run_loop::as_main(|| {
+        // Use the loop this test drives and allow the timer in either default or tracking mode.
+        let now = runtime::send(runtime::class_named("NSDate"), "date", &[]);
+        runtime::send(timer, "setFireDate:", &[now]);
+        runtime::send(
+            main_loop,
+            "addTimer:forMode:",
+            &[timer, string::make("kCFRunLoopCommonModes")],
+        );
+        run_loop::run_main_loop_briefly();
+        assert!(
+            LAID_OUT.lock().unwrap().contains(&view),
+            "not laid out in the turn its timer added it"
+        );
+    });
 }
 
 /// Checks that `-renderInContext:` lays out offscreen views before drawing their subviews.

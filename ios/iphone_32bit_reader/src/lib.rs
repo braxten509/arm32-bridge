@@ -13,8 +13,9 @@
 //! What is covered (anything else is refused with an error, never skipped):
 //! - thin `MH_MAGIC` files and big-endian `FAT_MAGIC` universal files (armv7
 //!   slice preferred over armv7s, then armv6);
-//! - `LC_SEGMENT` with sections, `LC_SYMTAB`, `LC_DYSYMTAB` (indirect table
-//!   only; classic relocations are refused), `LC_DYLD_INFO(_ONLY)` rebase,
+//! - `LC_SEGMENT` with sections, `LC_SYMTAB`, `LC_DYSYMTAB` (indirect table,
+//!   plus the classic 4-byte external/local relocations and symbol pointer
+//!   sections of programs without dyld info), `LC_DYLD_INFO(_ONLY)` rebase,
 //!   bind, weak-bind and lazy-bind opcode streams, the dylib load commands,
 //!   `LC_MAIN`, `LC_UNIXTHREAD` (ARM_THREAD_STATE) and `LC_ENCRYPTION_INFO`.
 //! - the export trie (bounds-checked at parse; [`Image32::exports`] decodes it).

@@ -3,8 +3,22 @@
 //! Used across the engine, translator, Android bridge, iPhone host, and game tweaks. Uses
 //! Android's `liblog` when targeting Android.
 //!
-//! Main parts, in order: `line` (info-level helper), `write` (priority-tagged writer), and the
-//! Android `__android_log_write` import.
+//! Main parts, in order: `mirror_to` (an extra copy of every line, such as the iPhone layer's run
+//! log), `line` (info-level helper), `write` (priority-tagged writer), and the Android
+//! `__android_log_write` import.
+
+use std::sync::OnceLock;
+
+/// Where every log line is also copied, if anything asked for a copy.
+static MIRROR: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Also sends every later log line to `copy`; only the first call counts.
+///
+/// The iPhone layer uses this so engine lines (missing functions, translator notes) land in its
+/// saved run log, which players send in after a crash.
+pub fn mirror_to(copy: fn(&str)) {
+    let _ = MIRROR.set(copy);
+}
 
 pub fn line(text: &str) {
     write(4, "arm32bridge", text.as_bytes());
@@ -25,6 +39,9 @@ pub fn write(priority: u32, tag: &str, message: &[u8]) {
         .copied()
         .unwrap_or("?");
     eprintln!("[{letter}/{tag}] {text}");
+    if let Some(copy) = MIRROR.get() {
+        copy(&format!("[{letter}/{tag}] {text}"));
+    }
 }
 
 #[cfg(target_os = "android")]

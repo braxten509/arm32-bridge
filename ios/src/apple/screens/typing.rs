@@ -40,7 +40,7 @@ pub const NOTIFICATIONS: [&str; 6] = [
     VIEW.ended,
 ];
 
-/// Serializes tests that edit text or deliver touches against shared first-responder and touch state.
+/// Serializes tests that change the key window, edit text, or deliver touches against shared UIKit state.
 #[cfg(test)]
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 

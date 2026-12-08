@@ -5,13 +5,14 @@
 //!
 //! Main parts, in order: structure-size and flag constants, dyld-info transfer records, segment
 //! reading and validation, load-command string and thread-state decoding, symbol and indirect
-//! symbol table decoding, dyld stream decoding, and the private slice helper.
+//! symbol table decoding (with where the classic relocation tables sit), dyld stream decoding, and the private slice helper.
 
 use crate::error::ErrorKind::{InvalidReference, Malformed, OutOfRange, Overflow, Overlap, Truncated, Unsupported};
 use crate::error::{fail, Error, Result};
 use crate::opcodes::{self, Bind32, BindSource, Rebase32, SegmentSpan, WeakDefinition};
 use crate::read::{bytes, name16, null_terminated_string, range, u16_le, u32_le, u8_at};
 
+use super::classic_relocations::ClassicTables;
 use super::records::{ArmThreadState, ByteRange, Section32, Segment32, Symbol32};
 
 const ADDRESS_SPACE_END: u64 = 1 << 32;
@@ -245,7 +246,8 @@ pub(super) fn read_symbols(
     Ok(symbols)
 }
 
-pub(super) fn read_dysymtab(data: &[u8], fields: &[u32; 18], symbol_count: usize) -> Result<Vec<u32>> {
+/// Reads the indirect symbol table and where the classic relocation tables sit.
+pub(super) fn read_dysymtab(data: &[u8], fields: &[u32; 18], symbol_count: usize) -> Result<(Vec<u32>, ClassicTables)> {
     for (first, count, what) in [(0, 1, "local"), (2, 3, "external"), (4, 5, "undefined")] {
         let end = u64::from(fields[first]) + u64::from(fields[count]);
         if end > symbol_count as u64 {
@@ -255,14 +257,10 @@ pub(super) fn read_dysymtab(data: &[u8], fields: &[u32; 18], symbol_count: usize
             );
         }
     }
-    let external_relocations = fields[15];
-    let local_relocations = fields[17];
-    if external_relocations != 0 || local_relocations != 0 {
-        return fail(
-            Unsupported,
-            format!("classic dynamic relocations ({external_relocations} external, {local_relocations} local)"),
-        );
-    }
+    let tables = ClassicTables {
+        external: (fields[14], fields[15]),
+        local: (fields[16], fields[17]),
+    };
     let (offset, count) = (fields[12], fields[13]);
     let table = bytes(data, u64::from(offset), u64::from(count) * 4, "indirect symbol table")?;
     let mut indirect_symbols = Vec::with_capacity(count as usize);
@@ -276,7 +274,7 @@ pub(super) fn read_dysymtab(data: &[u8], fields: &[u32; 18], symbol_count: usize
         }
         indirect_symbols.push(value);
     }
-    Ok(indirect_symbols)
+    Ok((indirect_symbols, tables))
 }
 
 pub(super) fn read_dyld_info(

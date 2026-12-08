@@ -1,4 +1,6 @@
 /target
+# Test reports (tools/test_ipa_batch.py writes game logs here; never commit them).
+/build
 /tests/guest/build
 /android/.gradle
 /android/build

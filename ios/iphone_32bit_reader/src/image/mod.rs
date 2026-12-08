@@ -4,9 +4,12 @@
 //! and `examples/inspect.rs`, with all public items re-exported at the crate root. Depends on
 //! `slice`, `records`, `commands`, `crate::error`, `crate::opcodes`, and `crate::read`.
 //!
+//! Programs without `LC_DYLD_INFO` take their fix-ups from the classic tables (`classic_relocations`).
+//!
 //! Main parts, in order: submodule declarations and re-exports, Mach-O header and load-command
 //! constants, `Image32`, its parser entry points (`parse`, `parse_with`), and its query methods.
 
+mod classic_relocations;
 mod commands;
 mod records;
 mod slice;
@@ -21,6 +24,7 @@ use crate::error::{fail, Error, Result};
 use crate::opcodes::{Bind32, LibraryRef, Rebase32, WeakDefinition};
 use crate::read::{bytes, range, u32_le, u64_le};
 
+use classic_relocations::read_classic_fixups;
 use commands::{
     check_segments, command_string, read_dyld_info, read_dysymtab, read_segment, read_symbols, read_thread, DyldInfo,
 };
@@ -358,11 +362,23 @@ impl Image32 {
                 image.section_count(),
             )?;
         }
+        let mut classic_tables = None;
         if let Some(fields) = dysymtab {
-            image.indirect_symbols = read_dysymtab(data, &fields, image.symbols.len())?;
+            let (indirect_symbols, tables) = read_dysymtab(data, &fields, image.symbols.len())?;
+            image.indirect_symbols = indirect_symbols;
+            classic_tables = Some(tables);
         }
+        let has_classic_relocations = classic_tables
+            .as_ref()
+            .is_some_and(|tables| tables.external.1 != 0 || tables.local.1 != 0);
 
         match dyld_info {
+            Some(_) if has_classic_relocations => {
+                return fail(
+                    Unsupported,
+                    "classic relocations next to LC_DYLD_INFO (only one kind of link table)",
+                )
+            }
             Some(info) => {
                 let decoded = read_dyld_info(&image.segments, image.dylibs.len(), data, &info)?;
                 image.rebases = decoded.rebases;
@@ -370,11 +386,25 @@ impl Image32 {
                 image.weak_definitions = decoded.weak_definitions;
                 image.export_trie = decoded.export_trie;
             }
-            None if !image.dylibs.is_empty() => {
-                return fail(
-                    Unsupported,
-                    "imports without LC_DYLD_INFO (classic relocations or chained fix-ups)",
-                )
+            // iPhone OS 2.x-3.0 programs: the classic tables in LC_DYSYMTAB, as dyld read them then.
+            None if !image.dylibs.is_empty() || classic_tables.is_some() => {
+                let tables = classic_tables.ok_or_else(|| {
+                    Error::new(
+                        Unsupported,
+                        "imports without LC_DYLD_INFO or LC_DYSYMTAB (chained fix-ups)",
+                    )
+                })?;
+                let classic = read_classic_fixups(
+                    data,
+                    &image.segments,
+                    &image.symbols,
+                    &image.indirect_symbols,
+                    &tables,
+                    (file_type, flags),
+                    image.dylibs.len(),
+                )?;
+                image.rebases = classic.rebases;
+                image.binds = classic.binds;
             }
             None => {}
         }

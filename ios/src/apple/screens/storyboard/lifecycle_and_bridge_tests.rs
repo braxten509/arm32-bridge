@@ -7,6 +7,7 @@
 //! Main parts, in order: layout-before-appear tests, child/container appearance propagation tests,
 //! transition and stacked-dismissal tests, root-replacement tests, and 32-bit bridge verification.
 
+use crate::apple::screens::typing::TEST_LOCK;
 use std::sync::Mutex;
 
 use super::test_support::{
@@ -23,6 +24,7 @@ use crate::iphone_32bit::objects::testing::Fake;
 /// Lays out a newly added child controller's view between `-viewWillAppear:` and `-viewDidAppear:`.
 #[test]
 fn controller_is_laid_out_before_it_appears() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let make = |class: &str| runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
     let window = new_window();
@@ -44,6 +46,7 @@ fn controller_is_laid_out_before_it_appears() {
 /// Preserves Apple's transition order: `viewWillAppear:`, run-loop layout, then `viewDidAppear:`.
 #[test]
 fn transition_lays_out_the_arriving_view_after_will_appear() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let make = |class: &str| runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
     let window = new_window();
@@ -85,6 +88,7 @@ fn transition_lays_out_the_arriving_view_after_will_appear() {
 /// automatic appearance forwarding via `automaticallyForwardAppearanceAndRotationMethodsToChildViewControllers`.
 #[test]
 fn controllers_appear_and_disappear_with_their_views() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let make = |class: &str| runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
     let event = |id: Id, what: &str| (id, what.to_string());
@@ -195,6 +199,7 @@ fn controllers_appear_and_disappear_with_their_views() {
 /// Notifies arriving/leaving controllers during transitions and skips covered middle controllers on dismissal.
 #[test]
 fn transitions_and_stacked_dismissals_tell_the_right_controllers() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let make = |class: &str| runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
     let event = |id: Id, what: &str| (id, what.to_string());
@@ -283,6 +288,7 @@ fn transitions_and_stacked_dismissals_tell_the_right_controllers() {
 /// Fires `-viewDidLoad` before `-viewWillAppear:` when assigning a new root on a visible window.
 #[test]
 fn new_root_of_shown_window_loads_its_view_before_it_appears() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let window = new_window();
     runtime::send(window, "makeKeyAndVisible", &[]);
@@ -305,6 +311,7 @@ fn new_root_of_shown_window_loads_its_view_before_it_appears() {
 /// Closes any modal presentation when replacing a window's root view controller.
 #[test]
 fn replacing_presenting_root_closes_what_it_presented() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let new_controller = || {
         runtime::send(

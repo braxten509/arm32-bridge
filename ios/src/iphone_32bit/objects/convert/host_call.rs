@@ -31,8 +31,10 @@ const INLINE_ARGUMENT_BYTES: usize = 64;
 /// Selector-table metadata describing message behavior beyond its raw Objective-C type encoding.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostCallOptions {
-    /// Whether a scalar `f` is a C `float` rather than `CGFloat`.
+    /// Whether a scalar `f` argument is a C `float` rather than `CGFloat`.
     pub real_float: bool,
+    /// Whether a scalar `f` result is a C `float` rather than `CGFloat`.
+    pub real_float_result: bool,
     pub varargs: Varargs,
     pub arrays: IdArrays,
     /// Whether the result points to host bytes sized by an integer out-parameter.
@@ -79,7 +81,7 @@ impl CallPlan {
                 })
                 .collect(),
             return_type: signature.ret.clone(),
-            return_host_type: host_ty(&signature.ret, false)?,
+            return_host_type: host_ty(&signature.ret, options.real_float_result)?,
         })
     }
 }

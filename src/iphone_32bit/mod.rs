@@ -58,6 +58,19 @@ pub static APPLE32: PlatformHooks = PlatformHooks {
 /// Makes a data import's guest object once and returns its guest address.
 pub type DataMaker = Box<dyn Fn() -> u32 + Send + Sync>;
 
+/// One function no one provides that the program called.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingCall {
+    /// The import's C name.
+    pub name: String,
+    /// `r0`-`r3` at the first call.
+    pub registers: [u32; 4],
+    /// The return address (`lr`) of the first call: the spot in the game that called it.
+    pub caller: u32,
+    /// How many times the program called it.
+    pub count: u64,
+}
+
 #[derive(Default)]
 struct Registry {
     functions: HashMap<String, Handler>,
@@ -68,8 +81,8 @@ struct Registry {
 
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 static KEEP_GOING: AtomicBool = AtomicBool::new(false);
-/// Functions no one provides that the program called, in order: `(name, r0-r3, return address)`.
-static CALLED_MISSING: Mutex<Vec<(String, [u32; 4], u32)>> = Mutex::new(Vec::new());
+/// Functions no one provides that the program called, in the order first called.
+static CALLED_MISSING: Mutex<Vec<MissingCall>> = Mutex::new(Vec::new());
 /// Imports of Apple-ABI guest libraries that nothing provided at load time.
 static LIBRARY_MISSING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -163,7 +176,7 @@ pub fn first_missing_call() -> Option<(String, [u32; 4], u32)> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .first()
-        .cloned()
+        .map(|call| (call.name.clone(), call.registers, call.caller))
 }
 
 /// Every function the program called that no one provides, in the order first called.
@@ -172,8 +185,32 @@ pub fn missing_calls() -> Vec<String> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .iter()
-        .map(|(name, _, _)| name.clone())
+        .map(|call| call.name.clone())
         .collect()
+}
+
+/// Every function the program called that no one provides, with call counts, in the order first called.
+pub fn missing_call_counts() -> Vec<MissingCall> {
+    CALLED_MISSING
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
+/// Like [`missing_call_counts`] and [`missing_library_imports`] together, but gives `None` instead
+/// of waiting when either list is busy: a crash report must not wait on a lock the crashed code held.
+pub fn missing_lists_without_waiting() -> Option<(Vec<MissingCall>, Vec<String>)> {
+    let calls = without_waiting(&CALLED_MISSING)?;
+    let library = without_waiting(&LIBRARY_MISSING)?;
+    Some((calls, library))
+}
+
+fn without_waiting<Item: Clone>(list: &Mutex<Vec<Item>>) -> Option<Vec<Item>> {
+    match list.try_lock() {
+        Ok(guard) => Some(guard.clone()),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner().clone()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
 }
 
 /// Imports of Apple-ABI guest libraries (libc++) that nothing provides, in load order.
@@ -235,11 +272,21 @@ fn missing_function(uc: &mut Uc, args: &mut Args) -> Ret {
     let lr = uc.reg(runtime::LR);
     let first_time = {
         let mut called = CALLED_MISSING.lock().unwrap_or_else(|poison| poison.into_inner());
-        let first_time = !called.iter().any(|(called_name, _, _)| *called_name == name);
-        if first_time {
-            called.push((name.clone(), args.registers, lr));
+        match called.iter_mut().find(|call| call.name == name) {
+            Some(call) => {
+                call.count += 1;
+                false
+            }
+            None => {
+                called.push(MissingCall {
+                    name: name.clone(),
+                    registers: args.registers,
+                    caller: lr,
+                    count: 1,
+                });
+                true
+            }
         }
-        first_time
     };
     if KEEP_GOING.load(Ordering::Relaxed) {
         if first_time {
@@ -262,7 +309,8 @@ fn missing_function(uc: &mut Uc, args: &mut Args) -> Ret {
 /// Resolves imports for 32-bit ELF guest libraries loaded into an iPhone program.
 ///
 /// Apple-ABI libraries (`apple = true`, such as libc++) route directly to registered embedder
-/// handlers, with unprovided non-weak names recorded in `missing_library_imports`.
+/// handlers, then to exports of guest libraries loaded earlier, with names nothing provides (and
+/// that are not weak) recorded in `missing_library_imports`.
 ///
 /// Bionic-built libraries (`apple = false`, such as libz) route C-library symbols to Android's
 /// bionic handlers (`bionic:name`) so their open flags, `struct stat`, and errnos match.
@@ -280,6 +328,10 @@ fn library_import(name: &str, object: bool, weak: bool, apple: bool) -> u32 {
     }
     if provides_function(name) {
         return runtime::stub_for(name);
+    }
+    // Like a real loader, a library loaded earlier (such as the C++ runtime) supplies the rest.
+    if let Some(&address) = runtime::shared().guest_exports.get(name) {
+        return address;
     }
     if weak {
         return 0;

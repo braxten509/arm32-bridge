@@ -70,12 +70,12 @@ pub(super) struct Geometry {
 ///
 /// When neither environment variable is set, defaults to an iPhone 5s (`568x320` at `2x`).
 pub fn screen_points() -> (f64, f64, f64) {
-    geometry_for(raw_screen_points(), app_info()).oriented
+    current_geometry().oriented
 }
 
 /// Returns `UIScreen` bounds as the game reads them (portrait for an iOS 6 era app).
 pub fn reported_screen_points() -> (f64, f64, f64) {
-    geometry_for(raw_screen_points(), app_info()).reported
+    current_geometry().reported
 }
 
 /// Returns the real display's size in pixels from `IOS_DISPLAY`, set by the phone app.
@@ -171,14 +171,16 @@ pub(super) fn legacy_screen(info: Option<&plist::Value>) -> bool {
         .is_some_and(|major| major <= LEGACY_SDK_MAX_MAJOR)
 }
 
-pub(super) fn interface(info: Option<&plist::Value>, legacy: bool) -> Interface {
-    const LANDSCAPE: Interface = Interface {
-        orientation: ORIENTATION_LANDSCAPE_RIGHT,
-        mask: (1 << ORIENTATION_LANDSCAPE_RIGHT) | (1 << ORIENTATION_LANDSCAPE_LEFT),
+/// The interface orientation an app starts in and the ones it allows, from its Info.plist.
+///
+/// Reads `UISupportedInterfaceOrientations~iphone`, then the plain key, then `~ipad` (for iPad-only
+/// games), then `UIInterfaceOrientation`. Like iOS, an app that declares none starts upright. The
+/// same rules hold for old and new apps; being old only changes what `UIScreen` reports.
+pub(super) fn interface(info: Option<&plist::Value>) -> Interface {
+    const PORTRAIT: Interface = Interface {
+        orientation: ORIENTATION_PORTRAIT,
+        mask: 1 << ORIENTATION_PORTRAIT,
     };
-    if !legacy {
-        return LANDSCAPE;
-    }
     let orientation_number = |name: &str| match name {
         "UIInterfaceOrientationPortrait" => Some(ORIENTATION_PORTRAIT),
         "UIInterfaceOrientationPortraitUpsideDown" => Some(ORIENTATION_PORTRAIT_UPSIDE_DOWN),
@@ -186,29 +188,31 @@ pub(super) fn interface(info: Option<&plist::Value>, legacy: bool) -> Interface 
         "UIInterfaceOrientationLandscapeLeft" => Some(ORIENTATION_LANDSCAPE_LEFT),
         _ => None,
     };
-    let declared = [
+    // The first list naming a real orientation wins; empty or unknown-only lists are skipped.
+    let mut orientations: Vec<isize> = [
         "UISupportedInterfaceOrientations~iphone",
         "UISupportedInterfaceOrientations",
+        "UISupportedInterfaceOrientations~ipad",
     ]
     .into_iter()
-    .find_map(|key| match info.and_then(|value| value.get(key)) {
-        Some(plist::Value::Array(values)) => Some(values),
-        _ => None,
-    });
+    .map(|key| match info.and_then(|value| value.get(key)) {
+        Some(plist::Value::Array(values)) => values
+            .iter()
+            .filter_map(|value| match value {
+                plist::Value::String(name) => orientation_number(name),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    })
+    .find(|list: &Vec<isize>| !list.is_empty())
+    .unwrap_or_default();
     let initial = plist_text(info, "UIInterfaceOrientation").and_then(orientation_number);
-    let mut orientations: Vec<isize> = declared
-        .into_iter()
-        .flatten()
-        .filter_map(|value| match value {
-            plist::Value::String(name) => orientation_number(name),
-            _ => None,
-        })
-        .collect();
     if orientations.is_empty() {
         orientations.extend(initial);
     }
     if orientations.is_empty() {
-        return LANDSCAPE;
+        return PORTRAIT;
     }
     let mask = orientations
         .iter()
@@ -223,12 +227,10 @@ pub(super) fn current_interface() -> Interface {
     current_geometry().interface
 }
 
+/// Turns the told screen size to the app's starting orientation (upright apps get it tall).
 pub(super) fn oriented_screen(screen: (f64, f64, f64), info: Option<&plist::Value>) -> (f64, f64, f64) {
-    if !legacy_screen(info) {
-        return screen;
-    }
     let (long, short) = (screen.0.max(screen.1), screen.0.min(screen.1));
-    match interface(info, true).orientation {
+    match interface(info).orientation {
         ORIENTATION_PORTRAIT | ORIENTATION_PORTRAIT_UPSIDE_DOWN => (short, long, screen.2),
         _ => (long, short, screen.2),
     }
@@ -253,13 +255,34 @@ pub(super) fn geometry_for(screen: (f64, f64, f64), info: Option<&plist::Value>)
         oriented,
         reported: reported_screen(oriented, info),
         legacy,
-        interface: interface(info, legacy),
+        interface: interface(info),
     }
 }
 
 pub(super) fn current_geometry() -> Geometry {
     static GEOMETRY: OnceLock<Geometry> = OnceLock::new();
-    *GEOMETRY.get_or_init(|| geometry_for(raw_screen_points(), app_info()))
+    *GEOMETRY.get_or_init(|| geometry_for(raw_screen_points(), app_info().or_else(no_game_info)))
+}
+
+/// Unit tests run with no game loaded; they stand for a landscape game, as most of them were written for.
+#[cfg(test)]
+fn no_game_info() -> Option<&'static plist::Value> {
+    static LANDSCAPE: OnceLock<plist::Value> = OnceLock::new();
+    Some(LANDSCAPE.get_or_init(|| {
+        plist::Value::Dict(vec![(
+            "UISupportedInterfaceOrientations".into(),
+            plist::Value::Array(vec![
+                plist::Value::String("UIInterfaceOrientationLandscapeRight".into()),
+                plist::Value::String("UIInterfaceOrientationLandscapeLeft".into()),
+            ]),
+        )])
+    }))
+}
+
+/// A real run always has its game's Info.plist; without one, iOS's own default (upright) applies.
+#[cfg(not(test))]
+fn no_game_info() -> Option<&'static plist::Value> {
+    None
 }
 
 /// Computes window-to-screen rotation for iOS 6 and older landscape apps.
@@ -440,7 +463,7 @@ fn raw_screen_points() -> (f64, f64, f64) {
         let screen = told_screen(display, info, &files, unreal);
         let (w, h, scale) = screen;
         crate::log!(
-            "screen: display {}x{}, told {w}x{h} landscape points at {scale}x",
+            "screen: display {}x{}, told {w}x{h} points at {scale}x (before turning to the app's orientation)",
             display.0,
             display.1
         );

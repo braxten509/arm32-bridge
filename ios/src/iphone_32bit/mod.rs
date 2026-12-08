@@ -27,7 +27,8 @@
 //!
 //! Unregistered calls stop the program unless `IOS_KEEP_GOING=1` is set (returning 0 and
 //! recording the call); pointer-only unknown data gets 64 zero bytes (`IOS_LIST_MISSING=1` prints
-//! both lists). Use `arm32_bridge::engine::runtime::stop_with_fault` to stop on a fatal error.
+//! both lists). `IOS_ARCH=armv7` runs a universal file's 32-bit part instead of its 64-bit one.
+//! Use `arm32_bridge::engine::runtime::stop_with_fault` to stop on a fatal error.
 //!
 //! Call guest code with [`call`] (bit 0 = Thumb) or `runtime::call_guest_with` for 64-bit
 //! arguments. Host threads outside guest execution must acquire `runtime::hold_gil()` and
@@ -222,6 +223,11 @@ pub fn main_image_span() -> Option<(u32, u32)> {
 /// Defers full parsing to `run` so 32-bit image errors (such as encryption or malformed opcodes)
 /// are reported directly instead of falling through to the 64-bit loader's error message.
 pub fn is_guest32_program(file: &[u8]) -> bool {
+    // The `IOS_ARCH` test switch always takes the 32-bit path, so a missing part is an error, never
+    // a quiet 64-bit run.
+    if asked_arch().is_some() {
+        return true;
+    }
     if macho::thin_arm64(file).is_ok() {
         return false;
     }
@@ -239,16 +245,24 @@ pub fn is_guest32_program(file: &[u8]) -> bool {
     magic == MACH_MAGIC_32 && cpu_type == guest32_image::CPU_TYPE_ARM
 }
 
+/// Which 32-bit part of a universal file to run: the `IOS_ARCH` test switch (`armv7`, `armv7s` or
+/// `armv6`) picks one even when the file also has a 64-bit part; unset means the usual choice.
+fn slice_choice() -> Result<guest32_image::SliceChoice, String> {
+    iphone_32bit::slice_choice(asked_arch().as_deref())
+}
+
+/// The `IOS_ARCH` test switch's value, if set and not empty.
+fn asked_arch() -> Option<String> {
+    std::env::var("IOS_ARCH").ok().filter(|arch| !arch.is_empty())
+}
+
 /// Runs a 32-bit game from its `.app` folder and executable path until exit or fault.
 pub fn run(app_folder: &str, program_path: &str) -> Result<(), String> {
     crate::loader::set_guest32_app(program_path, app_folder);
     if !translator::enabled() {
         return Err("32-bit games need the translator (64-bit ARM, ARM32_ENGINE not set to unicorn)".into());
     }
-    let program = iphone_32bit::prepare(
-        std::path::Path::new(program_path),
-        &guest32_image::SliceChoice::default(),
-    )?;
+    let program = iphone_32bit::prepare(std::path::Path::new(program_path), &slice_choice()?)?;
     if program
         .image
         .encryption

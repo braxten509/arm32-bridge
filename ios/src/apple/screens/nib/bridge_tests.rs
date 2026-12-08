@@ -163,8 +163,8 @@ fn nib_messages_have_32_bit_encodings() {
     }
     // The coder answers -decodeFloatForKey: with a C float, not CGFloat.
     assert!(
-        table.get("decodeFloatForKey:").unwrap().real_float,
-        "decodeFloatForKey: is marked float"
+        table.get("decodeFloatForKey:").unwrap().real_float_result,
+        "decodeFloatForKey: is marked float-result"
     );
     let bytes = table
         .get("decodeBytesForKey:returnedLength:")

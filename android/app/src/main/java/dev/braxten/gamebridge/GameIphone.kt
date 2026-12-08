@@ -294,7 +294,8 @@ fun Games.unpackIpa(
 
 /**
  * Code the iPhone layer runs in an Apple program (a thin one, or one part of a universal file):
- * CPU_TYPE_ARM64, or CPU_TYPE_ARM as ARMv7 / ARMv7s (32-bit, run on the translator).
+ * CPU_TYPE_ARM64, or CPU_TYPE_ARM as ARMv6 / ARMv7 / ARMv7s (32-bit, run on the translator).
+ * ARMv6 is the first iPhones' chip, used by 2008-2009 games.
  */
 internal fun Games.hasPlayableCode(program: File): Boolean =
     runCatching {
@@ -308,7 +309,8 @@ internal fun Games.hasPlayableCode(head: ByteArray): Boolean =
         fun playable(
             cpu: Int,
             subtype: Int,
-        ) = cpu == 0x0100000C || (cpu == 0x0000000C && (subtype and 0x00FFFFFF) in listOf(9, 11))
+        ) = cpu == CPU_TYPE_ARM64 ||
+            (cpu == CPU_TYPE_ARM && (subtype and CPU_SUBTYPE_MASK) in PLAYABLE_ARM_SUBTYPES)
         when (buffer.getInt(0)) {
             0xCAFEBABE.toInt() -> {
                 (0 until minOf(buffer.getInt(4), (head.size - 8) / 20)).any {
@@ -419,3 +421,13 @@ internal fun Games.iphoneIcon(
         }.getOrNull()
     }
 }
+
+/** Apple CPU type numbers: 64-bit ARM, and 32-bit ARM. */
+private const val CPU_TYPE_ARM64 = 0x0100000C
+private const val CPU_TYPE_ARM = 0x0000000C
+
+/** The low bits of a CPU subtype that name the chip (the high bits are feature flags). */
+private const val CPU_SUBTYPE_MASK = 0x00FFFFFF
+
+/** 32-bit ARM chips the translator runs: ARMv6 (6), ARMv7 (9) and ARMv7s (11). */
+private val PLAYABLE_ARM_SUBTYPES = setOf(6, 9, 11)

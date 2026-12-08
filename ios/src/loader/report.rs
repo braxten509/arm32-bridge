@@ -228,6 +228,11 @@ pub fn finish(code: i32) -> ! {
     }
     if crate::iphone_32bit::main_image().is_some() {
         summary += &format!("translator fallbacks: {}\n", arm32_bridge::translator::fallback_count());
+        // A crash can stop a thread while it holds these lists, so they are read without waiting.
+        match arm32_bridge::iphone_32bit::missing_lists_without_waiting() {
+            Some((calls, library)) => summary += &missing_32_bit_summary(&calls, &library),
+            None => summary += "32-bit missing functions reached: the list was busy when the game stopped\n",
+        }
     }
     let frames = crate::apple::graphics::eagl::frames_shown();
     if frames > 0 {
@@ -267,19 +272,54 @@ pub(super) fn wait_for_first_stop() {
     }
 }
 
+/// The 32-bit runner's missing functions the game called and C++ library imports nothing gave.
+///
+/// Each call reads `name(count @ caller)`, where `caller` is the game's return address of the
+/// first call, so a crash report names the exact missing piece and where the game asked for it.
+fn missing_32_bit_summary(calls: &[arm32_bridge::iphone_32bit::MissingCall], library: &[String]) -> String {
+    let mut summary = String::new();
+    if !calls.is_empty() {
+        summary += "32-bit missing functions reached (calls):";
+        for call in calls {
+            summary += &format!(" {}({} @ {:#010x})", call.name, call.count, call.caller);
+        }
+        summary += "\n";
+    }
+    if !library.is_empty() {
+        summary += &format!("32-bit C++ library missing imports: {}\n", library.join(" "));
+    }
+    summary
+}
+
 /// Opens the optional `IOS_LOG_FILE` used on Android where stderr is not saved.
+///
+/// Opening it also asks the shared engine to copy its own log lines into the file.
 fn log_file() -> Option<&'static Mutex<std::fs::File>> {
     static FILE: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
     FILE.get_or_init(|| {
         let path = std::env::var_os("IOS_LOG_FILE")?;
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
             .ok()
-            .map(Mutex::new)
+            .map(Mutex::new)?;
+        arm32_bridge::engine::log::mirror_to(engine_line);
+        Some(file)
     })
     .as_ref()
+}
+
+/// Copies one shared-engine log line into `IOS_LOG_FILE` (the engine already wrote it to stderr).
+fn engine_line(text: &str) {
+    let Some(file) = log_file() else {
+        return;
+    };
+    let _guard = OUTPUT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let thread_id = unsafe { libc::gettid() };
+    if let Ok(mut file) = file.try_lock() {
+        let _ = writeln!(file, "[ios {thread_id}] {text}");
+    }
 }
 
 fn write_line(text: &str) {
@@ -343,6 +383,24 @@ fn save_report() -> bool {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The crash summary names every missing 32-bit call with its count and caller, in the form
+    /// `tools/test_ipa_batch.py` reads.
+    #[test]
+    fn missing_32_bit_summary_keeps_every_call_and_count() {
+        let call = |name: &str, count, caller| arm32_bridge::iphone_32bit::MissingCall {
+            name: name.into(),
+            registers: [0; 4],
+            caller,
+            count,
+        };
+        let calls = [call("CFStringFoo", 3, 0x1abcd), call("TiBar", 1, 0x10)];
+        let summary = missing_32_bit_summary(&calls, &["_ZNSt3foo".to_string()]);
+        assert!(summary.contains("CFStringFoo(3 @ 0x0001abcd)"), "{summary}");
+        assert!(summary.contains("TiBar(1 @ 0x00000010)"), "{summary}");
+        assert!(summary.contains("_ZNSt3foo"), "{summary}");
+        assert_eq!(missing_32_bit_summary(&[], &[]), "", "nothing missing adds no lines");
+    }
 
     #[test]
     fn line_wait_catches_line_written_after_start() {

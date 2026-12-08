@@ -77,6 +77,7 @@ pub(super) fn host_signature(
     if let Some(entry) = framework_row(class, selector) {
         let options = HostCallOptions {
             real_float: entry.real_float,
+            real_float_result: entry.real_float_result,
             varargs: entry.varargs,
             arrays: entry.arrays,
             host_bytes: entry.host_bytes,

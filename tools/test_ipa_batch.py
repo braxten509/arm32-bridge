@@ -4,9 +4,12 @@ Pushes `ios-run` once to a unique temporary directory on a connected Android dev
 each `.ipa` archive. Each archive is pushed one at a time and cleaned up afterward to keep phone
 storage low.
 
-Records exit code, OpenGL frames shown, UIKit picture counts, missing functions/data,
-unrecognized selectors, and translator fallbacks, and pulls the final frame image into a report
-directory.
+Records exit code, OpenGL frames shown, UIKit picture counts, missing functions/data, the missing
+functions and methods each game actually called, its stop reason, unrecognized selectors, and
+translator fallbacks, and pulls the final frame image into a report directory.
+
+Ends with a "top shared blockers" table ranking stop reasons, called missing functions, and
+missing methods by how many games hit them. `--arch armv7` runs universal files' 32-bit part.
 
 Uses only the Python standard library and delegates device work to `adb`.
 """
@@ -40,6 +43,28 @@ MISSING_COUNTS_PATTERN = re.compile(r"32-bit imports nothing provides yet:\s+(\d
 MISSING_SELECTOR_PATTERN = re.compile(r"([+-]\[[^\]]+\]):\s*unrecognized selector\b")
 FALLBACK_COUNT_PATTERN = re.compile(r"\btranslator fallbacks?:\s*(\d+)", re.IGNORECASE)
 FALLBACK_LINE_PATTERN = re.compile(r"\bunhandled instruction\b", re.IGNORECASE)
+CALLED_32_BIT_LINE = re.compile(r"32-bit missing functions reached \(calls\):[ \t]*(.*)")
+CALLED_32_BIT_ENTRY = re.compile(r"(\S+)\((\d+) @ (0x[0-9a-fA-F]+)\)")
+CALLED_32_BIT_LIVE = re.compile(
+    r"\[ios32\] (\S+) is provided by nothing yet[^(\n]*\((?:lr|called from) (0x[0-9a-fA-F]+)\)"
+)
+CALLED_64_BIT_LINE = re.compile(r"(?<!32-bit )\bmissing functions reached \(calls\):[ \t]*(.*)")
+CALLED_64_BIT_ENTRY = re.compile(r"(\S+)\((\d+)\)")
+METHODS_LINE = re.compile(r"\bmissing methods reached \(calls\):[ \t]*(.*)")
+METHODS_ENTRY = re.compile(r"([+-]\[[^\]]+\])\((\d+)\)")
+METHODS_LIVE = re.compile(r"objc_msgSend: missing method ([+-]\[[^\]]+\])")
+START_UP_CUT_LINE = re.compile(
+    r"missing method ([+-]\[[^\]]+\])[^\n]*\(host sent application:didFinishLaunchingWithOptions:"
+)
+ABORT_LINE = re.compile(r"game called abort\(\) \(host sent ([^\s)]+)")
+LIBRARY_MISSING_LINE = re.compile(r"32-bit C\+\+ library missing imports:[ \t]*(.*)")
+START_ERROR_LINE = re.compile(r"can't start [^\n]*?: ([^\n]+)")
+CRASH_LINE = re.compile(r"CRASH: (signal \d+)[^\n]*")
+STOP_LINE = re.compile(r"\bSTOP: ([^\n]+)")
+TIME_UP_LINE = re.compile(r"\brun loop time is up\b")
+HEX_NUMBER = re.compile(r"0x[0-9a-fA-F]+")
+TIMED_OUT_EXIT = 124
+TOP_BLOCKERS_SHOWN = 15
 
 
 def adb_command(serial: str | None, *arguments: str) -> list[str]:
@@ -86,6 +111,26 @@ def summarize_log(text: str) -> dict[str, object]:
     missing_selectors = sorted({match.group(1).strip() for match in MISSING_SELECTOR_PATTERN.finditer(text)})
     fallback_counts = [int(match.group(1)) for match in FALLBACK_COUNT_PATTERN.finditer(text)]
     fallback_total = max(fallback_counts, default=0) + len(FALLBACK_LINE_PATTERN.findall(text))
+    called_missing: dict[str, dict[str, object]] = {}
+    # A live line proves at least one call from its caller; the end summary gives the exact count.
+    for match in CALLED_32_BIT_LIVE.finditer(text):
+        called_missing.setdefault(match.group(1), {"calls": 1, "caller": match.group(2)})
+    for line in CALLED_32_BIT_LINE.finditer(text):
+        for entry in CALLED_32_BIT_ENTRY.finditer(line.group(1)):
+            called_missing[entry.group(1)] = {"calls": int(entry.group(2)), "caller": entry.group(3)}
+    for line in CALLED_64_BIT_LINE.finditer(text):
+        for entry in CALLED_64_BIT_ENTRY.finditer(line.group(1)):
+            called_missing[entry.group(1)] = {"calls": int(entry.group(2)), "caller": None}
+    called_methods: dict[str, int] = {}
+    # Each live 32-bit line is one call; a 64-bit end summary (below) gives exact counts instead.
+    for match in METHODS_LIVE.finditer(text):
+        called_methods[match.group(1)] = called_methods.get(match.group(1), 0) + 1
+    for line in METHODS_LINE.finditer(text):
+        for entry in METHODS_ENTRY.finditer(line.group(1)):
+            called_methods[entry.group(1)] = int(entry.group(2))
+    library_missing: set[str] = set()
+    for line in LIBRARY_MISSING_LINE.finditer(text):
+        library_missing.update(token for token in line.group(1).split() if token)
     return {
         "frames_shown": max(frames, default=0),
         "picture_events": len(picture_counts),
@@ -96,7 +141,75 @@ def summarize_log(text: str) -> dict[str, object]:
         "missing_data_count": max(len(missing_data), reported_missing_data),
         "missing_selectors": missing_selectors,
         "translator_fallbacks": fallback_total,
+        "called_missing_functions": called_missing,
+        "called_missing_methods": called_methods,
+        "library_missing_imports": sorted(library_missing),
     }
+
+
+def stop_reason(text: str, exit_code: int) -> str:
+    """Names why a run ended, with addresses blanked so the same failure in two games matches."""
+    start_error = START_ERROR_LINE.search(text)
+    if start_error:
+        return HEX_NUMBER.sub("0x…", start_error.group(1).strip())
+    crash = CRASH_LINE.search(text)
+    if crash:
+        return f"crash: {crash.group(1)}"
+    stop = STOP_LINE.search(text)
+    if stop:
+        return HEX_NUMBER.sub("0x…", stop.group(1).strip())
+    aborted = ABORT_LINE.search(text)
+    if aborted:
+        return f"the game called abort() during {aborted.group(1)}"
+    start_up_cut = START_UP_CUT_LINE.search(text)
+    if start_up_cut:
+        return f"start-up stopped at the missing method {start_up_cut.group(1)}"
+    if TIME_UP_LINE.search(text):
+        return "ran until its time limit"
+    if exit_code == TIMED_OUT_EXIT:
+        return "still running at the time limit"
+    if exit_code == 0:
+        return "exited normally"
+    return f"exit code {exit_code}"
+
+
+def rank_blockers(results: list[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
+    """Ranks stop reasons, called missing functions, and missing methods by how many games hit each."""
+    groups: dict[str, dict[str, list[str]]] = {"stop_reasons": {}, "missing_functions": {}, "missing_methods": {}}
+    for row in results:
+        game = str(row["archive"])
+        reason = row.get("stop_reason") or row.get("error")
+        if reason:
+            groups["stop_reasons"].setdefault(str(reason), []).append(game)
+        for name in row.get("called_missing_functions", {}) or {}:
+            groups["missing_functions"].setdefault(name, []).append(game)
+        for name in row.get("called_missing_methods", {}) or {}:
+            groups["missing_methods"].setdefault(name, []).append(game)
+    ranked: dict[str, list[dict[str, object]]] = {}
+    for kind, entries in groups.items():
+        ordered = sorted(entries.items(), key=lambda item: (-len(item[1]), item[0]))
+        ranked[kind] = [{"name": name, "games": len(games), "archives": games} for name, games in ordered]
+    return ranked
+
+
+def format_blockers(ranked: dict[str, list[dict[str, object]]]) -> str:
+    """Formats the ranked blocker lists as Markdown, keeping the top entries of each."""
+    titles = {
+        "stop_reasons": "Stop reasons",
+        "missing_functions": "Missing functions called",
+        "missing_methods": "Missing methods called",
+    }
+    lines = ["", "## Top Shared Blockers", ""]
+    for kind, title in titles.items():
+        lines.extend([f"### {title}", "", "| Games | Name |", "| ---: | --- |"])
+        entries = ranked.get(kind, [])
+        for entry in entries[:TOP_BLOCKERS_SHOWN]:
+            name = str(entry["name"]).replace("|", "\\|")
+            lines.append(f"| {entry['games']} | `{name}` |")
+        if not entries:
+            lines.append("| 0 | none |")
+        lines.append("")
+    return "\n".join(lines)
 
 
 def pick_latest_frame(paths: list[str]) -> str | None:
@@ -131,6 +244,7 @@ def run_single_archive(
     serial: str | None,
     run_seconds: int,
     report_folder: Path,
+    arch: str | None = None,
 ) -> dict[str, object]:
     """Pushes, extracts, runs headlessly, collects artifacts, and cleans up one `.ipa` archive."""
     entry_folder = report_folder / slug
@@ -184,7 +298,8 @@ def run_single_archive(
                 f" IOS_FRAMES_DIR={quoted_frames}"
                 f" IOS_FRAME_EVERY={DEFAULT_FRAME_EVERY}"
                 " IOS_LIST_MISSING=1"
-                f" IOS_RUN_SECONDS={int(run_seconds)}"
+                + (f" IOS_ARCH={shlex.quote(arch)}" if arch else "")
+                + f" IOS_RUN_SECONDS={int(run_seconds)}"
                 f" {quoted_runner} run {shlex.quote(app_bundle)}"
             )
             try:
@@ -199,7 +314,7 @@ def run_single_archive(
                 if isinstance(stderr_text, bytes):
                     stderr_text = stderr_text.decode("utf-8", errors="replace")
                 combined = stdout_text + ("\n" + stderr_text if stderr_text else "")
-                exit_code = 124
+                exit_code = TIMED_OUT_EXIT
 
             (entry_folder / "run.log").write_text(combined, encoding="utf-8")
             frame_listing = run_adb(
@@ -221,6 +336,7 @@ def run_single_archive(
                     "archive": archive.name,
                     "folder": slug,
                     "exit_code": exit_code,
+                    "stop_reason": stop_reason(combined, exit_code),
                     "last_frame": pulled_frame,
                 }
             )
@@ -262,24 +378,26 @@ def format_markdown_summary(results: list[dict[str, object]]) -> str:
         "",
         (
             "| Archive | Exit | Frames Shown | Pictures (events/max)"
-            " | Missing Fns | Missing Data | Missing Selectors | Fallbacks | Cleanup |"
+            " | Missing Fns | Missing Data | Called Missing | Missing Selectors | Fallbacks | Stop Reason | Cleanup |"
         ),
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |",
     ]
     for row in results:
         cleanup_text = "ok" if row.get("cleanup_ok", True) else f"WARN: {row.get('cleanup_error', 'failed')}"
         if "error" in row:
             lines.append(
-                f"| {row['archive']} | {row['exit_code']} | - | - | - | - | - | {row['error']} | {cleanup_text} |"
+                f"| {row['archive']} | {row['exit_code']} | {' | '.join(['-'] * 7)} | {row['error']} | {cleanup_text} |"
             )
             continue
         lines.append(
             f"| {row['archive']} | {row['exit_code']} | {row['frames_shown']}"
             f" | {row['picture_events']}/{row['max_pictures_shown']}"
             f" | {row['missing_functions_count']} | {row['missing_data_count']}"
-            f" | {len(row['missing_selectors'])} | {row['translator_fallbacks']} | {cleanup_text} |"
+            f" | {len(row['called_missing_functions'])}"
+            f" | {len(row['missing_selectors'])} | {row['translator_fallbacks']}"
+            f" | {row.get('stop_reason', '-')} | {cleanup_text} |"
         )
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + format_blockers(rank_blockers(results))
 
 
 def parse_arguments(arguments: list[str]) -> argparse.Namespace:
@@ -299,6 +417,12 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
         type=Path,
         default=Path(DEFAULT_OUTPUT_FOLDER),
         help=f"Report output folder (default: {DEFAULT_OUTPUT_FOLDER}).",
+    )
+    parser.add_argument(
+        "--arch",
+        choices=["armv7", "armv7s", "armv6"],
+        default=None,
+        help="Run this 32-bit part of universal files instead of their 64-bit part.",
     )
     return parser.parse_args(arguments)
 
@@ -326,7 +450,9 @@ def main(arguments: list[str] | None = None) -> int:
         for index, archive in enumerate(archives, start=1):
             slug = allocate_slug(archive, used_slugs)
             print(f"[{index}/{len(archives)}] testing {archive.name}...", flush=True)
-            row = run_single_archive(archive, slug, remote_root, options.serial, options.seconds, options.output)
+            row = run_single_archive(
+                archive, slug, remote_root, options.serial, options.seconds, options.output, options.arch
+            )
             results.append(row)
             print(
                 f"[{index}/{len(archives)}] done {archive.name}: exit={row['exit_code']}"
@@ -348,6 +474,8 @@ def main(arguments: list[str] | None = None) -> int:
             print(f"warning: timed out removing {remote_root}", file=sys.stderr)
 
     (options.output / "summary.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    blockers = json.dumps(rank_blockers(results), indent=2, ensure_ascii=False)
+    (options.output / "blockers.json").write_text(blockers + "\n", encoding="utf-8")
     markdown = format_markdown_summary(results)
     (options.output / "summary.md").write_text(markdown, encoding="utf-8")
     print(markdown, end="")

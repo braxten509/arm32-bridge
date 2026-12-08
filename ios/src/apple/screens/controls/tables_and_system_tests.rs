@@ -419,6 +419,7 @@ fn progress_bars_animate_their_fill() {
 /// `UINavigationController` lazily hosts the top controller's view and swaps it on push/pop.
 #[test]
 fn navigation_controller_hosts_and_swaps_top_controller_views() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static EVENTS: Mutex<Vec<(Id, &'static str)>> = Mutex::new(Vec::new());

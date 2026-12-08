@@ -87,7 +87,7 @@ pub(super) fn made(key: String, make: impl FnOnce() -> Option<String>) -> Option
         .get_or_insert_with(HashMap::new)
         .get_mut(&key)
     {
-        found.used = check;
+        found.used = found.used.max(check);
         return found.file.clone();
     }
     if ONLY_MADE.with(|flag| flag.get()) {
@@ -97,6 +97,16 @@ pub(super) fn made(key: String, make: impl FnOnce() -> Option<String>) -> Option
     let file = make();
     let mut all = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let kept = all.get_or_insert_with(HashMap::new);
+    // Another caller can finish the same picture while this one draws outside the lock.
+    if let Some(found) = kept.get_mut(&key) {
+        if found.file.is_some() {
+            found.used = found.used.max(check);
+            if let Some(duplicate) = &file {
+                remove_picture_file(duplicate);
+            }
+            return found.file.clone();
+        }
+    }
     kept.retain(|_, entry| {
         let keep = check.saturating_sub(entry.used) < KEPT_CHECKS;
         if let (false, Some(file)) = (keep, &entry.file) {

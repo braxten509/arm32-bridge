@@ -8,6 +8,7 @@
 #   nil-list     variadic object arguments follow, ended by nil;
 #   va-list      last argument is a va_list for the preceding format string;
 #   float        scalar 'f' arguments are C float on 64-bit too (not CGFloat);
+#   float-result a scalar 'f' result is C float on 64-bit too (not CGFloat);
 #   in-array     counted id* or CGFloat* input array read before the call;
 #   out-array    counted id* or CGFloat* output array filled by the host;
 #   counted-out  array filled up to the integer written to an out-parameter;
@@ -367,8 +368,8 @@ allowsSelectionDuringEditing	c@:
 allowsVOIP	c@:
 allowsWeakReference	c@:
 alpha	f@:
-alphaRange	f@:
-alphaSpeed	f@:
+alphaRange	f@:	float-result
+alphaSpeed	f@:	float-result
 alphaState	I@:
 alphanumericCharacterSet	@@:
 alternateName	@@:
@@ -599,8 +600,8 @@ availableStringEncodings	^I@:
 availableTagSchemesForLanguage:	@@:@
 availableVideoCVPixelFormatTypes	@@:
 availableVideoCodecTypes	@@:
-averagePowerForChannel:	f@:I
-averagePowerLevel	f@:
+averagePowerForChannel:	f@:I	float-result
+averagePowerLevel	f@:	float-result
 awakeAfterUsingCoder:	@@:@
 awakeFromFetch	v@:
 awakeFromInsert	v@:
@@ -638,7 +639,7 @@ baseURL	@@:
 baseWritingDirection	i@:
 baseWritingDirectionForPosition:inDirection:	i@:@i
 baselineAdjustment	i@:
-batteryLevel	f@:
+batteryLevel	f@:	float-result
 batteryState	i@:
 becomeFirstResponder	c@:
 becomeKeyWindow	v@:
@@ -676,15 +677,15 @@ bezierPathWithRoundedRect:byRoundingCorners:cornerRadii:	@@:{CGRect={CGPoint=ff}
 bezierPathWithRoundedRect:cornerRadius:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}f
 biasValues	@@:
 bindDrawable	v@:
-birthRate	f@:
+birthRate	f@:	float-result
 birthdayPersonID	i@:
 bitmapRepresentation	@@:
 blackColor	@@:
 blockOperationWithBlock:	@@:@?
 blue	f@:
 blueColor	@@:
-blueRange	f@:
-blueSpeed	f@:
+blueRange	f@:	float-result
+blueSpeed	f@:	float-result
 body	@@:
 boldSystemFontOfSize:	@@:f
 bookmarkDataWithContentsOfURL:error:	@@:@^@
@@ -1055,7 +1056,7 @@ connectionWithMediaType:	@@:@
 connectionWithRequest:delegate:	@@:@@
 connections	@@:
 constant	f@:
-constantAttenuation	f@:
+constantAttenuation	f@:	float-result
 constantColor	{_GLKVector4=[4f]}@:
 constantValue	@@:
 constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:	@@:@ii@iff
@@ -1076,10 +1077,10 @@ containsPasteboardTypes:inItemSet:	c@:@@
 containsPoint:	c@:{CGPoint=ff}
 containsStart	c@:
 containsValueForKey:	c@:@
-contentCompressionResistancePriorityForAxis:	f@:i
+contentCompressionResistancePriorityForAxis:	f@:i	float-result
 contentEdgeInsets	{UIEdgeInsets=ffff}@:
 contentHorizontalAlignment	i@:
-contentHuggingPriorityForAxis:	f@:i
+contentHuggingPriorityForAxis:	f@:i	float-result
 contentIdentifier	@@:
 contentInset	{UIEdgeInsets=ffff}@:
 contentInsets	{UIEdgeInsets=ffff}@:
@@ -1233,7 +1234,7 @@ currentMode	@@:
 currentPage	i@:
 currentPageIndicatorTintColor	@@:
 currentParticipant	@@:
-currentPlaybackRate	f@:
+currentPlaybackRate	f@:	float-result
 currentPlaybackTime	d@:
 currentPoint	{CGPoint=ff}@:
 currentPreviewItem	@@:
@@ -1316,7 +1317,7 @@ deactivateConstraints:	v@:@
 dealloc	v@:
 debugDescription	@@:
 debugLabel	@@:
-decelerationRate	f@:
+decelerationRate	f@:	float-result
 decimalDigitCharacterSet	@@:
 decimalNumberByAdding:	@@:@
 decimalNumberByAdding:withBehavior:	@@:@@
@@ -1353,7 +1354,7 @@ decodeCMTimeMappingForKey:	{CMTimeMapping={CMTimeRange={CMTime=qiIq}{CMTime=qiIq
 decodeCMTimeRangeForKey:	{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}@:@
 decodeDataObject	@@:
 decodeDoubleForKey:	d@:@
-decodeFloatForKey:	f@:@
+decodeFloatForKey:	f@:@	float-result
 decodeInt32ForKey:	i@:@
 decodeInt64ForKey:	q@:@
 decodeIntForKey:	i@:@
@@ -1420,7 +1421,7 @@ deleteRule	I@:
 deleteSections:	v@:@
 deleteSections:withRowAnimation:	v@:@i
 deletedObjects	@@:
-density	f@:
+density	f@:	float-result
 denyCallID:	v@:i
 denyConnectionFromPeer:	v@:@
 dependencies	@@:
@@ -1705,7 +1706,7 @@ encodeValueOfObjCType:at:	v@:*^v
 encodeValuesOfObjCTypes:	v@:*
 encodeWithCoder:	v@:@
 end	@@:
-end	f@:	class:GLKEffectPropertyFog
+end	f@:	float-result,class:GLKEffectPropertyFog
 endAppearanceTransition	v@:
 endBackgroundTask:	v@:I
 endContentAccess	v@:
@@ -1725,7 +1726,7 @@ endMatchInTurnWithMatchData:completionHandler:	v@:@@?
 endOfDocument	@@:
 endPlaybackTime	d@:
 endPoint	{CGPoint=ff}@:
-endProgress	f@:
+endProgress	f@:	float-result
 endReceivingRemoteControlEvents	v@:
 endRefreshing	v@:
 endRelationshipCreationForEntityMapping:manager:error:	c@:@@^@
@@ -1786,7 +1787,7 @@ errorStatusCode	i@:
 errorWithDomain:code:userInfo:	@@:@i@
 escapedPatternForString:	@@:@
 escapedTemplateForString:	@@:@
-estimatedDataRate	f@:
+estimatedDataRate	f@:	float-result
 estimatedItemSize	{CGSize=ff}@:
 estimatedOutputFileLength	q@:
 evaluateWithObject:	c@:@
@@ -1998,8 +1999,8 @@ firstWeekday	I@:
 flashMode	i@:
 flashScrollIndicators	v@:
 flatness	f@:
-floatForKey:	f@:@
-floatValue	f@:
+floatForKey:	f@:@	float-result
+floatValue	f@:	float-result
 flush	v@:
 focusMode	i@:
 focusPointOfInterest	{CGPoint=ff}@:
@@ -2110,8 +2111,8 @@ gravity	{CMAcceleration=ddd}@:
 grayColor	@@:
 green	f@:
 greenColor	@@:
-greenRange	f@:
-greenSpeed	f@:
+greenRange	f@:	float-result
+greenSpeed	f@:	float-result
 gregorianStartDate	@@:
 groupForURL:resultBlock:failureBlock:	v@:@@?@?
 groupIdentifier	@@:
@@ -2201,7 +2202,7 @@ hostWithName:netService:	@@:@@
 hostWithName:netServiceName:netServiceDomain:	@@:@@@
 hour	i@:
 hudWasHidden:	v@:@
-hyphenationFactor	f@:
+hyphenationFactor	f@:	float-result
 iPodMusicPlayer	@@:
 icon	@@:
 icons	@@:
@@ -2639,13 +2640,13 @@ inputAccessoryView	@@:
 inputDataSource	@@:
 inputDataSources	@@:
 inputDelegate	@@:
-inputGain	f@:
+inputGain	f@:	float-result
 inputImageMaximumSize	{CGSize=ff}@:
 inputIsAvailable	c@:
 inputIsAvailableChanged:	v@:c
 inputKeys	@@:
 inputLatency	d@:
-inputMeterLevel	f@:
+inputMeterLevel	f@:	float-result
 inputNumberOfChannels	i@:
 inputParameters	@@:
 inputPorts	@@:
@@ -2686,15 +2687,15 @@ insertTimeRange:ofAsset:atTime:error:	c@:{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}
 insertTimeRange:ofTrack:atTime:error:	c@:{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}@{CMTime=qiIq}^@
 insertTimeRanges:ofTracks:atTime:error:	c@:@@{CMTime=qiIq}^@
 insertedObjects	@@:
-instanceAlphaOffset	f@:
-instanceBlueOffset	f@:
+instanceAlphaOffset	f@:	float-result
+instanceBlueOffset	f@:	float-result
 instanceColor	^{CGColor=}@:
 instanceCount	i@:
 instanceDelay	d@:
-instanceGreenOffset	f@:
+instanceGreenOffset	f@:	float-result
 instanceMethodForSelector:	^?@::
 instanceMethodSignatureForSelector:	@@::
-instanceRedOffset	f@:
+instanceRedOffset	f@:	float-result
 instanceTransform	{CATransform3D=ffffffffffffffff}@:
 instancesRespondToSelector:	c@::
 instantiateInitialViewController	@@:
@@ -3090,8 +3091,8 @@ level	I@:
 levelsOfDetail	I@:
 levelsOfDetailBias	I@:
 levelsOfUndo	I@:
-lifetime	f@:
-lifetimeRange	f@:
+lifetime	f@:	float-result
+lifetimeRange	f@:	float-result
 light0	@@:
 light1	@@:
 light2	@@:
@@ -3117,7 +3118,7 @@ lineNumber	i@:
 lineRangeForRange:	{_NSRange=II}@:{_NSRange=II}
 lineSpacing	f@:
 lineWidth	f@:
-linearAttenuation	f@:
+linearAttenuation	f@:	float-result
 linguisticTagsInRange:scheme:options:orthography:tokenRanges:	@@:{_NSRange=II}@I@^@
 linkCheckingResultWithRange:URL:	@@:{_NSRange=II}@
 linkItemAtPath:toPath:error:	c@:@@^@
@@ -3338,12 +3339,12 @@ maximumSignificantDigits	I@:
 maximumSize	{CGSize=ff}@:
 maximumTrackImageForState:	@@:I
 maximumTrackTintColor	@@:
-maximumValue	f@:
+maximumValue	f@:	float-result
 maximumValue	d@:	class:UIStepper
 maximumValueImage	@@:
 maximumValueImageRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 maximumVolumeSliderImageForState:	@@:I
-maximumZoomScale	f@:
+maximumZoomScale	f@:	float-result
 mediaPicker:didPickMediaItems:	v@:@@
 mediaPickerDidCancel:	v@:@
 mediaPlaybackAllowsAirPlay	c@:
@@ -3393,13 +3394,13 @@ methodSignatureForSelector:	@@::
 migratePersistentStore:toURL:options:withType:error:	@@:@@@@^@
 migrateStoreFromURL:type:options:withMappingModel:toDestinationURL:destinationType:destinationOptions:error:	c@:@@@@@@@^@
 migrationManagerClass	#@:
-migrationProgress	f@:
+migrationProgress	f@:	float-result
 minCount	I@:
 minFrameDuration	{CMTime=qiIq}@:
 minFreeDiskSpaceLimit	q@:
 minPlayers	I@:
 minificationFilter	@@:
-minificationFilterBias	f@:
+minificationFilterBias	f@:	float-result
 minimum	@@:
 minimumDate	@@:
 minimumDaysInFirstWeek	I@:
@@ -3418,12 +3419,12 @@ minimumSignificantDigits	I@:
 minimumTrackImageForState:	@@:I
 minimumTrackTintColor	@@:
 minimumTrackingAdjustment	f@:
-minimumValue	f@:
+minimumValue	f@:	float-result
 minimumValue	d@:	class:UIStepper
 minimumValueImage	@@:
 minimumValueImageRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 minimumVolumeSliderImageForState:	@@:I
-minimumZoomScale	f@:
+minimumZoomScale	f@:	float-result
 minusHashTable:	v@:@
 minusOrderedSet:	v@:@
 minusSet:	v@:@
@@ -3552,7 +3553,7 @@ nibName	@@:
 nibWithData:bundle:	@@:@@
 nibWithNibName:bundle:	@@:@@
 nilSymbol	@@:
-nominalFrameRate	f@:
+nominalFrameRate	f@:	float-result
 nonBaseCharacterSet	@@:
 nonretainedObjectValue	@@:
 normalMatrix	{_GLKMatrix3=[9f]}@:
@@ -3657,7 +3658,7 @@ oldVersionNumber	I@:
 onImage	@@:
 onTintColor	@@:
 one	@@:
-opacity	f@:
+opacity	f@:	float-result
 open	v@:
 openInMapsWithLaunchOptions:	c@:@
 openMapsWithItems:launchOptions:	c@:@@
@@ -3708,7 +3709,7 @@ outputImageMaximumSize	{CGSize=ff}@:
 outputKeys	@@:
 outputLatency	d@:
 outputMediaDataWillChange:	v@:@
-outputMeterLevel	f@:
+outputMeterLevel	f@:	float-result
 outputNumberOfChannels	i@:
 outputObscuredDueToInsufficientExternalProtection	c@:
 outputSequenceWasFlushed:	v@:@
@@ -3720,7 +3721,7 @@ outputStreamToMemory	@@:
 outputStreamWithURL:append:	@@:@c
 outputType	i@:
 outputURL	@@:
-outputVolume	f@:
+outputVolume	f@:	float-result
 outputs	@@:
 overlay	@@:
 overlays	@@:
@@ -3736,7 +3737,7 @@ pageViewController:spineLocationForInterfaceOrientation:	i@:@i
 pageViewController:viewControllerAfterViewController:	@@:@@
 pageViewController:viewControllerBeforeViewController:	@@:@@
 pageViewController:willTransitionToViewControllers:	v@:@@
-pan	f@:
+pan	f@:	float-result
 panGestureRecognizer	@@:
 paperRect	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 paperSize	{CGSize=ff}@:
@@ -3816,8 +3817,8 @@ paymentQueue:updatedTransactions:	v@:@@
 paymentQueueRestoreCompletedTransactionsFinished:	v@:@
 paymentWithProduct:	@@:@
 paymentWithProductIdentifier:	@@:@
-peakHoldLevel	f@:
-peakPowerForChannel:	f@:I
+peakHoldLevel	f@:	float-result
+peakPowerForChannel:	f@:I	float-result
 peerID	@@:
 peerPickerController:didConnectPeer:toSession:	v@:@@@
 peerPickerController:didSelectConnectionType:	v@:@I
@@ -4039,10 +4040,10 @@ preferredLocalizationsFromArray:	@@:@
 preferredLocalizationsFromArray:forPreferences:	@@:@@
 preferredMaxLayoutWidth	f@:
 preferredMode	@@:
-preferredRate	f@:
+preferredRate	f@:	float-result
 preferredSampleRate	d@:
 preferredTransform	{CGAffineTransform=ffffff}@:
-preferredVolume	f@:
+preferredVolume	f@:	float-result
 preflightAndReturnError:	c@:^@
 prepareForAnimatedBoundsChange:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}
 prepareForCollectionViewUpdates:	v@:@
@@ -4136,7 +4137,7 @@ printableUTIs	@@:
 printerID	@@:
 printingItem	@@:
 printingItems	@@:
-priority	f@:
+priority	f@:	float-result
 priority	i@:	class:EKReminder
 privateFrameworksPath	@@:
 privateFrameworksURL	@@:
@@ -4149,7 +4150,7 @@ productIdentifier	@@:
 productViewControllerDidFinish:	v@:@
 products	@@:
 productsRequest:didReceiveResponse:	v@:@@
-progress	f@:
+progress	f@:	float-result
 progressImage	@@:
 progressTintColor	@@:
 progressViewStyle	i@:
@@ -4193,7 +4194,7 @@ purpleColor	@@:
 purpose	@@:
 pushNavigationItem:animated:	v@:@c
 pushViewController:animated:	v@:@c
-quadraticAttenuation	f@:
+quadraticAttenuation	f@:	float-result
 quantity	i@:
 quarter	i@:
 quarterSymbols	@@:
@@ -4228,7 +4229,7 @@ rangeOfUnit:startDate:interval:forDate:	c@:I^@^d@
 rangeValue	{_NSRange=II}@:
 rank	i@:
 rasterizationScale	f@:
-rate	f@:
+rate	f@:	float-result
 read:maxLength:	i@:^CI
 readAdditionalContentFromURL:error:	c@:@^@
 readDataOfLength:	@@:I
@@ -4272,8 +4273,8 @@ recurrenceEndWithOccurrenceCount:	@@:I
 recurrenceRules	@@:
 red	f@:
 redColor	@@:
-redRange	f@:
-redSpeed	f@:
+redRange	f@:	float-result
+redSpeed	f@:	float-result
 redo	v@:
 redoActionIsDiscardable	c@:
 redoActionName	@@:
@@ -4341,7 +4342,7 @@ reloadSections:withRowAnimation:	v@:@i
 rematchWithCompletionHandler:	v@:@?
 reminderWithEventStore:	@@:@
 remoteControlReceivedWithEvent:	v@:@
-remoteParticipantVolume	f@:
+remoteParticipantVolume	f@:	float-result
 remotePlayerDidCompleteChallenge:	v@:@
 removeAccount:withCompletionHandler:	v@:@@?
 removeAlarm:	v@:@
@@ -4440,12 +4441,12 @@ render:toCVPixelBuffer:	v@:@^{__CVBuffer=}
 render:toCVPixelBuffer:bounds:colorSpace:	v@:@^{__CVBuffer=}{CGRect={CGPoint=ff}{CGSize=ff}}^{CGColorSpace=}
 renderInContext:	v@:^{CGContext=}
 renderMode	@@:
-renderScale	f@:
+renderScale	f@:	float-result
 renderSize	{CGSize=ff}@:
 renderbufferStorage:fromDrawable:	c@:I@
 renewCredentialsForAccount:completion:	v@:@@?
 repeatCalendar	@@:
-repeatCount	f@:
+repeatCount	f@:	float-result
 repeatDuration	d@:
 repeatInterval	I@:
 repeatMode	i@:
@@ -4609,6 +4610,8 @@ saveReminder:commit:error:	c@:@c^@
 saveToURL:forSaveOperation:completionHandler:	v@:@i@?
 savingFileType	@@:
 scale	f@:
+scale	f@:	float-result,class:CAEmitterLayer
+scale	f@:	float-result,class:ALAssetRepresentation
 scale	s@:	class:NSDecimalNumberHandler
 scaleRange	f@:
 scaleSpeed	f@:
@@ -6178,7 +6181,7 @@ shadowColor	^{CGColor=}@:	class:CALayer
 shadowImage	@@:
 shadowImageForToolbarPosition:	@@:i
 shadowOffset	{CGSize=ff}@:
-shadowOpacity	f@:
+shadowOpacity	f@:	float-result
 shadowPath	^{CGPath=}@:
 shadowRadius	f@:
 sharedAccelerometer	@@:
@@ -6201,7 +6204,7 @@ sharedTurnBasedEventHandler	@@:
 sharedURLCache	@@:
 sharegroup	@@:
 shiftIndexesStartingAtIndex:by:	v@:Ii
-shininess	f@:
+shininess	f@:	float-result
 shortMonthSymbols	@@:
 shortQuarterSymbols	@@:
 shortStandaloneMonthSymbols	@@:
@@ -6331,11 +6334,12 @@ sourceViewController	@@:
 sourceWithIdentifier:	@@:@
 sources	@@:
 specularColor	{_GLKVector4=[4f]}@:
-speed	f@:
+speed	f@:	float-result
 speed	d@:	class:CLLocation
 spellCheckingResultWithRange:	@@:{_NSRange=II}
 spellCheckingType	i@:
 spin	f@:
+spin	f@:	float-result,class:CAEmitterLayer
 spinRange	f@:
 spineLocation	i@:
 splitViewController	@@:
@@ -6343,9 +6347,9 @@ splitViewController:popoverController:willPresentViewController:	v@:@@@
 splitViewController:shouldHideViewController:inOrientation:	c@:@@i
 splitViewController:willHideViewController:withBarButtonItem:forPopoverController:	v@:@@@@
 splitViewController:willShowViewController:invalidatingBarButtonItem:	v@:@@@
-spotCutoff	f@:
+spotCutoff	f@:	float-result
 spotDirection	{_GLKVector3=[3f]}@:
-spotExponent	f@:
+spotExponent	f@:	float-result
 stackSize	I@:
 stalenessInterval	d@:
 standaloneMonthSymbols	@@:
@@ -6354,7 +6358,7 @@ standaloneWeekdaySymbols	@@:
 standardUserDefaults	@@:
 standardizedURL	@@:
 start	v@:
-start	f@:	class:GLKEffectPropertyFog
+start	f@:	float-result,class:GLKEffectPropertyFog
 start	@@:	class:UITextRange
 startAccelerometerUpdates	v@:
 startAccelerometerUpdatesToQueue:withHandler:	v@:@@?
@@ -6381,7 +6385,7 @@ startMonitoringForRegion:desiredAccuracy:	v@:@d
 startMonitoringSignificantLocationChanges	v@:
 startPage	i@:
 startPoint	{CGPoint=ff}@:
-startProgress	f@:
+startProgress	f@:	float-result
 startQuery	c@:
 startReading	c@:
 startRecordingToOutputFileURL:recordingDelegate:	v@:@@
@@ -6737,7 +6741,7 @@ toolbarItems	@@:
 topCapHeight	i@:
 topItem	@@:
 topViewController	@@:
-torchLevel	f@:
+torchLevel	f@:	float-result
 torchMode	i@:
 totalBounds	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 totalCostLimit	I@:
@@ -6892,7 +6896,7 @@ validateValue:forKeyPath:error:	c@:^@@^@
 validationPredicates	@@:
 validationWarnings	@@:
 value	@@:
-value	f@:	class:UISlider
+value	f@:	float-result,class:UISlider
 value	d@:	class:UIStepper
 value	q@:	class:GKScore
 value:withObjCType:	@@:^v*
@@ -6944,6 +6948,7 @@ vectorWithX:Y:	@@:ff
 vectorWithX:Y:Z:	@@:fff
 vectorWithX:Y:Z:W:	@@:ffff
 velocity	f@:
+velocity	f@:	float-result,class:CAEmitterLayer
 velocityInView:	{CGPoint=ff}@:@
 velocityRange	f@:
 version	i@:
@@ -7021,7 +7026,7 @@ voiceChatService:sendRealTimeData:toParticipantID:	v@:@@@
 voiceChatWithName:	@@:@
 volatileDomainForName:	@@:@
 volatileDomainNames	@@:
-volume	f@:
+volume	f@:	float-result
 volumeSliderRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 volumeThumbImageForState:	@@:I
 volumeThumbRectForBounds:volumeSliderRect:value:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}{CGRect={CGPoint=ff}{CGSize=ff}}f	float
@@ -7111,10 +7116,10 @@ writingDirection	i@:
 x	d@:
 xAcceleration	f@:
 xHeight	f@:
-xSize	f@:
+xSize	f@:	float-result
 y	d@:
 yAcceleration	f@:
-ySize	f@:
+ySize	f@:	float-result
 yaw	d@:
 yawAngle	f@:
 year	i@:
@@ -7124,10 +7129,10 @@ z	d@:
 zAcceleration	f@:
 zIndex	i@:
 zPosition	f@:
-zSize	f@:
+zSize	f@:	float-result
 zero	@@:
 zeroPadsFractionDigits	c@:
 zeroSymbol	@@:
 zone	^{_NSZone=}@:
-zoomScale	f@:
+zoomScale	f@:	float-result
 zoomToRect:animated:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}c

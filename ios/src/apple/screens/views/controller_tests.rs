@@ -10,6 +10,7 @@
 //! Main parts, in order: test helpers, controller-linking and legacy-frame tests, container
 //! transition tests, default view and child-notification tests, and window visibility test.
 
+use crate::apple::screens::typing::TEST_LOCK;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 
@@ -400,6 +401,7 @@ fn adding_child_controller_tells_it_first() {
 /// Checks that a hidden window defers attaching its root controller view until `makeKeyAndVisible`.
 #[test]
 fn hidden_window_root_view_waits_for_make_key_and_visible() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static MADE_KEY: AtomicUsize = AtomicUsize::new(0);

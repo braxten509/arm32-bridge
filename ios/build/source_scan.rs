@@ -9,12 +9,21 @@
 
 use std::collections::HashMap;
 
+#[path = "class_parameters.rs"]
+mod class_parameters;
+#[path = "source_scope.rs"]
+mod source_scope;
+
+use source_scope::{blank_source, identifier, SourceScope};
+
+pub(crate) use class_parameters::resolve;
+
 const OPEN_BRACKETS: &[u8] = b"([{";
 const CLOSE_BRACKETS: &[u8] = b")]}";
 const EXTERN_FUNCTION_KEY: &str = "extern \"C\" fn ";
 const MACRO_RULES_KEY: &str = "macro_rules!";
 const VARIADIC_MACRO_KEY: &str = "variadic!(";
-const CLASS_BINDING_MARKERS: &[&str] = &["define_class(\"", "class_named(\""];
+const CLASS_BINDING_MARKERS: &[&str] = &["define_class(", "class_named(", "view_class("];
 const REGISTRATION_CALLS: &[(&str, bool)] = &[("methods(", false), ("class_methods(", true)];
 const OBJECT_CLOSURE_CALLS: &[(&str, bool)] = &[("m(\"", false), ("c(\"", true)];
 
@@ -107,47 +116,72 @@ pub fn signatures(text: &str) -> HashMap<String, Signature> {
     found
 }
 
-/// Every method registered with `methods()` or `class_methods()` (plus `NSObject`'s own list).
-pub fn registrations(file_name: &str, text: &str) -> Vec<Registration> {
-    // let VARIABLE = ...define_class("Name"... / class_named("Name")
-    let mut bindings: Vec<(usize, String, Vec<String>)> = Vec::new();
+struct Binding<'source> {
+    name: String,
+    initializer: &'source str,
+    visible: std::ops::Range<usize>,
+    classes: Vec<String>,
+}
+
+/// Records simple local bindings, including unknown values that shadow a known class.
+fn class_bindings<'source>(text: &'source str, scope: &SourceScope) -> Vec<Binding<'source>> {
+    let mut bindings = Vec::new();
     let mut offset = 0;
-    while let Some(index) = find_word(text, "let ", offset) {
-        offset = index + 4;
-        let rest = &text[offset..];
-        let Some(equals_index) = rest.find('=') else {
-            break;
-        };
-        let variable = rest[..equals_index].trim().trim_start_matches("mut ").trim();
-        if !variable.bytes().all(is_identifier_byte) || variable.is_empty() {
+    while let Some(index) = find_word(&scope.code, "let", offset) {
+        offset = index + "let".len();
+        if scope
+            .code
+            .as_bytes()
+            .get(offset)
+            .is_some_and(|byte| is_identifier_byte(*byte))
+        {
             continue;
         }
-        let statement_end = rest.find(';').unwrap_or(rest.len());
-        let right_side = &rest[equals_index + 1..statement_end];
-        for marker in CLASS_BINDING_MARKERS {
-            if let Some(marker_offset) = right_side.find(marker) {
-                let name_start = marker_offset + marker.len();
-                if let Some(length) = right_side[name_start..].find('"') {
-                    bindings.push((
-                        index,
-                        variable.to_string(),
-                        vec![right_side[name_start..name_start + length].to_string()],
-                    ));
-                }
-                break;
+        let conditional = matches!(scope.code[..index].split_whitespace().next_back(), Some("if" | "while"));
+        let Some(separator) = scope.terminator(offset, b"=;") else {
+            continue;
+        };
+        let declaration = scope.code[offset..separator].trim().trim_start_matches("mut ").trim();
+        let variable = declaration.split(':').next().unwrap_or("").trim();
+        if !identifier(variable) {
+            continue;
+        }
+        let (right_side, visible) = if scope.code.as_bytes()[separator] == b';' {
+            ("", separator + 1..scope.block(index).end)
+        } else {
+            let end_tokens: &[u8] = if conditional { b"{" } else { b";" };
+            let Some(end) = scope.terminator(separator + 1, end_tokens) else {
+                continue;
+            };
+            let block_end = scope.block(if conditional { end + 1 } else { index }).end;
+            (&text[separator + 1..end], end + 1..block_end)
+        };
+        let mut classes = Vec::new();
+        let initializer_code = blank_source(right_side, true);
+        let class_call = class_initializer(&initializer_code);
+        if let Some((marker, marker_offset)) = class_call {
+            let argument = right_side[marker_offset + marker.len()..].trim_start();
+            if let Some((name, _)) = argument.strip_prefix('"').and_then(|name| name.split_once('"')) {
+                classes.push(name.to_string());
             }
         }
         // class_named(each) inside `for each in ["A", "B"]`: every listed class.
-        if let Some(marker_offset) = right_side.find("class_named(") {
+        if let Some(("class_named(", marker_offset)) = class_call {
             let argument = right_side[marker_offset + "class_named(".len()..]
                 .split(')')
                 .next()
                 .unwrap_or("")
                 .trim();
             if !argument.is_empty() && argument.bytes().all(is_identifier_byte) {
-                if let Some(loop_offset) = text[..index].rfind(&format!("for {argument} in [")) {
+                if let Some(loop_offset) = scope.code[..index].rfind(&format!("for {argument} in [")) {
                     let open_index = loop_offset + format!("for {argument} in ").len();
-                    if let Some(close_index) = closing_delimiter(text.as_bytes(), open_index) {
+                    if let Some(close_index) = closing_delimiter(scope.code.as_bytes(), open_index).filter(|&close| {
+                        let rest = scope.code[close..].trim_start();
+                        let body = scope.code.len() - rest.len();
+                        rest.starts_with('{')
+                            && closing_delimiter(scope.code.as_bytes(), body)
+                                .is_some_and(|end| (body..end).contains(&index))
+                    }) {
                         let names: Vec<String> = split_top_level(&text[open_index + 1..close_index - 1])
                             .into_iter()
                             .filter_map(|quoted| {
@@ -159,22 +193,60 @@ pub fn registrations(file_name: &str, text: &str) -> Vec<Registration> {
                             })
                             .collect();
                         if !names.is_empty() {
-                            bindings.push((index, variable.to_string(), names));
+                            classes = names;
                         }
                     }
                 }
             }
         }
+        bindings.push(Binding {
+            name: variable.to_string(),
+            initializer: right_side,
+            visible,
+            classes,
+        });
     }
-    let classes_at = |variable: &str, position: usize| -> Vec<Option<String>> {
-        match bindings
-            .iter()
-            .rfind(|(binding_offset, binding_variable, _)| *binding_offset < position && binding_variable == variable)
-        {
-            Some((_, _, names)) => names.iter().cloned().map(Some).collect(),
-            None => vec![None],
+    bindings
+}
+
+/// Recognizes a class factory call that supplies the value of an initializer.
+fn class_initializer(code: &str) -> Option<(&'static str, usize)> {
+    let mut offset = 0;
+    while let Some(open) = code[offset..].find('(').map(|relative| offset + relative) {
+        let end = closing_delimiter(code.as_bytes(), open)?;
+        if code[end..].trim().is_empty() {
+            return CLASS_BINDING_MARKERS.iter().find_map(|&marker| {
+                let start = (open + 1).checked_sub(marker.len())?;
+                let prefix = code.get(..start)?.trim();
+                (code.get(start..=open) == Some(marker)
+                    && (prefix.is_empty() || prefix.ends_with("::") || prefix.ends_with('.')))
+                .then_some((marker, start))
+            });
         }
-    };
+        offset = end;
+        if !code[offset..].trim_start().starts_with('.') {
+            return None;
+        }
+    }
+    None
+}
+
+/// Finds the latest binding that is visible inside the current function and block.
+fn local_binding<'bindings, 'source>(
+    bindings: &'bindings [Binding<'source>],
+    body: &std::ops::Range<usize>,
+    name: &str,
+    position: usize,
+) -> Option<&'bindings Binding<'source>> {
+    bindings.iter().rfind(|binding| {
+        binding.name == name && body.contains(&binding.visible.start) && binding.visible.contains(&position)
+    })
+}
+
+/// Every method registered with `methods()` or `class_methods()` (plus `NSObject`'s own list).
+pub fn registrations(file_name: &str, text: &str, parameters: &class_parameters::ClassParameters) -> Vec<Registration> {
+    let source = SourceScope::new(text);
+    let bindings = class_bindings(text, &source);
     let mut output = Vec::new();
     let append_entries =
         |list_text: &str, class_name: Option<String>, is_class_method: bool, output: &mut Vec<Registration>| {
@@ -198,7 +270,7 @@ pub fn registrations(file_name: &str, text: &str) -> Vec<Registration> {
         };
     for &(word, is_class_method) in REGISTRATION_CALLS {
         let mut from = 0;
-        while let Some(index) = find_word(text, word, from) {
+        while let Some(index) = find_word(&source.code, word, from) {
             from = index + word.len();
             if !is_class_method && text[..index].ends_with("class_") {
                 continue;
@@ -209,7 +281,15 @@ pub fn registrations(file_name: &str, text: &str) -> Vec<Registration> {
             };
             let arguments = split_top_level(&text[open_index + 1..end_index - 1]);
             if let [target, list_argument] = arguments.as_slice() {
-                for class_name in classes_at(target.trim(), index) {
+                let scope = parameters.iter().rfind(|(body, _)| body.contains(&index));
+                let names = scope.and_then(|(body, names)| match local_binding(&bindings, body, target, index) {
+                    Some(binding) => Some(&binding.classes),
+                    None => names.get(target),
+                });
+                let classes: Vec<_> = names
+                    .filter(|names| !names.is_empty())
+                    .map_or_else(|| vec![None], |names| names.iter().cloned().map(Some).collect());
+                for class_name in classes {
                     if let Some(slice_body) = list_argument
                         .strip_prefix("&[")
                         .and_then(|inner| inner.strip_suffix(']'))
@@ -249,61 +329,7 @@ pub fn registrations(file_name: &str, text: &str) -> Vec<Registration> {
 
 /// Replaces comments with spaces, leaving strings and characters alone.
 pub fn strip_comments(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut output = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i += 2;
-                output.push(b' ');
-            }
-            b'"' => {
-                // Raw strings (r"..", r#".."#) are rare here; plain ones are enough.
-                output.push(b'"');
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    if bytes[i] == b'\\' {
-                        output.push(bytes[i]);
-                        i += 1;
-                    }
-                    output.push(bytes[i]);
-                    i += 1;
-                }
-                if i < bytes.len() {
-                    output.push(b'"');
-                    i += 1;
-                }
-            }
-            b'\'' if i + 2 < bytes.len() && (bytes[i + 2] == b'\'' || bytes[i + 1] == b'\\') => {
-                // A character literal ('x' or '\n', '\''); lifetimes fall through.
-                let start = i;
-                i += 1;
-                if bytes[i] == b'\\' {
-                    i += 2;
-                }
-                while i < bytes.len() && bytes[i] != b'\'' {
-                    i += 1;
-                }
-                i += 1;
-                output.extend_from_slice(&bytes[start..i.min(bytes.len())]);
-            }
-            byte => {
-                output.push(byte);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&output).into_owned()
+    blank_source(source, false)
 }
 
 /// Collects simple `macro_rules!` definitions (fixed argument lists, no repetition).

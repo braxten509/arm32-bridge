@@ -146,6 +146,7 @@ HEADER_COMMENT = """\
 #   nil-list     variadic object arguments follow, ended by nil;
 #   va-list      last argument is a va_list for the preceding format string;
 #   float        scalar 'f' arguments are C float on 64-bit too (not CGFloat);
+#   float-result a scalar 'f' result is C float on 64-bit too (not CGFloat);
 #   in-array     counted id* or CGFloat* input array read before the call;
 #   out-array    counted id* or CGFloat* output array filled by the host;
 #   counted-out  array filled up to the integer written to an out-parameter;
@@ -276,6 +277,8 @@ def _build_method_entry(
 
     if any(index.is_real_float(parameter.get("type", {})) for parameter in parameters):
         notes.append("float")
+    if index.is_real_float(method_node.get("returnType", {})):
+        notes.append("float-result")
     if selector in IN_ARRAY_SELECTORS:
         notes.append("in-array")
     if selector in OUT_ARRAY_SELECTORS:

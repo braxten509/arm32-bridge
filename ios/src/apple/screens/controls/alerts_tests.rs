@@ -46,6 +46,7 @@ fn alert_and_sheet_button_indices_follow_uikit() {
 /// Alert delegates receive paired will/did present and dismiss callbacks around animations.
 #[test]
 fn alerts_tell_their_delegate_around_the_animations() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());

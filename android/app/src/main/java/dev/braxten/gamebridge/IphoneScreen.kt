@@ -36,69 +36,41 @@ object IphoneScreen {
             }
     }
 
+    /**
+     * Reads the orientations a game declares (`~iphone`, then the plain key, then `~ipad` for
+     * iPad-only games, then `UIInterfaceOrientation`), for old and new games alike. Like iOS, a
+     * game that declares none starts upright.
+     */
     fun rules(info: Map<String, Any?>): Rules {
         val legacy = legacy(info)
-        if (!legacy) return Rules(false, Orientation.LANDSCAPE_RIGHT, Request.SENSOR_LANDSCAPE)
         val initial = (info["UIInterfaceOrientation"] as? String)?.let(::orientation)
+        // The first list naming a real orientation wins; empty or unknown-only lists are skipped.
         val supported =
-            listOf("UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations")
-                .asSequence()
-                .mapNotNull { info[it] as? List<*> }
-                .firstOrNull()
-                ?.mapNotNull { (it as? String)?.let(::orientation) }
+            listOf(
+                "UISupportedInterfaceOrientations~iphone",
+                "UISupportedInterfaceOrientations",
+                "UISupportedInterfaceOrientations~ipad",
+            ).asSequence()
+                .mapNotNull { key -> (info[key] as? List<*>)?.mapNotNull { (it as? String)?.let(::orientation) } }
+                .firstOrNull { it.isNotEmpty() }
                 .orEmpty()
                 .ifEmpty { listOfNotNull(initial) }
-                .ifEmpty { listOf(Orientation.LANDSCAPE_RIGHT) }
+                .ifEmpty { listOf(Orientation.PORTRAIT) }
         val selected = initial?.takeIf { it in supported } ?: supported.first()
         val portraits = setOf(Orientation.PORTRAIT, Orientation.PORTRAIT_UPSIDE_DOWN)
-        val landscapes = setOf(Orientation.LANDSCAPE_RIGHT, Orientation.LANDSCAPE_LEFT)
+        // Android may only turn between the declared directions on the starting side.
+        val sameSide = supported.filter { (it in portraits) == (selected in portraits) }.toSet()
+        val upright = selected in portraits
         val request =
             when {
-                selected in portraits && supported.none { it in landscapes } -> {
-                    when {
-                        supported.contains(
-                            Orientation.PORTRAIT,
-                        ) && supported.contains(Orientation.PORTRAIT_UPSIDE_DOWN) -> {
-                            Request.SENSOR_PORTRAIT
-                        }
-
-                        supported.contains(Orientation.PORTRAIT_UPSIDE_DOWN) -> {
-                            Request.FIXED_PORTRAIT_UPSIDE_DOWN
-                        }
-
-                        else -> {
-                            Request.FIXED_PORTRAIT
-                        }
-                    }
-                }
-
-                selected in landscapes && supported.none { it in portraits } -> {
-                    when {
-                        supported.contains(
-                            Orientation.LANDSCAPE_RIGHT,
-                        ) && supported.contains(Orientation.LANDSCAPE_LEFT) -> {
-                            Request.SENSOR_LANDSCAPE
-                        }
-
-                        supported.contains(Orientation.LANDSCAPE_LEFT) -> {
-                            Request.FIXED_REVERSE_LANDSCAPE
-                        }
-
-                        else -> {
-                            Request.FIXED_LANDSCAPE
-                        }
-                    }
-                }
-
-                selected in portraits -> {
-                    Request.SENSOR_PORTRAIT
-                }
-
-                else -> {
-                    Request.SENSOR_LANDSCAPE
-                }
+                upright && sameSide.size == 2 -> Request.SENSOR_PORTRAIT
+                upright && Orientation.PORTRAIT_UPSIDE_DOWN in sameSide -> Request.FIXED_PORTRAIT_UPSIDE_DOWN
+                upright -> Request.FIXED_PORTRAIT
+                sameSide.size == 2 -> Request.SENSOR_LANDSCAPE
+                Orientation.LANDSCAPE_LEFT in sameSide -> Request.FIXED_REVERSE_LANDSCAPE
+                else -> Request.FIXED_LANDSCAPE
             }
-        return Rules(true, selected, request)
+        return Rules(legacy, selected, request)
     }
 
     private fun legacy(info: Map<String, Any?>): Boolean {

@@ -169,7 +169,8 @@ fn host_reflection_lists_classes_and_exchanges_method_implementations() {
     let total = get_class_list(std::ptr::null_mut(), 0);
     assert!(total > 50, "expected > 50 ObjC classes, got {total}");
     let mut buffer = vec![0usize; total as usize];
-    assert_eq!(get_class_list(buffer.as_mut_ptr(), total), total);
+    // Tests running alongside may add classes between the two calls; the count only grows.
+    assert!(get_class_list(buffer.as_mut_ptr(), total) >= total);
     assert!(buffer.contains(&runtime::class_named("NSString")));
 
     extern "C" fn answer_first(_this: Id, _: Sel) -> usize {

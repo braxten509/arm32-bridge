@@ -110,15 +110,16 @@ pub fn run(app_folder: &str) -> Result<(), String> {
 
 fn find_program(app_folder: &str) -> Result<String, String> {
     let info = std::path::Path::new(app_folder).join("Info.plist");
-    if let Ok(bytes) = std::fs::read(&info) {
-        let text = String::from_utf8_lossy(&bytes);
-        // XML property list: <key>CFBundleExecutable</key><string>NAME</string>
-        if let Some(at) = text.find("<key>CFBundleExecutable</key>") {
-            let rest = &text[at..];
-            if let (Some(start), Some(end)) = (rest.find("<string>"), rest.find("</string>")) {
-                return Ok(format!("{app_folder}/{}", &rest[start + 8..end]));
-            }
-        }
+    // Info.plist may be XML or binary (common in App Store files), so read it with the full reader.
+    let declared = std::fs::read(&info)
+        .ok()
+        .and_then(|bytes| crate::apple::core_data::plist::parse(&bytes))
+        .and_then(|value| match value.get("CFBundleExecutable") {
+            Some(crate::apple::core_data::plist::Value::String(name)) => Some(name.clone()),
+            _ => None,
+        });
+    if let Some(name) = declared {
+        return Ok(format!("{app_folder}/{name}"));
     }
     let name = std::path::Path::new(app_folder)
         .file_stem()

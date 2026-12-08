@@ -67,6 +67,8 @@ const ZONE_WORDS: &[&str] = &["zone"];
 pub fn generate() {
     println!("cargo:rerun-if-changed=build/method_types.rs");
     println!("cargo:rerun-if-changed=build/source_scan.rs");
+    println!("cargo:rerun-if-changed=build/source_scope.rs");
+    println!("cargo:rerun-if-changed=build/class_parameters.rs");
     let mut entries: Vec<(String, bool, String, String)> = Vec::new();
     let mut files = Vec::new();
     for folder in SOURCE_FOLDERS {
@@ -106,9 +108,11 @@ pub fn generate() {
     // A function serving several selectors is a shared helper whose Rust
     // types are loose (an Id standing for a BOOL, an i64 for an int): none
     // of its selectors get types from it.
+    let parameters = source_scan::resolve(&files, &sources);
     let found: Vec<Vec<Registration>> = sources
         .iter()
-        .map(|(file_name, text)| source_scan::registrations(file_name, text))
+        .zip(&parameters)
+        .map(|((file_name, text), parameters)| source_scan::registrations(file_name, text, parameters))
         .collect();
     let mut selectors_of: HashMap<String, HashSet<String>> = HashMap::new();
     for registration in found.iter().flatten() {

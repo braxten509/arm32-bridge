@@ -317,7 +317,8 @@ fn dynamic_class_pairs_method_swizzling_and_class_lists_work_on_32bit() {
     let total = call("objc_getClassList", &[0, 0]);
     assert!(total > 10);
     let class_buffer = guest.alloc(total * 4);
-    assert_eq!(call("objc_getClassList", &[class_buffer, total]), total);
+    // Tests running alongside may add classes between the two calls; the count only grows.
+    assert!(call("objc_getClassList", &[class_buffer, total]) >= total);
     let listed: Vec<u32> = (0..total).map(|i| guest.u32_at(class_buffer + 4 * i)).collect();
     assert!(listed.contains(&dynamic_class));
 

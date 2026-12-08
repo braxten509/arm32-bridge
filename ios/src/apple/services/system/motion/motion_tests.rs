@@ -7,6 +7,7 @@
 //! Main parts, in order: shared test lock and constants, mock Objective-C classes and test blocks,
 //! typed Objective-C return helpers, and test cases.
 
+use crate::apple::screens::typing::TEST_LOCK;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
@@ -513,6 +514,7 @@ fn motion_manager_push_handlers_respect_queue_suspension_generation_and_dispose_
 
 #[test]
 fn ui_device_tracks_physical_orientation_first_responder_shake_and_pause_cancel() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _guard = setup_motion_test();
     run_loop::as_main(|| {
         let device = runtime::send(runtime::class_named("UIDevice"), "currentDevice", &[]);

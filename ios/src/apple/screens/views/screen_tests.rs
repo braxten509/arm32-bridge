@@ -150,7 +150,7 @@ fn old_landscape_apps_report_portrait_but_keep_landscape_game_geometry() {
     );
     assert!(legacy_screen(Some(&info)));
     assert_eq!(
-        interface(Some(&info), true),
+        interface(Some(&info)),
         Interface {
             orientation: 3,
             mask: (1 << 3) | (1 << 4)
@@ -162,10 +162,10 @@ fn old_landscape_apps_report_portrait_but_keep_landscape_game_geometry() {
 }
 
 #[test]
-fn old_portrait_apps_stay_portrait_and_newer_apps_keep_the_new_rules() {
+fn portrait_apps_stay_portrait_old_or_new_and_blank_apps_start_upright() {
     let portrait = screen_info("iphoneos7.1", &["UIInterfaceOrientationPortrait"]);
     assert_eq!(
-        interface(Some(&portrait), true),
+        interface(Some(&portrait)),
         Interface {
             orientation: 1,
             mask: 1 << 1
@@ -188,7 +188,7 @@ fn old_portrait_apps_stay_portrait_and_newer_apps_keep_the_new_rules() {
         ),
     ]);
     assert_eq!(
-        interface(Some(&initial_only), true),
+        interface(Some(&initial_only)),
         Interface {
             orientation: 1,
             mask: 1 << 1
@@ -202,16 +202,37 @@ fn old_portrait_apps_stay_portrait_and_newer_apps_keep_the_new_rules() {
     newer_entries.push(("MinimumOSVersion".into(), Value::String("5.0".into())));
     let newer = Value::Dict(newer_entries);
     assert!(!legacy_screen(Some(&newer)));
-    assert_eq!(oriented_screen((568.0, 320.0, 2.0), Some(&newer)), (568.0, 320.0, 2.0));
-    assert_eq!(reported_screen((568.0, 320.0, 2.0), Some(&newer)), (568.0, 320.0, 2.0));
+    // iOS 8 and newer: an upright game is told an upright screen, and UIScreen agrees.
+    assert_eq!(oriented_screen((568.0, 320.0, 2.0), Some(&newer)), (320.0, 568.0, 2.0));
+    assert_eq!(reported_screen((320.0, 568.0, 2.0), Some(&newer)), (320.0, 568.0, 2.0));
     assert_eq!(
-        interface(Some(&newer), false),
+        interface(Some(&newer)),
         Interface {
-            orientation: 3,
-            mask: (1 << 3) | (1 << 4)
+            orientation: 1,
+            mask: 1 << 1
         }
     );
+    let newer_landscape = screen_info("iphoneos8.2", &["UIInterfaceOrientationLandscapeRight"]);
+    assert_eq!(
+        oriented_screen((320.0, 568.0, 2.0), Some(&newer_landscape)),
+        (568.0, 320.0, 2.0)
+    );
     assert!(!legacy_screen(None));
+    // Like iOS, an app that declares no orientation starts upright.
+    let upright = Interface {
+        orientation: 1,
+        mask: 1 << 1,
+    };
+    assert_eq!(interface(None), upright);
+    assert_eq!(interface(Some(&screen_info("iphoneos2.2.1", &[]))), upright);
+    let ipad_only = Value::Dict(vec![
+        ("DTSDKName".into(), Value::String("iphoneos5.0".into())),
+        (
+            "UISupportedInterfaceOrientations~ipad".into(),
+            Value::Array(vec![Value::String("UIInterfaceOrientationLandscapeLeft".into())]),
+        ),
+    ]);
+    assert_eq!(interface(Some(&ipad_only)).orientation, 4, "an iPad-only list is read");
 }
 
 /// An app built with the iOS 6 SDK (or older) is told it runs on iOS 6.1,

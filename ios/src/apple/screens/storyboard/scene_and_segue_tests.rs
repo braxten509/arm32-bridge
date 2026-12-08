@@ -6,6 +6,7 @@
 //! Main parts, in order: controller decoding test, storyboard scene instantiation test, modal and
 //! template segue presentation test, handler-based segue test, and main storyboard launch test.
 
+use crate::apple::screens::typing::TEST_LOCK;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::launch::{load_main_interface_from, main_storyboard_name, show_main_window};
@@ -153,6 +154,7 @@ fn storyboard_makes_its_scenes_and_their_views() {
 /// Runs modal segues, checks appearance callbacks and dismissal, and honors template refusal.
 #[test]
 fn segue_prepares_and_presents_its_destination_in_the_window() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let app = test_app("segues");
     write_storyboard(
@@ -344,6 +346,7 @@ fn segue_made_in_code_runs_its_handler() {
 /// Selects the device-specific main storyboard, assigns the delegate window, and shows it once.
 #[test]
 fn the_main_storyboard_makes_and_shows_the_window() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let both = Value::Dict(vec![
         ("UIMainStoryboardFile".into(), Value::String("Main_iPhone".into())),

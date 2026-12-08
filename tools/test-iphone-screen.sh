@@ -67,13 +67,29 @@ fun main() {
         put("MinimumOSVersion", "5.0")
     })
     check(!newer.legacy)
-    check(newer.orientation == IphoneScreen.Orientation.LANDSCAPE_RIGHT)
-    check(newer.request == IphoneScreen.Request.SENSOR_LANDSCAPE)
+    check(newer.orientation == IphoneScreen.Orientation.PORTRAIT)
+    check(newer.request == IphoneScreen.Request.FIXED_PORTRAIT)
 
+    val newerLandscape = IphoneScreen.rules(info("iphoneos8.2", listOf("UIInterfaceOrientationLandscapeRight", "UIInterfaceOrientationLandscapeLeft")))
+    check(!newerLandscape.legacy)
+    check(newerLandscape.request == IphoneScreen.Request.SENSOR_LANDSCAPE)
+
+    // Like iOS, a game that declares no orientation starts upright, old or new.
     val fallback = IphoneScreen.rules(emptyMap())
     check(!fallback.legacy)
-    check(fallback.orientation == IphoneScreen.Orientation.LANDSCAPE_RIGHT)
-    check(fallback.surfaceReady(2400, 1080))
+    check(fallback.orientation == IphoneScreen.Orientation.PORTRAIT)
+    check(fallback.surfaceReady(1080, 2400))
+    check(!fallback.surfaceReady(2400, 1080))
+    val blankOld = IphoneScreen.rules(mapOf("DTSDKName" to "iphoneos2.2.1"))
+    check(blankOld.legacy)
+    check(blankOld.request == IphoneScreen.Request.FIXED_PORTRAIT)
+
+    val iPadOnly = IphoneScreen.rules(mapOf(
+        "DTSDKName" to "iphoneos5.0",
+        "UISupportedInterfaceOrientations~ipad" to listOf("UIInterfaceOrientationLandscapeLeft"),
+    ))
+    check(iPadOnly.orientation == IphoneScreen.Orientation.LANDSCAPE_LEFT)
+    check(iPadOnly.request == IphoneScreen.Request.FIXED_REVERSE_LANDSCAPE)
 }
 EOF
 java -cp "$COMPILER" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -cp "$STDLIB" -d "$WORK/out.jar" \

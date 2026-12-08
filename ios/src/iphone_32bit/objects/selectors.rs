@@ -42,6 +42,8 @@ pub struct FrameworkSelector {
     pub signature: Signature,
     pub varargs: Varargs,
     pub real_float: bool,
+    /// A scalar `f` result is a C `float` on the host too, not `CGFloat` (`float-result`).
+    pub real_float_result: bool,
     pub arrays: IdArrays,
     /// The result points to host bytes, as many as the integer
     /// out-parameter says (`host-bytes`).
@@ -108,6 +110,7 @@ impl FrameworkSelectors {
                 IdArrays::None
             };
             let (real_float, host_bytes) = (notes.contains(&"float"), notes.contains(&"host-bytes"));
+            let real_float_result = notes.contains(&"float-result");
             let not_found = notes.contains(&"not-found");
             let format_arg = notes
                 .iter()
@@ -131,6 +134,7 @@ impl FrameworkSelectors {
                 signature,
                 varargs,
                 real_float,
+                real_float_result,
                 arrays,
                 host_bytes,
                 not_found,
