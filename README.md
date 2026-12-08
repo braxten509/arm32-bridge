@@ -124,9 +124,7 @@ erDiagram
 
 ## Demo Video or GIF
 
-[![Watch Game Bridge demo video](docs/demo-poster.png)](docs/demo.mp4)
-
-[Watch the demo video (MP4)](docs/demo.mp4)
+https://github.com/user-attachments/assets/09c6e29e-2017-4837-8f19-2e738c417572
 
 This is a demo showing an old 32-bit game called "Assasin's Creed: Pirates" successfully running on a Pixel 10 GrapheneOS android system. It also includes optimizations the original game did not have, including allowing the game to run at 60 fps instead of the 30 fps cap it had when the game was live.
 
