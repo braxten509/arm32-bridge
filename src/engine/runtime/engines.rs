@@ -19,9 +19,10 @@ use unicorn_engine::{Arch, ArmCpuModel, HookType, Mode, Prot, RegisterARM, Unico
 use crate::engine::memory;
 
 use super::guest_lock::{gil_held, CURRENT_RUNNER, ENGINE, ENGINE_RETURN};
-use super::parallel::{forget_runner, make_runner, new_runner, parallel};
+use super::parallel::{core_registers, forget_runner, make_runner, new_runner, parallel};
 use super::platform::platform;
 use super::stubs::{on_bad_memory, on_interrupt, CODE_GENERATION, UNICORN_EXCLUSIVE_ADDR_REG, UNICORN_PARALLEL_REG};
+use super::suspension;
 use super::{mem, shared, GuestCpu, Thread, Uc, MAIN_STACK_SIZE, THREAD_STACK_SIZE};
 
 const SPARE_ENGINES: usize = 2;
@@ -304,6 +305,11 @@ fn adopt_engine(uc: &mut Uc) {
         phone_ticks: 0,
         jump_to: None,
     };
+    if suspension::enabled() {
+        let mut registers = core_registers(uc);
+        registers[13] = stack_top;
+        thread.runner.suspension.save(suspension::registers(uc, &registers, 0));
+    }
     thread
         .identity
         .runner

@@ -278,10 +278,7 @@ fn make_instance(coder: Id, archive: &Archive, index: usize, class_name: &str) -
             .chain(fallbacks.map(|&fallback| archive.classes[fallback].name.clone()))
             .collect()
     };
-    let Some((name, class)) = names
-        .iter()
-        .find_map(|name| runtime::existing_class(name, false).map(|class| (name, class)))
-    else {
+    let Some((name, class)) = super::swapped_class(names.iter().map(String::as_str)) else {
         log_once(format!(
             "UINib: no class {} (nor a fallback for it); left out",
             names.first().map(String::as_str).unwrap_or(class_name)
@@ -289,7 +286,7 @@ fn make_instance(coder: Id, archive: &Archive, index: usize, class_name: &str) -
         remember(coder, index, 0);
         return 0;
     };
-    if Some(name) != names.first() {
+    if Some(name) != names.first().map(String::as_str) {
         log_once(format!("UINib: no class {}; made a {name} instead", names[0]));
     }
     let object = runtime::send(class, "alloc", &[]);

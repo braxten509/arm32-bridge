@@ -33,6 +33,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{self, BlockHeader};
 
 const CONTROLLER_INSTANCE_SIZE: usize = 8;
+const ALL_RECTANGLE_EDGES: usize = 0b1111;
 const FLEXIBLE_WIDTH_AND_HEIGHT: usize = 18;
 const TRANSITION_OPTION_SHIFT: usize = 20;
 const TRANSITION_OPTION_MASK: usize = 7;
@@ -118,7 +119,8 @@ pub(super) fn register() {
                 "setModalTransitionStyle:",
                 storyboard::controller_set_modal_transition_style as usize,
             ),
-            ("setEdgesForExtendedLayout:", ignore_integer as usize),
+            ("edgesForExtendedLayout", controller_extended_edges as usize),
+            ("setEdgesForExtendedLayout:", controller_set_extended_edges as usize),
             ("setExtendedLayoutIncludesOpaqueBars:", ignore_bool as usize),
             ("setAutomaticallyAdjustsScrollViewInsets:", ignore_bool as usize),
             ("setNeedsStatusBarAppearanceUpdate", return_nothing as usize),
@@ -139,6 +141,16 @@ pub(super) fn register() {
         ],
     );
     presentation::register_methods(controller);
+}
+
+extern "C" fn controller_extended_edges(controller: Id, _selector: Sel) -> usize {
+    property_get(controller, "edgesForExtendedLayout")
+        .map(|edges| edges as usize)
+        .unwrap_or(ALL_RECTANGLE_EDGES)
+}
+
+extern "C" fn controller_set_extended_edges(controller: Id, _selector: Sel, edges: usize) {
+    property_set(controller, "edgesForExtendedLayout", edges as u64);
 }
 
 pub(super) fn controller_children_list(parent: Id) -> Vec<Id> {

@@ -42,7 +42,7 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 pub(super) fn dispatch_mach_trap(trap: i32, registers: &[u32; 16]) -> Option<u32> {
     let result = match trap {
         TRAP_MACH_REPLY_PORT => MACH_REPLY_PORT,
-        TRAP_THREAD_SELF => unsafe { libc::gettid() as u32 },
+        TRAP_THREAD_SELF => crate::android::system_calls::threads::current_handle(),
         TRAP_TASK_SELF => MACH_TASK_SELF_PORT,
         TRAP_HOST_SELF => MACH_HOST_SELF_PORT,
         TRAP_MACH_MESSAGE => MACH_SEND_INVALID_DEST,

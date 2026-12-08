@@ -22,6 +22,7 @@ use crate::engine::log;
 use super::engines::engine;
 use super::guest_lock::{preempt_flag_address, preempt_requested, share_gil, HELPER};
 use super::stubs::clear_exclusive;
+use super::suspension::{self, Suspension};
 use super::{assert_no_bridge_locks, live_native, GuestCpu, Uc};
 
 /// Host thread is currently executing translated guest code.
@@ -41,9 +42,18 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static STOPPER: Mutex<()> = Mutex::new(());
 static RELEASED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
+impl Runner {
+    /// Whether Mach has requested that this runner stop.
+    pub fn suspension_requested(&self) -> bool {
+        self.suspension.requested()
+    }
+}
+
 /// Per-engine coordination block for parallel execution, world-stops, and signal helpers.
 pub struct Runner {
     pub state: AtomicU32,
+    pub(super) suspension: Suspension,
+    pub(super) host_thread: std::thread::ThreadId,
     /// Non-zero requests translated code to exit to the dispatcher at the next block boundary.
     pub attention: AtomicU32,
     /// Helper thread number (`signals.rs`), or 0 for normal guest threads.
@@ -75,7 +85,7 @@ pub fn parallel() -> bool {
 
 /// Marks this thread as leaving guest code for a phone function or host code.
 pub fn leave_guest(uc: &Uc) {
-    if parallel() {
+    if parallel() || suspension::enabled() {
         uc.get_data().runner.state.store(OUTSIDE, Ordering::SeqCst);
     }
 }
@@ -85,12 +95,19 @@ pub fn leave_guest(uc: &Uc) {
 /// Pairs `SeqCst` stores of `runner.state` with `stop_world`'s `STOP` store and signal-helper
 /// `borrower` stores so neither side misses the other.
 pub fn enter_guest(uc: &Uc) {
-    if !parallel() {
+    if !parallel() && !suspension::enabled() {
         return;
     }
     let (runner, identity) = (&uc.get_data().runner, &uc.get_data().identity);
     loop {
         runner.state.store(IN_GUEST, Ordering::SeqCst);
+        if suspension::enabled() {
+            let owner = suspension::owner(uc);
+            if owner.suspension_requested() {
+                suspension::wait(uc, &owner);
+                continue;
+            }
+        }
         let stop = STOP.load(Ordering::SeqCst);
         if !stop && !borrowed_from(runner, identity) {
             return;
@@ -174,6 +191,7 @@ pub fn deliver_for(identity: &Arc<Identity>, target: &Runner) {
         }
     };
     let _ = uc.reg_write(RegisterARM::C13_C0_3, helper_tls as u64);
+    uc.get_data().runner.suspension.restore(target.suspension.saved());
     // Signals sent meanwhile poke this helper too.
     *identity
         .helper_runner
@@ -266,7 +284,19 @@ pub fn safe_point(uc: &mut Uc, resume: u32) {
     let runner = Arc::clone(&uc.get_data().runner);
     runner.attention.store(0, Ordering::SeqCst);
     std::sync::atomic::fence(Ordering::SeqCst);
+    if suspension::enabled() {
+        let owner = suspension::owner(uc);
+        if owner.suspension_requested() {
+            park_registers(uc, resume);
+            suspension::wait(uc, &owner);
+            enter_guest(uc);
+            clear_exclusive(uc);
+        }
+    }
     if STOP.load(Ordering::SeqCst) {
+        if suspension::enabled() {
+            park_registers(uc, resume);
+        }
         runner.state.store(PARKED, Ordering::SeqCst);
         enter_guest(uc);
         // Stopped like an interrupt: clear any outstanding LDREX so STREX retries.
@@ -308,6 +338,8 @@ pub(super) fn make_runner(
 ) -> Arc<Runner> {
     Arc::new(Runner {
         state: AtomicU32::new(OUTSIDE),
+        suspension: Suspension::default(),
+        host_thread: std::thread::current().id(),
         attention: AtomicU32::new(0),
         helper: HELPER.with(std::cell::Cell::get),
         parked: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -328,16 +360,19 @@ pub(super) fn forget_runner(runner: &Arc<Runner>) {
 }
 
 pub(super) fn park_registers(uc: &Uc, resume: u32) {
-    if parallel() {
+    if parallel() || suspension::enabled() {
         park(uc, &core_registers(uc), resume);
     }
 }
 
 pub(super) fn park(uc: &Uc, registers: &[u32; 16], resume: u32) {
+    let runner = &uc.get_data().runner;
+    if suspension::enabled() {
+        runner.suspension.save(suspension::registers(uc, registers, resume));
+    }
     if !parallel() {
         return;
     }
-    let runner = &uc.get_data().runner;
     for (parked, &value) in runner.parked[..15].iter().zip(&registers[..15]) {
         parked.store(value, Ordering::Relaxed);
     }

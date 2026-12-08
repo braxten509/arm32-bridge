@@ -320,6 +320,20 @@ fn read_pointer_sections(
                 continue;
             }
             let symbol = symbol(context, entry, &slot_what)?;
+            // Eager binding replaces the original pointer to the lazy resolver.
+            if source == BindSource::Lazy && context.flags & MH_PREBOUND != 0 {
+                fixups.rebases.retain(|rebase| rebase.address != address);
+            }
+            // Prebound libraries can describe the same imported pointer in both tables.
+            // The explicit relocation already preserves its addend.
+            if context.flags & MH_PREBOUND != 0
+                && fixups
+                    .binds
+                    .iter()
+                    .any(|bind| bind.address == address && bind.symbol == symbol.name)
+            {
+                continue;
+            }
             // dyld: old linkers point a program's own-header slots at symbol 0; dyld leaves them.
             if entry == 0 && file_type == MH_EXECUTE && !symbol.is_undefined() {
                 continue;

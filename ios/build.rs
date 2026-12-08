@@ -12,6 +12,8 @@
 //! `aarch64`), `guest32_cxx` (32-bit C++ runtime build), and helpers for file listing, command execution, LLVM
 //! tool lookup, and export-table generation.
 
+#[path = "build/guest_libraries.rs"]
+mod guest_libraries;
 #[path = "build/method_types.rs"]
 mod method_types;
 #[path = "build/source_scan.rs"]
@@ -60,6 +62,7 @@ fn main() {
         return;
     }
     guest32_cxx();
+    guest_libraries::build();
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("cxxrt");
     let output_folder = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("cxxrt");
     std::fs::create_dir_all(&output_folder).unwrap();
@@ -255,9 +258,13 @@ fn llvm_tools(build: &cc::Build) -> PathBuf {
     if let Some(folder) = program.parent().filter(|folder| folder.join("llvm-objcopy").exists()) {
         return folder.to_path_buf();
     }
-    let ndk_root = std::env::var("NDK")
+    ndk_tools()
+}
+
+fn ndk_tools() -> PathBuf {
+    let ndk_root = std::env::var_os("NDK")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap()).join(DEFAULT_NDK_RELATIVE_PATH));
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(DEFAULT_NDK_RELATIVE_PATH));
     ndk_root.join("toolchains/llvm/prebuilt/linux-x86_64/bin")
 }
 

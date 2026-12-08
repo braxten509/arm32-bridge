@@ -28,6 +28,7 @@ BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 LIBS=$ROOT/android/app/src/main/jniLibs/arm64-v8a
 ASSETS=$ROOT/android/app/src/main/assets
 mkdir -p "$LIBS" "$ASSETS"
+cp "$ROOT/vendor/guest_libxml2/COPYING.libxml2" "$ASSETS/COPYING.libxml2"
 
 echo "== bridge and converter"
 (cd "$ROOT" && ./build-phone.sh -q --lib -p arm32-bridge && ./build-phone.sh -q -p apk-convert && ./build-phone.sh -q --lib -p gamebridge-pacer && ./build-phone.sh -q --lib -p gamebridge-ios)

@@ -20,8 +20,8 @@ use crate::engine::log;
 use crate::engine::runtime::{self, Args, GuestCpu, Handler, PlatformHooks, Ret, Uc};
 
 pub use loader::{
-    bind_target, initializers, load, prepare, run_initializers, slice_choice, start_block, start_state, startup_words,
-    BindTarget, Loaded, Program, Provided, Start,
+    bind_target, initializers, load, load_library, prepare, prepare_library, publish_main_exports, run_initializers,
+    slice_choice, start_block, start_state, startup_words, BindTarget, Loaded, Program, Provided, Start,
 };
 pub use syscalls::{
     darwin_errno, decode_syscall, linux_errno_from_darwin, map_darwin_memory, syscall_return, with_carry, AppleCall,

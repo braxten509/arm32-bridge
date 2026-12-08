@@ -6,7 +6,7 @@
 //!
 //! `vm_allocate` returns zeroed page-aligned guest blocks, `vm_read_overwrite` checks guest
 //! region bounds (returning `KERN_INVALID_ADDRESS` for crash reporters), and a thread port is the
-//! host thread id as in the 64-bit layer.
+//! guest thread handle.
 //!
 //! Main parts, in order: Mach status and layout constants, `register` (memory, ports, threads,
 //! stacks, and data imports), and private helpers (`android`, `mapped`, `this_thread_port`,
@@ -14,7 +14,7 @@
 
 use arm32_bridge::android::system_calls::{self, threads};
 use arm32_bridge::engine::memory;
-use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, GuestCpu, Handler, Ret, Uc};
+use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, Handler, Ret, Uc};
 use arm32_bridge::handler;
 
 use super::function;
@@ -27,6 +27,7 @@ const KERN_INVALID_ARGUMENT: u32 = 4;
 const KERN_FAILURE: u32 = 5;
 const KERN_INVALID_RIGHT: u32 = 17;
 const MACH_SEND_INVALID_DEST: u32 = 0x1000_0003;
+const MACH_TASK_PORT: u32 = 0x103;
 const MACH_HOST_SELF_PORT: u32 = 0x203;
 const HOST_VM_INFO_FLAVOR: u32 = 2;
 const HOST_VM_INFO_MAX_WORDS: usize = 15;
@@ -44,13 +45,11 @@ const MACH_PORT_RIGHT_DEAD_NAME: u32 = 4;
 /// ARM_THREAD_STATE: r0-r12, sp, lr, pc, cpsr.
 const ARM_THREAD_STATE: u32 = 1;
 const ARM_THREAD_STATE_COUNT: u32 = 17;
-const LINK_REGISTER: usize = 14;
-const USER_MODE_CPSR: u32 = 0x10;
-const THUMB_CPSR_SHIFT: u32 = 5;
 const PROTECTION_MASK: u32 = 7;
 
 /// Registers 32-bit Mach VM, port, thread-state, stack-query, and Mach data symbols.
 pub fn register() {
+    runtime::enable_thread_suspension();
     function(
         "mach_thread_self",
         handler!(|uc, args| Ret::U32(this_thread_port())).unwrap(),
@@ -261,29 +260,88 @@ pub fn register() {
         "mach_msg",
         handler!(|uc, args| Ret::U32(MACH_SEND_INVALID_DEST)).unwrap(),
     );
-    // Guest threads run inside the translator and cannot be listed or suspended externally.
-    for name in ["task_threads", "thread_suspend", "thread_resume"] {
-        function(name, |_uc, _args| Ret::U32(KERN_FAILURE));
+    for name in [
+        "exception_raise",
+        "exception_raise_state",
+        "exception_raise_state_identity",
+    ] {
+        function(name, |_engine, _arguments| Ret::U32(MACH_SEND_INVALID_DEST));
     }
-    // thread_get_state(thread, flavor, state, count *): returns the calling thread's registers.
+    function(
+        "task_threads",
+        handler!(|uc, args| {
+            let (task, address, count) = (args.u32(), args.u32(), args.u32());
+            if task != MACH_TASK_PORT {
+                return Ret::U32(KERN_INVALID_ARGUMENT);
+            }
+            if !writable(address, 4) || !writable(count, 4) {
+                return Ret::U32(KERN_INVALID_ADDRESS);
+            }
+            let ports = runtime::thread_ports();
+            let size = ports.len() as u32 * 4;
+            let flags = (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u32;
+            let protection = (libc::PROT_READ | libc::PROT_WRITE) as u32;
+            let Ret::U32(block) = android(uc, "mmap", &[0, size, protection, flags, u32::MAX, 0]) else {
+                return Ret::U32(KERN_NO_SPACE);
+            };
+            if block == u32::MAX {
+                return Ret::U32(KERN_NO_SPACE);
+            }
+            for (index, port) in ports.iter().enumerate() {
+                mem().write_u32(block + index as u32 * 4, *port);
+            }
+            mem().write_u32(address, block);
+            mem().write_u32(count, ports.len() as u32);
+            Ret::U32(KERN_SUCCESS)
+        })
+        .unwrap(),
+    );
+    function(
+        "thread_suspend",
+        handler!(|_uc, args| Ret::U32(if runtime::suspend_thread(args.u32()) {
+            KERN_SUCCESS
+        } else {
+            KERN_FAILURE
+        }))
+        .unwrap(),
+    );
+    function(
+        "thread_resume",
+        handler!(|_uc, args| Ret::U32(if runtime::resume_thread(args.u32()) {
+            KERN_SUCCESS
+        } else {
+            KERN_FAILURE
+        }))
+        .unwrap(),
+    );
     function(
         "thread_get_state",
         handler!(|uc, args| {
             let (thread, flavor, state, count) = (args.u32(), args.u32(), args.u32(), args.u32());
             let memory = mem();
-            if flavor != ARM_THREAD_STATE || state == 0 || count == 0 || memory.read_u32(count) < ARM_THREAD_STATE_COUNT
-            {
+            if flavor != ARM_THREAD_STATE {
                 return Ret::U32(KERN_INVALID_ARGUMENT);
             }
-            if thread != this_thread_port() {
+            if !writable(count, 4) {
+                return Ret::U32(KERN_INVALID_ADDRESS);
+            }
+            if memory.read_u32(count) < ARM_THREAD_STATE_COUNT {
+                return Ret::U32(KERN_INVALID_ARGUMENT);
+            }
+            if !writable(state, ARM_THREAD_STATE_COUNT * 4) {
+                return Ret::U32(KERN_INVALID_ADDRESS);
+            }
+            let registers = if thread == this_thread_port() {
+                runtime::calling_registers(uc)
+            } else {
+                runtime::suspended_registers(thread)
+            };
+            let Some(registers) = registers else {
                 return Ret::U32(KERN_FAILURE);
+            };
+            for (index, value) in registers.into_iter().enumerate() {
+                memory.write_u32(state + index as u32 * 4, value);
             }
-            for register in 0..15u32 {
-                memory.write_u32(state + register * 4, uc.reg(register as usize));
-            }
-            let resume = uc.reg(LINK_REGISTER);
-            memory.write_u32(state + 15 * 4, resume & !1);
-            memory.write_u32(state + 16 * 4, USER_MODE_CPSR | (resume & 1) << THUMB_CPSR_SHIFT);
             memory.write_u32(count, ARM_THREAD_STATE_COUNT);
             Ret::U32(KERN_SUCCESS)
         })
@@ -331,8 +389,15 @@ fn mapped(start: u32, length: u32) -> bool {
             .any(|&(from, to, _)| from <= start && end <= to)
 }
 
+fn writable(address: u32, length: u32) -> bool {
+    address != 0
+        && address
+            .checked_add(length)
+            .is_some_and(|end| memory::layout().mapped_writable(address, u64::from(end)))
+}
+
 fn this_thread_port() -> u32 {
-    unsafe { libc::gettid() as u32 }
+    threads::current_handle()
 }
 
 /// Returns `(stack_top, stack_size)` for `thread` to answer `pthread_get_stack*_np`.

@@ -205,7 +205,35 @@ pub(crate) fn register_bridge_hooks() {
 /// Its exports then bind the program's C++ imports, while its own imports resolve through this
 /// layer's registered table.
 pub fn open_cxx_library(uc: &mut Uc) -> Result<(), String> {
-    elf::open_bytes(uc, "libguest32cxx.so", CXX_LIBRARY, true).map(|_| ())
+    let index = elf::open_bytes(uc, "libguest32cxx.so", CXX_LIBRARY, true)?;
+    publish_elf_exports(
+        uc,
+        index,
+        &[
+            "/usr/lib/libc++.1.dylib",
+            "/usr/lib/libc++.dylib",
+            "/usr/lib/libstdc++.6.dylib",
+            "/usr/lib/libstdc++.dylib",
+            "/usr/lib/libc++abi.dylib",
+        ],
+        |_| false,
+    );
+    Ok(())
+}
+
+/// Publishes the exports of an ELF stand-in under its Apple install names.
+pub(super) fn publish_elf_exports(engine: &Uc, index: usize, install_names: &[&str], excluded: impl Fn(&str) -> bool) {
+    let exports: std::collections::HashMap<_, _> = elf::with_loader(|loader| {
+        loader.libraries[index]
+            .exports(engine)
+            .into_iter()
+            .filter(|(name, _)| !excluded(name))
+            .collect()
+    });
+    let mut shared = runtime::shared();
+    for &install_name in install_names {
+        shared.macho_exports.insert(install_name.to_owned(), exports.clone());
+    }
 }
 
 /// Returns `(header_address, slide, program_path)` for the loaded 32-bit main image.
@@ -262,7 +290,7 @@ pub fn run(app_folder: &str, program_path: &str) -> Result<(), String> {
     if !translator::enabled() {
         return Err("32-bit games need the translator (64-bit ARM, ARM32_ENGINE not set to unicorn)".into());
     }
-    let program = iphone_32bit::prepare(std::path::Path::new(program_path), &slice_choice()?)?;
+    let mut program = iphone_32bit::prepare(std::path::Path::new(program_path), &slice_choice()?)?;
     if program
         .image
         .encryption
@@ -271,6 +299,19 @@ pub fn run(app_folder: &str, program_path: &str) -> Result<(), String> {
     {
         return Err("this program is still encrypted by the App Store".into());
     }
+    let xml = if program.image.dylibs.iter().any(|library| {
+        matches!(
+            library.path.rsplit('/').next(),
+            Some("libxml2.2.dylib" | "libxml2.dylib")
+        )
+    }) {
+        Some(iphone_32bit::prepare_library(
+            &mut program,
+            include_bytes!("../../../vendor/guest_libxml2/libxml2.2.dylib"),
+        )?)
+    } else {
+        None
+    };
     memory::set_layout(program.layout.clone())?;
     runtime::set_platform(&iphone_32bit::APPLE32)?;
     register_all();
@@ -282,9 +323,46 @@ pub fn run(app_folder: &str, program_path: &str) -> Result<(), String> {
     let _data_bytes = apple::keep_data_bytes_in_guest_memory();
     let _gil = runtime::hold_gil();
     let uc = runtime::engine();
+    iphone_32bit::publish_main_exports(&program)?;
     zlib::open(uc)?;
+    if program.image.dylibs.iter().any(|library| {
+        matches!(
+            library.path.rsplit('/').next(),
+            Some("libsqlite3.0.dylib" | "libsqlite3.dylib")
+        )
+    }) {
+        static SQLITE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/guest_sqlite.so"));
+        if SQLITE.is_empty() {
+            return Err("32-bit SQLite is unavailable in this build".into());
+        }
+        let index = elf::open_bytes(uc, "libsqlite3.so", SQLITE, false)?;
+        publish_elf_exports(
+            uc,
+            index,
+            &["/usr/lib/libsqlite3.0.dylib", "/usr/lib/libsqlite3.dylib"],
+            |_| false,
+        );
+    }
     open_cxx_library(uc)?;
     objects::exceptions::setup(uc)?;
+    if let Some(xml) = xml {
+        let loaded = iphone_32bit::load_library(uc, &xml)?;
+        let mut shared = runtime::shared();
+        if let Some(exports) = xml
+            .image
+            .install_name
+            .as_ref()
+            .and_then(|name| shared.macho_exports.get(name))
+            .cloned()
+        {
+            shared
+                .macho_exports
+                .insert("/usr/lib/libxml2.dylib".to_owned(), exports);
+        }
+        drop(shared);
+        crate::log!("libxml2 unresolved functions: {}", loaded.missing_functions.join(" "));
+        crate::log!("libxml2 unresolved data: {}", loaded.missing_data.join(" "));
+    }
     let loaded = iphone_32bit::load(&program)?;
     objects::wire::install_program()?;
     let header = program

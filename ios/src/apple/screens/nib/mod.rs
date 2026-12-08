@@ -29,10 +29,18 @@ mod test_support;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+use crate::apple_objects::runtime::{self, Class};
 use crate::loader::symbols::Registry;
 
 pub use archive::{parse, struct_fields, Archive, ArchiveClass, ArchiveObject, Value};
 pub use loader::{load_main_nib, load_main_nib_from, main_nib_name};
+
+/// Resolves a class swap, including game classes already mirrored into the runtime.
+pub(crate) fn swapped_class<'name>(names: impl IntoIterator<Item = &'name str>) -> Option<(&'name str, Class)> {
+    names
+        .into_iter()
+        .find_map(|name| runtime::existing_class(name, false).map(|class| (name, class)))
+}
 
 /// Registers `UINibDecoder`, connection and placeholder runtime classes, `UINib`, and bundle loading.
 pub fn register(_registry: &mut Registry) {

@@ -182,6 +182,13 @@ pub fn setup(engine: &mut Uc) -> Result<(), String> {
                 .get(target_name)
                 .ok_or_else(|| format!("the C++ runtime has no {target_name}"))?;
             shared.guest_exports.entry(import_name.to_string()).or_insert(address);
+            for library in ["/usr/lib/libobjc.A.dylib", "/usr/lib/libobjc.dylib"] {
+                shared
+                    .macho_exports
+                    .entry(library.to_owned())
+                    .or_default()
+                    .insert(import_name.to_owned(), address);
+            }
         }
     }
     static INSTALLED: AtomicBool = AtomicBool::new(false);

@@ -399,6 +399,14 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
         ("objc_getProtocol", reflection_protocols::get_protocol),
         ("objc_copyProtocolList", reflection_protocols::copy_protocol_list),
         ("protocol_getName", reflection_protocols::protocol_get_name),
+        (
+            "protocol_copyProtocolList",
+            reflection_protocols::protocol_copy_protocol_list,
+        ),
+        (
+            "protocol_copyMethodDescriptionList",
+            reflection_protocols::protocol_copy_method_descriptions,
+        ),
         ("protocol_isEqual", reflection_protocols::protocol_is_equal),
         (
             "protocol_conformsToProtocol",

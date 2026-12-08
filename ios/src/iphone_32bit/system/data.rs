@@ -126,6 +126,9 @@ pub(super) fn register() {
     data_words("optind", vec![1]);
     data_words("opterr", vec![1]);
     data_words("optopt", vec![0]);
+    data_words("h_errno", vec![0]);
+    data_bytes("in6addr_any", std::net::Ipv6Addr::UNSPECIFIED.octets().to_vec(), 4);
+    data_bytes("in6addr_loopback", std::net::Ipv6Addr::LOCALHOST.octets().to_vec(), 4);
 }
 
 fn make_rune_locale() -> u32 {

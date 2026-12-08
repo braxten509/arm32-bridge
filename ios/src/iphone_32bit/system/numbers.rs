@@ -33,6 +33,17 @@ extern "C" {
 
 /// Registers Darwin trig/rounding helpers, compiler-rt ops, PRNGs, `CC_MD5`/`CC_SHA1`, and `__maskrune`.
 pub(super) fn register() {
+    function("__fpclassify", |_engine, arguments| {
+        use std::num::FpCategory;
+        let category = match arguments.f64().classify() {
+            FpCategory::Nan => 1,
+            FpCategory::Infinite => 2,
+            FpCategory::Zero => 3,
+            FpCategory::Normal => 4,
+            FpCategory::Subnormal => 5,
+        };
+        Ret::U32(category)
+    });
     // struct { double sin, cos } __sincos_stret(double): returned through r0.
     function(
         "__sincos_stret",
@@ -232,6 +243,14 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    function("srandomdev", |_engine, _arguments| {
+        let mut seed = 0u32;
+        unsafe {
+            libc::getrandom((&mut seed as *mut u32).cast(), std::mem::size_of::<u32>(), 0);
+            srandom(seed);
+        }
+        Ret::Void
+    });
     function(
         "arc4random",
         handler!(|uc, args| {

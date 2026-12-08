@@ -359,7 +359,7 @@ pub(super) fn register() {
         handler!(|_uc, args| {
             let thread = args.u32();
             if thread == 0 || thread == threads::current_handle() {
-                return Ret::U32(unsafe { libc::gettid() as u32 });
+                return Ret::U32(threads::current_handle());
             }
             Ret::U32(thread)
         })

@@ -109,6 +109,7 @@ fn borrow(handle: u32) {
     }
     // Pairs with the thread's entry: it stores IN_GUEST, then loads borrower.
     if target.state.load(Ordering::SeqCst) != OUTSIDE
+        || target.suspension_requested()
         || !target.parked_valid.load(Ordering::Relaxed)
         || identity.exiting.load(Ordering::SeqCst)
     {

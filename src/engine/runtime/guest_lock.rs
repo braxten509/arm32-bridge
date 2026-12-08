@@ -16,7 +16,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::engines::{engine, release_engine};
-use super::parallel::{parallel, Runner, WAITING};
+use super::parallel::{enter_guest, leave_guest, parallel, park_registers, Runner, WAITING};
+use super::suspension;
 use super::{assert_no_bridge_locks, ticks, ticks_per_ms, Uc};
 
 const TIME_SLICE_MS: u64 = 2;
@@ -148,7 +149,16 @@ pub fn share_gil(uc: &mut Uc, resume: u32) {
     if parallel() {
         return;
     }
-    if hand_over_gil() {
+    let tracking = suspension::enabled();
+    if tracking {
+        park_registers(uc, resume);
+        leave_guest(uc);
+    }
+    let handed_over = hand_over_gil();
+    if tracking {
+        enter_guest(uc);
+    }
+    if handed_over {
         let resume_before = uc.get_data_mut().resume_at.replace(resume);
         crate::android::system_calls::signals::deliver_pending_on(uc);
         uc.get_data_mut().resume_at = resume_before;
@@ -218,6 +228,16 @@ pub fn without_gil<ResultValue>(work: impl FnOnce() -> ResultValue) -> ResultVal
     let result = work();
     take_gil();
     crate::android::system_calls::signals::deliver_pending();
+    result
+}
+
+/// Releases the guest lock for a suspension wait without delivering signals on return.
+pub(super) fn without_gil_for_suspension<ResultValue>(work: impl FnOnce() -> ResultValue) -> ResultValue {
+    let held = GIL_GUARD.with(|cell| cell.borrow_mut().take()).is_some();
+    let result = work();
+    if held {
+        take_gil();
+    }
     result
 }
 
@@ -417,8 +437,14 @@ pub(super) fn share_gil_after_time_slice() {
 
 fn stop_holder_run() {
     let holder = *GIL_HOLDER.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(holder) = holder {
+        stop_unicorn_run(holder);
+    }
+}
+
+pub(super) fn stop_unicorn_run(target: std::thread::ThreadId) {
     let runs = UNICORN_RUNS.lock().unwrap_or_else(|poison| poison.into_inner());
-    if let Some(&(_, engine_handle)) = runs.iter().find(|(thread, _)| Some(*thread) == holder) {
+    if let Some(&(_, engine_handle)) = runs.iter().find(|(thread, _)| *thread == target) {
         unsafe { uc_emu_stop(engine_handle as *mut std::ffi::c_void) };
     }
 }

@@ -13,6 +13,7 @@ mod guest_lock;
 mod parallel;
 mod platform;
 mod stubs;
+mod suspension;
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -45,6 +46,9 @@ pub use stubs::{
     call_light, call_light_from_lane, call_stub, clear_exclusive, count_calls, first_use, linux_native_syscall,
     log_top_calls, native_syscall, next_return_trap, note_code_change, send_cache, send_cache_of, stop_with_fault,
     stub, stub_block, stub_for, stubs, sync_unicorn_code, write_result, Stub,
+};
+pub use suspension::{
+    calling_registers, enable_thread_suspension, resume_thread, suspend_thread, suspended_registers, thread_ports,
 };
 
 pub type Uc = Unicorn<'static, Thread>;
@@ -211,6 +215,8 @@ pub struct Shared {
     pub(super) stub_by_name: HashMap<String, u32>,
     /// Exported symbols of loaded guest libraries (name -> guest address).
     pub guest_exports: HashMap<String, u32>,
+    /// Mach-O install names and their exported symbols.
+    pub macho_exports: HashMap<String, HashMap<String, u32>>,
     /// Imported names called without a handler (they return 0).
     pub missing: Vec<String>,
     pub next_thread_id: u32,
@@ -461,6 +467,7 @@ fn set_up(trace: bool) {
         misc: Bump::new(memory::MISC_BASE, memory::MISC_END),
         stub_by_name: HashMap::new(),
         guest_exports: HashMap::new(),
+        macho_exports: HashMap::new(),
         missing: Vec::new(),
         next_thread_id: 1,
         next_stack_top: memory::STACK_TOP,

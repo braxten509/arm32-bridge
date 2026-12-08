@@ -21,6 +21,8 @@ use crate::engine::runtime::{self, Uc};
 
 use super::{data_address, plain_symbol_name, provides_data, provides_function, unknown_data, STUB_BASE};
 
+/// Mach-O header flag indicating imports name a specific library.
+const TWO_LEVEL_NAMESPACE: u32 = 0x80;
 /// Mach-O private-external symbol bit (`N_PEXT`).
 const PRIVATE_EXTERNAL_SYMBOL: u8 = 0x10;
 /// Mach-O section type for `__mod_init_func` constructor pointers (`S_MOD_INIT_FUNC_POINTERS`).
@@ -134,6 +136,51 @@ pub fn prepare(path: &Path, choice: &SliceChoice) -> Result<Program, String> {
     })
 }
 
+/// Plans a bundled library after the main program and reserves its mapping before runtime setup.
+pub fn prepare_library(program: &mut Program, file: &[u8]) -> Result<Program, String> {
+    let image = Image32::parse_with(file, &SliceChoice::default()).map_err(|error| error.to_string())?;
+    let window = guest32_image::AddressRange::new(program.plan.span.end, u64::from(memory::HEAP_BASE));
+    let planner = guest32_image::MemoryLayout {
+        mapped: window,
+        code: window,
+        reserved: Vec::new(),
+        page_size: PAGE,
+        allow_slide: true,
+    };
+    let plan = guest32_image::plan_library(&image, &planner).map_err(|error| error.to_string())?;
+    let mut regions = program_regions(&program.image, &program.plan);
+    regions.extend(program_regions(&image, &plan));
+    program.layout = MemoryLayout::with_program(&regions, STUB_BASE, memory::STUB_SIZE)?;
+    Ok(Program {
+        file: file.to_vec(),
+        image,
+        plan,
+        layout: program.layout.clone(),
+    })
+}
+
+/// Binds a bundled library and publishes its exported guest addresses.
+pub fn load_library(uc: &mut Uc, library: &Program) -> Result<Loaded, String> {
+    let loaded = load(library)?;
+    {
+        let mut shared = runtime::shared();
+        let exports: HashMap<_, _> = exported_definitions(library)?
+            .into_iter()
+            .map(|(name, address)| (plain_symbol_name(&name).to_owned(), address))
+            .collect();
+        if let Some(install_name) = &library.image.install_name {
+            shared.macho_exports.insert(install_name.clone(), exports.clone());
+        }
+        for (name, address) in exports {
+            shared.guest_exports.entry(name).or_insert(address);
+        }
+    }
+    for initializer in initializers(library) {
+        runtime::call_guest(uc, initializer, &[])?;
+    }
+    Ok(loaded)
+}
+
 /// Copies the segments in, applies rebases, and points binds at their targets.
 ///
 /// Requires `runtime::init` to have been run with `program.layout`.
@@ -179,13 +226,18 @@ pub fn load(program: &Program) -> Result<Loaded, String> {
                 loaded.rebases += 1;
             }
             guest32_image::FixupAction::Bind(index) => {
-                let bind = &program.image.binds[index];
+                let mut bind = std::borrow::Cow::Borrowed(&program.image.binds[index]);
                 let weak_library = bind
                     .library
                     .and_then(|library| program.image.dylib(library))
                     .is_some_and(|dylib| dylib.kind == DylibKind::Weak);
+                if program.image.flags & TWO_LEVEL_NAMESPACE == 0 && matches!(bind.library, Some(LibraryRef::Dylib(_)))
+                {
+                    bind.to_mut().library = Some(LibraryRef::FlatLookup);
+                }
+                let bind = bind.as_ref();
                 let name = plain_symbol_name(&bind.symbol);
-                let library_export = runtime::shared().guest_exports.get(name).copied();
+                let library_export = library_export(&program.image, bind, name);
                 let provided = Provided {
                     library: library_export,
                     data: provides_data(name),
@@ -254,8 +306,40 @@ pub fn load(program: &Program) -> Result<Loaded, String> {
 
 /// Resolves where one bind points.
 ///
-/// Weak binds coalesce to the program's own exported definition, matching dyld; binds targeting this
-/// image or using flat/weak lookup also check there first. Next come loaded guest library exports,
+/// Publishes the main image's definitions for libraries importing from the executable.
+pub fn publish_main_exports(program: &Program) -> Result<(), String> {
+    let exports = exported_definitions(program)?
+        .into_iter()
+        .map(|(name, address)| (plain_symbol_name(&name).to_owned(), address))
+        .collect();
+    runtime::shared().macho_exports.insert(String::new(), exports);
+    Ok(())
+}
+
+fn library_export(image: &Image32, bind: &Bind32, name: &str) -> Option<u32> {
+    let shared = runtime::shared();
+    // The bundled Mach-O library the bind names, when one was loaded under that name.
+    let named = match bind.library {
+        Some(LibraryRef::SelfImage) => return None,
+        Some(LibraryRef::MainExecutable) => shared.macho_exports.get(""),
+        Some(library @ LibraryRef::Dylib(_)) => image
+            .dylib(library)
+            .and_then(|dylib| shared.macho_exports.get(&dylib.path)),
+        _ => None,
+    };
+    match named {
+        // Two-level namespace: only the named library's own exports count.
+        Some(exports) => exports.get(name).copied(),
+        // System libraries (libSystem, libc++) are stood in for by the runtime libraries,
+        // which are not loaded under Apple's library names, so look them up by symbol alone.
+        None => shared.guest_exports.get(name).copied(),
+    }
+}
+
+/// Chooses the address or stand-in for a Mach-O import.
+///
+/// Weak binds coalesce to the program's own definition. Self and flat lookup also check there
+/// first. Next come loaded guest library exports,
 /// registered data, and registered functions.
 ///
 /// A weak import (flag or `LC_LOAD_WEAK_DYLIB`) that nothing provides resolves to 0 for normal
@@ -272,7 +356,10 @@ pub fn bind_target(
 ) -> BindTarget {
     let searches_self = !matches!(
         (bind.source, bind.library),
-        (BindSource::Normal | BindSource::Lazy, Some(LibraryRef::Dylib(_)))
+        (
+            BindSource::Normal | BindSource::Lazy,
+            Some(LibraryRef::Dylib(_) | LibraryRef::MainExecutable)
+        )
     );
     if searches_self {
         if let Some(&address) = exports.get(&bind.symbol) {

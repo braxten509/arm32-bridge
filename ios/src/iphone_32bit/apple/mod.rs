@@ -44,6 +44,7 @@ mod openal;
 mod opengl;
 mod out_arguments;
 mod sqlite;
+mod unicode;
 mod xml;
 
 #[cfg(test)]
@@ -427,6 +428,7 @@ pub fn register() {
     audio_queue::register();
     xml::register();
     sqlite::register();
+    unicode::register();
     accelerate::register();
     generated::register();
 }

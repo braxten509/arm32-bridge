@@ -254,6 +254,23 @@ pub(super) fn register() {
         }))
         .unwrap(),
     );
+    function(
+        "if_indextoname",
+        handler!(|engine, arguments| {
+            let (index, output) = (arguments.u32(), arguments.u32());
+            let name: &[u8] = match index {
+                1 => b"lo0\0",
+                2 => b"en0\0",
+                _ => {
+                    mem().write_u32(engine.get_data().errno_slot, super::darwin_errno(libc::ENXIO) as u32);
+                    return Ret::U32(0);
+                }
+            };
+            mem().write_bytes(output, name);
+            Ret::U32(output)
+        })
+        .unwrap(),
+    );
     // The program file's basename, matching argv[0].
     function(
         "getprogname",
@@ -299,6 +316,26 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    function("madvise", |engine, arguments| {
+        const DARWIN_MADV_FREE: i32 = 5;
+        let (address, length, advice) = (arguments.u32(), arguments.u32(), arguments.i32());
+        let advice = match advice {
+            libc::MADV_NORMAL
+            | libc::MADV_RANDOM
+            | libc::MADV_SEQUENTIAL
+            | libc::MADV_WILLNEED
+            | libc::MADV_DONTNEED => advice,
+            DARWIN_MADV_FREE => libc::MADV_FREE,
+            _ => {
+                mem().write_u32(engine.get_data().errno_slot, DARWIN_EINVAL);
+                return Ret::U32(u32::MAX);
+            }
+        };
+        super::bionic!("madvise")(
+            engine,
+            &mut arm32_bridge::engine::runtime::Args::new([address, length, advice as u32, 0], 0),
+        )
+    });
     // reallocf: realloc that frees the original block when reallocation fails.
     function(
         "reallocf",

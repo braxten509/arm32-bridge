@@ -31,6 +31,12 @@ const CLASS_RO_STRUCT_BYTES: u32 = 40;
 const PROTOCOL_STRUCT_BYTES: u32 = 32;
 const PROTOCOL_NAME_OFFSET: u32 = 4;
 const PROTOCOL_LIST_OFFSET: u32 = 8;
+const PROTOCOL_REQUIRED_INSTANCE_METHODS: u32 = 12;
+const PROTOCOL_REQUIRED_CLASS_METHODS: u32 = 16;
+const PROTOCOL_OPTIONAL_INSTANCE_METHODS: u32 = 20;
+const PROTOCOL_OPTIONAL_CLASS_METHODS: u32 = 24;
+const METHOD_LIST_HEADER_BYTES: u32 = 8;
+const METHOD_DESCRIPTION_BYTES: u32 = 8;
 const ROOT_CLASS_FLAG: u32 = 2;
 const MAX_SUPERCLASS_DEPTH: usize = 256;
 
@@ -245,6 +251,55 @@ pub(super) fn get_protocol(context: &Ctx, words: Words) -> Result<u64, String> {
 pub(super) fn copy_protocol_list(context: &Ctx, words: Words) -> Result<u64, String> {
     let protocols = context.lock().guest_protocols();
     ok(write_word_list(context, &protocols, words(0)))
+}
+
+/// Copies the directly adopted protocols in an Objective-C 2 protocol record.
+pub(super) fn protocol_copy_protocol_list(context: &Ctx, words: Words) -> Result<u64, String> {
+    let (protocol, count_pointer) = (words(0), words(1));
+    let mut protocols = Vec::new();
+    if protocol != 0 {
+        let list = context.word(protocol + PROTOCOL_LIST_OFFSET);
+        if list != 0 {
+            let count = context.word(list);
+            protocols.extend((0..count).map(|index| context.word(list + WORD_BYTES + index * WORD_BYTES)));
+        }
+    }
+    ok(write_word_list(context, &protocols, count_pointer))
+}
+
+/// Copies selector and type pairs for the requested category of protocol methods.
+pub(super) fn protocol_copy_method_descriptions(context: &Ctx, words: Words) -> Result<u64, String> {
+    let (protocol, required, instance, count_pointer) = (words(0), words(1) != 0, words(2) != 0, words(3));
+    let offset = match (required, instance) {
+        (true, true) => PROTOCOL_REQUIRED_INSTANCE_METHODS,
+        (true, false) => PROTOCOL_REQUIRED_CLASS_METHODS,
+        (false, true) => PROTOCOL_OPTIONAL_INSTANCE_METHODS,
+        (false, false) => PROTOCOL_OPTIONAL_CLASS_METHODS,
+    };
+    let list = if protocol == 0 {
+        0
+    } else {
+        context.word(protocol + offset)
+    };
+    let count = if list == 0 { 0 } else { context.word(list + WORD_BYTES) };
+    if count_pointer != 0 {
+        context.set_word(count_pointer, count);
+    }
+    if count == 0 {
+        return ok(0);
+    }
+    let stride = context.word(list) & !3;
+    let result = context.g.alloc((count + 1) * METHOD_DESCRIPTION_BYTES);
+    for index in 0..count {
+        let entry = list + METHOD_LIST_HEADER_BYTES + index * stride;
+        let description = result + index * METHOD_DESCRIPTION_BYTES;
+        context.set_word(description, context.word(entry));
+        context.set_word(description + WORD_BYTES, context.word(entry + WORD_BYTES));
+    }
+    let end = result + count * METHOD_DESCRIPTION_BYTES;
+    context.set_word(end, 0);
+    context.set_word(end + WORD_BYTES, 0);
+    ok(result)
 }
 
 /// Implements `protocol_getName(protocol) -> const char *`.

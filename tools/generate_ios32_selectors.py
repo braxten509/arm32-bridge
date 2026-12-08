@@ -8,7 +8,9 @@ Objective-C encodings, calling-convention notes, and subclass-ordered `class:` o
 Main parts, in order: curated note tables and default class preferences, AST method extraction,
 conflict resolution and row ordering, and TSV formatting with built-in sanity checks.
 
-Usage: `python3 tools/generate_ios32_selectors.py [sdk_path] [output.tsv]`
+Usage: `python3 tools/generate_ios32_selectors.py [sdk_path] [output.tsv] [newer_simulator_sdk]`
+Use a fresh output path to regenerate existing encodings from scratch. An existing
+output keeps its reviewed rows and receives newly generated selectors.
 """
 
 from __future__ import annotations
@@ -131,6 +133,72 @@ EXTRA_SELECTOR_ROWS: list[tuple[str, str, tuple[str, ...]]] = [
     ("proxyForJson", "@@:", ()),
     ("setTracking:", "v@:c", ()),
     ("updateProjection", "v@:", ()),
+]
+
+# Public additions supported by the host but missing from the iOS 6.1 SDK.
+# CGFloat is float on armv7 and widens on the host, unlike C float.
+NEWER_FRAMEWORK_ROWS: list[tuple[str, str, tuple[str, ...]]] = [
+    # UIKit screen, controller, animation and notification APIs.
+    ("animateKeyframesWithDuration:delay:options:animations:completion:", "v@:ddI@?@?", ()),
+    (
+        "animateWithDuration:delay:usingSpringWithDamping:initialSpringVelocity:options:animations:completion:",
+        "v@:ddffI@?@?",
+        (),
+    ),
+    ("application:didRegisterUserNotificationSettings:", "v@:@@", ()),
+    ("categories", "@@:", ()),
+    ("currentUserNotificationSettings", "@@:", ()),
+    ("edgesForExtendedLayout", "I@:", ()),
+    ("nativeBounds", "{CGRect={CGPoint=ff}{CGSize=ff}}@:", ()),
+    ("nativeScale", "f@:", ()),
+    ("performWithoutAnimation:", "v@:@?", ()),
+    ("preferredStatusBarStyle", "i@:", ()),
+    ("prefersStatusBarHidden", "c@:", ()),
+    ("preferredContentSize", "{CGSize=ff}@:", ()),
+    ("registerForRemoteNotifications", "v@:", ()),
+    ("registerUserNotificationSettings:", "v@:@", ()),
+    ("setAutomaticallyAdjustsScrollViewInsets:", "v@:c", ()),
+    ("setEdgesForExtendedLayout:", "v@:I", ()),
+    ("setExtendedLayoutIncludesOpaqueBars:", "v@:c", ()),
+    ("setNeedsStatusBarAppearanceUpdate", "v@:", ()),
+    ("setPreferredContentSize:", "v@:{CGSize=ff}", ()),
+    ("settingsForTypes:categories:", "@@:I@", ()),
+    ("types", "I@:", ()),
+    # Foundation data and URL session APIs.
+    ("base64EncodedDataWithOptions:", "@@:I", ()),
+    ("base64EncodedStringWithOptions:", "@@:I", ()),
+    ("initWithBase64EncodedData:options:", "@@:@I", ()),
+    ("initWithBase64EncodedString:options:", "@@:@I", ()),
+    ("stringByAddingPercentEncodingWithAllowedCharacters:", "@@:@", ()),
+    ("stringByRemovingPercentEncoding", "@@:", ()),
+    ("backgroundSessionConfigurationWithIdentifier:", "@@:@", ()),
+    ("countOfBytesExpectedToReceive", "q@:", ()),
+    ("countOfBytesReceived", "q@:", ()),
+    ("dataTaskWithRequest:", "@@:@", ()),
+    ("dataTaskWithRequest:completionHandler:", "@@:@@?", ()),
+    ("dataTaskWithURL:", "@@:@", ()),
+    ("dataTaskWithURL:completionHandler:", "@@:@@?", ()),
+    ("defaultSessionConfiguration", "@@:", ()),
+    ("downloadTaskWithRequest:", "@@:@", ()),
+    ("downloadTaskWithRequest:completionHandler:", "@@:@@?", ()),
+    ("downloadTaskWithURL:", "@@:@", ()),
+    ("downloadTaskWithURL:completionHandler:", "@@:@@?", ()),
+    ("ephemeralSessionConfiguration", "@@:", ()),
+    ("finishTasksAndInvalidate", "v@:", ()),
+    ("invalidateAndCancel", "v@:", ()),
+    ("requestCachePolicy", "I@:", ()),
+    ("sessionWithConfiguration:", "@@:@", ()),
+    ("sessionWithConfiguration:delegate:delegateQueue:", "@@:@@@", ()),
+    ("setHTTPAdditionalHeaders:", "v@:@", ()),
+    ("setRequestCachePolicy:", "v@:I", ()),
+    ("setTimeoutIntervalForRequest:", "v@:d", ()),
+    ("setTimeoutIntervalForResource:", "v@:d", ()),
+    ("sharedSession", "@@:", ()),
+    ("taskIdentifier", "I@:", ()),
+    ("timeoutIntervalForRequest", "d@:", ()),
+    ("timeoutIntervalForResource", "d@:", ()),
+    # QuartzCore display-link timing.
+    ("targetTimestamp", "d@:", ()),
 ]
 
 CORE_CLASS_PREFIXES = ("NS", "UI", "CA", "AV", "CG", "CL", "MP", "GK", "SK")
@@ -326,7 +394,7 @@ def resolve_selector_rows(
             rows.append((selector, encoding, combined_notes))
 
     known_selectors = set(per_selector)
-    for selector, encoding, notes in EXTRA_SELECTOR_ROWS:
+    for selector, encoding, notes in EXTRA_SELECTOR_ROWS + NEWER_FRAMEWORK_ROWS:
         if selector not in known_selectors:
             rows.append((selector, encoding, notes))
 
@@ -428,12 +496,29 @@ def main() -> None:
     index = ios32_headers.load_sdk_index(sdk_path)
     per_selector = extract_methods(index)
     rows = resolve_selector_rows(index, per_selector)
-    output_path.write_text(format_tsv(rows))
+    if len(sys.argv) > 3:
+        newer_index = ios32_headers.load_sdk_index(Path(sys.argv[3]))
+        newer_methods = extract_methods(newer_index)
+        newer_rows = resolve_selector_rows(newer_index, newer_methods)
+        known_selectors = {selector for selector, _, _ in rows}
+        rows.extend(row for row in newer_rows if row[0] not in known_selectors)
+
+    if output_path.is_file():
+        existing_table = output_path.read_text()
+        known_selectors = {
+            line.split("\t", 1)[0] for line in existing_table.splitlines() if line and not line.startswith("#")
+        }
+        added_rows = [row for row in rows if row[0] not in known_selectors]
+        formatted_rows = format_tsv(added_rows).removeprefix(HEADER_COMMENT)
+        output_path.write_text(existing_table.rstrip("\n") + "\n" + formatted_rows)
+        rows = added_rows
+    else:
+        output_path.write_text(format_tsv(rows))
 
     general_count = sum(1 for _, _, notes in rows if not any(note.startswith("class:") for note in notes))
     override_count = len(rows) - general_count
     print(
-        f"wrote {output_path}: {general_count} unique selectors, {override_count} class overrides ({len(rows)} rows)",
+        f"added to {output_path}: {general_count} selectors, {override_count} class overrides ({len(rows)} rows)",
         file=sys.stderr,
     )
 

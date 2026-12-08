@@ -20,6 +20,17 @@ const DARWIN_ERANGE: u32 = 34;
 
 /// Registers fortified formatting/string functions, pattern fills, `strerror*`, and `__assert_rtn`.
 pub(super) fn register() {
+    function(
+        "malloc_printf",
+        handler!(|_engine, arguments| {
+            let format = arguments.u32();
+            let text = printf::format(mem(), format, arguments);
+            use std::io::Write;
+            let _ = std::io::stderr().lock().write_all(&text);
+            Ret::Void
+        })
+        .unwrap(),
+    );
     // __sprintf_chk(buffer, flags, object_size, format, ...)
     function(
         "__sprintf_chk",

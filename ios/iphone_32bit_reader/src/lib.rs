@@ -42,5 +42,6 @@ pub use objc::{
 };
 pub use opcodes::{Bind32, BindSource, FixupKind, LibraryRef, Rebase32, WeakDefinition, FIXUP_WIDTH};
 pub use plan::{
-    plan_load, AddressRange, FixupAction, LoadPlan, MemoryLayout, PlannedEntry, PlannedFixup, PlannedSegment,
+    plan_library, plan_load, AddressRange, FixupAction, LoadPlan, MemoryLayout, PlannedEntry, PlannedFixup,
+    PlannedSegment,
 };

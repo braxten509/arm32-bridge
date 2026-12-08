@@ -133,6 +133,15 @@ pub struct LoadPlan {
 }
 
 pub fn plan_load(image: &Image32, layout: &MemoryLayout) -> Result<LoadPlan> {
+    plan(image, layout, None)
+}
+
+/// Places a relocatable library at the first page of a caller-provided window.
+pub fn plan_library(image: &Image32, layout: &MemoryLayout) -> Result<LoadPlan> {
+    plan(image, layout, Some(layout.mapped.start))
+}
+
+fn plan(image: &Image32, layout: &MemoryLayout, library_base: Option<u64>) -> Result<LoadPlan> {
     layout.mapped.check("mapped window")?;
     layout.code.check("code window")?;
     for range in &layout.reserved {
@@ -167,7 +176,22 @@ pub fn plan_load(image: &Image32, layout: &MemoryLayout) -> Result<LoadPlan> {
     // page starts exactly at the obstacle's or window's page-rounded end.
     // So every (obstacle end - segment page start) is a candidate, and the
     // smallest one that fits is the smallest fitting slide.
-    let mut candidates = vec![0u64];
+    if let Some(base) = library_base {
+        if !image.can_slide() || base % page != 0 || guard.is_some() {
+            return fail(
+                Malformed,
+                "library mapping requires a relocatable image and a page-aligned base",
+            );
+        }
+        let first = mapped
+            .iter()
+            .map(|&index| u64::from(image.segments[index].vm_address))
+            .min()
+            .unwrap();
+        let slide = base as i64 - align_down(first, page) as i64;
+        return try_slide(image, layout, &mapped, guard, slide, page);
+    }
+    let mut candidates = vec![0i64];
     if image.can_slide() && layout.allow_slide {
         let mut ends = vec![layout.mapped.start, layout.code.start];
         ends.extend(layout.reserved.iter().map(|range| range.end));
@@ -176,7 +200,7 @@ pub fn plan_load(image: &Image32, layout: &MemoryLayout) -> Result<LoadPlan> {
             for &index in &mapped {
                 let segment_page = align_down(u64::from(image.segments[index].vm_address), page);
                 if end > segment_page {
-                    candidates.push(end - segment_page);
+                    candidates.push((end - segment_page) as i64);
                 }
             }
         }
@@ -195,18 +219,24 @@ pub fn plan_load(image: &Image32, layout: &MemoryLayout) -> Result<LoadPlan> {
     Err(first_error.unwrap())
 }
 
+fn shifted_address(address: u32, slide: i64) -> Result<u64> {
+    u32::try_from(i64::from(address) + slide)
+        .map(u64::from)
+        .map_err(|_| Error::new(Overflow, "slid address overflows"))
+}
+
 fn try_slide(
     image: &Image32,
     layout: &MemoryLayout,
     mapped: &[usize],
     guard: Option<AddressRange>,
-    slide: u64,
+    slide: i64,
     page: u64,
 ) -> Result<LoadPlan> {
     let mut segments: Vec<PlannedSegment> = Vec::with_capacity(mapped.len());
     for &index in mapped {
         let segment = &image.segments[index];
-        let start = u64::from(segment.vm_address) + slide;
+        let start = shifted_address(segment.vm_address, slide)?;
         let end = start + u64::from(segment.vm_size);
         let what = format!("segment {} at {start:#x}..{end:#x}", segment.name);
         let pages_end = align_up(end, page).filter(|&aligned_end| aligned_end <= ADDRESS_SPACE_END);
@@ -261,14 +291,9 @@ fn try_slide(
         segments.iter().map(|segment| segment.pages.start).min().unwrap(),
         segments.iter().map(|segment| segment.pages.end).max().unwrap(),
     );
-    let slide = slide as u32;
-
     let entry = match &image.entry {
         Some(entry) => {
-            let address = entry
-                .address()
-                .checked_add(slide)
-                .ok_or_else(|| Error::new(Overflow, "slid entry overflows"))?;
+            let address = shifted_address(entry.address(), slide)? as u32;
             let code = address & !1;
             let inside = segments.iter().any(|planned| {
                 image.segments[planned.segment].executable()
@@ -310,7 +335,7 @@ fn try_slide(
         )
     });
     for (address, segment, width, kind, action) in rebases.chain(binds) {
-        let guest = u64::from(address) + u64::from(slide);
+        let guest = shifted_address(address, slide)?;
         let planned = segments
             .iter()
             .find(|candidate| candidate.segment == segment)
@@ -343,7 +368,7 @@ fn try_slide(
     }
 
     Ok(LoadPlan {
-        slide,
+        slide: slide as u32,
         segments,
         null_guard: guard,
         entry,

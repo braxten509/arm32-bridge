@@ -6,7 +6,7 @@
 //! Main parts, in order: `register` (arithmetic, compare-and-swap, bitwise, barrier, and spinlock
 //! registrations) and the shared `atomic_add` helper.
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, Handler, Ret};
@@ -18,6 +18,12 @@ static UNALIGNED_ATOMIC_64: Mutex<()> = Mutex::new(());
 
 /// Registers Darwin 32-bit `OSAtomic*`, `OSMemoryBarrier`, and `OSSpinLock*` functions.
 pub(super) fn register() {
+    for name in ["OSAtomicTestAndSet", "OSAtomicTestAndSetBarrier"] {
+        function(name, |_engine, arguments| test_bit(arguments, true));
+    }
+    for name in ["OSAtomicTestAndClear", "OSAtomicTestAndClearBarrier"] {
+        function(name, |_engine, arguments| test_bit(arguments, false));
+    }
     for name in ["OSAtomicAdd32", "OSAtomicAdd32Barrier"] {
         function(name, |_uc, args| atomic_add(args, None));
     }
@@ -105,6 +111,18 @@ pub(super) fn register() {
         mem().atomic_u32(args.u32()).store(0, Ordering::Release);
         Ret::Void
     });
+}
+
+fn test_bit(arguments: &mut Args, set: bool) -> Ret {
+    let (bit, address) = (arguments.u32(), arguments.u32());
+    let byte = unsafe { AtomicU8::from_ptr(mem().host(address + bit / 8)) };
+    let mask = 0x80 >> (bit % 8);
+    let before = if set {
+        byte.fetch_or(mask, Ordering::SeqCst)
+    } else {
+        byte.fetch_and(!mask, Ordering::SeqCst)
+    };
+    Ret::U32(u32::from(before & mask != 0))
 }
 
 fn atomic_add(args: &mut Args, amount: Option<u32>) -> Ret {

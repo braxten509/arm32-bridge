@@ -24,6 +24,7 @@ use super::call_guest::{call_guest, Args};
 use super::guest_lock::{gil_held, share_gil, share_gil_after_time_slice, ENGINE};
 use super::parallel::{core_registers, enter_guest, leave_guest, parallel, park, park_registers};
 use super::platform::{other_platform, platform, unicorn_allowed, OTHER_PLATFORM};
+use super::suspension;
 use super::{mem, shared, stats_enabled, ticks, ticks_per_ms, GuestCpu, Handler, Ret, Shared, Thread, Uc};
 use super::{FIRST_STUB, GL_CHECK, LR, SP, TRACE};
 
@@ -176,7 +177,15 @@ pub fn stubs() -> Vec<&'static Stub> {
 /// Dispatches a direct `svc` instruction from translated guest code according to the active platform.
 pub fn native_syscall(uc: &mut Uc, resume: u32) {
     if OTHER_PLATFORM.load(Ordering::Relaxed) {
-        (platform().syscall)(uc, resume)
+        let tracking = suspension::enabled();
+        if tracking {
+            park_registers(uc, resume);
+            leave_guest(uc);
+        }
+        (platform().syscall)(uc, resume);
+        if tracking {
+            enter_guest(uc);
+        }
     } else {
         linux_native_syscall(uc, resume)
     }
@@ -333,7 +342,6 @@ pub fn call_stub(uc: &mut Uc, index: u32) {
         sample_caller(uc, name);
     }
     clear_exclusive(uc);
-    share_gil_after_time_slice();
     uc.get_data_mut().current_call = name;
 
     let registers = core_registers(uc);
@@ -355,6 +363,7 @@ pub fn call_stub(uc: &mut Uc, index: u32) {
     let resume_before = uc.get_data_mut().resume_at.replace(resume);
     park(uc, &registers, resume);
     leave_guest(uc);
+    share_gil_after_time_slice();
     let result = match handler {
         Some(handler) => {
             uc.get_data_mut().phone_depth += 1;

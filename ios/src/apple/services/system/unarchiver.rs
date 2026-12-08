@@ -21,6 +21,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::string;
+use crate::apple::graphics::geometry::{numbers, Point, Rect, Size};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
@@ -97,6 +98,9 @@ pub(super) fn register() {
             ("setClass:forClassName:", instance_set_class as usize),
             ("classForClassName:", instance_get_class as usize),
             ("decodeObjectForKey:", decode_object_for_key as usize),
+            ("decodeCGPointForKey:", decode_point_for_key as usize),
+            ("decodeCGSizeForKey:", decode_size_for_key as usize),
+            ("decodeCGRectForKey:", decode_rect_for_key as usize),
             ("decodeObjectOfClass:forKey:", decode_object_of_class_for_key as usize),
             ("decodeObjectOfClasses:forKey:", decode_object_of_class_for_key as usize),
             ("decodeObject", decode_object_unkeyed as usize),
@@ -316,6 +320,8 @@ fn decode_container(coder: Id, state: &Mutex<Reader>, number: u64, value: &Value
 
 /// Decodes a custom `NSCoding` object using the first known class in its `$classes` chain.
 fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, name: &str) -> Id {
+    let swapped = name == "UIClassSwapper";
+    let mut original = String::new();
     let names: Vec<String> = match class.get("$classes") {
         Some(Value::Array(list)) => list
             .iter()
@@ -341,32 +347,48 @@ fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, n
         }
         runtime::class_named(class_name)
     };
-    let Some(found) = names
-        .iter()
-        .filter(|class_name| !PLAIN_CLASSES.contains(&class_name.as_str()))
-        .map(|class_name| resolve_class(class_name))
-        .find(|&class_id| class_id != 0)
-    else {
-        // Apple raises NSInvalidUnarchiveOperationException.
-        crate::log!("NSKeyedUnarchiver: no class {name} here; nil");
-        return 0;
-    };
-    let object = runtime::send(found, "alloc", &[]);
-    if !runtime::responds(object, "initWithCoder:") {
-        // Apple raises: the class doesn't adopt NSCoding.
-        crate::log!("NSKeyedUnarchiver: a {name} can't be read (no -initWithCoder:); nil");
-        return 0;
-    }
     {
         let mut reader = guard(state);
-        reader.made.insert(number, object);
+        reader.made.insert(number, 0);
         reader.frames.push(ReadFrame {
             object: Some(number),
             unkeyed: 0,
         });
         reader.depth += 1;
     }
-    let mut made = runtime::send(object, "initWithCoder:", &[coder]);
+    let found = if swapped {
+        let named = string::get(entry_object(coder, read_entry(coder, Some("UIClassName".into()))));
+        original = string::get(entry_object(
+            coder,
+            read_entry(coder, Some("UIOriginalClassName".into())),
+        ));
+        crate::apple::screens::nib::swapped_class([named.as_str(), original.as_str()]).map_or(0, |(_, class)| class)
+    } else {
+        names
+            .iter()
+            .filter(|class_name| !PLAIN_CLASSES.contains(&class_name.as_str()))
+            .map(|class_name| resolve_class(class_name))
+            .find(|&class_id| class_id != 0)
+            .unwrap_or(0)
+    };
+    let mut made = if found == 0 {
+        // Apple raises NSInvalidUnarchiveOperationException.
+        crate::log!("NSKeyedUnarchiver: no class {name} here; nil");
+        0
+    } else {
+        let object = runtime::send(found, "alloc", &[]);
+        guard(state).made.insert(number, object);
+        if original == "UICustomObject" {
+            runtime::send(object, "init", &[])
+        } else if runtime::responds(object, "initWithCoder:") {
+            runtime::send(object, "initWithCoder:", &[coder])
+        } else {
+            // Apple raises when the class doesn't adopt NSCoding.
+            crate::log!("NSKeyedUnarchiver: a {name} can't be read (no -initWithCoder:); nil");
+            counted::release(object);
+            0
+        }
+    };
     {
         let mut reader = guard(state);
         reader.frames.pop();
@@ -415,6 +437,21 @@ extern "C" fn reader_init(this: Id, _: Sel, source_data: Id) -> Id {
 
 extern "C" fn decode_object_for_key(this: Id, _: Sel, key: Id) -> Id {
     entry_object(this, key_entry(this, key))
+}
+
+extern "C" fn decode_point_for_key(this: Id, selector: Sel, key: Id) -> Point {
+    let [x, y] = numbers(&string::get(decode_object_for_key(this, selector, key)));
+    Point { x, y }
+}
+
+extern "C" fn decode_size_for_key(this: Id, selector: Sel, key: Id) -> Size {
+    let [width, height] = numbers(&string::get(decode_object_for_key(this, selector, key)));
+    Size { width, height }
+}
+
+extern "C" fn decode_rect_for_key(this: Id, selector: Sel, key: Id) -> Rect {
+    let [x, y, width, height] = numbers(&string::get(decode_object_for_key(this, selector, key)));
+    Rect::new(x, y, width, height)
 }
 
 extern "C" fn decode_object_of_class_for_key(this: Id, _: Sel, _class: Id, key: Id) -> Id {

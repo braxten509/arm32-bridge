@@ -165,6 +165,110 @@ fn mach_memory_calls_work_on_guest_memory() {
     );
 }
 
+/// Checks that a blocked host call can be suspended twice and keeps the original ARM state.
+#[test]
+fn mach_suspends_blocked_guest_with_nested_counts() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const MARKER: u32 = 0x1234_9876;
+    const WAIT_LIMIT: Duration = Duration::from_millis(500);
+    static READY: Mutex<Option<mpsc::Sender<u32>>> = Mutex::new(None);
+    static RELEASE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+
+    fn block(_uc: &mut Uc, args: &mut Args) -> Ret {
+        let marker = args.u32();
+        let port = arm32_bridge::android::system_calls::threads::current_handle();
+        let ready = READY.lock().unwrap().take().unwrap();
+        let release = RELEASE.lock().unwrap().take().unwrap();
+        runtime::without_gil(|| {
+            ready.send(port).unwrap();
+            release.recv_timeout(WAIT_LIMIT).unwrap();
+        });
+        Ret::U32(marker)
+    }
+
+    setup();
+    iphone_32bit::register_function("test_mach_block", block);
+    let entry = runtime::stub_for("test_mach_block");
+    let (ready, waiting) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    *READY.lock().unwrap() = Some(ready);
+    *RELEASE.lock().unwrap() = Some(gate);
+    let worker = std::thread::spawn(move || {
+        let _gil = runtime::hold_gil();
+        runtime::call_guest(runtime::engine(), entry, &[MARKER]).unwrap()
+    });
+    let port = waiting.recv_timeout(WAIT_LIMIT).unwrap();
+    let state = alloc(17 * 4);
+    let count = words(&[17]);
+    let port_array = alloc(4);
+    let port_count = alloc(4);
+    assert_eq!(call("task_threads", [0x103, port_array, port_count, 0], &[]).0, 0);
+    let ports = mem().read_u32(port_array);
+    assert!((0..mem().read_u32(port_count)).any(|index| mem().read_u32(ports + index * 4) == port));
+    assert_eq!(call("pthread_mach_thread_np", [port, 0, 0, 0], &[]).0, port);
+    assert_eq!(call("thread_suspend", [port, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("thread_suspend", [port, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("thread_get_state", [port, 1, state, count], &[]).0, 0);
+    assert_eq!(mem().read_u32(state), MARKER);
+    let before = mem().bytes(state, 17 * 4).to_vec();
+    assert_eq!(call("thread_resume", [port, 0, 0, 0], &[]).0, 0);
+    assert_eq!(call("thread_get_state", [port, 1, state, count], &[]).0, 0);
+    assert_eq!(mem().bytes(state, 17 * 4), before);
+    assert_eq!(call("thread_resume", [port, 0, 0, 0], &[]).0, 0);
+    release.send(()).unwrap();
+    assert_eq!(worker.join().unwrap() as u32, MARKER);
+    assert_eq!(
+        call("vm_deallocate", [0x103, ports, mem().read_u32(port_count) * 4, 0], &[]).0,
+        0
+    );
+}
+
+/// Checks that a worker spinning in guest code reaches a safe point with its own ARM state.
+#[test]
+fn mach_suspends_running_guest() {
+    setup();
+    let gate = words(&[0, 0]);
+    // mov r2, #1; str r2, [r0, #4]; ldr r2, [r0]; cmp r2, #0; beq ldr; bx lr
+    let entry = words(&[
+        0xE3A0_2001,
+        0xE580_2004,
+        0xE590_2000,
+        0xE352_0000,
+        0x0AFF_FFFC,
+        0xE12F_FF1E,
+    ]);
+    let (ready, waiting) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _gil = runtime::hold_gil();
+        let uc = runtime::engine();
+        ready
+            .send(arm32_bridge::android::system_calls::threads::current_handle())
+            .unwrap();
+        runtime::call_guest(uc, entry, &[gate]).unwrap();
+    });
+    let stop = unsafe { &*mem().host(gate).cast::<AtomicU32>() };
+    let started = unsafe { &*mem().host(gate + 4).cast::<AtomicU32>() };
+    let port = waiting.recv_timeout(std::time::Duration::from_millis(500)).unwrap();
+    if !super::test_support::soon(|| started.load(Ordering::Acquire) != 0) {
+        stop.store(1, Ordering::Release);
+        panic!("the guest did not reach its loop");
+    }
+    let state = alloc(17 * 4);
+    let count = words(&[17]);
+    let suspended = call("thread_suspend", [port, 0, 0, 0], &[]).0;
+    let status = call("thread_get_state", [port, 1, state, count], &[]).0;
+    let address = mem().read_u32(state + 15 * 4);
+    let argument = mem().read_u32(state);
+    stop.store(1, Ordering::Release);
+    let resumed = call("thread_resume", [port, 0, 0, 0], &[]).0;
+    worker.join().unwrap();
+    assert_eq!((suspended, status, resumed), (0, 0, 0));
+    assert_eq!(argument, gate);
+    assert!((entry + 8..entry + 24).contains(&address));
+}
+
 /// Verifies host threads (dispatch workers, timers) return their guest stack when they exit.
 #[test]
 fn host_threads_give_their_guest_stack_back_when_they_end() {

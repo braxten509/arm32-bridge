@@ -59,6 +59,16 @@ pub fn open(uc: &mut Uc) -> Result<(), String> {
         let library = &loader.libraries[index];
         (library.base, library.base + library.size)
     });
+    super::publish_elf_exports(
+        uc,
+        index,
+        &[
+            "/usr/lib/libz.1.dylib",
+            "/usr/lib/libz.1.2.3.dylib",
+            "/usr/lib/libz.dylib",
+        ],
+        |name| WRAPPED.iter().any(|&(wrapped, ..)| name == wrapped),
+    );
     let mut real = HashMap::new();
     let mut shared = runtime::shared();
     for &(name, ..) in WRAPPED {

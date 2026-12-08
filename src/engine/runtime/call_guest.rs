@@ -14,9 +14,10 @@ use std::sync::atomic::Ordering;
 use unicorn_engine::RegisterARM;
 
 use super::guest_lock::{share_gil, unicorn_run_ended, unicorn_run_started};
-use super::parallel::{attention_flag_address, enter_guest, leave_guest, parallel, IN_GUEST};
+use super::parallel::{attention_flag_address, enter_guest, leave_guest, parallel, park_registers, IN_GUEST};
 use super::platform::{packed_pairs, GuestRules};
 use super::stubs::{clear_exclusive, sync_unicorn_code, trap_address};
+use super::suspension;
 use super::{live_native, mem, GuestCpu, Uc, LR, MAX_DEPTH, SP};
 
 /// Reads arguments the way an ARM32 softfp caller passes them (`r0-r3`, then stack).
@@ -184,8 +185,14 @@ pub fn call_guest_with(uc: &mut Uc, address: u32, args: &[Arg]) -> Result<u64, S
 
     uc.get_data_mut().depth = depth + 1;
     sync_unicorn_code(uc);
+    let was_in_guest = uc.get_data().runner.state.load(Ordering::SeqCst) == IN_GUEST;
+    let outer_snapshot = suspension::enabled().then(|| uc.get_data().runner.suspension.saved());
+    if suspension::enabled() {
+        park_registers(uc, address);
+    }
     let mut start = address;
     let result = loop {
+        enter_guest(uc);
         let previous = unicorn_run_started(uc.get_handle() as usize);
         let result = uc.emu_start(start as u64, trap as u64, 0, 0);
         unicorn_run_ended(previous);
@@ -194,11 +201,23 @@ pub fn call_guest_with(uc: &mut Uc, address: u32, args: &[Arg]) -> Result<u64, S
         if result.is_ok() && pc != trap && !fault && !exit {
             let thumb = (uc.reg_read(RegisterARM::CPSR).unwrap() as u32 >> 5) & 1;
             start = pc | thumb;
-            share_gil(uc, start);
+            if parallel() {
+                super::parallel::check_in(uc, start);
+            } else {
+                share_gil(uc, start);
+            }
             continue;
         }
         break result;
     };
+    if let Some(snapshot) = outer_snapshot {
+        if depth > 0 {
+            uc.get_data().runner.suspension.restore(snapshot);
+        }
+    }
+    if !was_in_guest {
+        leave_guest(uc);
+    }
     uc.get_data_mut().depth = depth;
 
     let pc = uc.pc_read().unwrap() as u32;
@@ -258,7 +277,6 @@ pub fn start_guest(uc: &mut Uc, pc: u32, registers: &[u32; 13], sp: u32) -> Resu
     } else {
         uc.get_data_mut().native.as_mut().unwrap().state.tls = tls;
     }
-    enter_guest(uc);
     let trap = trap_address(0);
     let native = uc.get_data_mut().native.as_mut().unwrap();
     native.state.r[..13].copy_from_slice(registers);
@@ -267,6 +285,10 @@ pub fn start_guest(uc: &mut Uc, pc: u32, registers: &[u32; 13], sp: u32) -> Resu
     native.state.clear_exclusive();
     native.active = true;
     uc.get_data_mut().depth = 1;
+    if suspension::enabled() {
+        park_registers(uc, pc);
+    }
+    enter_guest(uc);
     let result = crate::translator::run(uc, pc, trap);
     uc.get_data_mut().depth = 0;
     let native = uc.get_data_mut().native.as_mut().unwrap();
@@ -348,7 +370,9 @@ fn call_guest_native(uc: &mut Uc, address: u32, args: &[Arg], packed: bool, dept
     } else {
         uc.get_data_mut().native.as_mut().unwrap().state.tls = tls;
     }
-    let was_in_guest = parallel() && uc.get_data().runner.state.load(Ordering::SeqCst) == IN_GUEST;
+    let was_in_guest =
+        (parallel() || suspension::enabled()) && uc.get_data().runner.state.load(Ordering::SeqCst) == IN_GUEST;
+    let outer_snapshot = suspension::enabled().then(|| uc.get_data().runner.suspension.saved());
     enter_guest(uc);
     let outer_parked: Option<[u32; 16]> = (parallel() && depth > 0)
         .then(|| std::array::from_fn(|i| uc.get_data().runner.parked[i].load(Ordering::Relaxed)));
@@ -394,6 +418,9 @@ fn call_guest_native(uc: &mut Uc, address: u32, args: &[Arg], packed: bool, dept
     native.active = true;
 
     uc.get_data_mut().depth = depth + 1;
+    if suspension::enabled() {
+        park_registers(uc, address);
+    }
     let result = crate::translator::run(uc, address, trap);
     uc.get_data_mut().depth = depth;
 
@@ -425,6 +452,11 @@ fn call_guest_native(uc: &mut Uc, address: u32, args: &[Arg], packed: bool, dept
                 }
             }
             None => runner.parked_valid.store(false, Ordering::Relaxed),
+        }
+    }
+    if let Some(snapshot) = outer_snapshot {
+        if depth > 0 {
+            uc.get_data().runner.suspension.restore(snapshot);
         }
     }
     if was_in_guest {
