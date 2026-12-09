@@ -248,6 +248,7 @@ internal fun Games.remember(
         .edit()
         .putString(from.path, to.path)
         .commit()
+    TrustedGames.move(context, from, to)
 }
 
 /** Where an iPhone game folder is now: `folder` itself, or where Game Bridge moved it. */

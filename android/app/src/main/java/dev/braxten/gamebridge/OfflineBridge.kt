@@ -463,7 +463,7 @@ object OfflineBridge {
         return authority.takeIf { targetDigests.any { digest -> digest in trustedDigests } }
     }
 
-    private fun packageCertificateDigests(
+    internal fun packageCertificateDigests(
         context: Context,
         packageName: String,
     ): Set<String> {

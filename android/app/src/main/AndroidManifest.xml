@@ -37,18 +37,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Opens an iPhone game for the game's own app (IphoneApps.kt, OpenIphoneGame.kt):
-             only a game folder on shared storage, then the private game screen below. -->
+        <!-- The one way into an iPhone game (OpenIphoneGame.kt): a card's Play, a shortcut, or the game's
+             own app (IphoneApps.kt). Exported for those apps, so it opens only games Game Bridge set up
+             with an unchanged program (TrustedGames.kt) and asks the user about any other folder.
+             Translucent, not NoDisplay, so it can show that question. -->
         <activity
             android:name=".OpenIphoneGame"
             android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
-            android:theme="@android:style/Theme.NoDisplay" />
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!-- iPhone games (64-bit): own process and task, landscape, full screen. Opened by
              Game Bridge itself (a game's card or its home-screen icon) with the unpacked game
-             folder in the "app" extra; opening it again goes back to the running game. Not exported:
-             it runs the folder's program as this app, so other apps must not choose it. -->
+             folder in the "app" extra, always through OpenIphoneGame, which checks the folder first;
+             opening it again goes back to the running game. Not exported: it runs the folder's program
+             as this app, so other apps must not choose it. -->
         <activity
             android:name=".IosGameActivity"
             android:exported="false"

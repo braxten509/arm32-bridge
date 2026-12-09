@@ -21,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
@@ -213,6 +214,9 @@ fun Games.unpackIpa(
                 }
             }
             report(0)
+            // The program's fingerprint is taken from the .ipa itself, so nothing can swap it in between.
+            val programName = text("CFBundleExecutable")
+            var programFingerprint: String? = null
             for (entry in appEntries) {
                 val rel = entry.name.removePrefix(prefix).trimEnd('/')
                 if (rel.isEmpty()) continue
@@ -230,17 +234,20 @@ fun Games.unpackIpa(
                     continue
                 }
                 out.parentFile?.mkdirs()
+                val programDigest = if (rel == programName) MessageDigest.getInstance("SHA-256") else null
                 zip.getInputStream(entry).use { input ->
                     out.outputStream().use { output ->
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
+                            programDigest?.update(buffer, 0, read)
                             doneBytes += read
                             if (totalBytes > 0L) report(((doneBytes * 95L) / totalBytes).toInt())
                         }
                     }
                 }
+                if (programDigest != null) programFingerprint = OfflineVaultArchive.digestHex(programDigest)
                 doneFiles++
                 if (totalBytes <= 0L) report((doneFiles * 95) / fileEntries.size)
             }
@@ -252,6 +259,8 @@ fun Games.unpackIpa(
                 throw java.io.IOException("Couldn't place ${target.name} in $FOLDER/$IPHONE.")
             }
             staging = null
+            // Game Bridge unpacked this game itself: it may open it without asking.
+            programFingerprint?.let { TrustedGames.trust(context, target, it) }
             var warning: String? = null
             var movedIpa = false
             if (!inside(ipa, ORIGINALS)) {

@@ -36,7 +36,10 @@ import java.util.zip.ZipOutputStream
  * once for each new game, and updates (a new name) go through without asking.
  */
 object IphoneApps {
-    private const val PREFIX = "dev.braxten.gamebridge.iphone."
+    internal const val PREFIX = "dev.braxten.gamebridge.iphone."
+
+    /** The meta-data in a game's app that names the game's folder (iphone-launcher/AndroidManifest.xml). */
+    internal const val GAME_FOLDER = "dev.braxten.gamebridge.game"
     private const val PREFERENCES = "iphone-apps"
     private const val DECLINED = "declined"
 
@@ -109,6 +112,8 @@ object IphoneApps {
             Signing.sign(context, unsigned, signed)
             return when (val result = Installer(context).install(listOf(signed))) {
                 InstallResult.Done -> {
+                    // Game Bridge made this game's app (the user said yes to installing it): it may open the game.
+                    TrustedGames.trustIfNew(context, game.file!!)
                     null
                 }
 
