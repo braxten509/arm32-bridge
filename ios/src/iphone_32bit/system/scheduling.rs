@@ -120,14 +120,13 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    // Like Apple's libpthread, the priority is stored as given (no range check here): audio
+    // engines such as FMOD ask for 90-99 on real-time threads and 0 on plain ones.
     function(
         "pthread_attr_setschedparam",
         handler!(|uc, args| {
             let (attributes, parameters) = (args.u32(), args.u32());
             let priority = mem().read_u32(parameters);
-            if !PRIORITIES.contains(&priority) {
-                return Ret::U32(DARWIN_EINVAL);
-            }
             mem().write_u32(attributes + ATTR_PRIORITY, priority);
             mem().write_u32(attributes + ATTR_SCHED_SET, 1);
             Ret::U32(0)

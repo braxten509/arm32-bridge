@@ -357,6 +357,13 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
+    // Apple keeps a list of registered allocator zones for leak tools and heap reports. Programs
+    // register their own zones only for that bookkeeping (JavaScriptCore's FastMalloc zone, for
+    // one) and keep allocating through their own code, so the zone is accepted and nothing else
+    // changes.
+    for name in ["malloc_zone_register", "malloc_zone_unregister"] {
+        function(name, handler!(|_uc, _args| Ret::Void).unwrap());
+    }
     // perror(prefix): writes "prefix: text\n" for the guest's Darwin errno to stderr.
     function(
         "perror",

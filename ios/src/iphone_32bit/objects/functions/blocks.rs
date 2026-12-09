@@ -25,6 +25,9 @@ const FIELD_IS_OBJECT: u32 = 3;
 const FIELD_IS_BLOCK: u32 = 7;
 /// `BLOCK_FIELD_IS_BYREF`: captured `__block` forwarding structure.
 const FIELD_IS_BYREF: u32 = 8;
+/// `BLOCK_FIELD_IS_BYREF | BLOCK_FIELD_IS_WEAK`: a `__weak __block` variable. Apple's runtime copies
+/// and releases it exactly like a plain `__block` variable (older compilers emit this flag).
+const FIELD_IS_WEAK_BYREF: u32 = FIELD_IS_BYREF | 16;
 /// `BLOCK_BYREF_CALLER`: value owned by a `__block` variable's own copy/dispose helper.
 const BYREF_CALLER: u32 = 128;
 /// Low 5-bit mask selecting the libclosure field kind.
@@ -151,7 +154,7 @@ pub(super) fn block_object_assign(context: &Ctx, words: Words) -> Result<u64, St
         _ if flags & BYREF_CALLER != 0 => object,
         FIELD_IS_OBJECT => context.retain(object)?,
         FIELD_IS_BLOCK => block_copy(context, object)?,
-        FIELD_IS_BYREF => byref_copy(context, object)?,
+        FIELD_IS_BYREF | FIELD_IS_WEAK_BYREF => byref_copy(context, object)?,
         _ => object,
     };
     context.set_word(destination, value);
@@ -165,7 +168,7 @@ pub(super) fn block_object_dispose(context: &Ctx, words: Words) -> Result<u64, S
         _ if flags & BYREF_CALLER != 0 => {}
         FIELD_IS_OBJECT => context.release(object)?,
         FIELD_IS_BLOCK => block_release(context, object)?,
-        FIELD_IS_BYREF => byref_release(context, object)?,
+        FIELD_IS_BYREF | FIELD_IS_WEAK_BYREF => byref_release(context, object)?,
         _ => {}
     }
     ok(0)

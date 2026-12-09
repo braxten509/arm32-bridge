@@ -2,19 +2,19 @@
 //!
 //! Used by `super::register_all` and `super::system_tests`. Uses
 //! `arm32_bridge::android::system_calls` (forwarding `mmap`/`munmap`/`mprotect` and thread
-//! stack lookups) and `arm32_bridge::engine::{memory, runtime}`.
+//! stack lookups) and `arm32_bridge::engine::{memory, runtime, virtual_memory}`.
 //!
-//! `vm_allocate` returns zeroed page-aligned guest blocks, `vm_read_overwrite` checks guest
-//! region bounds (returning `KERN_INVALID_ADDRESS` for crash reporters), and a thread port is the
-//! guest thread handle.
+//! `vm_allocate` and `vm_map` return zeroed page-aligned guest blocks (`vm_map` honours an
+//! alignment mask), `vm_read_overwrite` checks guest region bounds (returning
+//! `KERN_INVALID_ADDRESS` for crash reporters), and a thread port is the guest thread handle.
 //!
 //! Main parts, in order: Mach status and layout constants, `register` (memory, ports, threads,
-//! stacks, and data imports), and private helpers (`android`, `mapped`, `this_thread_port`,
-//! `stack`).
+//! stacks, and data imports), and private helpers (`android`, `aligned_block`, `mapped`,
+//! `this_thread_port`, `stack`).
 
 use arm32_bridge::android::system_calls::{self, threads};
-use arm32_bridge::engine::memory;
 use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, Handler, Ret, Uc};
+use arm32_bridge::engine::{memory, virtual_memory};
 use arm32_bridge::handler;
 
 use super::function;
@@ -250,11 +250,38 @@ pub fn register() {
         "thread_set_exception_ports",
         "thread_swap_exception_ports",
         "thread_info",
-        "vm_map",
         "mach_make_memory_entry_64",
     ] {
         function(name, |_uc, _args| Ret::U32(KERN_FAILURE));
     }
+    // vm_map(task, &address, size, mask, flags, object, offset, copy, current, maximum, inherit):
+    // with no memory entries here, only fresh zero-filled memory can be mapped. `mask` asks for
+    // a start with those bits clear (JavaScriptCore asks this for its 16 KB heap blocks).
+    function(
+        "vm_map",
+        handler!(|uc, args| {
+            let (_task, address, size, mask, flags, object) =
+                (args.u32(), args.u32(), args.u32(), args.u32(), args.u32(), args.u32());
+            let (_offset, _copy, protection) = (args.u32(), args.u32(), args.u32());
+            if object != 0 {
+                return Ret::U32(KERN_FAILURE);
+            }
+            if address == 0 || size == 0 {
+                return Ret::U32(KERN_INVALID_ARGUMENT);
+            }
+            if flags & VM_FLAGS_ANYWHERE == 0 {
+                return Ret::U32(KERN_NO_SPACE);
+            }
+            match aligned_block(uc, size, mask, protection & PROTECTION_MASK) {
+                Some(block) => {
+                    mem().write_u32(address, block);
+                    Ret::U32(KERN_SUCCESS)
+                }
+                None => Ret::U32(KERN_NO_SPACE),
+            }
+        })
+        .unwrap(),
+    );
     // No port can receive here, so every send's destination is invalid.
     function(
         "mach_msg",
@@ -375,6 +402,31 @@ fn android(uc: &mut Uc, name: &str, words: &[u32]) -> Ret {
     let result = handler(uc, &mut Args::new(registers, stack));
     super::free(stack);
     result
+}
+
+/// Maps fresh zero-filled guest memory of `size` bytes whose start has every `mask` bit clear:
+/// maps extra room, then gives back the pieces before and after the aligned part.
+fn aligned_block(uc: &mut Uc, size: u32, mask: u32, protection: u32) -> Option<u32> {
+    let page = virtual_memory::host_page_size().max(memory::PAGE);
+    let alignment = (mask | (page - 1)).checked_add(1)?.checked_next_power_of_two()?;
+    let size = size.checked_add(page - 1)? & !(page - 1);
+    let span = size.checked_add(alignment - page)?;
+    let map_flags = (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u32;
+    let Ret::U32(block) = android(uc, "mmap", &[0, span, protection, map_flags, u32::MAX, 0]) else {
+        return None;
+    };
+    if block == u32::MAX {
+        return None;
+    }
+    let start = block.next_multiple_of(alignment);
+    let (end, span_end) = (start + size, block + span);
+    if start > block {
+        android(uc, "munmap", &[block, start - block]);
+    }
+    if span_end > end {
+        android(uc, "munmap", &[end, span_end - end]);
+    }
+    Some(start)
 }
 
 /// Reports whether `[start, start + length)` lies inside a mapped guest memory region.
