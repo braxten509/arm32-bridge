@@ -256,7 +256,8 @@ pub fn register() {
     }
     // vm_map(task, &address, size, mask, flags, object, offset, copy, current, maximum, inherit):
     // with no memory entries here, only fresh zero-filled memory can be mapped. `mask` asks for
-    // a start with those bits clear (JavaScriptCore asks this for its 16 KB heap blocks).
+    // a start with those bits clear (JavaScriptCore asks this for its 16 KB heap blocks). As in
+    // `task_threads`, a result pointer that cannot be written is refused before anything is mapped.
     function(
         "vm_map",
         handler!(|uc, args| {
@@ -266,8 +267,11 @@ pub fn register() {
             if object != 0 {
                 return Ret::U32(KERN_FAILURE);
             }
-            if address == 0 || size == 0 {
+            if size == 0 {
                 return Ret::U32(KERN_INVALID_ARGUMENT);
+            }
+            if !writable(address, 4) {
+                return Ret::U32(KERN_INVALID_ADDRESS);
             }
             if flags & VM_FLAGS_ANYWHERE == 0 {
                 return Ret::U32(KERN_NO_SPACE);
