@@ -17,8 +17,8 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::interval_timers::{
-    active_remaining, collect_due_interval_timers, default_interval_timers, interval_clock_now, next_interval_wait,
-    IntervalTimer, MIN_INTERVAL_PERIOD,
+    collect_due_interval_timers, default_interval_timers, first_deadline, interval_clock_now, next_interval_wait,
+    time_left, IntervalTimer,
 };
 use super::{failed, last_errno};
 use crate::android::system_calls::signals::{self, SignalMetadata};
@@ -133,7 +133,7 @@ pub(super) fn query_interval_timer(which: usize) -> (Duration, Duration, u64) {
     let table = timers().0.lock().unwrap_or_else(|poison| poison.into_inner());
     let timer = &table.interval_timers[which];
     let now = interval_clock_now(timer.clock).unwrap_or(Duration::ZERO);
-    let remaining = active_remaining(timer.next_expiry, now);
+    let remaining = time_left(timer, now);
     (timer.interval, remaining, timer.expirations)
 }
 
@@ -143,19 +143,15 @@ pub(super) fn arm_interval_timer(which: usize, next: Option<(Duration, Duration)
     let mut table = table_lock.lock().unwrap_or_else(|poison| poison.into_inner());
     let timer = &mut table.interval_timers[which];
     let now = interval_clock_now(timer.clock).unwrap_or(Duration::ZERO);
-    let previous = (timer.interval, active_remaining(timer.next_expiry, now));
+    let previous = (timer.interval, time_left(timer, now));
     if let Some((interval, initial)) = next {
         if initial.is_zero() {
             timer.interval = if which == 0 { Duration::ZERO } else { interval };
             timer.next_expiry = None;
             ready.notify_one();
         } else {
-            timer.interval = if interval.is_zero() {
-                Duration::ZERO
-            } else {
-                interval.max(MIN_INTERVAL_PERIOD)
-            };
-            timer.next_expiry = Some(now.saturating_add(initial));
+            timer.interval = interval;
+            timer.next_expiry = Some(first_deadline(timer.clock, now, initial));
             ensure_timer_service();
             ready.notify_one();
         }

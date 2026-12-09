@@ -117,8 +117,18 @@ pub fn tell(delegate: Id, name: &str, arguments: &[usize]) -> Option<usize> {
 ///
 /// A block taking fewer parameters ignores the rest. Our copied block is released after it runs.
 pub fn call_block_later(block: usize, arguments: [usize; 3]) {
+    call_block_later_releasing(block, arguments, Vec::new());
+}
+
+/// As `call_block_later`, then lets go of `made`: objects created only to be passed to the block.
+pub fn call_block_later_releasing(block: usize, arguments: [usize; 3], made: Vec<Id>) {
+    let release_made = move || {
+        for object in made {
+            runtime::send(object, "release", &[]);
+        }
+    };
     if block == 0 {
-        return;
+        return release_made();
     }
     let block = block_copy(block as *mut _) as usize;
     later(move || {
@@ -126,6 +136,7 @@ pub fn call_block_later(block: usize, arguments: [usize; 3]) {
         let invoke: extern "C" fn(usize, usize, usize, usize) = unsafe { std::mem::transmute((*header).invoke) };
         invoke(block, arguments[0], arguments[1], arguments[2]);
         block_release(block as *mut _);
+        release_made();
     });
 }
 

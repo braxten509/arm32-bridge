@@ -2,8 +2,10 @@
 //!
 //! Used by `functions`, `forward`, `wire`, `bridge::lifecycle`, and unit tests to dispatch
 //! 32-bit guest messages with KVO notifications, cached fast paths, and direct-jump handoff.
+//!
 //! Uses `arm32_bridge::engine::runtime`, `crate::apple`, `crate::apple_objects`,
-//! `crate::iphone_32bit::game_fixes`, and sibling `bridge` and `objects` modules.
+//! `crate::iphone_32bit::{apple, game_fixes}` (the handle table, for dispatch objects' retain and
+//! release), and sibling `bridge` and `objects` modules.
 //!
 //! Main parts, in order: thread-local jump and throw state, public jump/throw/send entry points,
 //! internal throw helper, KVO setter detection, core dispatch (`send_unobserved`), and cached
@@ -17,6 +19,7 @@ use arm32_bridge::engine::runtime as engine_runtime;
 use crate::apple::core_data::exception;
 use crate::apple::shared::{counted, object as shared_object};
 use crate::apple_objects::runtime;
+use crate::iphone_32bit::apple as guest_apple;
 use crate::iphone_32bit::game_fixes;
 
 use super::super::classes::{CachedSend, HostSend, Lookup, Super};
@@ -199,6 +202,17 @@ fn send_unobserved(
                     other => return Err(format!("message {other} to a block")),
                 };
                 return Ok(GuestRet { r0: result_word, r1: 0 });
+            }
+            // Dispatch queues, groups, semaphores and sources cross as class-less handles. Apple's
+            // are Objective-C objects, so blocks that capture one (and older code) retain and
+            // release them with messages; here they last as long as the program, as on the 64-bit
+            // side, so those messages change nothing.
+            if isa == 0 && guest_apple::handle_to_host(receiver) != 0 {
+                match name.as_str() {
+                    "retain" | "autorelease" | "self" => return Ok(GuestRet { r0: receiver, r1: 0 }),
+                    "release" => return Ok(GuestRet { r0: 0, r1: 0 }),
+                    _ => {}
+                }
             }
             if let Some(class) = class_to_initialize(&state, isa) {
                 drop(state);

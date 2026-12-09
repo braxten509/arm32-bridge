@@ -32,6 +32,10 @@ extern "C" fn host_observe(_this: Id, _: Sel, path: Id, object: Id, change: Id, 
         .push((apple_string::get(path), object, new_value));
 }
 
+/// For the send-lane test, which needs someone observing but never checks what they hear:
+/// recording it in `KVO_HEARD` would leave a stale notice for the setter test.
+extern "C" fn host_observe_unchecked(_this: Id, _: Sel, _path: Id, _object: Id, _change: Id, _context: usize) {}
+
 extern "C" fn host_observe_manual(_this: Id, _: Sel, path: Id, object: Id, change: Id, _context: usize) {
     let new_value = collections::dictionary_get(change, apple_string::make("new"));
     MANUAL_KVO_HEARD
@@ -122,7 +126,7 @@ fn remembered_game_methods_go_into_the_send_lane_but_not_observed_setters() {
         let root = runtime_state.by_name["NSObject"];
         let class = runtime_state.define_class("G32LaneWatcher", root, 8);
         let observe = runtime_state.sel("observeValueForKeyPath:ofObject:change:context:");
-        runtime_state.add_method(class, observe, host_observe as usize);
+        runtime_state.add_method(class, observe, host_observe_unchecked as usize);
         class
     };
     let fake = Fake::new();

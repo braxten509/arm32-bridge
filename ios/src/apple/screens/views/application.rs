@@ -116,6 +116,10 @@ pub(super) fn register(registry: &mut Registry) {
             ("applicationState", app_state as usize),
             ("statusBarOrientation", app_status_bar_orientation as usize),
             (
+                "statusBarOrientationAnimationDuration",
+                app_status_bar_turn_seconds as usize,
+            ),
+            (
                 "supportedInterfaceOrientationsForWindow:",
                 app_supported_orientations as usize,
             ),
@@ -125,14 +129,23 @@ pub(super) fn register(registry: &mut Registry) {
             ("setStatusBarHidden:", ignore_bool as usize),
             ("setStatusBarHidden:animated:", ignore_bool_bool as usize),
             ("setStatusBarHidden:withAnimation:", ignore_bool_integer as usize),
-            ("setStatusBarStyle:", ignore_integer as usize),
+            ("statusBarStyle", app_status_bar_style as usize),
+            ("setStatusBarStyle:", app_set_status_bar_style as usize),
+            (
+                "setStatusBarStyle:animated:",
+                app_set_status_bar_style_animated as usize,
+            ),
             ("isStatusBarHidden", return_true as usize),
             ("isIdleTimerDisabled", app_idle_timer_disabled as usize),
             ("setIdleTimerDisabled:", app_set_idle_timer_disabled as usize),
             ("applicationIconBadgeNumber", app_badge as usize),
             ("setApplicationIconBadgeNumber:", app_set_badge as usize),
             ("setApplicationSupportsShakeToEdit:", ignore_bool as usize),
-            ("setNetworkActivityIndicatorVisible:", ignore_bool as usize),
+            ("isNetworkActivityIndicatorVisible", app_network_activity_shown as usize),
+            (
+                "setNetworkActivityIndicatorVisible:",
+                app_set_network_activity_shown as usize,
+            ),
             (
                 "beginBackgroundTaskWithExpirationHandler:",
                 app_begin_background_task as usize,
@@ -187,6 +200,27 @@ define_property!(
     false
 );
 define_property!(app_badge, app_set_badge, "badge", isize, 0);
+// There is no status bar on screen here, so its style and activity spinner are only remembered
+// for the game to read back.
+define_property!(
+    app_status_bar_style,
+    app_set_status_bar_style,
+    "statusBarStyle",
+    isize,
+    0
+);
+define_property!(
+    app_network_activity_shown,
+    app_set_network_activity_shown,
+    "networkActivityIndicatorVisible",
+    bool,
+    false
+);
+
+/// `-setStatusBarStyle:animated:`: as `setStatusBarStyle:` (no status bar to animate).
+extern "C" fn app_set_status_bar_style_animated(this: Id, selector: Sel, style: isize, _animated: bool) {
+    app_set_status_bar_style(this, selector, style);
+}
 
 extern "C" fn is_ignoring_interaction(_this: Id, _selector: Sel) -> bool {
     ignoring_touches()
@@ -206,6 +240,12 @@ extern "C" fn app_state(_this: Id, _selector: Sel) -> isize {
 
 extern "C" fn app_status_bar_orientation(_this: Id, _selector: Sel) -> isize {
     current_interface().orientation
+}
+
+/// `-statusBarOrientationAnimationDuration`: seconds the status bar takes to make a quarter turn
+/// (twice that for a half turn). Apple's UIKit returns this fixed value.
+extern "C" fn app_status_bar_turn_seconds(_this: Id, _selector: Sel) -> f64 {
+    0.3
 }
 
 /// Queries the app delegate for supported orientations, falling back to `Info.plist`.

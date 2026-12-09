@@ -3,7 +3,7 @@
 //! Companion module called by `super::bundle::register` so `bundle.rs` stays under the file-size
 //! limit. Leaves `-loadNibNamed:owner:options:` to `crate::apple::screens::nib::loader`.
 //!
-//! Uses `super::bundle`, `crate::apple::core_data::{collections, string}`,
+//! Uses `super::{bundle, bundle_info}`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::{object, stubs}`, `crate::apple_objects::runtime`, and `crate::loader`.
 //!
 //! Main parts, in order: architecture constant, `register`, subfolder path helper, class lookup
@@ -11,7 +11,8 @@
 
 use std::path::Path;
 
-use super::bundle::{all_cached_bundles, bundle_path_of, file_url_from_path, info_for_bundle};
+use super::bundle::{all_cached_bundles, bundle_path_of, file_url_from_path};
+use super::bundle_info::info_for_bundle;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::stubs;
@@ -45,6 +46,7 @@ pub(super) fn register(bundle: Class) {
         bundle,
         &[
             ("isLoaded", stubs::return_true as usize),
+            ("load", stubs::return_true as usize),
             ("loadAndReturnError:", load_and_return_error as usize),
             ("preflightAndReturnError:", load_and_return_error as usize),
             ("unload", stubs::return_false as usize),

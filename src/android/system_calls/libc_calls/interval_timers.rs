@@ -7,9 +7,13 @@
 //! Translates ARM32 16-byte `struct itimerval` (two 8-byte `struct timeval` pairs) and shares the
 //! `ITIMER_REAL` slot cleanly between `setitimer(ITIMER_REAL)` and `alarm()` per POSIX.
 //!
-//! Main parts, in order: `set_interval_timer`, `get_interval_timer`, `set_alarm`, `timeval`
-//! conversion helpers, and unit tests.
+//! CPU-time timers (`ITIMER_VIRTUAL`, `ITIMER_PROF`) work the way Linux's do: one kernel tick is
+//! added when they are set, and one that is due but not yet fired shows one tick left.
+//!
+//! Main parts, in order: timer clocks, `time_left` and `first_deadline`, `set_interval_timer`,
+//! `get_interval_timer`, `set_alarm`, `timeval` conversion helpers, and unit tests.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::failed;
@@ -24,7 +28,9 @@ const SIGALRM: u32 = 14;
 const SIGVTALRM: u32 = 26;
 const SIGPROF: u32 = 27;
 const CPU_TIMER_POLL_CAP: Duration = Duration::from_millis(10);
-pub(super) const MIN_INTERVAL_PERIOD: Duration = Duration::from_micros(50);
+/// Repeats shorter than this are spaced out to it so the timer thread never spins; games still
+/// read back the repeat time they set.
+const MIN_INTERVAL_PERIOD: Duration = Duration::from_micros(50);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum IntervalClock {
@@ -92,11 +98,47 @@ pub(super) fn interval_clock_now(clock: IntervalClock) -> Option<Duration> {
     }
 }
 
-pub(super) fn active_remaining(expiry: Option<Duration>, now: Duration) -> Duration {
-    match expiry {
+/// Time left on a timer, as Linux reports it: a timer that is due but has not fired yet shows
+/// 1 µs on the wall clock and one kernel tick on the CPU-time clocks.
+pub(super) fn time_left(timer: &IntervalTimer, now: Duration) -> Duration {
+    match timer.next_expiry {
         None => Duration::ZERO,
-        Some(deadline) => deadline.saturating_sub(now).max(Duration::from_micros(1)),
+        Some(deadline) if timer.clock == IntervalClock::Monotonic => {
+            deadline.saturating_sub(now).max(Duration::from_micros(1))
+        }
+        Some(deadline) if deadline <= now => kernel_tick(),
+        Some(deadline) => deadline - now,
     }
+}
+
+/// When a timer set at `now` to go off after `initial` first fires. Linux adds one kernel tick
+/// to CPU-time timers, so they never fire early and read back a little over what was set.
+pub(super) fn first_deadline(clock: IntervalClock, now: Duration, initial: Duration) -> Duration {
+    let deadline = now.saturating_add(initial);
+    if clock == IntervalClock::Monotonic {
+        deadline
+    } else {
+        deadline.saturating_add(kernel_tick())
+    }
+}
+
+/// The host kernel's tick length, which Linux reports as the coarse clocks' resolution. Only a
+/// real answer is kept; without one this is zero and the kernel is asked again next time.
+fn kernel_tick() -> Duration {
+    static TICK: OnceLock<Duration> = OnceLock::new();
+    if let Some(tick) = TICK.get() {
+        return *tick;
+    }
+    let mut resolution: libc::timespec = unsafe { std::mem::zeroed() };
+    let answered = unsafe { libc::clock_getres(libc::CLOCK_MONOTONIC_COARSE, &mut resolution) } == 0;
+    if !answered || resolution.tv_sec < 0 || !(0..1_000_000_000).contains(&resolution.tv_nsec) {
+        return Duration::ZERO;
+    }
+    let tick = Duration::new(resolution.tv_sec as u64, resolution.tv_nsec as u32);
+    if tick.is_zero() {
+        return tick;
+    }
+    *TICK.get_or_init(|| tick)
 }
 
 pub(super) fn next_interval_wait(timers: &[IntervalTimer; 3]) -> (bool, Option<Duration>) {
@@ -132,12 +174,12 @@ pub(super) fn collect_due_interval_timers(timers: &mut [IntervalTimer; 3]) -> Ve
         if timer.interval.is_zero() {
             timer.next_expiry = None;
         } else {
-            let elapsed = now.saturating_sub(expiry);
-            let extra = (elapsed.as_nanos() / timer.interval.as_nanos().max(1)) as i64;
-            timer.next_expiry = Some(if extra >= i64::from(u32::MAX) {
-                now.saturating_add(timer.interval)
+            let period = timer.interval.max(MIN_INTERVAL_PERIOD);
+            let missed = now.saturating_sub(expiry).as_nanos() / period.as_nanos();
+            timer.next_expiry = Some(if missed >= u128::from(u32::MAX) {
+                now.saturating_add(period)
             } else {
-                expiry.saturating_add(timer.interval.saturating_mul((extra + 1) as u32))
+                expiry.saturating_add(period.saturating_mul(missed as u32 + 1))
             });
         }
         timer.expirations = timer.expirations.wrapping_add(1);
@@ -228,10 +270,21 @@ fn read_timeval32(address: u32) -> Result<Duration, i32> {
 
 fn write_itimerval32(address: u32, interval: Duration, remaining: Duration) {
     let memory = mem();
-    memory.write_u32(address, interval.as_secs().min(i32::MAX as u64) as u32);
-    memory.write_u32(address + 4, interval.subsec_micros());
-    memory.write_u32(address + 8, remaining.as_secs().min(i32::MAX as u64) as u32);
-    memory.write_u32(address + 12, remaining.subsec_micros());
+    for (offset, value) in [(0, interval), (8, remaining)] {
+        let (seconds, microseconds) = timeval32(value);
+        memory.write_u32(address + offset, seconds);
+        memory.write_u32(address + offset + 4, microseconds);
+    }
+}
+
+/// A 32-bit `struct timeval`'s two fields; longer times read as the longest one it holds, so a
+/// timer never reads back shorter than it is.
+fn timeval32(value: Duration) -> (u32, u32) {
+    if value.as_secs() > i32::MAX as u64 {
+        (i32::MAX as u32, 999_999)
+    } else {
+        (value.as_secs() as u32, value.subsec_micros())
+    }
 }
 
 #[cfg(test)]

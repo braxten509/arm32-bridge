@@ -1,17 +1,23 @@
 //! `NSBundle`, `CFBundle` lookups, localized `.strings` tables, and app data folders.
 //!
-//! Used by `super::{defaults, register, foundation_tests}`, `crate::apple::core_data::keychain`,
+//! Used by `super::{bundle_info, defaults, register, foundation_tests}`, `crate::apple::core_data::keychain`,
 //! `crate::apple_system::extra`, `crate::loader::android`, and `crate::apple::screens::views`. Uses
 //! `crate::apple::core_data::{collections, plist, string}`, `crate::apple::shared::object`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::io`, and `crate::loader`.
 //!
 //! Main parts, in order: folder constants and caches, public `bundle_identifier`/`home`/
 //! `pick_localization` functions, `register`, resource/localization search helpers, and handlers.
+//!
+//! What each bundle reports from its `Info.plist` (Apple's frameworks included) is in
+//! `super::bundle_info`.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::bundle_info::{
+    bundle_identifier_method, framework_at, info_dictionary, info_for_bundle, object_for_info_key,
+};
 use crate::apple::core_data::{collections, plist, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -208,15 +214,9 @@ pub(super) fn all_cached_bundles() -> Vec<Id> {
     list
 }
 
-pub(super) fn info_for_bundle(this: Id) -> Id {
-    if loader::try_loaded().is_some() && this == main_bundle(0, 0) {
-        return info_dictionary_object();
-    }
-    let path = format!("{}/Info.plist", bundle_path_of(this));
-    match std::fs::read(&path).ok().and_then(|bytes| plist::parse(&bytes)) {
-        Some(value) => plist::to_object(&value),
-        None => collections::dictionary_from(&[]),
-    }
+/// Whether `this` is the app's own bundle (known once the program is loaded).
+pub(super) fn is_main_bundle(this: Id) -> bool {
+    loader::try_loaded().is_some() && this == main_bundle(0, 0)
 }
 
 pub(super) fn bundle_path_of(this: Id) -> String {
@@ -234,7 +234,7 @@ fn app_folder() -> String {
     loader::app_folder()
 }
 
-fn info_dictionary_object() -> Id {
+pub(super) fn info_dictionary_object() -> Id {
     *INFO.get_or_init(|| {
         let path = format!("{}/Info.plist", app_folder());
         match std::fs::read(&path).ok().and_then(|bytes| plist::parse(&bytes)) {
@@ -247,7 +247,8 @@ fn info_dictionary_object() -> Id {
     })
 }
 
-/// Resolves an existing folder to its cached `NSBundle` (relative paths resolve inside app folder).
+/// Resolves an existing folder, or one of Apple's frameworks, to its cached `NSBundle` (relative
+/// paths resolve inside the app folder).
 fn bundle_for_path(path: Id, fresh: Option<Id>) -> Option<Id> {
     if path == 0 {
         return None;
@@ -259,7 +260,7 @@ fn bundle_for_path(path: Id, fresh: Option<Id>) -> Option<Id> {
     while text.len() > 1 && text.ends_with('/') {
         text.pop();
     }
-    if !Path::new(&text).is_dir() {
+    if !Path::new(&text).is_dir() && framework_at(&text).is_none() {
         return None;
     }
     if loader::try_loaded().is_some() && text == app_folder().trim_end_matches('/') {
@@ -466,24 +467,22 @@ extern "C" fn cf_bundle_copy_bundle_url(bundle: Id) -> Id {
     runtime::send(bundle, "bundleURL", &[])
 }
 
-extern "C" fn executable_path(_this: Id, _: Sel) -> Id {
-    string::make(&loader::program_path())
+/// `-[NSBundle executablePath]`: the app's program, or `<bundle>/<CFBundleExecutable>` for another
+/// bundle (nil when it has no program, like a bundle of pictures).
+extern "C" fn executable_path(this: Id, _: Sel) -> Id {
+    if is_main_bundle(this) {
+        return string::make(&loader::program_path());
+    }
+    let name = collections::dictionary_get(info_for_bundle(this), string::make("CFBundleExecutable"));
+    if name == 0 {
+        0
+    } else {
+        string::make(&format!("{}/{}", bundle_path_of(this), string::get(name)))
+    }
 }
 
 extern "C" fn executable_url(this: Id, selector: Sel) -> Id {
     file_url_from_path(executable_path(this, selector))
-}
-
-extern "C" fn bundle_identifier_method(_this: Id, _: Sel) -> Id {
-    string::make(&bundle_identifier())
-}
-
-extern "C" fn info_dictionary(_this: Id, _: Sel) -> Id {
-    info_dictionary_object()
-}
-
-extern "C" fn object_for_info_key(_this: Id, _: Sel, key: Id) -> Id {
-    collections::dictionary_get(info_dictionary_object(), key)
 }
 
 extern "C" fn path_for_resource(this: Id, _: Sel, name: Id, kind: Id) -> Id {

@@ -6,8 +6,13 @@
 //! Uses `crate::apple::shared::{object, stubs}`, `crate::apple_objects::runtime`,
 //! and `crate::fw::{collections, string}`.
 //!
+//! File links work the way Apple's do: a folder's link ends in "/" (so a name resolved
+//! against it lands inside the folder, as with a bundle's `resourceURL`), and `path` leaves
+//! that "/" off.
+//!
 //! Main parts, in order: payload constants, RFC 3986 `Parts` struct, `register`,
-//! internal URL parsing/resolution helpers, and Objective-C `NSURL` methods.
+//! internal URL parsing/resolution helpers, `file_url` and `disk_path`, and Objective-C
+//! `NSURL` methods.
 
 use std::path::Path;
 
@@ -99,6 +104,52 @@ pub(super) fn url(text: &str, file: bool) -> Id {
     };
     unsafe { *((object + PAYLOAD_OFFSET) as *mut Id) = string::make(&full) };
     object
+}
+
+/// A file link made the way Apple makes one: a relative path starts from the current folder,
+/// and a folder's link ends in "/". `directory` says whether the path is a folder (`false`
+/// also drops a "/" it ends in, except the root's); `None` asks the disk unless the path
+/// already ends in "/", as `fileURLWithPath:` does.
+pub(super) fn file_url(path: &str, directory: Option<bool>) -> Id {
+    let plain = path.strip_prefix("file://").unwrap_or(path);
+    let mut full = match std::env::current_dir() {
+        Ok(current) if !plain.starts_with('/') => current.join(plain).to_string_lossy().into_owned(),
+        _ => plain.to_string(),
+    };
+    match directory {
+        Some(false) if full.len() > 1 && full.ends_with('/') => {
+            full.pop();
+        }
+        Some(false) => {}
+        _ if !full.ends_with('/') && directory.unwrap_or_else(|| Path::new(&full).is_dir()) => full.push('/'),
+        _ => {}
+    }
+    url(&full, true)
+}
+
+/// A link's path with its %XX escapes decoded, for asking the disk about it.
+fn disk_path(text: &str) -> String {
+    let path = split_link(text).path.as_bytes();
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut index = 0;
+    while index < path.len() {
+        let escaped = path
+            .get(index + 1..index + 3)
+            .filter(|_| path[index] == b'%')
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                bytes.push(byte);
+                index += 3;
+            }
+            None => {
+                bytes.push(path[index]);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 pub(super) fn url_text(object: Id) -> String {
@@ -228,12 +279,16 @@ extern "C" fn url_file(_: Class, _: Sel, path: Id) -> Id {
     if path == 0 {
         0
     } else {
-        url(&string::get(path), true)
+        file_url(&string::get(path), None)
     }
 }
 
-extern "C" fn url_file_directory(class: Class, selector: Sel, path: Id, _directory: u8) -> Id {
-    url_file(class, selector, path)
+extern "C" fn url_file_directory(_: Class, _: Sel, path: Id, directory: u8) -> Id {
+    if path == 0 {
+        0
+    } else {
+        file_url(&string::get(path), Some(directory != 0))
+    }
 }
 
 extern "C" fn url_with_string(_: Class, _: Sel, text: Id) -> Id {
@@ -268,7 +323,7 @@ extern "C" fn url_init_file(_this: Id, _: Sel, path: Id) -> Id {
     if path == 0 {
         0
     } else {
-        url(&string::get(path), true)
+        file_url(&string::get(path), None)
     }
 }
 
@@ -286,7 +341,13 @@ pub(super) extern "C" fn url_path(this: Id, _: Sel) -> Id {
         Some(index) => &rest[index..],
         None => "",
     };
-    string::make(path.split(['?', '#']).next().unwrap_or(""))
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    // Apple leaves a folder link's last "/" off the path (but keeps a lone "/").
+    string::make(if path.len() > 1 {
+        path.strip_suffix('/').unwrap_or(path)
+    } else {
+        path
+    })
 }
 
 extern "C" fn url_scheme(this: Id, _: Sel) -> Id {
@@ -368,13 +429,30 @@ extern "C" fn url_last_component(this: Id, selector: Sel) -> Id {
     runtime::send(path, "lastPathComponent", &[])
 }
 
-extern "C" fn url_appending_component(this: Id, _: Sel, part: Id) -> Id {
+/// The link's text with `part` added as one more path step.
+fn appended_text(this: Id, part: Id) -> String {
     let text = url_text(this);
-    let joined = if text.ends_with('/') {
+    if text.ends_with('/') {
         format!("{text}{}", string::get(part))
     } else {
         format!("{text}/{}", string::get(part))
+    }
+}
+
+/// Like Apple, a file link that now names a folder on disk gets its "/".
+extern "C" fn url_appending_component(this: Id, _: Sel, part: Id) -> Id {
+    let mut joined = appended_text(this, part);
+    let names_folder = {
+        let parts = split_link(&joined);
+        parts.scheme == Some("file")
+            && parts.query.is_none()
+            && parts.fragment.is_none()
+            && !parts.path.ends_with('/')
+            && Path::new(&disk_path(&joined)).is_dir()
     };
+    if names_folder {
+        joined.push('/');
+    }
     url(&joined, false)
 }
 
@@ -390,12 +468,12 @@ extern "C" fn url_file_with_components(_: Class, _: Sel, components: Id) -> Id {
     if path == 0 {
         0
     } else {
-        url(&string::get(path), true)
+        file_url(&string::get(path), None)
     }
 }
 
-extern "C" fn url_init_file_directory(this: Id, selector: Sel, path: Id, _directory: u8) -> Id {
-    url_init_file(this, selector, path)
+extern "C" fn url_init_file_directory(_this: Id, selector: Sel, path: Id, directory: u8) -> Id {
+    url_file_directory(0, selector, path, directory)
 }
 
 extern "C" fn url_init_scheme_host_path(_this: Id, _: Sel, scheme: Id, host: Id, path: Id) -> Id {
@@ -472,15 +550,14 @@ extern "C" fn url_standardized(this: Id, _: Sel) -> Id {
     url(&output, false)
 }
 
-extern "C" fn url_appending_component_directory(this: Id, selector: Sel, part: Id, is_directory: u8) -> Id {
-    let joined = url_appending_component(this, selector, part);
-    if is_directory != 0 {
-        let text = url_text(joined);
-        if !text.ends_with('/') {
-            return url(&format!("{text}/"), false);
-        }
+extern "C" fn url_appending_component_directory(this: Id, _: Sel, part: Id, is_directory: u8) -> Id {
+    let mut joined = appended_text(this, part);
+    if is_directory != 0 && !joined.ends_with('/') {
+        joined.push('/');
+    } else if is_directory == 0 && joined.ends_with('/') && string::get(part).len() > 1 {
+        joined.pop();
     }
-    joined
+    url(&joined, false)
 }
 
 extern "C" fn url_appending_extension(this: Id, _: Sel, extension: Id) -> Id {
@@ -493,14 +570,16 @@ extern "C" fn url_appending_extension(this: Id, _: Sel, extension: Id) -> Id {
     }
     let text = url_text(this);
     let trimmed = text.trim_end_matches('/');
-    url(&format!("{trimmed}.{suffix}"), false)
+    // A folder link keeps its "/" so names resolved against it stay inside.
+    let folder = if trimmed.len() < text.len() { "/" } else { "" };
+    url(&format!("{trimmed}.{suffix}{folder}"), false)
 }
 
 extern "C" fn url_deleting_extension(this: Id, _: Sel) -> Id {
     let path = url_path(this, 0);
     let stripped = string::get(runtime::send(path, "stringByDeletingPathExtension", &[]));
     if url_is_file(this, 0) {
-        url(&stripped, true)
+        file_url(&stripped, Some(url_text(this).ends_with('/')))
     } else {
         let text = url_text(this);
         match text.rfind('.') {
@@ -513,7 +592,7 @@ extern "C" fn url_deleting_extension(this: Id, _: Sel) -> Id {
 extern "C" fn url_standardizing_path(this: Id, selector: Sel) -> Id {
     if url_is_file(this, 0) {
         let standardized = runtime::send(url_path(this, 0), "stringByStandardizingPath", &[]);
-        url(&string::get(standardized), true)
+        file_url(&string::get(standardized), Some(url_text(this).ends_with('/')))
     } else {
         url_standardized(this, selector)
     }
@@ -522,7 +601,7 @@ extern "C" fn url_standardizing_path(this: Id, selector: Sel) -> Id {
 extern "C" fn url_resolving_symlinks(this: Id, _: Sel) -> Id {
     if url_is_file(this, 0) {
         let resolved = runtime::send(url_path(this, 0), "stringByResolvingSymlinksInPath", &[]);
-        url(&string::get(resolved), true)
+        file_url(&string::get(resolved), Some(url_text(this).ends_with('/')))
     } else {
         this
     }

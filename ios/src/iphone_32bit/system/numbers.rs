@@ -69,6 +69,15 @@ pub(super) fn register() {
         "__tanpi",
         handler!(|uc, args| Ret::F64((args.f64() * std::f64::consts::PI).tan())).unwrap(),
     );
+    // Apple's 10 to the power x (math.h `__exp10`, `__exp10f`).
+    function(
+        "__exp10",
+        handler!(|uc, args| Ret::F64(10f64.powf(args.f64()))).unwrap(),
+    );
+    function(
+        "__exp10f",
+        handler!(|uc, args| Ret::F32(10f32.powf(args.f32()))).unwrap(),
+    );
     // Halfway cases away from zero, matching Rust's round.
     function(
         "lround",

@@ -199,6 +199,12 @@ NEWER_FRAMEWORK_ROWS: list[tuple[str, str, tuple[str, ...]]] = [
     ("timeoutIntervalForResource", "d@:", ()),
     # QuartzCore display-link timing.
     ("targetTimestamp", "d@:", ()),
+    # iAd install attribution (iOS 7.1 to 9).
+    ("addClientToSegments:replaceExisting:", "v@:@c", ()),
+    ("determineAppInstallationAttributionWithCompletionHandler:", "v@:@?", ()),
+    ("lookupAdConversionDetails:", "v@:@?", ()),
+    ("requestAttributionDetailsWithBlock:", "v@:@?", ()),
+    ("sharedClient", "@@:", ()),
 ]
 
 CORE_CLASS_PREFIXES = ("NS", "UI", "CA", "AV", "CG", "CL", "MP", "GK", "SK")

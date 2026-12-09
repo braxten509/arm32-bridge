@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use super::urls::{url, url_is_file, url_path, url_text};
+use super::urls::{file_url, url, url_is_file, url_path, url_text};
 use super::{dates, error};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::counted;
@@ -115,7 +115,9 @@ fn resource_value_for(this: Id, key_name: &str) -> Option<Id> {
         "NSURLIsReadableKey" => Some(collections::number_bool(access_ok(libc::R_OK))),
         "NSURLIsWritableKey" => Some(collections::number_bool(access_ok(libc::W_OK))),
         "NSURLIsExecutableKey" => Some(collections::number_bool(access_ok(libc::X_OK))),
-        "NSURLParentDirectoryURLKey" => path.parent().map(|parent| url(&parent.to_string_lossy(), true)),
+        "NSURLParentDirectoryURLKey" => path
+            .parent()
+            .map(|parent| file_url(&parent.to_string_lossy(), Some(true))),
         "NSURLIsUbiquitousItemKey" | "NSURLIsExcludedFromBackupKey" => Some(collections::number_bool(false)),
         _ => None,
     }

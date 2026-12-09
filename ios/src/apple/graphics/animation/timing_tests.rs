@@ -188,17 +188,32 @@ fn the_animation_clock_leads_by_the_phones_present_lead() {
                 "lead {lead}: committed, begins {:.4} s after now",
                 begin - before
             );
-            // Tick on the animation clock until removed and check real-time completion.
-            let give_up = before + 0.4;
-            while layer_animation_for_key(layer, 0, string::make("fade")) != 0 && run_loop::media_time() < give_up {
-                tick_at(Some(layer), run_loop::animation_time());
+            // Tick on the animation clock until removed: it must end `lead` sooner in real time.
+            // Each tick's clock reading is fenced by media time read just before and after, so
+            // the check holds however late the ticks run on a busy machine.
+            let (expected_end, give_up) = (begin + 0.1 - lead, before + 0.4);
+            let (mut last_kept, mut removed) = (f64::NEG_INFINITY, None);
+            loop {
+                let media_before = run_loop::media_time();
+                let clock = run_loop::animation_time();
+                let media_after = run_loop::media_time();
+                tick_at(Some(layer), clock);
+                if layer_animation_for_key(layer, 0, string::make("fade")) == 0 {
+                    removed = Some(media_after);
+                    break;
+                }
+                if media_before > give_up {
+                    break;
+                }
+                last_kept = media_before;
                 std::thread::sleep(Duration::from_micros(500));
             }
-            let ended = run_loop::media_time() - (begin + 0.1 - lead);
+            let removed = removed.unwrap_or_else(|| panic!("lead {lead}: never removed"));
             assert!(
-                (-1e-6..0.01).contains(&ended),
-                "lead {lead}: ends {:.4} s after its last frame is drawn",
-                ended
+                last_kept < expected_end + 1e-6 && removed >= expected_end - 1e-6,
+                "lead {lead}: still shown {:.4} s and gone {:.4} s after its last frame",
+                last_kept - expected_end,
+                removed - expected_end
             );
             layer_remove_all_animations(layer, 0);
         });

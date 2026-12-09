@@ -13,6 +13,8 @@
 /android/GameBridge-*.apk
 # Crush's chat database for this folder.
 /.crush
+# CommandCode's settings for this folder.
+/.commandcode
 # qemu crash dumps from PC test runs.
 *.core
 # Python bytecode caches.

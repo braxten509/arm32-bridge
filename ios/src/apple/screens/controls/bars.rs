@@ -3,7 +3,7 @@
 //! Used by `super::register` during UIKit control setup and by `navigation` when creating and
 //! refreshing navigation bars, toolbars, and controller navigation items.
 //!
-//! Uses `super::{bar_layout, helpers}`, `core_data::collections`, `graphics::geometry`,
+//! Uses `super::{accessibility, bar_layout, helpers}`, `core_data::collections`, `graphics::geometry`,
 //! `shared::{counted, object, properties, stubs}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: re-exported `BAR_HEIGHT` and `refresh_bar`, `register`, generated
@@ -70,6 +70,7 @@ pub(super) fn register() {
     );
 
     let bar_item = define_class("UIBarItem", "NSObject", OBJECT_INSTANCE_SIZE);
+    super::accessibility::add_identifier(bar_item);
     methods(
         bar_item,
         &[

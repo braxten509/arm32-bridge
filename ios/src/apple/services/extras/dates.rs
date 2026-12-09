@@ -7,7 +7,8 @@
 //! `crate::apple::core_data::string`, and `crate::loader::symbols::Registry`.
 //!
 //! Main parts, in order: epoch and distant-date constants, public timestamp helpers
-//! (`now_since_2001`, `date`, `date_value`), `register`, and Objective-C `NSDate` methods.
+//! (`now_since_2001`, `date`, `date_from_unix_seconds`, `date_value`), `register`, and Objective-C
+//! `NSDate` methods.
 
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -32,6 +33,11 @@ pub fn date(seconds: f64) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSDate"));
     unsafe { *((object + PAYLOAD_OFFSET) as *mut f64) = seconds };
     object
+}
+
+/// Allocates a new `NSDate` for `seconds` since 1970 (Unix time).
+pub fn date_from_unix_seconds(seconds: f64) -> Id {
+    date(seconds - SINCE_1970)
 }
 
 /// Reads an `NSDate`'s stored seconds since Apple's 2001-01-01 reference date.

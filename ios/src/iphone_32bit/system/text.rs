@@ -5,8 +5,8 @@
 //! engine::runtime, iphone_32bit::linux_errno_from_darwin}`.
 //!
 //! Main parts, in order: error constant, `register` (`__*printf_chk`, `__str*_chk`,
-//! `memset_pattern*`, `strerror`/`strerror_r`, `__assert_rtn`), `darwin_strerror`, and private
-//! buffer-writing helpers.
+//! `memset_pattern*`, `bcopy`, `strerror`/`strerror_r`, `__assert_rtn`), `darwin_strerror`, and
+//! private buffer-writing helpers.
 
 use arm32_bridge::android::system_calls::printf;
 use arm32_bridge::engine::runtime::{mem, shared, stop_with_fault, ArgSource, Args, Handler, Ret, Uc, VaList};
@@ -14,7 +14,7 @@ use arm32_bridge::handler;
 use arm32_bridge::iphone_32bit::linux_errno_from_darwin;
 
 use super::super::function;
-use super::host_cstring;
+use super::{bionic, forward, host_cstring};
 
 const DARWIN_ERANGE: u32 = 34;
 
@@ -111,6 +111,16 @@ pub(super) fn register() {
         };
         function(name, handler);
     }
+    // bcopy(source, destination, length): memmove with the first two arguments swapped.
+    function(
+        "bcopy",
+        handler!(|uc, args| {
+            let (source, destination, length) = (args.u32(), args.u32(), args.u32());
+            forward(uc, bionic!("memmove"), [destination, source, length, 0]);
+            Ret::Void
+        })
+        .unwrap(),
+    );
     function(
         "strerror",
         handler!(|uc, args| {

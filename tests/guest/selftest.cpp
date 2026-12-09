@@ -395,33 +395,49 @@ static bool small_counters_exact(void) {
     return bad_rounds == 0;
 }
 
-static volatile unsigned busy_sink;
-static void *busy_work(void *) {
+static volatile unsigned busy_sinks[4];
+static double busy_began[4], busy_ended[4], busy_processor_seconds[4];
+static double thread_processor_seconds(void) {
+    struct timespec used = {0, 0};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used) != 0) return -1;
+    return used.tv_sec + used.tv_nsec / 1e9;
+}
+static void *busy_work(void *slot) {
+    long index = (long)slot;
+    double began = seconds_now(), first = thread_processor_seconds();
     unsigned x = 1;
     for (int i = 0; i < 60000000; i++) x = x * 1103515245u + 12345u;
-    busy_sink = x;
+    busy_sinks[index] = x;
+    double last = thread_processor_seconds();
+    busy_ended[index] = seconds_now();
+    busy_began[index] = began;
+    busy_processor_seconds[index] = first < 0 || last < 0 ? -1 : last - first;
     return nullptr;
 }
-static double run_busy_threads(int count) {
-    pthread_t threads[4];
-    double started = seconds_now();
-    for (int i = 0; i < count; i++) pthread_create(&threads[i], nullptr, busy_work, nullptr);
-    for (int i = 0; i < count; i++) pthread_join(threads[i], nullptr);
-    return seconds_now() - started;
-}
-// Four busy threads finish in well under four times what one takes alone
-// (best of three runs each; the phone's cores differ in speed, and the
-// guest cannot pick them).
+// Four busy threads run at the same time when together they use clearly more
+// processor time than the clock time from the first one starting its loop to
+// the last one ending it; taking turns, they could use at most as much. Clock
+// time alone says little: the phone changes its cores' speed, native code too.
 static bool busy_threads_overlap(void) {
-    double one = 1e9, four = 1e9;
+    double most = 0;
     for (int run = 0; run < 3; run++) {
-        double took = run_busy_threads(1);
-        if (took < one) one = took;
-        took = run_busy_threads(4);
-        if (took < four) four = took;
+        pthread_t threads[4];
+        long started = 0;
+        while (started < 4 && pthread_create(&threads[started], nullptr, busy_work, (void *)started) == 0) started++;
+        for (long i = 0; i < started; i++) pthread_join(threads[i], nullptr);
+        if (started < 4) continue;
+        double first = busy_began[0], last = busy_ended[0], used = 0;
+        bool measured = true;
+        for (int i = 0; i < 4; i++) {
+            if (busy_began[i] < first) first = busy_began[i];
+            if (busy_ended[i] > last) last = busy_ended[i];
+            if (busy_processor_seconds[i] < 0) measured = false;
+            used += busy_processor_seconds[i];
+        }
+        if (measured && last > first && used / (last - first) > most) most = used / (last - first);
     }
-    __android_log_print(ANDROID_LOG_INFO, TAG, "busy threads: one %.0f ms, four %.0f ms", one * 1000, four * 1000);
-    return four < 0.75 * 4 * one;
+    __android_log_print(ANDROID_LOG_INFO, TAG, "busy threads: up to %.1f ran at once (best of 3)", most);
+    return most > 1.5;
 }
 
 // Two threads open a library whose start-up code takes 200 ms; both must get

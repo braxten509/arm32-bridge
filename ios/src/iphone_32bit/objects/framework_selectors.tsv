@@ -7190,3 +7190,8 @@ taskIdentifier	I@:
 timeoutIntervalForRequest	d@:
 timeoutIntervalForResource	d@:
 targetTimestamp	d@:
+addClientToSegments:replaceExisting:	v@:@c
+determineAppInstallationAttributionWithCompletionHandler:	v@:@?
+lookupAdConversionDetails:	v@:@?
+requestAttributionDetailsWithBlock:	v@:@?
+sharedClient	@@:

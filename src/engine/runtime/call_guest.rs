@@ -25,6 +25,8 @@ pub struct Args {
     pub registers: [u32; 4],
     next_register: usize,
     stack: u32,
+    /// Where the stacked arguments start: the caller's stack pointer.
+    stack_start: u32,
 }
 
 impl Args {
@@ -33,6 +35,7 @@ impl Args {
             registers: [cpu.reg(0), cpu.reg(1), cpu.reg(2), cpu.reg(3)],
             next_register: 0,
             stack: cpu.reg(SP),
+            stack_start: cpu.reg(SP),
         }
     }
 
@@ -42,6 +45,7 @@ impl Args {
             registers,
             next_register: 0,
             stack,
+            stack_start: stack,
         }
     }
 
@@ -96,7 +100,11 @@ impl ArgSource for Args {
             return low | (high << 32);
         }
         self.next_register = 4;
-        self.stack = (self.stack + 7) & !7;
+        // A 64-bit value sits at the next multiple of 8 bytes from where the stacked arguments
+        // start. Compiled code counts from the caller's stack pointer, which iPhone code keeps only
+        // 4-byte aligned (Apple's rule), so rounding the address itself would be 4 bytes off there.
+        let used = self.stack.wrapping_sub(self.stack_start);
+        self.stack = self.stack_start.wrapping_add((used + 7) & !7);
         let value = mem().read_u64(self.stack);
         self.stack += 8;
         value

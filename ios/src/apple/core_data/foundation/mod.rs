@@ -12,6 +12,7 @@
 
 mod bundle;
 mod bundle_extras;
+mod bundle_info;
 mod cloud;
 mod defaults;
 mod notifications;

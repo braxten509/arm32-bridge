@@ -61,7 +61,7 @@ pub(crate) use button_layout::button_title_view;
 pub(crate) use buttons::button_take_content;
 pub(crate) use control::{control_touches_ended, listens_for, send_actions};
 pub use fonts::{font, font_name_and_size, system_font, text_size};
-pub use helpers::{call_block_later, later, not_drawn, tell, Insets};
+pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
