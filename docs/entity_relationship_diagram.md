@@ -249,32 +249,17 @@ erDiagram
         int oldest_target_sdk "Min targetSdkVersion learned from Android"
     }
 
-    PREFS_HIDDEN_GAMES {
-        string pref_file PK "SharedPrefs: hidden_games"
-        list hidden_state_keys "Set of hidden Game.stateKey strings"
-    }
-
-    PREFS_OFFLINE_AUTO_SWITCH {
-        string pref_file PK "SharedPrefs: offline_auto_switch"
-        list auto_switched_games "Fallback set for older converted APKs"
-        list keep_recording_games "Manual Record opt-out set"
-    }
-
-    PREFS_IPHONE_NAMES {
-        string pref_file PK "SharedPrefs: iphone-names"
-        string bundle_id FK "Key = CFBundleIdentifier"
-        string custom_name "Value = user rename"
-    }
-
-    PREFS_IPHONE_APPS {
-        string pref_file PK "SharedPrefs: iphone-apps"
-        list declined "Launcher package names user cancelled"
-    }
-
-    PREFS_MOVED_FOLDERS {
-        string pref_file PK "SharedPrefs: moved-folders"
-        string old_path PK "Previous .app folder path"
-        string new_path "Current .app folder path (up to 7 redirects)"
+    GAME_RECORDS_FILE {
+        string file PK "filesDir/game-records.json (GameRecords.kt, AtomicFile, version 1)"
+        string record_key PK "Game.stateKey, ios:<folder>, id:<bundle id> or app:<package>"
+        string fingerprint "SHA-256 of a trusted iPhone game's program (TrustedGames)"
+        bool hidden "Card is under Hidden (HiddenGames)"
+        string name "iPhone game's custom name, on id:<bundle id> (IphoneGames)"
+        bool app_declined "User declined the game's own app, on app:<package> (IphoneApps)"
+        bool offline_auto_switched "Fallback for older converted APKs (OfflineAutoSwitch)"
+        bool offline_keep_recording "Manual Record opt-out (OfflineAutoSwitch)"
+        string moved "old .app path -> new .app path (up to 7 redirects)"
+        list flags "One-time steps done, e.g. existing-apps-trusted"
     }
 
     SIGNING_KEY ||..o{ IPHONE_LAUNCHER_APP : "signs v1/v2"
@@ -292,10 +277,8 @@ erDiagram
     }
 
     GAME_RECORD |o..o| IPHONE_LAUNCHER_APP : "optional home-screen wrapper"
-    PREFS_IPHONE_NAMES |o..o| GAME_RECORD : "overrides label [R]"
-    PREFS_HIDDEN_GAMES }o..o{ GAME_RECORD : "filters Games tab [R]"
-    PREFS_OFFLINE_AUTO_SWITCH }o..o{ GAME_RECORD : "controls Record->Offline [R/U]"
-    PREFS_MOVED_FOLDERS }o..o| IPHONE_LAUNCHER_APP : "resolves old app path [R]"
+    GAME_RECORDS_FILE |o..o| GAME_RECORD : "custom name, hidden, Offline Play fallback, trust [R/U]"
+    GAME_RECORDS_FILE }o..o| IPHONE_LAUNCHER_APP : "resolves old app path, declined installs [R/U]"
 ```
 
 ### 2.2 Created / Read / Updated / Used Table (`android/`)
@@ -312,12 +295,7 @@ erDiagram
 | iPhone pre-restore copy | Disk (private) | `filesDir/ios-replaced/<name>/` | Directory snapshot | `BackupRestore.restoreIphone` (atomic rename from `ios/<name>`) | Safety copy if restore swap fails or user needs previous saves | Replaced on next restore of same game |
 | Signing key | Keystore | Owner: `assets/debug.keystore` (PKCS#12); Public: `AndroidKeyStore` alias `gamebridge-games` | RSA-2048 private key + X.509 cert chain | Generated lazily once by `Signing.phoneKey` (public builds) | `Signing.sign` (`Converter`, `IphoneApps`), `Signing.existingCertificateDigests` (offline provider cert pin) | Removed if Game Bridge is uninstalled |
 | `converter` prefs | Prefs | `shared_prefs/converter.xml` | Android XML (`oldest_target_sdk`) | `Converter.rememberMinimumTarget` when Android rejects old `targetSdkVersion` | `Converter.knownMinimumTarget`, `Converter.convert`, `BackupRestore.restore` | Monotonically increases |
-| `hidden_games` prefs | Prefs | `shared_prefs/hidden_games.xml` | Android XML (`hidden_state_keys` string set) | `HiddenGames.hide` / `unhide` | `HiddenGames.keys` (`MainScreen`, Move all, backups) | Entry removed on unhide |
-| `offline_auto_switch` prefs | Prefs | `shared_prefs/offline_auto_switch.xml` | Android XML (`auto_switched_games`, `keep_recording_games`) | `OfflineAutoSwitch.noteUserSelectedMode`, `maybeAutoSwitchToOffline` | `OfflineAutoSwitch.isManualRecordKept`, `wasAutoSwitched` | Updated on mode changes |
-| `iphone-names` prefs | Prefs | `shared_prefs/iphone-names.xml` | Android XML (`<bundleId> -> customName`) | `IphoneGames.rename` | `IphoneGames.customName` (`Games`, `IosGameActivity`) | Key removed when renamed blank |
-| `iphone-apps` prefs | Prefs | `shared_prefs/iphone-apps.xml` | Android XML (`declined` string set) | `IphoneApps.setDeclined` when user cancels install prompt | `IphoneApps.update` (skips declined apps) | Cleared when user taps Install app manually |
-| `moved-folders` prefs | Prefs | `shared_prefs/moved-folders.xml` | Android XML (`oldPath -> newPath`) | `Games.remember` (`GameFolders.kt`) after moving `.app` | `Games.current` (`OpenIphoneGame`, `BackupWriter`, `BackupRestore`) | Follows up to 7 redirects (8 paths incl. start) |
-| `trusted-games` prefs | Prefs | `shared_prefs/trusted-games.xml` | Android XML (`canonical .app path -> SHA-256 of its CFBundleExecutable`, plus `:existing-added`) | `TrustedGames.trust` on `.ipa` unpack, game app install, Play from a card, a yes to the question; `TrustedGames.move` after moving `.app`; `trustExistingApps` once for apps and shortcuts made before the list | `OpenIphoneGame` (opens without asking only on a matching fingerprint) | Entry moved with the folder; stale entries of deleted games stay harmless |
+| `game-records.json` | Disk (private) | `filesDir/game-records.json` | JSON (`version`, `records` by key, `moved`, `flags`); written whole with `AtomicFile` | `GameRecords.update` / `move` / `setFlag`, called by `HiddenGames`, `OfflineAutoSwitch`, `IphoneGames.rename`, `IphoneApps.setDeclined`, `TrustedGames`, `Games.remember`; filled once from the six old preference files (`OldGamePreferences`) | `GameRecords.get` / `keysWhere` / `movedTo` (`MainScreen`, `IosGameActivity` reads only, `OpenIphoneGame`, `Games.current`) | A game's record moves with its folder; records with nothing set are dropped; the old preference files are left untouched |
 | Scratch cache dirs | Disk (private) | `cacheDir/{convert,restore,iphone-app,inspect,inspect-data,inspect-engine}` | Temporary working folders | `Converter`, `BackupRestore`, `IphoneApps`, `GameApks` | Same callers during active job | `deleteRecursively()` in `finally` blocks |
 | `Conversions` live state | Live memory | `Conversions` singleton (`Conversions.kt`) | Compose `mutableStateMapOf` + flags | `Conversions.convert`, `unpack`, `move` | `MainScreen`, `GameCards`, `Backups` (locks concurrent ops) | Process lifetime |
 | `OfflineStatus` / `OfflineBadges` | Live memory | `OfflineBridge.kt`, `OfflineAutoSwitch.kt` | In-memory snapshot + poll loop (2 s) | `OfflineBridge.queryStatus` / `setMode` | `OfflineSheet`, `GameCards`, `ObserveOfflineAutoSwitch` | Refreshed on resume and poll |
@@ -335,8 +313,8 @@ flowchart TD
     parse_file --> update_seen["Store result in seen[]"]
     reuse --> merge["Attach loose .obb/.zip, merge duplicate copies, add installed converted apps"]
     update_seen --> merge
-    merge --> rename_check["Apply custom name from iphone-names prefs"]
-    rename_check --> hide_filter["Split Games / Originals / Hidden (hidden_games prefs)"]
+    merge --> rename_check["Apply custom name from game-records.json"]
+    rename_check --> hide_filter["Split Games / Originals / Hidden (game-records.json)"]
     hide_filter --> save_cache["Atomic write games.json + prune unused icons/*.png"]
 
     ipa_tap["User taps Unpack on .ipa"] --> stage_unpack["Extract into .name.unpack-ns staging dir"]
@@ -345,9 +323,9 @@ flowchart TD
     verify_plist -->|"No"| fail_unpack["Delete staging dir + report failure"]
 
     launch_icon["Home-screen Launcher app tapped"] --> read_meta["Launcher.java reads meta-data game path"]
-    read_meta --> open_act["OpenIphoneGame resolves moved-folders prefs"]
+    read_meta --> open_act["OpenIphoneGame resolves moved folders in game-records.json"]
     open_act --> check_ext{"Inside shared storage & ends in .app & has Info.plist?"}
-    check_ext -->|"Yes"| check_trust{"trusted-games has it with the same program fingerprint?"}
+    check_ext -->|"Yes"| check_trust{"game-records.json has it with the same program fingerprint?"}
     check_ext -->|"No"| toast_err["Show missing-folder toast and exit"]
     check_trust -->|"Yes, or new and the user pressed Play on its card"| start_ios["Start IosGameActivity in :ios process"]
     check_trust -->|"No"| ask_user{"Ask: Open this game?"}
@@ -1777,12 +1755,9 @@ flowchart TD
 
 <Game Bridge shared_prefs>/
 ├── converter.xml                # oldest_target_sdk
-├── backups.xml                  # SAF folder URI/name, last stats, auto_enabled, auto_days
-├── hidden_games.xml             # hidden_state_keys
-├── offline_auto_switch.xml      # auto_switched_games, keep_recording_games
-├── iphone-names.xml             # CFBundleIdentifier -> custom name
-├── iphone-apps.xml              # declined launcher packages
-└── moved-folders.xml            # old .app path -> new .app path
+└── backups.xml                  # SAF folder URI/name, last stats, auto_enabled, auto_days
+    (hidden_games, offline_auto_switch, iphone-names, iphone-apps, moved-folders and trusted-games
+     are only read once, into filesDir/game-records.json; see GameRecords.kt)
 
 <Converted Android game filesDir>/
 ├── arm32bridge-sounds.txt       # Cocos2dx audio preload log (32-bit games)

@@ -379,7 +379,7 @@ with its own key and installs it (`IphoneApps.kt`). After each search it
 makes or updates the app of every game whose stamp differs; Android asks
 once per new game, updates go through silently. A "no" is remembered;
 the card's menu then has "Install app". Cards have "Rename" (names in
-the "iphone-names" settings, applied after the search's kept results);
+GameRecords' game-records.json, applied after the search's kept results);
 the new name goes to the card, the game's app and the game screen.
 Emulator: all three apps installed, opening the IB3 app starts IB3.
 

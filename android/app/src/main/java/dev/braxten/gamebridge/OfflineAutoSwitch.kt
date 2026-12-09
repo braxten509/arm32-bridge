@@ -1,6 +1,7 @@
 // Automatic Record -> Offline Play switching once closed games finish downloading, with manual opt-out.
-// Used by MainScreen.kt, OfflineSheet.kt, and OfflineSheetParts.kt. Uses OfflineBridge.kt and Backups.kt.
-// Main parts: fallback preferences & switching rules in OfflineAutoSwitch, plus ObserveOfflineAutoSwitch UI hook.
+// Used by MainScreen.kt, OfflineSheet.kt, and OfflineSheetParts.kt.
+// Uses OfflineBridge.kt, Backups.kt and GameRecords.kt.
+// Main parts: fallback state (in GameRecords) & switching rules in OfflineAutoSwitch, plus ObserveOfflineAutoSwitch.
 
 package dev.braxten.gamebridge
 
@@ -16,9 +17,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val PREFERENCES_NAME = "offline_auto_switch"
-private const val KEY_AUTO_SWITCHED = "auto_switched_games"
-private const val KEY_KEEP_RECORDING = "keep_recording_games"
 private const val AUTO_SWITCH_POLL_MILLISECONDS = 2_000L
 
 /**
@@ -26,7 +24,6 @@ private const val AUTO_SWITCH_POLL_MILLISECONDS = 2_000L
  * while respecting a player's manual choice to re-enable Record without ever turning it off again.
  */
 object OfflineAutoSwitch {
-    private val preferencesLock = Any()
     private val switchLock = Any()
     private val switchedInSession = HashSet<String>()
 
@@ -37,7 +34,7 @@ object OfflineAutoSwitch {
         status: OfflineStatus,
     ): Boolean =
         status.autoOfflineDisabled ||
-            (!status.providerReportsAutoState && readSet(context, KEY_KEEP_RECORDING).contains(game.stateKey))
+            (!status.providerReportsAutoState && GameRecords.get(context, game.stateKey).offlineKeepRecording)
 
     /** True when this game's current Offline Play state came from Game Bridge's automatic switch. */
     fun wasAutoSwitched(
@@ -46,7 +43,7 @@ object OfflineAutoSwitch {
         status: OfflineStatus,
     ): Boolean =
         status.autoSwitchedOffline ||
-            (!status.providerReportsAutoState && readSet(context, KEY_AUTO_SWITCHED).contains(game.stateKey))
+            (!status.providerReportsAutoState && GameRecords.get(context, game.stateKey).offlineAutoSwitched)
 
     /** Records a player's manual mode choice (persisting fallback state for older converted APKs too). */
     fun noteUserSelectedMode(
@@ -58,37 +55,28 @@ object OfflineAutoSwitch {
         synchronized(switchLock) {
             switchedInSession.remove(game.stateKey)
         }
-        synchronized(preferencesLock) {
-            val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-            val autoSwitched = readSet(context, KEY_AUTO_SWITCHED).toMutableSet()
-            val keptManual = readSet(context, KEY_KEEP_RECORDING).toMutableSet()
-            val key = game.stateKey
+        GameRecords.update(context, game.stateKey) { record ->
             when (chosenMode) {
                 OfflineMode.Record -> {
-                    if (previousStatus.mode == OfflineMode.Offline ||
-                        previousStatus.hasSavedData ||
-                        previousStatus.autoSwitchedOffline ||
-                        key in autoSwitched
-                    ) {
-                        keptManual.add(key)
-                    }
-                    autoSwitched.remove(key)
+                    val keep =
+                        previousStatus.mode == OfflineMode.Offline ||
+                            previousStatus.hasSavedData ||
+                            previousStatus.autoSwitchedOffline ||
+                            record.offlineAutoSwitched
+                    record.copy(offlineAutoSwitched = false, offlineKeepRecording = record.offlineKeepRecording || keep)
                 }
 
                 OfflineMode.Offline -> {
-                    autoSwitched.remove(key)
+                    record.copy(offlineAutoSwitched = false)
                 }
 
                 OfflineMode.Off -> {
-                    autoSwitched.remove(key)
-                    if (!previousStatus.hasSavedData) keptManual.remove(key)
+                    record.copy(
+                        offlineAutoSwitched = false,
+                        offlineKeepRecording = record.offlineKeepRecording && previousStatus.hasSavedData,
+                    )
                 }
             }
-            preferences
-                .edit()
-                .putStringSet(KEY_AUTO_SWITCHED, autoSwitched)
-                .putStringSet(KEY_KEEP_RECORDING, keptManual)
-                .apply()
         }
     }
 
@@ -118,15 +106,7 @@ object OfflineAutoSwitch {
                 )
             if (updated.mode != OfflineMode.Offline) return null
             switchedInSession.add(game.stateKey)
-            synchronized(preferencesLock) {
-                val autoSwitched = readSet(context, KEY_AUTO_SWITCHED).toMutableSet()
-                autoSwitched.add(game.stateKey)
-                context
-                    .getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putStringSet(KEY_AUTO_SWITCHED, autoSwitched)
-                    .apply()
-            }
+            GameRecords.update(context, game.stateKey) { it.copy(offlineAutoSwitched = true) }
             return updated
         }
     }
@@ -145,15 +125,6 @@ object OfflineAutoSwitch {
             }
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
-
-    private fun readSet(
-        context: Context,
-        key: String,
-    ): Set<String> =
-        context
-            .getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-            .getStringSet(key, emptySet())
-            .orEmpty()
 }
 
 /** Refreshes game offline badges on resume and polls while closed games finish downloading to auto-switch them. */

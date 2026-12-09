@@ -235,34 +235,27 @@ internal fun Games.move(
     return problems.firstOrNull()
 }
 
-internal const val MOVED = "moved-folders"
-
-/** An iPhone game's old folder → its new one, for home-screen apps and shortcuts that still have the old one. */
+/**
+ * An iPhone game's old folder → its new one, for home-screen apps and shortcuts that still have the old one.
+ * GameRecords carries everything known about the game (trust, hidden, Offline Play) to the new folder too.
+ */
 internal fun Games.remember(
     context: Context,
     from: File,
     to: File,
-) {
-    context
-        .getSharedPreferences(MOVED, Context.MODE_PRIVATE)
-        .edit()
-        .putString(from.path, to.path)
-        .commit()
-    TrustedGames.move(context, from, to)
-}
+) = GameRecords.move(context, from, to)
 
 /** Where an iPhone game folder is now: `folder` itself, or where Game Bridge moved it. */
 fun Games.current(
     context: Context,
     folder: File,
 ): File {
-    val moved = context.getSharedPreferences(MOVED, Context.MODE_PRIVATE)
     // Moved more than once: follow each step (a few at most, so a loop of entries can't hang).
     return generateSequence(folder) { from ->
         if (File(from, "Info.plist").isFile) {
             null
         } else {
-            (moved.getString(from.path, null) ?: moved.getString(from.canonicalPath, null))?.let(::File)
+            (GameRecords.movedTo(context, from.path) ?: GameRecords.movedTo(context, from.canonicalPath))?.let(::File)
         }
     }.take(8)
         .last()

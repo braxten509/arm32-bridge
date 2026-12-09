@@ -1,6 +1,8 @@
 // Opening unpacked iPhone games: from their card, from their own icons, and under their own names.
+//
 // Used by GameDialogs.kt, MainScreen.kt, GameApks.kt, IosGameActivity.kt and OpenIphoneGame.kt.
-// Uses Android's shortcut manager, OpenIphoneGame.kt (checks a game may open) and IosGameActivity.kt (runs it).
+// Uses Android's shortcut manager, OpenIphoneGame.kt (checks a game may open), IosGameActivity.kt (runs it),
+// and GameRecords.kt for custom names.
 // Main parts: customName and rename, intent (the game screen), play, and updateShortcuts (home screen icons).
 
 package dev.braxten.gamebridge
@@ -13,14 +15,11 @@ import android.graphics.drawable.Icon
 
 /** Opening unpacked iPhone games: from their card, and from their own icons. */
 object IphoneGames {
-    private const val NAMES = "iphone-names"
-
     /** The name the user gave a game (by its CFBundleIdentifier), or null for the game's own. */
     fun customName(
         context: Context,
         id: String,
-    ): String? =
-        context.getSharedPreferences(NAMES, Context.MODE_PRIVATE).getString(id, null)?.takeIf { it.isNotBlank() }
+    ): String? = GameRecords.get(context, GameRecords.idKey(id)).name?.takeIf { it.isNotBlank() }
 
     /** Renames a game; a blank name goes back to the game's own. */
     fun rename(
@@ -28,9 +27,7 @@ object IphoneGames {
         id: String,
         name: String,
     ) {
-        val names = context.getSharedPreferences(NAMES, Context.MODE_PRIVATE).edit()
-        if (name.isBlank()) names.remove(id) else names.putString(id, name.trim())
-        names.commit()
+        GameRecords.update(context, GameRecords.idKey(id)) { it.copy(name = name.trim().ifEmpty { null }) }
     }
 
     /** Opening `game` through OpenIphoneGame, which asks first if Game Bridge didn't set it up or it changed. */

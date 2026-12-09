@@ -1,9 +1,9 @@
 // Which iPhone game folders Game Bridge opens without asking, each with a fingerprint of the game's program.
 //
 // Used by OpenIphoneGame.kt (every way into a game goes through it), IphoneGames.kt (a card's Play),
-// IphoneApps.kt (a game's own app), GameIphone.kt (unpacking an .ipa) and GameFolders.kt (moving a game).
-// Uses Android's private preferences, SHA-256, Plist.kt, and Signing.kt with OfflineBridge.kt to check app signers.
-// Main parts: Look (what is known about a folder), look, trust, choose, move, and trustExistingApps.
+// IphoneApps.kt (a game's own app) and GameIphone.kt (unpacking an .ipa).
+// Uses GameRecords.kt (where fingerprints are kept), SHA-256, Plist.kt, and Signing.kt with OfflineBridge.kt.
+// Main parts: Look (what is known about a folder), look, trust, choose, and trustExistingApps.
 
 package dev.braxten.gamebridge
 
@@ -24,10 +24,8 @@ import java.security.MessageDigest
  * trusted. A different program asks again, so a trusted game can't be swapped behind the user.
  */
 object TrustedGames {
-    private const val PREFERENCES = "trusted-games"
-
-    /** Set once the games set up before this list existed are added (paths start with "/", so it can't clash). */
-    private const val EXISTING_ADDED = ":existing-added"
+    /** The GameRecords flag set once the games set up before this list existed are trusted. */
+    internal const val EXISTING_ADDED = "existing-apps-trusted"
 
     /** Folders the user just pressed Play on, for OpenIphoneGame; only in memory, so other apps can't add any. */
     private val chosenFolders = HashSet<String>()
@@ -46,7 +44,7 @@ object TrustedGames {
         context: Context,
         folder: File,
     ): Look {
-        val saved = preferences(context).getString(key(folder), null)
+        val saved = GameRecords.get(context, key(folder)).fingerprint
         return Look(program(folder)?.let(::fingerprint), saved)
     }
 
@@ -58,7 +56,7 @@ object TrustedGames {
         knownFingerprint: String? = null,
     ) {
         val known = knownFingerprint ?: program(folder)?.let(::fingerprint) ?: return
-        preferences(context).edit().putString(key(folder), known).commit()
+        GameRecords.update(context, key(folder)) { it.copy(fingerprint = known) }
     }
 
     /** Trusts `folder` unless it already is: a trusted game whose program changed still asks. */
@@ -67,7 +65,7 @@ object TrustedGames {
         context: Context,
         folder: File,
     ) {
-        if (!preferences(context).contains(key(folder))) trust(context, folder)
+        if (GameRecords.get(context, key(folder)).fingerprint == null) trust(context, folder)
     }
 
     /** The user pressed Play on `folder`'s card: OpenIphoneGame trusts it if it is new. */
@@ -80,22 +78,6 @@ object TrustedGames {
     @Synchronized
     fun takeChosen(folder: File) = chosenFolders.remove(key(folder))
 
-    /** A trusted game moved from `from` to `to`: it stays trusted with the same fingerprint. */
-    @Synchronized
-    fun move(
-        context: Context,
-        from: File,
-        to: File,
-    ) {
-        val preferences = preferences(context)
-        val known = preferences.getString(key(from), null) ?: preferences.getString(from.path, null) ?: return
-        preferences
-            .edit()
-            .remove(key(from))
-            .putString(key(to), known)
-            .commit()
-    }
-
     /**
      * Trusts the games Game Bridge had already set up before this list existed, once.
      *
@@ -105,14 +87,13 @@ object TrustedGames {
      */
     @Synchronized
     fun trustExistingApps(context: Context) {
-        val preferences = preferences(context)
-        if (preferences.getBoolean(EXISTING_ADDED, false)) return
+        if (GameRecords.flag(context, EXISTING_ADDED)) return
         val folders = appFolders(context) + shortcutFolders(context)
         for (path in folders) {
             val folder = Games.current(context, File(path))
             if (File(folder, "Info.plist").isFile) trustIfNew(context, folder)
         }
-        preferences.edit().putBoolean(EXISTING_ADDED, true).commit()
+        GameRecords.setFlag(context, EXISTING_ADDED)
     }
 
     /** The game's name from its Info.plist (the folder's name if it has none), for the question. */
@@ -137,9 +118,9 @@ object TrustedGames {
         return OfflineVaultArchive.digestHex(digest)
     }
 
-    private fun preferences(context: Context) = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-
-    private fun key(folder: File): String = runCatching { folder.canonicalPath }.getOrDefault(folder.path)
+    /** The folder's record key, by its real path, so another way of writing the same path finds the same record. */
+    private fun key(folder: File): String =
+        GameRecords.folderKey(runCatching { folder.canonicalFile }.getOrDefault(folder))
 
     /** The game's program named in its Info.plist, or null when it is missing or points outside the folder. */
     private fun program(folder: File): File? {

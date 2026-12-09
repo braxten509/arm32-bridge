@@ -1,6 +1,8 @@
 // Makes each iPhone game its own small Android app (name, icon) by editing a launcher template.
+//
 // Used by the game cards and dialogs (GameCards.kt, GameDialogs.kt) and by OpenIphoneGame.kt.
-// Uses Signing.kt and Installer.kt to sign and install, ApplePng.kt for icons, and assets/iphone-launcher.apk.
+// Uses Signing.kt and Installer.kt to sign and install, ApplePng.kt for icons, assets/iphone-launcher.apk,
+// and GameRecords.kt for the apps the user said no to.
 // Main parts: update and install (make the app), stamp (is it up to date), build, and the binary text replacers.
 
 package dev.braxten.gamebridge
@@ -40,8 +42,6 @@ object IphoneApps {
 
     /** The meta-data in a game's app that names the game's folder (iphone-launcher/AndroidManifest.xml). */
     internal const val GAME_FOLDER = "dev.braxten.gamebridge.game"
-    private const val PREFERENCES = "iphone-apps"
-    private const val DECLINED = "declined"
 
     /** The app's package name: Game Bridge's, then the game's own id (com.chairentertainment.IB2). */
     fun packageOf(game: Game): String {
@@ -60,16 +60,16 @@ object IphoneApps {
 
     /** The user said no to Android's install question for this game: not asked again by itself. */
     private fun declined(context: Context): Set<String> =
-        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getStringSet(DECLINED, emptySet()).orEmpty()
+        GameRecords
+            .keysWhere(context) { it.appDeclined }
+            .mapTo(HashSet()) { it.removePrefix(GameRecords.appKey("")) }
 
     private fun setDeclined(
         context: Context,
         packageName: String,
         value: Boolean,
     ) {
-        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        val set = declined(context).toMutableSet().apply { if (value) add(packageName) else remove(packageName) }
-        preferences.edit().putStringSet(DECLINED, set).apply()
+        GameRecords.update(context, GameRecords.appKey(packageName)) { it.copy(appDeclined = value) }
     }
 
     /**

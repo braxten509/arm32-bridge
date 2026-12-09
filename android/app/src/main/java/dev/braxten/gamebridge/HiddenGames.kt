@@ -1,6 +1,6 @@
 // Persistent list of games hidden from Game Bridge, plus the home tab bar and hidden-game card.
-// Used by MainScreen.kt, MainActivity.kt, and GameCards.kt. Uses MainActivity.kt colors and Games.kt.
-// Main parts: HomeTab, HiddenGames preference store, HomeTabSwitch pill bar, and HiddenCard.
+// Used by MainScreen.kt, MainActivity.kt, and GameCards.kt. Uses MainActivity.kt colors, Games.kt and GameRecords.kt.
+// Main parts: HomeTab, HiddenGames (kept in GameRecords), HomeTabSwitch pill bar, and HiddenCard.
 
 package dev.braxten.gamebridge
 
@@ -43,9 +43,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private const val HIDDEN_PREFERENCES_NAME = "hidden_games"
-private const val KEY_HIDDEN_GAMES = "hidden_state_keys"
-
 /** Which section pill is active under the Game Bridge title. */
 internal enum class HomeTab {
     Games,
@@ -75,7 +72,7 @@ object HiddenGames {
         context: Context,
         game: Game,
     ) {
-        update(context) { current -> current + game.stateKey }
+        update(context, game, hidden = true)
     }
 
     /** Brings a previously hidden `game` back into the Games grid immediately. */
@@ -83,37 +80,27 @@ object HiddenGames {
         context: Context,
         game: Game,
     ) {
-        update(context) { current -> current - game.stateKey }
+        update(context, game, hidden = false)
     }
 
     private fun ensureLoaded(context: Context) {
         if (loaded) return
         synchronized(preferencesLock) {
             if (loaded) return
-            val stored =
-                context
-                    .getSharedPreferences(HIDDEN_PREFERENCES_NAME, Context.MODE_PRIVATE)
-                    .getStringSet(KEY_HIDDEN_GAMES, emptySet())
-                    .orEmpty()
-                    .toSet()
-            hiddenKeys = stored
+            hiddenKeys = GameRecords.keysWhere(context) { it.hidden }
             loaded = true
         }
     }
 
     private fun update(
         context: Context,
-        transform: (Set<String>) -> Set<String>,
+        game: Game,
+        hidden: Boolean,
     ) {
         synchronized(preferencesLock) {
             ensureLoaded(context)
-            val updated = transform(hiddenKeys)
-            hiddenKeys = updated
-            context
-                .getSharedPreferences(HIDDEN_PREFERENCES_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putStringSet(KEY_HIDDEN_GAMES, updated)
-                .apply()
+            GameRecords.update(context, game.stateKey) { it.copy(hidden = hidden) }
+            hiddenKeys = if (hidden) hiddenKeys + game.stateKey else hiddenKeys - game.stateKey
         }
     }
 }
