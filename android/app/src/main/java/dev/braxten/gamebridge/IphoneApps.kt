@@ -113,7 +113,7 @@ object IphoneApps {
             return when (val result = Installer(context).install(listOf(signed))) {
                 InstallResult.Done -> {
                     // Game Bridge made this game's app (the user said yes to installing it): it may open the game.
-                    TrustedGames.trustIfNew(context, game.file!!)
+                    TrustedGames.trustIfNew(context, game.file)
                     null
                 }
 
