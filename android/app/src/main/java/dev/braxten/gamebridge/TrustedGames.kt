@@ -89,7 +89,11 @@ object TrustedGames {
     ) {
         val preferences = preferences(context)
         val known = preferences.getString(key(from), null) ?: preferences.getString(from.path, null) ?: return
-        preferences.edit().remove(key(from)).putString(key(to), known).commit()
+        preferences
+            .edit()
+            .remove(key(from))
+            .putString(key(to), known)
+            .commit()
     }
 
     /**
