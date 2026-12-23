@@ -15,7 +15,7 @@
 
 use std::sync::Mutex;
 
-use crate::apple_system::mach::{block_copy, BlockHeader};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols::Registry;
 
 use super::super::runtime::Imp;
@@ -63,6 +63,9 @@ extern "C" fn implementation_with_block(block: *mut BlockHeader) -> Imp {
     let block = block_copy(block);
     let mut free = FREE_STUBS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if free.next == free.end && !add_page_pair(&mut free) {
+        // Released after the lock: a block's dispose helper may run the game's own code.
+        drop(free);
+        block_release(block);
         crate::log!("imp_implementationWithBlock: no memory for another page of stubs");
         return 0;
     }

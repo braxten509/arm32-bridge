@@ -40,18 +40,19 @@ const METHOD_DESCRIPTION_BYTES: u32 = 8;
 const ROOT_CLASS_FLAG: u32 = 2;
 const MAX_SUPERCLASS_DEPTH: usize = 256;
 
-/// Dynamic classes created by `objc_allocateClassPair` that are not yet registered.
-static PENDING_CLASSES: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
-/// Extra bytes allocated past `class_t` for dynamic class pairs.
-static CLASS_EXTRA_SIZES: Mutex<Option<HashMap<u32, u32>>> = Mutex::new(None);
+/// Dynamic classes created by `objc_allocateClassPair` that are not yet registered,
+/// by game (`Ctx::game`) and address.
+static PENDING_CLASSES: Mutex<Option<HashSet<(usize, u32)>>> = Mutex::new(None);
+/// Extra bytes allocated past `class_t` for dynamic class pairs, by game and address.
+static CLASS_EXTRA_SIZES: Mutex<Option<HashMap<(usize, u32), u32>>> = Mutex::new(None);
 
 /// Reports whether `address` is a dynamically allocated class or metaclass with extra storage.
-pub(super) fn is_dynamic_class(address: u32) -> bool {
+pub(super) fn is_dynamic_class(context: &Ctx, address: u32) -> bool {
     CLASS_EXTRA_SIZES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
-        .is_some_and(|table| table.contains_key(&address))
+        .is_some_and(|table| table.contains_key(&(context.game(), address)))
 }
 
 /// Implements `objc_allocateClassPair(superclass, name, extra_bytes) -> Class`.
@@ -120,13 +121,13 @@ pub(super) fn allocate_class_pair(context: &Ctx, words: Words) -> Result<u64, St
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashSet::new)
-        .insert(class_address);
+        .insert((context.game(), class_address));
     let mut extras = CLASS_EXTRA_SIZES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let table = extras.get_or_insert_with(HashMap::new);
-    table.insert(class_address, extra_bytes);
-    table.insert(meta_address, extra_bytes);
+    table.insert((context.game(), class_address), extra_bytes);
+    table.insert((context.game(), meta_address), extra_bytes);
     ok(class_address)
 }
 
@@ -137,7 +138,7 @@ pub(super) fn register_class_pair(context: &Ctx, words: Words) -> Result<u64, St
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
-        .is_some_and(|pending| pending.remove(&class));
+        .is_some_and(|pending| pending.remove(&(context.game(), class)));
     if !was_pending {
         return ok(0);
     }
@@ -185,10 +186,13 @@ pub(super) fn dispose_class_pair(context: &Ctx, words: Words) -> Result<u64, Str
         let mut extras = CLASS_EXTRA_SIZES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let removed = extras.as_mut().and_then(|table| table.remove(&class)).is_some();
+        let removed = extras
+            .as_mut()
+            .and_then(|table| table.remove(&(context.game(), class)))
+            .is_some();
         if removed {
             if let (Some(table), Some(meta)) = (extras.as_mut(), partner) {
-                table.remove(&meta);
+                table.remove(&(context.game(), meta));
             }
         }
         removed
@@ -201,7 +205,7 @@ pub(super) fn dispose_class_pair(context: &Ctx, words: Words) -> Result<u64, Str
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
     {
-        pending.remove(&class);
+        pending.remove(&(context.game(), class));
     }
     let mut bridge = context.lock();
     let mirror_class = bridge.take_mirror(class);

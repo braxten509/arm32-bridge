@@ -11,6 +11,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+use arm32_bridge::engine::missing_list::{self, State};
+
 use super::macho::{Bind, BindKind, Image};
 use super::symbols::{self, Kind};
 use super::trap::StubPage;
@@ -46,6 +48,20 @@ pub struct LoadReport {
     pub weak_left_empty: BTreeSet<String>,
     pub data_named: BTreeSet<String>,
     pub classes_missing: BTreeSet<String>,
+}
+
+impl LoadReport {
+    /// Adds what nothing provides to the lasting list of missing functions.
+    fn note_missing(&self) {
+        for (kind, state, names) in [
+            ("function", State::Needed, &self.functions_missing),
+            ("data", State::Needed, &self.data_missing),
+            ("class", State::Needed, &self.classes_missing),
+            ("import", State::Optional, &self.weak_left_empty),
+        ] {
+            missing_list::needed(kind, state, names.iter().cloned());
+        }
+    }
 }
 
 pub fn loaded() -> &'static Loaded {
@@ -225,6 +241,7 @@ pub fn load(app_folder: &str, program_path: &str) -> Result<&'static Loaded, Str
             return Err(format!("can't set access for segment {}", segment.name));
         }
     }
+    report.note_missing();
     *LOAD_REPORT.lock().unwrap() = Some(report);
     Ok(loaded)
 }

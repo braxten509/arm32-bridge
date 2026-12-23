@@ -1,7 +1,7 @@
 //! Unit tests for Darwin 32-bit ABI layouts, packed 64-bit arguments, errno, files, and ctype.
 //!
 //! Run by `cargo test` via `super::darwin_abi_tests`. Uses `super::test_support`, `super::system`,
-//! `crate::apple_system::io`, and `arm32_bridge::{engine::{memory, runtime}, iphone_32bit}`.
+//! `crate::apple_system::system_information`, and `arm32_bridge::{engine::{memory, runtime}, iphone_32bit}`.
 //!
 //! Main parts, in order: stack reclaim and argument-packing tests, Darwin filesystem and directory
 //! tests, instruction/math/system/scheduling tests, and locale/poll/ctype/errno/bionic/printf tests.
@@ -12,7 +12,7 @@ use arm32_bridge::iphone_32bit;
 
 use super::system::{RUNE_ALPHA, RUNE_LOWER, RUNE_LOWER_MAP, RUNE_TYPES, RUNE_XDIGIT, STAT_SIZE};
 use super::test_support::{alloc, call, call_stub, cstring, errno, setup};
-use crate::apple_system::io;
+use crate::apple_system::system_information;
 
 #[test]
 fn host_threads_give_their_guest_stack_back_even_when_android_clears_the_slot_first() {
@@ -243,7 +243,7 @@ fn uname_fills_darwins_five_256_byte_fields() {
     );
     assert_eq!(
         mem().string(names + 4 * 256),
-        io::device_model(),
+        system_information::device_model(),
         "machine at 1024, as hw.machine"
     );
 }

@@ -63,7 +63,11 @@ extern "C" fn key_derivation(
     if key.len() > block_bytes {
         key = hash(&key);
     }
-    let out = unsafe { std::slice::from_raw_parts_mut(derived_key, derived_key_length) };
+    // Zeroed first: a caller's fresh buffer holds nothing a slice may be made over.
+    let out = unsafe {
+        std::ptr::write_bytes(derived_key, 0, derived_key_length);
+        std::slice::from_raw_parts_mut(derived_key, derived_key_length)
+    };
     let keyed = |data: &[u8]| hmac_with_block(hash, block_bytes, &key, data);
     fill_blocks(out, &mut first_message, rounds, keyed);
     SUCCESS

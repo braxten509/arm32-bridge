@@ -25,8 +25,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// Set to a file to keep the lasting list of missing functions on the PC too.
+#[cfg(target_arch = "aarch64")]
+const LIST_VARIABLE: &str = "IOS_MISSING_LIST";
+
 #[cfg(target_arch = "aarch64")]
 fn run(app: &str, keep_going: bool) -> ExitCode {
+    if let Some(file) = std::env::var_os(LIST_VARIABLE) {
+        let game = std::path::Path::new(app).file_stem().unwrap_or_default();
+        arm32_bridge::engine::missing_list::keep_in(file.as_ref(), &game.to_string_lossy());
+    }
     gamebridge_ios::loader::trap::KEEP_GOING.store(keep_going, std::sync::atomic::Ordering::Relaxed);
     match gamebridge_ios::loader::run::run(app) {
         Ok(()) => ExitCode::SUCCESS,
