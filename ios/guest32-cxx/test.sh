@@ -11,7 +11,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${GUEST32_CXX_CACHE:-$HOME/.cache/gamebridge/guest32-cxx}
 OUT=${GUEST32_CXX_OUT:-$CACHE/out}
-BIN=${BIN:-$HOME/.cache/aarch64-cross/target-g32cxx/aarch64-unknown-linux-gnu/release/arm32-bridge}
+BIN=${BIN:-$HERE/../../target/aarch64-unknown-linux-gnu/release/arm32-bridge}
 
 [ "${1:-}" = --no-build ] || "$HERE/build.sh" test
 

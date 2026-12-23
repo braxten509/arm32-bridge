@@ -31,9 +31,9 @@ Library, tmp) is `$IOS_HOME`, or
 ## Running on the PC
 
 ```bash
-~/.cache/aarch64-cross/build.sh -p gamebridge-ios
+ios/tools/build-pc.sh -p gamebridge-ios
 qemu-aarch64 -L ~/.cache/aarch64-sysroot \
-  ~/.cache/aarch64-cross/target/aarch64-unknown-linux-gnu/release/ios-run \
+  target/aarch64-unknown-linux-gnu/release/ios-run \
   run <unpacked ipa>/Payload/SwordGame.app [--keep-going]
 ```
 
