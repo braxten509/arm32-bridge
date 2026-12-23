@@ -69,7 +69,7 @@ pub fn note_this_thread() -> u32 {
     thread_id
 }
 
-/// Registers pthread creation, join, attribute, thread-local key, and scheduling symbols.
+/// Registers pthread creation, join, attribute, thread-local key, scheduling, and number symbols.
 pub(super) fn register(registry: &mut Registry) {
     macro_rules! passthrough {
         ($($name:ident),* $(,)?) => { $( registry.function(stringify!($name), libc::$name as usize); )* };
@@ -79,7 +79,6 @@ pub(super) fn register(registry: &mut Registry) {
         pthread_attr_destroy,
         pthread_attr_getstacksize,
         pthread_detach,
-        pthread_self,
         pthread_equal,
         pthread_key_create,
         pthread_key_delete,
@@ -92,6 +91,8 @@ pub(super) fn register(registry: &mut Registry) {
         sched_get_priority_max,
         sched_get_priority_min,
     );
+    registry.function("pthread_self", ios_pthread_self as usize);
+    registry.function("pthread_threadid_np", pthread_thread_number as usize);
     registry.function("pthread_join", ios_pthread_join as usize);
     registry.function("pthread_attr_setschedpolicy", attributes_set_schedule_policy as usize);
     registry.function("pthread_attr_setstacksize", attributes_set_stack_size as usize);
@@ -176,12 +177,7 @@ pub(super) extern "C" fn pthread_mach_thread_number(thread: libc::pthread_t) -> 
     if unsafe { libc::pthread_equal(thread, libc::pthread_self()) } != 0 {
         return note_this_thread();
     }
-    if let Some(&thread_id) = THREAD_IDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|table| table.get(&(thread as usize)))
-    {
+    if let Some(thread_id) = noted_thread_id(thread) {
         return thread_id;
     }
     crate::log!(
@@ -189,6 +185,27 @@ pub(super) extern "C" fn pthread_mach_thread_number(thread: libc::pthread_t) -> 
         thread as usize
     );
     FALLBACK_THREAD_ID_TAG | (thread as usize as u32 >> 4)
+}
+
+/// `pthread_threadid_np`: the thread's system-wide number (the calling thread's
+/// for a null `thread`); returns an error number.
+pub(super) extern "C" fn pthread_thread_number(thread: libc::pthread_t, number: *mut u64) -> i32 {
+    if number.is_null() {
+        return libc::EINVAL;
+    }
+    let own = thread as usize == 0 || unsafe { libc::pthread_equal(thread, libc::pthread_self()) } != 0;
+    let thread_id = if own {
+        Some(note_this_thread())
+    } else {
+        noted_thread_id(thread)
+    };
+    match thread_id {
+        Some(thread_id) => {
+            unsafe { *number = u64::from(thread_id) };
+            0
+        }
+        None => libc::ESRCH,
+    }
 }
 
 pub(super) extern "C" fn ios_pthread_create(
@@ -280,6 +297,26 @@ extern "C" fn get_stack_address(thread: libc::pthread_t) -> usize {
         libc::pthread_attr_destroy(&mut attributes);
         low as usize + size
     }
+}
+
+fn noted_thread_id(thread: libc::pthread_t) -> Option<u32> {
+    THREAD_IDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&(thread as usize)).copied())
+}
+
+/// `pthread_self` that also notes the thread, so that a handle the game passes to
+/// another thread can be looked up, whoever started the thread (a dispatch queue's).
+extern "C" fn ios_pthread_self() -> libc::pthread_t {
+    thread_local! {
+        static NOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !NOTED.replace(true) {
+        note_this_thread();
+    }
+    unsafe { libc::pthread_self() }
 }
 
 extern "C" fn thread_entry(start: *mut libc::c_void) -> *mut libc::c_void {

@@ -316,7 +316,7 @@ fn this_thread() -> u64 {
 /// Sends +initialize the first time a class is used: parents first, one
 /// class at a time. Other threads wait until it finishes; the thread running
 /// it may use the class meanwhile (as on Apple's runtime).
-fn ensure_initialized(class: Class) {
+pub(crate) fn ensure_initialized(class: Class) {
     let chain: Vec<Class> = {
         let runtime = lock();
         let mut chain = Vec::new();

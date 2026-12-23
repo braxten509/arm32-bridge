@@ -4,10 +4,12 @@
 //! `crate::loader::{report, symbols}`, and `crate::apple::services::paths`.
 //!
 //! Main parts, in order: pending class-pair tracking, symbol registration, class fact
-//! queries (`class_getSuperclass`, `objc_copyClassNamesForImage`, etc.), runtime class
-//! creation (`objc_allocateClassPair`, `objc_registerClassPair`), and instance construction.
+//! queries (`class_getSuperclass`, `class_getInstanceSize`, etc.), runtime class creation
+//! (`objc_allocateClassPair`, `objc_registerClassPair`), instance construction, and
+//! `object_setClass`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::loader::symbols::Registry;
@@ -21,6 +23,8 @@ const CLASS_RO_NAME_OFFSET: usize = 24;
 const MIN_CLASS_INSTANCE_SIZE: usize = 8;
 const MIN_ALLOC_INSTANCE_SIZE: usize = 16;
 const POINTER_BYTES: usize = 8;
+const WORD_ALIGN_ROUND: usize = 7;
+const WORD_ALIGN_MASK: usize = !7;
 
 /// Classes made by objc_allocateClassPair/objc_initializeClassPair that are
 /// not registered yet (their names cannot be found until then).
@@ -32,6 +36,8 @@ static OWNED_PAIRS: Mutex<Option<HashMap<Class, Class>>> = Mutex::new(None);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("class_getSuperclass", get_superclass as usize);
+    registry.function("class_getInstanceSize", get_instance_size as usize);
+    registry.function("object_setClass", object_set_class as usize);
     registry.function("class_isMetaClass", is_meta_class as usize);
     registry.function("class_respondsToSelector", class_responds_to_selector as usize);
     registry.function("objc_getMetaClass", get_meta_class as usize);
@@ -57,6 +63,19 @@ pub(super) extern "C" fn get_superclass(class: Class) -> Class {
         Some(record) => record.superclass,
         None => unsafe { (*(class as *const ClassObject)).superclass },
     }
+}
+
+/// The bytes an instance takes, rounded up to whole 8-byte words as Apple
+/// reports it (0 for Nil).
+extern "C" fn get_instance_size(class: Class) -> usize {
+    if class == 0 {
+        return 0;
+    }
+    let size = match lock().classes.get(&class) {
+        Some(record) => record.instance_size,
+        None => unsafe { read::<u32>(class_read_only(class) + CLASS_RO_INSTANCE_SIZE_OFFSET) as usize },
+    };
+    (size + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK
 }
 
 pub(super) extern "C" fn is_meta_class(class: Class) -> bool {
@@ -289,6 +308,29 @@ extern "C" fn construct_instance(class: Class, bytes: usize) -> Id {
         }
     }
     bytes
+}
+
+/// Changes the object's class and returns the one it had (Nil for nil). The
+/// new class gets +initialize first, as on Apple's runtime.
+extern "C" fn object_set_class(object: Id, class: Class) -> Class {
+    if object == 0 {
+        return 0;
+    }
+    // Apple crashes on a Nil class; here the object keeps the one it has.
+    if class == 0 {
+        return lock().class_of(object);
+    }
+    let initialized = {
+        let runtime = lock();
+        match runtime.classes.get(&class) {
+            Some(record) if record.meta => record.partner,
+            _ => class,
+        }
+    };
+    runtime::ensure_initialized(initialized);
+    // The isa word is swapped in one step: other threads may be sending messages.
+    let isa = unsafe { &*(object as *const AtomicUsize) };
+    isa.swap(class, Ordering::AcqRel)
 }
 
 /// NSAllocateObject(class, extra bytes, zone): the root allocator (no +alloc

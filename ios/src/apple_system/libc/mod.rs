@@ -5,7 +5,7 @@
 //! `super::{extra, host, io}`, and host `libc`.
 //!
 //! Main parts, in order: `variadic!` trampoline macro, `format` and `runes` submodules,
-//! `parking::Reentrant`, checked-buffer and C++ guard entry points, and `register`.
+//! `parking::Reentrant`, checked-buffer, `memset_s` and C++ guard entry points, and `register`.
 
 macro_rules! variadic {
     ($tramp:ident, $fixed:literal, $target:ident) => {
@@ -32,6 +32,9 @@ pub(crate) use runes::maskrune;
 use crate::loader::report;
 use crate::loader::symbols::{leak, Registry};
 use crate::loader::varargs;
+
+/// Apple's `RSIZE_MAX`: a bigger size is taken for a negative number gone wrong.
+const RSIZE_MAX: usize = usize::MAX >> 1;
 
 extern "C" {
     fn acosf(x: f32) -> f32;
@@ -192,6 +195,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("rand", super::host::rand as usize);
     registry.function("srand", super::host::srand as usize);
     registry.function("bzero", libc_bzero as usize);
+    registry.function("memset_s", memset_secure as usize);
     registry.function("acosf", acosf as usize);
     registry.function("asinf", asinf as usize);
     registry.function("atan2f", atan2f as usize);
@@ -288,6 +292,28 @@ extern "C" fn memset_pattern16(destination: *mut u8, pattern: *const u8, length:
             *destination.add(i) = *pattern.add(i % 16);
         }
     }
+}
+
+/// C11 `memset_s`, as Apple's: returns an Apple error number (errno is not set).
+/// A count that does not fit still fills the whole buffer before the error.
+extern "C" fn memset_secure(destination: *mut u8, room: usize, byte: i32, mut count: usize) -> i32 {
+    if destination.is_null() {
+        return super::io::apple_errno(libc::EINVAL);
+    }
+    if room > RSIZE_MAX {
+        return super::io::apple_errno(libc::E2BIG);
+    }
+    let mut error = 0;
+    if count > RSIZE_MAX {
+        error = super::io::apple_errno(libc::E2BIG);
+        count = room;
+    }
+    if count > room {
+        error = super::io::apple_errno(libc::EOVERFLOW);
+        count = room;
+    }
+    unsafe { std::ptr::write_bytes(destination, byte as u8, count) };
+    error
 }
 
 extern "C" fn strcat_chk(

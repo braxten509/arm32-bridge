@@ -1,16 +1,18 @@
 //! Additional Darwin POSIX, BSD sorting, resource limit, and filesystem C helpers.
 //!
-//! Used by `extra::register` to expose BSD `qsort_r`/`mergesort`/`heapsort`, `strlcat`,
+//! Used by `extra::register` to expose BSD `qsort_r`/`qsort_b`/`mergesort`/`heapsort`, `strlcat`,
 //! `strcasestr`, `memmem`, `vasprintf`, `getrusage`, `getrlimit`/`setrlimit`, `confstr`,
 //! `truncate`, `realpath`, `readlink`, `symlink`, `link`, `mkdtemp`, `futimes`, `chflags`,
 //! `fchflags`, `backtrace_symbols`, and the `environ`/`optarg`/`optind` data symbols.
 //!
-//! Uses `crate::apple::services::paths`, `crate::loader::{symbols, varargs}`, and host `libc`.
+//! Uses `crate::apple::services::paths`, `crate::apple_system::mach` (block layout),
+//! `crate::loader::{symbols, varargs}`, and host `libc`.
 //!
 //! Main parts, in order: Darwin limit/confstr constants, `register`, BSD sorting entry points,
 //! string/formatting helpers, resource/process helpers, and filesystem helpers.
 
 use crate::apple::core_data::foundation;
+use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::{leak, Registry};
 use crate::loader::varargs;
 
@@ -51,6 +53,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.data("optopt", leak(0i32));
 
     registry.function("qsort_r", bsd_reentrant_sort as usize);
+    registry.function("qsort_b", bsd_block_sort as usize);
     registry.function("mergesort", bsd_mergesort as usize);
     registry.function("heapsort", bsd_heapsort as usize);
     registry.function("strlcat", ios_strlcat as usize);
@@ -85,6 +88,17 @@ extern "C" fn bsd_reentrant_sort(
         return;
     }
     sort_items(base, count, width, |left, right| compare(thunk, left, right));
+}
+
+/// BSD `qsort_b(base, count, width, block)`: `qsort` whose comparison is an Apple block,
+/// `int (^)(const void *, const void *)`.
+extern "C" fn bsd_block_sort(base: *mut u8, count: usize, width: usize, block: *const BlockHeader) {
+    if base.is_null() || block.is_null() || count <= 1 || width == 0 {
+        return;
+    }
+    let compare: extern "C" fn(*const BlockHeader, *const u8, *const u8) -> i32 =
+        unsafe { std::mem::transmute((*block).invoke) };
+    sort_items(base, count, width, |left, right| compare(block, left, right));
 }
 
 /// BSD `mergesort(base, count, width, compare)` returning `0` on success, `-1` on invalid arguments.
@@ -122,15 +136,33 @@ extern "C" fn bsd_heapsort(
 }
 
 /// Stable index-based sort so caller comparators always inspect intact item buffers.
+///
+/// A comparison that contradicts itself (games shuffle with random ones) only
+/// gives an odd order, as in C; Rust's own sort may stop the program on one.
 fn sort_items(base: *mut u8, count: usize, width: usize, mut compare: impl FnMut(*const u8, *const u8) -> i32) {
+    // The array is not moved until the order is known, so comparators get pointers
+    // into it, as C's sorts give them.
+    let item = |index: usize| unsafe { base.add(index * width).cast_const() };
+    let mut order: Vec<usize> = (0..count).collect();
+    let mut merged = order.clone();
+    let mut run = 1;
+    while run < count {
+        for start in (0..count).step_by(run.saturating_mul(2)) {
+            let middle = (start + run).min(count);
+            let end = (middle + run).min(count);
+            let (mut left, mut right) = (start, middle);
+            for slot in &mut merged[start..end] {
+                let take_right = left == middle || (right < end && compare(item(order[right]), item(order[left])) < 0);
+                let next = if take_right { &mut right } else { &mut left };
+                *slot = order[*next];
+                *next += 1;
+            }
+        }
+        std::mem::swap(&mut order, &mut merged);
+        run = run.saturating_mul(2);
+    }
     let total_bytes = count.saturating_mul(width);
     let snapshot = unsafe { std::slice::from_raw_parts(base, total_bytes) }.to_vec();
-    let mut order: Vec<usize> = (0..count).collect();
-    order.sort_by(|&left, &right| {
-        let left_pointer = unsafe { snapshot.as_ptr().add(left * width) };
-        let right_pointer = unsafe { snapshot.as_ptr().add(right * width) };
-        compare(left_pointer, right_pointer).cmp(&0)
-    });
     for (slot, original) in order.into_iter().enumerate() {
         unsafe {
             std::ptr::copy_nonoverlapping(snapshot.as_ptr().add(original * width), base.add(slot * width), width);

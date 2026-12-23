@@ -4,7 +4,7 @@
 //! `crate::fw`, and `crate::iphone_32bit`. Uses `arm32_bridge::ios32` for errno tables, `super::near`
 //! and `super::threads`, `crate::loader::{output, symbols, varargs}`, and `crate::apple::services::paths`.
 //!
-//! Main parts, in order: `STDOUT_CELL`/`CellAddr`, Darwin errno translation, `open`/`fcntl`,
+//! Main parts, in order: `STDOUT_CELL`/`CellAddr`, Darwin errno translation, `open`/`openat`/`fcntl`,
 //! `stat` and directory readers, path and `mmap` wrappers, `sysctl`/`sysconf` queries,
 //! `register`, and unit tests.
 
@@ -78,6 +78,21 @@ const APPLE_OPEN_APPEND: i32 = 0x8;
 const APPLE_OPEN_CREATE: i32 = 0x200;
 const APPLE_OPEN_TRUNCATE: i32 = 0x400;
 const APPLE_OPEN_EXCLUSIVE: i32 = 0x800;
+const APPLE_OPEN_SHARED_LOCK: i32 = 0x10;
+const APPLE_OPEN_EXCLUSIVE_LOCK: i32 = 0x20;
+const APPLE_OPEN_ACCESS_MASK: i32 = 0x3;
+/// `AT_FDCWD`: the directory number that means the current directory.
+const APPLE_CURRENT_DIRECTORY: i32 = -2;
+
+/// Apple's open flags whose only difference on Linux is their number.
+const APPLE_OPEN_RENUMBERED: [(i32, i32); 6] = [
+    (0x80, libc::O_SYNC),
+    (0x100, libc::O_NOFOLLOW),
+    (0x2_0000, libc::O_NOCTTY),
+    (0x10_0000, libc::O_DIRECTORY),
+    (0x40_0000, libc::O_DSYNC),
+    (0x100_0000, libc::O_CLOEXEC),
+];
 
 fn open_flags(apple: i32) -> i32 {
     let mut flags = apple & 3;
@@ -96,6 +111,11 @@ fn open_flags(apple: i32) -> i32 {
     if apple & APPLE_OPEN_EXCLUSIVE != 0 {
         flags |= libc::O_EXCL;
     }
+    for (apple_flag, host_flag) in APPLE_OPEN_RENUMBERED {
+        if apple & apple_flag != 0 {
+            flags |= host_flag;
+        }
+    }
     flags
 }
 
@@ -111,13 +131,67 @@ fn apple_status_flags(linux: i32) -> i32 {
 }
 
 super::libc::variadic!(ios_open, 2, ios_open_impl);
+super::libc::variadic!(ios_openat, 3, ios_openat_impl);
 super::libc::variadic!(ios_fcntl, 2, ios_fcntl_impl);
 
 #[no_mangle]
 unsafe extern "C" fn ios_open_impl(path: *const libc::c_char, flags: i32, va: *const u64) -> i32 {
-    let mode = if flags & APPLE_OPEN_CREATE != 0 { *va as u32 } else { 0 };
+    open_in_directory(libc::AT_FDCWD, path, flags, va)
+}
+
+#[no_mangle]
+unsafe extern "C" fn ios_openat_impl(
+    directory: i32,
+    path: *const libc::c_char,
+    flags: i32,
+    arguments: *const u64,
+) -> i32 {
+    let directory = if directory == APPLE_CURRENT_DIRECTORY {
+        libc::AT_FDCWD
+    } else {
+        // Linux's own "current directory" number is just a bad descriptor to Apple.
+        directory.max(-1)
+    };
+    open_in_directory(directory, path, flags, arguments)
+}
+
+/// `open` and `openat`: a relative `path` starts from `directory` (a host number).
+/// `arguments` holds the mode, read only when the file may be created.
+unsafe fn open_in_directory(directory: i32, path: *const libc::c_char, flags: i32, arguments: *const u64) -> i32 {
+    if path.is_null() {
+        *super::host_errno() = libc::EFAULT;
+        return -1;
+    }
+    if flags & APPLE_OPEN_ACCESS_MASK == APPLE_OPEN_ACCESS_MASK {
+        *super::host_errno() = libc::EINVAL;
+        return -1;
+    }
+    let mode = if flags & APPLE_OPEN_CREATE != 0 {
+        *arguments as u32
+    } else {
+        0
+    };
     let path = crate::apple::services::paths::host_path_c(path);
-    super::threads::blocking(|| libc::open(path.as_ptr(), open_flags(flags), mode))
+    let descriptor = super::threads::blocking(|| libc::openat(directory, path.as_ptr(), open_flags(flags), mode));
+    if descriptor < 0 || flags & (APPLE_OPEN_SHARED_LOCK | APPLE_OPEN_EXCLUSIVE_LOCK) == 0 {
+        return descriptor;
+    }
+    // Apple can lock the file as it opens it; Linux takes a second call.
+    let mut lock = if flags & APPLE_OPEN_EXCLUSIVE_LOCK != 0 {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    };
+    if flags & APPLE_OPEN_NONBLOCK != 0 {
+        lock |= libc::LOCK_NB;
+    }
+    if super::threads::blocking(|| libc::flock(descriptor, lock)) != 0 {
+        let error = *super::host_errno();
+        libc::close(descriptor);
+        *super::host_errno() = error;
+        return -1;
+    }
+    descriptor
 }
 
 #[no_mangle]
@@ -533,6 +607,7 @@ pub fn register(registry: &mut Registry) {
     registry.data("__stderrp", leak(stderr));
     registry.function("__error", error_location as usize);
     registry.function("open", ios_open as usize);
+    registry.function("openat", ios_openat as usize);
     registry.function("fcntl", ios_fcntl as usize);
     registry.function("stat", ios_stat as usize);
     registry.function("lstat", ios_lstat as usize);

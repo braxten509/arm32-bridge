@@ -28,7 +28,7 @@ use crate::loader::symbols::{leak, leak_cstr};
 
 pub(crate) use diagnostics::{message_trace_on, traced_message_text};
 pub use diagnostics::{missing_methods, note_missing_method};
-pub(crate) use dispatch::find_method;
+pub(crate) use dispatch::{ensure_initialized, find_method};
 pub use dispatch::{imp_for, ios_objc_msgSend, ios_objc_msgSendSuper, ios_objc_msgSendSuper2, responds, send};
 pub use loading::{
     add_protocols, conforms, game_method_names, image_classes, load_image, protocol_matches, protocol_named,

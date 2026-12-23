@@ -7,6 +7,7 @@
 //! exported symbols, `host_errno` for host error access, and raw `host` C declarations.
 
 pub mod extra;
+pub mod file_systems;
 pub mod groups;
 pub mod heap;
 pub mod io;
@@ -24,6 +25,7 @@ pub fn register(registry: &mut Registry) {
     libc::register(registry);
     heap::register(registry);
     io::register(registry);
+    file_systems::register(registry);
     threads::register(registry);
     mach::register(registry);
     suspend::register(registry);

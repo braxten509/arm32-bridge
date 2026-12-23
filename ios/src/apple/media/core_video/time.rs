@@ -188,6 +188,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CMTimeConvertScale", time_convert_scale as usize);
     registry.function("CMTimeRangeMake", time_range_make as usize);
     registry.function("CMTimeRangeGetEnd", time_range_get_end as usize);
+    registry.function("CMTimeRangeGetIntersection", time_range_get_intersection as usize);
     registry.data("kCMTimeInvalid", leak(CmTime::INVALID));
     registry.data(
         "kCMTimeIndefinite",
@@ -419,4 +420,43 @@ extern "C" fn time_range_make(start: CmTime, duration: CmTime) -> CmTimeRange {
 
 extern "C" fn time_range_get_end(range: CmTimeRange) -> CmTime {
     combine(&range.start, &range.duration, false)
+}
+
+/// The part both ranges cover. An invalid range gives `kCMTimeRangeInvalid` (all
+/// zeros); ranges with a gap between them give `kCMTimeRangeZero`; ranges that
+/// only touch give an empty range at that time.
+extern "C" fn time_range_get_intersection(first: CmTimeRange, second: CmTimeRange) -> CmTimeRange {
+    // `CMTIMERANGE_IS_VALID`, plus times that claim to be numbers but have no scale.
+    let valid = |range: &CmTimeRange| {
+        range.start.flags & range.duration.flags & TIME_VALID != 0
+            && range.duration.epoch == 0
+            && range.duration.value >= 0
+            && !range.start.is_broken()
+            && !range.duration.is_broken()
+    };
+    if !valid(&first) || !valid(&second) {
+        return CmTimeRange::default();
+    }
+    let start = if compare_times(&first.start, &second.start) >= 0 {
+        first.start
+    } else {
+        second.start
+    };
+    let (first_end, second_end) = (time_range_get_end(first), time_range_get_end(second));
+    let end = if compare_times(&first_end, &second_end) <= 0 {
+        first_end
+    } else {
+        second_end
+    };
+    let other_epoch = start.is_numeric() && end.is_numeric() && start.epoch != end.epoch;
+    if other_epoch || compare_times(&end, &start) < 0 {
+        return CmTimeRange {
+            start: CmTime::new(0, 1),
+            duration: CmTime::new(0, 1),
+        };
+    }
+    CmTimeRange {
+        start,
+        duration: combine(&end, &start, true),
+    }
 }

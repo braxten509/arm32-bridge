@@ -1,7 +1,7 @@
 //! CommonCrypto one-shot and streaming digests (`CC_MD5`, `CC_SHA1`, `CC_SHA256`) and `CCHmac`.
 //!
-//! Used by `super::mod` (which re-exports `md5`, `sha1`, `sha256`) and registered by
-//! `super::register`. Uses `super::{read_bytes, write_bytes}`, `crate::loader::report`, and
+//! Used by `super::mod` (which re-exports `md5`, `sha1`, `sha256`), `super::derivation`, and
+//! registered by `super::register`. Uses `super::{read_bytes, write_bytes}`, `crate::loader::report`, and
 //! `crate::loader::symbols`.
 //!
 //! Main parts, in order: initial hash-state constants, Apple-layout streaming contexts and
@@ -18,6 +18,9 @@ const MD5_START: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
 const SHA1_START: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
 const SHA256_START: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+const SHA224_START: [u32; 8] = [
+    0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4,
 ];
 
 /// Block size in bytes shared by MD5, SHA-1, SHA-256, and HMAC over them.
@@ -136,6 +139,18 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     words_out(&state, true)
 }
 
+/// Computes the 28-byte SHA-224 digest of `data`: SHA-256 from other starting
+/// values, cut short.
+pub(super) fn sha224(data: &[u8]) -> [u8; 28] {
+    let mut state = SHA224_START;
+    for block in padded(data, true).chunks(BLOCK_BYTES) {
+        sha256_block(&mut state, block);
+    }
+    let mut out = [0u8; 28];
+    out.copy_from_slice(&words_out::<8, 32>(&state, true)[..28]);
+    out
+}
+
 /// Registers `CC_MD5*`, `CC_SHA1*`, `CC_SHA256*`, and `CCHmac` symbols.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("CC_MD5", cc_md5 as usize);
@@ -154,12 +169,17 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 pub(super) fn hmac(hash: fn(&[u8]) -> Vec<u8>, key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut key = if key.len() > BLOCK_BYTES {
+    hmac_with_block(hash, BLOCK_BYTES, key, data)
+}
+
+/// HMAC over a hash that reads `block_bytes` at a time.
+pub(super) fn hmac_with_block(hash: fn(&[u8]) -> Vec<u8>, block_bytes: usize, key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut key = if key.len() > block_bytes {
         hash(key)
     } else {
         key.to_vec()
     };
-    key.resize(BLOCK_BYTES, 0);
+    key.resize(block_bytes, 0);
     let inner: Vec<u8> = key.iter().map(|byte| byte ^ 0x36).chain(data.iter().copied()).collect();
     let mut outer: Vec<u8> = key.iter().map(|byte| byte ^ 0x5c).collect();
     outer.extend(hash(&inner));
