@@ -1,7 +1,7 @@
 //! `statfs`: facts about the file system a path is on, in Apple's layout.
 //!
 //! Used by `super::register`. Uses `crate::apple::services::paths`,
-//! `crate::loader::symbols`, host `libc`, and `/proc/self/mounts`.
+//! `crate::loader::symbols`, host `libc`, and `/proc/self/mountinfo`.
 //!
 //! The sizes and counts are the phone's real ones. The type is HFS+, as on the
 //! iOS version the rest of the layer reports.
@@ -11,8 +11,7 @@
 
 use std::ffi::CStr;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::loader::symbols::Registry;
 
@@ -31,6 +30,9 @@ const APPLE_HFS_TYPE: u32 = 17;
 const APPLE_HFS_NAME: &[u8] = b"hfs";
 const TYPE_NAME_BYTES: usize = 16;
 const PATH_BYTES: usize = 1024;
+/// Where a `/proc/self/mountinfo` line keeps the folder.
+const MOUNT_FOLDER_FIELD: usize = 4;
+const ESCAPE_DIGITS: usize = 3;
 
 /// Apple's `struct statfs` (the 64-bit file number form, the only one on arm64).
 #[repr(C)]
@@ -101,9 +103,9 @@ extern "C" fn ios_statfs(path: *const libc::c_char, out: *mut AppleStatfs) -> i3
         reserved: [0; 7],
     };
     put_text(&mut answer.kind_name, APPLE_HFS_NAME);
-    let mount_point = mount_point_of(&path);
-    put_text(&mut answer.mounted_on, mount_point.as_os_str().as_bytes());
-    put_text(&mut answer.mounted_from, &mounted_device(&mount_point));
+    let (folder, device) = mount_of(&path);
+    put_text(&mut answer.mounted_on, &folder);
+    put_text(&mut answer.mounted_from, &device);
     unsafe { out.write(answer) };
     0
 }
@@ -114,30 +116,43 @@ fn put_text(field: &mut [u8], text: &[u8]) {
     field[..length].copy_from_slice(&text[..length]);
 }
 
-/// The highest folder above `path` that is still on the same file system.
-fn mount_point_of(path: &CStr) -> PathBuf {
+/// The mount `path` is on: its folder and what is mounted there.
+///
+/// That is the mount with the longest folder holding the path; of two on the same folder, the
+/// later one hides the earlier.
+fn mount_of(path: &CStr) -> (Vec<u8>, Vec<u8>) {
     let path = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
     let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let Ok(device) = std::fs::metadata(&full).map(|metadata| metadata.dev()) else {
-        return full;
-    };
-    full.ancestors()
-        .take_while(|folder| std::fs::metadata(folder).is_ok_and(|metadata| metadata.dev() == device))
-        .last()
-        .unwrap_or(&full)
-        .to_path_buf()
-}
-
-/// What is mounted at `mount_point` (the last mount there hides earlier ones).
-fn mounted_device(mount_point: &Path) -> Vec<u8> {
-    let table = std::fs::read("/proc/self/mounts").unwrap_or_default();
+    let table = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
     table
         .split(|&byte| byte == b'\n')
-        .filter_map(|line| {
-            let mut fields = line.split(|&byte| byte == b' ');
-            let (device, folder) = (fields.next()?, fields.next()?);
-            (folder == mount_point.as_os_str().as_bytes()).then(|| device.to_vec())
-        })
-        .next_back()
-        .unwrap_or_default()
+        .filter_map(mount_line)
+        .filter(|(folder, _)| full.starts_with(Path::new(std::ffi::OsStr::from_bytes(folder))))
+        .max_by_key(|(folder, _)| folder.len())
+        .unwrap_or_else(|| (b"/".to_vec(), Vec::new()))
+}
+
+/// The folder and the device of one `/proc/self/mountinfo` line.
+fn mount_line(line: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let fields: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
+    let folder = fields.get(MOUNT_FOLDER_FIELD)?;
+    // The optional fields end with a lone "-"; the type and the device follow it.
+    let end = fields.iter().position(|field| *field == b"-")?;
+    Some((unescaped(folder), unescaped(fields.get(end + 2)?)))
+}
+
+/// Undoes the table's `\040` form of spaces, tabs, line ends and backslashes.
+fn unescaped(text: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        let code = (text[index] == b'\\')
+            .then(|| text.get(index + 1..index + 1 + ESCAPE_DIGITS))
+            .flatten()
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        plain.push(code.unwrap_or(text[index]));
+        index += if code.is_some() { 1 + ESCAPE_DIGITS } else { 1 };
+    }
+    plain
 }

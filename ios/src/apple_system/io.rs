@@ -1,17 +1,18 @@
-//! Apple file, memory-map, error-number, and system-information calls.
+//! Apple file, memory-map, and error-number calls.
 //!
 //! Used by `super::register`, `super::libc`, `super::extra`, `super::net`, `crate::loader::cxx`,
 //! `crate::fw`, and `crate::iphone_32bit`. Uses `arm32_bridge::ios32` for errno tables, `super::near`
-//! and `super::threads`, `crate::loader::{output, symbols, varargs}`, and `crate::apple::services::paths`.
+//! and `super::threads`, `crate::loader::{output, symbols}`, and `crate::apple::services::paths`.
 //!
 //! Main parts, in order: `STDOUT_CELL`/`CellAddr`, Darwin errno translation, `open`/`openat`/`fcntl`,
-//! `stat` and directory readers, path and `mmap` wrappers, `sysctl`/`sysconf` queries,
-//! `register`, and unit tests.
+//! `stat` and directory readers, path and `mmap` wrappers, and `register`. What the device and the
+//! system say about themselves (`sysctl` and friends) is in `super::system_information`.
 
-use crate::loader::symbols::{leak, leak_cstr, Registry};
-use crate::loader::{output, try_loaded, varargs};
+use crate::loader::output;
+use crate::loader::symbols::{leak, Registry};
 use std::cell::Cell;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
+use std::os::unix::ffi::OsStrExt;
 
 pub static STDOUT_CELL: CellAddr = CellAddr::new();
 
@@ -81,17 +82,21 @@ pub(super) const APPLE_OPEN_TRUNCATE: i32 = 0x400;
 const APPLE_OPEN_EXCLUSIVE: i32 = 0x800;
 const APPLE_OPEN_SHARED_LOCK: i32 = 0x10;
 const APPLE_OPEN_EXCLUSIVE_LOCK: i32 = 0x20;
+const APPLE_OPEN_SYNC: i32 = 0x80;
+const APPLE_OPEN_DATA_SYNC: i32 = 0x40_0000;
 const APPLE_OPEN_ACCESS_MASK: i32 = 0x3;
+/// How long a thread waiting for a locked file rests between tries.
+const FILE_LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
 /// `AT_FDCWD`: the directory number that means the current directory.
 const APPLE_CURRENT_DIRECTORY: i32 = -2;
 
 /// Apple's open flags whose only difference on Linux is their number.
 const APPLE_OPEN_RENUMBERED: [(i32, i32); 6] = [
-    (0x80, libc::O_SYNC),
+    (APPLE_OPEN_SYNC, libc::O_SYNC),
     (0x100, libc::O_NOFOLLOW),
     (0x2_0000, libc::O_NOCTTY),
     (0x10_0000, libc::O_DIRECTORY),
-    (0x40_0000, libc::O_DSYNC),
+    (APPLE_OPEN_DATA_SYNC, libc::O_DSYNC),
     (0x100_0000, libc::O_CLOEXEC),
 ];
 
@@ -127,6 +132,12 @@ fn apple_status_flags(linux: i32) -> i32 {
     }
     if linux & libc::O_APPEND != 0 {
         flags |= APPLE_OPEN_APPEND;
+    }
+    // Linux's O_SYNC holds the O_DSYNC bit too, so it is looked for first.
+    if linux & libc::O_SYNC == libc::O_SYNC {
+        flags |= APPLE_OPEN_SYNC;
+    } else if linux & libc::O_DSYNC != 0 {
+        flags |= APPLE_OPEN_DATA_SYNC;
     }
     flags
 }
@@ -181,27 +192,69 @@ pub(super) unsafe fn open_in_directory(
     } else {
         0
     };
-    let path = crate::apple::services::paths::host_path_c(path);
-    let descriptor = super::threads::blocking(|| libc::openat(directory, path.as_ptr(), open_flags(flags), mode));
-    if descriptor < 0 || flags & (APPLE_OPEN_SHARED_LOCK | APPLE_OPEN_EXCLUSIVE_LOCK) == 0 {
+    let (directory, path) = host_place(directory, path);
+    let locking = flags & (APPLE_OPEN_SHARED_LOCK | APPLE_OPEN_EXCLUSIVE_LOCK) != 0;
+    let mut host_flags = open_flags(flags);
+    if locking {
+        // Emptied only once the lock is ours: another holder may be using the file.
+        host_flags &= !libc::O_TRUNC;
+    }
+    let descriptor = super::threads::blocking(|| libc::openat(directory, path.as_ptr(), host_flags, mode));
+    if descriptor < 0 || !locking {
         return descriptor;
     }
     // Apple can lock the file as it opens it; Linux takes a second call.
-    let mut lock = if flags & APPLE_OPEN_EXCLUSIVE_LOCK != 0 {
-        libc::LOCK_EX
-    } else {
-        libc::LOCK_SH
-    };
-    if flags & APPLE_OPEN_NONBLOCK != 0 {
-        lock |= libc::LOCK_NB;
-    }
-    if super::threads::blocking(|| libc::flock(descriptor, lock)) != 0 {
+    let ready =
+        lock_opened(descriptor, flags) && (flags & APPLE_OPEN_TRUNCATE == 0 || libc::ftruncate(descriptor, 0) == 0);
+    if !ready {
         let error = *super::host_errno();
         libc::close(descriptor);
+        super::threads::cancel_point();
         *super::host_errno() = error;
         return -1;
     }
     descriptor
+}
+
+/// The host directory number and path for `openat`. A path below a directory number is looked up
+/// by its full name, as our replaced files are.
+unsafe fn host_place(directory: i32, path: *const libc::c_char) -> (i32, CString) {
+    let name = CStr::from_ptr(path);
+    if directory != libc::AT_FDCWD && !name.to_bytes().starts_with(b"/") {
+        if let Ok(folder) = std::fs::read_link(format!("/proc/self/fd/{directory}")) {
+            let full = [folder.as_os_str().as_bytes(), b"/", name.to_bytes()].concat();
+            let full = CString::new(full).unwrap_or_default();
+            let replaced = crate::apple::services::paths::host_path_c(full.as_ptr());
+            if replaced != full {
+                return (libc::AT_FDCWD, replaced);
+            }
+        }
+        return (directory, name.to_owned());
+    }
+    (directory, crate::apple::services::paths::host_path_c(path))
+}
+
+/// Locks a just opened file as `flags` ask. False with the host error set when it can't be, or
+/// when the thread is cancelled while it waits (the caller closes the file first).
+unsafe fn lock_opened(descriptor: i32, flags: i32) -> bool {
+    let lock = if flags & APPLE_OPEN_EXCLUSIVE_LOCK != 0 {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    };
+    loop {
+        if libc::flock(descriptor, lock | libc::LOCK_NB) == 0 {
+            return true;
+        }
+        if *super::host_errno() != libc::EWOULDBLOCK || flags & APPLE_OPEN_NONBLOCK != 0 {
+            return false;
+        }
+        if super::threads::cancel_waiting() {
+            *super::host_errno() = libc::EINTR;
+            return false;
+        }
+        std::thread::sleep(FILE_LOCK_RETRY);
+    }
 }
 
 #[no_mangle]
@@ -410,185 +463,6 @@ pub(crate) extern "C" fn ios_munmap(address: usize, length: usize) -> i32 {
     unsafe { libc::munmap(address as *mut _, length) }
 }
 
-// ----- system information -----
-
-pub fn device_model() -> String {
-    std::env::var("IOS_DEVICE").unwrap_or_else(|_| "iPhone6,1".into())
-}
-
-pub fn sysctl_value(name: &str) -> Option<Vec<u8>> {
-    let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.clamp(1, 2) as i32;
-    Some(match name {
-        "hw.machine" => {
-            let mut bytes = device_model().into_bytes();
-            bytes.push(0);
-            bytes
-        }
-        "hw.model" => b"N51AP\0".to_vec(),
-        "kern.osversion" => b"12D508\0".to_vec(),
-        "kern.osrelease" => b"14.0.0\0".to_vec(),
-        "kern.ostype" => b"Darwin\0".to_vec(),
-        "hw.ncpu" | "hw.activecpu" | "hw.physicalcpu" | "hw.logicalcpu" => cpus.to_le_bytes().to_vec(),
-        "hw.memsize" => (1u64 << 30).to_le_bytes().to_vec(),
-        "hw.physmem" | "hw.usermem" => (1u32 << 30).to_le_bytes().to_vec(),
-        "hw.pagesize" => 16384i32.to_le_bytes().to_vec(),
-        "hw.cpufrequency" | "hw.cpufrequency_max" => 1_300_000_000u64.to_le_bytes().to_vec(),
-        "hw.busfrequency" => 100_000_000u64.to_le_bytes().to_vec(),
-        "hw.cachelinesize" => 64i32.to_le_bytes().to_vec(),
-        "hw.l1dcachesize" | "hw.l1icachesize" => 65536i32.to_le_bytes().to_vec(),
-        "hw.l2cachesize" => (1i32 << 20).to_le_bytes().to_vec(),
-        "hw.cputype" => 0x0100_000Ci32.to_le_bytes().to_vec(),
-        "hw.cpusubtype" => 0i32.to_le_bytes().to_vec(),
-        _ => return None,
-    })
-}
-
-unsafe fn answer(value: &[u8], old: *mut u8, old_length: *mut usize) -> i32 {
-    if old_length.is_null() {
-        return 0;
-    }
-    if old.is_null() {
-        *old_length = value.len();
-        return 0;
-    }
-    if *old_length < value.len() {
-        *super::host_errno() = libc::ENOMEM;
-        return -1;
-    }
-    std::ptr::copy_nonoverlapping(value.as_ptr(), old, value.len());
-    *old_length = value.len();
-    0
-}
-
-extern "C" fn ios_sysctlbyname(
-    name: *const libc::c_char,
-    old: *mut u8,
-    old_length: *mut usize,
-    _new: usize,
-    _new_length: usize,
-) -> i32 {
-    let name = unsafe { CStr::from_ptr(name).to_string_lossy().into_owned() };
-    match sysctl_value(&name) {
-        Some(value) => unsafe { answer(&value, old, old_length) },
-        None => {
-            crate::log!("sysctl {name}: not known, answered 'no such entry'");
-            unsafe { *super::host_errno() = libc::ENOENT };
-            -1
-        }
-    }
-}
-
-/// The name of a numeric sysctl entry `sysctl_value` knows.
-pub fn sysctl_name(parts: &[i32]) -> Option<&'static str> {
-    match parts {
-        [6, 1, ..] => Some("hw.machine"),
-        [6, 2, ..] => Some("hw.model"),
-        [6, 3, ..] => Some("hw.ncpu"),
-        [6, 5, ..] => Some("hw.physmem"),
-        [6, 7, ..] => Some("hw.pagesize"),
-        [6, 24, ..] => Some("hw.memsize"),
-        [6, 15, ..] => Some("hw.cpufrequency"),
-        [1, 65, ..] => Some("kern.osversion"),
-        _ => None,
-    }
-}
-
-/// A numeric entry whose answer depends on the numbers: an interface's
-/// link-level address (CTL_NET, PF_ROUTE, 0, AF_LINK, NET_RT_IFLIST,
-/// index), as games read the "MAC address".
-pub fn sysctl_numeric(parts: &[i32]) -> Option<Vec<u8>> {
-    let [4, 17, 0, 18, 3, index] = *parts else { return None };
-    // struct if_msghdr (the same on armv7 and arm64): length, version 5,
-    // RTM_IFINFO, addresses RTA_IFP, flags up/broadcast/running/multicast, index.
-    let mut entry = vec![0u8; 112];
-    entry[2] = 5;
-    entry[3] = 0xe;
-    entry[4..8].copy_from_slice(&0x10i32.to_le_bytes());
-    entry[8..12].copy_from_slice(&0x8863i32.to_le_bytes());
-    entry[12..14].copy_from_slice(&(index as u16).to_le_bytes());
-    // struct sockaddr_dl: length 20, AF_LINK, index, IFT_ETHER, "en0" then the
-    // address iOS has given apps since iOS 7.
-    let mut link = vec![20, 18];
-    link.extend((index as u16).to_le_bytes());
-    link.extend([6, 3, 6, 0]);
-    link.extend(b"en0");
-    link.extend([2, 0, 0, 0, 0, 0]);
-    link.extend([0; 3]);
-    entry.extend(link);
-    let length = entry.len() as u16;
-    entry[0..2].copy_from_slice(&length.to_le_bytes());
-    Some(entry)
-}
-
-extern "C" fn ios_sysctl(
-    mib: *const i32,
-    count: u32,
-    old: *mut u8,
-    old_length: *mut usize,
-    _new: usize,
-    _new_length: usize,
-) -> i32 {
-    let parts: Vec<i32> = (0..count as usize).map(|i| unsafe { *mib.add(i) }).collect();
-    if let Some(name) = sysctl_name(&parts) {
-        return unsafe { answer(&sysctl_value(name).unwrap(), old, old_length) };
-    }
-    if let Some(value) = sysctl_numeric(&parts) {
-        return unsafe { answer(&value, old, old_length) };
-    }
-    if let [1, 14, ..] = parts.as_slice() {
-        // Process information (used to check for a debugger): all zero = not traced.
-        return unsafe { answer(&[0u8; 648], old, old_length) };
-    }
-    crate::log!("sysctl {parts:?}: not known, answered 'no such entry'");
-    unsafe { *super::host_errno() = libc::ENOENT };
-    -1
-}
-
-extern "C" fn ios_sysconf(name: i32) -> i64 {
-    let host = match name {
-        3 => libc::_SC_CLK_TCK,
-        5 => libc::_SC_OPEN_MAX,
-        29 => return 16384,
-        57 => libc::_SC_NPROCESSORS_CONF,
-        58 => libc::_SC_NPROCESSORS_ONLN,
-        200 => return (1i64 << 30) / 16384,
-        _ => {
-            crate::log!("sysconf {name}: not known");
-            return -1;
-        }
-    };
-    unsafe { libc::sysconf(host) }
-}
-
-extern "C" fn ios_getprogname() -> usize {
-    static NAME: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *NAME.get_or_init(|| {
-        let name = try_loaded()
-            .map(|loaded| loaded.path.rsplit('/').next().unwrap_or("game").to_string())
-            .unwrap_or_else(|| "game".into());
-        leak_cstr(&name)
-    })
-}
-
-extern "C" fn ios_ns_get_executable_path(buffer: *mut libc::c_char, size: *mut u32) -> i32 {
-    let path = crate::apple::services::paths::apple_executable_path();
-    let bytes = path.as_bytes();
-    unsafe {
-        if (*size as usize) < bytes.len() + 1 {
-            *size = bytes.len() as u32 + 1;
-            return -1;
-        }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer as *mut u8, bytes.len());
-        *buffer.add(bytes.len()) = 0;
-    }
-    0
-}
-
-extern "C" fn ios_gethostname(name: *mut libc::c_char, length: usize) -> i32 {
-    unsafe { varargs::write_bounded(name, length, b"iPhone") };
-    0
-}
-
 extern "C" fn ios_close(descriptor: i32) -> i32 {
     gamebridge_offline::socket_http::close_offline_socket(descriptor);
     unsafe { libc::close(descriptor) }
@@ -655,33 +529,4 @@ pub fn register(registry: &mut Registry) {
     registry.function("ftell", libc::ftell as usize);
     registry.function("fputs", libc::fputs as usize);
     registry.function("gettimeofday", libc::gettimeofday as usize);
-    registry.function("sysctlbyname", ios_sysctlbyname as usize);
-    registry.function("sysctl", ios_sysctl as usize);
-    registry.function("sysconf", ios_sysconf as usize);
-    registry.function("getprogname", ios_getprogname as usize);
-    registry.function("_NSGetExecutablePath", ios_ns_get_executable_path as usize);
-    registry.function("gethostname", ios_gethostname as usize);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An interface's link address entry: an if_msghdr (112 bytes) then a
-    /// sockaddr_dl naming en0 with the address iOS gives apps (02:00:00:00:00:00).
-    #[test]
-    fn the_link_address_entry_reads_like_darwins() {
-        let entry = sysctl_numeric(&[4, 17, 0, 18, 3, 2]).expect("an answer");
-        assert_eq!(u16::from_le_bytes([entry[0], entry[1]]) as usize, entry.len());
-        assert_eq!(&entry[12..14], &2u16.to_le_bytes(), "the interface's index");
-        let link = &entry[112..];
-        assert_eq!(
-            (link[1], link[5], link[6]),
-            (18, 3, 6),
-            "AF_LINK, name and address lengths"
-        );
-        assert_eq!(&link[8..11], b"en0");
-        assert_eq!(&link[11..17], &[2, 0, 0, 0, 0, 0]);
-        assert!(sysctl_numeric(&[4, 17, 0, 18, 1, 2]).is_none());
-    }
 }

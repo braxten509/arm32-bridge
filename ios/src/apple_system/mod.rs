@@ -18,6 +18,7 @@ pub mod near;
 pub mod net;
 pub mod program_arguments;
 pub mod suspend;
+pub mod system_information;
 pub mod threads;
 pub mod timers;
 pub mod user_accounts;
@@ -28,6 +29,7 @@ pub fn register(registry: &mut Registry) {
     libc::register(registry);
     heap::register(registry);
     io::register(registry);
+    system_information::register(registry);
     file_systems::register(registry);
     threads::register(registry);
     mach::register(registry);

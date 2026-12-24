@@ -241,6 +241,7 @@ pub fn finish(code: i32) -> ! {
     for text in summary.lines() {
         line(text);
     }
+    arm32_bridge::engine::missing_list::save_now();
     let _ = std::io::stderr().flush();
     let notice = NOTICE.load(std::sync::atomic::Ordering::SeqCst);
     // The phone's main thread draws the error dialog, so it cannot pause waiting for itself.

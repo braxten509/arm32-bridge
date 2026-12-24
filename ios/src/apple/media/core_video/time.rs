@@ -448,7 +448,8 @@ extern "C" fn time_range_get_intersection(first: CmTimeRange, second: CmTimeRang
     } else {
         second_end
     };
-    let other_epoch = start.is_numeric() && end.is_numeric() && start.epoch != end.epoch;
+    let differ = |one: &CmTime, other: &CmTime| one.is_numeric() && other.is_numeric() && one.epoch != other.epoch;
+    let other_epoch = differ(&first.start, &second.start) || differ(&start, &end);
     if other_epoch || compare_times(&end, &start) < 0 {
         return CmTimeRange {
             start: CmTime::new(0, 1),

@@ -1,7 +1,8 @@
 //! Extended Apple C library helpers: math, stdio, strings, environment, locales, and dyld.
 //!
 //! Used by `super::register`, `super::libc`, `crate::loader::varargs`, and `crate::iphone_32bit`.
-//! Uses `super::{host_errno, io, libc, program_arguments}`, `crate::loader::{symbols, varargs}`, and `crate::apple::core_data::foundation`.
+//! Uses `super::{host_errno, io, libc, program_arguments, system_information}`,
+//! `crate::loader::{symbols, varargs}`, and `crate::apple::core_data::foundation`.
 //!
 //! Main parts, in order: submodules (`attributes`, `locale`, and tests), double-precision math
 //! and stdio wrappers, string and environment helpers, `uname`/`atexit`, and `register`.
@@ -76,7 +77,7 @@ pub fn uname_fields() -> [String; 5] {
         "14.0.0".to_string(),
         "Darwin Kernel Version 14.0.0: Sun Mar 29 19:47:37 PDT 2015; root:xnu-2784.20.34~2/RELEASE_ARM64_S5L8960X"
             .to_string(),
-        super::io::device_model(),
+        super::system_information::device_model(),
     ]
 }
 
