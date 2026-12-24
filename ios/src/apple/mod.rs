@@ -72,6 +72,7 @@ pub fn register(registry: &mut Registry) {
     graphics::metal::register(registry);
     core_data::files::register(registry);
     services::services::register(registry);
+    services::network::register(registry);
     media::web::register(registry);
     core_data::xml::register(registry);
     core_data::sqlite::register(registry);
