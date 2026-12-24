@@ -1076,6 +1076,7 @@ containsPasteboardTypes:	c@:@
 containsPasteboardTypes:inItemSet:	c@:@@
 containsPoint:	c@:{CGPoint=ff}
 containsStart	c@:
+containsString:	c@:@
 containsValueForKey:	c@:@
 contentCompressionResistancePriorityForAxis:	f@:i	float-result
 contentEdgeInsets	{UIEdgeInsets=ffff}@:
@@ -3168,6 +3169,7 @@ locality	@@:
 localizationDictionary	@@:
 localizations	@@:
 localizedCaseInsensitiveCompare:	i@:@
+localizedCaseInsensitiveContainsString:	c@:@
 localizedCompare:	i@:@
 localizedDescription	@@:
 localizedDescriptionForFilterName:	@@:@
@@ -3185,6 +3187,7 @@ localizedRecoverySuggestion	@@:
 localizedReferenceDocumentationForFilterName:	@@:@
 localizedScannerWithString:	@@:@
 localizedStandardCompare:	i@:@
+localizedStandardContainsString:	c@:@
 localizedStringForKey:value:table:	@@:@@@
 localizedStringForStatusCode:	@@:i
 localizedStringFromDate:dateStyle:timeStyle:	@@:@II

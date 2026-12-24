@@ -50,6 +50,15 @@ pub(super) fn register_methods(string: Class) {
                 localized_case_insensitive_compare as usize,
             ),
             ("localizedStandardCompare:", localized_standard_compare as usize),
+            ("containsString:", contains_string as usize),
+            (
+                "localizedCaseInsensitiveContainsString:",
+                localized_case_insensitive_contains_string as usize,
+            ),
+            (
+                "localizedStandardContainsString:",
+                localized_standard_contains_string as usize,
+            ),
             ("rangeOfString:options:range:locale:", range_of_string_locale as usize),
             ("commonPrefixWithString:options:", common_prefix as usize),
             ("lineRangeForRange:", line_range as usize),
@@ -183,6 +192,34 @@ extern "C" fn localized_standard_compare(this: Id, _: Sel, other: Id) -> isize {
         &units(other),
         OPTION_CASE_INSENSITIVE | OPTION_NUMERIC | OPTION_DIACRITIC_INSENSITIVE,
     )
+}
+
+extern "C" fn contains_string(this: Id, _: Sel, other: Id) -> bool {
+    if other == 0 {
+        return false;
+    }
+    let needle = units(other);
+    !needle.is_empty()
+        && units(this)
+            .windows(needle.len())
+            .any(|window| window == needle.as_slice())
+}
+
+extern "C" fn localized_case_insensitive_contains_string(this: Id, _: Sel, other: Id) -> bool {
+    if other == 0 {
+        return false;
+    }
+    let needle = fold_text(&get(other), OPTION_CASE_INSENSITIVE);
+    !needle.is_empty() && fold_text(&get(this), OPTION_CASE_INSENSITIVE).contains(&needle)
+}
+
+extern "C" fn localized_standard_contains_string(this: Id, _: Sel, other: Id) -> bool {
+    if other == 0 {
+        return false;
+    }
+    let options = OPTION_CASE_INSENSITIVE | OPTION_DIACRITIC_INSENSITIVE;
+    let needle = fold_text(&get(other), options);
+    !needle.is_empty() && fold_text(&get(this), options).contains(&needle)
 }
 
 extern "C" fn range_of_string_locale(this: Id, _: Sel, other: Id, options: usize, range: Range, _locale: Id) -> Range {
