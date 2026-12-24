@@ -29,6 +29,7 @@ pub mod invocation;
 pub mod json;
 pub mod keychain;
 pub mod locks;
+pub mod managed_objects;
 pub mod numbers;
 pub mod operations;
 mod paragraph_style;

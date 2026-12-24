@@ -53,6 +53,7 @@ pub(crate) use queues::{dispatch_async, send_copied};
 pub(crate) use dispatch::Workers;
 #[cfg(test)]
 pub(crate) use kernel::vm_allocate;
+pub(crate) use kernel::APPLE_PAGE_SIZE;
 #[cfg(test)]
 pub(crate) use queue_records::dispatch_queue_create;
 #[cfg(test)]

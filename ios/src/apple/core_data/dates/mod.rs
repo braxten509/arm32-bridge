@@ -14,7 +14,9 @@ mod component_math;
 mod components;
 mod date_formatter;
 mod date_formatter_extras;
+mod date_interval;
 mod format_pattern;
+mod iso8601_formatter;
 mod parse_pattern;
 mod time_zone;
 
@@ -52,6 +54,8 @@ pub fn register(_registry: &mut Registry) {
     calendar::register();
     components::register();
     date_formatter::register();
+    date_interval::register();
+    iso8601_formatter::register();
 
     let date_class = runtime::class_named("NSDate");
     if date_class != 0 {

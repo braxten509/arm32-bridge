@@ -1,22 +1,24 @@
 //! CoreFoundation `CFFileDescriptor` and `CFFileSecurity` object wrappers.
 //!
 //! Used by `super::register` at startup to expose all 9 `CFFileDescriptor*` and all 16
-//! `CFFileSecurity*` C functions with reference-counted cleanup and close-on-invalidate.
+//! `CFFileSecurity*` C functions with reference-counted cleanup and close-on-invalidate, and the
+//! `NSFileSecurity` class, which is the same object as `CFFileSecurity`.
 //!
-//! Uses `super::ports`, `super::run_loop_sources`,
+//! Uses `super::ports`, `super::run_loop_sources`, `crate::apple::core_data::string`,
 //! `crate::apple::shared::{counted, object, type_ids}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`.
 //!
 //! Main parts, in order: clear-mask constants, state tables, `register`, cleanup helpers,
-//! `CFFileDescriptor*` entry points, and `CFFileSecurity*` entry points.
+//! `CFFileDescriptor*` entry points, `CFFileSecurity*` entry points, and `NSFileSecurity` methods.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::ports::{retain_port_context, CFPortContext};
 use super::run_loop_sources::create_simple_source;
+use crate::apple::core_data::string;
 use crate::apple::shared::{counted, object, type_ids};
-use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
@@ -62,17 +64,30 @@ fn file_securities() -> &'static Mutex<HashMap<Id, FileSecurityState>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Registers `__CFFileDescriptor`, `__CFFileSecurity`, and all 25 C functions.
+/// Registers `__CFFileDescriptor`, `NSFileSecurity`, and all 25 C functions.
 pub(super) fn register(registry: &mut Registry) {
     let fd_class = object::define_class("__CFFileDescriptor", "NSObject", OBJECT_INSTANCE_SIZE);
     FILE_DESCRIPTOR_CLASS.set(fd_class).ok();
     FILE_DESCRIPTOR_TYPE_ID.set(type_ids::bind_counted_class(fd_class)).ok();
 
-    let security_class = object::define_class("__CFFileSecurity", "NSObject", OBJECT_INSTANCE_SIZE);
+    let security_class = object::define_class("NSFileSecurity", "NSObject", OBJECT_INSTANCE_SIZE);
     FILE_SECURITY_CLASS.set(security_class).ok();
     FILE_SECURITY_TYPE_ID
         .set(type_ids::bind_counted_class(security_class))
         .ok();
+    object::class_methods(
+        security_class,
+        &[("supportsSecureCoding", supports_secure_coding as usize)],
+    );
+    object::methods(
+        security_class,
+        &[
+            ("init", ns_file_security_init as usize),
+            ("copyWithZone:", ns_file_security_copy as usize),
+            ("encodeWithCoder:", ns_file_security_encode as usize),
+            ("initWithCoder:", ns_file_security_decode as usize),
+        ],
+    );
 
     registry.function("CFFileDescriptorCreate", cf_file_descriptor_create as usize);
     registry.function(
@@ -516,4 +531,79 @@ extern "C" fn cf_file_security_set_acl(security: Id, acl: usize) -> bool {
     } else {
         false
     }
+}
+
+/// `NSFileSecurity` is the same object as `CFFileSecurity`; these are its Objective-C methods.
+extern "C" fn ns_file_security_init(this: Id, _: Sel) -> Id {
+    file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(this, FileSecurityState::default());
+    counted::track(this, clean_up_file_security);
+    this
+}
+
+extern "C" fn ns_file_security_copy(this: Id, _: Sel, _zone: usize) -> Id {
+    cf_file_security_create_copy(0, this)
+}
+
+extern "C" fn supports_secure_coding(_: Class, _: Sel) -> bool {
+    true
+}
+
+fn security_state(security: Id) -> Option<FileSecurityState> {
+    file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&security)
+        .cloned()
+}
+
+/// Only the properties that were set are written. Access control lists are opaque and not archived.
+extern "C" fn ns_file_security_encode(this: Id, _: Sel, coder: Id) {
+    let Some(state) = security_state(this) else {
+        return;
+    };
+    let numbers = [
+        ("NS.owner", state.owner),
+        ("NS.group", state.group),
+        ("NS.mode", state.mode.map(u32::from)),
+    ];
+    for (key, value) in numbers {
+        if let Some(value) = value {
+            runtime::send(coder, "encodeInteger:forKey:", &[value as usize, string::make(key)]);
+        }
+    }
+    let identifiers = [("NS.ownerUUID", state.owner_uuid), ("NS.groupUUID", state.group_uuid)];
+    for (key, value) in identifiers {
+        if let Some(value) = value {
+            runtime::send(coder, "encodeObject:forKey:", &[value, string::make(key)]);
+        }
+    }
+}
+
+extern "C" fn ns_file_security_decode(this: Id, selector: Sel, coder: Id) -> Id {
+    ns_file_security_init(this, selector);
+    let number = |key: &str| {
+        let key = string::make(key);
+        let present = runtime::send(coder, "containsValueForKey:", &[key]) & 0xFF != 0;
+        present.then(|| runtime::send(coder, "decodeIntegerForKey:", &[key]) as u32)
+    };
+    let identifier = |key: &str| {
+        let value = runtime::send(coder, "decodeObjectForKey:", &[string::make(key)]);
+        (value != 0).then(|| counted::retain(value))
+    };
+    let state = FileSecurityState {
+        owner: number("NS.owner"),
+        group: number("NS.group"),
+        mode: number("NS.mode").map(|mode| mode as u16),
+        owner_uuid: identifier("NS.ownerUUID"),
+        group_uuid: identifier("NS.groupUUID"),
+        access_control_list: None,
+    };
+    file_securities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(this, state);
+    this
 }
