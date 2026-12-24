@@ -70,6 +70,7 @@ pub fn register(registry: &mut Registry) {
     graphics::eagl::register(registry);
     graphics::glkit::register(registry);
     graphics::metal::register(registry);
+    graphics::scene_kit::register(registry);
     core_data::files::register(registry);
     services::services::register(registry);
     services::network::register(registry);
