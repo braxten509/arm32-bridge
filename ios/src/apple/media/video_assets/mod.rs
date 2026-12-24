@@ -1,18 +1,19 @@
 //! AVFoundation asset tracks, sample readers, audio mixes, and camera stand-ins.
 //!
 //! Used by `crate::apple::register` to extend `AVAsset`, `AVURLAsset`, and `AVPlayerItem` and to
-//! define `AVAssetTrack`, `AVAssetReader`, `AVAudioMix`, and `AVCapture*` classes. Sound tracks
-//! decode for real while video decoding and camera capture report iOS-standard unavailability.
+//! define `AVAssetTrack`, `AVAssetReader`, `AVAudioMix`, and `AVCapture*` classes. Sound and
+//! H.264/HEVC video tracks decode for real while camera capture reports iOS-standard unavailability.
 //!
 //! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_extras`, `reader`,
-//! `tracks`), companion tests (`video_assets_tests`), shared error/media constants, `register`,
-//! and `call_later`.
+//! `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared error/media
+//! constants, `register`, and `call_later`.
 
 mod audio_mix;
 mod camera;
 mod capture_extras;
 mod reader;
 mod tracks;
+mod video_reader;
 
 #[cfg(test)]
 mod video_assets_tests;

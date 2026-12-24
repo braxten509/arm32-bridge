@@ -9,6 +9,7 @@
 //! and `file_tracks`, `register`, module-internal track lookups, and Objective-C handlers.
 
 use super::super::core_video::{self, CmTime, CmTimeRange};
+use super::super::video_toolbox::Mp4VideoTrack;
 use super::audio_mix::volume_at;
 use super::{call_later, AUDIO, VIDEO};
 use crate::apple::audio::{audio_file, sound};
@@ -223,7 +224,7 @@ pub(super) fn register() {
             ("preferredTransform", track_identity as usize),
             ("isPlayable", return_true as usize),
             ("isEnabled", return_true as usize),
-            ("formatDescriptions", track_empty_list as usize),
+            ("formatDescriptions", track_format_descriptions as usize),
         ],
     );
     let item = runtime::class_named("AVPlayerItem");
@@ -474,8 +475,22 @@ extern "C" fn track_identity(_this: Id, _selector: Sel) -> Transform {
     geometry::IDENTITY
 }
 
-extern "C" fn track_empty_list(_this: Id, _selector: Sel) -> Id {
-    collections::array_from(&[])
+extern "C" fn track_format_descriptions(this: Id, _selector: Sel) -> Id {
+    if let Some(cached) = property_get(this, "formatDescriptions") {
+        return cached as Id;
+    }
+    let list = match track_of(this) {
+        Some((asset, info)) if info.media == VIDEO => match asset_path(asset)
+            .and_then(|path| Mp4VideoTrack::open(&path, Some(info.id)).ok())
+            .map(|video_track| video_track.make_format_description())
+        {
+            Some(description) => collections::array_from(&[description]),
+            None => collections::array_from(&[]),
+        },
+        _ => collections::array_from(&[]),
+    };
+    property_set(this, "formatDescriptions", list as u64);
+    list
 }
 
 extern "C" fn item_duration(this: Id, selector: Sel) -> CmTime {

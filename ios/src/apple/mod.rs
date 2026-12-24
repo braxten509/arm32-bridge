@@ -108,6 +108,7 @@ pub fn register(registry: &mut Registry) {
     audio::audio_queue::register(registry);
     audio::music_sequence::register(registry);
     media::core_video::register(registry);
+    media::video_toolbox::register(registry);
     media::video_assets::register(registry);
     media::photos::register(registry);
     media::photo_manager::register(registry);

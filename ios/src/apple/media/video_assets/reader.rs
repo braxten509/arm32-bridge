@@ -1,20 +1,22 @@
-//! `AVAssetReader`, `AVAssetReaderOutput`, and `AVAssetReaderTrackOutput` audio decoding.
+//! `AVAssetReader`, `AVAssetReaderOutput`, and `AVAssetReaderTrackOutput` audio and video decoding.
 //!
 //! Used by `super::register` to expose sample-by-sample track reading. Sound tracks decode to the
-//! requested linear PCM format or return stored packets; video tracks fail with
-//! `AVErrorDecoderNotFound`.
+//! requested linear PCM format or return stored packets; H.264 and HEVC video tracks decode into
+//! `CVPixelBuffer` sample buffers or return stored compressed packets.
 //!
-//! Uses `super::tracks`, `super::super::core_video`, `crate::apple::audio::{audio_file,
-//! audio_queue, sound}`, `crate::apple::services::extras`, `crate::apple::shared::{object,
-//! properties}`, `crate::apple_objects::runtime`, `crate::fw::{collections, string}`, and
+//! Uses `super::{tracks, video_reader}`, `super::super::core_video`, `crate::apple::audio::{
+//! audio_file, audio_queue, sound}`, `crate::apple::services::extras`, `crate::apple::shared::{
+//! object, properties}`, `crate::apple_objects::runtime`, `crate::fw::{collections, string}`, and
 //! `crate::loader::symbols`.
 //!
-//! Main parts, in order: status constants and active-reader table, `SoundReader` state, `register`,
-//! `AVAssetReader` methods, output-format parsing, PCM/stored sample reading, and output methods.
+//! Main parts, in order: status constants and active-reader table, `TrackReader` and `SoundReader`
+//! types, `register`, `AVAssetReader` methods, output-format parsing, PCM/stored sample reading,
+//! and output methods.
 
 use super::super::core_video::{self, CmTime, CmTimeRange};
 use super::tracks::{asset_path, asset_tracks, track_media_type, track_of};
-use super::{AUDIO, ERROR_DECODER_NOT_FOUND, ERROR_DOMAIN, ERROR_FILE_FAILED_TO_PARSE, ERROR_UNKNOWN};
+use super::video_reader::VideoTrackReader;
+use super::{AUDIO, ERROR_DECODER_NOT_FOUND, ERROR_DOMAIN, ERROR_FILE_FAILED_TO_PARSE, ERROR_UNKNOWN, VIDEO};
 use crate::apple::audio::audio_file::{self, Asbd, Parsed};
 use crate::apple::audio::audio_queue::{self, Decoder};
 use crate::apple::audio::sound;
@@ -40,7 +42,12 @@ const MAX_OUTPUT_CHANNELS: u32 = 8;
 const DEFAULT_FLOAT_BITS: u32 = 32;
 const DEFAULT_INTEGER_BITS: u32 = 16;
 
-static READERS: Mutex<Option<HashMap<Id, SoundReader>>> = Mutex::new(None);
+static READERS: Mutex<Option<HashMap<Id, TrackReader>>> = Mutex::new(None);
+
+enum TrackReader {
+    Audio(Box<SoundReader>),
+    Video(Box<VideoTrackReader>),
+}
 
 /// Active decoding state for one `AVAssetReaderTrackOutput` reading an audio track.
 struct SoundReader {
@@ -253,16 +260,31 @@ extern "C" fn reader_start(this: Id, selector: Sel) -> bool {
         return false;
     };
     let range = reader_time_range(this, selector);
+    let mut opened = Vec::new();
     for output in collections::array_items(reader_outputs(this, selector)) {
         let track = property_get(output, "track").unwrap_or(0) as Id;
         let Some((_, info)) = track_of(track) else { continue };
+        let settings = property_get(output, "settings").unwrap_or(0) as Id;
+        if info.media == VIDEO {
+            match VideoTrackReader::open(&path, info.id, settings, range) {
+                Ok(video_reader) => {
+                    opened.push((output, TrackReader::Video(Box::new(video_reader))));
+                    continue;
+                }
+                Err(error) => {
+                    fail(this, ERROR_DECODER_NOT_FOUND, &format!("{path}: {error}"));
+                    return false;
+                }
+            }
+        }
         if info.media != AUDIO {
             fail(
                 this,
                 ERROR_DECODER_NOT_FOUND,
                 &format!(
-                    "{path}: {} pictures can't be decoded here (no video decoder)",
-                    sound::four_cc(info.codec)
+                    "{path}: {} track media '{}' can't be read here",
+                    sound::four_cc(info.codec),
+                    info.media
                 ),
             );
             return false;
@@ -288,7 +310,6 @@ extern "C" fn reader_start(this: Id, selector: Sel) -> bool {
                 return false;
             }
         };
-        let settings = property_get(output, "settings").unwrap_or(0) as Id;
         let decoder = match Decoder::new(&parsed.format, &parsed.cookie) {
             Ok(decoder) => Some(decoder),
             Err(error) if settings != 0 => {
@@ -326,25 +347,26 @@ extern "C" fn reader_start(this: Id, selector: Sel) -> bool {
             .min(parsed.priming as u64 + parsed.valid_frames());
         // Decoded sound is timed from the range start, in the output's frames.
         let first = (start as f64 * target_format.rate / rate.max(1.0)) as u64;
-        READERS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(
-                output,
-                SoundReader {
-                    parsed,
-                    decoder,
-                    output_format: target_format,
-                    next_packet: 0,
-                    pending: Vec::new(),
-                    skip,
-                    end,
-                    decoded_frames: 0,
-                    sent_frames: first,
-                    position: 0.0,
-                },
-            );
+        opened.push((
+            output,
+            TrackReader::Audio(Box::new(SoundReader {
+                parsed,
+                decoder,
+                output_format: target_format,
+                next_packet: 0,
+                pending: Vec::new(),
+                skip,
+                end,
+                decoded_frames: 0,
+                sent_frames: first,
+                position: 0.0,
+            })),
+        ));
+    }
+    let mut guard = READERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let table = guard.get_or_insert_with(HashMap::new);
+    for (output, track_reader) in opened {
+        table.insert(output, track_reader);
     }
     property_set(this, "status", STATUS_READING as u64);
     true
@@ -523,23 +545,29 @@ extern "C" fn output_copy_next(this: Id, _selector: Sel) -> Id {
     if reader == 0 || reader_status(reader) != STATUS_READING {
         return 0;
     }
-    let next = {
+    let sample = {
         let mut guard = READERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(sound_reader) = guard.as_mut().and_then(|readers| readers.get_mut(&this)) else {
+        let Some(track_reader) = guard.as_mut().and_then(|readers| readers.get_mut(&this)) else {
             return 0;
         };
-        let chunk = if sound_reader.decoder.is_some() {
-            next_decoded(sound_reader)
-        } else {
-            next_stored(sound_reader)
-        };
-        chunk.map(|sample_chunk| (sample_chunk, sound_reader.output_format))
-    };
-    match next {
-        Some(((bytes, samples, frames, frame_time), format)) => {
-            let rate = format.rate.round().clamp(1.0, i32::MAX as f64) as i32;
-            core_video::make_audio_sample(bytes, format, samples, frames, CmTime::new(frame_time as i64, rate))
+        match track_reader {
+            TrackReader::Audio(sound_reader) => {
+                let chunk = if sound_reader.decoder.is_some() {
+                    next_decoded(sound_reader)
+                } else {
+                    next_stored(sound_reader)
+                };
+                chunk.map(|(bytes, samples, frames, frame_time)| {
+                    let format = sound_reader.output_format;
+                    let rate = format.rate.round().clamp(1.0, i32::MAX as f64) as i32;
+                    core_video::make_audio_sample(bytes, format, samples, frames, CmTime::new(frame_time as i64, rate))
+                })
+            }
+            TrackReader::Video(video_reader) => video_reader.next_sample_buffer(),
         }
+    };
+    match sample {
+        Some(buffer) => buffer,
         None => {
             // This output is done; the reader completes when all are.
             READERS

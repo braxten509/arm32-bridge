@@ -8,10 +8,12 @@
 //! public constructors (`make_image_sample`, `make_audio_sample`), `register`, cleanup hooks, and
 //! C entry points.
 
+use super::block_memory::BorrowedMemory;
 use super::lifetime::{new_object, retained};
 use super::pixel_buffer::with_buffer;
 use super::time::CmTime;
 use crate::apple::audio::audio_file::Asbd;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
@@ -19,29 +21,71 @@ use std::sync::{Arc, Mutex};
 
 const BLOCK_BUFFER_PARAM_ERROR: i32 = -12760;
 const BLOCK_BUFFER_BAD_OFFSET: i32 = -12762;
+const MEDIA_TYPE_AUDIO: u32 = u32::from_be_bytes(*b"soun");
+const MEDIA_TYPE_VIDEO: u32 = u32::from_be_bytes(*b"vide");
 
 static SAMPLES: Mutex<Option<HashMap<Id, Sample>>> = Mutex::new(None);
 static PARTS: Mutex<Option<HashMap<Id, Part>>> = Mutex::new(None);
+
+/// Codec and parameter-set metadata stored on a video `CMFormatDescription`.
+#[derive(Clone, Debug)]
+pub(crate) struct VideoDescription {
+    pub(crate) codec: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// Stable heap allocation so `CMVideoFormatDescriptionGet*ParameterSetAtIndex` pointers stay valid.
+    pub(crate) parameter_sets: Arc<Vec<Vec<u8>>>,
+    pub(crate) nal_length_size: usize,
+}
 
 /// Payload and timing metadata carried by a `CMSampleBuffer`.
 pub struct Sample {
     pub image: Id,
     pub time: CmTime,
+    pub decode_time: CmTime,
     pub duration: CmTime,
     pub frames: usize,
+    pub sample_sizes: Vec<usize>,
     pub data: Arc<Vec<u8>>,
     pub format: Option<Arc<Asbd>>,
-    /// Lazily created `CMBlockBuffer` and `CMFormatDescription` owned by this sample.
-    block: Id,
-    description: Id,
+    /// Lazily or explicitly attached `CMBlockBuffer` and `CMFormatDescription` owned by this sample.
+    pub(crate) block: Id,
+    pub(crate) description: Id,
+    /// Lazily created `NSArray` of `NSMutableDictionary` sample attachments.
+    pub(crate) attachments: Id,
+    pub(crate) data_ready: bool,
 }
 
 /// Shared bytes and format metadata backing a `CMBlockBuffer` or `CMFormatDescription`.
-struct Part {
-    data: Arc<Vec<u8>>,
-    format: Option<Arc<Asbd>>,
-    width: u32,
-    height: u32,
+pub(crate) struct Part {
+    pub(crate) data: Arc<Vec<u8>>,
+    pub(crate) format: Option<Arc<Asbd>>,
+    pub(crate) media_type: u32,
+    pub(crate) media_subtype: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) video: Option<VideoDescription>,
+    pub(crate) extensions: Id,
+    /// Memory blocks a game handed to a `CMBlockBuffer`; the first is its bytes while `data` is empty.
+    pub(crate) borrowed: Vec<BorrowedMemory>,
+}
+
+impl Part {
+    /// The buffer's bytes, wherever they are kept.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self.borrowed.first() {
+            Some(memory) if self.data.is_empty() => memory.bytes(),
+            _ => &self.data,
+        }
+    }
+
+    /// The buffer's bytes for writing in place.
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        match self.borrowed.first_mut() {
+            Some(memory) if self.data.is_empty() => memory.bytes_mut(),
+            _ => Arc::make_mut(&mut self.data).as_mut_slice(),
+        }
+    }
 }
 
 /// Creates a `CMSampleBuffer` wrapping pixel buffer `image` at `time`, retaining `image`.
@@ -50,28 +94,152 @@ pub fn make_image_sample(image: Id, time: CmTime, duration: CmTime) -> Id {
     make_sample(Sample {
         image,
         time,
+        decode_time: CmTime::INVALID,
         duration,
         frames: 1,
+        sample_sizes: Vec::new(),
         data: Arc::default(),
         format: None,
         block: 0,
         description: 0,
+        attachments: 0,
+        data_ready: true,
     })
 }
 
 /// Creates an audio `CMSampleBuffer` holding `samples` (frames or packets) and `frames` total frames.
 pub fn make_audio_sample(data: Vec<u8>, format: Asbd, samples: usize, frames: usize, time: CmTime) -> Id {
     let duration = CmTime::new(frames as i64, format.rate.round().clamp(1.0, i32::MAX as f64) as i32);
+    let data_length = data.len();
     make_sample(Sample {
         image: 0,
         time,
+        decode_time: CmTime::INVALID,
         duration,
         frames: samples,
+        sample_sizes: if samples == 1 { vec![data_length] } else { Vec::new() },
         data: Arc::new(data),
         format: Some(Arc::new(format)),
         block: 0,
         description: 0,
+        attachments: 0,
+        data_ready: true,
     })
+}
+
+/// Creates a standalone `CMBlockBuffer` backed by `data`.
+pub(crate) fn make_block_part(data: Vec<u8>) -> Id {
+    let object = new_object("CMBlockBuffer");
+    PARTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            object,
+            Part {
+                data: Arc::new(data),
+                format: None,
+                media_type: 0,
+                media_subtype: 0,
+                width: 0,
+                height: 0,
+                video: None,
+                extensions: 0,
+                borrowed: Vec::new(),
+            },
+        );
+    object
+}
+
+/// Creates a standalone video `CMFormatDescription` with optional retained `extensions` dictionary.
+pub(crate) fn make_video_description_part(video: VideoDescription, extensions: Id) -> Id {
+    if extensions != 0 {
+        counted::retain(extensions);
+    }
+    let object = new_object("CMFormatDescription");
+    PARTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            object,
+            Part {
+                data: Arc::default(),
+                format: None,
+                media_type: MEDIA_TYPE_VIDEO,
+                media_subtype: video.codec,
+                width: video.width,
+                height: video.height,
+                video: Some(video),
+                extensions,
+                borrowed: Vec::new(),
+            },
+        );
+    object
+}
+
+/// Creates a `CMSampleBuffer` from an existing `CMBlockBuffer` and `CMFormatDescription`, retaining both.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_sample_with_parts(
+    block: Id,
+    description: Id,
+    time: CmTime,
+    decode_time: CmTime,
+    duration: CmTime,
+    frames: usize,
+    sample_sizes: Vec<usize>,
+    data_ready: bool,
+) -> Id {
+    if block != 0 {
+        retained(block);
+    }
+    if description != 0 {
+        retained(description);
+    }
+    make_sample(Sample {
+        image: 0,
+        time,
+        decode_time,
+        duration,
+        frames,
+        sample_sizes,
+        data: Arc::default(),
+        format: None,
+        block,
+        description,
+        attachments: 0,
+        data_ready,
+    })
+}
+
+/// Runs `callback` with an immutable reference to a tracked `CMSampleBuffer`.
+pub(crate) fn with_sample_ref<Output>(object: Id, callback: impl FnOnce(&Sample) -> Output) -> Option<Output> {
+    SAMPLES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()?
+        .get(&object)
+        .map(callback)
+}
+
+/// Runs `callback` with a mutable reference to a tracked `CMSampleBuffer`.
+pub(crate) fn with_sample_mut<Output>(object: Id, callback: impl FnOnce(&mut Sample) -> Output) -> Option<Output> {
+    with_sample(object, callback)
+}
+
+/// Runs `callback` with an immutable reference to a tracked `CMBlockBuffer` or `CMFormatDescription`.
+pub(crate) fn with_part_ref<Output>(object: Id, callback: impl FnOnce(&Part) -> Output) -> Option<Output> {
+    with_part(object, callback)
+}
+
+/// Runs `callback` with a mutable reference to a tracked `CMBlockBuffer` or `CMFormatDescription`.
+pub(crate) fn with_part_mut<Output>(object: Id, callback: impl FnOnce(&mut Part) -> Output) -> Option<Output> {
+    PARTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()?
+        .get_mut(&object)
+        .map(callback)
 }
 
 /// Registers `CMSampleBuffer*`, `CMBlockBuffer*`, and `CM*FormatDescription*` C functions.
@@ -88,7 +256,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CMSampleBufferGetDuration", sample_duration as usize);
     registry.function("CMSampleBufferGetNumSamples", sample_count as usize);
     registry.function("CMSampleBufferIsValid", sample_is_valid as usize);
-    registry.function("CMSampleBufferDataIsReady", sample_is_valid as usize);
+    registry.function("CMSampleBufferDataIsReady", sample_data_is_ready as usize);
     registry.function("CMSampleBufferGetDataBuffer", sample_data_buffer as usize);
     registry.function("CMSampleBufferGetFormatDescription", sample_format_description as usize);
     registry.function("CMBlockBufferGetDataLength", block_data_length as usize);
@@ -107,21 +275,32 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// Removes a freed `CMSampleBuffer` and returns its owned child object IDs for release.
 pub(super) fn remove_sample(object: Id) -> [Id; 3] {
-    SAMPLES
+    let removed = SAMPLES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
-        .and_then(|samples| samples.remove(&object))
-        .map(|sample| [sample.image, sample.block, sample.description])
-        .unwrap_or([0, 0, 0])
+        .and_then(|samples| samples.remove(&object));
+    if let Some(sample) = removed {
+        if sample.attachments != 0 {
+            counted::release(sample.attachments);
+        }
+        [sample.image, sample.block, sample.description]
+    } else {
+        [0, 0, 0]
+    }
 }
 
 pub(super) fn remove_part(object: Id) {
-    PARTS
+    let removed = PARTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
-        .map(|parts| parts.remove(&object));
+        .and_then(|parts| parts.remove(&object));
+    if let Some(part) = removed {
+        if part.extensions != 0 {
+            counted::release(part.extensions);
+        }
+    }
 }
 
 fn make_sample(sample: Sample) -> Id {
@@ -162,7 +341,14 @@ fn part(sample: Id, slot: fn(&mut Sample) -> &mut Id, class: &str) -> Id {
     if existing != 0 {
         return existing;
     }
-    let (width, height) = with_buffer(image, |buffer| (buffer.width as u32, buffer.height as u32)).unwrap_or((0, 0));
+    let (width, height, pixel_format) = with_buffer(image, |buffer| {
+        (buffer.width as u32, buffer.height as u32, buffer.format)
+    })
+    .unwrap_or((0, 0, 0));
+    let (media_type, media_subtype) = match format.as_ref() {
+        Some(audio) => (MEDIA_TYPE_AUDIO, audio.format),
+        None => (MEDIA_TYPE_VIDEO, pixel_format),
+    };
     let object = new_object(class);
     PARTS
         .lock()
@@ -173,8 +359,13 @@ fn part(sample: Id, slot: fn(&mut Sample) -> &mut Id, class: &str) -> Id {
             Part {
                 data,
                 format,
+                media_type,
+                media_subtype,
                 width,
                 height,
+                video: None,
+                extensions: 0,
+                borrowed: Vec::new(),
             },
         );
     with_sample(sample, |entry| *slot(entry) = object);
@@ -201,10 +392,24 @@ extern "C" fn sample_is_valid(sample: Id) -> u8 {
     with_sample(sample, |_| 1).unwrap_or(0)
 }
 
-/// Implements `CMSampleBufferGetDataBuffer`; audio samples return a block buffer, images return 0.
+extern "C" fn sample_data_is_ready(sample: Id) -> u8 {
+    with_sample(sample, |entry| u8::from(entry.data_ready)).unwrap_or(0)
+}
+
+/// Implements `CMSampleBufferGetDataBuffer`; returns an attached or lazily created `CMBlockBuffer`.
 extern "C" fn sample_data_buffer(sample: Id) -> Id {
-    if with_sample(sample, |entry| entry.format.is_none()).unwrap_or(true) {
-        return 0;
+    let existing = with_sample(sample, |entry| {
+        if entry.block != 0 {
+            Some(entry.block)
+        } else if entry.format.is_none() && entry.data.is_empty() {
+            Some(0)
+        } else {
+            None
+        }
+    })
+    .flatten();
+    if let Some(block) = existing {
+        return block;
     }
     part(sample, |entry| &mut entry.block, "CMBlockBuffer")
 }
@@ -217,7 +422,7 @@ extern "C" fn sample_format_description(sample: Id) -> Id {
 }
 
 extern "C" fn block_data_length(block: Id) -> usize {
-    with_part(block, |entry| entry.data.len()).unwrap_or(0)
+    with_part(block, |entry| entry.bytes().len()).unwrap_or(0)
 }
 
 /// Implements `CMBlockBufferCopyDataBytes(block, offset, length, destination)`.
@@ -226,7 +431,7 @@ extern "C" fn block_copy_bytes(block: Id, offset: usize, length: usize, destinat
         return BLOCK_BUFFER_PARAM_ERROR;
     }
     with_part(block, |entry| {
-        match entry.data.get(offset..offset.saturating_add(length)) {
+        match entry.bytes().get(offset..offset.saturating_add(length)) {
             Some(bytes) => {
                 unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination, bytes.len()) };
                 0
@@ -246,18 +451,19 @@ extern "C" fn block_data_pointer(
     pointer: *mut usize,
 ) -> i32 {
     with_part(block, |entry| {
-        if offset > entry.data.len() {
+        let bytes = entry.bytes();
+        if offset > bytes.len() {
             return BLOCK_BUFFER_BAD_OFFSET;
         }
         unsafe {
             if !at_offset.is_null() {
-                *at_offset = entry.data.len() - offset;
+                *at_offset = bytes.len() - offset;
             }
             if !total.is_null() {
-                *total = entry.data.len();
+                *total = bytes.len();
             }
             if !pointer.is_null() {
-                *pointer = entry.data.as_ptr() as usize + offset;
+                *pointer = bytes.as_ptr() as usize + offset;
             }
         }
         0
@@ -280,7 +486,13 @@ extern "C" fn audio_description_basic(description: Id) -> usize {
 /// Returns `'soun'` for audio format descriptions and `'vide'` for video descriptions.
 extern "C" fn description_media_type(description: Id) -> u32 {
     with_part(description, |entry| {
-        u32::from_be_bytes(if entry.format.is_some() { *b"soun" } else { *b"vide" })
+        if entry.media_type != 0 {
+            entry.media_type
+        } else if entry.format.is_some() {
+            MEDIA_TYPE_AUDIO
+        } else {
+            MEDIA_TYPE_VIDEO
+        }
     })
     .unwrap_or(0)
 }
