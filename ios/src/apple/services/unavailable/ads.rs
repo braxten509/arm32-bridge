@@ -1,15 +1,16 @@
-//! iAd (`ADBannerView`, `ADInterstitialAd`, `ADClient`) and AdSupport (`ASIdentifierManager`) stand-ins.
+//! iAd, AdSupport (`ASIdentifierManager`), and AppTrackingTransparency (`ATTrackingManager`) stand-ins.
 //!
 //! Used by `super::register`. Banner and interstitial ads report `ADErrorInventoryUnavailable`
-//! to their delegates, `ADClient` says no ad led to the install, and `ASIdentifierManager`
-//! returns the all-zero Limit Ad Tracking UUID.
+//! to their delegates, `ADClient` says no ad led to the install, `ASIdentifierManager` returns
+//! the all-zero Limit Ad Tracking UUID, and `ATTrackingManager` reports tracking denied.
 //!
-//! Uses `super::{delegate, get_id}`, `super::super::extras`,
+//! Uses `super::{delegate, get_id}`, `super::super::extras`, `crate::apple::media::media`,
 //! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`,
-//! and `crate::fw::{controls, geometry, uikit}`.
+//! `crate::apple_system::mach`, `crate::apple::core_data::string`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: ad error and banner-size constants, `register`, iAd banner and
-//! interstitial handlers, `ADClient` attribution handlers, and `ASIdentifierManager` singleton methods.
+//! interstitial handlers, `ADClient` attribution handlers, `ASIdentifierManager`, and
+//! `ATTrackingManager`.
 
 use std::sync::OnceLock;
 
@@ -17,12 +18,14 @@ use super::super::extras;
 use super::{delegate, get_id};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::media::media;
 use crate::apple::screens::controls::{call_block_later, call_block_later_releasing, later, tell};
 use crate::apple::screens::views::{screen_points, view_state_mut};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_system::mach;
 use crate::loader::symbols::{leak, Registry};
 
 /// `ADErrorInventoryUnavailable`: reported by iAd when no ad is available.
@@ -43,6 +46,8 @@ const MEDIUM_RECTANGLE_HEIGHT: f64 = 250.0;
 const LANDSCAPE_BANNER_HEIGHT: f64 = 32.0;
 const PORTRAIT_BANNER_HEIGHT: f64 = 50.0;
 const ZERO_ADVERTISING_UUID: &str = "00000000-0000-0000-0000-000000000000";
+/// `ATTrackingManagerAuthorizationStatusDenied`.
+const TRACKING_DENIED: usize = 2;
 
 /// The exported error-domain strings, made once. Errors reuse these objects, so games that compare
 /// domains by pointer match them.
@@ -127,6 +132,18 @@ pub(super) fn register(registry: &mut Registry) {
                 client_attribution_details as usize,
             ),
             ("addClientToSegments:replaceExisting:", client_add_to_segments as usize),
+        ],
+    );
+
+    let tracking = define_class("ATTrackingManager", "NSObject", 8);
+    class_methods(
+        tracking,
+        &[
+            ("trackingAuthorizationStatus", tracking_status as usize),
+            (
+                "requestTrackingAuthorizationWithCompletionHandler:",
+                tracking_request_authorization as usize,
+            ),
         ],
     );
 }
@@ -297,3 +314,22 @@ extern "C" fn client_attribution_details(_this: Id, _: Sel, handler: usize) {
 
 /// `-addClientToSegments:replaceExisting:`: there are no advertising segments to join here.
 extern "C" fn client_add_to_segments(_this: Id, _: Sel, _segments: Id, _replace: u8) {}
+
+extern "C" fn tracking_status(_: Class, _: Sel) -> usize {
+    TRACKING_DENIED
+}
+
+/// Dispatches `ATTrackingManagerAuthorizationStatusDenied` asynchronously on a global queue.
+extern "C" fn tracking_request_authorization(_: Class, _: Sel, handler: usize) {
+    if handler == 0 {
+        return;
+    }
+    let copied = mach::block_copy(handler as *mut _) as usize;
+    let work = media::make_callback(copied, |block| {
+        let header = block as *const mach::BlockHeader;
+        let invoke: extern "C" fn(usize, usize) = unsafe { std::mem::transmute((*header).invoke) };
+        invoke(block, TRACKING_DENIED);
+        mach::block_release(block as *mut _);
+    });
+    mach::dispatch_async(mach::dispatch_get_global_queue(0, 0), work);
+}

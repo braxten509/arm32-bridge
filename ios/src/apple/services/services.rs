@@ -9,6 +9,9 @@
 
 use std::cell::RefCell;
 
+use crate::apple::core_data::{collections, string};
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, leak_cstr, Registry};
 
 const REACHABILITY_WORDS: usize = 4;
@@ -39,6 +42,8 @@ pub fn register(registry: &mut Registry) {
         reachability_true_three as usize,
     );
     registry.function("SCNetworkReachabilitySetDispatchQueue", reachability_true_two as usize);
+    registry.function("CNCopySupportedInterfaces", copy_supported_interfaces as usize);
+    registry.function("CNCopyCurrentNetworkInfo", copy_current_network_info as usize);
     registry.function("getifaddrs", getifaddrs as usize);
     registry.function("freeifaddrs", freeifaddrs as usize);
     registry.function("link_ntoa", link_ntoa as usize);
@@ -70,6 +75,19 @@ extern "C" fn reachability_true_two(_first: usize, _second: usize) -> bool {
 
 extern "C" fn reachability_true_three(_first: usize, _second: usize, _third: usize) -> bool {
     true
+}
+
+/// Returns a retained array holding the single Wi-Fi interface name (`en0`).
+extern "C" fn copy_supported_interfaces() -> Id {
+    let name = string::make(INTERFACE_NAME);
+    let interfaces = collections::array_from(&[name]);
+    counted::release(name);
+    interfaces
+}
+
+/// Returns `NULL`, matching iOS without Wi-Fi info entitlement or location permission.
+extern "C" fn copy_current_network_info(_interface_name: Id) -> Id {
+    0
 }
 
 /// Returns one Wi-Fi interface ("en0") carrying only a link hardware address.

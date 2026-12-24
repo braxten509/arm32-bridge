@@ -1,14 +1,15 @@
 //! `CCKeyDerivationPBKDF`: PBKDF2 (RFC 8018) keys from a password, as CommonCrypto makes them.
 //!
 //! Registered by `super::register`. Uses the hashes and HMAC of `super::digest` and
-//! `super::wide_digest`, CommonCrypto's status numbers from `super::cipher`, and
-//! `crate::loader::symbols`.
+//! `super::wide_digest`, `super::hash_kind`, CommonCrypto's status numbers from `super::cipher`,
+//! and `crate::loader::symbols`.
 //!
 //! Main parts, in order: Apple's algorithm numbers, `register`, the C entry point, and
-//! the PBKDF2 loop.
+//! the PBKDF2 loop, also used by Security's PKCS#12 import through `pbkdf2`.
 
 use super::cipher::{PARAM_ERROR, SUCCESS};
 use super::digest::{hmac_with_block, sha1, sha224, sha256};
+use super::hash_kind::Hash;
 use super::read_bytes;
 use super::wide_digest::{sha384, sha512, WIDE_BLOCK_BYTES};
 use crate::loader::symbols::Registry;
@@ -71,6 +72,12 @@ extern "C" fn key_derivation(
     let keyed = |data: &[u8]| hmac_with_block(hash, block_bytes, &key, data);
     fill_blocks(out, &mut first_message, rounds, keyed);
     SUCCESS
+}
+
+/// PBKDF2 with HMAC over `hash`, filling all of `out`.
+pub(crate) fn pbkdf2(hash: Hash, password: &[u8], salt: &[u8], rounds: u32, out: &mut [u8]) {
+    let mut salt = salt.to_vec();
+    fill_blocks(out, &mut salt, rounds, |data| hash.hmac(password, data));
 }
 
 /// PBKDF2's blocks: each is the XOR of `rounds` chained HMACs, the first one

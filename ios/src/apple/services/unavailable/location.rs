@@ -1,15 +1,16 @@
-//! CoreLocation (`CLLocationManager` and `CLLocation`) stand-ins with location services off.
+//! CoreLocation (`CLLocationManager`, `CLLocation`, and `CLRegion`) stand-ins with location services off.
 //!
 //! Used by `super::register`. Reports location authorization denied and fails update requests
 //! with `kCLErrorDenied` on the manager's creating thread run loop, while supporting manual
-//! `CLLocation` value construction and great-circle distance calculation.
+//! `CLLocation` and `CLRegion` value construction and great-circle geometry.
 //!
 //! Uses `super::{delegate, get_id}`, `super::super::extras`,
-//! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`,
-//! `crate::fw::{controls, runloop, string}`, and `crate::loader::symbols`.
+//! `crate::apple::shared::{counted, object, properties, stubs}`, `crate::apple_objects::runtime`,
+//! `crate::apple::core_data::{run_loop, string}`, `crate::apple::screens::controls`, and
+//! `crate::loader::symbols`.
 //!
 //! Main parts, in order: CoreLocation error/accuracy constants, `Coordinate` struct, `register`,
-//! `CLLocationManager` properties and callbacks, and `CLLocation` geometry methods.
+//! `CLLocationManager` properties and callbacks, `CLLocation` geometry methods, and `CLRegion`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,10 +20,11 @@ use super::{delegate, get_id};
 use crate::apple::core_data::run_loop::{self, Loop, Work};
 use crate::apple::core_data::string;
 use crate::apple::screens::controls::{later, tell};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
-use crate::apple_objects::runtime::{Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
 /// `kCLAuthorizationStatusDenied`: reported when location services are disabled.
@@ -42,7 +44,7 @@ struct Coordinate {
     longitude: f64,
 }
 
-/// Registers `CLLocation`, `CLLocationManager`, accuracy constants, and `kCLErrorDomain`.
+/// Registers `CLLocation`, `CLRegion`, `CLLocationManager`, accuracy constants, and `kCLErrorDomain`.
 pub(super) fn register(registry: &mut Registry) {
     let place = define_class("CLLocation", "NSObject", 8);
     methods(
@@ -63,6 +65,29 @@ pub(super) fn register(registry: &mut Registry) {
             ("distanceFromLocation:", place_distance as usize),
             ("getDistanceFrom:", place_distance as usize),
             ("description", place_description as usize),
+        ],
+    );
+
+    let region = define_class("CLRegion", "NSObject", 8);
+    methods(
+        region,
+        &[
+            (
+                "initCircularRegionWithCenter:radius:identifier:",
+                region_init_circular as usize,
+            ),
+            ("center", region_center as usize),
+            ("radius", region_radius as usize),
+            ("identifier", region_identifier as usize),
+            ("notifyOnEntry", region_notify_entry as usize),
+            ("setNotifyOnEntry:", region_set_notify_entry as usize),
+            ("notifyOnExit", region_notify_exit as usize),
+            ("setNotifyOnExit:", region_set_notify_exit as usize),
+            ("containsCoordinate:", region_contains_coordinate as usize),
+            ("copyWithZone:", region_copy as usize),
+            ("isEqual:", region_is_equal as usize),
+            ("hash", region_hash as usize),
+            ("description", region_description as usize),
         ],
     );
 
@@ -353,8 +378,7 @@ extern "C" fn place_timestamp(this: Id, _: Sel) -> Id {
 }
 
 /// Computes great-circle distance in meters using Core Location's Earth radius.
-extern "C" fn place_distance(this: Id, _: Sel, other: Id) -> f64 {
-    let (first, second) = (place_coordinate(this, 0), place_coordinate(other, 0));
+fn haversine_meters(first: Coordinate, second: Coordinate) -> f64 {
     let (latitude_one, latitude_two) = (first.latitude.to_radians(), second.latitude.to_radians());
     let (delta_latitude, delta_longitude) = (
         latitude_two - latitude_one,
@@ -365,6 +389,10 @@ extern "C" fn place_distance(this: Id, _: Sel, other: Id) -> f64 {
     2.0 * EARTH_RADIUS_METERS * haversine.sqrt().asin()
 }
 
+extern "C" fn place_distance(this: Id, _: Sel, other: Id) -> f64 {
+    haversine_meters(place_coordinate(this, 0), place_coordinate(other, 0))
+}
+
 extern "C" fn place_description(this: Id, _: Sel) -> Id {
     let at = place_coordinate(this, 0);
     string::make(&format!(
@@ -372,5 +400,107 @@ extern "C" fn place_description(this: Id, _: Sel) -> Id {
         at.latitude,
         at.longitude,
         place_horizontal_accuracy(this, 0)
+    ))
+}
+
+// ----- CLRegion: a geographic region with identifier, center, and radius -----
+
+define_property!(
+    region_notify_entry,
+    region_set_notify_entry,
+    "notifyOnEntry",
+    bool,
+    true
+);
+define_property!(region_notify_exit, region_set_notify_exit, "notifyOnExit", bool, true);
+
+extern "C" fn region_init_circular(this: Id, _: Sel, center: Coordinate, radius: f64, identifier: Id) -> Id {
+    property_set(this, "latitude", center.latitude.to_bits());
+    property_set(this, "longitude", center.longitude.to_bits());
+    property_set(this, "radius", radius.to_bits());
+    let copied = if identifier == 0 {
+        string::make("")
+    } else {
+        string::make(&string::get(identifier))
+    };
+    property_set_object(this, "identifier", copied);
+    counted::release(copied);
+    property_set(this, "notifyOnEntry", 1);
+    property_set(this, "notifyOnExit", 1);
+    this
+}
+
+extern "C" fn region_center(this: Id, _: Sel) -> Coordinate {
+    Coordinate {
+        latitude: location_value(this, "latitude", 0.0),
+        longitude: location_value(this, "longitude", 0.0),
+    }
+}
+
+extern "C" fn region_radius(this: Id, _: Sel) -> f64 {
+    location_value(this, "radius", 0.0)
+}
+
+extern "C" fn region_identifier(this: Id, _: Sel) -> Id {
+    get_id(this, "identifier")
+}
+
+extern "C" fn region_contains_coordinate(this: Id, _: Sel, coordinate: Coordinate) -> bool {
+    let radius = region_radius(this, 0);
+    radius >= 0.0 && haversine_meters(region_center(this, 0), coordinate) <= radius
+}
+
+extern "C" fn region_copy(this: Id, _: Sel, _zone: usize) -> Id {
+    let copy = runtime::alloc_instance(runtime::class_named("CLRegion"));
+    region_init_circular(
+        copy,
+        0,
+        region_center(this, 0),
+        region_radius(this, 0),
+        region_identifier(this, 0),
+    );
+    property_set(copy, "notifyOnEntry", u64::from(region_notify_entry(this, 0)));
+    property_set(copy, "notifyOnExit", u64::from(region_notify_exit(this, 0)));
+    copy
+}
+
+extern "C" fn region_is_equal(this: Id, _: Sel, other: Id) -> bool {
+    if this == other {
+        return true;
+    }
+    let region_class = runtime::class_named("CLRegion");
+    if other == 0 || runtime::send(other, "isKindOfClass:", &[region_class]) & 0xFF == 0 {
+        return false;
+    }
+    let first = region_identifier(this, 0);
+    let second = region_identifier(other, 0);
+    if first == 0 && second == 0 {
+        return true;
+    }
+    first != 0 && second != 0 && string::get(first) == string::get(second)
+}
+
+extern "C" fn region_hash(this: Id, _: Sel) -> usize {
+    let identifier = region_identifier(this, 0);
+    if identifier == 0 {
+        0
+    } else {
+        runtime::send(identifier, "hash", &[])
+    }
+}
+
+extern "C" fn region_description(this: Id, _: Sel) -> Id {
+    let center = region_center(this, 0);
+    let identifier = region_identifier(this, 0);
+    let name = if identifier == 0 {
+        String::new()
+    } else {
+        string::get(identifier)
+    };
+    string::make(&format!(
+        "CLRegion (identifier:'{name}', center:<{:+.8},{:+.8}>, radius:{:.2}m)",
+        center.latitude,
+        center.longitude,
+        region_radius(this, 0)
     ))
 }

@@ -11,8 +11,12 @@
 
 mod accounts;
 mod ads;
+mod authentication;
 mod location;
 mod messaging;
+mod metrics;
+mod notification_items;
+mod notifications;
 mod safari;
 mod sharing;
 mod sign_in;
@@ -27,16 +31,21 @@ use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::loader::symbols::Registry;
 
-/// Registers Accounts, AdSupport, Twitter, CoreLocation, iAd, MessageUI, and SafariServices classes.
+/// Registers Accounts, AdSupport, AppTrackingTransparency, AuthenticationServices,
+/// LocalAuthentication, CoreLocation, iAd, MessageUI, MetricKit, SafariServices, Social, and
+/// CoreTelephony classes and constants.
 pub fn register(registry: &mut Registry) {
     accounts::register(registry);
     ads::register(registry);
+    authentication::register(registry);
     messaging::register(registry);
     location::register(registry);
+    metrics::register();
+    notifications::register();
     safari::register();
     sharing::register();
     sign_in::register(registry);
-    social_and_telephony::register();
+    social_and_telephony::register(registry);
 }
 
 pub(super) fn get_id(this: Id, key: &'static str) -> Id {

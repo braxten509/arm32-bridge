@@ -1,16 +1,17 @@
 //! Offline stand-ins for Twitter/Social requests and CoreTelephony.
 //!
-//! Provides `TWRequest`, `SLComposeViewController`, `SLRequest`,
-//! `CTTelephonyNetworkInfo`, and `CTCarrier` so games run offline without missing-class errors.
-//! Registered by `super::register`. Exported string constants already live in `sdk_constants.tsv`.
+//! Provides `TWRequest`, `SLComposeViewController`, `SLRequest`, `SLServiceTypeTencentWeibo`,
+//! `CTTelephonyNetworkInfo`, `CTCarrier`, `CTCallCenter`, and `CTRadioAccessTechnology*`
+//! constants so games run offline without missing symbols. Registered by `super::register`.
 //!
 //! Uses `super::super::extras`, `crate::apple::core_data::string`,
 //! `crate::apple::screens::controls` for later completion calls,
 //! `crate::apple::shared::{counted, object, properties, stubs}`, `crate::apple_objects::runtime`,
-//! and `crate::apple_system::mach`. `ADClient` is in `super::ads`.
+//! `crate::apple_system::mach`, and `crate::loader::symbols`. `ADClient` is in `super::ads`.
 //!
-//! Main parts, in order: error constants, `register`, `TWRequest` and `SLRequest`,
-//! `SLComposeViewController`, and `CTTelephonyNetworkInfo` / `CTCarrier`.
+//! Main parts, in order: error and string constants, `register`, `TWRequest` and `SLRequest`,
+//! `SLComposeViewController`, and CoreTelephony (`CTTelephonyNetworkInfo`, `CTCarrier`,
+//! `CTCallCenter`).
 
 use super::super::extras;
 use crate::apple::core_data::string;
@@ -21,6 +22,7 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+use crate::loader::symbols::{leak, Registry};
 
 const SOCIAL_ERROR_DOMAIN: &str = "NSURLErrorDomain";
 /// `NSURLErrorNotConnectedToInternet`.
@@ -29,9 +31,31 @@ const METHOD_POST: isize = 1;
 const METHOD_DELETE: isize = 2;
 const METHOD_PUT: isize = 3;
 
-/// Registers `TWRequest`, `SLComposeViewController`, `SLRequest`,
-/// `CTTelephonyNetworkInfo`, and `CTCarrier`.
-pub(super) fn register() {
+const RADIO_ACCESS_TECHNOLOGIES: &[&str] = &[
+    "CTRadioAccessTechnologyCDMA1x",
+    "CTRadioAccessTechnologyCDMAEVDORev0",
+    "CTRadioAccessTechnologyCDMAEVDORevA",
+    "CTRadioAccessTechnologyCDMAEVDORevB",
+    "CTRadioAccessTechnologyEdge",
+    "CTRadioAccessTechnologyGPRS",
+    "CTRadioAccessTechnologyHSDPA",
+    "CTRadioAccessTechnologyHSUPA",
+    "CTRadioAccessTechnologyLTE",
+    "CTRadioAccessTechnologyNR",
+    "CTRadioAccessTechnologyNRNSA",
+    "CTRadioAccessTechnologyWCDMA",
+    "CTRadioAccessTechnologyeHRPD",
+];
+
+/// Registers Social/Twitter and CoreTelephony classes and exported string constants.
+pub(super) fn register(registry: &mut Registry) {
+    registry.data(
+        "SLServiceTypeTencentWeibo",
+        leak(string::make("com.apple.social.tencentweibo")),
+    );
+    for name in RADIO_ACCESS_TECHNOLOGIES {
+        registry.data(name, leak(string::make(name)));
+    }
     register_social_and_twitter();
     register_telephony();
 }
@@ -131,6 +155,19 @@ fn register_telephony() {
             ),
             ("currentRadioAccessTechnology", stubs::return_nil as usize),
             ("dealloc", telephony_dealloc as usize),
+        ],
+    );
+
+    let call_center = define_class("CTCallCenter", "NSObject", 8);
+    counted::count_class(call_center);
+    methods(
+        call_center,
+        &[
+            ("init", call_center_init as usize),
+            ("currentCalls", stubs::return_nil as usize),
+            ("callEventHandler", call_center_handler as usize),
+            ("setCallEventHandler:", call_center_set_handler as usize),
+            ("dealloc", call_center_dealloc as usize),
         ],
     );
 }
@@ -300,5 +337,27 @@ extern "C" fn telephony_init(this: Id, _: Sel) -> Id {
 
 extern "C" fn telephony_dealloc(this: Id, _: Sel) {
     cleanup_telephony(this);
+    call_super_dealloc(this, "NSObject");
+}
+
+extern "C" fn call_center_handler(this: Id, _: Sel) -> usize {
+    property_get(this, "callEventHandler").unwrap_or(0) as usize
+}
+
+extern "C" fn call_center_set_handler(this: Id, _: Sel, block: usize) {
+    replace_copied_block(this, "callEventHandler", block);
+}
+
+fn cleanup_call_center(this: Id) {
+    replace_copied_block(this, "callEventHandler", 0);
+}
+
+extern "C" fn call_center_init(this: Id, _: Sel) -> Id {
+    counted::track(this, cleanup_call_center);
+    this
+}
+
+extern "C" fn call_center_dealloc(this: Id, _: Sel) {
+    cleanup_call_center(this);
     call_super_dealloc(this, "NSObject");
 }

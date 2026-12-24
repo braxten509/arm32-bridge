@@ -11,6 +11,7 @@
 //! Main parts, in order: submodule declarations, timing/queue constants, hub state types, public
 //! hardware ingestion and registration API, and main-thread sensor flush helpers.
 
+mod altimeter;
 mod attitude;
 mod dispatch;
 mod manager;
@@ -293,11 +294,12 @@ pub fn on_app_paused() {
     run_loop::post(run_loop::Work::Native(Box::new(views::cancel_shake_for_pause)));
 }
 
-/// Registers `CMErrorDomain`, `CMMotionManager`, and the CoreMotion sample data classes.
+/// Registers `CMErrorDomain`, `CMMotionManager`, `CMAltimeter`, and CoreMotion sample classes.
 pub(super) fn register(registry: &mut Registry) {
     registry.data(MOTION_ERROR_DOMAIN, leak(string::make(MOTION_ERROR_DOMAIN)));
     register_sample_classes();
     manager::register_manager();
+    altimeter::register();
 }
 
 /// Clears all motion hub samples, availability flags, and active managers between unit tests.

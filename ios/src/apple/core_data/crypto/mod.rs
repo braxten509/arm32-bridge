@@ -7,9 +7,8 @@
 //! `crate::iphone_32bit` (via `md5`, `sha1`, `sha256`, `crypt`, `Cryptor`, and `cc_crypt`).
 //!
 //! Uses `crate::loader::symbols::Registry` and delegates hashing to `digest` and `wide_digest`,
-//! block/stream ciphers to `cipher` (called by 64-bit games through `cipher_calls`), piecewise
-//! HMAC to `streaming_hmac`,
-//! PBKDF2 to `derivation`, and `CCRandomGenerateBytes` to `random_bytes`.
+//! ciphers to `cipher` (via `cipher_calls`), streaming HMAC to `streaming_hmac`, PBKDF2 to
+//! `derivation`, hash dispatch to `hash_kind`, and `CCRandomGenerateBytes` to `random_bytes`.
 //!
 //! Main parts, in order: submodule declarations, public re-exports, `register`, and shared raw
 //! byte-slice helpers used by both submodules.
@@ -18,6 +17,7 @@ mod cipher;
 mod cipher_calls;
 mod derivation;
 mod digest;
+mod hash_kind;
 mod random_bytes;
 mod streaming_hmac;
 mod wide_digest;
@@ -29,7 +29,9 @@ use crate::loader::symbols::Registry;
 
 pub(crate) use cipher::cc_crypt;
 pub use cipher::{crypt, Cryptor};
+pub(crate) use derivation::pbkdf2;
 pub use digest::{md5, sha1, sha256};
+pub(crate) use hash_kind::Hash;
 
 /// Registers CommonCrypto digest, HMAC, encryption, and key derivation C entry points.
 pub fn register(registry: &mut Registry) {
