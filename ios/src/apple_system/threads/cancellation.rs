@@ -130,6 +130,18 @@ pub fn cancel_point() {
     unsafe { ios_cancel_exit(libc::pthread_exit as usize, APPLE_PTHREAD_CANCELED) }
 }
 
+/// Whether the calling thread is to end at its next cancellation point.
+pub fn cancel_waiting() -> bool {
+    if ANY_PENDING.load(Ordering::SeqCst) == 0 || !current_slot().is_none_or(|slot| slot.enabled.load(Ordering::SeqCst))
+    {
+        return false;
+    }
+    let current = unsafe { libc::pthread_self() } as usize;
+    cancel_state()
+        .as_ref()
+        .is_some_and(|state| state.pending.contains(&current))
+}
+
 /// Wraps a condition wait as a cancellation point; cancelling broadcasts the condition variable.
 pub fn waiting<T>(condition: usize, work: impl FnOnce() -> T) -> T {
     let slot = current_slot();
@@ -169,7 +181,11 @@ pub fn blocking<T: PartialEq + From<i8>>(mut work: impl FnMut() -> T) -> T {
         if let Some(slot) = slot {
             slot.blocked_in.store(BLOCKED_IN_NONE, Ordering::SeqCst);
         }
-        cancel_point();
+        // A call that worked is handed back first (an opened file would be lost otherwise): the
+        // thread ends at its next cancellation point.
+        if result == T::from(-1) {
+            cancel_point();
+        }
         let woken = slot.is_some_and(|slot| slot.woken.swap(false, Ordering::SeqCst));
         if woken && result == T::from(-1) && error == libc::EINTR {
             continue;

@@ -35,7 +35,7 @@ fn invocation_operation_and_offline_networking_classes_work() {
     let url = runtime::send(
         runtime::class_named("NSURL"),
         "URLWithString:",
-        &[string::make("https://example.com/api/items")],
+        &[string::make("https://cloud-checks.test/api/items")],
     );
     let headers = collections::dictionary_from(&[(
         string::make("Set-Cookie"),

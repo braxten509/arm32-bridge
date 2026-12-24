@@ -17,6 +17,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 extern "C" {
     fn pthread_attr_setschedpolicy(attr: *mut libc::pthread_attr_t, policy: i32) -> i32;
+    fn pthread_attr_getdetachstate(attr: *const libc::pthread_attr_t, state: *mut i32) -> i32;
     fn pthread_atfork(prepare: usize, parent: usize, child: usize) -> i32;
     fn pthread_getattr_np(thread: libc::pthread_t, attr: *mut libc::pthread_attr_t) -> i32;
 }
@@ -49,6 +50,18 @@ struct ThreadStart {
     noted: Arc<(Mutex<bool>, Condvar)>,
 }
 
+/// Forgets a detached thread's number when the thread ends (a joinable one keeps it until joined).
+struct NotedThread;
+
+impl Drop for NotedThread {
+    fn drop(&mut self) {
+        let current = unsafe { libc::pthread_self() };
+        if is_detached(current) {
+            forget_thread_id(current, unsafe { libc::gettid() as u32 });
+        }
+    }
+}
+
 static JOINS: Mutex<Option<HashMap<usize, Arc<JoinState>>>> = Mutex::new(None);
 
 /// Maps each thread's `pthread_t` to its Mach thread port number (its Linux thread ID).
@@ -59,6 +72,11 @@ static THREAD_IDS: Mutex<Option<HashMap<usize, u32>>> = Mutex::new(None);
 
 /// Records the calling thread's Linux thread ID under its `pthread_t` and returns that ID.
 pub fn note_this_thread() -> u32 {
+    thread_local! {
+        static AT_END: NotedThread = const { NotedThread };
+    }
+    // Sets up the drop below; a thread already ending has had it.
+    let _ = AT_END.try_with(|_| ());
     let thread_id = unsafe { libc::gettid() as u32 };
     let current = unsafe { libc::pthread_self() } as usize;
     THREAD_IDS
@@ -78,7 +96,6 @@ pub(super) fn register(registry: &mut Registry) {
         pthread_attr_init,
         pthread_attr_destroy,
         pthread_attr_getstacksize,
-        pthread_detach,
         pthread_equal,
         pthread_key_create,
         pthread_key_delete,
@@ -94,6 +111,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("pthread_self", ios_pthread_self as usize);
     registry.function("pthread_threadid_np", pthread_thread_number as usize);
     registry.function("pthread_join", ios_pthread_join as usize);
+    registry.function("pthread_detach", ios_pthread_detach as usize);
     registry.function("pthread_attr_setschedpolicy", attributes_set_schedule_policy as usize);
     registry.function("pthread_attr_setstacksize", attributes_set_stack_size as usize);
     registry.function("pthread_atfork", pthread_atfork as usize);
@@ -128,6 +146,7 @@ pub(super) extern "C" fn ios_pthread_join(thread: libc::pthread_t, value: *mut *
     if unsafe { libc::pthread_equal(thread, libc::pthread_self()) } != 0 {
         return libc::EDEADLK;
     }
+    let thread_id = noted_thread_id(thread);
     let (join, start_helper) = {
         let mut joins = JOINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let joins = joins.get_or_insert_with(Default::default);
@@ -170,7 +189,24 @@ pub(super) extern "C" fn ios_pthread_join(thread: libc::pthread_t, value: *mut *
     if !value.is_null() {
         unsafe { *value = join.value.load(Ordering::SeqCst) as *mut libc::c_void };
     }
-    join.result.load(Ordering::SeqCst)
+    let result = join.result.load(Ordering::SeqCst);
+    if let (0, Some(thread_id)) = (result, thread_id) {
+        forget_thread_id(thread, thread_id);
+    }
+    result
+}
+
+/// `pthread_detach`; a thread that has already ended takes its number with it.
+extern "C" fn ios_pthread_detach(thread: libc::pthread_t) -> i32 {
+    let thread_id = noted_thread_id(thread);
+    let result = unsafe { libc::pthread_detach(thread) };
+    if let (0, Some(thread_id)) = (result, thread_id) {
+        let running = unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), thread_id, 0) } == 0;
+        if !running {
+            forget_thread_id(thread, thread_id);
+        }
+    }
+    result
 }
 
 pub(super) extern "C" fn pthread_mach_thread_number(thread: libc::pthread_t) -> u32 {
@@ -296,6 +332,29 @@ extern "C" fn get_stack_address(thread: libc::pthread_t) -> usize {
         libc::pthread_attr_getstack(&attributes, &mut low, &mut size);
         libc::pthread_attr_destroy(&mut attributes);
         low as usize + size
+    }
+}
+
+fn is_detached(thread: libc::pthread_t) -> bool {
+    unsafe {
+        let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
+        if pthread_getattr_np(thread, &mut attributes) != 0 {
+            return false;
+        }
+        let mut state = libc::PTHREAD_CREATE_JOINABLE;
+        pthread_attr_getdetachstate(&attributes, &mut state);
+        libc::pthread_attr_destroy(&mut attributes);
+        state == libc::PTHREAD_CREATE_DETACHED
+    }
+}
+
+/// Drops `thread`'s number, unless a newer thread has the same handle by now.
+fn forget_thread_id(thread: libc::pthread_t, thread_id: u32) {
+    let mut table = THREAD_IDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(table) = table.as_mut() {
+        if table.get(&(thread as usize)) == Some(&thread_id) {
+            table.remove(&(thread as usize));
+        }
     }
 }
 

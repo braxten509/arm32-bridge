@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use arm32_bridge::engine::missing_list;
+
 const STUB_WORDS: usize = 6;
 
 pub static KEEP_GOING: AtomicBool = AtomicBool::new(false);
@@ -136,6 +138,7 @@ extern "C" fn ios_missing_called(index: usize, return_address: usize) -> usize {
         name
     };
     let place = super::load::describe_address(return_address);
+    missing_list::called("function", &name, || place.clone());
     if KEEP_GOING.load(Ordering::Relaxed) {
         if first_hit(&name) {
             crate::log!("missing function {name} (called from {place}), returning 0");

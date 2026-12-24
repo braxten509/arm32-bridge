@@ -140,8 +140,8 @@ pub(in super::super) fn describe_exception(context: &Ctx, exception: u32) -> Str
 }
 
 /// Implements `objc_getAssociatedObject(object, key)`.
-pub(super) fn get_associated(_: &Ctx, words: Words) -> Result<u64, String> {
-    ok(with_associated(|table| {
+pub(super) fn get_associated(context: &Ctx, words: Words) -> Result<u64, String> {
+    ok(with_associated(context, |table| {
         table.get(&(words(0), words(1))).map_or(0, |entry| entry.0)
     }))
 }
@@ -154,7 +154,7 @@ pub(super) fn set_associated(context: &Ctx, words: Words) -> Result<u64, String>
         ASSOCIATION_COPY => context.send(value, "copy", &[])?,
         _ => value,
     };
-    let previous = with_associated(|table| {
+    let previous = with_associated(context, |table| {
         if stored == 0 {
             table.remove(&(object, key))
         } else {
@@ -169,7 +169,7 @@ pub(super) fn set_associated(context: &Ctx, words: Words) -> Result<u64, String>
 
 /// Removes every value associated with `object`, releasing each according to its stored policy.
 pub(super) fn remove_associated(context: &Ctx, object: u32) -> Result<(), String> {
-    let removed: Vec<(u32, u32)> = with_associated(|table| {
+    let removed: Vec<(u32, u32)> = with_associated(context, |table| {
         let keys: Vec<_> = table.keys().filter(|key| key.0 == object).copied().collect();
         keys.iter().filter_map(|key| table.remove(key)).collect()
     });
@@ -181,7 +181,7 @@ pub(super) fn remove_associated(context: &Ctx, object: u32) -> Result<(), String
 
 /// Implements `objc_storeWeak(location, object)`, updating the weak-slot tracking table.
 pub(super) fn store_weak(context: &Ctx, location: u32, object: u32) -> u32 {
-    with_weak(|table| {
+    with_weak(context, |table| {
         let previous = context.word(location);
         if let Some(slots) = table.get_mut(&previous) {
             slots.retain(|&slot| slot != location);
@@ -207,7 +207,7 @@ pub(super) fn load_weak_retained(context: &Ctx, location: u32) -> Result<u64, St
         Retained(u32),
         Fallback(u32),
     }
-    let outcome: Result<WeakOutcome, String> = with_weak(|_| {
+    let outcome: Result<WeakOutcome, String> = with_weak(context, |_| {
         let object = context.word(location);
         if object == 0 {
             return Ok(WeakOutcome::Zero);
@@ -231,7 +231,7 @@ pub(super) fn load_weak_retained(context: &Ctx, location: u32) -> Result<u64, St
 /// Matches Apple's `objc_destructInstance` step after C++ ivar destructors run.
 pub(in super::super) fn object_dying(context: &Ctx, object: u32) -> Result<(), String> {
     remove_associated(context, object)?;
-    with_weak(|table| {
+    with_weak(context, |table| {
         if let Some(slots) = table.remove(&object) {
             for slot in slots {
                 if context.word(slot) == object {
@@ -247,23 +247,32 @@ fn host_function(name: &str) -> Option<usize> {
     symbols::lookup(name).map(|entry| entry.0)
 }
 
-/// Maps `(object, key) -> (value, policy)` for `objc_setAssociatedObject`.
-fn with_associated<R>(action: impl FnOnce(&mut HashMap<(u32, u32), (u32, u32)>) -> R) -> R {
-    static MAP: Mutex<Option<HashMap<(u32, u32), (u32, u32)>>> = Mutex::new(None);
+/// One game's `(object, key) -> (value, policy)` for `objc_setAssociatedObject`.
+type Associated = HashMap<(u32, u32), (u32, u32)>;
+/// One game's `object -> guest_slot_addresses` for tracked weak references.
+type WeakSlots = HashMap<u32, Vec<u32>>;
+
+/// Runs `action` on the associated values of this game (`Ctx::game`).
+fn with_associated<R>(context: &Ctx, action: impl FnOnce(&mut Associated) -> R) -> R {
+    static MAP: Mutex<Option<HashMap<usize, Associated>>> = Mutex::new(None);
     action(
         MAP.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new),
+            .get_or_insert_with(HashMap::new)
+            .entry(context.game())
+            .or_default(),
     )
 }
 
-/// Maps `object -> guest_slot_addresses` for tracked weak references.
-fn with_weak<R>(action: impl FnOnce(&mut HashMap<u32, Vec<u32>>) -> R) -> R {
-    static MAP: Mutex<Option<HashMap<u32, Vec<u32>>>> = Mutex::new(None);
+/// Runs `action` on the weak references of this game (`Ctx::game`).
+fn with_weak<R>(context: &Ctx, action: impl FnOnce(&mut WeakSlots) -> R) -> R {
+    static MAP: Mutex<Option<HashMap<usize, WeakSlots>>> = Mutex::new(None);
     action(
         MAP.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new),
+            .get_or_insert_with(HashMap::new)
+            .entry(context.game())
+            .or_default(),
     )
 }
 
