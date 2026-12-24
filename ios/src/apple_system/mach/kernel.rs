@@ -1,12 +1,13 @@
-//! Apple Mach kernel calls: clocks, deadlines, host and task queries, virtual memory, and ports.
+//! Apple Mach kernel calls: clocks, deadlines, host and task queries, and basic virtual memory.
 //!
-//! Used by `super::register`, `super::dispatch`, `super::mach_tests`, `crate::apple_system::groups`,
-//! `crate::apple_system::timers`, and `crate::apple_system::heap`. Uses `crate::apple_system::{io,
-//! near}` for virtual memory mapping and `crate::loader::symbols` for registration.
+//! Used by `super::register`, `super::{dispatch, exceptions, exception_server, memory_mapping,
+//! thread_state}`, `super::mach_tests`, `crate::apple_system::{groups, heap, timers}`. Uses
+//! `crate::apple_system::{io, near}`, `super::memory_mapping`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: Mach constants, clock and deadline helpers, virtual memory stand-ins,
-//! `register`, and private Mach host, task, port, and refused-call implementations.
+//! Main parts, in order: Mach constants, `register`, clock and deadline helpers, virtual memory
+//! stand-ins, and private Mach host and task query implementations.
 
+use super::memory_mapping::safe_read_overwrite;
 use crate::apple_system::{io, near};
 use crate::loader::symbols::{leak, Registry};
 
@@ -14,7 +15,6 @@ pub(super) const KERN_SUCCESS: i32 = 0;
 
 const KERN_NO_SPACE: i32 = 3;
 const KERN_FAILURE: i32 = 5;
-const KERN_INVALID_RIGHT: i32 = 17;
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 const BYTES_PER_KIBIBYTE: u64 = 1024;
 const HOST_PAGE_BYTES: u64 = 4096;
@@ -28,29 +28,13 @@ const MACH_TASK_BASIC_INFO_FLAVOR: i32 = 20;
 const TASK_BASIC_INFO_MIN_BYTES: usize = 24;
 const VM_FLAGS_ANYWHERE: i32 = 1;
 const VM_PROTECTION_MASK: i32 = 7;
-const MACH_TASK_SELF_PORT: u32 = 0x103;
+pub(super) const MACH_TASK_SELF_PORT: u32 = 0x103;
 const MACH_HOST_SELF_PORT: u32 = 0x203;
-const MACH_PORT_RIGHT_SEND: u32 = 0;
-const MACH_PORT_RIGHT_DEAD_NAME: u32 = 4;
-const NDR_RECORD_BYTES: [u8; 8] = [0, 0, 0, 0, 1, 0, 0, 0];
+pub(super) const NDR_RECORD_BYTES: [u8; 8] = [0, 0, 0, 0, 1, 0, 0, 0];
 const WALL_TIME_MINIMUM_NANOSECONDS: i64 = 1;
 const WALL_TIME_FLOOR_RAW: u64 = (-2i64) as u64;
 
-macro_rules! refused_mach_calls {
-    ($(($symbol:literal, $name:ident)),* $(,)?) => {
-        $(
-            extern "C" fn $name() -> i32 {
-                crate::log!(concat!(
-                    $symbol,
-                    ": refused (crash reporting and Mach ports are not supported)"
-                ));
-                KERN_FAILURE
-            }
-        )*
-    };
-}
-
-/// Registers Mach clock, host, task, virtual memory, and port symbols.
+/// Registers Mach clock, host, task, and basic virtual memory symbols.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("mach_absolute_time", mach_absolute_time as usize);
     registry.function("mach_timebase_info", mach_timebase_info as usize);
@@ -63,37 +47,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("vm_allocate", vm_allocate as usize);
     registry.function("vm_deallocate", vm_deallocate as usize);
     registry.function("vm_protect", vm_protect as usize);
-    registry.function("vm_read_overwrite", vm_read_overwrite as usize);
+    registry.function("vm_read_overwrite", safe_read_overwrite as usize);
     registry.function("thread_policy_set", thread_policy_set as usize);
-    registry.function("mach_port_deallocate", mach_port_deallocate as usize);
-    registry.function("mach_port_mod_refs", mach_port_modify_references as usize);
-    let refused: [(&str, usize); 16] = [
-        ("mach_port_allocate", mach_port_allocate as usize),
-        ("mach_port_insert_right", mach_port_insert_right as usize),
-        ("mach_port_move_member", mach_port_move_member as usize),
-        (
-            "mach_port_request_notification",
-            mach_port_request_notification as usize,
-        ),
-        ("mach_msg", mach_message as usize),
-        ("task_get_exception_ports", task_get_exception_ports as usize),
-        ("task_swap_exception_ports", task_swap_exception_ports as usize),
-        ("thread_get_exception_ports", thread_get_exception_ports as usize),
-        ("thread_swap_exception_ports", thread_swap_exception_ports as usize),
-        ("task_threads", task_threads as usize),
-        ("thread_info", thread_info as usize),
-        ("exception_raise", exception_raise as usize),
-        ("exception_raise_state", exception_raise_state as usize),
-        (
-            "exception_raise_state_identity",
-            exception_raise_state_identity as usize,
-        ),
-        ("vm_map", vm_map as usize),
-        ("mach_make_memory_entry_64", mach_make_memory_entry_64 as usize),
-    ];
-    for (symbol, address) in refused {
-        registry.function(symbol, address);
-    }
     registry.data("mach_task_self_", leak(MACH_TASK_SELF_PORT));
     registry.data("vm_page_size", leak(APPLE_PAGE_SIZE));
     registry.data("vm_kernel_page_size", leak(APPLE_PAGE_SIZE));
@@ -296,57 +251,16 @@ extern "C" fn task_info(_task: u32, flavor: i32, info: *mut u8, count: *mut u32)
     KERN_SUCCESS
 }
 
-extern "C" fn vm_deallocate(_task: u32, address: usize, size: usize) -> i32 {
+pub(super) extern "C" fn vm_deallocate(_task: u32, address: usize, size: usize) -> i32 {
     io::ios_munmap(address, size);
     KERN_SUCCESS
 }
 
-extern "C" fn vm_protect(_task: u32, address: usize, size: usize, _set_max: i32, protection: i32) -> i32 {
+pub(super) extern "C" fn vm_protect(_task: u32, address: usize, size: usize, _set_max: i32, protection: i32) -> i32 {
     if unsafe { libc::mprotect(address as *mut _, size, protection & VM_PROTECTION_MASK) } == 0 {
         KERN_SUCCESS
     } else {
         KERN_FAILURE
-    }
-}
-
-extern "C" fn vm_read_overwrite(_task: u32, address: usize, size: usize, data: usize, out_size: *mut usize) -> i32 {
-    unsafe {
-        std::ptr::copy(address as *const u8, data as *mut u8, size);
-        *out_size = size;
-    }
-    KERN_SUCCESS
-}
-
-refused_mach_calls!(
-    ("mach_port_allocate", mach_port_allocate),
-    ("mach_port_insert_right", mach_port_insert_right),
-    ("mach_port_move_member", mach_port_move_member),
-    ("mach_port_request_notification", mach_port_request_notification),
-    ("mach_msg", mach_message),
-    ("task_get_exception_ports", task_get_exception_ports),
-    ("task_swap_exception_ports", task_swap_exception_ports),
-    ("thread_get_exception_ports", thread_get_exception_ports),
-    ("thread_swap_exception_ports", thread_swap_exception_ports),
-    ("task_threads", task_threads),
-    ("thread_info", thread_info),
-    ("exception_raise", exception_raise),
-    ("exception_raise_state", exception_raise_state),
-    ("exception_raise_state_identity", exception_raise_state_identity),
-    ("vm_map", vm_map),
-    ("mach_make_memory_entry_64", mach_make_memory_entry_64),
-);
-
-/// Every port name we hand out (task, host, threads) is a plain send right with nothing behind it,
-/// so letting go of one always works (as it does on Apple for `MACH_PORT_NULL` and `MACH_PORT_DEAD`).
-extern "C" fn mach_port_deallocate(_task: u32, _name: u32) -> i32 {
-    KERN_SUCCESS
-}
-
-/// Only send rights (and dead names) exist here; no receive rights or sets are ever made.
-extern "C" fn mach_port_modify_references(_task: u32, _name: u32, right: u32, _delta: i32) -> i32 {
-    match right {
-        MACH_PORT_RIGHT_SEND | MACH_PORT_RIGHT_DEAD_NAME => KERN_SUCCESS,
-        _ => KERN_INVALID_RIGHT,
     }
 }
 

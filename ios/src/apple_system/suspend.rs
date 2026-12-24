@@ -1,14 +1,18 @@
 //! Mach thread control: `thread_suspend`, `thread_resume`, `thread_get_state`, `thread_set_state`.
 //!
-//! Used by `super::register`, `super::threads` (which avoids the suspend signal), and garbage
-//! collectors such as Mono's Boehm GC. Uses `super::host_errno`, `crate::loader::symbols`,
-//! Linux futexes, and a private real-time signal handler that saves registers until resumed.
+//! Used by `super::mach::{exception_delivery, thread_state}`, `super::threads` (which avoids the
+//! suspend signal), and garbage collectors such as Mono's Boehm GC. Uses `super::host_errno`,
+//! `super::mach::register_state`, Linux futexes, and a private real-time signal handler.
 //!
-//! Main parts, in order: Mach return/state constants, static suspension `TABLE`, futex and
-//! signal helpers, `thread_suspend`/`thread_resume`/`thread_get_state`/`thread_set_state`,
-//! `register`, and tests.
+//! Main parts, in order: Mach return constants, static suspension `TABLE`, futex and signal
+//! helpers, `thread_suspend`/`thread_resume`/`thread_get_state`/`thread_set_state`, and tests.
 
-use crate::loader::symbols::Registry;
+use super::mach::register_state::{
+    capture_self_general, capture_self_neon_bytes, decode_general_state, decode_neon_state, encode_exception_state,
+    encode_general_state, encode_neon_state, read_context_registers, write_general_to_context, write_neon_to_context,
+    ARM_EXCEPTION_STATE64, ARM_EXCEPTION_STATE64_COUNT, ARM_NEON_STATE64, ARM_NEON_STATE64_COUNT, ARM_THREAD_STATE,
+    ARM_THREAD_STATE64, ARM_THREAD_STATE64_COUNT, GENERAL_REGISTER_COUNT, NEON_WORD_COUNT,
+};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -16,14 +20,6 @@ const KERN_SUCCESS: i32 = 0;
 const KERN_INVALID_ARGUMENT: i32 = 4;
 const KERN_FAILURE: i32 = 5;
 const KERN_RESOURCE_SHORTAGE: i32 = 6;
-
-const ARM_THREAD_STATE: i32 = 1;
-const ARM_THREAD_STATE64: i32 = 6;
-/// x0-x28, fp, lr, sp, pc, then cpsr and padding (in 32-bit words).
-const ARM_THREAD_STATE64_COUNT: u32 = 68;
-const REGISTERS: usize = 34;
-/// The condition flags, the only part of `cpsr` a program may change.
-const CONDITION_FLAGS: u64 = 0xF000_0000;
 
 const FUTEX_WAIT_PRIVATE: i32 = 128;
 const FUTEX_WAKE_PRIVATE: i32 = 129;
@@ -36,9 +32,15 @@ struct Slot {
     stopped: AtomicU32,
     /// Set to 1 to let the thread go.
     go: AtomicU32,
-    /// 1 when `thread_set_state` wrote registers the thread must take on resuming.
+    /// 1 when `thread_set_state` wrote general registers the thread must take on resuming.
     changed: AtomicU32,
-    registers: [AtomicU64; REGISTERS],
+    /// 1 when `thread_set_state` wrote NEON registers the thread must take on resuming.
+    neon_changed: AtomicU32,
+    registers: [AtomicU64; GENERAL_REGISTER_COUNT],
+    neon: [AtomicU64; NEON_WORD_COUNT],
+    neon_control: AtomicU64,
+    fault_address: AtomicU64,
+    syndrome: AtomicU32,
 }
 
 const SLOTS: usize = 512;
@@ -49,7 +51,12 @@ static TABLE: [Slot; SLOTS] = [const {
         stopped: AtomicU32::new(0),
         go: AtomicU32::new(0),
         changed: AtomicU32::new(0),
-        registers: [const { AtomicU64::new(0) }; REGISTERS],
+        neon_changed: AtomicU32::new(0),
+        registers: [const { AtomicU64::new(0) }; GENERAL_REGISTER_COUNT],
+        neon: [const { AtomicU64::new(0) }; NEON_WORD_COUNT],
+        neon_control: AtomicU64::new(0),
+        fault_address: AtomicU64::new(0),
+        syndrome: AtomicU32::new(0),
     }
 }; SLOTS];
 /// One suspend or resume at a time (the handler itself takes no locks).
@@ -92,19 +99,28 @@ fn wait_for_thread(word: &AtomicU32, value: u32, tid: i32) -> bool {
     true
 }
 
+/// Returns the current Mach suspend count for `thread_id` (0 if running).
+pub(crate) fn suspend_count(thread_id: i32) -> u32 {
+    find(thread_id).map_or(0, |slot| slot.count.load(Ordering::Acquire))
+}
+
 extern "C" fn on_suspend(_signal: i32, _info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     let errno = unsafe { *super::host_errno() };
     let tid = unsafe { libc::gettid() };
     if let Some(slot) = find(tid) {
-        let machine = unsafe { &(*(context as *const libc::ucontext_t)).uc_mcontext };
-        for (index, value) in machine
-            .regs
-            .iter()
-            .chain([&machine.sp, &machine.pc, &machine.pstate])
-            .enumerate()
-        {
-            slot.registers[index].store(*value, Ordering::Relaxed);
+        let registers = unsafe { read_context_registers(context as *const libc::ucontext_t) };
+        for (index, &value) in registers.general.iter().enumerate() {
+            slot.registers[index].store(value, Ordering::Relaxed);
         }
+        for (index, &value) in registers.neon_words.iter().enumerate() {
+            slot.neon[index].store(value, Ordering::Relaxed);
+        }
+        slot.neon_control.store(
+            u64::from(registers.fpsr) | (u64::from(registers.fpcr) << 32),
+            Ordering::Relaxed,
+        );
+        slot.fault_address.store(registers.fault_address, Ordering::Relaxed);
+        slot.syndrome.store(registers.syndrome, Ordering::Relaxed);
         slot.stopped.store(1, Ordering::Release);
         wake(&slot.stopped);
         while slot.go.load(Ordering::Acquire) == 0 {
@@ -112,6 +128,9 @@ extern "C" fn on_suspend(_signal: i32, _info: *mut libc::siginfo_t, context: *mu
         }
         if slot.changed.swap(0, Ordering::AcqRel) != 0 {
             unsafe { apply_registers(slot, context as *mut libc::ucontext_t) };
+        }
+        if slot.neon_changed.swap(0, Ordering::AcqRel) != 0 {
+            unsafe { apply_neon_registers(slot, context as *mut libc::ucontext_t) };
         }
         slot.stopped.store(0, Ordering::Release);
         wake(&slot.stopped);
@@ -130,7 +149,7 @@ fn install_handler() {
     });
 }
 
-extern "C" fn thread_suspend(port: u32) -> i32 {
+pub(crate) extern "C" fn thread_suspend(port: u32) -> i32 {
     let tid = port as i32;
     if tid <= 0 || !alive(tid) {
         return KERN_INVALID_ARGUMENT;
@@ -154,6 +173,7 @@ extern "C" fn thread_suspend(port: u32) -> i32 {
     slot.go.store(0, Ordering::Release);
     slot.stopped.store(0, Ordering::Release);
     slot.changed.store(0, Ordering::Release);
+    slot.neon_changed.store(0, Ordering::Release);
     if tid == unsafe { libc::gettid() } {
         // Suspending itself: the handler runs right away and waits for a resume.
         drop(guard);
@@ -169,7 +189,7 @@ extern "C" fn thread_suspend(port: u32) -> i32 {
     KERN_SUCCESS
 }
 
-extern "C" fn thread_resume(port: u32) -> i32 {
+pub(crate) extern "C" fn thread_resume(port: u32) -> i32 {
     let tid = port as i32;
     let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(slot) = find(tid).filter(|slot| slot.count.load(Ordering::Acquire) > 0) else {
@@ -185,38 +205,108 @@ extern "C" fn thread_resume(port: u32) -> i32 {
     KERN_SUCCESS
 }
 
-fn copy_registers(slot: &Slot, out: *mut u32) {
-    let words = out as *mut u64;
-    for index in 0..33 {
-        unsafe {
-            words
-                .add(index)
-                .write_unaligned(slot.registers[index].load(Ordering::Relaxed))
-        };
-    }
-    unsafe {
-        out.add(66).write(slot.registers[33].load(Ordering::Relaxed) as u32);
-        out.add(67).write(0);
+fn copy_slot_state(slot: &Slot, flavor: i32, out: *mut u32) {
+    match flavor {
+        ARM_THREAD_STATE64 | ARM_THREAD_STATE => {
+            let mut general = [0u64; GENERAL_REGISTER_COUNT];
+            for (index, target) in general.iter_mut().enumerate() {
+                *target = slot.registers[index].load(Ordering::Relaxed);
+            }
+            let mut words = [0u32; ARM_THREAD_STATE64_COUNT as usize];
+            encode_general_state(&general, &mut words);
+            unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), out, words.len()) };
+        }
+        ARM_NEON_STATE64 => {
+            let mut neon = [0u64; NEON_WORD_COUNT];
+            for (index, target) in neon.iter_mut().enumerate() {
+                *target = slot.neon[index].load(Ordering::Relaxed);
+            }
+            let packed = slot.neon_control.load(Ordering::Relaxed);
+            let mut words = [0u32; ARM_NEON_STATE64_COUNT as usize];
+            encode_neon_state(&neon, packed as u32, (packed >> 32) as u32, &mut words);
+            unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), out, words.len()) };
+        }
+        ARM_EXCEPTION_STATE64 => {
+            let mut words = [0u32; ARM_EXCEPTION_STATE64_COUNT as usize];
+            encode_exception_state(
+                slot.fault_address.load(Ordering::Relaxed),
+                slot.syndrome.load(Ordering::Relaxed),
+                &mut words,
+            );
+            unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), out, words.len()) };
+        }
+        _ => {}
     }
 }
 
-/// Registers of a suspended thread (a running one is stopped for the moment).
-extern "C" fn thread_get_state(port: u32, flavor: i32, state: *mut u32, count: *mut u32) -> i32 {
-    let tid = port as i32;
+fn capture_self_state(flavor: i32, state: *mut u32, needed: u32, count: *mut u32) -> i32 {
+    match flavor {
+        ARM_THREAD_STATE64 | ARM_THREAD_STATE => {
+            let general = capture_self_general();
+            let mut words = [0u32; ARM_THREAD_STATE64_COUNT as usize];
+            encode_general_state(&general, &mut words);
+            unsafe {
+                let target = if flavor == ARM_THREAD_STATE {
+                    *state = ARM_THREAD_STATE64 as u32;
+                    *state.add(1) = ARM_THREAD_STATE64_COUNT;
+                    state.add(2)
+                } else {
+                    state
+                };
+                std::ptr::copy_nonoverlapping(words.as_ptr(), target, words.len());
+                *count = needed;
+            }
+            KERN_SUCCESS
+        }
+        ARM_NEON_STATE64 => {
+            let bytes = capture_self_neon_bytes();
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), state as *mut u8, bytes.len());
+                *count = needed;
+            }
+            KERN_SUCCESS
+        }
+        ARM_EXCEPTION_STATE64 => {
+            let mut words = [0u32; ARM_EXCEPTION_STATE64_COUNT as usize];
+            encode_exception_state(0, 0, &mut words);
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr(), state, words.len());
+                *count = needed;
+            }
+            KERN_SUCCESS
+        }
+        _ => KERN_INVALID_ARGUMENT,
+    }
+}
+
+/// Registers of a suspended, faulting, self, or running thread.
+pub(crate) extern "C" fn thread_get_state(port: u32, flavor: i32, state: *mut u32, count: *mut u32) -> i32 {
+    if state.is_null() || count.is_null() {
+        return KERN_INVALID_ARGUMENT;
+    }
+    if let Some(status) = super::mach::get_faulting_thread_state(port, flavor, state, count) {
+        return status;
+    }
     let (needed, out) = match flavor {
         ARM_THREAD_STATE64 => (ARM_THREAD_STATE64_COUNT, state),
         ARM_THREAD_STATE => (ARM_THREAD_STATE64_COUNT + 2, unsafe { state.add(2) }),
+        ARM_NEON_STATE64 => (ARM_NEON_STATE64_COUNT, state),
+        ARM_EXCEPTION_STATE64 => (ARM_EXCEPTION_STATE64_COUNT, state),
         _ => return KERN_INVALID_ARGUMENT,
     };
-    if state.is_null() || count.is_null() || unsafe { *count } < needed || tid == unsafe { libc::gettid() } {
+    if unsafe { *count } < needed {
         return KERN_INVALID_ARGUMENT;
+    }
+    let tid = port as i32;
+    if tid == unsafe { libc::gettid() } {
+        return capture_self_state(flavor, state, needed, count);
     }
     let suspended = find(tid).is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == 1);
     if !suspended && thread_suspend(port) != KERN_SUCCESS {
         return KERN_INVALID_ARGUMENT;
     }
     match find(tid) {
-        Some(slot) => copy_registers(slot, out),
+        Some(slot) => copy_slot_state(slot, flavor, out),
         None => return KERN_INVALID_ARGUMENT,
     }
     if !suspended {
@@ -232,18 +322,27 @@ extern "C" fn thread_get_state(port: u32, flavor: i32, state: *mut u32, count: *
     KERN_SUCCESS
 }
 
-/// Gives a stopped thread new registers, which it takes when it resumes.
-extern "C" fn thread_set_state(port: u32, flavor: i32, state: *const u32, count: u32) -> i32 {
-    let tid = port as i32;
-    if state.is_null() || tid == unsafe { libc::gettid() } {
+/// Gives a stopped or faulting thread new registers, which it takes when it resumes.
+pub(crate) extern "C" fn thread_set_state(port: u32, flavor: i32, state: *const u32, count: u32) -> i32 {
+    if state.is_null() {
         return KERN_INVALID_ARGUMENT;
     }
-    let (needed, given) = match flavor {
-        ARM_THREAD_STATE64 => (ARM_THREAD_STATE64_COUNT, state),
+    if let Some(status) = super::mach::set_faulting_thread_state(port, flavor, state, count) {
+        return status;
+    }
+    let tid = port as i32;
+    if tid == unsafe { libc::gettid() } {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let (resolved_flavor, needed, given) = match flavor {
+        ARM_THREAD_STATE64 => (ARM_THREAD_STATE64, ARM_THREAD_STATE64_COUNT, state),
         // The unified form starts with the flavor and word count of what follows.
         ARM_THREAD_STATE if count >= 2 && unsafe { *state } == ARM_THREAD_STATE64 as u32 => {
-            (ARM_THREAD_STATE64_COUNT + 2, unsafe { state.add(2) })
+            (ARM_THREAD_STATE64, ARM_THREAD_STATE64_COUNT + 2, unsafe {
+                state.add(2)
+            })
         }
+        ARM_NEON_STATE64 => (ARM_NEON_STATE64, ARM_NEON_STATE64_COUNT, state),
         _ => return KERN_INVALID_ARGUMENT,
     };
     if count < needed {
@@ -256,37 +355,46 @@ extern "C" fn thread_set_state(port: u32, flavor: i32, state: *const u32, count:
     let Some(slot) = find(tid) else {
         return KERN_INVALID_ARGUMENT;
     };
-    let words = given as *const u64;
-    for index in 0..REGISTERS - 1 {
-        let value = unsafe { words.add(index).read_unaligned() };
-        slot.registers[index].store(value, Ordering::Relaxed);
+    if resolved_flavor == ARM_THREAD_STATE64 {
+        let slice = unsafe { std::slice::from_raw_parts(given, ARM_THREAD_STATE64_COUNT as usize) };
+        let decoded = decode_general_state(slice);
+        for (index, &value) in decoded.iter().enumerate() {
+            slot.registers[index].store(value, Ordering::Relaxed);
+        }
+        slot.changed.store(1, Ordering::Release);
+    } else {
+        let slice = unsafe { std::slice::from_raw_parts(given, ARM_NEON_STATE64_COUNT as usize) };
+        let (neon, fpsr, fpcr) = decode_neon_state(slice);
+        for (index, &value) in neon.iter().enumerate() {
+            slot.neon[index].store(value, Ordering::Relaxed);
+        }
+        slot.neon_control
+            .store(u64::from(fpsr) | (u64::from(fpcr) << 32), Ordering::Relaxed);
+        slot.neon_changed.store(1, Ordering::Release);
     }
-    let flags = unsafe { *given.add(66) };
-    slot.registers[REGISTERS - 1].store(u64::from(flags), Ordering::Relaxed);
-    slot.changed.store(1, Ordering::Release);
     if !suspended {
         thread_resume(port);
     }
     KERN_SUCCESS
 }
 
-/// Writes the slot's registers into the interrupted thread's context.
+/// Writes the slot's general registers into the interrupted thread's context.
 unsafe fn apply_registers(slot: &Slot, context: *mut libc::ucontext_t) {
-    let machine = &mut (*context).uc_mcontext;
-    let value = |index: usize| slot.registers[index].load(Ordering::Relaxed);
-    for (index, register) in machine.regs.iter_mut().enumerate() {
-        *register = value(index);
+    let mut general = [0u64; GENERAL_REGISTER_COUNT];
+    for (index, target) in general.iter_mut().enumerate() {
+        *target = slot.registers[index].load(Ordering::Relaxed);
     }
-    machine.sp = value(31);
-    machine.pc = value(32);
-    machine.pstate = (machine.pstate & !CONDITION_FLAGS) | (value(33) & CONDITION_FLAGS);
+    write_general_to_context(&general, context);
 }
 
-pub fn register(registry: &mut Registry) {
-    registry.function("thread_suspend", thread_suspend as usize);
-    registry.function("thread_resume", thread_resume as usize);
-    registry.function("thread_get_state", thread_get_state as usize);
-    registry.function("thread_set_state", thread_set_state as usize);
+/// Writes the slot's NEON registers into the interrupted thread's context.
+unsafe fn apply_neon_registers(slot: &Slot, context: *mut libc::ucontext_t) {
+    let mut neon = [0u64; NEON_WORD_COUNT];
+    for (index, target) in neon.iter_mut().enumerate() {
+        *target = slot.neon[index].load(Ordering::Relaxed);
+    }
+    let packed = slot.neon_control.load(Ordering::Relaxed);
+    write_neon_to_context(&neon, packed as u32, (packed >> 32) as u32, context);
 }
 
 #[cfg(test)]

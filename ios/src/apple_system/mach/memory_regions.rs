@@ -1,13 +1,13 @@
-//! Mach memory regions: `vm_region_64` (what is mapped where) and `vm_remap` (memory mapped twice).
+//! Mach memory regions: `vm_region_64`, `vm_region_recurse_64`, `vm_remap`, and `mach_vm_*` twins.
 //!
-//! Used by `super::register`. Uses `crate::apple_system::near` (the game's address stretch),
-//! `crate::loader::{load, symbols}`, `/proc/self/maps`, and Linux `mremap`.
+//! Used by `super::register` and `super::memory_mapping`. Uses `crate::apple_system::near`
+//! (the game's address stretch), `crate::loader::{load, symbols}`, `/proc/self/maps`, and `mremap`.
 //!
 //! Games map one buffer twice in a row to get a ring without a seam, so a writable remap has to
 //! stay the same memory: the source is turned into shared memory and mapped at both addresses.
 //!
-//! Main parts, in order: Mach numbers, `Mapping`, `register`, the two entry points, the steps of
-//! a remap, and the memory map reader.
+//! Main parts, in order: Mach numbers, `Mapping`, `register`, the region and remap entry points,
+//! shared helpers for `memory_mapping`, remap steps, and the `/proc/self/maps` reader.
 
 use super::kernel::KERN_SUCCESS;
 use crate::apple_system::near;
@@ -38,20 +38,137 @@ const VM_REGION_BASIC_INFO_64: i32 = 9;
 const VM_REGION_BASIC_INFO: i32 = 10;
 /// `struct vm_region_basic_info_64` in 32-bit words.
 const VM_REGION_BASIC_INFO_COUNT_64: u32 = 9;
+/// `struct vm_region_submap_short_info_64` in 32-bit words.
+const VM_REGION_SUBMAP_SHORT_INFO_COUNT_64: u32 = 12;
+/// Older `struct vm_region_submap_info_64` (without `pages_reusable` / `object_id_full`).
+const VM_REGION_SUBMAP_INFO_OLD_COUNT_64: u32 = 16;
+/// The same struct with `pages_reusable`.
+const VM_REGION_SUBMAP_INFO_MIDDLE_COUNT_64: u32 = 17;
+/// Current `struct vm_region_submap_info_64` in 32-bit words.
+const VM_REGION_SUBMAP_INFO_COUNT_64: u32 = 19;
+const SHARE_MODE_PRIVATE: u32 = 2;
+const SHARE_MODE_SHARED: u32 = 4;
 
 /// One line of the memory map. Mach's protection bits are Linux's (read 1, write 2, run 4).
 #[derive(Clone, Copy)]
-struct Mapping {
-    start: usize,
-    end: usize,
-    protection: i32,
-    shared: bool,
-    offset: u64,
+pub(super) struct Mapping {
+    pub start: usize,
+    pub end: usize,
+    pub protection: i32,
+    pub shared: bool,
+    pub offset: u64,
 }
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("vm_region_64", region as usize);
+    registry.function("mach_vm_region", region as usize);
+    registry.function("vm_region_recurse_64", region_recurse as usize);
+    registry.function("mach_vm_region_recurse", region_recurse as usize);
     registry.function("vm_remap", remap as usize);
+    registry.function("mach_vm_remap", remap as usize);
+}
+
+/// Returns the host kernel page size (at least 4096 bytes).
+pub(super) fn host_page_size() -> usize {
+    unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize
+}
+
+/// The region holding `address`, or the first one above it (`vm_region_recurse_64` / `mach_vm_region_recurse`).
+extern "C" fn region_recurse(
+    _task: u32,
+    address: *mut usize,
+    size: *mut usize,
+    nesting_depth: *mut u32,
+    info: *mut u32,
+    count: *mut u32,
+) -> i32 {
+    if address.is_null() || size.is_null() || info.is_null() || count.is_null() {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let requested_words = unsafe { *count };
+    if requested_words < VM_REGION_SUBMAP_SHORT_INFO_COUNT_64 {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let wanted = unsafe { *address };
+    let found = mappings()
+        .into_iter()
+        .filter(|mapping| mapping.end > wanted)
+        .find_map(|mapping| Some((mapping, occupied_part(&mapping, wanted)?)));
+    let Some((mapping, (start, end))) = found else {
+        return KERN_INVALID_ADDRESS;
+    };
+    let inheritance = if mapping.shared {
+        VM_INHERIT_SHARE
+    } else {
+        VM_INHERIT_COPY
+    };
+    let share_mode = if mapping.shared {
+        SHARE_MODE_SHARED
+    } else {
+        SHARE_MODE_PRIVATE
+    };
+    let offset = mapping.offset + (start - mapping.start) as u64;
+    let packed_flags = share_mode << 24;
+    let object_identifier = ((start >> 12) as u32).max(1);
+    let pages_resident = ((end - start) / APPLE_PAGE_SIZE).max(1) as u32;
+    let written = if requested_words >= VM_REGION_SUBMAP_INFO_OLD_COUNT_64 {
+        let count_out = if requested_words >= VM_REGION_SUBMAP_INFO_COUNT_64 {
+            VM_REGION_SUBMAP_INFO_COUNT_64
+        } else if requested_words >= VM_REGION_SUBMAP_INFO_MIDDLE_COUNT_64 {
+            VM_REGION_SUBMAP_INFO_MIDDLE_COUNT_64
+        } else {
+            VM_REGION_SUBMAP_INFO_OLD_COUNT_64
+        };
+        let words = [
+            mapping.protection as u32,
+            VM_PROTECTION_ALL as u32,
+            inheritance,
+            offset as u32,
+            (offset >> 32) as u32,
+            0,
+            pages_resident,
+            0,
+            0,
+            0,
+            1,
+            packed_flags,
+            0,
+            0,
+            object_identifier,
+            0,
+            0,
+            start as u32,
+            (start >> 32) as u32,
+        ];
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), info, count_out as usize) };
+        count_out
+    } else {
+        let words = [
+            mapping.protection as u32,
+            VM_PROTECTION_ALL as u32,
+            inheritance,
+            offset as u32,
+            (offset >> 32) as u32,
+            0,
+            1,
+            packed_flags,
+            0,
+            0,
+            object_identifier,
+            0,
+        ];
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), info, words.len()) };
+        VM_REGION_SUBMAP_SHORT_INFO_COUNT_64
+    };
+    unsafe {
+        *address = start;
+        *size = end - start;
+        *count = written;
+        if !nesting_depth.is_null() {
+            *nesting_depth = 0;
+        }
+    }
+    KERN_SUCCESS
 }
 
 /// The region holding `address`, or the first one above it.
@@ -204,7 +321,7 @@ fn occupied_part(mapping: &Mapping, wanted: usize) -> Option<(usize, usize)> {
 }
 
 /// The mappings covering `start..end` without a gap, cut to it (they stop at the first gap).
-fn pieces_of(start: usize, end: usize) -> Vec<Mapping> {
+pub(super) fn pieces_of(start: usize, end: usize) -> Vec<Mapping> {
     let mut pieces = Vec::new();
     let mut next = start;
     for mapping in mappings() {
@@ -227,7 +344,7 @@ fn pieces_of(start: usize, end: usize) -> Vec<Mapping> {
 }
 
 /// Takes a fixed target range; without `overwrite` it must be free.
-fn reserve_at(address: usize, length: usize, overwrite: bool) -> bool {
+pub(super) fn reserve_at(address: usize, length: usize, overwrite: bool) -> bool {
     if near::contains(address) {
         return near::claim(address, length, overwrite);
     }
