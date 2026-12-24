@@ -8,16 +8,19 @@
 //! Main parts, in order: `setup` symbol registration, `run` launcher, and `find_program`.
 
 pub fn setup() {
-    super::symbols::with(|registry| {
-        crate::apple::register(registry);
-        crate::apple_objects::register(registry);
-        crate::apple_system::register(registry);
-        super::cxx::register(registry);
+    static READY: std::sync::Once = std::sync::Once::new();
+    READY.call_once(|| {
+        super::symbols::with(|registry| {
+            crate::apple::register(registry);
+            crate::apple_objects::register(registry);
+            crate::apple_system::register(registry);
+            super::cxx::register(registry);
+        });
+        crate::log!(
+            "{} stand-in symbols ready",
+            super::symbols::with(|registry| registry.len())
+        );
     });
-    crate::log!(
-        "{} stand-in symbols ready",
-        super::symbols::with(|registry| registry.len())
-    );
 }
 
 pub fn run(app_folder: &str) -> Result<(), String> {
@@ -28,6 +31,7 @@ pub fn run(app_folder: &str) -> Result<(), String> {
     super::report::schedule_stack_dump();
     super::report::schedule_test_crash();
     crate::apple_system::threads::note_this_thread();
+    crate::apple::core_data::run_loop::mark_main_thread();
     arm32_bridge::offline_servers::register_families();
     if gamebridge_offline::global_engine().is_none() {
         let home = crate::apple::core_data::foundation::home();
