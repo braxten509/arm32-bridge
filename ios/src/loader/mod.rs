@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: cross-platform Mach-O parser and logger (`macho`, `report`, `crash`),
 //! ARM64 loader and runtime glue (`load`, `linked_sdk`, `symbols`, `trap`, `run`, `output`,
-//! `varargs`, `cxx`),
+//! `varargs`, `cxx`, `cxx_newer`),
 //! and Android bridge helpers (`android`, `java_text`).
 
 pub mod crash;
@@ -15,6 +15,10 @@ pub mod report;
 
 #[cfg(target_arch = "aarch64")]
 pub mod cxx;
+#[cfg(target_arch = "aarch64")]
+mod cxx_newer;
+#[cfg(target_arch = "aarch64")]
+mod cxx_newer_fallbacks;
 #[cfg(target_arch = "aarch64")]
 pub mod linked_sdk;
 #[cfg(target_arch = "aarch64")]

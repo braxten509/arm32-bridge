@@ -15,17 +15,21 @@ mod escape;
 mod ftp_stream;
 mod http_authentication;
 mod http_message;
+mod net_service;
 mod network_constants;
 mod network_diagnostics;
 mod network_host;
 mod network_service_discovery;
 mod network_services;
+mod protection_space;
 mod proxy_support;
 mod request;
 mod response;
 mod service_text_records;
 mod session;
+mod session_metrics;
 mod socket_stream;
+mod stream_task;
 mod transport;
 mod url_cache_entries;
 mod url_protocol;
@@ -54,12 +58,16 @@ pub fn register(registry: &mut Registry) {
     proxy_support::register(registry);
     network_services::register(registry);
     network_service_discovery::register(registry);
+    net_service::register();
     request::register();
     connection::register();
     session::register();
+    session_metrics::register();
+    stream_task::register();
     response::register();
     cookies_and_cache::register();
     url_protocol::register();
+    protection_space::register();
 }
 
 /// Fetches a GET URL string through the shared offline engine (used by `NSData`).

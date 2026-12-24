@@ -197,6 +197,8 @@ extern "C" fn kill(process: i32, signal: i32) -> i32 {
         let there = unsafe { libc::kill(process, 0) == 0 || *host_errno() == libc::EPERM };
         return refused(if there { libc::EPERM } else { libc::ESRCH });
     }
+    // A dispatch signal source listening for it hears it, whatever its handler does.
+    let heard = signal != 0 && crate::apple_system::sources::signal_raised(signal);
     match signal {
         // Signals that do nothing unless handled.
         0 | SIGURG | SIGCONT | SIGCHLD | SIGIO | SIGWINCH | SIGINFO => 0,
@@ -204,6 +206,7 @@ extern "C" fn kill(process: i32, signal: i32) -> i32 {
             Some(host) => unsafe { libc::kill(own, host) },
             None => refused(libc::EINVAL),
         },
+        _ if heard => 0,
         _ => {
             crate::log!("STOP: the game sent itself signal {signal}");
             report::finish(1);

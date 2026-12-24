@@ -1,6 +1,6 @@
 //! POSIX regular expressions with Darwin's flags and error numbers, run by the host's.
 //!
-//! Used by `super::register` (64-bit `regcomp`, `regexec`, `regfree`) and by
+//! Used by `super::register` (64-bit `regcomp`, `regexec`, `regerror`, `regfree`) and by
 //! `crate::iphone_32bit::regex`, which shares everything but the guest struct layouts.
 //! Uses `crate::apple_system::extra` and `crate::loader::{symbols, varargs}`.
 //!
@@ -38,6 +38,28 @@ const REG_EPAREN: u32 = 8;
 #[cfg(not(target_os = "android"))]
 const REG_ESPACE: u32 = 12;
 pub(crate) const REG_INVARG: u32 = 16;
+/// What Darwin calls each error, by its number.
+const ERROR_TEXTS: [&str; 18] = [
+    "no error",
+    "regexec() failed to match",
+    "invalid regular expression",
+    "invalid collating element",
+    "invalid character class",
+    "trailing backslash (\\)",
+    "invalid backreference number",
+    "brackets ([ ]) not balanced",
+    "parentheses not balanced",
+    "braces not balanced",
+    "invalid repetition count(s)",
+    "invalid character range",
+    "out of memory",
+    "repetition-operator operand invalid",
+    "empty (sub)expression",
+    "\"can't happen\" -- you found a bug",
+    "invalid argument to regex routine",
+    "illegal byte sequence",
+];
+const UNKNOWN_ERROR_TEXT: &str = "*** unknown regexp error code ***";
 /// Darwin Libc's `MAGIC1` tag at the start of a compiled `regex_t`.
 pub(crate) const REGEX_MAGIC: u32 = 0xF265;
 
@@ -155,6 +177,7 @@ static NEXT_NUMBER: AtomicU32 = AtomicU32::new(1);
 pub(super) fn register(registry: &mut Registry) {
     registry.function("regcomp", compile_for_game as usize);
     registry.function("regexec", search_for_game as usize);
+    registry.function("regerror", error_text_for_game as usize);
     registry.function("regfree", free_for_game as usize);
 }
 
@@ -254,6 +277,21 @@ unsafe extern "C" fn search_for_game(
         }
         Err(error) => error as i32,
     }
+}
+
+/// Writes as much of the error's text as fits; answers the room all of it needs.
+unsafe extern "C" fn error_text_for_game(
+    error: i32,
+    _regex: *const AppleRegex,
+    buffer: *mut c_char,
+    size: usize,
+) -> usize {
+    let text = usize::try_from(error)
+        .ok()
+        .and_then(|error| ERROR_TEXTS.get(error))
+        .unwrap_or(&UNKNOWN_ERROR_TEXT);
+    varargs::write_bounded(buffer, size, text.as_bytes());
+    text.len() + 1
 }
 
 unsafe extern "C" fn free_for_game(regex: *mut AppleRegex) {

@@ -412,6 +412,9 @@ PERSONALITY_FUNCTION (int version,
   if (version != 1)
     return _URC_FATAL_PHASE1_ERROR;
   foreign_exception = !__is_gxx_exception_class(exception_class);
+  // GAME BRIDGE: a rethrown std::exception_ptr keeps its object elsewhere.
+  if (!foreign_exception)
+    thrown_ptr = __gxx_thrown_object(xh);
 #endif
 
   // Shortcut for phase 2 found handler for domestic exception.
@@ -731,7 +734,7 @@ __cxa_call_unexpected (void *exc_obj_in)
 
       __cxa_eh_globals *globals = __cxa_get_globals_fast ();
       __cxa_exception *new_xh = globals->caughtExceptions;
-      void *new_ptr = new_xh + 1;
+      void *new_ptr = __gxx_thrown_object(new_xh); // GAME BRIDGE
 
       // We don't quite have enough stuff cached; re-parse the LSDA.
       parse_lsda_header (0, xh_lsda, &info);

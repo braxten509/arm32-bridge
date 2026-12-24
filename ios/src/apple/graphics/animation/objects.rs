@@ -53,6 +53,11 @@ const NUMBER_KEYS: &[&str] = &[
     "cumulative",
     "startProgress",
     "endProgress",
+    "mass",
+    "stiffness",
+    "damping",
+    "initialVelocity",
+    "allowsOverdamping",
 ];
 
 const ANIMATION_KEYS: &[(&str, Kind)] = &[
@@ -80,6 +85,11 @@ const ANIMATION_KEYS: &[(&str, Kind)] = &[
     ("animations", Kind::Object),
     ("type", Kind::Object),
     ("subtype", Kind::Object),
+    ("mass", Kind::Double),
+    ("stiffness", Kind::Double),
+    ("damping", Kind::Double),
+    ("initialVelocity", Kind::Double),
+    ("allowsOverdamping", Kind::Bool),
 ];
 
 macro_rules! double_property {

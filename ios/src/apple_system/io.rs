@@ -147,7 +147,7 @@ super::libc::variadic!(ios_openat, 3, ios_openat_impl);
 super::libc::variadic!(ios_fcntl, 2, ios_fcntl_impl);
 
 #[no_mangle]
-unsafe extern "C" fn ios_open_impl(path: *const libc::c_char, flags: i32, va: *const u64) -> i32 {
+pub(crate) unsafe extern "C" fn ios_open_impl(path: *const libc::c_char, flags: i32, va: *const u64) -> i32 {
     open_in_directory(libc::AT_FDCWD, path, flags, va)
 }
 

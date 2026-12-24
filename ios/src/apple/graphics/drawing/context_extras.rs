@@ -317,7 +317,7 @@ extern "C" fn context_clip_to_mask(context: Id, rect: Rect, mask_image: Id) {
     }
 }
 
-extern "C" fn context_clip_to_rects(context: Id, rects: *const Rect, count: usize) {
+pub(super) extern "C" fn context_clip_to_rects(context: Id, rects: *const Rect, count: usize) {
     if rects.is_null() || count == 0 {
         return;
     }
@@ -374,7 +374,7 @@ extern "C" fn context_fill_rects(context: Id, rects: *const Rect, count: usize) 
     }
 }
 
-extern "C" fn context_stroke_rect_with_width(context: Id, rect: Rect, width: f64) {
+pub(super) extern "C" fn context_stroke_rect_with_width(context: Id, rect: Rect, width: f64) {
     if let Some(mut surface) = canvas("CGContextStrokeRectWithWidth", context) {
         let saved_width = surface.state.line_width;
         surface.state.line_width = width.max(0.0);

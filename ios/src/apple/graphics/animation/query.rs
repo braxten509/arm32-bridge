@@ -81,7 +81,11 @@ pub fn presented_value_at(layer: Id, key: &str, model: Value, now: f64) -> Value
             continue;
         }
         if let Some(progress) = program.timing.state(local).progress {
-            if let Some(value) = property.value_over(program.eased(progress), program.timing.lap(local), shown) {
+            if let Some(value) = property.value_over(
+                program.eased_property(progress, property),
+                program.timing.lap(local),
+                shown,
+            ) {
                 shown = value;
             }
         }

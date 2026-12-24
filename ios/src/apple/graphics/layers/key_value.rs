@@ -52,6 +52,9 @@ const LAYER_KEYS: &[(&str, Kind)] = &[
     ("strokeStart", Kind::Double),
     ("strokeEnd", Kind::Double),
     ("lineDashPhase", Kind::Double),
+    ("string", Kind::Object),
+    ("fontSize", Kind::Double),
+    ("foregroundColor", Kind::Object),
 ];
 
 /// Storage type of a Core Animation property key for `valueForKey:` and `setValue:forKey:`.

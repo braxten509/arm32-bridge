@@ -11,6 +11,8 @@
 //! delegate callbacks (`animationDidStart:` / `animationDidStop:finished:`) and presentation values
 //! read by `pictures` on every frame.
 //!
+//! `spring` holds `CASpringAnimation` and its damped spring curve.
+//!
 //! Main parts, in order: submodule declarations, public and crate-internal re-exports, default
 //! duration constant, and `register` to bind Core Animation classes, layer hooks, and constants.
 
@@ -21,6 +23,7 @@ mod objects;
 mod program;
 mod query;
 mod running;
+mod spring;
 mod timing;
 mod values;
 
@@ -45,6 +48,7 @@ pub(crate) use running::lead_changed;
 #[cfg(test)]
 pub(crate) use running::tick_at;
 pub use running::{add, animate_view_change, commit, reschedule, tick, uncommitted, when_stopped, ViewTiming};
+pub use spring::Spring;
 pub use timing::{State, Timing};
 pub use values::{boxed_value, read_value, Shown, Value};
 
@@ -55,6 +59,7 @@ pub(super) const DEFAULT_DURATION: f64 = 0.25;
 pub fn register(registry: &mut Registry) {
     curves::register();
     objects::register();
+    spring::register();
     layer_bridge::register();
     constants::register(registry);
 }

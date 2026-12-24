@@ -20,3 +20,5 @@ pub mod small_classes;
 pub mod store_kit;
 pub mod system;
 pub mod unavailable;
+pub mod uniform_types;
+pub mod user_activity;
