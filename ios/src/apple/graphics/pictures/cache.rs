@@ -63,6 +63,7 @@ pub(super) struct Classes {
     pub(super) cell: Class,
     pub(super) progress: Class,
     pub(super) gl_layer: Class,
+    pub(super) metal_layer: Class,
     pub(super) gradient_layer: Class,
     pub(super) shape_layer: Class,
     pub(super) image: Class,
@@ -84,7 +85,13 @@ impl Classes {
             cell: runtime::class_named("UITableViewCell"),
             progress: runtime::class_named("UIProgressView"),
             gl_layer: runtime::class_named("CAEAGLLayer"),
+            metal_layer: runtime::class_named("CAMetalLayer"),
         }
+    }
+
+    /// Reports whether `layer` is a GPU-backed OpenGL ES or Metal layer.
+    pub(super) fn is_gpu_layer(&self, layer: Id) -> bool {
+        Self::is(layer, self.gl_layer) || Self::is(layer, self.metal_layer)
     }
 
     /// Reports whether `view` is an instance of `class` or one of its subclasses.

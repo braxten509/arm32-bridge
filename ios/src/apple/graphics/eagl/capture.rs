@@ -151,7 +151,7 @@ pub(super) fn present_corners(turn: Option<(f64, f64, f64, f64)>) -> [f32; 8] {
 ///
 /// Games that rotate their own rendering already allocate wide landscape buffers; rotating those a
 /// second time would turn the picture sideways.
-pub(super) fn turn_for_picture(
+pub(crate) fn turn_for_picture(
     turn: Option<(f64, f64, f64, f64)>,
     (width, height): (i32, i32),
 ) -> Option<(f64, f64, f64, f64)> {
@@ -159,7 +159,7 @@ pub(super) fn turn_for_picture(
 }
 
 /// Returns the rounded quarter-turn rotation applied on screen to `layer`'s backing view, if any.
-pub(super) fn layer_turn(layer: Id) -> Option<(f64, f64, f64, f64)> {
+pub(crate) fn layer_turn(layer: Id) -> Option<(f64, f64, f64, f64)> {
     let view = layers::view_of(layer);
     if view == 0 {
         return None;
@@ -174,6 +174,41 @@ pub(super) fn layer_turn(layer: Id) -> Option<(f64, f64, f64, f64)> {
         None => views::view_state(view).transform,
     };
     quarter_turn(turn.a, turn.b, turn.c, turn.d)
+}
+
+/// Saves a top-down Metal framebuffer as a PNG when `IOS_FRAMES_DIR` is set.
+pub(crate) fn save_top_down_frame_if_asked(frame: usize, width: i32, height: i32, turn: Option<(f64, f64, f64, f64)>) {
+    let Ok(folder) = std::env::var("IOS_FRAMES_DIR") else {
+        return;
+    };
+    let every = std::env::var("IOS_FRAME_EVERY")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_SAVE_EVERY)
+        .max(1);
+    if frame != 1 && !frame.is_multiple_of(every) {
+        return;
+    }
+    let mut pixels = read_pixels(width, height, false);
+    for pixel in pixels.chunks_exact_mut(RGBA_BYTES_PER_PIXEL) {
+        pixel[3] = OPAQUE_ALPHA;
+    }
+    let row_bytes = width as usize * RGBA_BYTES_PER_PIXEL;
+    let mut bottom_up = vec![0u8; height as usize * row_bytes];
+    for row in 0..height as usize {
+        let source_row = (height as usize - 1 - row) * row_bytes;
+        bottom_up[row * row_bytes..(row + 1) * row_bytes].copy_from_slice(&pixels[source_row..source_row + row_bytes]);
+    }
+    let (save_width, save_height, pixels) = match turn {
+        Some(rotation) => turn_pixels(rotation, width as usize, height as usize, &bottom_up),
+        None => (width as usize, height as usize, bottom_up),
+    };
+    let path = format!("{folder}/frame-{frame:05}.png");
+    let _ = std::fs::create_dir_all(&folder);
+    match std::fs::write(&path, png::encode(save_width as u32, save_height as u32, &pixels, true)) {
+        Ok(()) => crate::log!("graphics: frame {frame} saved to {path}"),
+        Err(error) => crate::log!("graphics: frame {frame} not saved to {path}: {error}"),
+    }
 }
 
 /// Saves the bound framebuffer as a PNG when `IOS_FRAMES_DIR` is set (first frame and every Nth).

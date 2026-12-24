@@ -1,0 +1,403 @@
+//! `MTLLibrary`, `MTLFunction`, `MTLCompileOptions`, `MTLFunctionConstantValues`, and attributes.
+//!
+//! Used by `super::{device, pipeline_descriptors, pipelines}` to compile `.metallib` archives and
+//! MSL source strings via `crate::apple::graphics::metal_shaders` and look up translated functions.
+//!
+//! Uses `super::{constants, alloc_tracked, define_metal_class, define_usize_property,
+//! write_error, MetalRange}`,
+//! `crate::apple::core_data::{collections, string}`, `crate::apple::graphics::metal_shaders`,
+//! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
+//!
+//! Main parts, in order: library/function state tables, `register`, sibling compilation and
+//! lookup helpers, and Objective-C method handlers.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use super::constants::{FUNCTION_TYPE_FRAGMENT, FUNCTION_TYPE_KERNEL, FUNCTION_TYPE_VERTEX, LIBRARY_ERROR_DOMAIN};
+use super::{alloc_tracked, define_metal_class, define_usize_property, write_error, MetalRange};
+use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::metal_shaders::{self, ShaderLibrary, ShaderStage, TranslatedFunction};
+use crate::apple::shared::counted;
+use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple_objects::runtime::{self, Id, Sel};
+
+const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
+const LIBRARY_ERROR_FUNCTION_NOT_FOUND: isize = 5;
+
+struct LibraryState {
+    device: Id,
+    library: ShaderLibrary,
+    label: String,
+}
+
+struct FunctionState {
+    device: Id,
+    translated: TranslatedFunction,
+    label: String,
+}
+
+static LIBRARIES: OnceLock<Mutex<HashMap<Id, LibraryState>>> = OnceLock::new();
+static FUNCTIONS: OnceLock<Mutex<HashMap<Id, FunctionState>>> = OnceLock::new();
+
+fn libraries() -> &'static Mutex<HashMap<Id, LibraryState>> {
+    LIBRARIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn functions() -> &'static Mutex<HashMap<Id, FunctionState>> {
+    FUNCTIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers `MTLLibrary`, `MTLFunction`, attribute reflection, and compile-option classes.
+pub(super) fn register() {
+    let library = define_metal_class("MTLLibrary", "NSObject", &["MTLLibrary"]);
+    methods(
+        library,
+        &[
+            ("functionNames", library_function_names as usize),
+            ("newFunctionWithName:", library_new_function as usize),
+            (
+                "newFunctionWithName:constantValues:error:",
+                library_new_function_constants as usize,
+            ),
+            ("device", library_device as usize),
+            ("label", library_label as usize),
+            ("setLabel:", library_set_label as usize),
+        ],
+    );
+
+    let function = define_metal_class("MTLFunction", "NSObject", &["MTLFunction"]);
+    methods(
+        function,
+        &[
+            ("name", function_name as usize),
+            ("functionType", function_type as usize),
+            ("vertexAttributes", function_vertex_attributes as usize),
+            ("stageInputAttributes", function_vertex_attributes as usize),
+            ("functionConstantsDictionary", function_empty_dictionary as usize),
+            ("device", function_device as usize),
+            ("label", function_label as usize),
+            ("setLabel:", function_set_label as usize),
+        ],
+    );
+
+    let vertex_attribute = define_metal_class("MTLVertexAttribute", "NSObject", &[]);
+    methods(
+        vertex_attribute,
+        &[
+            ("name", attribute_name as usize),
+            ("attributeIndex", attribute_index as usize),
+            ("attributeType", attribute_type as usize),
+            ("isActive", attribute_always_active as usize),
+        ],
+    );
+    let _ = define_metal_class("MTLAttribute", "MTLVertexAttribute", &[]);
+
+    let options = define_metal_class("MTLCompileOptions", "NSObject", &[]);
+    methods(
+        options,
+        &[
+            ("preprocessorMacros", options_macros as usize),
+            ("setPreprocessorMacros:", options_set_macros as usize),
+            ("fastMathEnabled", options_fast_math as usize),
+            ("setFastMathEnabled:", options_set_fast_math as usize),
+            ("languageVersion", options_language_version as usize),
+            ("setLanguageVersion:", options_set_language_version as usize),
+        ],
+    );
+
+    let constants = define_metal_class("MTLFunctionConstantValues", "NSObject", &[]);
+    methods(
+        constants,
+        &[
+            ("setConstantValue:type:atIndex:", constants_noop_index as usize),
+            ("setConstantValues:type:withRange:", constants_noop_range as usize),
+            ("setConstantValue:type:withName:", constants_noop_name as usize),
+            ("reset", constants_noop as usize),
+            ("copyWithZone:", constants_copy as usize),
+        ],
+    );
+}
+
+/// Extracts `(name, value)` preprocessor macro defines from an `MTLCompileOptions` object.
+pub(super) fn compile_options_defines(options: Id) -> Vec<(String, String)> {
+    if options == 0 {
+        return Vec::new();
+    }
+    let macros = property_get(options, "preprocessorMacros").unwrap_or(0) as Id;
+    if macros == 0 || !collections::is_dictionary(macros) {
+        return Vec::new();
+    }
+    collections::dictionary_pairs(macros)
+        .into_iter()
+        .map(|(key, value)| {
+            let text = if collections::is_number(value) {
+                collections::number_as_i64(value).to_string()
+            } else {
+                string::get(value)
+            };
+            (string::get(key), text)
+        })
+        .collect()
+}
+
+/// Compiles a `.metallib` byte slice via `metal_shaders::compile_metallib` into a `+1` `MTLLibrary`.
+pub(super) fn compile_library_from_bytes(device: Id, bytes: &[u8], out_error: *mut Id) -> Id {
+    match metal_shaders::compile_metallib(bytes) {
+        Ok(library) => store_library(device, library),
+        Err(reason) => {
+            crate::log!("Metal: metallib compile failed: {reason}");
+            write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &reason);
+            0
+        }
+    }
+}
+
+/// Compiles MSL source via `metal_shaders::compile_msl` into a `+1` `MTLLibrary`.
+pub(super) fn compile_library_from_source(
+    device: Id,
+    source: &str,
+    defines: &[(String, String)],
+    out_error: *mut Id,
+) -> Id {
+    match metal_shaders::compile_msl(source, defines) {
+        Ok(library) => store_library(device, library),
+        Err(reason) => {
+            crate::log!("Metal: MSL compile failed: {reason}");
+            write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &reason);
+            0
+        }
+    }
+}
+
+/// Returns the translated shader function behind an `MTLFunction` object.
+pub(super) fn function_translated(object: Id) -> Option<TranslatedFunction> {
+    functions()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&object)
+        .map(|state| state.translated.clone())
+}
+
+fn store_library(device: Id, library: ShaderLibrary) -> Id {
+    let object = runtime::alloc_instance(runtime::class_named("MTLLibrary"));
+    libraries().lock().unwrap().insert(
+        object,
+        LibraryState {
+            device,
+            library,
+            label: String::new(),
+        },
+    );
+    counted::track(object, |dead| {
+        libraries().lock().unwrap().remove(&dead);
+    });
+    object
+}
+
+extern "C" fn library_function_names(this: Id, _: Sel) -> Id {
+    let names: Vec<Id> = libraries()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| {
+            state
+                .library
+                .functions
+                .iter()
+                .map(|function| string::make(&function.name))
+                .collect()
+        })
+        .unwrap_or_default();
+    collections::array_autoreleased(&names)
+}
+
+extern "C" fn library_new_function(this: Id, _: Sel, name: Id) -> Id {
+    library_new_function_constants(this, 0, name, 0, std::ptr::null_mut())
+}
+
+extern "C" fn library_new_function_constants(
+    this: Id,
+    _: Sel,
+    name: Id,
+    _constant_values: Id,
+    out_error: *mut Id,
+) -> Id {
+    if name == 0 {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_FUNCTION_NOT_FOUND,
+            "Function name is nil",
+        );
+        return 0;
+    }
+    let wanted = string::get(name);
+    let found = libraries().lock().unwrap().get(&this).and_then(|state| {
+        state
+            .library
+            .functions
+            .iter()
+            .find(|function| function.name == wanted)
+            .map(|function| (state.device, function.clone()))
+    });
+    let Some((device, translated)) = found else {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_FUNCTION_NOT_FOUND,
+            &format!("Function '{wanted}' not found in library"),
+        );
+        return 0;
+    };
+    let object = runtime::alloc_instance(runtime::class_named("MTLFunction"));
+    functions().lock().unwrap().insert(
+        object,
+        FunctionState {
+            device,
+            translated,
+            label: String::new(),
+        },
+    );
+    counted::track(object, |dead| {
+        functions().lock().unwrap().remove(&dead);
+    });
+    object
+}
+
+extern "C" fn library_device(this: Id, _: Sel) -> Id {
+    libraries()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.device)
+        .unwrap_or(0)
+}
+extern "C" fn library_label(this: Id, _: Sel) -> Id {
+    libraries()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .filter(|state| !state.label.is_empty())
+        .map(|state| string::make(&state.label))
+        .unwrap_or(0)
+}
+extern "C" fn library_set_label(this: Id, _: Sel, label: Id) {
+    let text = if label != 0 { string::get(label) } else { String::new() };
+    if let Some(state) = libraries().lock().unwrap().get_mut(&this) {
+        state.label = text;
+    }
+}
+
+extern "C" fn function_name(this: Id, _: Sel) -> Id {
+    functions()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| string::make(&state.translated.name))
+        .unwrap_or(0)
+}
+
+extern "C" fn function_type(this: Id, _: Sel) -> usize {
+    functions()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| match state.translated.stage {
+            ShaderStage::Vertex => FUNCTION_TYPE_VERTEX,
+            ShaderStage::Fragment => FUNCTION_TYPE_FRAGMENT,
+            ShaderStage::Compute => FUNCTION_TYPE_KERNEL,
+        })
+        .unwrap_or(0)
+}
+
+extern "C" fn function_vertex_attributes(this: Id, _: Sel) -> Id {
+    let items: Vec<Id> = functions()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| {
+            state
+                .translated
+                .vertex_attributes
+                .iter()
+                .map(|attribute| {
+                    let item = alloc_tracked("MTLVertexAttribute");
+                    property_set_object(item, "name", string::make(&attribute.name));
+                    property_set(item, "attributeIndex", attribute.location as u64);
+                    let data_type = match (attribute.is_integer, attribute.components) {
+                        (false, 1) => 3,
+                        (false, 2) => 4,
+                        (false, 3) => 5,
+                        (false, _) => 6,
+                        (true, 1) => 29,
+                        (true, 2) => 30,
+                        (true, 3) => 31,
+                        (true, _) => 32,
+                    };
+                    property_set(item, "attributeType", data_type);
+                    counted::autorelease(item)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    collections::array_autoreleased(&items)
+}
+
+extern "C" fn function_empty_dictionary(_this: Id, _: Sel) -> Id {
+    collections::dictionary_from(&[])
+}
+extern "C" fn function_device(this: Id, _: Sel) -> Id {
+    functions()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.device)
+        .unwrap_or(0)
+}
+extern "C" fn function_label(this: Id, _: Sel) -> Id {
+    functions()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .filter(|state| !state.label.is_empty())
+        .map(|state| string::make(&state.label))
+        .unwrap_or(0)
+}
+extern "C" fn function_set_label(this: Id, _: Sel, label: Id) {
+    let text = if label != 0 { string::get(label) } else { String::new() };
+    if let Some(state) = functions().lock().unwrap().get_mut(&this) {
+        state.label = text;
+    }
+}
+
+extern "C" fn attribute_name(this: Id, _: Sel) -> Id {
+    property_get(this, "name").unwrap_or(0) as Id
+}
+extern "C" fn attribute_index(this: Id, _: Sel) -> usize {
+    property_get(this, "attributeIndex").unwrap_or(0) as usize
+}
+extern "C" fn attribute_type(this: Id, _: Sel) -> usize {
+    property_get(this, "attributeType").unwrap_or(0) as usize
+}
+extern "C" fn attribute_always_active(_this: Id, _: Sel) -> bool {
+    true
+}
+
+extern "C" fn constants_noop_index(_this: Id, _: Sel, _value: *const u8, _kind: usize, _index: usize) {}
+extern "C" fn constants_noop_range(_this: Id, _: Sel, _values: *const u8, _kind: usize, _range: MetalRange) {}
+extern "C" fn constants_noop_name(_this: Id, _: Sel, _value: *const u8, _kind: usize, _name: Id) {}
+extern "C" fn constants_noop(_this: Id, _: Sel) {}
+extern "C" fn constants_copy(_this: Id, _: Sel, _zone: usize) -> Id {
+    alloc_tracked("MTLFunctionConstantValues")
+}
+
+define_property!(options_macros, options_set_macros, "preprocessorMacros", copy, 0);
+define_property!(options_fast_math, options_set_fast_math, "fastMathEnabled", bool, true);
+define_usize_property!(
+    options_language_version,
+    options_set_language_version,
+    "languageVersion",
+    0
+);

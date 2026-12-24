@@ -82,6 +82,56 @@ pub fn frames_shown() -> usize {
     FRAMES.load(Ordering::Relaxed)
 }
 
+/// Arbitrates and begins presenting a Metal frame for `layer`, returning its 1-based frame index.
+pub(crate) fn begin_metal_frame(layer: Id) -> Option<usize> {
+    let view = if layer != 0 { layers::view_of(layer) } else { 0 };
+    let on_screen = view == 0
+        || frames_show(
+            views::window_of(view) != 0,
+            (layer != 0).then(|| pictures::gl_committed(layer)).flatten(),
+        );
+    let source = (layer, 0);
+    {
+        let mut sources = SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = sources.front();
+        if !sources.shows(source, run_loop::media_time(), on_screen) {
+            return None;
+        }
+        if before != Some(source) {
+            pictures::draw_soon();
+        }
+    }
+    Some(FRAMES.fetch_add(1, Ordering::Relaxed) + 1)
+}
+
+/// Records slow-frame timing, periodic logs, and `IOS_FRAME_LIMIT` after a Metal frame presents.
+pub(crate) fn finish_metal_frame(frame: usize, width: i32, height: i32) {
+    let slow_frames = note_frame_gap(frame);
+    static MARK_EVERY: OnceLock<usize> = OnceLock::new();
+    let mark_every = *MARK_EVERY.get_or_init(|| {
+        std::env::var("IOS_FRAME_MARK_EVERY")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|&count| count > 0)
+            .unwrap_or(DEFAULT_MARK_EVERY)
+    });
+    if frame <= INITIAL_LOGGED_FRAMES || frame.is_multiple_of(mark_every) {
+        crate::log!(
+            "graphics: metal frame {frame} shown ({width}x{height}) at {:.1} s, {slow_frames} slow so far",
+            report::seconds_since_start()
+        );
+    }
+    if let Some(limit) = std::env::var("IOS_FRAME_LIMIT")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+    {
+        if frame >= limit {
+            crate::log!("graphics: {frame} frames shown; stopping as asked (IOS_FRAME_LIMIT)");
+            report::finish(0);
+        }
+    }
+}
+
 pub(super) fn remember_buffer_layer(context: Id, renderbuffer: u32, layer: Id) {
     let mut stored = BUFFER_LAYERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     stored.retain(|(buffer, _)| *buffer != (context, renderbuffer));

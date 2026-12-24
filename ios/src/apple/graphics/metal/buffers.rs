@@ -1,0 +1,394 @@
+//! `MTLBuffer` CPU-accessible memory storage, GPU synchronization, and Objective-C methods.
+//!
+//! Used by `super::{blit_encoder, commands, compute_encoder, device, render_encoder, samplers_sync}`
+//! to allocate linear GPU buffers, return stable CPU `contents` pointers, and synchronize Shared
+//! buffer bytes to and from the backend across command buffer commits.
+//!
+//! Uses `super::{backend, constants, textures, define_metal_class, MetalOrigin, MetalRange,
+//! MetalRegion, MetalSize}`, `crate::apple::core_data::string`, `crate::apple::shared::{counted,
+//! object}`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
+//!
+//! Main parts, in order: buffer memory types and table, `register`, sibling factory/sync helpers,
+//! and `MTLBuffer` Objective-C method handlers.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use super::backend::backend;
+use super::constants::{
+    RESOURCE_CPU_CACHE_MODE_MASK, RESOURCE_STORAGE_MODE_MASK, RESOURCE_STORAGE_MODE_SHIFT, STORAGE_MODE_PRIVATE,
+};
+use super::texture_descriptor::texture_descriptor_spec;
+use super::textures::create_texture_backed_by_buffer;
+use super::{define_metal_class, MetalOrigin, MetalRange, MetalRegion, MetalSize};
+use crate::apple::core_data::string;
+use crate::apple::shared::counted;
+use crate::apple::shared::object::methods;
+use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+
+/// Largest buffer a device hands out; a bigger request returns `nil`.
+pub(super) const MAX_BUFFER_LENGTH_BYTES: usize = 256 * 1024 * 1024;
+const PURGEABLE_STATE_NON_VOLATILE: usize = 2;
+
+/// The bytes behind a buffer. Owned memory is kept as a raw pointer because the game writes to it.
+enum BufferMemory {
+    Owned(*mut [u8]),
+    External { pointer: *mut u8, deallocator: usize },
+}
+
+unsafe impl Send for BufferMemory {}
+
+impl Drop for BufferMemory {
+    fn drop(&mut self) {
+        if let Self::Owned(bytes) = *self {
+            drop(unsafe { Box::from_raw(bytes) });
+        }
+    }
+}
+
+fn owned_memory(bytes: Vec<u8>) -> BufferMemory {
+    BufferMemory::Owned(Box::into_raw(bytes.into_boxed_slice()))
+}
+
+fn valid_length(length: usize) -> bool {
+    length > 0 && length <= MAX_BUFFER_LENGTH_BYTES
+}
+
+struct BufferState {
+    device: Id,
+    handle: u64,
+    length: usize,
+    storage_mode: usize,
+    cpu_cache_mode: usize,
+    resource_options: usize,
+    memory: BufferMemory,
+    label: String,
+}
+
+impl BufferState {
+    fn raw_pointer(&self) -> *mut u8 {
+        match &self.memory {
+            BufferMemory::Owned(bytes) => bytes.cast::<u8>(),
+            BufferMemory::External { pointer, .. } => *pointer,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        let pointer = self.raw_pointer();
+        if pointer.is_null() || self.length == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(pointer, self.length) }
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        let pointer = self.raw_pointer();
+        if pointer.is_null() || self.length == 0 {
+            &mut []
+        } else {
+            unsafe { std::slice::from_raw_parts_mut(pointer, self.length) }
+        }
+    }
+}
+
+static BUFFERS: OnceLock<Mutex<HashMap<Id, BufferState>>> = OnceLock::new();
+
+fn buffers() -> &'static Mutex<HashMap<Id, BufferState>> {
+    BUFFERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers the `MTLBuffer` Objective-C class.
+pub(super) fn register() {
+    let buffer = define_metal_class("MTLBuffer", "NSObject", &["MTLBuffer", "MTLResource"]);
+    methods(
+        buffer,
+        &[
+            ("length", buffer_length as usize),
+            ("allocatedSize", buffer_length as usize),
+            ("contents", buffer_contents as usize),
+            ("didModifyRange:", buffer_did_modify_range as usize),
+            ("addDebugMarker:range:", buffer_noop_marker as usize),
+            ("removeAllDebugMarkers", buffer_noop as usize),
+            (
+                "newTextureWithDescriptor:offset:bytesPerRow:",
+                buffer_new_texture as usize,
+            ),
+            ("device", buffer_device as usize),
+            ("storageMode", buffer_storage_mode as usize),
+            ("cpuCacheMode", buffer_cpu_cache_mode as usize),
+            ("resourceOptions", buffer_resource_options as usize),
+            ("hazardTrackingMode", buffer_zero as usize),
+            ("setPurgeableState:", buffer_purgeable as usize),
+            ("label", buffer_label as usize),
+            ("setLabel:", buffer_set_label as usize),
+        ],
+    );
+}
+
+/// Creates a new `+1` `MTLBuffer` zero-initialized to `length` bytes.
+pub(super) fn make_buffer_with_length(device: Id, length: usize, options: usize) -> Id {
+    if !valid_length(length) {
+        return 0;
+    }
+    let storage_mode = (options & RESOURCE_STORAGE_MODE_MASK) >> RESOURCE_STORAGE_MODE_SHIFT;
+    let cpu_cache_mode = options & RESOURCE_CPU_CACHE_MODE_MASK;
+    let handle = backend().create_buffer(length, None);
+    store_buffer(BufferState {
+        device,
+        handle,
+        length,
+        storage_mode,
+        cpu_cache_mode,
+        resource_options: options,
+        memory: owned_memory(vec![0u8; length]),
+        label: String::new(),
+    })
+}
+
+/// Creates a new `+1` `MTLBuffer` copying `length` bytes from `pointer`.
+pub(super) fn make_buffer_with_bytes(device: Id, pointer: *const u8, length: usize, options: usize) -> Id {
+    if !valid_length(length) {
+        return 0;
+    }
+    let storage_mode = (options & RESOURCE_STORAGE_MODE_MASK) >> RESOURCE_STORAGE_MODE_SHIFT;
+    let cpu_cache_mode = options & RESOURCE_CPU_CACHE_MODE_MASK;
+    let mut backing = vec![0u8; length];
+    if !pointer.is_null() {
+        backing.copy_from_slice(unsafe { std::slice::from_raw_parts(pointer, length) });
+    }
+    let handle = backend().create_buffer(length, Some(&backing));
+    store_buffer(BufferState {
+        device,
+        handle,
+        length,
+        storage_mode,
+        cpu_cache_mode,
+        resource_options: options,
+        memory: owned_memory(backing),
+        label: String::new(),
+    })
+}
+
+/// Creates a new `+1` `MTLBuffer` wrapping an external CPU pointer with an optional deallocator block.
+pub(super) fn make_buffer_with_bytes_no_copy(
+    device: Id,
+    pointer: *mut u8,
+    length: usize,
+    options: usize,
+    deallocator: usize,
+) -> Id {
+    if pointer.is_null() || !valid_length(length) {
+        return 0;
+    }
+    let storage_mode = (options & RESOURCE_STORAGE_MODE_MASK) >> RESOURCE_STORAGE_MODE_SHIFT;
+    let cpu_cache_mode = options & RESOURCE_CPU_CACHE_MODE_MASK;
+    let initial = unsafe { std::slice::from_raw_parts(pointer, length) };
+    let handle = backend().create_buffer(length, Some(initial));
+    let copied_deallocator = if deallocator != 0 {
+        block_copy(deallocator as *mut BlockHeader) as usize
+    } else {
+        0
+    };
+    store_buffer(BufferState {
+        device,
+        handle,
+        length,
+        storage_mode,
+        cpu_cache_mode,
+        resource_options: options,
+        memory: BufferMemory::External {
+            pointer,
+            deallocator: copied_deallocator,
+        },
+        label: String::new(),
+    })
+}
+
+/// Returns `(backend_handle, length)` for an `MTLBuffer`, if valid.
+pub(super) fn buffer_info(object: Id) -> Option<(u64, usize)> {
+    buffers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&object)
+        .map(|state| (state.handle, state.length))
+}
+
+/// Uploads CPU-accessible `MTLBuffer` bytes to the backend GPU buffer before GPU execution.
+pub(super) fn sync_buffer_to_gpu(object: Id) {
+    let payload = {
+        let guard = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.get(&object).and_then(|state| {
+            (state.storage_mode != STORAGE_MODE_PRIVATE && state.length > 0)
+                .then(|| (state.handle, state.as_slice().to_vec()))
+        })
+    };
+    if let Some((handle, bytes)) = payload {
+        backend().update_buffer(handle, 0, &bytes);
+    }
+}
+
+/// Reads backend GPU buffer bytes back into CPU-accessible `MTLBuffer` memory after GPU writes.
+pub(super) fn sync_buffer_from_gpu(object: Id) {
+    let target = {
+        let guard = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.get(&object).and_then(|state| {
+            (state.storage_mode != STORAGE_MODE_PRIVATE && state.length > 0).then_some((state.handle, state.length))
+        })
+    };
+    let Some((handle, length)) = target else { return };
+    let mut bytes = vec![0u8; length];
+    backend().read_buffer(handle, 0, &mut bytes);
+    let mut guard = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(state) = guard.get_mut(&object) {
+        let copy_length = state.length.min(bytes.len());
+        state.as_mut_slice()[..copy_length].copy_from_slice(&bytes[..copy_length]);
+    }
+}
+
+fn store_buffer(state: BufferState) -> Id {
+    let object = runtime::alloc_instance(runtime::class_named("MTLBuffer"));
+    buffers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(object, state);
+    counted::track(object, free_buffer);
+    object
+}
+
+fn free_buffer(object: Id) {
+    let removed = buffers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&object);
+    if let Some(state) = removed {
+        backend().destroy_buffer(state.handle);
+        if let BufferMemory::External { pointer, deallocator } = state.memory {
+            if deallocator != 0 {
+                let invoke = unsafe { (*(deallocator as *const BlockHeader)).invoke };
+                let function: extern "C" fn(usize, *mut u8, usize) = unsafe { std::mem::transmute(invoke) };
+                function(deallocator, pointer, state.length);
+                block_release(deallocator as *mut BlockHeader);
+            }
+        }
+    }
+}
+
+extern "C" fn buffer_length(this: Id, _selector: Sel) -> usize {
+    buffers()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.length)
+        .unwrap_or(0)
+}
+
+extern "C" fn buffer_contents(this: Id, _selector: Sel) -> usize {
+    buffers()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.raw_pointer() as usize)
+        .unwrap_or(0)
+}
+
+extern "C" fn buffer_did_modify_range(this: Id, _selector: Sel, range: MetalRange) {
+    let update = {
+        let guard = buffers().lock().unwrap();
+        guard.get(&this).and_then(|state| {
+            let start = range.location.min(state.length);
+            let end = range.location.saturating_add(range.length).min(state.length);
+            (end > start).then(|| (state.handle, start, state.as_slice()[start..end].to_vec()))
+        })
+    };
+    if let Some((handle, offset, bytes)) = update {
+        backend().update_buffer(handle, offset, &bytes);
+    }
+}
+
+extern "C" fn buffer_new_texture(this: Id, _selector: Sel, descriptor: Id, offset: usize, bytes_per_row: usize) -> Id {
+    let (device, initial_bytes) = {
+        let guard = buffers().lock().unwrap();
+        let Some(state) = guard.get(&this) else { return 0 };
+        let start = offset.min(state.length);
+        (state.device, state.as_slice()[start..].to_vec())
+    };
+    let spec = texture_descriptor_spec(descriptor);
+    let texture = create_texture_backed_by_buffer(device, spec.clone(), this, offset, bytes_per_row);
+    if texture != 0 && !initial_bytes.is_empty() {
+        let region = MetalRegion {
+            origin: MetalOrigin { x: 0, y: 0, z: 0 },
+            size: MetalSize {
+                width: spec.width.max(1),
+                height: spec.height.max(1),
+                depth: spec.depth.max(1),
+            },
+        };
+        super::textures::upload_texture_region(texture, region, 0, 0, &initial_bytes, bytes_per_row, 0);
+    }
+    texture
+}
+
+extern "C" fn buffer_device(this: Id, _: Sel) -> Id {
+    buffers()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.device)
+        .unwrap_or(0)
+}
+
+extern "C" fn buffer_storage_mode(this: Id, _: Sel) -> usize {
+    buffers()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.storage_mode)
+        .unwrap_or(0)
+}
+
+extern "C" fn buffer_cpu_cache_mode(this: Id, _: Sel) -> usize {
+    buffers()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.cpu_cache_mode)
+        .unwrap_or(0)
+}
+
+extern "C" fn buffer_resource_options(this: Id, _: Sel) -> usize {
+    buffers()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.resource_options)
+        .unwrap_or(0)
+}
+
+extern "C" fn buffer_label(this: Id, _: Sel) -> Id {
+    buffers()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .filter(|state| !state.label.is_empty())
+        .map(|state| string::make(&state.label))
+        .unwrap_or(0)
+}
+
+extern "C" fn buffer_set_label(this: Id, _: Sel, label: Id) {
+    let text = if label != 0 { string::get(label) } else { String::new() };
+    if let Some(state) = buffers().lock().unwrap().get_mut(&this) {
+        state.label = text;
+    }
+}
+
+extern "C" fn buffer_noop_marker(_this: Id, _: Sel, _marker: Id, _range: MetalRange) {}
+extern "C" fn buffer_noop(_this: Id, _: Sel) {}
+extern "C" fn buffer_zero(_this: Id, _: Sel) -> usize {
+    0
+}
+extern "C" fn buffer_purgeable(_this: Id, _: Sel, _state: usize) -> usize {
+    // The previous state: memory here is never discarded.
+    PURGEABLE_STATE_NON_VOLATILE
+}
