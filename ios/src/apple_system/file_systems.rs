@@ -1,4 +1,4 @@
-//! `statfs`: facts about the file system a path is on, in Apple's layout.
+//! `statfs` and `fstatfs`: facts about the file system a path or open file is on, in Apple's layout.
 //!
 //! Used by `super::register`. Uses `crate::apple::services::paths`,
 //! `crate::loader::symbols`, host `libc`, and `/proc/self/mounts`.
@@ -7,10 +7,10 @@
 //! iOS version the rest of the layer reports.
 //!
 //! Main parts, in order: Apple's flag numbers, the `AppleStatfs` layout, `register`,
-//! the C entry point, and mount lookup helpers.
+//! the C entry points, and mount lookup helpers.
 
-use std::ffi::CStr;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::{CStr, CString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -56,6 +56,7 @@ struct AppleStatfs {
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("statfs", ios_statfs as usize);
+    registry.function("fstatfs", ios_fstatfs as usize);
 }
 
 extern "C" fn ios_statfs(path: *const libc::c_char, out: *mut AppleStatfs) -> i32 {
@@ -68,6 +69,38 @@ extern "C" fn ios_statfs(path: *const libc::c_char, out: *mut AppleStatfs) -> i3
     if unsafe { libc::statvfs(path.as_ptr(), &mut host) } != 0 {
         return -1;
     }
+    unsafe { out.write(apple_answer(&host, &path)) };
+    0
+}
+
+/// `fstatfs`: the same for the file system an open file is on (pipes and sockets have none).
+extern "C" fn ios_fstatfs(descriptor: i32, out: *mut AppleStatfs) -> i32 {
+    if out.is_null() {
+        unsafe { *super::host_errno() = libc::EFAULT };
+        return -1;
+    }
+    let mut file: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(descriptor, &mut file) } != 0 {
+        return -1;
+    }
+    if matches!(file.st_mode & libc::S_IFMT, libc::S_IFSOCK | libc::S_IFIFO) {
+        unsafe { *super::host_errno() = libc::EINVAL };
+        return -1;
+    }
+    let mut host: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatvfs(descriptor, &mut host) } != 0 {
+        return -1;
+    }
+    let path = std::fs::read_link(format!("/proc/self/fd/{descriptor}"))
+        .ok()
+        .and_then(|path| CString::new(path.into_os_string().into_vec()).ok())
+        .unwrap_or_default();
+    unsafe { out.write(apple_answer(&host, &path)) };
+    0
+}
+
+/// Apple's description of the file system `path` is on, from the system's figures.
+fn apple_answer(host: &libc::statvfs, path: &CStr) -> AppleStatfs {
     let mut flags = APPLE_MOUNT_LOCAL | APPLE_MOUNT_JOURNALED;
     for (host_flag, apple_flag) in MOUNT_FLAGS {
         if host.f_flag as u64 & host_flag != 0 {
@@ -101,11 +134,10 @@ extern "C" fn ios_statfs(path: *const libc::c_char, out: *mut AppleStatfs) -> i3
         reserved: [0; 7],
     };
     put_text(&mut answer.kind_name, APPLE_HFS_NAME);
-    let mount_point = mount_point_of(&path);
+    let mount_point = mount_point_of(path);
     put_text(&mut answer.mounted_on, mount_point.as_os_str().as_bytes());
     put_text(&mut answer.mounted_from, &mounted_device(&mount_point));
-    unsafe { out.write(answer) };
-    0
+    answer
 }
 
 /// Copies `text` into a zeroed field, always leaving its ending zero.
