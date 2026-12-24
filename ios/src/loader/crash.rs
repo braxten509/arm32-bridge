@@ -289,6 +289,9 @@ fn describe_guest_state() {
 ///
 /// A second crash exits immediately and a 10-second alarm caps any deadlock in crash logging.
 extern "C" fn on_crash(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    if crate::apple_system::mach::try_handle_mach_exception(signal, info, context) {
+        return;
+    }
     if CRASHING.swap(true, Ordering::SeqCst) {
         super::report::wait_for_first_stop();
         unsafe { libc::_exit(1) };

@@ -40,7 +40,6 @@ pub fn register(registry: &mut Registry) {
     file_systems::register(registry);
     threads::register(registry);
     mach::register(registry);
-    suspend::register(registry);
     extra::register(registry);
     net::register(registry);
     timers::register(registry);
