@@ -13,14 +13,13 @@ use std::sync::Mutex;
 
 use crate::loader::symbols::{leak, leak_cstr, Registry};
 
-use super::super::runtime::{self, cstr, lock, Class, Id, Sel};
+use super::super::runtime::{self, compiled_methods, cstr, lock, Class, Id, Sel};
 use super::{class_read_only, read};
 
 const CLASS_RO_IVARS_OFFSET: usize = 48;
 const CLASS_RO_PROPERTIES_OFFSET: usize = 64;
 const LIST_COUNT_OFFSET: usize = 4;
 const LIST_HEADER_BYTES: usize = 8;
-const METHOD_LIST_ENTRY_SIZE_MASK: u32 = !3;
 const IVAR_NAME_OFFSET: usize = 8;
 const POINTER_BYTES: usize = 8;
 const WORD_ALIGN_ROUND: usize = 7;
@@ -32,7 +31,6 @@ const PROTOCOL_REQUIRED_CLASS_OFFSET: usize = 32;
 const PROTOCOL_OPTIONAL_INSTANCE_OFFSET: usize = 40;
 const PROTOCOL_OPTIONAL_CLASS_OFFSET: usize = 48;
 const PROTOCOL_MAX_DEPTH: usize = 16;
-const METHOD_ENTRY_TYPES_OFFSET: usize = 8;
 const METHOD_DESCRIPTION_WORDS: usize = 2;
 const PROPERTY_ATTRIBUTES_OFFSET: usize = 8;
 const ATTRIBUTE_RECORD_BYTES: usize = 16;
@@ -176,12 +174,10 @@ pub(super) extern "C" fn protocol_copy_method_descriptions(
     unsafe {
         let list = read::<usize>(protocol + offset);
         if list != 0 {
-            let entry_size = (read::<u32>(list) & METHOD_LIST_ENTRY_SIZE_MASK) as usize;
             let mut runtime = lock();
-            for index in 0..read::<u32>(list + LIST_COUNT_OFFSET) as usize {
-                let entry = list + LIST_HEADER_BYTES + index * entry_size;
-                words.push(runtime.sel(&cstr(read::<usize>(entry))));
-                words.push(read::<usize>(entry + METHOD_ENTRY_TYPES_OFFSET));
+            for method in compiled_methods(list) {
+                words.push(runtime.sel(&cstr(method.name)));
+                words.push(method.types);
             }
         }
     }
@@ -236,15 +232,8 @@ fn find_description(protocol: usize, name: &str, required: bool, instance: bool,
     let offset = protocol_method_list_offset(required, instance);
     unsafe {
         let list = read::<usize>(protocol + offset);
-        if list != 0 {
-            let entry_size = (read::<u32>(list) & METHOD_LIST_ENTRY_SIZE_MASK) as usize;
-            let count = read::<u32>(list + LIST_COUNT_OFFSET) as usize;
-            for index in 0..count {
-                let entry = list + LIST_HEADER_BYTES + index * entry_size;
-                if cstr(read::<usize>(entry)) == name {
-                    return Some(read::<usize>(entry + METHOD_ENTRY_TYPES_OFFSET));
-                }
-            }
+        if let Some(method) = compiled_methods(list).iter().find(|method| cstr(method.name) == name) {
+            return Some(method.types);
         }
         let included = read::<usize>(protocol + PROTOCOL_INCLUDED_OFFSET);
         if included != 0 {

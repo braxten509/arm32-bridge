@@ -131,7 +131,8 @@ struct gb_image
   atomic_int ranges_ready;
 };
 
-#define GB_MAX_IMAGES 16
+/* The program and the libraries it ships (some games have dozens).  */
+#define GB_MAX_IMAGES 256
 static struct gb_image images[GB_MAX_IMAGES];
 static atomic_int image_count;
 

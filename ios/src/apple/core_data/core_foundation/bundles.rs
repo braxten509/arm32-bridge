@@ -1,22 +1,24 @@
 //! CoreFoundation `CFBundle` resource, Info.plist, localization, and symbol-lookup functions.
 //!
 //! Used by `super::register` at startup and by `super::plugins` (`CFBundleGetPlugIn`). Bridges
-//! directly onto Foundation's `NSBundle` class and `crate::loader::symbols` so apps can locate
+//! directly onto Foundation's `NSBundle` class and its executable loading so apps can locate
 //! resources, inspect Info.plist metadata, query localizations, and resolve exported symbols.
 //!
 //! Uses `super::urls`, `crate::apple::core_data::{collections, plist, string}`,
-//! `crate::apple::shared::type_ids`, `crate::apple_objects::runtime`, and `crate::loader`.
+//! `crate::apple::shared::type_ids`, `crate::apple_objects::runtime`, and
+//! `crate::apple::core_data::foundation::bundle_loading`.
 //!
 //! Main parts, in order: architecture/package constants, `register`, bundle path/resource
-//! helpers, and all 49 `CFBundle*` C entry points.
+//! helpers, and the `CFBundle*` C entry points.
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use super::urls::{file_path_of, make_file_url};
+use crate::apple::core_data::foundation::bundle_loading;
 use crate::apple::core_data::{collections, plist, string};
 use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, Id};
-use crate::loader;
 use crate::loader::symbols::Registry;
 
 const PACKAGE_TYPE_APPL: u32 = u32::from_be_bytes(*b"APPL");
@@ -43,6 +45,10 @@ pub(super) fn register(registry: &mut Registry) {
         cf_bundle_copy_executable_architectures_for_url as usize,
     );
     registry.function("CFBundleCopyExecutableURL", cf_bundle_copy_executable_url as usize);
+    registry.function(
+        "_CFBundleCopyBundleURLForExecutableURL",
+        cf_bundle_copy_bundle_url_for_executable_url as usize,
+    );
     registry.function(
         "CFBundleCopyInfoDictionaryForURL",
         cf_bundle_copy_info_dictionary_for_url as usize,
@@ -136,14 +142,11 @@ fn info_dict_for_directory(directory: &str) -> Id {
     collections::dictionary_from(&[])
 }
 
-fn lookup_symbol_address(symbol_name: Id) -> usize {
+fn lookup_symbol_address(bundle: Id, symbol_name: Id) -> usize {
     if symbol_name == 0 {
         return 0;
     }
-    let name = string::get(symbol_name);
-    loader::symbols::lookup(&name)
-        .or_else(|| name.strip_prefix('_').and_then(loader::symbols::lookup))
-        .map_or(0, |(address, _)| address)
+    bundle_loading::symbol_address(bundle, &string::get(symbol_name))
 }
 
 fn parse_fourcc(text: &str, fallback: u32) -> u32 {
@@ -176,6 +179,28 @@ extern "C" fn cf_bundle_copy_executable_url(bundle: Id) -> Id {
         0
     } else {
         make_file_url(&string::get(path), false)
+    }
+}
+
+/// The bundle folder of a program or library file: the folder it is in, or for a Mac-style
+/// layout the folder around "Contents/MacOS" or "Versions/<name>".
+extern "C" fn cf_bundle_copy_bundle_url_for_executable_url(url: Id) -> Id {
+    let Some(path) = file_path_of(url) else {
+        return 0;
+    };
+    let Some(mut folder) = Path::new(&path).parent() else {
+        return 0;
+    };
+    let name_of = |folder: &Path| folder.file_name().and_then(|name| name.to_str()).map(String::from);
+    let parent_name = folder.parent().and_then(name_of);
+    let in_versions = parent_name.as_deref() == Some("Versions");
+    let in_contents = parent_name.as_deref() == Some("Contents") && name_of(folder).as_deref() == Some("MacOS");
+    if in_versions || in_contents {
+        folder = folder.parent().and_then(Path::parent).unwrap_or(folder);
+    }
+    match folder.to_str() {
+        Some(folder) if !folder.is_empty() => make_file_url(folder, true),
+        _ => 0,
     }
 }
 
@@ -232,38 +257,44 @@ extern "C" fn cf_bundle_create_bundles_from_directory(_allocator: usize, directo
     collections::array_from(&bundles)
 }
 
+/// Every open bundle: what `+allBundles` and `+allFrameworks` list between them.
 extern "C" fn cf_bundle_get_all_bundles() -> Id {
-    let main = runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[]);
-    if main == 0 {
-        collections::array_from(&[])
-    } else {
-        collections::array_from(&[main])
+    let class = runtime::class_named("NSBundle");
+    let mut bundles: Vec<Id> = ["allBundles", "allFrameworks"]
+        .iter()
+        .flat_map(|list| collections::array_items(runtime::send(class, list, &[])))
+        .collect();
+    let main = runtime::send(class, "mainBundle", &[]);
+    if main != 0 && !bundles.contains(&main) {
+        bundles.insert(0, main);
     }
+    collections::array_from(&bundles)
 }
 
 extern "C" fn cf_bundle_get_bundle_with_identifier(bundle_id: Id) -> Id {
     if bundle_id == 0 {
         return 0;
     }
-    let main = runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[]);
+    let class = runtime::class_named("NSBundle");
+    let main = runtime::send(class, "mainBundle", &[]);
     let main_id = runtime::send(main, "bundleIdentifier", &[]);
     if main_id != 0 && string::get(main_id) == string::get(bundle_id) {
         main
     } else {
-        0
+        runtime::send(class, "bundleWithIdentifier:", &[bundle_id])
     }
 }
 
-extern "C" fn cf_bundle_get_data_pointer_for_name(_bundle: Id, symbol_name: Id) -> usize {
-    lookup_symbol_address(symbol_name)
+extern "C" fn cf_bundle_get_data_pointer_for_name(bundle: Id, symbol_name: Id) -> usize {
+    lookup_symbol_address(bundle, symbol_name)
 }
 
-extern "C" fn cf_bundle_get_data_pointers_for_names(_bundle: Id, symbol_names: Id, table: *mut usize) {
+extern "C" fn cf_bundle_get_data_pointers_for_names(bundle: Id, symbol_names: Id, table: *mut usize) {
     if table.is_null() {
         return;
     }
     for (index, name) in collections::array_items(symbol_names).into_iter().enumerate() {
-        unsafe { *table.add(index) = lookup_symbol_address(name) };
+        unsafe { *table.add(index) = lookup_symbol_address(bundle, name) };
     }
 }
 
@@ -276,12 +307,12 @@ extern "C" fn cf_bundle_get_development_region(bundle: Id) -> Id {
     }
 }
 
-extern "C" fn cf_bundle_get_function_pointer_for_name(_bundle: Id, function_name: Id) -> usize {
-    lookup_symbol_address(function_name)
+extern "C" fn cf_bundle_get_function_pointer_for_name(bundle: Id, function_name: Id) -> usize {
+    lookup_symbol_address(bundle, function_name)
 }
 
-extern "C" fn cf_bundle_get_function_pointers_for_names(_bundle: Id, function_names: Id, table: *mut usize) {
-    cf_bundle_get_data_pointers_for_names(0, function_names, table);
+extern "C" fn cf_bundle_get_function_pointers_for_names(bundle: Id, function_names: Id, table: *mut usize) {
+    cf_bundle_get_data_pointers_for_names(bundle, function_names, table);
 }
 
 extern "C" fn cf_bundle_get_identifier(bundle: Id) -> Id {
@@ -386,19 +417,32 @@ extern "C" fn cf_bundle_get_version_number(bundle: Id) -> u32 {
 }
 
 extern "C" fn cf_bundle_is_executable_loaded(bundle: Id) -> bool {
-    bundle != 0
+    bundle_loading::is_loaded(bundle)
 }
 
 extern "C" fn cf_bundle_load_executable(bundle: Id) -> bool {
-    bundle != 0
+    bundle != 0 && bundle_loading::load(bundle).is_ok()
 }
 
-extern "C" fn cf_bundle_load_executable_and_return_error(bundle: Id, _error: *mut Id) -> bool {
-    bundle != 0
+extern "C" fn cf_bundle_load_executable_and_return_error(bundle: Id, error: *mut Id) -> bool {
+    bundle != 0 && succeeded(bundle_loading::load(bundle).map(drop), error)
 }
 
-extern "C" fn cf_bundle_preflight_executable(bundle: Id, _error: *mut Id) -> bool {
-    bundle != 0
+extern "C" fn cf_bundle_preflight_executable(bundle: Id, error: *mut Id) -> bool {
+    bundle != 0 && succeeded(bundle_loading::preflight(bundle), error)
+}
+
+/// Whether it worked; a failure's `CFError` goes to the caller, who releases it.
+fn succeeded(result: Result<(), bundle_loading::Failure>, error: *mut Id) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(failure) => {
+            if !error.is_null() {
+                unsafe { *error = failure.error() };
+            }
+            false
+        }
+    }
 }
 
 extern "C" fn cf_bundle_unload_executable(_bundle: Id) {}

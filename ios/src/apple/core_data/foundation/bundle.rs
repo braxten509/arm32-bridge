@@ -1,8 +1,10 @@
 //! `NSBundle`, `CFBundle` lookups, localized `.strings` tables, and app data folders.
 //!
-//! Used by `super::{bundle_info, defaults, register, foundation_tests}`, `crate::apple::core_data::keychain`,
-//! `crate::apple_system::extra`, `crate::loader::android`, and `crate::apple::screens::views`. Uses
-//! `crate::apple::core_data::{collections, plist, string}`, `crate::apple::shared::object`,
+//! Used by `super::{bundle_info, bundle_loading, bundle_search, defaults, register,
+//! foundation_tests}`, `crate::apple::core_data::keychain`, `crate::apple_system::extra`,
+//! `crate::loader::android`, and `crate::apple::screens::views`.
+//!
+//! Uses `crate::apple::core_data::{collections, plist, string}`, `crate::apple::shared::object`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::io`, and `crate::loader`.
 //!
 //! Main parts, in order: folder constants and caches, public `bundle_identifier`/`home`/
@@ -247,13 +249,16 @@ pub(super) fn info_dictionary_object() -> Id {
     })
 }
 
-/// Resolves an existing folder, or one of Apple's frameworks, to its cached `NSBundle` (relative
-/// paths resolve inside the app folder).
 fn bundle_for_path(path: Id, fresh: Option<Id>) -> Option<Id> {
     if path == 0 {
         return None;
     }
-    let mut text = string::get(path);
+    bundle_for_folder(string::get(path), fresh)
+}
+
+/// Resolves an existing folder, or one of Apple's frameworks, to its cached `NSBundle` (relative
+/// paths resolve inside the app folder).
+pub(super) fn bundle_for_folder(mut text: String, fresh: Option<Id>) -> Option<Id> {
     if !text.starts_with('/') {
         text = format!("{}/{text}", app_folder());
     }
@@ -467,17 +472,31 @@ extern "C" fn cf_bundle_copy_bundle_url(bundle: Id) -> Id {
     runtime::send(bundle, "bundleURL", &[])
 }
 
-/// `-[NSBundle executablePath]`: the app's program, or `<bundle>/<CFBundleExecutable>` for another
-/// bundle (nil when it has no program, like a bundle of pictures).
+/// Where the program of a bundle other than the app's is: `<bundle>/<CFBundleExecutable>`,
+/// or without the key a file with the folder's name. Also whether the key named it.
+pub(super) fn program_file(this: Id) -> (String, bool) {
+    let folder = bundle_path_of(this);
+    let name = collections::dictionary_get(info_for_bundle(this), string::make("CFBundleExecutable"));
+    let (name, named) = if name != 0 {
+        (string::get(name), true)
+    } else {
+        let stem = Path::new(&folder).file_stem().and_then(|stem| stem.to_str());
+        (stem.unwrap_or_default().to_string(), false)
+    };
+    (format!("{folder}/{name}"), named)
+}
+
+/// `-[NSBundle executablePath]`: the app's program, or another bundle's (nil when it has no
+/// program, like a bundle of pictures).
 extern "C" fn executable_path(this: Id, _: Sel) -> Id {
     if is_main_bundle(this) {
         return string::make(&loader::program_path());
     }
-    let name = collections::dictionary_get(info_for_bundle(this), string::make("CFBundleExecutable"));
-    if name == 0 {
-        0
+    let (path, named) = program_file(this);
+    if named || Path::new(&path).is_file() {
+        string::make(&path)
     } else {
-        string::make(&format!("{}/{}", bundle_path_of(this), string::get(name)))
+        0
     }
 }
 

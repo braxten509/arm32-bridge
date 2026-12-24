@@ -4,13 +4,14 @@
 //! (via `get_instance_variable`), and Objective-C code that inspects or edits classes at
 //! run time. Uses `super::runtime` and `crate::loader::symbols`.
 //!
-//! Main parts, in order: submodules (`block_implementations`, `classes`, `metadata`, and
-//! unit tests), re-exports,
+//! Main parts, in order: submodules (`block_implementations`, `classes`, `image_names`,
+//! `metadata`, and unit tests), re-exports,
 //! symbol registration (`register`), method lookup and swizzling handlers, and shared
 //! read-only class helpers.
 
 mod block_implementations;
 mod classes;
+mod image_names;
 mod metadata;
 
 #[cfg(test)]
@@ -20,6 +21,8 @@ use crate::loader::symbols::Registry;
 
 use super::runtime::{cstr, lock, Class, ClassObject, Imp, MethodObject, Sel};
 
+pub(crate) use classes::is_made_at_runtime;
+pub(crate) use image_names::look_up_class;
 pub(crate) use metadata::get_instance_variable;
 pub use metadata::{attribute_string, parse_attributes, MethodDescription};
 
@@ -51,6 +54,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("method_getArgumentType", method_get_argument_type as usize);
     block_implementations::register(registry);
     classes::register(registry);
+    image_names::register(registry);
     metadata::register(registry);
 }
 

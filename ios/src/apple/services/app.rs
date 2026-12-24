@@ -5,7 +5,7 @@
 //!
 //! Uses `crate::apple::shared::{bridge_hooks, counted, object}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach`, `super::game_center`, `crate::fw` UIKit/Foundation modules,
-//! and `crate::loader::{describe_address, report, symbols, try_loaded}`.
+//! and `crate::loader::{describe_address, images, report, symbols}`.
 //!
 //! Main parts, in order: application state constants and statics, public lifecycle helpers
 //! (`settled`, `change_state`, `register`), private UIApplication/pool/block entry points,
@@ -29,8 +29,9 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach;
+use crate::loader::images::is_game_code;
 use crate::loader::symbols::Registry;
-use crate::loader::{describe_address, report, try_loaded};
+use crate::loader::{describe_address, report};
 
 /// `UIApplicationStateActive`.
 const STATE_ACTIVE: usize = 0;
@@ -306,10 +307,7 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
         if let Some(implementation) = runtime::imp_for(delegate_object, runtime::sel(name)) {
             let place = describe_address(implementation);
             // A 32-bit game's methods all start at the mirror trampoline.
-            let in_game = try_loaded()
-                .map(|loaded| implementation >= loaded.start && implementation < loaded.end)
-                .unwrap_or(false)
-                || bridge_hooks::is_trampoline(implementation);
+            let in_game = is_game_code(implementation) || bridge_hooks::is_trampoline(implementation);
             crate::log!("calling -[{class_name} {name}] at {place}");
             if name.starts_with("application:didFinish") {
                 report::reached_did_finish(in_game, &place);

@@ -1,10 +1,10 @@
 //! Reading compiled Objective-C classes, categories, `+load` hooks, and protocols from Mach-O.
 //!
-//! Re-exported by `apple_objects::runtime` for `loader::load`, `loader::run`, `reflect`, and
+//! Re-exported by `apple_objects::runtime` for `loader::load`, `loader::start_up`, `reflect`, and
 //! framework protocol checks. Uses `crate::loader::Loaded` and `super` runtime tables.
 //!
 //! Main parts, in order: Mach-O layout constants and image/load statics, public image and
-//! class-pair loaders (`read_class_pair`, `load_image`, `run_load_methods`, `game_method_names`),
+//! class-pair loaders (`read_class_pair`, `load_images`, `run_load_methods`, `game_method_names`),
 //! protocol lookup and conformance helpers, and private section/class-realization helpers.
 
 use std::sync::Mutex;
@@ -13,14 +13,12 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::loader::Loaded;
 
-use super::{cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel};
+use super::{compiled_methods, cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel};
 
 const DATA_SEGMENTS: &[&str] = &["__DATA", "__DATA_CONST", "__DATA_DIRTY"];
 const POINTER_BYTES: usize = 8;
 const LIST_COUNT_OFFSET: usize = 4;
 const LIST_HEADER_BYTES: usize = 8;
-const METHOD_LIST_ENTRY_SIZE_MASK: u32 = !3;
-const METHOD_ENTRY_IMP_OFFSET: usize = 16;
 const CLASS_DATA_MASK: usize = !7;
 const CLASS_FLAG_ROOT: u32 = 2;
 const CLASS_RO_INSTANCE_START_OFFSET: usize = 4;
@@ -40,9 +38,10 @@ const CATEGORY_INSTANCE_METHODS_OFFSET: usize = 16;
 const CATEGORY_CLASS_METHODS_OFFSET: usize = 24;
 const CATEGORY_PROTOCOLS_OFFSET: usize = 32;
 
-/// The game's classes, in the order its class list gives them.
+/// The game's classes, file by file, in the order their class lists give them.
 static IMAGE_CLASSES: Mutex<Vec<Class>> = Mutex::new(Vec::new());
-static LOAD_CALLS: Mutex<Vec<(Class, Imp, String)>> = Mutex::new(Vec::new());
+/// +load calls not made yet: (file number, class, code, name).
+static LOAD_CALLS: Mutex<Vec<(usize, Class, Imp, String)>> = Mutex::new(Vec::new());
 
 /// Each game class's own +load (categories may add another one).
 static BASE_LOAD: Mutex<Option<HashMap<Class, Imp>>> = Mutex::new(None);
@@ -89,122 +88,98 @@ pub fn image_classes() -> Vec<Class> {
         .clone()
 }
 
-pub fn load_image(loaded: &Loaded) -> Result<(), String> {
+/// Takes in the classes, categories and protocols of newly mapped files, given in
+/// load order (a class may inherit from one in another of them).
+pub fn load_images(files: &[&Loaded]) -> Result<(), String> {
     let mut runtime = lock();
-    // Selector references: make every name point at one shared selector.
-    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_selrefs") {
-        unsafe {
-            let name = cstr(read::<usize>(cell));
-            let selector = runtime.sel(&name);
-            std::ptr::write_unaligned(cell as *mut usize, selector);
+    for file in files {
+        // Selector references: make every name point at one shared selector.
+        for cell in section_words(file, DATA_SEGMENTS, "__objc_selrefs") {
+            unsafe {
+                let name = cstr(read::<usize>(cell));
+                let selector = runtime.sel(&name);
+                std::ptr::write_unaligned(cell as *mut usize, selector);
+            }
         }
-    }
-    // Protocols.
-    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_protolist") {
-        unsafe {
-            let protocol = read::<usize>(cell);
-            let name = cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET));
-            runtime.protocols.entry(name).or_insert(protocol);
+        // Protocols: the first one of a name is the one every file uses.
+        for cell in section_words(file, DATA_SEGMENTS, "__objc_protolist") {
+            unsafe {
+                let protocol = read::<usize>(cell);
+                let name = cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET));
+                runtime.protocols.entry(name).or_insert(protocol);
+            }
+        }
+        if file.number != 0 {
+            for cell in section_words(file, DATA_SEGMENTS, "__objc_protorefs") {
+                unsafe {
+                    let name = cstr(read::<usize>(read::<usize>(cell) + PROTOCOL_NAME_OFFSET));
+                    if let Some(&protocol) = runtime.protocols.get(&name) {
+                        std::ptr::write_unaligned(cell as *mut usize, protocol);
+                    }
+                }
+            }
         }
     }
     // Classes, parents first.
-    let class_cells = section_words(loaded, DATA_SEGMENTS, "__objc_classlist");
-    let game_classes: HashSet<Class> = class_cells.iter().map(|&cell| unsafe { read::<usize>(cell) }).collect();
-    for &class in &game_classes {
-        realize(&mut runtime, class, &game_classes)?;
+    let class_cells: Vec<(usize, usize)> = files
+        .iter()
+        .flat_map(|file| {
+            section_words(file, DATA_SEGMENTS, "__objc_classlist")
+                .into_iter()
+                .map(|cell| (file.number, cell))
+        })
+        .collect();
+    let game_classes: HashSet<Class> = class_cells
+        .iter()
+        .map(|&(_, cell)| unsafe { read::<usize>(cell) })
+        .collect();
+    for &(number, cell) in &class_cells {
+        let class = unsafe { read::<usize>(cell) };
+        if let Err(error) = realize(&mut runtime, class, &game_classes) {
+            // A program with a broken class can't run; a library's is left out.
+            if number == 0 {
+                return Err(error);
+            }
+            crate::log!("{error}");
+        }
     }
     IMAGE_CLASSES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .extend(class_cells.iter().map(|&cell| unsafe { read::<usize>(cell) }));
-    // Categories add methods to existing classes (ours or the game's).
-    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_catlist") {
-        unsafe {
-            let category = read::<usize>(cell);
-            let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
-            if !runtime.classes.contains_key(&class) {
-                crate::log!(
-                    "category {} is for an unknown class {class:#x}",
-                    cstr(read::<usize>(category))
-                );
-                continue;
-            }
-            let meta = runtime.classes[&class].partner;
-            for (selector, implementation) in
-                method_list(&mut runtime, read::<usize>(category + CATEGORY_INSTANCE_METHODS_OFFSET))
-            {
-                runtime.add_method(class, selector, implementation);
-            }
-            for (selector, implementation) in
-                method_list(&mut runtime, read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET))
-            {
-                runtime.add_method(meta, selector, implementation);
-            }
-            let protocols = protocol_list(read::<usize>(category + CATEGORY_PROTOCOLS_OFFSET));
-            runtime.classes.get_mut(&class).unwrap().protocols.extend(protocols);
-        }
+        .extend(
+            class_cells
+                .iter()
+                .map(|&(_, cell)| unsafe { read::<usize>(cell) })
+                .filter(|class| runtime.classes.contains_key(class)),
+        );
+    // A library's categories first, so those of the files using it win over them.
+    for file in crate::loader::images::dependency_order(files) {
+        add_categories(&mut runtime, file);
     }
-    // +load methods of classes that ask for them, parents first.
-    let load = runtime.sel("load");
-    let mut order: Vec<Class> = Vec::new();
-    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_nlclslist") {
-        let class = unsafe { read::<usize>(cell) };
-        let mut chain = Vec::new();
-        let mut current = class;
-        while current != 0
-            && runtime
-                .classes
-                .get(&current)
-                .map(|record| record.from_game)
-                .unwrap_or(false)
-        {
-            chain.push(current);
-            current = runtime.classes[&current].superclass;
-        }
-        for entry in chain.into_iter().rev() {
-            if !order.contains(&entry) {
-                order.push(entry);
-            }
-        }
-    }
-    let mut calls = LOAD_CALLS.lock().unwrap();
-    let base_load = BASE_LOAD.lock().unwrap().clone().unwrap_or_default();
-    for class in order {
-        if let Some(&implementation) = base_load.get(&class) {
-            calls.push((class, implementation, runtime.classes[&class].name.clone()));
-        }
-    }
-    for cell in section_words(loaded, DATA_SEGMENTS, "__objc_nlcatlist") {
-        unsafe {
-            let category = read::<usize>(cell);
-            let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
-            for (selector, implementation) in
-                method_list(&mut runtime, read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET))
-            {
-                if selector == load {
-                    calls.push((
-                        class,
-                        implementation,
-                        format!("category {}", cstr(read::<usize>(category))),
-                    ));
-                }
-            }
-        }
+    let waiting = LOAD_CALLS.lock().unwrap().len();
+    for file in files {
+        queue_load_methods(&mut runtime, file);
     }
     crate::log!(
         "Objective-C: {} game classes, {} selectors, {} protocols, {} +load calls",
         game_classes.len(),
         runtime.selectors.len(),
         runtime.protocols.len(),
-        calls.len()
+        LOAD_CALLS.lock().unwrap().len() - waiting
     );
     Ok(())
 }
 
-pub fn run_load_methods() {
-    let calls: Vec<_> = LOAD_CALLS.lock().unwrap().drain(..).collect();
+/// Makes the +load calls of file `number`.
+pub fn run_load_methods(number: usize) {
+    let calls: Vec<_> = {
+        let mut waiting = LOAD_CALLS.lock().unwrap();
+        let (now, later) = waiting.drain(..).partition(|call| call.0 == number);
+        *waiting = later;
+        now
+    };
     let load = sel("load");
-    for (class, implementation, name) in calls {
+    for (_, class, implementation, name) in calls {
         crate::log!("+load {name}");
         let load_method: extern "C" fn(Id, Sel) -> Id = unsafe { std::mem::transmute(implementation) };
         load_method(class, load);
@@ -295,20 +270,94 @@ fn section_words(loaded: &Loaded, segment_names: &[&str], name: &str) -> Vec<usi
     output
 }
 
+/// Categories add methods to existing classes (ours or the game's).
+fn add_categories(runtime: &mut Runtime, file: &Loaded) {
+    for cell in section_words(file, DATA_SEGMENTS, "__objc_catlist") {
+        unsafe {
+            let category = read::<usize>(cell);
+            let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
+            if !runtime.classes.contains_key(&class) {
+                crate::log!(
+                    "category {} is for an unknown class {class:#x}",
+                    cstr(read::<usize>(category))
+                );
+                continue;
+            }
+            let meta = runtime.classes[&class].partner;
+            for (selector, implementation) in
+                method_list(runtime, read::<usize>(category + CATEGORY_INSTANCE_METHODS_OFFSET))
+            {
+                runtime.add_method(class, selector, implementation);
+            }
+            for (selector, implementation) in
+                method_list(runtime, read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET))
+            {
+                runtime.add_method(meta, selector, implementation);
+            }
+            let protocols = protocol_list(read::<usize>(category + CATEGORY_PROTOCOLS_OFFSET));
+            runtime.classes.get_mut(&class).unwrap().protocols.extend(protocols);
+        }
+    }
+}
+
+/// Lists the +load methods a file asks for: classes (parents first), then categories.
+fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
+    let load = runtime.sel("load");
+    let mut order: Vec<Class> = Vec::new();
+    for cell in section_words(file, DATA_SEGMENTS, "__objc_nlclslist") {
+        let class = unsafe { read::<usize>(cell) };
+        let mut chain = Vec::new();
+        let mut current = class;
+        // Parents in other files have theirs called with their own file.
+        while current >= file.start
+            && current < file.end
+            && runtime
+                .classes
+                .get(&current)
+                .map(|record| record.from_game)
+                .unwrap_or(false)
+        {
+            chain.push(current);
+            current = runtime.classes[&current].superclass;
+        }
+        for entry in chain.into_iter().rev() {
+            if !order.contains(&entry) {
+                order.push(entry);
+            }
+        }
+    }
+    let mut calls = LOAD_CALLS.lock().unwrap();
+    let base_load = BASE_LOAD.lock().unwrap().clone().unwrap_or_default();
+    for class in order {
+        if let Some(&implementation) = base_load.get(&class) {
+            calls.push((file.number, class, implementation, runtime.classes[&class].name.clone()));
+        }
+    }
+    for cell in section_words(file, DATA_SEGMENTS, "__objc_nlcatlist") {
+        unsafe {
+            let category = read::<usize>(cell);
+            let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
+            // A category of a missing class (a weak import left 0) is not loaded at all.
+            if !runtime.classes.contains_key(&class) {
+                continue;
+            }
+            for (selector, implementation) in
+                method_list(runtime, read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET))
+            {
+                if selector == load {
+                    let name = format!("category {}", cstr(read::<usize>(category)));
+                    calls.push((file.number, class, implementation, name));
+                }
+            }
+        }
+    }
+}
+
 unsafe fn method_list(runtime: &mut Runtime, list: usize) -> Vec<(Sel, Imp)> {
-    if list == 0 {
-        return Vec::new();
-    }
-    let entry_size = (read::<u32>(list) & METHOD_LIST_ENTRY_SIZE_MASK) as usize;
-    let count = read::<u32>(list + LIST_COUNT_OFFSET) as usize;
-    let mut output = Vec::with_capacity(count);
-    for index in 0..count {
-        let entry = list + LIST_HEADER_BYTES + index * entry_size;
-        let name = cstr(read::<usize>(entry));
-        let implementation = read::<usize>(entry + METHOD_ENTRY_IMP_OFFSET);
-        output.push((runtime.sel(&name), implementation));
-    }
-    output
+    compiled_methods(list)
+        .into_iter()
+        .map(|method| (runtime.sel(&cstr(method.name)), method.implementation))
+        .collect()
 }
 
 unsafe fn protocol_list(list: usize) -> Vec<usize> {
@@ -413,7 +462,14 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
                 init: Init::No,
             },
         );
-        if let Some(old) = runtime.by_name.insert(name.clone(), class) {
+        let taken = runtime
+            .by_name
+            .get(&name)
+            .and_then(|existing| runtime.classes.get(existing))
+            .is_some_and(|record| record.from_game);
+        if taken {
+            crate::log!("class {name} is in two of the game's files; the first one keeps the name");
+        } else if let Some(old) = runtime.by_name.insert(name.clone(), class) {
             crate::log!("class {name} from the game replaces our own version ({old:#x})");
         }
     }

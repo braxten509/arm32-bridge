@@ -1,7 +1,7 @@
 //! Class hierarchy queries, runtime class-pair creation, and low-level object allocation.
 //!
 //! Used by `reflect::register` and `reflect::reflect_tests`. Uses `super::super::runtime`,
-//! `crate::loader::{report, symbols}`, and `crate::apple::services::paths`.
+//! and `crate::loader::{report, symbols}`.
 //!
 //! Main parts, in order: pending class-pair tracking, symbol registration, class fact
 //! queries (`class_getSuperclass`, `class_getInstanceSize`, etc.), runtime class creation
@@ -19,7 +19,6 @@ use super::{class_read_only, read};
 
 const CLASS_FLAG_META: u32 = 1;
 const CLASS_RO_INSTANCE_SIZE_OFFSET: usize = 8;
-const CLASS_RO_NAME_OFFSET: usize = 24;
 const MIN_CLASS_INSTANCE_SIZE: usize = 8;
 const MIN_ALLOC_INSTANCE_SIZE: usize = 16;
 const POINTER_BYTES: usize = 8;
@@ -44,7 +43,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("objc_getRequiredClass", get_required_class as usize);
     registry.function("objc_getClassList", get_class_list as usize);
     registry.function("objc_copyClassList", copy_class_list as usize);
-    registry.function("objc_copyClassNamesForImage", copy_class_names_for_image as usize);
     registry.function("objc_allocateClassPair", allocate_class_pair as usize);
     registry.function("objc_initializeClassPair", initialize_class_pair as usize);
     registry.function("objc_registerClassPair", register_class_pair as usize);
@@ -94,58 +92,26 @@ extern "C" fn class_responds_to_selector(class: Class, selector: Sel) -> bool {
     class != 0 && selector != 0 && lock().lookup(class, selector).is_some()
 }
 
-pub(super) extern "C" fn get_meta_class(name: *const libc::c_char) -> Class {
-    let name = unsafe { cstr(name as usize) };
-    let runtime = lock();
-    match runtime.by_name.get(&name).and_then(|class| runtime.classes.get(class)) {
+pub(super) extern "C" fn get_meta_class(raw_name: *const libc::c_char) -> Class {
+    let class = super::look_up_class(raw_name);
+    match lock().classes.get(&class) {
         Some(record) => record.partner,
         None => {
+            let name = unsafe { cstr(raw_name as usize) };
             crate::log!("objc_getMetaClass: no class {name}");
             0
         }
     }
 }
 
-extern "C" fn get_required_class(name: *const libc::c_char) -> Class {
-    let name = unsafe { cstr(name as usize) };
-    let class = runtime::class_named(&name);
+extern "C" fn get_required_class(raw_name: *const libc::c_char) -> Class {
+    let name = unsafe { cstr(raw_name as usize) };
+    let class = super::look_up_class(raw_name);
     if class == 0 {
         crate::log!("STOP: objc_getRequiredClass: no class {name}");
         crate::loader::report::finish(1);
     }
     class
-}
-
-/// Names of the classes in one loaded program, in a malloc'd list ending in
-/// NULL; the names themselves stay owned by the program.
-extern "C" fn copy_class_names_for_image(image: *const libc::c_char, count: *mut u32) -> usize {
-    let set_count = |total: usize| {
-        if !count.is_null() {
-            unsafe { *count = total as u32 };
-        }
-    };
-    set_count(0);
-    if image.is_null() {
-        return 0;
-    }
-    let path = unsafe { cstr(image as usize) };
-    if path != crate::apple::services::paths::apple_executable_path() {
-        crate::log!("objc_copyClassNamesForImage: {path} is not a loaded program, no classes");
-        return 0;
-    }
-    let names: Vec<usize> = runtime::image_classes()
-        .into_iter()
-        .map(|class| unsafe { read::<usize>(class_read_only(class) + CLASS_RO_NAME_OFFSET) })
-        .collect();
-    if names.is_empty() {
-        return 0;
-    }
-    let list = unsafe { libc::calloc(names.len() + 1, POINTER_BYTES) } as *mut usize;
-    for (index, &name) in names.iter().enumerate() {
-        unsafe { *list.add(index) = name };
-    }
-    set_count(names.len());
-    list as usize
 }
 
 /// Class and metaclass each get `extra` bytes after them (object_getIndexedIvars).
@@ -232,7 +198,16 @@ extern "C" fn copy_class_list(count: *mut u32) -> usize {
     list as usize
 }
 
-fn registered_classes() -> Vec<Class> {
+/// Whether objc_allocateClassPair or objc_initializeClassPair made this class.
+pub(crate) fn is_made_at_runtime(class: Class) -> bool {
+    DYNAMIC_PAIRS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|set| set.contains(&class))
+}
+
+pub(super) fn registered_classes() -> Vec<Class> {
     let runtime = lock();
     runtime
         .by_name

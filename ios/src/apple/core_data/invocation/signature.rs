@@ -2,13 +2,13 @@
 //!
 //! Used by `super::{message, register, invocation_tests}`, `crate::apple_objects::forward`, and
 //! the 32-bit guest bridge. Uses `super::encoding`, `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, and `crate::loader::try_loaded`.
+//! `crate::apple_objects::runtime`, and `crate::loader::images`.
 //!
 //! Main parts, in order: generated host method-type table, `OurTypes` cache, public lookup and
 //! construction helpers, `register`, and private `NSMethodSignature` / `NSObject` method handlers.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::encoding::{parse_signature_in, Layout, Signature};
 use super::{INSTANCE_SIZE, STATE_OFFSET};
@@ -70,8 +70,8 @@ pub fn method_types(class: Class, selector: Sel) -> Option<String> {
             )
         };
         if defines {
-            if let Some(types) = game_types().get(&(current, name.clone())) {
-                return Some(types.clone());
+            if let Some(types) = game_type(current, &name) {
+                return Some(types);
             }
             let ours = our_types();
             return ours
@@ -166,64 +166,66 @@ fn make_signature(text: &str) -> Id {
     make_signature_in(text, Layout::Arm64)
 }
 
-/// Reads method encodings from the loaded game's `__objc_classlist` and `__objc_catlist`.
-fn game_types() -> &'static HashMap<(Class, String), String> {
-    static TYPES: OnceLock<HashMap<(Class, String), String>> = OnceLock::new();
-    TYPES.get_or_init(|| {
-        let mut output = HashMap::new();
-        let Some(loaded) = crate::loader::try_loaded() else {
-            return output;
-        };
-        unsafe fn read_word(address: usize) -> usize {
-            std::ptr::read_unaligned(address as *const usize)
+/// The encoding the game's own files give `selector` on `class`, read from their class and
+/// category lists (again after another file is loaded).
+fn game_type(class: Class, selector: &str) -> Option<String> {
+    type Types = (usize, HashMap<(Class, String), String>);
+    static TYPES: Mutex<Option<Types>> = Mutex::new(None);
+    let mut types = TYPES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (files, table) = types.get_or_insert_with(Default::default);
+    let loaded = crate::loader::images::all_images();
+    for file in loaded.iter().skip(*files) {
+        add_game_types(table, file);
+    }
+    *files = loaded.len();
+    table.get(&(class, selector.to_string())).cloned()
+}
+
+fn add_game_types(output: &mut HashMap<(Class, String), String>, file: &crate::loader::Loaded) {
+    unsafe fn read_word(address: usize) -> usize {
+        std::ptr::read_unaligned(address as *const usize)
+    }
+    unsafe fn add_list(output: &mut HashMap<(Class, String), String>, class: Class, list: usize) {
+        if class == 0 {
+            return;
         }
-        unsafe fn add_list(output: &mut HashMap<(Class, String), String>, class: Class, list: usize) {
-            if list == 0 || class == 0 {
-                return;
-            }
-            let entry_size = (std::ptr::read_unaligned(list as *const u32) & !3) as usize;
-            let count = std::ptr::read_unaligned((list + 4) as *const u32) as usize;
-            for index in 0..count {
-                let entry = list + 8 + index * entry_size;
-                let types = read_word(entry + 8);
-                if types != 0 {
-                    output.insert((class, runtime::cstr(read_word(entry))), runtime::cstr(types));
-                }
-            }
-        }
-        let cells = |name: &str| -> Vec<usize> {
-            let mut list = Vec::new();
-            for segment in ["__DATA", "__DATA_CONST", "__DATA_DIRTY"] {
-                if let Some(section) = loaded.image.section(segment, name) {
-                    let start = section.address.wrapping_add(loaded.slide) as usize;
-                    list.extend((0..section.size as usize / 8).map(|i| unsafe { read_word(start + i * 8) }));
-                }
-            }
-            list
-        };
-        unsafe {
-            for class in cells("__objc_classlist") {
-                let meta = (*(class as *const ClassObject)).isa;
-                add_list(
-                    &mut output,
-                    class,
-                    read_word(((*(class as *const ClassObject)).data & !7) + 32),
-                );
-                add_list(
-                    &mut output,
-                    meta,
-                    read_word(((*(meta as *const ClassObject)).data & !7) + 32),
-                );
-            }
-            for category in cells("__objc_catlist") {
-                let class = read_word(category + 8);
-                let meta = lock().classes.get(&class).map(|record| record.partner).unwrap_or(0);
-                add_list(&mut output, class, read_word(category + 16));
-                add_list(&mut output, meta, read_word(category + 24));
+        for method in runtime::compiled_methods(list) {
+            if method.types != 0 {
+                output.insert((class, runtime::cstr(method.name)), runtime::cstr(method.types));
             }
         }
-        output
-    })
+    }
+    let cells = |name: &str| -> Vec<usize> {
+        let mut list = Vec::new();
+        for segment in ["__DATA", "__DATA_CONST", "__DATA_DIRTY"] {
+            if let Some(section) = file.image.section(segment, name) {
+                let start = section.address.wrapping_add(file.slide) as usize;
+                list.extend((0..section.size as usize / 8).map(|i| unsafe { read_word(start + i * 8) }));
+            }
+        }
+        list
+    };
+    unsafe {
+        for class in cells("__objc_classlist") {
+            let meta = (*(class as *const ClassObject)).isa;
+            add_list(
+                output,
+                class,
+                read_word(((*(class as *const ClassObject)).data & !7) + 32),
+            );
+            add_list(
+                output,
+                meta,
+                read_word(((*(meta as *const ClassObject)).data & !7) + 32),
+            );
+        }
+        for category in cells("__objc_catlist") {
+            let class = read_word(category + 8);
+            let meta = lock().classes.get(&class).map(|record| record.partner).unwrap_or(0);
+            add_list(output, class, read_word(category + 16));
+            add_list(output, meta, read_word(category + 24));
+        }
+    }
 }
 
 /// Builds a signature for `selector` on `class`, or returns `0` if absent or unknown.

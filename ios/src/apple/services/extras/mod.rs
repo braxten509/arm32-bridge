@@ -72,7 +72,8 @@ extern "C" fn class_from_string(name: Id) -> Class {
     if name == 0 {
         return 0;
     }
-    let class = runtime::class_named(&string::get(name));
+    let name = std::ffi::CString::new(string::get(name)).unwrap_or_default();
+    let class = crate::apple_objects::reflect::look_up_class(name.as_ptr());
     if class != 0
         && lock()
             .classes

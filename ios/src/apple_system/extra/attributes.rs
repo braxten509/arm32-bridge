@@ -1,20 +1,51 @@
-//! In-memory extended attributes, Apple string hash tables, and `dyld` image queries.
+//! In-memory extended attributes, Apple string hash tables, and processor descriptions.
 //!
 //! Used by `super::register` and `super::extra_tests`. Uses `crate::apple_system::io`,
-//! `crate::loader::{symbols, try_loaded, varargs}`, and `crate::apple::services::paths`.
+//! `crate::loader::{symbols, varargs}`, and `crate::apple::services::paths`.
 //!
 //! Main parts, in order: extended attribute storage (`setxattr`/`getxattr`/`removexattr`),
-//! Libc string hash tables (`hash_create`/`hash_search`), `dyld` and `NXGetLocalArchInfo`
-//! metadata queries, and `register`.
+//! Libc string hash tables (`hash_create`/`hash_search`), and the `NXArchInfo` queries.
 
 use super::set_errno;
 use crate::apple_system::io;
 use crate::loader::symbols::{leak, leak_cstr, Registry};
-use crate::loader::{try_loaded, varargs};
+use crate::loader::varargs;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 const APPLE_ENOATTR: i32 = 93;
+const CPU_ARM: i32 = 12;
+const CPU_ARM64: i32 = 0x0100_000C;
+const CPU_ARM64_32: i32 = 0x0200_000C;
+const CPU_X86: i32 = 7;
+const CPU_X86_64: i32 = 0x0100_0007;
+const ANY_SUBTYPE: i32 = -1;
+/// The low bits name the kind; the top byte holds capabilities.
+const SUBTYPE_MASK: i32 = 0x00FF_FFFF;
+const LITTLE_ENDIAN_ORDER: i32 = 1;
+/// (name, processor type, kind, description).
+const KNOWN_ARCHITECTURES: &[(&str, i32, i32, &str)] = &[
+    ("arm64", CPU_ARM64, 0, "ARM64"),
+    ("arm64v8", CPU_ARM64, 1, "ARM64 v8"),
+    ("arm64e", CPU_ARM64, 2, "ARM64E"),
+    ("arm64_32", CPU_ARM64_32, 1, "arm64_32"),
+    ("arm", CPU_ARM, 0, "arm"),
+    ("armv4t", CPU_ARM, 5, "arm v4t"),
+    ("armv5", CPU_ARM, 7, "arm v5"),
+    ("xscale", CPU_ARM, 8, "arm xscale"),
+    ("armv6", CPU_ARM, 6, "arm v6"),
+    ("armv6m", CPU_ARM, 14, "arm v6m"),
+    ("armv7", CPU_ARM, 9, "arm v7"),
+    ("armv7f", CPU_ARM, 10, "arm v7f"),
+    ("armv7s", CPU_ARM, 11, "arm v7s"),
+    ("armv7k", CPU_ARM, 12, "arm v7k"),
+    ("armv7m", CPU_ARM, 15, "arm v7m"),
+    ("armv7em", CPU_ARM, 16, "arm v7em"),
+    ("armv8", CPU_ARM, 13, "arm v8"),
+    ("i386", CPU_X86, 3, "Intel 80x86"),
+    ("x86_64", CPU_X86_64, 3, "Intel x86-64"),
+    ("x86_64h", CPU_X86_64, 8, "Intel x86-64h Haswell"),
+];
 const XATTR_CREATE: i32 = 2;
 const XATTR_REPLACE: i32 = 4;
 
@@ -49,10 +80,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("removexattr", ios_removexattr as usize);
     registry.function("hash_create", hash_create as usize);
     registry.function("hash_search", hash_search as usize);
-    registry.function("_dyld_image_count", dyld_image_count as usize);
-    registry.function("_dyld_get_image_name", dyld_get_image_name as usize);
-    registry.function("_dyld_get_image_vmaddr_slide", dyld_get_image_vmaddr_slide as usize);
     registry.function("NXGetLocalArchInfo", nx_get_local_arch_info as usize);
+    registry.function("NXGetArchInfoFromCpuType", nx_get_arch_info_from_cpu_type as usize);
 }
 
 // ----- extended attributes -----
@@ -196,25 +225,31 @@ pub(super) extern "C" fn hash_search(table: usize, key: *const libc::c_char, dat
     address
 }
 
-// ----- dyld: the game is the one image we have -----
+// ----- architectures (Apple's arch.c table) -----
 
-extern "C" fn dyld_image_count() -> u32 {
-    try_loaded().is_some() as u32
-}
-
-extern "C" fn dyld_get_image_name(index: u32) -> usize {
-    static NAME: OnceLock<usize> = OnceLock::new();
-    if index != 0 || try_loaded().is_none() {
-        return 0;
-    }
-    *NAME.get_or_init(|| leak_cstr(&crate::apple::services::paths::apple_executable_path()))
-}
-
-extern "C" fn dyld_get_image_vmaddr_slide(index: u32) -> isize {
-    match try_loaded() {
-        Some(loaded) if index == 0 => loaded.slide as isize,
-        _ => 0,
-    }
+/// NXGetArchInfoFromCpuType: the entry for a processor type and kind, or null. A kind of
+/// -1 asks for the family's first entry.
+extern "C" fn nx_get_arch_info_from_cpu_type(cpu_type: i32, cpu_subtype: i32) -> usize {
+    static TABLE: OnceLock<Vec<ArchInfo>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        KNOWN_ARCHITECTURES
+            .iter()
+            .map(|&(name, cpu_type, cpu_subtype, description)| ArchInfo {
+                name: leak_cstr(name),
+                cpu_type,
+                cpu_subtype,
+                byte_order: LITTLE_ENDIAN_ORDER,
+                description: leak_cstr(description),
+            })
+            .collect()
+    });
+    table
+        .iter()
+        .find(|entry| {
+            entry.cpu_type == cpu_type
+                && (cpu_subtype == ANY_SUBTYPE || entry.cpu_subtype & SUBTYPE_MASK == cpu_subtype & SUBTYPE_MASK)
+        })
+        .map_or(0, |entry| entry as *const ArchInfo as usize)
 }
 
 extern "C" fn nx_get_local_arch_info() -> usize {

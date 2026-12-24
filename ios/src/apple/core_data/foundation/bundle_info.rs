@@ -4,7 +4,7 @@
 //! (`/System/Library/Frameworks/<name>.framework`) have no folder here, so they report the
 //! identifier and names a device's copy has, from the table below.
 //!
-//! Used by `super::{bundle, bundle_extras}`. Uses `super::bundle`,
+//! Used by `super::{bundle, bundle_extras, bundle_loading, bundle_search}`. Uses `super::bundle`,
 //! `crate::apple::core_data::{collections, plist, string}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: the info cache and framework table, `info_for_bundle`, the `NSBundle`

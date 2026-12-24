@@ -1,12 +1,11 @@
 //! Startup runner for an iPhone app bundle: registers stand-ins, loads binary, and calls `main`.
 //!
 //! Used by `ios/src/main.rs` (PC runner) and `super::android` (phone launcher). Uses
-//! `super::{cxx, load, report, symbols}`, `crate::apple_objects`, `crate::apple_system`,
-//! `crate::fw`, and `crate::iphone_32bit` (when launching a 32-bit iPhone program).
+//! `super::{cxx, load, report, start_up, symbols}`, `crate::apple_objects`,
+//! `crate::apple_system`, `crate::fw`, and `crate::iphone_32bit` (when launching a 32-bit
+//! iPhone program).
 //!
 //! Main parts, in order: `setup` symbol registration, `run` launcher, and `find_program`.
-
-use std::ffi::CString;
 
 pub fn setup() {
     super::symbols::with(|registry| {
@@ -59,50 +58,19 @@ pub fn run(app_folder: &str) -> Result<(), String> {
         loaded.image.rebases.len(),
         loaded.image.binds.len()
     );
-    crate::apple_objects::runtime::run_load_methods();
-
-    let argv_strings = [CString::new(program.clone()).unwrap()];
-    let argv: Vec<usize> = argv_strings
-        .iter()
-        .map(|text| text.as_ptr() as usize)
-        .chain([0])
-        .collect();
-    let envp: Vec<usize> = vec![0];
-    let apple_strings = [CString::new(format!("executable_path={program}")).unwrap()];
-    let apple: Vec<usize> = apple_strings
-        .iter()
-        .map(|text| text.as_ptr() as usize)
-        .chain([0])
-        .collect();
-    let program_vars = [loaded.start, 0, 0, 0, 0];
-
-    if let Some(section) = loaded.image.section("__DATA", "__mod_init_func") {
-        let start = section.address.wrapping_add(loaded.slide) as usize;
-        let count = section.size as usize / 8;
-        crate::log!("running {count} start-up functions");
-        for index in 0..count {
-            let function = unsafe { *((start + index * 8) as *const usize) };
-            let initializer: extern "C" fn(i32, usize, usize, usize, usize) = unsafe { std::mem::transmute(function) };
-            initializer(
-                1,
-                argv.as_ptr() as usize,
-                envp.as_ptr() as usize,
-                apple.as_ptr() as usize,
-                program_vars.as_ptr() as usize,
-            );
-        }
-        crate::log!("start-up functions done");
-    }
+    let arguments = super::start_up::arguments(&program, loaded.start);
+    // Each library's start-up code, then the program's own.
+    super::start_up::initialize(loaded.number);
 
     let entry = loaded.image.entry_offset.ok_or("program has no main entry point")?;
     let main_address = loaded.start + entry as usize;
     crate::log!("calling main at {}", super::load::describe_address(main_address));
     let main: extern "C" fn(i32, usize, usize, usize) -> i32 = unsafe { std::mem::transmute(main_address) };
     let code = main(
-        1,
-        argv.as_ptr() as usize,
-        envp.as_ptr() as usize,
-        apple.as_ptr() as usize,
+        arguments.count,
+        arguments.values,
+        arguments.environment,
+        arguments.apple,
     );
     crate::log!("main returned {code}");
     super::report::finish(code);
