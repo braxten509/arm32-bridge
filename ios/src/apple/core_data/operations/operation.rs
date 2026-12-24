@@ -21,6 +21,8 @@ use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHead
 
 const SLOWEST_POLL: Duration = Duration::from_secs(1);
 const DEFAULT_RETAIN_COUNT: usize = 1;
+const QUALITY_OF_SERVICE_DEFAULT: isize = -1;
+const DEFAULT_THREAD_PRIORITY: f64 = 0.5;
 
 static BLOCK_OPERATION_CLASS: OnceLock<Class> = OnceLock::new();
 
@@ -38,7 +40,6 @@ pub(super) static PENDING: Mutex<Vec<(Id, Instant, Duration)>> = Mutex::new(Vec:
 
 // ----- NSOperation: { isa, *mut Operation } -----
 
-#[derive(Default)]
 pub(super) struct Operation {
     cancelled: bool,
     /// Whether `-start` was already called (a second `-start` is ignored).
@@ -52,9 +53,31 @@ pub(super) struct Operation {
     completion: usize,
     dependencies: Vec<Id>,
     priority: isize,
+    quality_of_service: isize,
+    thread_priority: f64,
     /// Execution blocks owned by `NSBlockOperation`.
     blocks: Vec<usize>,
     name: Id,
+}
+
+impl Default for Operation {
+    fn default() -> Self {
+        Self {
+            cancelled: false,
+            started: false,
+            executing: false,
+            finished: false,
+            done: false,
+            queue: 0,
+            completion: 0,
+            dependencies: Vec::new(),
+            priority: 0,
+            quality_of_service: QUALITY_OF_SERVICE_DEFAULT,
+            thread_priority: DEFAULT_THREAD_PRIORITY,
+            blocks: Vec::new(),
+            name: 0,
+        }
+    }
 }
 
 /// Registers `NSOperation` and `NSBlockOperation`.
@@ -80,6 +103,10 @@ pub(super) fn register() {
             ("setCompletionBlock:", operation_set_completion_block as usize),
             ("queuePriority", operation_priority as usize),
             ("setQueuePriority:", operation_set_priority as usize),
+            ("qualityOfService", operation_quality_of_service as usize),
+            ("setQualityOfService:", operation_set_quality_of_service as usize),
+            ("threadPriority", operation_thread_priority as usize),
+            ("setThreadPriority:", operation_set_thread_priority as usize),
             ("name", operation_name as usize),
             ("setName:", operation_set_name as usize),
             ("waitUntilFinished", operation_wait as usize),
@@ -514,4 +541,20 @@ extern "C" fn block_operation_main(this: Id, _: Sel) {
     for block in blocks {
         unsafe { call_block(block) };
     }
+}
+
+extern "C" fn operation_quality_of_service(this: Id, _: Sel) -> isize {
+    with_state(|| operation(this).quality_of_service)
+}
+
+extern "C" fn operation_set_quality_of_service(this: Id, _: Sel, quality: isize) {
+    with_state(|| operation(this).quality_of_service = quality);
+}
+
+extern "C" fn operation_thread_priority(this: Id, _: Sel) -> f64 {
+    with_state(|| operation(this).thread_priority)
+}
+
+extern "C" fn operation_set_thread_priority(this: Id, _: Sel, priority: f64) {
+    with_state(|| operation(this).thread_priority = priority.clamp(0.0, 1.0));
 }

@@ -210,6 +210,7 @@ addAssetsGroupAlbumWithName:resultBlock:failureBlock:	v@:@@?@?
 addAttachmentData:mimeType:fileName:	v@:@@@
 addAttribute:value:range:	v@:@@{_NSRange=II}
 addAttributes:range:	v@:@{_NSRange=II}
+addBarrierBlock:	v@:@?
 addBoundaryTimeObserverForTimes:queue:usingBlock:	@@:@@@?
 addButtonWithTitle:	i@:@
 addCacheNodes:	v@:@
@@ -4251,6 +4252,7 @@ purpose	@@:
 pushNavigationItem:animated:	v@:@c
 pushViewController:animated:	v@:@c
 quadraticAttenuation	f@:	float-result
+qualityOfService	i@:
 quantity	i@:
 quarter	i@:
 quarterSymbols	@@:
@@ -5800,6 +5802,7 @@ setProximityMonitoringEnabled:	v@:c
 setProximitySensingEnabled:	v@:c
 setPurpose:	v@:@
 setQuadraticAttenuation:	v@:f	float
+setQualityOfService:	v@:i
 setQuantity:	v@:i
 setQuarter:	v@:i
 setQuarterSymbols:	v@:@
@@ -6137,6 +6140,7 @@ setURLs:	v@:@
 setUTI:	v@:@
 setUUID:	v@:@
 setUbiquitous:itemAtURL:destinationURL:error:	c@:c@@^@
+setUnderlyingQueue:	v@:@
 setUndoManager:	v@:@
 setUnknownPersonViewDelegate:	v@:@
 setUpdateInterval:	v@:d
@@ -6900,6 +6904,7 @@ unarchiver:willReplaceObject:withObject:	v@:@@@
 unarchiverDidFinish:	v@:@
 unarchiverWillFinish:	v@:@
 underPageBackgroundColor	@@:
+underlyingQueue	@@:
 undo	v@:
 undoActionIsDiscardable	c@:
 undoActionName	@@:

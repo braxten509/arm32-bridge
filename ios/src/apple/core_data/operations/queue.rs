@@ -20,6 +20,7 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const QUEUE_WAIT_TIMEOUT: Duration = Duration::from_millis(50);
+const QUALITY_OF_SERVICE_DEFAULT: isize = -1;
 
 static QUEUES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
@@ -40,6 +41,8 @@ struct Queue {
     name: Id,
     limit: isize,
     suspended: bool,
+    quality_of_service: isize,
+    underlying_queue: usize,
     /// Added and not yet started, in insertion order.
     waiting: VecDeque<Id>,
     /// Started and not yet finished.
@@ -62,6 +65,7 @@ pub(super) fn register() {
             ("init", queue_init as usize),
             ("addOperation:", queue_add_operation as usize),
             ("addOperationWithBlock:", queue_add_block as usize),
+            ("addBarrierBlock:", queue_add_barrier_block as usize),
             ("addOperations:waitUntilFinished:", queue_add_operations as usize),
             ("operations", queue_operations as usize),
             ("operationCount", queue_operation_count as usize),
@@ -73,6 +77,10 @@ pub(super) fn register() {
             ("setSuspended:", queue_set_suspended as usize),
             ("name", queue_name as usize),
             ("setName:", queue_set_name as usize),
+            ("qualityOfService", queue_quality_of_service as usize),
+            ("setQualityOfService:", queue_set_quality_of_service as usize),
+            ("underlyingQueue", queue_underlying_queue as usize),
+            ("setUnderlyingQueue:", queue_set_underlying_queue as usize),
         ],
     );
 }
@@ -215,6 +223,8 @@ fn queue(object: Id) -> &'static mut Queue {
                 name: 0,
                 limit: NO_LIMIT,
                 suspended: false,
+                quality_of_service: QUALITY_OF_SERVICE_DEFAULT,
+                underlying_queue: 0,
                 waiting: VecDeque::new(),
                 running: Vec::new(),
             };
@@ -323,4 +333,39 @@ extern "C" fn queue_name(this: Id, _: Sel) -> Id {
 extern "C" fn queue_set_name(this: Id, _: Sel, name: Id) {
     let name = if name == 0 { 0 } else { runtime::send(name, "copy", &[]) };
     with_queue(this, |state| state.name = name);
+}
+
+extern "C" fn queue_quality_of_service(this: Id, _: Sel) -> isize {
+    with_queue(this, |state| state.quality_of_service)
+}
+
+extern "C" fn queue_set_quality_of_service(this: Id, _: Sel, quality: isize) {
+    with_queue(this, |state| state.quality_of_service = quality);
+}
+
+extern "C" fn queue_underlying_queue(this: Id, _: Sel) -> usize {
+    with_queue(this, |state| state.underlying_queue)
+}
+
+extern "C" fn queue_set_underlying_queue(this: Id, _: Sel, dispatch_queue: usize) {
+    with_queue(this, |state| {
+        if !state.main {
+            state.underlying_queue = dispatch_queue;
+        }
+    });
+}
+
+extern "C" fn queue_add_barrier_block(this: Id, _: Sel, block: usize) {
+    if block == 0 {
+        return;
+    }
+    let existing: Vec<Id> = with_queue(this, |state| {
+        state.running.iter().chain(state.waiting.iter()).copied().collect()
+    });
+    let target = block_operation(runtime::class_named("NSBlockOperation"), block);
+    for previous in existing {
+        runtime::send(target, "addDependency:", &[previous]);
+    }
+    queue_add_operation(this, 0, target);
+    counted::release(target);
 }
