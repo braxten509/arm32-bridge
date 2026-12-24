@@ -50,21 +50,21 @@ use drawing_tests as tests;
 use crate::loader::symbols::Registry;
 
 pub use canvas_state::Canvas;
-pub use color_space::{color_rgba, make_color};
+pub use color_space::{color_rgba, make_color, space_create_rgb, space_of};
 pub use compose::{
     box_picture, cg_picture, cg_size, gradient_picture, group_pictures, new_screen_check, only_made, shape_picture,
 };
 pub(crate) use context_calls::{context_text_transform, draw_glyph_outline_in, set_context_text_position};
 pub use context_calls::{
-    current_ui_context, draw_picture, draw_text_here, multiply_alpha, restore_state, save_state, set_alpha_and_blend,
-    set_fill_in, set_stroke_in,
+    current_ui_context, draw_image_in, draw_picture, draw_text_here, multiply_alpha, restore_state, save_state,
+    set_alpha_and_blend, set_fill_in, set_stroke_in,
 };
 #[cfg(test)]
 pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
 pub(crate) use context_extras::context_color_component_count;
 pub use generated_images::{color_picture, darker_image, dot_picture, glossy_image, glow_image, Gloss, DOT_PIXELS};
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
-pub use image_objects::{image_bitmap, make_image, make_image_shared};
+pub use image_objects::{image_bitmap, make_image, make_image_shared, set_image_release, set_image_type};
 pub(crate) use patterns::pattern_is_colored;
 pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
@@ -88,7 +88,7 @@ pub(crate) use text::{
     register_custom_font, system_loaded_face, unregister_custom_font, LoadedFace,
 };
 pub use text::{text_box, text_pictures, TextLook};
-pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels};
+pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels, uikit_image_from_cg};
 
 pub(crate) use picture_files::draw_log;
 
@@ -99,7 +99,7 @@ pub(super) use ui_image::{draw_shown, shown_image, ShownImage};
 
 // Internal drawing items shared across sibling submodules (`compose`, `render`, `shapes`, `text`).
 use canvas_state::{standard, Blend, GraphicsState, Shadow};
-use color_space::{space_components, space_of, to_rgba, Gradient};
+use color_space::{space_components, to_rgba, Gradient};
 use context_calls::{
     canvas, context_concat_ctm, context_get_ctm, context_restore_gstate, context_save_gstate, current_context,
     draw_text_look,
@@ -110,7 +110,7 @@ use picture_files::write_png_file;
 use pixel_format::{over, premultiply, scaled, to_byte};
 
 #[cfg(test)]
-use color_space::{space_create_rgb, space_get_number_of_components, space_object};
+use color_space::{space_get_number_of_components, space_object};
 #[cfg(test)]
 use context_calls::{
     bitmap_context_create, bitmap_context_create_image, bitmap_context_get_bytes_per_row, bitmap_context_get_data,
@@ -146,4 +146,5 @@ pub fn register(registry: &mut Registry) {
     pdf::register(registry);
     shapes::register(registry);
     text::register();
+    crate::apple::graphics::core_image::register(registry);
 }

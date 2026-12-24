@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use super::canvas_state::{standard, Canvas};
 use super::context_calls::{canvas, current_context};
 use super::image_decode::decode;
-use super::image_objects::{drawable, image, make_image};
+use super::image_objects::{drawable, image, make_image, set_image_type};
 use super::picture_files::{cuts, image_cg};
 use super::pixel_format::Bitmap;
 use super::shapes;
@@ -184,7 +184,7 @@ pub(in crate::apple::graphics) fn draw_shown(canvas_mut: &mut Canvas, shown: &Sh
 }
 
 /// Creates a retained `UIImage` wrapping an existing `CGImage` handle with `scale` and `orientation`.
-pub(super) fn uikit_image_from_cg(picture: Id, scale: f64, orientation: i64) -> Id {
+pub fn uikit_image_from_cg(picture: Id, scale: f64, orientation: i64) -> Id {
     let Some(bitmap) = image(picture) else { return 0 };
     counted::retain(picture);
     let info = views::ImageInfo {
@@ -313,9 +313,11 @@ fn crop_upright(
 }
 
 fn ui_image_from_data(bytes: Id, scale: f64) -> Id {
-    match decode(&data::bytes(bytes)) {
+    let file = data::bytes(bytes);
+    match decode(&file) {
         Some((bitmap, orientation)) => {
             let picture = make_image(bitmap);
+            set_image_type(picture, &file);
             let made = uikit_image_from_cg(picture, scale, orientation);
             counted::release(picture);
             made

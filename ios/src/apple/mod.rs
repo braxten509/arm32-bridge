@@ -69,6 +69,7 @@ pub fn register(registry: &mut Registry) {
     graphics::opengl::register(registry);
     graphics::eagl::register(registry);
     graphics::glkit::register(registry);
+    graphics::metal::register(registry);
     core_data::files::register(registry);
     services::services::register(registry);
     media::web::register(registry);
@@ -103,6 +104,7 @@ pub fn register(registry: &mut Registry) {
     media::core_video::register(registry);
     media::video_assets::register(registry);
     media::photos::register(registry);
+    media::photo_manager::register(registry);
     shared::sdk_constants::register(registry);
     immutable_copies();
 }

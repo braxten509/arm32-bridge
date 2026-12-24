@@ -107,7 +107,8 @@ pub(super) fn space_object(space: Space) -> Id {
     }
 }
 
-pub(super) fn space_of(object: Id) -> Space {
+/// The kind of a `CGColorSpace` object; `Space::None` for anything else.
+pub fn space_of(object: Id) -> Space {
     state::<Space>(object, classes().space).map_or(Space::None, |space| *space)
 }
 
@@ -132,7 +133,7 @@ pub(super) fn to_rgba(space: Space, values: &[f64]) -> [f64; 4] {
     }
 }
 
-pub(super) extern "C" fn space_create_rgb() -> Id {
+pub extern "C" fn space_create_rgb() -> Id {
     space_object(Space::Rgb)
 }
 

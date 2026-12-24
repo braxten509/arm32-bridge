@@ -1,0 +1,256 @@
+//! The per-pixel math of Core Image's color filters and compositing modes.
+//!
+//! Used by `super::recipe` to render and by `super::filter_list` to describe filters. Uses
+//! `super::raster` for the sRGB transfer functions. Values are in the context's working space.
+//!
+//! Main parts, in order: luminance weights, `Kernel` (one input) with its `apply`, and `Blend`
+//! (two inputs) with its `mix`.
+
+use std::sync::Arc;
+
+use super::raster::{to_encoded, to_linear};
+
+/// Rec. 709 luminance weights.
+const LUMINANCE: [f32; 3] = [0.2125, 0.7154, 0.0721];
+/// The classic sepia matrix.
+const SEPIA: [[f32; 3]; 3] = [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]];
+
+/// A color filter: changes each pixel on its own.
+pub(super) enum Kernel {
+    Controls {
+        saturation: f32,
+        brightness: f32,
+        contrast: f32,
+    },
+    Exposure(f32),
+    Gamma(f32),
+    Hue(f32),
+    /// Red, green, blue and alpha rows of the matrix, then the bias.
+    Matrix([[f32; 4]; 5]),
+    Invert,
+    Monochrome {
+        color: [f32; 3],
+        intensity: f32,
+    },
+    Sepia(f32),
+    FalseColor([f32; 4], [f32; 4]),
+    Clamp([f32; 4], [f32; 4]),
+    Posterize(f32),
+    MaskToAlpha,
+    MaximumComponent,
+    MinimumComponent,
+    Encode,
+    Decode,
+    Cube {
+        side: usize,
+        /// `side` cubed premultiplied RGBA entries, red changing fastest.
+        table: Arc<Vec<f32>>,
+        /// Look up in sRGB values although the working space is linear.
+        in_encoded: bool,
+    },
+}
+
+impl Kernel {
+    /// The filtered premultiplied pixel.
+    pub(super) fn apply(&self, pixel: [f32; 4]) -> [f32; 4] {
+        let alpha = pixel[3];
+        let straight = if alpha > 0.0 {
+            [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha]
+        } else {
+            [0.0; 3]
+        };
+        let [red, green, blue] = straight;
+        let luma = red * LUMINANCE[0] + green * LUMINANCE[1] + blue * LUMINANCE[2];
+        let (color, alpha) = match self {
+            Kernel::Controls {
+                saturation,
+                brightness,
+                contrast,
+            } => (
+                straight.map(|channel| (luma + (channel - luma) * saturation + brightness - 0.5) * contrast + 0.5),
+                alpha,
+            ),
+            Kernel::Exposure(stops) => (straight.map(|channel| channel * 2f32.powf(*stops)), alpha),
+            Kernel::Gamma(power) => (straight.map(|channel| channel.max(0.0).powf(*power)), alpha),
+            Kernel::Hue(angle) => (turn_hue(straight, *angle), alpha),
+            Kernel::Matrix(rows) => {
+                let all = [red, green, blue, alpha];
+                let product: [f32; 4] = std::array::from_fn(|row| {
+                    rows[row]
+                        .iter()
+                        .zip(all)
+                        .map(|(weight, value)| weight * value)
+                        .sum::<f32>()
+                        + rows[4][row]
+                });
+                ([product[0], product[1], product[2]], product[3])
+            }
+            Kernel::Invert => (straight.map(|channel| 1.0 - channel), alpha),
+            Kernel::Monochrome { color, intensity } => {
+                let tinted = color.map(|channel| overlay(channel, luma));
+                (
+                    std::array::from_fn(|i| straight[i] + (tinted[i] - straight[i]) * intensity),
+                    alpha,
+                )
+            }
+            Kernel::Sepia(intensity) => (
+                std::array::from_fn(|i| {
+                    let brown = SEPIA[i][0] * red + SEPIA[i][1] * green + SEPIA[i][2] * blue;
+                    straight[i] + (brown - straight[i]) * intensity
+                }),
+                alpha,
+            ),
+            Kernel::FalseColor(dark, light) => (
+                std::array::from_fn(|i| dark[i] + (light[i] - dark[i]) * luma),
+                alpha * (dark[3] + (light[3] - dark[3]) * luma),
+            ),
+            Kernel::Clamp(low, high) => (
+                std::array::from_fn(|i| straight[i].max(low[i]).min(high[i])),
+                alpha.max(low[3]).min(high[3]),
+            ),
+            Kernel::Posterize(levels) => {
+                let steps = (levels - 1.0).max(1.0);
+                (straight.map(|channel| (channel * steps).round() / steps), alpha)
+            }
+            Kernel::MaskToAlpha => ([1.0; 3], luma * alpha),
+            Kernel::MaximumComponent => ([red.max(green).max(blue); 3], alpha),
+            Kernel::MinimumComponent => ([red.min(green).min(blue); 3], alpha),
+            Kernel::Encode => (straight.map(to_encoded), alpha),
+            Kernel::Decode => (straight.map(to_linear), alpha),
+            Kernel::Cube {
+                side,
+                table,
+                in_encoded,
+            } => {
+                let at = if *in_encoded {
+                    straight.map(to_encoded)
+                } else {
+                    straight
+                };
+                let found = cube_entry(table, *side, at);
+                let found_alpha = found[3].clamp(0.0, 1.0);
+                let mut color = [found[0], found[1], found[2]];
+                if found_alpha > 0.0 {
+                    color = color.map(|channel| channel / found_alpha);
+                }
+                if *in_encoded {
+                    color = color.map(to_linear);
+                }
+                (color, alpha * found_alpha)
+            }
+        };
+        let alpha = alpha.clamp(0.0, 1.0);
+        [
+            color[0].clamp(0.0, 1.0) * alpha,
+            color[1].clamp(0.0, 1.0) * alpha,
+            color[2].clamp(0.0, 1.0) * alpha,
+            alpha,
+        ]
+    }
+}
+
+/// How a front image is put over a back image.
+#[derive(Clone, Copy)]
+pub(super) enum Blend {
+    SourceOver,
+    SourceAtop,
+    SourceIn,
+    SourceOut,
+    MultiplyParts,
+    Addition,
+    Maximum,
+    Minimum,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    Difference,
+}
+
+impl Blend {
+    /// Composites premultiplied `front` with premultiplied `back`.
+    pub(super) fn mix(self, front: [f32; 4], back: [f32; 4]) -> [f32; 4] {
+        let (front_alpha, back_alpha) = (front[3], back[3]);
+        let each = |pair: &dyn Fn(f32, f32) -> f32| -> [f32; 4] { std::array::from_fn(|i| pair(front[i], back[i])) };
+        // The blend modes: each side shows where the other is not, the formula where both are.
+        let blended = |formula: &dyn Fn(f32, f32) -> f32| -> [f32; 4] {
+            let mut out: [f32; 4] = std::array::from_fn(|i| {
+                let source = if front_alpha > 0.0 { front[i] / front_alpha } else { 0.0 };
+                let below = if back_alpha > 0.0 { back[i] / back_alpha } else { 0.0 };
+                (1.0 - back_alpha) * front[i]
+                    + (1.0 - front_alpha) * back[i]
+                    + front_alpha * back_alpha * formula(source, below)
+            });
+            out[3] = front_alpha + back_alpha - front_alpha * back_alpha;
+            out
+        };
+        match self {
+            Blend::SourceOver => each(&|source, below| source + below * (1.0 - front_alpha)),
+            Blend::SourceAtop => each(&|source, below| source * back_alpha + below * (1.0 - front_alpha)),
+            Blend::SourceIn => each(&|source, _| source * back_alpha),
+            Blend::SourceOut => each(&|source, _| source * (1.0 - back_alpha)),
+            Blend::MultiplyParts => each(&|source, below| source * below),
+            Blend::Addition => each(&|source, below| (source + below).min(1.0)),
+            Blend::Maximum => each(&f32::max),
+            Blend::Minimum => each(&f32::min),
+            Blend::Multiply => blended(&|source, below| source * below),
+            Blend::Screen => blended(&|source, below| source + below - source * below),
+            Blend::Overlay => blended(&overlay),
+            Blend::Darken => blended(&f32::min),
+            Blend::Lighten => blended(&f32::max),
+            Blend::Difference => blended(&|source, below| (source - below).abs()),
+        }
+    }
+}
+
+/// Overlay of `source` on `below`: multiply in the dark half, screen in the light half.
+fn overlay(source: f32, below: f32) -> f32 {
+    if below <= 0.5 {
+        2.0 * source * below
+    } else {
+        1.0 - 2.0 * (1.0 - source) * (1.0 - below)
+    }
+}
+
+/// Rotates hue around the gray axis, keeping luminance.
+fn turn_hue([red, green, blue]: [f32; 3], angle: f32) -> [f32; 3] {
+    let (sine, cosine) = angle.sin_cos();
+    let rows = [
+        [
+            0.213 + cosine * 0.787 - sine * 0.213,
+            0.715 - cosine * 0.715 - sine * 0.715,
+            0.072 - cosine * 0.072 + sine * 0.928,
+        ],
+        [
+            0.213 - cosine * 0.213 + sine * 0.143,
+            0.715 + cosine * 0.285 + sine * 0.140,
+            0.072 - cosine * 0.072 - sine * 0.283,
+        ],
+        [
+            0.213 - cosine * 0.213 - sine * 0.787,
+            0.715 - cosine * 0.715 + sine * 0.715,
+            0.072 + cosine * 0.928 + sine * 0.072,
+        ],
+    ];
+    rows.map(|row| row[0] * red + row[1] * green + row[2] * blue)
+}
+
+/// The color cube's RGBA value for a color, interpolated between its eight neighbours.
+fn cube_entry(table: &[f32], side: usize, color: [f32; 3]) -> [f32; 4] {
+    let position = color.map(|channel| channel.clamp(0.0, 1.0) * (side - 1) as f32);
+    let low = position.map(|at| (at as usize).min(side - 2));
+    let part: [f32; 3] = std::array::from_fn(|i| position[i] - low[i] as f32);
+    let mut out = [0.0; 4];
+    for corner in 0..8 {
+        let step: [usize; 3] = std::array::from_fn(|i| (corner >> i) & 1);
+        let weight: f32 = (0..3)
+            .map(|i| if step[i] == 1 { part[i] } else { 1.0 - part[i] })
+            .product();
+        let index = (((low[2] + step[2]) * side + low[1] + step[1]) * side + low[0] + step[0]) * 4;
+        for (sum, value) in out.iter_mut().zip(&table[index..index + 4]) {
+            *sum += value * weight;
+        }
+    }
+    out
+}

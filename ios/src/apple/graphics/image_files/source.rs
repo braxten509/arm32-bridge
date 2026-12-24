@@ -10,7 +10,7 @@
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: status constants and `SourceState`, `register` and `copy_image_at_index`,
-//! all 16 `CGImageSource*` C entry points, and private status/decode helpers.
+//! all 17 `CGImageSource*` C entry points, and private status/decode helpers.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -20,7 +20,7 @@ use super::{
     UTI_JPEG, UTI_PNG, UTI_TIFF,
 };
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::graphics::drawing::{make_image, make_image_shared, provider_bytes, Bitmap, Space};
+use crate::apple::graphics::drawing::{make_image, make_image_shared, provider_bytes, set_image_type, Bitmap, Space};
 use crate::apple::shared::object::define_class;
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, lock, Class, Id};
@@ -54,7 +54,7 @@ struct SourceState {
     decoded: Option<(Arc<Bitmap>, u8)>,
 }
 
-/// Registers the `CGImageSource` class and all 16 `CGImageSource*` C functions.
+/// Registers the `CGImageSource` class and all 17 `CGImageSource*` C functions.
 pub(super) fn register(registry: &mut Registry) {
     let class = define_class("CGImageSource", "NSObject", SOURCE_INSTANCE_SIZE);
     let type_id = type_ids::bind_counted_class(class);
@@ -90,6 +90,10 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function(
         "CGImageSourceCreateIncremental",
         image_source_create_incremental as usize,
+    );
+    registry.function(
+        "CGImageSourceRemoveCacheAtIndex",
+        image_source_remove_cache_at_index as usize,
     );
     registry.function("CGImageSourceUpdateData", image_source_update_data as usize);
     registry.function(
@@ -415,7 +419,22 @@ extern "C" fn image_source_create_image_at_index(source: Id, index: usize, _opti
     let Some((bitmap, _)) = decode_cached(&mut state) else {
         return 0;
     };
-    make_image_shared(bitmap)
+    let picture = make_image_shared(bitmap);
+    set_image_type(picture, &state.bytes);
+    picture
+}
+
+/// Drops the decoded pixels kept for the picture; they are decoded again when next asked for.
+extern "C" fn image_source_remove_cache_at_index(source: Id, index: usize) {
+    if index != 0 {
+        return;
+    }
+    if let Some(lock_state) = source_state(source) {
+        lock_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .decoded = None;
+    }
 }
 
 extern "C" fn image_source_create_thumbnail_at_index(source: Id, index: usize, options: Id) -> Id {

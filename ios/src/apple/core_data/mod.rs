@@ -7,6 +7,8 @@
 //! primitives, and predicates/CoreFoundation/files/security modules.
 
 pub mod accelerate;
+mod accelerate_image_filters;
+mod accelerate_images;
 mod accelerate_matrix;
 #[cfg(test)]
 mod accelerate_tests;

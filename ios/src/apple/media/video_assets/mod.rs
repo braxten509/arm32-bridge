@@ -4,11 +4,13 @@
 //! define `AVAssetTrack`, `AVAssetReader`, `AVAudioMix`, and `AVCapture*` classes. Sound tracks
 //! decode for real while video decoding and camera capture report iOS-standard unavailability.
 //!
-//! Main parts, in order: job submodules (`audio_mix`, `camera`, `reader`, `tracks`), companion
-//! tests (`video_assets_tests`), shared error/media constants, `register`, and `call_later`.
+//! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_extras`, `reader`,
+//! `tracks`), companion tests (`video_assets_tests`), shared error/media constants, `register`,
+//! and `call_later`.
 
 mod audio_mix;
 mod camera;
+mod capture_extras;
 mod reader;
 mod tracks;
 
@@ -36,6 +38,7 @@ pub fn register(registry: &mut Registry) {
     audio_mix::register();
     reader::register();
     camera::register(registry);
+    capture_extras::register();
 
     // Apple's own texts for these names.
     for (name, value) in [

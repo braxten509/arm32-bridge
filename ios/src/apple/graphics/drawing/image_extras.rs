@@ -20,7 +20,7 @@ use super::canvas_state::Canvas;
 use super::color_space::{space_components, space_of};
 use super::context_calls::{locked, make_context};
 use super::image_decode::{decode, MOST_PIXEL_BYTES};
-use super::image_objects::{image, is_mask, make_image};
+use super::image_objects::{image, is_mask, make_image, set_image_type};
 use super::pixel_format::{layout, Bitmap, Space, ALPHA_MASK, PREMULTIPLIED_LAST};
 use super::shapes::{make_bytes_provider, provider_bytes};
 use crate::apple::core_data::string;
@@ -296,6 +296,7 @@ extern "C" fn image_create_with_encoded_provider(
         return 0;
     };
     let created = make_image(bitmap);
+    set_image_type(created, &bytes);
     record_image_options(created, should_interpolate, intent);
     created
 }
