@@ -1,0 +1,487 @@
+//! Metal Shading Language (MSL) program translator emitting OpenGL ES 3.00 and 3.10 GLSL.
+//!
+//! Used by `compile_msl` in `metal_shaders/mod.rs` to translate every `vertex`, `fragment`, and
+//! `kernel` entry point in an `MslProgram` into a `TranslatedFunction` with resource and vertex
+//! attribute reflection. Uses `msl_scope`, `msl_statements`, `msl_types` and `glsl_shapes`.
+//!
+//! Main parts, in order: `translate_program`, per-entry translation, argument binding, stage
+//! inputs and outputs, and the resource declarations.
+
+use std::fmt::Write as _;
+
+use super::glsl_memory::{Offset, Words};
+use super::glsl_shapes::{header, identifier, stage_prefix, struct_declaration, Shape, TextureShape};
+use super::msl_scope::{BufferUse, Term, TextureUse, Translator};
+use super::msl_statements::{is_boolean, ReturnStyle, Writer};
+use super::msl_types::{AddressSpace, MslAttribute, MslFunction, MslParameter, MslProgram, MslStruct};
+use super::{ResourceBinding, ResourceKind, ShaderStage, TranslatedFunction, VertexAttribute};
+
+/// Vectors in the largest uniform block every GLES 3 device accepts (16 KB).
+const LARGEST_UNIFORM_VECTORS: u64 = 1024;
+const VECTOR_BYTES: u64 = 16;
+
+/// The declarations and reflection collected from the signature.
+#[derive(Default)]
+struct Interface {
+    declarations: String,
+    prologue: String,
+    vertex_attributes: Vec<VertexAttribute>,
+    bindings: Vec<ResourceBinding>,
+    samplers: u32,
+}
+
+/// Translates all `vertex`, `fragment`, and `kernel` entry points; each result carries its name.
+pub(crate) fn translate_program(
+    program: &MslProgram,
+) -> Result<Vec<(&str, Result<TranslatedFunction, String>)>, String> {
+    let results: Vec<_> = program
+        .functions
+        .iter()
+        .filter_map(|function| {
+            let stage = function.stage?;
+            Some((function.name.as_str(), translate_entry(program, function, stage)))
+        })
+        .collect();
+    if results.is_empty() {
+        return Err("MSL source contains no vertex, fragment, or kernel entry points".to_string());
+    }
+    Ok(results)
+}
+
+fn translate_entry(
+    program: &MslProgram,
+    entry: &MslFunction,
+    stage: ShaderStage,
+) -> Result<TranslatedFunction, String> {
+    let mut translator = Translator::new(program, stage);
+    let globals = global_constants(&mut translator)?;
+    translator.scopes.push(Default::default());
+    let mut interface = Interface::default();
+    for parameter in &entry.parameters {
+        bind_parameter(&mut translator, &mut interface, parameter)?;
+    }
+    let mut outputs_depth = false;
+    let returns = declare_outputs(&mut translator, &mut interface, entry, &mut outputs_depth)?;
+    let mut writer = Writer {
+        output: String::new(),
+        indent: 1,
+        returns: &returns,
+    };
+    translator.statements(&mut writer, &entry.body)?;
+
+    let resources = declare_resources(&translator, &mut interface.bindings)?;
+    let structs: String = translator
+        .structs
+        .iter()
+        .map(|(_, shape)| struct_declaration(shape))
+        .collect();
+    let glsl_source = format!(
+        "{}{structs}{globals}{resources}{}\n{}void main() {{\n{}{}}}\n",
+        header(stage),
+        interface.declarations,
+        translator.helpers,
+        interface.prologue,
+        writer.output
+    );
+    Ok(TranslatedFunction {
+        name: entry.name.clone(),
+        stage,
+        glsl_source,
+        vertex_attributes: interface.vertex_attributes,
+        bindings: interface.bindings,
+        local_size: [1, 1, 1],
+        outputs_depth,
+    })
+}
+
+/// Declares program-scope constants; ones the translator cannot express only matter if used.
+fn global_constants(translator: &mut Translator<'_>) -> Result<String, String> {
+    let program = translator.program;
+    let mut output = String::new();
+    for global in &program.globals {
+        let Some(initializer) = &global.initializer else {
+            continue;
+        };
+        let Ok(shape) = translator.resolve(&global.value_type) else {
+            continue;
+        };
+        let Ok(value) = translator.value_as(initializer, &shape) else {
+            translator.pending.clear();
+            continue;
+        };
+        let name = identifier(&global.name);
+        let _ = writeln!(output, "const {} = {value};", shape.declare(&name));
+        translator.declare(&global.name, Term::value(name, shape));
+    }
+    Ok(output)
+}
+
+fn bind_parameter(
+    translator: &mut Translator<'_>,
+    interface: &mut Interface,
+    parameter: &MslParameter,
+) -> Result<(), String> {
+    let stage = translator.stage;
+    let prefix = stage_prefix(stage);
+    let attributes = &parameter.attributes;
+    let name = &parameter.name;
+    if attributes.contains(&MslAttribute::StageIn) {
+        return bind_stage_in(translator, interface, parameter);
+    }
+    for attribute in attributes {
+        match attribute {
+            MslAttribute::Buffer(index) => return bind_buffer(translator, parameter, *index),
+            MslAttribute::Texture(index) => {
+                let declared = translator.unaliased(&parameter.parameter_type);
+                let texture = TextureShape::parse(&declared.name, &declared.template_arguments)
+                    .ok_or_else(|| format!("texture type '{}' is not supported", declared.name))?;
+                if texture.written && (stage != ShaderStage::Compute || texture.read_write) {
+                    return Err("this kind of writable texture is not supported".to_string());
+                }
+                let glsl_name = identifier(&format!("{prefix}_tex_{name}"));
+                translator.textures.push(TextureUse {
+                    name: glsl_name.clone(),
+                    metal_index: *index,
+                    texture: texture.clone(),
+                    compared: false,
+                    sampled: false,
+                });
+                translator.declare(
+                    name,
+                    Term::Texture {
+                        name: glsl_name,
+                        texture,
+                    },
+                );
+                return Ok(());
+            }
+            MslAttribute::Sampler(index) => {
+                interface.bindings.push(ResourceBinding {
+                    name: name.clone(),
+                    kind: ResourceKind::Sampler,
+                    metal_index: *index,
+                    gl_binding: interface.samplers,
+                    byte_size: None,
+                });
+                interface.samplers += 1;
+                translator.declare(name, Term::Sampler);
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+
+    let shape = translator.resolve(&parameter.parameter_type)?;
+    let builtin = attributes.iter().find_map(|attribute| {
+        Some(match attribute {
+            MslAttribute::VertexId => "gl_VertexID",
+            MslAttribute::InstanceId => "gl_InstanceID",
+            MslAttribute::FrontFacing => "gl_FrontFacing",
+            MslAttribute::PointCoord => "gl_PointCoord",
+            MslAttribute::Position => "gl_FragCoord",
+            MslAttribute::ThreadPositionInGrid => "gl_GlobalInvocationID",
+            MslAttribute::ThreadgroupPositionInGrid => "gl_WorkGroupID",
+            MslAttribute::ThreadPositionInThreadgroup => "gl_LocalInvocationID",
+            MslAttribute::ThreadsPerThreadgroup => "gl_WorkGroupSize",
+            MslAttribute::ThreadIndexInThreadgroup => "gl_LocalInvocationIndex",
+            _ => return None,
+        })
+    });
+    if let Some(builtin) = builtin {
+        let vector = matches!(
+            builtin,
+            "gl_GlobalInvocationID" | "gl_WorkGroupID" | "gl_LocalInvocationID" | "gl_WorkGroupSize"
+        );
+        let source = if vector {
+            let swizzle = ["x", "xy", "xyz"][(shape.lanes().clamp(1, 3) - 1) as usize];
+            format!("{builtin}.{swizzle}")
+        } else {
+            builtin.to_string()
+        };
+        translator.declare(name, Term::value(format!("{}({source})", shape.glsl()), shape));
+        return Ok(());
+    }
+    let location = attributes.iter().find_map(|attribute| match attribute {
+        MslAttribute::Attribute(location) => Some(*location),
+        _ => None,
+    });
+    match location {
+        Some(location) if stage == ShaderStage::Vertex => {
+            let glsl_name = identifier(&format!("in_{name}"));
+            vertex_attribute(interface, &glsl_name, location, &shape)?;
+            translator.declare(name, Term::value(glsl_name, shape));
+            Ok(())
+        }
+        _ => Err(format!("parameter '{name}' has a kind the translator does not support")),
+    }
+}
+
+fn vertex_attribute(interface: &mut Interface, name: &str, location: u32, shape: &Shape) -> Result<(), String> {
+    let base = shape
+        .base()
+        .filter(|_| !is_boolean(shape))
+        .ok_or_else(|| format!("vertex attribute '{name}' must be a number or vector"))?;
+    let _ = writeln!(
+        interface.declarations,
+        "layout(location = {location}) in {};",
+        shape.declare(name)
+    );
+    interface.vertex_attributes.push(VertexAttribute {
+        name: name.to_string(),
+        location,
+        components: shape.lanes() as u8,
+        is_integer: !base.is_float(),
+    });
+    Ok(())
+}
+
+fn bind_buffer(translator: &mut Translator<'_>, parameter: &MslParameter, metal_index: u32) -> Result<(), String> {
+    let compute = translator.stage == ShaderStage::Compute;
+    let element = translator.resolve(&parameter.parameter_type)?;
+    let buffer = translator.buffers.len();
+    if translator.buffers.iter().any(|item| item.metal_index == metal_index) {
+        return Err(format!("buffer index {metal_index} is used twice"));
+    }
+    translator.buffers.push(BufferUse {
+        metal_index,
+        words: Words {
+            name: format!("{}_buffer{metal_index}", stage_prefix(translator.stage)),
+            vectors: !compute,
+        },
+        writable: compute && parameter.address_space == AddressSpace::Device && !parameter.is_const,
+        used_bytes: 0,
+        indexed_at_run_time: false,
+    });
+    let term = if translator.unaliased(&parameter.parameter_type).is_pointer {
+        Term::Pointer { buffer, element }
+    } else {
+        Term::Place {
+            buffer,
+            offset: Offset::default(),
+            shape: element,
+        }
+    };
+    translator.declare(&parameter.name, term);
+    Ok(())
+}
+
+/// Declares the members of a `[[stage_in]]` struct and gathers them back into one local.
+fn bind_stage_in(
+    translator: &mut Translator<'_>,
+    interface: &mut Interface,
+    parameter: &MslParameter,
+) -> Result<(), String> {
+    let shape = translator.resolve(&parameter.parameter_type)?;
+    let Shape::Struct(fields) = &shape else {
+        return Err("[[stage_in]] needs a struct".to_string());
+    };
+    let definition = struct_definition(
+        translator.program,
+        translator.unaliased(&parameter.parameter_type).name.as_str(),
+    )?;
+    let mut items = Vec::new();
+    for (index, (field, (field_name, field_shape))) in definition.fields.iter().zip(&fields.fields).enumerate() {
+        if translator.stage == ShaderStage::Vertex {
+            let location = field
+                .attributes
+                .iter()
+                .find_map(|attribute| match attribute {
+                    MslAttribute::Attribute(location) => Some(*location),
+                    _ => None,
+                })
+                .unwrap_or(index as u32);
+            let input = identifier(&format!("in_{field_name}"));
+            vertex_attribute(interface, &input, location, field_shape)?;
+            items.push(input);
+        } else if field.attributes.contains(&MslAttribute::Position) {
+            items.push("gl_FragCoord".to_string());
+        } else {
+            let varying = varying_name(&field.attributes, field_name);
+            declare_varying(
+                &mut interface.declarations,
+                "in",
+                &field.attributes,
+                field_shape,
+                &varying,
+            )?;
+            items.push(varying);
+        }
+    }
+    let glsl_name = identifier(&parameter.name);
+    let _ = writeln!(
+        interface.prologue,
+        "    {} = {}({});",
+        shape.declare(&glsl_name),
+        shape.glsl(),
+        items.join(", ")
+    );
+    translator.declare(&parameter.name, Term::variable(glsl_name, shape));
+    Ok(())
+}
+
+fn struct_definition<'p>(program: &'p MslProgram, name: &str) -> Result<&'p MslStruct, String> {
+    program
+        .structs
+        .iter()
+        .find(|item| item.name == name)
+        .ok_or_else(|| format!("struct '{name}' is not declared"))
+}
+
+/// The name that links a vertex output to a fragment input.
+fn varying_name(attributes: &[MslAttribute], field_name: &str) -> String {
+    let tag = attributes.iter().find_map(|attribute| match attribute {
+        MslAttribute::User(tag) if !tag.is_empty() => Some(tag.as_str()),
+        _ => None,
+    });
+    identifier(&match tag {
+        Some(tag) => format!("v_user_{tag}"),
+        None => format!("v_{field_name}"),
+    })
+}
+
+fn declare_varying(
+    declarations: &mut String,
+    direction: &str,
+    attributes: &[MslAttribute],
+    shape: &Shape,
+    name: &str,
+) -> Result<(), String> {
+    let base = shape
+        .base()
+        .filter(|_| !is_boolean(shape))
+        .ok_or_else(|| format!("stage value '{name}' must be a number or vector"))?;
+    let flat = attributes.contains(&MslAttribute::Flat) || !base.is_float();
+    let qualifier = if flat { "flat " } else { "" };
+    let _ = writeln!(declarations, "{qualifier}{direction} {};", shape.declare(name));
+    Ok(())
+}
+
+/// Declares the outputs named by the return type and says where `return` puts them.
+fn declare_outputs(
+    translator: &mut Translator<'_>,
+    interface: &mut Interface,
+    entry: &MslFunction,
+    outputs_depth: &mut bool,
+) -> Result<ReturnStyle, String> {
+    let stage = translator.stage;
+    if entry.return_type.name == "void" {
+        return Ok(ReturnStyle::Entry {
+            shape: None,
+            targets: Vec::new(),
+        });
+    }
+    if stage == ShaderStage::Compute {
+        return Err("a kernel cannot return a value".to_string());
+    }
+    let shape = translator.resolve(&entry.return_type)?;
+    let mut targets = Vec::new();
+    if let Shape::Struct(fields) = &shape {
+        let definition = struct_definition(
+            translator.program,
+            translator.unaliased(&entry.return_type).name.as_str(),
+        )?;
+        for (index, (field, (field_name, field_shape))) in definition.fields.iter().zip(&fields.fields).enumerate() {
+            let target = if stage == ShaderStage::Vertex {
+                if field.attributes.contains(&MslAttribute::Position) {
+                    "gl_Position".to_string()
+                } else if field.attributes.contains(&MslAttribute::PointSize) {
+                    "gl_PointSize".to_string()
+                } else {
+                    let varying = varying_name(&field.attributes, field_name);
+                    declare_varying(
+                        &mut interface.declarations,
+                        "out",
+                        &field.attributes,
+                        field_shape,
+                        &varying,
+                    )?;
+                    varying
+                }
+            } else if field.attributes.contains(&MslAttribute::Depth) {
+                *outputs_depth = true;
+                "gl_FragDepth".to_string()
+            } else {
+                let location = field
+                    .attributes
+                    .iter()
+                    .find_map(|attribute| match attribute {
+                        MslAttribute::Color(location) => Some(*location),
+                        _ => None,
+                    })
+                    .unwrap_or(index as u32);
+                color_output(&mut interface.declarations, location, field_shape)
+            };
+            targets.push((Some(field_name.clone()), target));
+        }
+    } else if stage == ShaderStage::Vertex {
+        targets.push((None, "gl_Position".to_string()));
+    } else {
+        targets.push((None, color_output(&mut interface.declarations, 0, &shape)));
+    }
+    Ok(ReturnStyle::Entry {
+        shape: Some(shape),
+        targets,
+    })
+}
+
+fn color_output(declarations: &mut String, location: u32, shape: &Shape) -> String {
+    let name = format!("frag_color_{location}");
+    let _ = writeln!(
+        declarations,
+        "layout(location = {location}) out {};",
+        shape.declare(&name)
+    );
+    name
+}
+
+/// Declares textures and the word arrays behind buffers, sized to what the shader reaches.
+fn declare_resources(translator: &Translator<'_>, bindings: &mut Vec<ResourceBinding>) -> Result<String, String> {
+    let mut output = String::new();
+    for (position, texture) in translator.textures.iter().enumerate() {
+        let gl_binding = position as u32;
+        let declaration = texture.texture.declare(&texture.name, texture.compared, gl_binding);
+        let _ = writeln!(output, "{declaration}");
+        bindings.push(ResourceBinding {
+            name: texture.name.clone(),
+            kind: texture.texture.kind.clone(),
+            metal_index: texture.metal_index,
+            gl_binding,
+            byte_size: None,
+        });
+    }
+    let stage = translator.stage;
+    for (position, buffer) in translator.buffers.iter().enumerate() {
+        let gl_binding = position as u32;
+        let block = format!("{}Buf{}", stage_prefix(stage), buffer.metal_index);
+        let name = &buffer.words.name;
+        let byte_size = if stage == ShaderStage::Compute {
+            let _ = writeln!(
+                output,
+                "layout(std430, binding = {gl_binding}) buffer {block} {{ uint {name}[]; }};"
+            );
+            None
+        } else {
+            let vectors = if buffer.indexed_at_run_time {
+                LARGEST_UNIFORM_VECTORS
+            } else {
+                buffer.used_bytes.div_ceil(VECTOR_BYTES).max(1)
+            };
+            if vectors > LARGEST_UNIFORM_VECTORS {
+                return Err("a buffer is larger than a uniform block can be".to_string());
+            }
+            let _ = writeln!(
+                output,
+                "layout(std140) uniform {block} {{ highp uvec4 {name}[{vectors}]; }};"
+            );
+            Some((vectors * VECTOR_BYTES) as u32)
+        };
+        bindings.push(ResourceBinding {
+            name: block,
+            kind: ResourceKind::Buffer,
+            metal_index: buffer.metal_index,
+            gl_binding,
+            byte_size,
+        });
+    }
+    Ok(output)
+}

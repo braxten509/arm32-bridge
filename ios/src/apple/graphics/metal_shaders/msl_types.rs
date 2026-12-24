@@ -1,0 +1,200 @@
+//! Metal Shading Language (MSL) syntax tree types.
+//!
+//! Used by `msl_parser.rs` and `msl_statement_parser.rs` to build an `MslProgram`, which the
+//! `msl_to_glsl`, `msl_statements` and `msl_expressions` modules translate. Uses `ShaderStage`
+//! from the parent module.
+//!
+//! Main parts, in order: address space and attribute enums, then type, struct, function,
+//! statement and expression nodes.
+
+use std::collections::HashMap;
+
+use super::ShaderStage;
+
+/// Metal pointer or variable address space qualifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AddressSpace {
+    None,
+    Constant,
+    Device,
+    Thread,
+    Threadgroup,
+}
+
+/// Parsed `[[...]]` attribute attached to an MSL parameter or struct field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MslAttribute {
+    Position,
+    PointSize,
+    PointCoord,
+    FrontFacing,
+    VertexId,
+    InstanceId,
+    StageIn,
+    Flat,
+    Attribute(u32),
+    Buffer(u32),
+    Texture(u32),
+    Sampler(u32),
+    Color(u32),
+    Depth,
+    User(String),
+    ThreadPositionInGrid,
+    ThreadgroupPositionInGrid,
+    ThreadPositionInThreadgroup,
+    ThreadsPerThreadgroup,
+    ThreadIndexInThreadgroup,
+    Other(String),
+}
+
+/// Parsed MSL type reference (scalar, vector, matrix, texture, sampler, pointer, or struct).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MslType {
+    pub(crate) name: String,
+    pub(crate) template_arguments: Vec<String>,
+    pub(crate) is_pointer: bool,
+    pub(crate) is_reference: bool,
+    pub(crate) array_length: Option<String>,
+}
+
+/// One field inside an MSL `struct` declaration.
+#[derive(Clone, Debug)]
+pub(crate) struct MslField {
+    pub(crate) field_type: MslType,
+    pub(crate) name: String,
+    pub(crate) attributes: Vec<MslAttribute>,
+}
+
+/// Top-level MSL `struct` definition.
+#[derive(Clone, Debug)]
+pub(crate) struct MslStruct {
+    pub(crate) name: String,
+    pub(crate) fields: Vec<MslField>,
+}
+
+/// Top-level MSL `constant` or `constexpr` declaration.
+#[derive(Clone, Debug)]
+pub(crate) struct MslGlobal {
+    pub(crate) value_type: MslType,
+    pub(crate) name: String,
+    pub(crate) initializer: Option<MslExpression>,
+}
+
+/// One parameter in an MSL function signature.
+#[derive(Clone, Debug)]
+pub(crate) struct MslParameter {
+    pub(crate) address_space: AddressSpace,
+    pub(crate) parameter_type: MslType,
+    pub(crate) name: String,
+    pub(crate) attributes: Vec<MslAttribute>,
+    pub(crate) is_const: bool,
+}
+
+/// Top-level MSL function (either an entry point or a helper function).
+#[derive(Clone, Debug)]
+pub(crate) struct MslFunction {
+    pub(crate) stage: Option<ShaderStage>,
+    pub(crate) return_type: MslType,
+    pub(crate) name: String,
+    pub(crate) parameters: Vec<MslParameter>,
+    pub(crate) body: Vec<MslStatement>,
+}
+
+/// Complete parsed MSL translation unit.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MslProgram {
+    pub(crate) structs: Vec<MslStruct>,
+    pub(crate) globals: Vec<MslGlobal>,
+    pub(crate) type_aliases: HashMap<String, MslType>,
+    pub(crate) functions: Vec<MslFunction>,
+}
+
+/// One statement inside an MSL function body.
+#[derive(Clone, Debug)]
+pub(crate) enum MslStatement {
+    Block(Vec<MslStatement>),
+    VariableDeclaration {
+        variable_type: MslType,
+        declarations: Vec<(String, Option<String>, Option<MslExpression>)>,
+    },
+    Expression(MslExpression),
+    Return(Option<MslExpression>),
+    If {
+        condition: MslExpression,
+        then_branch: Box<MslStatement>,
+        else_branch: Option<Box<MslStatement>>,
+    },
+    While {
+        condition: MslExpression,
+        body: Box<MslStatement>,
+    },
+    DoWhile {
+        body: Box<MslStatement>,
+        condition: MslExpression,
+    },
+    For {
+        initializer: Option<Box<MslStatement>>,
+        condition: Option<MslExpression>,
+        step: Option<MslExpression>,
+        body: Box<MslStatement>,
+    },
+    Switch {
+        expression: MslExpression,
+        cases: Vec<(Option<MslExpression>, Vec<MslStatement>)>,
+    },
+    Break,
+    Continue,
+    Discard,
+    Empty,
+}
+
+/// One expression inside an MSL statement or initializer.
+#[derive(Clone, Debug)]
+pub(crate) enum MslExpression {
+    IntLiteral(String),
+    FloatLiteral(String),
+    BoolLiteral(bool),
+    Ident(String),
+    Unary {
+        operator: String,
+        operand: Box<MslExpression>,
+        is_postfix: bool,
+    },
+    Binary {
+        operator: String,
+        left: Box<MslExpression>,
+        right: Box<MslExpression>,
+    },
+    Ternary {
+        condition: Box<MslExpression>,
+        then_expression: Box<MslExpression>,
+        else_expression: Box<MslExpression>,
+    },
+    Call {
+        callee: String,
+        arguments: Vec<MslExpression>,
+    },
+    MethodCall {
+        receiver: Box<MslExpression>,
+        method: String,
+        arguments: Vec<MslExpression>,
+    },
+    Member {
+        receiver: Box<MslExpression>,
+        field: String,
+    },
+    Index {
+        receiver: Box<MslExpression>,
+        index: Box<MslExpression>,
+    },
+    Cast {
+        target_type: MslType,
+        expression: Box<MslExpression>,
+    },
+    InitializerList(Vec<MslExpression>),
+    /// `as_type<T>(x)`: the same bits seen as another type.
+    Bitcast {
+        target_type: MslType,
+        expression: Box<MslExpression>,
+    },
+}
