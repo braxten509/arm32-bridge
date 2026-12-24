@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use crate::loader::symbols::{leak, leak_cstr, Registry};
 
 use super::super::runtime::{self, cstr, lock, Class, Id, Sel};
+use super::accessors::ivar_get_offset;
 use super::{class_read_only, read};
 
 const CLASS_RO_IVARS_OFFSET: usize = 48;
@@ -107,6 +108,7 @@ pub(crate) extern "C" fn get_instance_variable(class: Class, name: *const libc::
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("class_getInstanceVariable", get_instance_variable as usize);
+    registry.function("class_getProperty", get_property as usize);
     registry.function("class_copyIvarList", copy_ivar_list as usize);
     registry.function("object_getIvar", object_get_ivar as usize);
     registry.function("object_getIndexedIvars", object_get_indexed_ivars as usize);
@@ -137,15 +139,7 @@ pub(super) extern "C" fn object_get_ivar(object: Id, ivar: usize) -> Id {
     if object == 0 || ivar == 0 {
         return 0;
     }
-    unsafe {
-        let offset_cell = read::<usize>(ivar);
-        let offset = if offset_cell == 0 {
-            0
-        } else {
-            read::<i32>(offset_cell) as isize
-        };
-        read::<usize>((object as isize + offset) as usize)
-    }
+    unsafe { read::<usize>((object as isize + ivar_get_offset(ivar)) as usize) }
 }
 
 /// The bytes after the object's own fields (its class's size, word-aligned).
@@ -314,33 +308,71 @@ extern "C" fn add_protocol(class: Class, protocol: usize) -> bool {
     true
 }
 
-/// Whether the class or a parent declares the property (compiled or added).
-fn has_property(class: Class, name: &str) -> bool {
+/// The property of that name the class or a parent declares (compiled or added), or 0.
+fn find_property(class: Class, name: &str) -> usize {
+    // The chain is read first: the two tables are never locked together here.
+    let chain: Vec<Class> = {
+        let runtime = lock();
+        std::iter::successors(Some(class), |current| {
+            runtime.classes.get(current).map(|record| record.superclass)
+        })
+        .take_while(|current| runtime.classes.contains_key(current))
+        .collect()
+    };
     let added = ADDED_PROPERTIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let runtime = lock();
-    let mut current = class;
-    while let Some(record) = runtime.classes.get(&current) {
-        if added
+    for current in chain {
+        let found = added
             .as_ref()
             .and_then(|table| table.get(&current))
-            .map(|list| list.iter().any(|(property_name, _)| property_name == name))
-            .unwrap_or(false)
-        {
-            return true;
+            .and_then(|list| list.iter().find(|(property_name, _)| property_name == name));
+        if let Some(&(_, property)) = found {
+            return property;
         }
-        unsafe {
-            let list = read::<usize>(class_read_only(current) + CLASS_RO_PROPERTIES_OFFSET);
-            if list != 0 {
-                let entry_size = read::<u32>(list) as usize;
-                let count = read::<u32>(list + LIST_COUNT_OFFSET) as usize;
-                if (0..count).any(|i| cstr(read::<usize>(list + LIST_HEADER_BYTES + i * entry_size)) == name) {
-                    return true;
-                }
-            }
+        let compiled = unsafe { read::<usize>(class_read_only(current) + CLASS_RO_PROPERTIES_OFFSET) };
+        let found = property_records(compiled)
+            .into_iter()
+            .find(|&property| unsafe { cstr(read::<usize>(property)) } == name);
+        if let Some(property) = found {
+            return property;
         }
-        current = record.superclass;
     }
-    false
+    0
+}
+
+/// The property_t records of a compiled property list.
+fn property_records(list: usize) -> Vec<usize> {
+    if list == 0 {
+        return Vec::new();
+    }
+    let (entry_size, count) = unsafe {
+        (
+            read::<u32>(list) as usize,
+            read::<u32>(list + LIST_COUNT_OFFSET) as usize,
+        )
+    };
+    (0..count)
+        .map(|index| list + LIST_HEADER_BYTES + index * entry_size)
+        .collect()
+}
+
+extern "C" fn get_property(class: Class, name: *const libc::c_char) -> usize {
+    if class == 0 || name.is_null() {
+        return 0;
+    }
+    find_property(class, &unsafe { cstr(name as usize) })
+}
+
+/// Takes in the properties a category adds to `class`; they are listed before the class's own.
+pub(crate) fn add_category_properties(class: Class, list: usize) {
+    let records = property_records(list);
+    if records.is_empty() {
+        return;
+    }
+    let mut added = ADDED_PROPERTIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let properties = added.get_or_insert_with(HashMap::new).entry(class).or_default();
+    for property in records {
+        properties.push((unsafe { cstr(read::<usize>(property)) }, property));
+    }
 }
 
 /// objc_property_attribute_t { const char *name; const char *value; }
@@ -358,7 +390,7 @@ extern "C" fn add_property(class: Class, name: *const libc::c_char, attributes: 
         return false;
     }
     let name = unsafe { cstr(name as usize) };
-    if has_property(class, &name) {
+    if find_property(class, &name) != 0 {
         return false;
     }
     let pairs = if attributes == 0 {
