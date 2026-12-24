@@ -75,8 +75,9 @@ pub(crate) fn linux_errno(apple: i32) -> Option<i32> {
 
 const APPLE_OPEN_NONBLOCK: i32 = 0x4;
 const APPLE_OPEN_APPEND: i32 = 0x8;
-const APPLE_OPEN_CREATE: i32 = 0x200;
-const APPLE_OPEN_TRUNCATE: i32 = 0x400;
+pub(super) const APPLE_OPEN_WRITE_ONLY: i32 = 0x1;
+pub(super) const APPLE_OPEN_CREATE: i32 = 0x200;
+pub(super) const APPLE_OPEN_TRUNCATE: i32 = 0x400;
 const APPLE_OPEN_EXCLUSIVE: i32 = 0x800;
 const APPLE_OPEN_SHARED_LOCK: i32 = 0x10;
 const APPLE_OPEN_EXCLUSIVE_LOCK: i32 = 0x20;
@@ -146,18 +147,27 @@ unsafe extern "C" fn ios_openat_impl(
     flags: i32,
     arguments: *const u64,
 ) -> i32 {
-    let directory = if directory == APPLE_CURRENT_DIRECTORY {
+    open_in_directory(host_directory(directory), path, flags, arguments)
+}
+
+/// The host's number for the directory an Apple `...at` call starts from.
+pub(super) fn host_directory(apple: i32) -> i32 {
+    if apple == APPLE_CURRENT_DIRECTORY {
         libc::AT_FDCWD
     } else {
         // Linux's own "current directory" number is just a bad descriptor to Apple.
-        directory.max(-1)
-    };
-    open_in_directory(directory, path, flags, arguments)
+        apple.max(-1)
+    }
 }
 
 /// `open` and `openat`: a relative `path` starts from `directory` (a host number).
 /// `arguments` holds the mode, read only when the file may be created.
-unsafe fn open_in_directory(directory: i32, path: *const libc::c_char, flags: i32, arguments: *const u64) -> i32 {
+pub(super) unsafe fn open_in_directory(
+    directory: i32,
+    path: *const libc::c_char,
+    flags: i32,
+    arguments: *const u64,
+) -> i32 {
     if path.is_null() {
         *super::host_errno() = libc::EFAULT;
         return -1;
@@ -220,14 +230,17 @@ unsafe extern "C" fn ios_fcntl_impl(fd: i32, command: i32, va: *const u64) -> i3
 
 // ----- stat -----
 
-unsafe fn apple_stat(host: &libc::stat, out: *mut u8) {
-    std::ptr::write_bytes(out, 0, 144);
+/// The size of Apple's `struct stat`.
+pub(super) const APPLE_STAT_BYTES: usize = 144;
+
+pub(super) unsafe fn apple_stat(host: &libc::stat, out: *mut u8) {
+    std::ptr::write_bytes(out, 0, APPLE_STAT_BYTES);
     *(out as *mut i32) = host.st_dev as i32;
     *(out.add(4) as *mut u16) = host.st_mode as u16;
     *(out.add(6) as *mut u16) = host.st_nlink as u16;
     *(out.add(8) as *mut u64) = host.st_ino;
-    *(out.add(16) as *mut u32) = host.st_uid;
-    *(out.add(20) as *mut u32) = host.st_gid;
+    *(out.add(16) as *mut u32) = super::user_accounts::apple_user_id(host.st_uid);
+    *(out.add(20) as *mut u32) = super::user_accounts::apple_group_id(host.st_gid);
     *(out.add(24) as *mut i32) = host.st_rdev as i32;
     let times = [
         (host.st_atime, host.st_atime_nsec),
@@ -613,6 +626,9 @@ pub fn register(registry: &mut Registry) {
     registry.function("lstat", ios_lstat as usize);
     registry.function("fstat", ios_fstat as usize);
     registry.function("opendir", ios_opendir as usize);
+    // opendir with options (hide whiteouts, drop doubled names) that change nothing here: the
+    // host lists each name once. The extra argument is left unread.
+    registry.function("__opendir2", ios_opendir as usize);
     registry.function("readdir", ios_readdir as usize);
     registry.function("closedir", libc::closedir as usize);
     registry.function("access", ios_access as usize);

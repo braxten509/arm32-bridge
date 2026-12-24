@@ -1,7 +1,7 @@
 //! Extended Apple C library helpers: math, stdio, strings, environment, locales, and dyld.
 //!
 //! Used by `super::register`, `super::libc`, `crate::loader::varargs`, and `crate::iphone_32bit`.
-//! Uses `super::{host_errno, io, libc}`, `crate::loader::{symbols, varargs}`, and `crate::apple::core_data::foundation`.
+//! Uses `super::{host_errno, io, libc, program_arguments}`, `crate::loader::{symbols, varargs}`, and `crate::apple::core_data::foundation`.
 //!
 //! Main parts, in order: submodules (`attributes`, `locale`, and tests), double-precision math
 //! and stdio wrappers, string and environment helpers, `uname`/`atexit`, and `register`.
@@ -14,6 +14,7 @@ mod posix_extras;
 
 pub use locale::with_guest_ctype;
 
+use super::program_arguments;
 use crate::loader::symbols::{leak_cstr, Registry};
 use crate::loader::varargs::{self, Args};
 use std::collections::HashMap;
@@ -260,6 +261,11 @@ fn valid_name(name: &[u8]) -> bool {
     !name.is_empty() && !name.contains(&b'=')
 }
 
+/// Fills the list behind `environ` before the game starts; `setenv` and `unsetenv` keep it up to date.
+pub(super) fn publish_environment() {
+    with_environment(|table| program_arguments::set_environment(table));
+}
+
 extern "C" fn ios_getenv(name: *const libc::c_char) -> usize {
     if name.is_null() {
         return 0;
@@ -287,6 +293,7 @@ extern "C" fn ios_setenv(name: *const libc::c_char, value: *const libc::c_char, 
     with_environment(|table| {
         if overwrite != 0 || !table.contains_key(name) {
             table.insert(name.to_vec(), leak_cstr(&String::from_utf8_lossy(value)));
+            program_arguments::set_environment(table);
         }
     });
     0
@@ -302,7 +309,11 @@ extern "C" fn ios_unsetenv(name: *const libc::c_char) -> i32 {
         set_errno(libc::EINVAL);
         return -1;
     }
-    with_environment(|table| table.remove(name));
+    with_environment(|table| {
+        if table.remove(name).is_some() {
+            program_arguments::set_environment(table);
+        }
+    });
     0
 }
 

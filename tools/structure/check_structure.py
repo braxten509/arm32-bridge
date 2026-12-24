@@ -13,6 +13,7 @@ length, opening note, doc comments and names, from doc_check.py and name_check.p
 the old-files list rules, and main(), which prints each problem with how to fix it.
 """
 
+import os
 import re
 import shlex
 import subprocess
@@ -26,9 +27,14 @@ from doc_check import code_lines, doc_problems  # noqa: E402  (after turning off
 from languages import language_for  # noqa: E402
 from name_check import DEFAULT_CUT_WORDS, DEFAULT_SHORT_WORDS, name_problems, name_words, word_problem  # noqa: E402
 
+# In a linked worktree Git gives its hooks GIT_DIR, and then calls the folder it is asked from the top level.
 ROOT = Path(
     subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, cwd=Path(__file__).resolve().parent
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parent,
+        env={name: value for name, value in os.environ.items() if name not in ("GIT_DIR", "GIT_WORK_TREE")},
     ).stdout.strip()
     or "."
 ).resolve()
