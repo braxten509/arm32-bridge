@@ -80,13 +80,22 @@ pub(super) fn bind(images: &[&Loaded], new: &[&Loaded], report: &mut LoadReport)
             write(file, bind, value);
         }
     }
-    // Weak definitions: all files use one. A lone program already uses its own.
-    if images.len() > 1 {
-        for file in new {
-            for bind in file.image.binds.iter().filter(|bind| bind.kind == BindKind::Weak) {
-                if let Some(value) = coalesced(images, &bind.symbol) {
-                    write(file, bind, value);
-                }
+    // Weak definitions: all files use one. A lone program already uses its own, except C++
+    // type_info (`__ZTI*`) that our C++ runtime also offers, so catching a runtime-thrown
+    // exception (such as `std::out_of_range` in GNU-libstdc++ games) matches by address.
+    for file in new {
+        for bind in file.image.binds.iter().filter(|bind| bind.kind == BindKind::Weak) {
+            let value = if bind.symbol.starts_with("__ZTI") {
+                system_symbols::find(&bind.symbol, None)
+                    .map(|(address, _)| address)
+                    .or_else(|| (images.len() > 1).then(|| coalesced(images, &bind.symbol)).flatten())
+            } else if images.len() > 1 {
+                coalesced(images, &bind.symbol)
+            } else {
+                None
+            };
+            if let Some(value) = value {
+                write(file, bind, value);
             }
         }
     }
