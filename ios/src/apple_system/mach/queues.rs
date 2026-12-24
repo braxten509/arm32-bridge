@@ -1,40 +1,50 @@
-//! Grand Central Dispatch queues: main, global, serial, concurrent, targeting, and suspension.
+//! Dispatch queue scheduling: serial and concurrent order, barriers, targets, and suspension.
 //!
-//! Used by `super::{dispatch, mach_tests, register}`, `crate::apple_system::{groups, timers}`,
-//! and `crate::fw/unavailable`. Uses `super::blocks` for copying and running blocks,
-//! `super::dispatch::WORKERS` for background execution, `crate::apple::core_data::run_loop` for main-queue work,
-//! and `crate::apple_system::timers` when retargeting timer sources.
+//! Used by `super::{dispatch, queue_records, queue_context, queue_functions, mach_tests, register}`,
+//! `crate::apple_system::{groups, timers, sources}`, and the unavailable services. Uses `super::blocks`
+//! for blocks, `super::dispatch::WORKERS` for threads, `super::queue_records` for what each queue is,
+//! `super::queue_context` for the running frame, `super::sync_turns` for waiting callers, and the run loop for main-queue work.
 //!
-//! Main parts, in order: queue constants and state types, global queue and suspension registries,
-//! `register`, public/crate dispatch queue entry points, and private scheduling and holding helpers.
+//! Main parts, in order: job and queue state types, suspension and target registries, `register`,
+//! public/crate dispatch queue entry points, and private scheduling and holding helpers.
 
 use super::blocks::{block_copy, block_release, call_block, BlockHeader};
 use super::dispatch::WORKERS;
-use crate::apple_system::timers;
-use crate::loader::symbols::{leak, Registry};
+use super::queue_context::{self, Frame};
+use super::queue_records::{self, main_queue};
+use super::sync_turns::Turn;
+use super::{dispatch_blocks, queue_functions};
+use crate::apple::shared::counted;
+use crate::apple_system::sources;
+use crate::loader::symbols::Registry;
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-const QUEUE_OBJECT_WORDS: usize = 16;
-const GLOBAL_QUEUE_COUNT: usize = 8;
-const DISPATCH_QUEUE_OVERCOMMIT: u64 = 2;
-const PRIORITY_HIGH: i64 = 2;
-const PRIORITY_DEFAULT: i64 = 0;
-const PRIORITY_LOW: i64 = -2;
-const PRIORITY_BACKGROUND: i64 = -32768;
 const MAX_TARGET_CHAIN_DEPTH: usize = 32;
-
-type DoneSignal = Arc<(Mutex<bool>, Condvar)>;
 
 /// A block to run, the queue it was sent to, who waits for it, and its place in sending order.
 struct Job {
     block: usize,
     sent_to: usize,
-    done: Option<DoneSignal>,
+    /// Set when the sender waits and runs the block itself.
+    turn: Option<Arc<Turn>>,
     order: u64,
     barrier: bool,
+    /// The sender's frames when it waits for the block: it still holds those queues.
+    inherited: Vec<Frame>,
+    /// Keeps the queue alive until the block ran.
+    _queue: QueueHold,
+}
+
+/// One reference to a queue, given back when dropped.
+struct QueueHold(usize);
+
+impl Drop for QueueHold {
+    fn drop(&mut self) {
+        counted::release(self.0);
+    }
 }
 
 struct SerialQueue {
@@ -51,18 +61,13 @@ struct ConcurrentState {
     barrier_running: bool,
     /// `dispatch_suspend` count: no queued block or barrier starts while above 0.
     suspended: u32,
+    /// `dispatch_queue_set_width`: most ordinary blocks at once (0: no limit).
+    width: usize,
     /// Sequence numbers of barriers temporarily parked in `SUSPENSIONS` due to a suspended target.
     parked_barriers: Vec<u64>,
     /// Sequence numbers of ordinary blocks popped or parked so barriers cannot overtake them.
     parked_readers: Vec<u64>,
     waiting: VecDeque<Job>,
-}
-
-#[repr(C)]
-struct ApplyBlock {
-    header: BlockHeader,
-    iterations: usize,
-    inner_block: usize,
 }
 
 #[derive(Default)]
@@ -82,9 +87,6 @@ struct Suspensions {
     held: HashMap<usize, VecDeque<Job>>,
 }
 
-static MAIN_QUEUE_OBJECT: OnceLock<usize> = OnceLock::new();
-/// The global queues: HIGH, DEFAULT, LOW, BACKGROUND, each plain and overcommit.
-static GLOBAL_QUEUE_OBJECTS: OnceLock<[usize; GLOBAL_QUEUE_COUNT]> = OnceLock::new();
 static NEXT_ORDER: AtomicU64 = AtomicU64::new(0);
 static SERIAL_QUEUES: Mutex<Option<HashMap<usize, &'static SerialQueue>>> = Mutex::new(None);
 static CONCURRENT_QUEUES: Mutex<Option<HashMap<usize, &'static ConcurrentQueue>>> = Mutex::new(None);
@@ -96,56 +98,26 @@ static ANY_SUSPENDED: AtomicUsize = AtomicUsize::new(0);
 static TARGETS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
 
 thread_local! {
-    static CURRENT_QUEUE: Cell<usize> = const { Cell::new(0) };
     /// The serial queue whose worker this thread is (0 means none).
     static CURRENT_RUNNER: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Registers dispatch queue functions and `_dispatch_main_q`.
+/// Registers the functions that put blocks on queues and change their targets.
 pub(super) fn register(registry: &mut Registry) {
-    registry.function("dispatch_get_global_queue", dispatch_get_global_queue as usize);
     registry.function("dispatch_get_current_queue", dispatch_get_current_queue as usize);
-    registry.function("dispatch_queue_create", dispatch_queue_create as usize);
     registry.function("dispatch_async", dispatch_async as usize);
     registry.function("dispatch_sync", dispatch_sync as usize);
+    registry.function("dispatch_async_and_wait", dispatch_sync as usize);
     registry.function("dispatch_barrier_async", dispatch_barrier_async as usize);
     registry.function("dispatch_barrier_sync", dispatch_barrier_sync as usize);
-    registry.function("dispatch_apply", dispatch_apply as usize);
-    registry.function("dispatch_release", dispatch_noop as usize);
-    registry.function("dispatch_retain", dispatch_noop as usize);
+    registry.function("dispatch_barrier_async_and_wait", dispatch_barrier_sync as usize);
+    registry.function("dispatch_apply", queue_functions::dispatch_apply as usize);
     registry.function("dispatch_set_target_queue", dispatch_set_target_queue as usize);
-    registry.data("_dispatch_main_q", main_queue());
 }
 
-/// Returns the global queue for a priority and `DISPATCH_QUEUE_OVERCOMMIT`, or NULL if unknown.
-pub(crate) extern "C" fn dispatch_get_global_queue(priority: i64, flags: u64) -> usize {
-    let index = match priority {
-        PRIORITY_HIGH => 0,
-        PRIORITY_DEFAULT => 1,
-        PRIORITY_LOW => 2,
-        PRIORITY_BACKGROUND => 3,
-        _ => return 0,
-    };
-    if flags & !DISPATCH_QUEUE_OVERCOMMIT != 0 {
-        return 0;
-    }
-    let queues = GLOBAL_QUEUE_OBJECTS.get_or_init(|| std::array::from_fn(|_| leak([0usize; QUEUE_OBJECT_WORDS])));
-    queues[index * 2 + usize::from(flags & DISPATCH_QUEUE_OVERCOMMIT != 0)]
-}
-
-/// Creates a serial queue when `attributes` is 0, or a concurrent queue otherwise.
-pub(crate) extern "C" fn dispatch_queue_create(_label: usize, attributes: usize) -> usize {
-    let queue = leak([0usize; QUEUE_OBJECT_WORDS]);
-    if attributes == 0 {
-        let state: &'static SerialQueue = Box::leak(Box::new(SerialQueue {
-            jobs: Mutex::new(Jobs::default()),
-        }));
-        SERIAL_QUEUES
-            .lock()
-            .unwrap()
-            .get_or_insert_with(Default::default)
-            .insert(queue, state);
-    } else {
+/// Gives a new queue object its serial or concurrent scheduling state.
+pub(super) fn add_queue(queue: usize, concurrent: bool) {
+    if concurrent {
         let state: &'static ConcurrentQueue = Box::leak(Box::new(ConcurrentQueue {
             state: Mutex::new(ConcurrentState::default()),
         }));
@@ -154,8 +126,16 @@ pub(crate) extern "C" fn dispatch_queue_create(_label: usize, attributes: usize)
             .unwrap()
             .get_or_insert_with(Default::default)
             .insert(queue, state);
+    } else {
+        let state: &'static SerialQueue = Box::leak(Box::new(SerialQueue {
+            jobs: Mutex::new(Jobs::default()),
+        }));
+        SERIAL_QUEUES
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .insert(queue, state);
     }
-    queue
 }
 
 /// Copies `block` and enqueues it on `queue`; the queue releases its copy after running it.
@@ -173,45 +153,15 @@ pub(crate) extern "C" fn dispatch_barrier_async(queue: usize, block: usize) {
 pub(crate) extern "C" fn dispatch_barrier_sync(queue: usize, block: usize) {
     let runner = runs_on(queue);
     if concurrent_queue(runner).is_some() {
-        let done: DoneSignal = Arc::new((Mutex::new(false), Condvar::new()));
-        submit(make_job(block, queue, Some(done.clone()), true));
-        wait_for(&done);
+        submit_and_wait(queue, runner, block, true);
     } else {
         dispatch_sync(queue, block);
     }
 }
 
-/// Invokes `block(index)` for `index` in `0..iterations` via `queue`'s scheduler and waits.
-pub(crate) extern "C" fn dispatch_apply(iterations: usize, queue: usize, block: usize) {
-    if iterations == 0 || block == 0 {
-        return;
-    }
-    extern "C" fn invoke_apply(wrapper: *const ApplyBlock) {
-        let (iterations, inner) = unsafe { ((*wrapper).iterations, (*wrapper).inner_block) };
-        let invoke: extern "C" fn(usize, usize) =
-            unsafe { std::mem::transmute((*(inner as *const BlockHeader)).invoke) };
-        for index in 0..iterations {
-            invoke(inner, index);
-        }
-    }
-    static DESCRIPTOR: [usize; 4] = [0, std::mem::size_of::<ApplyBlock>(), 0, 0];
-    let wrapper = ApplyBlock {
-        header: BlockHeader {
-            isa: 0,
-            flags: 0,
-            reserved: 0,
-            invoke: invoke_apply as usize,
-            descriptor: &DESCRIPTOR,
-        },
-        iterations,
-        inner_block: block,
-    };
-    dispatch_sync(queue, &wrapper as *const ApplyBlock as usize);
-}
-
 /// Enqueues a block already copied for the queue; the queue releases it once it has run.
 pub(crate) fn send_copied(queue: usize, copy: usize) {
-    submit(make_job(copy, queue, None, false));
+    submit(make_job(copy, queue, None, dispatch_blocks::is_barrier(copy)));
 }
 
 /// Suspends a queue created by the game, returning `false` for main, global, or unknown queues.
@@ -295,27 +245,19 @@ pub(super) fn next_order() -> u64 {
 }
 
 pub(super) extern "C" fn dispatch_get_current_queue() -> usize {
-    let current = CURRENT_QUEUE.with(|cell| cell.get());
-    if current != 0 {
-        current
-    } else if crate::apple::core_data::run_loop::is_main_thread() {
-        main_queue()
-    } else {
-        dispatch_get_global_queue(PRIORITY_DEFAULT, 0)
-    }
+    queue_context::current_queue()
 }
 
 /// Runs `block` on `queue`'s turn and waits until it finishes.
 pub(super) extern "C" fn dispatch_sync(queue: usize, block: usize) {
-    let inline = || run_as(queue, block);
+    let barrier = dispatch_blocks::is_barrier(block);
+    let inline = || run_as(queue, block, barrier);
     let runner = runs_on(queue);
-    let done: DoneSignal = Arc::new((Mutex::new(false), Condvar::new()));
     if runner == main_queue() {
         if crate::apple::core_data::run_loop::is_main_thread() {
             return inline();
         }
-        submit(make_job(block, queue, Some(done.clone()), false));
-        wait_for(&done);
+        submit_and_wait(queue, runner, block, barrier);
     } else if let Some(state) = serial_queue(runner) {
         if CURRENT_RUNNER.with(|cell| cell.get()) == runner {
             // On Apple this waits forever; running it here keeps the game going.
@@ -340,34 +282,96 @@ pub(super) extern "C" fn dispatch_sync(queue: usize, block: usize) {
             }
         }
         drop(suspensions);
-        submit(make_job(block, queue, Some(done.clone()), false));
-        wait_for(&done);
+        submit_and_wait(queue, runner, block, barrier);
     } else if concurrent_queue(runner).is_some() {
-        submit(make_job(block, queue, Some(done.clone()), false));
-        wait_for(&done);
+        submit_and_wait(queue, runner, block, barrier);
     } else {
-        match try_hold(make_job(block, queue, Some(done.clone()), false), runner) {
-            None => wait_for(&done),
+        let turn = Arc::new(Turn::new());
+        match try_hold(make_job(block, queue, Some(turn.clone()), barrier), runner) {
+            None => turn.wait(inline),
             Some(_) => inline(),
         }
     }
 }
 
-/// Retargets a dispatch queue or timer source; a null target restores the default global queue.
+/// Queues `block` and runs it on this thread when its turn comes (the main queue runs it itself).
+fn submit_and_wait(queue: usize, runner: usize, block: usize, barrier: bool) {
+    let turn = Arc::new(Turn::new());
+    submit(make_job(block, queue, Some(turn.clone()), barrier));
+    turn.wait(|| {
+        let before = CURRENT_RUNNER.with(Cell::get);
+        if serial_queue(runner).is_some() {
+            CURRENT_RUNNER.with(|cell| cell.set(runner));
+        }
+        run_as(queue, block, barrier);
+        CURRENT_RUNNER.with(|cell| cell.set(before));
+    });
+}
+
+/// Retargets a dispatch queue or source; a null target restores the default global queue.
 pub(super) extern "C" fn dispatch_set_target_queue(object: usize, queue: usize) {
-    if object == 0 || object == main_queue() || object == queue {
+    if object == 0 || object == main_queue() || object == queue || queue_records::is_global(object) {
         return;
     }
-    if timers::retarget(object, queue) {
+    if sources::retarget(object, queue) {
         return;
     }
-    let mut targets = TARGETS.lock().unwrap();
-    let targets = targets.get_or_insert_with(Default::default);
-    if queue == 0 {
-        targets.remove(&object);
-    } else {
-        targets.insert(object, queue);
+    counted::retain(queue);
+    let old = {
+        let mut targets = TARGETS.lock().unwrap();
+        let targets = targets.get_or_insert_with(Default::default);
+        if queue == 0 {
+            targets.remove(&object)
+        } else {
+            targets.insert(object, queue)
+        }
+    };
+    counted::release(old.unwrap_or(0));
+}
+
+/// Gives back the reference a queue that is going away holds on its target.
+pub(super) fn release_target(queue: usize) {
+    counted::release(target_of(queue).unwrap_or(0));
+}
+
+/// `queue` followed by its targets.
+pub(super) fn target_chain(queue: usize) -> Vec<usize> {
+    let mut chain = vec![queue];
+    while chain.len() < MAX_TARGET_CHAIN_DEPTH {
+        match target_of(chain[chain.len() - 1]) {
+            Some(target) => chain.push(target),
+            None => break,
+        }
     }
+    chain
+}
+
+/// Whether blocks sent to `queue` run one at a time.
+pub(super) fn is_serial(queue: usize) -> bool {
+    let runner = runs_on(queue);
+    runner == main_queue() || serial_queue(runner).is_some()
+}
+
+/// Whether `queue` is a concurrent queue the game made.
+pub(super) fn is_concurrent(queue: usize) -> bool {
+    concurrent_queue(queue).is_some()
+}
+
+/// The width of a concurrent queue the game made (`None` when it has no limit or is no such queue).
+pub(super) fn width_of(queue: usize) -> Option<usize> {
+    let width = concurrent_queue(queue)?.state.lock().unwrap().width;
+    (width > 0).then_some(width)
+}
+
+/// Sets the width of a concurrent queue the game made; false for any other object.
+pub(super) fn set_width(queue: usize, width: usize) -> bool {
+    let Some(state) = concurrent_queue(queue) else {
+        return false;
+    };
+    let mut inner = state.state.lock().unwrap();
+    inner.width = width;
+    drain_concurrent(queue, state, inner);
+    true
 }
 
 #[cfg(test)]
@@ -380,25 +384,51 @@ pub(super) fn suspended_queue_count() -> usize {
     ANY_SUSPENDED.load(Ordering::SeqCst)
 }
 
-fn main_queue() -> usize {
-    *MAIN_QUEUE_OBJECT.get_or_init(|| leak([0usize; QUEUE_OBJECT_WORDS]))
+pub(super) fn target_of(queue: usize) -> Option<usize> {
+    TARGETS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|table| table.get(&queue))
+        .copied()
 }
 
-fn make_job(block: usize, sent_to: usize, done: Option<DoneSignal>, barrier: bool) -> Job {
+fn make_job(block: usize, sent_to: usize, turn: Option<Arc<Turn>>, barrier: bool) -> Job {
+    counted::retain(sent_to);
+    let inherited = if turn.is_some() {
+        queue_context::frames()
+    } else {
+        Vec::new()
+    };
     Job {
         block,
         sent_to,
-        done,
+        turn,
         order: next_order(),
         barrier,
+        inherited,
+        _queue: QueueHold(sent_to),
     }
 }
 
 /// Runs a job; sync blocks belong to the caller, while async blocks are released once done.
+///
+/// A waiting caller runs its block on its own thread; only the main thread runs one for it.
 fn run_job(work: Job) {
-    run_as(work.sent_to, work.block);
-    match work.done {
-        Some(done) => mark_done(&done),
+    if let Some(turn) = &work.turn {
+        if !crate::apple::core_data::run_loop::is_main_thread() {
+            return turn.call();
+        }
+    }
+    let pool = queue_records::record(work.sent_to)
+        .is_some_and(|record| record.pool_per_block)
+        .then(counted::pool_mark);
+    queue_context::with_frames(work.inherited, || run_as(work.sent_to, work.block, work.barrier));
+    if let Some(mark) = pool {
+        counted::pool_drain(mark);
+    }
+    match work.turn {
+        Some(turn) => turn.finish(),
         None => block_release(work.block as *mut BlockHeader),
     }
 }
@@ -455,7 +485,7 @@ fn drain_concurrent(runner: usize, queue: &'static ConcurrentQueue, mut state: M
             ready.push(job);
             break;
         }
-        if state.barrier_running {
+        if state.barrier_running || (state.width > 0 && state.active >= state.width) {
             break;
         }
         let job = state.waiting.pop_front().unwrap();
@@ -508,23 +538,9 @@ fn runs_on(queue: usize) -> usize {
     current
 }
 
-/// Runs `block` while reporting `queue` from `dispatch_get_current_queue`.
-fn run_as(queue: usize, block: usize) {
-    let before = CURRENT_QUEUE.with(|cell| cell.replace(queue));
-    unsafe { call_block(block) };
-    CURRENT_QUEUE.with(|cell| cell.set(before));
-}
-
-fn mark_done(done: &(Mutex<bool>, Condvar)) {
-    *done.0.lock().unwrap() = true;
-    done.1.notify_all();
-}
-
-fn wait_for(done: &(Mutex<bool>, Condvar)) {
-    let mut finished = done.0.lock().unwrap();
-    while !*finished {
-        finished = done.1.wait(finished).unwrap();
-    }
+/// Runs `block` while this thread counts as running `queue`.
+fn run_as(queue: usize, block: usize, barrier: bool) {
+    queue_context::within(Frame { queue, barrier }, || unsafe { call_block(block) });
 }
 
 fn enqueue(queue: usize, state: &'static SerialQueue, work: Job) {
@@ -644,5 +660,3 @@ fn submit_with(locked: Option<&mut Suspensions>, work: Job) {
         }));
     }
 }
-
-extern "C" fn dispatch_noop(_object: usize) {}

@@ -15,6 +15,8 @@ pub mod libc;
 pub mod mach;
 pub mod near;
 pub mod net;
+pub mod source_monitors;
+pub mod sources;
 pub mod suspend;
 pub mod threads;
 pub mod timers;
