@@ -3,15 +3,16 @@
 //! Used by `fw::register`, `loader::android`, and Apple frameworks needing app state, device
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: app lifecycle (`app`), contacts (`contacts`), misc helpers (`extras`),
-//! Game Center (`game_center`), Network framework (`network`), file paths (`paths`),
-//! reachability/services (`services`), small helper classes (`small_classes`), StoreKit
-//! (`store_kit`), system info (`system`), and unavailable-service stand-ins (`unavailable`).
+//! Main parts, in order: `app`, `contacts`, `extras`, `game_center`, `game_controller`,
+//! `haptics`, `network`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
+//! `unavailable`, `uniform_types`, and `user_activity`.
 
 pub mod app;
 pub mod contacts;
 pub mod extras;
 pub mod game_center;
+pub mod game_controller;
+pub mod haptics;
 pub mod network;
 pub mod paths;
 #[allow(clippy::module_inception)]
