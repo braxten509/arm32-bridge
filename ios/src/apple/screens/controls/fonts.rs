@@ -21,7 +21,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 pub(super) const SYSTEM_FONT: &str = ".HelveticaNeueInterface-Regular";
 pub(super) const BOLD_FONT: &str = ".HelveticaNeueInterface-MediumP4";
-const ITALIC_FONT: &str = ".HelveticaNeueInterface-Italic";
+pub(super) const ITALIC_FONT: &str = ".HelveticaNeueInterface-Italic";
 
 const LETTER_WIDTH_NUMERATOR: f64 = 11.0;
 const LETTER_WIDTH_DENOMINATOR: f64 = 20.0;
@@ -137,6 +137,7 @@ pub(super) fn register() {
             ("boldSystemFontOfSize:", font_bold as usize),
             ("italicSystemFontOfSize:", font_italic as usize),
             ("fontWithName:size:", font_named as usize),
+            ("fontWithDescriptor:size:", font_with_descriptor as usize),
             ("systemFontSize", font_system_size as usize),
             ("labelFontSize", font_label_size as usize),
             ("buttonFontSize", font_button_size as usize),
@@ -149,6 +150,7 @@ pub(super) fn register() {
         font_class,
         &[
             ("fontWithSize:", font_with_size as usize),
+            ("fontDescriptor", font_descriptor as usize),
             ("pointSize", font_point_size as usize),
             ("fontName", font_name as usize),
             ("familyName", font_family as usize),
@@ -184,6 +186,10 @@ extern "C" fn font_named(_: Class, _: Sel, name: Id, size: f64) -> Id {
     )
 }
 
+extern "C" fn font_with_descriptor(_: Class, _: Sel, descriptor: Id, size: f64) -> Id {
+    super::font_descriptor::font_from_descriptor(descriptor, size)
+}
+
 extern "C" fn font_system_size(_: Class, _: Sel) -> f64 {
     SYSTEM_FONT_SIZE
 }
@@ -210,6 +216,11 @@ extern "C" fn font_names_for_family(_: Class, _: Sel, _family: Id) -> Id {
 
 extern "C" fn font_with_size(this: Id, _: Sel, size: f64) -> Id {
     font(&text_of(get_id(this, "fontName")), size)
+}
+
+extern "C" fn font_descriptor(this: Id, _: Sel) -> Id {
+    let (name, size) = font_name_and_size(this);
+    super::font_descriptor::descriptor_for_font(&name, size)
 }
 
 extern "C" fn font_point_size(this: Id, _: Sel) -> f64 {

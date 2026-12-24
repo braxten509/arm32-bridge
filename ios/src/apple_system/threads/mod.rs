@@ -14,6 +14,7 @@ mod lifecycle;
 mod locks;
 mod named_semaphores;
 mod names;
+mod once;
 mod reader_writer_locks;
 mod specific_data;
 mod unfair_lock;
@@ -35,6 +36,7 @@ pub fn register(registry: &mut Registry) {
     attributes::register(registry);
     named_semaphores::register(registry);
     names::register(registry);
+    once::register(registry);
     reader_writer_locks::register(registry);
     specific_data::register(registry);
     unfair_lock::register(registry);

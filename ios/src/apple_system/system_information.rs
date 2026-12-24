@@ -119,7 +119,7 @@ pub fn sysctl_numeric(parts: &[i32]) -> Option<Vec<u8>> {
     Some(entry)
 }
 
-extern "C" fn ios_sysctl(
+pub(crate) extern "C" fn ios_sysctl(
     mib: *const i32,
     count: u32,
     old: *mut u8,

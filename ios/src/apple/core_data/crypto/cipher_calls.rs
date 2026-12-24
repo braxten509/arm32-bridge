@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::cipher::{
-    cc_crypt, Cryptor, BUFFER_TOO_SMALL, ECB_MODE, KEY_SIZE_ERROR, PARAM_ERROR, SUCCESS, UNIMPLEMENTED,
+    cc_crypt, CipherMode, Cryptor, BUFFER_TOO_SMALL, ECB_MODE, KEY_SIZE_ERROR, PARAM_ERROR, SUCCESS, UNIMPLEMENTED,
 };
 use super::{read_bytes, write_bytes};
 use crate::loader::linked_sdk::built_with_sdk_at_least;
@@ -34,7 +34,24 @@ const ALGORITHM_RC4: u32 = 4;
 /// Not available here: the project has no RC2 cipher.
 const ALGORITHM_RC2: u32 = 5;
 const ALGORITHM_BLOWFISH: u32 = 6;
-/// From this SDK on, `CCCryptorReset` refuses modes without an initial vector.
+/// `CCMode` numbers.
+const MODE_ECB: u32 = 1;
+const MODE_CBC: u32 = 2;
+const MODE_CFB: u32 = 3;
+const MODE_CTR: u32 = 4;
+const MODE_GSM_CIPHER: u32 = 5;
+const MODE_LRW: u32 = 6;
+const MODE_OFB: u32 = 7;
+const MODE_XTS: u32 = 8;
+const MODE_RC4: u32 = 9;
+const MODE_CFB8: u32 = 10;
+/// `CCPadding` numbers.
+const PADDING_NONE: u32 = 0;
+const PADDING_PKCS7: u32 = 1;
+/// `CCModeOptions` flags for CTR mode.
+const MODE_OPTION_CTR_LITTLE_ENDIAN: u32 = 1;
+const MODE_OPTION_CTR_BIG_ENDIAN: u32 = 2;
+/// From this SDK on, `CCCryptorReset` refuses every mode but CBC.
 const STRICT_RESET_SDK: u32 = 11;
 const AES_BLOCK_BYTES: usize = 16;
 const SMALL_BLOCK_BYTES: usize = 8;
@@ -50,6 +67,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CCCrypt", one_shot as usize);
     registry.function("CCCryptorGetOutputLength", cryptor_output_length as usize);
     registry.function("CCCryptorCreate", cryptor_create as usize);
+    registry.function("CCCryptorCreateWithMode", cryptor_create_with_mode as usize);
     registry.function("CCCryptorUpdate", cryptor_update as usize);
     registry.function("CCCryptorFinal", cryptor_final as usize);
     registry.function("CCCryptorReset", cryptor_reset as usize);
@@ -119,15 +137,59 @@ extern "C" fn cryptor_create(
     let initial_vector = (!initial_vector.is_null() && uses_initial_vector(algorithm, options))
         .then(|| unsafe { read_bytes(initial_vector, block_bytes) });
     match Cryptor::new(operation == OPERATION_DECRYPT, algorithm, options, key, initial_vector) {
-        Ok(cryptor) => {
-            let reference = with_table(|table| {
-                table.last_reference += 1;
-                table.live.insert(table.last_reference, cryptor);
-                table.last_reference
-            });
-            unsafe { out.write_unaligned(reference) };
-            SUCCESS
-        }
+        Ok(cryptor) => store_cryptor(cryptor, out),
+        Err(status) => status,
+    }
+}
+
+/// `CCCryptorCreateWithMode`, whose last four arguments arrive on the stack.
+///
+/// Apple arm64 packs stack arguments by their own size, so the two 32-bit ones (`numRounds` then
+/// `options`) share one 8-byte slot. The host's ABI gives each its own slot, so they are declared
+/// here as that one shared word, which keeps `out` where the game put it.
+#[allow(clippy::too_many_arguments)]
+extern "C" fn cryptor_create_with_mode(
+    operation: u32,
+    mode: u32,
+    algorithm: u32,
+    padding: u32,
+    initial_vector: *const u8,
+    key: *const u8,
+    key_length: usize,
+    _tweak: *const u8,
+    _tweak_length: usize,
+    rounds_and_options: u64,
+    out: *mut usize,
+) -> i32 {
+    let options = (rounds_and_options >> u32::BITS) as u32;
+    if out.is_null() {
+        return PARAM_ERROR;
+    }
+    unsafe { out.write_unaligned(0) };
+    if let Err(status) = check_request(operation, algorithm, key, key_length) {
+        return status;
+    }
+    let (cipher_mode, padded) = match resolve_mode(mode, algorithm, padding, options) {
+        Ok(resolved) => resolved,
+        Err(status) => return status,
+    };
+    let key = unsafe { read_bytes(key, key_length) };
+    let block_bytes = if algorithm == ALGORITHM_AES {
+        AES_BLOCK_BYTES
+    } else {
+        SMALL_BLOCK_BYTES
+    };
+    let initial_vector = (!initial_vector.is_null() && cipher_mode.uses_initial_vector())
+        .then(|| unsafe { read_bytes(initial_vector, block_bytes) });
+    match Cryptor::with_mode(
+        operation == OPERATION_DECRYPT,
+        cipher_mode,
+        algorithm,
+        padded,
+        key,
+        initial_vector,
+    ) {
+        Ok(cryptor) => store_cryptor(cryptor, out),
         Err(status) => status,
     }
 }
@@ -191,16 +253,17 @@ extern "C" fn cryptor_final(reference: usize, out: *mut u8, available: usize, mo
     })
 }
 
-/// Starts over with a new initial vector (all zeros when the game gives none). A cryptor
-/// without one is refused for games built with a newer SDK; older games get success, and a
-/// block cipher drops what was waiting.
+/// Starts over with a new initial vector (all zeros when the game gives none).
+///
+/// Games built with a newer SDK may only reset CBC. Older games get success: a mode with an
+/// initial vector takes the new one, and a block cipher without one drops what was waiting.
 extern "C" fn cryptor_reset(reference: usize, initial_vector: *const u8) -> i32 {
     with_cryptor(reference, |cryptor| {
         let block_bytes = cryptor.block_size();
+        if !cryptor.is_cbc() && built_with_sdk_at_least(STRICT_RESET_SDK) {
+            return UNIMPLEMENTED;
+        }
         if !cryptor.chains() {
-            if built_with_sdk_at_least(STRICT_RESET_SDK) {
-                return UNIMPLEMENTED;
-            }
             // A stream cipher refuses the shared reset and keeps its place, as Apple's old one does.
             let _ = cryptor.reset(None);
             return SUCCESS;
@@ -242,6 +305,75 @@ fn check_request(operation: u32, algorithm: u32, key: *const u8, key_length: usi
 /// ECB mode and the RC4 stream cipher have no initial vector.
 fn uses_initial_vector(algorithm: u32, options: u32) -> bool {
     algorithm != ALGORITHM_RC4 && options & ECB_MODE == 0
+}
+
+fn resolve_mode(mode: u32, algorithm: u32, padding: u32, options: u32) -> Result<(CipherMode, bool), i32> {
+    let padded = match padding {
+        PADDING_NONE => false,
+        PADDING_PKCS7 => true,
+        _ => return Err(PARAM_ERROR),
+    };
+    match mode {
+        MODE_ECB => {
+            if algorithm == ALGORITHM_RC4 {
+                return Err(PARAM_ERROR);
+            }
+            Ok((CipherMode::Ecb, padded))
+        }
+        MODE_CBC => {
+            if algorithm == ALGORITHM_RC4 {
+                return Err(PARAM_ERROR);
+            }
+            Ok((CipherMode::Cbc, padded))
+        }
+        MODE_CFB => {
+            if algorithm == ALGORITHM_RC4 {
+                return Err(PARAM_ERROR);
+            }
+            Ok((CipherMode::Cfb, false))
+        }
+        MODE_CTR => {
+            if algorithm == ALGORITHM_RC4 {
+                return Err(PARAM_ERROR);
+            }
+            let big_endian = match options {
+                0 | MODE_OPTION_CTR_BIG_ENDIAN => true,
+                MODE_OPTION_CTR_LITTLE_ENDIAN => false,
+                _ => return Err(PARAM_ERROR),
+            };
+            Ok((CipherMode::Ctr { big_endian }, false))
+        }
+        MODE_OFB => {
+            if algorithm == ALGORITHM_RC4 {
+                return Err(PARAM_ERROR);
+            }
+            Ok((CipherMode::Ofb, false))
+        }
+        MODE_RC4 => {
+            if algorithm != ALGORITHM_RC4 {
+                return Err(PARAM_ERROR);
+            }
+            Ok((CipherMode::Rc4, false))
+        }
+        MODE_CFB8 => {
+            if algorithm == ALGORITHM_RC4 {
+                return Err(PARAM_ERROR);
+            }
+            Ok((CipherMode::Cfb8, false))
+        }
+        MODE_GSM_CIPHER | MODE_LRW | MODE_XTS => Err(UNIMPLEMENTED),
+        _ => Err(PARAM_ERROR),
+    }
+}
+
+fn store_cryptor(cryptor: Cryptor, out: *mut usize) -> i32 {
+    let reference = with_table(|table| {
+        table.last_reference += 1;
+        table.live.insert(table.last_reference, cryptor);
+        table.last_reference
+    });
+    unsafe { out.write_unaligned(reference) };
+    SUCCESS
 }
 
 fn with_table<Answer>(work: impl FnOnce(&mut Cryptors) -> Answer) -> Answer {

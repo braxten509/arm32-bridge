@@ -99,7 +99,11 @@ pub(crate) extern "C" fn ios_poll(descriptors: *mut libc::pollfd, count: u32, ti
 }
 
 #[no_mangle]
-unsafe extern "C" fn ios_ioctl_handler(descriptor: i32, request: u64, variadic_arguments: *const u64) -> i32 {
+pub(crate) unsafe extern "C" fn ios_ioctl_handler(
+    descriptor: i32,
+    request: u64,
+    variadic_arguments: *const u64,
+) -> i32 {
     let argument = *variadic_arguments as usize;
     let host = match request {
         APPLE_FIONBIO => libc::FIONBIO as u64,

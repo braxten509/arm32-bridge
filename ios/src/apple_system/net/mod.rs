@@ -23,7 +23,7 @@ mod net_tests;
 
 use crate::loader::symbols::Registry;
 
-pub(crate) use control::ios_select;
+pub(crate) use control::{ios_ioctl_handler, ios_select};
 pub(crate) use lookup::{
     apple_lookup_error, find_addresses, ios_gethostbyname, ios_getnameinfo, ios_inet_ntop, ios_inet_pton, AddressEntry,
     Hints,

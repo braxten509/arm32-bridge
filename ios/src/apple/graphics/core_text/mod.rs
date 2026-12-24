@@ -35,6 +35,7 @@ use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, lock, Class, Id};
 use crate::loader::symbols::Registry;
 
+pub(crate) use descriptor::descriptor_attributes;
 pub(crate) use font_metrics::postscript_name_to_character;
 pub(crate) use font_tables::sfnt_tables;
 

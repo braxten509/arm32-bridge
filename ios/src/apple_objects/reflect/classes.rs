@@ -199,6 +199,15 @@ extern "C" fn copy_class_list(count: *mut u32) -> usize {
     list as usize
 }
 
+/// Whether `class` is a runtime-allocated pair not yet registered by `objc_registerClassPair`.
+pub(super) fn is_pending(class: Class) -> bool {
+    PENDING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|pending_set| pending_set.contains(&class))
+}
+
 /// Whether objc_allocateClassPair or objc_initializeClassPair made this class.
 pub(crate) fn is_made_at_runtime(class: Class) -> bool {
     DYNAMIC_PAIRS
@@ -238,6 +247,7 @@ pub(super) extern "C" fn dispose_class_pair(class: Class) {
     if let Some(pending_set) = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
         pending_set.remove(&class);
     }
+    super::ivars::remove_added_ivars(class);
     lock().dispose_class_pair(class);
     if let Some(meta) = OWNED_PAIRS
         .lock()

@@ -110,10 +110,24 @@ pub(super) fn descriptor_state(descriptor: Id) -> Option<&'static DescriptorStat
     object_state::<DescriptorState>(descriptor, class)
 }
 
+/// Returns the attributes dictionary of a `CTFontDescriptorRef` or `UIFontDescriptor`.
+pub(crate) fn descriptor_attributes(descriptor: Id) -> Option<Id> {
+    if let Some(state) = descriptor_state(descriptor) {
+        return Some(state.attributes);
+    }
+    if descriptor != 0 && runtime::responds(descriptor, "fontAttributes") {
+        let attributes = runtime::send(descriptor, "fontAttributes", &[]);
+        if attributes != 0 {
+            return Some(attributes);
+        }
+    }
+    None
+}
+
 /// Returns a fresh snapshot of all attributes in `descriptor` as `(key, value)` pairs.
 pub(super) fn descriptor_pairs(descriptor: Id) -> Vec<(Id, Id)> {
-    descriptor_state(descriptor)
-        .map(|state| collections::dictionary_pairs(state.attributes))
+    descriptor_attributes(descriptor)
+        .map(collections::dictionary_pairs)
         .unwrap_or_default()
 }
 
@@ -386,20 +400,20 @@ extern "C" fn descriptor_match_with_progress(
 }
 
 extern "C" fn descriptor_copy_attributes(descriptor: Id) -> Id {
-    let Some(state) = descriptor_state(descriptor) else {
+    let Some(attributes) = descriptor_attributes(descriptor) else {
         return retained_copy(collections::dictionary_from(&[]));
     };
-    copy_dictionary_pairs(state.attributes)
+    copy_dictionary_pairs(attributes)
 }
 
 extern "C" fn descriptor_copy_attribute(descriptor: Id, attribute: Id) -> Id {
-    let Some(state) = descriptor_state(descriptor) else {
+    let Some(attributes) = descriptor_attributes(descriptor) else {
         return 0;
     };
     if attribute == 0 || !string::is_string(attribute) {
         return 0;
     }
-    let value = dictionary_entry(state.attributes, &string::get(attribute));
+    let value = dictionary_entry(attributes, &string::get(attribute));
     retained_copy(value)
 }
 

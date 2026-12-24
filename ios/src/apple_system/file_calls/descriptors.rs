@@ -84,7 +84,7 @@ unsafe extern "C" fn ios_faccessat(directory: i32, path: *const libc::c_char, mo
     libc::faccessat(directory, path.as_ptr(), mode, 0)
 }
 
-extern "C" fn ios_pread(descriptor: i32, buffer: *mut libc::c_void, count: usize, offset: i64) -> isize {
+pub(crate) extern "C" fn ios_pread(descriptor: i32, buffer: *mut libc::c_void, count: usize, offset: i64) -> isize {
     blocking(|| unsafe { libc::pread(descriptor, buffer, count, offset as libc::off_t) })
 }
 
@@ -114,7 +114,7 @@ unsafe extern "C" fn ios_utime(path: *const libc::c_char, times: *const libc::ut
     libc::utime(path.as_ptr(), times)
 }
 
-extern "C" fn ios_dup2(from: i32, to: i32) -> i32 {
+pub(crate) extern "C" fn ios_dup2(from: i32, to: i32) -> i32 {
     let result = unsafe { libc::dup2(from, to) };
     if result >= 0 {
         // The copy of an offline socket is one too, and whatever `to` was is closed.
