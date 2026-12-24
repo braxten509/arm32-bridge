@@ -73,6 +73,9 @@ pub fn register(registry: &mut Registry) {
     media::web::register(registry);
     core_data::xml::register(registry);
     core_data::sqlite::register(registry);
+    core_data::bzip2::register(registry);
+    core_data::unicode::register(registry);
+    core_data::xml_push::register(registry);
     core_data::accelerate::register(registry);
     core_data::regex::register(registry);
     core_data::locks::register(registry);
