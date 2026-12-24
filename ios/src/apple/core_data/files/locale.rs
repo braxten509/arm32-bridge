@@ -219,6 +219,7 @@ pub(super) fn register() {
             ("initWithLocaleIdentifier:", locale_init_with_identifier as usize),
         ],
     );
+    super::locale_properties::register(locale);
 }
 
 /// Returns the stored identifier of a locale, defaulting to `"en_US"`.
