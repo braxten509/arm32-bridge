@@ -1,16 +1,16 @@
-//! CoreMedia times and sample buffers, plus CoreVideo pixel buffers and GL ES texture cache.
+//! CoreMedia times and sample buffers, plus CoreVideo pixel buffers and GL/Metal texture caches.
 //!
 //! Used by `crate::apple::register`, `crate::apple::core_data::keychain` (CoreFoundation retain/release hooks),
-//! and `super::video_assets`. On iOS pixel buffers and GL textures share memory; here they stay
+//! and `super::video_assets`. On iOS pixel buffers and GPU textures share memory; here they stay
 //! synchronized via upload on write-unlock and GPU readback on lock.
 //!
-//! `CVMetal*` symbols are intentionally omitted so weak imports remain null and games choose
-//! their OpenGL ES path. Main parts, in order: job submodules (`block_memory`, `lifetime`,
+//! Main parts, in order: job submodules (`block_memory`, `lifetime`, `metal_texture_cache`,
 //! `pixel_buffer`, `samples`, `texture_cache`, `time`), companion tests, public re-exports, and
 //! `register`.
 
 mod block_memory;
 mod lifetime;
+mod metal_texture_cache;
 mod pixel_buffer;
 mod samples;
 mod texture_cache;
@@ -56,4 +56,5 @@ pub fn register(registry: &mut Registry) {
     samples::register(registry);
     pixel_buffer::register(registry);
     texture_cache::register(registry);
+    metal_texture_cache::register(registry);
 }

@@ -1,0 +1,429 @@
+//! `MTLRenderCommandEncoder` Objective-C class recording render state and draws.
+//!
+//! Used by `super::commands` when a command buffer creates a render encoder from an
+//! `MTLRenderPassDescriptor`, and flushes its recorded `RenderAction` list back into the command
+//! buffer on `endEncoding`; `super::render_bindings` records resource bindings through it.
+//!
+//! Uses `super::{backend, buffers, commands, pass_descriptors, pipelines, render_bindings,
+//! define_metal_class, MetalScissorRect, MetalViewport}`, `crate::apple::core_data::string`,
+//! `crate::apple::shared::{counted, object}`, and `crate::apple_objects::runtime`.
+//!
+//! Main parts, in order: encoder state table, `register`, `make_render_encoder`, recording
+//! helpers, state-setting handlers, draw handlers, and encoding lifecycle handlers.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use super::backend::{RecordedCommand, RenderAction, RenderPassSpec};
+use super::buffers::buffer_info;
+use super::commands::{append_recorded_command, hold_resource};
+use super::pass_descriptors::{pass_textures, render_pass_spec};
+use super::pipelines::{depth_stencil_state_spec, render_pipeline_handle};
+use super::{define_metal_class, render_bindings, MetalScissorRect, MetalViewport};
+use crate::apple::core_data::string;
+use crate::apple::shared::counted;
+use crate::apple::shared::object::methods;
+use crate::apple_objects::runtime::{self, Id, Sel};
+
+struct RenderEncoderState {
+    device: Id,
+    command_buffer: Id,
+    pass: RenderPassSpec,
+    actions: Vec<RenderAction>,
+    sync_in_buffers: Vec<Id>,
+    ended: bool,
+    label: String,
+}
+
+static RENDER_ENCODERS: OnceLock<Mutex<HashMap<Id, RenderEncoderState>>> = OnceLock::new();
+
+fn render_encoders() -> &'static Mutex<HashMap<Id, RenderEncoderState>> {
+    RENDER_ENCODERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers the `MTLRenderCommandEncoder` Objective-C class.
+pub(super) fn register() {
+    let encoder = define_metal_class(
+        "MTLRenderCommandEncoder",
+        "NSObject",
+        &["MTLRenderCommandEncoder", "MTLCommandEncoder"],
+    );
+    methods(
+        encoder,
+        &[
+            ("device", encoder_device as usize),
+            ("label", encoder_label as usize),
+            ("setLabel:", encoder_set_label as usize),
+            ("setRenderPipelineState:", encoder_set_pipeline as usize),
+            ("setDepthStencilState:", encoder_set_depth_stencil as usize),
+            ("setViewport:", encoder_set_viewport as usize),
+            ("setViewports:count:", encoder_set_viewports as usize),
+            ("setScissorRect:", encoder_set_scissor as usize),
+            ("setScissorRects:count:", encoder_set_scissors as usize),
+            ("setCullMode:", encoder_set_cull_mode as usize),
+            ("setFrontFacingWinding:", encoder_set_front_facing as usize),
+            ("setDepthBias:slopeScale:clamp:", encoder_set_depth_bias as usize),
+            ("setDepthClipMode:", encoder_noop_usize as usize),
+            ("setTriangleFillMode:", encoder_noop_usize as usize),
+            ("setBlendColorRed:green:blue:alpha:", encoder_set_blend_color as usize),
+            ("setStencilReferenceValue:", encoder_set_stencil_ref as usize),
+            (
+                "setStencilFrontReferenceValue:backReferenceValue:",
+                encoder_set_stencil_front_back_ref as usize,
+            ),
+            ("setVisibilityResultMode:offset:", encoder_noop_two_usize as usize),
+            (
+                "drawPrimitives:vertexStart:vertexCount:",
+                encoder_draw_primitives as usize,
+            ),
+            (
+                "drawPrimitives:vertexStart:vertexCount:instanceCount:",
+                encoder_draw_primitives_instanced as usize,
+            ),
+            (
+                "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:",
+                encoder_draw_primitives_base_instance as usize,
+            ),
+            (
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:",
+                encoder_draw_indexed as usize,
+            ),
+            (
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:",
+                encoder_draw_indexed_instanced as usize,
+            ),
+            (
+                "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
+                encoder_draw_indexed_full as usize,
+            ),
+            ("useResource:usage:", encoder_noop_two_usize as usize),
+            ("useResources:count:usage:", encoder_noop_three_usize as usize),
+            ("useHeap:", encoder_noop_usize as usize),
+            ("useHeaps:count:", encoder_noop_two_usize as usize),
+            ("updateFence:afterStages:", encoder_noop_two_usize as usize),
+            ("waitForFence:beforeStages:", encoder_noop_two_usize as usize),
+            ("insertDebugSignpost:", encoder_noop_usize as usize),
+            ("pushDebugGroup:", encoder_noop_usize as usize),
+            ("popDebugGroup", encoder_noop as usize),
+            ("endEncoding", encoder_end_encoding as usize),
+        ],
+    );
+    render_bindings::register(encoder);
+}
+
+/// Allocates an autoreleased `MTLRenderCommandEncoder` bound to `command_buffer`.
+pub(super) fn make_render_encoder(device: Id, command_buffer: Id, descriptor: Id) -> Id {
+    let pass = render_pass_spec(descriptor);
+    let object = runtime::alloc_instance(runtime::class_named("MTLRenderCommandEncoder"));
+    render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            object,
+            RenderEncoderState {
+                device,
+                command_buffer,
+                pass,
+                actions: Vec::new(),
+                sync_in_buffers: Vec::new(),
+                ended: false,
+                label: String::new(),
+            },
+        );
+    counted::track(object, free_render_encoder);
+    for texture in pass_textures(descriptor) {
+        hold_resource(command_buffer, texture);
+    }
+    counted::autorelease(object)
+}
+
+fn free_render_encoder(object: Id) {
+    render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&object);
+}
+
+pub(super) fn push_action(this: Id, action: RenderAction) {
+    if let Some(state) = render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&this)
+    {
+        if !state.ended {
+            state.actions.push(action);
+        }
+    }
+}
+
+/// Keeps a resource alive until the command buffer has run.
+pub(super) fn hold(this: Id, resource: Id) {
+    let command_buffer = render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&this)
+        .map(|state| state.command_buffer);
+    if let Some(command_buffer) = command_buffer {
+        hold_resource(command_buffer, resource);
+    }
+}
+
+pub(super) fn note_sync_buffer(this: Id, buffer_object: Id) {
+    if buffer_object == 0 {
+        return;
+    }
+    hold(this, buffer_object);
+    if let Some(state) = render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&this)
+    {
+        if !state.sync_in_buffers.contains(&buffer_object) {
+            state.sync_in_buffers.push(buffer_object);
+        }
+    }
+}
+
+extern "C" fn encoder_device(this: Id, _: Sel) -> Id {
+    render_encoders()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.device)
+        .unwrap_or(0)
+}
+
+extern "C" fn encoder_label(this: Id, _: Sel) -> Id {
+    render_encoders()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .filter(|state| !state.label.is_empty())
+        .map(|state| string::make(&state.label))
+        .unwrap_or(0)
+}
+
+extern "C" fn encoder_set_label(this: Id, _: Sel, label: Id) {
+    let text = if label != 0 { string::get(label) } else { String::new() };
+    if let Some(state) = render_encoders().lock().unwrap().get_mut(&this) {
+        state.label = text;
+    }
+}
+
+extern "C" fn encoder_set_pipeline(this: Id, _: Sel, pipeline: Id) {
+    let handle = render_pipeline_handle(pipeline);
+    if handle != 0 {
+        hold(this, pipeline);
+        push_action(this, RenderAction::SetPipeline(handle));
+    }
+}
+
+extern "C" fn encoder_set_depth_stencil(this: Id, _: Sel, state_object: Id) {
+    let spec = depth_stencil_state_spec(state_object).unwrap_or_default();
+    push_action(this, RenderAction::SetDepthStencil(spec));
+}
+
+extern "C" fn encoder_set_viewport(this: Id, _: Sel, viewport: MetalViewport) {
+    push_action(this, RenderAction::SetViewport(viewport));
+}
+
+extern "C" fn encoder_set_viewports(this: Id, _: Sel, viewports: *const MetalViewport, count: usize) {
+    if !viewports.is_null() && count > 0 {
+        push_action(this, RenderAction::SetViewport(unsafe { *viewports }));
+    }
+}
+
+extern "C" fn encoder_set_scissor(this: Id, _: Sel, scissor: MetalScissorRect) {
+    push_action(this, RenderAction::SetScissor(scissor));
+}
+
+extern "C" fn encoder_set_scissors(this: Id, _: Sel, scissors: *const MetalScissorRect, count: usize) {
+    if !scissors.is_null() && count > 0 {
+        push_action(this, RenderAction::SetScissor(unsafe { *scissors }));
+    }
+}
+
+extern "C" fn encoder_set_cull_mode(this: Id, _: Sel, mode: usize) {
+    push_action(this, RenderAction::SetCullMode(mode));
+}
+
+extern "C" fn encoder_set_front_facing(this: Id, _: Sel, winding: usize) {
+    push_action(this, RenderAction::SetFrontFacing(winding));
+}
+
+extern "C" fn encoder_set_depth_bias(this: Id, _: Sel, bias: f32, slope_scale: f32, _clamp: f32) {
+    push_action(this, RenderAction::SetDepthBias { bias, slope_scale });
+}
+
+extern "C" fn encoder_set_blend_color(this: Id, _: Sel, red: f32, green: f32, blue: f32, alpha: f32) {
+    push_action(this, RenderAction::SetBlendColor([red, green, blue, alpha]));
+}
+
+extern "C" fn encoder_set_stencil_ref(this: Id, _: Sel, reference: u32) {
+    push_action(
+        this,
+        RenderAction::SetStencilReference {
+            front: reference,
+            back: reference,
+        },
+    );
+}
+
+extern "C" fn encoder_set_stencil_front_back_ref(this: Id, _: Sel, front: u32, back: u32) {
+    push_action(this, RenderAction::SetStencilReference { front, back });
+}
+
+extern "C" fn encoder_draw_primitives(
+    this: Id,
+    _: Sel,
+    primitive_type: usize,
+    vertex_start: usize,
+    vertex_count: usize,
+) {
+    encoder_draw_primitives_base_instance(this, 0, primitive_type, vertex_start, vertex_count, 1, 0);
+}
+
+extern "C" fn encoder_draw_primitives_instanced(
+    this: Id,
+    _: Sel,
+    primitive_type: usize,
+    vertex_start: usize,
+    vertex_count: usize,
+    instance_count: usize,
+) {
+    encoder_draw_primitives_base_instance(this, 0, primitive_type, vertex_start, vertex_count, instance_count, 0);
+}
+
+extern "C" fn encoder_draw_primitives_base_instance(
+    this: Id,
+    _: Sel,
+    primitive_type: usize,
+    vertex_start: usize,
+    vertex_count: usize,
+    instance_count: usize,
+    base_instance: usize,
+) {
+    push_action(
+        this,
+        RenderAction::DrawPrimitives {
+            primitive_type,
+            vertex_start,
+            vertex_count,
+            instance_count,
+            base_instance,
+        },
+    );
+}
+
+extern "C" fn encoder_draw_indexed(
+    this: Id,
+    _: Sel,
+    primitive_type: usize,
+    index_count: usize,
+    index_type: usize,
+    index_buffer: Id,
+    index_buffer_offset: usize,
+) {
+    encoder_draw_indexed_full(
+        this,
+        0,
+        primitive_type,
+        index_count,
+        index_type,
+        index_buffer,
+        index_buffer_offset,
+        1,
+        0,
+        0,
+    );
+}
+
+extern "C" fn encoder_draw_indexed_instanced(
+    this: Id,
+    _: Sel,
+    primitive_type: usize,
+    index_count: usize,
+    index_type: usize,
+    index_buffer: Id,
+    index_buffer_offset: usize,
+    instance_count: usize,
+) {
+    encoder_draw_indexed_full(
+        this,
+        0,
+        primitive_type,
+        index_count,
+        index_type,
+        index_buffer,
+        index_buffer_offset,
+        instance_count,
+        0,
+        0,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C" fn encoder_draw_indexed_full(
+    this: Id,
+    _: Sel,
+    primitive_type: usize,
+    index_count: usize,
+    index_type: usize,
+    index_buffer: Id,
+    index_buffer_offset: usize,
+    instance_count: usize,
+    base_vertex: isize,
+    base_instance: usize,
+) {
+    let Some((index_buffer_handle, _)) = buffer_info(index_buffer) else {
+        return;
+    };
+    note_sync_buffer(this, index_buffer);
+    push_action(
+        this,
+        RenderAction::DrawIndexedPrimitives {
+            primitive_type,
+            index_count,
+            index_type,
+            index_buffer_handle,
+            index_buffer_offset,
+            instance_count,
+            base_vertex,
+            base_instance,
+        },
+    );
+}
+
+extern "C" fn encoder_end_encoding(this: Id, _: Sel) {
+    let finished = {
+        let mut guard = render_encoders()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = guard.get_mut(&this) else { return };
+        if state.ended {
+            return;
+        }
+        state.ended = true;
+        (
+            state.command_buffer,
+            std::mem::take(&mut state.pass),
+            std::mem::take(&mut state.actions),
+            std::mem::take(&mut state.sync_in_buffers),
+        )
+    };
+    let (command_buffer, pass, actions, sync_in) = finished;
+    append_recorded_command(
+        command_buffer,
+        RecordedCommand::RenderPass {
+            pass: Box::new(pass),
+            actions,
+        },
+        sync_in,
+        Vec::new(),
+    );
+}
+
+extern "C" fn encoder_noop(_this: Id, _: Sel) {}
+extern "C" fn encoder_noop_usize(_this: Id, _: Sel, _first: usize) {}
+extern "C" fn encoder_noop_two_usize(_this: Id, _: Sel, _first: usize, _second: usize) {}
+extern "C" fn encoder_noop_three_usize(_this: Id, _: Sel, _first: usize, _second: usize, _third: usize) {}

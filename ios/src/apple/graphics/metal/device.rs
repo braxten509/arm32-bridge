@@ -1,0 +1,595 @@
+//! `MTLDevice` singleton, C entry points (`MTLCreateSystemDefaultDevice`, `MTLCopyAllDevices`), and factories.
+//!
+//! Used by `super::register` and `super::{layer_view, library_pipeline}` as the main entry point
+//! for Metal games creating queues, shader libraries, buffers, textures, samplers, pipelines,
+//! depth-stencil states, heaps, fences, and events.
+//!
+//! Uses `super::{buffers, commands, constants, libraries, pipeline_descriptors, pipelines,
+//! samplers_sync, textures}` and `crate::apple::core_data::{collections, data, string}`.
+//!
+//! Also uses `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
+//! `crate::apple_system::mach`, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: device capability constants and singleton storage, public `register` and
+//! `system_default_device`, C entry points, and `MTLDevice` Objective-C method handlers.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use super::buffers::{
+    make_buffer_with_bytes, make_buffer_with_bytes_no_copy, make_buffer_with_length, MAX_BUFFER_LENGTH_BYTES,
+};
+use super::commands::make_command_queue;
+use super::constants::{pixel_format_info, LIBRARY_ERROR_DOMAIN};
+use super::libraries::{compile_library_from_bytes, compile_library_from_source, compile_options_defines};
+use super::pipeline_descriptors::render_pipeline_spec;
+use super::pipelines::{make_compute_pipeline_state, make_depth_stencil_state, make_render_pipeline_state};
+use super::samplers_sync::{make_event, make_fence, make_heap, make_sampler, make_shared_event};
+use super::texture_descriptor::texture_descriptor_spec;
+use super::textures::make_texture_from_descriptor;
+use super::{alloc_tracked, define_metal_class, write_error, MetalSize, MetalSizeAndAlign};
+use crate::apple::core_data::{collections, data, string};
+use crate::apple::shared::counted;
+use crate::apple::shared::object::methods;
+use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+use crate::loader::symbols::Registry;
+
+const DEVICE_NAME: &str = "Apple GPU (Game Bridge GLES3)";
+const DEVICE_REGISTRY_ID: u64 = 1;
+const RECOMMENDED_WORKING_SET_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_THREADGROUP_WIDTH: usize = 256;
+const MAX_THREADGROUP_HEIGHT: usize = 256;
+const MAX_THREADGROUP_DEPTH: usize = 64;
+const HEAP_ALIGNMENT_BYTES: usize = 256;
+const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
+const LIBRARY_ERROR_FILE_NOT_FOUND: isize = 5;
+
+static DEFAULT_DEVICE: OnceLock<Id> = OnceLock::new();
+
+/// Registers `MTLCreateSystemDefaultDevice`, `MTLCopyAllDevices`, and the `MTLDevice` class.
+pub(super) fn register(registry: &mut Registry) {
+    registry.function("MTLCreateSystemDefaultDevice", create_system_default_device as usize);
+    registry.function("MTLCopyAllDevices", copy_all_devices as usize);
+
+    let device = define_metal_class("MTLDevice", "NSObject", &["MTLDevice"]);
+    methods(
+        device,
+        &[
+            ("name", device_name as usize),
+            ("registryID", device_registry_id as usize),
+            ("maxThreadsPerThreadgroup", device_max_threads as usize),
+            ("recommendedMaxWorkingSetSize", device_recommended_working_set as usize),
+            ("currentAllocatedSize", device_current_allocated_size as usize),
+            ("maxBufferLength", device_max_buffer_length as usize),
+            ("hasUnifiedMemory", device_yes as usize),
+            ("isLowPower", device_no as usize),
+            ("isHeadless", device_no as usize),
+            ("isRemovable", device_no as usize),
+            ("supportsFamily:", device_supports_family as usize),
+            ("supportsFeatureSet:", device_supports_feature_set as usize),
+            ("supportsTextureSampleCount:", device_supports_sample_count as usize),
+            ("supports32BitFloatFiltering", device_yes as usize),
+            ("supports32BitMSAA", device_yes as usize),
+            ("newCommandQueue", device_new_command_queue as usize),
+            (
+                "newCommandQueueWithMaxCommandBufferCount:",
+                device_new_command_queue_max as usize,
+            ),
+            ("newDefaultLibrary", device_new_default_library as usize),
+            (
+                "newDefaultLibraryWithBundle:error:",
+                device_new_default_library_bundle as usize,
+            ),
+            ("newLibraryWithFile:error:", device_new_library_file as usize),
+            ("newLibraryWithURL:error:", device_new_library_url as usize),
+            ("newLibraryWithData:error:", device_new_library_data as usize),
+            (
+                "newLibraryWithSource:options:error:",
+                device_new_library_source as usize,
+            ),
+            (
+                "newLibraryWithSource:options:completionHandler:",
+                device_new_library_source_async as usize,
+            ),
+            ("newBufferWithLength:options:", device_new_buffer_length as usize),
+            ("newBufferWithBytes:length:options:", device_new_buffer_bytes as usize),
+            (
+                "newBufferWithBytesNoCopy:length:options:deallocator:",
+                device_new_buffer_no_copy as usize,
+            ),
+            ("newTextureWithDescriptor:", device_new_texture as usize),
+            ("newSamplerStateWithDescriptor:", device_new_sampler as usize),
+            (
+                "newRenderPipelineStateWithDescriptor:error:",
+                device_new_render_pipeline as usize,
+            ),
+            (
+                "newRenderPipelineStateWithDescriptor:completionHandler:",
+                device_new_render_pipeline_async as usize,
+            ),
+            (
+                "newRenderPipelineStateWithDescriptor:options:reflection:error:",
+                device_new_render_pipeline_reflection as usize,
+            ),
+            (
+                "newRenderPipelineStateWithDescriptor:options:completionHandler:",
+                device_new_render_pipeline_options_async as usize,
+            ),
+            (
+                "newComputePipelineStateWithFunction:error:",
+                device_new_compute_pipeline_function as usize,
+            ),
+            (
+                "newComputePipelineStateWithFunction:completionHandler:",
+                device_new_compute_pipeline_function_async as usize,
+            ),
+            (
+                "newComputePipelineStateWithFunction:options:reflection:error:",
+                device_new_compute_pipeline_function_reflection as usize,
+            ),
+            (
+                "newComputePipelineStateWithDescriptor:options:reflection:error:",
+                device_new_compute_pipeline_descriptor as usize,
+            ),
+            (
+                "newComputePipelineStateWithDescriptor:options:completionHandler:",
+                device_new_compute_pipeline_descriptor_async as usize,
+            ),
+            ("newDepthStencilStateWithDescriptor:", device_new_depth_stencil as usize),
+            ("newFence", device_new_fence as usize),
+            ("newEvent", device_new_event as usize),
+            ("newSharedEvent", device_new_shared_event as usize),
+            ("newHeapWithDescriptor:", device_new_heap as usize),
+            (
+                "heapBufferSizeAndAlignWithLength:options:",
+                device_heap_buffer_size_align as usize,
+            ),
+            (
+                "heapTextureSizeAndAlignWithDescriptor:",
+                device_heap_texture_size_align as usize,
+            ),
+        ],
+    );
+}
+
+/// Returns the singleton `MTLDevice` instance without incrementing its retain count.
+pub(crate) fn system_default_device() -> Id {
+    *DEFAULT_DEVICE.get_or_init(|| {
+        let device = runtime::alloc_instance(runtime::class_named("MTLDevice"));
+        crate::log!("Metal: created default device {device:#x} (OpenGL ES 3 backend)");
+        device
+    })
+}
+
+/// Implements `MTLCreateSystemDefaultDevice()`, returning a retained (`+1`) singleton `MTLDevice`.
+extern "C" fn create_system_default_device() -> Id {
+    counted::retain(system_default_device())
+}
+
+/// Implements `MTLCopyAllDevices()`, returning a retained (`+1`) `NSArray` with the default device.
+extern "C" fn copy_all_devices() -> Id {
+    collections::array_from(&[system_default_device()])
+}
+
+extern "C" fn device_name(_this: Id, _selector: Sel) -> Id {
+    string::make(DEVICE_NAME)
+}
+
+extern "C" fn device_registry_id(_this: Id, _selector: Sel) -> u64 {
+    DEVICE_REGISTRY_ID
+}
+
+extern "C" fn device_max_threads(_this: Id, _selector: Sel) -> MetalSize {
+    MetalSize {
+        width: MAX_THREADGROUP_WIDTH,
+        height: MAX_THREADGROUP_HEIGHT,
+        depth: MAX_THREADGROUP_DEPTH,
+    }
+}
+
+extern "C" fn device_recommended_working_set(_this: Id, _selector: Sel) -> u64 {
+    RECOMMENDED_WORKING_SET_BYTES
+}
+
+extern "C" fn device_current_allocated_size(_this: Id, _selector: Sel) -> usize {
+    0
+}
+
+extern "C" fn device_max_buffer_length(_this: Id, _selector: Sel) -> usize {
+    MAX_BUFFER_LENGTH_BYTES
+}
+
+extern "C" fn device_yes(_this: Id, _selector: Sel) -> bool {
+    true
+}
+
+extern "C" fn device_no(_this: Id, _selector: Sel) -> bool {
+    false
+}
+
+extern "C" fn device_supports_family(_this: Id, _selector: Sel, family: isize) -> bool {
+    // Apple1..Apple5 (1001..=1005) and Common1..Common3 (3001..=3003).
+    matches!(family, 1001..=1005 | 3001..=3003)
+}
+
+extern "C" fn device_supports_feature_set(_this: Id, _selector: Sel, feature_set: usize) -> bool {
+    // iOS GPUFamily1..4 v1..v5.
+    feature_set <= 15
+}
+
+extern "C" fn device_supports_sample_count(_this: Id, _selector: Sel, sample_count: usize) -> bool {
+    matches!(sample_count, 1 | 2 | 4)
+}
+
+extern "C" fn device_new_command_queue(this: Id, _selector: Sel) -> Id {
+    make_command_queue(this)
+}
+
+extern "C" fn device_new_command_queue_max(this: Id, _selector: Sel, _max_count: usize) -> Id {
+    make_command_queue(this)
+}
+
+fn load_library_from_bundle(device: Id, bundle: Id, out_error: *mut Id) -> Id {
+    let target_bundle = if bundle != 0 {
+        bundle
+    } else {
+        runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[])
+    };
+    if target_bundle == 0 {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_FILE_NOT_FOUND,
+            "No bundle",
+        );
+        return 0;
+    }
+    let path_object = runtime::send(
+        target_bundle,
+        "pathForResource:ofType:",
+        &[string::make("default"), string::make("metallib")],
+    );
+    if path_object == 0 {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_FILE_NOT_FOUND,
+            "default.metallib not found in bundle",
+        );
+        return 0;
+    }
+    load_library_from_path(device, &string::get(path_object), out_error)
+}
+
+fn load_library_from_path(device: Id, path: &str, out_error: *mut Id) -> Id {
+    match std::fs::read(Path::new(path)) {
+        Ok(bytes) => compile_library_from_bytes(device, &bytes, out_error),
+        Err(error) => {
+            write_error(
+                out_error,
+                LIBRARY_ERROR_DOMAIN,
+                LIBRARY_ERROR_FILE_NOT_FOUND,
+                &format!("Failed to read metallib {path}: {error}"),
+            );
+            0
+        }
+    }
+}
+
+extern "C" fn device_new_default_library(this: Id, _selector: Sel) -> Id {
+    load_library_from_bundle(this, 0, std::ptr::null_mut())
+}
+
+extern "C" fn device_new_default_library_bundle(this: Id, _selector: Sel, bundle: Id, out_error: *mut Id) -> Id {
+    load_library_from_bundle(this, bundle, out_error)
+}
+
+extern "C" fn device_new_library_file(this: Id, _selector: Sel, path: Id, out_error: *mut Id) -> Id {
+    if path == 0 {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_FILE_NOT_FOUND,
+            "Nil path",
+        );
+        return 0;
+    }
+    load_library_from_path(this, &string::get(path), out_error)
+}
+
+extern "C" fn device_new_library_url(this: Id, _selector: Sel, url: Id, out_error: *mut Id) -> Id {
+    if url == 0 {
+        write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_FILE_NOT_FOUND, "Nil URL");
+        return 0;
+    }
+    let path = runtime::send(url, "path", &[]);
+    if path == 0 {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_FILE_NOT_FOUND,
+            "URL has no file path",
+        );
+        return 0;
+    }
+    load_library_from_path(this, &string::get(path), out_error)
+}
+
+extern "C" fn device_new_library_data(this: Id, _selector: Sel, raw_data: Id, out_error: *mut Id) -> Id {
+    if raw_data == 0 {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_COMPILE_FAILURE,
+            "Nil library data",
+        );
+        return 0;
+    }
+    let bytes = if let Some((pointer, length)) = crate::apple_system::mach::dispatch_data_contents(raw_data) {
+        if pointer == 0 || length == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(pointer as *const u8, length) }.to_vec()
+        }
+    } else {
+        data::bytes(raw_data)
+    };
+    compile_library_from_bytes(this, &bytes, out_error)
+}
+
+extern "C" fn device_new_library_source(this: Id, _selector: Sel, source: Id, options: Id, out_error: *mut Id) -> Id {
+    if source == 0 {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_COMPILE_FAILURE,
+            "Nil shader source",
+        );
+        return 0;
+    }
+    let defines = compile_options_defines(options);
+    compile_library_from_source(this, &string::get(source), &defines, out_error)
+}
+
+extern "C" fn device_new_library_source_async(this: Id, _selector: Sel, source: Id, options: Id, completion: usize) {
+    let mut error_object = 0;
+    let library = device_new_library_source(this, 0, source, options, &mut error_object);
+    invoke_two_object_block(completion, library, error_object);
+    if library != 0 {
+        counted::release(library);
+    }
+}
+
+extern "C" fn device_new_buffer_length(this: Id, _selector: Sel, length: usize, options: usize) -> Id {
+    make_buffer_with_length(this, length, options)
+}
+
+extern "C" fn device_new_buffer_bytes(
+    this: Id,
+    _selector: Sel,
+    pointer: *const u8,
+    length: usize,
+    options: usize,
+) -> Id {
+    make_buffer_with_bytes(this, pointer, length, options)
+}
+
+extern "C" fn device_new_buffer_no_copy(
+    this: Id,
+    _selector: Sel,
+    pointer: *mut u8,
+    length: usize,
+    options: usize,
+    deallocator: usize,
+) -> Id {
+    make_buffer_with_bytes_no_copy(this, pointer, length, options, deallocator)
+}
+
+extern "C" fn device_new_texture(this: Id, _selector: Sel, descriptor: Id) -> Id {
+    make_texture_from_descriptor(this, descriptor)
+}
+
+extern "C" fn device_new_sampler(this: Id, _selector: Sel, descriptor: Id) -> Id {
+    make_sampler(this, descriptor)
+}
+
+extern "C" fn device_new_render_pipeline(this: Id, _selector: Sel, descriptor: Id, out_error: *mut Id) -> Id {
+    let spec = match render_pipeline_spec(descriptor) {
+        Ok(spec) => spec,
+        Err(message) => {
+            write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &message);
+            return 0;
+        }
+    };
+    make_render_pipeline_state(this, descriptor, spec, out_error)
+}
+
+extern "C" fn device_new_render_pipeline_reflection(
+    this: Id,
+    _selector: Sel,
+    descriptor: Id,
+    _options: usize,
+    out_reflection: *mut Id,
+    out_error: *mut Id,
+) -> Id {
+    let pipeline = device_new_render_pipeline(this, 0, descriptor, out_error);
+    write_reflection(out_reflection, "MTLRenderPipelineReflection", pipeline);
+    pipeline
+}
+
+/// Hands back an autoreleased reflection object for a pipeline that was built, else `nil`.
+fn write_reflection(out_reflection: *mut Id, class_name: &str, pipeline: Id) {
+    if !out_reflection.is_null() {
+        let reflection = if pipeline != 0 {
+            counted::autorelease(alloc_tracked(class_name))
+        } else {
+            0
+        };
+        unsafe { *out_reflection = reflection };
+    }
+}
+
+extern "C" fn device_new_render_pipeline_async(this: Id, _selector: Sel, descriptor: Id, completion: usize) {
+    let mut error_object = 0;
+    let pipeline = device_new_render_pipeline(this, 0, descriptor, &mut error_object);
+    invoke_two_object_block(completion, pipeline, error_object);
+    if pipeline != 0 {
+        counted::release(pipeline);
+    }
+}
+
+extern "C" fn device_new_render_pipeline_options_async(
+    this: Id,
+    _selector: Sel,
+    descriptor: Id,
+    _options: usize,
+    completion: usize,
+) {
+    let mut error_object = 0;
+    let pipeline = device_new_render_pipeline(this, 0, descriptor, &mut error_object);
+    let mut reflection = 0;
+    write_reflection(&mut reflection, "MTLRenderPipelineReflection", pipeline);
+    invoke_three_object_block(completion, pipeline, reflection, error_object);
+    if pipeline != 0 {
+        counted::release(pipeline);
+    }
+}
+
+extern "C" fn device_new_compute_pipeline_function(this: Id, _selector: Sel, function: Id, out_error: *mut Id) -> Id {
+    make_compute_pipeline_state(this, function, out_error)
+}
+
+extern "C" fn device_new_compute_pipeline_function_reflection(
+    this: Id,
+    _selector: Sel,
+    function: Id,
+    _options: usize,
+    out_reflection: *mut Id,
+    out_error: *mut Id,
+) -> Id {
+    let pipeline = make_compute_pipeline_state(this, function, out_error);
+    write_reflection(out_reflection, "MTLComputePipelineReflection", pipeline);
+    pipeline
+}
+
+extern "C" fn device_new_compute_pipeline_function_async(this: Id, _selector: Sel, function: Id, completion: usize) {
+    let mut error_object = 0;
+    let pipeline = make_compute_pipeline_state(this, function, &mut error_object);
+    invoke_two_object_block(completion, pipeline, error_object);
+    if pipeline != 0 {
+        counted::release(pipeline);
+    }
+}
+
+extern "C" fn device_new_compute_pipeline_descriptor(
+    this: Id,
+    _selector: Sel,
+    descriptor: Id,
+    _options: usize,
+    out_reflection: *mut Id,
+    out_error: *mut Id,
+) -> Id {
+    let function = if descriptor != 0 {
+        runtime::send(descriptor, "computeFunction", &[])
+    } else {
+        0
+    };
+    let pipeline = make_compute_pipeline_state(this, function, out_error);
+    write_reflection(out_reflection, "MTLComputePipelineReflection", pipeline);
+    pipeline
+}
+
+extern "C" fn device_new_compute_pipeline_descriptor_async(
+    this: Id,
+    _selector: Sel,
+    descriptor: Id,
+    options: usize,
+    completion: usize,
+) {
+    let mut reflection = 0;
+    let mut error_object = 0;
+    let pipeline =
+        device_new_compute_pipeline_descriptor(this, 0, descriptor, options, &mut reflection, &mut error_object);
+    invoke_three_object_block(completion, pipeline, reflection, error_object);
+    if pipeline != 0 {
+        counted::release(pipeline);
+    }
+}
+
+extern "C" fn device_new_depth_stencil(this: Id, _selector: Sel, descriptor: Id) -> Id {
+    make_depth_stencil_state(this, descriptor)
+}
+
+extern "C" fn device_new_fence(this: Id, _selector: Sel) -> Id {
+    make_fence(this)
+}
+
+extern "C" fn device_new_event(this: Id, _selector: Sel) -> Id {
+    make_event(this)
+}
+
+extern "C" fn device_new_shared_event(this: Id, _selector: Sel) -> Id {
+    make_shared_event(this)
+}
+
+extern "C" fn device_new_heap(this: Id, _selector: Sel, descriptor: Id) -> Id {
+    make_heap(this, descriptor)
+}
+
+extern "C" fn device_heap_buffer_size_align(
+    _this: Id,
+    _selector: Sel,
+    length: usize,
+    _options: usize,
+) -> MetalSizeAndAlign {
+    let aligned = length.max(1).div_ceil(HEAP_ALIGNMENT_BYTES) * HEAP_ALIGNMENT_BYTES;
+    MetalSizeAndAlign {
+        size: aligned,
+        align: HEAP_ALIGNMENT_BYTES,
+    }
+}
+
+extern "C" fn device_heap_texture_size_align(_this: Id, _selector: Sel, descriptor: Id) -> MetalSizeAndAlign {
+    let spec = texture_descriptor_spec(descriptor);
+    let format = pixel_format_info(spec.pixel_format);
+    let blocks_x = spec.width.max(1).div_ceil(format.block_width);
+    let blocks_y = spec.height.max(1).div_ceil(format.block_height);
+    let base_bytes = blocks_x * blocks_y * spec.depth.max(1) * spec.array_length.max(1) * format.bytes_per_block;
+    let total = if spec.mipmap_level_count > 1 {
+        base_bytes + base_bytes / 2
+    } else {
+        base_bytes
+    };
+    let aligned = total.max(HEAP_ALIGNMENT_BYTES).div_ceil(HEAP_ALIGNMENT_BYTES) * HEAP_ALIGNMENT_BYTES;
+    MetalSizeAndAlign {
+        size: aligned,
+        align: HEAP_ALIGNMENT_BYTES,
+    }
+}
+
+fn invoke_two_object_block(block: usize, first: Id, second: Id) {
+    if block == 0 {
+        return;
+    }
+    let copied = block_copy(block as *mut BlockHeader) as usize;
+    if copied != 0 {
+        let invoke = unsafe { (*(copied as *const BlockHeader)).invoke };
+        let function: extern "C" fn(usize, Id, Id) = unsafe { std::mem::transmute(invoke) };
+        function(copied, first, second);
+        block_release(copied as *mut BlockHeader);
+    }
+}
+
+fn invoke_three_object_block(block: usize, first: Id, second: Id, third: Id) {
+    if block == 0 {
+        return;
+    }
+    let copied = block_copy(block as *mut BlockHeader) as usize;
+    if copied != 0 {
+        let invoke = unsafe { (*(copied as *const BlockHeader)).invoke };
+        let function: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute(invoke) };
+        function(copied, first, second, third);
+        block_release(copied as *mut BlockHeader);
+    }
+}

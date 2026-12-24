@@ -109,15 +109,18 @@ fn view_alpha_message(view: Id) -> f64 {
     }
 }
 
-/// Reports whether `view` or any descendant is backed by a `CAEAGLLayer`.
+/// Reports whether `view` or any descendant is backed by a `CAEAGLLayer` or `CAMetalLayer`.
 fn holds_gl_picture(view: Id) -> bool {
     let gl_layer = runtime::class_named("CAEAGLLayer");
-    fn search(view: Id, gl_layer: Class, depth: usize) -> bool {
+    let metal_layer = runtime::class_named("CAMetalLayer");
+    fn search(view: Id, gl_layer: Class, metal_layer: Class, depth: usize) -> bool {
         let state = view_state(view);
         let layer = state.layer;
-        if layer != 0 && gl_layer != 0 && {
+        if layer != 0 && {
             let runtime_state = lock();
-            runtime_state.is_subclass(runtime_state.class_of(layer), gl_layer)
+            let layer_class = runtime_state.class_of(layer);
+            (gl_layer != 0 && runtime_state.is_subclass(layer_class, gl_layer))
+                || (metal_layer != 0 && runtime_state.is_subclass(layer_class, metal_layer))
         } {
             return true;
         }
@@ -126,7 +129,7 @@ fn holds_gl_picture(view: Id) -> bool {
                 .subviews
                 .clone()
                 .into_iter()
-                .any(|child| search(child, gl_layer, depth + 1))
+                .any(|child| search(child, gl_layer, metal_layer, depth + 1))
     }
-    search(view, gl_layer, 0)
+    search(view, gl_layer, metal_layer, 0)
 }

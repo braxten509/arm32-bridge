@@ -80,6 +80,36 @@ system! {
     eglDestroyContext(display: Display, context: Context) -> u32;
 }
 
+/// Shared host EGL handles exported to sibling graphics backends such as Metal.
+#[derive(Clone, Copy)]
+pub(crate) struct SharedEgl {
+    pub display: Display,
+    pub config: Config,
+    pub has_window: bool,
+    pub surfaceless: bool,
+}
+
+/// Returns the shared host EGL display, ES 3 config, and window/surfaceless flags.
+pub(crate) fn shared_egl() -> SharedEgl {
+    let info = egl();
+    SharedEgl {
+        display: info.display,
+        config: info.config,
+        has_window: info.has_window,
+        surfaceless: info.surfaceless,
+    }
+}
+
+/// Returns the active Android native window EGL surface (`0` when headless or backgrounded).
+pub(crate) fn window_surface() -> Surface {
+    WINDOW_SURFACE.load(Ordering::SeqCst)
+}
+
+/// Records the EGL surface most recently bound to the window for safe background release.
+pub(crate) fn set_shown_surface(surface: Surface) {
+    SHOWN_SURFACE.store(surface, Ordering::SeqCst);
+}
+
 /// Returns the host EGL context current on this thread (`0` if none).
 pub fn current_egl_context() -> usize {
     unsafe { eglGetCurrentContext() }

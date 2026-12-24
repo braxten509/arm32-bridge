@@ -7,7 +7,7 @@
 //! Main parts, in order: shared count map and fast-path flag, public `retained` and `released`,
 //! `new_object`, and private `free`.
 
-use super::{pixel_buffer, samples, texture_cache};
+use super::{metal_texture_cache, pixel_buffer, samples, texture_cache};
 use crate::apple_objects::runtime::{self, Id};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,8 +69,10 @@ pub(super) fn new_object(class: &str) -> Id {
 fn free(object: Id) {
     if let Some(textures) = pixel_buffer::remove_buffer(object) {
         texture_cache::detach_textures(&textures);
+        metal_texture_cache::detach_textures(&textures);
     }
     texture_cache::remove_texture(object);
+    metal_texture_cache::remove_texture(object);
     for owned in samples::remove_sample(object) {
         if owned != 0 {
             released(owned);
@@ -78,4 +80,5 @@ fn free(object: Id) {
     }
     samples::remove_part(object);
     texture_cache::remove_cache(object);
+    metal_texture_cache::remove_cache(object);
 }

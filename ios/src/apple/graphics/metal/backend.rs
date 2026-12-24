@@ -1,0 +1,489 @@
+//! Internal Metal execution backend trait and backend-agnostic command/resource descriptors.
+//!
+//! Used by all Metal Objective-C modules (`buffers_textures`, `commands`, `compute_blit_encoder`,
+//! `device`, `layer_view`, `library_pipeline`, `render_encoder`) so the Objective-C layer never
+//! depends directly on OpenGL ES 3 and a Vulkan backend can plug in later without API changes.
+//!
+//! Uses `super::{constants, gles_backend, MetalClearColor, MetalOrigin, MetalRegion, MetalScissorRect,
+//! MetalSize, MetalViewport}`, `crate::apple::graphics::metal_shaders::TranslatedFunction`, and
+//! `crate::apple_objects::runtime::Id`.
+//!
+//! Main parts, in order: resource/pipeline spec types, command recording types, `MetalBackend`
+//! trait definition, and the `backend()` singleton accessor.
+
+use super::constants::{
+    BLEND_FACTOR_ONE, BLEND_FACTOR_ZERO, BLEND_OPERATION_ADD, COLOR_WRITE_MASK_ALL, COMPARE_ALWAYS, COMPARE_NEVER,
+    LOAD_ACTION_DONT_CARE, PIXEL_FORMAT_BGRA8_UNORM, SAMPLER_ADDRESS_CLAMP_TO_EDGE, SAMPLER_FILTER_NEAREST,
+    SAMPLER_MIP_NOT_MIPMAPPED, STENCIL_KEEP, STEP_FUNCTION_PER_VERTEX, STORAGE_MODE_SHARED, STORE_ACTION_DONT_CARE,
+    TEXTURE_TYPE_TWO_DIMENSIONAL, TEXTURE_USAGE_SHADER_READ,
+};
+use super::gles_backend::GlesBackend;
+use super::{MetalClearColor, MetalOrigin, MetalRegion, MetalScissorRect, MetalSize, MetalViewport};
+use crate::apple::graphics::metal_shaders::TranslatedFunction;
+use crate::apple_objects::runtime::Id;
+use std::sync::OnceLock;
+
+/// Specification for allocating a backend GPU texture.
+#[derive(Clone, Debug)]
+pub(crate) struct TextureSpec {
+    pub texture_type: usize,
+    pub pixel_format: usize,
+    pub width: usize,
+    pub height: usize,
+    pub depth: usize,
+    pub mipmap_level_count: usize,
+    pub sample_count: usize,
+    pub array_length: usize,
+    pub storage_mode: usize,
+    pub usage: usize,
+}
+
+impl Default for TextureSpec {
+    fn default() -> Self {
+        Self {
+            texture_type: TEXTURE_TYPE_TWO_DIMENSIONAL,
+            pixel_format: PIXEL_FORMAT_BGRA8_UNORM,
+            width: 1,
+            height: 1,
+            depth: 1,
+            mipmap_level_count: 1,
+            sample_count: 1,
+            array_length: 1,
+            storage_mode: STORAGE_MODE_SHARED,
+            usage: TEXTURE_USAGE_SHADER_READ,
+        }
+    }
+}
+
+/// Specification for allocating a backend GPU sampler object.
+#[derive(Clone, Debug)]
+pub(super) struct SamplerSpec {
+    pub min_filter: usize,
+    pub mag_filter: usize,
+    pub mip_filter: usize,
+    pub max_anisotropy: usize,
+    pub address_s: usize,
+    pub address_t: usize,
+    pub address_r: usize,
+    pub normalized_coordinates: bool,
+    pub lod_min_clamp: f32,
+    pub lod_max_clamp: f32,
+    pub compare_function: usize,
+}
+
+impl Default for SamplerSpec {
+    fn default() -> Self {
+        Self {
+            min_filter: SAMPLER_FILTER_NEAREST,
+            mag_filter: SAMPLER_FILTER_NEAREST,
+            mip_filter: SAMPLER_MIP_NOT_MIPMAPPED,
+            max_anisotropy: 1,
+            address_s: SAMPLER_ADDRESS_CLAMP_TO_EDGE,
+            address_t: SAMPLER_ADDRESS_CLAMP_TO_EDGE,
+            address_r: SAMPLER_ADDRESS_CLAMP_TO_EDGE,
+            normalized_coordinates: true,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: f32::MAX,
+            compare_function: COMPARE_NEVER,
+        }
+    }
+}
+
+/// Vertex attribute layout entry extracted from `MTLVertexDescriptor`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct VertexAttributeSpec {
+    pub location: u32,
+    pub format: usize,
+    pub offset: usize,
+    pub buffer_index: usize,
+}
+
+/// Vertex buffer stride and instancing rule extracted from `MTLVertexDescriptor`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct VertexLayoutSpec {
+    pub buffer_index: usize,
+    pub stride: usize,
+    pub step_function: usize,
+    pub step_rate: usize,
+}
+
+impl Default for VertexLayoutSpec {
+    fn default() -> Self {
+        Self {
+            buffer_index: 0,
+            stride: 0,
+            step_function: STEP_FUNCTION_PER_VERTEX,
+            step_rate: 1,
+        }
+    }
+}
+
+/// Per-color-attachment blend and color-mask state from `MTLRenderPipelineColorAttachmentDescriptor`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ColorAttachmentBlend {
+    pub blending_enabled: bool,
+    pub source_rgb_factor: usize,
+    pub destination_rgb_factor: usize,
+    pub rgb_operation: usize,
+    pub source_alpha_factor: usize,
+    pub destination_alpha_factor: usize,
+    pub alpha_operation: usize,
+    pub write_mask: usize,
+}
+
+impl Default for ColorAttachmentBlend {
+    fn default() -> Self {
+        Self {
+            blending_enabled: false,
+            source_rgb_factor: BLEND_FACTOR_ONE,
+            destination_rgb_factor: BLEND_FACTOR_ZERO,
+            rgb_operation: BLEND_OPERATION_ADD,
+            source_alpha_factor: BLEND_FACTOR_ONE,
+            destination_alpha_factor: BLEND_FACTOR_ZERO,
+            alpha_operation: BLEND_OPERATION_ADD,
+            write_mask: COLOR_WRITE_MASK_ALL,
+        }
+    }
+}
+
+/// Compiled shader pair and fixed-function state for `MTLRenderPipelineState`.
+#[derive(Clone, Debug)]
+pub(super) struct RenderPipelineSpec {
+    pub vertex_function: TranslatedFunction,
+    pub fragment_function: Option<TranslatedFunction>,
+    pub vertex_attributes: Vec<VertexAttributeSpec>,
+    pub vertex_layouts: Vec<VertexLayoutSpec>,
+    pub color_attachments: Vec<ColorAttachmentBlend>,
+    pub alpha_to_coverage: bool,
+    pub rasterization_enabled: bool,
+}
+
+/// Compiled compute shader specification for `MTLComputePipelineState`.
+#[derive(Clone, Debug)]
+pub(super) struct ComputePipelineSpec {
+    pub compute_function: TranslatedFunction,
+}
+
+/// Per-face stencil test and operation rules from `MTLStencilDescriptor`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StencilOpSpec {
+    pub compare_function: usize,
+    pub stencil_failure: usize,
+    pub depth_failure: usize,
+    pub depth_stencil_pass: usize,
+    pub read_mask: u32,
+    pub write_mask: u32,
+}
+
+impl Default for StencilOpSpec {
+    fn default() -> Self {
+        Self {
+            compare_function: COMPARE_ALWAYS,
+            stencil_failure: STENCIL_KEEP,
+            depth_failure: STENCIL_KEEP,
+            depth_stencil_pass: STENCIL_KEEP,
+            read_mask: u32::MAX,
+            write_mask: u32::MAX,
+        }
+    }
+}
+
+/// Combined depth and stencil pipeline state from `MTLDepthStencilDescriptor`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DepthStencilSpec {
+    pub depth_compare: usize,
+    pub depth_write_enabled: bool,
+    pub front_stencil: Option<StencilOpSpec>,
+    pub back_stencil: Option<StencilOpSpec>,
+}
+
+impl Default for DepthStencilSpec {
+    fn default() -> Self {
+        Self {
+            depth_compare: COMPARE_ALWAYS,
+            depth_write_enabled: false,
+            front_stencil: None,
+            back_stencil: None,
+        }
+    }
+}
+
+/// One color, depth, or stencil attachment in a recorded render pass.
+#[derive(Clone, Debug)]
+pub(super) struct RenderAttachmentSpec {
+    pub texture_handle: u64,
+    pub texture_spec: TextureSpec,
+    pub level: usize,
+    pub slice: usize,
+    pub resolve_handle: Option<u64>,
+    pub load_action: usize,
+    pub store_action: usize,
+    pub clear_color: MetalClearColor,
+    pub clear_depth: f64,
+    pub clear_stencil: u32,
+}
+
+impl Default for RenderAttachmentSpec {
+    fn default() -> Self {
+        Self {
+            texture_handle: 0,
+            texture_spec: TextureSpec::default(),
+            level: 0,
+            slice: 0,
+            resolve_handle: None,
+            load_action: LOAD_ACTION_DONT_CARE,
+            store_action: STORE_ACTION_DONT_CARE,
+            clear_color: MetalClearColor::default(),
+            clear_depth: 1.0,
+            clear_stencil: 0,
+        }
+    }
+}
+
+/// Recorded attachments and dimensions for one `MTLRenderCommandEncoder`.
+#[derive(Clone, Debug, Default)]
+pub(super) struct RenderPassSpec {
+    pub color_attachments: Vec<Option<RenderAttachmentSpec>>,
+    pub depth_attachment: Option<RenderAttachmentSpec>,
+    pub stencil_attachment: Option<RenderAttachmentSpec>,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Bound buffer source for a vertex, fragment, or compute buffer slot.
+#[derive(Clone, Debug)]
+pub(super) enum BoundBuffer {
+    DeviceBuffer {
+        handle: u64,
+        offset: usize,
+        total_length: usize,
+    },
+    InlineBytes(Vec<u8>),
+}
+
+/// One recorded draw or state-change command inside a render pass.
+#[derive(Clone, Debug)]
+pub(super) enum RenderAction {
+    SetPipeline(u64),
+    SetDepthStencil(DepthStencilSpec),
+    SetViewport(MetalViewport),
+    SetScissor(MetalScissorRect),
+    SetCullMode(usize),
+    SetFrontFacing(usize),
+    SetDepthBias {
+        bias: f32,
+        slope_scale: f32,
+    },
+    SetBlendColor([f32; 4]),
+    SetStencilReference {
+        front: u32,
+        back: u32,
+    },
+    SetVertexBuffer {
+        index: usize,
+        binding: Option<BoundBuffer>,
+    },
+    SetVertexBufferOffset {
+        index: usize,
+        offset: usize,
+    },
+    SetVertexTexture {
+        index: usize,
+        handle: u64,
+        texture_type: usize,
+    },
+    SetVertexSampler {
+        index: usize,
+        handle: u64,
+    },
+    SetFragmentBuffer {
+        index: usize,
+        binding: Option<BoundBuffer>,
+    },
+    SetFragmentBufferOffset {
+        index: usize,
+        offset: usize,
+    },
+    SetFragmentTexture {
+        index: usize,
+        handle: u64,
+        texture_type: usize,
+    },
+    SetFragmentSampler {
+        index: usize,
+        handle: u64,
+    },
+    DrawPrimitives {
+        primitive_type: usize,
+        vertex_start: usize,
+        vertex_count: usize,
+        instance_count: usize,
+        base_instance: usize,
+    },
+    DrawIndexedPrimitives {
+        primitive_type: usize,
+        index_count: usize,
+        index_type: usize,
+        index_buffer_handle: u64,
+        index_buffer_offset: usize,
+        instance_count: usize,
+        base_vertex: isize,
+        base_instance: usize,
+    },
+}
+
+/// One recorded blit operation inside an `MTLBlitCommandEncoder`.
+#[derive(Clone, Debug)]
+pub(super) enum BlitAction {
+    CopyBufferToBuffer {
+        source_handle: u64,
+        source_offset: usize,
+        destination_handle: u64,
+        destination_offset: usize,
+        size: usize,
+    },
+    CopyBufferToTexture {
+        source_handle: u64,
+        source_offset: usize,
+        source_bytes_per_row: usize,
+        source_bytes_per_image: usize,
+        source_size: MetalSize,
+        destination_handle: u64,
+        destination_spec: TextureSpec,
+        destination_slice: usize,
+        destination_level: usize,
+        destination_origin: MetalOrigin,
+    },
+    CopyTextureToBuffer {
+        source_handle: u64,
+        source_spec: TextureSpec,
+        source_slice: usize,
+        source_level: usize,
+        source_origin: MetalOrigin,
+        source_size: MetalSize,
+        destination_handle: u64,
+        destination_offset: usize,
+        destination_bytes_per_row: usize,
+        destination_bytes_per_image: usize,
+    },
+    CopyTextureToTexture {
+        source_handle: u64,
+        source_slice: usize,
+        source_level: usize,
+        source_origin: MetalOrigin,
+        source_size: MetalSize,
+        destination_handle: u64,
+        destination_slice: usize,
+        destination_level: usize,
+        destination_origin: MetalOrigin,
+    },
+    GenerateMipmaps {
+        texture_handle: u64,
+        texture_type: usize,
+    },
+    FillBuffer {
+        buffer_handle: u64,
+        location: usize,
+        length: usize,
+        value: u8,
+    },
+}
+
+/// One recorded compute command inside an `MTLComputeCommandEncoder`.
+#[derive(Clone, Debug)]
+pub(super) enum ComputeAction {
+    SetPipeline(u64),
+    SetBuffer {
+        index: usize,
+        binding: Option<BoundBuffer>,
+    },
+    SetBufferOffset {
+        index: usize,
+        offset: usize,
+    },
+    SetTexture {
+        index: usize,
+        handle: u64,
+        texture_type: usize,
+    },
+    SetSampler {
+        index: usize,
+        handle: u64,
+    },
+    DispatchThreadgroups {
+        grid_size: MetalSize,
+    },
+}
+
+/// Top-level command batch recorded into an `MTLCommandBuffer`.
+#[derive(Clone, Debug)]
+pub(super) enum RecordedCommand {
+    RenderPass {
+        pass: Box<RenderPassSpec>,
+        actions: Vec<RenderAction>,
+    },
+    Blit(Vec<BlitAction>),
+    Compute(Vec<ComputeAction>),
+}
+
+/// Request to present a `CAMetalDrawable` texture to its `CAMetalLayer` window or PNG capture.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PresentRequest {
+    pub texture_handle: u64,
+    pub width: usize,
+    pub height: usize,
+    pub layer: Id,
+}
+
+/// Abstract GPU execution backend consumed by the Metal Objective-C layer.
+pub(super) trait MetalBackend: Send + Sync {
+    fn create_buffer(&self, length: usize, initial_bytes: Option<&[u8]>) -> u64;
+    fn update_buffer(&self, handle: u64, offset: usize, bytes: &[u8]);
+    fn read_buffer(&self, handle: u64, offset: usize, output: &mut [u8]);
+    fn destroy_buffer(&self, handle: u64);
+
+    fn create_texture(&self, spec: &TextureSpec) -> u64;
+    #[allow(clippy::too_many_arguments)]
+    fn upload_texture(
+        &self,
+        handle: u64,
+        spec: &TextureSpec,
+        region: MetalRegion,
+        level: usize,
+        slice: usize,
+        bytes: &[u8],
+        bytes_per_row: usize,
+        bytes_per_image: usize,
+    );
+    #[allow(clippy::too_many_arguments)]
+    fn read_texture(
+        &self,
+        handle: u64,
+        spec: &TextureSpec,
+        region: MetalRegion,
+        level: usize,
+        slice: usize,
+        output: &mut [u8],
+        bytes_per_row: usize,
+        bytes_per_image: usize,
+    );
+    fn destroy_texture(&self, handle: u64);
+
+    fn create_sampler(&self, spec: &SamplerSpec) -> u64;
+    fn destroy_sampler(&self, handle: u64);
+
+    fn create_render_pipeline(&self, spec: &RenderPipelineSpec) -> Result<u64, String>;
+    fn destroy_render_pipeline(&self, handle: u64);
+
+    fn create_compute_pipeline(&self, spec: &ComputePipelineSpec) -> Result<u64, String>;
+    fn destroy_compute_pipeline(&self, handle: u64);
+
+    fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String>;
+    fn present_texture(&self, request: &PresentRequest);
+}
+
+/// Returns the active process-wide Metal execution backend (OpenGL ES 3).
+pub(super) fn backend() -> &'static dyn MetalBackend {
+    static BACKEND: OnceLock<GlesBackend> = OnceLock::new();
+    BACKEND.get_or_init(GlesBackend::new)
+}

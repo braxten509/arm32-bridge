@@ -312,8 +312,8 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
         pictures,
         video: media::shows_video(view),
         changing,
-        gl: state.layer != 0 && Classes::is(state.layer, classes.gl_layer),
-        gl_layer: if state.layer != 0 && Classes::is(state.layer, classes.gl_layer) {
+        gl: state.layer != 0 && classes.is_gpu_layer(state.layer),
+        gl_layer: if state.layer != 0 && classes.is_gpu_layer(state.layer) {
             state.layer
         } else {
             0

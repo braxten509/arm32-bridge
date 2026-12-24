@@ -28,6 +28,7 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::loader::symbols::{leak, Registry};
 
 pub use capture::{last_frame_image, picture_area};
+pub(crate) use capture::{layer_turn, save_top_down_frame_if_asked, turn_for_picture};
 #[cfg(test)]
 pub use context::set_drawable_size;
 pub use context::{current_is_es1, set_context_created_observer, set_context_destroyed_observer};
@@ -39,6 +40,8 @@ pub use display::{
     eglGetDisplay, eglGetError, eglGetPlatformDisplayEXT, eglInitialize, eglMakeCurrent, eglQueryString,
     eglQuerySurface, eglSwapBuffers, eglSwapInterval, release_window, set_native_window,
 };
+pub(crate) use display::{set_shown_surface, shared_egl, window_surface, SharedEgl};
+pub(crate) use present::{begin_metal_frame, finish_metal_frame};
 pub use present::{frames_shown, show_waiting_frame, shown_frame_layer};
 
 const CONTEXT_INSTANCE_SIZE: usize = 8;

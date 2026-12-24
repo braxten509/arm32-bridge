@@ -1,0 +1,296 @@
+//! Metal Objective-C framework, OpenGL ES 3 execution backend, `CAMetalLayer`, and live `MTKView`.
+//!
+//! Used by `crate::apple::register` and `crate::apple::media::core_video::metal_texture_cache` to
+//! provide a real Metal device, shader library/pipeline compilation via `super::metal_shaders`,
+//! GPU buffers/textures/samplers, command encoders, and frame presentation over OpenGL ES 3.
+//!
+//! Uses `super::{eagl, geometry, layers, metal_shaders, opengl, pvrtc}`, `crate::apple::core_data`,
+//! `crate::apple::screens::views`, `crate::apple::shared`, `crate::apple_objects::runtime`, and
+//! `crate::loader::symbols`.
+//!
+//! Main parts, in order: submodule declarations, public re-exports, property macros, Metal C ABI
+//! structs, `register`, and shared error, protocol, allocation, and class-definition utilities.
+
+mod backend;
+mod blit_encoder;
+mod buffers;
+mod commands;
+mod compute_encoder;
+mod constants;
+mod device;
+mod gles_backend;
+mod gles_blit_compute;
+mod gles_draw;
+mod gles_present;
+mod gles_shaders;
+mod gles_state;
+mod gles_symbols;
+mod gles_textures;
+mod libraries;
+mod metal_layer;
+mod metal_view;
+mod pass_descriptors;
+mod pipeline_descriptors;
+mod pipelines;
+mod render_bindings;
+mod render_encoder;
+mod samplers_sync;
+mod texture_descriptor;
+mod textures;
+
+use crate::apple::core_data::{collections, string};
+use crate::apple::shared::object::{define_class, methods, register_empty_protocol};
+use crate::apple::shared::{counted, properties, type_ids};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::symbols::Registry;
+
+pub(crate) use constants::pixel_format_info;
+pub(crate) use textures::{create_texture_with_spec, read_texture_region, upload_texture_region};
+
+const METAL_INSTANCE_SIZE: usize = 8;
+
+/// Defines a `usize` Objective-C getter/setter pair stored in the shared property table.
+macro_rules! define_usize_property {
+    ($get:ident, $set:ident, $key:literal, $default:expr) => {
+        extern "C" fn $get(this: $crate::apple_objects::runtime::Id, _: $crate::apple_objects::runtime::Sel) -> usize {
+            $crate::apple::shared::properties::property_get(this, $key).unwrap_or($default as u64) as usize
+        }
+        extern "C" fn $set(
+            this: $crate::apple_objects::runtime::Id,
+            _: $crate::apple_objects::runtime::Sel,
+            value: usize,
+        ) {
+            $crate::apple::shared::properties::property_set(this, $key, value as u64);
+        }
+    };
+}
+
+/// Defines a `u32` Objective-C getter/setter pair stored in the shared property table.
+macro_rules! define_u32_property {
+    ($get:ident, $set:ident, $key:literal, $default:expr) => {
+        extern "C" fn $get(this: $crate::apple_objects::runtime::Id, _: $crate::apple_objects::runtime::Sel) -> u32 {
+            $crate::apple::shared::properties::property_get(this, $key).unwrap_or(u64::from($default as u32)) as u32
+        }
+        extern "C" fn $set(
+            this: $crate::apple_objects::runtime::Id,
+            _: $crate::apple_objects::runtime::Sel,
+            value: u32,
+        ) {
+            $crate::apple::shared::properties::property_set(this, $key, u64::from(value));
+        }
+    };
+}
+
+pub(super) use define_u32_property;
+pub(super) use define_usize_property;
+
+/// Apple's `MTLSize` ABI layout (3 pointer-sized unsigned dimensions).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetalSize {
+    pub width: usize,
+    pub height: usize,
+    pub depth: usize,
+}
+
+/// Apple's `MTLOrigin` ABI layout (3 pointer-sized unsigned coordinates).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetalOrigin {
+    pub x: usize,
+    pub y: usize,
+    pub z: usize,
+}
+
+/// Apple's `MTLRegion` ABI layout (`origin` + `size`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetalRegion {
+    pub origin: MetalOrigin,
+    pub size: MetalSize,
+}
+
+/// Apple's `MTLClearColor` ABI layout (4 `f64` channels in floating-point registers).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MetalClearColor {
+    pub red: f64,
+    pub green: f64,
+    pub blue: f64,
+    pub alpha: f64,
+}
+
+impl Default for MetalClearColor {
+    fn default() -> Self {
+        Self {
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
+            alpha: 1.0,
+        }
+    }
+}
+
+/// Apple's `MTLViewport` ABI layout (6 `f64` fields).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MetalViewport {
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub znear: f64,
+    pub zfar: f64,
+}
+
+/// Apple's `MTLScissorRect` ABI layout (4 pointer-sized unsigned fields).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetalScissorRect {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Apple's `NSRange` ABI layout (`location` + `length`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetalRange {
+    pub location: usize,
+    pub length: usize,
+}
+
+/// Apple's `MTLSizeAndAlign` ABI layout (2 pointer-sized unsigned fields).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetalSizeAndAlign {
+    pub size: usize,
+    pub align: usize,
+}
+
+/// Builds a 2D `TextureSpec` for external modules such as `CVMetalTextureCache`.
+pub(crate) fn texture_spec_2d(pixel_format: usize, width: usize, height: usize) -> backend::TextureSpec {
+    backend::TextureSpec {
+        texture_type: constants::TEXTURE_TYPE_TWO_DIMENSIONAL,
+        pixel_format,
+        width,
+        height,
+        usage: constants::TEXTURE_USAGE_SHADER_READ | constants::TEXTURE_USAGE_RENDER_TARGET,
+        ..backend::TextureSpec::default()
+    }
+}
+
+/// Registers Metal C entry points, error constants, protocols, classes, `CAMetalLayer`, and `MTKView`.
+pub fn register(registry: &mut Registry) {
+    constants::register_constants(registry);
+    register_protocols();
+    device::register(registry);
+    buffers::register();
+    texture_descriptor::register();
+    textures::register();
+    samplers_sync::register();
+    pipeline_descriptors::register();
+    pass_descriptors::register();
+    libraries::register();
+    pipelines::register();
+    commands::register();
+    render_encoder::register();
+    blit_encoder::register();
+    compute_encoder::register();
+    metal_layer::register();
+    metal_view::register();
+}
+
+/// Registers standard Metal Objective-C protocols so `conformsToProtocol:` succeeds.
+fn register_protocols() {
+    for name in [
+        "MTLDevice",
+        "MTLResource",
+        "MTLBuffer",
+        "MTLTexture",
+        "MTLSamplerState",
+        "MTLHeap",
+        "MTLFence",
+        "MTLEvent",
+        "MTLSharedEvent",
+        "MTLLibrary",
+        "MTLFunction",
+        "MTLRenderPipelineState",
+        "MTLComputePipelineState",
+        "MTLDepthStencilState",
+        "MTLCommandQueue",
+        "MTLCommandBuffer",
+        "MTLCommandEncoder",
+        "MTLRenderCommandEncoder",
+        "MTLBlitCommandEncoder",
+        "MTLComputeCommandEncoder",
+        "MTLDrawable",
+        "CAMetalDrawable",
+    ] {
+        register_empty_protocol(name);
+    }
+}
+
+/// Defines a reference-counted Metal Objective-C class and attaches the named protocols.
+pub(super) fn define_metal_class(name: &str, parent: &str, protocols: &[&str]) -> Class {
+    let class = define_class(name, parent, METAL_INSTANCE_SIZE);
+    type_ids::bind_counted_class(class);
+    methods(class, &[("init", tracked_init as usize)]);
+    let protocol_ids: Vec<usize> = protocols
+        .iter()
+        .map(|&protocol_name| runtime::protocol_named(protocol_name))
+        .filter(|&protocol| protocol != 0)
+        .collect();
+    if !protocol_ids.is_empty() {
+        runtime::add_protocols(class, &protocol_ids);
+    }
+    class
+}
+
+/// Allocates an instance of a registered Metal class holding one reference.
+pub(super) fn alloc_tracked(class_name: &str) -> Id {
+    let object = runtime::alloc_instance(runtime::class_named(class_name));
+    counted::track(object, |_| {});
+    object
+}
+
+/// Returns the object `owner` holds under `key`, creating a default `class_name` on first use.
+pub(super) fn ensure_child_object(owner: Id, key: &'static str, class_name: &str) -> Id {
+    if let Some(existing) = properties::property_get(owner, key) {
+        if existing != 0 {
+            return existing as Id;
+        }
+    }
+    let created = alloc_tracked(class_name);
+    properties::property_set_object(owner, key, created);
+    counted::release(created);
+    created
+}
+
+/// Starts reference counting for objects the game builds with `[[Class alloc] init]`.
+extern "C" fn tracked_init(this: Id, _: Sel) -> Id {
+    if this != 0 && !counted::is_tracked(this) {
+        counted::track(this, |_| {});
+    }
+    this
+}
+
+/// Builds an autoreleased `NSError` with `domain`, `code`, and `NSLocalizedDescriptionKey`.
+pub(super) fn make_error(domain: &str, code: isize, description: &str) -> Id {
+    let key = string::make("NSLocalizedDescription");
+    let value = string::make(description);
+    let user_info = collections::dictionary_from(&[(key, value)]);
+    runtime::send(
+        runtime::class_named("NSError"),
+        "errorWithDomain:code:userInfo:",
+        &[string::make(domain), code as usize, user_info],
+    )
+}
+
+/// Writes an `NSError` into an optional `NSError **` out-parameter.
+pub(super) fn write_error(out_error: *mut Id, domain: &str, code: isize, description: &str) {
+    if !out_error.is_null() {
+        unsafe { *out_error = make_error(domain, code, description) };
+    }
+}

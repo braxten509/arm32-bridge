@@ -9,7 +9,7 @@
 //! public layout and buffer functions, `register`, module-internal helpers, and C handlers.
 
 use super::lifetime::{new_object, released, retained};
-use super::texture_cache;
+use super::{metal_texture_cache, texture_cache};
 use crate::apple::audio::sound;
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::Id;
@@ -297,6 +297,7 @@ extern "C" fn pixel_buffer_lock(object: Id, flags: u64) -> i32 {
     let mut guard = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if guard.locks == 0 {
         texture_cache::read_back(&mut guard);
+        metal_texture_cache::read_back(&mut guard);
     }
     guard.locks += 1;
     let _ = flags;
@@ -313,9 +314,10 @@ extern "C" fn pixel_buffer_unlock(object: Id, flags: u64) -> i32 {
         // The game may have written: textures made from it see the change.
         let textures = guard.textures.clone();
         drop(guard);
-        let all_uploaded = textures
-            .into_iter()
-            .fold(true, |all, texture| texture_cache::upload_texture(texture) && all);
+        let all_uploaded = textures.into_iter().fold(true, |all, texture| {
+            let uploaded = metal_texture_cache::upload_texture(texture) || texture_cache::upload_texture(texture);
+            uploaded && all
+        });
         buffer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
