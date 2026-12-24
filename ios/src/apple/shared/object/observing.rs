@@ -177,6 +177,42 @@ pub fn kvo_object_gone(object: Id) {
     }
 }
 
+/// Drops the registrations on an object being destroyed (on Apple they live with the object)
+/// and cuts the key paths that run through it, so a new object at its address is not watched.
+pub fn kvo_forget_object(object: Id) {
+    if !kvo_active() {
+        return;
+    }
+    let mut guard = observing();
+    let state = &mut *guard;
+    let mut index = 0;
+    while index < state.observers.len() {
+        if state.observers[index].object == object {
+            let removed = state.observers.remove(index);
+            count_setters(state, link_setters(&removed), false);
+            count_links(state, link_objects(&removed), false);
+            continue;
+        }
+        let entry = &mut state.observers[index];
+        index += 1;
+        if !entry.links().any(|(target, _)| target == object) {
+            continue;
+        }
+        let setters_before = link_setters(entry);
+        let objects_before = link_objects(entry);
+        if let Some(position) = entry.chain.iter().position(|&target| target == object) {
+            entry.chain.truncate(position);
+        }
+        entry.extra.retain(|&(target, _)| target != object);
+        let setters_after = link_setters(entry);
+        let objects_after = link_objects(entry);
+        count_setters(state, setters_before, false);
+        count_setters(state, setters_after, true);
+        count_links(state, objects_before, false);
+        count_links(state, objects_after, true);
+    }
+}
+
 /// Implements `-willChangeValueForKey:`: records each observer's old value and sends Prior notices.
 pub fn will_change(object: Id, key: &str) {
     let watchers = observers_of(object, key);

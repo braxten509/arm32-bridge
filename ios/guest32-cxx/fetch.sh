@@ -6,6 +6,8 @@
 #   fetch.sh             LLVM (libc++, libc++abi, libunwind, compiler-rt's builtins)
 #   fetch.sh libstdcxx   Apple's GCC 4.2.1 libstdc++ (iPhone OS 5/6's libstdc++.6.dylib)
 set -euo pipefail
+# Clear any Git hook variables (such as GIT_DIR from pre-commit) so git -C talks to $SRC alone.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 
 CACHE=${GUEST32_CXX_CACHE:-$HOME/.cache/gamebridge/guest32-cxx}
 

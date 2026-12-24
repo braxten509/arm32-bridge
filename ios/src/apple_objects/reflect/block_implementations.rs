@@ -1,4 +1,4 @@
-//! `imp_implementationWithBlock`: method implementations that run an Apple block.
+//! `imp_implementationWithBlock` and its two companions: method implementations that run a block.
 //!
 //! Used by `reflect::register`. Uses `crate::apple_system::mach` to copy blocks,
 //! `crate::loader` to clear the instruction cache, and host `libc` for code pages.
@@ -10,12 +10,12 @@
 //! As in Apple's runtime, stubs come in pairs of pages: a page of code, written once
 //! and then only run, and behind it a writable page holding each stub's block.
 //!
-//! Main parts, in order: instruction constants, the free-stub list, `register`, the C
-//! entry point, and page building.
+//! Main parts, in order: instruction constants, the list of stubs, `register`, the C
+//! entry points, and page building.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
-use crate::apple_system::mach::{block_copy, BlockHeader};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols::Registry;
 
 use super::super::runtime::Imp;
@@ -36,21 +36,25 @@ const LOAD_OFFSET_SHIFT: u32 = 5;
 /// Where a stub's block is kept, counted from the stub's place in the data page.
 const SLOT_OFFSET: usize = 8;
 
-/// Stubs of the newest page pair that no block has yet.
-struct FreeStubs {
-    next: usize,
-    end: usize,
+/// Every stub made so far.
+struct Stubs {
+    /// Stubs that no block has.
+    free: Vec<usize>,
+    /// Where each page of code starts.
+    pages: Vec<usize>,
     page_bytes: usize,
 }
 
-static FREE_STUBS: Mutex<FreeStubs> = Mutex::new(FreeStubs {
-    next: 0,
-    end: 0,
+static STUBS: Mutex<Stubs> = Mutex::new(Stubs {
+    free: Vec::new(),
+    pages: Vec::new(),
     page_bytes: 0,
 });
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("imp_implementationWithBlock", implementation_with_block as usize);
+    registry.function("imp_getBlock", implementation_block as usize);
+    registry.function("imp_removeBlock", remove_implementation_block as usize);
 }
 
 /// Copies `block`, a `^(id self, ...)`, and returns code that calls it when run as
@@ -61,19 +65,70 @@ extern "C" fn implementation_with_block(block: *mut BlockHeader) -> Imp {
     }
     // Copied before the lock: a block's copy helper may run the game's own code.
     let block = block_copy(block);
-    let mut free = FREE_STUBS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if free.next == free.end && !add_page_pair(&mut free) {
+    let mut stubs = stubs();
+    if stubs.free.is_empty() {
+        add_page_pair(&mut stubs);
+    }
+    let Some(stub) = stubs.free.pop() else {
+        // Released after the lock: a block's dispose helper may run the game's own code.
+        drop(stubs);
+        block_release(block);
         crate::log!("imp_implementationWithBlock: no memory for another page of stubs");
         return 0;
-    }
-    let stub = free.next;
-    free.next += STUB_BYTES;
-    unsafe { *((stub + free.page_bytes + SLOT_OFFSET) as *mut usize) = block as usize };
+    };
+    unsafe { *stubs.slot(stub) = block as usize };
     stub
 }
 
-/// Maps a new pair of pages and fills the first with stubs.
-fn add_page_pair(free: &mut FreeStubs) -> bool {
+/// The block `implementation` runs, or 0 when it wasn't made from one.
+extern "C" fn implementation_block(implementation: Imp) -> usize {
+    let stubs = stubs();
+    if stubs.holds(implementation) {
+        unsafe { *stubs.slot(implementation) }
+    } else {
+        0
+    }
+}
+
+/// Lets go of the block `implementation` runs, whose stub may then serve another block.
+extern "C" fn remove_implementation_block(implementation: Imp) -> bool {
+    let mut stubs = stubs();
+    if !stubs.holds(implementation) {
+        return false;
+    }
+    let block = unsafe { std::mem::take(&mut *stubs.slot(implementation)) };
+    if block == 0 {
+        return false;
+    }
+    stubs.free.push(implementation);
+    // Released after the lock: a block's dispose helper may run the game's own code.
+    drop(stubs);
+    block_release(block as *mut BlockHeader);
+    true
+}
+
+fn stubs() -> MutexGuard<'static, Stubs> {
+    STUBS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Stubs {
+    /// Whether `code` is the start of one of the stubs, in use or not.
+    fn holds(&self, code: usize) -> bool {
+        code.is_multiple_of(STUB_BYTES)
+            && self
+                .pages
+                .iter()
+                .any(|&start| (start..start + self.page_bytes).contains(&code))
+    }
+
+    /// Where the block of `stub` is kept.
+    fn slot(&self, stub: usize) -> *mut usize {
+        (stub + self.page_bytes + SLOT_OFFSET) as *mut usize
+    }
+}
+
+/// Maps a new pair of pages and fills the first with stubs; adds none when memory is out.
+fn add_page_pair(stubs: &mut Stubs) {
     let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     let pages = unsafe {
         libc::mmap(
@@ -86,7 +141,7 @@ fn add_page_pair(free: &mut FreeStubs) -> bool {
         )
     };
     if pages == libc::MAP_FAILED {
-        return false;
+        return;
     }
     let start = pages as usize;
     // The load is the stub's second instruction, so its slot is this far ahead of it.
@@ -97,13 +152,11 @@ fn add_page_pair(free: &mut FreeStubs) -> bool {
     }
     if unsafe { libc::mprotect(pages, page_bytes, libc::PROT_READ | libc::PROT_EXEC) } != 0 {
         unsafe { libc::munmap(pages, page_bytes * 2) };
-        return false;
+        return;
     }
     crate::loader::load::clear_cache(start, start + page_bytes);
-    *free = FreeStubs {
-        next: start,
-        end: start + page_bytes,
-        page_bytes,
-    };
-    true
+    stubs.page_bytes = page_bytes;
+    stubs.pages.push(start);
+    // The last is taken first, so the page is used from its start.
+    stubs.free.extend((start..start + page_bytes).step_by(STUB_BYTES).rev());
 }

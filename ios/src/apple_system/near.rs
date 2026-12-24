@@ -9,7 +9,7 @@
 //! fall back to the host allocator if the stretch fills up.
 //!
 //! Main parts, in order: reservation constants, `Area` and signal-masking `Quiet` guard,
-//! public `contains`/`map`/`unmap` entry points, free-run `join`, and unit tests.
+//! public `contains`/`map`/`unmap`/`claim`/`first_used_part` entry points, free-run `join`, and unit tests.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -142,6 +142,55 @@ pub fn unmap(address: usize, length: usize) -> bool {
         join(&mut lock_free(area).1, start, end - start);
     }
     true
+}
+
+/// Takes `address..address + length` out of the free pages, for a mapping placed by address
+/// (`vm_remap`). Without `overwrite` the whole range must be free.
+pub fn claim(address: usize, length: usize, overwrite: bool) -> bool {
+    let Some(area) = area() else { return false };
+    let Some(end) = address.checked_add(length).filter(|&end| end <= area.start + SIZE) else {
+        return false;
+    };
+    let (_quiet, mut free) = lock_free(area);
+    let whole = free
+        .range(..=address)
+        .next_back()
+        .is_some_and(|(&run, &run_length)| run + run_length >= end);
+    if !whole && !overwrite {
+        return false;
+    }
+    let overlapping: Vec<(usize, usize)> = free
+        .range(..end)
+        .filter(|(&run, &run_length)| run + run_length > address)
+        .map(|(&run, &run_length)| (run, run_length))
+        .collect();
+    for (run, run_length) in overlapping {
+        free.remove(&run);
+        if address > run {
+            free.insert(run, address - run);
+        }
+        if end < run + run_length {
+            free.insert(end, run + run_length - end);
+        }
+    }
+    true
+}
+
+/// The first stretch of pages inside `start..end` that is not free.
+pub fn first_used_part(start: usize, end: usize) -> Option<(usize, usize)> {
+    let Some(area) = area() else {
+        return (start < end).then_some((start, end));
+    };
+    let (_quiet, free) = lock_free(area);
+    let from = free
+        .range(..=start)
+        .next_back()
+        .map_or(start, |(&run, &run_length)| start.max(run + run_length));
+    if from >= end {
+        return None;
+    }
+    let to = free.range(from..end).next().map_or(end, |(&run, _)| run);
+    Some((from, to))
 }
 
 /// Adds a run of free pages, joined with any runs it touches or overlaps.

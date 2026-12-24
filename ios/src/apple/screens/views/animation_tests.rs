@@ -153,6 +153,8 @@ fn view_animations_show_the_way_and_finish_at_the_end() {
     const LINEAR: usize = 3 << 16;
     let start = run_loop::media_time();
     animate_delay(0, 0, 0.4, 0.1, LINEAR, animations, completion);
+    // The animation began somewhere between the two clock readings, so its halfway may lag by that.
+    let late = run_loop::media_time() - start;
     assert_eq!(
         (view_center(view, 0), view_alpha(view, 0)),
         (Point { x: 250.0, y: 50.0 }, 0.0),
@@ -165,7 +167,7 @@ fn view_animations_show_the_way_and_finish_at_the_end() {
     );
     let half = shown(start + 0.3);
     assert!(
-        (half.position.x - 150.0).abs() < 2.0 && (half.opacity - 0.5).abs() < 0.02,
+        (half.position.x - 150.0).abs() < 2.0 + late * 200.0 / 0.4 && (half.opacity - 0.5).abs() < 0.02 + late / 0.4,
         "halfway along a straight curve: {half:?}"
     );
     animation::tick_at(Some(layer), start + 0.3);
@@ -207,8 +209,12 @@ fn view_animations_show_the_way_and_finish_at_the_end() {
     view_set_center(view, 0, Point { x: 50.0, y: 50.0 });
     let start = run_loop::media_time();
     runtime::send(uiview, "commitAnimations", &[]);
+    let late = run_loop::media_time() - start;
     let half = shown(start + 0.15);
-    assert!((half.position.x - 150.0).abs() < 2.0, "halfway back: {half:?}");
+    assert!(
+        (half.position.x - 150.0).abs() < 2.0 + late * 200.0 / 0.3,
+        "halfway back: {half:?}"
+    );
     animation::tick_at(Some(layer), start + 0.1);
     assert_eq!(STOPPED.load(Ordering::SeqCst), 0, "the delegate waits for the end");
     animation::tick_at(Some(layer), start + 0.35);
@@ -224,8 +230,9 @@ fn view_animations_show_the_way_and_finish_at_the_end() {
     });
     let start = run_loop::media_time();
     animate_delay(0, 0, 0.4, 0.0, LINEAR, resize, 0);
+    let late = run_loop::media_time() - start;
     assert!(
-        (shown(start + 0.2).position.x - 185.0).abs() < 2.0,
+        (shown(start + 0.2).position.x - 185.0).abs() < 2.0 + late * 270.0 / 0.4,
         "resized: slides halfway too"
     );
 

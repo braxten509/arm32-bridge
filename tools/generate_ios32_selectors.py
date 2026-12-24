@@ -205,6 +205,12 @@ NEWER_FRAMEWORK_ROWS: list[tuple[str, str, tuple[str, ...]]] = [
     ("lookupAdConversionDetails:", "v@:@?", ()),
     ("requestAttributionDetailsWithBlock:", "v@:@?", ()),
     ("sharedClient", "@@:", ()),
+    # HTML text, link opening and Dynamic Type (iOS 7 to 10).
+    ("initWithData:options:documentAttributes:error:", "@@:@@^@^@", ()),
+    ("openURL:options:completionHandler:", "v@:@@@?", ()),
+    ("preferredContentSizeCategory", "@@:", ()),
+    ("preferredFontForTextStyle:", "@@:@", ()),
+    ("systemFontOfSize:weight:", "@@:ff", ()),
 ]
 
 CORE_CLASS_PREFIXES = ("NS", "UI", "CA", "AV", "CG", "CL", "MP", "GK", "SK")
