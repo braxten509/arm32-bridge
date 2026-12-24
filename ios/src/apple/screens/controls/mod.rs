@@ -28,6 +28,7 @@ mod data_asset;
 mod date_picker;
 mod date_wheels;
 mod documents;
+mod dynamic_type;
 mod focus_and_attribution;
 mod font_metrics;
 mod fonts;
@@ -45,6 +46,7 @@ mod scroll_motion;
 mod search_and_layout;
 mod segmented_control;
 mod segments;
+mod sharing;
 mod sliders;
 mod stack_sizes;
 mod stack_view;
@@ -96,6 +98,8 @@ pub(crate) use tables::{clear_selection, deselect_path, registered_class, same_p
 pub fn register(registry: &mut Registry) {
     accessibility::register(registry);
     fonts::register();
+    dynamic_type::register(registry);
+    sharing::register(registry);
     labels::register();
     control::register();
     sliders::register();

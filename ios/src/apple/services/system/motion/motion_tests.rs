@@ -35,7 +35,7 @@ const CLEANUP_WAIT_LIMIT: Duration = Duration::from_secs(2);
 const CLEANUP_POLL_STEP: Duration = Duration::from_millis(5);
 
 /// Serializes motion tests because they share the process-wide `UIAccelerometer`, `UIDevice`, and `MotionHub`.
-static MOTION_TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static MOTION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 struct RecordedAccelerometer {

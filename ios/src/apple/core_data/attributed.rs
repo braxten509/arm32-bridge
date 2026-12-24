@@ -4,9 +4,9 @@
 //! `super::paragraph_style`, `super::text_storage`, and `super::text_attachment`), and
 //! attribute-name symbols, and by text-drawing code to read runs.
 //!
-//! Uses `super::{collections, paragraph_style, string}`, `crate::apple::shared::{object,
-//! properties}`, `crate::apple_objects::runtime`, `crate::apple_system::mach::BlockHeader`, and
-//! `crate::loader::symbols`.
+//! Uses `super::{collections, attributed_documents, paragraph_style, string}`,
+//! `crate::apple::shared::{object, properties}`, `crate::apple_objects::runtime`,
+//! `crate::apple_system::mach::BlockHeader`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: attribute-name constants, `AttributeRun` storage table, public `register`
 //! and query helpers, run-splitting and merging helpers, and Objective-C method handlers.
@@ -106,6 +106,7 @@ pub fn register(registry: &mut Registry) {
     );
     super::attributed_runs::register_backing_string();
     paragraph_style::register();
+    super::attributed_documents::register(registry);
     super::text_storage::register(registry);
     super::text_attachment::register();
     for (name, value) in ATTRIBUTE_NAMES {

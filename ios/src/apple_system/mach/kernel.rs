@@ -96,6 +96,11 @@ pub(super) fn register(registry: &mut Registry) {
     }
     registry.data("mach_task_self_", leak(MACH_TASK_SELF_PORT));
     registry.data("vm_page_size", leak(APPLE_PAGE_SIZE));
+    registry.data("vm_kernel_page_size", leak(APPLE_PAGE_SIZE));
+    registry.data("vm_page_mask", leak(APPLE_PAGE_SIZE - 1));
+    registry.data("vm_kernel_page_mask", leak(APPLE_PAGE_SIZE - 1));
+    registry.data("vm_page_shift", leak(APPLE_PAGE_SIZE.trailing_zeros()));
+    registry.data("vm_kernel_page_shift", leak(APPLE_PAGE_SIZE.trailing_zeros()));
     registry.data("NDR_record", leak(NDR_RECORD_BYTES));
 }
 
@@ -230,22 +235,26 @@ fn read_memory_info(key: &str) -> u64 {
         * BYTES_PER_KIBIBYTE
 }
 
+/// Free, active, inactive and wired page counts of the simulated device.
+pub(super) fn page_counts() -> [u32; 4] {
+    let page = APPLE_PAGE_SIZE as u64;
+    let total = REPORTED_MEMORY_BYTES;
+    let available = read_memory_info("MemAvailable:").min(total / 2);
+    let free_pages = (available / page) as u32;
+    let used_pages = ((total - available) / page) as u32;
+    [free_pages, used_pages / 2, used_pages / 4, used_pages / 4]
+}
+
 /// `host_statistics(HOST_VM_INFO)`: page counts capped to the simulated device memory.
 extern "C" fn host_statistics(_host: u32, flavor: i32, info: *mut u32, count: *mut u32) -> i32 {
     if flavor != HOST_VM_INFO_FLAVOR {
         crate::log!("host_statistics flavor {flavor}: not known");
         return KERN_FAILURE;
     }
-    let page = APPLE_PAGE_SIZE as u64;
-    let total = REPORTED_MEMORY_BYTES;
-    let available = read_memory_info("MemAvailable:").min(total / 2);
-    let free_pages = (available / page) as u32;
-    let used_pages = ((total - available) / page) as u32;
     unsafe {
         let words = (*count as usize).min(HOST_VM_INFO_MAX_WORDS);
         std::ptr::write_bytes(info, 0, words);
-        let values = [free_pages, used_pages / 2, used_pages / 4, used_pages / 4];
-        for (index, value) in values.iter().enumerate().take(words) {
+        for (index, value) in page_counts().iter().enumerate().take(words) {
             *info.add(index) = *value;
         }
     }

@@ -3,7 +3,7 @@
 //! Used by `extra::register` to expose BSD `qsort_r`/`qsort_b`/`mergesort`/`heapsort`, `strlcat`,
 //! `strcasestr`, `memmem`, `vasprintf`, `getrusage`, `getrlimit`/`setrlimit`, `confstr`,
 //! `truncate`, `realpath`, `readlink`, `symlink`, `link`, `mkdtemp`, `futimes`, `chflags`,
-//! `fchflags`, `backtrace_symbols`, and the `environ`/`optarg`/`optind` data symbols.
+//! `fchflags`, `backtrace_symbols`, and the `optarg`/`optind` data symbols.
 //!
 //! Uses `crate::apple::services::paths`, `crate::apple_system::mach` (block layout),
 //! `crate::loader::{symbols, varargs}`, and host `libc`.
@@ -48,10 +48,8 @@ extern "C" {
     ) -> i32;
 }
 
-/// Registers additional Darwin POSIX/BSD functions and `environ`/`opt*` data globals.
+/// Registers additional Darwin POSIX/BSD functions and `opt*` data globals.
 pub(super) fn register(registry: &mut Registry) {
-    let empty_environment = leak([0usize; 1]);
-    registry.data("environ", leak(empty_environment));
     registry.data("optarg", leak(0usize));
     registry.data("optind", leak(1i32));
     registry.data("opterr", leak(1i32));

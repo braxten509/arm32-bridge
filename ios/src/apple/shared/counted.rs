@@ -2,20 +2,23 @@
 //!
 //! Used by `crate::apple_objects` ARC hooks, `crate::apple::shared::{object, properties}`,
 //! `crate::apple_system::mach`, framework picture/audio classes, and the 32-bit bridge. Uses
-//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `super::object`, and `crate::fw`.
+//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `super::{object, properties}`,
+//! and `crate::fw`.
 //!
 //! Host objects that hold large buffers (images, contexts) or active playback (`AVAudioPlayer`)
 //! are tracked here and run clean-up at zero, while 32-bit game objects are counted and sent
 //! `-dealloc` at safe points. All other objects cost only a lock-free class check on retain/release.
 //!
 //! Main parts, in order: constants, entry and hook types, global/thread-local state, host-object
-//! counting, 32-bit game-object counting, weak references, autorelease pools, and private helpers.
+//! counting and ending (with the marks for objects being destroyed), 32-bit game-object
+//! counting, weak references, autorelease pools, and private helpers.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 
+use crate::apple::shared::properties;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::{block_release, BlockHeader};
 
@@ -82,6 +85,10 @@ static GAME: [Mutex<Option<HashMap<Id, GameEntry>>>; GAME_SHARDS] = [const { Mut
 static DEALLOC_HOOK: Mutex<Option<(DeallocHook, DeallocReady)>> = Mutex::new(None);
 /// Weak-reference slot addresses registered for each counted host object.
 static WEAK: Mutex<Option<HashMap<Id, Vec<usize>>>> = Mutex::new(None);
+/// Objects whose destruction by hand has begun and whose memory is not yet reused.
+static ENDING: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
+/// How many marks `ENDING` holds, so that nearly every check needs no lock.
+static ENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     /// This thread's game objects whose count reached zero, oldest first.
@@ -214,8 +221,36 @@ pub fn release(object: Id) {
     };
     // Outside the lock: cleaning up may release what the object held.
     if let Some(entry) = gone {
-        clear_weak(object);
-        (entry.clean_up)(object);
+        finish(object, Some(entry));
+    }
+}
+
+/// Ends an object destroyed by hand (`objc_destructInstance`): weak references to it read
+/// nil, and a tracked host object gives up its count and runs its clean-up.
+pub fn destroy(object: Id) {
+    let entry = live().as_mut().and_then(|entries| entries.remove(&object));
+    finish(object, entry);
+}
+
+/// Marks an object as ending, before any of it is taken apart: from now on weak references
+/// to it, old and new, read nil.
+pub fn begin_ending(object: Id) {
+    // Under the weak lock, so that no weak load is halfway through.
+    let _guard = weak();
+    if ending().get_or_insert_with(HashSet::new).insert(object) {
+        ENDING_COUNT.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Whether the object is marked as ending.
+pub fn is_ending(object: Id) -> bool {
+    ENDING_COUNT.load(Ordering::Acquire) != 0 && ending().as_ref().is_some_and(|marked| marked.contains(&object))
+}
+
+/// Drops an ending mark: the object's memory is about to be freed, or holds a new object.
+pub fn forget_ending(object: Id) {
+    if ENDING_COUNT.load(Ordering::Acquire) != 0 && ending().as_mut().is_some_and(|marked| marked.remove(&object)) {
+        ENDING_COUNT.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -390,13 +425,15 @@ pub fn store_weak(location: *mut Id, object: Id) -> Id {
         return object;
     }
     let mut guard = weak();
+    let object = if is_ending(object) { 0 } else { object };
     let old = unsafe { std::mem::replace(&mut *location, object) };
-    let tracks_old = counted_class(old) || game_class_of(old);
-    let tracks_new = counted_class(object) || game_class_of(object);
-    if tracks_old || tracks_new {
+    if old != 0 || object != 0 {
         let table = guard.get_or_insert_with(HashMap::new);
         if let Some(list) = table.get_mut(&old) {
             list.retain(|&slot| slot != location as usize);
+            if list.is_empty() {
+                table.remove(&old);
+            }
         }
         if counted_class(object) {
             if is_tracked(object) {
@@ -415,6 +452,9 @@ pub fn store_weak(location: *mut Id, object: Id) -> Id {
                 Some(_) => table.entry(object).or_default().push(location as usize),
                 None => {}
             }
+        } else if is_plausible_object(object) {
+            // Never counted, but `object_dispose` can still end it.
+            table.entry(object).or_default().push(location as usize);
         }
     }
     object
@@ -428,7 +468,7 @@ pub fn load_weak_retained(location: *const Id) -> Id {
     // Under the weak lock, so the object cannot be cleared halfway through loading.
     let _guard = weak();
     let object = unsafe { *location };
-    if object == 0 {
+    if object == 0 || is_ending(object) {
         return 0;
     }
     if counted_class(object) {
@@ -650,6 +690,20 @@ fn host_callers() -> String {
 
 fn weak() -> MutexGuard<'static, Option<HashMap<Id, Vec<usize>>>> {
     WEAK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What every host object's end shares: weak references go nil, its clean-up runs (if it
+/// was counted), and its stored properties are dropped.
+fn finish(object: Id, entry: Option<Entry>) {
+    clear_weak(object);
+    if let Some(entry) = entry {
+        (entry.clean_up)(object);
+    }
+    properties::forget(object);
+}
+
+fn ending() -> MutexGuard<'static, Option<HashSet<Id>>> {
+    ENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Zeroes all registered weak references to an object whose last reference just ended.
