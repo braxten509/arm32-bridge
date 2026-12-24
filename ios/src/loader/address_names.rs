@@ -1,7 +1,7 @@
 //! Naming code addresses, in any loaded file or in Game Bridge itself.
 //!
 //! Used by crash reports, the missing-function trap, logs (`describe_address`) and
-//! `dladdr` (`nearest_symbol`). Uses `super::images`, `crate::apple_objects` (method
+//! `dladdr` (`nearest_symbol`). Uses `super::{images, program_loader_image}`, `crate::apple_objects` (method
 //! names) and the host's `dladdr`.
 //!
 //! Main parts, in order: the method-name cache, `describe_address`, `nearest_symbol`, and
@@ -10,6 +10,7 @@
 use std::sync::Mutex;
 
 use super::images::{self, Loaded};
+use super::program_loader_image;
 
 /// "-[Class selector]" for the game's methods by address, made when first needed and again
 /// after a file is added.
@@ -23,6 +24,9 @@ pub(super) fn forget_method_names() {
 
 /// Names a code address: "SwordGame!function+0x10", or a plain number.
 pub fn describe_address(address: usize) -> String {
+    if program_loader_image::contains(address) {
+        return format!("dyld+{:#x}", address - program_loader_image::header());
+    }
     let Some(loaded) = images::image_containing(address) else {
         return describe_host_address(address);
     };

@@ -1,7 +1,7 @@
 //! Startup runner for an iPhone app bundle: registers stand-ins, loads binary, and calls `main`.
 //!
 //! Used by `ios/src/main.rs` (PC runner) and `super::android` (phone launcher). Uses
-//! `super::{cxx, load, report, start_up, symbols}`, `crate::apple_objects`,
+//! `super::{cxx, load, program_loader_image, report, start_up, symbols}`, `crate::apple_objects`,
 //! `crate::apple_system`, `crate::fw`, and `crate::iphone_32bit` (when launching a 32-bit
 //! iPhone program).
 //!
@@ -70,12 +70,13 @@ pub fn run(app_folder: &str) -> Result<(), String> {
     let entry = loaded.image.entry_offset.ok_or("program has no main entry point")?;
     let main_address = loaded.start + entry as usize;
     crate::log!("calling main at {}", super::load::describe_address(main_address));
-    let main: extern "C" fn(i32, usize, usize, usize) -> i32 = unsafe { std::mem::transmute(main_address) };
-    let code = main(
+    let code = super::program_loader_image::call(
+        main_address,
         arguments.count,
         arguments.values,
         arguments.environment,
         arguments.apple,
+        arguments.program_variables,
     );
     crate::log!("main returned {code}");
     super::report::finish(code);

@@ -1,7 +1,7 @@
 //! Running each file's start-up code once, a library's before that of the files using it.
 //!
 //! Used by `super::run` (before `main`) and `super::load` (after `dlopen`). Uses
-//! `super::{images, macho}`, `crate::apple_objects` (+load methods), and
+//! `super::{images, macho, program_loader_image}`, `crate::apple_objects` (+load methods), and
 //! `crate::apple_system::program_arguments`.
 //!
 //! For each file, after the libraries it depends on: its Objective-C +load methods, then
@@ -19,8 +19,7 @@ use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 
 use super::images::{self, Loaded};
 use super::macho::{SECTION_INITIALIZER_OFFSETS, SECTION_INITIALIZER_POINTERS, SECTION_TYPE_MASK};
-
-type Initializer = extern "C" fn(i32, usize, usize, usize, usize);
+use super::program_loader_image;
 
 /// What `main` and every start-up function are given.
 pub struct Arguments {
@@ -29,7 +28,7 @@ pub struct Arguments {
     pub environment: usize,
     pub apple: usize,
     /// Apple's ProgramVars: header, then places for argc, argv, environ and the name.
-    program_variables: usize,
+    pub program_variables: usize,
 }
 
 static ARGUMENTS: OnceLock<Arguments> = OnceLock::new();
@@ -177,8 +176,8 @@ fn run_initializers(file: &Loaded) {
     let name = file.path.rsplit('/').next().unwrap_or("game");
     crate::log!("running {} start-up functions of {name}", functions.len());
     for function in functions {
-        let initializer: Initializer = unsafe { std::mem::transmute(function) };
-        initializer(
+        program_loader_image::call(
+            function,
             arguments.count,
             arguments.values,
             arguments.environment,

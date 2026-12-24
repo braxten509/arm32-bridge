@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use crate::apple_objects::runtime::cstr;
 use crate::loader::images::{self, Dependency};
 use crate::loader::symbols::{leak_cstr, Registry};
-use crate::loader::{system_symbols, thread_variables, Loaded, Opened};
+use crate::loader::{program_loader_image, system_symbols, thread_variables, Loaded, Opened};
 
 const RTLD_LOCAL: i32 = 0x4;
 const RTLD_NOLOAD: i32 = 0x10;
@@ -207,12 +207,23 @@ extern "C" fn ios_dlerror() -> usize {
 }
 
 extern "C" fn ios_dladdr(address: usize, info: *mut DynamicLinkInfo) -> i32 {
-    let Some(file) = images::image_containing(address) else {
-        return 0;
-    };
     if info.is_null() {
         return 0;
     }
+    if program_loader_image::contains(address) {
+        unsafe {
+            info.write_unaligned(DynamicLinkInfo {
+                file_name: program_loader_image::path_address(),
+                file_base: program_loader_image::header(),
+                symbol_name: 0,
+                symbol_address: 0,
+            });
+        }
+        return 1;
+    }
+    let Some(file) = images::image_containing(address) else {
+        return 0;
+    };
     let symbol = crate::loader::nearest_symbol(file, address)
         .filter(|(_, name)| !name.is_empty() && *name != "__mh_execute_header");
     let (symbol_name, symbol_address) = match symbol {

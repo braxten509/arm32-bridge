@@ -100,6 +100,7 @@ pub(super) fn missing_method(class: Class, receiver_is_class: bool, selector: Se
         return missing_method_returns_zero as usize;
     }
     crate::log!("STOP: missing method {text} (called from {place})");
+    crate::log!("  call chain:{}", crate::loader::report::call_chain());
     crate::loader::report::finish(1);
 }
 
