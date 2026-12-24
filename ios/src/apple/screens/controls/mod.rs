@@ -1,4 +1,4 @@
-//! UIKit controls, text, scrolling, navigation, tables, collections, alerts, and pickers.
+//! UIKit controls, text, scrolling, navigation, tables, collections, stacks, alerts, and pickers.
 //!
 //! Used by `apple::register` (`register`), `graphics::{drawing, pictures}`, `core_data::run_loop`,
 //! `screens::{nib, pickers, storyboard, tables, touch, typing, views}`, and
@@ -11,6 +11,8 @@
 //! re-exports, and `register` in class-inheritance order.
 
 mod accessibility;
+mod alert_actions;
+mod alert_controller;
 mod alert_drawing;
 mod alerts;
 mod bar_layout;
@@ -20,12 +22,20 @@ mod buttons;
 mod collection_layout;
 mod collections;
 mod control;
+mod control_parts;
 mod controller_and_table_extras;
+mod data_asset;
+mod date_picker;
+mod date_wheels;
 mod documents;
 mod dynamic_type;
+mod focus_and_attribution;
+mod font_metrics;
 mod fonts;
+mod haptics;
 mod helpers;
 mod labels;
+mod motion_effects;
 mod navigation;
 mod notifications;
 mod page_and_split;
@@ -34,12 +44,22 @@ mod scroll;
 mod scroll_drag;
 mod scroll_motion;
 mod search_and_layout;
+mod segmented_control;
+mod segments;
 mod sharing;
 mod sliders;
+mod stack_sizes;
+mod stack_view;
+mod steppers;
+mod switches;
 mod tables;
 mod tabs;
 mod text_inputs;
 mod view_extras;
+mod visual_effects;
+mod web_kit_scripts;
+mod web_kit_settings;
+mod web_kit_store;
 mod web_views;
 
 #[cfg(test)]
@@ -63,6 +83,7 @@ pub(crate) use button_layout::button_title_view;
 pub(crate) use buttons::button_take_content;
 pub(crate) use control::{control_touches_ended, listens_for, send_actions};
 pub use fonts::{font, font_name_and_size, system_font, text_size};
+pub(crate) use helpers::relayout_holding_stack;
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
@@ -87,6 +108,7 @@ pub fn register(registry: &mut Registry) {
     scroll::register();
     text_inputs::register_text_view();
     web_views::register();
+    web_kit_settings::register(registry);
     bars::register();
     navigation::register();
     tabs::register();
@@ -100,4 +122,17 @@ pub fn register(registry: &mut Registry) {
     notifications::register();
     view_extras::register();
     controller_and_table_extras::register();
+    switches::register();
+    steppers::register();
+    segmented_control::register();
+    date_picker::register();
+    stack_view::register(registry);
+    visual_effects::register();
+    motion_effects::register();
+    haptics::register();
+    font_metrics::register();
+    alert_actions::register();
+    alert_controller::register();
+    data_asset::register();
+    focus_and_attribution::register();
 }

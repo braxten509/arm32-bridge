@@ -1,7 +1,8 @@
 //! `NSAttributedString` and `NSMutableAttributedString` with per-range UTF-16 attribute runs.
 //!
 //! Used by `crate::apple::register` to register attributed strings, `NSParagraphStyle` (via
-//! `super::paragraph_style`), and attribute-name symbols, and by text-drawing code to read runs.
+//! `super::paragraph_style`, `super::text_storage`, and `super::text_attachment`), and
+//! attribute-name symbols, and by text-drawing code to read runs.
 //!
 //! Uses `super::{collections, attributed_documents, paragraph_style, string}`,
 //! `crate::apple::shared::{object, properties}`, `crate::apple_objects::runtime`,
@@ -106,6 +107,8 @@ pub fn register(registry: &mut Registry) {
     super::attributed_runs::register_backing_string();
     paragraph_style::register();
     super::attributed_documents::register(registry);
+    super::text_storage::register(registry);
+    super::text_attachment::register();
     for (name, value) in ATTRIBUTE_NAMES {
         registry.data(name, leak(string::make(value)));
     }

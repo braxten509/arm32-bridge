@@ -178,6 +178,19 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
             out.push(plain(path, whole));
         }
     }
+    if let Some(look) = layers::text_layer_look(layer) {
+        let area = Rect {
+            origin: Point::default(),
+            size: Size {
+                width: look.size.0,
+                height: look.size.1,
+            },
+        };
+        out.push(Shown {
+            text: Some(look),
+            ..plain(String::new(), area)
+        });
+    }
     if Classes::is(layer, classes.shape_layer) {
         let (path, fill, stroke, even_odd) = layers::shape_look(layer);
         let line = layers::shape_line(layer);

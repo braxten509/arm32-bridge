@@ -177,7 +177,16 @@ pub(super) fn gather_after(layer: Id, bounds: Rect) -> After {
             (look, rect)
         })
     } else {
-        None
+        layers::text_layer_look(layer).map(|look| {
+            let rect = Rect {
+                origin: bounds.origin,
+                size: Size {
+                    width: look.size.0,
+                    height: look.size.1,
+                },
+            };
+            (look, rect)
+        })
     };
     let (copies, step, _) = layers::replication(layer);
     // Each replicator copy steps around the replicator's center.
