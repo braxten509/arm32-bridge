@@ -46,10 +46,8 @@ __gxx_exception_cleanup (_Unwind_Reason_Code code, _Unwind_Exception *exc)
   if (code != _URC_FOREIGN_EXCEPTION_CAUGHT && code != _URC_NO_REASON)
     __terminate (header->terminateHandler);
 
-  if (header->exceptionDestructor)
-    header->exceptionDestructor (header + 1);
-
-  __cxa_free_exception (header + 1);
+  // GAME BRIDGE: destroyed here only if no std::exception_ptr still holds it.
+  __cxa_decrement_exception_refcount (header + 1);
 }
 
 
@@ -60,6 +58,7 @@ __cxxabiv1::__cxa_throw (void *obj, std::type_info *tinfo,
   __cxa_exception *header = __get_exception_header_from_obj (obj);
   header->exceptionType = tinfo;
   header->exceptionDestructor = dest;
+  header->referenceCount = 1; // GAME BRIDGE
   header->unexpectedHandler = __unexpected_handler;
   header->terminateHandler = __terminate_handler;
   __GXX_INIT_EXCEPTION_CLASS(header->unwindHeader.exception_class);

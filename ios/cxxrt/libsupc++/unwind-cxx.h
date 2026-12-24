@@ -67,6 +67,10 @@ struct __cxa_exception
   // value is a signal that this object has been rethrown.
   int handlerCount;
 
+  // GAME BRIDGE: who still holds the object: the throw itself (until its last
+  // handler ends) and each std::exception_ptr (ios/libcxx64/runtime).
+  int referenceCount;
+
 #ifdef __ARM_EABI_UNWINDER__
   // Stack of exceptions in cleanups.
   __cxa_exception* nextPropagatingException;
@@ -243,6 +247,23 @@ __gxx_caught_object(_Unwind_Exception* eo)
   return header->adjustedPtr;
 }
 #endif // !__ARM_EABI_UNWINDER__
+
+// GAME BRIDGE: std::exception_ptr's part of the runtime (ios/libcxx64/runtime).
+// std::rethrow_exception throws a second header whose own object is only a
+// pointer to the first one's, marked by this destructor.
+extern "C" void __cxa_increment_exception_refcount (void *) throw();
+extern "C" void __cxa_decrement_exception_refcount (void *) throw();
+extern void __gxx_release_primary (void *);
+
+// GAME BRIDGE: the object a handler receives for the exception at HEADER.
+static inline void*
+__gxx_thrown_object(__cxa_exception* header)
+{
+  void* own = header + 1;
+  if (header->exceptionDestructor == __gxx_release_primary)
+    return *static_cast<void**>(own);
+  return own;
+}
 
 } /* namespace __cxxabiv1 */
 

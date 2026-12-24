@@ -55,7 +55,19 @@ typedef __mbstate_t __darwin_mbstate_t;
 /* struct _xlocale is libSystem's; programs only hold pointers. */
 typedef struct _xlocale *locale_t;
 
-/* libpthread, 32-bit: { long __sig; char __opaque[N]; } */
+/* libpthread: { long __sig; char __opaque[N]; }. N differs between armv7
+ * and arm64 (ios/libcxx64 builds the 64-bit library with these headers). */
+#ifdef __LP64__
+#define __PTHREAD_SIZE__ 8176
+#define __PTHREAD_ATTR_SIZE__ 56
+#define __PTHREAD_MUTEXATTR_SIZE__ 8
+#define __PTHREAD_MUTEX_SIZE__ 56
+#define __PTHREAD_CONDATTR_SIZE__ 8
+#define __PTHREAD_COND_SIZE__ 40
+#define __PTHREAD_ONCE_SIZE__ 8
+#define __PTHREAD_RWLOCK_SIZE__ 192
+#define __PTHREAD_RWLOCKATTR_SIZE__ 16
+#else
 #define __PTHREAD_SIZE__ 4088
 #define __PTHREAD_ATTR_SIZE__ 36
 #define __PTHREAD_MUTEXATTR_SIZE__ 8
@@ -65,6 +77,7 @@ typedef struct _xlocale *locale_t;
 #define __PTHREAD_ONCE_SIZE__ 4
 #define __PTHREAD_RWLOCK_SIZE__ 124
 #define __PTHREAD_RWLOCKATTR_SIZE__ 12
+#endif
 
 struct __darwin_pthread_handler_rec;
 struct _opaque_pthread_t {

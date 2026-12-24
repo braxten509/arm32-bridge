@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,14 @@ IOS_SOURCE_ROOT = REPO_ROOT / "ios/src"
 GLES_GENERATED_PATH = REPO_ROOT / "src/android/system_calls/gles_generated.rs"
 IOS32_GENERATED_PATH = REPO_ROOT / "ios/src/iphone_32bit/apple/generated.rs"
 CXXRT_EXPORTS_PATH = REPO_ROOT / "ios/cxxrt/exports.txt"
+LIBCXX64_RUNTIME_EXPORTS_PATH = REPO_ROOT / "ios/libcxx64/runtime_exports.txt"
+# libc++'s own names are listed by `ios/libcxx64/build.sh` inside Cargo's output folders, with and without
+# a target triple.
+CARGO_TARGET_ROOT = Path(os.environ.get("CARGO_TARGET_DIR") or REPO_ROOT / "target")
+LIBCXX64_BUILT_EXPORTS_PATTERNS = (
+    "*/build/gamebridge-ios-*/out/cxxrt/libcxx64/exports.txt",
+    "*/*/build/gamebridge-ios-*/out/cxxrt/libcxx64/exports.txt",
+)
 SDK_CONSTANTS_TSV_PATH = REPO_ROOT / "ios/src/apple/shared/sdk_constants.tsv"
 
 ZLIB_EXPORTS = frozenset(
@@ -370,8 +379,16 @@ def _extract_symbol_list(target: set[str], body: str) -> None:
 
 def _load_host_tables(host: HostCoverage) -> None:
     """Adds C++ runtime exports, generated SDK constants, and built-in root classes to `host`."""
-    if CXXRT_EXPORTS_PATH.is_file():
-        for line in CXXRT_EXPORTS_PATH.read_text().splitlines():
+    export_lists = [CXXRT_EXPORTS_PATH, LIBCXX64_RUNTIME_EXPORTS_PATH]
+    built = [path for pattern in LIBCXX64_BUILT_EXPORTS_PATTERNS for path in CARGO_TARGET_ROOT.glob(pattern)]
+    if built:
+        export_lists.append(max(built, key=lambda path: path.stat().st_mtime))
+    else:
+        print("note: libc++'s names are not counted until gamebridge-ios has been built", file=sys.stderr)
+    for export_list in export_lists:
+        if not export_list.is_file():
+            continue
+        for line in export_list.read_text().splitlines():
             if not line or line.startswith("#"):
                 continue
             parts = line.split()

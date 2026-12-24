@@ -6,6 +6,7 @@
 //!
 //! Uses `super::{animations, hierarchy, layout, transitions}`, `crate::apple::core_data::changes`,
 //! `crate::apple::graphics::{geometry, layers}`, `crate::apple::shared::{object, properties, stubs}`,
+//! `crate::apple::screens::controls`,
 //! and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `ViewState`, public state accessors and geometry message helpers,
@@ -18,6 +19,7 @@ use super::transitions;
 use crate::apple::core_data::changes;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY};
 use crate::apple::graphics::layers;
+use crate::apple::screens::controls::relayout_holding_stack;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs::{ignore_bool, ignore_object, return_false_for_object, return_nothing};
@@ -183,6 +185,7 @@ pub(super) extern "C" fn view_hidden(this: Id, _selector: Sel) -> bool {
 
 pub(super) extern "C" fn view_set_hidden(this: Id, _selector: Sel, value: u8) {
     property_set(this, "hidden", (value != 0) as u64);
+    relayout_holding_stack(this);
 }
 
 pub(super) extern "C" fn view_alpha(this: Id, _selector: Sel) -> f64 {

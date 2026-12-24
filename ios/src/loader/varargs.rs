@@ -226,8 +226,12 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
                 }));
             }
             b'p' => {
-                let value = args.next() as usize;
-                spec.push(b'p');
+                // Apple writes a null pointer as 0x0; glibc would write "(nil)".
+                let (conversion, value) = match args.next() as usize {
+                    0 => (b's', c"0x0".as_ptr() as usize),
+                    pointer => (b'p', pointer),
+                };
+                spec.push(conversion);
                 out.extend(host_format(&spec, |buffer, limit, format_spec| unsafe {
                     libc::snprintf(buffer, limit, format_spec, value)
                 }));

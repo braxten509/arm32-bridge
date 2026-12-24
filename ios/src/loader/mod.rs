@@ -10,8 +10,8 @@
 //!
 //! Then the ARM64 loader (`load`, `linked_sdk`, `images`, `library_search`, `mapping`,
 //! `binding`, `system_symbols`, `start_up`, `thread_variables`, `address_names`), runtime glue
-//! (`symbols`, `trap`, `run`, `output`, `varargs`, `cxx`), and Android bridge helpers
-//! (`android`, `java_text`).
+//! (`symbols`, `trap`, `run`, `output`, `varargs`, `cxx`, `cxx_newer`), and Android bridge
+//! helpers (`android`, `java_text`).
 
 mod byte_reader;
 mod chained_fixups;
@@ -29,9 +29,14 @@ mod binding;
 #[cfg(target_arch = "aarch64")]
 pub mod cxx;
 #[cfg(target_arch = "aarch64")]
+mod cxx_newer;
+#[cfg(target_arch = "aarch64")]
+mod cxx_newer_fallbacks;
+#[cfg(target_arch = "aarch64")]
 pub mod images;
 #[cfg(target_arch = "aarch64")]
 mod library_search;
+#[cfg(target_arch = "aarch64")]
 pub mod linked_sdk;
 #[cfg(target_arch = "aarch64")]
 pub mod load;
