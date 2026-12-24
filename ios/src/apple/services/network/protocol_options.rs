@@ -1,0 +1,314 @@
+//! Network framework IP, TCP, and UDP protocol options and metadata accessors.
+//!
+//! Used by `super::register` and `super::connections` to expose all `nw_ip_*`, `nw_tcp_*`, and
+//! `nw_udp_*` option constructors, setters, and metadata accessors backed by `super::protocols`.
+//!
+//! Uses `super::protocols`, `crate::apple_objects::runtime::Id`, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: `register`, IP option/metadata functions, TCP option/buffer functions,
+//! and UDP option/metadata functions.
+
+use super::protocols::{
+    allocate_metadata, allocate_options, metadata_table, options_table, IpMetadataState, ProtocolMetadataState,
+    ProtocolOptionsState, TcpOptionsState, UdpOptionsState,
+};
+use crate::apple_objects::runtime::Id;
+use crate::loader::symbols::Registry;
+
+/// Registers all `nw_ip_*`, `nw_tcp_*`, and `nw_udp_*` C entry points.
+pub(super) fn register(registry: &mut Registry) {
+    registry.function("nw_ip_create_metadata", ip_create_metadata as usize);
+    registry.function("nw_ip_metadata_get_ecn_flag", ip_metadata_get_ecn_flag as usize);
+    registry.function("nw_ip_metadata_set_ecn_flag", ip_metadata_set_ecn_flag as usize);
+    registry.function("nw_ip_metadata_get_receive_time", ip_metadata_get_receive_time as usize);
+    registry.function(
+        "nw_ip_metadata_get_service_class",
+        ip_metadata_get_service_class as usize,
+    );
+    registry.function(
+        "nw_ip_metadata_set_service_class",
+        ip_metadata_set_service_class as usize,
+    );
+    registry.function("nw_ip_options_set_version", ip_options_set_version as usize);
+    registry.function("nw_ip_options_set_hop_limit", ip_options_set_hop_limit as usize);
+    registry.function(
+        "nw_ip_options_set_use_minimum_mtu",
+        ip_options_set_use_minimum_mtu as usize,
+    );
+    registry.function(
+        "nw_ip_options_set_disable_fragmentation",
+        ip_options_set_disable_fragmentation as usize,
+    );
+    registry.function(
+        "nw_ip_options_set_calculate_receive_time",
+        ip_options_set_calculate_receive_time as usize,
+    );
+
+    registry.function("nw_tcp_create_options", tcp_create_options as usize);
+    registry.function(
+        "nw_tcp_get_available_receive_buffer",
+        tcp_get_available_receive_buffer as usize,
+    );
+    registry.function(
+        "nw_tcp_get_available_send_buffer",
+        tcp_get_available_send_buffer as usize,
+    );
+    registry.function("nw_tcp_options_set_no_delay", tcp_options_set_no_delay as usize);
+    registry.function("nw_tcp_options_set_no_push", tcp_options_set_no_push as usize);
+    registry.function("nw_tcp_options_set_no_options", tcp_options_set_no_options as usize);
+    registry.function(
+        "nw_tcp_options_set_enable_keepalive",
+        tcp_options_set_enable_keepalive as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_keepalive_count",
+        tcp_options_set_keepalive_count as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_keepalive_idle_time",
+        tcp_options_set_keepalive_idle_time as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_keepalive_interval",
+        tcp_options_set_keepalive_interval as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_maximum_segment_size",
+        tcp_options_set_maximum_segment_size as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_connection_timeout",
+        tcp_options_set_connection_timeout as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_persist_timeout",
+        tcp_options_set_persist_timeout as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_retransmit_connection_drop_time",
+        tcp_options_set_retransmit_connection_drop_time as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_retransmit_fin_drop",
+        tcp_options_set_retransmit_fin_drop as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_disable_ack_stretching",
+        tcp_options_set_disable_ack_stretching as usize,
+    );
+    registry.function(
+        "nw_tcp_options_set_enable_fast_open",
+        tcp_options_set_enable_fast_open as usize,
+    );
+    registry.function("nw_tcp_options_set_disable_ecn", tcp_options_set_disable_ecn as usize);
+
+    registry.function("nw_udp_create_options", udp_create_options as usize);
+    registry.function("nw_udp_create_metadata", udp_create_metadata as usize);
+    registry.function(
+        "nw_udp_options_set_prefer_no_checksum",
+        udp_options_set_prefer_no_checksum as usize,
+    );
+}
+
+extern "C" fn ip_create_metadata() -> Id {
+    allocate_metadata(ProtocolMetadataState::Ip(IpMetadataState::default()))
+}
+
+extern "C" fn ip_metadata_get_ecn_flag(metadata: Id) -> u32 {
+    metadata_table()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&metadata)
+        .and_then(|state| match state {
+            ProtocolMetadataState::Ip(ip_state) => Some(ip_state.ecn_flag),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+extern "C" fn ip_metadata_set_ecn_flag(metadata: Id, ecn_flag: u32) {
+    let mut table = metadata_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolMetadataState::Ip(ip_state)) = table.get_mut(&metadata) {
+        ip_state.ecn_flag = ecn_flag;
+    }
+}
+
+extern "C" fn ip_metadata_get_receive_time(metadata: Id) -> u64 {
+    metadata_table()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&metadata)
+        .and_then(|state| match state {
+            ProtocolMetadataState::Ip(ip_state) => Some(ip_state.receive_time),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+extern "C" fn ip_metadata_get_service_class(metadata: Id) -> u32 {
+    metadata_table()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&metadata)
+        .and_then(|state| match state {
+            ProtocolMetadataState::Ip(ip_state) => Some(ip_state.service_class),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+extern "C" fn ip_metadata_set_service_class(metadata: Id, service_class: u32) {
+    let mut table = metadata_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolMetadataState::Ip(ip_state)) = table.get_mut(&metadata) {
+        ip_state.service_class = service_class;
+    }
+}
+
+extern "C" fn ip_options_set_version(options: Id, version: u32) {
+    let mut table = options_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolOptionsState::Ip(ip_state)) = table.get_mut(&options) {
+        ip_state.version = version;
+    }
+}
+
+extern "C" fn ip_options_set_hop_limit(options: Id, hop_limit: u8) {
+    let mut table = options_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolOptionsState::Ip(ip_state)) = table.get_mut(&options) {
+        ip_state.hop_limit = hop_limit;
+    }
+}
+
+extern "C" fn ip_options_set_use_minimum_mtu(options: Id, use_minimum_mtu: bool) {
+    let mut table = options_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolOptionsState::Ip(ip_state)) = table.get_mut(&options) {
+        ip_state.use_minimum_mtu = use_minimum_mtu;
+    }
+}
+
+extern "C" fn ip_options_set_disable_fragmentation(options: Id, disable_fragmentation: bool) {
+    let mut table = options_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolOptionsState::Ip(ip_state)) = table.get_mut(&options) {
+        ip_state.disable_fragmentation = disable_fragmentation;
+    }
+}
+
+extern "C" fn ip_options_set_calculate_receive_time(options: Id, calculate_receive_time: bool) {
+    let mut table = options_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolOptionsState::Ip(ip_state)) = table.get_mut(&options) {
+        ip_state.calculate_receive_time = calculate_receive_time;
+    }
+}
+
+extern "C" fn tcp_create_options() -> Id {
+    allocate_options(ProtocolOptionsState::Tcp(TcpOptionsState::default()))
+}
+
+extern "C" fn tcp_get_available_receive_buffer(metadata: Id) -> u32 {
+    metadata_table()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&metadata)
+        .and_then(|state| match state {
+            ProtocolMetadataState::Tcp(tcp_state) => Some(tcp_state.available_receive_buffer),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+extern "C" fn tcp_get_available_send_buffer(metadata: Id) -> u32 {
+    metadata_table()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&metadata)
+        .and_then(|state| match state {
+            ProtocolMetadataState::Tcp(tcp_state) => Some(tcp_state.available_send_buffer),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+extern "C" fn tcp_options_set_no_delay(options: Id, no_delay: bool) {
+    update_tcp_options(options, |state| state.no_delay = no_delay);
+}
+
+extern "C" fn tcp_options_set_no_push(options: Id, no_push: bool) {
+    update_tcp_options(options, |state| state.no_push = no_push);
+}
+
+extern "C" fn tcp_options_set_no_options(options: Id, no_options: bool) {
+    update_tcp_options(options, |state| state.no_options = no_options);
+}
+
+extern "C" fn tcp_options_set_enable_keepalive(options: Id, enable_keepalive: bool) {
+    update_tcp_options(options, |state| state.enable_keepalive = enable_keepalive);
+}
+
+extern "C" fn tcp_options_set_keepalive_count(options: Id, keepalive_count: u32) {
+    update_tcp_options(options, |state| state.keepalive_count = keepalive_count);
+}
+
+extern "C" fn tcp_options_set_keepalive_idle_time(options: Id, keepalive_idle_time: u32) {
+    update_tcp_options(options, |state| state.keepalive_idle_time = keepalive_idle_time);
+}
+
+extern "C" fn tcp_options_set_keepalive_interval(options: Id, keepalive_interval: u32) {
+    update_tcp_options(options, |state| state.keepalive_interval = keepalive_interval);
+}
+
+extern "C" fn tcp_options_set_maximum_segment_size(options: Id, maximum_segment_size: u32) {
+    update_tcp_options(options, |state| state.maximum_segment_size = maximum_segment_size);
+}
+
+extern "C" fn tcp_options_set_connection_timeout(options: Id, connection_timeout: u32) {
+    update_tcp_options(options, |state| state.connection_timeout = connection_timeout);
+}
+
+extern "C" fn tcp_options_set_persist_timeout(options: Id, persist_timeout: u32) {
+    update_tcp_options(options, |state| state.persist_timeout = persist_timeout);
+}
+
+extern "C" fn tcp_options_set_retransmit_connection_drop_time(options: Id, retransmit_connection_drop_time: u32) {
+    update_tcp_options(options, |state| {
+        state.retransmit_connection_drop_time = retransmit_connection_drop_time;
+    });
+}
+
+extern "C" fn tcp_options_set_retransmit_fin_drop(options: Id, retransmit_fin_drop: bool) {
+    update_tcp_options(options, |state| state.retransmit_fin_drop = retransmit_fin_drop);
+}
+
+extern "C" fn tcp_options_set_disable_ack_stretching(options: Id, disable_ack_stretching: bool) {
+    update_tcp_options(options, |state| {
+        state.disable_ack_stretching = disable_ack_stretching;
+    });
+}
+
+extern "C" fn tcp_options_set_enable_fast_open(options: Id, enable_fast_open: bool) {
+    update_tcp_options(options, |state| state.enable_fast_open = enable_fast_open);
+}
+
+extern "C" fn tcp_options_set_disable_ecn(options: Id, disable_ecn: bool) {
+    update_tcp_options(options, |state| state.disable_ecn = disable_ecn);
+}
+
+extern "C" fn udp_create_options() -> Id {
+    allocate_options(ProtocolOptionsState::Udp(UdpOptionsState::default()))
+}
+
+extern "C" fn udp_create_metadata() -> Id {
+    allocate_metadata(ProtocolMetadataState::Udp)
+}
+
+extern "C" fn udp_options_set_prefer_no_checksum(options: Id, prefer_no_checksum: bool) {
+    let mut table = options_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolOptionsState::Udp(udp_state)) = table.get_mut(&options) {
+        udp_state.prefer_no_checksum = prefer_no_checksum;
+    }
+}
+
+fn update_tcp_options(options: Id, update: impl FnOnce(&mut TcpOptionsState)) {
+    let mut table = options_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ProtocolOptionsState::Tcp(tcp_state)) = table.get_mut(&options) {
+        update(tcp_state);
+    }
+}

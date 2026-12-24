@@ -1,0 +1,46 @@
+//! Apple Network framework (`nw_*` / `libnetwork`) stand-in built over Linux sockets and GCD.
+//!
+//! Used by `crate::apple::register` to expose Apple's C Network framework API for 64-bit iPhone
+//! games: path monitors, interfaces, endpoints, parameters, protocol options/metadata/stacks,
+//! content contexts, TCP/UDP/Unix connections, listeners, and dispatch-data bridging.
+//!
+//! Uses `crate::apple::core_data::data`, `crate::apple::services::services`,
+//! `crate::apple::shared::{counted, object, type_ids}`, `crate::apple_objects::runtime`,
+//! `crate::apple_system::{io, mach}`, `gamebridge_offline`, and `crate::loader::symbols`.
+//!
+//! Main parts, in order: job submodules (`connection_io`, `connection_pumps`, `connection_worker`,
+//! `connections`, `content_context`, `endpoints`, `interfaces`, `listener_worker`, `listeners`,
+//! `parameters`, `path_monitor`, `protocol_options`, `protocols`, `socket_helpers`, `support`)
+//! and `register`.
+
+mod connection_io;
+mod connection_pumps;
+mod connection_worker;
+mod connections;
+mod content_context;
+mod endpoints;
+mod interfaces;
+mod listener_worker;
+mod listeners;
+mod parameters;
+mod path_monitor;
+mod protocol_options;
+mod protocols;
+mod socket_helpers;
+mod support;
+
+use crate::loader::symbols::Registry;
+
+/// Registers all Apple Network framework (`nw_*`, `NWCreate*`, `nwlog_*`) functions and globals.
+pub fn register(registry: &mut Registry) {
+    support::register(registry);
+    interfaces::register(registry);
+    endpoints::register(registry);
+    protocols::register(registry);
+    protocol_options::register(registry);
+    parameters::register(registry);
+    content_context::register(registry);
+    path_monitor::register(registry);
+    connections::register(registry);
+    listeners::register(registry);
+}
