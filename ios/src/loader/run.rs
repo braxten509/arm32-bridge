@@ -58,6 +58,7 @@ pub fn run(app_folder: &str) -> Result<(), String> {
         loaded.image.rebases.len(),
         loaded.image.binds.len()
     );
+    // `+load` methods and start-up functions may already ask for them (`_NSGetArgv`).
     let arguments = super::start_up::arguments(&program, loaded.start);
     // Each library's start-up code, then the program's own.
     super::start_up::initialize(loaded.number);

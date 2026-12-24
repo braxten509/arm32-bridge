@@ -70,6 +70,7 @@ mod system_tests;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
+use arm32_bridge::engine::missing_list::{self, State};
 use arm32_bridge::engine::runtime::{Handler, Uc};
 use arm32_bridge::engine::{elf, memory, runtime};
 use arm32_bridge::iphone_32bit;
@@ -388,14 +389,20 @@ pub fn run(app_folder: &str, program_path: &str) -> Result<(), String> {
         loaded.missing_functions.len(),
         loaded.missing_data.len()
     );
+    let library_imports = iphone_32bit::missing_library_imports();
+    for (kind, state, names) in [
+        ("function", State::Needed, &loaded.missing_functions),
+        ("data", State::Needed, &loaded.missing_data),
+        ("function", State::Needed, &library_imports),
+        ("import", State::Optional, &loaded.weak_left_empty),
+    ] {
+        missing_list::needed(kind, state, names.iter().cloned());
+    }
     if env_on("IOS_LIST_MISSING") {
         crate::log!("missing functions: {}", loaded.missing_functions.join(" "));
         crate::log!("missing data: {}", loaded.missing_data.join(" "));
         crate::log!("weak imports left empty: {}", loaded.weak_left_empty.join(" "));
-        crate::log!(
-            "C++ runtime imports nothing provides: {}",
-            iphone_32bit::missing_library_imports().join(" ")
-        );
+        crate::log!("C++ runtime imports nothing provides: {}", library_imports.join(" "));
     }
     let start = iphone_32bit::start_state(uc, &program, program_path)?;
     crate::log!(

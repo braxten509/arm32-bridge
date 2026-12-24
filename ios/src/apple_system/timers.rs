@@ -12,14 +12,18 @@
 //! `dispatch_suspend` / `dispatch_resume` / `dispatch_walltime`, Mach `semaphore_*` calls,
 //! `register`, and unit tests.
 
-use super::mach::{self, BlockHeader};
+use super::mach::{self, BlockHeader, MachTimespec};
 use crate::loader::symbols::{leak, lookup, Registry};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 const KERN_SUCCESS: i32 = 0;
 const KERN_INVALID_ARGUMENT: i32 = 4;
 const KERN_TERMINATED: i32 = 37;
+const KERN_INVALID_VALUE: i32 = 18;
+const KERN_OPERATION_TIMED_OUT: i32 = 49;
+const NANOSECONDS_PER_SECOND: u32 = 1_000_000_000;
 const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 
 /// What the game passes as DISPATCH_SOURCE_TYPE_TIMER (&_dispatch_source_type_timer).
@@ -437,6 +441,35 @@ extern "C" fn semaphore_signal(port: u32) -> i32 {
     KERN_SUCCESS
 }
 
+/// Waits at most `span` (measured from now).
+extern "C" fn semaphore_timedwait(port: u32, span: MachTimespec) -> i32 {
+    let Some(semaphore) = semaphore(port) else {
+        return KERN_INVALID_ARGUMENT;
+    };
+    let Ok(nanoseconds) = u32::try_from(span.nanoseconds) else {
+        return KERN_INVALID_VALUE;
+    };
+    if nanoseconds >= NANOSECONDS_PER_SECOND {
+        return KERN_INVALID_VALUE;
+    }
+    let deadline = Instant::now() + Duration::new(u64::from(span.seconds), nanoseconds);
+    let mut count = semaphore.count.lock().unwrap();
+    while count.0 <= 0 && !count.1 {
+        let Some(left) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+        else {
+            return KERN_OPERATION_TIMED_OUT;
+        };
+        count = semaphore.wake.wait_timeout(count, left).unwrap().0;
+    }
+    if count.1 {
+        return KERN_TERMINATED;
+    }
+    count.0 -= 1;
+    KERN_SUCCESS
+}
+
 extern "C" fn semaphore_wait(port: u32) -> i32 {
     let Some(semaphore) = semaphore(port) else {
         return KERN_INVALID_ARGUMENT;
@@ -474,6 +507,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("semaphore_destroy", semaphore_destroy as usize);
     registry.function("semaphore_signal", semaphore_signal as usize);
     registry.function("semaphore_wait", semaphore_wait as usize);
+    registry.function("semaphore_timedwait", semaphore_timedwait as usize);
 }
 
 #[cfg(test)]

@@ -1,6 +1,12 @@
 # Plan: more 64-bit iPhone games
 
-Written 2026-12-23. Status: waiting for the owner's yes. Nothing here is built yet.
+Written 2026-12-23. Status: approved by the owner on 2026-12-23 and under way.
+
+- Step 0 is done. Ten functions of step 1 are done.
+- Steps 1 to 4 run side by side: one helper per group of names, each in its own copy of the project, each reviewed
+  once before it is merged.
+- Left out for now: the 86 optional Swift names (step 5), the 5 Metal texture calls, and the 2 optional names of
+  Apple's JavaScript engine.
 
 ## Goal
 
@@ -42,6 +48,13 @@ Limits of the scan:
 5. **No Swift.** Adventure City brings its own Swift files. Games made only for later iOS versions usually do not,
    because Apple put Swift inside iOS.
 6. **No Metal**, Apple's newer graphics system. Adventure City is a Cocos game that uses OpenGL ES, which we have.
+
+## Finding gaps from real play
+
+Every game now adds what it misses to one lasting list on the phone (`src/engine/missing_list.rs`):
+`Download/Game Bridge/logs/missing-functions.txt` for iPhone games, and `missing-functions.txt` in a converted Android
+game's own folder. With the phone connected, `tools/missing_functions.py` reads them all and prints what the project
+still lacks, the ones games really used first. On the PC, `IOS_MISSING_LIST=<file>` keeps the same list.
 
 ## Steps
 
@@ -104,7 +117,7 @@ Each step ends with a build, the existing checks, one review and a local commit.
 - The PC can't show real speed, sound or phone-only graphics problems. Those wait for the Pixel.
 - Adventure City may need its online server to get past the first screen.
 
-## Proposed tests (only with the owner's yes)
+## Proposed tests (not approved yet; only with the owner's yes)
 
 1. **C++:** catches a wrong text layout or a lost exception.
 2. **Two-file loading:** catches a name connected to the wrong file, or start-up code run in the wrong order.

@@ -6,7 +6,7 @@
 //!
 //! Uses `super::screen`, `crate::apple::core_data::{foundation, plist, string}`,
 //! `crate::apple::services::extras`, `crate::apple::shared::{object, properties, stubs}`,
-//! `crate::apple_objects::runtime`, and `crate::apple_system::io`.
+//! `crate::apple_objects::runtime`, and `crate::apple_system::system_information`.
 //!
 //! Main parts, in order: orientation/device constants and shared statics, `built_for_ios6`,
 //! `update_orientation_from_gravity`, `register`, orientation/version/UUID helpers, and `UIDevice`
@@ -22,7 +22,7 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::define_property;
 use crate::apple::shared::stubs::{return_false, return_nothing, return_true};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::io;
+use crate::apple_system::system_information;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const IOS6_MAX_SDK_MAJOR: u32 = 6;
@@ -70,6 +70,11 @@ static ORIENTATION_GENERATING_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Used by UIKit controls (alerts and action sheets) that switch between iOS 6 and iOS 7+ styling.
 pub(crate) fn built_for_ios6() -> bool {
     system_version_for(app_info()) == "6.1"
+}
+
+/// The iOS version this app is told it runs on.
+pub(crate) fn reported_system_version() -> &'static str {
+    system_version_for(app_info())
 }
 
 /// Updates physical `UIDevice.orientation` from an iOS-signed gravity vector and notifies observers.
@@ -258,7 +263,7 @@ extern "C" fn current_device(_class: Class, _selector: Sel) -> Id {
 }
 
 extern "C" fn device_model(_this: Id, _selector: Sel) -> Id {
-    let model = io::device_model();
+    let model = system_information::device_model();
     string::make(if model.starts_with("iPad") {
         "iPad"
     } else if model.starts_with("iPod") {
@@ -281,7 +286,7 @@ extern "C" fn device_name(_this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn device_idiom(_this: Id, _selector: Sel) -> isize {
-    if io::device_model().starts_with("iPad") {
+    if system_information::device_model().starts_with("iPad") {
         IDIOM_PAD
     } else {
         IDIOM_PHONE

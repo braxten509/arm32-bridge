@@ -248,7 +248,7 @@ fn dual_stack_stream(descriptor: i32) -> bool {
 ///
 /// Dual-stack IPv6 TCP sockets are left unbound so they accept both `::1` and `127.0.0.1` while
 /// `accept` drops non-local peers.
-fn bind_loopback_if_unbound(descriptor: i32) {
+pub(super) fn bind_loopback_if_unbound(descriptor: i32) {
     if dual_stack_stream(descriptor) {
         return;
     }
@@ -266,11 +266,20 @@ fn bind_loopback_if_unbound(descriptor: i32) {
 }
 
 /// Translates Apple message flags to host flags, always adding `MSG_NOSIGNAL` so broken pipes return `EPIPE`.
-fn host_message_flags(apple: i32) -> i32 {
+pub(super) fn host_message_flags(apple: i32) -> i32 {
     APPLE_MESSAGE_FLAGS
         .iter()
         .filter(|(apple_flag, _)| apple & apple_flag != 0)
         .fold(libc::MSG_NOSIGNAL, |flags, (_, host_flag)| flags | host_flag)
+}
+
+/// The Apple flags saying what a received message was (out of band, end of record, cut short).
+pub(super) fn apple_message_flags(host: i32) -> i32 {
+    let reported = libc::MSG_OOB | libc::MSG_EOR | libc::MSG_TRUNC | libc::MSG_CTRUNC;
+    APPLE_MESSAGE_FLAGS
+        .iter()
+        .filter(|(_, host_flag)| host & reported & host_flag != 0)
+        .fold(0, |flags, (apple_flag, _)| flags | apple_flag)
 }
 
 fn extract_host_ipv4_port(host: &HostAddress) -> Option<([u8; 4], u16)> {

@@ -5,7 +5,7 @@
 //!
 //! Uses `super::coder::framework_imp`, `super::scenes::main_bundle`,
 //! `crate::apple::core_data::{plist, string}`, `crate::apple::graphics::geometry::Rect`,
-//! `crate::apple::screens::views`, `crate::apple_objects::runtime`, `crate::apple_system::io`,
+//! `crate::apple::screens::views`, `crate::apple_objects::runtime`, `crate::apple_system::system_information`,
 //! and `crate::loader::try_app_folder`.
 //!
 //! Main parts, in order: `main_storyboard_name`, `load_main_interface_from`, `load_main_interface`,
@@ -18,7 +18,7 @@ use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::apple_system::io;
+use crate::apple_system::system_information;
 use crate::loader::try_app_folder;
 
 /// Returns the main storyboard name from `Info.plist`, preferring the device-specific variant.
@@ -42,7 +42,7 @@ pub fn main_storyboard_name(info: &Value, tablet: bool) -> Option<String> {
 /// `UIWindow`, assigns it via `-setWindow:` on `delegate`, and sets the initial scene as root.
 /// Returns the created window, or 0 when `info` names no main storyboard.
 pub fn load_main_interface_from(info: &Value, bundle: Id, delegate: Id) -> Id {
-    let tablet = io::device_model().starts_with("iPad");
+    let tablet = system_information::device_model().starts_with("iPad");
     let Some(name) = main_storyboard_name(info, tablet) else {
         return 0;
     };

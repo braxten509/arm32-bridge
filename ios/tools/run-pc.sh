@@ -7,7 +7,8 @@
 # Usage: run-pc.sh <App.app> [ios-run options...]
 #
 # Environment variables:
-#  - IOS_HOME (game's writable folder), IOS_RUN_SECONDS, IOS_LIST_MISSING, IOS_TAPS (see
+#  - IOS_HOME (game's writable folder), IOS_RUN_SECONDS, IOS_LIST_MISSING, IOS_MISSING_LIST (a file
+#    that keeps every missing function, see tools/missing_functions.py), IOS_TAPS (see
 #    docs/ios-plan.md), IOS_STOP_AFTER;
 #  - LOG (log file, default ~/.cache/ios-run.log), TAIL (lines shown, default 20), TIMEOUT (seconds,
 #    default 300), LIBGL_ALWAYS_SOFTWARE (default 1).

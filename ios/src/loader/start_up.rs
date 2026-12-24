@@ -1,7 +1,8 @@
 //! Running each file's start-up code once, a library's before that of the files using it.
 //!
 //! Used by `super::run` (before `main`) and `super::load` (after `dlopen`). Uses
-//! `super::{images, macho}` and `crate::apple_objects` (+load methods).
+//! `super::{images, macho}`, `crate::apple_objects` (+load methods), and
+//! `crate::apple_system::program_arguments`.
 //!
 //! For each file, after the libraries it depends on: its Objective-C +load methods, then
 //! its C++ constructors (`__mod_init_func` and `__init_offsets`), as dyld does.
@@ -42,12 +43,13 @@ static FINISHED: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Default::defaul
 /// Makes the program's arguments (once), kept for the rest of the run.
 pub fn arguments(program: &str, header: usize) -> &'static Arguments {
     ARGUMENTS.get_or_init(|| {
+        crate::apple_system::program_arguments::set(program);
         let text = |text: String| CString::new(text).unwrap_or_default().into_raw() as usize;
         let list = |words: Vec<usize>| Box::leak(words.into_boxed_slice()).as_ptr() as usize;
         Arguments {
-            count: 1,
-            values: list(vec![text(program.to_string()), 0]),
-            environment: list(vec![0]),
+            count: crate::apple_system::program_arguments::count(),
+            values: crate::apple_system::program_arguments::arguments(),
+            environment: crate::apple_system::program_arguments::environment(),
             apple: list(vec![text(format!("executable_path={program}")), 0]),
             program_variables: list(vec![header, 0, 0, 0, 0]),
         }

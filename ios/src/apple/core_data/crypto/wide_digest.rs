@@ -1,6 +1,7 @@
 //! SHA-384 and SHA-512, the SHA-2 hashes that work on 64-bit words.
 //!
-//! Used by `super::derivation`. Uses nothing outside the standard library.
+//! Used by `super::digest`, `super::derivation`, and `super::streaming_hmac`. Uses nothing outside
+//! the standard library.
 //!
 //! The two differ only in their starting values and in how much of the result
 //! is kept.
@@ -13,7 +14,7 @@ pub(super) const WIDE_BLOCK_BYTES: usize = 128;
 /// The bytes at a last block's end that hold the message's length in bits.
 const LENGTH_BYTES: usize = 16;
 
-const SHA384_START: [u64; 8] = [
+pub(super) const SHA384_START: [u64; 8] = [
     0xcbbb9d5dc1059ed8,
     0x629a292a367cd507,
     0x9159015a3070dd17,
@@ -23,7 +24,7 @@ const SHA384_START: [u64; 8] = [
     0xdb0c2e0d64f98fa7,
     0x47b5481dbefa4fa4,
 ];
-const SHA512_START: [u64; 8] = [
+pub(super) const SHA512_START: [u64; 8] = [
     0x6a09e667f3bcc908,
     0xbb67ae8584caa73b,
     0x3c6ef372fe94f82b,
@@ -141,7 +142,7 @@ fn hash_from(mut state: [u64; 8], data: &[u8], digest_bytes: usize) -> Vec<u8> {
     digest
 }
 
-fn compress(state: &mut [u64; 8], block: &[u8]) {
+pub(super) fn compress(state: &mut [u64; 8], block: &[u8]) {
     let mut schedule = [0u64; 80];
     for (slot, bytes) in schedule.iter_mut().zip(block.chunks_exact(8)) {
         let mut word = [0u8; 8];

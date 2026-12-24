@@ -37,6 +37,13 @@ const CATEGORY_CLASS_OFFSET: usize = 8;
 const CATEGORY_INSTANCE_METHODS_OFFSET: usize = 16;
 const CATEGORY_CLASS_METHODS_OFFSET: usize = 24;
 const CATEGORY_PROTOCOLS_OFFSET: usize = 32;
+const CATEGORY_PROPERTIES_OFFSET: usize = 40;
+const CATEGORY_CLASS_PROPERTIES_OFFSET: usize = 48;
+/// The image info record is { u32 version; u32 flags }.
+const IMAGE_INFO_BYTES: u64 = 8;
+const IMAGE_INFO_FLAGS_OFFSET: u64 = 4;
+/// The flag saying that this program's categories have the class-properties field.
+const IMAGE_HAS_CATEGORY_CLASS_PROPERTIES: u32 = 1 << 6;
 
 /// The game's classes, file by file, in the order their class lists give them.
 static IMAGE_CLASSES: Mutex<Vec<Class>> = Mutex::new(Vec::new());
@@ -270,8 +277,9 @@ fn section_words(loaded: &Loaded, segment_names: &[&str], name: &str) -> Vec<usi
     output
 }
 
-/// Categories add methods to existing classes (ours or the game's).
+/// Categories add methods, protocols, and properties to existing classes (ours or the game's).
 fn add_categories(runtime: &mut Runtime, file: &Loaded) {
+    let class_properties_listed = has_category_class_properties(file);
     for cell in section_words(file, DATA_SEGMENTS, "__objc_catlist") {
         unsafe {
             let category = read::<usize>(cell);
@@ -284,18 +292,18 @@ fn add_categories(runtime: &mut Runtime, file: &Loaded) {
                 continue;
             }
             let meta = runtime.classes[&class].partner;
-            for (selector, implementation) in
-                method_list(runtime, read::<usize>(category + CATEGORY_INSTANCE_METHODS_OFFSET))
-            {
-                runtime.add_method(class, selector, implementation);
-            }
-            for (selector, implementation) in
-                method_list(runtime, read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET))
-            {
-                runtime.add_method(meta, selector, implementation);
-            }
+            let instance_methods = read::<usize>(category + CATEGORY_INSTANCE_METHODS_OFFSET);
+            add_category_methods(runtime, class, instance_methods);
+            let class_methods = read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET);
+            add_category_methods(runtime, meta, class_methods);
             let protocols = protocol_list(read::<usize>(category + CATEGORY_PROTOCOLS_OFFSET));
             runtime.classes.get_mut(&class).unwrap().protocols.extend(protocols);
+            let properties = read::<usize>(category + CATEGORY_PROPERTIES_OFFSET);
+            crate::apple_objects::reflect::add_category_properties(class, properties);
+            if class_properties_listed {
+                let properties = read::<usize>(category + CATEGORY_CLASS_PROPERTIES_OFFSET);
+                crate::apple_objects::reflect::add_category_properties(meta, properties);
+            }
         }
     }
 }
@@ -341,7 +349,7 @@ fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
             if !runtime.classes.contains_key(&class) {
                 continue;
             }
-            for (selector, implementation) in
+            for (selector, implementation, _) in
                 method_list(runtime, read::<usize>(category + CATEGORY_CLASS_METHODS_OFFSET))
             {
                 if selector == load {
@@ -353,11 +361,32 @@ fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
     }
 }
 
-unsafe fn method_list(runtime: &mut Runtime, list: usize) -> Vec<(Sel, Imp)> {
+/// Each method of a compiled method list: its selector, code, and type string.
+unsafe fn method_list(runtime: &mut Runtime, list: usize) -> Vec<(Sel, Imp, usize)> {
     compiled_methods(list)
         .into_iter()
-        .map(|method| (runtime.sel(&cstr(method.name)), method.implementation))
+        .map(|method| (runtime.sel(&cstr(method.name)), method.implementation, method.types))
         .collect()
+}
+
+/// Adds a category's methods to `class`. They replace the class's own, type strings too.
+unsafe fn add_category_methods(runtime: &mut Runtime, class: Class, list: usize) {
+    for (selector, implementation, types) in method_list(runtime, list) {
+        runtime.add_method(class, selector, implementation);
+        runtime.declare_category_types(class, selector, types);
+    }
+}
+
+/// Whether the program says its categories carry class properties (older ones end before them).
+fn has_category_class_properties(loaded: &Loaded) -> bool {
+    DATA_SEGMENTS
+        .iter()
+        .find_map(|segment| loaded.image.section(segment, "__objc_imageinfo"))
+        .filter(|section| section.size >= IMAGE_INFO_BYTES)
+        .is_some_and(|section| {
+            let flags = section.address.wrapping_add(loaded.slide) + IMAGE_INFO_FLAGS_OFFSET;
+            unsafe { read::<u32>(flags as usize) & IMAGE_HAS_CATEGORY_CLASS_PROPERTIES != 0 }
+        })
 }
 
 unsafe fn protocol_list(list: usize) -> Vec<usize> {
@@ -416,8 +445,15 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
             instance_size += delta;
         }
         let _ = instance_start;
-        let methods = method_list(runtime, read::<usize>(read_only + CLASS_RO_METHODS_OFFSET));
-        let class_methods = method_list(runtime, read::<usize>(meta_read_only + CLASS_RO_METHODS_OFFSET));
+        let own_methods = |runtime: &mut Runtime, read_only: usize| -> Vec<(Sel, Imp)> {
+            let list = read::<usize>(read_only + CLASS_RO_METHODS_OFFSET);
+            let methods = method_list(runtime, list).into_iter();
+            methods
+                .map(|(selector, implementation, _)| (selector, implementation))
+                .collect()
+        };
+        let methods = own_methods(runtime, read_only);
+        let class_methods = own_methods(runtime, meta_read_only);
         let load = runtime.sel("load");
         if let Some(&(_, implementation)) = class_methods.iter().find(|(selector, _)| *selector == load) {
             BASE_LOAD
@@ -445,6 +481,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
                 from_game: true,
                 placeholder: false,
                 init: Init::No,
+                constructs: None,
             },
         );
         runtime.classes.insert(
@@ -460,6 +497,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
                 from_game: true,
                 placeholder: false,
                 init: Init::No,
+                constructs: None,
             },
         );
         let taken = runtime

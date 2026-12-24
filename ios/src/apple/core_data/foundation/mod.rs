@@ -30,7 +30,7 @@ use crate::loader::symbols::{leak, Registry};
 
 pub use bundle::{bundle_identifier, home, pick_localization, search_paths_for_directory};
 pub use defaults::save_changed_defaults;
-pub use notifications::{notification_registrations_naming, post};
+pub use notifications::{forget_notification_observer, notification_registrations_naming, post};
 pub use process::UNCAUGHT_EXCEPTION_HANDLER;
 
 const SELF_NAMED_CONSTANTS: &[&str] = &[

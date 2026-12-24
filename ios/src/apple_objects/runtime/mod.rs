@@ -2,7 +2,7 @@
 //!
 //! Used by the loader, reflection, forwarding, framework stand-ins, and the 32-bit bridge so
 //! the game's compiled classes and our stand-in Apple classes live side by side. Uses
-//! `crate::loader::symbols` and re-exports `dispatch`, `diagnostics`, and `loading`.
+//! `crate::loader::symbols` and re-exports `dispatch`, `diagnostics`, `loading`, and `members`.
 //!
 //! Main parts, in order: submodules and re-exports, layout constants, public ABI types and
 //! `Runtime` tables, `Runtime` class/selector/method operations, lock and subclass helpers,
@@ -11,13 +11,14 @@
 mod diagnostics;
 mod dispatch;
 mod loading;
+mod members;
 mod method_lists;
 
 #[cfg(test)]
 mod runtime_tests;
 
 use std::ffi::CStr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 
 // FxHash: the bridge's tables are keyed by addresses and short names
@@ -35,6 +36,7 @@ pub use loading::{
     add_protocols, conforms, game_method_names, image_classes, load_images, protocol_matches, protocol_named,
     read_class_pair, register_protocol, run_load_methods,
 };
+pub use members::{construct_members, destruct_members};
 pub(crate) use method_lists::compiled_methods;
 
 const MAX_SUPERCLASS_DEPTH: usize = 256;
@@ -45,6 +47,8 @@ const CLASS_FLAG_ROOT: u32 = 2;
 const MIN_CLASS_INSTANCE_SIZE: usize = 8;
 const MIN_METACLASS_INSTANCE_SIZE: usize = 40;
 const MIN_ALLOC_INSTANCE_SIZE: usize = 16;
+const WORD_ALIGN_ROUND: usize = 7;
+const WORD_ALIGN_MASK: usize = !7;
 
 static FINISHED_LISTENERS: Mutex<Vec<fn(Id)>> = Mutex::new(Vec::new());
 
@@ -98,6 +102,8 @@ pub struct ClassRec {
     pub from_game: bool,
     pub placeholder: bool,
     pub(super) init: Init,
+    /// Whether it or a superclass has a C++ constructor (None until first asked).
+    pub(super) constructs: Option<bool>,
 }
 
 #[derive(Default)]
@@ -118,6 +124,8 @@ pub struct Runtime {
     /// Method handles given out, one per (defining class, selector).
     method_objects: HashMap<(Class, Sel), usize>,
     method_owner: HashMap<usize, (Class, Sel)>,
+    /// The type strings of methods that categories added or replaced.
+    category_types: HashMap<(Class, Sel), usize>,
 }
 
 /// Apple's method_t { SEL name; const char *types; IMP imp; }: the Method
@@ -170,6 +178,12 @@ impl Runtime {
         }
         self.cache.clear();
         dispatch::METHODS_CHANGED.fetch_add(1, Ordering::Release);
+        // A new C++ constructor changes the answer for the class and every class below it.
+        if self.selector(members::CONSTRUCTOR_NAME) == Some(selector) {
+            for record in self.classes.values_mut() {
+                record.constructs = None;
+            }
+        }
         // A class that gains a method may now answer selectors whose resolver
         // said no: forget its refusals with its methods (Apple clears the
         // class's method cache, refusals included).
@@ -245,6 +259,23 @@ impl Runtime {
         let second_imp = unsafe { (*(second as *const MethodObject)).imp };
         self.set_method_imp(first, second_imp);
         self.set_method_imp(second, first_imp);
+    }
+
+    /// Remembers the type string a category declares for a method of `class`.
+    pub fn declare_category_types(&mut self, class: Class, selector: Sel, types: usize) {
+        self.category_types.insert((class, selector), types);
+    }
+
+    /// The class and selector a Method handle stands for.
+    pub fn method_owner_of(&self, method: usize) -> Option<(Class, Sel)> {
+        self.method_owner.get(&method).copied()
+    }
+
+    /// The type string kept in the Method handle of a method `class` defines, if one was given out with types.
+    pub fn method_handle_types(&self, class: Class, selector: Sel) -> Option<String> {
+        let method = *self.method_objects.get(&(class, selector))?;
+        let types = unsafe { (*(method as *const MethodObject)).types };
+        (types != 0).then(|| unsafe { cstr(types) })
     }
 
     /// Returns all protocol pointers known to the runtime.
@@ -420,6 +451,7 @@ impl Runtime {
                 from_game: false,
                 placeholder: false,
                 init: Init::No,
+                constructs: None,
             },
         );
         self.classes.insert(
@@ -435,6 +467,7 @@ impl Runtime {
                 from_game: false,
                 placeholder: false,
                 init: Init::No,
+                constructs: None,
             },
         );
     }
@@ -443,7 +476,8 @@ impl Runtime {
         if object == 0 {
             return 0;
         }
-        unsafe { *(object as *const usize) }
+        // Atomic: object_setClass may be changing it on another thread.
+        unsafe { (*(object as *const AtomicUsize)).load(Ordering::Relaxed) }
     }
 
     pub fn is_class_object(&self, object: Id) -> bool {
@@ -464,8 +498,12 @@ impl Runtime {
         None
     }
 
-    /// The type string of a method in the class's own compiled method list.
+    /// The type string a category declares for the method, else the one in the class's own
+    /// compiled method list.
     fn declared_types(&self, class: Class, selector: Sel) -> usize {
+        if let Some(&types) = self.category_types.get(&(class, selector)) {
+            return types;
+        }
         if !self.classes.contains_key(&class) {
             return 0;
         }
@@ -580,14 +618,38 @@ pub fn object_finished(object: Id) {
 }
 
 pub fn alloc_instance(class: Class) -> Id {
-    let size = lock()
-        .classes
-        .get(&class)
-        .map(|record| record.instance_size)
-        .unwrap_or(MIN_ALLOC_INSTANCE_SIZE)
+    allocate_instance(class, 0)
+}
+
+/// The root allocator: a zeroed instance with `extra` bytes after its fields and its C++
+/// instance variables constructed; 0 if there is no memory or a constructor gave up.
+pub fn allocate_instance(class: Class, extra: usize) -> Id {
+    let (size, constructs) = {
+        let mut runtime = lock();
+        let size = runtime
+            .classes
+            .get(&class)
+            .map(|record| record.instance_size)
+            .unwrap_or(MIN_ALLOC_INSTANCE_SIZE);
+        (size, members::needs_construction(&mut runtime, class))
+    };
+    // As Apple sizes it: the extra bytes start at a whole word (object_getIndexedIvars),
+    // and an impossible size saturates, so that calloc refuses it.
+    let size = ((size + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK)
+        .saturating_add(extra)
         .max(MIN_ALLOC_INSTANCE_SIZE);
     let object = unsafe { libc::calloc(1, size) } as usize;
+    if object == 0 {
+        return 0;
+    }
     unsafe { *(object as *mut usize) = class };
+    // The address may be one an object destroyed by hand had.
+    crate::apple::shared::counted::forget_ending(object);
+    // As on Apple, every allocation runs the constructors of the C++ instance variables.
+    if constructs && !construct_members(class, object) {
+        unsafe { libc::free(object as *mut libc::c_void) };
+        return 0;
+    }
     object
 }
 

@@ -70,6 +70,11 @@ pub fn method_types(class: Class, selector: Sel) -> Option<String> {
             )
         };
         if defines {
+            // Types given with class_addMethod are only known to the method's handle.
+            let given = lock().method_handle_types(current, selector);
+            if given.is_some() {
+                return given;
+            }
             if let Some(types) = game_type(current, &name) {
                 return Some(types);
             }

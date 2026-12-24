@@ -14,13 +14,12 @@ use std::sync::Mutex;
 
 use crate::loader::symbols::Registry;
 
-use super::super::runtime::{self, cstr, lock, Class, ClassObject, Id, Imp, Sel};
-use super::{class_read_only, read};
+use super::super::runtime::{self, cstr, lock, Class, ClassObject, Id, Sel};
+use super::{class_read_only, paired_class, read};
 
 const CLASS_FLAG_META: u32 = 1;
 const CLASS_RO_INSTANCE_SIZE_OFFSET: usize = 8;
 const MIN_CLASS_INSTANCE_SIZE: usize = 8;
-const MIN_ALLOC_INSTANCE_SIZE: usize = 16;
 const POINTER_BYTES: usize = 8;
 const WORD_ALIGN_ROUND: usize = 7;
 const WORD_ALIGN_MASK: usize = !7;
@@ -49,6 +48,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("objc_disposeClassPair", dispose_class_pair as usize);
     registry.function("objc_readClassPair", read_class_pair as usize);
     registry.function("objc_constructInstance", construct_instance as usize);
+    registry.function("class_createInstance", create_instance as usize);
     registry.function("NSAllocateObject", allocate_object as usize);
     registry.function("NSDefaultMallocZone", default_malloc_zone as usize);
 }
@@ -265,24 +265,13 @@ extern "C" fn construct_instance(class: Class, bytes: usize) -> Id {
         return 0;
     }
     unsafe { *(bytes as *mut usize) = class };
-    let construct = runtime::sel(".cxx_construct");
-    let constructors: Vec<Imp> = {
-        let runtime = lock();
-        let mut list = Vec::new();
-        let mut current = class;
-        while let Some(record) = runtime.classes.get(&current) {
-            list.extend(record.methods.get(&construct).copied());
-            current = record.superclass;
-        }
-        list
-    };
-    for implementation in constructors.into_iter().rev() {
-        let constructor: extern "C" fn(Id, Sel) -> Id = unsafe { std::mem::transmute(implementation) };
-        if constructor(bytes, construct) == 0 {
-            return 0;
-        }
+    // The caller may build again where it destroyed an object by hand.
+    crate::apple::shared::counted::forget_ending(bytes);
+    if runtime::construct_members(class, bytes) {
+        bytes
+    } else {
+        0
     }
-    bytes
 }
 
 /// Changes the object's class and returns the one it had (Nil for nil). The
@@ -295,33 +284,23 @@ extern "C" fn object_set_class(object: Id, class: Class) -> Class {
     if class == 0 {
         return lock().class_of(object);
     }
-    let initialized = {
-        let runtime = lock();
-        match runtime.classes.get(&class) {
-            Some(record) if record.meta => record.partner,
-            _ => class,
-        }
-    };
-    runtime::ensure_initialized(initialized);
+    runtime::ensure_initialized(paired_class(class));
     // The isa word is swapped in one step: other threads may be sending messages.
     let isa = unsafe { &*(object as *const AtomicUsize) };
     isa.swap(class, Ordering::AcqRel)
 }
 
-/// NSAllocateObject(class, extra bytes, zone): the root allocator (no +alloc
-/// runs): a zeroed instance with `extra` more bytes, C++ constructors run.
-extern "C" fn allocate_object(class: Class, extra: usize, _zone: usize) -> Id {
+/// class_createInstance(class, extra bytes): the root allocator (no +alloc runs).
+extern "C" fn create_instance(class: Class, extra: usize) -> Id {
     if class == 0 {
         return 0;
     }
-    let size = lock()
-        .classes
-        .get(&class)
-        .map(|record| record.instance_size)
-        .unwrap_or(MIN_ALLOC_INSTANCE_SIZE)
-        .max(MIN_ALLOC_INSTANCE_SIZE);
-    let bytes = unsafe { libc::calloc(1, size + extra) } as usize;
-    construct_instance(class, bytes)
+    runtime::allocate_instance(class, extra)
+}
+
+/// NSAllocateObject(class, extra bytes, zone): the same; zones are only names here.
+extern "C" fn allocate_object(class: Class, extra: usize, _zone: usize) -> Id {
+    create_instance(class, extra)
 }
 
 /// NSDefaultMallocZone(): zones are only names here (every allocation uses malloc).

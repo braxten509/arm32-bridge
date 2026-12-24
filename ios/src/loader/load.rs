@@ -14,6 +14,8 @@
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 
+use arm32_bridge::engine::missing_list::{self, State};
+
 use super::images::{self, Loaded as Image64};
 use super::library_search::{self, Asker, Place};
 use super::macho::Image;
@@ -55,6 +57,20 @@ pub enum Opened {
     Image(usize),
     /// One of Apple's libraries, by path.
     System(String),
+}
+
+impl LoadReport {
+    /// Adds what nothing provides to the lasting list of missing functions.
+    fn note_missing(&self) {
+        for (kind, state, names) in [
+            ("function", State::Needed, &self.functions_missing),
+            ("data", State::Needed, &self.data_missing),
+            ("class", State::Needed, &self.classes_missing),
+            ("import", State::Optional, &self.weak_left_empty),
+        ] {
+            missing_list::needed(kind, state, names.iter().cloned());
+        }
+    }
 }
 
 pub fn loaded() -> &'static Loaded {
@@ -228,6 +244,7 @@ fn link(
             crate::log!("loaded library {} at {:#x}..{:#x}", file.path, file.start, file.end);
         }
     }
+    report.note_missing();
     LOAD_REPORT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

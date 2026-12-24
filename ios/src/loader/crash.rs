@@ -294,6 +294,8 @@ extern "C" fn on_crash(signal: i32, info: *mut libc::siginfo_t, context: *mut li
         unsafe { libc::_exit(1) };
     }
     unsafe {
+        // The game may have installed its own SIGALRM handler: the cap must still end the program.
+        libc::signal(libc::SIGALRM, libc::SIG_DFL);
         libc::alarm(10);
         let context = &*(context as *const libc::ucontext_t);
         let machine_context = &context.uc_mcontext;

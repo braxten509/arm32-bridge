@@ -8,8 +8,8 @@
 //! `macho_checks`, `byte_reader`, `opcode_fixups`, `chained_fixups`, `export_trie`,
 //! `report`, `crash`).
 //!
-//! Then the ARM64 loader (`load`, `images`, `library_search`, `mapping`, `binding`,
-//! `system_symbols`, `start_up`, `thread_variables`, `address_names`), runtime glue
+//! Then the ARM64 loader (`load`, `linked_sdk`, `images`, `library_search`, `mapping`,
+//! `binding`, `system_symbols`, `start_up`, `thread_variables`, `address_names`), runtime glue
 //! (`symbols`, `trap`, `run`, `output`, `varargs`, `cxx`), and Android bridge helpers
 //! (`android`, `java_text`).
 
@@ -32,6 +32,7 @@ pub mod cxx;
 pub mod images;
 #[cfg(target_arch = "aarch64")]
 mod library_search;
+pub mod linked_sdk;
 #[cfg(target_arch = "aarch64")]
 pub mod load;
 #[cfg(target_arch = "aarch64")]

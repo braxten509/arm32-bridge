@@ -170,9 +170,13 @@ fn children_added_during_controller_layout_do_not_restart_the_parent_layout() {
 #[test]
 fn views_are_laid_out_once_per_change_before_the_next_frame() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let layout_pass = || run_loop::as_main(layout_pass);
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
+    // One main turn throughout: another test's run loop would lay these views out in between.
+    run_loop::as_main(check_layout_once_per_change);
+}
+
+fn check_layout_once_per_change() {
     static EVENTS: Mutex<Vec<(Id, &'static str)>> = Mutex::new(Vec::new());
     extern "C" fn layout(this: Id, _selector: Sel) {
         EVENTS.lock().unwrap().push((this, "layoutSubviews"));

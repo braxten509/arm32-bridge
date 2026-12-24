@@ -5,7 +5,7 @@
 //! `crate::loader::android`, and `crate::apple::screens::views`.
 //!
 //! Uses `crate::apple::core_data::{collections, plist, string}`, `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, `crate::apple_system::io`, and `crate::loader`.
+//! `crate::apple_objects::runtime`, `crate::apple_system::system_information`, and `crate::loader`.
 //!
 //! Main parts, in order: folder constants and caches, public `bundle_identifier`/`home`/
 //! `pick_localization` functions, `register`, resource/localization search helpers, and handlers.
@@ -23,7 +23,7 @@ use super::bundle_info::{
 use crate::apple::core_data::{collections, plist, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::io;
+use crate::apple_system::system_information;
 use crate::loader;
 use crate::loader::symbols::Registry;
 
@@ -326,7 +326,7 @@ fn find_resource(this: Id, name: Id, kind: Id, folder: Id, localization: Id) -> 
     if stem.is_empty() && kind.is_empty() {
         return None;
     }
-    let device = if io::device_model().starts_with("iPad") {
+    let device = if system_information::device_model().starts_with("iPad") {
         "ipad"
     } else {
         "iphone"
