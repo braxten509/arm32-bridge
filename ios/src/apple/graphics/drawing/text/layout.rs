@@ -37,7 +37,7 @@ pub(super) fn lay_out(
     mode: isize,
 ) -> Vec<Vec<char>> {
     let paragraphs: Vec<Vec<char>> = text
-        .split('\n')
+        .split(['\n', '\u{2028}', '\u{2029}'])
         .map(|paragraph| paragraph.chars().filter(|&character| character != '\r').collect())
         .collect();
     let truncating = matches!(mode, HEAD_TRUNCATION | TAIL_TRUNCATION | MIDDLE_TRUNCATION);

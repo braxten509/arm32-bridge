@@ -311,7 +311,8 @@ fn label_lines(look: &TextLook) -> (Font, Vec<Vec<char>>) {
     let single_line = look.lines == 1;
     let mut font = Font::named(&look.font.0, look.font.1);
     if let (true, Some(minimum)) = (single_line, look.minimum_font_size) {
-        let first: Vec<char> = look.text.split('\n').next().unwrap_or("").chars().collect();
+        let first = look.text.split(['\n', '\u{2028}', '\u{2029}']).next().unwrap_or("");
+        let first: Vec<char> = first.chars().collect();
         let wide = font.width(&first);
         if wide > width && width > 0.0 {
             // Widths grow with the size; a hair under so it surely fits.
