@@ -15,6 +15,7 @@ pub mod reflect;
 mod register_retain_release;
 pub mod runtime;
 pub mod swift_bridge;
+mod swift_runtime;
 
 #[cfg(test)]
 mod forward_tests;
@@ -94,6 +95,7 @@ pub fn register(registry: &mut Registry) {
     reflect::register(registry);
     message_forward::register(registry);
     swift_bridge::register(registry);
+    swift_runtime::register(registry);
     registry.data("_objc_empty_cache", leak([0usize; 4]));
     registry.data("_objc_empty_vtable", leak([0usize; 4]));
     // Exception type records; only read while an exception is in flight.
