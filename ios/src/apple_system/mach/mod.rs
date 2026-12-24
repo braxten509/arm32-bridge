@@ -4,8 +4,9 @@
 //! `apple_objects`, and the framework stand-ins. Uses `crate::loader::symbols`,
 //! `crate::apple_system::{io, near, sources}`, `crate::apple_objects`, and `crate::apple`.
 //!
-//! Main parts, in order: job submodules (kernel, blocks, dynamic loading, then the dispatch queues,
-//! blocks, data, channels and objects), re-exports, test support modules, and `register`.
+//! Main parts, in order: job submodules (blocks, dynamic loading, errors, host, kernel, memory
+//! regions, then the dispatch queues, blocks, data, channels and objects), re-exports, test
+//! support modules, and `register`.
 
 mod blocks;
 mod channel_transfers;
@@ -14,7 +15,10 @@ mod data_objects;
 mod dispatch;
 mod dispatch_blocks;
 mod dynamic_loader;
+mod errors;
+mod host;
 mod kernel;
+mod memory_regions;
 pub(crate) mod object_classes;
 pub(crate) mod object_contexts;
 mod queue_context;
@@ -36,6 +40,7 @@ pub use blocks::{block_copy, block_release, call_block, BlockHeader, MALLOC_BLOC
 pub(crate) use channels::{resume_channel, suspend_channel};
 pub(crate) use data_objects::nsdata_contents as dispatch_data_contents;
 pub(crate) use dispatch::TIMED_OUT;
+pub(crate) use host::MachTimespec;
 pub(crate) use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};
 pub(crate) use object_classes::ObjectKind;
 pub(crate) use queue_functions::{function_block, object_function_block};
@@ -69,4 +74,7 @@ pub fn register(registry: &mut Registry) {
     data_objects::register(registry);
     channels::register(registry);
     dynamic_loader::register(registry);
+    errors::register(registry);
+    host::register(registry);
+    memory_regions::register(registry);
 }
