@@ -33,6 +33,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("__maskrune", maskrune as usize);
     registry.function("__toupper", apple_toupper as usize);
     registry.function("__tolower", apple_tolower as usize);
+    registry.function("isprint", is_printable as usize);
+    registry.function("isxdigit", is_hex_digit as usize);
     registry.data("_DefaultRuneLocale", default_rune_locale());
 }
 
@@ -121,4 +123,12 @@ extern "C" fn apple_tolower(code: i32) -> i32 {
     } else {
         code
     }
+}
+
+extern "C" fn is_printable(character: i32) -> i32 {
+    i32::from(maskrune(character, u64::from(RUNE_PRINT)) != 0)
+}
+
+extern "C" fn is_hex_digit(character: i32) -> i32 {
+    i32::from(maskrune(character, u64::from(RUNE_HEX)) != 0)
 }

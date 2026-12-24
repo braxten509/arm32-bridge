@@ -23,15 +23,22 @@ const APPLE_FNM_CASEFOLD: i32 = 0x10;
 /// `FNM_LEADING_DIR`, the same on glibc and Bionic (the libc crate leaves it out).
 const HOST_FNM_LEADING_DIRECTORY: i32 = 0x08;
 
+extern "C" {
+    fn atoll(text: *const c_char) -> i64;
+}
+
 super::variadic!(ios_localized_snprintf, 4, ios_localized_snprintf_impl);
 
 pub(super) fn register(registry: &mut Registry) {
+    registry.function("atoll", atoll as usize);
     registry.function("digittoint", digit_to_int as usize);
     registry.function("memccpy", libc::memccpy as usize);
     registry.function("strndup", libc::strndup as usize);
     registry.function("strnlen", libc::strnlen as usize);
     registry.function("strtok_r", split_tokens as usize);
     registry.function("fnmatch", match_file_name as usize);
+    registry.function("strtof", libc::strtof as usize);
+    registry.function("strtold", libc::strtod as usize);
     registry.function("strtod_l", read_double as usize);
     registry.function("strtold_l", read_double as usize);
     registry.function("strtof_l", read_float as usize);

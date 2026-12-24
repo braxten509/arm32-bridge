@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: `variadic!` trampoline macro, the submodules (one per job: maths,
 //! text, random numbers, regular expressions and so on), `parking::Reentrant`, `register`,
-//! and the pattern fill, `memset_s`, `strcat` check and C++ guard entry points.
+//! and `div`, the pattern fill, `memset_s`, `strcat` check and C++ guard entry points.
 
 macro_rules! variadic {
     ($tramp:ident, $fixed:literal, $target:ident) => {
@@ -27,11 +27,13 @@ pub(crate) use variadic;
 mod availability;
 mod checked_buffers;
 mod compiler_runtime;
+mod error_messages;
 mod format;
 mod maths;
 mod random_numbers;
 pub(crate) mod regular_expressions;
 mod runes;
+mod standard_io;
 mod text_functions;
 mod time_zones;
 mod unique_identifiers;
@@ -96,6 +98,12 @@ extern "C" {
 struct SinCos {
     sin: f32,
     cos: f32,
+}
+
+#[repr(C)]
+struct DivResult {
+    quotient: i32,
+    remainder: i32,
 }
 
 // C++ one-time static set-up guards (64-bit guard word, first byte = done).
@@ -205,6 +213,7 @@ pub fn register(registry: &mut Registry) {
     );
     registry.function("rand", super::host::rand as usize);
     registry.function("srand", super::host::srand as usize);
+    registry.function("div", integer_div as usize);
     registry.function("bzero", libc_bzero as usize);
     registry.function("memset_s", memset_secure as usize);
     registry.function("acosf", acosf as usize);
@@ -294,6 +303,8 @@ pub fn register(registry: &mut Registry) {
     vector_matrices::register(registry);
     random_numbers::register(registry);
     text_functions::register(registry);
+    standard_io::register(registry);
+    error_messages::register(registry);
     checked_buffers::register(registry);
     time_zones::register(registry);
     unique_identifiers::register(registry);
@@ -305,6 +316,20 @@ extern "C" fn sincosf_stret(x: f32) -> SinCos {
     SinCos {
         sin: x.sin(),
         cos: x.cos(),
+    }
+}
+
+/// C `div`: returns quotient and remainder packed as two 32-bit integers in `x0`.
+extern "C" fn integer_div(numerator: i32, denominator: i32) -> DivResult {
+    if denominator == 0 {
+        return DivResult {
+            quotient: 0,
+            remainder: numerator,
+        };
+    }
+    DivResult {
+        quotient: numerator.wrapping_div(denominator),
+        remainder: numerator.wrapping_rem(denominator),
     }
 }
 

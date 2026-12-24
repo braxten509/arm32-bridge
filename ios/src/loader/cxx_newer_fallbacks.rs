@@ -5,13 +5,12 @@
 //! and the printf/scanf stand-ins) and `super::{symbols, varargs}`.
 //!
 //! Main parts, in order: constants, `fallback` (the name table), locales and message catalogs,
-//! C-locale conversions and character classes, wide stdio, errors, time and formatting.
+//! C-locale conversions and character classes, wide stdio, time and formatting.
 
 use std::ffi::{c_char, c_void, CStr};
 
 use super::symbols::Registry;
 use super::varargs;
-use crate::apple_system::io::{apple_errno, linux_errno};
 use crate::apple_system::libc::maskrune;
 
 /// Apple's `_CTYPE_*` class bits.
@@ -109,7 +108,6 @@ extern "C" {
     fn gamebridge_asprintf_l();
     fn gamebridge_sscanf_l();
     fn gamebridge_swprintf();
-    fn strtof(text: *const c_char, end: *mut *mut c_char) -> f32;
     fn strxfrm(destination: *mut c_char, source: *const c_char, length: usize) -> usize;
     fn wcsxfrm(destination: *mut i32, source: *const i32, length: usize) -> usize;
     fn wmemchr(text: *const i32, character: i32, length: usize) -> *mut i32;
@@ -119,7 +117,6 @@ extern "C" {
 pub fn fallback(registry: &Registry, name: &str) -> Option<usize> {
     // The C locale makes the locale argument, which comes last, mean nothing.
     let same_as = match name {
-        "strtod_l" | "strtold" | "strtold_l" => Some("strtod"),
         "strtoll_l" => Some("strtoll"),
         "strtoull_l" => Some("strtoull"),
         "strcoll_l" => Some("strcmp"),
@@ -164,12 +161,9 @@ pub fn fallback(registry: &Registry, name: &str) -> Option<usize> {
         "getwc" => get_wide as *const () as usize,
         "fputwc" => put_wide as *const () as usize,
         "ungetwc" => unget_wide as *const () as usize,
-        "ungetc" => libc::ungetc as *const () as usize,
-        "strtof" | "strtof_l" => strtof as *const () as usize,
         "strxfrm_l" => strxfrm as *const () as usize,
         "wcsxfrm_l" => wcsxfrm as *const () as usize,
         "wmemchr" => wmemchr as *const () as usize,
-        "strerror_r" => error_text as *const () as usize,
         "clock_gettime" => clock_time as *const () as usize,
         "snprintf_l" => gamebridge_snprintf_l as *const () as usize,
         "asprintf_l" => gamebridge_asprintf_l as *const () as usize,
@@ -405,25 +399,7 @@ extern "C" fn unget_wide(wide: i32, file: *mut libc::FILE) -> i32 {
     wide
 }
 
-// ----- errors, time and formatting -----
-
-/// Apple's strerror_r: 0, or EINVAL for an unknown number, or ERANGE when the text was cut.
-extern "C" fn error_text(number: i32, buffer: *mut c_char, size: usize) -> i32 {
-    let known = linux_errno(number).filter(|_| number != 0);
-    let text = match known {
-        Some(linux) => unsafe { CStr::from_ptr(libc::strerror(linux)).to_bytes().to_vec() },
-        None if number == 0 => b"Undefined error: 0".to_vec(),
-        None => format!("Unknown error: {number}").into_bytes(),
-    };
-    unsafe { varargs::write_bounded(buffer, size, &text) };
-    if text.len() >= size {
-        apple_errno(libc::ERANGE)
-    } else if known.is_none() && number != 0 {
-        apple_errno(libc::EINVAL)
-    } else {
-        0
-    }
-}
+// ----- time and formatting -----
 
 extern "C" fn clock_time(clock: i32, time: *mut libc::timespec) -> i32 {
     let host = match clock {
