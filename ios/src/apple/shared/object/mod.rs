@@ -28,12 +28,16 @@ pub use observing::{
 };
 
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::loader::symbols::Registry;
+use crate::loader::symbols::{leak, leak_cstr, Registry};
 
 /// Instance size (8-byte `isa` pointer only) for root classes `NSObject` and `NSProxy`.
 const ROOT_INSTANCE_SIZE: usize = 8;
 /// Default placeholder reference count reported by `-[NSObject retainCount]`.
 const DEFAULT_RETAIN_COUNT: usize = 1;
+/// Number of pointer-sized words in an Objective-C protocol descriptor.
+const PROTOCOL_WORD_COUNT: usize = 9;
+/// The word of a protocol descriptor that holds its name.
+const PROTOCOL_NAME_WORD: usize = 1;
 
 /// Defines `NSObject` and registers its core, KVO, and KVC instance and class methods.
 pub fn define(_: &mut Registry) -> Class {
@@ -189,6 +193,13 @@ pub fn define_class(name: &str, parent: &str, instance_size: usize) -> Class {
         .copied()
         .unwrap_or_else(|| panic!("parent class {parent} not defined yet"));
     state.define_class(name, parent_class, instance_size)
+}
+
+/// Registers a protocol that lists no methods, so classes can say they conform to it.
+pub fn register_empty_protocol(name: &str) -> usize {
+    let mut descriptor = [0usize; PROTOCOL_WORD_COUNT];
+    descriptor[PROTOCOL_NAME_WORD] = leak_cstr(name);
+    runtime::register_protocol(name, leak(descriptor))
 }
 
 /// Adds instance methods to one of our classes.
