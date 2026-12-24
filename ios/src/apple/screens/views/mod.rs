@@ -57,7 +57,7 @@ pub(crate) use controller::controller_transition;
 pub(crate) use controller::load_default_view;
 #[cfg(test)]
 pub(crate) use device::reset_orientation_for_tests;
-pub(crate) use device::{built_for_ios6, update_orientation_from_gravity};
+pub(crate) use device::{built_for_ios6, reported_system_version, update_orientation_from_gravity};
 pub(crate) use hierarchy::{convert_rect, detach, window_of};
 #[cfg(test)]
 pub use image::clear_app_files;

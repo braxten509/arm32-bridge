@@ -267,7 +267,7 @@ pub(super) fn publish_environment() {
     with_environment(|table| program_arguments::set_environment(table));
 }
 
-extern "C" fn ios_getenv(name: *const libc::c_char) -> usize {
+pub(super) extern "C" fn ios_getenv(name: *const libc::c_char) -> usize {
     if name.is_null() {
         return 0;
     }
