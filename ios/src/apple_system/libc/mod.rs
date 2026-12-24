@@ -1,11 +1,12 @@
 //! Core Apple C library stand-ins: math, memory, C++ guards, formatting, and character tables.
 //!
-//! Used by `super::register`, `super::{extra, io, net}`, `crate::loader::cxx`, and `crate::fw`
-//! (via `variadic!` and `parking::Reentrant`). Uses `crate::loader::{report, symbols, varargs}`,
-//! `super::{extra, host, io}`, and host `libc`.
+//! Used by `super::register`, `super::{extra, io, net}`, `crate::loader::cxx`, `crate::fw`
+//! (via `variadic!` and `parking::Reentrant`), and `crate::iphone_32bit::regex`. Uses
+//! `crate::loader::{report, symbols, varargs}`, `super::{extra, host, io}`, and host `libc`.
 //!
-//! Main parts, in order: `variadic!` trampoline macro, `format` and `runes` submodules,
-//! `parking::Reentrant`, checked-buffer, `memset_s` and C++ guard entry points, and `register`.
+//! Main parts, in order: `variadic!` trampoline macro, the submodules (one per job: maths,
+//! text, random numbers, regular expressions and so on), `parking::Reentrant`, `register`,
+//! and the pattern fill, `memset_s`, `strcat` check and C++ guard entry points.
 
 macro_rules! variadic {
     ($tramp:ident, $fixed:literal, $target:ident) => {
@@ -23,8 +24,18 @@ macro_rules! variadic {
 }
 pub(crate) use variadic;
 
+mod availability;
+mod checked_buffers;
+mod compiler_runtime;
 mod format;
+mod maths;
+mod random_numbers;
+pub(crate) mod regular_expressions;
 mod runes;
+mod text_functions;
+mod time_zones;
+mod unique_identifiers;
+mod vector_matrices;
 
 pub use format::stdout_file;
 pub(crate) use runes::maskrune;
@@ -260,6 +271,7 @@ pub fn register(registry: &mut Registry) {
         wcsncasecmp(first: usize, second: usize, limit: usize) -> i32,
     );
     registry.function("__sincosf_stret", sincosf_stret as usize);
+    registry.function("memset_pattern4", memset_pattern4 as usize);
     registry.function("memset_pattern16", memset_pattern16 as usize);
     registry.function("__strcat_chk", strcat_chk as usize);
     registry.function("__stack_chk_fail", stack_chk_fail as usize);
@@ -277,6 +289,16 @@ pub fn register(registry: &mut Registry) {
     registry.data("__stack_chk_guard", leak(guard));
     format::register(registry);
     runes::register(registry);
+    maths::register(registry);
+    compiler_runtime::register(registry);
+    vector_matrices::register(registry);
+    random_numbers::register(registry);
+    text_functions::register(registry);
+    checked_buffers::register(registry);
+    time_zones::register(registry);
+    unique_identifiers::register(registry);
+    regular_expressions::register(registry);
+    availability::register(registry);
 }
 
 extern "C" fn sincosf_stret(x: f32) -> SinCos {
@@ -286,11 +308,18 @@ extern "C" fn sincosf_stret(x: f32) -> SinCos {
     }
 }
 
+extern "C" fn memset_pattern4(destination: *mut u8, pattern: *const u8, length: usize) {
+    unsafe { fill_with_pattern(destination, pattern, 4, length) };
+}
+
 extern "C" fn memset_pattern16(destination: *mut u8, pattern: *const u8, length: usize) {
-    unsafe {
-        for i in 0..length {
-            *destination.add(i) = *pattern.add(i % 16);
-        }
+    unsafe { fill_with_pattern(destination, pattern, 16, length) };
+}
+
+/// Repeats a pattern of `period` bytes over `length` bytes.
+unsafe fn fill_with_pattern(destination: *mut u8, pattern: *const u8, period: usize, length: usize) {
+    for i in 0..length {
+        *destination.add(i) = *pattern.add(i % period);
     }
 }
 

@@ -260,7 +260,7 @@ fn valid_name(name: &[u8]) -> bool {
     !name.is_empty() && !name.contains(&b'=')
 }
 
-extern "C" fn ios_getenv(name: *const libc::c_char) -> usize {
+pub(super) extern "C" fn ios_getenv(name: *const libc::c_char) -> usize {
     if name.is_null() {
         return 0;
     }
