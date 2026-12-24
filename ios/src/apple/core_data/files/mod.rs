@@ -8,6 +8,7 @@
 //! Main parts, in order: submodule declarations (`file_handle`, `file_manager`, `locale`),
 //! companion unit tests (`files_tests`), and `register`.
 
+mod file_errors;
 mod file_handle;
 mod file_manager;
 mod file_manager_extras;
@@ -21,6 +22,8 @@ mod streams;
 mod files_tests;
 #[cfg(test)]
 mod streams_tests;
+
+pub(in crate::apple::core_data) use file_errors::{encoding_error, file_error, give, save, Doing};
 
 use crate::loader::symbols::Registry;
 

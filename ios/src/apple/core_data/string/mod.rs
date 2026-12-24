@@ -5,13 +5,16 @@
 //! our allocated strings store `{ isa, *mut Text }`.
 //!
 //! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`, and
-//! `crate::loader::symbols`, delegating method groups to `creation`, `encoding`, `formatting`,
-//! `operations`, and `paths`, and classes with storage of their own to `other_storage`.
+//! `crate::loader::symbols`, delegating method groups to `casing`, `creation`, `encoding`,
+//! `formatting`, `operations`, `parsing` and `paths`, how texts compare to `compare`, and classes
+//! with storage of their own to `other_storage`.
 //!
 //! Main parts, in order: submodule declarations and re-exports, layout and hash constants, `Text`
 //! and `Range` types, `register`, public string inspection and hashing functions, and sibling
 //! helpers.
 
+pub(crate) mod casing;
+pub(crate) mod compare;
 mod creation;
 mod encoding;
 mod encoding_extras;
@@ -19,6 +22,7 @@ mod formatting;
 mod operations;
 mod operations_extras;
 mod other_storage;
+mod parsing;
 mod paths;
 
 #[cfg(test)]
@@ -28,12 +32,14 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::{Mutex, OnceLock};
 
+use crate::apple::core_data::collections;
 use crate::apple::shared::object::define_class;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
 pub use encoding::encode;
 pub use formatting::format_object;
+pub(crate) use operations_extras::character_bounds;
 
 const STRING_INSTANCE_SIZE: usize = 16;
 const CONSTANT_STRING_INSTANCE_SIZE: usize = 32;
@@ -91,11 +97,13 @@ pub fn register(registry: &mut Registry) {
     CLASSES.set([string, mutable, constant]).ok();
     registry.data("__CFConstantStringClassReference", constant);
 
+    casing::register_methods(string);
     creation::register_methods(string, mutable);
     encoding::register_methods(string);
     formatting::register_methods(string, mutable);
     operations::register_methods(string);
     operations_extras::register_methods(string);
+    parsing::register_methods(string);
     paths::register_methods(string);
 }
 
@@ -203,6 +211,18 @@ pub fn describe_class_of(object: Id) -> String {
 /// Allocates a new immutable `NSString` containing `value`.
 pub fn make(value: &str) -> Id {
     make_in(string_class(), value)
+}
+
+/// Allocates a new immutable `NSString` holding these UTF-16 units.
+pub(crate) fn make_units(units: Vec<u16>) -> Id {
+    let object = make_in(string_class(), "");
+    unsafe { (*text(object)).units = units };
+    object
+}
+
+/// Raises `NSInvalidArgumentException`, as Apple does for nil text and places outside a text.
+pub(super) fn raise_argument(reason: &str) {
+    collections::raise_named("NSInvalidArgumentException", reason.to_string());
 }
 
 /// Returns a direct slice pointer to a plain `NSString`'s UTF-16 units when equality is ours.

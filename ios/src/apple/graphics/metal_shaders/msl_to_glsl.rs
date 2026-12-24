@@ -14,7 +14,10 @@ use super::glsl_shapes::{header, identifier, stage_prefix, struct_declaration, S
 use super::msl_scope::{BufferUse, Term, TextureUse, Translator};
 use super::msl_statements::{is_boolean, ReturnStyle, Writer};
 use super::msl_types::{AddressSpace, MslAttribute, MslFunction, MslParameter, MslProgram, MslStruct};
-use super::{ResourceBinding, ResourceKind, ShaderStage, TranslatedFunction, VertexAttribute};
+use super::{
+    ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction, VertexAttribute, FIRST_INSTANCE,
+    GRID_GUARD_LINE, STORAGE_START,
+};
 
 /// Vectors in the largest uniform block every GLES 3 device accepts (16 KB).
 const LARGEST_UNIFORM_VECTORS: u64 = 1024;
@@ -69,6 +72,13 @@ fn translate_entry(
     };
     translator.statements(&mut writer, &entry.body)?;
 
+    let mut start = interface.prologue.clone();
+    if stage == ShaderStage::Compute {
+        start.insert_str(0, &format!("    {GRID_GUARD_LINE}\n"));
+    }
+    if start.contains(FIRST_INSTANCE) || writer.output.contains(FIRST_INSTANCE) {
+        let _ = writeln!(interface.declarations, "uniform highp int {FIRST_INSTANCE};");
+    }
     let resources = declare_resources(&translator, &mut interface.bindings)?;
     let structs: String = translator
         .structs
@@ -80,7 +90,7 @@ fn translate_entry(
         header(stage),
         interface.declarations,
         translator.helpers,
-        interface.prologue,
+        start,
         writer.output
     );
     Ok(TranslatedFunction {
@@ -89,14 +99,19 @@ fn translate_entry(
         glsl_source,
         vertex_attributes: interface.vertex_attributes,
         bindings: interface.bindings,
-        local_size: [1, 1, 1],
+        shared_buffers: Vec::new(),
         outputs_depth,
+        constants: Vec::new(),
     })
 }
 
 /// Declares program-scope constants; ones the translator cannot express only matter if used.
 fn global_constants(translator: &mut Translator<'_>) -> Result<String, String> {
     let program = translator.program;
+    for sampler in &program.samplers {
+        let choice = SamplerChoice::Fixed(sampler.settings);
+        translator.declare(&sampler.name, Term::Sampler(Some(choice)));
+    }
     let mut output = String::new();
     for global in &program.globals {
         let Some(initializer) = &global.initializer else {
@@ -145,6 +160,7 @@ fn bind_parameter(
                     texture: texture.clone(),
                     compared: false,
                     sampled: false,
+                    sampler: None,
                 });
                 translator.declare(
                     name,
@@ -162,9 +178,11 @@ fn bind_parameter(
                     metal_index: *index,
                     gl_binding: interface.samplers,
                     byte_size: None,
+                    sampler: SamplerChoice::Slot(*index),
+                    compares: false,
                 });
                 interface.samplers += 1;
-                translator.declare(name, Term::Sampler);
+                translator.declare(name, Term::Sampler(Some(SamplerChoice::Slot(*index))));
                 return Ok(());
             }
             _ => {}
@@ -175,7 +193,8 @@ fn bind_parameter(
     let builtin = attributes.iter().find_map(|attribute| {
         Some(match attribute {
             MslAttribute::VertexId => "gl_VertexID",
-            MslAttribute::InstanceId => "gl_InstanceID",
+            // Metal counts copies from the first one asked for, OpenGL from zero.
+            MslAttribute::InstanceId => "(gl_InstanceID + first_instance)",
             MslAttribute::FrontFacing => "gl_FrontFacing",
             MslAttribute::PointCoord => "gl_PointCoord",
             MslAttribute::Position => "gl_FragCoord",
@@ -247,6 +266,7 @@ fn bind_buffer(translator: &mut Translator<'_>, parameter: &MslParameter, metal_
         words: Words {
             name: format!("{}_buffer{metal_index}", stage_prefix(translator.stage)),
             vectors: !compute,
+            has_start: compute,
         },
         writable: compute && parameter.address_space == AddressSpace::Device && !parameter.is_const,
         used_bytes: 0,
@@ -447,6 +467,8 @@ fn declare_resources(translator: &Translator<'_>, bindings: &mut Vec<ResourceBin
             metal_index: texture.metal_index,
             gl_binding,
             byte_size: None,
+            sampler: texture.sampler.unwrap_or(SamplerChoice::Slot(texture.metal_index)),
+            compares: texture.compared,
         });
     }
     let stage = translator.stage;
@@ -457,7 +479,8 @@ fn declare_resources(translator: &Translator<'_>, bindings: &mut Vec<ResourceBin
         let byte_size = if stage == ShaderStage::Compute {
             let _ = writeln!(
                 output,
-                "layout(std430, binding = {gl_binding}) buffer {block} {{ uint {name}[]; }};"
+                "layout(std430, binding = {gl_binding}) buffer {block} {{ uint {name}[]; }};\n\
+                 uniform highp int {name}{STORAGE_START};"
             );
             None
         } else {
@@ -481,6 +504,8 @@ fn declare_resources(translator: &Translator<'_>, bindings: &mut Vec<ResourceBin
             metal_index: buffer.metal_index,
             gl_binding,
             byte_size,
+            sampler: SamplerChoice::Unsampled,
+            compares: false,
         });
     }
     Ok(output)

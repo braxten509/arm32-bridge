@@ -258,7 +258,24 @@ impl Parser<'_> {
         0
     }
 
+    /// An expression, where `+` and `-` bind loosest and `**` tightest; equals go left to right.
     fn expression(&mut self) -> Result<Id, String> {
+        self.arithmetic(&[&["+", "-"], &["*", "/"], &["**"]])
+    }
+
+    fn arithmetic(&mut self, levels: &[&[&'static str]]) -> Result<Id, String> {
+        let Some((symbols, tighter)) = levels.split_first() else {
+            return self.operand();
+        };
+        let mut left = self.arithmetic(tighter)?;
+        while let Some(&symbol) = symbols.iter().find(|symbol| self.symbol(symbol)) {
+            let right = self.arithmetic(tighter)?;
+            left = make_expression(Expression::Arithmetic { symbol, left, right });
+        }
+        Ok(left)
+    }
+
+    fn operand(&mut self) -> Result<Id, String> {
         self.skip_space();
         let Some(character) = self.peek() else {
             return self.fail("value expected");

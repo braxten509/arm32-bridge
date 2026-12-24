@@ -4,12 +4,13 @@
 //! `services` modules (`store_kit`, `system`, `unavailable`) for Apple reference timestamps.
 //!
 //! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`,
-//! `crate::apple::core_data::string`, and `crate::loader::symbols::Registry`.
+//! `crate::apple::core_data::{dates, string}`, and `crate::loader::symbols::Registry`.
 //!
 //! Main parts, in order: epoch and distant-date constants, public timestamp helpers
 //! (`now_since_2001`, `date`, `date_from_unix_seconds`, `date_value`), `register`, and Objective-C
 //! `NSDate` methods.
 
+use crate::apple::core_data::dates::civil_from_days;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -17,6 +18,9 @@ use crate::loader::symbols::Registry;
 
 const PAYLOAD_OFFSET: usize = 8;
 const SINCE_1970: f64 = 978_307_200.0;
+const SECONDS_PER_DAY: i64 = 86_400;
+const SECONDS_PER_HOUR: i64 = 3600;
+const SECONDS_PER_MINUTE: i64 = 60;
 const NANOSECONDS_PER_SECOND: f64 = 1e9;
 const DISTANT_FUTURE_SECONDS: f64 = 63_113_904_000.0;
 const DISTANT_PAST_SECONDS: f64 = -63_114_076_800.0;
@@ -200,8 +204,17 @@ extern "C" fn date_later(this: Id, _: Sel, other: Id) -> Id {
     }
 }
 
+/// The moment at Greenwich, like `2024-12-24 11:30:45 +0000`.
 extern "C" fn date_description(this: Id, _: Sel) -> Id {
-    string::make(&format!("{:.3} seconds since 1970", date_value(this) + SINCE_1970))
+    let unix = (date_value(this) + SINCE_1970).floor() as i64;
+    let (year, month, day) = civil_from_days(unix.div_euclid(SECONDS_PER_DAY));
+    let second = unix.rem_euclid(SECONDS_PER_DAY);
+    string::make(&format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} +0000",
+        second / SECONDS_PER_HOUR,
+        second / SECONDS_PER_MINUTE % SECONDS_PER_MINUTE,
+        second % SECONDS_PER_MINUTE
+    ))
 }
 
 extern "C" fn date_description_with_locale(this: Id, selector: Sel, _locale: Id) -> Id {

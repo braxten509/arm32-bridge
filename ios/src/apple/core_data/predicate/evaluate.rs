@@ -12,14 +12,16 @@ use std::cmp::Ordering;
 
 use super::{
     expression_of, predicate_of, Expression, Predicate, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE,
-    CONTAINS, DIACRITIC_INSENSITIVE, ENDS_WITH, EQUAL, GREATER, GREATER_OR_EQUAL, IN, LESS, LESS_OR_EQUAL, LIKE,
-    MATCHES, NOT_EQUAL, OR,
+    CONTAINS, DIACRITIC_INSENSITIVE, DIRECT, ENDS_WITH, EQUAL, GREATER, GREATER_OR_EQUAL, IN, LESS, LESS_OR_EQUAL,
+    LIKE, MATCHES, NOT_EQUAL, OR,
 };
 use crate::apple::core_data::{collections, exception, regex, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
+
+const ANY_NEEDS_LIST: &str = "The left hand side for an ALL or ANY operator must be either an NSArray or an NSSet.";
 
 /// Orders two values like `NSComparisonPredicate`: numbers, folded strings, or `-compare:`.
 pub fn compare_values(left: Id, right: Id, options: usize) -> Option<Ordering> {
@@ -34,7 +36,8 @@ pub fn compare_values(left: Id, right: Id, options: usize) -> Option<Ordering> {
         return x.partial_cmp(&y);
     }
     if string::is_string(left) && string::is_string(right) {
-        return Some(fold(&string::get(left), options).cmp(&fold(&string::get(right), options)));
+        let order = string::compare::compare(&string::units(left), &string::units(right), string_options(options));
+        return Some(order.cmp(&0));
     }
     if runtime::responds(left, "compare:") {
         return Some((runtime::send(left, "compare:", &[right]) as isize).cmp(&0));
@@ -96,8 +99,40 @@ pub(super) fn value_of(expression_id: Id, object: Id, variables: Id) -> Id {
                 .map(|&item| value_of(item, object, variables))
                 .collect::<Vec<_>>(),
         ),
+        Some(Expression::Arithmetic { symbol, left, right }) => {
+            let (left, right) = (value_of(*left, object, variables), value_of(*right, object, variables));
+            if !collections::is_number(left) || !collections::is_number(right) {
+                return 0;
+            }
+            arithmetic(symbol, left, right)
+        }
         None => 0,
     }
+}
+
+/// Whole numbers stay whole, except when raised to a power or when the answer doesn't fit.
+fn arithmetic(symbol: &str, left: Id, right: Id) -> Id {
+    if !collections::number_is_float(left) && !collections::number_is_float(right) {
+        let (first, second) = (collections::number_as_i64(left), collections::number_as_i64(right));
+        let whole = match symbol {
+            "+" => first.checked_add(second),
+            "-" => first.checked_sub(second),
+            "*" => first.checked_mul(second),
+            "/" => first.checked_div(second),
+            _ => None,
+        };
+        if let Some(whole) = whole {
+            return collections::number_int(whole);
+        }
+    }
+    let (first, second) = (collections::number_as_f64(left), collections::number_as_f64(right));
+    collections::number_float(match symbol {
+        "+" => first + second,
+        "-" => first - second,
+        "*" => first * second,
+        "/" => first / second,
+        _ => first.powf(second),
+    })
 }
 
 fn null_singleton() -> Id {
@@ -127,26 +162,17 @@ fn members(value: Id) -> Option<Vec<Id>> {
     None
 }
 
+/// Folds case and accents as `[c]` and `[d]` ask.
 fn fold(text: &str, options: usize) -> String {
-    let mut out: String = if options & DIACRITIC_INSENSITIVE != 0 {
-        text.chars().map(strip_diacritic).collect()
-    } else {
-        text.to_string()
-    };
-    if options & CASE_INSENSITIVE != 0 {
-        out = out.to_lowercase();
-    }
-    out
+    let units: Vec<u16> = text.encode_utf16().collect();
+    String::from_utf16_lossy(&string::casing::folded(&units, string_options(options)))
 }
 
-/// Maps accented Latin characters to their unaccented base letter for `[d]` comparisons.
-fn strip_diacritic(character: char) -> char {
-    const FROM: &str = "àáâãäåāăąçćčďèéêëēėęěìíîïīįłñńňòóôõöøōőŕřśšşťùúûüūůűųýÿźżžÀÁÂÃÄÅĀĂĄÇĆČĎÈÉÊËĒĖĘĚÌÍÎÏĪĮŁÑŃŇÒÓÔÕÖØŌŐŔŘŚŠŞŤÙÚÛÜŪŮŰŲÝŸŹŻŽ";
-    const TO: &str = "aaaaaaaaacccdeeeeeeeeiiiiiilnnnoooooooorrsssstuuuuuuuuyyzzzAAAAAAAAACCCDEEEEEEEEIIIIIILNNNOOOOOOOORRSSSTUUUUUUUUYYZZZ";
-    FROM.chars()
-        .position(|accented| accented == character)
-        .and_then(|i| TO.chars().nth(i))
-        .unwrap_or(character)
+/// The `NSStringCompareOptions` a comparison's own options stand for.
+fn string_options(options: usize) -> usize {
+    let choose = |asked: usize, meaning: usize| if options & asked != 0 { meaning } else { 0 };
+    choose(CASE_INSENSITIVE, string::compare::CASE_INSENSITIVE)
+        | choose(DIACRITIC_INSENSITIVE, string::compare::DIACRITIC_INSENSITIVE)
 }
 
 fn is_null_or_nil(value: Id) -> bool {
@@ -267,6 +293,10 @@ fn evaluate(predicate_id: Id, object: Id, variables: Id) -> bool {
         }) => {
             let left_value = value_of(*left, object, variables);
             let right_value = value_of(*right, object, variables);
+            if *modifier != DIRECT && left_value != 0 && members(left_value).is_none() {
+                collections::raise_named("NSInvalidArgumentException", ANY_NEEDS_LIST.into());
+                return false;
+            }
             match *modifier {
                 ANY => members(left_value).is_some_and(|list| {
                     list.iter()

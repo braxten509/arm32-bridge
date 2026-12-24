@@ -1219,6 +1219,10 @@ uw_frame_state_for (struct _Unwind_Context *context, _Unwind_FrameState *fs)
   end = (unsigned char *) next_fde (fde);
   execute_cfa_program (insn, end, context, fs);
 
+  /* GAME BRIDGE: see gb_find_unwind_info.  */
+  if (info.skip_cleanups)
+    fs->personality = 0;
+
   return _URC_NO_REASON;
 }
 

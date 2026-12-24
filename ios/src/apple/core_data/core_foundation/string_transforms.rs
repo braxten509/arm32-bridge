@@ -6,24 +6,18 @@
 //! Uses `super::{strings_extras, strings_search, CFRange}`, `crate::apple::core_data::string`,
 //! `crate::apple_objects::runtime::Id`, and `crate::loader::symbols::Registry`.
 //!
-//! Main parts, in order: surrogate/kana constants, `register`, boundary helper, and the 11
+//! Main parts, in order: kana constants, `register`, boundary helper, and the 11
 //! transform/bounds `CFString*` C entry points.
 
 use super::strings_extras::{clamp_range, set_mutable_units, utf16_units};
-use super::strings_search::{
-    fold_unit, COMBINING_DIACRITICAL_END, COMBINING_DIACRITICAL_START, COMPARE_DIACRITIC_INSENSITIVE,
-    FULLWIDTH_ASCII_OFFSET, FULLWIDTH_SPACE,
-};
+use super::strings_search::{FULLWIDTH_ASCII_OFFSET, FULLWIDTH_SPACE};
 use super::CFRange;
 use crate::apple::core_data::string;
+use crate::apple::core_data::text_rules::{self, Form};
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
 const NOT_FOUND: isize = -1;
-const UTF16_HIGH_SURROGATE_START: u16 = 0xD800;
-const UTF16_HIGH_SURROGATE_END: u16 = 0xDBFF;
-const UTF16_LOW_SURROGATE_START: u16 = 0xDC00;
-const UTF16_LOW_SURROGATE_END: u16 = 0xDFFF;
 const HIRAGANA_START: u32 = 0x3041;
 const HIRAGANA_END: u32 = 0x3096;
 const KATAKANA_START: u32 = 0x30A1;
@@ -113,16 +107,7 @@ extern "C" fn cf_string_fold(text: Id, flags: usize, _locale: Id) {
     if text == 0 {
         return;
     }
-    let units = utf16_units(text);
-    let folded: Vec<u16> = units
-        .into_iter()
-        .filter(|&unit| {
-            flags & COMPARE_DIACRITIC_INSENSITIVE == 0
-                || !(COMBINING_DIACRITICAL_START..=COMBINING_DIACRITICAL_END).contains(&unit)
-        })
-        .map(|unit| fold_unit(unit, flags))
-        .collect();
-    set_mutable_units(text, &folded);
+    set_mutable_units(text, &string::casing::folded(&utf16_units(text), flags));
 }
 
 extern "C" fn cf_string_get_hyphenation_location(
@@ -173,26 +158,7 @@ extern "C" fn cf_string_get_range_of_composed_characters(text: Id, index: isize)
             length: 0,
         };
     }
-    let mut start = index as usize;
-    if (UTF16_LOW_SURROGATE_START..=UTF16_LOW_SURROGATE_END).contains(&units[start])
-        && start > 0
-        && (UTF16_HIGH_SURROGATE_START..=UTF16_HIGH_SURROGATE_END).contains(&units[start - 1])
-    {
-        start -= 1;
-    }
-    while start > 0 && (COMBINING_DIACRITICAL_START..=COMBINING_DIACRITICAL_END).contains(&units[start]) {
-        start -= 1;
-    }
-    let mut end = start + 1;
-    if (UTF16_HIGH_SURROGATE_START..=UTF16_HIGH_SURROGATE_END).contains(&units[start])
-        && end < units.len()
-        && (UTF16_LOW_SURROGATE_START..=UTF16_LOW_SURROGATE_END).contains(&units[end])
-    {
-        end += 1;
-    }
-    while end < units.len() && (COMBINING_DIACRITICAL_START..=COMBINING_DIACRITICAL_END).contains(&units[end]) {
-        end += 1;
-    }
+    let (start, end) = string::character_bounds(&units, index as usize);
     CFRange {
         location: start as isize,
         length: (end - start) as isize,
@@ -203,7 +169,18 @@ extern "C" fn cf_string_is_hyphenation_available(_locale: Id) -> bool {
     false
 }
 
-extern "C" fn cf_string_normalize(_text: Id, _form: isize) {}
+/// `kCFStringNormalizationFormD`, `KD`, `C` and `KC` are 0 to 3.
+extern "C" fn cf_string_normalize(text: Id, form: isize) {
+    let form = match form {
+        0 => Form::Decomposed,
+        1 => Form::CompatibilityDecomposed,
+        2 => Form::Composed,
+        _ => Form::CompatibilityComposed,
+    };
+    if text != 0 {
+        set_mutable_units(text, &text_rules::normalized(&utf16_units(text), form));
+    }
+}
 
 extern "C" fn cf_string_pad(text: Id, pad_string: Id, target_length: isize, index_into_pad: isize) {
     if text == 0 || target_length < 0 {
@@ -246,13 +223,8 @@ extern "C" fn cf_string_transform(text: Id, range_pointer: *mut CFRange, transfo
     let slice = String::from_utf16_lossy(&units[start..end]);
     let transform_name = string::get(transform);
     let transformed = if transform_name.contains("StripCombiningMarks") || transform_name.contains("StripDiacritics") {
-        slice
-            .chars()
-            .filter(|&character| {
-                let code = character as u32;
-                !(COMBINING_DIACRITICAL_START as u32..=COMBINING_DIACRITICAL_END as u32).contains(&code)
-            })
-            .collect::<String>()
+        let stripped = string::casing::folded(&units[start..end], string::compare::DIACRITIC_INSENSITIVE);
+        String::from_utf16_lossy(&stripped)
     } else if transform_name.contains("FullwidthHalfwidth") {
         slice
             .chars()

@@ -2,21 +2,29 @@
 //!
 //! Used by `compile_metallib` in `metal_shaders/mod.rs` to turn an `AirModule` and entry point
 //! name into a `TranslatedFunction` with resource and vertex attribute reflection. Uses
-//! `air_metadata`, `air_values`, `air_instructions`, `glsl_memory`, `glsl_shapes` and
-//! `bitcode_model`.
+//! `air_metadata`, `air_samplers`, `air_values`, `air_instructions`, `air_memory`, `glsl_memory`,
+//! `glsl_shapes` and `bitcode_model`.
 //!
-//! Main parts, in order: `translate_air_entry`, entry function lookup, argument binding with the
-//! interface declarations, output declarations, and buffer block declarations.
+//! Main parts, in order: `translate_air_entry`, the constants set up before `main`, texture
+//! declarations, entry function lookup, argument binding with the interface declarations, output declarations, and buffer block declarations.
 
 use std::fmt::Write as _;
 
-use super::air_instructions::{emit_function_body, per_lane};
-use super::air_metadata::{extract_entry_interface, AirEntryInterface, OutputRole, ParameterSemantic};
+use super::air_instructions::emit_function_body;
+use super::air_memory::THREADGROUP_ADDRESS_SPACE;
+use super::air_metadata::{
+    extract_entry_interface, function_constants, AirEntryInterface, OutputRole, ParameterSemantic,
+};
+use super::air_operators::per_lane;
+use super::air_samplers::TextureUse;
 use super::air_values::{Buffer, Emitter, Operand, Pointer};
 use super::bitcode_model::{AirFunction, AirModule, AirType};
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{header, stage_prefix, Scalar, Shape};
-use super::{ResourceBinding, ResourceKind, ShaderStage, TranslatedFunction, VertexAttribute};
+use super::{
+    ConstantValues, ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction, VertexAttribute,
+    FIRST_INSTANCE, FIRST_VERTEX, GRID_GUARD_LINE, SHARED_WORDS, STORAGE_START,
+};
 
 /// Vectors in the largest uniform block every GLES 3 device accepts (16 KB).
 const LARGEST_UNIFORM_VECTORS: u64 = 1024;
@@ -28,6 +36,7 @@ struct Interface {
     declarations: String,
     vertex_attributes: Vec<VertexAttribute>,
     bindings: Vec<ResourceBinding>,
+    reads_last_color: bool,
 }
 
 /// Translates a decoded Apple AIR entry point into OpenGL ES 3.00 or 3.10 GLSL.
@@ -35,25 +44,44 @@ pub(crate) fn translate_air_entry(
     module: &AirModule,
     entry_name: &str,
     stage: ShaderStage,
+    constants: &ConstantValues,
 ) -> Result<TranslatedFunction, String> {
     let function = find_entry_function(module, entry_name)
         .ok_or_else(|| format!("AIR bitcode missing function definition for '{entry_name}'"))?;
     let interface = extract_entry_interface(module, function, stage)?;
-    let mut emitter = Emitter::new(module, function, stage);
+    let mut emitter = Emitter::new(module, function, stage, constants);
     let mut collected = Interface::default();
     bind_arguments(&mut emitter, &mut collected, &interface)?;
     let outputs_depth = declare_outputs(&mut collected.declarations, &interface);
     emit_function_body(&mut emitter, &interface.outputs)?;
+    let mut main = format!("{}{}", emitter.locals, emitter.body);
+    let mut set_up = String::new();
+    if emitter.needs_set_up {
+        set_up = constant_set_up(&mut emitter)?;
+        if !set_up.is_empty() {
+            main.insert_str(0, "    set_up_constants();\n");
+        }
+    }
+    if stage == ShaderStage::Compute {
+        main.insert_str(0, &format!("    {GRID_GUARD_LINE}\n"));
+    }
+    declare_textures(&emitter.texture_uses, &mut collected);
+    for name in [FIRST_INSTANCE, FIRST_VERTEX] {
+        if main.contains(name) {
+            let _ = writeln!(collected.declarations, "uniform highp int {name};");
+        }
+    }
     let blocks = declare_buffers(&emitter.buffers, stage, &mut collected.bindings)?;
-
     let glsl_source = format!(
-        "{}{}{}{blocks}{}\nvoid main() {{\n{}{}}}\n",
-        header(stage),
+        "{}{}{}{blocks}{}\n{set_up}void main() {{\n{main}}}\n",
+        if collected.reads_last_color {
+            with_last_color(&header(stage))
+        } else {
+            header(stage)
+        },
         emitter.struct_declarations(),
         emitter.globals,
         collected.declarations,
-        emitter.locals,
-        emitter.body
     );
     Ok(TranslatedFunction {
         name: entry_name.to_string(),
@@ -61,9 +89,72 @@ pub(crate) fn translate_air_entry(
         glsl_source,
         vertex_attributes: collected.vertex_attributes,
         bindings: collected.bindings,
-        local_size: [1, 1, 1],
+        shared_buffers: emitter
+            .buffers
+            .iter()
+            .filter(|buffer| buffer.shared)
+            .map(|buffer| buffer.metal_index)
+            .collect(),
         outputs_depth,
+        constants: function_constants(module)
+            .into_iter()
+            .map(|(_, constant)| constant)
+            .collect(),
     })
+}
+
+/// The code that computes the library's own constants, as a function for `main` to call first.
+///
+/// Apple's compiler puts it in functions without arguments or answer that run before any shader.
+/// Without any, the values the constants start with are the final ones.
+fn constant_set_up<'a>(emitter: &mut Emitter<'a>) -> Result<String, String> {
+    let module: &'a AirModule = emitter.module;
+    let entry: &'a AirFunction = emitter.function;
+    let (mut parts, mut calls) = (String::new(), String::new());
+    for (index, set_up) in module.functions.iter().enumerate() {
+        let computes_constants = !set_up.is_declaration
+            && set_up.parameter_types.is_empty()
+            && matches!(module.type_at(set_up.return_type), AirType::Void)
+            && !std::ptr::eq(set_up, entry);
+        if !computes_constants {
+            continue;
+        }
+        emitter.turn_to(set_up);
+        emit_function_body(emitter, &[])?;
+        let (locals, body) = emitter.turn_to(set_up);
+        let _ = writeln!(parts, "void set_up_constants_{index}() {{\n{locals}{body}}}");
+        let _ = writeln!(calls, "    set_up_constants_{index}();");
+    }
+    if calls.is_empty() {
+        return Ok(calls);
+    }
+    Ok(format!("{parts}void set_up_constants() {{\n{calls}}}\n"))
+}
+
+/// Starts the shader with the extension that lets it read the color already in the picture.
+fn with_last_color(header: &str) -> String {
+    header.replacen('\n', "\n#extension GL_EXT_shader_framebuffer_fetch : require\n", 1)
+}
+
+/// Declares one uniform for every way a texture is looked at.
+fn declare_textures(uses: &[TextureUse], collected: &mut Interface) {
+    for (position, item) in uses.iter().enumerate() {
+        let gl_binding = position as u32;
+        let declaration = item.texture.declare(&item.name, item.compares, gl_binding);
+        let _ = writeln!(collected.declarations, "{declaration}");
+        if item.counts_levels {
+            let _ = writeln!(collected.declarations, "uniform highp int {}_levels;", item.name);
+        }
+        collected.bindings.push(ResourceBinding {
+            name: item.name.clone(),
+            kind: item.texture.kind.clone(),
+            metal_index: item.metal_index,
+            gl_binding,
+            byte_size: None,
+            sampler: item.sampler,
+            compares: item.compares,
+        });
+    }
 }
 
 fn find_entry_function<'a>(module: &'a AirModule, entry_name: &str) -> Option<&'a AirFunction> {
@@ -87,7 +178,7 @@ fn bind_arguments(
     let stage = emitter.stage;
     let prefix = stage_prefix(stage);
     let base_id = module.global_values.len();
-    let mut texture_binding = 0u32;
+    let mut image_binding = 0u32;
     let mut sampler_binding = 0u32;
     for (index, semantic) in interface.parameters.iter().enumerate() {
         let id = base_id + index;
@@ -120,23 +211,53 @@ fn bind_arguments(
                 });
                 Operand::Value(converted(&emitter.shape(type_index)?, name))
             }
-            ParameterSemantic::Varying { name, flat, shape } => {
+            ParameterSemantic::Varying {
+                name,
+                flat,
+                straight,
+                shape,
+            } => {
                 let integer = shape.base().is_some_and(|base| !base.is_float());
                 let qualifier = if *flat || integer { "flat " } else { "" };
                 let _ = writeln!(collected.declarations, "{qualifier}in {};", shape.declare(name));
-                Operand::Value(converted(&emitter.shape(type_index)?, name))
+                let read = if *straight && qualifier.is_empty() {
+                    format!("({name} * gl_FragCoord.w)")
+                } else {
+                    name.clone()
+                };
+                Operand::Value(converted(&emitter.shape(type_index)?, &read))
+            }
+            ParameterSemantic::LastColor { location, shape } => {
+                collected.reads_last_color = true;
+                emitter.read_colors.push(*location);
+                let name = format!("frag_color_{location}");
+                let whole = Shape::of(shape.base().unwrap_or(Scalar::Float), 4);
+                let _ = writeln!(
+                    collected.declarations,
+                    "layout(location = {location}) inout {};",
+                    whole.declare(&name)
+                );
+                let lanes = ["x", "xy", "xyz", "xyzw"][(shape.lanes().clamp(1, 4) - 1) as usize];
+                Operand::Value(converted(&emitter.shape(type_index)?, &format!("{name}.{lanes}")))
             }
             ParameterSemantic::Buffer { metal_index } => {
                 let compute = stage == ShaderStage::Compute;
+                let shared = matches!(
+                    module.type_at(type_index),
+                    AirType::Pointer { address_space, .. } if *address_space == THREADGROUP_ADDRESS_SPACE
+                );
+                let kind = if shared { "shared" } else { "buffer" };
                 let buffer = emitter.buffers.len();
                 emitter.buffers.push(Buffer {
                     metal_index: *metal_index,
                     words: Words {
-                        name: format!("{prefix}_buffer{metal_index}"),
+                        name: format!("{prefix}_{kind}{metal_index}"),
                         vectors: !compute,
+                        has_start: compute && !shared,
                     },
                     used_bytes: 0,
                     indexed_at_run_time: false,
+                    shared,
                 });
                 let pointee = match module.type_at(type_index) {
                     AirType::Pointer { pointee, .. } => *pointee,
@@ -157,19 +278,25 @@ fn bind_arguments(
                     return Err("this kind of writable texture is not supported".to_string());
                 }
                 let name = super::glsl_shapes::identifier(&format!("{prefix}_tex_{name}"));
-                let declaration = texture.declare(&name, false, texture_binding);
-                let _ = writeln!(collected.declarations, "{declaration}");
-                collected.bindings.push(ResourceBinding {
-                    name: name.clone(),
-                    kind: texture.kind.clone(),
-                    metal_index: *metal_index,
-                    gl_binding: texture_binding,
-                    byte_size: None,
-                });
-                texture_binding += 1;
+                // Pictures the shader writes have places of their own; others are declared as used.
+                if texture.written {
+                    let declaration = texture.declare(&name, false, image_binding);
+                    let _ = writeln!(collected.declarations, "{declaration}");
+                    collected.bindings.push(ResourceBinding {
+                        name: name.clone(),
+                        kind: texture.kind.clone(),
+                        metal_index: *metal_index,
+                        gl_binding: image_binding,
+                        byte_size: None,
+                        sampler: SamplerChoice::Unsampled,
+                        compares: false,
+                    });
+                    image_binding += 1;
+                }
                 Operand::Texture {
                     name,
                     texture: texture.clone(),
+                    metal_index: *metal_index,
                 }
             }
             ParameterSemantic::Sampler { metal_index, name } => {
@@ -179,9 +306,11 @@ fn bind_arguments(
                     metal_index: *metal_index,
                     gl_binding: sampler_binding,
                     byte_size: None,
+                    sampler: SamplerChoice::Slot(*metal_index),
+                    compares: false,
                 });
                 sampler_binding += 1;
-                Operand::Sampler
+                Operand::Sampler(*metal_index)
             }
         };
         emitter.operands.insert(id, operand);
@@ -205,6 +334,8 @@ fn declare_outputs(declarations: &mut String, interface: &AirEntryInterface) -> 
         match &output.role {
             OutputRole::Position | OutputRole::PointSize => {}
             OutputRole::Depth => writes_depth = true,
+            // A color that is also read is declared once, with the arguments.
+            OutputRole::Color(location) if declarations.contains(&format!(" frag_color_{location};")) => {}
             OutputRole::Color(location) => {
                 let _ = writeln!(
                     declarations,
@@ -212,7 +343,7 @@ fn declare_outputs(declarations: &mut String, interface: &AirEntryInterface) -> 
                     output.shape.declare(&format!("frag_color_{location}"))
                 );
             }
-            OutputRole::Varying { name, flat } => {
+            OutputRole::Varying { name, flat, .. } => {
                 let integer = output.shape.base().is_some_and(|base| !base.is_float());
                 let qualifier = if *flat || integer { "flat " } else { "" };
                 let _ = writeln!(declarations, "{qualifier}out {};", output.shape.declare(name));
@@ -229,14 +360,20 @@ fn declare_buffers(
     bindings: &mut Vec<ResourceBinding>,
 ) -> Result<String, String> {
     let mut output = String::new();
-    for (position, buffer) in buffers.iter().enumerate() {
+    for buffer in buffers.iter().filter(|buffer| buffer.shared) {
+        let (name, index) = (&buffer.words.name, buffer.metal_index);
+        let _ = writeln!(output, "shared uint {name}[{SHARED_WORDS}{index}];");
+    }
+    let given = buffers.iter().filter(|buffer| !buffer.shared);
+    for (position, buffer) in given.enumerate() {
         let gl_binding = position as u32;
         let block = format!("{}Buf{}", stage_prefix(stage), buffer.metal_index);
         let name = &buffer.words.name;
         let byte_size = if stage == ShaderStage::Compute {
             let _ = writeln!(
                 output,
-                "layout(std430, binding = {gl_binding}) buffer {block} {{ uint {name}[]; }};"
+                "layout(std430, binding = {gl_binding}) buffer {block} {{ uint {name}[]; }};\n\
+                 uniform highp int {name}{STORAGE_START};"
             );
             None
         } else {
@@ -260,6 +397,8 @@ fn declare_buffers(
             metal_index: buffer.metal_index,
             gl_binding,
             byte_size,
+            sampler: SamplerChoice::Unsampled,
+            compares: false,
         });
     }
     Ok(output)

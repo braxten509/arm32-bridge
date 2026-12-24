@@ -37,6 +37,20 @@ Reach near-100% theoretical and practical compatibility for modern 64-bit iOS ga
    - **Swift 5 ABI, JavaScriptCore, SpriteKit, SceneKit, VideoToolbox:** ARC/weak/unowned/casting/enum tags, JS↔ObjC bridging, `SKAction`/`SKPhysicsWorld` step snapshots, `SCNMatrix4`/lighting/projection frames, H.264 Annex-B/AVCC decode frame hashes.
 4. **Check:** Automated `conformance-diff.py` compares every Game Bridge run against Apple's golden oracle and reports exact mismatches by API and pixel PSNR/max-delta.
 
+### Status (2026-12-24)
+
+Option A runs: our own test programs run on Apple's simulated iPhone (iOS 18.5) over SSH and on Game Bridge, and scripts
+compare the answers. The programs, scripts and saved Apple answers live outside the repo, in
+`~/dev/arm32-bridge-games/analysis/apple-oracle-2026-12-24/` (`both.sh` runs and compares, `compare_graphics.py` the pictures).
+
+- About 7,600 answers cover text, numbers, collections, dates, time zones, links, files and file errors. Most agree;
+  what is left is mainly by design (old-style `NSData` text for old apps, dictionary order) or other languages' dates.
+- 244 graphics checks use a `.metallib` built by Apple's compiler from our own shaders. All agree but nine: flat values
+  (Metal takes a triangle's first corner, OpenGL ES its last), a few rounding steps between chips, a math result Metal
+  leaves open, and the simulator's own way of reading smaller mipmap levels.
+
+Not covered yet: UIKit, Core Animation, Swift, JavaScript, sprites and 3D scenes, and a real iPhone's graphics chip.
+
 ---
 
 ## Step 7: Real Metal Parity, Function Constants & Vulkan `MetalBackend`
@@ -44,6 +58,9 @@ Reach near-100% theoretical and practical compatibility for modern 64-bit iOS ga
 **Why:** Step 3A + 3B currently execute Metal over OpenGL ES 3.2 and have only been exercised with synthetic MSL shaders. Real Unity/Unreal Metal games ship Apple-compiled `.metallib` bitcode and rely on Metal 2/3 features that OpenGL ES 3 either restricts or cannot express accurately.
 
 ### Step 7A: Shader Compiler Completeness (`ios/src/apple/graphics/metal_shaders/`)
+- **Done 2026-12-24 on the OpenGL ES backend:** function constants, samplers written in shaders, depth comparison, gather,
+  `threadgroup` memory and barriers, real group sizes, the last color drawn (`[[color(N)]]` inputs), several samples per
+  pixel, per-target blending, first instance, depth-bias limit, and exact read-back of every plain pixel format.
 - **Function constants (`newFunctionWithName:constantValues:error:`):** Specialize `[[function_constant(N)]]` values during AIR/MSL lowering (heavily used by Unity and Unreal for ubershader variants).
 - **Real Apple `.metallib` AIR opcode coverage:** Run every `.metallib` compiled by Apple's `xcrun metal` in Step 6 (and from real Unity/Unreal IPAs in Step 11) through the AIR decoder and add any missing LLVM bitcode records, intrinsics (`air.sample_*`, `air.read_*`, `air.write_*`, `air.atomic_*`, `air.dfdx`/`air.dfdy`, `half` precision ops, texture-buffer/cube/array/3D intrinsics, struct-return stage outputs, depth-compare samplers, inline `constexpr sampler` filter/address state).
 - **AIR → SPIR-V backend:** Add a direct SPIR-V emitter alongside the GLSL ES 3 emitter (reusing the same parsed AIR/MSL IR) so the Vulkan backend avoids GLSL ES 3.00 UBO layout/binding/precision compromises.

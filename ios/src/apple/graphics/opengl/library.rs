@@ -302,6 +302,15 @@ pub(super) fn get_proc_address(name: &str) -> usize {
     unsafe { function(text.as_ptr()) }
 }
 
+/// Looks up an extension's function; ask only when the system lists the extension.
+pub fn extension_function(name: &str) -> Option<usize> {
+    let found = match symbol(gles1_library(), name) {
+        0 => get_proc_address(name),
+        found => found,
+    };
+    (found != 0).then_some(found)
+}
+
 /// Resolves and caches the system's own function for an extension name (`0` if absent).
 pub(super) fn system_extension_function(slot: &OnceLock<usize>, name: &str) -> usize {
     *slot.get_or_init(|| match symbol(gles1_library(), name) {

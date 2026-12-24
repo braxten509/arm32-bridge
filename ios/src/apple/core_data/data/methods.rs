@@ -2,31 +2,30 @@
 //!
 //! Used by `super::register` to wire `NSData` and `NSMutableData` selectors and by
 //! `super::keeps_our_storage` to recognize our `-length` implementation. Uses sibling `plist` and
-//! `string`, `apple::services::extras`, `apple::shared::{counted, object}`, `apple_objects::runtime`,
+//! `string`, `files` for errors and saving, `apple::shared::{counted, object}`, `apple_objects::runtime`,
 //! and `loader::report`.
 //!
-//! Main parts, in order: file-error and write-option constants, `register_methods`, `data_length`,
+//! Main parts, in order: write-option constants, `register_methods`, `data_length`,
 //! convenience constructors, initializers, reference counting, instance/mutable methods, and file
 //! I/O helpers.
 
-use super::super::{plist, string};
+use super::super::files::{file_error, give, save, Doing};
+use super::super::{plist, string, system_version};
 use super::storage::slice;
 use super::{bytes, clean_up, game_free, is_data, make, mutable_class, new_object, store, take_over};
-use crate::apple::services::{extras, paths};
+use crate::apple::services::paths;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::report;
 
+/// The first iOS version whose `-description` shortens long data.
+const SHORT_DESCRIPTION_VERSION: isize = 13;
+const WHOLE_DESCRIPTION_LIMIT: usize = 24;
+const DESCRIBED_AT_START: usize = 16;
+const DESCRIBED_AT_END: usize = 8;
 const WRITE_OPTION_ATOMIC: usize = 1;
 const WRITE_OPTION_WITHOUT_OVERWRITING: usize = 2;
-const COCOA_FILE_NO_SUCH_FILE_ERROR: isize = 4;
-const COCOA_READ_UNKNOWN_ERROR: isize = 256;
-const COCOA_READ_NO_PERMISSION_ERROR: isize = 257;
-const COCOA_READ_NO_SUCH_FILE_ERROR: isize = 260;
-const COCOA_WRITE_UNKNOWN_ERROR: isize = 512;
-const COCOA_WRITE_NO_PERMISSION_ERROR: isize = 513;
-const COCOA_WRITE_FILE_EXISTS_ERROR: isize = 516;
 
 /// Registers all `NSData` and `NSMutableData` class and instance Objective-C methods.
 pub(super) fn register_methods(data_class: Class, mutable_data_class: Class) {
@@ -76,6 +75,8 @@ pub(super) fn register_methods(data_class: Class, mutable_data_class: Class) {
             ("dealloc", data_dealloc as usize),
             ("bytes", data_bytes as usize),
             ("length", data_length as usize),
+            ("description", data_description as usize),
+            ("debugDescription", data_debug_description as usize),
             ("base64EncodedStringWithOptions:", data_base64 as usize),
             ("writeToFile:atomically:", data_write_to_file as usize),
             ("copyWithZone:", data_copy as usize),
@@ -118,6 +119,40 @@ pub(super) fn register_methods(data_class: Class, mutable_data_class: Class) {
 
 pub(super) extern "C" fn data_length(this: Id, _: Sel) -> usize {
     store(this).len()
+}
+
+/// Up to 24 bytes print whole; longer data prints its first 16 and last 8, as Apple does since
+/// iOS 13. Older systems print every byte, which old games read device tokens from.
+extern "C" fn data_description(this: Id, selector: Sel) -> Id {
+    if system_version::parsed_version().0 < SHORT_DESCRIPTION_VERSION {
+        return data_debug_description(this, selector);
+    }
+    string::make(&bytes_text(&bytes(this)))
+}
+
+/// Every byte, in groups of four.
+extern "C" fn data_debug_description(this: Id, _: Sel) -> Id {
+    string::make(&format!("<{}>", grouped_hex(&bytes(this))))
+}
+
+/// The text `NSData` and an `NSValue` of plain bytes print: a length and the bytes in hex.
+pub fn bytes_text(all: &[u8]) -> String {
+    let length = all.len();
+    let shown = if length <= WHOLE_DESCRIPTION_LIMIT {
+        all.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    } else {
+        format!(
+            "{} ... {} ",
+            grouped_hex(&all[..DESCRIBED_AT_START]),
+            grouped_hex(&all[length - DESCRIBED_AT_END..])
+        )
+    };
+    format!("{{length = {length}, bytes = 0x{shown}}}")
+}
+
+fn grouped_hex(all: &[u8]) -> String {
+    let group = |four: &[u8]| four.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    all.chunks(4).map(group).collect::<Vec<_>>().join(" ")
 }
 
 // ----- class methods: autoreleased, as on Apple -----
@@ -317,11 +352,7 @@ extern "C" fn data_base64(this: Id, _: Sel, _options: usize) -> Id {
 }
 
 pub(super) extern "C" fn data_write_to_file(this: Id, _: Sel, path: Id, _atomically: bool) -> bool {
-    let path = string::get(path);
-    let temporary = format!("{path}.part");
-    std::fs::write(&temporary, store(this).as_slice())
-        .and_then(|_| std::fs::rename(&temporary, &path))
-        .is_ok()
+    save(&string::get(path), store(this).as_slice(), true, std::ptr::null_mut())
 }
 
 extern "C" fn data_copy(this: Id, _: Sel, _zone: usize) -> Id {
@@ -426,33 +457,6 @@ extern "C" fn data_replace_bytes(this: Id, _: Sel, range: string::Range, raw_byt
     all.set(&joined);
 }
 
-/// Translates a host I/O error into its Cocoa `NSCocoaErrorDomain` file error code.
-pub(in crate::apple::core_data) fn file_error(error: &std::io::Error, path: &str, writing: bool) -> Id {
-    let code = match (error.kind(), writing) {
-        (std::io::ErrorKind::NotFound, false) => COCOA_READ_NO_SUCH_FILE_ERROR,
-        (std::io::ErrorKind::PermissionDenied, false) => COCOA_READ_NO_PERMISSION_ERROR,
-        (_, false) => COCOA_READ_UNKNOWN_ERROR,
-        (std::io::ErrorKind::NotFound, true) => COCOA_FILE_NO_SUCH_FILE_ERROR,
-        (std::io::ErrorKind::PermissionDenied, true) => COCOA_WRITE_NO_PERMISSION_ERROR,
-        (_, true) => COCOA_WRITE_UNKNOWN_ERROR,
-    };
-    extras::error(
-        "NSCocoaErrorDomain",
-        code,
-        &format!(
-            "The file “{}” couldn’t be {}.",
-            path.rsplit('/').next().unwrap_or(path),
-            if writing { "saved" } else { "opened" }
-        ),
-    )
-}
-
-pub(super) fn set_error(output: *mut Id, error: Id) {
-    if !output.is_null() {
-        unsafe { *output = error };
-    }
-}
-
 pub(super) extern "C" fn data_with_contents_of_file_options(
     class: Class,
     _: Sel,
@@ -468,7 +472,7 @@ pub(super) extern "C" fn data_with_contents_of_file_options(
             counted::autorelease(object)
         }
         Err(io_error) => {
-            set_error(error, file_error(&io_error, &text, false));
+            give(error, file_error(Doing::Reading, &text, &io_error));
             0
         }
     }
@@ -488,7 +492,7 @@ pub(super) extern "C" fn data_init_with_contents_of_file_options(
             this
         }
         Err(io_error) => {
-            set_error(error, file_error(&io_error, &text, false));
+            give(error, file_error(Doing::Reading, &text, &io_error));
             0
         }
     }
@@ -504,27 +508,9 @@ pub(super) extern "C" fn data_write_to_file_options(
 ) -> bool {
     let path = string::get(path);
     if options & WRITE_OPTION_WITHOUT_OVERWRITING != 0 && std::path::Path::new(&path).exists() {
-        set_error(
-            error,
-            extras::error(
-                "NSCocoaErrorDomain",
-                COCOA_WRITE_FILE_EXISTS_ERROR,
-                "The file already exists.",
-            ),
-        );
+        let problem = std::io::Error::from_raw_os_error(libc::EEXIST);
+        give(error, file_error(Doing::Saving, &path, &problem));
         return false;
     }
-    let result = if options & WRITE_OPTION_ATOMIC != 0 {
-        let temporary = format!("{path}.part");
-        std::fs::write(&temporary, store(this).as_slice()).and_then(|_| std::fs::rename(&temporary, &path))
-    } else {
-        std::fs::write(&path, store(this).as_slice())
-    };
-    match result {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, file_error(&io_error, &path, true));
-            false
-        }
-    }
+    save(&path, store(this).as_slice(), options & WRITE_OPTION_ATOMIC != 0, error)
 }

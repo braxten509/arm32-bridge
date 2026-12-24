@@ -62,6 +62,7 @@ pub(super) fn register(sort_class: Class) {
             ("selector", sort_selector as usize),
             ("reversedSortDescriptor", sort_reversed as usize),
             ("compareObject:toObject:", sort_compare as usize),
+            ("description", sort_description as usize),
             ("copyWithZone:", return_self as usize),
         ],
     );
@@ -170,6 +171,24 @@ extern "C" fn sort_ascending(this: Id, _selector: Sel) -> bool {
 
 extern "C" fn sort_selector(this: Id, _selector: Sel) -> Sel {
     sort_of(this).map_or(0, |state| state.selector)
+}
+
+/// `(key, ascending, YES, compare:)`; a block prints as its address.
+extern "C" fn sort_description(this: Id, _selector: Sel) -> Id {
+    let Some(state) = sort_of(this) else {
+        return string::make("(null)");
+    };
+    let direction = if state.ascending {
+        "ascending, YES"
+    } else {
+        "descending, NO"
+    };
+    let order = match (state.comparator, state.selector) {
+        (0, 0) => "compare:".to_string(),
+        (0, selector) => lock().sel_name(selector),
+        (block, _) => format!("<block: {block:#x}>"),
+    };
+    string::make(&format!("({}, {direction}, {order})", string::describe(state.key)))
 }
 
 extern "C" fn sort_reversed(this: Id, _selector: Sel) -> Id {

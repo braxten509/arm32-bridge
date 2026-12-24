@@ -215,23 +215,12 @@ fn perform(this: Id, selector: Sel, other: Id, operation: Operation, behavior: I
     let mode = runtime::send(behavior, "roundingMode", &[]);
     let scale = runtime::send(behavior, "scale", &[]) as u16 as i16;
     let value = value_of(this);
-    let bad_operand = matches!(
-        operation,
-        Operation::Add(right)
-            | Operation::Subtract(right)
-            | Operation::Multiply(right)
-            | Operation::Divide(right)
-            if right.is_invalid()
-    );
-    if value.is_invalid() || bad_operand {
-        return convenience(NsDecimal::invalid());
-    }
     let (mut result, mut error) = match operation {
-        Operation::Add(right) => value.add(&right, mode),
-        Operation::Subtract(right) => value.subtract(&right, mode),
-        Operation::Multiply(right) => value.multiply(&right, mode),
-        Operation::Divide(right) => value.divide(&right, mode),
-        Operation::Power(power) => value.power(power, mode),
+        Operation::Add(right) => value.add(&right),
+        Operation::Subtract(right) => value.subtract(&right),
+        Operation::Multiply(right) => value.multiply(&right),
+        Operation::Divide(right) => value.divide(&right),
+        Operation::Power(power) => value.power(power),
         Operation::PowerOfTen(power) => value.times_power_of_ten(power as i32, mode),
         Operation::Round => (value, NO_ERROR),
     };
@@ -402,8 +391,9 @@ extern "C" fn handler_rounding_mode(this: Id, _: Sel) -> usize {
     property_get(this, ROUNDING_MODE).unwrap_or(ROUND_PLAIN as u64) as usize
 }
 
-extern "C" fn handler_scale(this: Id, _: Sel) -> i16 {
-    property_get(this, SCALE).map_or(NO_SCALE, |value| value as u16 as i16)
+/// Answers widened: Apple's callers use the whole 32-bit register.
+extern "C" fn handler_scale(this: Id, _: Sel) -> i32 {
+    property_get(this, SCALE).map_or(NO_SCALE, |value| value as u16 as i16) as i32
 }
 
 /// Raises the exception this handler was asked to raise for `error`; otherwise answers nil.

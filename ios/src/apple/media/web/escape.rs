@@ -13,7 +13,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::Registry;
 
 /// Characters Apple's old escaping leaves alone besides letters and digits.
-const LEGAL_URL: &str = "!$&'()*+,/:;=?@#[]";
+const LEGAL_URL: &str = "!$&'()*+,/:;=?@";
 const HEX_RADIX: u32 = 16;
 
 /// Registers `NSString` percent-escape methods and CoreFoundation URL escape functions.
@@ -56,23 +56,28 @@ fn escape(text: &str, keep: &str) -> String {
     output
 }
 
-fn unescape(text: &str) -> String {
+/// Undoes percent escapes; `None` when a `%` starts no escape or the bytes aren't UTF-8.
+fn unescape(text: &str) -> Option<String> {
+    let digit = |byte: Option<&u8>| (*byte? as char).to_digit(HEX_RADIX);
     let bytes = text.as_bytes();
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let digit = |byte: u8| (byte as char).to_digit(HEX_RADIX);
-            if let (Some(high), Some(low)) = (digit(bytes[i + 1]), digit(bytes[i + 2])) {
-                output.push((high * HEX_RADIX + low) as u8);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%' {
+            let (high, low) = (digit(bytes.get(i + 1))?, digit(bytes.get(i + 2))?);
+            output.push((high * HEX_RADIX + low) as u8);
+            i += 3;
+        } else {
+            output.push(bytes[i]);
+            i += 1;
         }
-        output.push(bytes[i]);
-        i += 1;
     }
-    String::from_utf8_lossy(&output).into_owned()
+    String::from_utf8(output).ok()
+}
+
+/// The unescaped text as an `NSString`, or nil for a broken escape.
+fn unescaped(text: Id) -> Id {
+    unescape(&string::get(text)).map_or(0, |plain| string::make(&plain))
 }
 
 extern "C" fn adding_percent_escapes(this: Id, _selector: Sel, _encoding: usize) -> Id {
@@ -80,11 +85,11 @@ extern "C" fn adding_percent_escapes(this: Id, _selector: Sel, _encoding: usize)
 }
 
 extern "C" fn replacing_percent_escapes(this: Id, _selector: Sel, _encoding: usize) -> Id {
-    string::make(&unescape(&string::get(this)))
+    unescaped(this)
 }
 
 extern "C" fn removing_percent_encoding(this: Id, _selector: Sel) -> Id {
-    string::make(&unescape(&string::get(this)))
+    unescaped(this)
 }
 
 /// Implements `CFURLCreateStringByAddingPercentEscapes(allocator, text, leave, add, encoding)`.
@@ -101,5 +106,5 @@ extern "C" fn cf_adding_percent_escapes(_allocator: usize, text: Id, leave: Id, 
 
 /// Implements `CFURLCreateStringByReplacingPercentEscapesUsingEncoding(allocator, text, leave, encoding)`.
 extern "C" fn cf_replacing_percent_escapes(_allocator: usize, text: Id, _leave: Id, _encoding: u32) -> Id {
-    string::make(&unescape(&string::get(text)))
+    unescaped(text)
 }

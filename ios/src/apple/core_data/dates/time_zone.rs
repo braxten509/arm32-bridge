@@ -1,28 +1,19 @@
-//! Time zone offset resolution, DST wall-clock mapping, and `NSDate` `f64` selector dispatch.
+//! Time zone offsets, wall-clock times around clock changes, and `NSDate`'s `f64` methods.
 //!
 //! Used by `super` (re-exported publicly), `super::{calendar, component_math, date_formatter}`,
-//! and sibling `core_data::{core_foundation, numbers, plist}`. Uses sibling `string`,
-//! `super::format_pattern::gmt_long`, `apple::services::extras`, `apple_objects::runtime`, and
-//! host `libc::localtime_r`.
+//! and sibling `core_data::{core_foundation, numbers, plist}`. Uses `services::system::time_zone`
+//! (`NSTimeZone`) and `apple_objects::runtime`.
 //!
-//! Main parts, in order: day-span constant, public zone and `f64`-dispatch helpers, and private
-//! host local-time lookup.
+//! Main parts, in order: the day length, and the zone, wall-clock and `f64`-calling helpers.
 
-use super::super::string;
-use super::format_pattern::gmt_long;
-use super::SINCE_1970;
-use crate::apple::services::extras;
+use crate::apple::services::system::time_zone as zones;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const SECONDS_PER_DAY_FLOAT: f64 = 86_400.0;
 
-/// Returns seconds east of GMT for `zone` (`0` means the device's local zone) at Unix time `unix`.
+/// Returns seconds east of GMT for `zone` (`0` means the default zone) at Unix time `unix`.
 pub fn zone_offset(zone: Id, unix: f64) -> i64 {
-    if zone == 0 || zone == local_zone() {
-        return local_parts(unix).0;
-    }
-    let date = extras::date(unix - SINCE_1970);
-    runtime::send(zone, "secondsFromGMTForDate:", &[date]) as isize as i64
+    zones::offset_at(or_default(zone), unix)
 }
 
 /// Converts wall-clock seconds in `zone` to a UTC Unix timestamp.
@@ -72,33 +63,11 @@ pub fn call_f64(object: Id, name: &str) -> f64 {
     }
 }
 
-pub(super) fn local_zone() -> Id {
-    runtime::send(runtime::class_named("NSTimeZone"), "localTimeZone", &[])
-}
-
-pub(super) fn zone_abbreviation(zone: Id, unix: f64) -> String {
-    if zone == 0 || zone == local_zone() {
-        let (offset, name) = local_parts(unix);
-        // Bionic and glibc give "+03" style names where no letters exist.
-        return if name.starts_with(['+', '-']) {
-            gmt_long(offset)
-        } else {
-            name
-        };
-    }
-    string::get(runtime::send(zone, "abbreviation", &[]))
-}
-
-fn local_parts(unix: f64) -> (i64, String) {
-    unsafe {
-        let timestamp = unix.floor() as libc::time_t;
-        let mut parts: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&timestamp, &mut parts);
-        let name = if parts.tm_zone.is_null() {
-            "GMT".to_string()
-        } else {
-            std::ffi::CStr::from_ptr(parts.tm_zone).to_string_lossy().into_owned()
-        };
-        (parts.tm_gmtoff as i64, name)
+/// The zone itself, or the default one for `0`.
+pub(super) fn or_default(zone: Id) -> Id {
+    if zone == 0 {
+        zones::default_zone()
+    } else {
+        zone
     }
 }

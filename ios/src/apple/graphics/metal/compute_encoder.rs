@@ -63,7 +63,10 @@ pub(super) fn register() {
             ("setTextures:withRange:", compute_set_textures_range as usize),
             ("setSamplerState:atIndex:", compute_set_sampler as usize),
             ("setSamplerStates:withRange:", compute_set_samplers_range as usize),
-            ("setThreadgroupMemoryLength:atIndex:", compute_noop_two as usize),
+            (
+                "setThreadgroupMemoryLength:atIndex:",
+                compute_set_shared_memory as usize,
+            ),
             (
                 "dispatchThreadgroups:threadsPerThreadgroup:",
                 compute_dispatch_threadgroups as usize,
@@ -266,8 +269,14 @@ extern "C" fn compute_set_samplers_range(this: Id, _: Sel, samplers_pointer: *co
     }
 }
 
-// Translated kernels declare one thread per GL work group, so each Metal thread is a group here
-// and `thread_position_in_grid` stays right.
+extern "C" fn compute_set_shared_memory(this: Id, _: Sel, length: usize, index: usize) {
+    if let Some(state) = compute_encoders().lock().unwrap().get_mut(&this) {
+        if !state.ended {
+            state.actions.push(ComputeAction::SetSharedMemory { index, length });
+        }
+    }
+}
+
 extern "C" fn compute_dispatch_threadgroups(this: Id, _: Sel, groups: MetalSize, per_group: MetalSize) {
     let threads = MetalSize {
         width: groups.width.saturating_mul(per_group.width),
@@ -277,10 +286,10 @@ extern "C" fn compute_dispatch_threadgroups(this: Id, _: Sel, groups: MetalSize,
     compute_dispatch_threads(this, 0, threads, per_group);
 }
 
-extern "C" fn compute_dispatch_threads(this: Id, _: Sel, grid_size: MetalSize, _per_group: MetalSize) {
+extern "C" fn compute_dispatch_threads(this: Id, _: Sel, threads: MetalSize, per_group: MetalSize) {
     if let Some(state) = compute_encoders().lock().unwrap().get_mut(&this) {
         if !state.ended {
-            state.actions.push(ComputeAction::DispatchThreadgroups { grid_size });
+            state.actions.push(ComputeAction::Dispatch { threads, per_group });
         }
     }
 }

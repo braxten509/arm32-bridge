@@ -209,8 +209,14 @@ pub(super) const SAMPLER_MIP_NOT_MIPMAPPED: usize = 0;
 pub(super) const SAMPLER_MIP_NEAREST: usize = 1;
 pub(super) const SAMPLER_MIP_LINEAR: usize = 2;
 pub(super) const SAMPLER_ADDRESS_CLAMP_TO_EDGE: usize = 0;
+pub(super) const SAMPLER_ADDRESS_MIRROR_CLAMP_TO_EDGE: usize = 1;
 pub(super) const SAMPLER_ADDRESS_REPEAT: usize = 2;
 pub(super) const SAMPLER_ADDRESS_MIRROR_REPEAT: usize = 3;
+pub(super) const SAMPLER_ADDRESS_CLAMP_TO_ZERO: usize = 4;
+pub(super) const SAMPLER_ADDRESS_CLAMP_TO_BORDER: usize = 5;
+pub(super) const SAMPLER_BORDER_TRANSPARENT_BLACK: usize = 0;
+pub(super) const SAMPLER_BORDER_OPAQUE_BLACK: usize = 1;
+pub(super) const SAMPLER_BORDER_OPAQUE_WHITE: usize = 2;
 
 // `MTLCommandBufferStatus` and `MTLFunctionType`
 pub(super) const COMMAND_STATUS_NOT_ENQUEUED: usize = 0;
@@ -312,8 +318,10 @@ pub(crate) fn pixel_format_info(format: usize) -> PixelFormatInfo {
         PIXEL_FORMAT_RED8_SNORM => plain(1, 0x8F94, 0x1903, 0x1400),
         PIXEL_FORMAT_RED8_UINT => plain(1, 0x8232, 0x8D94, 0x1401),
         PIXEL_FORMAT_RED8_SINT => plain(1, 0x8231, 0x8D94, 0x1400),
-        PIXEL_FORMAT_RED16_UNORM | PIXEL_FORMAT_RED16_UINT => plain(2, 0x8234, 0x8D94, 0x1403),
-        PIXEL_FORMAT_RED16_SNORM | PIXEL_FORMAT_RED16_SINT => plain(2, 0x8233, 0x8D94, 0x1402),
+        PIXEL_FORMAT_RED16_UNORM => plain(2, 0x822A, 0x1903, 0x1403),
+        PIXEL_FORMAT_RED16_UINT => plain(2, 0x8234, 0x8D94, 0x1403),
+        PIXEL_FORMAT_RED16_SNORM => plain(2, 0x8F98, 0x1903, 0x1402),
+        PIXEL_FORMAT_RED16_SINT => plain(2, 0x8233, 0x8D94, 0x1402),
         PIXEL_FORMAT_RED16_FLOAT => plain(2, 0x822D, 0x1903, 0x140B),
         PIXEL_FORMAT_RG8_UNORM | PIXEL_FORMAT_RG8_UNORM_SRGB => plain(2, 0x822B, 0x8227, 0x1401),
         PIXEL_FORMAT_RG8_SNORM => plain(2, 0x8F95, 0x8227, 0x1400),
@@ -325,8 +333,10 @@ pub(crate) fn pixel_format_info(format: usize) -> PixelFormatInfo {
         PIXEL_FORMAT_RED32_UINT => plain(4, 0x8236, 0x8D94, 0x1405),
         PIXEL_FORMAT_RED32_SINT => plain(4, 0x8235, 0x8D94, 0x1404),
         PIXEL_FORMAT_RED32_FLOAT => plain(4, 0x822E, 0x1903, 0x1406),
-        PIXEL_FORMAT_RG16_UNORM | PIXEL_FORMAT_RG16_UINT => plain(4, 0x823A, 0x8228, 0x1403),
-        PIXEL_FORMAT_RG16_SNORM | PIXEL_FORMAT_RG16_SINT => plain(4, 0x8239, 0x8228, 0x1402),
+        PIXEL_FORMAT_RG16_UNORM => plain(4, 0x822C, 0x8227, 0x1403),
+        PIXEL_FORMAT_RG16_UINT => plain(4, 0x823A, 0x8228, 0x1403),
+        PIXEL_FORMAT_RG16_SNORM => plain(4, 0x8F99, 0x8227, 0x1402),
+        PIXEL_FORMAT_RG16_SINT => plain(4, 0x8239, 0x8228, 0x1402),
         PIXEL_FORMAT_RG16_FLOAT => plain(4, 0x822F, 0x8227, 0x140B),
         PIXEL_FORMAT_RGBA8_UNORM => plain(4, 0x8058, 0x1908, 0x1401),
         PIXEL_FORMAT_RGBA8_UNORM_SRGB => plain(4, 0x8C43, 0x1908, 0x1401),
@@ -348,8 +358,10 @@ pub(crate) fn pixel_format_info(format: usize) -> PixelFormatInfo {
         PIXEL_FORMAT_RG32_UINT => plain(8, 0x823C, 0x8228, 0x1405),
         PIXEL_FORMAT_RG32_SINT => plain(8, 0x823B, 0x8228, 0x1404),
         PIXEL_FORMAT_RG32_FLOAT => plain(8, 0x8230, 0x8227, 0x1406),
-        PIXEL_FORMAT_RGBA16_UNORM | PIXEL_FORMAT_RGBA16_UINT => plain(8, 0x8D76, 0x8D99, 0x1403),
-        PIXEL_FORMAT_RGBA16_SNORM | PIXEL_FORMAT_RGBA16_SINT => plain(8, 0x8D88, 0x8D99, 0x1402),
+        PIXEL_FORMAT_RGBA16_UNORM => plain(8, 0x805B, 0x1908, 0x1403),
+        PIXEL_FORMAT_RGBA16_UINT => plain(8, 0x8D76, 0x8D99, 0x1403),
+        PIXEL_FORMAT_RGBA16_SNORM => plain(8, 0x8F9B, 0x1908, 0x1402),
+        PIXEL_FORMAT_RGBA16_SINT => plain(8, 0x8D88, 0x8D99, 0x1402),
         PIXEL_FORMAT_RGBA16_FLOAT => plain(8, 0x881A, 0x1908, 0x140B),
         PIXEL_FORMAT_RGBA32_UINT => plain(16, 0x8D70, 0x8D99, 0x1405),
         PIXEL_FORMAT_RGBA32_SINT => plain(16, 0x8D82, 0x8D99, 0x1404),

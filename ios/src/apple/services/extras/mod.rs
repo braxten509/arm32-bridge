@@ -10,11 +10,13 @@
 //! `register`, and Objective-C class/selector name C functions.
 
 mod dates;
+mod error_texts;
 mod errors;
 mod sets;
 mod url_components;
 mod url_extras;
 mod url_grammar;
+mod url_text;
 mod urls;
 mod uuids;
 
@@ -26,7 +28,7 @@ use std::sync::OnceLock;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::graphics::geometry;
-use crate::apple::shared::object::{class_methods, define_class};
+use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
@@ -45,7 +47,23 @@ pub fn register(registry: &mut Registry) {
     uuids::register(registry);
 
     let null = define_class("NSNull", "NSObject", 8);
-    class_methods(null, &[("null", null_object as usize)]);
+    // There is only ever one: making another gives the same object.
+    class_methods(
+        null,
+        &[
+            ("null", null_object as usize),
+            ("alloc", null_object as usize),
+            ("allocWithZone:", null_object as usize),
+            ("new", null_object as usize),
+        ],
+    );
+    methods(
+        null,
+        &[
+            ("description", null_description as usize),
+            ("copyWithZone:", null_copy as usize),
+        ],
+    );
     // kCFNull is the one NSNull (toll-free bridged).
     registry.data("kCFNull", leak(null_object(0, 0)));
 
@@ -69,6 +87,14 @@ pub fn register(registry: &mut Registry) {
 
 extern "C" fn null_object(_: Class, _: Sel) -> Id {
     *NULL.get_or_init(|| runtime::alloc_instance(runtime::class_named("NSNull")))
+}
+
+extern "C" fn null_copy(this: Id, _: Sel, _zone: usize) -> Id {
+    this
+}
+
+extern "C" fn null_description(_: Id, _: Sel) -> Id {
+    string::make("<null>")
 }
 
 extern "C" fn class_from_string(name: Id) -> Class {

@@ -14,6 +14,7 @@
 use std::ffi::{c_char, CString};
 
 use super::{return_self_copy, PAYLOAD_OFFSET, SECOND_WORD_OFFSET};
+use crate::apple::core_data::data;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, Transform3D};
 use crate::apple::media::core_video::{CmTime, CmTimeRange};
@@ -467,30 +468,25 @@ extern "C" fn value_hash(this: Id, selector: Sel) -> usize {
     }
 }
 
+/// Points, sizes, rectangles and ranges print by name; any other value prints its bytes.
 extern "C" fn value_description(this: Id, _: Sel) -> Id {
-    let text = match boxed(this) {
-        Some(held) => match held.kind.to_str().unwrap_or("") {
-            POINT_TYPE => {
-                let point: Point = value_struct(this);
-                format!("NSPoint: {{{}, {}}}", point.x, point.y)
-            }
-            SIZE_TYPE => {
-                let size: Size = value_struct(this);
-                format!("NSSize: {{{}, {}}}", size.width, size.height)
-            }
-            RECT_TYPE => {
-                let rect: Rect = value_struct(this);
-                format!(
-                    "NSRect: {{{{{}, {}}}, {{{}, {}}}}}",
-                    rect.origin.x, rect.origin.y, rect.size.width, rect.size.height
-                )
-            }
-            _ => format!(
-                "<{}>",
-                held.bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
-            ),
-        },
-        None => format!("<{:x}>", value_pointer(this, 0)),
+    let pointer = value_pointer(this, 0).to_le_bytes();
+    let held = boxed(this);
+    let text = match held.map(|held| held.kind.to_str().unwrap_or("")) {
+        Some(POINT_TYPE) => {
+            let point: Point = value_struct(this);
+            format!("NSPoint: {}", geometry::pair_text(point.x, point.y))
+        }
+        Some(SIZE_TYPE) => {
+            let size: Size = value_struct(this);
+            format!("NSSize: {}", geometry::pair_text(size.width, size.height))
+        }
+        Some(RECT_TYPE) => format!("NSRect: {}", geometry::rect_text(value_struct(this))),
+        Some(RANGE_TYPE) => {
+            let range = value_range(this, 0);
+            format!("NSRange: {{{}, {}}}", range.location, range.length)
+        }
+        _ => data::bytes_text(held.map_or(&pointer[..], |held| &held.bytes)),
     };
     string::make(&text)
 }
@@ -512,23 +508,17 @@ extern "C" fn value_encode_with_coder(this: Id, _: Sel, coder: Id) {
         POINT_TYPE => {
             let point: Point = value_struct(this);
             put_number("NS.special", ARCHIVE_SPECIAL_POINT);
-            put_text("NS.pointval", format!("{{{}, {}}}", point.x, point.y));
+            put_text("NS.pointval", geometry::pair_text(point.x, point.y));
         }
         SIZE_TYPE => {
             let size: Size = value_struct(this);
             put_number("NS.special", ARCHIVE_SPECIAL_SIZE);
-            put_text("NS.sizeval", format!("{{{}, {}}}", size.width, size.height));
+            put_text("NS.sizeval", geometry::pair_text(size.width, size.height));
         }
         RECT_TYPE => {
             let rect: Rect = value_struct(this);
             put_number("NS.special", ARCHIVE_SPECIAL_RECT);
-            put_text(
-                "NS.rectval",
-                format!(
-                    "{{{{{}, {}}}, {{{}, {}}}}}",
-                    rect.origin.x, rect.origin.y, rect.size.width, rect.size.height
-                ),
-            );
+            put_text("NS.rectval", geometry::rect_text(rect));
         }
         RANGE_TYPE => {
             let range = value_range(this, 0);

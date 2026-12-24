@@ -70,6 +70,7 @@ pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentR
                 opengl::glDisable(opengl::STENCIL_TEST);
                 opengl::glDisable(opengl::BLEND);
                 opengl::glDisable(opengl::CULL_FACE);
+                opengl::glDisable(opengl::RASTERIZER_DISCARD);
                 opengl::glColorMask(1, 1, 1, 1);
                 opengl::glBindFramebuffer(opengl::DRAW_FRAMEBUFFER, 0);
                 opengl::glClearColor(0.0, 0.0, 0.0, 1.0);

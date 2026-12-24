@@ -6,7 +6,7 @@
 //! Uses `super::{backend, constants, gles_backend, gles_symbols, gles_textures}` and
 //! `crate::apple::graphics::opengl`.
 //!
-//! Main parts, in order: GL constants, `apply_blend_state`, `apply_depth_stencil_state`,
+//! Main parts, in order: GL constants, `DrawAbilities`, `apply_blend_states`, `apply_depth_stencil_state`,
 //! FBO attach/clear/resolve helpers, and primitive/vertex-format decoders.
 
 use super::backend::{ColorAttachmentBlend, DepthStencilSpec, RenderAttachmentSpec, RenderPassSpec, StencilOpSpec};
@@ -24,8 +24,8 @@ use super::constants::{
 };
 use super::gles_backend::GlesState;
 use super::gles_symbols::{
-    glClearBufferfi, glClearBufferfv, glClearBufferiv, glDepthFunc, glDepthMask, glStencilFuncSeparate,
-    glStencilMaskSeparate, glStencilOpSeparate, gl_compare_func, GL_TEXTURE_TWO_DIMENSIONAL,
+    glClearBufferfi, glClearBufferfv, glClearBufferiv, glClearBufferuiv, glDepthFunc, glDepthMask, glPolygonOffset,
+    glStencilFuncSeparate, glStencilMaskSeparate, glStencilOpSeparate, gl_compare_func, GL_TEXTURE_TWO_DIMENSIONAL,
 };
 use super::gles_textures::attach_texture_raw;
 use crate::apple::graphics::opengl::{self, Enum};
@@ -39,30 +39,176 @@ const GL_DEPTH_STENCIL: Enum = 0x84F9;
 const GL_DEPTH_ATTACHMENT: Enum = 0x8D00;
 const GL_STENCIL_ATTACHMENT: Enum = 0x8D20;
 const GL_DEPTH_STENCIL_ATTACHMENT: Enum = 0x821A;
+const GL_RED_INTEGER: Enum = 0x8D94;
+const GL_RG_INTEGER: Enum = 0x8228;
+const GL_RGBA_INTEGER: Enum = 0x8D99;
+const GL_BYTE: Enum = 0x1400;
+const GL_SHORT: Enum = 0x1402;
+const GL_INT: Enum = 0x1404;
 
-/// Applies blend equation, blend factors, and RGBA color write mask for an attachment.
-pub(super) fn apply_blend_state(attachment: &ColorAttachmentBlend) {
-    unsafe {
-        if attachment.blending_enabled {
-            opengl::glEnable(opengl::BLEND);
-            opengl::glBlendEquationSeparate(
-                gl_blend_operation(attachment.rgb_operation),
-                gl_blend_operation(attachment.alpha_operation),
-            );
-            opengl::glBlendFuncSeparate(
-                gl_blend_factor(attachment.source_rgb_factor),
-                gl_blend_factor(attachment.destination_rgb_factor),
-                gl_blend_factor(attachment.source_alpha_factor),
-                gl_blend_factor(attachment.destination_alpha_factor),
-            );
-        } else {
-            opengl::glDisable(opengl::BLEND);
+/// Blend calls that set one color target of several, from OpenGL ES 3.2.
+#[derive(Clone, Copy)]
+struct PerTargetBlend {
+    enable: unsafe extern "C" fn(Enum, u32),
+    disable: unsafe extern "C" fn(Enum, u32),
+    equation: unsafe extern "C" fn(u32, Enum, Enum),
+    factors: unsafe extern "C" fn(u32, Enum, Enum, Enum, Enum),
+    mask: unsafe extern "C" fn(u32, u8, u8, u8, u8),
+}
+
+/// Drawing calls the graphics chip offers beyond plain OpenGL ES 3.0.
+#[derive(Clone, Copy, Default)]
+pub(super) struct DrawAbilities {
+    per_target: Option<PerTargetBlend>,
+    limited_bias: Option<unsafe extern "C" fn(f32, f32, f32)>,
+    /// Draws with a number added to every index, which the shader's vertex number then includes.
+    pub(super) base_vertex: Option<DrawBaseVertex>,
+    /// Copies pixels of any format from texture to texture.
+    pub(super) copy_image: Option<CopyImage>,
+}
+
+pub(super) type DrawBaseVertex = unsafe extern "C" fn(Enum, i32, Enum, usize, i32, i32);
+/// Takes name, target, level and a corner for both textures, then the size.
+#[rustfmt::skip]
+pub(super) type CopyImage = unsafe extern "C" fn(
+    u32, Enum, i32, i32, i32, i32,
+    u32, Enum, i32, i32, i32, i32,
+    i32, i32, i32,
+);
+
+/// A function OpenGL ES 3.2 has, and older chips may offer as an extension.
+fn newer_function(version: (i32, i32), name: &str, extension: &str) -> Option<usize> {
+    if version >= (3, 2) {
+        return opengl::core_function(name);
+    }
+    ["EXT", "OES"]
+        .iter()
+        .find(|maker| opengl::system_has_extension(&format!("GL_{maker}_{extension}")))
+        .and_then(|maker| opengl::extension_function(&format!("{name}{maker}")))
+}
+
+impl DrawAbilities {
+    /// Asks the system; Metal's context must be current.
+    pub(super) fn find(version: (i32, i32)) -> Self {
+        let names = [
+            "glEnablei",
+            "glDisablei",
+            "glBlendEquationSeparatei",
+            "glBlendFuncSeparatei",
+            "glColorMaski",
+        ];
+        let functions = names.map(|name| (version >= (3, 2)).then(|| opengl::core_function(name)).flatten());
+        let per_target = match functions {
+            [Some(enable), Some(disable), Some(equation), Some(factors), Some(mask)] => unsafe {
+                Some(PerTargetBlend {
+                    enable: std::mem::transmute::<usize, unsafe extern "C" fn(Enum, u32)>(enable),
+                    disable: std::mem::transmute::<usize, unsafe extern "C" fn(Enum, u32)>(disable),
+                    equation: std::mem::transmute::<usize, unsafe extern "C" fn(u32, Enum, Enum)>(equation),
+                    factors: std::mem::transmute::<usize, unsafe extern "C" fn(u32, Enum, Enum, Enum, Enum)>(factors),
+                    mask: std::mem::transmute::<usize, unsafe extern "C" fn(u32, u8, u8, u8, u8)>(mask),
+                })
+            },
+            _ => None,
+        };
+        let limited_bias = opengl::system_has_extension("GL_EXT_polygon_offset_clamp")
+            .then(|| opengl::extension_function("glPolygonOffsetClampEXT"))
+            .flatten()
+            .map(|address| unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(f32, f32, f32)>(address) });
+        let base_vertex = newer_function(
+            version,
+            "glDrawElementsInstancedBaseVertex",
+            "draw_elements_base_vertex",
+        );
+        let copy_image = newer_function(version, "glCopyImageSubData", "copy_image");
+        Self {
+            per_target,
+            limited_bias,
+            base_vertex: base_vertex.map(|address| unsafe { std::mem::transmute::<usize, DrawBaseVertex>(address) }),
+            copy_image: copy_image.map(|address| unsafe { std::mem::transmute::<usize, CopyImage>(address) }),
         }
-        opengl::glColorMask(
-            u8::from(attachment.write_mask & 8 != 0),
-            u8::from(attachment.write_mask & 4 != 0),
-            u8::from(attachment.write_mask & 2 != 0),
-            u8::from(attachment.write_mask & 1 != 0),
+    }
+
+    /// Moves depths by a constant and by slope, no further than `limit` when that is not zero.
+    pub(super) fn set_depth_bias(&self, bias: f32, slope_scale: f32, limit: f32) {
+        unsafe {
+            if bias == 0.0 && slope_scale == 0.0 {
+                opengl::glDisable(opengl::POLYGON_OFFSET_FILL);
+                return;
+            }
+            opengl::glEnable(opengl::POLYGON_OFFSET_FILL);
+            match self.limited_bias {
+                Some(limited) if limit != 0.0 => limited(slope_scale, bias, limit),
+                _ => glPolygonOffset(slope_scale, bias),
+            }
+        }
+    }
+}
+
+/// Applies each color target's blending and write mask.
+///
+/// Chips without per-target calls use the first target's rules for all.
+pub(super) fn apply_blend_states(abilities: &DrawAbilities, attachments: &[ColorAttachmentBlend]) {
+    let Some(first) = attachments.first() else {
+        return;
+    };
+    let same = attachments.iter().all(|attachment| attachment == first);
+    match abilities.per_target {
+        Some(calls) if !same => {
+            for (target, attachment) in attachments.iter().enumerate() {
+                apply_target_blend(&calls, target as u32, attachment);
+            }
+        }
+        _ => apply_blend_state(first),
+    }
+}
+
+/// Red, green, blue and alpha of a write mask, as OpenGL takes them.
+fn mask_channels(mask: usize) -> [u8; 4] {
+    [8, 4, 2, 1].map(|channel| u8::from(mask & channel != 0))
+}
+
+fn apply_target_blend(calls: &PerTargetBlend, target: u32, attachment: &ColorAttachmentBlend) {
+    let [red, green, blue, alpha] = mask_channels(attachment.write_mask);
+    unsafe {
+        (calls.mask)(target, red, green, blue, alpha);
+        if !attachment.blending_enabled {
+            (calls.disable)(opengl::BLEND, target);
+            return;
+        }
+        (calls.enable)(opengl::BLEND, target);
+        (calls.equation)(
+            target,
+            gl_blend_operation(attachment.rgb_operation),
+            gl_blend_operation(attachment.alpha_operation),
+        );
+        (calls.factors)(
+            target,
+            gl_blend_factor(attachment.source_rgb_factor),
+            gl_blend_factor(attachment.destination_rgb_factor),
+            gl_blend_factor(attachment.source_alpha_factor),
+            gl_blend_factor(attachment.destination_alpha_factor),
+        );
+    }
+}
+
+fn apply_blend_state(attachment: &ColorAttachmentBlend) {
+    let [red, green, blue, alpha] = mask_channels(attachment.write_mask);
+    unsafe {
+        opengl::glColorMask(red, green, blue, alpha);
+        if !attachment.blending_enabled {
+            opengl::glDisable(opengl::BLEND);
+            return;
+        }
+        opengl::glEnable(opengl::BLEND);
+        opengl::glBlendEquationSeparate(
+            gl_blend_operation(attachment.rgb_operation),
+            gl_blend_operation(attachment.alpha_operation),
+        );
+        opengl::glBlendFuncSeparate(
+            gl_blend_factor(attachment.source_rgb_factor),
+            gl_blend_factor(attachment.destination_rgb_factor),
+            gl_blend_factor(attachment.source_alpha_factor),
+            gl_blend_factor(attachment.destination_alpha_factor),
         );
     }
 }
@@ -294,6 +440,8 @@ pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec) {
 pub(super) fn apply_pass_clears(pass: &RenderPassSpec) {
     unsafe {
         opengl::glDisable(opengl::SCISSOR_TEST);
+        // Left on by a pipeline that draws nothing, this would throw clears away as well.
+        opengl::glDisable(opengl::RASTERIZER_DISCARD);
         opengl::glColorMask(1, 1, 1, 1);
         glDepthMask(1);
         glStencilMaskSeparate(GL_FRONT, u32::MAX);
@@ -301,13 +449,7 @@ pub(super) fn apply_pass_clears(pass: &RenderPassSpec) {
         for (slot, attachment) in pass.color_attachments.iter().enumerate() {
             if let Some(attachment) = attachment {
                 if attachment.load_action == LOAD_ACTION_CLEAR {
-                    let color = [
-                        attachment.clear_color.red as f32,
-                        attachment.clear_color.green as f32,
-                        attachment.clear_color.blue as f32,
-                        attachment.clear_color.alpha as f32,
-                    ];
-                    glClearBufferfv(GL_COLOR, slot as i32, color.as_ptr());
+                    clear_color_target(slot as i32, attachment);
                 }
             }
         }
@@ -330,6 +472,23 @@ pub(super) fn apply_pass_clears(pass: &RenderPassSpec) {
     }
 }
 
+/// Clears one color target with numbers of the kind it stores.
+fn clear_color_target(slot: i32, attachment: &RenderAttachmentSpec) {
+    let clear = &attachment.clear_color;
+    let color = [clear.red, clear.green, clear.blue, clear.alpha];
+    let format = pixel_format_info(attachment.texture_spec.pixel_format);
+    let whole = matches!(format.gl_format, GL_RED_INTEGER | GL_RG_INTEGER | GL_RGBA_INTEGER);
+    unsafe {
+        if whole && matches!(format.gl_type, GL_BYTE | GL_SHORT | GL_INT) {
+            glClearBufferiv(GL_COLOR, slot, color.map(|channel| channel as i32).as_ptr());
+        } else if whole {
+            glClearBufferuiv(GL_COLOR, slot, color.map(|channel| channel as u32).as_ptr());
+        } else {
+            glClearBufferfv(GL_COLOR, slot, color.map(|channel| channel as f32).as_ptr());
+        }
+    }
+}
+
 /// Copies resolved color attachments into their destination textures at pass end.
 pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec) {
     for attachment in pass.color_attachments.iter().flatten() {
@@ -348,22 +507,25 @@ pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec) {
         };
         unsafe {
             opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, state.read_fbo);
-            opengl::glFramebufferTexture2D(
+            attach_texture_raw(
                 opengl::READ_FRAMEBUFFER,
                 opengl::COLOR_ATTACHMENT0,
-                GL_TEXTURE_TWO_DIMENSIONAL,
                 source.gl_name,
-                0,
+                source.target,
+                attachment.level,
+                attachment.slice,
             );
             opengl::glBindFramebuffer(opengl::DRAW_FRAMEBUFFER, state.draw_fbo);
-            opengl::glFramebufferTexture2D(
+            attach_texture_raw(
                 opengl::DRAW_FRAMEBUFFER,
                 opengl::COLOR_ATTACHMENT0,
-                GL_TEXTURE_TWO_DIMENSIONAL,
                 destination.gl_name,
-                0,
+                destination.target,
+                attachment.resolve_level,
+                attachment.resolve_slice,
             );
             opengl::glDisable(opengl::SCISSOR_TEST);
+            opengl::glColorMask(1, 1, 1, 1);
             opengl::glBlitFramebuffer(
                 0,
                 0,

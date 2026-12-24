@@ -13,6 +13,7 @@
 use std::sync::OnceLock;
 
 use super::url_grammar::{decode, encode, split, valid, Link, Part};
+use super::url_text::cleaned;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -171,7 +172,7 @@ extern "C" fn init_with_string(this: Id, _: Sel, text: Id) -> Id {
     if text == 0 {
         return 0;
     }
-    match split(&string::get(text)) {
+    match cleaned(&string::get(text)).as_deref().and_then(split) {
         Some(link) => {
             fill(this, &link);
             this

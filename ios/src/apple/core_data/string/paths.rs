@@ -8,7 +8,7 @@
 //! Main parts, in order: `register_methods`, path component helpers, extension helpers, and
 //! path-form queries.
 
-use super::{get, make};
+use super::{get, make, raise_argument};
 use crate::apple::core_data::{collections, foundation, plist};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -40,14 +40,31 @@ pub(super) fn register_methods(string: Class) {
     class_methods(string, &[("pathWithComponents:", path_with_components as usize)]);
 }
 
+/// A path with repeated slashes joined into one and no slash at its end, except for `/` itself.
+fn tidy(path: &str) -> String {
+    let inner: Vec<&str> = path.split('/').filter(|piece| !piece.is_empty()).collect();
+    format!("{}{}", if path.starts_with('/') { "/" } else { "" }, inner.join("/"))
+}
+
+/// Where a tidy path's extension starts, after its dot. Hidden names (`.name`) and endings with a
+/// space in them have none.
+fn extension_start(path: &str) -> Option<usize> {
+    let name_start = path.rfind('/').map_or(0, |slash| slash + 1);
+    let dot = path[name_start..].rfind('.').filter(|&dot| dot > 0)?;
+    let start = name_start + dot + 1;
+    (start < path.len() && !path[start..].contains(' ')).then_some(start)
+}
+
+/// Lists a path's parts; the slash a path starts or ends with is a part of its own.
 extern "C" fn path_components(this: Id, _: Sel) -> Id {
     let value = get(this);
     let mut parts: Vec<Id> = Vec::new();
     if value.starts_with('/') {
         parts.push(make("/"));
     }
-    for part in value.split('/').filter(|piece| !piece.is_empty()) {
-        parts.push(make(part));
+    parts.extend(value.split('/').filter(|piece| !piece.is_empty()).map(make));
+    if value.len() > 1 && value.ends_with('/') {
+        parts.push(make("/"));
     }
     collections::array_from(&parts)
 }
@@ -65,50 +82,56 @@ extern "C" fn path_with_components(_: Class, _: Sel, components: Id) -> Id {
 }
 
 extern "C" fn by_appending_path_component(this: Id, _: Sel, other: Id) -> Id {
-    let base = get(this);
-    let tail = get(other);
-    let joined = if base.is_empty() {
-        tail
-    } else if base.ends_with('/') {
-        format!("{base}{}", tail.trim_start_matches('/'))
-    } else {
-        format!("{base}/{}", tail.trim_start_matches('/'))
-    };
-    make(&joined)
+    make(&tidy(&match (get(this), get(other)) {
+        (base, tail) if base.is_empty() => tail,
+        (base, tail) => format!("{base}/{tail}"),
+    }))
 }
 
+/// Gives nil for a path without a name to add the extension to.
 extern "C" fn by_appending_path_extension(this: Id, _: Sel, other: Id) -> Id {
-    make(&format!("{}.{}", get(this).trim_end_matches('/'), get(other)))
+    if other == 0 {
+        raise_argument("*** -[__NSCFString stringByAppendingPathExtension:]: nil argument");
+        return this;
+    }
+    let (path, extension) = (tidy(&get(this)), get(other));
+    match path.as_str() {
+        "" | "/" => {
+            crate::log!("cannot append extension '{extension}' to path '{path}'");
+            0
+        }
+        _ if extension.is_empty() => make(&path),
+        _ => make(&format!("{path}.{extension}")),
+    }
 }
 
 extern "C" fn last_path_component(this: Id, _: Sel) -> Id {
-    let value = get(this);
-    let trimmed = value.trim_end_matches('/');
-    make(trimmed.rsplit('/').next().unwrap_or(""))
+    let path = tidy(&get(this));
+    match path.rsplit('/').next() {
+        Some("") | None => make(&path),
+        Some(name) => make(name),
+    }
 }
 
 extern "C" fn by_deleting_last_path_component(this: Id, _: Sel) -> Id {
-    let value = get(this);
-    let trimmed = value.trim_end_matches('/');
-    match trimmed.rfind('/') {
+    let path = tidy(&get(this));
+    match path.rfind('/') {
         Some(0) => make("/"),
-        Some(index) => make(&trimmed[..index]),
+        Some(index) => make(&path[..index]),
         None => make(""),
     }
 }
 
 extern "C" fn path_extension(this: Id, _: Sel) -> Id {
-    let value = get(this);
-    let last = value.rsplit('/').next().unwrap_or("");
-    make(last.rfind('.').map(|i| &last[i + 1..]).unwrap_or(""))
+    let path = tidy(&get(this));
+    make(extension_start(&path).map_or("", |start| &path[start..]))
 }
 
 extern "C" fn by_deleting_path_extension(this: Id, _: Sel) -> Id {
-    let value = get(this);
-    let slash = value.rfind('/').map(|i| i + 1).unwrap_or(0);
-    match value[slash..].rfind('.') {
-        Some(index) if index > 0 => make(&value[..slash + index]),
-        _ => make(&value),
+    let path = tidy(&get(this));
+    match extension_start(&path) {
+        Some(start) => make(&path[..start - 1]),
+        None => make(&path),
     }
 }
 

@@ -337,6 +337,7 @@ fn decode_global_var(record: &BitstreamRecord, names: Option<&[u8]>, module: &mu
     module.globals.push(AirGlobal {
         value_type,
         address_space,
+        is_constant: flags & 1 != 0,
         initializer: initializer.checked_sub(1).map(|id| id as usize),
     });
     module.global_values.push(AirGlobalValue::Global(global_index));

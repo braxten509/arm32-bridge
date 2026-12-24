@@ -11,10 +11,12 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use super::bitcode_model::{AirConstant, AirFunction, AirModule, AirType};
+use super::air_metadata::function_constant;
+use super::air_samplers::TextureUse;
+use super::bitcode_model::{AirConstant, AirFunction, AirGlobalValue, AirModule, AirType};
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{float_literal, int_literal, struct_declaration, Scalar, Shape, StructShape, TextureShape};
-use super::ShaderStage;
+use super::{ConstantValues, ShaderStage};
 
 /// Deepest nesting of types or constants that is followed before giving up.
 const MAX_DEPTH: usize = 16;
@@ -28,8 +30,13 @@ const MAX_ARRAY_BYTES: u64 = 65_536;
 pub(crate) enum Operand {
     Value(String),
     Pointer(Pointer),
-    Sampler,
-    Texture { name: String, texture: TextureShape },
+    /// A sampler argument, by its Metal index.
+    Sampler(u32),
+    Texture {
+        name: String,
+        texture: TextureShape,
+        metal_index: u32,
+    },
 }
 
 /// A pointer, which GLSL lacks, kept as what it points into.
@@ -52,6 +59,8 @@ pub(crate) struct Buffer {
     pub(crate) words: Words,
     pub(crate) used_bytes: u64,
     pub(crate) indexed_at_run_time: bool,
+    /// Memory one compute threadgroup shares, which the game sizes but does not fill.
+    pub(crate) shared: bool,
 }
 
 /// The function being translated and the GLSL produced for it.
@@ -61,6 +70,13 @@ pub(crate) struct Emitter<'a> {
     pub(crate) stage: ShaderStage,
     pub(crate) operands: HashMap<usize, Operand>,
     pub(crate) buffers: Vec<Buffer>,
+    pub(crate) texture_uses: Vec<TextureUse>,
+    /// The values the game gave for the library's constants.
+    pub(crate) constants: &'a ConstantValues,
+    /// Set when the shader reads a value the library computes before `main`.
+    pub(crate) needs_set_up: bool,
+    /// The color targets it reads back, which are declared with all four lanes.
+    pub(crate) read_colors: Vec<u32>,
     /// Struct types in the order they must be declared, by LLVM type index.
     structs: Vec<(usize, Rc<StructShape>)>,
     pub(crate) globals: String,
@@ -70,19 +86,59 @@ pub(crate) struct Emitter<'a> {
 }
 
 impl<'a> Emitter<'a> {
-    pub(crate) fn new(module: &'a AirModule, function: &'a AirFunction, stage: ShaderStage) -> Self {
+    pub(crate) fn new(
+        module: &'a AirModule,
+        function: &'a AirFunction,
+        stage: ShaderStage,
+        constants: &'a ConstantValues,
+    ) -> Self {
         Self {
             module,
             function,
             stage,
             operands: HashMap::new(),
             buffers: Vec::new(),
+            texture_uses: Vec::new(),
+            constants,
+            needs_set_up: false,
+            read_colors: Vec::new(),
             structs: Vec::new(),
             globals: String::new(),
             locals: String::new(),
             body: String::new(),
             indent: 1,
         }
+    }
+
+    /// Turns to another function of the module, keeping what is declared; gives back the text so far.
+    pub(crate) fn turn_to(&mut self, function: &'a AirFunction) -> (String, String) {
+        self.function = function;
+        let globals = self.module.global_values.len();
+        self.operands.retain(|&id, _| id < globals);
+        (std::mem::take(&mut self.locals), std::mem::take(&mut self.body))
+    }
+
+    /// The global value a constant pointer leads to, by value ID.
+    pub(crate) fn global_behind(&self, value_id: usize) -> Option<usize> {
+        let mut current = value_id;
+        for _ in 0..MAX_DEPTH {
+            if let Some(AirGlobalValue::Global(_)) = self.module.global_values.get(current) {
+                return Some(current);
+            }
+            current = match self.find_constant(current)? {
+                AirConstant::Cast { operand, .. } => *operand,
+                AirConstant::GetElementPtr { base, .. } => *base,
+                _ => return None,
+            };
+        }
+        None
+    }
+
+    /// Whether the game gave a value for the constant behind a pointer.
+    pub(crate) fn has_constant(&self, value_id: usize) -> bool {
+        self.global_behind(value_id)
+            .and_then(|global| function_constant(self.module, global))
+            .is_some_and(|constant| self.constants.bytes(&constant).is_some())
     }
 
     /// Appends one indented line to the body of `main`.
@@ -232,6 +288,22 @@ impl<'a> Emitter<'a> {
             _ => Err("AIR constant expression is not supported".to_string()),
         }
     }
+}
+
+/// Spells raw bytes, as a game hands them over, as a value of `shape`; missing ones are zero.
+pub(crate) fn literal_of_bytes(shape: &Shape, bytes: &[u8]) -> String {
+    let size = shape.base().map_or(0, |base| base.size() as usize);
+    let lane = |index: usize| {
+        let start = index * size;
+        let bits = bytes.get(start..start + size).unwrap_or_default();
+        let bits = bits.iter().rev().fold(0u64, |bits, &byte| bits << 8 | u64::from(byte));
+        scalar_literal(shape, bits)
+    };
+    if shape.lanes() == 1 {
+        return lane(0);
+    }
+    let items: Vec<String> = (0..shape.lanes() as usize).map(lane).collect();
+    format!("{}({})", shape.glsl(), items.join(", "))
 }
 
 /// Fills every lane of a vector shape with one literal.

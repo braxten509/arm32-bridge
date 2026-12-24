@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use super::{ResourceKind, ShaderStage};
+use super::{ResourceKind, ShaderStage, GROUP_SIZE_LINE};
 
 /// GLSL keywords and built-in names that a Metal shader may freely use for its own things.
 const RESERVED_WORDS: &str = "attribute const uniform varying buffer shared coherent volatile restrict \
@@ -25,7 +25,8 @@ const RESERVED_WORDS: &str = "attribute const uniform varying buffer shared cohe
     floor ceil fract sin cos tan pow exp log exp2 log2 sqrt inversesqrt length distance dot cross \
     normalize reflect refract faceforward step smoothstep all any not round trunc roundEven atan asin \
     acos radians degrees transpose inverse determinant isnan isinf equal notEqual lessThan \
-    lessThanEqual greaterThan greaterThanEqual dFdx dFdy fwidth barrier main";
+    lessThanEqual greaterThan greaterThanEqual dFdx dFdy fwidth barrier main \
+    first_instance first_vertex set_up_constants";
 
 const SAMPLER_TYPES: &[&str] = &[
     "sampler2D",
@@ -345,6 +346,14 @@ impl TextureShape {
         }
     }
 
+    /// A coordinate counted in pixels of `uniform`, as the 0-to-1 coordinate GLSL wants.
+    pub(crate) fn coordinate_from_pixels(&self, coordinate: &str, uniform: &str) -> String {
+        match self.kind {
+            ResourceKind::Texture3D => format!("({coordinate}) / vec3(textureSize({uniform}, 0))"),
+            _ => format!("({coordinate}) / vec2(textureSize({uniform}, 0).xy)"),
+        }
+    }
+
     /// The GLSL type name; `shadow` is set when the shader compares depths with it.
     fn glsl_type(&self, shadow: bool) -> String {
         let dimension = match self.kind {
@@ -402,7 +411,7 @@ pub(crate) fn header(stage: ShaderStage) -> String {
                 "precision highp {image};\nprecision highp i{image};\nprecision highp u{image};"
             );
         }
-        output.push_str("layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n");
+        let _ = writeln!(output, "{GROUP_SIZE_LINE}");
     }
     output.push('\n');
     output

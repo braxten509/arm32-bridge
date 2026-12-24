@@ -125,18 +125,18 @@ fn nil_terminated_initializers_read_the_stack() {
     assert_eq!(dictionary_get(dictionary, key2), value2);
 }
 
-/// Checks `NSNumber`'s `-stringValue` matches `CFNumber` (`%.17g`, `nan`, `+/-infinity`, u64).
+/// Checks `NSNumber`'s `-stringValue` matches Apple (shortest digits, `nan`, `inf`, u64).
 #[test]
 fn apple_number_text_matches_cfnumber() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let text = |number: Id| string::get(runtime::send(number, "stringValue", &[]));
-    assert_eq!(text(number_float(0.1)), "0.10000000000000001");
+    assert_eq!(text(number_float(0.1)), "0.1");
     assert_eq!(text(number_float(1e20)), "1e+20");
     assert_eq!(text(number_float(2.5)), "2.5");
     assert_eq!(text(number_float(f64::NAN)), "nan");
-    assert_eq!(text(number_float(f64::INFINITY)), "+infinity");
-    assert_eq!(text(number_float(f64::NEG_INFINITY)), "-infinity");
+    assert_eq!(text(number_float(f64::INFINITY)), "inf");
+    assert_eq!(text(number_float(f64::NEG_INFINITY)), "-inf");
     assert_eq!(text(number_int(-42)), "-42");
     let number = runtime::class_named("NSNumber");
     assert_eq!(

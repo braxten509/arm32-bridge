@@ -39,6 +39,7 @@ mod time_zones;
 mod unique_identifiers;
 mod vector_matrices;
 
+pub(crate) use error_messages::error_message;
 pub use format::stdout_file;
 pub(crate) use runes::maskrune;
 
@@ -198,8 +199,6 @@ pub fn register(registry: &mut Registry) {
         gmtime,
         gmtime_r,
         localtime_r,
-        putchar,
-        strerror,
         strstr,
         strncasecmp,
         strtoul,

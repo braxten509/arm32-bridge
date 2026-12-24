@@ -14,7 +14,7 @@ mod encoding;
 mod motion;
 mod pasteboard;
 mod secure_archives;
-mod time_zone;
+pub(crate) mod time_zone;
 mod unarchiver;
 
 #[cfg(test)]

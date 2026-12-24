@@ -5,11 +5,11 @@
 //! Uses `bitcode_model`, `glsl_shapes` and `ShaderStage` from the parent module.
 //!
 //! Main parts, in order: `ParameterSemantic`, `OutputRole`, `AirEntryInterface`,
-//! `extract_entry_interface`, and private metadata node decoders.
+//! `extract_entry_interface`, the constants a game may set, and private metadata node decoders.
 
 use super::bitcode_model::{AirFunction, AirModule};
 use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
-use super::ShaderStage;
+use super::{FunctionConstant, ShaderStage};
 
 /// Semantic role of one AIR entry point parameter.
 #[derive(Clone, Debug)]
@@ -27,6 +27,13 @@ pub(crate) enum ParameterSemantic {
     Varying {
         name: String,
         flat: bool,
+        /// Blended in a straight line on the screen, whatever the distance.
+        straight: bool,
+        shape: Shape,
+    },
+    /// The color already in the picture.
+    LastColor {
+        location: u32,
         shape: Shape,
     },
     Buffer {
@@ -50,7 +57,7 @@ pub(crate) enum OutputRole {
     PointSize,
     Depth,
     Color(u32),
-    Varying { name: String, flat: bool },
+    Varying { name: String, flat: bool, straight: bool },
 }
 
 /// One output with the shape it is declared with.
@@ -184,10 +191,37 @@ pub(crate) fn extract_entry_interface(
     Ok(AirEntryInterface { parameters, outputs })
 }
 
+/// The constant a game may set behind a global value, or `None` for an ordinary global.
+pub(crate) fn function_constant(module: &AirModule, value_id: usize) -> Option<FunctionConstant> {
+    function_constants(module)
+        .into_iter()
+        .find_map(|(global, constant)| (global == value_id).then_some(constant))
+}
+
+/// Every constant the module lets a game set, with the global value that holds it.
+pub(crate) fn function_constants(module: &AirModule) -> Vec<(usize, FunctionConstant)> {
+    let nodes = module.named_metadata.get("air.function_constants");
+    let described = nodes.into_iter().flatten().filter_map(|&node| {
+        let items = module.metadata_tuple(node)?;
+        let description = Description { module, items };
+        let global = module.metadata_value((*items.first()?)?)?;
+        let constant = FunctionConstant {
+            type_name: description.string_at(1)?.to_string(),
+            name: description.string_at(2)?.to_string(),
+            index: u32::try_from(description.integer_at(3)?).ok()?,
+        };
+        Some((global, constant))
+    });
+    described.collect()
+}
+
 fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<ParameterSemantic, String> {
-    let builtins: [(&str, &'static str, bool); 10] = [
+    let builtins: [(&str, &'static str, bool); 15] = [
         ("air.vertex_id", "gl_VertexID", false),
-        ("air.instance_id", "gl_InstanceID", false),
+        // Metal counts copies from the first one asked for, OpenGL from zero.
+        ("air.instance_id", "(gl_InstanceID + first_instance)", false),
+        ("air.base_instance", "first_instance", false),
+        ("air.base_vertex", "first_vertex", false),
         ("air.position", "gl_FragCoord", false),
         ("air.front_facing", "gl_FrontFacing", false),
         ("air.point_coord", "gl_PointCoord", false),
@@ -195,6 +229,9 @@ fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<Para
         ("air.threadgroup_position_in_grid", "gl_WorkGroupID", true),
         ("air.thread_position_in_threadgroup", "gl_LocalInvocationID", true),
         ("air.threads_per_threadgroup", "gl_WorkGroupSize", true),
+        ("air.dispatch_threads_per_threadgroup", "gl_WorkGroupSize", true),
+        ("air.threadgroups_per_grid", "gl_NumWorkGroups", true),
+        ("air.threads_per_grid", "(gl_NumWorkGroups * gl_WorkGroupSize)", true),
         ("air.thread_index_in_threadgroup", "gl_LocalInvocationIndex", false),
     ];
     for (key, glsl, unsigned_vector) in builtins {
@@ -230,6 +267,13 @@ fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<Para
         return Ok(ParameterSemantic::Varying {
             name: description.link_name("air.fragment_input"),
             flat: description.has("air.flat"),
+            straight: description.has("air.no_perspective"),
+            shape: description.type_shape()?,
+        });
+    }
+    if let Some(location) = description.integer_after("air.render_target") {
+        return Ok(ParameterSemantic::LastColor {
+            location,
             shape: description.type_shape()?,
         });
     }
@@ -266,6 +310,7 @@ fn parse_output(description: &Description<'_>, stage: ShaderStage) -> Result<Out
         OutputRole::Varying {
             name: description.link_name("air.vertex_output"),
             flat: description.has("air.flat"),
+            straight: description.has("air.no_perspective"),
         }
     } else {
         return Err("a shader output has a kind the translator does not support".to_string());

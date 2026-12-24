@@ -7,8 +7,11 @@
 //! Main parts, in order: epoch/fallback constants and singleton storage, `register`, path and
 //! error helpers, and `NSFileManager` Objective-C class and instance methods.
 
+use std::io;
+use std::path::Path;
 use std::sync::OnceLock;
 
+use super::file_errors::{file_error, give, Doing};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
@@ -91,6 +94,17 @@ pub(super) fn set_error(error: *mut Id, message: String) {
     }
 }
 
+/// Answers yes, or no with the reason in `error`.
+pub(super) fn answered(result: io::Result<()>, doing: Doing, path: &str, error: *mut Id) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(problem) => {
+            give(error, file_error(doing, path, &problem));
+            false
+        }
+    }
+}
+
 /// Converts Unix filesystem metadata into an `NSFileAttributes` dictionary.
 pub(super) fn attributes_from_metadata(metadata: &std::fs::Metadata) -> Id {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -149,7 +163,7 @@ extern "C" fn default_manager(_class: Class, _selector: Sel) -> Id {
 }
 
 extern "C" fn file_exists(_this: Id, _selector: Sel, path: Id) -> bool {
-    path != 0 && std::path::Path::new(&paths::host_path_string(&path_of(path))).exists()
+    path != 0 && Path::new(&paths::host_path_string(&path_of(path))).exists()
 }
 
 extern "C" fn file_exists_is_directory(_this: Id, _selector: Sel, path: Id, is_directory: *mut u8) -> bool {
@@ -181,14 +195,7 @@ extern "C" fn create_directory(
     } else {
         std::fs::create_dir(&path)
     };
-    match result {
-        Ok(()) => true,
-        Err(io_error) if io_error.kind() == std::io::ErrorKind::AlreadyExists && intermediate != 0 => true,
-        Err(io_error) => {
-            set_error(error, format!("can't make folder {path}: {io_error}"));
-            false
-        }
-    }
+    answered(result, Doing::Saving, &path, error)
 }
 
 extern "C" fn remove_item(_this: Id, _selector: Sel, path: Id, error: *mut Id) -> bool {
@@ -198,34 +205,43 @@ extern "C" fn remove_item(_this: Id, _selector: Sel, path: Id, error: *mut Id) -
         Ok(_) => std::fs::remove_file(&path),
         Err(io_error) => Err(io_error),
     };
-    match result {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, format!("can't remove {path}: {io_error}"));
-            false
-        }
-    }
+    answered(result, Doing::Removing, &path, error)
 }
 
 extern "C" fn move_item(_this: Id, _selector: Sel, from: Id, to: Id, error: *mut Id) -> bool {
-    match std::fs::rename(path_of(from), path_of(to)) {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, format!("can't move {}: {io_error}", path_of(from)));
-            false
+    let (source, destination) = (path_of(from), path_of(to));
+    let result = moved(Path::new(&source), Path::new(&destination));
+    answered(result, Doing::Moving(&destination), &source, error)
+}
+
+/// Apple never moves over another item, but lets one be moved onto itself.
+fn moved(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let from = std::fs::symlink_metadata(source)?;
+    if let Ok(there) = std::fs::symlink_metadata(destination) {
+        if (there.dev(), there.ino()) != (from.dev(), from.ino()) {
+            return Err(io::Error::from_raw_os_error(libc::EEXIST));
         }
     }
+    std::fs::rename(source, destination)
 }
 
 extern "C" fn copy_item(_this: Id, _selector: Sel, from: Id, to: Id, error: *mut Id) -> bool {
-    let (source, destination) = (path_of(from), path_of(to));
-    match super::file_manager_extras::copy_tree(std::path::Path::new(&source), std::path::Path::new(&destination)) {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, format!("can't copy {source}: {io_error}"));
-            false
-        }
+    copied(&path_of(from), &path_of(to), error)
+}
+
+/// Copies a file or folder; Apple never copies over another item.
+pub(super) fn copied(source: &str, destination: &str, error: *mut Id) -> bool {
+    if let Err(problem) = std::fs::symlink_metadata(source) {
+        return answered(Err(problem), Doing::Reading, source, error);
     }
+    let (from, to) = (Path::new(source), Path::new(destination));
+    let result = if std::fs::symlink_metadata(to).is_ok() {
+        Err(io::Error::from_raw_os_error(libc::EEXIST))
+    } else {
+        super::file_manager_extras::copy_tree(from, to)
+    };
+    answered(result, Doing::Copying(destination), source, error)
 }
 
 extern "C" fn contents_of_directory(_this: Id, _selector: Sel, path: Id, error: *mut Id) -> Id {
@@ -239,8 +255,8 @@ extern "C" fn contents_of_directory(_this: Id, _selector: Sel, path: Id, error: 
             let list: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
             collections::array_from(&list)
         }
-        Err(io_error) => {
-            set_error(error, format!("can't list {}: {io_error}", path_of(path)));
+        Err(problem) => {
+            give(error, file_error(Doing::ListingFolder, &path_of(path), &problem));
             0
         }
     }
@@ -249,8 +265,8 @@ extern "C" fn contents_of_directory(_this: Id, _selector: Sel, path: Id, error: 
 extern "C" fn attributes_of_item(_this: Id, _selector: Sel, path: Id, error: *mut Id) -> Id {
     match std::fs::symlink_metadata(paths::host_path_string(&path_of(path))) {
         Ok(metadata) => attributes_from_metadata(&metadata),
-        Err(io_error) => {
-            set_error(error, format!("can't read {}: {io_error}", path_of(path)));
+        Err(problem) => {
+            give(error, file_error(Doing::Reading, &path_of(path), &problem));
             0
         }
     }
@@ -307,7 +323,7 @@ extern "C" fn ubiquity_container(_this: Id, _selector: Sel, _identifier: Id) -> 
 }
 
 extern "C" fn enumerator_at_path(_this: Id, _selector: Sel, path: Id) -> Id {
-    fn walk(base: &std::path::Path, here: &std::path::Path, out: &mut Vec<String>) {
+    fn walk(base: &Path, here: &Path, out: &mut Vec<String>) {
         if let Ok(entries) = std::fs::read_dir(here) {
             let mut entries: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
             entries.sort_by_key(|entry| entry.file_name());

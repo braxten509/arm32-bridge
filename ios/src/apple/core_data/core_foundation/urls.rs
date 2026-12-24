@@ -202,13 +202,14 @@ fn create_url_object(relative: &str, base: Id) -> Id {
         if base != 0 {
             counted::retain(base);
         }
+        let relative_string = string::get(runtime::send(object, "relativeString", &[]));
         url_meta()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(
                 object,
                 UrlMeta {
-                    relative_string: relative.to_string(),
+                    relative_string,
                     base_url: base,
                     is_directory: relative.ends_with('/'),
                 },

@@ -52,6 +52,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("swscanf", ios_swscanf as usize);
     registry.function("printf", ios_printf as usize);
     registry.function("puts", ios_puts as usize);
+    registry.function("putchar", ios_putchar as usize);
     registry.function("fprintf", ios_fprintf as usize);
     registry.function("snprintf", ios_snprintf as usize);
     registry.function("sprintf", ios_sprintf as usize);
@@ -221,6 +222,13 @@ unsafe extern "C" fn ios_puts(text: *const libc::c_char) -> i32 {
     bytes.push(b'\n');
     host_write(stdout_file(), &bytes);
     bytes.len() as i32
+}
+
+/// Goes the same way as `printf`, so the two come out in the order they were written.
+unsafe extern "C" fn ios_putchar(character: i32) -> i32 {
+    let byte = character as u8;
+    host_write(stdout_file(), &[byte]);
+    i32::from(byte)
 }
 
 #[no_mangle]

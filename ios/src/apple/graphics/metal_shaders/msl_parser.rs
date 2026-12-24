@@ -56,6 +56,11 @@ pub(crate) fn parse_program(tokens: &[Token]) -> Result<MslProgram, String> {
             parser.parse_struct_item(&mut program)?;
             continue;
         }
+        if parser.looks_like_sampler() {
+            let sampler = parser.parse_sampler()?;
+            program.samplers.push(sampler);
+            continue;
+        }
         if parser.peek_ident("enum") {
             parser.parse_enum(&mut program)?;
             parser.eat(&TokenKind::Semicolon);

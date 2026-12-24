@@ -1,6 +1,6 @@
 //! The `libicucore` calls games make, answered by the host's own ICU.
 //!
-//! Used by `crate::apple::register`. Apple's `libicucore` is ICU, and both Android (from version
+//! Used by `crate::apple::register` and, for the library itself, `super::text_rules`. Apple's `libicucore` is ICU, and both Android (from version
 //! 12, our oldest) and ARM64 Linux ship ICU with the same C types, constants, error codes and
 //! public struct layouts. Uses `crate::loader::symbols`.
 //!
@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use crate::loader::symbols::Registry;
 
 /// The locale an iPhone's ICU uses when a game names none: `NSLocale`'s `currentLocale` here.
-const DEFAULT_LOCALE: &std::ffi::CStr = c"en_US";
+pub(super) const DEFAULT_LOCALE: &std::ffi::CStr = c"en_US";
 
 /// The calls whose behaviour and C types are the same on the host, registered as they are.
 const SAME_AS_APPLE: [&str; 15] = [
@@ -55,9 +55,9 @@ struct Wrapped {
     has_boundary: HasBoundary,
 }
 
-/// The host's ICU library and the ending its function names carry ("" on Android).
-struct HostIcu {
-    library: *mut c_void,
+/// The host's ICU libraries and the ending their function names carry ("" on Android).
+pub(super) struct HostIcu {
+    libraries: Vec<usize>,
     ending: String,
 }
 
@@ -65,7 +65,7 @@ static WRAPPED: OnceLock<Wrapped> = OnceLock::new();
 
 /// Registers the ICU functions the host's library has.
 pub fn register(registry: &mut Registry) {
-    let Some(host) = HostIcu::open() else {
+    let Some(host) = HostIcu::shared() else {
         crate::log!("ICU: the host's library was not found; its functions are left out");
         return;
     };
@@ -160,29 +160,39 @@ unsafe extern "C" fn has_boundary_before(normalizer: *const c_void, character: i
 }
 
 impl HostIcu {
-    /// Android's public `libicu.so` has plain names; Linux's `libicuuc` adds its major version.
+    /// The host's ICU, opened once for the whole run.
+    pub(super) fn shared() -> Option<&'static HostIcu> {
+        static HOST: OnceLock<Option<HostIcu>> = OnceLock::new();
+        HOST.get_or_init(HostIcu::open).as_ref()
+    }
+
+    /// The host's function of this name.
+    pub(super) fn address(&self, name: &str) -> Option<usize> {
+        let symbol = CString::new(format!("{name}{}", self.ending)).ok()?;
+        self.libraries
+            .iter()
+            .map(|&library| unsafe { libc::dlsym(library as *mut c_void, symbol.as_ptr()) } as usize)
+            .find(|&address| address != 0)
+    }
+
+    /// Android's public `libicu.so` has everything under plain names. Linux splits ICU into
+    /// `libicuuc` and `libicui18n` (alphabetical order) and adds the major version to each name.
     fn open() -> Option<HostIcu> {
         if cfg!(target_os = "android") {
-            let library = open_library("libicu.so")?;
             return Some(HostIcu {
-                library,
+                libraries: vec![open_library("libicu.so")?],
                 ending: String::new(),
             });
         }
         LINUX_VERSIONS.rev().find_map(|version| {
-            let library = open_library(&format!("libicuuc.so.{version}"))?;
+            let common = open_library(&format!("libicuuc.so.{version}"))?;
+            let order = open_library(&format!("libicui18n.so.{version}"));
             let host = HostIcu {
-                library,
+                libraries: std::iter::once(common).chain(order).collect(),
                 ending: format!("_{version}"),
             };
             host.address("u_charAge").map(|_| host)
         })
-    }
-
-    fn address(&self, name: &str) -> Option<usize> {
-        let symbol = CString::new(format!("{name}{}", self.ending)).ok()?;
-        let address = unsafe { libc::dlsym(self.library, symbol.as_ptr()) } as usize;
-        (address != 0).then_some(address)
     }
 
     fn wrapped(&self) -> Option<Wrapped> {
@@ -201,8 +211,8 @@ impl HostIcu {
 }
 
 /// Opens a host library for the rest of the run.
-fn open_library(name: &str) -> Option<*mut c_void> {
+fn open_library(name: &str) -> Option<usize> {
     let name = CString::new(name).ok()?;
     let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-    (!library.is_null()).then_some(library)
+    (!library.is_null()).then_some(library as usize)
 }

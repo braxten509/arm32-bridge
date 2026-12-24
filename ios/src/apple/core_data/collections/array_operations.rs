@@ -19,7 +19,7 @@ use super::array::{
 use super::index_set::{index_set, indexes};
 use super::{
     compare_with_block, compare_with_selector, comparison, count_of, init_with_contents_of_file, keys_equal,
-    merge_sort, out_of_range, write_to_file, NOT_FOUND,
+    merge_sort, out_of_range, raise_named, write_to_file, NOT_FOUND,
 };
 use crate::apple::core_data::{plist, string};
 use crate::apple::services::paths;
@@ -155,9 +155,24 @@ extern "C" fn array_adding_array(this: Id, _: Sel, other: Id) -> Id {
 
 extern "C" fn array_subarray(this: Id, _: Sel, range: string::Range) -> Id {
     let list = array_items(this);
-    let start = range.location.min(list.len());
-    let end = (range.location + range.length).min(list.len());
-    array_from(&list[start..end])
+    let string::Range { location, length } = range;
+    let part = location.checked_add(length).and_then(|end| list.get(location..end));
+    match part {
+        Some(part) => array_from(part),
+        None => {
+            let bounds = match list.len() {
+                0 => "for empty array".to_string(),
+                count => format!("[0 .. {}]", count - 1),
+            };
+            raise_named(
+                "NSRangeException",
+                format!(
+                    "*** -[NSArray subarrayWithRange:]: range {{{location}, {length}}} extends beyond bounds {bounds}"
+                ),
+            );
+            0
+        }
+    }
 }
 
 extern "C" fn array_index_identical(this: Id, _: Sel, item: Id) -> usize {

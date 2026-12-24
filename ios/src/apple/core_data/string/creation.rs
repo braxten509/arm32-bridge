@@ -12,12 +12,12 @@
 use super::encoding::{decode, NS_MAC_ROMAN};
 use super::operations::replace_occurrences_in_units;
 use super::{
-    cf_hash, constant_class, make_in, mutable_class, other_storage, set, string_class, string_class_for, text, units,
-    Range,
+    cf_hash, constant_class, make_in, mutable_class, other_storage, raise_argument, set, string_class,
+    string_class_for, text, units, Range,
 };
 use crate::apple::core_data::data;
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_objects::runtime::{lock, Class, Id, Sel};
 
 pub(super) fn register_methods(string: Class, mutable: Class) {
     methods(
@@ -76,39 +76,51 @@ pub(super) fn register_methods(string: Class, mutable: Class) {
     );
 }
 
-unsafe fn read_cstring(pointer: usize) -> String {
-    runtime::cstr(pointer)
+/// Reads a UTF-8 C string; text that isn't UTF-8 gives `None`, as Apple gives nil.
+unsafe fn read_cstring(pointer: usize) -> Option<Vec<u16>> {
+    let bytes = std::ffi::CStr::from_ptr(pointer as *const libc::c_char).to_bytes();
+    Some(std::str::from_utf8(bytes).ok()?.encode_utf16().collect())
+}
+
+/// Raises for nil text handed to `method` (written with its `-` or `+` and class).
+fn refuse_nil(method: &str) {
+    raise_argument(&format!("{method}: nil argument"));
 }
 
 extern "C" fn init_with_utf8(this: Id, _: Sel, bytes: usize) -> Id {
     if bytes == 0 {
+        raise_argument("*** -[NSPlaceholderString initWithUTF8String:]: NULL cString");
         return 0;
     }
-    set(this, unsafe { read_cstring(bytes) }.encode_utf16().collect());
+    let Some(value) = (unsafe { read_cstring(bytes) }) else {
+        return 0;
+    };
+    set(this, value);
     this
 }
 
-extern "C" fn string_with_utf8(class: Class, _: Sel, bytes: usize) -> Id {
+extern "C" fn string_with_utf8(class: Class, selector: Sel, bytes: usize) -> Id {
     if bytes == 0 {
+        raise_argument("*** +[NSString stringWithUTF8String:]: NULL cString");
         return 0;
     }
-    make_in(
-        if class == mutable_class() {
-            class
-        } else {
-            string_class_for(class)
-        },
-        &unsafe { read_cstring(bytes) },
-    )
+    let class = if class == mutable_class() {
+        class
+    } else {
+        string_class_for(class)
+    };
+    init_with_utf8(make_in(class, ""), selector, bytes)
 }
 
-extern "C" fn string_with_string(class: Class, _: Sel, other: Id) -> Id {
-    let object = make_in(string_class_for(class), "");
-    set(object, units(other));
-    object
+extern "C" fn string_with_string(class: Class, selector: Sel, other: Id) -> Id {
+    init_with_string(make_in(string_class_for(class), ""), selector, other)
 }
 
 extern "C" fn init_with_string(this: Id, _: Sel, other: Id) -> Id {
+    if other == 0 {
+        refuse_nil("*** -[NSPlaceholderString initWithString:]");
+        return 0;
+    }
     set(this, units(other));
     this
 }
@@ -213,18 +225,27 @@ pub(super) extern "C" fn length(this: Id, _: Sel) -> usize {
     unsafe { (*text(this)).units.len() }
 }
 
-pub(super) extern "C" fn character_at(this: Id, _: Sel, index: usize) -> u16 {
-    unsafe {
-        let text_ref = &*text(this);
-        text_ref.units.get(index).copied().unwrap_or(0)
+/// Answers in a full register, as Apple's callers expect of a `unichar`.
+pub(super) extern "C" fn character_at(this: Id, _: Sel, index: usize) -> u32 {
+    let text = unsafe { &*text(this) };
+    if let Some(&unit) = text.units.get(index) {
+        return unit as u32;
     }
+    raise_argument("-[__NSCFString characterAtIndex:]: Range or index out of bounds");
+    0
 }
 
 extern "C" fn get_characters_range(this: Id, _: Sel, buffer: *mut u16, range: Range) {
     let value = units(this);
-    let end = (range.location + range.length).min(value.len());
-    if range.location < end {
-        unsafe { std::ptr::copy_nonoverlapping(value[range.location..end].as_ptr(), buffer, end - range.location) };
+    let Range { location, length } = range;
+    let end = location.saturating_add(length);
+    if end > value.len() {
+        raise_argument("-[__NSCFString getCharacters:range:]: Range or index out of bounds");
+        return;
+    }
+    // An empty range may come with no buffer at all.
+    if length > 0 {
+        unsafe { std::ptr::copy_nonoverlapping(value[location..end].as_ptr(), buffer, length) };
     }
 }
 
@@ -258,36 +279,52 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn append_string(this: Id, _: Sel, other: Id) {
+    if other == 0 {
+        return refuse_nil("-[__NSCFString appendString:]");
+    }
     let mut value = units(this);
     value.extend(units(other));
     set(this, value);
 }
 
 extern "C" fn set_string(this: Id, _: Sel, other: Id) {
+    if other == 0 {
+        return refuse_nil("-[__NSCFString setString:]");
+    }
     set(this, units(other));
 }
 
-extern "C" fn insert_string(this: Id, _: Sel, other: Id, index: usize) {
+/// Replaces a range of the text, or raises for `method` when the range isn't inside it.
+fn splice(this: Id, method: &str, range: Range, with: &[u16]) {
     let mut value = units(this);
-    let position = index.min(value.len());
-    value.splice(position..position, units(other));
+    let end = range.location.saturating_add(range.length);
+    if end > value.len() {
+        return raise_argument(&format!("-[__NSCFString {method}]: Range or index out of bounds"));
+    }
+    value.splice(range.location..end, with.iter().copied());
     set(this, value);
+}
+
+extern "C" fn insert_string(this: Id, _: Sel, other: Id, index: usize) {
+    if other == 0 {
+        return refuse_nil("-[__NSCFString insertString:atIndex:]");
+    }
+    let place = Range {
+        location: index,
+        length: 0,
+    };
+    splice(this, "insertString:atIndex:", place, &units(other));
 }
 
 extern "C" fn delete_characters(this: Id, _: Sel, range: Range) {
-    let mut value = units(this);
-    let end = range.location.saturating_add(range.length).min(value.len());
-    let start = range.location.min(end);
-    value.drain(start..end);
-    set(this, value);
+    splice(this, "deleteCharactersInRange:", range, &[]);
 }
 
 pub(super) extern "C" fn replace_characters(this: Id, _: Sel, range: Range, other: Id) {
-    let mut value = units(this);
-    let end = range.location.saturating_add(range.length).min(value.len());
-    let start = range.location.min(end);
-    value.splice(start..end, units(other));
-    set(this, value);
+    if other == 0 {
+        return refuse_nil("-[__NSCFString replaceCharactersInRange:withString:]");
+    }
+    splice(this, "replaceCharactersInRange:withString:", range, &units(other));
 }
 
 extern "C" fn replace_occurrences(
@@ -298,6 +335,10 @@ extern "C" fn replace_occurrences(
     options: usize,
     range: Range,
 ) -> usize {
+    if target == 0 || replacement == 0 {
+        refuse_nil("-[__NSCFString replaceOccurrencesOfString:withString:options:range:]");
+        return 0;
+    }
     let (updated, count) =
         replace_occurrences_in_units(&units(this), &units(target), &units(replacement), options, range);
     if count > 0 {

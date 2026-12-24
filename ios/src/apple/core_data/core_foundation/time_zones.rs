@@ -5,7 +5,7 @@
 //!
 //! Uses `super::strings_extras`, `super::CFRange`,
 //! `crate::apple::core_data::{collections, data, dates, string}`,
-//! `crate::apple::services::extras`, `crate::apple::shared::{counted, type_ids}`,
+//! `crate::apple::services::{extras, system::time_zone}`, `crate::apple::shared::{counted, type_ids}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: constants and global caches, `register`, time-zone helpers and
@@ -19,49 +19,15 @@ use super::strings_extras::{clamp_range, utf16_units};
 use super::CFRange;
 use crate::apple::core_data::{collections, data, dates, string};
 use crate::apple::services::extras;
+use crate::apple::services::system::time_zone as zones;
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
-const SECONDS_PER_HOUR: i64 = 3600;
 const SECONDS_BETWEEN_1970_AND_2001: f64 = 978_307_200.0;
-const TIME_ZONE_NAME_STYLE_SHORT_STANDARD: isize = 1;
-const TIME_ZONE_NAME_STYLE_SHORT_DAYLIGHT: isize = 3;
-const TIME_ZONE_NAME_STYLE_SHORT_GENERIC: isize = 5;
-
-const DEFAULT_ABBREVIATIONS: &[(&str, &str)] = &[
-    ("UTC", "UTC"),
-    ("GMT", "GMT"),
-    ("EST", "America/New_York"),
-    ("EDT", "America/New_York"),
-    ("CST", "America/Chicago"),
-    ("CDT", "America/Chicago"),
-    ("MST", "America/Denver"),
-    ("MDT", "America/Denver"),
-    ("PST", "America/Los_Angeles"),
-    ("PDT", "America/Los_Angeles"),
-    ("CET", "Europe/Paris"),
-    ("JST", "Asia/Tokyo"),
-];
-
-const KNOWN_TIME_ZONES: &[&str] = &[
-    "GMT",
-    "UTC",
-    "America/New_York",
-    "America/Chicago",
-    "America/Denver",
-    "America/Los_Angeles",
-    "Europe/London",
-    "Europe/Paris",
-    "Europe/Berlin",
-    "Asia/Tokyo",
-    "Asia/Shanghai",
-    "Australia/Sydney",
-];
 
 static TIME_ZONE_TYPE_ID: OnceLock<usize> = OnceLock::new();
 static DATE_FORMATTER_TYPE_ID: OnceLock<usize> = OnceLock::new();
-static DEFAULT_TIME_ZONE: AtomicUsize = AtomicUsize::new(0);
 static ABBREVIATION_DICT: AtomicUsize = AtomicUsize::new(0);
 
 fn formatter_properties() -> &'static Mutex<HashMap<Id, HashMap<String, Id>>> {
@@ -152,35 +118,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFDateFormatterSetProperty", cf_date_formatter_set_property as usize);
 }
 
-fn fixed_offset_for_name(name: &str) -> Option<isize> {
-    match name {
-        "GMT" | "UTC" | "Z" => Some(0),
-        "EST" => Some(-5 * SECONDS_PER_HOUR as isize),
-        "EDT" | "AST" => Some(-4 * SECONDS_PER_HOUR as isize),
-        "CST" => Some(-6 * SECONDS_PER_HOUR as isize),
-        "CDT" | "MST" => Some(-7 * SECONDS_PER_HOUR as isize),
-        "MDT" | "PST" => Some(-8 * SECONDS_PER_HOUR as isize),
-        "PDT" => Some(-7 * SECONDS_PER_HOUR as isize),
-        "CET" | "Europe/Paris" | "Europe/Berlin" => Some(SECONDS_PER_HOUR as isize),
-        "Europe/London" => Some(0),
-        "America/New_York" => Some(-5 * SECONDS_PER_HOUR as isize),
-        "America/Chicago" => Some(-6 * SECONDS_PER_HOUR as isize),
-        "America/Denver" => Some(-7 * SECONDS_PER_HOUR as isize),
-        "America/Los_Angeles" => Some(-8 * SECONDS_PER_HOUR as isize),
-        "Asia/Tokyo" | "JST" => Some(9 * SECONDS_PER_HOUR as isize),
-        "Asia/Shanghai" => Some(8 * SECONDS_PER_HOUR as isize),
-        "Australia/Sydney" => Some(10 * SECONDS_PER_HOUR as isize),
-        _ => {
-            let trimmed = name.strip_prefix("GMT").or_else(|| name.strip_prefix("UTC"))?;
-            let sign = if trimmed.starts_with('-') { -1 } else { 1 };
-            let digits = trimmed.trim_start_matches(['+', '-']);
-            let hours: i64 = digits.get(0..2)?.parse().ok()?;
-            let minutes: i64 = digits.get(2..4).and_then(|part| part.parse().ok()).unwrap_or(0);
-            Some((sign * (hours * SECONDS_PER_HOUR + minutes * 60)) as isize)
-        }
-    }
-}
-
 extern "C" fn cf_time_zone_get_type_id() -> usize {
     *TIME_ZONE_TYPE_ID.get().unwrap_or(&0)
 }
@@ -194,24 +131,11 @@ extern "C" fn cf_time_zone_copy_system() -> Id {
 }
 
 extern "C" fn cf_time_zone_copy_default() -> Id {
-    let current = DEFAULT_TIME_ZONE.load(Ordering::Relaxed);
-    if current != 0 {
-        counted::retain(current);
-        return current;
-    }
-    cf_time_zone_copy_system()
+    zones::default_zone()
 }
 
 extern "C" fn cf_time_zone_set_default(zone: Id) {
-    let previous = DEFAULT_TIME_ZONE.swap(zone, Ordering::SeqCst);
-    if zone != previous {
-        if zone != 0 {
-            counted::retain(zone);
-        }
-        if previous != 0 {
-            counted::release(previous);
-        }
-    }
+    runtime::send(runtime::class_named("NSTimeZone"), "setDefaultTimeZone:", &[zone]);
 }
 
 extern "C" fn cf_time_zone_reset_system() {}
@@ -225,25 +149,13 @@ extern "C" fn cf_time_zone_create_with_name(_allocator: usize, name: Id, try_abb
         return 0;
     }
     let class = runtime::class_named("NSTimeZone");
-    let direct = runtime::send(class, "timeZoneWithName:", &[name]);
-    if direct != 0 {
-        return direct;
-    }
-    let text = string::get(name);
     if try_abbreviation {
-        let abbrev_dict = cf_time_zone_copy_abbreviation_dictionary();
-        let mapped = collections::dictionary_get(abbrev_dict, name);
-        if mapped != 0 {
-            let mapped_name = string::get(mapped);
-            if let Some(offset) = fixed_offset_for_name(&mapped_name) {
-                return runtime::send(class, "timeZoneForSecondsFromGMT:", &[offset as usize]);
-            }
+        let meant = collections::dictionary_get(cf_time_zone_copy_abbreviation_dictionary(), name);
+        if meant != 0 {
+            return runtime::send(class, "timeZoneWithName:", &[meant]);
         }
     }
-    if let Some(offset) = fixed_offset_for_name(&text) {
-        return runtime::send(class, "timeZoneForSecondsFromGMT:", &[offset as usize]);
-    }
-    0
+    runtime::send(class, "timeZoneWithName:", &[name])
 }
 
 extern "C" fn cf_time_zone_create_with_interval(_allocator: usize, interval: f64) -> Id {
@@ -255,16 +167,11 @@ extern "C" fn cf_time_zone_create_with_interval(_allocator: usize, interval: f64
     )
 }
 
-extern "C" fn cf_time_zone_copy_abbreviation(zone: Id, _at: f64) -> Id {
+extern "C" fn cf_time_zone_copy_abbreviation(zone: Id, at: f64) -> Id {
     if zone == 0 {
         return 0;
     }
-    let abbrev = runtime::send(zone, "abbreviation", &[]);
-    if abbrev == 0 {
-        string::make("GMT")
-    } else {
-        string::make(&string::get(abbrev))
-    }
+    string::make(&zones::letters_at(zone, at + SECONDS_BETWEEN_1970_AND_2001))
 }
 
 extern "C" fn cf_time_zone_copy_abbreviation_dictionary() -> Id {
@@ -272,11 +179,7 @@ extern "C" fn cf_time_zone_copy_abbreviation_dictionary() -> Id {
     if existing != 0 {
         return collections::dictionary_from(&collections::dictionary_pairs(existing));
     }
-    let pairs: Vec<(Id, Id)> = DEFAULT_ABBREVIATIONS
-        .iter()
-        .map(|&(key, value)| (string::make(key), string::make(value)))
-        .collect();
-    collections::dictionary_from(&pairs)
+    runtime::send(runtime::class_named("NSTimeZone"), "abbreviationDictionary", &[])
 }
 
 extern "C" fn cf_time_zone_set_abbreviation_dictionary(dictionary: Id) {
@@ -289,23 +192,14 @@ extern "C" fn cf_time_zone_set_abbreviation_dictionary(dictionary: Id) {
 }
 
 extern "C" fn cf_time_zone_copy_known_names() -> Id {
-    let names: Vec<Id> = KNOWN_TIME_ZONES.iter().map(|&name| string::make(name)).collect();
-    collections::array_from(&names)
+    runtime::send(runtime::class_named("NSTimeZone"), "knownTimeZoneNames", &[])
 }
 
-extern "C" fn cf_time_zone_copy_localized_name(zone: Id, style: isize, _locale: Id) -> Id {
+extern "C" fn cf_time_zone_copy_localized_name(zone: Id, style: isize, locale: Id) -> Id {
     if zone == 0 {
         return 0;
     }
-    if matches!(
-        style,
-        TIME_ZONE_NAME_STYLE_SHORT_STANDARD | TIME_ZONE_NAME_STYLE_SHORT_DAYLIGHT | TIME_ZONE_NAME_STYLE_SHORT_GENERIC
-    ) {
-        cf_time_zone_copy_abbreviation(zone, 0.0)
-    } else {
-        let name = cf_time_zone_get_name(zone);
-        string::make(&string::get(name))
-    }
+    runtime::send(zone, "localizedName:locale:", &[style as usize, locale])
 }
 
 extern "C" fn cf_time_zone_get_data(_zone: Id) -> Id {
@@ -324,35 +218,24 @@ extern "C" fn cf_time_zone_get_seconds_from_gmt(zone: Id, at: f64) -> f64 {
     if zone == 0 {
         return 0.0;
     }
-    let date = extras::date(at);
-    runtime::send(zone, "secondsFromGMTForDate:", &[date]) as isize as f64
+    zones::offset_at(zone, at + SECONDS_BETWEEN_1970_AND_2001) as f64
 }
 
 extern "C" fn cf_time_zone_is_daylight_saving_time(zone: Id, at: f64) -> bool {
-    if zone == 0 {
-        return false;
-    }
-    let unix_seconds = (at + SECONDS_BETWEEN_1970_AND_2001) as libc::time_t;
-    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&unix_seconds, &mut parts) };
-    let name = string::get(cf_time_zone_get_name(zone));
-    if name.starts_with("GMT") || name.starts_with("UTC") {
-        false
-    } else {
-        parts.tm_isdst > 0
-    }
+    cf_time_zone_get_daylight_saving_offset(zone, at) != 0.0
 }
 
 extern "C" fn cf_time_zone_get_daylight_saving_offset(zone: Id, at: f64) -> f64 {
-    if cf_time_zone_is_daylight_saving_time(zone, at) {
-        SECONDS_PER_HOUR as f64
-    } else {
-        0.0
-    }
+    zones::daylight_offset_at(zone, unix_second(at))
 }
 
-extern "C" fn cf_time_zone_get_next_daylight_saving_transition(_zone: Id, _at: f64) -> f64 {
-    0.0
+/// When the clocks next change, or 0 for a zone whose clocks never do.
+extern "C" fn cf_time_zone_get_next_daylight_saving_transition(zone: Id, at: f64) -> f64 {
+    zones::next_change_after(zone, unix_second(at)).map_or(0.0, |unix| unix as f64 - SECONDS_BETWEEN_1970_AND_2001)
+}
+
+fn unix_second(at: f64) -> i64 {
+    (at + SECONDS_BETWEEN_1970_AND_2001).floor() as i64
 }
 
 extern "C" fn cf_date_formatter_get_type_id() -> usize {

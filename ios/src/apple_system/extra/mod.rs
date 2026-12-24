@@ -154,11 +154,8 @@ extern "C" fn sincos_stret(x: f64) -> SinCos {
 /// perror: "text: message" for Apple's current errno, on standard error.
 extern "C" fn ios_perror(text: *const libc::c_char) {
     let apple = unsafe { *super::io::error_location() };
-    let message = super::io::linux_errno(apple)
-        .map(|linux| unsafe {
-            String::from_utf8_lossy(varargs::null_terminated_bytes(libc::strerror(linux))).into_owned()
-        })
-        .unwrap_or_else(|| format!("Unknown error: {apple}"));
+    let message =
+        super::libc::error_message(apple).map_or_else(|| format!("Unknown error: {apple}"), |text| text.to_string());
     let prefix = if text.is_null() {
         Vec::new()
     } else {

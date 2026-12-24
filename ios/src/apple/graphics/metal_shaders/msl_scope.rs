@@ -13,7 +13,7 @@ use std::rc::Rc;
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{identifier, Scalar, Shape, StructShape, TextureShape};
 use super::msl_types::{MslProgram, MslType};
-use super::ShaderStage;
+use super::{SamplerChoice, ShaderStage};
 
 /// Deepest chain of aliases and nested structs that is followed.
 const MAX_TYPE_DEPTH: usize = 16;
@@ -44,7 +44,8 @@ pub(crate) enum Term {
         name: String,
         texture: TextureShape,
     },
-    Sampler,
+    /// A sampler; `None` for one a function was given, which its caller notes.
+    Sampler(Option<SamplerChoice>),
     /// The result of a call that returns nothing.
     Nothing(String),
 }
@@ -85,6 +86,8 @@ pub(crate) struct TextureUse {
     pub(crate) texture: TextureShape,
     pub(crate) compared: bool,
     pub(crate) sampled: bool,
+    /// The sampler it is looked at with, when the shader names one.
+    pub(crate) sampler: Option<SamplerChoice>,
 }
 
 /// State shared by everything that translates one entry point.
@@ -229,7 +232,7 @@ impl<'p> Translator<'p> {
                 Ok((self.buffers[buffer].words.load(&shape, &offset), shape))
             }
             Term::Pointer { .. } => Err("a buffer pointer cannot be used as a value".to_string()),
-            Term::Texture { .. } | Term::Sampler => Err("a texture cannot be used as a value".to_string()),
+            Term::Texture { .. } | Term::Sampler(_) => Err("a texture cannot be used as a value".to_string()),
             Term::Nothing(call) => Err(format!("'{call}' returns nothing")),
         }
     }

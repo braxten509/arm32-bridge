@@ -9,7 +9,7 @@
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
 use super::msl_scope::{convert, Term, Translator};
 use super::msl_types::MslExpression;
-use super::{ResourceKind, ShaderStage};
+use super::{ResourceKind, SamplerChoice, ShaderStage, FIXED_SAMPLER_COUNTS_PIXELS};
 
 impl Translator<'_> {
     /// Translates `receiver.method(arguments)`, which only textures support.
@@ -33,6 +33,25 @@ impl Translator<'_> {
             .get(index)
             .ok_or_else(|| "a texture call has too few arguments".to_string())?;
         self.value_as(expression, wanted)
+    }
+
+    /// The sampler an argument names, if the translator knows which one it is.
+    pub(crate) fn sampler_named(&self, argument: &MslExpression) -> Option<SamplerChoice> {
+        let MslExpression::Ident(name) = argument else {
+            return None;
+        };
+        match self.lookup(name) {
+            Some(Term::Sampler(choice)) => choice,
+            _ => None,
+        }
+    }
+
+    /// Remembers which sampler a declared texture is looked at with.
+    pub(crate) fn note_sampler(&mut self, texture: &str, sampler: Option<SamplerChoice>) {
+        let entry = self.textures.iter_mut().find(|item| item.name == texture);
+        if let (Some(entry), Some(_)) = (entry, sampler) {
+            entry.sampler = sampler;
+        }
     }
 
     /// Records how a declared texture is sampled, which decides its GLSL sampler type.
@@ -65,10 +84,15 @@ impl Translator<'_> {
             return Err("sampling a writable texture is not supported".to_string());
         }
         self.note_sampling(name, texture, compare)?;
+        let sampler = arguments.first().and_then(|argument| self.sampler_named(argument));
+        self.note_sampler(name, sampler);
         let lanes = texture.coordinate_lanes();
         let float = Shape::Scalar(Scalar::Float);
         // Argument 0 is the sampler, whose state OpenGL keeps with the texture.
         let mut coordinate = self.argument(arguments, 1, &Shape::of(Scalar::Float, lanes))?;
+        if matches!(sampler, Some(SamplerChoice::Fixed(settings)) if settings & FIXED_SAMPLER_COUNTS_PIXELS != 0) {
+            coordinate = texture.coordinate_from_pixels(&coordinate, name);
+        }
         let mut next = 2;
         let mut coordinate_lanes = lanes;
         if texture.kind == ResourceKind::Texture2DArray {

@@ -11,11 +11,12 @@
 //! C-string accessors, and encoding capability queries.
 
 use super::encoding::{
-    can_encode_high_table, cstring_using, encode, file_error, get_cstring, init_with_contents_encoding,
-    init_with_contents_used, write_to_file_encoding, NS_ASCII, NS_ISO_LATIN1, NS_MAC_ROMAN, NS_UTF16, NS_UTF16_LE,
-    NS_UTF32, NS_UTF32_LE, NS_UTF8, NS_WINDOWS_LATIN1,
+    can_encode, cstring_using, encode, get_cstring, init_with_contents_encoding, init_with_contents_used,
+    write_to_file_encoding, NS_ASCII, NS_ISO_LATIN1, NS_MAC_ROMAN, NS_UTF16, NS_UTF16_LE, NS_UTF32, NS_UTF32_LE,
+    NS_UTF8, NS_WINDOWS_LATIN1,
 };
 use super::{make, make_in, string_class_for, units, Range};
+use crate::apple::core_data::files::{file_error, give, Doing};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -118,6 +119,11 @@ extern "C" fn init_with_contents_file(this: Id, selector: Sel, path: Id) -> Id {
     init_with_contents_used(this, selector, path, std::ptr::null_mut(), std::ptr::null_mut())
 }
 
+/// The error for a link that leads to no file.
+fn no_file() -> Id {
+    file_error(Doing::Reading, "", &std::io::ErrorKind::NotFound.into())
+}
+
 extern "C" fn init_with_contents_url(this: Id, selector: Sel, url: Id) -> Id {
     let path = file_url_path(url);
     if path == 0 {
@@ -129,7 +135,7 @@ extern "C" fn init_with_contents_url(this: Id, selector: Sel, url: Id) -> Id {
 extern "C" fn init_with_contents_url_encoding(this: Id, selector: Sel, url: Id, encoding: usize, error: *mut Id) -> Id {
     let path = file_url_path(url);
     if path == 0 {
-        file_error(error, "");
+        give(error, no_file());
         return 0;
     }
     init_with_contents_encoding(this, selector, path, encoding, error)
@@ -138,7 +144,7 @@ extern "C" fn init_with_contents_url_encoding(this: Id, selector: Sel, url: Id, 
 extern "C" fn init_with_contents_url_used(this: Id, selector: Sel, url: Id, used: *mut usize, error: *mut Id) -> Id {
     let path = file_url_path(url);
     if path == 0 {
-        file_error(error, "");
+        give(error, no_file());
         return 0;
     }
     init_with_contents_used(this, selector, path, used, error)
@@ -293,15 +299,7 @@ extern "C" fn get_file_system_representation(this: Id, selector: Sel, buffer: *m
 }
 
 extern "C" fn can_be_converted(this: Id, _: Sel, encoding: usize) -> bool {
-    let all = units(this);
-    if let Some(supported) = can_encode_high_table(&all, encoding) {
-        return supported;
-    }
-    match encoding {
-        NS_ASCII => all.iter().all(|&unit| unit <= 0x7F),
-        NS_ISO_LATIN1 => all.iter().all(|&unit| unit <= 0xFF),
-        _ => true,
-    }
+    can_encode(&units(this), encoding)
 }
 
 extern "C" fn fastest_encoding(_this: Id, _: Sel) -> usize {

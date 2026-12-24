@@ -11,11 +11,12 @@
 //! Main parts, in order: search and decoding option constants, `register_methods`, URL I/O
 //! handlers, search/Base64 handlers, and mutable byte-range handlers.
 
+use super::super::files::give;
 use super::super::string::Range;
 use super::super::{plist, string};
 use super::methods::{
     data_init_with_contents_of_file_options, data_with_contents_of_file_options, data_write_to_file,
-    data_write_to_file_options, file_url_path, set_error,
+    data_write_to_file_options, file_url_path,
 };
 use super::{bytes, make, new_object, store};
 use crate::apple::services::extras;
@@ -72,7 +73,7 @@ pub(super) fn register_methods(data_class: Class, mutable_data_class: Class) {
 }
 
 fn offline_read_error(error: *mut Id) {
-    set_error(
+    give(
         error,
         extras::error(
             "NSURLErrorDomain",
@@ -165,7 +166,7 @@ extern "C" fn data_write_to_url(this: Id, selector: Sel, url: Id, atomically: bo
 extern "C" fn data_write_to_url_options(this: Id, selector: Sel, url: Id, options: usize, error: *mut Id) -> bool {
     let path = file_url_path(url);
     if path == 0 {
-        set_error(
+        give(
             error,
             extras::error(
                 "NSCocoaErrorDomain",

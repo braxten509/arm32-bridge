@@ -107,11 +107,7 @@ impl<'a> Parser<'a> {
             return Ok(MslStatement::Discard);
         }
         if self.looks_like_sampler() {
-            // A `constexpr sampler` only picks filtering, which OpenGL keeps with the texture.
-            while !self.at_eof() && !self.eat(&TokenKind::Semicolon) {
-                self.advance();
-            }
-            return Ok(MslStatement::Empty);
+            return self.parse_sampler().map(MslStatement::Sampler);
         }
         if self.looks_like_variable_declaration() {
             return self.parse_variable_declaration();
@@ -184,13 +180,6 @@ impl<'a> Parser<'a> {
             cases.push((label, body));
         }
         Ok(MslStatement::Switch { expression, cases })
-    }
-
-    fn looks_like_sampler(&self) -> bool {
-        (0..4)
-            .map(|offset| &self.peek_at(offset).kind)
-            .take_while(|kind| matches!(kind, TokenKind::Ident(_) | TokenKind::ColonColon))
-            .any(|kind| matches!(kind, TokenKind::Ident(word) if word == "sampler"))
     }
 
     fn looks_like_variable_declaration(&self) -> bool {

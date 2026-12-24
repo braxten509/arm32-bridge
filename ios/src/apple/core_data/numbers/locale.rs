@@ -10,6 +10,14 @@ use super::super::string;
 use crate::apple_objects::runtime::{self, Id};
 
 const NON_BREAKING_SPACE: &str = "\u{a0}";
+const NARROW_SPACE: &str = "\u{202f}";
+/// Languages that write `50 %`; the others write `50%`.
+const SPACED_PERCENT: [&str; 16] = [
+    "de", "es", "fr", "ru", "sv", "nb", "nn", "no", "da", "fi", "cs", "sk", "ro", "lt", "hr", "sl",
+];
+const USUAL_GROUP: usize = 3;
+/// India groups by three once, then by two: `12,34,567`.
+const INDIAN_GROUP: usize = 2;
 
 const EURO_COUNTRIES: [&str; 20] = [
     "AT", "BE", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PT", "SI", "SK",
@@ -25,8 +33,12 @@ pub struct LocaleInfo {
     pub currency_code: String,
     /// `"1,99 €"` rather than `"€1.99"`.
     pub symbol_after: bool,
-    /// A space between the sign and the number (`"€ 1,99"`, `"1,99 €"`, `"50 %"`).
+    /// A space between the sign and the number (`"€ 1,99"`, `"1,99 €"`).
     pub symbol_space: bool,
+    /// A space before the percent sign.
+    pub percent_space: bool,
+    /// Digits in each group after the first one from the right.
+    pub second_group: usize,
 }
 
 /// Returns the currency sign `info`'s locale uses for `code` in `country_code`.
@@ -34,9 +46,9 @@ pub fn currency_symbol(info: &LocaleInfo, code: &str, country_code: &str) -> Str
     let local = match (info.language.as_str(), code) {
         ("sv", "SEK") | ("nb", "NOK") | ("nn", "NOK") | ("no", "NOK") => Some("kr"),
         ("da", "DKK") => Some("kr."),
-        ("ja", "JPY") | ("zh", "CNY") => Some("￥"),
+        ("ja", "JPY") | ("zh", "CNY") => Some("¥"),
         ("pl", "PLN") => Some("zł"),
-        ("ru", "RUB") => Some("руб."),
+        ("ru", "RUB") => Some("₽"),
         ("cs", "CZK") => Some("Kč"),
         ("hu", "HUF") => Some("Ft"),
         ("tr", "TRY") => Some("₺"),
@@ -53,7 +65,7 @@ pub fn currency_symbol(info: &LocaleInfo, code: &str, country_code: &str) -> Str
         return code.to_string();
     }
     // A country's own dollar is plain "$" there (en_CA: "$", elsewhere "CA$").
-    if symbol.ends_with('$') && country_currency(country_code) == code {
+    if symbol.ends_with('$') && code != "BRL" && country_currency(country_code) == code {
         return "$".into();
     }
     symbol.to_string()
@@ -73,11 +85,13 @@ pub fn locale_info(identifier: &str) -> LocaleInfo {
         "nl" => (",", ".", false, true),
         "pt" if country == "PT" => (",", NON_BREAKING_SPACE, true, true),
         "pt" => (",", ".", false, true),
+        "fr" if country != "CA" => (",", NARROW_SPACE, true, true),
         "fr" | "ru" | "sv" | "nb" | "nn" | "no" | "fi" | "pl" | "cs" | "sk" | "uk" | "hu" | "bg" | "lt" | "lv"
         | "et" => (",", NON_BREAKING_SPACE, true, true),
         _ => (".", ",", false, false),
     };
     let currency_code = currency.unwrap_or_else(|| country_currency(&country).to_string());
+    let percent_space = SPACED_PERCENT.contains(&language.as_str()) && country != "CH" && country != "LI";
     LocaleInfo {
         language,
         decimal: decimal.into(),
@@ -85,6 +99,8 @@ pub fn locale_info(identifier: &str) -> LocaleInfo {
         currency_code,
         symbol_after,
         symbol_space,
+        percent_space,
+        second_group: if country == "IN" { INDIAN_GROUP } else { USUAL_GROUP },
     }
 }
 

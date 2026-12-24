@@ -10,6 +10,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::sync::OnceLock;
 
+use super::file_errors::{file_error, give, Doing};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -136,9 +137,7 @@ fn open_address(address: Id, reads: bool, writes: bool, error: *mut Id) -> Id {
     match opened {
         Ok(file) => owning_handle(file),
         Err(problem) => {
-            if !error.is_null() {
-                unsafe { *error = data::file_error(&problem, &path, writes) };
-            }
+            give(error, file_error(Doing::Opening, &path, &problem));
             0
         }
     }

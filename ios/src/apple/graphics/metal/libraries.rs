@@ -1,10 +1,10 @@
-//! `MTLLibrary`, `MTLFunction`, `MTLCompileOptions`, `MTLFunctionConstantValues`, and attributes.
+//! `MTLLibrary`, `MTLFunction`, `MTLCompileOptions`, and attributes.
 //!
 //! Used by `super::{device, pipeline_descriptors, pipelines}` to compile `.metallib` archives and
 //! MSL source strings via `crate::apple::graphics::metal_shaders` and look up translated functions.
 //!
-//! Uses `super::{constants, alloc_tracked, define_metal_class, define_usize_property,
-//! write_error, MetalRange}`,
+//! Uses `super::{constants, function_constants, alloc_tracked, define_metal_class,
+//! define_usize_property, write_error}`,
 //! `crate::apple::core_data::{collections, string}`, `crate::apple::graphics::metal_shaders`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::constants::{FUNCTION_TYPE_FRAGMENT, FUNCTION_TYPE_KERNEL, FUNCTION_TYPE_VERTEX, LIBRARY_ERROR_DOMAIN};
-use super::{alloc_tracked, define_metal_class, define_usize_property, write_error, MetalRange};
+use super::function_constants::{constants_dictionary, given_values};
+use super::{alloc_tracked, define_metal_class, define_usize_property, write_error};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::metal_shaders::{self, ShaderLibrary, ShaderStage, TranslatedFunction};
 use crate::apple::shared::counted;
@@ -75,7 +76,7 @@ pub(super) fn register() {
             ("functionType", function_type as usize),
             ("vertexAttributes", function_vertex_attributes as usize),
             ("stageInputAttributes", function_vertex_attributes as usize),
-            ("functionConstantsDictionary", function_empty_dictionary as usize),
+            ("functionConstantsDictionary", function_constants_dictionary as usize),
             ("device", function_device as usize),
             ("label", function_label as usize),
             ("setLabel:", function_set_label as usize),
@@ -104,18 +105,6 @@ pub(super) fn register() {
             ("setFastMathEnabled:", options_set_fast_math as usize),
             ("languageVersion", options_language_version as usize),
             ("setLanguageVersion:", options_set_language_version as usize),
-        ],
-    );
-
-    let constants = define_metal_class("MTLFunctionConstantValues", "NSObject", &[]);
-    methods(
-        constants,
-        &[
-            ("setConstantValue:type:atIndex:", constants_noop_index as usize),
-            ("setConstantValues:type:withRange:", constants_noop_range as usize),
-            ("setConstantValue:type:withName:", constants_noop_name as usize),
-            ("reset", constants_noop as usize),
-            ("copyWithZone:", constants_copy as usize),
         ],
     );
 }
@@ -221,7 +210,7 @@ extern "C" fn library_new_function_constants(
     this: Id,
     _: Sel,
     name: Id,
-    _constant_values: Id,
+    constant_values: Id,
     out_error: *mut Id,
 ) -> Id {
     if name == 0 {
@@ -235,12 +224,8 @@ extern "C" fn library_new_function_constants(
     }
     let wanted = string::get(name);
     let found = libraries().lock().unwrap().get(&this).and_then(|state| {
-        state
-            .library
-            .functions
-            .iter()
-            .find(|function| function.name == wanted)
-            .map(|function| (state.device, function.clone()))
+        let function = state.library.specialized(&wanted, &given_values(constant_values))?;
+        Some((state.device, function))
     });
     let Some((device, translated)) = found else {
         write_error(
@@ -250,6 +235,14 @@ extern "C" fn library_new_function_constants(
             &format!("Function '{wanted}' not found in library"),
         );
         return 0;
+    };
+    let translated = match translated {
+        Ok(translated) => translated,
+        Err(reason) => {
+            crate::log!("Metal shader {wanted}: not translated with these constants: {reason}");
+            write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &reason);
+            return 0;
+        }
     };
     let object = runtime::alloc_instance(runtime::class_named("MTLFunction"));
     functions().lock().unwrap().insert(
@@ -345,8 +338,14 @@ extern "C" fn function_vertex_attributes(this: Id, _: Sel) -> Id {
     collections::array_autoreleased(&items)
 }
 
-extern "C" fn function_empty_dictionary(_this: Id, _: Sel) -> Id {
-    collections::dictionary_from(&[])
+extern "C" fn function_constants_dictionary(this: Id, _: Sel) -> Id {
+    let constants = functions()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .map(|state| state.translated.constants.clone())
+        .unwrap_or_default();
+    constants_dictionary(&constants)
 }
 extern "C" fn function_device(this: Id, _: Sel) -> Id {
     functions()
@@ -383,14 +382,6 @@ extern "C" fn attribute_type(this: Id, _: Sel) -> usize {
 }
 extern "C" fn attribute_always_active(_this: Id, _: Sel) -> bool {
     true
-}
-
-extern "C" fn constants_noop_index(_this: Id, _: Sel, _value: *const u8, _kind: usize, _index: usize) {}
-extern "C" fn constants_noop_range(_this: Id, _: Sel, _values: *const u8, _kind: usize, _range: MetalRange) {}
-extern "C" fn constants_noop_name(_this: Id, _: Sel, _value: *const u8, _kind: usize, _name: Id) {}
-extern "C" fn constants_noop(_this: Id, _: Sel) {}
-extern "C" fn constants_copy(_this: Id, _: Sel, _zone: usize) -> Id {
-    alloc_tracked("MTLFunctionConstantValues")
 }
 
 define_property!(options_macros, options_set_macros, "preprocessorMacros", copy, 0);

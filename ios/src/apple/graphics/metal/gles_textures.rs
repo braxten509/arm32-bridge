@@ -1,25 +1,31 @@
-//! OpenGL ES 3 texture allocation, region upload (with BGRA/PVRTC/ETC2/ASTC), and readback.
+//! OpenGL ES 3 texture allocation and region upload (with BGRA/PVRTC/ETC2/ASTC).
 //!
-//! Used by `super::{gles_backend, gles_blit_compute}` while Metal's private EGL context is
+//! Used by `super::{gles_backend, gles_blit, gles_readback, gles_state}` while Metal's private EGL context is
 //! current. Keeps Metal's top-left row order directly in GL texture row 0 and handles BGRA
 //! channel swizzling and software PVRTC decoding transparently.
 //!
 //! Uses `super::{backend, constants, gles_symbols, MetalRegion}` and
 //! `crate::apple::graphics::{opengl, pvrtc}`.
 //!
-//! Main parts, in order: `allocate_gl_texture`, `upload_texture_with_current_context`,
-//! `read_texture_with_current_context`, and `attach_texture_raw`.
+//! Main parts, in order: `allocate_gl_texture`, `is_filterable`,
+//! `upload_texture_with_current_context`, and `attach_texture_raw`.
+
+use std::sync::OnceLock;
 
 use super::backend::TextureSpec;
-use super::constants::{pixel_format_info, PixelFormatInfo, PIXEL_FORMAT_ALPHA8_UNORM};
-use super::gles_symbols::{
-    glCompressedTexSubImage2D, glFramebufferTextureLayer, glTexStorage2D, glTexStorage3D, glTexSubImage3D,
-    texture_target_for, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST, GL_SOURCE_RED, GL_SOURCE_ZERO, GL_TEXTURE_BASE_LEVEL,
-    GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MAX_LEVEL,
-    GL_TEXTURE_MIN_FILTER, GL_TEXTURE_SWIZZLE_ALPHA, GL_TEXTURE_SWIZZLE_BLUE, GL_TEXTURE_SWIZZLE_GREEN,
-    GL_TEXTURE_SWIZZLE_RED, GL_TEXTURE_THREE_DIMENSIONAL, GL_TEXTURE_TWO_DIMENSIONAL, GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
-    GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
+use super::constants::{
+    pixel_format_info, PixelFormatInfo, PIXEL_FORMAT_ALPHA8_UNORM, PIXEL_FORMAT_BGR5551_UNORM,
+    TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE,
 };
+use super::gles_symbols::{
+    glCompressedTexSubImage2D, glDeleteTextures, glFramebufferTextureLayer, glTexStorage2D, glTexStorage3D,
+    glTexSubImage3D, texture_target_for, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST, GL_SOURCE_RED, GL_SOURCE_ZERO,
+    GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_MAG_FILTER,
+    GL_TEXTURE_MAX_LEVEL, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_SWIZZLE_ALPHA,
+    GL_TEXTURE_SWIZZLE_BLUE, GL_TEXTURE_SWIZZLE_GREEN, GL_TEXTURE_SWIZZLE_RED, GL_TEXTURE_THREE_DIMENSIONAL,
+    GL_TEXTURE_TWO_DIMENSIONAL_ARRAY, GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
+};
+use super::gles_values::half_from_float;
 use super::MetalRegion;
 use crate::apple::graphics::opengl::{self, Enum};
 use crate::apple::graphics::pvrtc;
@@ -27,21 +33,43 @@ use crate::apple::graphics::pvrtc;
 const GL_RED_INTEGER: Enum = 0x8D94;
 const GL_RG_INTEGER: Enum = 0x8228;
 const GL_RGBA_INTEGER: Enum = 0x8D99;
+const GL_MAX_COLOR_TEXTURE_SAMPLES: Enum = 0x910E;
+const GL_MAX_DEPTH_TEXTURE_SAMPLES: Enum = 0x910F;
+const GL_MAX_INTEGER_SAMPLES: Enum = 0x9110;
 const GL_FLOAT: Enum = 0x1406;
+const GL_HALF_FLOAT: Enum = 0x140B;
+const GL_SHORT: Enum = 0x1402;
 const GL_FULL_FLOAT_RED: Enum = 0x822E;
 const GL_FULL_FLOAT_RG: Enum = 0x8230;
 const GL_FULL_FLOAT_RGBA: Enum = 0x8814;
+/// The 16-bit fraction formats some chips lack, and the half-float format that stands in for each.
+const STAND_INS: [(Enum, Enum); 6] = [
+    (0x822A, 0x822D),
+    (0x8F98, 0x822D),
+    (0x822C, 0x822F),
+    (0x8F99, 0x822F),
+    (0x805B, 0x881A),
+    (0x8F9B, 0x881A),
+];
 
 /// Allocates a GLES 3 texture object matching `spec`, returning `(gl_name, target)`.
 ///
 /// The storage is immutable, which compute shaders need before they can write to an image.
-pub(super) fn allocate_gl_texture(spec: &TextureSpec) -> (u32, Enum) {
+pub(super) fn allocate_gl_texture(spec: &TextureSpec, version: (i32, i32)) -> (u32, Enum) {
     let target = texture_target_for(spec.texture_type);
     let format = pixel_format_info(spec.pixel_format);
+    let stored = stand_in(&format).unwrap_or(format.gl_internal);
     let filter = if is_filterable(&format) { GL_LINEAR } else { GL_NEAREST };
     let levels = spec.mipmap_level_count.max(1) as i32;
     let width = spec.width.max(1) as i32;
     let height = spec.height.max(1) as i32;
+    let wants_samples = spec.texture_type == TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE && spec.sample_count > 1;
+    if wants_samples && version >= (3, 1) {
+        let whole = holds_whole_numbers(&format);
+        if let Some(gl_name) = allocate_multisampled(spec, stored, whole, width, height) {
+            return (gl_name, GL_TEXTURE_MULTISAMPLE);
+        }
+    }
     let mut gl_name = 0;
     unsafe {
         opengl::glGenTextures(1, &mut gl_name);
@@ -65,22 +93,83 @@ pub(super) fn allocate_gl_texture(spec: &TextureSpec) -> (u32, Enum) {
         match target {
             GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => {
                 let layers = spec.array_length.max(1) as i32;
-                glTexStorage3D(target, levels, format.gl_internal, width, height, layers);
+                glTexStorage3D(target, levels, stored, width, height, layers);
             }
             GL_TEXTURE_THREE_DIMENSIONAL => {
                 let depth = spec.depth.max(1) as i32;
-                glTexStorage3D(target, levels, format.gl_internal, width, height, depth);
+                glTexStorage3D(target, levels, stored, width, height, depth);
             }
-            _ => glTexStorage2D(target, levels, format.gl_internal, width, height),
+            _ => glTexStorage2D(target, levels, stored, width, height),
         }
         opengl::glBindTexture(target, 0);
     }
     (gl_name, target)
 }
 
+/// Makes a texture with several samples per pixel, which smooths edges; needs OpenGL ES 3.1.
+fn allocate_multisampled(spec: &TextureSpec, format: Enum, whole: bool, width: i32, height: i32) -> Option<u32> {
+    let address = opengl::core_function("glTexStorage2DMultisample")?;
+    // Color and depth must have equally many samples, so both kinds have to allow them.
+    let allows = |name: Enum| {
+        let mut most = 0;
+        unsafe { opengl::glGetIntegerv(name, &mut most) };
+        most >= spec.sample_count as i32
+    };
+    let both = allows(GL_MAX_COLOR_TEXTURE_SAMPLES) && allows(GL_MAX_DEPTH_TEXTURE_SAMPLES);
+    if !both || whole && !allows(GL_MAX_INTEGER_SAMPLES) {
+        return None;
+    }
+    let mut gl_name = 0;
+    unsafe {
+        let storage: unsafe extern "C" fn(Enum, i32, Enum, i32, i32, u8) = std::mem::transmute(address);
+        while opengl::glGetError() != 0 {}
+        opengl::glGenTextures(1, &mut gl_name);
+        opengl::glBindTexture(GL_TEXTURE_MULTISAMPLE, gl_name);
+        storage(
+            GL_TEXTURE_MULTISAMPLE,
+            spec.sample_count as i32,
+            format,
+            width,
+            height,
+            1,
+        );
+        opengl::glBindTexture(GL_TEXTURE_MULTISAMPLE, 0);
+        if opengl::glGetError() != 0 {
+            glDeleteTextures(1, &gl_name);
+            return None;
+        }
+    }
+    Some(gl_name)
+}
+
+fn holds_whole_numbers(format: &PixelFormatInfo) -> bool {
+    matches!(format.gl_format, GL_RED_INTEGER | GL_RG_INTEGER | GL_RGBA_INTEGER)
+}
+
+/// The half-float format to store 16-bit fractions in when the chip has no format for them.
+fn stand_in(format: &PixelFormatInfo) -> Option<Enum> {
+    static OFFERED: OnceLock<bool> = OnceLock::new();
+    let (_, half) = STAND_INS.iter().find(|(exact, _)| *exact == format.gl_internal)?;
+    let offered = *OFFERED.get_or_init(|| opengl::system_has_extension("GL_EXT_texture_norm16"));
+    (!offered).then_some(*half)
+}
+
+/// Turns 16-bit fractions, signed or not, into half floats in place.
+fn fractions_to_halves(bytes: &mut [u8], signed: bool) {
+    for number in bytes.chunks_exact_mut(2) {
+        let bits = [number[0], number[1]];
+        let value = if signed {
+            (f32::from(i16::from_le_bytes(bits)) / f32::from(i16::MAX)).max(-1.0)
+        } else {
+            f32::from(u16::from_le_bytes(bits)) / f32::from(u16::MAX)
+        };
+        number.copy_from_slice(&half_from_float(value).to_le_bytes());
+    }
+}
+
 /// Reports whether GLES 3 can filter the format; the rest are incomplete with linear filtering.
-fn is_filterable(format: &PixelFormatInfo) -> bool {
-    let integer = matches!(format.gl_format, GL_RED_INTEGER | GL_RG_INTEGER | GL_RGBA_INTEGER);
+pub(super) fn is_filterable(format: &PixelFormatInfo) -> bool {
+    let integer = holds_whole_numbers(format);
     let full_float = format.gl_type == GL_FLOAT
         && matches!(
             format.gl_internal,
@@ -102,7 +191,7 @@ pub(super) fn upload_texture_with_current_context(
     bytes_per_row: usize,
     bytes_per_image: usize,
 ) {
-    let format = pixel_format_info(spec.pixel_format);
+    let mut format = pixel_format_info(spec.pixel_format);
     let width = region.size.width.max(1);
     let height = region.size.height.max(1);
     let depth = region.size.depth.max(1);
@@ -183,6 +272,13 @@ pub(super) fn upload_texture_with_current_context(
                 let available = (bytes.len() - source_offset).min(packed_row);
                 packed[destination_offset..destination_offset + available]
                     .copy_from_slice(&bytes[source_offset..source_offset + available]);
+                // Alpha is the top bit in Metal and the bottom one in OpenGL.
+                if spec.pixel_format == PIXEL_FORMAT_BGR5551_UNORM {
+                    for pixel in packed[destination_offset..destination_offset + available].chunks_exact_mut(2) {
+                        let moved = u16::from_le_bytes([pixel[0], pixel[1]]).rotate_left(1);
+                        pixel.copy_from_slice(&moved.to_le_bytes());
+                    }
+                }
                 if format.is_bgra && pixel_size == 4 {
                     for pixel in packed[destination_offset..destination_offset + available].chunks_exact_mut(4) {
                         pixel.swap(0, 2);
@@ -190,6 +286,11 @@ pub(super) fn upload_texture_with_current_context(
                 }
             }
         }
+    }
+
+    if stand_in(&format).is_some() {
+        fractions_to_halves(&mut packed, format.gl_type == GL_SHORT);
+        format.gl_type = GL_HALF_FLOAT;
     }
 
     unsafe {
@@ -242,81 +343,6 @@ pub(super) fn upload_texture_with_current_context(
     }
 }
 
-/// Reads pixel data from `gl_name` into `output` while Metal's EGL context is current.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn read_texture_with_current_context(
-    read_fbo: u32,
-    gl_name: u32,
-    target: Enum,
-    spec: &TextureSpec,
-    region: MetalRegion,
-    level: usize,
-    slice: usize,
-    output: &mut [u8],
-    bytes_per_row: usize,
-) {
-    let format = pixel_format_info(spec.pixel_format);
-    let width = region.size.width.max(1);
-    let height = region.size.height.max(1);
-    let read_width = width * 4;
-    let mut rgba = vec![0u8; read_width * height];
-    unsafe {
-        opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, read_fbo);
-        attach_texture_raw(
-            opengl::READ_FRAMEBUFFER,
-            opengl::COLOR_ATTACHMENT0,
-            gl_name,
-            target,
-            level,
-            slice,
-        );
-        if opengl::glCheckFramebufferStatus(opengl::READ_FRAMEBUFFER) == opengl::FRAMEBUFFER_COMPLETE {
-            opengl::glBindBuffer(opengl::PIXEL_PACK_BUFFER, 0);
-            opengl::glPixelStorei(opengl::PACK_ALIGNMENT, 1);
-            opengl::glPixelStorei(opengl::PACK_ROW_LENGTH, 0);
-            opengl::glReadPixels(
-                region.origin.x as i32,
-                region.origin.y as i32,
-                width as i32,
-                height as i32,
-                opengl::RGBA,
-                opengl::UNSIGNED_BYTE,
-                rgba.as_mut_ptr(),
-            );
-        }
-        opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, 0);
-    }
-
-    let pixel_size = format.bytes_per_block;
-    let packed_row = width * pixel_size;
-    let destination_stride = bytes_per_row.max(packed_row);
-    for row in 0..height {
-        let destination_offset = row * destination_stride;
-        if destination_offset >= output.len() {
-            break;
-        }
-        let available = (output.len() - destination_offset).min(packed_row);
-        let source_row = &rgba[row * read_width..(row + 1) * read_width];
-        if pixel_size == 4 {
-            output[destination_offset..destination_offset + available].copy_from_slice(&source_row[..available]);
-            if format.is_bgra {
-                for pixel in output[destination_offset..destination_offset + available].chunks_exact_mut(4) {
-                    pixel.swap(0, 2);
-                }
-            }
-        } else if pixel_size == 1 {
-            for column in 0..available.min(width) {
-                output[destination_offset + column] = source_row[column * 4];
-            }
-        } else if pixel_size == 2 {
-            for column in 0..(available / 2).min(width) {
-                output[destination_offset + column * 2] = source_row[column * 4];
-                output[destination_offset + column * 2 + 1] = source_row[column * 4 + 1];
-            }
-        }
-    }
-}
-
 /// Attaches a 2D, cube, 2D-array, or 3D texture slice/level to a GLES 3 framebuffer attachment point.
 pub(super) fn attach_texture_raw(
     fbo_target: Enum,
@@ -341,13 +367,7 @@ pub(super) fn attach_texture_raw(
                 );
             }
             _ => {
-                opengl::glFramebufferTexture2D(
-                    fbo_target,
-                    attachment_point,
-                    GL_TEXTURE_TWO_DIMENSIONAL,
-                    gl_name,
-                    level as i32,
-                );
+                opengl::glFramebufferTexture2D(fbo_target, attachment_point, texture_target, gl_name, level as i32);
             }
         }
     }

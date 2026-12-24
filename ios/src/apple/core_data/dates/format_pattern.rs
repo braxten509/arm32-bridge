@@ -1,8 +1,8 @@
 //! UTS #35 date-pattern tokenizer, symbol tables, style patterns, and date formatting.
 //!
 //! Used by `super` (re-exporting `Moment`, `format_date`, `style_pattern`), `super::date_formatter`,
-//! `super::parse_pattern`, and `super::time_zone` (for `gmt_long`). Uses `super::calendar_math`
-//! and `super::log_once`.
+//! and `super::parse_pattern`. Uses `super::calendar_math`, `super::log_once`, and
+//! `services::system::time_zone` for the names of zones.
 //!
 //! Main parts, in order: month/weekday/style tables, `Token` and `Moment` types, public
 //! `format_date` and `style_pattern`, and shared tokenizer and symbol-lookup helpers.
@@ -12,6 +12,9 @@ use super::calendar_math::{
     SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };
 use super::log_once;
+use super::zone_names::short_offset;
+use crate::apple::services::system::time_zone as zones;
+use crate::apple_objects::runtime::Id;
 
 pub(super) const MONTHS: [&str; 12] = [
     "January",
@@ -56,6 +59,15 @@ pub(super) const WEEKDAYS: [&str; 7] = [
 const DATE_STYLES: [&str; 5] = ["", "M/d/yy", "MMM d, y", "MMMM d, y", "EEEE, MMMM d, y"];
 const TIME_STYLES: [&str; 5] = ["", "h:mm a", "h:mm:ss a", "h:mm:ss a z", "h:mm:ss a zzzz"];
 
+const NOON: i64 = 12;
+const EVENING: i64 = 18;
+const NIGHT: i64 = 21;
+const MILLISECONDS_PER_SECOND: i64 = 1000;
+const NANOSECONDS_PER_MILLISECOND: i64 = 1_000_000;
+/// `NSTimeZoneNameStyleGeneric` and `NSTimeZoneNameStyleShortGeneric`.
+const GENERIC_NAME: isize = 4;
+const SHORT_GENERIC_NAME: isize = 5;
+
 #[derive(Debug, PartialEq)]
 pub(super) enum Token {
     Field(char, usize),
@@ -69,7 +81,8 @@ pub struct Moment {
     pub wall: f64,
     /// Seconds east of GMT.
     pub offset: i64,
-    pub zone_short: String,
+    /// The formatter's `NSTimeZone`, or `None` to name the zone by `offset` alone.
+    pub zone: Option<Id>,
     pub first_weekday: i64,
     pub min_days: i64,
     pub am: String,
@@ -78,7 +91,10 @@ pub struct Moment {
 
 /// Formats `moment` according to UTS #35 `pattern`.
 pub fn format_date(pattern: &str, moment: &Moment) -> String {
-    let date = cal_date(moment.kind, moment.wall);
+    let mut date = cal_date(moment.kind, moment.wall);
+    // Apple works in whole milliseconds and leaves out anything smaller.
+    let milliseconds = (moment.wall * MILLISECONDS_PER_SECOND as f64).floor() as i64;
+    date.nanosecond = milliseconds.rem_euclid(MILLISECONDS_PER_SECOND) * NANOSECONDS_PER_MILLISECOND;
     let weekday = weekday_of(date.days);
     let mut output = String::new();
     for token in tokens(pattern) {
@@ -102,7 +118,7 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
                     pad(year, width)
                 }
             }
-            'u' => pad(date.gregorian_year, width),
+            'u' | 'r' => pad(date.gregorian_year, width),
             'Q' | 'q' => {
                 let quarter = (date.month - 1) / 3 + 1;
                 match width {
@@ -124,7 +140,21 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
             'E' => weekday_name(weekday, width),
             'e' | 'c' if width <= 2 => pad((weekday - moment.first_weekday).rem_euclid(7) + 1, width),
             'e' | 'c' => weekday_name(weekday, width),
-            'a' => (if date.hour < 12 { &moment.am } else { &moment.pm }).clone(),
+            'b' if date.hour == NOON && date.minute == 0 && date.second == 0 => "noon".into(),
+            'a' | 'b' => {
+                let half = if date.hour < NOON { &moment.am } else { &moment.pm };
+                match width {
+                    5 => half.chars().take(1).flat_map(char::to_lowercase).collect(),
+                    _ => half.clone(),
+                }
+            }
+            'B' => match date.hour {
+                ..NOON => "in the morning",
+                NOON..EVENING => "in the afternoon",
+                EVENING..NIGHT => "in the evening",
+                _ => "at night",
+            }
+            .into(),
             'h' => pad(if date.hour % 12 == 0 { 12 } else { date.hour % 12 }, width),
             'H' => pad(date.hour, width),
             'K' => pad(date.hour % 12, width),
@@ -143,8 +173,7 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
                 ((date.hour * 60 + date.minute) * 60 + date.second) * 1000 + date.nanosecond / 1_000_000,
                 width,
             ),
-            'z' if width <= 3 => moment.zone_short.clone(),
-            'z' => gmt_long(moment.offset),
+            'z' | 'v' | 'V' => zone_text(moment, letter, width),
             'Z' => match width {
                 1..=3 => iso_offset(moment.offset, false, true),
                 4 => gmt_long(moment.offset),
@@ -156,22 +185,7 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
                     }
                 }
             },
-            'O' if width == 1 => {
-                if moment.offset == 0 {
-                    "GMT".into()
-                } else {
-                    let (hours, minutes) = (
-                        moment.offset.abs() / SECONDS_PER_HOUR,
-                        moment.offset.abs() / SECONDS_PER_MINUTE % SECONDS_PER_MINUTE,
-                    );
-                    let sign = if moment.offset < 0 { '-' } else { '+' };
-                    if minutes == 0 {
-                        format!("GMT{sign}{hours}")
-                    } else {
-                        format!("GMT{sign}{hours}:{minutes:02}")
-                    }
-                }
-            }
+            'O' if width == 1 => short_offset(moment.offset),
             'O' => gmt_long(moment.offset),
             'X' | 'x' => {
                 if letter == 'X' && moment.offset == 0 {
@@ -184,7 +198,6 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
                     }
                 }
             }
-            'v' | 'V' => moment.zone_short.clone(),
             _ => {
                 log_once(format!(
                     "NSDateFormatter: pattern letter {letter} not known; shown as is"
@@ -197,12 +210,41 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
     output
 }
 
+/// Writes the zone as the letters `z`, `v` and `V` ask.
+fn zone_text(moment: &Moment, letter: char, width: usize) -> String {
+    let long = width >= 4;
+    let Some(zone) = moment.zone else {
+        return if long {
+            gmt_long(moment.offset)
+        } else {
+            short_offset(moment.offset)
+        };
+    };
+    let unix = moment.wall - moment.offset as f64;
+    match (letter, width) {
+        ('z', ..=3) => zones::letters_at(zone, unix),
+        ('z', _) => zones::long_name_at(zone, unix),
+        ('v', ..=3) => zones::styled_name_at(zone, unix, SHORT_GENERIC_NAME),
+        ('v', _) => zones::styled_name_at(zone, unix, GENERIC_NAME),
+        (_, 1 | 2) => zones::name_of(zone),
+        _ => {
+            let name = zones::name_of(zone);
+            match (name.rsplit_once('/'), long) {
+                (Some((_, city)), false) => city.replace('_', " "),
+                (Some((_, city)), true) => format!("{} Time", city.replace('_', " ")),
+                (None, false) => "Unknown City".into(),
+                (None, true) => gmt_long(moment.offset),
+            }
+        }
+    }
+}
+
 /// Returns the English UTS #35 pattern string for `date_style` and `time_style`.
 pub fn style_pattern(date_style: i64, time_style: i64) -> String {
     let date = DATE_STYLES.get(date_style as usize).copied().unwrap_or("");
     let time = TIME_STYLES.get(time_style as usize).copied().unwrap_or("");
     match (date.is_empty(), time.is_empty()) {
-        (false, false) if date_style >= 3 => format!("{date} 'at' {time}"),
+        (false, false) if date_style >= 2 => format!("{date} 'at' {time}"),
         (false, false) => format!("{date}, {time}"),
         (false, true) => date.to_string(),
         _ => time.to_string(),

@@ -3,7 +3,7 @@
 //! Which characters each part allows, percent encoding, splitting a string into parts, and joining
 //! the parts again.
 //!
-//! Used by `super::url_components`. Uses `crate::apple::core_data::scanner` for the same allowed
+//! Used by `super::{url_components, url_text, urls}`. Uses `crate::apple::core_data::scanner` for the same allowed
 //! sets `NSCharacterSet` answers with. No Objective-C objects here.
 //!
 //! Main parts, in order: the `Part` and `Link` types, checking and encoding, `split`, and
@@ -208,7 +208,9 @@ pub fn split(text: &str) -> Option<Link> {
     let parts_valid = checks
         .into_iter()
         .all(|(part, value)| value.as_deref().is_none_or(|value| valid(part, value)));
-    (parts_valid && valid(Part::Path, &link.path)).then_some(link)
+    // These two may stand in a path, though Apple encodes them in a path set by hand.
+    let path = link.path.replace([':', ';'], "");
+    (parts_valid && valid(Part::Path, &path)).then_some(link)
 }
 
 impl Link {

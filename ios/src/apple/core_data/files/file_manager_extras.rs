@@ -15,7 +15,8 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::file_manager::{attributes_from_metadata, path_of, set_error};
+use super::file_errors::{file_error, give, Doing};
+use super::file_manager::{answered, attributes_from_metadata, copied, path_of, set_error};
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
@@ -226,8 +227,8 @@ extern "C" fn contents_of_directory_url(_this: Id, _: Sel, url: Id, _keys: Id, o
                 .collect();
             collections::array_from(&urls)
         }
-        Err(io_error) => {
-            set_error(error, format!("can't list {path}: {io_error}"));
+        Err(problem) => {
+            give(error, file_error(Doing::ListingFolder, &path, &problem));
             0
         }
     }
@@ -260,13 +261,7 @@ extern "C" fn copy_item_url(_this: Id, _: Sel, source_url: Id, destination_url: 
         set_error(error, "copyItemAtURL: missing file URL".into());
         return false;
     }
-    match copy_tree(Path::new(&source), Path::new(&destination)) {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, format!("can't copy {source}: {io_error}"));
-            false
-        }
-    }
+    copied(&source, &destination, error)
 }
 
 extern "C" fn move_item_url(this: Id, _: Sel, source_url: Id, destination_url: Id, error: *mut Id) -> bool {
@@ -308,9 +303,8 @@ extern "C" fn replace_item_url(
         return false;
     }
     let (original_path, replacement_path) = (Path::new(&original), Path::new(&replacement));
-    if fs::symlink_metadata(replacement_path).is_err() {
-        set_error(error, format!("can't replace {original}: missing {replacement}"));
-        return false;
+    if let Err(problem) = fs::symlink_metadata(replacement_path) {
+        return answered(Err(problem), Doing::Moving(&original), &replacement, error);
     }
     let keep_named = options & (1 << 1) != 0;
     let backup_path = stage_backup_path(original_path, backup_name, keep_named);
@@ -325,16 +319,14 @@ extern "C" fn replace_item_url(
             return false;
         }
         if let Err(io_error) = fs::rename(original_path, staged) {
-            set_error(error, format!("can't stage original {original}: {io_error}"));
-            return false;
+            return answered(Err(io_error), Doing::Saving, &original, error);
         }
     }
     if let Err(io_error) = fs::rename(replacement_path, original_path) {
         if let Some((staged, _)) = backup_path {
             let _ = fs::rename(staged, original_path);
         }
-        set_error(error, format!("can't replace {original}: {io_error}"));
-        return false;
+        return answered(Err(io_error), Doing::Moving(&original), &replacement, error);
     }
     if let Some((staged, false)) = backup_path {
         let _ = fs::remove_dir_all(&staged).or_else(|_| fs::remove_file(&staged));
@@ -365,24 +357,20 @@ fn stage_backup_path(original: &Path, backup_name: Id, keep_named: bool) -> Opti
 
 extern "C" fn create_symlink_url(_this: Id, _: Sel, link_url: Id, destination_url: Id, error: *mut Id) -> bool {
     let (link, destination) = (path_of(url_path_id(link_url)), path_of(url_path_id(destination_url)));
-    match symlink(&destination, &link) {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, format!("can't symlink {link}: {io_error}"));
-            false
-        }
+    answered(symlink(&destination, &link), Doing::Saving, &link, error)
+}
+
+fn linked(source: &str, destination: &str, error: *mut Id) -> bool {
+    if let Err(problem) = fs::symlink_metadata(source) {
+        return answered(Err(problem), Doing::Reading, source, error);
     }
+    let result = fs::hard_link(source, destination);
+    answered(result, Doing::Linking(destination), source, error)
 }
 
 extern "C" fn link_item_url(_this: Id, _: Sel, source_url: Id, destination_url: Id, error: *mut Id) -> bool {
     let (source, destination) = (path_of(url_path_id(source_url)), path_of(url_path_id(destination_url)));
-    match fs::hard_link(&source, &destination) {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, format!("can't hard link {source}: {io_error}"));
-            false
-        }
-    }
+    linked(&source, &destination, error)
 }
 
 extern "C" fn enumerator_at_url(_this: Id, _: Sel, url: Id, _keys: Id, options: usize, _error_handler: usize) -> Id {
@@ -434,8 +422,8 @@ extern "C" fn subpaths_of_directory(_this: Id, _: Sel, path: Id, error: *mut Id)
             let items: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
             collections::array_from(&items)
         }
-        Err(io_error) => {
-            set_error(error, format!("can't list {root}: {io_error}"));
+        Err(problem) => {
+            give(error, file_error(Doing::ListingFolder, &root, &problem));
             0
         }
     }
@@ -458,10 +446,6 @@ extern "C" fn contents_equal(_this: Id, _: Sel, first: Id, second: Id) -> bool {
 
 extern "C" fn set_attributes(_this: Id, _: Sel, attributes: Id, path: Id, error: *mut Id) -> bool {
     let target = path_of(path);
-    if !Path::new(&target).exists() {
-        set_error(error, format!("can't update attributes of missing path {target}"));
-        return false;
-    }
     if attributes == 0 {
         return true;
     }
@@ -469,8 +453,7 @@ extern "C" fn set_attributes(_this: Id, _: Sel, attributes: Id, path: Id, error:
     if permissions != 0 {
         let mode = collections::number_as_i64(permissions) as u32 & 0o7777;
         if let Err(io_error) = fs::set_permissions(&target, fs::Permissions::from_mode(mode)) {
-            set_error(error, format!("can't chmod {target}: {io_error}"));
-            return false;
+            return answered(Err(io_error), Doing::Saving, &target, error);
         }
     }
     let modified = collections::dictionary_get(attributes, string::make("NSFileModificationDate"));
@@ -489,7 +472,9 @@ extern "C" fn set_attributes(_this: Id, _: Sel, attributes: Id, path: Id, error:
             },
         ];
         if let Ok(cstring) = CString::new(target.as_str()) {
-            let _ = unsafe { libc::utimes(cstring.as_ptr(), times.as_ptr()) };
+            if unsafe { libc::utimes(cstring.as_ptr(), times.as_ptr()) } != 0 {
+                return answered(Err(std::io::Error::last_os_error()), Doing::Saving, &target, error);
+            }
         }
     }
     true
@@ -549,13 +534,7 @@ extern "C" fn is_executable(_this: Id, _: Sel, path: Id) -> bool {
 
 extern "C" fn create_symlink_path(_this: Id, _: Sel, path: Id, destination: Id, error: *mut Id) -> bool {
     let (link, target) = (path_of(path), path_of(destination));
-    match symlink(&target, &link) {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, format!("can't symlink {link}: {io_error}"));
-            false
-        }
-    }
+    answered(symlink(&target, &link), Doing::Saving, &link, error)
 }
 
 extern "C" fn create_symlink_legacy(this: Id, selector: Sel, path: Id, content: Id) -> bool {
@@ -566,8 +545,8 @@ extern "C" fn destination_of_symlink(_this: Id, _: Sel, path: Id, error: *mut Id
     let link = path_of(path);
     match fs::read_link(&link) {
         Ok(target) => string::make(&target.to_string_lossy()),
-        Err(io_error) => {
-            set_error(error, format!("can't read symlink {link}: {io_error}"));
+        Err(problem) => {
+            give(error, file_error(Doing::Reading, &link, &problem));
             0
         }
     }
@@ -579,13 +558,7 @@ extern "C" fn path_content_of_symlink(this: Id, selector: Sel, path: Id) -> Id {
 
 extern "C" fn link_item_path(_this: Id, _: Sel, source: Id, destination: Id, error: *mut Id) -> bool {
     let (from, to) = (path_of(source), path_of(destination));
-    match fs::hard_link(&from, &to) {
-        Ok(()) => true,
-        Err(io_error) => {
-            set_error(error, format!("can't hard link {from}: {io_error}"));
-            false
-        }
-    }
+    linked(&from, &to, error)
 }
 
 extern "C" fn manager_delegate(this: Id, _: Sel) -> Id {

@@ -13,9 +13,9 @@
 
 use super::constants::{
     BLEND_FACTOR_ONE, BLEND_FACTOR_ZERO, BLEND_OPERATION_ADD, COLOR_WRITE_MASK_ALL, COMPARE_ALWAYS, COMPARE_NEVER,
-    LOAD_ACTION_DONT_CARE, PIXEL_FORMAT_BGRA8_UNORM, SAMPLER_ADDRESS_CLAMP_TO_EDGE, SAMPLER_FILTER_NEAREST,
-    SAMPLER_MIP_NOT_MIPMAPPED, STENCIL_KEEP, STEP_FUNCTION_PER_VERTEX, STORAGE_MODE_SHARED, STORE_ACTION_DONT_CARE,
-    TEXTURE_TYPE_TWO_DIMENSIONAL, TEXTURE_USAGE_SHADER_READ,
+    LOAD_ACTION_DONT_CARE, PIXEL_FORMAT_BGRA8_UNORM, SAMPLER_ADDRESS_CLAMP_TO_EDGE, SAMPLER_BORDER_TRANSPARENT_BLACK,
+    SAMPLER_FILTER_NEAREST, SAMPLER_MIP_NOT_MIPMAPPED, STENCIL_KEEP, STEP_FUNCTION_PER_VERTEX, STORAGE_MODE_SHARED,
+    STORE_ACTION_DONT_CARE, TEXTURE_TYPE_TWO_DIMENSIONAL, TEXTURE_USAGE_SHADER_READ,
 };
 use super::gles_backend::GlesBackend;
 use super::{MetalClearColor, MetalOrigin, MetalRegion, MetalScissorRect, MetalSize, MetalViewport};
@@ -65,6 +65,7 @@ pub(super) struct SamplerSpec {
     pub address_s: usize,
     pub address_t: usize,
     pub address_r: usize,
+    pub border_color: usize,
     pub normalized_coordinates: bool,
     pub lod_min_clamp: f32,
     pub lod_max_clamp: f32,
@@ -81,6 +82,7 @@ impl Default for SamplerSpec {
             address_s: SAMPLER_ADDRESS_CLAMP_TO_EDGE,
             address_t: SAMPLER_ADDRESS_CLAMP_TO_EDGE,
             address_r: SAMPLER_ADDRESS_CLAMP_TO_EDGE,
+            border_color: SAMPLER_BORDER_TRANSPARENT_BLACK,
             normalized_coordinates: true,
             lod_min_clamp: 0.0,
             lod_max_clamp: f32::MAX,
@@ -119,7 +121,7 @@ impl Default for VertexLayoutSpec {
 }
 
 /// Per-color-attachment blend and color-mask state from `MTLRenderPipelineColorAttachmentDescriptor`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ColorAttachmentBlend {
     pub blending_enabled: bool,
     pub source_rgb_factor: usize,
@@ -216,6 +218,8 @@ pub(super) struct RenderAttachmentSpec {
     pub level: usize,
     pub slice: usize,
     pub resolve_handle: Option<u64>,
+    pub resolve_level: usize,
+    pub resolve_slice: usize,
     pub load_action: usize,
     pub store_action: usize,
     pub clear_color: MetalClearColor,
@@ -231,6 +235,8 @@ impl Default for RenderAttachmentSpec {
             level: 0,
             slice: 0,
             resolve_handle: None,
+            resolve_level: 0,
+            resolve_slice: 0,
             load_action: LOAD_ACTION_DONT_CARE,
             store_action: STORE_ACTION_DONT_CARE,
             clear_color: MetalClearColor::default(),
@@ -273,6 +279,7 @@ pub(super) enum RenderAction {
     SetDepthBias {
         bias: f32,
         slope_scale: f32,
+        clamp: f32,
     },
     SetBlendColor([f32; 4]),
     SetStencilReference {
@@ -410,8 +417,14 @@ pub(super) enum ComputeAction {
         index: usize,
         handle: u64,
     },
-    DispatchThreadgroups {
-        grid_size: MetalSize,
+    /// How many bytes the threads of a group share at this index.
+    SetSharedMemory {
+        index: usize,
+        length: usize,
+    },
+    Dispatch {
+        threads: MetalSize,
+        per_group: MetalSize,
     },
 }
 
@@ -477,6 +490,8 @@ pub(super) trait MetalBackend: Send + Sync {
 
     fn create_compute_pipeline(&self, spec: &ComputePipelineSpec) -> Result<u64, String>;
     fn destroy_compute_pipeline(&self, handle: u64);
+    /// The most threads one compute group may have.
+    fn most_group_threads(&self) -> usize;
 
     fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String>;
     fn present_texture(&self, request: &PresentRequest);

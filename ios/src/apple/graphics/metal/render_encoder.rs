@@ -251,8 +251,15 @@ extern "C" fn encoder_set_front_facing(this: Id, _: Sel, winding: usize) {
     push_action(this, RenderAction::SetFrontFacing(winding));
 }
 
-extern "C" fn encoder_set_depth_bias(this: Id, _: Sel, bias: f32, slope_scale: f32, _clamp: f32) {
-    push_action(this, RenderAction::SetDepthBias { bias, slope_scale });
+extern "C" fn encoder_set_depth_bias(this: Id, _: Sel, bias: f32, slope_scale: f32, clamp: f32) {
+    push_action(
+        this,
+        RenderAction::SetDepthBias {
+            bias,
+            slope_scale,
+            clamp,
+        },
+    );
 }
 
 extern "C" fn encoder_set_blend_color(this: Id, _: Sel, red: f32, green: f32, blue: f32, alpha: f32) {

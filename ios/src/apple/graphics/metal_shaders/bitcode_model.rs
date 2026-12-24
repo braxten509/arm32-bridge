@@ -105,6 +105,7 @@ impl AirConstant {
 pub(crate) struct AirGlobal {
     pub(crate) value_type: usize,
     pub(crate) address_space: u32,
+    pub(crate) is_constant: bool,
     /// Value ID of the initial contents, when the global has any.
     pub(crate) initializer: Option<usize>,
 }
@@ -304,6 +305,14 @@ impl AirModule {
                 AirConstant::Zero { .. } => Some(0),
                 _ => None,
             },
+            _ => None,
+        }
+    }
+
+    /// The value ID a metadata node stands for.
+    pub(crate) fn metadata_value(&self, node_id: usize) -> Option<usize> {
+        match self.metadata_nodes.get(node_id) {
+            Some(AirMetadataNode::Value { value_id }) => Some(*value_id),
             _ => None,
         }
     }

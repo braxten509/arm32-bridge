@@ -84,6 +84,8 @@ pub(super) fn register() {
             ("setTAddressMode:", sampler_set_address_vertical as usize),
             ("rAddressMode", sampler_address_depth as usize),
             ("setRAddressMode:", sampler_set_address_depth as usize),
+            ("borderColor", sampler_border as usize),
+            ("setBorderColor:", sampler_set_border as usize),
             ("normalizedCoordinates", sampler_normalized as usize),
             ("setNormalizedCoordinates:", sampler_set_normalized as usize),
             ("lodMinClamp", sampler_lod_min as usize),
@@ -317,6 +319,12 @@ extern "C" fn sampler_address_depth(this: Id, _: Sel) -> usize {
 }
 extern "C" fn sampler_set_address_depth(this: Id, _: Sel, value: usize) {
     with_sampler_descriptor(this, |spec| spec.address_r = value);
+}
+extern "C" fn sampler_border(this: Id, _: Sel) -> usize {
+    with_sampler_descriptor(this, |spec| spec.border_color)
+}
+extern "C" fn sampler_set_border(this: Id, _: Sel, value: usize) {
+    with_sampler_descriptor(this, |spec| spec.border_color = value);
 }
 extern "C" fn sampler_normalized(this: Id, _: Sel) -> bool {
     with_sampler_descriptor(this, |spec| spec.normalized_coordinates)

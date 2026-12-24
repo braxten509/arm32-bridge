@@ -118,7 +118,8 @@ extern "C" fn by_adding_percent_encoding(this: Id, _: Sel, allowed: Id) -> Id {
     let allowed_set = set(allowed);
     let mut output = String::new();
     for character in string::get(this).chars() {
-        if allowed_set.contains(character as u32) {
+        // Whatever the set allows, only ASCII may stay as it is.
+        if character.is_ascii() && allowed_set.contains(character as u32) {
             output.push(character);
         } else {
             let mut buffer = [0u8; 4];

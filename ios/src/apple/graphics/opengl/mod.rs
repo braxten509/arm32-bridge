@@ -47,9 +47,9 @@ pub use framebuffers::{
 };
 pub(crate) use library::system;
 pub use library::{
-    core_function, eglGetCurrentContext, eglGetCurrentDisplay, eglQueryContext, egl_library, glActiveTexture,
-    glAttachShader, glBindBuffer, glBindSampler, glBindTexture, glBindVertexArray, glBlitFramebuffer, glClear,
-    glClearColor, glColorMask, glCompileShader, glCompressedTexImage2D, glCreateProgram, glCreateShader,
+    core_function, eglGetCurrentContext, eglGetCurrentDisplay, eglQueryContext, egl_library, extension_function,
+    glActiveTexture, glAttachShader, glBindBuffer, glBindSampler, glBindTexture, glBindVertexArray, glBlitFramebuffer,
+    glClear, glClearColor, glColorMask, glCompileShader, glCompressedTexImage2D, glCreateProgram, glCreateShader,
     glDeleteShader, glDisable, glDrawArrays, glEnable, glFinish, glGenTextures, glGenVertexArrays, glGetBooleanv,
     glGetBufferParameteriv, glGetBufferPointerv, glGetError, glGetFloatv, glGetIntegerv, glGetProgramInfoLog,
     glGetProgramiv, glGetShaderInfoLog, glGetShaderiv, glGetString, glGetTexLevelParameteriv, glGetUniformLocation,

@@ -11,7 +11,7 @@
 //! property and factory handlers.
 
 use super::backend::{RenderAttachmentSpec, RenderPassSpec};
-use super::constants::{LOAD_ACTION_DONT_CARE, STORE_ACTION_DONT_CARE};
+use super::constants::{LOAD_ACTION_DONT_CARE, STORE_ACTION_DONT_CARE, TEXTURE_TYPE_THREE_DIMENSIONAL};
 use super::pipeline_descriptors::{
     array_object_at_indexed_subscript, array_set_object_at_indexed_subscript, array_slot_existing, ensure_child_array,
     MAX_COLOR_ATTACHMENTS,
@@ -213,12 +213,21 @@ fn read_render_attachment(attachment: Id) -> Option<RenderAttachmentSpec> {
     let resolve = property_get(attachment, "resolveTexture").unwrap_or(0) as Id;
     let resolve_handle = texture_info(resolve).map(|(handle, _)| handle);
     let level = (property_get(attachment, "level").unwrap_or(0) as usize).min(texture_spec.mipmap_level_count - 1);
+    // A 3D texture is drawn into one depth plane at a time.
+    let slice_key = if texture_spec.texture_type == TEXTURE_TYPE_THREE_DIMENSIONAL {
+        "depthPlane"
+    } else {
+        "slice"
+    };
+    let slice = property_get(attachment, slice_key).unwrap_or(0) as usize;
     Some(RenderAttachmentSpec {
         texture_handle,
         texture_spec,
         level,
-        slice: property_get(attachment, "slice").unwrap_or(0) as usize,
+        slice,
         resolve_handle,
+        resolve_level: property_get(attachment, "resolveLevel").unwrap_or(0) as usize,
+        resolve_slice: property_get(attachment, "resolveSlice").unwrap_or(0) as usize,
         load_action: property_get(attachment, "loadAction").unwrap_or(LOAD_ACTION_DONT_CARE as u64) as usize,
         store_action: property_get(attachment, "storeAction").unwrap_or(STORE_ACTION_DONT_CARE as u64) as usize,
         clear_color: read_clear_color(attachment),

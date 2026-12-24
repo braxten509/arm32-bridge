@@ -30,10 +30,13 @@ functions taking a host `FILE*`, and variadic or `va_list` functions (Apple's
 arm64 passes variadic arguments on the stack; only `std::__convert_from_v`,
 which no known game imports).
 
-The unwinder only walks frames of the game's Mach-O code and of this
-runtime; an exception that would pass through other code (Game Bridge's
-Rust, system libraries) with no handler before it ends as uncaught
-(`std::terminate`, logged as STOP), so nothing those frames hold is skipped.
+The unwinder walks frames of the game's Mach-O code, of this runtime and of
+Game Bridge's Rust code, so a game catches what Apple's methods raise and what
+its own blocks throw through them. Rust cleanups can't run then (an
+`extern "C"` function may not unwind): host code must not raise, or call the
+game, while it holds a lock. An exception with no handler, or one that would
+pass through a system library, ends as uncaught (`std::terminate`, logged as
+STOP) with nothing unwound.
 
 License: GPL version 2 or later with the GCC runtime library exception
 (see each file's header and `COPYING`).

@@ -58,62 +58,61 @@ unsafe fn combine(
     result: *mut NsDecimal,
     left: *const NsDecimal,
     right: *const NsDecimal,
-    mode: usize,
-    operation: fn(&NsDecimal, &NsDecimal, usize) -> (NsDecimal, usize),
+    operation: fn(&NsDecimal, &NsDecimal) -> (NsDecimal, usize),
 ) -> usize {
     if left.is_null() || right.is_null() {
         return store(result, (NsDecimal::invalid(), OVERFLOW));
     }
     let (left, right) = (left.read_unaligned(), right.read_unaligned());
-    store(result, operation(&left, &right, mode))
+    store(result, operation(&left, &right))
 }
 
 unsafe extern "C" fn decimal_add(
     result: *mut NsDecimal,
     left: *const NsDecimal,
     right: *const NsDecimal,
-    mode: usize,
+    _mode: usize,
 ) -> usize {
-    combine(result, left, right, mode, NsDecimal::add)
+    combine(result, left, right, NsDecimal::add)
 }
 
 unsafe extern "C" fn decimal_subtract(
     result: *mut NsDecimal,
     left: *const NsDecimal,
     right: *const NsDecimal,
-    mode: usize,
+    _mode: usize,
 ) -> usize {
-    combine(result, left, right, mode, NsDecimal::subtract)
+    combine(result, left, right, NsDecimal::subtract)
 }
 
 unsafe extern "C" fn decimal_multiply(
     result: *mut NsDecimal,
     left: *const NsDecimal,
     right: *const NsDecimal,
-    mode: usize,
+    _mode: usize,
 ) -> usize {
-    combine(result, left, right, mode, NsDecimal::multiply)
+    combine(result, left, right, NsDecimal::multiply)
 }
 
 unsafe extern "C" fn decimal_divide(
     result: *mut NsDecimal,
     left: *const NsDecimal,
     right: *const NsDecimal,
-    mode: usize,
+    _mode: usize,
 ) -> usize {
-    combine(result, left, right, mode, NsDecimal::divide)
+    combine(result, left, right, NsDecimal::divide)
 }
 
 unsafe extern "C" fn decimal_power(
     result: *mut NsDecimal,
     number: *const NsDecimal,
     power: usize,
-    mode: usize,
+    _mode: usize,
 ) -> usize {
     if number.is_null() {
         return store(result, (NsDecimal::invalid(), OVERFLOW));
     }
-    let outcome = number.read_unaligned().power(power as u64, mode);
+    let outcome = number.read_unaligned().power(power as u64);
     store(result, outcome)
 }
 

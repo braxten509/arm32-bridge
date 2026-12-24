@@ -16,7 +16,7 @@ use super::component_math::{
     UNIT_WEEKDAY_ORDINAL, UNIT_WEEK_OF_MONTH, UNIT_WEEK_OF_YEAR, UNIT_YEAR, UNIT_YEAR_FOR_WEEK,
 };
 use super::components::{components, make_components};
-use super::time_zone::{date_seconds, local_zone, unix_to_wall, wall_to_unix, zone_offset};
+use super::time_zone::{date_seconds, or_default, unix_to_wall, wall_to_unix, zone_offset};
 use super::{log_once, SINCE_1970, UNDEFINED};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -181,10 +181,7 @@ extern "C" fn calendar_identifier(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn calendar_time_zone(this: Id, _: Sel) -> Id {
-    match calendar(this).zone {
-        0 => local_zone(),
-        zone => zone,
-    }
+    or_default(calendar(this).zone)
 }
 
 extern "C" fn calendar_set_time_zone(this: Id, _: Sel, zone: Id) {
@@ -353,7 +350,7 @@ extern "C" fn calendar_range_of_unit(this: Id, _: Sel, smaller: u64, larger: u64
             log_once(format!(
                 "NSCalendar rangeOfUnit {smaller:#x} inUnit {larger:#x}: not known"
             ));
-            range(i64::MAX, 0)
+            range(i64::MAX, i64::MAX)
         }
     }
 }

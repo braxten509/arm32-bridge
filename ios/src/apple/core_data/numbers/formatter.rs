@@ -9,7 +9,7 @@
 
 use super::super::dates::call_f64;
 use super::super::{collections, string};
-use super::formatting::{format_amount, Amount, Settings, STYLE_NONE};
+use super::formatting::{format_amount, Amount, Settings, STYLE_CURRENCY, STYLE_NONE, STYLE_PERCENT, STYLE_SCIENTIFIC};
 use super::locale::{currency_symbol, locale_identifier, locale_info, split_identifier};
 use super::parsing::{apply_pattern, parse_amount};
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -21,6 +21,8 @@ const NUMBER_FORMATTER_SIZE: usize = 16;
 const FORMATTER_SLOT_OFFSET: usize = 8;
 const DEFAULT_FORMATTER_BEHAVIOR: i64 = 1040;
 const MAX_EXACT_FLOAT_INT: f64 = 9.0e15;
+/// Optional integer digits in the pattern of a formatter without a style.
+const MAX_INTEGER_PLACES: usize = 41;
 
 #[derive(Default)]
 struct Formatter {
@@ -185,6 +187,10 @@ fn resolve_settings(state: &Formatter) -> Settings {
         .clone()
         .unwrap_or_else(|| currency_symbol(&info, &code, &country));
     let mut resolved = Settings::for_style(state.style, &info, &code, &symbol);
+    // A pattern's negative form is written with the minus sign.
+    if let Some(minus) = &state.minus {
+        resolved.minus = minus.clone();
+    }
     if let Some(format) = &state.positive_format {
         apply_pattern(format, &mut resolved, false);
     }
@@ -215,7 +221,6 @@ fn resolve_settings(state: &Formatter) -> Settings {
         (&mut resolved.decimal, &state.decimal),
         (&mut resolved.group, &state.group),
         (&mut resolved.percent, &state.percent),
-        (&mut resolved.minus, &state.minus),
     ] {
         if let Some(value) = value {
             *target = value.clone();
@@ -235,8 +240,21 @@ fn resolve_settings(state: &Formatter) -> Settings {
     if let Some(value) = state.rounding {
         resolved.rounding = value;
     }
-    resolved.multiplier = state.multiplier;
+    if state.multiplier.is_some() {
+        resolved.multiplier = state.multiplier;
+    }
     resolved
+}
+
+/// The pattern a style stands for in the United States' locale.
+fn default_format(style: i64) -> String {
+    match style {
+        STYLE_NONE => format!("{}0", "#".repeat(MAX_INTEGER_PLACES)),
+        STYLE_CURRENCY => "¤#,##0.00".into(),
+        STYLE_PERCENT => "#,##0%".into(),
+        STYLE_SCIENTIFIC => "#E0".into(),
+        _ => "#,##0.###".into(),
+    }
 }
 
 extern "C" fn formatter_init(this: Id, _: Sel) -> Id {
@@ -409,13 +427,13 @@ text_property!(
     formatter_positive_format,
     formatter_set_positive_format,
     positive_format,
-    |_: &Formatter| String::from("#,##0.###")
+    |state: &Formatter| default_format(state.style)
 );
 text_property!(
     formatter_negative_format,
     formatter_set_negative_format,
     negative_format,
-    |_: &Formatter| String::from("-#,##0.###")
+    |state: &Formatter| format!("-{}", default_format(state.style))
 );
 text_property!(
     formatter_positive_prefix,

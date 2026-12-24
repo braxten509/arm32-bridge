@@ -12,6 +12,7 @@
 //! sibling `cf_number_hash` and `register_methods`, and `NSNumber` methods. `NSDecimalNumber`'s
 //! own methods are in `core_data::numbers`.
 
+use std::cmp::Ordering;
 use std::ffi::c_char;
 
 use super::{classes, return_self_copy, PAYLOAD_OFFSET, SECOND_WORD_OFFSET};
@@ -32,6 +33,8 @@ const CF_NUMBER_HASH_MODULUS: f64 = 4_294_967_295.0;
 /// Where an `NSDecimalNumber` keeps its `NSDecimal`, after the two `NSNumber` words.
 const DECIMAL_OFFSET: usize = 24;
 const FLOAT_FORMAT_BUFFER_SIZE: usize = 64;
+const DOUBLE_DIGITS: i32 = 16;
+const FLOAT_DIGITS: i32 = 7;
 
 /// Allocates an `NSNumber` with raw `kind` tag (optionally carrying a C type byte) and 64-bit `bits`.
 pub fn number(kind: usize, bits: u64) -> Id {
@@ -85,7 +88,7 @@ pub fn decimal_of(object: Id) -> NsDecimal {
     }
     let (kind, bits) = number_parts(object);
     match kind {
-        KIND_FLOAT => NsDecimal::from_f64(f64::from_bits(bits)),
+        KIND_FLOAT => NsDecimal::parse(&float_text(f64::from_bits(bits), number_code(object)), "."),
         _ if number_code(object) == b'Q' => NsDecimal::from_unsigned(bits),
         _ => NsDecimal::from_signed(bits as i64),
     }
@@ -363,16 +366,17 @@ extern "C" fn number_init_unsigned_long_long(this: Id, _: Sel, value: u64) -> Id
     store_number(this, KIND_INT, unsigned_code(value), value)
 }
 
-extern "C" fn number_char_value(this: Id, _: Sel) -> i8 {
-    number_as_i64(this) as i8
+/// The narrow readers answer widened: Apple's callers use the whole 32-bit register.
+extern "C" fn number_char_value(this: Id, _: Sel) -> i32 {
+    number_as_i64(this) as i8 as i32
 }
 
-extern "C" fn number_unsigned_char_value(this: Id, _: Sel) -> u8 {
-    number_as_i64(this) as u8
+extern "C" fn number_unsigned_char_value(this: Id, _: Sel) -> u32 {
+    number_as_i64(this) as u8 as u32
 }
 
-extern "C" fn number_short_value(this: Id, _: Sel) -> i16 {
-    number_as_i64(this) as i16
+extern "C" fn number_short_value(this: Id, _: Sel) -> i32 {
+    number_as_i64(this) as i16 as i32
 }
 
 extern "C" fn number_description_locale(this: Id, selector: Sel, _locale: Id) -> Id {
@@ -383,8 +387,8 @@ extern "C" fn number_int_value(this: Id, _: Sel) -> i64 {
     number_as_i64(this)
 }
 
-extern "C" fn number_unsigned_short_value(this: Id, _: Sel) -> u16 {
-    number_as_i64(this) as u16
+extern "C" fn number_unsigned_short_value(this: Id, _: Sel) -> u32 {
+    number_as_i64(this) as u16 as u32
 }
 
 extern "C" fn number_bool_value(this: Id, _: Sel) -> bool {
@@ -418,47 +422,59 @@ extern "C" fn number_hash(this: Id, _: Sel) -> usize {
     cf_number_hash(this) as usize
 }
 
+/// Orders two numbers. As on Apple, "not a number" stands between the negative numbers and zero.
 extern "C" fn number_compare(this: Id, _: Sel, other: Id) -> isize {
     if either_decimal(this, other) {
         return decimal_of(this).compare(&decimal_of(other)) as isize;
     }
     let (first, second) = (number_as_f64(this), number_as_f64(other));
-    if first < second {
-        -1
-    } else if first > second {
-        1
-    } else {
-        0
-    }
+    let below_nothing = |value: f64| {
+        if value.is_sign_negative() {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        }
+    };
+    let order = match (first.is_nan(), second.is_nan()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => below_nothing(second).reverse(),
+        (false, true) => below_nothing(first),
+        (false, false) => first.partial_cmp(&second).unwrap_or(Ordering::Equal),
+    };
+    order as isize
 }
 
-/// Formats an `NSNumber` matching `CFNumber` (`%.17g` for floats, unsigned text past `i64::MAX`).
+/// Writes a number as Apple's `-stringValue` does: unsigned text past `i64::MAX`, floats shortened.
 extern "C" fn number_string_value(this: Id, _: Sel) -> Id {
     if raw_kind(this) == KIND_DECIMAL {
         return string::make(&decimal_of(this).text("."));
     }
     let (kind, bits) = number_parts(this);
     let text = match kind {
-        KIND_FLOAT => float_text(f64::from_bits(bits)),
+        KIND_FLOAT => float_text(f64::from_bits(bits), number_code(this)),
         _ if number_code(this) == b'Q' => bits.to_string(),
         _ => format!("{}", bits as i64),
     };
     string::make(&text)
 }
 
-fn float_text(value: f64) -> String {
+/// Shows as many digits as a `double` or a `float` is good for.
+fn float_text(value: f64, code: u8) -> String {
     if value.is_nan() {
         return "nan".into();
     }
-    if value.is_infinite() {
-        return if value > 0.0 { "+infinity" } else { "-infinity" }.into();
-    }
+    general_text(value, if code == b'f' { FLOAT_DIGITS } else { DOUBLE_DIGITS })
+}
+
+/// A number as C's `%.*g` writes it, with at most `digits` significant digits.
+pub(crate) fn general_text(value: f64, digits: i32) -> String {
     let mut buffer = [0u8; FLOAT_FORMAT_BUFFER_SIZE];
     let written = unsafe {
         libc::snprintf(
             buffer.as_mut_ptr() as *mut libc::c_char,
             buffer.len(),
-            c"%.17g".as_ptr(),
+            c"%.*g".as_ptr(),
+            digits,
             value,
         )
     };

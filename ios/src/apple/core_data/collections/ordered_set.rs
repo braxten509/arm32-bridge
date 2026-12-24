@@ -15,7 +15,7 @@ use super::array::{array_from, array_items};
 use super::enumerator::enumerator;
 use super::{
     compare_with_block, keep_all, keys_equal, let_go_all, merge_sort, nil_entry, nil_terminated, out_of_range,
-    COLLECTION_INSTANCE_SIZE, NOT_FOUND, PAYLOAD_OFFSET,
+    printing, COLLECTION_INSTANCE_SIZE, NOT_FOUND, PAYLOAD_OFFSET,
 };
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
@@ -370,8 +370,7 @@ extern "C" fn ordered_fast_enum(
 }
 
 extern "C" fn ordered_description(this: Id, _: Sel) -> Id {
-    let parts: Vec<String> = entries(this).iter().copied().map(string::describe).collect();
-    string::make(&format!("{{({})}}", parts.join(", ")))
+    string::make(&printing::list_text(&entries(this).clone(), "{(", ")}", 0))
 }
 
 extern "C" fn ordered_add(this: Id, _: Sel, item: Id) {

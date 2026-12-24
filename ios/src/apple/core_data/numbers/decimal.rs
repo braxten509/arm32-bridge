@@ -34,8 +34,12 @@ const LENGTH_MASK: u32 = 0xF;
 const NEGATIVE_BIT: u32 = 1 << 12;
 const COMPACT_BIT: u32 = 1 << 13;
 const BASE: u8 = 10;
-/// Quotient digits worked out before rounding: more than a 128-bit mantissa can hold.
-const QUOTIENT_DIGITS: usize = 41;
+/// Decimal places a division works out before cutting the quotient to a mantissa.
+const QUOTIENT_PLACES: usize = 38;
+/// Up to this many digits in a divisor Apple keeps to those zeros (measured on iOS 18.5).
+const SHORT_DIVISOR_DIGITS: usize = 29;
+/// Not one of Apple's modes: digits a mantissa has no room for are cut off, never rounded.
+const CUT_OFF: usize = usize::MAX;
 /// Digits of the largest mantissa, `u128::MAX`.
 const MANTISSA_DIGITS: usize = 39;
 /// Text exponents beyond this overflow or underflow whatever the digits are.
@@ -119,24 +123,28 @@ impl NsDecimal {
         }
     }
 
-    pub fn add(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, usize) {
-        self.sum(other, other.is_negative(), mode)
+    /// Adds; like the other three operations, it cuts off digits that don't fit, as Apple does.
+    pub fn add(&self, other: &NsDecimal) -> (NsDecimal, usize) {
+        let (total, error, lost) = self.sum(other, other.is_negative());
+        (total, if lost { error.max(LOSS_OF_PRECISION) } else { error })
     }
 
-    pub fn subtract(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, usize) {
-        self.sum(other, !other.is_negative(), mode)
+    /// Subtracts. Unlike `add` it stays silent about digits cut off to line the two up, as Apple does.
+    pub fn subtract(&self, other: &NsDecimal) -> (NsDecimal, usize) {
+        let (total, error, _) = self.sum(other, !other.is_negative());
+        (total, error)
     }
 
-    pub fn multiply(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, usize) {
+    pub fn multiply(&self, other: &NsDecimal) -> (NsDecimal, usize) {
         if self.is_invalid() || other.is_invalid() {
             return (Self::invalid(), OVERFLOW);
         }
         let product = multiplied(&self.digits(), &other.digits());
         let negative = self.is_negative() != other.is_negative();
-        fit(negative, product, self.exponent() + other.exponent(), mode, false)
+        fit(negative, product, self.exponent() + other.exponent(), CUT_OFF, false)
     }
 
-    pub fn divide(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, usize) {
+    pub fn divide(&self, other: &NsDecimal) -> (NsDecimal, usize) {
         if self.is_invalid() || other.is_invalid() {
             return (Self::invalid(), OVERFLOW);
         }
@@ -147,15 +155,29 @@ impl NsDecimal {
         if dividend.is_empty() {
             return (Self::packed(false, 0, 0), NO_ERROR);
         }
-        let shift = (QUOTIENT_DIGITS + divisor.len()).saturating_sub(dividend.len());
-        let (quotient, inexact) = divided(&shifted(dividend, shift), &divisor);
+        // Apple adds the same number of zeros to almost every dividend; only a longer divisor, which
+        // would eat them all up, gets enough for a whole mantissa of digits.
+        let shift = if divisor.len() <= SHORT_DIVISOR_DIGITS {
+            QUOTIENT_PLACES
+        } else {
+            QUOTIENT_PLACES + divisor.len()
+        };
+        let (quotient, _) = divided(&shifted(dividend, shift), &divisor);
         let exponent = self.exponent() - other.exponent() - shift as i32;
+        // Apple fills every digit before dropping zeros, so a tiny answer runs out of room early.
+        if exponent + quotient.len() as i32 - (QUOTIENT_PLACES as i32) < MINIMUM_EXPONENT {
+            return (Self::invalid(), UNDERFLOW);
+        }
         let negative = self.is_negative() != other.is_negative();
-        fit(negative, quotient, exponent, mode, inexact)
+        // Apple does not call an endless answer such as 1/3 a loss of precision.
+        match fit(negative, quotient, exponent, CUT_OFF, false) {
+            (value, LOSS_OF_PRECISION) => (value, NO_ERROR),
+            other => other,
+        }
     }
 
-    /// `self` to the `power`, by repeated squaring, rounding at each step.
-    pub fn power(&self, power: u64, mode: usize) -> (NsDecimal, usize) {
+    /// `self` to the `power`, by repeated squaring.
+    pub fn power(&self, power: u64) -> (NsDecimal, usize) {
         if self.is_invalid() {
             return (Self::invalid(), OVERFLOW);
         }
@@ -163,13 +185,13 @@ impl NsDecimal {
         let mut worst = NO_ERROR;
         while left > 0 {
             if left & 1 != 0 {
-                let (product, error) = result.multiply(&base, mode);
+                let (product, error) = result.multiply(&base);
                 result = product;
                 worst = worst.max(error);
             }
             left >>= 1;
             if left > 0 {
-                let (square, error) = base.multiply(&base, mode);
+                let (square, error) = base.multiply(&base);
                 base = square;
                 worst = worst.max(error);
             }
@@ -242,10 +264,21 @@ impl NsDecimal {
         if self.is_invalid() {
             return f64::NAN;
         }
-        let sign = if self.is_negative() { "-" } else { "" };
-        format!("{sign}{}e{}", self.mantissa(), self.exponent())
-            .parse()
-            .unwrap_or(f64::NAN)
+        // Apple scales one decimal place at a time, and its answers show the rounding of each.
+        let mut value = self.mantissa() as f64;
+        let exponent = self.exponent();
+        for _ in 0..exponent.unsigned_abs() {
+            value = if exponent < 0 {
+                value / BASE as f64
+            } else {
+                value * BASE as f64
+            };
+        }
+        if self.is_negative() {
+            -value
+        } else {
+            value
+        }
     }
 
     /// The value as an `i64`, only when that is exact.
@@ -340,13 +373,37 @@ impl NsDecimal {
         digits_of(self.mantissa())
     }
 
-    fn sum(&self, other: &NsDecimal, other_negative: bool, mode: usize) -> (NsDecimal, usize) {
+    /// The sum, its error, and whether lining the two up cut off any digits.
+    fn sum(&self, other: &NsDecimal, other_negative: bool) -> (NsDecimal, usize, bool) {
         if self.is_invalid() || other.is_invalid() {
-            return (Self::invalid(), OVERFLOW);
+            return (Self::invalid(), OVERFLOW, false);
         }
-        let common = self.exponent().min(other.exponent());
-        let mine = shifted(self.digits(), (self.exponent() - common) as usize);
-        let theirs = shifted(other.digits(), (other.exponent() - common) as usize);
+        // The value with the larger exponent takes on digits while its mantissa has room; whatever
+        // the other one has below that is cut off.
+        let (larger, smaller) = if self.exponent() >= other.exponent() {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let (mut mantissa, mut common) = (larger.mantissa(), larger.exponent());
+        while mantissa != 0 && common > smaller.exponent() {
+            let Some(longer) = mantissa.checked_mul(BASE as u128) else {
+                break;
+            };
+            mantissa = longer;
+            common -= 1;
+        }
+        if mantissa == 0 {
+            common = smaller.exponent();
+        }
+        let at_common = |value: &NsDecimal| -> (Digits, bool) {
+            let digits = value.digits();
+            match value.exponent() - common {
+                above @ 0.. => (shifted(digits, above as usize), false),
+                below => dropped(&digits, below.unsigned_abs() as usize, false, CUT_OFF, false),
+            }
+        };
+        let ((mine, mine_lost), (theirs, theirs_lost)) = (at_common(self), at_common(other));
         let negative = self.is_negative();
         let (negative, total) = if negative == other_negative {
             (negative, added(&mine, &theirs))
@@ -355,7 +412,8 @@ impl NsDecimal {
         } else {
             (negative, subtracted(&mine, &theirs))
         };
-        fit(negative, total, common, mode, false)
+        let (value, error) = fit(negative, total, common, CUT_OFF, false);
+        (value, error, mine_lost || theirs_lost)
     }
 }
 
@@ -410,6 +468,7 @@ fn dropped(digits: &[u8], count: usize, negative: bool, mode: usize, inexact: bo
     let half = BASE / 2;
     let up = lost
         && match mode {
+            CUT_OFF => false,
             ROUND_DOWN => negative,
             ROUND_UP => !negative,
             ROUND_BANKERS => {

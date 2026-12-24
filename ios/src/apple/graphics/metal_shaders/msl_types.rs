@@ -100,11 +100,19 @@ pub(crate) struct MslFunction {
     pub(crate) body: Vec<MslStatement>,
 }
 
+/// A sampler written in the shader, with its settings packed as Apple's compiler does.
+#[derive(Clone, Debug)]
+pub(crate) struct MslSampler {
+    pub(crate) name: String,
+    pub(crate) settings: u64,
+}
+
 /// Complete parsed MSL translation unit.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MslProgram {
     pub(crate) structs: Vec<MslStruct>,
     pub(crate) globals: Vec<MslGlobal>,
+    pub(crate) samplers: Vec<MslSampler>,
     pub(crate) type_aliases: HashMap<String, MslType>,
     pub(crate) functions: Vec<MslFunction>,
 }
@@ -145,6 +153,7 @@ pub(crate) enum MslStatement {
     Break,
     Continue,
     Discard,
+    Sampler(MslSampler),
     Empty,
 }
 

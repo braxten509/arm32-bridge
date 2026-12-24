@@ -7,6 +7,7 @@
 //! `store` methods, and the private word and bit-shift spellings.
 
 use super::glsl_shapes::{Scalar, Shape};
+use super::STORAGE_START;
 
 /// A byte position in a buffer: a fixed part plus an optional run-time part.
 #[derive(Clone, Debug, Default)]
@@ -53,6 +54,8 @@ pub(crate) struct Words {
     pub(crate) name: String,
     /// True for a `uvec4` uniform array, false for a `uint` storage array.
     pub(crate) vectors: bool,
+    /// Whether a uniform says where the buffer starts, because OpenGL cannot start one anywhere.
+    pub(crate) has_start: bool,
 }
 
 impl Words {
@@ -124,19 +127,24 @@ impl Words {
 
     fn word(&self, offset: &Offset) -> String {
         let name = &self.name;
+        let start = if self.has_start {
+            format!("{name}{STORAGE_START} + ")
+        } else {
+            String::new()
+        };
         if offset.dynamic.is_none() {
             let index = offset.constant / 4;
             return if self.vectors {
                 format!("{name}[{}][{}]", index / 4, index % 4)
             } else {
-                format!("{name}[{index}]")
+                format!("{name}[{start}{index}]")
             };
         }
         let at = offset.render();
         if self.vectors {
             format!("{name}[{at} >> 4][({at} >> 2) & 3]")
         } else {
-            format!("{name}[{at} >> 2]")
+            format!("{name}[{start}({at} >> 2)]")
         }
     }
 

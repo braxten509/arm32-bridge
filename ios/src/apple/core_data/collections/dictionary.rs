@@ -354,7 +354,7 @@ fn fill_objects_and_keys(object: Id, first: Id, arguments: *const u64) -> Id {
 }
 
 extern "C" fn dictionary_empty(class: Class, _: Sel) -> Id {
-    if let Some(made) = make_with_initializer(class, &[("init", &[]), (INITIALIZER, &[0, 0, 0])]) {
+    if let Some(made) = make_with_initializer(class, &[(INITIALIZER, &[0, 0, 0]), ("init", &[])]) {
         return made;
     }
     let object = runtime::alloc_instance(class);

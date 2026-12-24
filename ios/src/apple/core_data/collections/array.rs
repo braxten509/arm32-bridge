@@ -17,7 +17,7 @@ use std::sync::{Mutex, Once, OnceLock};
 use super::subclasses::make_with_initializer;
 use super::{
     answers, classes, count_of, isa, keep_all, keeps_our_storage, keys_equal, let_go_all, nil_entry, nil_terminated,
-    out_of_range, raise_named, PrimitiveSelector, COUNT_SELECTOR, NOT_FOUND, PAYLOAD_OFFSET,
+    out_of_range, printing, raise_named, PrimitiveSelector, COUNT_SELECTOR, NOT_FOUND, PAYLOAD_OFFSET,
 };
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::shared::object::{class_methods, methods};
@@ -310,7 +310,7 @@ extern "C" fn array_init(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn array_empty(class: Class, _: Sel) -> Id {
-    if let Some(made) = make_with_initializer(class, &[("init", &[]), (INITIALIZER, &[0, 0])]) {
+    if let Some(made) = make_with_initializer(class, &[(INITIALIZER, &[0, 0]), ("init", &[])]) {
         return made;
     }
     let object = runtime::alloc_instance(class);
@@ -566,6 +566,5 @@ extern "C" fn array_with_capacity(class: Class, _: Sel, capacity: usize) -> Id {
 }
 
 extern "C" fn array_description(this: Id, _: Sel) -> Id {
-    let parts: Vec<String> = array_items(this).into_iter().map(string::describe).collect();
-    string::make(&format!("({})", parts.join(", ")))
+    string::make(&printing::list_text(&array_items(this), "(", ")", 0))
 }

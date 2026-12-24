@@ -11,8 +11,8 @@ use super::evaluate::value_of;
 use super::{
     expression_of, fill_predicate, make_expression, make_predicate, predicate_of, return_self, Expression, Predicate,
     AGGREGATE_TYPE, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE, CONSTANT_TYPE, CONTAINS,
-    DIACRITIC_INSENSITIVE, ENDS_WITH, EQUAL, EVALUATED_OBJECT_TYPE, GREATER, GREATER_OR_EQUAL, IN, KEY_PATH_TYPE, LESS,
-    LESS_OR_EQUAL, LIKE, MATCHES, NOT, NOT_EQUAL, OR, VARIABLE_TYPE,
+    DIACRITIC_INSENSITIVE, ENDS_WITH, EQUAL, EVALUATED_OBJECT_TYPE, FUNCTION_TYPE, GREATER, GREATER_OR_EQUAL, IN,
+    KEY_PATH_TYPE, LESS, LESS_OR_EQUAL, LIKE, MATCHES, NOT, NOT_EQUAL, OR, VARIABLE_TYPE,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
@@ -168,6 +168,9 @@ fn expression_text(expression_id: Id) -> String {
         Some(Expression::Evaluated) => "SELF".into(),
         Some(Expression::Variable(name)) => format!("${name}"),
         Some(Expression::KeyPath(path)) => path.clone(),
+        Some(Expression::Arithmetic { symbol, left, right }) => {
+            format!("{} {symbol} {}", side_text(*left), side_text(*right))
+        }
         Some(Expression::Aggregate(list)) => format!(
             "{{{}}}",
             list.iter()
@@ -176,6 +179,15 @@ fn expression_text(expression_id: Id) -> String {
                 .join(", ")
         ),
         None => string::describe(expression_id),
+    }
+}
+
+/// One side of a calculation: a calculation inside another always gets brackets.
+fn side_text(expression_id: Id) -> String {
+    let text = expression_text(expression_id);
+    match expression_of(expression_id) {
+        Some(Expression::Arithmetic { .. }) => format!("({text})"),
+        _ => text,
     }
 }
 
@@ -305,6 +317,7 @@ extern "C" fn expression_type(this: Id, _selector: Sel) -> usize {
         Some(Expression::Variable(_)) => VARIABLE_TYPE,
         Some(Expression::KeyPath(_)) => KEY_PATH_TYPE,
         Some(Expression::Aggregate(_)) => AGGREGATE_TYPE,
+        Some(Expression::Arithmetic { .. }) => FUNCTION_TYPE,
     }
 }
 

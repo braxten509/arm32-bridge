@@ -3,43 +3,39 @@
 //! Used by `super::backend` to manage GLES 3 buffers, textures, samplers, compiled shader
 //! programs, and safe EGL context switching without disturbing OpenGL ES games on the calling thread.
 //!
-//! Uses `super::{backend, constants, gles_blit_compute, gles_draw, gles_present, gles_symbols,
-//! gles_textures, MetalRegion}`, `crate::apple::graphics::{eagl, metal_shaders, opengl}`, and
+//! Uses `super::{backend, constants, gles_blit, gles_compute, gles_draw, gles_present,
+//! gles_readback, gles_samplers, gles_shaders, gles_symbols, gles_textures, MetalRegion}`, `crate::apple::graphics::{eagl, metal_shaders, opengl}`, and
 //! `std::sync::Mutex`.
 //!
 //! Main parts, in order: shader constants, compiled pipeline and `GlesState` types,
 //! `EglContextGuard`, `GlesBackend` implementing `MetalBackend`, and shader compile/link helpers.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::backend::{
     ColorAttachmentBlend, ComputePipelineSpec, MetalBackend, PresentRequest, RecordedCommand, RenderPipelineSpec,
     SamplerSpec, TextureSpec, VertexAttributeSpec, VertexLayoutSpec,
 };
-use super::constants::{
-    pixel_format_info, COMPARE_NEVER, SAMPLER_FILTER_LINEAR, SAMPLER_MIP_LINEAR, SAMPLER_MIP_NEAREST,
-};
-use super::gles_shaders::{build_compute_pipeline, build_render_pipeline};
+use super::constants::pixel_format_info;
+use super::gles_compute::{CompiledComputePipeline, ComputeLimits};
+use super::gles_readback::{read_texture, NumberReader};
+use super::gles_samplers::Samplers;
+use super::gles_shaders::build_render_pipeline;
+use super::gles_state::DrawAbilities;
 use super::gles_symbols::{
-    glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glDeleteSamplers, glDeleteTextures, glGenBuffers,
-    glGenSamplers, glSamplerParameterf, glSamplerParameteri, gl_address_mode, gl_compare_func,
+    glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glDeleteTextures, glGenBuffers,
     EGL_CONTEXT_CLIENT_VERSION, EGL_DRAW, EGL_HEIGHT, EGL_NONE, EGL_READ, EGL_WIDTH, GL_ARRAY_BUFFER,
-    GL_COMPARE_REF_TO_TEXTURE, GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW, GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR,
-    GL_LINEAR_MIPMAP_NEAREST, GL_MAJOR_VERSION, GL_MAP_READ_BIT, GL_MINOR_VERSION, GL_NEAREST,
-    GL_NEAREST_MIPMAP_LINEAR, GL_NEAREST_MIPMAP_NEAREST, GL_TEXTURE_COMPARE_FUNC, GL_TEXTURE_COMPARE_MODE,
-    GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MAX_LOD, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MIN_LOD, GL_TEXTURE_WRAP_DEPTH,
-    GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+    GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW, GL_MAJOR_VERSION, GL_MAP_READ_BIT, GL_MINOR_VERSION,
+    GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
 };
-use super::gles_textures::{
-    allocate_gl_texture, read_texture_with_current_context, upload_texture_with_current_context,
-};
-use super::{gles_blit_compute, gles_draw, gles_present, MetalRegion};
+use super::gles_textures::{allocate_gl_texture, is_filterable, upload_texture_with_current_context};
+use super::{gles_blit, gles_compute, gles_draw, gles_present, MetalRegion};
 use crate::apple::graphics::eagl::{
     self, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetCurrentContext,
     eglGetCurrentSurface, eglGetError, eglMakeCurrent, SharedEgl,
 };
-use crate::apple::graphics::metal_shaders::ShaderStage;
+use crate::apple::graphics::metal_shaders::{SamplerChoice, ShaderStage};
 use crate::apple::graphics::opengl::{self, Enum};
 
 const DEFAULT_UBO_ALIGNMENT: usize = 256;
@@ -59,8 +55,13 @@ pub(super) struct BoundTextureInfo {
     pub metal_index: usize,
     pub texture_unit: u32,
     pub default_target: Enum,
-    /// Set for a texture the shader writes: the format of the image unit it is bound to.
-    pub image_format: Option<Enum>,
+    /// Which sampler it is looked at with, and whether that compares depths.
+    pub sampler: SamplerChoice,
+    pub compares: bool,
+    /// The uniform that wants its number of levels, or -1.
+    pub levels_location: i32,
+    /// Set for a texture the shader writes: the image unit it is bound to.
+    pub image_unit: Option<u32>,
 }
 
 /// Compiled OpenGL ES 3 render program and its cached reflection/fixed-function state.
@@ -71,23 +72,23 @@ pub(super) struct CompiledRenderPipeline {
     pub vertex_attributes: Vec<VertexAttributeSpec>,
     pub vertex_layouts: Vec<VertexLayoutSpec>,
     pub shader_integer_locations: Vec<u32>,
+    /// Uniforms for the first copy and vertex of a draw, or -1.
+    pub first_instance_location: i32,
+    pub first_vertex_location: i32,
     pub color_attachments: Vec<ColorAttachmentBlend>,
     pub alpha_to_coverage: bool,
     pub rasterization_enabled: bool,
-}
-
-/// Compiled OpenGL ES 3.1 compute program and its cached SSBO/texture bindings.
-pub(super) struct CompiledComputePipeline {
-    pub program: u32,
-    pub blocks: Vec<BoundBlockInfo>,
-    pub textures: Vec<BoundTextureInfo>,
 }
 
 /// Metadata stored per backend GLES 3 texture object.
 pub(super) struct GlesTexture {
     pub gl_name: u32,
     pub target: Enum,
+    pub pixel_format: usize,
     pub srgb: bool,
+    /// Whether OpenGL can smooth it.
+    pub smoothable: bool,
+    pub levels: i32,
 }
 
 /// Metadata stored per backend GLES 3 buffer object.
@@ -107,13 +108,16 @@ pub(super) struct GlesState {
     pub next_handle: u64,
     pub buffers: HashMap<u64, GlesBuffer>,
     pub textures: HashMap<u64, GlesTexture>,
-    pub samplers: HashMap<u64, u32>,
-    pub render_pipelines: HashMap<u64, CompiledRenderPipeline>,
+    pub samplers: Samplers,
+    pub render_pipelines: HashMap<u64, Arc<CompiledRenderPipeline>>,
     pub compute_pipelines: HashMap<u64, CompiledComputePipeline>,
     pub render_fbo: u32,
     pub read_fbo: u32,
     pub draw_fbo: u32,
     pub draw_vao: u32,
+    pub draw_abilities: DrawAbilities,
+    pub compute_limits: ComputeLimits,
+    pub number_reader: NumberReader,
     pub scratch_ubos: Vec<u32>,
     pub scratch_vbos: Vec<u32>,
     pub present_program: u32,
@@ -154,13 +158,16 @@ impl GlesState {
             next_handle: 1,
             buffers: HashMap::new(),
             textures: HashMap::new(),
-            samplers: HashMap::new(),
+            samplers: Samplers::default(),
             render_pipelines: HashMap::new(),
             compute_pipelines: HashMap::new(),
             render_fbo: 0,
             read_fbo: 0,
             draw_fbo: 0,
             draw_vao: 0,
+            draw_abilities: DrawAbilities::default(),
+            compute_limits: ComputeLimits::default(),
+            number_reader: NumberReader::default(),
             scratch_ubos: Vec::new(),
             scratch_vbos: Vec::new(),
             present_program: 0,
@@ -182,6 +189,10 @@ impl GlesState {
                 opengl::glGenFramebuffers(1, &mut state.read_fbo);
                 opengl::glGenFramebuffers(1, &mut state.draw_fbo);
                 opengl::glGenVertexArrays(1, &mut state.draw_vao);
+            }
+            state.draw_abilities = DrawAbilities::find((state.gles_major, state.gles_minor));
+            if (state.gles_major, state.gles_minor) >= (3, 1) {
+                state.compute_limits = ComputeLimits::read();
             }
             crate::log!(
                 "Metal: GLES {}.{} backend ready (UBO alignment {} bytes)",
@@ -413,10 +424,18 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return 0;
             };
-            let (gl_name, target) = allocate_gl_texture(spec);
+            let (gl_name, target) = allocate_gl_texture(spec, (state.gles_major, state.gles_minor));
             let handle = state.alloc_handle();
-            let srgb = pixel_format_info(spec.pixel_format).gl_internal == GL_SRGB8_ALPHA8;
-            state.textures.insert(handle, GlesTexture { gl_name, target, srgb });
+            let format = pixel_format_info(spec.pixel_format);
+            let texture = GlesTexture {
+                gl_name,
+                target,
+                pixel_format: spec.pixel_format,
+                srgb: format.gl_internal == GL_SRGB8_ALPHA8,
+                smoothable: is_filterable(&format),
+                levels: spec.mipmap_level_count.max(1) as i32,
+            };
+            state.textures.insert(handle, texture);
             handle
         })
     }
@@ -466,24 +485,9 @@ impl MetalBackend for GlesBackend {
         _bytes_per_image: usize,
     ) {
         self.with_state(|state| {
-            let Some(texture) = state.textures.get(&handle) else {
-                return;
-            };
-            let (gl_name, target, read_fbo) = (texture.gl_name, texture.target, state.read_fbo);
-            let Some(_guard) = EglContextGuard::enter(state) else {
-                return;
-            };
-            read_texture_with_current_context(
-                read_fbo,
-                gl_name,
-                target,
-                spec,
-                region,
-                level,
-                slice,
-                output,
-                bytes_per_row,
-            );
+            if let Some(_guard) = EglContextGuard::enter(state) {
+                read_texture(state, handle, spec, region, level, slice, output, bytes_per_row);
+            }
         });
     }
 
@@ -502,50 +506,16 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return 0;
             };
-            let mut sampler = 0;
-            let min_filter = match (spec.min_filter, spec.mip_filter) {
-                (SAMPLER_FILTER_LINEAR, SAMPLER_MIP_LINEAR) => GL_LINEAR_MIPMAP_LINEAR,
-                (SAMPLER_FILTER_LINEAR, SAMPLER_MIP_NEAREST) => GL_LINEAR_MIPMAP_NEAREST,
-                (SAMPLER_FILTER_LINEAR, _) => GL_LINEAR,
-                (_, SAMPLER_MIP_LINEAR) => GL_NEAREST_MIPMAP_LINEAR,
-                (_, SAMPLER_MIP_NEAREST) => GL_NEAREST_MIPMAP_NEAREST,
-                _ => GL_NEAREST,
-            };
-            let mag_filter = if spec.mag_filter == SAMPLER_FILTER_LINEAR {
-                GL_LINEAR
-            } else {
-                GL_NEAREST
-            };
-            unsafe {
-                glGenSamplers(1, &mut sampler);
-                glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, min_filter);
-                glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, mag_filter);
-                glSamplerParameteri(sampler, GL_TEXTURE_WRAP_HORIZONTAL, gl_address_mode(spec.address_s));
-                glSamplerParameteri(sampler, GL_TEXTURE_WRAP_VERTICAL, gl_address_mode(spec.address_t));
-                glSamplerParameteri(sampler, GL_TEXTURE_WRAP_DEPTH, gl_address_mode(spec.address_r));
-                glSamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, spec.lod_min_clamp);
-                glSamplerParameterf(sampler, GL_TEXTURE_MAX_LOD, spec.lod_max_clamp);
-                if spec.compare_function != COMPARE_NEVER {
-                    glSamplerParameteri(sampler, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-                    glSamplerParameteri(
-                        sampler,
-                        GL_TEXTURE_COMPARE_FUNC,
-                        gl_compare_func(spec.compare_function) as i32,
-                    );
-                }
-            }
             let handle = state.alloc_handle();
-            state.samplers.insert(handle, sampler);
+            state.samplers.add(handle, spec.clone());
             handle
         })
     }
 
     fn destroy_sampler(&self, handle: u64) {
         self.with_state(|state| {
-            if let Some(sampler) = state.samplers.remove(&handle) {
-                if let Some(_guard) = EglContextGuard::enter(state) {
-                    unsafe { glDeleteSamplers(1, &sampler) };
-                }
+            if let Some(_guard) = EglContextGuard::enter(state) {
+                state.samplers.remove(handle);
             }
         });
     }
@@ -555,9 +525,9 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return Err("Metal EGL context unavailable".to_string());
             };
-            let compiled = build_render_pipeline(spec)?;
+            let compiled = build_render_pipeline(spec, (state.gles_major, state.gles_minor))?;
             let handle = state.alloc_handle();
-            state.render_pipelines.insert(handle, compiled);
+            state.render_pipelines.insert(handle, Arc::new(compiled));
             Ok(handle)
         })
     }
@@ -583,7 +553,7 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return Err("Metal EGL context unavailable".to_string());
             };
-            let compiled = build_compute_pipeline(spec)?;
+            let compiled = CompiledComputePipeline::new(spec)?;
             let handle = state.alloc_handle();
             state.compute_pipelines.insert(handle, compiled);
             Ok(handle)
@@ -594,10 +564,14 @@ impl MetalBackend for GlesBackend {
         self.with_state(|state| {
             if let Some(pipeline) = state.compute_pipelines.remove(&handle) {
                 if let Some(_guard) = EglContextGuard::enter(state) {
-                    unsafe { glDeleteProgram(pipeline.program) };
+                    pipeline.delete();
                 }
             }
         });
+    }
+
+    fn most_group_threads(&self) -> usize {
+        self.with_state(|state| state.compute_limits.group_threads)
     }
 
     fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String> {
@@ -610,8 +584,8 @@ impl MetalBackend for GlesBackend {
                     RecordedCommand::RenderPass { pass, actions } => {
                         gles_draw::execute_render_pass(state, pass, actions)
                     }
-                    RecordedCommand::Blit(actions) => gles_blit_compute::execute_blit_actions(state, actions),
-                    RecordedCommand::Compute(actions) => gles_blit_compute::execute_compute_actions(state, actions),
+                    RecordedCommand::Blit(actions) => gles_blit::execute_blit_actions(state, actions),
+                    RecordedCommand::Compute(actions) => gles_compute::execute_compute_actions(state, actions),
                 }
             }
             for request in presents {

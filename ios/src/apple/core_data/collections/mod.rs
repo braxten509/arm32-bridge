@@ -25,6 +25,7 @@ mod number;
 mod ordered_set;
 mod pointer_array;
 mod pointer_tables;
+pub(crate) mod printing;
 mod subclasses;
 mod value;
 
@@ -40,6 +41,7 @@ mod value_tests;
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
+use crate::apple::core_data::files::save;
 use crate::apple::core_data::{exception, plist, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::define_class;
@@ -55,6 +57,7 @@ pub use dictionary::{dictionary_from, dictionary_get, dictionary_pairs, is_dicti
 pub use enumerator::enumerator;
 pub(crate) use hash_order::hash_order;
 pub use index_set::{index_set, Ranges};
+pub(crate) use number::general_text;
 pub use number::{
     decimal_number, decimal_object, decimal_of, is_number, number, number_as_f64, number_as_i64, number_bool,
     number_float, number_int, number_is_bool, number_is_float, store_decimal,
@@ -291,11 +294,8 @@ pub(super) extern "C" fn init_with_contents_of_file(this: Id, _: Sel, path: Id) 
 pub(super) extern "C" fn write_to_file(this: Id, _: Sel, path: Id, _atomically: u8) -> bool {
     match plist::from_object(this) {
         Some(value) => {
-            let path_text = string::get(path);
-            let temporary = format!("{path_text}.part");
-            std::fs::write(&temporary, plist::to_xml(&value))
-                .and_then(|_| std::fs::rename(&temporary, &path_text))
-                .is_ok()
+            let xml = plist::to_xml(&value);
+            save(&string::get(path), xml.as_ref(), true, std::ptr::null_mut())
         }
         None => false,
     }

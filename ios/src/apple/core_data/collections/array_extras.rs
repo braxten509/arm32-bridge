@@ -18,7 +18,7 @@ use super::array_operations::array_with_contents_of_file;
 use super::index_set::{index_set, indexes};
 use super::{
     compare_with_block, comparison, count_of, init_with_contents_of_file, keep_all, keys_equal, let_go_all, merge_sort,
-    nil_entry, out_of_range, raise_named, write_to_file, NOT_FOUND,
+    nil_entry, out_of_range, printing, raise_named, write_to_file, NOT_FOUND,
 };
 use crate::apple::core_data::{data, string};
 use crate::apple::shared::object::{class_methods, methods};
@@ -450,8 +450,8 @@ extern "C" fn array_description_locale(this: Id, _: Sel, _locale: Id) -> Id {
     runtime::send(this, "description", &[])
 }
 
-extern "C" fn array_description_indent(this: Id, _: Sel, _locale: Id, _indent: usize) -> Id {
-    runtime::send(this, "description", &[])
+extern "C" fn array_description_indent(this: Id, _: Sel, _locale: Id, indent: usize) -> Id {
+    string::make(&printing::list_text(&array_items(this), "(", ")", indent))
 }
 
 extern "C" fn array_insert_at_indexes(this: Id, _: Sel, objects: Id, set: Id) {

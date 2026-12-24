@@ -3,12 +3,15 @@
 //! Used by `super::register` and across Apple framework modules (`audio`, `media`, `services`,
 //! and `fw`) via `error` and `error_in`.
 //!
-//! Uses `crate::apple::shared::{object, self_counted}`, `crate::apple_objects::runtime`, and
+//! Uses `super::error_texts`, `crate::apple::shared::{object, self_counted}`, `crate::apple_objects::runtime`, and
 //! `crate::fw::{collections, string}`.
 //!
 //! Main parts, in order: instance field offsets, public `error` and `error_in` constructors,
 //! `register`, and Objective-C `NSError` methods.
 
+use std::sync::OnceLock;
+
+use super::error_texts::{words_for, words_for_file, FileDetails, Words};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -18,6 +21,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const DOMAIN_OFFSET: usize = 8;
 const CODE_OFFSET: usize = 16;
 const USER_INFO_OFFSET: usize = 24;
+const UNDERLYING_ERROR: &str = "NSUnderlyingError";
 
 /// Creates an `NSError` with a freshly created domain string, code, and localized description.
 pub fn error(domain: &str, code: isize, description: &str) -> Id {
@@ -90,8 +94,15 @@ extern "C" fn error_code(this: Id, _: Sel) -> isize {
     unsafe { *((this + CODE_OFFSET) as *const isize) }
 }
 
+/// An error made without details answers with an empty dictionary.
 extern "C" fn error_user_info(this: Id, _: Sel) -> Id {
-    unsafe { *((this + USER_INFO_OFFSET) as *const Id) }
+    match unsafe { *((this + USER_INFO_OFFSET) as *const Id) } {
+        0 => {
+            static EMPTY: OnceLock<Id> = OnceLock::new();
+            *EMPTY.get_or_init(|| self_counted::hold(collections::dictionary_from(&[])))
+        }
+        info => info,
+    }
 }
 
 // What the methods below read is asked for by message: Swift's own errors are a subclass that
@@ -110,46 +121,89 @@ fn info_text(error: Id, key: &str) -> Id {
     collections::dictionary_get(runtime::send(error, "userInfo", &[]), string::make(key))
 }
 
+/// Apple's words for an error that carries none of its own.
+fn words_of(error: Id) -> Words {
+    let (domain, code) = (domain_of(error), code_of(error));
+    let path = info_text(error, "NSFilePath");
+    if domain == "NSCocoaErrorDomain" && path != 0 {
+        let text = |object: Id| (object != 0).then(|| string::get(object));
+        let encoding = info_text(error, "NSStringEncoding");
+        let details = FileDetails {
+            path: string::get(path),
+            destination: text(info_text(error, "NSDestinationFilePath")),
+            variant: text(match info_text(error, "NSUserStringVariant") {
+                0 => 0,
+                variants => runtime::send(variants, "firstObject", &[]),
+            }),
+            encoding: text(match encoding {
+                0 => 0,
+                number => runtime::send(
+                    runtime::class_named("NSString"),
+                    "localizedNameOfStringEncoding:",
+                    &[collections::number_as_i64(number) as usize],
+                ),
+            }),
+        };
+        if let Some(words) = words_for_file(code, &details) {
+            return words;
+        }
+    }
+    words_for(&domain, code)
+}
+
 /// The text for the player: the error's own, or Apple's standard sentence with the reason or the code.
 extern "C" fn error_localized_description(this: Id, _: Sel) -> Id {
     let text = info_text(this, "NSLocalizedDescription");
     if text != 0 {
         return text;
     }
-    let reason = runtime::send(this, "localizedFailureReason", &[]);
-    let detail = if reason == 0 {
-        format!("({} error {}.)", domain_of(this), code_of(this))
-    } else {
-        string::get(reason)
-    };
-    string::make(&format!("The operation couldn\u{2019}t be completed. {detail}"))
+    let reason = info_text(this, "NSLocalizedFailureReason");
+    if reason != 0 {
+        return string::make(&format!("The operation couldn’t be completed. {}", string::get(reason)));
+    }
+    string::make(&words_of(this).sentence)
 }
 
 /// The text for logs: `Error Domain=... Code=... "..." UserInfo={...}`.
 extern "C" fn error_description(this: Id, _: Sel) -> Id {
     let described = |object: Id| string::get(runtime::send(object, "description", &[]));
-    let text = match info_text(this, "NSLocalizedDescription") {
-        0 => "(null)".to_string(),
-        text => described(text),
+    let (domain, code) = (domain_of(this), code_of(this));
+    let given = [
+        "NSLocalizedDescription",
+        "NSLocalizedFailureReason",
+        "NSDebugDescription",
+    ]
+    .into_iter()
+    .map(|key| info_text(this, key))
+    .find(|&text| text != 0);
+    let text = match given {
+        Some(text) => described(text),
+        None => words_of(this).quoted.unwrap_or_else(|| "(null)".into()),
     };
     let entries: Vec<String> = collections::dictionary_pairs(runtime::send(this, "userInfo", &[]))
         .into_iter()
-        .map(|(key, value)| format!("{}={}", described(key), described(value)))
+        .map(|(key, value)| {
+            let name = described(key);
+            if name == UNDERLYING_ERROR {
+                format!("{name}={value:#x} {{{}}}", described(value))
+            } else {
+                format!("{name}={}", described(value))
+            }
+        })
         .collect();
     let info = if entries.is_empty() {
         String::new()
     } else {
         format!(" UserInfo={{{}}}", entries.join(", "))
     };
-    string::make(&format!(
-        "Error Domain={} Code={} \"{text}\"{info}",
-        domain_of(this),
-        code_of(this)
-    ))
+    string::make(&format!("Error Domain={domain} Code={code} \"{text}\"{info}"))
 }
 
 extern "C" fn error_failure_reason(this: Id, _: Sel) -> Id {
-    info_text(this, "NSLocalizedFailureReason")
+    match info_text(this, "NSLocalizedFailureReason") {
+        0 => words_of(this).reason.map_or(0, |reason| string::make(&reason)),
+        reason => reason,
+    }
 }
 
 extern "C" fn error_recovery_suggestion(this: Id, _: Sel) -> Id {

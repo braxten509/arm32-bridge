@@ -1,20 +1,21 @@
 //! AIR memory instructions: local arrays, globals, element pointers, loads and stores.
 //!
 //! Used by `air_instructions.rs` and `air_intrinsics.rs`. A pointer is either a path into a GLSL
-//! variable or a byte position in a Metal buffer. Uses `air_values`, `bitcode_model`,
+//! variable or a byte position in a Metal buffer. Uses `air_metadata`, `air_values`, `bitcode_model`,
 //! `glsl_memory` and `glsl_shapes`.
 //!
-//! Main parts, in order: `alloca`, `pointer`, `element_pointer`, `load`, `store`, and private
+//! Main parts, in order: `alloca`, `pointer`, `element_pointer`, `load`, `store`, `store_text`, and private
 //! helpers for globals and index steps.
 
 use std::fmt::Write as _;
 
-use super::air_values::{Emitter, Operand, Pointer};
+use super::air_metadata::function_constant;
+use super::air_values::{literal_of_bytes, Emitter, Operand, Pointer};
 use super::bitcode_model::{AirConstant, AirGlobalValue, AirType};
 use super::glsl_shapes::Shape;
 
 /// Address space of memory shared by one compute threadgroup.
-const THREADGROUP_ADDRESS_SPACE: u32 = 3;
+pub(crate) const THREADGROUP_ADDRESS_SPACE: u32 = 3;
 
 /// Declares the local variable behind an `alloca`.
 pub(crate) fn alloca(emitter: &mut Emitter<'_>, id: usize, element_type: usize, count: usize) -> Result<(), String> {
@@ -89,22 +90,27 @@ pub(crate) fn load(emitter: &mut Emitter<'_>, address: usize, shape: &Shape) -> 
 pub(crate) fn store(emitter: &mut Emitter<'_>, address: usize, value_id: usize) -> Result<(), String> {
     let shape = emitter.value_shape(value_id)?;
     let value = emitter.value(value_id)?;
+    store_text(emitter, address, &shape, &value)
+}
+
+/// Writes a GLSL expression of `shape` through `address`.
+pub(crate) fn store_text(emitter: &mut Emitter<'_>, address: usize, shape: &Shape, value: &str) -> Result<(), String> {
     match pointer(emitter, address)? {
         Pointer::Buffer { buffer, offset, .. } => {
             if emitter.buffers[buffer].words.vectors {
                 return Err("writing a buffer outside a compute shader is not supported".to_string());
             }
-            touch(emitter, buffer, offset.constant, offset.dynamic.is_some(), &shape);
+            touch(emitter, buffer, offset.constant, offset.dynamic.is_some(), shape);
             // The store may read the value several times, so it needs a name.
-            let name = format!("w{value_id}_{}", emitter.body.len());
-            emitter.local(&shape, &name);
+            let name = format!("w{}", emitter.body.len());
+            emitter.local(shape, &name);
             emitter.line(&format!("{name} = {value};"));
-            for statement in emitter.buffers[buffer].words.store(&shape, &offset, &name) {
+            for statement in emitter.buffers[buffer].words.store(shape, &offset, &name) {
                 emitter.line(&statement);
             }
         }
         Pointer::Variable { path, shape: held } => {
-            let target = variable_path(&path, &held, &shape)?;
+            let target = variable_path(&path, &held, shape)?;
             emitter.line(&format!("{target} = {value};"));
         }
     }
@@ -144,12 +150,18 @@ fn global(emitter: &mut Emitter<'_>, value_id: usize, index: usize) -> Result<Po
     let path = format!("g{index}");
     if global.address_space == THREADGROUP_ADDRESS_SPACE {
         let _ = writeln!(emitter.globals, "shared {};", shape.declare(&path));
-    } else {
-        let initializer = global
-            .initializer
-            .ok_or_else(|| "AIR global without contents is not supported".to_string())?;
-        let value = emitter.value(initializer)?;
+    } else if let Some(constant) = function_constant(module, value_id) {
+        let bytes = emitter.constants.bytes(&constant).unwrap_or_default();
+        let value = literal_of_bytes(&shape, bytes);
         let _ = writeln!(emitter.globals, "const {} = {value};", shape.declare(&path));
+    } else {
+        let value = match global.initializer {
+            Some(initializer) => emitter.value(initializer)?,
+            None => shape.zero(),
+        };
+        let kind = if global.is_constant { "const " } else { "" };
+        emitter.needs_set_up |= !global.is_constant;
+        let _ = writeln!(emitter.globals, "{kind}{} = {value};", shape.declare(&path));
     }
     let pointer = Pointer::Variable { path, shape };
     emitter.operands.insert(value_id, Operand::Pointer(pointer.clone()));

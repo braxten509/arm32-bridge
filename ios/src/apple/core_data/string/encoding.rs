@@ -4,7 +4,7 @@
 //! via `super::encode` for callers converting UTF-16 code units into Apple string encodings.
 //!
 //! Uses `super` storage helpers, `crate::apple::core_data::{core_foundation, data}`,
-//! `crate::apple::services::extras`, `crate::apple::shared::{counted, object}`, and
+//! `crate::apple::core_data::files`, `crate::apple::shared::{counted, object}`, and
 //! `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `NSStringEncoding` constants, public `encode`, sibling `decode` and
@@ -12,9 +12,10 @@
 
 use std::ffi::CString;
 
-use super::{get, make_in, other_storage, set, string_class_for, text, units};
-use crate::apple::core_data::{core_foundation, data};
-use crate::apple::services::{extras, paths};
+use super::{casing, compare, get, make_in, other_storage, set, string_class_for, text, units};
+use crate::apple::core_data::files::{encoding_error, file_error, give, save, Doing};
+use crate::apple::core_data::{core_foundation, data, text_rules};
+use crate::apple::services::paths;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -29,7 +30,6 @@ pub(super) const NS_UTF32: usize = 0x8C00_0100;
 pub(super) const NS_WINDOWS_LATIN1: usize = 12;
 /// `NSMacOSRomanStringEncoding`: iOS's `+defaultCStringEncoding`.
 pub(super) const NS_MAC_ROMAN: usize = 30;
-const FILE_READ_ERROR_CODE: isize = 260;
 const UTF16_BOM: u16 = 0xFEFF;
 const HIGH_BYTE_START: usize = 0x80;
 
@@ -55,7 +55,13 @@ pub fn encode(units: &[u16], encoding: usize) -> Vec<u8> {
             .collect(),
         NS_ISO_LATIN1 | NS_ASCII => units
             .iter()
-            .map(|&unit| if unit < 256 { unit as u8 } else { b'?' })
+            .map(|&unit| {
+                if can_encode(&[unit], encoding) {
+                    unit as u8
+                } else {
+                    b'?'
+                }
+            })
             .collect(),
         _ => String::from_utf16_lossy(units).into_bytes(),
     }
@@ -78,6 +84,7 @@ pub(super) fn decode(bytes: &[u8], encoding: usize) -> Option<Vec<u16>> {
         );
     }
     Some(match encoding {
+        NS_ASCII if !bytes.is_ascii() => return None,
         NS_ASCII | NS_UTF8 => std::str::from_utf8(bytes).ok()?.encode_utf16().collect(),
         NS_ISO_LATIN1 => bytes.iter().map(|&byte| byte as u16).collect(),
         NS_UTF16 | NS_UTF16_LE => {
@@ -160,12 +167,21 @@ pub(super) fn register_methods(string: Class) {
     super::encoding_extras::register_methods(string);
 }
 
-pub(super) fn can_encode_high_table(all: &[u16], encoding: usize) -> Option<bool> {
-    let high = high_table(encoding)?;
-    Some(String::from_utf16_lossy(all).chars().all(|character| {
-        let code = character as u32;
-        code <= 0x7F || high.iter().any(|&mapped| mapped != 0 && mapped as u32 == code)
-    }))
+/// Whether every character has a place in the encoding.
+pub(super) fn can_encode(all: &[u16], encoding: usize) -> bool {
+    if text_rules::is_ascii(all) {
+        return true;
+    }
+    if let Some(high) = high_table(encoding) {
+        return all
+            .iter()
+            .all(|&unit| unit <= 0x7F || high.iter().any(|&mapped| mapped != 0 && mapped == unit));
+    }
+    match encoding {
+        NS_ASCII => false,
+        NS_ISO_LATIN1 => all.iter().all(|&unit| unit <= 0xFF),
+        _ => true,
+    }
 }
 
 /// Returns the lookup table for bytes `0x80..=0xFF` of a supported single-byte encoding.
@@ -233,9 +249,8 @@ extern "C" fn string_with_cstring(class: Class, selector: Sel, bytes: usize, enc
     init_with_cstring(object, selector, bytes, encoding)
 }
 
-/// Reads a text file, detecting UTF-16 or UTF-8 by BOM and falling back from UTF-8 to Latin-1.
-fn read_text_file(path: &str) -> Option<(Vec<u16>, usize)> {
-    let bytes = std::fs::read(paths::host_path_string(path)).ok()?;
+/// Reads the text of a whole file, detecting UTF-16 or UTF-8 by BOM and falling back from UTF-8 to Latin-1.
+fn detected_text(bytes: &[u8]) -> Option<(Vec<u16>, usize)> {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         return Some((decode(&bytes[2..], NS_UTF16_LE)?, NS_UTF16));
     }
@@ -246,40 +261,38 @@ fn read_text_file(path: &str) -> Option<(Vec<u16>, usize)> {
             .collect();
         return Some((decoded, NS_UTF16));
     }
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     match std::str::from_utf8(body) {
         Ok(decoded) => Some((decoded.encode_utf16().collect(), NS_UTF8)),
         Err(_) => Some((body.iter().map(|&byte| byte as u16).collect(), NS_ISO_LATIN1)),
     }
 }
 
-pub(super) fn file_error(error: *mut Id, path: &str) {
-    if !error.is_null() {
-        unsafe {
-            *error = extras::error(
-                "NSCocoaErrorDomain",
-                FILE_READ_ERROR_CODE,
-                &format!("can't read {path}"),
-            )
-        };
+/// Reads the file, or hands the reason to the game.
+fn read_file(path: &str, error: *mut Id) -> Option<Vec<u8>> {
+    match std::fs::read(paths::host_path_string(path)) {
+        Ok(bytes) => Some(bytes),
+        Err(problem) => {
+            give(error, file_error(Doing::Reading, path, &problem));
+            None
+        }
     }
 }
 
 pub(super) extern "C" fn init_with_contents_used(this: Id, _: Sel, path: Id, used: *mut usize, error: *mut Id) -> Id {
     let path_text = get(path);
-    match read_text_file(&path_text) {
-        Some((value, encoding)) => {
-            if !used.is_null() {
-                unsafe { *used = encoding };
-            }
-            set(this, value);
-            this
-        }
-        None => {
-            file_error(error, &path_text);
-            0
-        }
+    let Some(bytes) = read_file(&path_text, error) else {
+        return 0;
+    };
+    let Some((value, encoding)) = detected_text(&bytes) else {
+        give(error, encoding_error(&path_text, NS_UTF16, true));
+        return 0;
+    };
+    if !used.is_null() {
+        unsafe { *used = encoding };
     }
+    set(this, value);
+    this
 }
 
 pub(super) extern "C" fn init_with_contents_encoding(
@@ -290,19 +303,17 @@ pub(super) extern "C" fn init_with_contents_encoding(
     error: *mut Id,
 ) -> Id {
     let path_text = get(path);
-    match std::fs::read(paths::host_path_string(&path_text))
-        .ok()
-        .and_then(|bytes| decode(&bytes, encoding))
-    {
-        Some(value) => {
-            set(this, value);
-            this
-        }
-        None => {
-            file_error(error, &path_text);
-            0
-        }
-    }
+    let Some(bytes) = read_file(&path_text, error) else {
+        return 0;
+    };
+    // Apple reads a file said to be ASCII as Latin-1 when it holds other bytes.
+    let read_as = if encoding == NS_ASCII { NS_ISO_LATIN1 } else { encoding };
+    let Some(value) = decode(&bytes, read_as) else {
+        give(error, encoding_error(&path_text, encoding, true));
+        return 0;
+    };
+    set(this, value);
+    this
 }
 
 extern "C" fn with_contents_used(class: Class, selector: Sel, path: Id, used: *mut usize, error: *mut Id) -> Id {
@@ -331,15 +342,16 @@ pub(super) extern "C" fn write_to_file_encoding(
     this: Id,
     _: Sel,
     path: Id,
-    _atomically: u8,
+    atomically: u8,
     encoding: usize,
-    _error: *mut Id,
+    error: *mut Id,
 ) -> bool {
-    let path_text = get(path);
-    let temporary = format!("{path_text}.part");
-    std::fs::write(&temporary, encode(&units(this), encoding))
-        .and_then(|_| std::fs::rename(&temporary, &path_text))
-        .is_ok()
+    let (path_text, all) = (get(path), units(this));
+    if !can_encode(&all, encoding) {
+        give(error, encoding_error(&path_text, encoding, false));
+        return false;
+    }
+    save(&path_text, &encode(&all, encoding), atomically != 0, error)
 }
 
 extern "C" fn write_to_file(this: Id, selector: Sel, path: Id, atomically: u8) -> bool {
@@ -360,15 +372,21 @@ extern "C" fn utf8_string(this: Id, selector: Sel) -> usize {
     }
 }
 
+/// Gives null when a character has no place in the encoding.
 pub(super) extern "C" fn cstring_using(this: Id, _: Sel, encoding: usize) -> usize {
-    let mut bytes = encode(&units(this), encoding);
+    let all = units(this);
+    if !can_encode(&all, encoding) {
+        return 0;
+    }
+    let mut bytes = encode(&all, encoding);
     bytes.extend_from_slice(&[0, 0, 0, 0]);
     Box::leak(bytes.into_boxed_slice()).as_ptr() as usize
 }
 
 pub(super) extern "C" fn get_cstring(this: Id, _: Sel, buffer: *mut u8, size: usize, encoding: usize) -> bool {
-    let bytes = encode(&units(this), encoding);
-    if bytes.len() + 1 > size {
+    let all = units(this);
+    let bytes = encode(&all, encoding);
+    if bytes.len() + 1 > size || !can_encode(&all, encoding) {
         return false;
     }
     unsafe {
@@ -382,19 +400,44 @@ extern "C" fn file_system_representation(this: Id, selector: Sel) -> usize {
     utf8_string(this, selector)
 }
 
-extern "C" fn data_using_encoding(this: Id, _: Sel, encoding: usize) -> Id {
-    let mut bytes = encode(&units(this), encoding);
+/// Gives nil when a character has no place in the encoding.
+extern "C" fn data_using_encoding(this: Id, selector: Sel, encoding: usize) -> Id {
+    data_using_encoding_lossy(this, selector, encoding, 0)
+}
+
+/// Loses what the encoding has no place for only when asked: accents first, then the character.
+extern "C" fn data_using_encoding_lossy(this: Id, _: Sel, encoding: usize, lossy: u8) -> Id {
+    let mut all = units(this);
+    if !can_encode(&all, encoding) {
+        if lossy == 0 {
+            return 0;
+        }
+        all = all
+            .iter()
+            .map(|&unit| {
+                let plain = casing::folded(&[unit], compare::DIACRITIC_INSENSITIVE);
+                if can_encode(&[unit], encoding) || plain.len() != 1 {
+                    unit
+                } else {
+                    plain[0]
+                }
+            })
+            .collect();
+    }
+    let mut bytes = encode(&all, encoding);
     // Apple marks the byte order when the caller does not name one.
-    if encoding == NS_UTF16 {
-        bytes.splice(0..0, UTF16_BOM.to_le_bytes());
+    match encoding {
+        NS_UTF16 => drop(bytes.splice(0..0, UTF16_BOM.to_le_bytes())),
+        NS_UTF32 => drop(bytes.splice(0..0, (UTF16_BOM as u32).to_le_bytes())),
+        _ => {}
     }
     counted::autorelease(data::make(&bytes))
 }
 
-extern "C" fn data_using_encoding_lossy(this: Id, selector: Sel, encoding: usize, _lossy: u8) -> Id {
-    data_using_encoding(this, selector, encoding)
-}
-
 extern "C" fn length_of_bytes(this: Id, _: Sel, encoding: usize) -> usize {
-    encode(&units(this), encoding).len()
+    let all = units(this);
+    if !can_encode(&all, encoding) {
+        return 0;
+    }
+    encode(&all, encoding).len()
 }

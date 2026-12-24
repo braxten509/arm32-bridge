@@ -1,23 +1,26 @@
-//! Apple's error message texts and `strerror_r` for 64-bit games.
+//! Apple's error message texts, `strerror` and `strerror_r` for 64-bit games.
 //!
-//! Used by `super::register`. Uses `crate::apple_system::io::apple_errno` and
+//! Used by `super::register` and `apple::services::extras::error_texts`. Uses `crate::apple_system::io::apple_errno` and
 //! `crate::loader::symbols::Registry`.
 //!
 //! The texts are Apple's own, indexed by Apple's error numbers, so nothing is looked up in the
 //! host system: its numbers and wording differ. `strerror_r` returns an `int` and never
 //! touches `errno`.
 //!
-//! Main parts, in order: the message table, `register` and `strerror_r`.
+//! Main parts, in order: the message table, `register`, `error_message`, `strerror`, and
+//! `strerror_r`.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::ffi::CString;
 
 use libc::c_char;
 
 use crate::apple_system::io::apple_errno;
 use crate::loader::symbols::Registry;
 
-/// Apple's `sys_errlist`, from number 0 to `ELAST` (106).
-const DARWIN_ERROR_MESSAGES: [&str; 107] = [
+/// Apple's `sys_errlist`, from number 0 to `ELAST` (107).
+const DARWIN_ERROR_MESSAGES: [&str; 108] = [
     "Undefined error: 0",
     "Operation not permitted",
     "No such file or directory",
@@ -125,10 +128,33 @@ const DARWIN_ERROR_MESSAGES: [&str; 107] = [
     "State not recoverable",
     "Previous owner died",
     "Interface output queue is full",
+    "Capabilities insufficient",
 ];
 
 pub(super) fn register(registry: &mut Registry) {
+    registry.function("strerror", error_string as usize);
     registry.function("strerror_r", error_string_reentrant as usize);
+}
+
+/// Apple's words for one of its error numbers, or `None` for a number it does not know.
+pub(crate) fn error_message(error_number: i32) -> Option<&'static str> {
+    let index = usize::try_from(error_number).ok()?;
+    DARWIN_ERROR_MESSAGES.get(index).copied()
+}
+
+/// Apple's `strerror`. The text stays valid until the same thread asks again.
+extern "C" fn error_string(error_number: i32) -> *const c_char {
+    thread_local! {
+        static LAST: RefCell<CString> = RefCell::default();
+    }
+    let message = match error_message(error_number) {
+        Some(text) => text.to_string(),
+        None => format!("Unknown error: {error_number}"),
+    };
+    LAST.with_borrow_mut(|last| {
+        *last = CString::new(message).unwrap_or_default();
+        last.as_ptr()
+    })
 }
 
 /// Apple's `strerror_r`: writes as much of the error text as fits.
@@ -139,11 +165,9 @@ extern "C" fn error_string_reentrant(error_number: i32, buffer: *mut c_char, len
     if buffer.is_null() && length > 0 {
         return apple_errno(libc::EINVAL);
     }
-    let known = usize::try_from(error_number)
-        .ok()
-        .and_then(|index| DARWIN_ERROR_MESSAGES.get(index));
+    let known = error_message(error_number);
     let message = match known {
-        Some(&text) => Cow::Borrowed(text),
+        Some(text) => Cow::Borrowed(text),
         None => Cow::Owned(format!("Unknown error: {error_number}")),
     };
     if length > 0 {

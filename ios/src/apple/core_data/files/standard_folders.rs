@@ -9,7 +9,8 @@
 
 use std::fs;
 
-use super::file_manager::set_error;
+use super::file_errors::Doing;
+use super::file_manager::{answered, set_error};
 use super::file_manager_extras::file_url;
 use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::shared::object::methods;
@@ -55,11 +56,8 @@ extern "C" fn url_for_directory(
         set_error(error, format!("unknown search path directory {directory}"));
         return 0;
     };
-    if should_create != 0 {
-        if let Err(io_error) = fs::create_dir_all(&path) {
-            set_error(error, format!("can't create folder {path}: {io_error}"));
-            return 0;
-        }
+    if should_create != 0 && !answered(fs::create_dir_all(&path), Doing::Saving, &path, error) {
+        return 0;
     }
     file_url(&path)
 }
@@ -72,8 +70,7 @@ fn replacement_folder(error: *mut Id) -> Id {
         &[],
     ));
     let path = format!("{}/tmp/{unique}", foundation::home());
-    if let Err(io_error) = fs::create_dir_all(&path) {
-        set_error(error, format!("can't create folder {path}: {io_error}"));
+    if !answered(fs::create_dir_all(&path), Doing::Saving, &path, error) {
         return 0;
     }
     file_url(&path)

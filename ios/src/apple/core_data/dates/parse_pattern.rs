@@ -76,7 +76,12 @@ pub fn parse_date(
 ) -> Option<Parsed> {
     let input: Vec<char> = text.chars().collect();
     let list = tokens(pattern);
-    let mut position = 0;
+    // Apple passes over spaces before the date.
+    let mut position = if pattern.starts_with(char::is_whitespace) {
+        0
+    } else {
+        input.iter().take_while(|character| character.is_whitespace()).count()
+    };
     let mut parsed = Parsed::default();
     for (index, token) in list.iter().enumerate() {
         match token {
@@ -91,7 +96,9 @@ pub fn parse_date(
                         }
                     } else {
                         let got = *input.get(position)?;
-                        if !got.to_lowercase().eq(wanted.to_lowercase()) {
+                        // A dash may stand where the pattern has a slash.
+                        let same = got.to_lowercase().eq(wanted.to_lowercase()) || (wanted, got) == ('/', '-');
+                        if !same {
                             return None;
                         }
                         position += 1;

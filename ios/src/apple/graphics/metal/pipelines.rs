@@ -25,7 +25,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
 const LIBRARY_ERROR_FUNCTION_NOT_FOUND: isize = 5;
-const COMPUTE_MAX_THREADS_PER_GROUP: usize = 256;
+/// What iPhone chips from the A11 on report.
+const COMPUTE_MAX_THREADS_PER_GROUP: usize = 1024;
 const COMPUTE_EXECUTION_WIDTH: usize = 32;
 
 struct RenderPipelineState {
@@ -327,7 +328,7 @@ extern "C" fn compute_pipeline_label(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn compute_max_threads(_this: Id, _: Sel) -> usize {
-    COMPUTE_MAX_THREADS_PER_GROUP
+    backend().most_group_threads().min(COMPUTE_MAX_THREADS_PER_GROUP)
 }
 
 extern "C" fn compute_execution_width(_this: Id, _: Sel) -> usize {

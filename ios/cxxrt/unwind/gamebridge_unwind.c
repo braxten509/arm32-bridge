@@ -6,9 +6,12 @@
  *  - Finding a frame's unwind information: Apple's compact unwind tables
  *    (__unwind_info) or __eh_frame FDEs for the game's Mach-O code, and the
  *    ELF .eh_frame (through .eh_frame_hdr) for this runtime's own code.
- *    Any other code (Game Bridge's Rust code, the system libraries) is not
- *    unwound: an exception reaching it with no handler on the way is
- *    uncaught, so nothing that code holds (locks, memory) is skipped.
+ *    Game Bridge's own Rust code is crossed the same way when a handler of
+ *    the game's waits beyond it: Apple's methods raise, and the game catches.
+ *    Its cleanups can't run (an extern "C" function may not unwind), so what
+ *    it holds is skipped; with no handler, nothing is unwound at all.
+ *    The system's libraries are not unwound: an exception reaching them with
+ *    no handler on the way is uncaught.
  */
 
 #define _GNU_SOURCE 1
@@ -558,7 +561,8 @@ gb_elf_callback (struct dl_phdr_info *info, size_t size, void *data)
   const ElfW(Phdr) *hdr_segment = NULL;
   const unsigned char *hdr, *p;
   _Unwind_Ptr eh_frame, count;
-  int i, inside = 0;
+  int i, inside = 0, ours = 0;
+  uintptr_t runtime = (uintptr_t) gamebridge_cxxrt_text_start;
   (void) size;
 
   for (i = 0; i < info->dlpi_phnum; i++)
@@ -567,12 +571,15 @@ gb_elf_callback (struct dl_phdr_info *info, size_t size, void *data)
       uintptr_t at = info->dlpi_addr + ph->p_vaddr;
       if (ph->p_type == PT_LOAD && search->pc >= at && search->pc < at + ph->p_memsz)
 	inside = 1;
+      if (ph->p_type == PT_LOAD && runtime >= at && runtime < at + ph->p_memsz)
+	ours = 1;
       else if (ph->p_type == PT_GNU_EH_FRAME)
 	hdr_segment = ph;
     }
   if (!inside)
     return 0;
-  if (hdr_segment == NULL)
+  /* Only the library this runtime is linked into: Game Bridge itself.  */
+  if (!ours || hdr_segment == NULL)
     return 1;
   hdr = (const unsigned char *) (info->dlpi_addr + hdr_segment->p_vaddr);
   /* version 1; the table must be the usual sorted datarel sdata4 one.  */
@@ -731,17 +738,14 @@ gb_find_unwind_info (void *pc_pointer, struct gb_unwind_info *info)
 	return found;
       }
 
-  if (pc >= (uintptr_t) gamebridge_cxxrt_text_start
-      && pc < (uintptr_t) gamebridge_cxxrt_text_end)
-    {
-      struct gb_elf_search search = { pc, NULL, 0 };
-      dl_iterate_phdr (gb_elf_callback, &search);
-      if (search.fde == NULL)
-	return GB_UNWIND_NONE;
-      memset (info, 0, sizeof *info);
-      info->fde = search.fde;
-      info->func = search.func;
-      return GB_UNWIND_FDE;
-    }
-  return GB_UNWIND_NONE;
+  struct gb_elf_search search = { pc, NULL, 0 };
+  dl_iterate_phdr (gb_elf_callback, &search);
+  if (search.fde == NULL)
+    return GB_UNWIND_NONE;
+  memset (info, 0, sizeof *info);
+  info->fde = search.fde;
+  info->func = search.func;
+  info->skip_cleanups = pc < (uintptr_t) gamebridge_cxxrt_text_start
+			|| pc >= (uintptr_t) gamebridge_cxxrt_text_end;
+  return GB_UNWIND_FDE;
 }

@@ -381,24 +381,7 @@ extern "C" fn cf_string_get_int_value(text: Id) -> i32 {
     if text == 0 {
         return 0;
     }
-    let content = string::get(text);
-    let trimmed = content.trim_start();
-    let mut end = 0usize;
-    let bytes = trimmed.as_bytes();
-    if matches!(bytes.first(), Some(b'+' | b'-')) {
-        end += 1;
-    }
-    while matches!(bytes.get(end), Some(b'0'..=b'9')) {
-        end += 1;
-    }
-    if end == 0 || (end == 1 && matches!(bytes[0], b'+' | b'-')) {
-        return 0;
-    }
-    match trimmed[..end].parse::<i64>() {
-        Ok(value) => value.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-        Err(_) if bytes[0] == b'-' => i32::MIN,
-        Err(_) => i32::MAX,
-    }
+    runtime::send(text, "intValue", &[]) as i32
 }
 
 extern "C" fn cf_string_get_maximum_size_of_filesystem_representation(text: Id) -> isize {

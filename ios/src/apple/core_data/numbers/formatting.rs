@@ -21,6 +21,8 @@ pub const STYLE_CURRENCY_ACCOUNTING: i64 = 10;
 
 const DEFAULT_MAX_INTEGER_DIGITS: usize = 42;
 const DEFAULT_GROUP_SIZE: usize = 3;
+/// Fraction digits a double has beyond its first digit; scientific style shows all of them.
+const SCIENTIFIC_FRACTION_DIGITS: usize = 14;
 const ROUNDING_CEILING: i64 = 0;
 const ROUNDING_FLOOR: i64 = 1;
 const ROUNDING_DOWN: i64 = 2;
@@ -28,6 +30,8 @@ const ROUNDING_UP: i64 = 3;
 const ROUNDING_HALF_EVEN: i64 = 4;
 const ROUNDING_HALF_DOWN: i64 = 5;
 const MAX_EXACT_MULTIPLIER: f64 = 1e18;
+/// The true minus sign, which only ordinals use.
+const MINUS_SIGN: &str = "\u{2212}";
 
 const ONES: [&str; 20] = [
     "zero",
@@ -66,12 +70,15 @@ pub struct Settings {
     pub max_fraction: usize,
     pub grouping: bool,
     pub group_size: usize,
+    /// Digits in each group after the first one from the right.
+    pub second_group: usize,
     pub decimal: String,
     pub group: String,
     pub currency_symbol: String,
     pub currency_code: String,
     pub symbol_after: bool,
     pub symbol_space: bool,
+    pub percent_space: bool,
     pub percent: String,
     pub minus: String,
     pub plus: String,
@@ -98,7 +105,7 @@ impl Settings {
         let (min_fraction, max_fraction, grouping) = match style {
             STYLE_DECIMAL => (0, 3, true),
             STYLE_PERCENT => (0, 0, true),
-            STYLE_SCIENTIFIC => (0, 6, false),
+            STYLE_SCIENTIFIC => (0, SCIENTIFIC_FRACTION_DIGITS, false),
             _ if currency_like => (digits, digits, true),
             _ => (0, 0, false),
         };
@@ -110,12 +117,14 @@ impl Settings {
             max_fraction,
             grouping,
             group_size: DEFAULT_GROUP_SIZE,
+            second_group: info.second_group,
             decimal: info.decimal.clone(),
             group: info.group.clone(),
             currency_symbol: symbol.to_string(),
             currency_code: currency_code.to_string(),
             symbol_after: info.symbol_after,
             symbol_space: info.symbol_space,
+            percent_space: info.percent_space,
             percent: "%".into(),
             minus: "-".into(),
             plus: "+".into(),
@@ -150,7 +159,7 @@ impl Amount {
     fn negative(self) -> bool {
         match self {
             Amount::Integer(whole) => whole < 0,
-            Amount::Float(float_value) => float_value < 0.0,
+            Amount::Float(float_value) => float_value.is_sign_negative(),
         }
     }
 
@@ -174,7 +183,10 @@ pub fn format_number(value: f64, settings: &Settings) -> String {
 /// Formats exact integer or floating-point `amount` according to `settings`.
 pub fn format_amount(amount: Amount, settings: &Settings) -> String {
     if amount.float().is_nan() {
-        return settings.not_a_number.clone();
+        return match settings.style {
+            STYLE_SPELL_OUT => "not a number".into(),
+            _ => settings.not_a_number.clone(),
+        };
     }
     let amount = amount.times(
         settings
@@ -186,7 +198,7 @@ pub fn format_amount(amount: Amount, settings: &Settings) -> String {
         return if value < 0.0 {
             format!("{}{}", settings.minus, settings.infinity)
         } else {
-            settings.infinity.clone()
+            format!("{}{}", settings.plus, settings.infinity)
         };
     }
     match settings.style {
@@ -215,16 +227,26 @@ pub fn format_amount(amount: Amount, settings: &Settings) -> String {
                 Amount::Integer(integer) => integer,
                 Amount::Float(float_value) => float_value.round() as i128,
             };
-            return format!("{number}{}", ordinal_suffix((number % 100) as i64));
+            let digits = group_digits(
+                &number.unsigned_abs().to_string(),
+                ",",
+                DEFAULT_GROUP_SIZE,
+                DEFAULT_GROUP_SIZE,
+            );
+            let sign = if number < 0 { MINUS_SIGN } else { "" };
+            return format!("{sign}{digits}{}", ordinal_suffix((number % 100) as i64));
         }
         STYLE_SCIENTIFIC => {
-            if value == 0.0 {
-                return "0E0".into();
+            let written = format!("{:.*e}", SCIENTIFIC_FRACTION_DIGITS, value.abs());
+            let (mantissa, exponent) = written.split_once('e').unwrap_or((&written, "0"));
+            let (mut body, _) = number_body(Amount::Float(mantissa.parse().unwrap_or(0.0)), settings);
+            let mut exponent: i32 = exponent.parse().unwrap_or(0);
+            if body.starts_with("10") {
+                // Rounding reached the next power of ten.
+                body = number_body(Amount::Integer(1), settings).0;
+                exponent += 1;
             }
-            let exponent = value.abs().log10().floor() as i32;
-            let mantissa = value / 10f64.powi(exponent);
-            let (body, _) = number_body(Amount::Float(mantissa), settings);
-            let sign = if value < 0.0 { settings.minus.as_str() } else { "" };
+            let sign = if amount.negative() { settings.minus.as_str() } else { "" };
             return format!("{sign}{body}E{exponent}");
         }
         _ => {}
@@ -235,7 +257,7 @@ pub fn format_amount(amount: Amount, settings: &Settings) -> String {
             return zero.clone();
         }
     }
-    let negative = amount.negative() && !is_zero;
+    let negative = amount.negative();
     let space = if settings.symbol_space { "\u{a0}" } else { "" };
     let decorated = match settings.style {
         STYLE_CURRENCY | STYLE_CURRENCY_ACCOUNTING => {
@@ -253,7 +275,10 @@ pub fn format_amount(amount: Amount, settings: &Settings) -> String {
             }
         }
         STYLE_CURRENCY_PLURAL => format!("{body} {}", settings.currency_code),
-        STYLE_PERCENT => format!("{body}{space}{}", settings.percent),
+        STYLE_PERCENT => {
+            let space = if settings.percent_space { "\u{a0}" } else { "" };
+            format!("{body}{space}{}", settings.percent)
+        }
         _ => body,
     };
     if negative {
@@ -354,19 +379,26 @@ fn amount_text(amount: Amount, places: usize, mode: i64) -> String {
     }
 }
 
-fn group_digits(digits: &str, separator: &str, size: usize) -> String {
+/// Puts `separator` before the last `size` digits, then before every `second` digits to their left.
+fn group_digits(digits: &str, separator: &str, size: usize, second: usize) -> String {
     if size == 0 || digits.len() <= size {
         return digits.to_string();
     }
+    // A size the game chose itself applies to every group.
+    let second = if size == DEFAULT_GROUP_SIZE {
+        second.max(1)
+    } else {
+        size
+    };
+    let (left, last) = digits.split_at(digits.len() - size);
     let mut output = String::new();
-    let first = digits.len() % size;
-    for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (index + size - first).is_multiple_of(size) {
+    for (index, character) in left.chars().enumerate() {
+        if index > 0 && (left.len() - index).is_multiple_of(second) {
             output.push_str(separator);
         }
         output.push(character);
     }
-    output
+    format!("{output}{separator}{last}")
 }
 
 /// Formats the unsigned digit body (integer + grouped separators + fraction) of `value`.
@@ -393,7 +425,7 @@ fn number_body(value: Amount, settings: &Settings) -> (String, bool) {
     let is_zero =
         integer.chars().all(|character| character == '0') && fraction.chars().all(|character| character == '0');
     let integer = if settings.grouping {
-        group_digits(&integer, &settings.group, settings.group_size)
+        group_digits(&integer, &settings.group, settings.group_size, settings.second_group)
     } else {
         integer
     };

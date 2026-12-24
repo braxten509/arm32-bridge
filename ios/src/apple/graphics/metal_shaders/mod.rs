@@ -9,13 +9,16 @@
 //! `msl_*` modules serve source strings.
 //!
 //! Main parts, in order: internal module declarations, public shader reflection and library types
-//! (`ShaderStage`, `ResourceKind`, `ResourceBinding`, `VertexAttribute`, `TranslatedFunction`,
-//! `ShaderLibrary`), and the `compile_metallib` and `compile_msl` entry points.
+//! (`ShaderStage`, `ResourceKind`, `SamplerChoice`, `FunctionConstant`, `ResourceBinding`,
+//! `VertexAttribute`, `TranslatedFunction`, `ShaderLibrary`), and the `compile_metallib` and `compile_msl` entry points.
 
 mod air_instructions;
 mod air_intrinsics;
+mod air_math;
 mod air_memory;
 mod air_metadata;
+mod air_operators;
+mod air_samplers;
 mod air_to_glsl;
 mod air_values;
 mod bitcode;
@@ -33,12 +36,31 @@ mod msl_expressions;
 mod msl_lexer;
 mod msl_parser;
 mod msl_preprocess;
+mod msl_samplers;
 mod msl_scope;
 mod msl_statement_parser;
 mod msl_statements;
 mod msl_textures;
 mod msl_to_glsl;
 mod msl_types;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// The line that sets a compute shader's group size, which the game only names when it runs it.
+pub const GROUP_SIZE_LINE: &str = "layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;";
+/// Stands at the start of a compute shader, where threads outside the grid must stop.
+pub const GRID_GUARD_LINE: &str = "// threads outside the grid stop here";
+/// Followed by a buffer's index: how many 32-bit words the game gives that shared memory.
+pub const SHARED_WORDS: &str = "SHARED_WORDS_";
+/// Ends the name of the uniform that says at which 32-bit word a kernel's buffer starts.
+pub const STORAGE_START: &str = "_start";
+/// The uniform that holds the first copy a draw asks for.
+pub const FIRST_INSTANCE: &str = "first_instance";
+/// The uniform that holds the number added to every index of a draw.
+pub const FIRST_VERTEX: &str = "first_vertex";
+/// Set in a sampler written in a shader when its coordinates count pixels.
+pub const FIXED_SAMPLER_COUNTS_PIXELS: u64 = 1 << 15;
 
 /// Execution stage of a translated Metal shader entry point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +81,45 @@ pub enum ResourceKind {
     Sampler,
 }
 
+/// Which sampler a shader looks at a texture with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SamplerChoice {
+    /// None: the shader only reads single pixels.
+    #[default]
+    Unsampled,
+    /// The one the game sets at this index.
+    Slot(u32),
+    /// One written in the shader itself, packed the way Apple's compiler does.
+    Fixed(u64),
+}
+
+/// A constant that a game may set when it asks for a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionConstant {
+    pub name: String,
+    /// The type's Metal name, as in `bool` or `float4`.
+    pub type_name: String,
+    pub index: u32,
+}
+
+/// The values a game gives for function constants, as raw bytes.
+#[derive(Clone, Debug, Default)]
+pub struct ConstantValues {
+    pub by_index: HashMap<u32, Vec<u8>>,
+    pub by_name: HashMap<String, Vec<u8>>,
+}
+
+impl ConstantValues {
+    /// The bytes given for a constant, or `None` when the game left it out.
+    pub fn bytes(&self, constant: &FunctionConstant) -> Option<&[u8]> {
+        let given = self
+            .by_index
+            .get(&constant.index)
+            .or_else(|| self.by_name.get(&constant.name));
+        given.map(Vec::as_slice)
+    }
+}
+
 /// Reflection metadata mapping one Metal resource slot to its GLSL declaration and binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceBinding {
@@ -67,6 +128,10 @@ pub struct ResourceBinding {
     pub metal_index: u32,
     pub gl_binding: u32,
     pub byte_size: Option<u32>,
+    /// For a texture: the sampler it is looked at with.
+    pub sampler: SamplerChoice,
+    /// For a texture: whether the shader compares depths instead of reading them.
+    pub compares: bool,
 }
 
 /// Reflection metadata for one vertex shader input attribute (`[[attribute(N)]]`).
@@ -86,14 +151,34 @@ pub struct TranslatedFunction {
     pub glsl_source: String,
     pub vertex_attributes: Vec<VertexAttribute>,
     pub bindings: Vec<ResourceBinding>,
-    pub local_size: [u32; 3],
+    /// Indices of the memory a compute threadgroup shares, sized by the game when it runs.
+    pub shared_buffers: Vec<u32>,
     pub outputs_depth: bool,
+    /// Constants the game may set; the text here was made with those it gave.
+    pub constants: Vec<FunctionConstant>,
 }
 
 /// Collection of translated Metal shader functions from one `.metallib` or MSL source unit.
 #[derive(Clone, Debug)]
 pub struct ShaderLibrary {
     pub functions: Vec<TranslatedFunction>,
+    /// The archive the functions came from, kept to translate them again with other constants.
+    archive: Option<Arc<[u8]>>,
+}
+
+impl ShaderLibrary {
+    /// One function translated with the constants the game gives; `None` when there is no such one.
+    pub fn specialized(&self, name: &str, constants: &ConstantValues) -> Option<Result<TranslatedFunction, String>> {
+        let function = self.functions.iter().find(|function| function.name == name)?;
+        let Some(archive) = self.archive.as_ref().filter(|_| !function.constants.is_empty()) else {
+            return Some(Ok(function.clone()));
+        };
+        let translated = metallib::parse_metallib(archive).and_then(|archive| {
+            let entry = archive.functions.iter().find(|entry| entry.name == name);
+            translate_entry(entry.ok_or("the function is gone")?, constants)
+        });
+        Some(translated)
+    }
 }
 
 /// Parses an Apple `.metallib` binary (`MTLB` magic) and translates its AIR bitcode functions.
@@ -102,13 +187,23 @@ pub struct ShaderLibrary {
 /// only when none translate.
 pub fn compile_metallib(bytes: &[u8]) -> Result<ShaderLibrary, String> {
     let archive = metallib::parse_metallib(bytes)?;
-    let results = archive.functions.iter().map(|entry| {
-        let translated = metallib::unwrap_bitcode(entry.bitcode)
-            .and_then(bitcode::decode_bitcode)
-            .and_then(|module| air_to_glsl::translate_air_entry(&module, &entry.name, entry.stage));
-        (entry.name.as_str(), translated)
-    });
-    collect_library(results)
+    let results = archive
+        .functions
+        .iter()
+        .map(|entry| (entry.name.as_str(), translate_entry(entry, &ConstantValues::default())));
+    let mut library = collect_library(results)?;
+    if library.functions.iter().any(|function| !function.constants.is_empty()) {
+        library.archive = Some(bytes.into());
+    }
+    Ok(library)
+}
+
+fn translate_entry(
+    entry: &metallib::MetallibFunction<'_>,
+    constants: &ConstantValues,
+) -> Result<TranslatedFunction, String> {
+    let module = metallib::unwrap_bitcode(entry.bitcode).and_then(bitcode::decode_bitcode)?;
+    air_to_glsl::translate_air_entry(&module, &entry.name, entry.stage, constants)
 }
 
 /// Parses Metal Shading Language (MSL) source code and translates all entry points.
@@ -136,6 +231,9 @@ fn collect_library<'a>(
     }
     match first_failure {
         Some(reason) if functions.is_empty() => Err(reason),
-        _ => Ok(ShaderLibrary { functions }),
+        _ => Ok(ShaderLibrary {
+            functions,
+            archive: None,
+        }),
     }
 }

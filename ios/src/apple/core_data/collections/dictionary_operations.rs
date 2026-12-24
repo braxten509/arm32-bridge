@@ -19,8 +19,8 @@ use super::dictionary::{
 use super::number::{is_number, number_as_i64};
 use super::subclasses::{make_with_initializer, Initializer};
 use super::{
-    compare_with_block, compare_with_selector, init_with_contents_of_file, keys_equal, merge_sort, raise_named,
-    write_to_file,
+    compare_with_block, compare_with_selector, init_with_contents_of_file, keys_equal, merge_sort, printing,
+    raise_named, write_to_file,
 };
 use crate::apple::core_data::{plist, string};
 use crate::apple::services::{extras, paths};
@@ -226,30 +226,13 @@ extern "C" fn dictionary_keys_sorted_by_comparator(this: Id, _: Sel, block: usiz
 }
 
 extern "C" fn dictionary_description(this: Id, _: Sel) -> Id {
-    let parts: Vec<String> = dictionary_pairs(this)
-        .into_iter()
-        .map(|(key, value)| format!("{} = {}", string::describe(key), string::describe(value)))
-        .collect();
-    string::make(&format!("{{{}}}", parts.join("; ")))
+    string::make(&printing::dictionary_text(this, 0))
 }
 
 /// Formats entries as `"key" = "value";` lines matching Apple `.strings` files.
 extern "C" fn dictionary_strings_file_format(this: Id, _: Sel) -> Id {
-    let quote = |object: Id| {
-        let text = string::describe(object);
-        let escaped: String = text
-            .chars()
-            .flat_map(|character| match character {
-                '"' => vec!['\\', '"'],
-                '\\' => vec!['\\', '\\'],
-                '\n' => vec!['\\', 'n'],
-                '\t' => vec!['\\', 't'],
-                other => vec![other],
-            })
-            .collect();
-        format!("\"{escaped}\"")
-    };
-    let lines: String = dictionary_pairs(this)
+    let quote = |object: Id| format!("\"{}\"", printing::escaped(&string::describe(object)));
+    let lines: String = printing::sorted_pairs(this)
         .into_iter()
         .map(|(key, value)| format!("{} = {};\n", quote(key), quote(value)))
         .collect();
@@ -317,8 +300,8 @@ extern "C" fn dictionary_description_locale(this: Id, selector: Sel, _locale: Id
     dictionary_description(this, selector)
 }
 
-extern "C" fn dictionary_description_indent(this: Id, selector: Sel, _locale: Id, _indent: usize) -> Id {
-    dictionary_description(this, selector)
+extern "C" fn dictionary_description_indent(this: Id, _: Sel, _locale: Id, indent: usize) -> Id {
+    string::make(&printing::dictionary_text(this, indent))
 }
 
 extern "C" fn dictionary_shared_key_set(_: Class, _: Sel, keys: Id) -> Id {

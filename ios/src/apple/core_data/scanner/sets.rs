@@ -84,8 +84,8 @@ impl Builtin {
             Builtin::Decomposable => is_decomposable(code),
             Builtin::Illegal => false,
             Builtin::UrlQuery | Builtin::UrlFragment => in_url_set("!$&'()*+,;=:@/?"),
-            Builtin::UrlPath => in_url_set("!$&'()*+,;=:@/"),
-            Builtin::UrlHost => in_url_set("!$&'()*+,;=:[]"),
+            Builtin::UrlPath => in_url_set("!$&'()*+,;=@/"),
+            Builtin::UrlHost => in_url_set("!$&'()*+,;="),
             Builtin::UrlUser | Builtin::UrlPassword => in_url_set("!$&'()*+,;="),
         }
     }

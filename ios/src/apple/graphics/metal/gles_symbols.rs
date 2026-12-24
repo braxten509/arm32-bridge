@@ -10,8 +10,8 @@
 
 use super::constants::{
     COMPARE_ALWAYS, COMPARE_EQUAL, COMPARE_GREATER, COMPARE_GREATER_EQUAL, COMPARE_LESS, COMPARE_LESS_EQUAL,
-    COMPARE_NEVER, COMPARE_NOT_EQUAL, SAMPLER_ADDRESS_CLAMP_TO_EDGE, SAMPLER_ADDRESS_MIRROR_REPEAT,
-    SAMPLER_ADDRESS_REPEAT, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_THREE_DIMENSIONAL, TEXTURE_TYPE_TWO_DIMENSIONAL_ARRAY,
+    COMPARE_NEVER, COMPARE_NOT_EQUAL, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_THREE_DIMENSIONAL,
+    TEXTURE_TYPE_TWO_DIMENSIONAL_ARRAY,
 };
 use crate::apple::graphics::metal_shaders::ResourceKind;
 use crate::apple::graphics::opengl::{system, Enum};
@@ -37,6 +37,7 @@ pub(super) const GL_MAP_READ_BIT: u32 = 0x0001;
 pub(super) const GL_TEXTURE_TWO_DIMENSIONAL: Enum = 0x0DE1;
 pub(super) const GL_TEXTURE_THREE_DIMENSIONAL: Enum = 0x806F;
 pub(super) const GL_TEXTURE_TWO_DIMENSIONAL_ARRAY: Enum = 0x8C1A;
+pub(super) const GL_TEXTURE_MULTISAMPLE: Enum = 0x9100;
 pub(super) const GL_TEXTURE_CUBE_MAP: Enum = 0x8513;
 pub(super) const GL_TEXTURE_CUBE_MAP_POSITIVE_X: Enum = 0x8515;
 pub(super) const GL_TEXTURE_MIN_FILTER: Enum = 0x2801;
@@ -113,6 +114,7 @@ system! {
     glDeleteSamplers(count: i32, samplers: *const u32);
     glSamplerParameteri(sampler: u32, name: Enum, value: i32);
     glSamplerParameterf(sampler: u32, name: Enum, value: f32);
+    glSamplerParameterfv(sampler: u32, name: Enum, values: *const f32);
     glDeleteProgram(program: u32);
     glGetUniformBlockIndex(program: u32, name: *const libc::c_char) -> u32;
     glUniformBlockBinding(program: u32, block_index: u32, binding_point: u32);
@@ -135,6 +137,8 @@ system! {
     glClearBufferfv(buffer: Enum, draw_buffer: i32, value: *const f32);
     glClearBufferfi(buffer: Enum, draw_buffer: i32, depth: f32, stencil: i32);
     glClearBufferiv(buffer: Enum, draw_buffer: i32, value: *const i32);
+    glClearBufferuiv(buffer: Enum, draw_buffer: i32, value: *const u32);
+    glUniform3ui(location: i32, first: u32, second: u32, third: u32);
     glDepthFunc(function: Enum);
     glDepthMask(enabled: u8);
     glDepthRangef(near: f32, far: f32);
@@ -179,15 +183,5 @@ pub(super) fn gl_compare_func(function: usize) -> Enum {
         COMPARE_GREATER_EQUAL => 0x0206,
         COMPARE_ALWAYS => 0x0207,
         _ => 0x0207,
-    }
-}
-
-/// Converts an `MTLSamplerAddressMode` to its GLES 3 texture wrap enum.
-pub(super) fn gl_address_mode(mode: usize) -> i32 {
-    match mode {
-        SAMPLER_ADDRESS_REPEAT => GL_REPEAT,
-        SAMPLER_ADDRESS_MIRROR_REPEAT => GL_MIRRORED_REPEAT,
-        SAMPLER_ADDRESS_CLAMP_TO_EDGE => GL_CLAMP_TO_EDGE,
-        _ => GL_CLAMP_TO_EDGE,
     }
 }

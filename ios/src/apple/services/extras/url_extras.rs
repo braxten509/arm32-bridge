@@ -90,11 +90,13 @@ fn missing_error(error_out: *mut Id, message: &str) {
 }
 
 fn resource_value_for(this: Id, key_name: &str) -> Option<Id> {
+    // A base link may be the game's own class, so its text is asked for before taking the lock.
+    let cache_key = (url_text(this), key_name.to_string());
     if let Some(cached) = RESOURCE_VALUES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
-        .and_then(|table| table.get(&(url_text(this), key_name.to_string())).copied())
+        .and_then(|table| table.get(&cache_key).copied())
     {
         return Some(cached);
     }
@@ -238,7 +240,7 @@ extern "C" fn url_by_resolving_bookmark(
     }
     let raw = data::bytes(bookmark);
     match std::str::from_utf8(&raw) {
-        Ok(text) if !text.is_empty() => url(text, false),
+        Ok(text) if !text.is_empty() => url(text),
         _ => {
             missing_error(error_out, "invalid bookmark data");
             0

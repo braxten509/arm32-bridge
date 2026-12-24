@@ -19,6 +19,8 @@ mod format_pattern;
 mod iso8601_formatter;
 mod parse_pattern;
 mod time_zone;
+pub(crate) mod zone_data;
+pub(crate) mod zone_names;
 
 #[cfg(test)]
 mod dates_tests;

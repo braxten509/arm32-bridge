@@ -82,7 +82,7 @@ fn apple_format_reads_unichar_text() {
     assert_eq!(format_object(make("[%C][%S]"), slots.as_ptr()), "[é][hé✓]");
 }
 
-/// Checks that `-capitalizedString` capitalizes each whitespace-delimited word.
+/// Checks that `-capitalizedString` capitalizes every run of letters, as Apple does.
 #[test]
 fn capitalized_string_starts_each_word_upper_case() {
     static ONCE: Once = Once::new();
@@ -93,7 +93,7 @@ fn capitalized_string_starts_each_word_upper_case() {
         "-[NSString capitalizedString] is missing"
     );
     let result = send(text, "capitalizedString", &[]);
-    assert_eq!(get(result), "Hello World\tFoo-bar\nSuccess 1st");
+    assert_eq!(get(result), "Hello World\tFoo-Bar\nSuccess 1St");
 }
 
 /// Checks `-rangeOfString:options:` and `-rangeOfString:options:range:` search flags and bounds.

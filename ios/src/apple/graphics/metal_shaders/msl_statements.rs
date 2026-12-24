@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
 use super::msl_scope::{array_of, Term, Translator};
 use super::msl_types::{AddressSpace, MslExpression, MslParameter, MslStatement, MslType};
+use super::SamplerChoice;
 
 /// What `return` means in the function being written.
 pub(crate) enum ReturnStyle {
@@ -88,6 +89,10 @@ impl Translator<'_> {
     fn statement(&mut self, writer: &mut Writer<'_>, statement: &MslStatement) -> Result<(), String> {
         match statement {
             MslStatement::Empty => {}
+            MslStatement::Sampler(sampler) => self.declare(
+                &sampler.name,
+                Term::Sampler(Some(SamplerChoice::Fixed(sampler.settings))),
+            ),
             MslStatement::Block(_) => {
                 writer.line("{");
                 self.block(writer, statement)?;
@@ -337,6 +342,8 @@ impl Translator<'_> {
             }
         }
 
+        // The function looks at the textures it is given with the sampler it is given.
+        let handed_sampler = arguments.iter().find_map(|argument| self.sampler_named(argument));
         let mut passed = Vec::new();
         for (argument, parameter) in arguments.iter().zip(&function.parameters) {
             let declared = self.unaliased(&parameter.parameter_type);
@@ -347,6 +354,7 @@ impl Translator<'_> {
                 let Term::Texture { name, .. } = self.expression(argument)? else {
                     return Err(format!("'{}' needs a texture", parameter.name));
                 };
+                self.note_sampler(&name, handed_sampler);
                 passed.push(name);
                 continue;
             }
@@ -405,7 +413,7 @@ impl Translator<'_> {
             let declared = self.unaliased(&parameter.parameter_type);
             let glsl_name = identifier(&parameter.name);
             if declared.name.ends_with("sampler") {
-                self.declare(&parameter.name, Term::Sampler);
+                self.declare(&parameter.name, Term::Sampler(None));
             } else if let Some(texture) = TextureShape::parse(&declared.name, &declared.template_arguments) {
                 signature.push(texture.parameter(&glsl_name));
                 self.declare(

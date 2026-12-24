@@ -19,12 +19,12 @@ use super::{
 use crate::apple_objects::runtime;
 use crate::loader::run;
 
-fn moment(wall: f64, offset: i64, zone: &str) -> Moment {
+fn moment(wall: f64, offset: i64) -> Moment {
     Moment {
         kind: Kind::Gregorian,
         wall,
         offset,
-        zone_short: zone.into(),
+        zone: None,
         first_weekday: 1,
         min_days: 1,
         am: "AM".into(),
@@ -36,18 +36,18 @@ fn moment(wall: f64, offset: i64, zone: &str) -> Moment {
 fn date_patterns_format_like_ios() {
     // 2026-10-21 14:05:09.250 wall clock, six hours behind GMT.
     let wall = cal_wall(Kind::Gregorian, 1, 2026, 10, 21, 14, 5, 9, 250_000_000);
-    let sample_moment = moment(wall, -6 * 3600, "MDT");
+    let sample_moment = moment(wall, -6 * 3600);
     assert_eq!(
         format_date("yyyy-MM-dd'T'HH:mm:ss'Z'Z", &sample_moment),
         "2026-10-21T14:05:09Z-0600"
     );
     assert_eq!(
         format_date(&style_pattern(2, 1), &sample_moment),
-        "Oct 21, 2026, 2:05 PM"
+        "Oct 21, 2026 at 2:05 PM"
     );
     assert_eq!(
         format_date(&style_pattern(4, 3), &sample_moment),
-        "Wednesday, October 21, 2026 at 2:05:09 PM MDT"
+        "Wednesday, October 21, 2026 at 2:05:09 PM GMT-6"
     );
     assert_eq!(
         format_date("EEE d MMM yy h:mm:ss.SSS a ZZZZZ 'o''clock' w", &sample_moment),
@@ -56,17 +56,17 @@ fn date_patterns_format_like_ios() {
     // Era years of the calendars built on Gregorian.
     let japanese = Moment {
         kind: Kind::Japanese,
-        ..moment(wall, 0, "GMT")
+        ..moment(wall, 0)
     };
     assert_eq!(format_date("G y", &japanese), "Reiwa 8");
     let buddhist = Moment {
         kind: Kind::Buddhist,
-        ..moment(wall, 0, "GMT")
+        ..moment(wall, 0)
     };
     assert_eq!(format_date("y G", &buddhist), "2569 BE");
     let islamic = Moment {
         kind: Kind::IslamicCivil,
-        ..moment(cal_wall(Kind::Gregorian, 1, 1970, 1, 1, 0, 0, 0, 0), 0, "GMT")
+        ..moment(cal_wall(Kind::Gregorian, 1, 1970, 1, 1, 0, 0, 0, 0), 0)
     };
     assert_eq!(format_date("d M y", &islamic), "22 10 1389");
 }

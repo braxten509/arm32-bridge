@@ -108,7 +108,15 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
             i += 1;
             continue;
         }
-        // Positional arguments (%1$d) are rare; not handled.
+        // `%2$@` takes the second argument, wherever it stands in the format.
+        let digits = fmt[i..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if digits > 0 && fmt.get(i + digits) == Some(&b'$') {
+            let number = std::str::from_utf8(&fmt[i..i + digits])
+                .ok()
+                .and_then(|text| text.parse::<usize>().ok());
+            args.index = number.unwrap_or(1).saturating_sub(1);
+            i += digits + 1;
+        }
         let mut spec = vec![b'%'];
         while i < fmt.len() && b"-+ #0'".contains(&fmt[i]) {
             spec.push(fmt[i]);
@@ -144,9 +152,15 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
         if i >= fmt.len() {
             break;
         }
-        let conversion = fmt[i];
+        // The old capitals mean "long", except that `NSString`'s `%D` stays 32 bits wide.
+        let (conversion, capital) = match fmt[i] {
+            b'D' => (b'd', !objects),
+            b'U' => (b'u', true),
+            b'O' => (b'o', true),
+            other => (other, false),
+        };
         i += 1;
-        let long = matches!(length.as_str(), "l" | "ll" | "q" | "j" | "z" | "t");
+        let long = capital || matches!(length.as_str(), "l" | "ll" | "q" | "j" | "z" | "t");
         match conversion {
             // In NSString formats %C is a unichar and %S a unichar (UTF-16) string.
             b'C' | b'S' if objects => {
@@ -237,7 +251,14 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
                 }));
             }
             b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => {
-                let value = args.next_f64();
+                let mut value = args.next_f64();
+                if value.is_nan() {
+                    // Apple writes "nan" without a sign or leading zeros.
+                    let flags = spec[1..].iter().take_while(|&byte| b"-+ #0'".contains(byte)).count();
+                    let kept: Vec<u8> = spec[1..=flags].iter().copied().filter(|&flag| flag == b'-').collect();
+                    spec.splice(1..=flags, kept);
+                    value = f64::NAN.abs();
+                }
                 spec.push(conversion);
                 out.extend(host_format(&spec, |buffer, limit, format_spec| unsafe {
                     libc::snprintf(buffer, limit, format_spec, value)
@@ -258,13 +279,9 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
                 }
             }
             b'@' if objects => {
+                // A width or precision has no effect on an object's text.
                 let object = args.next() as usize;
-                let text = CString::new(crate::apple::core_data::string::describe(object).replace('\0', "")).unwrap();
-                spec.push(b's');
-                let pointer = text.as_ptr() as usize;
-                out.extend(host_format(&spec, |buffer, limit, format_spec| unsafe {
-                    libc::snprintf(buffer, limit, format_spec, pointer)
-                }));
+                out.extend(crate::apple::core_data::string::describe(object).into_bytes());
             }
             other => {
                 out.push(b'%');

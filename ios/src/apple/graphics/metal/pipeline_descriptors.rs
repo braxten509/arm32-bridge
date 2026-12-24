@@ -154,6 +154,16 @@ pub(super) fn render_pipeline_spec(descriptor: Id) -> Result<RenderPipelineSpec,
             ColorAttachmentBlend::default()
         });
     }
+    // Only targets up to the last one with a picture need blend rules.
+    let is_used = |slot: &usize| {
+        let item = array_slot_existing(colors_array, *slot);
+        item != 0 && property_get(item, "pixelFormat").unwrap_or(0) != 0
+    };
+    let used = (0..MAX_COLOR_ATTACHMENTS)
+        .rev()
+        .find(is_used)
+        .map_or(1, |last| last + 1);
+    color_attachments.truncate(used);
     Ok(RenderPipelineSpec {
         vertex_function,
         fragment_function,

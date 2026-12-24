@@ -542,11 +542,8 @@ extern "C" fn set_make_perform_with(this: Id, _: Sel, selector: Sel, argument: I
 }
 
 extern "C" fn set_description(this: Id, _: Sel) -> Id {
-    let parts: Vec<String> = collections::hash_order(&members(this))
-        .into_iter()
-        .map(string::describe)
-        .collect();
-    string::make(&format!("{{({})}}", parts.join(", ")))
+    let members = collections::hash_order(&members(this));
+    string::make(&collections::printing::list_text(&members, "{(", ")}", 0))
 }
 
 extern "C" fn set_description_locale(this: Id, selector: Sel, _locale: Id) -> Id {

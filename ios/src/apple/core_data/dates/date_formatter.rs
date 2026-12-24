@@ -15,7 +15,7 @@ use super::format_pattern::{
     format_date, month_name, style_pattern, tokens, weekday_name, Moment, Token, MONTHS, WEEKDAYS,
 };
 use super::parse_pattern::{default_two_digit_start, parse_date, wall_from_parsed};
-use super::time_zone::{date_seconds, local_zone, unix_to_wall, wall_to_unix, zone_abbreviation, zone_offset};
+use super::time_zone::{date_seconds, or_default, unix_to_wall, wall_to_unix, zone_offset};
 use super::{log_once, SINCE_1970};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -176,7 +176,7 @@ fn format_with(state: &DateFormatter, pattern: &str, date: Id) -> String {
         kind,
         wall: unix_to_wall(state.zone, unix),
         offset: zone_offset(state.zone, unix),
-        zone_short: zone_abbreviation(state.zone, unix),
+        zone: Some(or_default(state.zone)),
         first_weekday,
         min_days,
         am: state.am.clone(),
@@ -342,10 +342,7 @@ extern "C" fn formatter_set_locale(this: Id, _: Sel, locale: Id) {
 }
 
 extern "C" fn formatter_time_zone(this: Id, _: Sel) -> Id {
-    match formatter(this).zone {
-        0 => local_zone(),
-        zone => zone,
-    }
+    or_default(formatter(this).zone)
 }
 
 extern "C" fn formatter_calendar(this: Id, _: Sel) -> Id {
@@ -454,6 +451,7 @@ extern "C" fn formatter_format_from_template(_: Class, _: Sel, template: Id, _op
             .find(|(letter, _)| letters.contains(*letter))
             .map(|&(letter, width)| letter.to_string().repeat(width))
     };
+    let quarter = find("Qq");
     let (weekday, month, day, year) = (find("Ec"), find("ML"), find("d"), find("yY"));
     let textual_month = fields
         .iter()
@@ -480,30 +478,39 @@ extern "C" fn formatter_format_from_template(_: Class, _: Sel, template: Id, _op
         }
         date.push_str(&parts.join("/"));
     }
-    let hour = find("hHkKj").map(|hour_token| {
-        if hour_token.starts_with('j') {
-            "h".repeat(hour_token.len())
-        } else {
-            hour_token
-        }
+    if let Some(quarter) = quarter {
+        date.insert_str(0, &format!("{quarter} "));
+    }
+    // The letter `j` means the usual clock; two of them ask for the longer AM or PM.
+    let half_day = if find("j").is_some_and(|token| token.len() == 2) {
+        " aaaa"
+    } else {
+        " a"
+    };
+    let hour = find("hHkKj").map(|token| match token.as_str() {
+        "j" | "jj" => "h".to_string(),
+        "H" => "HH".to_string(),
+        _ => token.replace('j', "h"),
     });
     let mut time = String::new();
     if let Some(hour) = &hour {
         time.push_str(hour);
-        if let Some(minute) = find("m") {
-            time.push_str(&format!(":{minute}"));
+        // After an hour, minutes and seconds always have two digits.
+        if find("m").is_some() {
+            time.push_str(":mm");
         }
-        if let Some(second) = find("s") {
-            time.push_str(&format!(":{second}"));
+        if find("s").is_some() {
+            time.push_str(":ss");
         }
         if hour.starts_with(['h', 'K']) {
-            time.push_str(" a");
+            time.push_str(half_day);
         }
     } else if let Some(minute) = find("m") {
-        time.push_str(&minute);
-        if let Some(second) = find("s") {
-            time.push_str(&format!(":{second}"));
-        }
+        time = if find("s").is_some() {
+            "mm:ss".to_string()
+        } else {
+            minute
+        };
     }
     let joined = match (date.trim().is_empty(), time.is_empty()) {
         (false, false) => format!("{}, {time}", date.trim()),

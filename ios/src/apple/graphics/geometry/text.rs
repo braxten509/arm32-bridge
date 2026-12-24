@@ -5,15 +5,17 @@
 //! `super::{Point, Rect, Size}`, `crate::apple::core_data::string`, `crate::apple_objects::runtime`,
 //! and `crate::loader::symbols`.
 //!
-//! Main parts, in order: integer-format threshold constant, `numbers` parser, `register`, number
+//! Main parts, in order: digit counts, `numbers` parser, `register`, number
 //! formatting helper, and `CG*FromString` / `NSStringFromCG*` C exports.
 
 use super::{Point, Rect, Size, Transform};
-use crate::apple::core_data::string;
+use crate::apple::core_data::{collections, string};
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
-const WHOLE_NUMBER_LIMIT: f64 = 1e15;
+/// Significant digits that show a `double` and a whole-number `float` completely.
+const DOUBLE_DIGITS: i32 = 17;
+const FLOAT_DIGITS: i32 = 8;
 
 /// Edge insets `{ top, left, bottom, right }` matching UIKit's `UIEdgeInsets` C layout.
 #[repr(C)]
@@ -52,14 +54,31 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("NSStringFromUIEdgeInsets", string_from_edge_insets as usize);
 }
 
-/// Formats a floating-point number as UIKit writes it (`%g`, without trailing zeros).
+/// Writes a coordinate with all of its digits, as UIKit does.
+///
+/// A 32-bit game's coordinates are floats, which have fewer digits; a value that is exactly a
+/// float and has a fraction is shown as one.
 fn number_text(value: f64) -> String {
-    if value == value.trunc() && value.abs() < WHOLE_NUMBER_LIMIT {
-        format!("{}", value as i64)
+    let digits = if value.fract() != 0.0 && (value as f32) as f64 == value {
+        FLOAT_DIGITS
     } else {
-        let text = format!("{value:.6}");
-        text.trim_end_matches('0').trim_end_matches('.').to_string()
-    }
+        DOUBLE_DIGITS
+    };
+    collections::general_text(value, digits)
+}
+
+/// `{x, y}`, also used for a size's width and height.
+pub(crate) fn pair_text(first: f64, second: f64) -> String {
+    format!("{{{}, {}}}", number_text(first), number_text(second))
+}
+
+/// `{{x, y}, {width, height}}`.
+pub(crate) fn rect_text(rect: Rect) -> String {
+    format!(
+        "{{{}, {}}}",
+        pair_text(rect.origin.x, rect.origin.y),
+        pair_text(rect.size.width, rect.size.height)
+    )
 }
 
 extern "C" fn point_from_string(text: Id) -> Point {
@@ -78,25 +97,15 @@ extern "C" fn rect_from_string(text: Id) -> Rect {
 }
 
 extern "C" fn string_from_point(point: Point) -> Id {
-    string::make(&format!("{{{}, {}}}", number_text(point.x), number_text(point.y)))
+    string::make(&pair_text(point.x, point.y))
 }
 
 extern "C" fn string_from_size(size: Size) -> Id {
-    string::make(&format!(
-        "{{{}, {}}}",
-        number_text(size.width),
-        number_text(size.height)
-    ))
+    string::make(&pair_text(size.width, size.height))
 }
 
 extern "C" fn string_from_rect(rect: Rect) -> Id {
-    string::make(&format!(
-        "{{{{{}, {}}}, {{{}, {}}}}}",
-        number_text(rect.origin.x),
-        number_text(rect.origin.y),
-        number_text(rect.size.width),
-        number_text(rect.size.height)
-    ))
+    string::make(&rect_text(rect))
 }
 
 extern "C" fn affine_transform_from_string(text: Id) -> Transform {

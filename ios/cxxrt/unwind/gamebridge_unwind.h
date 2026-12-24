@@ -62,11 +62,12 @@ struct gb_unwind_info
   uintptr_t lsda;             /* compact: the function's LSDA, or 0 */
   uintptr_t personality;      /* compact: personality routine, or 0 */
   const struct dwarf_fde *fde;   /* GB_UNWIND_FDE */
+  int skip_cleanups;          /* Game Bridge's Rust code: crossed, its personality never asked */
 };
 
 /* How to unwind the frame containing PC: GB_UNWIND_COMPACT or
    GB_UNWIND_FDE (with INFO filled in), or GB_UNWIND_NONE for code that
-   is neither the game's nor this runtime's.  */
+   is neither the game's nor Game Bridge's.  */
 int gb_find_unwind_info (void *pc, struct gb_unwind_info *info);
 
 /* Loads every register in REGS, sets sp, jumps to pc.  */

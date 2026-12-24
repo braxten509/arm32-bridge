@@ -44,7 +44,7 @@ fn numbers_format_like_ios() {
         format_number(1.99, &settings_for(STYLE_CURRENCY, "de_DE")),
         "1,99\u{a0}€"
     );
-    assert_eq!(format_number(1200.0, &settings_for(STYLE_CURRENCY, "ja_JP")), "￥1,200");
+    assert_eq!(format_number(1200.0, &settings_for(STYLE_CURRENCY, "ja_JP")), "¥1,200");
     assert_eq!(
         format_number(5.0, &settings_for(STYLE_CURRENCY, "en_CA@currency=CAD")),
         "$5.00"

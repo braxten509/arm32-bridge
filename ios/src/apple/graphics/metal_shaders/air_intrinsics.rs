@@ -1,15 +1,18 @@
 //! Apple `air.*` and `llvm.*` intrinsic calls as GLSL ES expressions and statements.
 //!
 //! Used by `air_instructions.rs` for every call. A call it does not know is an error, so no shader
-//! is emitted with a function GLSL lacks. Uses `air_values`, `air_memory` and `glsl_shapes`.
+//! is emitted with a function GLSL lacks. Uses `air_values`, `air_memory`, `air_math`,
+//! `air_samplers` and `glsl_shapes`.
 //!
-//! Main parts, in order: `emit_call`, then private lowerings for texture sampling, texture reads
-//! and writes, atomics, number conversions and math functions.
+//! Main parts, in order: `emit_call`, helpers for texture arguments and colors, and private
+//! lowerings for texture reads and writes, and atomics.
 
-use super::air_memory::pointer;
+use super::air_math::{convert, math, split_number};
+use super::air_memory::{pointer, store_text};
+use super::air_samplers::{gather, level_count, sample, texture_uniform};
 use super::air_values::{Emitter, Operand, Pointer};
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
-use super::{ResourceKind, ShaderStage};
+use super::{ResourceKind, SamplerChoice};
 
 /// Lowers one call; `result_id` is the value it defines, if any.
 pub(crate) fn emit_call(
@@ -30,6 +33,13 @@ pub(crate) fn emit_call(
     {
         return Ok(());
     }
+    // Two-valued functions come under several names, as in `___metal_frexp_float_pthreadint32`.
+    if ["sincos", "modf", "frexp"]
+        .iter()
+        .any(|function| name.contains(function))
+    {
+        return two_values(emitter, result_id, name, arguments);
+    }
     let Some(rest) = name.strip_prefix("air.").or_else(|| name.strip_prefix("llvm.")) else {
         return Err(format!("call to '{name}' is not supported"));
     };
@@ -38,13 +48,31 @@ pub(crate) fn emit_call(
     } else if rest.starts_with("wg.barrier") || rest.starts_with("simdgroup.barrier") {
         emitter.line("memoryBarrierShared();");
         emitter.line("barrier();");
-    } else if rest.starts_with("sample_texture_") {
+    } else if rest.starts_with("sample_") {
         sample(emitter, result_id, rest, arguments)?;
-    } else if rest.starts_with("read_texture_")
-        || rest.starts_with("write_texture_")
-        || rest.starts_with("get_width_texture_")
-        || rest.starts_with("get_height_texture_")
-        || rest.starts_with("get_depth_texture_")
+    } else if rest.starts_with("gather_") {
+        gather(emitter, result_id, rest, arguments)?;
+    } else if rest.starts_with("get_num_mip_levels_") {
+        let texture = arguments
+            .first()
+            .copied()
+            .ok_or("a texture question without a texture")?;
+        let count = level_count(emitter, texture)?;
+        assign_color(emitter, result_id, &count)?;
+    } else if rest.starts_with("is_function_constant_defined") {
+        let constant = arguments.first().copied().ok_or("a question about no constant")?;
+        let is_set = emitter.has_constant(constant);
+        assign_color(emitter, result_id, &is_set.to_string())?;
+    } else if [
+        "read_",
+        "write_",
+        "get_width_",
+        "get_height_",
+        "get_depth_",
+        "get_array_size_",
+    ]
+    .iter()
+    .any(|prefix| rest.starts_with(prefix))
     {
         texture_access(emitter, result_id, rest, arguments)?;
     } else if rest.starts_with("atomic.") {
@@ -56,29 +84,62 @@ pub(crate) fn emit_call(
             values.push(emitter.value(argument)?);
         }
         let shape = emitter.value_shape(id)?;
+        let source = match arguments.first() {
+            Some(&argument) => emitter.value_shape(argument)?,
+            None => shape.clone(),
+        };
         let expression = if rest.starts_with("convert.") {
-            convert(rest, &shape, &values)?
+            let value = values.first().ok_or("conversion without a value")?;
+            convert(rest, &source, &shape, value)?
         } else {
-            let source = match arguments.first() {
-                Some(&argument) => emitter.value_shape(argument)?,
-                None => shape.clone(),
-            };
-            math(rest, &source, &values).ok_or_else(|| format!("function '{name}' is not supported"))?
+            math(emitter, rest, &source, &values).ok_or_else(|| format!("function '{name}' is not supported"))?
         };
         emitter.line(&format!("v{id} = {expression};"));
     }
     Ok(())
 }
 
-fn texture_of(emitter: &Emitter<'_>, value_id: usize) -> Result<(String, TextureShape), String> {
+/// A function that answers one value and stores another through its second argument.
+fn two_values(
+    emitter: &mut Emitter<'_>,
+    result_id: Option<usize>,
+    name: &str,
+    arguments: &[usize],
+) -> Result<(), String> {
+    let [number, place] = arguments else {
+        return Err(format!("'{name}' needs a number and a place"));
+    };
+    let shape = emitter.value_shape(*number)?;
+    let value = emitter.value(*number)?;
+    let (answer, second) =
+        split_number(name, &shape, &value).ok_or_else(|| format!("function '{name}' is not supported"))?;
+    // `frexp` stores a whole number, the others the kind they were given: a `half` fills two bytes.
+    let second_shape = if name.contains("frexp") {
+        Shape::of(Scalar::Int, shape.lanes())
+    } else {
+        shape
+    };
+    store_text(emitter, *place, &second_shape, &second)?;
+    if let Some(id) = result_id {
+        emitter.line(&format!("v{id} = {answer};"));
+    }
+    Ok(())
+}
+
+/// The GLSL name, kind and Metal index of a texture argument.
+pub(crate) fn texture_of(emitter: &Emitter<'_>, value_id: usize) -> Result<(String, TextureShape, u32), String> {
     match emitter.operands.get(&value_id) {
-        Some(Operand::Texture { name, texture }) => Ok((name.clone(), texture.clone())),
+        Some(Operand::Texture {
+            name,
+            texture,
+            metal_index,
+        }) => Ok((name.clone(), texture.clone(), *metal_index)),
         _ => Err("texture call without a texture argument".to_string()),
     }
 }
 
 /// Stores a sampled or read color, which newer AIR wraps in a struct with a residency flag.
-fn assign_color(emitter: &mut Emitter<'_>, id: Option<usize>, color: &str) -> Result<(), String> {
+pub(crate) fn assign_color(emitter: &mut Emitter<'_>, id: Option<usize>, color: &str) -> Result<(), String> {
     let Some(id) = id else {
         return Ok(());
     };
@@ -95,77 +156,6 @@ fn assign_color(emitter: &mut Emitter<'_>, id: Option<usize>, color: &str) -> Re
     Ok(())
 }
 
-fn sample(emitter: &mut Emitter<'_>, result_id: Option<usize>, name: &str, arguments: &[usize]) -> Result<(), String> {
-    let argument = |index: usize| {
-        arguments
-            .get(index)
-            .copied()
-            .ok_or_else(|| format!("'{name}' has too few arguments"))
-    };
-    let (texture_name, texture) = texture_of(emitter, argument(0)?)?;
-    if texture.depth {
-        return Err("sampling a depth texture is not supported".to_string());
-    }
-    let mut coordinate = emitter.value(argument(2)?)?;
-    let mut next = 3;
-    if texture.kind == ResourceKind::Texture2DArray {
-        let slice = emitter.value(argument(next)?)?;
-        coordinate = format!("vec3({coordinate}, float({slice}))");
-        next += 1;
-    }
-    if name.contains("_grad") {
-        let across = emitter.value(argument(next)?)?;
-        let down = emitter.value(argument(next + 1)?)?;
-        let color = format!("textureGrad({texture_name}, {coordinate}, {across}, {down})");
-        return assign_color(emitter, result_id, &color);
-    }
-
-    // An optional (flag, integer offset) pair, then a (explicit level?, level or bias) pair.
-    let mut offset = None;
-    let mut explicit_level = "false".to_string();
-    let mut level = "0.0".to_string();
-    while next + 1 < arguments.len() {
-        if emitter.value_shape(arguments[next])? != Shape::Scalar(Scalar::Bool) {
-            break;
-        }
-        let second = emitter.value_shape(arguments[next + 1])?;
-        if second.base() == Some(Scalar::Int) && second.lanes() > 1 {
-            let text = emitter.value(arguments[next + 1])?;
-            if text != second.zero() {
-                if emitter.find_constant(arguments[next + 1]).is_none() {
-                    return Err("a texture offset chosen at run time is not supported".to_string());
-                }
-                offset = Some(text);
-            }
-        } else if second.base() == Some(Scalar::Float) {
-            explicit_level = emitter.value(arguments[next])?;
-            level = emitter.value(arguments[next + 1])?;
-        } else {
-            break;
-        }
-        next += 2;
-    }
-    let fragment = emitter.stage == ShaderStage::Fragment;
-    let (function, extra) = match explicit_level.as_str() {
-        "true" => ("textureLod", Some(level)),
-        "false" if fragment => ("texture", Some(level).filter(|bias| bias != "0.0")),
-        // Only fragment shaders pick a mip level on their own.
-        "false" => ("textureLod", Some("0.0".to_string())),
-        _ => return Err("a texture level mode chosen at run time is not supported".to_string()),
-    };
-    let color = match (offset, extra) {
-        (None, None) => format!("{function}({texture_name}, {coordinate})"),
-        (None, Some(extra)) => format!("{function}({texture_name}, {coordinate}, {extra})"),
-        (Some(offset), extra) if function == "textureLod" => {
-            let level = extra.unwrap_or_else(|| "0.0".to_string());
-            format!("textureLodOffset({texture_name}, {coordinate}, {level}, {offset})")
-        }
-        (Some(offset), None) => format!("textureOffset({texture_name}, {coordinate}, {offset})"),
-        (Some(offset), Some(bias)) => format!("textureOffset({texture_name}, {coordinate}, {offset}, {bias})"),
-    };
-    assign_color(emitter, result_id, &color)
-}
-
 fn texture_access(
     emitter: &mut Emitter<'_>,
     result_id: Option<usize>,
@@ -177,7 +167,10 @@ fn texture_access(
         .first()
         .copied()
         .ok_or_else(|| format!("'{name}' has no texture"))?;
-    let (texture_name, texture) = texture_of(emitter, first)?;
+    let (mut texture_name, texture, _) = texture_of(emitter, first)?;
+    if !texture.written {
+        (texture_name, _) = texture_uniform(emitter, first, SamplerChoice::Unsampled, false)?;
+    }
     for &argument in &arguments[1..] {
         values.push(emitter.value(argument)?);
     }
@@ -208,11 +201,15 @@ fn texture_access(
         format!("ivec{lanes}({})", value(0))
     };
     let after = usize::from(layered) + 1;
-    if name.starts_with("read_texture_") {
+    if name.starts_with("read_") {
         if texture.written {
             return Err("reading a writable texture is not supported".to_string());
         }
-        let color = format!("texelFetch({texture_name}, {coordinate}, int({}))", value(after));
+        let channel = if texture.depth { ".x" } else { "" };
+        let color = format!(
+            "texelFetch({texture_name}, {coordinate}, int({})){channel}",
+            value(after)
+        );
         return assign_color(emitter, result_id, &color);
     }
     if !texture.written {
@@ -292,73 +289,4 @@ fn atomic(emitter: &mut Emitter<'_>, result_id: Option<usize>, name: &str, argum
         None => emitter.line(&format!("{function}({target}, {value});")),
     }
     Ok(())
-}
-
-/// `air.convert.<kind>.<type>.<kind>.<type>`, where kind is `s`, `u` or `f`.
-fn convert(name: &str, target: &Shape, values: &[String]) -> Result<String, String> {
-    let parts: Vec<&str> = name.split('.').collect();
-    let value = values.first().ok_or_else(|| "conversion without a value".to_string())?;
-    let unsigned = Shape::of(Scalar::Uint, target.lanes()).glsl();
-    let target = target.glsl();
-    Ok(match (parts.get(1).copied(), parts.get(3).copied()) {
-        (_, Some("u")) => format!("{target}({unsigned}({value}))"),
-        (Some("u"), _) => format!("{target}({unsigned}({value}))"),
-        _ => format!("{target}({value})"),
-    })
-}
-
-fn math(name: &str, source: &Shape, values: &[String]) -> Option<String> {
-    let mut parts = name.split('.');
-    let head = parts.next()?;
-    let head = head
-        .strip_prefix("fast_")
-        .or_else(|| head.strip_prefix("precise_"))
-        .unwrap_or(head);
-    // Integer forms name their signedness, as in `air.max.u.v4i32`.
-    let is_unsigned = parts.next() == Some("u");
-    let value = |index: usize| values.get(index).map(String::as_str);
-    let first = value(0)?;
-    let call = |function: &str, count: usize| -> Option<String> {
-        if values.len() < count {
-            return None;
-        }
-        let arguments = &values[..count];
-        if !is_unsigned {
-            return Some(format!("{function}({})", arguments.join(", ")));
-        }
-        let unsigned = Shape::of(Scalar::Uint, source.lanes()).glsl();
-        let cast: Vec<String> = arguments.iter().map(|item| format!("{unsigned}({item})")).collect();
-        Some(format!("{}({function}({}))", source.glsl(), cast.join(", ")))
-    };
-    let scale = |text: &str| Some(format!("{}({text})", source.glsl()));
-    match head {
-        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
-        | "exp" | "exp2" | "log" | "log2" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "sign"
-        | "normalize" | "length" | "isnan" | "isinf" | "fwidth" | "transpose" | "determinant" => call(head, 1),
-        "fabs" | "abs" if is_unsigned => Some(first.to_string()),
-        "fabs" | "abs" => call("abs", 1),
-        "rint" => call("roundEven", 1),
-        "rsqrt" => call("inversesqrt", 1),
-        "dfdx" => call("dFdx", 1),
-        "dfdy" => call("dFdy", 1),
-        "saturate" => Some(format!("clamp({first}, 0.0, 1.0)")),
-        "exp10" => Some(format!("exp(({first}) * {})", std::f32::consts::LN_10)),
-        "log10" => Some(format!("(log({first}) * {})", std::f32::consts::LOG10_E)),
-        "pow" | "powr" => call("pow", 2),
-        "atan2" => call("atan", 2),
-        "fmin" | "min" | "minnum" | "umin" | "smin" => call("min", 2),
-        "fmax" | "max" | "maxnum" | "umax" | "smax" => call("max", 2),
-        "fmod" => {
-            let second = value(1)?;
-            Some(format!("({first}) - ({second}) * trunc(({first}) / ({second}))"))
-        }
-        "copysign" => {
-            let second = value(1)?;
-            scale("1.0").map(|one| format!("abs({first}) * (step(0.0, {second}) * 2.0 - {one})"))
-        }
-        "step" | "dot" | "cross" | "distance" | "reflect" => call(head, 2),
-        "fma" | "fmuladd" => Some(format!("(({first}) * ({}) + ({}))", value(1)?, value(2)?)),
-        "clamp" | "mix" | "smoothstep" | "refract" | "faceforward" => call(head, 3),
-        _ => None,
-    }
 }

@@ -64,6 +64,7 @@ pub(super) const CONSTANT_TYPE: usize = 0;
 pub(super) const EVALUATED_OBJECT_TYPE: usize = 1;
 pub(super) const VARIABLE_TYPE: usize = 2;
 pub(super) const KEY_PATH_TYPE: usize = 3;
+pub(super) const FUNCTION_TYPE: usize = 4;
 pub(super) const AGGREGATE_TYPE: usize = 14;
 
 /// Instance size (`isa` plus boxed Rust payload pointer) shared by predicate/expression/sort classes.
@@ -96,6 +97,12 @@ pub(super) enum Expression {
     Variable(String),
     KeyPath(String),
     Aggregate(Vec<Id>),
+    /// Two numbers joined by `+`, `-`, `*`, `/` or `**`.
+    Arithmetic {
+        symbol: &'static str,
+        left: Id,
+        right: Id,
+    },
 }
 
 pub(super) struct Classes {
@@ -165,6 +172,7 @@ pub(super) fn make_expression(value: Expression) -> Id {
     match &value {
         Expression::Constant(item) => counted::keep(*item),
         Expression::Aggregate(list) => list.iter().for_each(|&item| counted::keep(item)),
+        Expression::Arithmetic { left, right, .. } => [left, right].iter().for_each(|&&item| counted::keep(item)),
         _ => {}
     }
     unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut Expression) = Box::into_raw(Box::new(value)) };
