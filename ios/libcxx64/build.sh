@@ -36,7 +36,7 @@ FRONT=(
     -D_LIBCPP_BUILDING_LIBRARY -DLIBCXX_BUILDING_LIBCXXABI
     -isystem "$OUT/include" -isystem "$LLVM/libcxx/include" -isystem "$LLVM/libcxxabi/include"
     -isystem "$(clang -print-resource-dir)/include" -isystem "$HERE/../guest32-cxx/darwin-include"
-    -I "$LLVM/libcxx/src" -w
+    -I "$LLVM/libcxx/src" -I "$LLVM/libcxxabi/src" -w
 )
 # An arm64 Apple triple keeps Apple's argument passing (variadic arguments on the stack); "-elf"
 # makes llc write objects the Linux and Android linkers take.
@@ -78,6 +78,8 @@ for source in "$LLVM"/libcxx/src/*.cpp "$LLVM"/libcxx/src/ryu/*.cpp "$HERE"/glue
     name=${source##*/}
     spawn "$source" "$WORK/cxx_${name%.cpp}.o"
 done
+spawn "$LLVM/libcxxabi/src/cxa_demangle.cpp" "$WORK/cxxabi_cxa_demangle.o"
+spawn "$LLVM/libcxxabi/src/abort_message.cpp" "$WORK/cxxabi_abort_message.o"
 while ((pending > 0)); do
     wait -n || failed=1
     pending=$((pending - 1))
@@ -164,5 +166,5 @@ done
 
 # ----- exports.txt: every C++ name the objects define ("F" a function, "D" data) -----
 llvm-nm --format=posix --defined-only --extern-only "$WORK"/*.o |
-    awk '$1 ~ /^_Z/ { print ($2 ~ /^[TtWw]$/ ? "F" : "D"), $1 }' | LC_ALL=C sort -u -k2,2 >"$OUT/exports.txt"
+    awk '$1 ~ /^(_Z|__cxa_demangle$)/ { print ($2 ~ /^[TtWw]$/ ? "F" : "D"), $1 }' | LC_ALL=C sort -u -k2,2 >"$OUT/exports.txt"
 echo "libc++: $(wc -l <"$OUT/exports.txt") names, $(wc -l <"$OUT/imports.txt") C library calls"

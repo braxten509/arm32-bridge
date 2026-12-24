@@ -154,6 +154,22 @@ extern "C" fn clock_get_time(service: u32, out: *mut MachTimespec) -> i32 {
     KERN_SUCCESS
 }
 
+/// The host clock behind one of Apple's `clockid_t` numbers, for `clock_gettime`.
+///
+/// It picks the same clocks as `clock_gettime_nsec_np` below, so their readings compare.
+pub(crate) fn host_clock(apple: u32) -> Option<libc::clockid_t> {
+    Some(match apple {
+        APPLE_CLOCK_REALTIME => libc::CLOCK_REALTIME,
+        APPLE_CLOCK_MONOTONIC | APPLE_CLOCK_MONOTONIC_RAW | APPLE_CLOCK_MONOTONIC_RAW_APPROXIMATE => {
+            libc::CLOCK_BOOTTIME
+        }
+        APPLE_CLOCK_UPTIME_RAW | APPLE_CLOCK_UPTIME_RAW_APPROXIMATE => libc::CLOCK_MONOTONIC,
+        APPLE_CLOCK_PROCESS_PROCESSOR_TIME => libc::CLOCK_PROCESS_CPUTIME_ID,
+        APPLE_CLOCK_THREAD_PROCESSOR_TIME => libc::CLOCK_THREAD_CPUTIME_ID,
+        _ => return None,
+    })
+}
+
 /// Apple's monotonic clock goes on while the phone sleeps; its "uptime" clock does not and
 /// matches `mach_absolute_time`. Returns 0 with `EINVAL` for an unknown clock.
 extern "C" fn clock_nanoseconds(clock: u32) -> u64 {

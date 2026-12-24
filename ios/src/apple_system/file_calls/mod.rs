@@ -13,6 +13,8 @@ mod terminals;
 
 use crate::loader::symbols::Registry;
 
+pub(crate) use descriptors::{ios_dup2, ios_pread};
+
 pub(super) fn register(registry: &mut Registry) {
     descriptors::register(registry);
     file_tree::register(registry);

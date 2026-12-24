@@ -36,6 +36,21 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("setpriority", set_priority as usize);
 }
 
+/// Adjusts the process nice value by `increment` and returns the new value, or `-1` on error.
+pub(crate) fn adjust_nice(increment: i32) -> i32 {
+    let current = NICE.load(Ordering::SeqCst);
+    let target = current.saturating_add(increment).clamp(LOWEST_NICE, HIGHEST_NICE);
+    if set_priority(PRIO_PROCESS, 0, target) != 0 {
+        unsafe {
+            if *host_errno() == libc::EACCES {
+                *host_errno() = libc::EPERM;
+            }
+        }
+        return -1;
+    }
+    NICE.load(Ordering::SeqCst)
+}
+
 /// Leaves errno alone on success, as callers tell a priority of -1 from a failure by it.
 extern "C" fn get_priority(which: i32, who: u32) -> i32 {
     match which {

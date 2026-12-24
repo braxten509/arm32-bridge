@@ -140,16 +140,48 @@ impl Rc4 {
     }
 }
 
-/// Streaming `CCCryptor` (`CCCryptorCreate` / `Update` / `Final`) using the same modes as `crypt`.
+/// Cipher chaining and streaming modes supported by `Cryptor`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CipherMode {
+    Ecb,
+    Cbc,
+    Cfb,
+    Ctr { big_endian: bool },
+    Ofb,
+    Rc4,
+    Cfb8,
+}
+
+impl CipherMode {
+    pub(super) fn uses_initial_vector(self) -> bool {
+        matches!(
+            self,
+            CipherMode::Cbc | CipherMode::Cfb | CipherMode::Ctr { .. } | CipherMode::Ofb | CipherMode::Cfb8
+        )
+    }
+
+    fn is_stream(self) -> bool {
+        matches!(
+            self,
+            CipherMode::Cfb | CipherMode::Ctr { .. } | CipherMode::Ofb | CipherMode::Rc4 | CipherMode::Cfb8
+        )
+    }
+}
+
+/// Streaming `CCCryptor` (`CCCryptorCreate` / `CCCryptorCreateWithMode` / `Update` / `Final`).
 #[derive(Clone)]
 pub struct Cryptor {
     decrypt: bool,
     padded: bool,
-    /// CBC when true (ECB when false); `previous` holds the last cipher block or initial vector.
-    chained: bool,
+    mode: CipherMode,
     cipher: Result<BlockCipher, Rc4>,
+    /// Holds the CBC chaining block, CFB/OFB/CFB8 feedback register, or CTR counter.
     previous: Vec<u8>,
-    /// Input buffered until a complete block (or final padding block) is ready.
+    /// Cached keystream block for CTR, CFB, and CFB8 modes.
+    keystream: Vec<u8>,
+    /// Next unread byte in `keystream` (or `previous` for OFB); equals `block_size` when empty.
+    keystream_offset: usize,
+    /// Input buffered until a complete block (or final padding block) is ready (ECB/CBC only).
     pending: Vec<u8>,
 }
 
@@ -162,22 +194,53 @@ impl Cryptor {
         key: &[u8],
         initial_vector: Option<&[u8]>,
     ) -> Result<Cryptor, i32> {
-        let cipher = if algorithm == ALGORITHM_RC4 {
+        let mode = if algorithm == ALGORITHM_RC4 {
+            CipherMode::Rc4
+        } else if options & ECB_MODE != 0 {
+            CipherMode::Ecb
+        } else {
+            CipherMode::Cbc
+        };
+        Self::with_mode(
+            decrypt,
+            mode,
+            algorithm,
+            options & PKCS7_PADDING != 0,
+            key,
+            initial_vector,
+        )
+    }
+
+    /// Creates a streaming cryptor for an explicit CommonCrypto mode (`CCCryptorCreateWithMode`).
+    pub(super) fn with_mode(
+        decrypt: bool,
+        mode: CipherMode,
+        algorithm: u32,
+        padded: bool,
+        key: &[u8],
+        initial_vector: Option<&[u8]>,
+    ) -> Result<Cryptor, i32> {
+        let cipher = if algorithm == ALGORITHM_RC4 || mode == CipherMode::Rc4 {
+            if algorithm != ALGORITHM_RC4 || mode != CipherMode::Rc4 {
+                return Err(PARAM_ERROR);
+            }
             Err(Rc4::new(key)?)
         } else {
             Ok(BlockCipher::new(algorithm, key)?)
         };
         let size = cipher.as_ref().map_or(1, BlockCipher::block_size);
         let mut previous = vec![0u8; size];
-        if let (Some(vector), true) = (initial_vector, cipher.is_ok()) {
+        if let (Some(vector), true) = (initial_vector, mode.uses_initial_vector()) {
             previous.copy_from_slice(&vector[..size]);
         }
         Ok(Cryptor {
             decrypt,
-            padded: options & PKCS7_PADDING != 0 && cipher.is_ok(),
-            chained: options & ECB_MODE == 0,
+            padded: padded && !mode.is_stream(),
+            mode,
             cipher,
             previous,
+            keystream: vec![0u8; size],
+            keystream_offset: size,
             pending: Vec::new(),
         })
     }
@@ -187,7 +250,7 @@ impl Cryptor {
         self.cipher.as_ref().map_or(1, BlockCipher::block_size)
     }
 
-    /// Resets CBC chaining to `initial_vector` and clears pending input (`CCCryptorReset`).
+    /// Resets chaining/feedback/counter state to `initial_vector` and clears pending input.
     ///
     /// Stream ciphers (RC4) cannot be reset and return `UNIMPLEMENTED`, matching Apple.
     pub fn reset(&mut self, initial_vector: Option<&[u8]>) -> Result<(), i32> {
@@ -196,17 +259,27 @@ impl Cryptor {
         }
         let size = self.block_size();
         self.previous = initial_vector.map_or_else(|| vec![0; size], |vector| vector[..size].to_vec());
+        self.keystream.fill(0);
+        self.keystream_offset = size;
         self.pending.clear();
         Ok(())
     }
 
-    /// Whether this is a CBC cryptor, the only kind with an initial vector.
+    /// Whether this cryptor runs in CBC, the only mode newer games may reset.
+    pub(super) fn is_cbc(&self) -> bool {
+        self.mode == CipherMode::Cbc
+    }
+
+    /// Whether this cryptor uses an initial vector (CBC, CFB, CTR, OFB, or CFB8).
     pub(super) fn chains(&self) -> bool {
-        self.chained && self.cipher.is_ok()
+        self.mode.uses_initial_vector()
     }
 
     /// Returns the maximum bytes written for `length` additional input bytes.
     pub fn output_length(&self, length: usize, last: bool) -> usize {
+        if self.mode.is_stream() {
+            return length;
+        }
         let total = self.pending.len().saturating_add(length);
         match (last, self.decrypt, self.padded) {
             (false, _, _) => self.ready(total),
@@ -215,8 +288,13 @@ impl Cryptor {
         }
     }
 
-    /// Processes available whole blocks, holding back the final block when decrypting with padding.
+    /// Processes available whole blocks (or all bytes for streaming modes).
     pub fn update(&mut self, input: &[u8]) -> Vec<u8> {
+        if self.mode.is_stream() {
+            let mut data = input.to_vec();
+            self.transform(&mut data);
+            return data;
+        }
         self.pending.extend_from_slice(input);
         let ready = self.ready(self.pending.len());
         let mut data: Vec<u8> = self.pending.drain(..ready).collect();
@@ -226,6 +304,9 @@ impl Cryptor {
 
     /// Finalizes pending bytes, adding PKCS#7 padding on encrypt or verifying/stripping on decrypt.
     pub fn finish(&mut self) -> Result<Vec<u8>, i32> {
+        if self.mode.is_stream() {
+            return Ok(Vec::new());
+        }
         let size = self.block_size();
         let mut data = std::mem::take(&mut self.pending);
         if !self.decrypt && self.padded {
@@ -261,7 +342,7 @@ impl Cryptor {
         }
     }
 
-    /// Runs the configured block or stream cipher in place over whole blocks (or any length for RC4).
+    /// Runs the configured block or stream cipher in place over `data`.
     fn transform(&mut self, data: &mut [u8]) {
         let cipher = match &mut self.cipher {
             Err(stream) => {
@@ -271,29 +352,97 @@ impl Cryptor {
             }
             Ok(cipher) => cipher,
         };
-        for block in data.chunks_mut(cipher.block_size()) {
-            if self.decrypt {
-                let encrypted = block.to_vec();
-                cipher.decrypt(block);
-                if self.chained {
-                    block
-                        .iter_mut()
-                        .zip(&self.previous)
-                        .for_each(|(byte, mask)| *byte ^= mask);
-                    self.previous = encrypted;
-                }
-            } else {
-                if self.chained {
-                    block
-                        .iter_mut()
-                        .zip(&self.previous)
-                        .for_each(|(byte, mask)| *byte ^= mask);
-                }
-                cipher.encrypt(block);
-                if self.chained {
-                    self.previous.copy_from_slice(block);
+        let size = cipher.block_size();
+        match self.mode {
+            CipherMode::Ecb | CipherMode::Cbc => {
+                let chained = self.mode == CipherMode::Cbc;
+                for block in data.chunks_mut(size) {
+                    if self.decrypt {
+                        let encrypted = block.to_vec();
+                        cipher.decrypt(block);
+                        if chained {
+                            block
+                                .iter_mut()
+                                .zip(&self.previous)
+                                .for_each(|(byte, mask)| *byte ^= mask);
+                            self.previous = encrypted;
+                        }
+                    } else {
+                        if chained {
+                            block
+                                .iter_mut()
+                                .zip(&self.previous)
+                                .for_each(|(byte, mask)| *byte ^= mask);
+                        }
+                        cipher.encrypt(block);
+                        if chained {
+                            self.previous.copy_from_slice(block);
+                        }
+                    }
                 }
             }
+            CipherMode::Ctr { big_endian } => {
+                for byte in data.iter_mut() {
+                    if self.keystream_offset == size {
+                        self.keystream.copy_from_slice(&self.previous);
+                        cipher.encrypt(&mut self.keystream);
+                        increment_counter(&mut self.previous, big_endian);
+                        self.keystream_offset = 0;
+                    }
+                    *byte ^= self.keystream[self.keystream_offset];
+                    self.keystream_offset += 1;
+                }
+            }
+            CipherMode::Ofb => {
+                for byte in data.iter_mut() {
+                    if self.keystream_offset == size {
+                        cipher.encrypt(&mut self.previous);
+                        self.keystream_offset = 0;
+                    }
+                    *byte ^= self.previous[self.keystream_offset];
+                    self.keystream_offset += 1;
+                }
+            }
+            CipherMode::Cfb => {
+                for byte in data.iter_mut() {
+                    if self.keystream_offset == size {
+                        self.keystream.copy_from_slice(&self.previous);
+                        cipher.encrypt(&mut self.keystream);
+                        self.keystream_offset = 0;
+                    }
+                    let mask = self.keystream[self.keystream_offset];
+                    let ciphertext = if self.decrypt {
+                        let input_byte = *byte;
+                        *byte = input_byte ^ mask;
+                        input_byte
+                    } else {
+                        let output_byte = *byte ^ mask;
+                        *byte = output_byte;
+                        output_byte
+                    };
+                    self.previous[self.keystream_offset] = ciphertext;
+                    self.keystream_offset += 1;
+                }
+            }
+            CipherMode::Cfb8 => {
+                for byte in data.iter_mut() {
+                    self.keystream.copy_from_slice(&self.previous);
+                    cipher.encrypt(&mut self.keystream);
+                    let mask = self.keystream[0];
+                    let feedback_byte = if self.decrypt {
+                        let input_byte = *byte;
+                        *byte = input_byte ^ mask;
+                        input_byte
+                    } else {
+                        let output_byte = *byte ^ mask;
+                        *byte = output_byte;
+                        output_byte
+                    };
+                    self.previous.copy_within(1..size, 0);
+                    self.previous[size - 1] = feedback_byte;
+                }
+            }
+            CipherMode::Rc4 => {}
         }
     }
 }
@@ -447,4 +596,24 @@ pub(super) fn room_needed(decrypt: bool, options: u32, block_size: usize, length
 
 fn rc4(key: &[u8], data: &[u8]) -> Result<Vec<u8>, i32> {
     Ok(Rc4::new(key)?.apply(data))
+}
+
+fn increment_counter(counter: &mut [u8], big_endian: bool) {
+    if big_endian {
+        for byte in counter.iter_mut().rev() {
+            let (next, carry) = byte.overflowing_add(1);
+            *byte = next;
+            if !carry {
+                break;
+            }
+        }
+    } else {
+        for byte in counter.iter_mut() {
+            let (next, carry) = byte.overflowing_add(1);
+            *byte = next;
+            if !carry {
+                break;
+            }
+        }
+    }
 }

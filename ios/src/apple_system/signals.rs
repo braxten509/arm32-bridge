@@ -107,6 +107,7 @@ thread_local! {
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("sigprocmask", change_mask as usize);
+    registry.function("pthread_sigmask", thread_signal_mask as usize);
     registry.function("kill", kill as usize);
     registry.function("setitimer", set_timer as usize);
     registry.function("getitimer", get_timer as usize);
@@ -157,6 +158,24 @@ pub(crate) fn raise_timer_signal(signal: i32) -> i32 {
 
 /// `sigprocmask` on Darwin's 32-bit sets, for the calling thread.
 extern "C" fn change_mask(how: i32, set: *const u32, old: *mut u32) -> i32 {
+    match update_mask(how, set, old) {
+        Ok(()) => 0,
+        Err(host_error) => refused(host_error),
+    }
+}
+
+/// `pthread_sigmask` on Darwin's 32-bit sets: returns 0 or an Apple error without changing errno.
+extern "C" fn thread_signal_mask(how: i32, set: *const u32, old: *mut u32) -> i32 {
+    let saved_errno = unsafe { *host_errno() };
+    let result = match update_mask(how, set, old) {
+        Ok(()) => 0,
+        Err(host_error) => crate::apple_system::io::apple_errno(host_error),
+    };
+    unsafe { *host_errno() = saved_errno };
+    result
+}
+
+fn update_mask(how: i32, set: *const u32, old: *mut u32) -> Result<(), i32> {
     let mut host: libc::sigset_t = unsafe { std::mem::zeroed() };
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut host) };
     let remembered = REMEMBERED.get();
@@ -170,7 +189,7 @@ extern "C" fn change_mask(how: i32, set: *const u32, old: *mut u32) -> i32 {
             APPLE_SIG_BLOCK => current | given,
             APPLE_SIG_UNBLOCK => current & !given,
             APPLE_SIG_SETMASK => given,
-            _ => return refused(libc::EINVAL),
+            _ => return Err(libc::EINVAL),
         };
         REMEMBERED.set(next & HOST_OWNED);
         let block = host_set(next & !HOST_OWNED);
@@ -183,7 +202,7 @@ extern "C" fn change_mask(how: i32, set: *const u32, old: *mut u32) -> i32 {
     if !old.is_null() {
         unsafe { *old = current };
     }
-    0
+    Ok(())
 }
 
 /// An app may signal only itself; other processes are outside its sandbox.

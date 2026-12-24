@@ -52,8 +52,7 @@ libc++'s static constructors (`std::cout`, the classic locale) run after the slo
 ## Limits
 
 - Only the C locale: `std::locale("en_US.UTF-8")` throws, as for a locale that isn't there.
-- Not built: C++20 atomic waits and barriers, `std::print`, `<filesystem>`, time zones,
-  `__cxa_demangle`.
+- Not built: C++20 atomic waits and barriers, `std::print`, `<filesystem>`, time zones.
 - The library's own type_info is marked "unique" (its symbols are hidden), where Apple's exported
   one is not. Games import these, so they match by address.
 - A game built with the old GNU headers makes its own type_info for classes without a key function

@@ -13,18 +13,17 @@ use std::sync::Mutex;
 
 use crate::loader::symbols::{leak, leak_cstr, Registry};
 
-use super::super::runtime::{self, compiled_methods, cstr, lock, Class, Id, Sel};
-use super::accessors::ivar_get_offset;
+use super::super::runtime::{self, compiled_methods, cstr, lock, Class, Sel};
 use super::{class_read_only, read};
 
-const CLASS_RO_IVARS_OFFSET: usize = 48;
+pub(crate) use super::ivars::get_instance_variable;
+#[cfg(test)]
+pub(super) use super::ivars::{object_get_indexed_ivars, object_get_ivar};
+
 const CLASS_RO_PROPERTIES_OFFSET: usize = 64;
 const LIST_COUNT_OFFSET: usize = 4;
 const LIST_HEADER_BYTES: usize = 8;
-const IVAR_NAME_OFFSET: usize = 8;
 const POINTER_BYTES: usize = 8;
-const WORD_ALIGN_ROUND: usize = 7;
-const WORD_ALIGN_MASK: usize = !7;
 const PROTOCOL_NAME_OFFSET: usize = 8;
 const PROTOCOL_INCLUDED_OFFSET: usize = 16;
 const PROTOCOL_REQUIRED_INSTANCE_OFFSET: usize = 24;
@@ -77,39 +76,8 @@ pub fn parse_attributes(text: &str) -> Vec<(String, String)> {
     output
 }
 
-/// ivar_t { int32_t *offset; const char *name; const char *type; u32 alignment; u32 size; }
-pub(crate) extern "C" fn get_instance_variable(class: Class, name: *const libc::c_char) -> usize {
-    if class == 0 || name.is_null() {
-        return 0;
-    }
-    let wanted = unsafe { cstr(name as usize) };
-    let runtime = lock();
-    let mut current = class;
-    while let Some(record) = runtime.classes.get(&current) {
-        unsafe {
-            let ivars = read::<usize>(class_read_only(current) + CLASS_RO_IVARS_OFFSET);
-            if ivars != 0 {
-                let entry_size = read::<u32>(ivars) as usize;
-                let count = read::<u32>(ivars + LIST_COUNT_OFFSET) as usize;
-                for index in 0..count {
-                    let entry = ivars + LIST_HEADER_BYTES + index * entry_size;
-                    if cstr(read::<usize>(entry + IVAR_NAME_OFFSET)) == wanted {
-                        return entry;
-                    }
-                }
-            }
-        }
-        current = record.superclass;
-    }
-    0
-}
-
 pub(super) fn register(registry: &mut Registry) {
-    registry.function("class_getInstanceVariable", get_instance_variable as usize);
     registry.function("class_getProperty", get_property as usize);
-    registry.function("class_copyIvarList", copy_ivar_list as usize);
-    registry.function("object_getIvar", object_get_ivar as usize);
-    registry.function("object_getIndexedIvars", object_get_indexed_ivars as usize);
     registry.function("objc_getProtocol", get_protocol as usize);
     registry.function("objc_copyProtocolList", copy_protocol_list as usize);
     registry.function("protocol_getName", protocol_get_name as usize);
@@ -131,25 +99,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("class_copyPropertyList", copy_property_list as usize);
     registry.function("property_copyAttributeList", copy_attribute_list as usize);
     registry.function("property_copyAttributeValue", copy_attribute_value as usize);
-}
-
-pub(super) extern "C" fn object_get_ivar(object: Id, ivar: usize) -> Id {
-    if object == 0 || ivar == 0 {
-        return 0;
-    }
-    unsafe { read::<usize>((object as isize + ivar_get_offset(ivar)) as usize) }
-}
-
-/// The bytes after the object's own fields (its class's size, word-aligned).
-pub(super) extern "C" fn object_get_indexed_ivars(object: Id) -> usize {
-    if object == 0 {
-        return 0;
-    }
-    let runtime = lock();
-    match runtime.classes.get(&runtime.class_of(object)) {
-        Some(record) => object + ((record.instance_size + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK),
-        None => 0,
-    }
 }
 
 /// The protocol's own methods of one kind (not those of the protocols it
@@ -262,7 +211,7 @@ extern "C" fn protocol_get_method_description(
 /// A malloc'd array of records of `record_words` 8-byte words each, ended by
 /// one all-zero record as Apple's lists are (callers without a count walk to
 /// it), or 0 for none. The caller frees it with free().
-fn malloc_list(items: &[usize], record_words: usize, count: *mut u32) -> usize {
+pub(super) fn malloc_list(items: &[usize], record_words: usize, count: *mut u32) -> usize {
     if !count.is_null() {
         unsafe { *count = (items.len() / record_words) as u32 };
     }
@@ -433,23 +382,6 @@ extern "C" fn copy_attribute_list(property: usize, count: *mut u32) -> usize {
     }
     set_count(pairs.len());
     block
-}
-
-extern "C" fn copy_ivar_list(class: Class, count: *mut u32) -> usize {
-    let mut found = Vec::new();
-    if class != 0 && lock().classes.contains_key(&class) {
-        unsafe {
-            let ivars = read::<usize>(class_read_only(class) + CLASS_RO_IVARS_OFFSET);
-            if ivars != 0 {
-                let entry_size = read::<u32>(ivars) as usize;
-                let total = read::<u32>(ivars + LIST_COUNT_OFFSET) as usize;
-                for index in 0..total {
-                    found.push(ivars + LIST_HEADER_BYTES + index * entry_size);
-                }
-            }
-        }
-    }
-    malloc_list(&found, 1, count)
 }
 
 extern "C" fn copy_protocol_list(count: *mut u32) -> usize {

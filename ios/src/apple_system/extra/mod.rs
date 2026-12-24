@@ -12,6 +12,7 @@ mod attributes;
 mod extra_tests;
 mod locale;
 mod posix_extras;
+mod process_calls;
 
 pub use locale::with_guest_ctype;
 
@@ -134,6 +135,7 @@ pub fn register(registry: &mut Registry) {
     locale::register(registry);
     attributes::register(registry);
     posix_extras::register(registry);
+    process_calls::register(registry);
 }
 
 pub(super) fn set_errno(linux: i32) {

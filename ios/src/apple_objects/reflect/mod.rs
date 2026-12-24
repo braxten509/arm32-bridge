@@ -14,6 +14,7 @@ mod block_implementations;
 mod classes;
 mod image_names;
 mod instances;
+mod ivars;
 mod metadata;
 
 #[cfg(test)]
@@ -59,6 +60,7 @@ pub fn register(registry: &mut Registry) {
     classes::register(registry);
     image_names::register(registry);
     instances::register(registry);
+    ivars::register(registry);
     metadata::register(registry);
 }
 

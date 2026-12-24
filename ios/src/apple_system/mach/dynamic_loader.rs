@@ -97,6 +97,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("dlsym", gamebridge_dlsym as usize);
     registry.function("dlclose", ios_dlclose as usize);
     registry.function("dlerror", ios_dlerror as usize);
+    registry.function("dyld_stub_binder", dyld_stub_binder as usize);
     registry.function("NSVersionOfLinkTimeLibrary", ns_version_of_link_time_library as usize);
 }
 
@@ -230,6 +231,11 @@ extern "C" fn ios_dladdr(address: usize, info: *mut DynamicLinkInfo) -> i32 {
         });
     }
     1
+}
+
+extern "C" fn dyld_stub_binder() -> ! {
+    crate::log!("STOP: dyld_stub_binder called (an unbound lazy symbol stub was reached)");
+    crate::loader::report::finish(1);
 }
 
 extern "C" fn ns_version_of_link_time_library(name: *const libc::c_char) -> i32 {

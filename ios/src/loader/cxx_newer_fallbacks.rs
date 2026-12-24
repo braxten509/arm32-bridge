@@ -5,7 +5,7 @@
 //! and the printf/scanf stand-ins) and `super::{symbols, varargs}`.
 //!
 //! Main parts, in order: constants, `fallback` (the name table), locales and message catalogs,
-//! C-locale conversions and character classes, wide stdio, errors, time and formatting.
+//! C-locale conversions and character classes, wide stdio, errors and formatting.
 
 use std::ffi::{c_char, c_void, CStr};
 
@@ -25,16 +25,6 @@ const UPPER: u64 = 0x8000;
 const HEX_DIGIT: u64 = 0x10000;
 const BLANK: u64 = 0x20000;
 const PRINTABLE: u64 = 0x40000;
-
-/// Apple's clock ids (`<time.h>`).
-const APPLE_CLOCK_REALTIME: i32 = 0;
-const APPLE_CLOCK_MONOTONIC_RAW: i32 = 4;
-const APPLE_CLOCK_MONOTONIC_RAW_APPROXIMATE: i32 = 5;
-const APPLE_CLOCK_MONOTONIC: i32 = 6;
-const APPLE_CLOCK_UPTIME_RAW: i32 = 8;
-const APPLE_CLOCK_UPTIME_RAW_APPROXIMATE: i32 = 9;
-const APPLE_CLOCK_PROCESS_TIME: i32 = 12;
-const APPLE_CLOCK_THREAD_TIME: i32 = 16;
 
 /// The C locale's highest character: one byte is one character.
 const LAST_BYTE_CHARACTER: i32 = 0xFF;
@@ -170,7 +160,6 @@ pub fn fallback(registry: &Registry, name: &str) -> Option<usize> {
         "wcsxfrm_l" => wcsxfrm as *const () as usize,
         "wmemchr" => wmemchr as *const () as usize,
         "strerror_r" => error_text as *const () as usize,
-        "clock_gettime" => clock_time as *const () as usize,
         "snprintf_l" => gamebridge_snprintf_l as *const () as usize,
         "asprintf_l" => gamebridge_asprintf_l as *const () as usize,
         "sscanf_l" => gamebridge_sscanf_l as *const () as usize,
@@ -405,7 +394,7 @@ extern "C" fn unget_wide(wide: i32, file: *mut libc::FILE) -> i32 {
     wide
 }
 
-// ----- errors, time and formatting -----
+// ----- errors and formatting -----
 
 /// Apple's strerror_r: 0, or EINVAL for an unknown number, or ERANGE when the text was cut.
 extern "C" fn error_text(number: i32, buffer: *mut c_char, size: usize) -> i32 {
@@ -423,22 +412,6 @@ extern "C" fn error_text(number: i32, buffer: *mut c_char, size: usize) -> i32 {
     } else {
         0
     }
-}
-
-extern "C" fn clock_time(clock: i32, time: *mut libc::timespec) -> i32 {
-    let host = match clock {
-        APPLE_CLOCK_REALTIME => libc::CLOCK_REALTIME,
-        APPLE_CLOCK_MONOTONIC_RAW | APPLE_CLOCK_MONOTONIC_RAW_APPROXIMATE => libc::CLOCK_MONOTONIC_RAW,
-        APPLE_CLOCK_MONOTONIC => libc::CLOCK_BOOTTIME,
-        APPLE_CLOCK_UPTIME_RAW | APPLE_CLOCK_UPTIME_RAW_APPROXIMATE => libc::CLOCK_MONOTONIC,
-        APPLE_CLOCK_PROCESS_TIME => libc::CLOCK_PROCESS_CPUTIME_ID,
-        APPLE_CLOCK_THREAD_TIME => libc::CLOCK_THREAD_CPUTIME_ID,
-        _ => {
-            set_errno(libc::EINVAL);
-            return -1;
-        }
-    };
-    unsafe { libc::clock_gettime(host, time) }
 }
 
 /// swprintf: -1 when the text and its end mark don't fit in `room` wide characters.

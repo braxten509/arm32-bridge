@@ -159,13 +159,18 @@ fn category_rank(category: Id) -> usize {
         .unwrap_or(0)
 }
 
-/// `+[UIFont preferredFontForTextStyle:]`: the system font at the style's Large size.
-extern "C" fn preferred_font(_: Class, _: Sel, style: Id) -> Id {
+/// Returns `(point_size, is_semibold)` for a Dynamic Type text style at the Large default size.
+pub(super) fn text_style_specification(style: Id) -> (f64, bool) {
     let wanted = if style == 0 { String::new() } else { string::get(style) };
-    let (size, semibold) = TEXT_STYLES
+    TEXT_STYLES
         .iter()
         .find(|&&(value, _, _)| value == wanted)
-        .map_or((BODY_SIZE, false), |&(_, size, semibold)| (size, semibold));
+        .map_or((BODY_SIZE, false), |&(_, size, semibold)| (size, semibold))
+}
+
+/// `+[UIFont preferredFontForTextStyle:]`: the system font at the style's Large size.
+extern "C" fn preferred_font(_: Class, _: Sel, style: Id) -> Id {
+    let (size, semibold) = text_style_specification(style);
     font(if semibold { BOLD_FONT } else { SYSTEM_FONT }, size)
 }
 

@@ -258,7 +258,7 @@ unsafe fn lock_opened(descriptor: i32, flags: i32) -> bool {
 }
 
 #[no_mangle]
-unsafe extern "C" fn ios_fcntl_impl(fd: i32, command: i32, va: *const u64) -> i32 {
+pub(crate) unsafe extern "C" fn ios_fcntl_impl(fd: i32, command: i32, va: *const u64) -> i32 {
     let arg = *va;
     match command {
         libc::F_GETFD | libc::F_SETFD | libc::F_DUPFD => libc::fcntl(fd, command, arg as i32),
@@ -310,7 +310,7 @@ pub(super) unsafe fn apple_stat(host: &libc::stat, out: *mut u8) {
     *(out.add(112) as *mut i32) = host.st_blksize as i32;
 }
 
-extern "C" fn ios_stat(path: *const libc::c_char, out: *mut u8) -> i32 {
+pub(crate) extern "C" fn ios_stat(path: *const libc::c_char, out: *mut u8) -> i32 {
     unsafe {
         let path = crate::apple::services::paths::host_path_c(path);
         let mut host: libc::stat = std::mem::zeroed();
@@ -322,7 +322,7 @@ extern "C" fn ios_stat(path: *const libc::c_char, out: *mut u8) -> i32 {
     }
 }
 
-extern "C" fn ios_lstat(path: *const libc::c_char, out: *mut u8) -> i32 {
+pub(crate) extern "C" fn ios_lstat(path: *const libc::c_char, out: *mut u8) -> i32 {
     unsafe {
         let path = crate::apple::services::paths::host_path_c(path);
         let mut host: libc::stat = std::mem::zeroed();
@@ -334,7 +334,7 @@ extern "C" fn ios_lstat(path: *const libc::c_char, out: *mut u8) -> i32 {
     }
 }
 
-extern "C" fn ios_fstat(fd: i32, out: *mut u8) -> i32 {
+pub(crate) extern "C" fn ios_fstat(fd: i32, out: *mut u8) -> i32 {
     unsafe {
         let mut host: libc::stat = std::mem::zeroed();
         let result = libc::fstat(fd, &mut host);
@@ -381,7 +381,7 @@ extern "C" fn ios_readdir(directory: *mut libc::DIR) -> *mut u8 {
 
 macro_rules! path_call {
     ($name:ident, $host:ident $(, $arg:ident : $ty:ty)*) => {
-        extern "C" fn $name(path: *const libc::c_char $(, $arg: $ty)*) -> i32 {
+        pub(crate) extern "C" fn $name(path: *const libc::c_char $(, $arg: $ty)*) -> i32 {
             unsafe {
                 let path = crate::apple::services::paths::host_path_c(path);
                 libc::$host(path.as_ptr() $(, $arg)*)
@@ -463,7 +463,7 @@ pub(crate) extern "C" fn ios_munmap(address: usize, length: usize) -> i32 {
     unsafe { libc::munmap(address as *mut _, length) }
 }
 
-extern "C" fn ios_close(descriptor: i32) -> i32 {
+pub(crate) extern "C" fn ios_close(descriptor: i32) -> i32 {
     gamebridge_offline::socket_http::close_offline_socket(descriptor);
     unsafe { libc::close(descriptor) }
 }
