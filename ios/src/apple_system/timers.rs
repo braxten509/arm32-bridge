@@ -1,19 +1,29 @@
-//! Dispatch timer sources, `dispatch_suspend`/`dispatch_resume`, and Mach semaphores.
+//! Dispatch timer settings, `dispatch_suspend`/`resume`/`activate`, `dispatch_walltime`, and Mach semaphores.
 //!
-//! Used by `super::register` and `super::mach` (via `retarget` when changing a source's
-//! target queue). Uses `super::mach` for block lifetime, queues, and deadlines, and
-//! `crate::loader::symbols` for leaked global blocks and registration.
+//! Used by `super::register`, and by `super::source_monitors` for the timer thread. Uses
+//! `super::sources` for source state and delivery, `super::mach` for queues, channels and deadlines,
+//! and `crate::loader::symbols` for registration.
 //!
-//! Each timer source owns a sleeper thread that coalesces late firings and dispatches its
-//! event handler without overlap. Sources start suspended; pending handlers pause while
-//! suspended, replaced handlers are released, and cancelling runs the cancel handler once.
+//! Each timer source has a sleeper thread that counts late firings together; the sources module
+//! hands them to the event handler without overlap.
 //!
-//! Main parts, in order: timer state types and worker loop, `dispatch_source_*` /
-//! `dispatch_suspend` / `dispatch_resume` / `dispatch_walltime`, Mach `semaphore_*` calls,
+//! Main parts, in order: the timer thread, `dispatch_source_set_timer`, `dispatch_suspend` /
+//! `dispatch_resume` / `dispatch_activate` / `dispatch_walltime`, Mach `semaphore_*` calls,
 //! `register`, and unit tests.
 
-use super::mach::{self, BlockHeader, MachTimespec};
-use crate::loader::symbols::{leak, lookup, Registry};
+use super::mach;
+#[cfg(test)]
+use super::mach::BlockHeader;
+use super::mach::MachTimespec;
+use super::sources::{self, Kind, Source};
+#[cfg(test)]
+use super::sources::{
+    dispatch_source_cancel, dispatch_source_create, dispatch_source_get_data, dispatch_source_set_cancel_handler,
+    dispatch_source_set_event_handler, dispatch_source_testcancel,
+};
+#[cfg(test)]
+use crate::loader::symbols::leak;
+use crate::loader::symbols::Registry;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -24,154 +34,29 @@ const KERN_TERMINATED: i32 = 37;
 const KERN_INVALID_VALUE: i32 = 18;
 const KERN_OPERATION_TIMED_OUT: i32 = 49;
 const NANOSECONDS_PER_SECOND: u32 = 1_000_000_000;
+#[cfg(test)]
 const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 
 /// What the game passes as DISPATCH_SOURCE_TYPE_TIMER (&_dispatch_source_type_timer).
-static TIMER_TYPE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-
+#[cfg(test)]
 fn timer_type() -> usize {
-    *TIMER_TYPE.get_or_init(|| leak([0usize; 8]))
+    sources::type_object(Kind::Timer)
 }
 
-struct Timer {
-    state: Mutex<TimerState>,
-    wake: Condvar,
-    /// Our own blocks that run the game's event and cancel handlers on the queue.
-    runner: usize,
-    cancel_runner: usize,
-}
-
-struct TimerState {
-    /// Where handlers go (dispatch_set_target_queue on the source changes it).
-    queue: usize,
-    handler: usize,
-    cancel_handler: usize,
-    suspended: u32,
-    /// Next firing (monotonic nanoseconds); None: not set or one-shot done.
-    next: Option<u64>,
-    /// None: fires once.
-    interval: Option<u64>,
-    /// Firings not yet handed to a handler (dispatch_source_get_data).
-    fired: u64,
-    /// What the running handler sees from dispatch_source_get_data.
-    data: u64,
-    /// The runner was sent to the queue and hasn't started.
-    queued: bool,
-    /// The event handler is running.
-    running: bool,
-    cancelled: bool,
-    cancel_sent: bool,
-    cancel_queued: bool,
-    thread_started: bool,
-}
-
-/// The block sent to the queue: a global block (never copied) naming its timer.
-#[repr(C)]
-struct RunnerBlock {
-    header: BlockHeader,
-    timer: usize,
-}
-
-static TIMERS: Mutex<Option<HashMap<usize, &'static Timer>>> = Mutex::new(None);
-
-fn timer_of(source: usize) -> Option<&'static Timer> {
-    TIMERS
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|timers| timers.get(&source).copied())
-}
-
-/// Sends the event handler if firings wait and nothing stops it. Lock held.
-fn send_handler(timer: &'static Timer, state: &mut TimerState) {
-    if state.fired > 0
-        && state.handler != 0
-        && !state.queued
-        && !state.running
-        && !state.cancelled
-        && state.suspended == 0
-    {
-        state.queued = true;
-        mach::dispatch_async(state.queue, timer.runner);
-    }
-}
-
-/// Sends the cancel handler once, when it may run. Lock held. Like the event
-/// handler, a cancel handler sent but not started waits while the source is
-/// suspended.
-fn send_cancel_handler(timer: &'static Timer, state: &mut TimerState) {
-    if state.cancelled
-        && !state.cancel_sent
-        && !state.cancel_queued
-        && !state.running
-        && !state.queued
-        && state.suspended == 0
-    {
-        state.cancel_queued = true;
-        mach::dispatch_async(state.queue, timer.cancel_runner);
-    }
-}
-
-extern "C" fn run_cancel_handler(block: usize) {
-    let timer = unsafe { &*((*(block as *const RunnerBlock)).timer as *const Timer) };
-    let handler = {
-        let mut state = timer.state.lock().unwrap();
-        state.cancel_queued = false;
-        if state.suspended > 0 || state.cancel_sent {
-            return;
-        }
-        state.cancel_sent = true;
-        // Neither handler runs again: the source lets go of both.
-        (
-            std::mem::take(&mut state.cancel_handler),
-            std::mem::take(&mut state.handler),
-        )
-    };
-    if handler.0 != 0 {
-        unsafe { mach::call_block(handler.0) };
-    }
-    mach::block_release(handler.0 as *mut BlockHeader);
-    mach::block_release(handler.1 as *mut BlockHeader);
-}
-
-extern "C" fn run_handler(block: usize) {
-    let timer = unsafe { &*((*(block as *const RunnerBlock)).timer as *const Timer) };
-    let handler = {
-        let mut state = timer.state.lock().unwrap();
-        state.queued = false;
-        if state.cancelled || state.suspended > 0 || state.handler == 0 {
-            // Suspended: the firings stay counted until dispatch_resume sends it again.
-            send_cancel_handler(timer, &mut state);
-            return;
-        }
-        state.running = true;
-        state.data = std::mem::take(&mut state.fired);
-        mach::block_copy(state.handler as *mut BlockHeader) as usize
-    };
-    unsafe { mach::call_block(handler) };
-    mach::block_release(handler as *mut BlockHeader);
-    let mut state = timer.state.lock().unwrap();
-    state.running = false;
-    send_handler(timer, &mut state);
-    send_cancel_handler(timer, &mut state);
-    drop(state);
-    timer.wake.notify_all();
-}
-
-fn timer_thread(timer: &'static Timer) {
-    let mut state = timer.state.lock().unwrap();
+/// Counts a timer source's firings until it is cancelled.
+pub(super) fn timer_thread(source: &'static Source) {
+    let mut state = source.state.lock().unwrap();
     loop {
         if state.cancelled {
             return;
         }
-        if state.suspended > 0 || state.next.is_none() {
-            state = timer.wake.wait(state).unwrap();
+        let Some(at) = state.next.filter(|_| state.runnable()) else {
+            state = source.wake.wait(state).unwrap();
             continue;
-        }
-        let at = state.next.unwrap();
+        };
         let now = mach::now_nanos();
         if now < at {
-            state = timer
+            state = source
                 .wake
                 .wait_timeout(state, std::time::Duration::from_nanos(at - now))
                 .unwrap()
@@ -179,142 +64,29 @@ fn timer_thread(timer: &'static Timer) {
             continue;
         }
         // Firings missed meanwhile are counted, and the next one is the first still ahead.
-        match state.interval {
+        let fired = match state.interval {
             Some(every) => {
                 let missed = (now - at) / every;
-                state.fired += missed + 1;
                 state.next = Some(at + every * (missed + 1));
+                missed + 1
             }
             None => {
-                state.fired += 1;
                 state.next = None;
+                1
             }
-        }
-        send_handler(timer, &mut state);
+        };
+        sources::merge(source, &mut state, fired);
+        sources::schedule(source, &mut state);
     }
-}
-
-extern "C" fn dispatch_source_create(kind: usize, _handle: usize, _mask: usize, queue: usize) -> usize {
-    if kind != timer_type() {
-        crate::log!("dispatch_source_create: only timer sources are here (answered none)");
-        return 0;
-    }
-    let queue = if queue == 0 {
-        mach::dispatch_get_global_queue(0, 0)
-    } else {
-        queue
-    };
-    let source = leak([0usize; 16]);
-    let isa = lookup("__NSConcreteGlobalBlock").map_or(0, |(address, _)| address);
-    let descriptor = leak([0usize, std::mem::size_of::<RunnerBlock>(), 0, 0]) as *const [usize; 4];
-    let runner = leak(RunnerBlock {
-        header: BlockHeader {
-            isa,
-            flags: BLOCK_IS_GLOBAL,
-            reserved: 0,
-            invoke: run_handler as usize,
-            descriptor,
-        },
-        timer: 0,
-    });
-    let cancel_runner = leak(RunnerBlock {
-        header: BlockHeader {
-            isa,
-            flags: BLOCK_IS_GLOBAL,
-            reserved: 0,
-            invoke: run_cancel_handler as usize,
-            descriptor,
-        },
-        timer: 0,
-    });
-    let timer: &'static Timer = Box::leak(Box::new(Timer {
-        state: Mutex::new(TimerState {
-            queue,
-            handler: 0,
-            cancel_handler: 0,
-            suspended: 1,
-            next: None,
-            interval: None,
-            fired: 0,
-            data: 0,
-            queued: false,
-            running: false,
-            cancelled: false,
-            cancel_sent: false,
-            cancel_queued: false,
-            thread_started: false,
-        }),
-        wake: Condvar::new(),
-        runner,
-        cancel_runner,
-    }));
-    unsafe {
-        (*(runner as *mut RunnerBlock)).timer = timer as *const Timer as usize;
-        (*(cancel_runner as *mut RunnerBlock)).timer = timer as *const Timer as usize;
-    }
-    TIMERS
-        .lock()
-        .unwrap()
-        .get_or_insert_with(Default::default)
-        .insert(source, timer);
-    source
-}
-
-fn copied(block: usize) -> usize {
-    if block == 0 {
-        0
-    } else {
-        mach::block_copy(block as *mut BlockHeader) as usize
-    }
-}
-
-extern "C" fn dispatch_source_set_event_handler(source: usize, handler: usize) {
-    let Some(timer) = timer_of(source) else {
-        crate::log!("dispatch_source_set_event_handler: not one of our sources");
-        return;
-    };
-    let old = std::mem::replace(&mut timer.state.lock().unwrap().handler, copied(handler));
-    mach::block_release(old as *mut BlockHeader);
-}
-
-extern "C" fn dispatch_source_set_cancel_handler(source: usize, handler: usize) {
-    let Some(timer) = timer_of(source) else {
-        crate::log!("dispatch_source_set_cancel_handler: not one of our sources");
-        return;
-    };
-    let old = std::mem::replace(&mut timer.state.lock().unwrap().cancel_handler, copied(handler));
-    mach::block_release(old as *mut BlockHeader);
-}
-
-/// After this the event handler never starts again; the cancel handler follows.
-extern "C" fn dispatch_source_cancel(source: usize) {
-    let Some(timer) = timer_of(source) else {
-        crate::log!("dispatch_source_cancel: not one of our sources");
-        return;
-    };
-    let mut state = timer.state.lock().unwrap();
-    state.cancelled = true;
-    send_cancel_handler(timer, &mut state);
-    drop(state);
-    timer.wake.notify_all();
-}
-
-extern "C" fn dispatch_source_testcancel(source: usize) -> isize {
-    timer_of(source).map_or(0, |timer| timer.state.lock().unwrap().cancelled as isize)
-}
-
-/// For a timer: how many times it fired since the handler last ran.
-extern "C" fn dispatch_source_get_data(source: usize) -> u64 {
-    timer_of(source).map_or(0, |timer| timer.state.lock().unwrap().data)
 }
 
 /// interval ~0: fires once; 0 counts as 1 nanosecond (Apple's rule).
-extern "C" fn dispatch_source_set_timer(source: usize, start: u64, interval: u64, _leeway: u64) {
-    let Some(timer) = timer_of(source) else {
-        crate::log!("dispatch_source_set_timer: not one of our sources");
+extern "C" fn dispatch_source_set_timer(object: usize, start: u64, interval: u64, _leeway: u64) {
+    let Some(source) = sources::source_of(object).filter(|source| source.kind == Kind::Timer) else {
+        crate::log!("dispatch_source_set_timer: not one of our timer sources");
         return;
     };
-    let mut state = timer.state.lock().unwrap();
+    let mut state = source.state.lock().unwrap();
     state.next = mach::deadline_nanos(start);
     state.interval = match interval {
         u64::MAX => None,
@@ -322,54 +94,32 @@ extern "C" fn dispatch_source_set_timer(source: usize, start: u64, interval: u64
         every => Some(every.min(i64::MAX as u64)),
     };
     // A new timer setting drops firings not yet handled (libdispatch does the same).
-    state.fired = 0;
-    drop(state);
-    timer.wake.notify_all();
-}
-
-/// dispatch_set_target_queue on a source: later handlers go to the new queue.
-/// False: not one of our sources.
-pub(crate) fn retarget(object: usize, queue: usize) -> bool {
-    let Some(timer) = timer_of(object) else { return false };
-    timer.state.lock().unwrap().queue = if queue == 0 {
-        mach::dispatch_get_global_queue(0, 0)
-    } else {
-        queue
-    };
-    true
+    state.pending = None;
+    sources::changed(source, &state);
 }
 
 extern "C" fn dispatch_suspend(object: usize) {
-    if let Some(timer) = timer_of(object) {
-        timer.state.lock().unwrap().suspended += 1;
-    } else if !mach::suspend_queue(object) {
+    if let Some(source) = sources::source_of(object) {
+        sources::suspend(source);
+    } else if !mach::suspend_channel(object) && !mach::suspend_game_queue(object) {
         crate::log!("dispatch_suspend: the main or a global queue (ignored, as on Apple)");
     }
 }
 
 extern "C" fn dispatch_resume(object: usize) {
-    let Some(timer) = timer_of(object) else {
-        if !mach::resume_queue(object) {
-            crate::log!("dispatch_resume: the main or a global queue (ignored, as on Apple)");
-        }
-        return;
-    };
-    let mut state = timer.state.lock().unwrap();
-    if state.suspended == 0 {
-        crate::log!("dispatch_resume on a source that wasn't suspended; ignored");
-        return;
+    if let Some(source) = sources::source_of(object) {
+        sources::resume(source);
+    } else if !mach::resume_channel(object) && !mach::resume_game_queue(object) {
+        crate::log!("dispatch_resume: nothing was suspended (ignored)");
     }
-    state.suspended -= 1;
-    if state.suspended == 0 {
-        if !state.thread_started && !state.cancelled {
-            state.thread_started = true;
-            std::thread::spawn(move || timer_thread(timer));
-        }
-        send_handler(timer, &mut state);
-        send_cancel_handler(timer, &mut state);
+}
+
+/// Starts a source or an initially inactive queue; anything already active is left alone.
+extern "C" fn dispatch_activate(object: usize) {
+    match sources::source_of(object) {
+        Some(source) => sources::activate(source),
+        None => mach::activate_queue(object),
     }
-    drop(state);
-    timer.wake.notify_all();
 }
 
 /// dispatch_walltime: a timespec (or now) plus nanoseconds, as a wall-clock time.
@@ -486,22 +236,11 @@ extern "C" fn semaphore_wait(port: u32) -> i32 {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.data("_dispatch_source_type_timer", timer_type());
-    registry.function("dispatch_source_create", dispatch_source_create as usize);
-    registry.function(
-        "dispatch_source_set_event_handler",
-        dispatch_source_set_event_handler as usize,
-    );
+    sources::register(registry);
     registry.function("dispatch_source_set_timer", dispatch_source_set_timer as usize);
-    registry.function(
-        "dispatch_source_set_cancel_handler",
-        dispatch_source_set_cancel_handler as usize,
-    );
-    registry.function("dispatch_source_cancel", dispatch_source_cancel as usize);
-    registry.function("dispatch_source_testcancel", dispatch_source_testcancel as usize);
-    registry.function("dispatch_source_get_data", dispatch_source_get_data as usize);
     registry.function("dispatch_suspend", dispatch_suspend as usize);
     registry.function("dispatch_resume", dispatch_resume as usize);
+    registry.function("dispatch_activate", dispatch_activate as usize);
     registry.function("dispatch_walltime", dispatch_walltime as usize);
     registry.function("semaphore_create", semaphore_create as usize);
     registry.function("semaphore_destroy", semaphore_destroy as usize);

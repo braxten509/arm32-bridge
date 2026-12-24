@@ -163,6 +163,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("registerForRemoteNotifications", return_nothing as usize),
             ("unregisterForRemoteNotifications", return_nothing as usize),
             ("openURL:", app_open_url as usize),
+            ("openURL:options:completionHandler:", app_open_url_with_options as usize),
             ("canOpenURL:", return_false_for_object as usize),
             ("scheduledLocalNotifications", app_scheduled_notifications as usize),
             ("cancelAllLocalNotifications", return_nothing as usize),
@@ -177,6 +178,10 @@ pub(super) fn register(registry: &mut Registry) {
         ],
     );
     registry.data("UIBackgroundTaskInvalid", leak(BACKGROUND_TASK_INVALID));
+    registry.data(
+        "UIApplicationOpenURLOptionUniversalLinksOnly",
+        leak(string::make("UIApplicationOpenURLOptionUniversalLinksOnly")),
+    );
 }
 
 pub(super) extern "C" fn begin_ignoring_interaction(_this: Id, _selector: Sel) {
@@ -269,6 +274,13 @@ extern "C" fn app_begin_background_task(_this: Id, _selector: Sel, _handler: usi
 extern "C" fn app_open_url(_this: Id, _selector: Sel, url: Id) -> bool {
     crate::log!("game asked to open a link ({}), refused", string::describe(url));
     false
+}
+
+/// `-openURL:options:completionHandler:`: no link can be opened here, universal or not, so the
+/// handler is later told `NO` on the main queue.
+extern "C" fn app_open_url_with_options(this: Id, selector: Sel, url: Id, _options: Id, handler: usize) {
+    app_open_url(this, selector, url);
+    controls::call_block_later(handler, [0; 3]);
 }
 
 extern "C" fn app_scheduled_notifications(_this: Id, _selector: Sel) -> Id {

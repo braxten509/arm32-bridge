@@ -54,6 +54,7 @@ POST_IOS61_BLOCK_ROWS: tuple[tuple[str, int, str], ...] = (
     ("loadDefaultLeaderboardIdentifierWithCompletionHandler:", 2, "v@?@@"),
     ("loadFriendPlayersWithCompletionHandler:", 2, "v@?@@"),
     ("loadReceivedChallengesWithCompletionHandler:", 2, "v@?@@"),
+    ("openURL:options:completionHandler:", 4, "v@?c"),
     ("participantQuitInTurnWithOutcome:nextParticipant:matchData:completionHandler:", 5, "v@?@"),
     ("requestAccessForMediaType:completionHandler:", 3, "v@?c"),
     ("segueWithIdentifier:source:destination:performHandler:", 5, "v@?"),

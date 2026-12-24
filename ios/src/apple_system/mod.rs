@@ -22,6 +22,8 @@ pub mod notifications;
 pub mod priority;
 pub mod program_arguments;
 pub mod signals;
+pub mod source_monitors;
+pub mod sources;
 pub mod suspend;
 pub mod system_information;
 pub mod threads;

@@ -10,6 +10,7 @@
 use super::blocks::{block_copy, call_block, BlockHeader};
 use super::kernel::{deadline_nanos, now_nanos, wall_time};
 use super::queues::{next_order, send_copied};
+use crate::apple::shared::counted;
 use crate::loader::symbols::{leak, Registry};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
@@ -139,10 +140,16 @@ pub(super) fn register(registry: &mut Registry) {
 /// so later blocks stay behind it, and `DISPATCH_TIME_FOREVER` never runs.
 pub(super) extern "C" fn dispatch_after(when: u64, queue: usize, block: usize) {
     let Some(target) = deadline_nanos(when) else { return };
-    let copy = block_copy(block as *mut BlockHeader) as usize;
+    send_at(target, queue, block_copy(block as *mut BlockHeader) as usize);
+}
+
+/// Sends an already copied block to `queue` once the monotonic clock reaches `target`.
+pub(super) fn send_at(target: u64, queue: usize, copy: usize) {
     if target <= now_nanos() {
         return send_copied(queue, copy);
     }
+    // Held until the block is on the queue, which then holds it itself.
+    counted::retain(queue);
     static THREAD: Once = Once::new();
     THREAD.call_once(|| {
         std::thread::Builder::new()
@@ -260,6 +267,7 @@ fn send_when_due() {
                 let Reverse((_, _, queue, copy)) = waiting.pop().unwrap();
                 drop(waiting);
                 send_copied(queue, copy);
+                counted::release(queue);
                 waiting = AFTER.0.lock().unwrap();
             }
             Some(target) => {
