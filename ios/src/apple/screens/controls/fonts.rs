@@ -51,7 +51,7 @@ pub fn text_size(text: &str, point_size: f64, max_width: f64, max_lines: usize) 
     let line_height = (point_size * LINE_HEIGHT_NUMERATOR / LINE_HEIGHT_DENOMINATOR).ceil();
     let mut widest: f64 = 0.0;
     let mut lines = 0usize;
-    for paragraph in text.split('\n') {
+    for paragraph in text.split(['\n', '\u{2028}', '\u{2029}']) {
         let width = paragraph.chars().count() as f64 * letter;
         if max_width.is_finite() && max_width > 0.0 && width > max_width {
             lines += (width / max_width).ceil() as usize;

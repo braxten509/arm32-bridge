@@ -102,14 +102,19 @@ pub(super) fn store(object: Id) -> &'static mut Bytes {
     unsafe {
         let storage_slot = slot(object);
         if (*storage_slot).is_null() {
-            *storage_slot = Box::into_raw(Box::new(Bytes::EMPTY));
+            // Dispatch data is an NSData whose bytes live in its own pieces, joined when first read.
+            let start = match crate::apple_system::mach::dispatch_data_contents(object) {
+                Some((pointer, length)) => Bytes::from_raw(pointer as *mut u8, length, None),
+                None => Bytes::EMPTY,
+            };
+            *storage_slot = Box::into_raw(Box::new(start));
         }
         &mut **storage_slot
     }
 }
 
 /// Gives back a data's bytes at its last release or in a game subclass's `-dealloc`.
-pub(super) fn clean_up(object: Id) {
+pub(crate) fn clean_up(object: Id) {
     let owned_bytes = unsafe { std::mem::replace(&mut *slot(object), std::ptr::null_mut()) };
     if !owned_bytes.is_null() {
         drop(unsafe { Box::from_raw(owned_bytes) });

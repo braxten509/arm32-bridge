@@ -5,7 +5,8 @@
 //! bitmask symbols.
 //!
 //! No assistive feature (VoiceOver, Zoom and the rest) runs here, so the C functions report each
-//! one off.
+//! one off, and no hearing device is paired. The two switches an iPhone ships with turned on
+//! (video autoplay and shake to undo) report on, as on an untouched device.
 //!
 //! Uses `shared::{object, properties, stubs}`, `graphics::geometry`, `apple_objects::runtime`, and
 //! `loader::symbols`.
@@ -16,7 +17,7 @@
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
-use crate::apple::shared::stubs::{return_false, return_nil, return_nothing};
+use crate::apple::shared::stubs::{return_false, return_nil, return_nothing, return_true};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
@@ -111,9 +112,29 @@ pub(super) fn register(registry: &mut Registry) {
         "UIAccessibilityIsInvertColorsEnabled",
         "UIAccessibilityIsMonoAudioEnabled",
         "UIAccessibilityIsVoiceOverRunning",
+        "UIAccessibilityButtonShapesEnabled",
+        "UIAccessibilityDarkerSystemColorsEnabled",
+        "UIAccessibilityIsAssistiveTouchRunning",
+        "UIAccessibilityIsBoldTextEnabled",
+        "UIAccessibilityIsGrayscaleEnabled",
+        "UIAccessibilityIsOnOffSwitchLabelsEnabled",
+        "UIAccessibilityIsReduceMotionEnabled",
+        "UIAccessibilityIsReduceTransparencyEnabled",
+        "UIAccessibilityIsSpeakScreenEnabled",
+        "UIAccessibilityIsSpeakSelectionEnabled",
+        "UIAccessibilityIsSwitchControlRunning",
+        "UIAccessibilityPrefersCrossFadeTransitions",
+        "UIAccessibilityShouldDifferentiateWithoutColor",
     ] {
         registry.function(name, feature_off as usize);
     }
+    for name in [
+        "UIAccessibilityIsShakeToUndoEnabled",
+        "UIAccessibilityIsVideoAutoplayEnabled",
+    ] {
+        registry.function(name, return_true as usize);
+    }
+    registry.function("UIAccessibilityHearingDevicePairedEar", no_paired_ear as usize);
     registry.function("UIAccessibilityPostNotification", post_notification as usize);
     registry.function("UIAccessibilityZoomFocusChanged", zoom_focus_changed as usize);
     registry.function(
@@ -256,6 +277,11 @@ extern "C" fn element_not_found(_this: Id, _: Sel, _element: Id) -> isize {
 /// `UIAccessibilityIsVoiceOverRunning` and the other `UIAccessibilityIs…` switches: all off.
 extern "C" fn feature_off() -> bool {
     false
+}
+
+/// `UIAccessibilityHearingDevicePairedEar()`: `UIAccessibilityHearingDeviceEarNone`.
+extern "C" fn no_paired_ear() -> usize {
+    0
 }
 
 /// `UIAccessibilityPostNotification(notification, argument)`: no assistive feature listens.

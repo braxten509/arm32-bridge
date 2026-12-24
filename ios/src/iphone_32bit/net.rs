@@ -15,8 +15,8 @@ use arm32_bridge::engine::runtime::{self, mem, ArgSource, Ret, Uc};
 use arm32_bridge::handler;
 use arm32_bridge::iphone_32bit::darwin_errno;
 
-use super::function;
 use super::system::{apple_status_flags, host_open_flags};
+use super::{data_address, function};
 use crate::apple_system::net::{self, AddressEntry, Hints};
 
 const APPLE_SOL_SOCKET: i32 = 0xFFFF;
@@ -470,7 +470,16 @@ fn names() {
     );
     function(
         "gethostbyname",
-        handler!(|_uc, args| Ret::U32(guest_hostent(net::ios_gethostbyname(host_pointer(args.u32()).cast())))).unwrap(),
+        handler!(|_uc, args| {
+            let entry = net::ios_gethostbyname(host_pointer(args.u32()).cast());
+            if entry == 0 {
+                if let Some(address) = data_address("h_errno") {
+                    mem().write_u32(address, net::last_lookup_error() as u32);
+                }
+            }
+            Ret::U32(guest_hostent(entry))
+        })
+        .unwrap(),
     );
     function(
         "getnameinfo",

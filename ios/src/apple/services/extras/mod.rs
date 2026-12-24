@@ -35,7 +35,7 @@ const PROTOCOL_NAME_OFFSET: usize = 8;
 pub use dates::{date, date_from_unix_seconds, date_value, now_since_2001};
 pub use errors::{error, error_in};
 pub use sets::set_from;
-pub use uuids::{uuid_from_string, UuidBytes};
+pub use uuids::{random_uuid_bytes, uuid_from_string, uuid_text, UuidBytes};
 
 static NULL: OnceLock<Id> = OnceLock::new();
 

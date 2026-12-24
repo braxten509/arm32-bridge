@@ -234,5 +234,6 @@ downloadTaskWithRequest:completionHandler:	3	v@?@@@
 downloadTaskWithURL:completionHandler:	3	v@?@@@
 loadDefaultLeaderboardIdentifierWithCompletionHandler:	2	v@?@@
 loadFriendPlayersWithCompletionHandler:	2	v@?@@
+openURL:options:completionHandler:	4	v@?c
 requestAccessForMediaType:completionHandler:	3	v@?c
 setRecipientResponseHandler:	2	v@?@i

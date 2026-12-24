@@ -1,13 +1,14 @@
 //! Foundation `NSUUID` and Core Foundation `CFUUID` stand-ins.
 //!
 //! Used by `super::register`, `crate::apple::screens::views` (`identifierForVendor`), and
-//! `crate::apple::services::unavailable` (`ASIdentifierManager`) via `uuid_from_string`.
+//! `crate::apple::services::unavailable` (`ASIdentifierManager`) via `uuid_from_string`, and
+//! `crate::apple_system::libc` (`uuid_*`) via `random_uuid_bytes` and `uuid_text`.
 //!
 //! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`,
 //! `crate::apple::core_data::string`, and `crate::loader::symbols::Registry`.
 //!
-//! Main parts, in order: UUID byte constants, `UuidBytes` ABI struct, public `uuid_from_string`,
-//! `register`, Objective-C `NSUUID` methods, and Core Foundation `CFUUID` C functions.
+//! Main parts, in order: UUID byte constants, `UuidBytes` ABI struct, public `uuid_from_string`
+//! and `random_uuid_bytes`, `register`, Objective-C `NSUUID` methods, and Core Foundation `CFUUID` C functions.
 
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -42,6 +43,15 @@ pub fn uuid_from_string(text: &str) -> Id {
     object
 }
 
+/// A new random (version 4) UUID.
+pub fn random_uuid_bytes() -> [u8; UUID_BYTES] {
+    let mut bytes = [0u8; UUID_BYTES];
+    unsafe { libc::getrandom(bytes.as_mut_ptr() as *mut _, UUID_BYTES, 0) };
+    bytes[UUID_VERSION_BYTE] = (bytes[UUID_VERSION_BYTE] & UUID_VERSION_MASK) | UUID_VERSION_FOUR;
+    bytes[UUID_VARIANT_BYTE] = (bytes[UUID_VARIANT_BYTE] & UUID_VARIANT_MASK) | UUID_VARIANT_RFC;
+    bytes
+}
+
 /// Registers `NSUUID` methods and `CFUUID` C functions.
 pub(super) fn register(registry: &mut Registry) {
     let uuid = define_class("NSUUID", "NSObject", 24);
@@ -64,7 +74,8 @@ pub(super) fn register(registry: &mut Registry) {
 
 // ----- NSUUID: { isa, [u8; 16] } -----
 
-fn uuid_text(bytes: &[u8; UUID_BYTES]) -> String {
+/// The 36-character `8-4-4-4-12` form in capitals, as Apple writes it.
+pub fn uuid_text(bytes: &[u8; UUID_BYTES]) -> String {
     let hex: Vec<String> = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
     format!(
         "{}-{}-{}-{}-{}",
@@ -82,10 +93,7 @@ extern "C" fn uuid_new(class: Class, _: Sel) -> Id {
 }
 
 extern "C" fn uuid_init(this: Id, _: Sel) -> Id {
-    let bytes = unsafe { &mut *((this + PAYLOAD_OFFSET) as *mut [u8; UUID_BYTES]) };
-    unsafe { libc::getrandom(bytes.as_mut_ptr() as *mut _, UUID_BYTES, 0) };
-    bytes[UUID_VERSION_BYTE] = (bytes[UUID_VERSION_BYTE] & UUID_VERSION_MASK) | UUID_VERSION_FOUR;
-    bytes[UUID_VARIANT_BYTE] = (bytes[UUID_VARIANT_BYTE] & UUID_VARIANT_MASK) | UUID_VARIANT_RFC;
+    unsafe { *((this + PAYLOAD_OFFSET) as *mut [u8; UUID_BYTES]) = random_uuid_bytes() };
     this
 }
 

@@ -380,7 +380,12 @@ extern "C" fn file_system_representation(this: Id, selector: Sel) -> usize {
 }
 
 extern "C" fn data_using_encoding(this: Id, _: Sel, encoding: usize) -> Id {
-    counted::autorelease(data::make(&encode(&units(this), encoding)))
+    let mut bytes = encode(&units(this), encoding);
+    // Apple marks the byte order when the caller does not name one.
+    if encoding == NS_UTF16 {
+        bytes.splice(0..0, UTF16_BOM.to_le_bytes());
+    }
+    counted::autorelease(data::make(&bytes))
 }
 
 extern "C" fn data_using_encoding_lossy(this: Id, selector: Sel, encoding: usize, _lossy: u8) -> Id {

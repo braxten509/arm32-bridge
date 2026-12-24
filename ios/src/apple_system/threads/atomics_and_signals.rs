@@ -1,12 +1,14 @@
 //! Apple `OSAtomic` operations, `OSSpinLock`, `setjmp`/`longjmp`, and ignored crash signals.
 //!
-//! Used by `super::register`. Uses `crate::loader::report` to stop cleanly on `raise` and
+//! Used by `super::register`. Uses `crate::apple_system::signals` for the timer signals,
+//! `crate::loader::report` to stop cleanly on `raise` and
 //! `crate::loader::symbols` for registration; `setjmp`/`longjmp` save and restore callee-saved
 //! AArch64 registers in 168 bytes of Apple's 192-byte jump buffer.
 //!
 //! Main parts, in order: spin and signal constants, AArch64 `setjmp`/`longjmp` assembly,
 //! `register`, and private atomic, spin-lock, and signal stand-in functions.
 
+use crate::apple_system::signals;
 use crate::loader::report;
 use crate::loader::symbols::Registry;
 use std::sync::atomic::{fence, AtomicI32, AtomicI64, AtomicUsize, Ordering};
@@ -79,6 +81,11 @@ pub(super) fn register(registry: &mut Registry) {
         os_atomic_compare_and_swap_pointer as usize,
     );
     registry.function("OSAtomicCompareAndSwapPtr", os_atomic_compare_and_swap_pointer as usize);
+    registry.function(
+        "OSAtomicCompareAndSwapLongBarrier",
+        os_atomic_compare_and_swap_64 as usize,
+    );
+    registry.function("OSAtomicIncrement32", os_atomic_increment_32 as usize);
     registry.function("pthread_main_np", pthread_main_np as usize);
     registry.function("OSMemoryBarrier", os_memory_barrier as usize);
     registry.function("OSSpinLockLock", os_spin_lock as usize);
@@ -97,6 +104,10 @@ pub(super) fn register(registry: &mut Registry) {
 
 extern "C" fn os_atomic_add_32(amount: i32, value: *const AtomicI32) -> i32 {
     unsafe { (*value).fetch_add(amount, Ordering::SeqCst) + amount }
+}
+
+extern "C" fn os_atomic_increment_32(value: *const AtomicI32) -> i32 {
+    unsafe { (*value).fetch_add(1, Ordering::SeqCst).wrapping_add(1) }
 }
 
 extern "C" fn os_atomic_compare_and_swap_32(old: i32, new: i32, value: *const AtomicI32) -> bool {
@@ -163,7 +174,10 @@ extern "C" fn os_spin_try(lock: *const AtomicI32) -> bool {
     }
 }
 
-extern "C" fn ios_sigaction(signal: i32, _new: usize, old: *mut u8) -> i32 {
+extern "C" fn ios_sigaction(signal: i32, new: usize, old: *mut u8) -> i32 {
+    if signals::is_timer_signal(signal) {
+        return signals::timer_action(signal, new, old);
+    }
     if !old.is_null() {
         unsafe { std::ptr::write_bytes(old, 0, APPLE_SIGACTION_BYTES) };
     }
@@ -171,7 +185,10 @@ extern "C" fn ios_sigaction(signal: i32, _new: usize, old: *mut u8) -> i32 {
     0
 }
 
-extern "C" fn ios_signal(signal: i32, _handler: usize) -> usize {
+extern "C" fn ios_signal(signal: i32, handler: usize) -> usize {
+    if signals::is_timer_signal(signal) {
+        return signals::timer_handler(signal, handler);
+    }
     crate::log!("signal {signal}: ignored");
     0
 }
@@ -184,6 +201,14 @@ extern "C" fn ios_sigaltstack(_new: usize, old: *mut u8) -> i32 {
 }
 
 extern "C" fn ios_raise(signal: i32) -> i32 {
+    // A dispatch signal source listening for it hears it, whatever its handler does.
+    let heard = crate::apple_system::sources::signal_raised(signal);
+    if signals::is_timer_signal(signal) {
+        return signals::raise_timer_signal(signal);
+    }
+    if heard {
+        return 0;
+    }
     crate::log!("STOP: the game raised signal {signal}");
     report::finish(1);
 }

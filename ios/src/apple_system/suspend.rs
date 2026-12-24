@@ -1,11 +1,12 @@
-//! Mach thread control: `thread_suspend`, `thread_resume`, and `thread_get_state`.
+//! Mach thread control: `thread_suspend`, `thread_resume`, `thread_get_state`, `thread_set_state`.
 //!
 //! Used by `super::register`, `super::threads` (which avoids the suspend signal), and garbage
 //! collectors such as Mono's Boehm GC. Uses `super::host_errno`, `crate::loader::symbols`,
 //! Linux futexes, and a private real-time signal handler that saves registers until resumed.
 //!
 //! Main parts, in order: Mach return/state constants, static suspension `TABLE`, futex and
-//! signal helpers, `thread_suspend`/`thread_resume`/`thread_get_state`, `register`, and tests.
+//! signal helpers, `thread_suspend`/`thread_resume`/`thread_get_state`/`thread_set_state`,
+//! `register`, and tests.
 
 use crate::loader::symbols::Registry;
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
@@ -21,6 +22,8 @@ const ARM_THREAD_STATE64: i32 = 6;
 /// x0-x28, fp, lr, sp, pc, then cpsr and padding (in 32-bit words).
 const ARM_THREAD_STATE64_COUNT: u32 = 68;
 const REGISTERS: usize = 34;
+/// The condition flags, the only part of `cpsr` a program may change.
+const CONDITION_FLAGS: u64 = 0xF000_0000;
 
 const FUTEX_WAIT_PRIVATE: i32 = 128;
 const FUTEX_WAKE_PRIVATE: i32 = 129;
@@ -33,6 +36,8 @@ struct Slot {
     stopped: AtomicU32,
     /// Set to 1 to let the thread go.
     go: AtomicU32,
+    /// 1 when `thread_set_state` wrote registers the thread must take on resuming.
+    changed: AtomicU32,
     registers: [AtomicU64; REGISTERS],
 }
 
@@ -43,6 +48,7 @@ static TABLE: [Slot; SLOTS] = [const {
         count: AtomicU32::new(0),
         stopped: AtomicU32::new(0),
         go: AtomicU32::new(0),
+        changed: AtomicU32::new(0),
         registers: [const { AtomicU64::new(0) }; REGISTERS],
     }
 }; SLOTS];
@@ -58,16 +64,16 @@ pub(crate) fn suspend_signal() -> i32 {
     libc::SIGRTMIN() + 9
 }
 
-fn wake(word: &AtomicU32) {
+pub(super) fn wake(word: &AtomicU32) {
     unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), FUTEX_WAKE_PRIVATE, i32::MAX) };
 }
 
-fn wait_while(word: &AtomicU32, value: u32, timeout: Option<&libc::timespec>) {
+pub(super) fn wait_while(word: &AtomicU32, value: u32, timeout: Option<&libc::timespec>) {
     let timeout = timeout.map_or(std::ptr::null(), |duration| duration as *const libc::timespec);
     unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), FUTEX_WAIT_PRIVATE, value, timeout) };
 }
 
-fn alive(tid: i32) -> bool {
+pub(super) fn alive(tid: i32) -> bool {
     unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, 0) == 0 }
 }
 
@@ -103,6 +109,9 @@ extern "C" fn on_suspend(_signal: i32, _info: *mut libc::siginfo_t, context: *mu
         wake(&slot.stopped);
         while slot.go.load(Ordering::Acquire) == 0 {
             wait_while(&slot.go, 0, None);
+        }
+        if slot.changed.swap(0, Ordering::AcqRel) != 0 {
+            unsafe { apply_registers(slot, context as *mut libc::ucontext_t) };
         }
         slot.stopped.store(0, Ordering::Release);
         wake(&slot.stopped);
@@ -144,6 +153,7 @@ extern "C" fn thread_suspend(port: u32) -> i32 {
     }
     slot.go.store(0, Ordering::Release);
     slot.stopped.store(0, Ordering::Release);
+    slot.changed.store(0, Ordering::Release);
     if tid == unsafe { libc::gettid() } {
         // Suspending itself: the handler runs right away and waits for a resume.
         drop(guard);
@@ -222,10 +232,61 @@ extern "C" fn thread_get_state(port: u32, flavor: i32, state: *mut u32, count: *
     KERN_SUCCESS
 }
 
+/// Gives a stopped thread new registers, which it takes when it resumes.
+extern "C" fn thread_set_state(port: u32, flavor: i32, state: *const u32, count: u32) -> i32 {
+    let tid = port as i32;
+    if state.is_null() || tid == unsafe { libc::gettid() } {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let (needed, given) = match flavor {
+        ARM_THREAD_STATE64 => (ARM_THREAD_STATE64_COUNT, state),
+        // The unified form starts with the flavor and word count of what follows.
+        ARM_THREAD_STATE if count >= 2 && unsafe { *state } == ARM_THREAD_STATE64 as u32 => {
+            (ARM_THREAD_STATE64_COUNT + 2, unsafe { state.add(2) })
+        }
+        _ => return KERN_INVALID_ARGUMENT,
+    };
+    if count < needed {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let suspended = find(tid).is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == 1);
+    if !suspended && thread_suspend(port) != KERN_SUCCESS {
+        return KERN_INVALID_ARGUMENT;
+    }
+    let Some(slot) = find(tid) else {
+        return KERN_INVALID_ARGUMENT;
+    };
+    let words = given as *const u64;
+    for index in 0..REGISTERS - 1 {
+        let value = unsafe { words.add(index).read_unaligned() };
+        slot.registers[index].store(value, Ordering::Relaxed);
+    }
+    let flags = unsafe { *given.add(66) };
+    slot.registers[REGISTERS - 1].store(u64::from(flags), Ordering::Relaxed);
+    slot.changed.store(1, Ordering::Release);
+    if !suspended {
+        thread_resume(port);
+    }
+    KERN_SUCCESS
+}
+
+/// Writes the slot's registers into the interrupted thread's context.
+unsafe fn apply_registers(slot: &Slot, context: *mut libc::ucontext_t) {
+    let machine = &mut (*context).uc_mcontext;
+    let value = |index: usize| slot.registers[index].load(Ordering::Relaxed);
+    for (index, register) in machine.regs.iter_mut().enumerate() {
+        *register = value(index);
+    }
+    machine.sp = value(31);
+    machine.pc = value(32);
+    machine.pstate = (machine.pstate & !CONDITION_FLAGS) | (value(33) & CONDITION_FLAGS);
+}
+
 pub fn register(registry: &mut Registry) {
     registry.function("thread_suspend", thread_suspend as usize);
     registry.function("thread_resume", thread_resume as usize);
     registry.function("thread_get_state", thread_get_state as usize);
+    registry.function("thread_set_state", thread_set_state as usize);
 }
 
 #[cfg(test)]

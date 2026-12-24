@@ -7,18 +7,28 @@
 //! exported symbols, `host_errno` for host error access, and raw `host` C declarations.
 
 pub mod extra;
+pub mod file_calls;
 pub mod file_systems;
 pub mod groups;
 pub mod heap;
 pub mod io;
 pub mod libc;
+pub mod logging;
 pub mod mach;
+pub mod memory_advice;
 pub mod near;
 pub mod net;
+pub mod notifications;
+pub mod priority;
+pub mod program_arguments;
+pub mod signals;
+pub mod source_monitors;
+pub mod sources;
 pub mod suspend;
 pub mod system_information;
 pub mod threads;
 pub mod timers;
+pub mod user_accounts;
 
 use crate::loader::symbols::Registry;
 
@@ -35,6 +45,14 @@ pub fn register(registry: &mut Registry) {
     net::register(registry);
     timers::register(registry);
     groups::register(registry);
+    logging::register(registry);
+    notifications::register(registry);
+    memory_advice::register(registry);
+    priority::register(registry);
+    signals::register(registry);
+    file_calls::register(registry);
+    program_arguments::register(registry);
+    user_accounts::register(registry);
 }
 
 /// The system's own error number for this thread (named differently on Android).
@@ -47,6 +65,10 @@ pub fn host_errno() -> *mut i32 {
     unsafe {
         ::libc::__errno_location()
     }
+}
+
+pub(crate) fn set_host_errno(linux: i32) {
+    unsafe { *host_errno() = linux };
 }
 
 /// System functions the libc crate doesn't declare on every system.

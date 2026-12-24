@@ -72,6 +72,11 @@ pub(crate) fn built_for_ios6() -> bool {
     system_version_for(app_info()) == "6.1"
 }
 
+/// The iOS version this app is told it runs on.
+pub(crate) fn reported_system_version() -> &'static str {
+    system_version_for(app_info())
+}
+
 /// Updates physical `UIDevice.orientation` from an iOS-signed gravity vector and notifies observers.
 ///
 /// Must be called on the main thread. Ignores freefall and violent shake magnitudes so orientation
