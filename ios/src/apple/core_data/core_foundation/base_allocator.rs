@@ -178,7 +178,7 @@ extern "C" fn cf_allocator_create(allocator: Id, context: *const CFAllocatorCont
     object
 }
 
-extern "C" fn cf_allocator_deallocate(allocator: Id, pointer: *mut u8) {
+pub(super) extern "C" fn cf_allocator_deallocate(allocator: Id, pointer: *mut u8) {
     if pointer.is_null() {
         return;
     }

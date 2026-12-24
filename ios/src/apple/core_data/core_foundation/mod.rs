@@ -207,6 +207,11 @@ pub fn register(registry: &mut Registry) {
     }
 }
 
+/// Frees `pointer` as `CFAllocatorDeallocate` does; `kCFAllocatorNull` leaves it alone.
+pub(crate) fn deallocate_with(allocator: Id, pointer: *mut u8) {
+    base_allocator::cf_allocator_deallocate(allocator, pointer);
+}
+
 /// Reports whether a contents deallocator frees buffers with `malloc`'s `free`.
 ///
 /// `kCFAllocatorDefault` (0), `kCFAllocatorMalloc`, `kCFAllocatorMallocZone`, and
