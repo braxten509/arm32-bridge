@@ -5,10 +5,10 @@
 //! host `libc`.
 //!
 //! Apple's `putc_unlocked` is inline code that fills the stream's buffer itself and calls
-//! `__swbuf` when there is no room. Android's `FILE` begins with the same fields as Apple's, so
+//! `__swbuf` when there is no room; `getc_unlocked` does the same with `__srget`. Android's `FILE` begins with the same fields as Apple's, so
 //! it works on the phone; the PC build's (glibc) does not, and such a game can't run there.
 //!
-//! Main parts, in order: host declarations, `register`, `__swbuf`, and `tmpfile`.
+//! Main parts, in order: host declarations, `register`, `__swbuf`, `__srget`, and `tmpfile`.
 
 use std::ffi::CString;
 
@@ -33,12 +33,18 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("fseeko", fseeko as usize);
     registry.function("ftello", ftello as usize);
     registry.function("__swbuf", ios_swbuf as usize);
+    registry.function("__srget", ios_srget as usize);
     registry.function("tmpfile", ios_tmpfile as usize);
 }
 
 /// Writes the character the game's inline `putc` had no room for.
 unsafe extern "C" fn ios_swbuf(character: i32, file: *mut libc::FILE) -> i32 {
     libc::fputc(character, file)
+}
+
+/// Fills the buffer the game's inline `getc` found empty, and takes the first character.
+unsafe extern "C" fn ios_srget(file: *mut libc::FILE) -> i32 {
+    libc::fgetc(file)
 }
 
 /// `tmpfile`: a file in the app's `tmp` folder that has no name from the start, so it goes when
