@@ -15,6 +15,9 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.os.Environment
 import android.os.storage.StorageManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -106,7 +109,22 @@ class Game(
     /** One game split over several APKs in one file (.xapk, .apkm, .apks). */
     val isBundle get() = file != null && Games.isBundle(file)
 
-    /** The game data file is where the game looks for it, or the game needs none. */
+    /**
+     * What the card shows about its files, as [checkFiles] last found them.
+     * Drawing reads these and never the storage: a busy phone can take seconds to answer, and the app would freeze.
+     */
+    var needsMove by mutableStateOf(false)
+        private set
+    var dataMissing by mutableStateOf(false)
+        private set
+
+    /** Looks at the game's files again. Slow, so never on the main thread. */
+    fun checkFiles() {
+        needsMove = Games.moves(this).isNotEmpty()
+        dataMissing = !dataInPlace
+    }
+
+    /** The game data file is where the game looks for it, or the game needs none. Reads the storage. */
     val dataInPlace get() = dataFile == null || Games.dataInPlace(packageName, versionCode, looseData)
 
     /** Key in Conversions.states: each iPhone game or .ipa tracks state separately from Android packages. */
@@ -224,6 +242,7 @@ object Games {
                             it.first
                         }.filter { it.packageName !in withFiles }
             ).sortedBy { it.label.lowercase() }
+        list.forEach(Game::checkFiles)
         val result = Found(list, originals)
         runCatching { save(context, result) }
         android.util.Log.i(
@@ -277,7 +296,7 @@ object Games {
                                     false
                             }
                     }.orEmpty()
-            Found(list("games"), list("originals"))
+            Found(list("games").onEach(Game::checkFiles), list("originals"))
         }.getOrNull()
 
     internal fun savedFile(context: Context) = File(context.filesDir, "games.json")

@@ -119,7 +119,7 @@ import kotlin.math.floor
 internal fun MainActivity.needsDataNotice(
     game: Game,
     state: CardState,
-): Boolean = state !is CardState.Working && !game.dataInPlace && (game.looseData == null || state == CardState.Done)
+): Boolean = state !is CardState.Working && game.dataMissing && (game.looseData == null || state == CardState.Done)
 
 /** What the game data file is and what to do about it. */
 @Composable

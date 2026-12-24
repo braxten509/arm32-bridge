@@ -130,7 +130,7 @@ internal fun MainActivity.GameCard(
     onProblem: (AppProblem) -> Unit,
 ) {
     // Outside the Game Bridge folder: Move comes before anything else (an installed game keeps Open).
-    val outside = remember(game, Conversions.moved) { Games.needsMove(game) }
+    val outside = game.needsMove
     val issue = remember(game) { AppCompatibility.issueForGame(this@GameCard, game) }
     // Press and hold a card for its menu; a running conversion can't be removed under itself.
     var menu by remember { mutableStateOf(false) }

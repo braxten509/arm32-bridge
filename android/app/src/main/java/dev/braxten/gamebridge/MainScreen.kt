@@ -286,16 +286,15 @@ internal fun MainActivity.Screen() {
         spare: Boolean = false,
     ) {
         scope.launch {
-            val problems =
+            // Gone from the phone: the card goes now, not when the search below ends.
+            val (problems, fileGone) =
                 withContext(Dispatchers.IO) {
                     listOfNotNull(
                         if (uninstall) Installer(this@Screen).uninstall(game.packageName) else null,
                         if (deleteFile) game.file?.let(Installer(this@Screen)::delete) else null,
-                    )
+                    ) to (game.file?.exists() != true)
                 }
             problems.firstOrNull()?.let { Toast.makeText(this@Screen, it, Toast.LENGTH_LONG).show() }
-            // Gone from the phone: the card goes now, not when the search below ends.
-            val fileGone = game.file?.exists() != true
             if (spare) {
                 if (fileGone) originals = originals?.filterNot { it.file == game.file }
             } else {
@@ -379,7 +378,7 @@ internal fun MainActivity.Screen() {
                 modifier = Modifier.weight(1f).padding(start = 18.dp, top = 22.dp, bottom = 4.dp),
             )
             // Asked again as files move, so the button goes as soon as the last one has.
-            val outside = visibleGames.orEmpty().filter(Games::needsMove)
+            val outside = visibleGames.orEmpty().filter(Game::needsMove)
             val moved = Conversions.moved
             if (setup == null && (outside.isNotEmpty() || moved != null)) {
                 MoveAllButton(

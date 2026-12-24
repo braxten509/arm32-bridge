@@ -75,9 +75,10 @@ object Conversions {
         scope.launch {
             val outcome =
                 withContext(Dispatchers.IO) {
-                    Converter(appContext, Installer(appContext)).convert(game, replace) { progress ->
-                        scope.launch { states[key] = CardState.Working(progress) }
-                    }
+                    Converter(appContext, Installer(appContext))
+                        .convert(game, replace) { progress ->
+                            scope.launch { states[key] = CardState.Working(progress) }
+                        }.also { game.checkFiles() }
                 }
             states[key] =
                 when (outcome) {
@@ -156,7 +157,10 @@ object Conversions {
                 withContext(Dispatchers.IO) {
                     games
                         .mapIndexedNotNull { index, game ->
-                            how(appContext, game).also { scope.launch { moved = index + 1 to games.size } }
+                            how(appContext, game).also {
+                                game.checkFiles()
+                                scope.launch { moved = index + 1 to games.size }
+                            }
                         }.firstOrNull()
                 }
             moved = null

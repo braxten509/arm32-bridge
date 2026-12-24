@@ -1,0 +1,145 @@
+# Plan: Remaining Work for Full Modern 64-Bit iOS Game Support
+
+Written 2026-12-24 (local working plan; baseline `main` at `e2c1999`).
+
+## Where We Stand Today (`e2c1999`)
+
+Steps 1–5 of the modern 64-bit iOS roadmap are complete, reviewed, verified, and pushed to `origin/main` (`13,279` stand-in symbols, `2,950` checked files, `0` old files):
+
+- **Loader & runtimes:** 64-bit Mach-O, chained fixups, multi-framework `Frameworks/` loading (`dlopen`/`dlsym`/`_dyld_*`), per-thread variables (`_tlv_bootstrap`), dual C++ runtimes (`libstdc++` + LLVM 19.1.7 `libc++` with `__cxa_demangle`), full ObjC runtime, `UIScene` / `UIWindowScene` / `UIApplicationSceneManifest` launch support (`ios/src/apple/screens/views/scenes.rs`), bundled-Swift startup hooks, and the 190-function Rust Swift 5 C-runtime ABI (`ios/src/apple_objects/swift_runtime/`).
+- **Darwin/Mach:** Mach ports, `mach_msg`, Mach exception ports wired to `crash.rs`, ARM64 thread states/suspend, `mach_vm_*` / `vm_map` / `mach_make_memory_entry_64`, POSIX/BSD/CommonCrypto/SQLite/ICU/libxml2/Accelerate/bzip2.
+- **Graphics & engines:** OpenGL ES 1/2/3, Metal (`.metallib` LLVM AIR + MSL → GLSL ES 3.00/3.10 compiler, Metal ObjC API, OpenGL ES 3 backend behind a clean `MetalBackend` trait, `CAMetalLayer`, live `MTKView`, `CVMetalTexture*`), `SpriteKit`, and `SceneKit`.
+- **Media, input & scripting:** Real H.264/HEVC decoding in `VideoToolbox`, `AVAssetReader`, and `AVPlayerItemVideoOutput` (Android uses system `AMediaCodec` exclusively; `openh264` is scoped to non-Android PC test builds only), `OpenAL`/`AudioQueue`/`AudioToolbox`/`AVAudioPlayer`, `GameController`, `CoreHaptics`, and `JavaScriptCore` (QuickJS).
+
+## Goal
+
+Reach near-100% theoretical and practical compatibility for modern 64-bit iOS games (iOS 12–18 era: Unity, Unreal, Cocos2d-x, Godot, SpriteKit, SceneKit, C/C++/ObjC, and Swift), **and verify that every function, ObjC method, struct ABI, and shader behaves the way Apple's own iOS runtime behaves** using an Apple conformance oracle.
+
+---
+
+## Step 6: Apple Conformance Oracle (Differential Testing Against Apple)
+
+**Why:** Implementing 13,000+ Apple APIs from documentation and headers alone inevitably leaves subtle mismatches (edge-case return values, `errno`, null handling, ARM64 HFA/indirect struct ABIs, ObjC memory/KVO/delegate ordering, Metal coordinate/blending/sampling conventions, and real LLVM AIR `.metallib` bitcode). We should never copy Apple's system binaries, **but we should use Apple's own runtime as a black-box test oracle** to prove our clean-room implementations match Apple bit-for-bit and pixel-for-pixel.
+
+### How the Oracle Works
+1. **Oracle host options (pick whichever is available):**
+   - **Option A — macOS + Xcode iOS Simulator (recommended for automated sweeps):** Run our own small clean-room C / ObjC / Swift / Metal test programs on an Apple Silicon Mac or a GitHub Actions `macos-15` runner using `xcrun simctl` (iOS Simulator) AND compile real MSL shaders into genuine Apple `.metallib` binaries with `xcrun -sdk iphoneos metal` + `xcrun -sdk iphoneos metallib`.
+   - **Option B — Real iPhone/iPad over USB (`devicectl` / `pymobiledevice3`):** Required for anything the Simulator differs on (real ARM64 Metal GPU behavior, `AMediaCodec` vs Apple hardware VideoToolbox output, real Mach exception signals, CoreHaptics/GameController edge cases).
+2. **Dual-target conformance suite (outside proprietary game assets; our own clean-room source):**
+   - Compile each conformance test program for **Apple** (`arm64-apple-ios17.0-simulator` or `arm64-apple-ios17.0`) and for **Game Bridge** (`arm64-apple-ios17.0` running on `ios-run` / Android Pixel).
+   - Each test writes a deterministic **JSON transcript** (return values, `errno`, strings, struct bytes, callback call order, exception/trap outcomes) and, for graphics tests, small deterministic **PNG frames** (e.g., `64x64` or `128x128`).
+   - Commit or store Apple's **golden JSON transcripts + reference PNGs + Apple-compiled `.metallib` fixtures** (compiled from our own MSL shaders, zero proprietary content) so Linux PC runs can diff Game Bridge against Apple's exact behavior at any time without needing a Mac on every commit.
+3. **Conformance categories to cover first:**
+   - **Darwin C / POSIX / Mach ABI:** `errno` values (`apple_errno`), `pthread_once`, `pthread_sigmask`, `clock_gettime`, `mach_msg` headers/trailers/timeouts, `mach_vm_*`, `sysctl` keys, `CommonCrypto` padding/modes, `strtod`/`strtold`/`scanf`/`printf` edge cases, `__cxa_demangle`.
+   - **Objective-C runtime & Foundation:** `NSString` (UTF-16/UTF-8, ranges, comparison/contains), `NSArray`/`NSDictionary`/`NSSet` (mutation, sorting, KVC, `NSKeyedArchiver`), `NSData`, `NSDate`/`NSCalendar`/`NSLocale`/`NSDateFormatter`, `NSNumber`/`NSDecimalNumber` (NaN/overflow/rounding), `NSUserDefaults` suites, `NSOperationQueue`/`NSThread`/GCD dispatch ordering, `NSRegularExpression`, `NSURL`/`NSURLComponents`.
+   - **UIKit / CoreGraphics / CoreAnimation:** `CALayer` transforms/geometry/anchorPoint, `UIScene`/`UIWindowScene` launch notification order, `UIColor`/`UIImage`/`CGContext` pixel layout & premultiplied alpha, `UIFont`/`UIFontDescriptor`/`NSAttributedString`/`CoreText` line metrics.
+   - **Metal + real Apple `.metallib` shaders:** Compile 30–50 targeted MSL shaders with Apple's real `xcrun metal` into `.metallib` (vertex/fragment, UBOs, SSBOs, textures 2D/cube/array/3D, mipmaps, samplers, depth/stencil, blend modes, culling/winding, scissor/viewport, `vertex_id`/`instance_id`/`baseInstance`, function constants, compute kernels) and pixel-diff Game Bridge's rendered PNGs against Apple's reference PNGs (thresholded per-channel tolerance for float rounding).
+   - **Swift 5 ABI, JavaScriptCore, SpriteKit, SceneKit, VideoToolbox:** ARC/weak/unowned/casting/enum tags, JS↔ObjC bridging, `SKAction`/`SKPhysicsWorld` step snapshots, `SCNMatrix4`/lighting/projection frames, H.264 Annex-B/AVCC decode frame hashes.
+4. **Check:** Automated `conformance-diff.py` compares every Game Bridge run against Apple's golden oracle and reports exact mismatches by API and pixel PSNR/max-delta.
+
+---
+
+## Step 7: Real Metal Parity, Function Constants & Vulkan `MetalBackend`
+
+**Why:** Step 3A + 3B currently execute Metal over OpenGL ES 3.2 and have only been exercised with synthetic MSL shaders. Real Unity/Unreal Metal games ship Apple-compiled `.metallib` bitcode and rely on Metal 2/3 features that OpenGL ES 3 either restricts or cannot express accurately.
+
+### Step 7A: Shader Compiler Completeness (`ios/src/apple/graphics/metal_shaders/`)
+- **Function constants (`newFunctionWithName:constantValues:error:`):** Specialize `[[function_constant(N)]]` values during AIR/MSL lowering (heavily used by Unity and Unreal for ubershader variants).
+- **Real Apple `.metallib` AIR opcode coverage:** Run every `.metallib` compiled by Apple's `xcrun metal` in Step 6 (and from real Unity/Unreal IPAs in Step 11) through the AIR decoder and add any missing LLVM bitcode records, intrinsics (`air.sample_*`, `air.read_*`, `air.write_*`, `air.atomic_*`, `air.dfdx`/`air.dfdy`, `half` precision ops, texture-buffer/cube/array/3D intrinsics, struct-return stage outputs, depth-compare samplers, inline `constexpr sampler` filter/address state).
+- **AIR → SPIR-V backend:** Add a direct SPIR-V emitter alongside the GLSL ES 3 emitter (reusing the same parsed AIR/MSL IR) so the Vulkan backend avoids GLSL ES 3.00 UBO layout/binding/precision compromises.
+
+### Step 7B: Vulkan `MetalBackend` Implementation (`ios/src/apple/graphics/metal/vulkan_*.rs`)
+- Implement the existing `MetalBackend` trait (`ios/src/apple/graphics/metal/backend.rs`) on **Vulkan 1.1+** (`dlopen("libvulkan.so")` on Android; Mesa RADV/Lavapipe on Linux PC), keeping the GLES 3 backend as an automatic fallback if Vulkan is unavailable.
+- Close every remaining Step 3B limitation recorded in the Sonnet 5.6 review:
+  - **Real compute shaders:** true `threadgroup` shared memory, workgroup barriers, and dispatch dimensions `> 65535` (no 1-thread-per-group approximation).
+  - **MSAA resolve:** real multisample color/depth attachments and `MTLStoreActionMultisampleResolve`.
+  - **Texture views & formats:** non-zero mip level and array slice offsets, compressed 3D and 2D-array textures (ETC2/ASTC/BC/PVRTC), and exact `getBytes` readback for 16-bit/32-bit float and integer pixel formats (not only 8-bit).
+  - **Draw state fidelity:** `baseInstance` properly reflected in `instance_id`, depth-bias clamp (`VK_EXT_depth_bias_control` / `depthBiasClamp`), per-shader inline sampler filter/address states, and proper async command buffer completion scheduling.
+  - **Metal 2/3 modern engine features:** argument buffers (`MTLArgumentEncoder` → Vulkan descriptor sets / buffer device address), indirect command buffers (`MTLIndirectCommandBuffer`), tessellation, and depth/stencil blits.
+- **Check:** All Step 6 Apple-compiled `.metallib` visual conformance tests pass on both Linux (Lavapipe/RADV) and Android Pixel Vulkan with pixel diff within tolerance.
+
+---
+
+## Step 8: Open-Source Swift Standard Library (`swift-stdlib`) for iOS 12.2+ Swift Games
+
+**Why:** Today we support bundled `libswift*.dylib` (Step 2A) and the 190 `swift_*` C-runtime ABI functions (Step 2B). However, pure-Swift apps targeting iOS 12.2+ dynamically import hundreds of mangled `$s...` symbols (`Swift.String`, `Swift.Array`, `Swift.Dictionary`, `Swift.Set`, `Codable`, `Swift.Task`, `Foundation` Swift overlays) from `/usr/lib/swift/libswiftCore.dylib` instead of bundling them.
+
+### Approach (Clean-Room / Open-Source Only)
+1. **Build open-source `swift-stdlib` (Apache-2.0) for ARM64 Darwin ABI:**
+   - Just as `ios/guest32-cxx/` and our 64-bit `libc++` build compile upstream LLVM `libc++` with Apple's layouts and ABI mangling, build a pinned upstream release of open-source `swift` stdlib (`libswiftCore`, `libswift_Concurrency`, `libswift_StringProcessing`, `libswiftDarwin`, `libswiftDispatch`, `libswiftObjectiveC`, and `swift-foundation` core value types) targeting ARM64 Darwin calling conventions / `$s...` symbol names.
+   - Link/load these cleanly into our two-level symbol loader (`ios/src/loader/binding.rs`) so:
+     - Games that bundle `@rpath/libswiftCore.dylib` keep using their own bundled copy.
+     - Games that import from `/usr/lib/swift/libswift*.dylib` resolve both `swift_*` runtime functions and `$s...` stdlib symbols seamlessly.
+2. **Optional Apple-only Swift overlay stubs:**
+   - Apple's proprietary `SwiftUI`, `StoreKit 2`, `CryptoKit`, and `os.Logger` Swift overlays are not open source. Provide clean-room Swift-ABI stubs for the small set of weak/non-critical symbols modern games import (e.g., `CryptoKit.SHA256`, `os.Logger`, `StoreKit.Transaction` empty async stream, `SwiftUI` host-view bridge stubs where needed), while clearly logging if an app relies on a full SwiftUI UI tree.
+3. **Check:** Compile a real Swift 5 conformance test (strings, arrays, dictionaries, generics, protocols, `Codable` JSON, `async`/`await` tasks, Foundation `URL`/`Locale`/`Data` bridging) against the iOS SDK without bundled Swift dylibs, run on both Apple Simulator (oracle) and Game Bridge, and verify identical JSON output.
+
+---
+
+## Step 9: Modern Audio (`AVAudioEngine`) & Remaining Framework Polish
+
+**Why:** Apple deprecated OpenAL in iOS 12, so newer games increasingly use `AVAudioEngine` for audio mixing and 3D positional sound, and several auxiliary iOS frameworks still need deeper behavior or cleaner degradation.
+
+### Scope
+- **`AVAudioEngine` DSP graph (`ios/src/apple/audio/engine/`):**
+  - `AVAudioEngine`, `AVAudioNode`, `AVAudioMixerNode` (`mainMixerNode`), `AVAudioOutputNode`, `AVAudioPlayerNode` (`scheduleBuffer:...`, `scheduleFile:...`, `play`/`pause`/`stop`), `AVAudioEnvironmentNode` (3D listener/source positioning + distance attenuation), `AVAudioFormat`, `AVAudioPCMBuffer`, `AVAudioFile`, and basic `AVAudioUnitEffect` / `AVAudioUnitEQ` / `AVAudioUnitReverb` pass-through or software DSP mixed into our existing audio output stream.
+- **CoreHaptics real Android feedback:**
+  - Parse `CHHapticPattern` dictionaries and AHAP JSON (`CHHapticEngine.playPatternFromURL:/Data:`) and map transient/continuous intensity + sharpness events to Android `VibratorManager` / `VibrationEffect.createWaveform` (while staying 100% silent/no-op in headless PC runs).
+- **Graceful modern framework coverage:**
+  - `GameController` real Android `InputDevice` / gamepad axis & button mapping (`GCExtendedGamepad`, `GCMicroGamepad`, `GCKeyboard`, `GCMouse`) wired through JNI on Android.
+  - `ARKit` (`ARSession`, `ARConfiguration.isSupported -> NO`), `CoreML` (`MLModel`), `Vision`, `CloudKit` (local offline store / clean unavailable error), `GameKit` (clean offline player/leaderboard/achievement responses), `AuthenticationServices` / `StoreKit` clean decline paths so modern SDKs never crash on unexpected `nil`s.
+- **Pre-existing unit test cleanup (only with owner approval):**
+  - Add the missing `TEST_LOCK` guard in `ios/src/apple/screens/controls/scroll_motion_tests.rs:82` (`flick_coasts_and_stops`) so 8× parallel test runs pass 100% reliably without racing `scroll_drag_tests`'s `stop_all_coasting()`.
+
+---
+
+## Step 10: Synthetic Mach-O Stub Image & Anti-Hook / Telemetry SDK Resilience
+
+**Why:** Real modern mobile games embed ad, analytics, and anti-tamper SDKs (e.g., ByteDance Pangle in Adventure City) that inspect loaded binaries in memory. Today, Adventure City finishes all 48/48 bundled frameworks and all main-binary `+load`s, then crashes inside Pangle's C++ constructor (`0x1021f0da8`) because it takes the address of an imported Apple symbol and walks backwards in 16 KB pages searching for `0xfeedfacf` (`MH_MAGIC_64`), faulting off the start of our host ELF binary (`ios-run` / `libgamebridge_ios.so`).
+
+### Scope
+- **Virtual Mach-O stub image for bridge exports (`ios/src/loader/virtual_macho.rs`):**
+  - Allocate a read-only/executable guest page block headed by a valid minimal `mach_header_64` (`MH_MAGIC_64`, `CPU_TYPE_ARM64`, `MH_DYLIB`, `__TEXT` + `__LINKEDIT` load commands) containing lightweight ARM64 jump thunks (or a trampoline table) for stand-in system symbols, registered in our `_dyld` image table under standard Apple system paths (e.g., `/usr/lib/libSystem.B.dylib`, `/System/Library/Frameworks/Foundation.framework/Foundation`).
+  - Ensure `dladdr()` on any exported stand-in symbol returns a valid `Dl_info` pointing inside that synthetic Mach-O image (`dli_fbase` = header address, `dli_fname` = Apple framework path, `dli_sname` = symbol name).
+- **Safe Mach-O image enumeration:**
+  - Verify `_dyld_image_count`, `_dyld_get_image_header`, `_dyld_get_image_name`, and `_dyld_get_image_vmaddr_slide` consistently expose both the game's loaded Mach-O images and the virtual system stub image(s).
+- **Check:** Adventure City boots past ByteDance Pangle's constructor (`0x1021f0da8`) without faulting, and a Step 6 conformance test verifying `dladdr` + `mach_header_64` inspection matches Apple's contract.
+
+---
+
+## Step 11: Real Modern IPA Burn-Down & Pixel Hardware Validation
+
+**Why:** Theory ends the moment real games hit the loader, shader compiler, ObjC runtime, and phone GPU. Testing 3–5 diverse real modern IPAs closes the final 5–10% that no synthetic test anticipates.
+
+### Target Test Matrix (local only — kept strictly outside git)
+1. **Adventure City** (Cocos2d-x + OpenGL ES + bundled Swift + heavy modern SDK stack) — re-test after Step 10 to push past startup constructors to first rendered frame.
+2. **1 modern Unity (IL2CPP + Metal) IPA** — exercises real Unity `.metallib` shaders, Mach exceptions, `CAMetalLayer`, multi-threaded rendering, and C++ `libc++`.
+3. **1 modern Unreal Engine (Metal) IPA** — exercises complex `.metallib` AIR opcodes, function constants, UBO/SSBO layouts, compute/post-processing, and large multi-framework assets.
+4. **1 modern SpriteKit or SceneKit IPA** — exercises `SKScene`/`SCNScene` live rendering, actions, physics, and `AVAudioEngine`.
+5. **1 iOS 13+ pure-Swift IPA (no bundled `libswift*.dylib`)** — exercises Step 8 `swift-stdlib` + `UIScene` launch lifecycle.
+
+### Hardware & Release Checks on Android Pixel
+- Build Android APK (`aarch64-linux-android`, verified zero `openh264` in `cargo tree`).
+- Verify on real Pixel hardware:
+  - Vulkan & GLES 3 Metal rendering fidelity and frame pacing (no black frames, Y-flip bugs, or driver shader compile failures).
+  - Live hardware `AMediaCodec` H.264 and HEVC cutscene playback in `VideoToolbox` / `AVAssetReader` / `AVPlayerItemVideoOutput`.
+  - Real touch, Bluetooth/USB `GCController` gamepad input, `CoreHaptics` vibration, and `AVAudioEngine` audio output.
+  - Regression re-check of existing 32-bit and 64-bit games (Crowntakers, Infinity Blade I/II/III, Spellcrafter, etc.).
+
+---
+
+## Recommended Execution Order
+
+1. **Step 6 (Apple Conformance Oracle)** — build the harness + golden transcripts/Apple `.metallib` fixtures first so every subsequent step has ground truth.
+2. **Step 10 (Virtual Mach-O Stub Image)** — small, self-contained, immediately unblocks Adventure City and anti-hook SDKs.
+3. **Step 7A + 7B (Real `.metallib` AIR + Function Constants + Vulkan `MetalBackend`)** — unlocks real Unity/Unreal Metal games and removes GLES 3 limits.
+4. **Step 9 (`AVAudioEngine` + Android GameController/CoreHaptics wiring)** — completes modern game audio/input.
+5. **Step 8 (Open-source `swift-stdlib` for ARM64 Darwin ABI)** — unlocks iOS 12.2+ pure-Swift games.
+6. **Step 11 (Real modern IPA burn-down & Pixel hardware pass)** — runs continuously alongside Steps 7–10 as new test IPAs become available.
+
+## Guardrails & Licensing Rules
+
+- **Clean-room & open-source only:** Never copy, ship, or disassemble Apple proprietary system dylibs. Apple's Simulator / Xcode toolchain is used strictly as a black-box conformance oracle on our own clean-room test programs and MSL shaders.
+- **No proprietary game files or binaries in git:** All `.ipa` files, extracted assets, and game logs stay in `~/dev/arm32-bridge-games`, `~/.cache/ipa-inspect`, and `~/.cache/ios-debug`.
+- **Android codec licensing:** Android APKs use system `AMediaCodec` exclusively (`openh264` stays strictly under `cfg(not(target_os = "android"))` for local PC testing).
+- **Verification discipline:** Every chunk gets one independent review+fix pass, `tools/structure/check_structure.py ios` (including Android clippy `-D warnings`), conformance diff checks, and local commits before any push.

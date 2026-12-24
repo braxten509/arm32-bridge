@@ -142,9 +142,6 @@ internal fun Games.moves(game: Game): List<Pair<File, File>> {
     }
 }
 
-/** The card shows Move instead of its other buttons until this is false. */
-fun Games.needsMove(game: Game) = moves(game).isNotEmpty()
-
 /**
  * Moves the game's files into the Game Bridge folder; a problem to show, or null. Each file keeps
  * its name (a game data file is found by its name, an iPhone game's saves go by its folder's), so
