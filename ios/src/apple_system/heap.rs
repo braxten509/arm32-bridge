@@ -10,7 +10,9 @@
 //!
 //! Main parts, in order: ownership bitmap helpers, `Pages` dlmalloc adapter and large-block
 //! helpers, public C allocator entry points (`malloc`/`calloc`/`realloc`/`free`/`malloc_size`),
-//! `register`, and unit tests.
+//! `register`, and unit tests. Zones and heap figures are in `zones`.
+
+mod zones;
 
 use super::near;
 use crate::loader::symbols::Registry;
@@ -73,8 +75,8 @@ fn mark(pointer: *mut libc::c_void) {
     }
     let (index, word, bit) = place(pointer as usize);
     let map = region(index);
-    if !map.is_null() {
-        unsafe { (*map.add(word)).fetch_or(bit, Ordering::Relaxed) };
+    if !map.is_null() && unsafe { (*map.add(word)).fetch_or(bit, Ordering::Relaxed) } & bit == 0 {
+        zones::block_added(usable_size(pointer));
     }
 }
 
@@ -83,7 +85,11 @@ fn mark(pointer: *mut libc::c_void) {
 fn unmark(pointer: *mut libc::c_void) -> bool {
     let (index, word, bit) = place(pointer as usize);
     let map = MAPS[index].load(Ordering::Acquire);
-    !map.is_null() && unsafe { (*map.add(word)).fetch_and(!bit, Ordering::Relaxed) } & bit != 0
+    let was_marked = !map.is_null() && unsafe { (*map.add(word)).fetch_and(!bit, Ordering::Relaxed) } & bit != 0;
+    if was_marked {
+        zones::block_removed(usable_size(pointer));
+    }
+    was_marked
 }
 
 fn is_block(pointer: *const libc::c_void) -> bool {
@@ -106,7 +112,10 @@ unsafe impl dlmalloc::Allocator for Pages {
             return (std::ptr::null_mut(), 0, 0);
         };
         match near::map(size, libc::PROT_READ | libc::PROT_WRITE, PAGE) {
-            Some(address) => (address as *mut u8, size, 0),
+            Some(address) => {
+                zones::pages_added(size);
+                (address as *mut u8, size, 0)
+            }
             None => (std::ptr::null_mut(), 0, 0),
         }
     }
@@ -117,10 +126,21 @@ unsafe impl dlmalloc::Allocator for Pages {
         // Only whole pages past the part that stays.
         let start = (pointer as usize + new_size + PAGE - 1) & !(PAGE - 1);
         let end = pointer as usize + old_size;
-        end <= start || near::unmap(start, end - start)
+        if end <= start {
+            return true;
+        }
+        let released = near::unmap(start, end - start);
+        if released {
+            zones::pages_removed(end - start);
+        }
+        released
     }
     fn free(&self, pointer: *mut u8, size: usize) -> bool {
-        near::unmap(pointer as usize, size)
+        let released = near::unmap(pointer as usize, size);
+        if released {
+            zones::pages_removed(size);
+        }
+        released
     }
     fn can_release_part(&self, _: u32) -> bool {
         true
@@ -150,6 +170,7 @@ fn big_alloc(size: usize) -> *mut libc::c_void {
     };
     match near::map(length, libc::PROT_READ | libc::PROT_WRITE, PAGE) {
         Some(base) => unsafe {
+            zones::pages_added(length);
             *(base as *mut usize) = 0;
             *((base + 8) as *mut usize) = length;
             (base + 16) as *mut libc::c_void
@@ -166,7 +187,9 @@ fn is_big(pointer: *const libc::c_void) -> bool {
 
 fn big_free(pointer: *mut libc::c_void) {
     let length = unsafe { *(pointer as *const usize).sub(1) } & !7;
-    near::unmap(pointer as usize - 16, length);
+    if near::unmap(pointer as usize - 16, length) {
+        zones::pages_removed(length);
+    }
 }
 
 /// A new near block: its own pages when big, else from dlmalloc.
@@ -327,6 +350,11 @@ pub extern "C" fn malloc_size(pointer: *const libc::c_void) -> usize {
     if !is_block(pointer) {
         return 0;
     }
+    usable_size(pointer)
+}
+
+/// The usable size of a pointer already known to be a block.
+fn usable_size(pointer: *const libc::c_void) -> usize {
     if is_near(pointer) {
         near_size(pointer)
     } else {
@@ -351,6 +379,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("malloc_size", malloc_size as usize);
     registry.function("malloc_usable_size", malloc_size as usize);
     registry.function("malloc_good_size", malloc_good_size as usize);
+    zones::register(registry);
 }
 
 #[cfg(test)]

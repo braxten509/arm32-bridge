@@ -4,14 +4,15 @@
 //! `super::cancellation` for cancellable joins and thread-end cleanup, `crate::apple_system::host`
 //! for scheduling parameter helpers, and `crate::loader::symbols` for registration.
 //!
+//! Per-thread data keys and thread names are in `super::{specific_data, names}`.
+//!
 //! Main parts, in order: host C imports, Apple thread constants, join and thread-start state
 //! types, `register`, public `note_this_thread`, super-visible wrappers, and private helpers.
 
 use super::cancellation::{blocking, forget_cancel, register_thread_end};
-use crate::apple_system::host;
+use crate::apple_system::{host, suspend};
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
-use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -23,13 +24,12 @@ extern "C" {
 }
 
 const APPLE_PTHREAD_CREATE_DETACHED: i32 = 2;
-const APPLE_PAGE_SIZE: usize = 16384;
-const HOST_MIN_STACK_SIZE: usize = 128 * 1024;
+pub(super) const APPLE_PAGE_SIZE: usize = 16384;
+pub(super) const HOST_MIN_STACK_SIZE: usize = 128 * 1024;
 const APPLE_SCHED_OTHER: i32 = 1;
 const APPLE_SCHED_RR: i32 = 2;
 const APPLE_SCHED_FIFO: i32 = 4;
 const HOST_SCHED_OTHER: i32 = 0;
-const HOST_THREAD_NAME_MAX_BYTES: usize = 15;
 const FUTEX_WAIT_PRIVATE: i32 = 128;
 const FUTEX_WAKE_PRIVATE: i32 = 129;
 const FALLBACK_THREAD_ID_TAG: u32 = 0x4000_0000;
@@ -87,7 +87,7 @@ pub fn note_this_thread() -> u32 {
     thread_id
 }
 
-/// Registers pthread creation, join, attribute, thread-local key, scheduling, and number symbols.
+/// Registers pthread creation, join, attribute, scheduling, and number symbols.
 pub(super) fn register(registry: &mut Registry) {
     macro_rules! passthrough {
         ($($name:ident),* $(,)?) => { $( registry.function(stringify!($name), libc::$name as usize); )* };
@@ -97,10 +97,6 @@ pub(super) fn register(registry: &mut Registry) {
         pthread_attr_destroy,
         pthread_attr_getstacksize,
         pthread_equal,
-        pthread_key_create,
-        pthread_key_delete,
-        pthread_getspecific,
-        pthread_setspecific,
         pthread_kill,
         pthread_exit,
         pthread_setschedparam,
@@ -115,13 +111,13 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("pthread_attr_setschedpolicy", attributes_set_schedule_policy as usize);
     registry.function("pthread_attr_setstacksize", attributes_set_stack_size as usize);
     registry.function("pthread_atfork", pthread_atfork as usize);
-    registry.function("pthread_setname_np", set_thread_name as usize);
     registry.function("pthread_get_stackaddr_np", get_stack_address as usize);
     registry.function("pthread_attr_setschedparam", host::pthread_attr_setschedparam as usize);
     registry.function("pthread_attr_getschedparam", host::pthread_attr_getschedparam as usize);
     registry.function("pthread_create", ios_pthread_create as usize);
     registry.function("pthread_attr_setdetachstate", attributes_set_detach_state as usize);
     registry.function("pthread_mach_thread_np", pthread_mach_thread_number as usize);
+    registry.function("pthread_from_mach_thread_np", pthread_from_mach_thread_number as usize);
 }
 
 /// Translates Apple scheduling policies (`SCHED_OTHER` 1, `SCHED_RR` 2, `SCHED_FIFO` 4).
@@ -223,6 +219,22 @@ pub(super) extern "C" fn pthread_mach_thread_number(thread: libc::pthread_t) -> 
     FALLBACK_THREAD_ID_TAG | (thread as usize as u32 >> 4)
 }
 
+/// The `pthread_t` behind a Mach thread number, or null when no live thread noted here has it.
+extern "C" fn pthread_from_mach_thread_number(number: u32) -> libc::pthread_t {
+    if number == unsafe { libc::gettid() as u32 } {
+        return ios_pthread_self();
+    }
+    if !suspend::alive(number as i32) {
+        return 0;
+    }
+    THREAD_IDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.iter().find(|(_, &noted)| noted == number))
+        .map_or(0, |(&thread, _)| thread as libc::pthread_t)
+}
+
 /// `pthread_threadid_np`: the thread's system-wide number (the calling thread's
 /// for a null `thread`); returns an error number.
 pub(super) extern "C" fn pthread_thread_number(thread: libc::pthread_t, number: *mut u64) -> i32 {
@@ -303,21 +315,6 @@ extern "C" fn attributes_set_stack_size(attributes: *mut libc::pthread_attr_t, s
         0 => 0,
         _ => unsafe { libc::pthread_attr_setstacksize(attributes, size.max(HOST_MIN_STACK_SIZE)) },
     }
-}
-
-/// Apple's `pthread_setname_np` names the calling thread (Linux keeps up to 15 UTF-8 bytes).
-extern "C" fn set_thread_name(name: *const libc::c_char) -> i32 {
-    if name.is_null() {
-        return libc::EINVAL;
-    }
-    let mut short = unsafe { CStr::from_ptr(name) }.to_bytes().to_vec();
-    short.truncate(HOST_THREAD_NAME_MAX_BYTES);
-    while std::str::from_utf8(&short).is_err() {
-        short.pop();
-    }
-    let short = CString::new(short).unwrap_or_default();
-    unsafe { libc::pthread_setname_np(libc::pthread_self(), short.as_ptr()) };
-    0
 }
 
 /// `pthread_get_stackaddr_np`: returns the top (highest address) of `thread`'s stack.
