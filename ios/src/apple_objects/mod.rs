@@ -293,8 +293,7 @@ fn remove_associated(object: Id) {
 }
 
 extern "C" fn objc_get_class(name: *const libc::c_char) -> usize {
-    let name = unsafe { runtime::cstr(name as usize) };
-    runtime::class_named(&name)
+    reflect::look_up_class(name)
 }
 
 extern "C" fn sel_register_name(name: *const libc::c_char) -> Sel {

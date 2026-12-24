@@ -3,21 +3,24 @@
 //! Companion module called by `super::bundle::register` so `bundle.rs` stays under the file-size
 //! limit. Leaves `-loadNibNamed:owner:options:` to `crate::apple::screens::nib::loader`.
 //!
-//! Uses `super::{bundle, bundle_info}`, `crate::apple::core_data::{collections, string}`,
-//! `crate::apple::shared::{object, stubs}`, `crate::apple_objects::runtime`, and `crate::loader`.
+//! Uses `super::{bundle, bundle_info, bundle_loading, bundle_search, notifications}`,
+//! `crate::apple::core_data::{collections, string}`, `crate::apple::shared::{object, stubs}`
+//! and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: architecture constant, `register`, subfolder path helper, class lookup
 //! handlers, and instance metadata/lifecycle handlers.
 
 use std::path::Path;
 
-use super::bundle::{all_cached_bundles, bundle_path_of, file_url_from_path};
+use super::bundle::{bundle_path_of, file_url_from_path};
 use super::bundle_info::info_for_bundle;
+use super::bundle_loading;
+use super::bundle_search;
+use super::notifications::post;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::loader;
 
 /// Mach-O `CPU_TYPE_ARM` identifier for `executableArchitectures`.
 const CPU_TYPE_ARM: i64 = 12;
@@ -45,10 +48,10 @@ pub(super) fn register(bundle: Class) {
     methods(
         bundle,
         &[
-            ("isLoaded", stubs::return_true as usize),
-            ("load", stubs::return_true as usize),
+            ("isLoaded", is_loaded as usize),
+            ("load", load as usize),
             ("loadAndReturnError:", load_and_return_error as usize),
-            ("preflightAndReturnError:", load_and_return_error as usize),
+            ("preflightAndReturnError:", preflight_and_return_error as usize),
             ("unload", stubs::return_false as usize),
             ("principalClass", principal_class as usize),
             ("classNamed:", class_named as usize),
@@ -74,34 +77,24 @@ fn subfolder_path(this: Id, relative: &str) -> Id {
     string::make(&format!("{base}/{relative}"))
 }
 
-extern "C" fn bundle_for_class(class: Class, _: Sel, target_class: Class) -> Id {
-    if target_class == 0 || loader::try_loaded().is_none() {
-        return 0;
-    }
-    runtime::send(class, "mainBundle", &[])
+extern "C" fn bundle_for_class(_: Class, _: Sel, target_class: Class) -> Id {
+    bundle_search::of_class(target_class)
 }
 
 extern "C" fn bundle_with_identifier(_class: Class, _: Sel, identifier: Id) -> Id {
     if identifier == 0 {
-        return 0;
+        0
+    } else {
+        bundle_search::with_identifier(&string::get(identifier))
     }
-    let wanted = string::get(identifier);
-    for candidate in all_cached_bundles() {
-        let info = info_for_bundle(candidate);
-        let value = collections::dictionary_get(info, string::make("CFBundleIdentifier"));
-        if value != 0 && string::get(value) == wanted {
-            return candidate;
-        }
-    }
-    0
 }
 
 extern "C" fn all_bundles(_class: Class, _: Sel) -> Id {
-    collections::array_from(&all_cached_bundles())
+    collections::array_from(&bundle_search::listed(false))
 }
 
 extern "C" fn all_frameworks(_class: Class, _: Sel) -> Id {
-    collections::array_from(&[])
+    collections::array_from(&bundle_search::listed(true))
 }
 
 extern "C" fn class_path_for_resource(class: Class, _: Sel, name: Id, kind: Id, directory: Id) -> Id {
@@ -143,25 +136,59 @@ extern "C" fn class_urls_for_resources(class: Class, _: Sel, extension: Id, subd
     )
 }
 
-extern "C" fn load_and_return_error(_this: Id, _: Sel, _error: *mut Id) -> bool {
-    true
+extern "C" fn is_loaded(this: Id, _: Sel) -> bool {
+    bundle_loading::is_loaded(this)
 }
 
-extern "C" fn principal_class(this: Id, _: Sel) -> Class {
-    let info = info_for_bundle(this);
-    let value = collections::dictionary_get(info, string::make("NSPrincipalClass"));
-    if value == 0 {
-        0
-    } else {
-        runtime::class_named(&string::get(value))
+extern "C" fn load(this: Id, selector: Sel) -> bool {
+    load_and_return_error(this, selector, std::ptr::null_mut())
+}
+
+extern "C" fn load_and_return_error(this: Id, _: Sel, error: *mut Id) -> bool {
+    match bundle_loading::load(this) {
+        Ok(classes) => {
+            if let Some(classes) = classes {
+                let key = string::make("NSLoadedClasses");
+                let info = collections::dictionary_from(&[(key, collections::array_from(&classes))]);
+                post("NSBundleDidLoadNotification", this, info);
+            }
+            true
+        }
+        Err(failure) => report(&failure, error),
     }
 }
 
-extern "C" fn class_named(_this: Id, _: Sel, name: Id) -> Class {
-    if name == 0 {
-        0
+extern "C" fn preflight_and_return_error(this: Id, _: Sel, error: *mut Id) -> bool {
+    match bundle_loading::preflight(this) {
+        Ok(()) => true,
+        Err(failure) => report(&failure, error),
+    }
+}
+
+fn report(failure: &bundle_loading::Failure, error: *mut Id) -> bool {
+    if !error.is_null() {
+        unsafe { *error = failure.error() };
+    }
+    false
+}
+
+extern "C" fn principal_class(this: Id, selector: Sel) -> Class {
+    if !load(this, selector) {
+        return 0;
+    }
+    bundle_loading::principal_class(this)
+}
+
+extern "C" fn class_named(this: Id, selector: Sel, name: Id) -> Class {
+    if name == 0 || !load(this, selector) {
+        return 0;
+    }
+    let name = string::get(name);
+    let class = runtime::class_named(&name);
+    if class != 0 && bundle_search::owns_class(this, &name, class) {
+        class
     } else {
-        runtime::class_named(&string::get(name))
+        0
     }
 }
 

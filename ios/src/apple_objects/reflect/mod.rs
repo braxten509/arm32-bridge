@@ -5,13 +5,14 @@
 //! run time. Uses `super::runtime` and `crate::loader::symbols`.
 //!
 //! Main parts, in order: submodules (`accessors`, `block_implementations`, `classes`,
-//! `instances`, `metadata`, and unit tests), re-exports,
+//! `image_names`, `instances`, `metadata`, and unit tests), re-exports,
 //! symbol registration (`register`), method lookup and swizzling handlers, and shared
 //! read-only class helpers.
 
 mod accessors;
 mod block_implementations;
 mod classes;
+mod image_names;
 mod instances;
 mod metadata;
 
@@ -22,6 +23,8 @@ use crate::loader::symbols::Registry;
 
 use super::runtime::{cstr, lock, Class, ClassObject, Imp, MethodObject, Sel};
 
+pub(crate) use classes::is_made_at_runtime;
+pub(crate) use image_names::look_up_class;
 pub(crate) use metadata::{add_category_properties, get_instance_variable};
 pub use metadata::{attribute_string, parse_attributes, MethodDescription};
 
@@ -54,6 +57,7 @@ pub fn register(registry: &mut Registry) {
     accessors::register(registry);
     block_implementations::register(registry);
     classes::register(registry);
+    image_names::register(registry);
     instances::register(registry);
     metadata::register(registry);
 }

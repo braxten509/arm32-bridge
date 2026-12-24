@@ -12,6 +12,7 @@ mod diagnostics;
 mod dispatch;
 mod loading;
 mod members;
+mod method_lists;
 
 #[cfg(test)]
 mod runtime_tests;
@@ -32,18 +33,15 @@ pub use diagnostics::{missing_methods, note_missing_method};
 pub(crate) use dispatch::{ensure_initialized, find_method};
 pub use dispatch::{imp_for, ios_objc_msgSend, ios_objc_msgSendSuper, ios_objc_msgSendSuper2, responds, send};
 pub use loading::{
-    add_protocols, conforms, game_method_names, image_classes, load_image, protocol_matches, protocol_named,
+    add_protocols, conforms, game_method_names, image_classes, load_images, protocol_matches, protocol_named,
     read_class_pair, register_protocol, run_load_methods,
 };
 pub use members::{construct_members, destruct_members};
+pub(crate) use method_lists::compiled_methods;
 
 const MAX_SUPERCLASS_DEPTH: usize = 256;
 const CLASS_DATA_MASK: usize = !7;
 const CLASS_RO_METHODS_OFFSET: usize = 32;
-const LIST_COUNT_OFFSET: usize = 4;
-const LIST_HEADER_BYTES: usize = 8;
-const METHOD_LIST_ENTRY_SIZE_MASK: u32 = !3;
-const METHOD_ENTRY_TYPES_OFFSET: usize = 8;
 const CLASS_FLAG_META: u32 = 1;
 const CLASS_FLAG_ROOT: u32 = 2;
 const MIN_CLASS_INSTANCE_SIZE: usize = 8;
@@ -513,16 +511,10 @@ impl Runtime {
         unsafe {
             let read_only = (*(class as *const ClassObject)).data & CLASS_DATA_MASK;
             let list = read::<usize>(read_only + CLASS_RO_METHODS_OFFSET);
-            if list == 0 {
-                return 0;
-            }
-            let entry_size = (read::<u32>(list) & METHOD_LIST_ENTRY_SIZE_MASK) as usize;
-            let count = read::<u32>(list + LIST_COUNT_OFFSET) as usize;
-            (0..count)
-                .map(|i| list + LIST_HEADER_BYTES + i * entry_size)
-                .find(|&entry| cstr(read::<usize>(entry)) == name)
-                .map(|entry| read::<usize>(entry + METHOD_ENTRY_TYPES_OFFSET))
-                .unwrap_or(0)
+            compiled_methods(list)
+                .into_iter()
+                .find(|method| cstr(method.name) == name)
+                .map_or(0, |method| method.types)
         }
     }
 }

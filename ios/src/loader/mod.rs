@@ -4,15 +4,28 @@
 //! `ios/src/apple/`, and `ios/src/iphone_32bit/`. Re-exports `load::*` at `crate::loader::*` so
 //! existing callers of the loader keep working without path churn.
 //!
-//! Main parts, in order: cross-platform Mach-O parser and logger (`macho`, `report`, `crash`),
-//! ARM64 loader and runtime glue (`load`, `linked_sdk`, `symbols`, `trap`, `run`, `output`,
-//! `varargs`, `cxx`, `cxx_newer`),
-//! and Android bridge helpers (`android`, `java_text`).
+//! Main parts, in order: the cross-platform Mach-O reader and logger (`macho`,
+//! `macho_checks`, `byte_reader`, `opcode_fixups`, `chained_fixups`, `export_trie`,
+//! `report`, `crash`).
+//!
+//! Then the ARM64 loader (`load`, `linked_sdk`, `images`, `library_search`, `mapping`,
+//! `binding`, `system_symbols`, `start_up`, `thread_variables`, `address_names`), runtime glue
+//! (`symbols`, `trap`, `run`, `output`, `varargs`, `cxx`, `cxx_newer`), and Android bridge
+//! helpers (`android`, `java_text`).
 
+mod byte_reader;
+mod chained_fixups;
 pub mod crash;
+pub mod export_trie;
 pub mod macho;
+mod macho_checks;
+mod opcode_fixups;
 pub mod report;
 
+#[cfg(target_arch = "aarch64")]
+mod address_names;
+#[cfg(target_arch = "aarch64")]
+mod binding;
 #[cfg(target_arch = "aarch64")]
 pub mod cxx;
 #[cfg(target_arch = "aarch64")]
@@ -20,15 +33,27 @@ mod cxx_newer;
 #[cfg(target_arch = "aarch64")]
 mod cxx_newer_fallbacks;
 #[cfg(target_arch = "aarch64")]
+pub mod images;
+#[cfg(target_arch = "aarch64")]
+mod library_search;
+#[cfg(target_arch = "aarch64")]
 pub mod linked_sdk;
 #[cfg(target_arch = "aarch64")]
 pub mod load;
+#[cfg(target_arch = "aarch64")]
+mod mapping;
 #[cfg(target_arch = "aarch64")]
 pub mod output;
 #[cfg(target_arch = "aarch64")]
 pub mod run;
 #[cfg(target_arch = "aarch64")]
+pub mod start_up;
+#[cfg(target_arch = "aarch64")]
 pub mod symbols;
+#[cfg(target_arch = "aarch64")]
+pub mod system_symbols;
+#[cfg(target_arch = "aarch64")]
+pub mod thread_variables;
 #[cfg(target_arch = "aarch64")]
 pub mod trap;
 #[cfg(target_arch = "aarch64")]

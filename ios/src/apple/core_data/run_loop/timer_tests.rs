@@ -217,8 +217,9 @@ fn due_timers_fire_earliest_first() {
     let timer_class = runtime::class_named("NSTimer");
     let later = timer_unscheduled(timer_class, 0, 0.0, target, runtime::sel("fired:"), 0, 0);
     let sooner = timer_unscheduled(timer_class, 0, 0.0, target, runtime::sel("fired:"), 0, 0);
-    timer(later).fire_at = now() - 0.01;
-    timer(sooner).fire_at = now() - 0.02;
+    let base = now();
+    timer(later).fire_at = base - 0.01;
+    timer(sooner).fire_at = base - 0.02;
     let run_loop = run_loop_object(&ORDER_LOOP);
     for item in [later, sooner] {
         run_loop_add_timer(run_loop, 0, item, 0);

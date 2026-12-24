@@ -1,26 +1,56 @@
-//! 64-bit ARM Mach-O parser: segments, sections, dyld rebase/bind opcodes, symbols, and entry.
+//! 64-bit ARM Mach-O parser: segments, sections, libraries, fix-ups, symbols, exports and entry.
 //!
-//! Used by `super::load` (to map and fix up 64-bit iPhone binaries) and `ios/src/main.rs`
-//! (`fixups` command). Pure Rust with no platform dependencies, so it runs on PC and phone.
+//! Used by `super::load` and `super::mapping` (to map and fix up 64-bit iPhone programs and
+//! the libraries they ship) and `ios/src/main.rs` (`fixups` command). Uses `byte_reader`, the
+//! fix-up readers and `macho_checks` (refusing damaged files). Pure Rust, so it runs on PC
+//! and phone.
 //!
 //! Main parts, in order: Mach-O magic and load-command constants, `Error` and image types,
-//! LEB128/byte readers, `thin_arm64` fat-binary slice picker, `Image::parse` and fixup decoders,
-//! and symbol-table reader.
+//! `thin_arm64` fat-binary slice picker, `Image::parse`, symbol and stub-name readers.
 
+use std::collections::HashMap;
 use std::fmt;
+
+use super::byte_reader::{fixed_name, slice, u32_be, u32_le, u64_le};
+use super::export_trie::{self, Export};
+use super::{chained_fixups, macho_checks, opcode_fixups};
 
 const FAT_MAGIC: u32 = 0xCAFE_BABE;
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const CPU_TYPE_ARM64: u32 = 0x0100_000C;
+/// The arm64e processor, whose programs sign their pointers.
+const CPU_SUBTYPE_SIGNED_POINTERS: u32 = 2;
+/// The high byte of a processor subtype holds capability bits.
+const CPU_SUBTYPE_MASK: u32 = 0x00FF_FFFF;
 
+pub const FILE_TYPE_EXECUTABLE: u32 = 0x2;
 const LC_SYMTAB: u32 = 0x2;
+const LC_DYSYMTAB: u32 = 0xB;
 const LC_LOAD_DYLIB: u32 = 0xC;
+const LC_ID_DYLIB: u32 = 0xD;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
+const LC_RPATH: u32 = 0x8000_001C;
+const LC_REEXPORT_DYLIB: u32 = 0x8000_001F;
+const LC_LAZY_LOAD_DYLIB: u32 = 0x20;
+const LC_LOAD_UPWARD_DYLIB: u32 = 0x8000_0023;
+const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
+const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 const LC_DYLD_INFO: u32 = 0x22;
 const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
 const LC_MAIN: u32 = 0x8000_0028;
 const LC_ENCRYPTION_INFO_64: u32 = 0x2C;
+
+/// Section types (the low byte of a section's flags).
+pub const SECTION_TYPE_MASK: u32 = 0xFF;
+pub const SECTION_LAZY_SYMBOL_POINTERS: u32 = 0x7;
+pub const SECTION_SYMBOL_STUBS: u32 = 0x8;
+pub const SECTION_INITIALIZER_POINTERS: u32 = 0x9;
+pub const SECTION_THREAD_LOCAL_REGULAR: u32 = 0x11;
+pub const SECTION_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
+pub const SECTION_THREAD_LOCAL_VARIABLES: u32 = 0x13;
+pub const SECTION_THREAD_LOCAL_INITIALIZERS: u32 = 0x15;
+pub const SECTION_INITIALIZER_OFFSETS: u32 = 0x16;
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -38,7 +68,13 @@ pub struct Section {
     pub address: u64,
     pub size: u64,
     pub file_offset: u32,
+    /// Alignment as a power of two.
+    pub alignment: u32,
     pub flags: u32,
+    /// For stubs and symbol pointers: first entry in the indirect symbol table.
+    pub reserved1: u32,
+    /// For stubs: the size of one stub.
+    pub reserved2: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -75,102 +111,76 @@ pub struct Symbol {
     pub name: String,
     pub address: u64,
     pub kind: u8,
+    pub description: u16,
+}
+
+/// How a program names a library it needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryKind {
+    Normal,
+    /// May be missing: its names are then left empty.
+    Weak,
+    /// Its names are also offered as this file's own.
+    Reexport,
+    /// Its start-up code may run after this file's (they need each other).
+    Upward,
 }
 
 pub struct Image {
     /// The thin 64-bit ARM file (copied out of a universal file if needed).
     pub data: Vec<u8>,
+    pub file_type: u32,
     pub segments: Vec<Segment>,
+    /// Libraries in the order their numbers count (number 1 is the first).
     pub libraries: Vec<String>,
+    pub library_kinds: Vec<LibraryKind>,
+    /// The name other files load this library by (dylibs only).
+    pub install_name: Option<String>,
+    /// Folders "@rpath" may stand for, as written (LC_RPATH).
+    pub search_folders: Vec<String>,
     pub entry_offset: Option<u64>,
     pub rebases: Vec<u64>,
     pub binds: Vec<Bind>,
     pub symbols: Vec<Symbol>,
+    /// Names offered to other files (empty for a file without an export list).
+    pub exports: HashMap<String, Export>,
+    /// Imports reached through call stubs, so known to be functions.
+    pub stub_names: Vec<String>,
+    /// Whether the file uses the chained fix-up format.
+    pub chained: bool,
     pub encrypted: bool,
 }
 
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Cursor<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Cursor { bytes, position: 0 }
-    }
-
-    fn done(&self) -> bool {
-        self.position >= self.bytes.len()
-    }
-
-    fn byte(&mut self) -> Result<u8, Error> {
-        let value = *self
-            .bytes
-            .get(self.position)
-            .ok_or_else(|| Error("fix-up list ends early".into()))?;
-        self.position += 1;
-        Ok(value)
-    }
-
-    fn uleb(&mut self) -> Result<u64, Error> {
-        let mut result = 0u64;
-        let mut shift = 0;
-        loop {
-            let byte = self.byte()?;
-            if shift < 64 {
-                result |= u64::from(byte & 0x7F) << shift;
-            }
-            shift += 7;
-            if byte & 0x80 == 0 {
-                return Ok(result);
-            }
-        }
-    }
-
-    fn sleb(&mut self) -> Result<i64, Error> {
-        let mut result = 0i64;
-        let mut shift = 0;
-        let mut byte;
-        loop {
-            byte = self.byte()?;
-            if shift < 64 {
-                result |= i64::from(byte & 0x7F) << shift;
-            }
-            shift += 7;
-            if byte & 0x80 == 0 {
-                break;
-            }
-        }
-        if shift < 64 && byte & 0x40 != 0 {
-            result |= -1i64 << shift;
-        }
-        Ok(result)
-    }
-
-    fn cstring(&mut self) -> Result<String, Error> {
-        let start = self.position;
-        while self.byte()? != 0 {}
-        Ok(String::from_utf8_lossy(&self.bytes[start..self.position - 1]).into_owned())
-    }
-}
-
-/// Picks the 64-bit ARM part out of a universal file, or takes a thin file as is.
+/// Picks the 64-bit ARM part out of a universal file, or takes a thin file as is. An
+/// arm64e part is taken only when there is no plain arm64 one: its signed pointers are not
+/// what a game built for every iPhone runs.
 pub fn thin_arm64(file: &[u8]) -> Result<Vec<u8>, Error> {
     if file.len() >= 4 && u32_be(file, 0)? == FAT_MAGIC {
         let count = u32_be(file, 4)? as usize;
+        let mut chosen = None;
         for index in 0..count {
             let entry = 8 + index * 20;
-            if u32_be(file, entry)? == CPU_TYPE_ARM64 {
-                let offset = u32_be(file, entry + 8)? as usize;
-                let size = u32_be(file, entry + 12)? as usize;
-                let end = offset
-                    .checked_add(size)
-                    .filter(|&end| end <= file.len())
-                    .ok_or_else(|| Error("64-bit part lies outside the file".into()))?;
-                return Ok(file[offset..end].to_vec());
+            if u32_be(file, entry)? != CPU_TYPE_ARM64 {
+                continue;
+            }
+            let plain = u32_be(file, entry + 4)? & CPU_SUBTYPE_MASK != CPU_SUBTYPE_SIGNED_POINTERS;
+            if plain || chosen.is_none() {
+                chosen = Some(entry);
+            }
+            if plain {
+                break;
             }
         }
-        return fail("this program has no 64-bit ARM part");
+        let Some(entry) = chosen else {
+            return fail("this program has no 64-bit ARM part");
+        };
+        let offset = u32_be(file, entry + 8)? as usize;
+        let size = u32_be(file, entry + 12)? as usize;
+        let end = offset
+            .checked_add(size)
+            .filter(|&end| end <= file.len())
+            .ok_or_else(|| Error("64-bit part lies outside the file".into()))?;
+        return Ok(file[offset..end].to_vec());
     }
     if file.len() >= 8 && u32_le(file, 0)? == MH_MAGIC_64 && u32_le(file, 4)? == CPU_TYPE_ARM64 {
         return Ok(file.to_vec());
@@ -180,14 +190,31 @@ pub fn thin_arm64(file: &[u8]) -> Result<Vec<u8>, Error> {
 
 impl Image {
     pub fn parse(file: &[u8]) -> Result<Image, Error> {
-        let data = thin_arm64(file)?;
+        let mut data = thin_arm64(file)?;
+        let file_type = u32_le(&data, 12)?;
         let command_count = u32_le(&data, 16)? as usize;
-        let mut segments = Vec::new();
-        let mut libraries = Vec::new();
-        let mut entry_offset = None;
+        let mut image = Image {
+            data: Vec::new(),
+            file_type,
+            segments: Vec::new(),
+            libraries: Vec::new(),
+            library_kinds: Vec::new(),
+            install_name: None,
+            search_folders: Vec::new(),
+            entry_offset: None,
+            rebases: Vec::new(),
+            binds: Vec::new(),
+            symbols: Vec::new(),
+            exports: HashMap::new(),
+            stub_names: Vec::new(),
+            chained: false,
+            encrypted: false,
+        };
         let mut dyld_info = None;
         let mut symtab = None;
-        let mut encrypted = false;
+        let mut indirect_symbols = None;
+        let mut chained = None;
+        let mut export_list = None;
         let mut offset = 32usize;
         for _ in 0..command_count {
             let command = u32_le(&data, offset)?;
@@ -196,39 +223,19 @@ impl Image {
                 return fail("broken load command");
             }
             match command {
-                LC_SEGMENT_64 => {
-                    let section_count = u32_le(&data, offset + 64)? as usize;
-                    let mut sections = Vec::with_capacity(section_count);
-                    for index in 0..section_count {
-                        let at = offset + 72 + index * 80;
-                        sections.push(Section {
-                            name: fixed_name(&data, at)?,
-                            segment: fixed_name(&data, at + 16)?,
-                            address: u64_le(&data, at + 32)?,
-                            size: u64_le(&data, at + 40)?,
-                            file_offset: u32_le(&data, at + 48)?,
-                            flags: u32_le(&data, at + 64)?,
-                        });
-                    }
-                    segments.push(Segment {
-                        name: fixed_name(&data, offset + 8)?,
-                        vm_address: u64_le(&data, offset + 24)?,
-                        vm_size: u64_le(&data, offset + 32)?,
-                        file_offset: u64_le(&data, offset + 40)?,
-                        file_size: u64_le(&data, offset + 48)?,
-                        initial_protection: u32_le(&data, offset + 60)?,
-                        sections,
+                LC_SEGMENT_64 => image.segments.push(read_segment(&data, offset)?),
+                LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB | LC_LOAD_UPWARD_DYLIB | LC_LAZY_LOAD_DYLIB => {
+                    image.libraries.push(command_string(&data, offset, size)?);
+                    image.library_kinds.push(match command {
+                        LC_LOAD_WEAK_DYLIB => LibraryKind::Weak,
+                        LC_REEXPORT_DYLIB => LibraryKind::Reexport,
+                        LC_LOAD_UPWARD_DYLIB => LibraryKind::Upward,
+                        _ => LibraryKind::Normal,
                     });
                 }
-                LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB => {
-                    let name_offset = u32_le(&data, offset + 8)? as usize;
-                    let raw = data
-                        .get(offset + name_offset..offset + size)
-                        .ok_or_else(|| Error("broken library name".into()))?;
-                    let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
-                    libraries.push(String::from_utf8_lossy(&raw[..end]).into_owned());
-                }
-                LC_MAIN => entry_offset = Some(u64_le(&data, offset + 8)?),
+                LC_ID_DYLIB => image.install_name = Some(command_string(&data, offset, size)?),
+                LC_RPATH => image.search_folders.push(command_string(&data, offset, size)?),
+                LC_MAIN => image.entry_offset = Some(u64_le(&data, offset + 8)?),
                 LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
                     let mut fields = [0u32; 10];
                     for (index, field) in fields.iter_mut().enumerate() {
@@ -236,6 +243,8 @@ impl Image {
                     }
                     dyld_info = Some(fields);
                 }
+                LC_DYLD_CHAINED_FIXUPS => chained = Some((u32_le(&data, offset + 8)?, u32_le(&data, offset + 12)?)),
+                LC_DYLD_EXPORTS_TRIE => export_list = Some((u32_le(&data, offset + 8)?, u32_le(&data, offset + 12)?)),
                 LC_SYMTAB => {
                     symtab = Some([
                         u32_le(&data, offset + 8)?,
@@ -244,33 +253,50 @@ impl Image {
                         u32_le(&data, offset + 20)?,
                     ])
                 }
-                LC_ENCRYPTION_INFO_64 => encrypted = u32_le(&data, offset + 16)? != 0,
+                LC_DYSYMTAB => indirect_symbols = Some((u32_le(&data, offset + 56)?, u32_le(&data, offset + 60)?)),
+                LC_ENCRYPTION_INFO_64 => image.encrypted = u32_le(&data, offset + 16)? != 0,
                 _ => {}
             }
             offset += size;
         }
 
-        let mut image = Image {
-            data: Vec::new(),
-            segments,
-            libraries,
-            entry_offset,
-            rebases: Vec::new(),
-            binds: Vec::new(),
-            symbols: Vec::new(),
-            encrypted,
-        };
+        // Everything after this follows the segments, so they are checked first.
+        macho_checks::segments(&image, data.len())?;
+
         if let Some(info) = dyld_info {
-            image.rebases = image.read_rebases(slice(&data, info[0], info[1])?)?;
-            image.read_binds(slice(&data, info[2], info[3])?, BindKind::Normal)?;
-            image.read_binds(slice(&data, info[4], info[5])?, BindKind::Weak)?;
-            image.read_binds(slice(&data, info[6], info[7])?, BindKind::Lazy)?;
-        } else {
-            return fail("this program has no dyld fix-up lists (newer chained fix-ups are not read yet)");
+            let list = slice(&data, info[0], info[1])?;
+            image.rebases = opcode_fixups::read_rebases(&image.segments, list, data.len() / 8)?;
+            for (at, kind) in [(2, BindKind::Normal), (4, BindKind::Weak), (6, BindKind::Lazy)] {
+                let list = slice(&data, info[at], info[at + 1])?;
+                opcode_fixups::read_binds(&image.segments, list, kind, data.len() / 8, &mut image.binds)?;
+            }
+            export_list = export_list.or(Some((info[8], info[9])));
         }
         if let Some([symbol_offset, count, string_offset, string_size]) = symtab {
             image.symbols = read_symbols(&data, symbol_offset, count, string_offset, string_size)?;
         }
+        if let Some((export_offset, export_size)) = export_list {
+            image.exports = export_trie::read(slice(&data, export_offset, export_size)?)?;
+        }
+        if let Some((chain_offset, chain_size)) = chained {
+            if let (Some(table), Some(symtab)) = (indirect_symbols, symtab) {
+                image.stub_names = read_stub_names(&data, &image.segments, table, symtab)?;
+            }
+            let blob = slice(&data, chain_offset, chain_size)?.to_vec();
+            let base = image.base_address();
+            chained_fixups::read(
+                &mut data,
+                &image.segments,
+                base,
+                &blob,
+                &mut image.rebases,
+                &mut image.binds,
+            )?;
+            image.chained = true;
+        } else if dyld_info.is_none() {
+            return fail("this program has no dyld fix-up lists");
+        }
+        macho_checks::fixups(&image.segments, &image.rebases, &image.binds)?;
         image.data = data;
         Ok(image)
     }
@@ -297,6 +323,7 @@ impl Image {
             0 => "self".into(),
             -1 => "main program".into(),
             -2 => "flat lookup".into(),
+            -3 => "weak lookup".into(),
             index if index > 0 => self
                 .libraries
                 .get(index as usize - 1)
@@ -313,173 +340,80 @@ impl Image {
             .flat_map(|segment| segment.sections.iter())
             .find(|section| address >= section.address && address < section.address + section.size)
     }
-
-    fn segment_address(&self, index: u8, offset: u64) -> Result<u64, Error> {
-        let segment = self
-            .segments
-            .get(index as usize)
-            .ok_or_else(|| Error(format!("fix-up names missing segment {index}")))?;
-        Ok(segment.vm_address.wrapping_add(offset))
-    }
-
-    fn read_rebases(&self, bytes: &[u8]) -> Result<Vec<u64>, Error> {
-        let mut out = Vec::new();
-        let mut cursor = Cursor::new(bytes);
-        let mut address = 0u64;
-        while !cursor.done() {
-            let byte = cursor.byte()?;
-            let immediate = byte & 0x0F;
-            match byte & 0xF0 {
-                0x00 => break,
-                0x10 => {
-                    if immediate != 1 {
-                        return fail(format!("unsupported rebase type {immediate}"));
-                    }
-                }
-                0x20 => address = self.segment_address(immediate, cursor.uleb()?)?,
-                0x30 => address = address.wrapping_add(cursor.uleb()?),
-                0x40 => address = address.wrapping_add(u64::from(immediate) * 8),
-                0x50 => {
-                    for _ in 0..immediate {
-                        out.push(address);
-                        address = address.wrapping_add(8);
-                    }
-                }
-                0x60 => {
-                    for _ in 0..cursor.uleb()? {
-                        out.push(address);
-                        address = address.wrapping_add(8);
-                    }
-                }
-                0x70 => {
-                    out.push(address);
-                    address = address.wrapping_add(cursor.uleb()?.wrapping_add(8));
-                }
-                0x80 => {
-                    let count = cursor.uleb()?;
-                    let skip = cursor.uleb()?;
-                    for _ in 0..count {
-                        out.push(address);
-                        address = address.wrapping_add(skip.wrapping_add(8));
-                    }
-                }
-                other => return fail(format!("unknown rebase step {other:#x}")),
-            }
-        }
-        Ok(out)
-    }
-
-    fn read_binds(&mut self, bytes: &[u8], kind: BindKind) -> Result<(), Error> {
-        let mut cursor = Cursor::new(bytes);
-        let mut address = 0u64;
-        let mut ordinal = 0i64;
-        let mut symbol = String::new();
-        let mut flags = 0u8;
-        let mut addend = 0i64;
-        while !cursor.done() {
-            let byte = cursor.byte()?;
-            let immediate = byte & 0x0F;
-            let bind = |address: u64, binds: &mut Vec<Bind>| {
-                binds.push(Bind {
-                    kind: kind.clone(),
-                    address,
-                    library_ordinal: ordinal,
-                    symbol: symbol.clone(),
-                    addend,
-                    weak_import: flags & 0x1 != 0,
-                })
-            };
-            match byte & 0xF0 {
-                0x00 => {
-                    if kind != BindKind::Lazy {
-                        break;
-                    }
-                }
-                0x10 => ordinal = i64::from(immediate),
-                0x20 => ordinal = cursor.uleb()? as i64,
-                0x30 => {
-                    ordinal = if immediate == 0 {
-                        0
-                    } else {
-                        i64::from((immediate | 0xF0) as i8)
-                    }
-                }
-                0x40 => {
-                    flags = immediate;
-                    symbol = cursor.cstring()?;
-                }
-                0x50 => {
-                    if immediate != 1 {
-                        return fail(format!("unsupported bind type {immediate}"));
-                    }
-                }
-                0x60 => addend = cursor.sleb()?,
-                0x70 => address = self.segment_address(immediate, cursor.uleb()?)?,
-                0x80 => address = address.wrapping_add(cursor.uleb()?),
-                0x90 => {
-                    bind(address, &mut self.binds);
-                    address = address.wrapping_add(8);
-                }
-                0xA0 => {
-                    bind(address, &mut self.binds);
-                    address = address.wrapping_add(cursor.uleb()?.wrapping_add(8));
-                }
-                0xB0 => {
-                    bind(address, &mut self.binds);
-                    address = address.wrapping_add(u64::from(immediate) * 8 + 8);
-                }
-                0xC0 => {
-                    let count = cursor.uleb()?;
-                    let skip = cursor.uleb()?;
-                    for _ in 0..count {
-                        bind(address, &mut self.binds);
-                        address = address.wrapping_add(skip.wrapping_add(8));
-                    }
-                }
-                other => return fail(format!("unknown bind step {other:#x}")),
-            }
-        }
-        Ok(())
-    }
 }
 
 fn fail<T>(message: impl Into<String>) -> Result<T, Error> {
     Err(Error(message.into()))
 }
 
-fn u32_le(data: &[u8], offset: usize) -> Result<u32, Error> {
-    data.get(offset..offset + 4)
-        .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
-        .ok_or_else(|| Error(format!("file too short at {offset:#x}")))
+fn read_segment(data: &[u8], offset: usize) -> Result<Segment, Error> {
+    let section_count = u32_le(data, offset + 64)? as usize;
+    let mut sections = Vec::new();
+    for index in 0..section_count {
+        let at = offset + 72 + index * 80;
+        sections.push(Section {
+            name: fixed_name(data, at)?,
+            segment: fixed_name(data, at + 16)?,
+            address: u64_le(data, at + 32)?,
+            size: u64_le(data, at + 40)?,
+            file_offset: u32_le(data, at + 48)?,
+            alignment: u32_le(data, at + 52)?,
+            flags: u32_le(data, at + 64)?,
+            reserved1: u32_le(data, at + 68)?,
+            reserved2: u32_le(data, at + 72)?,
+        });
+    }
+    Ok(Segment {
+        name: fixed_name(data, offset + 8)?,
+        vm_address: u64_le(data, offset + 24)?,
+        vm_size: u64_le(data, offset + 32)?,
+        file_offset: u64_le(data, offset + 40)?,
+        file_size: u64_le(data, offset + 48)?,
+        initial_protection: u32_le(data, offset + 60)?,
+        sections,
+    })
 }
 
-fn u64_le(data: &[u8], offset: usize) -> Result<u64, Error> {
-    data.get(offset..offset + 8)
-        .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
-        .ok_or_else(|| Error(format!("file too short at {offset:#x}")))
-}
-
-fn u32_be(data: &[u8], offset: usize) -> Result<u32, Error> {
-    data.get(offset..offset + 4)
-        .map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()))
-        .ok_or_else(|| Error(format!("file too short at {offset:#x}")))
-}
-
-fn fixed_name(data: &[u8], offset: usize) -> Result<String, Error> {
+/// The text of a load command that names a library or folder (its place is the third word).
+fn command_string(data: &[u8], offset: usize, size: usize) -> Result<String, Error> {
+    let name_offset = u32_le(data, offset + 8)? as usize;
     let raw = data
-        .get(offset..offset + 16)
-        .ok_or_else(|| Error("file too short for a name".into()))?;
-    let end = raw.iter().position(|&byte| byte == 0).unwrap_or(16);
+        .get(offset + name_offset..offset + size)
+        .ok_or_else(|| Error("broken library name".into()))?;
+    let end = raw.iter().position(|&byte| byte == 0).unwrap_or(raw.len());
     Ok(String::from_utf8_lossy(&raw[..end]).into_owned())
 }
 
-fn slice(data: &[u8], offset: u32, size: u32) -> Result<&[u8], Error> {
-    let start = offset as usize;
-    let end = start
-        .checked_add(size as usize)
-        .ok_or_else(|| Error("fix-up list size overflows".into()))?;
-    data.get(start..end)
-        .ok_or_else(|| Error(format!("fix-up list {start:#x}+{size:#x} lies outside the file")))
+/// The names the call stubs lead to, from the indirect symbol table.
+fn read_stub_names(
+    data: &[u8],
+    segments: &[Segment],
+    (table_offset, table_count): (u32, u32),
+    [symbol_offset, symbol_count, string_offset, string_size]: [u32; 4],
+) -> Result<Vec<String>, Error> {
+    let strings = slice(data, string_offset, string_size)?;
+    let mut names = Vec::new();
+    for section in segments.iter().flat_map(|segment| &segment.sections) {
+        if section.flags & SECTION_TYPE_MASK != SECTION_SYMBOL_STUBS || section.reserved2 == 0 {
+            continue;
+        }
+        for index in 0..section.size / u64::from(section.reserved2) {
+            let entry = u64::from(section.reserved1) + index;
+            if entry >= u64::from(table_count) {
+                break;
+            }
+            let symbol = u32_le(data, table_offset as usize + entry as usize * 4)?;
+            if symbol >= symbol_count {
+                continue;
+            }
+            let name_index = u32_le(data, symbol_offset as usize + symbol as usize * 16)? as usize;
+            if let Some(rest) = strings.get(name_index..) {
+                let end = rest.iter().position(|&byte| byte == 0).unwrap_or(rest.len());
+                names.push(String::from_utf8_lossy(&rest[..end]).into_owned());
+            }
+        }
+    }
+    Ok(names)
 }
 
 fn read_symbols(
@@ -495,6 +429,7 @@ fn read_symbols(
         let at = symbol_offset as usize + index * 16;
         let name_index = u32_le(data, at)? as usize;
         let kind = *data.get(at + 4).ok_or_else(|| Error("symbol table cut short".into()))?;
+        let description = u32_le(data, at + 4)? >> 16;
         let value = u64_le(data, at + 8)?;
         // Only defined symbols in a section (N_SECT) and not debug entries.
         if kind & 0xE0 != 0 || kind & 0x0E != 0x0E {
@@ -511,6 +446,7 @@ fn read_symbols(
             name,
             address: value,
             kind,
+            description: description as u16,
         });
     }
     out.sort_by_key(|symbol| symbol.address);

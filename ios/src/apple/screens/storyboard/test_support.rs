@@ -89,6 +89,7 @@ pub(super) fn setup() {
             nib_class,
             &[("instantiateWithOwner:options:", test_nib_instantiate as usize)],
         );
+        super::TEST_NIB_READY.store(true, std::sync::atomic::Ordering::Release);
         let controller = define_class("StoryboardTestController", "UIViewController", 8);
         methods(
             controller,

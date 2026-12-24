@@ -28,6 +28,9 @@ mod test_support;
 #[cfg(test)]
 mod view_decoder_tests;
 
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+
 use crate::loader::symbols::Registry;
 
 pub use launch::{load_main_interface, load_main_interface_from, main_storyboard_name, show_main_window};
@@ -39,6 +42,9 @@ pub use scenes::{
 /// Stand-in `UINib` class name registered by storyboard unit tests.
 #[cfg(test)]
 pub(super) const TEST_NIB_CLASS: &str = "StoryboardTestNib";
+/// Set once `TEST_NIB_CLASS` has both its class and instance methods attached.
+#[cfg(test)]
+pub(super) static TEST_NIB_READY: AtomicBool = AtomicBool::new(false);
 
 /// Registers UIKit `-initWithCoder:` handlers, `UIStoryboard`, scenes, segues, and templates.
 pub fn register(_registry: &mut Registry) {
