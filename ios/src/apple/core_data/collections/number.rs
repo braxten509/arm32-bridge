@@ -2,18 +2,20 @@
 //!
 //! Used by `super::register`, `super::hash_order`, and callers across Apple frameworks (plists,
 //! JSON, CoreFoundation, KVC, StoreKit) to box and inspect integers, booleans, floats, and
-//! decimals. Instances lay out `{ isa, kind | c_type << 8, value_bits }`.
+//! decimals. Instances lay out `{ isa, kind | c_type << 8, value_bits }`; decimals add an
+//! `NSDecimal` after it.
 //!
-//! Uses `super::{classes, return_self_copy}`, `crate::apple::core_data::string`,
+//! Uses `super::{classes, return_self_copy}`, `crate::apple::core_data::{numbers, string}`,
 //! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `libc::snprintf`.
 //!
 //! Main parts, in order: kind and hash constants, public number constructors and accessors,
-//! sibling `cf_number_hash` and `register_methods`, `NSNumber` methods, and `NSDecimalNumber`
-//! methods.
+//! sibling `cf_number_hash` and `register_methods`, and `NSNumber` methods. `NSDecimalNumber`'s
+//! own methods are in `core_data::numbers`.
 
 use std::ffi::c_char;
 
 use super::{classes, return_self_copy, PAYLOAD_OFFSET, SECOND_WORD_OFFSET};
+use crate::apple::core_data::numbers::decimal::NsDecimal;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -21,11 +23,14 @@ use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 const KIND_INT: usize = 0;
 const KIND_FLOAT: usize = 1;
 const KIND_BOOL: usize = 2;
+/// An `NSDecimalNumber` holding an exact `NSDecimal` (3 and 4 are `NSValue`'s kinds).
+const KIND_DECIMAL: usize = 5;
 const KIND_MASK: usize = 0xFF;
 const TYPE_CODE_SHIFT: usize = 8;
 const CF_NUMBER_HASH_FACTOR: i32 = 0x9E37_79B1u32 as i32;
 const CF_NUMBER_HASH_MODULUS: f64 = 4_294_967_295.0;
-const DECIMAL_EXACT_INT_LIMIT: f64 = 9.0e15;
+/// Where an `NSDecimalNumber` keeps its `NSDecimal`, after the two `NSNumber` words.
+const DECIMAL_OFFSET: usize = 24;
 const FLOAT_FORMAT_BUFFER_SIZE: usize = 64;
 
 /// Allocates an `NSNumber` with raw `kind` tag (optionally carrying a C type byte) and 64-bit `bits`.
@@ -55,12 +60,35 @@ pub fn number_float(value: f64) -> Id {
 
 /// Allocates an `NSDecimalNumber` holding a whole integer value.
 pub fn decimal_number(value: i64) -> Id {
+    decimal_object(NsDecimal::from_signed(value))
+}
+
+/// Allocates an `NSDecimalNumber` holding `value` exactly.
+pub fn decimal_object(value: NsDecimal) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSDecimalNumber"));
+    store_decimal(object, value)
+}
+
+/// Makes the `NSDecimalNumber` at `object` hold `value`, and returns it.
+pub fn store_decimal(object: Id, value: NsDecimal) -> Id {
     unsafe {
-        *((object + PAYLOAD_OFFSET) as *mut usize) = KIND_INT;
-        *((object + SECOND_WORD_OFFSET) as *mut i64) = value;
+        *((object + PAYLOAD_OFFSET) as *mut usize) = KIND_DECIMAL | (b'd' as usize) << TYPE_CODE_SHIFT;
+        *((object + DECIMAL_OFFSET) as *mut NsDecimal) = value;
     }
     object
+}
+
+/// The exact decimal value of any `NSNumber`.
+pub fn decimal_of(object: Id) -> NsDecimal {
+    if raw_kind(object) == KIND_DECIMAL {
+        return unsafe { *((object + DECIMAL_OFFSET) as *const NsDecimal) };
+    }
+    let (kind, bits) = number_parts(object);
+    match kind {
+        KIND_FLOAT => NsDecimal::from_f64(f64::from_bits(bits)),
+        _ if number_code(object) == b'Q' => NsDecimal::from_unsigned(bits),
+        _ => NsDecimal::from_signed(bits as i64),
+    }
 }
 
 /// Reports whether `object` is an instance of `NSNumber` or any subclass.
@@ -123,20 +151,7 @@ pub(super) fn cf_number_hash(object: Id) -> u32 {
     }
 }
 
-pub(super) fn register_methods(number_class: Class, decimal_class: Class) {
-    class_methods(
-        decimal_class,
-        &[
-            ("zero", decimal_zero as usize),
-            ("one", decimal_one as usize),
-            ("notANumber", decimal_not_number as usize),
-            (
-                "decimalNumberWithMantissa:exponent:isNegative:",
-                decimal_with_mantissa as usize,
-            ),
-            ("decimalNumberWithString:", decimal_with_string as usize),
-        ],
-    );
+pub(super) fn register_methods(number_class: Class) {
     class_methods(
         number_class,
         &[
@@ -217,13 +232,21 @@ fn unsigned_code(value: u64) -> u8 {
     }
 }
 
+fn raw_kind(object: Id) -> usize {
+    unsafe { *((object + PAYLOAD_OFFSET) as *const usize) & KIND_MASK }
+}
+
+/// The kind and bits a number reads as; a decimal reads as an integer when it is one exactly.
 fn number_parts(object: Id) -> (usize, u64) {
-    unsafe {
-        (
-            *((object + PAYLOAD_OFFSET) as *const usize) & KIND_MASK,
-            *((object + SECOND_WORD_OFFSET) as *const u64),
-        )
+    let kind = raw_kind(object);
+    if kind == KIND_DECIMAL {
+        let value = decimal_of(object);
+        return match value.whole() {
+            Some(whole) => (KIND_INT, whole as u64),
+            None => (KIND_FLOAT, value.to_f64().to_bits()),
+        };
     }
+    (kind, unsafe { *((object + SECOND_WORD_OFFSET) as *const u64) })
 }
 
 /// Returns the original C type encoding character reported by `-objCType`.
@@ -376,8 +399,19 @@ extern "C" fn number_double_value(this: Id, _: Sel) -> f64 {
     number_as_f64(this)
 }
 
+/// Whether two numbers must be compared digit by digit rather than as doubles.
+fn either_decimal(first: Id, second: Id) -> bool {
+    raw_kind(first) == KIND_DECIMAL || raw_kind(second) == KIND_DECIMAL
+}
+
 extern "C" fn number_is_equal(this: Id, _: Sel, other: Id) -> bool {
-    is_number(other) && number_as_f64(this) == number_as_f64(other)
+    if !is_number(other) {
+        return false;
+    }
+    if either_decimal(this, other) {
+        return decimal_of(this).compare(&decimal_of(other)).is_eq();
+    }
+    number_as_f64(this) == number_as_f64(other)
 }
 
 extern "C" fn number_hash(this: Id, _: Sel) -> usize {
@@ -385,6 +419,9 @@ extern "C" fn number_hash(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn number_compare(this: Id, _: Sel, other: Id) -> isize {
+    if either_decimal(this, other) {
+        return decimal_of(this).compare(&decimal_of(other)) as isize;
+    }
     let (first, second) = (number_as_f64(this), number_as_f64(other));
     if first < second {
         -1
@@ -397,6 +434,9 @@ extern "C" fn number_compare(this: Id, _: Sel, other: Id) -> isize {
 
 /// Formats an `NSNumber` matching `CFNumber` (`%.17g` for floats, unsigned text past `i64::MAX`).
 extern "C" fn number_string_value(this: Id, _: Sel) -> Id {
+    if raw_kind(this) == KIND_DECIMAL {
+        return string::make(&decimal_of(this).text("."));
+    }
     let (kind, bits) = number_parts(this);
     let text = match kind {
         KIND_FLOAT => float_text(f64::from_bits(bits)),
@@ -436,60 +476,4 @@ extern "C" fn number_objc_type(this: Id, _: Sel) -> *const c_char {
         b'Q' => c"Q".as_ptr(),
         _ => c"q".as_ptr(),
     }
-}
-
-fn decimal_from(value: f64) -> Id {
-    if value.fract() == 0.0 && value.abs() < DECIMAL_EXACT_INT_LIMIT {
-        return decimal_number(value as i64);
-    }
-    let object = runtime::alloc_instance(runtime::class_named("NSDecimalNumber"));
-    unsafe {
-        *((object + PAYLOAD_OFFSET) as *mut usize) = KIND_FLOAT;
-        *((object + SECOND_WORD_OFFSET) as *mut u64) = value.to_bits();
-    }
-    object
-}
-
-extern "C" fn decimal_zero(_: Class, _: Sel) -> Id {
-    decimal_number(0)
-}
-
-extern "C" fn decimal_one(_: Class, _: Sel) -> Id {
-    decimal_number(1)
-}
-
-extern "C" fn decimal_not_number(_: Class, _: Sel) -> Id {
-    decimal_from(f64::NAN)
-}
-
-extern "C" fn decimal_with_mantissa(_: Class, _: Sel, mantissa: u64, exponent: i16, negative: u8) -> Id {
-    if exponent >= 0 {
-        if let Some(whole) = 10i64
-            .checked_pow(exponent as u32)
-            .and_then(|power| i64::try_from(mantissa).ok()?.checked_mul(power))
-        {
-            return decimal_number(if negative != 0 { -whole } else { whole });
-        }
-    }
-    let value = mantissa as f64 * 10f64.powi(exponent as i32);
-    decimal_from(if negative != 0 { -value } else { value })
-}
-
-/// Parses the leading decimal number from `text` after whitespace, returning `NaN` if none starts it.
-extern "C" fn decimal_with_string(class: Class, selector: Sel, text: Id) -> Id {
-    let raw = string::get(text);
-    let trimmed = raw.trim_start();
-    let digits = trimmed.trim_start_matches(['-', '+']);
-    if !digits.starts_with(|character: char| character.is_ascii_digit() || character == '.')
-        || !digits
-            .trim_start_matches('.')
-            .starts_with(|character: char| character.is_ascii_digit())
-    {
-        return decimal_not_number(class, selector);
-    }
-    let number_text = string::make(trimmed);
-    let double: extern "C" fn(Id, Sel) -> f64 = unsafe {
-        std::mem::transmute(runtime::imp_for(number_text, runtime::sel("doubleValue")).expect("NSString doubleValue"))
-    };
-    decimal_from(double(number_text, 0))
 }

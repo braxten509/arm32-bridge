@@ -23,6 +23,7 @@ mod hash_order;
 mod index_set;
 mod number;
 mod ordered_set;
+mod pointer_array;
 mod pointer_tables;
 mod value;
 
@@ -54,8 +55,8 @@ pub use enumerator::enumerator;
 pub(crate) use hash_order::hash_order;
 pub use index_set::{index_set, Ranges};
 pub use number::{
-    decimal_number, is_number, number, number_as_f64, number_as_i64, number_bool, number_float, number_int,
-    number_is_bool, number_is_float,
+    decimal_number, decimal_object, decimal_of, is_number, number, number_as_f64, number_as_i64, number_bool,
+    number_float, number_int, number_is_bool, number_is_float, store_decimal,
 };
 pub use value::{
     value_struct, value_with, value_with_bytes, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE,
@@ -65,6 +66,8 @@ pub use value::{
 pub(super) const NOT_FOUND: usize = isize::MAX as usize;
 pub(super) const COLLECTION_INSTANCE_SIZE: usize = 16;
 pub(super) const VALUE_INSTANCE_SIZE: usize = 24;
+/// An `NSDecimalNumber`: the value words and its 20-byte `NSDecimal`.
+const DECIMAL_INSTANCE_SIZE: usize = 48;
 pub(super) const PAYLOAD_OFFSET: usize = 8;
 pub(super) const SECOND_WORD_OFFSET: usize = 16;
 
@@ -90,7 +93,7 @@ pub fn register(_registry: &mut Registry) {
     let mutable_dictionary_class = define_class("NSMutableDictionary", "NSDictionary", COLLECTION_INSTANCE_SIZE);
     let value_class = define_class("NSValue", "NSObject", VALUE_INSTANCE_SIZE);
     let number_class = define_class("NSNumber", "NSValue", VALUE_INSTANCE_SIZE);
-    let decimal_class = define_class("NSDecimalNumber", "NSNumber", VALUE_INSTANCE_SIZE);
+    define_class("NSDecimalNumber", "NSNumber", DECIMAL_INSTANCE_SIZE);
 
     CLASSES
         .set(Classes {
@@ -103,7 +106,7 @@ pub fn register(_registry: &mut Registry) {
         .ok();
 
     value::register_methods(value_class);
-    number::register_methods(number_class, decimal_class);
+    number::register_methods(number_class);
     index_set::register();
     enumerator::register(array_class, dictionary_class);
     array::register_methods(array_class, mutable_array_class);
@@ -113,6 +116,7 @@ pub fn register(_registry: &mut Registry) {
     dictionary_operations::register_methods(dictionary_class, mutable_dictionary_class);
     ordered_set::register();
     pointer_tables::register();
+    pointer_array::register();
     cache::register();
 }
 

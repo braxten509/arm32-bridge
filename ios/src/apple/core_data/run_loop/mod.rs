@@ -15,6 +15,7 @@
 mod clock;
 mod loop_core;
 mod perform;
+mod port;
 mod thread;
 mod timer;
 
@@ -55,6 +56,7 @@ pub(super) const STATE_OFFSET: usize = 8;
 pub fn register(registry: &mut Registry) {
     timer::register();
     loop_core::register(registry);
+    port::register();
     clock::register(registry);
     perform::register();
     thread::register();

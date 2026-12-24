@@ -12,7 +12,9 @@
 mod dates;
 mod errors;
 mod sets;
+mod url_components;
 mod url_extras;
+mod url_grammar;
 mod urls;
 mod uuids;
 
@@ -50,6 +52,7 @@ pub fn register(registry: &mut Registry) {
     dates::register(registry);
     errors::register();
     urls::register();
+    url_components::register(registry);
 
     registry.function("NSClassFromString", class_from_string as usize);
     registry.function("NSStringFromClass", string_from_class as usize);
