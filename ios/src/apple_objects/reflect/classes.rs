@@ -53,6 +53,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("objc_constructInstance", construct_instance as usize);
     registry.function("NSAllocateObject", allocate_object as usize);
     registry.function("NSDefaultMallocZone", default_malloc_zone as usize);
+    registry.function("NSZoneFromPointer", zone_from_pointer as usize);
 }
 
 pub(super) extern "C" fn get_superclass(class: Class) -> Class {
@@ -353,6 +354,15 @@ extern "C" fn allocate_object(class: Class, extra: usize, _zone: usize) -> Id {
 extern "C" fn default_malloc_zone() -> usize {
     static ZONE: [usize; 4] = [0; 4];
     ZONE.as_ptr() as usize
+}
+
+/// NSZoneFromPointer(): every block of memory is in the default zone (NULL has none).
+extern "C" fn zone_from_pointer(pointer: usize) -> usize {
+    if pointer == 0 {
+        0
+    } else {
+        default_malloc_zone()
+    }
 }
 
 /// A new name and a usable parent (none for a new root class), as Apple asks.

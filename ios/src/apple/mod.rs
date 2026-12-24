@@ -78,6 +78,7 @@ pub fn register(registry: &mut Registry) {
     core_data::locks::register(registry);
     core_data::crypto::register(registry);
     core_data::json::register(registry);
+    core_data::managed_objects::register();
     services::system::register(registry);
     screens::touch::register(registry);
     screens::gestures::register();
@@ -102,6 +103,9 @@ pub fn register(registry: &mut Registry) {
     media::core_video::register(registry);
     media::video_assets::register(registry);
     media::photos::register(registry);
+    core_data::data::deallocators::register(registry);
+    services::uniform_types::register(registry);
+    services::user_activity::register(registry);
     shared::sdk_constants::register(registry);
     immutable_copies();
 }

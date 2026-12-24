@@ -31,6 +31,7 @@ pub(crate) use queues::{dispatch_async, dispatch_get_global_queue, resume_queue,
 pub(crate) use dispatch::Workers;
 #[cfg(test)]
 pub(crate) use kernel::vm_allocate;
+pub(crate) use kernel::APPLE_PAGE_SIZE;
 #[cfg(test)]
 pub(crate) use queues::dispatch_queue_create;
 

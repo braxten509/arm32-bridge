@@ -247,7 +247,11 @@ pub fn plain_units_memo(object: Id, memo: &mut Vec<(usize, bool)>) -> Option<*co
 /// Strings longer than 96 characters hash only their first 32, middle 32, and last 32 units so cost
 /// stays bounded and dictionary enumeration order matches Apple's `CFBasicHash`.
 pub fn cf_hash(object: Id) -> u32 {
-    let units = units(object);
+    cf_hash_units(&units(object))
+}
+
+/// The same hash over UTF-16 units already in hand (`CFStringHashCString` and friends).
+pub(crate) fn cf_hash_units(units: &[u16]) -> u32 {
     let length = units.len();
     let mut hash = length as u32;
     if length > LONG_HASH_THRESHOLD {
