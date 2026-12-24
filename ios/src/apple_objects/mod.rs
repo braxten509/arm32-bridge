@@ -13,6 +13,7 @@ pub mod forward;
 pub mod message_forward;
 pub mod reflect;
 pub mod runtime;
+mod swift_runtime;
 
 #[cfg(test)]
 mod forward_tests;
@@ -91,6 +92,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("__objc_personality_v0", personality as usize);
     reflect::register(registry);
     message_forward::register(registry);
+    swift_runtime::register(registry);
     registry.data("_objc_empty_cache", leak([0usize; 4]));
     registry.data("_objc_empty_vtable", leak([0usize; 4]));
     // Exception type records; only read while an exception is in flight.
