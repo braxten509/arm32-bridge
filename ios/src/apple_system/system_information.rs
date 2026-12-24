@@ -7,6 +7,7 @@
 //! Main parts, in order: the device model, `sysctl` by name and by number, `sysconf`, program and
 //! host names, `register`, and unit tests.
 
+use crate::apple::core_data::system_version;
 use crate::loader::symbols::{leak_cstr, Registry};
 use crate::loader::{try_loaded, varargs};
 use std::ffi::CStr;
@@ -24,7 +25,7 @@ pub fn sysctl_value(name: &str) -> Option<Vec<u8>> {
             bytes
         }
         "hw.model" => b"N51AP\0".to_vec(),
-        "kern.osversion" => b"12D508\0".to_vec(),
+        "kern.osversion" => [system_version::build_version().as_bytes(), b"\0"].concat(),
         "kern.osrelease" => b"14.0.0\0".to_vec(),
         "kern.ostype" => b"Darwin\0".to_vec(),
         "hw.ncpu" | "hw.activecpu" | "hw.physicalcpu" | "hw.logicalcpu" => cpus.to_le_bytes().to_vec(),

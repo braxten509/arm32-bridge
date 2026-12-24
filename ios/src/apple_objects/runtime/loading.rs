@@ -88,6 +88,13 @@ pub fn read_class_pair(class: Class) -> Class {
     }
 }
 
+pub(super) fn record_image_class(class: Class) {
+    let mut list = IMAGE_CLASSES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !list.contains(&class) {
+        list.push(class);
+    }
+}
+
 pub fn image_classes() -> Vec<Class> {
     IMAGE_CLASSES
         .lock()
@@ -362,7 +369,7 @@ fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
 }
 
 /// Each method of a compiled method list: its selector, code, and type string.
-unsafe fn method_list(runtime: &mut Runtime, list: usize) -> Vec<(Sel, Imp, usize)> {
+pub(super) unsafe fn method_list(runtime: &mut Runtime, list: usize) -> Vec<(Sel, Imp, usize)> {
     compiled_methods(list)
         .into_iter()
         .map(|method| (runtime.sel(&cstr(method.name)), method.implementation, method.types))
@@ -389,7 +396,7 @@ fn has_category_class_properties(loaded: &Loaded) -> bool {
         })
 }
 
-unsafe fn protocol_list(list: usize) -> Vec<usize> {
+pub(super) unsafe fn protocol_list(list: usize) -> Vec<usize> {
     if list == 0 {
         return Vec::new();
     }
@@ -397,6 +404,24 @@ unsafe fn protocol_list(list: usize) -> Vec<usize> {
     (0..count)
         .map(|i| read::<usize>(list + LIST_HEADER_BYTES + i * POINTER_BYTES))
         .collect()
+}
+
+/// Slides a class's compiled ivar offset cells up by an 8-byte-aligned delta and returns it.
+pub(super) unsafe fn slide_ivars(read_only: usize, gap: usize) -> usize {
+    let delta = (gap + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK;
+    let ivars = read::<usize>(read_only + CLASS_RO_IVARS_OFFSET);
+    if ivars != 0 {
+        let entry_size = read::<u32>(ivars) as usize;
+        let count = read::<u32>(ivars + LIST_COUNT_OFFSET) as usize;
+        for index in 0..count {
+            let offset_cell = read::<usize>(ivars + LIST_HEADER_BYTES + index * entry_size);
+            if offset_cell != 0 {
+                let value = read::<u32>(offset_cell);
+                std::ptr::write_unaligned(offset_cell as *mut u32, value + delta as u32);
+            }
+        }
+    }
+    delta
 }
 
 fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -> Result<(), String> {
@@ -427,19 +452,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
         if superclass != 0 && super_size > instance_start {
             // Our parent class is bigger than the game expected: move the
             // game's fields up, as Apple's runtime does.
-            let delta = (super_size - instance_start + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK;
-            let ivars = read::<usize>(read_only + CLASS_RO_IVARS_OFFSET);
-            if ivars != 0 {
-                let entry_size = read::<u32>(ivars) as usize;
-                let count = read::<u32>(ivars + LIST_COUNT_OFFSET) as usize;
-                for index in 0..count {
-                    let offset_cell = read::<usize>(ivars + LIST_HEADER_BYTES + index * entry_size);
-                    if offset_cell != 0 {
-                        let value = read::<u32>(offset_cell);
-                        std::ptr::write_unaligned(offset_cell as *mut u32, value + delta as u32);
-                    }
-                }
-            }
+            let delta = slide_ivars(read_only, super_size - instance_start);
             crate::log!("class {name}: fields moved up by {delta} bytes for a bigger parent");
             instance_start += delta;
             instance_size += delta;

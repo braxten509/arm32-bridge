@@ -12,7 +12,7 @@
 use super::super::{plist, string};
 use super::storage::slice;
 use super::{bytes, clean_up, game_free, is_data, make, mutable_class, new_object, store, take_over};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -150,7 +150,7 @@ extern "C" fn data_with_bytes_no_copy_free(
 }
 
 extern "C" fn data_with_contents_of_file(class: Class, _: Sel, path: Id) -> Id {
-    match std::fs::read(string::get(path)) {
+    match std::fs::read(paths::host_path_string(&string::get(path))) {
         Ok(file_bytes) => {
             let object = new_object(class);
             store(object).set(&file_bytes);
@@ -252,7 +252,7 @@ extern "C" fn data_init_with_bytes_no_copy_free(
 }
 
 extern "C" fn data_init_with_contents_of_file(this: Id, _: Sel, path: Id) -> Id {
-    match std::fs::read(string::get(path)) {
+    match std::fs::read(paths::host_path_string(&string::get(path))) {
         Ok(file_bytes) => {
             store(this).set(&file_bytes);
             this
@@ -461,7 +461,7 @@ pub(super) extern "C" fn data_with_contents_of_file_options(
     error: *mut Id,
 ) -> Id {
     let text = string::get(path);
-    match std::fs::read(&text) {
+    match std::fs::read(paths::host_path_string(&text)) {
         Ok(file_bytes) => {
             let object = new_object(class);
             store(object).set(&file_bytes);
@@ -482,7 +482,7 @@ pub(super) extern "C" fn data_init_with_contents_of_file_options(
     error: *mut Id,
 ) -> Id {
     let text = string::get(path);
-    match std::fs::read(&text) {
+    match std::fs::read(paths::host_path_string(&text)) {
         Ok(file_bytes) => {
             store(this).set(&file_bytes);
             this

@@ -11,7 +11,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-use crate::apple::core_data::{collections, string};
+use crate::apple::core_data::{collections, string, system_version};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader;
@@ -28,6 +28,15 @@ const NANOSECONDS_PER_SECOND: f64 = 1e9;
 pub static UNCAUGHT_EXCEPTION_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 static PROCESS_INFO: OnceLock<Id> = OnceLock::new();
+
+/// C ABI layout of Foundation's `NSOperatingSystemVersion`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct OperatingSystemVersion {
+    major: isize,
+    minor: isize,
+    patch: isize,
+}
 
 /// Registers `NSLog`, `NSLogv`, uncaught-exception handler C functions, and `NSProcessInfo`.
 pub(super) fn register(registry: &mut Registry) {
@@ -48,6 +57,11 @@ pub(super) fn register(registry: &mut Registry) {
             ("processorCount", process_processor_count as usize),
             ("activeProcessorCount", process_processor_count as usize),
             ("operatingSystemVersionString", process_os_version_string as usize),
+            ("operatingSystemVersion", process_operating_system_version as usize),
+            (
+                "isOperatingSystemAtLeastVersion:",
+                process_is_operating_system_at_least_version as usize,
+            ),
             ("operatingSystem", process_operating_system as usize),
             ("systemUptime", process_system_uptime as usize),
             ("processIdentifier", process_identifier as usize),
@@ -101,7 +115,20 @@ extern "C" fn process_processor_count(_this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn process_os_version_string(_this: Id, _: Sel) -> Id {
-    string::make("Version 8.2 (Build 12D508)")
+    string::make(&format!(
+        "Version {} (Build {})",
+        system_version::version_string(),
+        system_version::build_version()
+    ))
+}
+
+extern "C" fn process_operating_system_version(_this: Id, _: Sel) -> OperatingSystemVersion {
+    let (major, minor, patch) = system_version::parsed_version();
+    OperatingSystemVersion { major, minor, patch }
+}
+
+extern "C" fn process_is_operating_system_at_least_version(_this: Id, _: Sel, wanted: OperatingSystemVersion) -> bool {
+    system_version::parsed_version() >= (wanted.major, wanted.minor, wanted.patch)
 }
 
 /// Returns `NSMACHOperatingSystem` (`5`), matching iOS.

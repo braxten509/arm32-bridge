@@ -270,13 +270,17 @@ pub(super) extern "C" fn is_kind_of(this: Id, _: Sel, class: Class) -> bool {
 }
 
 /// Like Apple's `_objc_rootAlloc`: a class with its own `+allocWithZone:` is asked through it.
-extern "C" fn alloc(class: Class, _: Sel) -> Id {
+pub(crate) fn root_alloc(class: Class) -> Id {
     match runtime::imp_for(class, runtime::sel("allocWithZone:")) {
         Some(implementation) if implementation as usize != alloc_with_zone as usize => {
             runtime::send(class, "allocWithZone:", &[0])
         }
         _ => runtime::alloc_instance(class),
     }
+}
+
+extern "C" fn alloc(class: Class, _: Sel) -> Id {
+    root_alloc(class)
 }
 
 extern "C" fn alloc_with_zone(class: Class, _: Sel, _zone: usize) -> Id {

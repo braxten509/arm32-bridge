@@ -20,7 +20,7 @@ use std::time::UNIX_EPOCH;
 
 use super::urls::{file_path_of, make_file_url};
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
@@ -106,18 +106,21 @@ fn system_time_to_absolute(time: std::time::SystemTime) -> f64 {
 }
 
 pub(super) fn compute_resource_property(path: &str, key: &str) -> Option<Id> {
-    let file_path = Path::new(path);
+    let logical_path = Path::new(path);
+    let host_path = paths::host_path_string(path);
+    let file_path = Path::new(&host_path);
     let metadata = std::fs::symlink_metadata(file_path).ok()?;
     let value = match key {
-        "NSURLNameKey" | "NSURLLocalizedNameKey" => {
-            file_path.file_name().and_then(|name| name.to_str()).map(string::make)?
-        }
+        "NSURLNameKey" | "NSURLLocalizedNameKey" => logical_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(string::make)?,
         "_NSURLPathKey" => string::make(path),
         "NSURLIsDirectoryKey" => collections::number_bool(metadata.is_dir()),
         "NSURLIsRegularFileKey" => collections::number_bool(metadata.is_file()),
         "NSURLIsSymbolicLinkKey" => collections::number_bool(metadata.file_type().is_symlink()),
         "NSURLIsHiddenKey" => {
-            let hidden = file_path
+            let hidden = logical_path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with('.'));
@@ -133,7 +136,7 @@ pub(super) fn compute_resource_property(path: &str, key: &str) -> Option<Id> {
             collections::number_int((metadata.blocks() * 512) as i64)
         }
         "NSURLLinkCountKey" => collections::number_int(metadata.nlink() as i64),
-        "NSURLParentDirectoryURLKey" => file_path
+        "NSURLParentDirectoryURLKey" => logical_path
             .parent()
             .and_then(|parent| parent.to_str())
             .map(|parent| make_file_url(parent, true))?,
@@ -226,7 +229,8 @@ extern "C" fn cf_url_copy_resource_property_for_key(url: Id, key: Id, out_value:
         set_not_found_error(error_out, "");
         return false;
     };
-    if !Path::new(&path).exists() {
+    let host_path = paths::host_path_string(&path);
+    if !Path::new(&host_path).exists() {
         set_not_found_error(error_out, &path);
         return false;
     }
@@ -268,7 +272,8 @@ extern "C" fn cf_url_resource_is_reachable(url: Id, error_out: *mut Id) -> bool 
         set_not_found_error(error_out, "");
         return false;
     };
-    if Path::new(&path).exists() {
+    let host_path = paths::host_path_string(&path);
+    if Path::new(&host_path).exists() {
         true
     } else {
         set_not_found_error(error_out, &path);
@@ -334,7 +339,7 @@ extern "C" fn cf_url_create_data_and_properties_from_resource(
         return false;
     };
     if !resource_data_out.is_null() {
-        match std::fs::read(&path) {
+        match std::fs::read(paths::host_path_string(&path)) {
             Ok(bytes) => unsafe { *resource_data_out = data::make(&bytes) },
             Err(_) => {
                 if !error_code_out.is_null() {

@@ -96,6 +96,7 @@ pub fn register(registry: &mut Registry) {
     core_data::numbers::register(registry);
     core_data::scanner::register(registry);
     core_data::core_foundation::register(registry);
+    core_data::system_version::register(registry);
     core_data::invocation::register(registry);
     core_data::operations::register(registry);
     services::small_classes::register(registry);
