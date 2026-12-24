@@ -25,6 +25,7 @@ mod glkit_texture;
 pub mod image_files;
 pub mod layers;
 pub mod metal;
+pub mod metal_shaders;
 pub mod opengl;
 pub mod pictures;
 pub mod png;
