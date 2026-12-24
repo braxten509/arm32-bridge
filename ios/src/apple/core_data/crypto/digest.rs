@@ -1,8 +1,8 @@
-//! CommonCrypto one-shot and streaming digests (`CC_MD5`, `CC_SHA1`, `CC_SHA256`) and `CCHmac`.
+//! CommonCrypto's MD5 and SHA digests (one-shot and some streaming) and one-shot `CCHmac`.
 //!
-//! Used by `super::mod` (which re-exports `md5`, `sha1`, `sha256`), `super::derivation`, and
-//! registered by `super::register`. Uses `super::{read_bytes, write_bytes}`, `crate::loader::report`, and
-//! `crate::loader::symbols`.
+//! Used by `super::mod` (which re-exports `md5`, `sha1`, `sha256`), `super::derivation`,
+//! `super::streaming_hmac`, and registered by `super::register`. Uses `super::wide_digest`,
+//! `super::{read_bytes, write_bytes}`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: initial hash-state constants, Apple-layout streaming contexts and
 //! `Stream` accumulator, public one-shot hashes, `register`, block compression functions, and C
@@ -10,16 +10,16 @@
 
 use std::sync::OnceLock;
 
+use super::wide_digest::{sha384, sha512, WIDE_BLOCK_BYTES};
 use super::{read_bytes, write_bytes};
-use crate::loader::report;
 use crate::loader::symbols::Registry;
 
-const MD5_START: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
-const SHA1_START: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-const SHA256_START: [u32; 8] = [
+pub(super) const MD5_START: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+pub(super) const SHA1_START: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+pub(super) const SHA256_START: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
-const SHA224_START: [u32; 8] = [
+pub(super) const SHA224_START: [u32; 8] = [
     0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4,
 ];
 
@@ -151,7 +151,7 @@ pub(super) fn sha224(data: &[u8]) -> [u8; 28] {
     out
 }
 
-/// Registers `CC_MD5*`, `CC_SHA1*`, `CC_SHA256*`, and `CCHmac` symbols.
+/// Registers `CC_MD5*`, `CC_SHA*`, and `CCHmac` symbols.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("CC_MD5", cc_md5 as usize);
     registry.function("CC_SHA1", cc_sha1 as usize);
@@ -165,6 +165,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CC_SHA256_Update", cc_sha256_update as usize);
     registry.function("CC_SHA256_Final", cc_sha256_final as usize);
     registry.function("CC_SHA256", cc_sha256 as usize);
+    registry.function("CC_SHA224", cc_sha224 as usize);
+    registry.function("CC_SHA384", cc_sha384 as usize);
+    registry.function("CC_SHA512", cc_sha512 as usize);
     registry.function("CCHmac", cc_hmac as usize);
 }
 
@@ -296,7 +299,7 @@ fn padded(data: &[u8], big_endian: bool) -> Vec<u8> {
     message
 }
 
-fn md5_block(state: &mut [u32; 4], block: &[u8]) {
+pub(super) fn md5_block(state: &mut [u32; 4], block: &[u8]) {
     const SHIFT: [u32; 64] = [
         7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14,
         20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6,
@@ -331,7 +334,7 @@ fn md5_block(state: &mut [u32; 4], block: &[u8]) {
     }
 }
 
-fn sha1_block(state: &mut [u32; 5], block: &[u8]) {
+pub(super) fn sha1_block(state: &mut [u32; 5], block: &[u8]) {
     let mut schedule = [0u32; 80];
     for i in 0..16 {
         schedule[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
@@ -364,7 +367,7 @@ fn sha1_block(state: &mut [u32; 5], block: &[u8]) {
     }
 }
 
-fn sha256_block(state: &mut [u32; 8], block: &[u8]) {
+pub(super) fn sha256_block(state: &mut [u32; 8], block: &[u8]) {
     const ROUND_CONSTANTS: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
         0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
@@ -462,31 +465,54 @@ fn sha256_stream(context: &mut Sha256Context) -> Stream<'_, 8> {
     }
 }
 
+/// A one-shot digest. Like Apple's, missing input of a stated length writes nothing and
+/// gives NULL.
+fn digest_call<Digest: AsRef<[u8]>>(data: *const u8, length: u32, out: *mut u8, hash: fn(&[u8]) -> Digest) -> *mut u8 {
+    if data.is_null() && length != 0 {
+        return std::ptr::null_mut();
+    }
+    unsafe { write_bytes(out, hash(read_bytes(data, length as usize)).as_ref()) }
+}
+
 extern "C" fn cc_md5(data: *const u8, length: u32, out: *mut u8) -> *mut u8 {
-    unsafe { write_bytes(out, &md5(read_bytes(data, length as usize))) }
+    digest_call(data, length, out, md5)
 }
 
 extern "C" fn cc_sha1(data: *const u8, length: u32, out: *mut u8) -> *mut u8 {
-    unsafe { write_bytes(out, &sha1(read_bytes(data, length as usize))) }
+    digest_call(data, length, out, sha1)
+}
+
+extern "C" fn cc_sha224(data: *const u8, length: u32, out: *mut u8) -> *mut u8 {
+    digest_call(data, length, out, sha224)
 }
 
 extern "C" fn cc_sha256(data: *const u8, length: u32, out: *mut u8) -> *mut u8 {
-    unsafe { write_bytes(out, &sha256(read_bytes(data, length as usize))) }
+    digest_call(data, length, out, sha256)
 }
 
-/// Computes `CCHmac(algorithm, key, key_length, data, length, out)`.
+extern "C" fn cc_sha384(data: *const u8, length: u32, out: *mut u8) -> *mut u8 {
+    digest_call(data, length, out, sha384)
+}
+
+extern "C" fn cc_sha512(data: *const u8, length: u32, out: *mut u8) -> *mut u8 {
+    digest_call(data, length, out, sha512)
+}
+
+/// Computes `CCHmac(algorithm, key, key_length, data, length, out)`; like Apple, an unknown
+/// hash kind writes nothing.
 extern "C" fn cc_hmac(algorithm: u32, key: *const u8, key_length: usize, data: *const u8, length: usize, out: *mut u8) {
-    let hash: fn(&[u8]) -> Vec<u8> = match algorithm {
-        0 => |input| sha1(input).to_vec(),
-        1 => |input| md5(input).to_vec(),
-        2 => |input| sha256(input).to_vec(),
+    let (key, data) = unsafe { (read_bytes(key, key_length), read_bytes(data, length)) };
+    let digest = match algorithm {
+        0 => hmac(|input| sha1(input).to_vec(), key, data),
+        1 => hmac(|input| md5(input).to_vec(), key, data),
+        2 => hmac(|input| sha256(input).to_vec(), key, data),
+        3 => hmac_with_block(sha384, WIDE_BLOCK_BYTES, key, data),
+        4 => hmac_with_block(sha512, WIDE_BLOCK_BYTES, key, data),
+        5 => hmac(|input| sha224(input).to_vec(), key, data),
         _ => {
-            crate::log!("STOP: CCHmac with hash kind {algorithm} (only SHA1, MD5 and SHA256 are here)");
-            report::finish(1);
+            crate::log!("CommonCrypto: CCHmac with unknown hash kind {algorithm}");
+            return;
         }
     };
-    unsafe {
-        let digest = hmac(hash, read_bytes(key, key_length), read_bytes(data, length));
-        write_bytes(out, &digest);
-    }
+    unsafe { write_bytes(out, &digest) };
 }
