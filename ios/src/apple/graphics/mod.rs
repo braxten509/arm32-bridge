@@ -29,5 +29,6 @@ pub mod opengl;
 pub mod pictures;
 pub mod png;
 pub mod pvrtc;
+pub mod sprite_kit;
 pub mod texture_cache;
 pub mod vsync;

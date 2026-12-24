@@ -88,6 +88,7 @@ pub fn register(registry: &mut Registry) {
     services::system::register(registry);
     screens::touch::register(registry);
     screens::gestures::register();
+    graphics::sprite_kit::register(registry);
     audio::sound::register(registry);
     services::game_center::register(registry);
     audio::openal::register(registry);
