@@ -215,6 +215,17 @@ fn perform(this: Id, selector: Sel, other: Id, operation: Operation, behavior: I
     let mode = runtime::send(behavior, "roundingMode", &[]);
     let scale = runtime::send(behavior, "scale", &[]) as u16 as i16;
     let value = value_of(this);
+    let bad_operand = matches!(
+        operation,
+        Operation::Add(right)
+            | Operation::Subtract(right)
+            | Operation::Multiply(right)
+            | Operation::Divide(right)
+            if right.is_invalid()
+    );
+    if value.is_invalid() || bad_operand {
+        return convenience(NsDecimal::invalid());
+    }
     let (mut result, mut error) = match operation {
         Operation::Add(right) => value.add(&right, mode),
         Operation::Subtract(right) => value.subtract(&right, mode),

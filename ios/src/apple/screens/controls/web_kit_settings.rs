@@ -86,6 +86,7 @@ fn register_configuration() {
             ("setSuppressesIncrementalRendering:", set_suppresses as usize),
             ("dataDetectorTypes", detector_types as usize),
             ("setDataDetectorTypes:", set_detector_types as usize),
+            ("_setAllowUniversalAccessFromFileURLs:", ignore_flag as usize),
             ("copyWithZone:", copy as usize),
         ],
     );
@@ -108,6 +109,8 @@ fn register_preferences() {
             ("setTextInteractionEnabled:", set_text_interaction as usize),
             ("isElementFullscreenEnabled", element_fullscreen as usize),
             ("setElementFullscreenEnabled:", set_element_fullscreen as usize),
+            ("_setAllowFileAccessFromFileURLs:", ignore_flag as usize),
+            ("_setDeveloperExtrasEnabled:", ignore_flag as usize),
         ],
     );
     define_class("WKProcessPool", "NSObject", OBJECT_INSTANCE_SIZE);
@@ -196,6 +199,8 @@ define_property!(
 );
 define_property!(content_mode, set_content_mode, "contentMode", isize, 0);
 define_property!(content_script, set_content_script, "contentScript", bool, true);
+
+extern "C" fn ignore_flag(_this: Id, _: Sel, _value: u8) {}
 
 /// A shallow copy: the objects it holds are shared, as WebKit's copy shares them.
 extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {

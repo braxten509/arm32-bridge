@@ -2,10 +2,10 @@
 
 Written 2026-12-23. Status: approved by the owner on 2026-12-23; **Steps 0–3 and the Step 4 library batch are merged into `main`**.
 
-- Steps 0, 1, 2, 3, and all 16 translation groups from the scan are merged into `main` (`3f311cc`). Stand-in symbols grew from `9,307` to `12,577`.
-- Ten groups were code-reviewed before merge (`files_network`, `math_text`, `objects`, `threads_kernel`, `logging_crypto`, `small_gaps`, `screens_constants`, `queues`, `libcxx`, `loader`); six groups (`text_libraries`, `foundation`, `screens_controls`, `graphics_media`, `network`, `services`) are marked to review later once Codex Sol or Sonnet quota refills (tracked in `~/dev/arm32-bridge-games/analysis/translation-swarm-2026-12-23/notes/to-review-later.md`).
+- Steps 0, 1, 2, 3, and all 16 translation groups from the scan are merged into `main` (`3f311cc`, plus review fixes across the last 6 groups). Stand-in symbols grew from `9,307` to `12,577` (plus 21 `kCIInput*Key` constants and `utext_close`).
+- All 16 groups have now been code-reviewed (10 before merge, and the remaining 6 — `text_libraries`, `foundation`, `screens_controls`, `graphics_media`, `network`, `services` — reviewed by Claude Sonnet 5.6 and fixed on `main`; tracked in `~/dev/arm32-bridge-games/analysis/translation-swarm-2026-12-23/notes/to-review-later.md`).
 - Left out on purpose: the 86 optional Swift names (step 5), the 5 Metal texture calls, and the 2 optional names of Apple's JavaScript engine.
-- Next up: review the 6 pending groups, fill the runtime-uncovered gaps below, and start Step 5 (Swift) starting from `libswiftCore.dylib`'s system version dictionary check.
+- Next up: fill the runtime-uncovered gaps below and start Step 5 (Swift) starting from `libswiftCore.dylib`'s system version dictionary check.
 
 ## Goal
 
@@ -119,7 +119,7 @@ Each step ends with a build, the existing checks, one review and a local commit.
 ## Results after Steps 1–4 (2026-12-23)
 
 - **Rescan across all 9 64-bit games:** needed names dropped from **622** to **5** (only the 5 intentionally left-out `CVMetalTexture*` calls; Adventure City dropped from **613** to **0** needed). Optional names dropped from **440** to **88** actually missing (the **86** Swift names and **2** JavaScriptCore classes left out on purpose; 6 `_CFURLComponentsGetURL*AllowedCharacterSet` names that appeared in the text-only scan are registered dynamically in `ios/src/apple/services/extras/url_components.rs`).
-- **Combined checks on `main`:** structure and Android lint pass (`2,749` files, `0` old files), all **13** live arm64 iOS sample apps pass (**209/209** checks across old/new loader formats, `libc++`, and all 10 framework batches), and **8/8** parallel runs of the `882`-test suite (+ `6` one-at-a-time) pass.
+- **Combined checks on `main`:** structure and Android lint pass (`2,750` files, `0` old files), all **13** live arm64 iOS sample apps pass (**209/209** checks across old/new loader formats, `libc++`, and all 10 framework batches), and **8/8** parallel runs of the `882`-test suite (+ `6` one-at-a-time) pass.
 - **Crowntakers (PC, hidden & silent):** reaches its main menu and renders all `200` frames (`0` missing functions/data/classes, exit `0`) — no regressions.
 - **Adventure City (PC, hidden & silent):** loads **all 48 of 48** add-on frameworks and Swift libraries (`667,480` rebases, `71,925` binds, `1,844` functions and `935` data symbols connected) and enters `libswiftCore.dylib`'s first startup constructor (`checkVersion()` → `_swift_stdlib_operatingSystemVersion()`), where it hits the exact next blocker (**Step 5: Swift**): `Unable to check API availability: system version dictionary not found` (missing `/System/Library/CoreServices/SystemVersion.plist` / system version dictionary).
 - **Runtime-uncovered gaps in Adventure City (hidden from the earlier text-only scan because the words existed in comments or Rust code):**

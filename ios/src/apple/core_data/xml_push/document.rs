@@ -7,6 +7,8 @@
 //! Main parts, in order: error numbers, `Document`, its parsing loop, the end of the document,
 //! tags, references and attribute values.
 
+use std::collections::HashMap;
+
 use super::callbacks::{Attribute, Listener, ERROR_LEVEL, NAMESPACE_DOMAIN, PARSER_DOMAIN, WARNING_LEVEL};
 use super::input::{is_xml_character, Input};
 use super::layout::{STATE_CONTENT, STATE_EPILOG, STATE_PROLOG};
@@ -50,6 +52,7 @@ pub(super) struct Document {
     at_start: bool,
     had_root: bool,
     external_subset: bool,
+    entities: HashMap<String, String>,
 }
 
 impl Document {
@@ -64,6 +67,7 @@ impl Document {
             at_start: true,
             had_root: false,
             external_subset: false,
+            entities: HashMap::new(),
         }
     }
 
@@ -93,7 +97,16 @@ impl Document {
         self.input.text = text[position..].to_string();
         if !listener.stopped() {
             // The decoder's fault counts once the text before it has been read.
-            if let Some(found) = fault.or_else(|| self.input.fault.clone()) {
+            let found = fault.or_else(|| {
+                self.input.fault.clone().map(|decoder_fault| {
+                    if self.had_root && self.open.is_empty() {
+                        self.stray_content()
+                    } else {
+                        decoder_fault
+                    }
+                })
+            });
+            if let Some(found) = found {
                 self.fail(listener, &found, complete);
             }
         }
@@ -189,11 +202,16 @@ impl Document {
                 name,
                 public_id,
                 system_id,
+                entities,
             } => {
                 if !outside || self.had_root {
                     return Err(Fault::ending(NAME_REQUIRED, "StartTag: invalid element name\n".into()));
                 }
                 self.external_subset = public_id.is_some() || system_id.is_some();
+                for (entity_name, raw_value) in entities {
+                    let expanded = self.expand_entity_value(&raw_value)?;
+                    self.entities.entry(entity_name).or_insert(expanded);
+                }
                 listener.doctype(&name, public_id.as_deref(), system_id.as_deref());
             }
             Token::Comment(value) => listener.comment(&value),
@@ -398,12 +416,46 @@ impl Document {
                     listener.reference(name);
                 }
             }
-            None => {
-                self.undeclared(listener, name)?;
-                listener.reference(name);
-            }
+            None => match self.entities.get(name).cloned() {
+                Some(content) => {
+                    if listener.replaces_entities() || !listener.has_reference_callback() {
+                        listener.characters(&content);
+                    } else {
+                        listener.reference(name);
+                    }
+                }
+                None => {
+                    self.undeclared(listener, name)?;
+                    listener.reference(name);
+                }
+            },
         }
         Ok(())
+    }
+
+    /// Expands character references and predefined XML entities in an internal DOCTYPE entity value.
+    fn expand_entity_value(&self, written: &str) -> Result<String, Fault> {
+        let mut value = String::with_capacity(written.len());
+        let mut rest = written;
+        while let Some(start) = rest.find('&') {
+            value.push_str(&rest[..start]);
+            rest = &rest[start..];
+            let Some((Token::Reference(name), length)) = tokens::next(rest, true)? else {
+                break;
+            };
+            rest = &rest[length..];
+            if let Some(character) = self.character_of(&name)? {
+                value.push(character);
+            } else if let Some(existing) = self.entities.get(&name) {
+                value.push_str(existing);
+            } else {
+                value.push('&');
+                value.push_str(&name);
+                value.push(';');
+            }
+        }
+        value.push_str(rest);
+        Ok(value)
     }
 
     /// The character of `&#...;` or of XML's five names; nothing for another entity.
@@ -444,10 +496,14 @@ impl Document {
                 None => match listener.entity(&name) {
                     Some((content, predefined)) if predefined || listener.replaces_entities() => content,
                     Some(_) => format!("&{name};"),
-                    None => {
-                        self.undeclared(listener, &name)?;
-                        String::new()
-                    }
+                    None => match self.entities.get(&name) {
+                        Some(content) if listener.replaces_entities() => content.clone(),
+                        Some(_) => format!("&{name};"),
+                        None => {
+                            self.undeclared(listener, &name)?;
+                            String::new()
+                        }
+                    },
                 },
             };
             if text == "&" && !listener.replaces_entities() {

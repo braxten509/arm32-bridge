@@ -9,6 +9,9 @@
 //!
 //! The segments themselves (titles, images, widths) are kept by `segments`.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use super::control::{control_set_enabled, send_actions, state_get, state_set_kept};
 use super::control_parts::{
     add_part, center_of, color_or, kept_part, paint, round, shadow, slide, view_init, write, VALUE_CHANGED,
@@ -21,7 +24,6 @@ use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::touch;
-use crate::apple::screens::views::view_state;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -183,52 +185,121 @@ pub(super) fn natural_size(this: Id) -> Size {
     }
 }
 
-/// Rebuilds the segments' parts; `from` slides the chosen segment's marker from where it was.
+/// Reusable child views inside one `UISegmentedControl`'s body so redraws do not leak views.
+#[derive(Clone)]
+struct SegmentParts {
+    background_image: Id,
+    dividers_layer: Id,
+    pill: Id,
+    content_layer: Id,
+    dividers: Vec<Id>,
+    labels: Vec<Id>,
+    images: Vec<Id>,
+}
+
+fn segment_parts_table() -> &'static Mutex<HashMap<Id, SegmentParts>> {
+    static TABLE: OnceLock<Mutex<HashMap<Id, SegmentParts>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ensure_parts(this: Id, body: Id, count: usize) -> SegmentParts {
+    let existing = segment_parts_table()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&this)
+        .cloned();
+    let mut parts = match existing {
+        Some(parts) => parts,
+        None => SegmentParts {
+            background_image: add_part(body, "UIImageView", Rect::default()),
+            dividers_layer: add_part(body, "UIView", Rect::default()),
+            pill: add_part(body, "UIView", Rect::default()),
+            content_layer: add_part(body, "UIView", Rect::default()),
+            dividers: Vec::new(),
+            labels: Vec::new(),
+            images: Vec::new(),
+        },
+    };
+    while parts.dividers.len() < count {
+        parts
+            .dividers
+            .push(add_part(parts.dividers_layer, "UIView", Rect::default()));
+    }
+    while parts.labels.len() < count {
+        parts
+            .labels
+            .push(add_part(parts.content_layer, "UILabel", Rect::default()));
+    }
+    while parts.images.len() < count {
+        parts
+            .images
+            .push(add_part(parts.content_layer, "UIImageView", Rect::default()));
+    }
+    segment_parts_table()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(this, parts.clone());
+    parts
+}
+
+/// Updates the segments' reusable parts; `from` slides the chosen segment's marker from where it was.
 pub(super) fn refresh(this: Id, from: Option<Point>) {
     let body = kept_part(this, "segmentBody", this, "UIView");
     let size = frame_of(this).size;
-    set_frame(body, Rect::new(0.0, 0.0, size.width, size.height));
-    for child in view_state(body).subviews.clone() {
-        runtime::send(child, "removeFromSuperview", &[]);
-    }
+    let full = Rect::new(0.0, 0.0, size.width, size.height);
+    set_frame(body, full);
+    let list = segments::list(this);
+    let parts = ensure_parts(this, body, list.len());
+    set_frame(parts.dividers_layer, full);
+    set_frame(parts.content_layer, full);
     let background = state_get(this, "backgroundImage", STATE_NORMAL);
     if background == 0 {
+        runtime::send(parts.background_image, "setHidden:", &[1]);
         paint(body, color_or(this, "segmentBackground", FILL));
         round(body, CORNER);
     } else {
-        let picture = add_part(body, "UIImageView", Rect::new(0.0, 0.0, size.width, size.height));
-        runtime::send(picture, "setImage:", &[background]);
+        set_frame(parts.background_image, full);
+        runtime::send(parts.background_image, "setImage:", &[background]);
+        runtime::send(parts.background_image, "setHidden:", &[0]);
     }
-    let list = segments::list(this);
     let widths = widths(this, &list, size.width);
     let selected = if momentary(this, 0) {
         NO_SEGMENT
     } else {
         selected_index(this, 0)
     };
+    let mut has_pill = false;
     let mut x = 0.0;
     for (index, (segment, width)) in list.iter().zip(&widths).enumerate() {
         let chosen = index as isize == selected;
         let area = Rect::new(x, 0.0, *width, size.height);
+        let divider = parts.dividers[index];
         if chosen {
+            has_pill = true;
+            runtime::send(divider, "setHidden:", &[1]);
             let inside = Rect::new(
                 x + PILL_INSET,
                 PILL_INSET,
                 (width - 2.0 * PILL_INSET).max(0.0),
                 (size.height - 2.0 * PILL_INSET).max(0.0),
             );
-            let pill = add_part(body, "UIView", inside);
+            set_frame(parts.pill, inside);
             let color = color_or(this, "pillTintColor", color_or(this, "tintColor", PILL));
-            paint(pill, color);
-            round(pill, PILL_CORNER);
-            shadow(pill, 0.12, 4.0, 2.0);
+            paint(parts.pill, color);
+            round(parts.pill, PILL_CORNER);
+            shadow(parts.pill, 0.12, 4.0, 2.0);
+            runtime::send(parts.pill, "setHidden:", &[0]);
             if let Some(from) = from {
-                slide(pill, "position", Value::Point(from));
+                slide(parts.pill, "position", Value::Point(from));
             }
-            property_set(this, "pillPart", pill as u64);
+            property_set(this, "pillPart", parts.pill as u64);
         } else if index > 0 && index as isize != selected + 1 {
             let line = Rect::new(x - 0.5, (size.height - DIVIDER_HEIGHT) / 2.0, 1.0, DIVIDER_HEIGHT);
-            paint(add_part(body, "UIView", line), DIVIDER);
+            set_frame(divider, line);
+            paint(divider, DIVIDER);
+            runtime::send(divider, "setHidden:", &[0]);
+        } else {
+            runtime::send(divider, "setHidden:", &[1]);
         }
         let inner = Rect::new(
             area.origin.x + segment.offset.width,
@@ -240,19 +311,30 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
         if !segment.enabled {
             color = DISABLED_TITLE;
         }
+        let label = parts.labels[index];
+        let image = parts.images[index];
         if segment.image != 0 {
-            let image = add_part(body, "UIImageView", inner);
+            runtime::send(label, "setHidden:", &[1]);
+            set_frame(image, inner);
             runtime::send(image, "setContentMode:", &[CONTENT_MODE_CENTER]);
             runtime::send(image, "setImage:", &[segment.image]);
             let alpha = if segment.enabled { 1.0 } else { DISABLED_ALPHA };
             send_struct(image, "setAlpha:", alpha);
+            runtime::send(image, "setHidden:", &[0]);
         } else {
-            let label = add_part(body, "UILabel", inner);
+            runtime::send(image, "setHidden:", &[1]);
             write(label, inner, &text_of(segment.title), title_font, color);
+            runtime::send(label, "setHidden:", &[0]);
         }
         x += width;
     }
-    if selected == NO_SEGMENT {
+    for index in list.len()..parts.dividers.len() {
+        runtime::send(parts.dividers[index], "setHidden:", &[1]);
+        runtime::send(parts.labels[index], "setHidden:", &[1]);
+        runtime::send(parts.images[index], "setHidden:", &[1]);
+    }
+    if !has_pill {
+        runtime::send(parts.pill, "setHidden:", &[1]);
         property_set(this, "pillPart", 0);
     }
     let alpha = if get_flag(this, "enabled", true) {

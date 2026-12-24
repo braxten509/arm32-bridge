@@ -154,11 +154,19 @@ pub fn unsigned_element(big_endian: &[u8]) -> Vec<u8> {
     element(INTEGER, &body)
 }
 
+/// Maximum recursion depth for constructed BER `OCTET STRING` chunks.
+const MAX_BER_OCTET_DEPTH: usize = 32;
+
 /// Concatenates the bytes of a primitive or constructed BER `OCTET STRING` (or context-tagged bytes).
 pub fn ber_octet_string(element: Element<'_>) -> Option<Vec<u8>> {
+    ber_octet_string_bounded(element, MAX_BER_OCTET_DEPTH)
+}
+
+fn ber_octet_string_bounded(element: Element<'_>, remaining_depth: usize) -> Option<Vec<u8>> {
     if element.tag & 0x20 == 0 {
         return Some(element.body.to_vec());
     }
+    let next_depth = remaining_depth.checked_sub(1)?;
     let mut out = Vec::new();
     let mut reader = Reader::new(element.body);
     while !reader.is_empty() {
@@ -166,7 +174,7 @@ pub fn ber_octet_string(element: Element<'_>) -> Option<Vec<u8>> {
         if chunk.tag != OCTET_STRING && chunk.tag != CONSTRUCTED_OCTET_STRING {
             return None;
         }
-        out.extend(ber_octet_string(chunk)?);
+        out.extend(ber_octet_string_bounded(chunk, next_depth)?);
     }
     Some(out)
 }

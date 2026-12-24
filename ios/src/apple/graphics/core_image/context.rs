@@ -350,8 +350,10 @@ extern "C" fn render_to_bytes(
     let Some(bytes) = rendered(&recipe, area, state_of(this).linear, space != 0) else {
         return;
     };
-    for (row, pixels) in bytes.chunks_exact(area.width * 4).enumerate() {
-        let line = unsafe { std::slice::from_raw_parts_mut(target.offset(row as isize * row_bytes), area.width * 4) };
+    let columns = area.width.min(row_bytes.unsigned_abs() / 4);
+    let rows = area.height.min(bounds.size.height.max(0.0) as usize);
+    for (row, pixels) in bytes.chunks_exact(area.width * 4).take(rows).enumerate() {
+        let line = unsafe { std::slice::from_raw_parts_mut(target.offset(row as isize * row_bytes), columns * 4) };
         for (stored, pixel) in line.chunks_exact_mut(4).zip(pixels.chunks_exact(4)) {
             for (byte, &channel) in stored.iter_mut().zip(&order) {
                 *byte = pixel[channel];

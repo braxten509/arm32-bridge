@@ -58,13 +58,13 @@ pub enum Key {
 }
 
 impl Key {
-    /// Block size reported by `SecKeyGetBlockSize`: modulus bytes for RSA, max DER signature bytes for EC.
+    /// Block size reported by `SecKeyGetBlockSize`: modulus bytes for RSA, coordinate bytes for EC.
     pub fn block_size(&self) -> usize {
         match self {
             Key::RsaPublic(key) => key.block_size(),
             Key::RsaPrivate(key) => key.public.block_size(),
-            Key::EcPublic(key) => key.curve.max_der_signature_bytes(),
-            Key::EcPrivate(key) => key.public.curve.max_der_signature_bytes(),
+            Key::EcPublic(key) => key.curve.field_bytes(),
+            Key::EcPrivate(key) => key.public.curve.field_bytes(),
         }
     }
 
@@ -162,7 +162,14 @@ pub extern "C" fn sec_key_raw_verify(
     match key {
         Key::RsaPublic(public_key) => rsa_raw_verify(public_key, padding, message, signature),
         Key::EcPublic(public_key) => match padding {
-            PADDING_NONE | PADDING_PKCS1 | PADDING_SIG_RAW => {
+            PADDING_SIG_RAW => {
+                if public_key.verify_raw(message, signature) {
+                    SUCCESS
+                } else {
+                    SSL_CRYPTO
+                }
+            }
+            PADDING_NONE | PADDING_PKCS1 => {
                 if public_key.verify(message, signature) {
                     SUCCESS
                 } else {
@@ -184,7 +191,6 @@ extern "C" fn sec_key_create_with_data(key_data: Id, attributes: Id, error_out: 
     let raw = data::bytes(key_data);
     let key_type = attribute_string(attributes, "type");
     let key_class = attribute_string(attributes, "kcls");
-    let expected_bits = attribute_usize(attributes, "bsiz");
     let parsed = match (key_type.as_deref(), key_class.as_deref()) {
         (Some("42"), Some("0")) => rsa::PublicKey::from_der(&raw).map(Key::RsaPublic),
         (Some("42"), Some("1")) => rsa::PrivateKey::from_der(&raw).map(|key| Key::RsaPrivate(Box::new(key))),
@@ -200,12 +206,6 @@ extern "C" fn sec_key_create_with_data(key_data: Id, attributes: Id, error_out: 
         set_cf_error(error_out, PARAM_ERROR, "Unable to parse key data");
         return 0;
     };
-    if let Some(bits) = expected_bits {
-        if bits != key.bits() {
-            set_cf_error(error_out, PARAM_ERROR, "Key size does not match attributes");
-            return 0;
-        }
-    }
     match make_key_object(key) {
         Some(object) => object,
         None => {
@@ -350,7 +350,11 @@ extern "C" fn sec_key_raw_sign(
             }
         }
         Key::EcPrivate(private_key) => match padding {
-            PADDING_NONE | PADDING_PKCS1 | PADDING_SIG_RAW => match private_key.sign(input, fill_random) {
+            PADDING_SIG_RAW => match private_key.sign_raw(input, fill_random) {
+                Some(signed) => signed,
+                None => return PARAM_ERROR,
+            },
+            PADDING_NONE | PADDING_PKCS1 => match private_key.sign(input, fill_random) {
                 Some(signed) => signed,
                 None => return PARAM_ERROR,
             },
@@ -426,16 +430,6 @@ fn attribute_string(dictionary: Id, key: &str) -> Option<String> {
     let value = collections::dictionary_get(dictionary, string::make(key));
     if value != 0 && string::is_string(value) {
         Some(string::get(value))
-    } else {
-        None
-    }
-}
-
-fn attribute_usize(dictionary: Id, key: &str) -> Option<usize> {
-    let value = collections::dictionary_get(dictionary, string::make(key));
-    if value != 0 && collections::is_number(value) {
-        let number = collections::number_as_i64(value);
-        usize::try_from(number).ok()
     } else {
         None
     }

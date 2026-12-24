@@ -70,6 +70,7 @@ pub(super) enum Token {
         name: String,
         public_id: Option<String>,
         system_id: Option<String>,
+        entities: Vec<(String, String)>,
     },
     Comment(String),
     Instruction {
@@ -258,13 +259,14 @@ fn instruction(text: &str, complete: bool) -> Cut {
     Ok(Some((token, end + 2)))
 }
 
-/// `<!DOCTYPE name SYSTEM "..." [subset]>`: the subset's declarations are passed over.
+/// `<!DOCTYPE name SYSTEM "..." [subset]>`: collects internal general entities from `subset`.
 fn doctype(text: &str, complete: bool) -> Cut {
     const OPENING: usize = "<!DOCTYPE".len();
     let mut quote = None;
-    let mut depth = 0;
+    let mut depth = 0usize;
     let mut comment = false;
     let mut subset_start = None;
+    let mut subset_end = None;
     for (index, character) in text.char_indices().skip(OPENING) {
         if comment {
             comment = !(character == '>' && text[..index].ends_with("--"));
@@ -280,10 +282,19 @@ fn doctype(text: &str, complete: bool) -> Cut {
                     depth += 1;
                     subset_start.get_or_insert(index);
                 }
-                ']' => depth -= 1,
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && subset_start.is_some() && subset_end.is_none() {
+                        subset_end = Some(index);
+                    }
+                }
                 '>' if depth == 0 => {
                     let header = &text[OPENING..subset_start.unwrap_or(index)];
-                    return Ok(Some((doctype_header(header)?, index + 1)));
+                    let entities = match (subset_start, subset_end) {
+                        (Some(start), Some(end)) if end > start => internal_entities(&text[start + 1..end]),
+                        _ => Vec::new(),
+                    };
+                    return Ok(Some((doctype_header(header, entities)?, index + 1)));
                 }
                 _ => {}
             }
@@ -292,7 +303,87 @@ fn doctype(text: &str, complete: bool) -> Cut {
     unfinished(complete, DOCTYPE_NOT_FINISHED, "DOCTYPE improperly terminated\n")
 }
 
-fn doctype_header(header: &str) -> Result<Token, Fault> {
+/// Extracts internal `<!ENTITY name "value">` declarations from a DOCTYPE subset.
+fn internal_entities(subset: &str) -> Vec<(String, String)> {
+    let mut entities = Vec::new();
+    let mut rest = subset;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open..];
+        if rest.starts_with("<!--") {
+            match rest[4..].find("-->") {
+                Some(end) => rest = &rest[4 + end + 3..],
+                None => break,
+            }
+            continue;
+        }
+        if rest.starts_with("<?") {
+            match rest[2..].find("?>") {
+                Some(end) => rest = &rest[2 + end + 2..],
+                None => break,
+            }
+            continue;
+        }
+        let after_declaration = rest.strip_prefix("<!ENTITY").filter(|tail| tail.starts_with(is_space));
+        if let Some(tail) = after_declaration {
+            let Some((declaration, remainder)) = split_declaration(tail) else {
+                break;
+            };
+            if let Some(pair) = parse_internal_entity(declaration) {
+                entities.push(pair);
+            }
+            rest = remainder;
+            continue;
+        }
+        match split_declaration(&rest[1..]) {
+            Some((_, remainder)) => rest = remainder,
+            None => break,
+        }
+    }
+    entities
+}
+
+/// Splits a markup declaration body up to its unquoted closing `>`.
+fn split_declaration(text: &str) -> Option<(&str, &str)> {
+    let mut quote = None;
+    for (index, character) in text.char_indices() {
+        if let Some(mark) = quote {
+            if character == mark {
+                quote = None;
+            }
+        } else if character == '"' || character == '\'' {
+            quote = Some(character);
+        } else if character == '>' {
+            return Some((&text[..index], &text[index + 1..]));
+        }
+    }
+    None
+}
+
+/// Parses `name "value"` from inside `<!ENTITY ...>`, skipping `%` and external declarations.
+fn parse_internal_entity(body: &str) -> Option<(String, String)> {
+    let rest = body.trim_start_matches(is_space);
+    if rest.starts_with('%') {
+        return None;
+    }
+    let length = name_length(rest);
+    if length == 0 {
+        return None;
+    }
+    let name = &rest[..length];
+    let after_name = &rest[length..];
+    if !after_name.starts_with(is_space) {
+        return None;
+    }
+    let value_part = after_name.trim_start_matches(is_space);
+    let mark = value_part.chars().next().filter(|&mark| mark == '"' || mark == '\'')?;
+    let (value, trailing) = value_part[1..].split_once(mark)?;
+    if !trailing.trim_matches(is_space).is_empty() {
+        return None;
+    }
+    Some((name.to_string(), value.to_string()))
+}
+
+fn doctype_header(header: &str, entities: Vec<(String, String)>) -> Result<Token, Fault> {
     let header = header.trim_matches(is_space);
     let length = name_length(header);
     if length == 0 {
@@ -323,6 +414,7 @@ fn doctype_header(header: &str) -> Result<Token, Fault> {
         name: header[..length].into(),
         public_id,
         system_id,
+        entities,
     })
 }
 

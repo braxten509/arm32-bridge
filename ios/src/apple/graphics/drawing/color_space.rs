@@ -83,7 +83,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CGGradientRelease", nothing as usize);
 }
 
-pub(super) fn space_object(space: Space) -> Id {
+pub fn space_object(space: Space) -> Id {
     static OBJECTS: OnceLock<[Id; 2]> = OnceLock::new();
     // One shared object per palette, matching the device color spaces.
     static INDEXED: Mutex<Vec<(usize, Id)>> = Mutex::new(Vec::new());

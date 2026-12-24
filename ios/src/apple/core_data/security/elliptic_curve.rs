@@ -98,17 +98,6 @@ impl Curve {
         self.order.byte_length()
     }
 
-    /// Maximum DER `{ r, s }` ECDSA signature length in bytes (`SecKeyGetBlockSize`).
-    pub fn max_der_signature_bytes(&self) -> usize {
-        let integer_max = if self.order.bit_length().is_multiple_of(8) {
-            2 + self.order_bytes() + 1
-        } else {
-            2 + self.order_bytes()
-        };
-        let body = 2 * integer_max;
-        body + if body < 128 { 2 } else { 3 }
-    }
-
     fn build(parameters: &Parameters) -> Option<Curve> {
         let field = Modulus::new(&hex(parameters.prime))?;
         let order = Modulus::new(&hex(parameters.order))?;
@@ -393,6 +382,21 @@ impl PrivateKey {
 
     /// Signs `digest` as DER `{ r, s }`; `random` fills a buffer and says whether it could.
     pub fn sign(&self, digest: &[u8], random: impl Fn(&mut [u8]) -> bool) -> Option<Vec<u8>> {
+        let (first, second) = self.sign_pair(digest, random)?;
+        let mut body = der::unsigned_element(&first);
+        body.extend(der::unsigned_element(&second));
+        Some(der::element(der::SEQUENCE, &body))
+    }
+
+    /// Signs `digest` as raw concatenated `r || s` (`kSecPaddingSigRaw`), each `order_bytes()` long.
+    pub fn sign_raw(&self, digest: &[u8], random: impl Fn(&mut [u8]) -> bool) -> Option<Vec<u8>> {
+        let (mut first, second) = self.sign_pair(digest, random)?;
+        first.extend_from_slice(&second);
+        Some(first)
+    }
+
+    /// Produces big-endian `(r, s)`, each zero-padded to `order_bytes()`.
+    fn sign_pair(&self, digest: &[u8], random: impl Fn(&mut [u8]) -> bool) -> Option<(Vec<u8>, Vec<u8>)> {
         let curve = self.public.curve;
         let order = &curve.order;
         let length = order.byte_length();
@@ -417,9 +421,10 @@ impl PrivateKey {
             if big_number::is_zero(&first) || big_number::is_zero(&second) {
                 continue;
             }
-            let mut body = der::unsigned_element(&big_number::bytes_from(&first, length));
-            body.extend(der::unsigned_element(&big_number::bytes_from(&second, length)));
-            return Some(der::element(der::SEQUENCE, &body));
+            return Some((
+                big_number::bytes_from(&first, length),
+                big_number::bytes_from(&second, length),
+            ));
         }
     }
 }

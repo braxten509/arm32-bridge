@@ -135,8 +135,9 @@ pub(super) fn report(session: Id, task: Id) {
 }
 
 fn collect(task: Id) -> Id {
-    let end = extras::now_since_2001();
-    let start = property_get(task, START_KEY).map_or(end, f64::from_bits);
+    let now = extras::now_since_2001();
+    let start = property_get(task, START_KEY).map_or(now, f64::from_bits);
+    let end = now.max(start);
     let (start_date, end_date) = (extras::date(start), extras::date(end));
     let request = runtime::send(task, "originalRequest", &[]);
     let response = runtime::send(task, "response", &[]);

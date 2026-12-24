@@ -127,7 +127,8 @@ fn other_items(other: Id) -> Vec<Id> {
         return Vec::new();
     }
     let ordered_class = runtime::class_named("NSOrderedSet");
-    let is_ordered = runtime::lock().is_subclass(runtime::lock().class_of(other), ordered_class);
+    let other_class = runtime::lock().class_of(other);
+    let is_ordered = runtime::lock().is_subclass(other_class, ordered_class);
     if is_ordered {
         entries(other).clone()
     } else {

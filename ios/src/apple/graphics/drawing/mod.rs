@@ -51,7 +51,7 @@ use drawing_tests as tests;
 use crate::loader::symbols::Registry;
 
 pub use canvas_state::Canvas;
-pub use color_space::{color_rgba, make_color, space_create_rgb, space_of};
+pub use color_space::{color_rgba, make_color, space_create_rgb, space_object, space_of};
 pub use compose::{
     box_picture, cg_picture, cg_size, gradient_picture, group_pictures, new_screen_check, only_made, shape_picture,
 };
@@ -112,7 +112,7 @@ use picture_files::write_png_file;
 use pixel_format::{over, premultiply, scaled, to_byte};
 
 #[cfg(test)]
-use color_space::{space_get_number_of_components, space_object};
+use color_space::space_get_number_of_components;
 #[cfg(test)]
 use context_calls::{
     bitmap_context_create, bitmap_context_create_image, bitmap_context_get_bytes_per_row, bitmap_context_get_data,

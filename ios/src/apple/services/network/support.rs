@@ -82,6 +82,16 @@ struct ErrorState {
     code: i32,
 }
 
+struct RetainedQueue(usize);
+
+impl Drop for RetainedQueue {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            counted::release(self.0);
+        }
+    }
+}
+
 #[repr(C)]
 struct ClosureDescriptor {
     reserved: usize,
@@ -172,14 +182,19 @@ pub(super) fn release_block(block: usize) {
 
 /// Submits a one-shot Rust closure onto `queue` using a self-freeing Apple heap block.
 ///
-/// Falls back to the default global queue when `queue` is 0.
+/// Retains `queue` until the closure finishes or is disposed, and falls back to the default
+/// global queue when `queue` is 0.
 pub(super) fn dispatch_closure(queue: usize, work: impl FnOnce() + Send + 'static) {
-    let target_queue = if queue != 0 {
-        queue
+    let (target_queue, keep_queue) = if queue != 0 {
+        counted::retain(queue);
+        (queue, RetainedQueue(queue))
     } else {
-        mach::dispatch_get_global_queue(0, 0)
+        (mach::dispatch_get_global_queue(0, 0), RetainedQueue(0))
     };
-    let block = allocate_closure_block(Box::new(work));
+    let block = allocate_closure_block(Box::new(move || {
+        let _keep_queue = keep_queue;
+        work();
+    }));
     if block != 0 {
         mach::send_copied(target_queue, block);
     }

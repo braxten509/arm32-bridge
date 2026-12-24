@@ -18,7 +18,8 @@ use std::os::unix::io::RawFd;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::connection_worker::{
-    deliver_receive_completion, deliver_send_completion, finalize_cancelled, run_connection_worker,
+    clean_up_connection_inner, deliver_receive_completion, deliver_send_completion, finalize_cancelled,
+    finish_worker_failed, run_connection_worker, ConnectionInnerHandle, InboundUdpChannel,
 };
 use super::content_context::{context_is_final, create_received_context, is_idempotent_completion};
 use super::endpoints::create_endpoint_from_socket_address;
@@ -27,8 +28,10 @@ use super::path_monitor::{create_connection_path, PATH_STATUS_SATISFIED, PATH_ST
 use super::protocols::{
     self, allocate_metadata, IpMetadataState, ProtocolKind, ProtocolMetadataState, TcpMetadataState,
 };
-use super::socket_helpers::{close_socket, query_tcp_buffers, set_nonblocking, WakePipe, DARWIN_ECANCELED};
-use super::support::{bytes_from_dispatch_data, copy_block, create_posix_error, define_network_class, release_block};
+use super::socket_helpers::{query_tcp_buffers, set_nonblocking, WakePipe, DARWIN_ECANCELED, DARWIN_EINVAL};
+use super::support::{
+    bytes_from_dispatch_data, copy_block, create_posix_error, define_network_class, release_block, ERROR_DOMAIN_POSIX,
+};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach;
@@ -58,22 +61,6 @@ pub(super) struct PendingReceive {
     pub(super) completion: usize,
 }
 
-pub(super) struct InboundUdpChannel {
-    pub(super) send_descriptor: RawFd,
-    pub(super) peer_address: SocketAddr,
-    pub(super) incoming: VecDeque<Vec<u8>>,
-    pub(super) closed: bool,
-}
-
-impl Drop for InboundUdpChannel {
-    fn drop(&mut self) {
-        if self.send_descriptor >= 0 {
-            close_socket(self.send_descriptor);
-            self.send_descriptor = -1;
-        }
-    }
-}
-
 pub(super) enum ConnectionTransport {
     Outbound,
     AcceptedTcp {
@@ -93,10 +80,12 @@ pub(super) struct ConnectionCore {
     pub(super) parameters: ParametersSnapshot,
     pub(super) transport: ConnectionTransport,
     pub(super) queue: usize,
+    pub(super) self_retain: Id,
     pub(super) state: i32,
     pub(super) started: bool,
     pub(super) worker_exited: bool,
     pub(super) viable: bool,
+    pub(super) failing: bool,
     pub(super) cancelled: bool,
     pub(super) force_cancelled: bool,
     pub(super) cancel_current_attempt: bool,
@@ -124,31 +113,6 @@ impl ConnectionInner {
     pub(super) fn wake(&self) {
         if let Some(pipe) = &self.wake_pipe {
             pipe.wake();
-        }
-    }
-}
-
-/// Wake handle given to `listener_worker` so inbound UDP datagrams wake the connection's worker.
-pub(super) struct ConnectionInnerHandle {
-    inner: Option<Arc<ConnectionInner>>,
-}
-
-impl ConnectionInnerHandle {
-    pub(super) fn push_datagram(channel: &Arc<Mutex<InboundUdpChannel>>, handle: &Self, bytes: Vec<u8>) {
-        channel
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .incoming
-            .push_back(bytes);
-        if let Some(inner) = &handle.inner {
-            inner.wake();
-        }
-    }
-
-    pub(super) fn close_channel(channel: &Arc<Mutex<InboundUdpChannel>>, handle: &Self) {
-        channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).closed = true;
-        if let Some(inner) = &handle.inner {
-            inner.wake();
         }
     }
 }
@@ -251,7 +215,7 @@ pub(super) fn create_inbound_udp_connection(
     );
     counted::release(endpoint);
     let inner = lookup_connection(connection);
-    (connection, channel, Arc::new(ConnectionInnerHandle { inner }))
+    (connection, channel, Arc::new(ConnectionInnerHandle::new(inner)))
 }
 
 fn allocate_connection(endpoint: Id, parameters: ParametersSnapshot, transport: ConnectionTransport) -> Id {
@@ -271,10 +235,12 @@ fn allocate_connection(endpoint: Id, parameters: ParametersSnapshot, transport: 
             parameters,
             transport,
             queue: 0,
+            self_retain: 0,
             state: 0,
             started: false,
             worker_exited: false,
             viable: false,
+            failing: false,
             cancelled: false,
             force_cancelled: false,
             cancel_current_attempt: false,
@@ -316,47 +282,7 @@ fn clean_up_connection(object_id: Id) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
     if let Some(inner) = removed {
-        let (endpoint, blocks, sends, receives, descriptor) = {
-            let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            core.cancelled = true;
-            core.force_cancelled = true;
-            let endpoint = std::mem::replace(&mut core.endpoint, 0);
-            let blocks = [
-                std::mem::replace(&mut core.state_handler, 0),
-                std::mem::replace(&mut core.viability_handler, 0),
-                std::mem::replace(&mut core.better_path_handler, 0),
-                std::mem::replace(&mut core.path_handler, 0),
-            ];
-            let sends = std::mem::take(&mut core.pending_sends);
-            let receives = std::mem::take(&mut core.pending_receives);
-            let descriptor = std::mem::replace(&mut core.socket_descriptor, -1);
-            if let ConnectionTransport::AcceptedTcp {
-                descriptor: accepted, ..
-            } = &mut core.transport
-            {
-                let taken = std::mem::replace(accepted, -1);
-                if taken >= 0 {
-                    close_socket(taken);
-                }
-            }
-            (endpoint, blocks, sends, receives, descriptor)
-        };
-        inner.wake();
-        if descriptor >= 0 {
-            close_socket(descriptor);
-        }
-        if endpoint != 0 {
-            counted::release(endpoint);
-        }
-        for block in blocks {
-            release_block(block);
-        }
-        for send in sends {
-            release_block(send.completion);
-        }
-        for receive in receives {
-            release_block(receive.completion);
-        }
+        clean_up_connection_inner(&inner);
     }
     runtime::object_finished(object_id);
 }
@@ -413,7 +339,7 @@ fn enqueue_receive(connection: Id, minimum_length: usize, maximum_length: usize,
     };
     let (rejected_queue, eof_queue, should_wake) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if core.cancelled || core.state == CONNECTION_STATE_FAILED {
+        if core.cancelled || core.failing || core.state == CONNECTION_STATE_FAILED {
             (Some(core.queue), None, false)
         } else if core.eof_reached {
             (None, Some(core.queue), false)
@@ -514,8 +440,22 @@ extern "C" fn connection_copy_protocol_metadata(connection: Id, definition: Id) 
 }
 
 extern "C" fn connection_set_queue(connection: Id, queue: usize) {
-    if let Some(inner) = lookup_connection(connection) {
-        inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).queue = queue;
+    if queue != 0 {
+        counted::retain(queue);
+    }
+    let previous = match lookup_connection(connection) {
+        Some(inner) => {
+            let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if core.cancelled {
+                queue
+            } else {
+                std::mem::replace(&mut core.queue, queue)
+            }
+        }
+        None => queue,
+    };
+    if previous != 0 {
+        counted::release(previous);
     }
 }
 
@@ -539,17 +479,29 @@ extern "C" fn connection_start(connection: Id) {
     let Some(inner) = lookup_connection(connection) else {
         return;
     };
-    {
+    counted::retain(connection);
+    let should_start = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if core.started || core.cancelled {
-            return;
+            false
+        } else {
+            core.started = true;
+            core.self_retain = connection;
+            true
         }
-        core.started = true;
+    };
+    if !should_start {
+        counted::release(connection);
+        return;
     }
     let worker_inner = inner.clone();
-    let _ = std::thread::Builder::new()
+    if std::thread::Builder::new()
         .name("nw-connection".into())
-        .spawn(move || run_connection_worker(worker_inner));
+        .spawn(move || run_connection_worker(worker_inner))
+        .is_err()
+    {
+        finish_worker_failed(&inner, ERROR_DOMAIN_POSIX, DARWIN_EINVAL);
+    }
 }
 
 extern "C" fn connection_restart(connection: Id) {
@@ -621,7 +573,7 @@ extern "C" fn connection_send(connection: Id, content: Id, context: Id, is_compl
     let is_final_close = is_complete && context_is_final(context);
     let (rejected_queue, should_wake) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if core.cancelled || core.state == CONNECTION_STATE_FAILED {
+        if core.cancelled || core.failing || core.state == CONNECTION_STATE_FAILED {
             (Some(core.queue), false)
         } else {
             core.pending_sends.push_back(PendingSend {

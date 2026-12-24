@@ -15,9 +15,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::io::RawFd;
 use std::sync::{Arc, Mutex};
 
-use super::connections::{
-    create_inbound_tcp_connection, create_inbound_udp_connection, ConnectionInnerHandle, InboundUdpChannel,
-};
+use super::connection_worker::{ConnectionInnerHandle, InboundUdpChannel};
+use super::connections::{create_inbound_tcp_connection, create_inbound_udp_connection};
 use super::endpoints::{apple_bytes_to_socket_address, EndpointKind};
 use super::listeners::{
     deliver_new_connection, finalize_listener_cancelled, publish_bonjour_if_configured, transition_listener_state,
@@ -269,10 +268,15 @@ fn run_udp_listener_loop(
                 let Some(peer_address) = host_to_socket_address(&storage) else {
                     continue;
                 };
-                let payload = buffer[..count as usize].to_vec();
+                let mut pending = Some(buffer[..count as usize].to_vec());
                 if let Some((channel, handle)) = peers.get(&peer_address) {
-                    ConnectionInnerHandle::push_datagram(channel, handle, payload);
-                } else {
+                    let bytes = pending.take().unwrap();
+                    if let Err(returned) = ConnectionInnerHandle::try_push_datagram(channel, handle, bytes) {
+                        pending = Some(returned);
+                        peers.remove(&peer_address);
+                    }
+                }
+                if let Some(payload) = pending {
                     let duplicated = unsafe { libc::dup(descriptor) };
                     if duplicated < 0 {
                         continue;
@@ -284,7 +288,7 @@ fn run_udp_listener_loop(
                         peer_address,
                         parameters.clone(),
                     );
-                    ConnectionInnerHandle::push_datagram(&channel, &handle, payload);
+                    let _ = ConnectionInnerHandle::try_push_datagram(&channel, &handle, payload);
                     peers.insert(peer_address, (channel, handle));
                     deliver_new_connection(inner, connection);
                 }

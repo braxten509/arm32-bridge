@@ -13,11 +13,13 @@
 use std::os::unix::io::RawFd;
 use std::sync::{Arc, Mutex};
 
-use super::connection_worker::{deliver_receive_completion, deliver_send_completion, fail_connection_io};
-use super::connections::{ConnectionInner, InboundUdpChannel, STREAM_MESSAGE_CHUNK_BYTES};
+use super::connection_worker::{
+    deliver_receive_completion, deliver_send_completion, fail_connection_io, InboundUdpChannel,
+};
+use super::connections::{ConnectionInner, STREAM_MESSAGE_CHUNK_BYTES};
 use super::content_context::create_received_context;
 use super::protocols::{allocate_metadata, IpMetadataState, ProtocolKind, ProtocolMetadataState};
-use super::socket_helpers::{current_darwin_errno, socket_address_to_host};
+use super::socket_helpers::{current_darwin_errno, socket_address_to_host, DARWIN_ECANCELED};
 use super::support::create_posix_error;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach;
@@ -116,6 +118,14 @@ pub(super) fn run_inbound_udp_loop(inner: &Arc<ConnectionInner>, channel: Arc<Mu
         pump_inbound_udp_receives(inner, &channel);
         let closed = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).closed;
         if closed {
+            let already_cancelled = inner
+                .core
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .cancelled;
+            if !already_cancelled {
+                fail_connection_io(inner, DARWIN_ECANCELED);
+            }
             break;
         }
         let mut entry = libc::pollfd {
@@ -145,7 +155,12 @@ fn pump_sends(inner: &Arc<ConnectionInner>, descriptor: RawFd, is_udp: bool) -> 
                     if host_error == libc::EAGAIN || host_error == libc::EWOULDBLOCK {
                         return Ok(());
                     }
-                    return Err(crate::apple_system::io::apple_errno(host_error));
+                    let finished = core.pending_sends.pop_front().unwrap();
+                    let queue = core.queue;
+                    drop(core);
+                    let error = create_posix_error(crate::apple_system::io::apple_errno(host_error));
+                    deliver_send_completion(queue, finished.completion, error);
+                    continue;
                 }
             }
             true
@@ -163,7 +178,16 @@ fn pump_sends(inner: &Arc<ConnectionInner>, descriptor: RawFd, is_udp: bool) -> 
                 if host_error == libc::EAGAIN || host_error == libc::EWOULDBLOCK {
                     return Ok(());
                 }
-                return Err(crate::apple_system::io::apple_errno(host_error));
+                let darwin_error = crate::apple_system::io::apple_errno(host_error);
+                if is_udp {
+                    let finished = core.pending_sends.pop_front().unwrap();
+                    let queue = core.queue;
+                    drop(core);
+                    let error = create_posix_error(darwin_error);
+                    deliver_send_completion(queue, finished.completion, error);
+                    continue;
+                }
+                return Err(darwin_error);
             }
             front.offset += sent as usize;
             is_udp || front.offset >= front.bytes.len()
@@ -316,7 +340,7 @@ fn pump_one_stream_receive(
             return Ok(false);
         };
         front.accumulated.extend_from_slice(&chunk);
-        if front.is_message || front.accumulated.len() >= needed || front.accumulated.len() >= front.maximum_length {
+        if !front.is_message && (front.accumulated.len() >= needed || front.accumulated.len() >= front.maximum_length) {
             core.pending_receives.pop_front()
         } else {
             None

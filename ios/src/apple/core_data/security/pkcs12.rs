@@ -42,6 +42,7 @@ const OID_LOCAL_KEY_ID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09
 
 const IDENTITY_INSTANCE_SIZE: usize = 16;
 const PAYLOAD_OFFSET: usize = 8;
+const MAX_SAFE_CONTENTS_DEPTH: usize = 16;
 
 static IDENTITY_CLASS: OnceLock<Class> = OnceLock::new();
 
@@ -188,7 +189,7 @@ fn parse_pfx(bytes: &[u8], passphrase: Option<&str>) -> Result<ExtractedBags, i3
         } else {
             return Err(DECODE_ERROR);
         };
-        parse_safe_contents(&safe_bytes, passphrase, &mut bags)?;
+        parse_safe_contents(&safe_bytes, passphrase, &mut bags, MAX_SAFE_CONTENTS_DEPTH)?;
     }
     Ok(bags)
 }
@@ -220,7 +221,13 @@ fn decrypt_encrypted_data(wrapped: &[u8], passphrase: Option<&str>) -> Result<Ve
     decrypt_pbe(algorithm_body, &ciphertext, passphrase)
 }
 
-fn parse_safe_contents(bytes: &[u8], passphrase: Option<&str>, out: &mut ExtractedBags) -> Result<(), i32> {
+fn parse_safe_contents(
+    bytes: &[u8],
+    passphrase: Option<&str>,
+    out: &mut ExtractedBags,
+    remaining_depth: usize,
+) -> Result<(), i32> {
+    let next_depth = remaining_depth.checked_sub(1).ok_or(DECODE_ERROR)?;
     let mut outer = Reader::new(bytes);
     let list_body = outer.expect_ber(der::SEQUENCE).ok_or(DECODE_ERROR)?;
     let mut list = Reader::new(list_body);
@@ -251,7 +258,7 @@ fn parse_safe_contents(bytes: &[u8], passphrase: Option<&str>, out: &mut Extract
                 });
             }
         } else if bag_id == OID_SAFE_CONTENTS_BAG {
-            parse_safe_contents(bag_value, passphrase, out)?;
+            parse_safe_contents(bag_value, passphrase, out, next_depth)?;
         }
     }
     Ok(())

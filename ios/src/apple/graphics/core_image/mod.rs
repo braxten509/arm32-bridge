@@ -21,10 +21,36 @@ mod recipe;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::loader::symbols::Registry;
+use crate::loader::symbols::{leak, Registry};
+
+/// Standard `kCIInput*Key` constants not already listed in `sdk_constants.tsv`.
+const INPUT_KEY_CONSTANTS: &[(&str, &str)] = &[
+    ("kCIInputAngleKey", "inputAngle"),
+    ("kCIInputAspectRatioKey", "inputAspectRatio"),
+    ("kCIInputBrightnessKey", "inputBrightness"),
+    ("kCIInputCenterKey", "inputCenter"),
+    ("kCIInputColorKey", "inputColor"),
+    ("kCIInputContrastKey", "inputContrast"),
+    ("kCIInputEVKey", "inputEV"),
+    ("kCIInputExtentKey", "inputExtent"),
+    ("kCIInputGradientImageKey", "inputGradientImage"),
+    ("kCIInputIntensityKey", "inputIntensity"),
+    ("kCIInputMaskImageKey", "inputMaskImage"),
+    ("kCIInputRadiusKey", "inputRadius"),
+    ("kCIInputRefractionKey", "inputRefraction"),
+    ("kCIInputSaturationKey", "inputSaturation"),
+    ("kCIInputScaleKey", "inputScale"),
+    ("kCIInputShadingImageKey", "inputShadingImage"),
+    ("kCIInputSharpnessKey", "inputSharpness"),
+    ("kCIInputTargetImageKey", "inputTargetImage"),
+    ("kCIInputTimeKey", "inputTime"),
+    ("kCIInputTransformKey", "inputTransform"),
+    ("kCIInputWidthKey", "inputWidth"),
+];
 
 use context::ContextState;
 use recipe::Recipe;
@@ -45,8 +71,11 @@ enum Payload {
 
 static PAYLOADS: Mutex<Option<HashMap<Id, Payload>>> = Mutex::new(None);
 
-/// Defines the Core Image classes.
-pub fn register(_registry: &mut Registry) {
+/// Defines the Core Image classes and registers standard filter input key constants.
+pub fn register(registry: &mut Registry) {
+    for &(symbol, value) in INPUT_KEY_CONSTANTS {
+        registry.data(symbol, leak(string::make(value)));
+    }
     color::register();
     image::register();
     filter::register();

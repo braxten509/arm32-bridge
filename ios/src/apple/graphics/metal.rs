@@ -55,7 +55,6 @@ pub fn register(registry: &mut Registry) {
         &[
             ("initWithFrame:device:", view_init_with_device as usize),
             ("initWithFrame:", view_init_with_frame as usize),
-            ("initWithCoder:", view_init_with_coder as usize),
             ("setFrame:", view_set_frame as usize),
             ("setBounds:", view_set_bounds as usize),
             ("delegate", view_delegate as usize),
@@ -251,10 +250,6 @@ extern "C" fn view_init_with_device(this: Id, _selector: Sel, frame: Rect, devic
 
 extern "C" fn view_init_with_frame(this: Id, selector: Sel, frame: Rect) -> Id {
     view_init_with_device(this, selector, frame, 0)
-}
-
-extern "C" fn view_init_with_coder(this: Id, selector: Sel, _coder: Id) -> Id {
-    view_init_with_device(this, selector, Rect::default(), 0)
 }
 
 extern "C" fn view_set_frame(this: Id, _selector: Sel, frame: Rect) {

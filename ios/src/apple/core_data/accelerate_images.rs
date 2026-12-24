@@ -8,7 +8,8 @@
 //! `register`, the three C entry points, and private conversion helpers.
 
 use crate::apple::graphics::drawing::{
-    image_bitmap, layout, make_image, set_image_release, space_of, Bitmap, Space, ALPHA_LAST, ALPHA_MASK,
+    image_bitmap, layout, make_image, set_image_release, space_object, space_of, Bitmap, Space, ALPHA_LAST, ALPHA_MASK,
+    ALPHA_ONLY,
 };
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::heap;
@@ -121,12 +122,16 @@ extern "C" fn buffer_init_with_image(
         return INVALID_PARAMETER;
     };
     let source = source.unindexed().map(std::sync::Arc::new).unwrap_or(source);
-    if format.bits_per_component == 0 && format.bits_per_pixel == 0 {
+    let blank = format.bits_per_component == 0 && format.bits_per_pixel == 0;
+    if blank {
         format.bits_per_component = 8;
         format.bits_per_pixel = source.bits_per_pixel as u32;
         format.bitmap_info = source.info;
+        if format.color_space == 0 {
+            format.color_space = space_object(source.space);
+        }
     }
-    let space = format_space(format, source.space);
+    let space = format_space(format, if blank { source.space } else { Space::Rgb });
     let (Some(from), Some(to)) = (
         source.layout(),
         layout(
@@ -274,15 +279,15 @@ unsafe fn image_from_buffer(
     }))
 }
 
-/// The format's color space; a null one means sRGB, or no space for alpha-only pixels.
-fn format_space(format: &CgImageFormat, source: Space) -> Space {
+/// The format's color space; a null one means alpha-only when `kCGImageAlphaOnly`, else `default_space`.
+fn format_space(format: &CgImageFormat, default_space: Space) -> Space {
     if format.color_space != 0 {
         return space_of(format.color_space);
     }
-    if format.bits_per_pixel == 8 && source == Space::None {
+    if format.bits_per_pixel == 8 && format.bitmap_info & ALPHA_MASK == ALPHA_ONLY {
         Space::None
     } else {
-        Space::Rgb
+        default_space
     }
 }
 

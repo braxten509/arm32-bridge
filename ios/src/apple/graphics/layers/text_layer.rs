@@ -63,7 +63,11 @@ pub fn text_layer_look(layer: Id) -> Option<TextLook> {
         if own_font != 0 {
             (name, point_size) = core_text::font_name_and_point_size(own_font);
         }
-        if let Some(own) = color_rgba(attributed::attribute(object, "NSColor")) {
+        let own_color = match attributed::attribute(object, "NSColor") {
+            0 => attributed::attribute(object, "CTForegroundColor"),
+            found => found,
+        };
+        if let Some(own) = color_rgba(own_color) {
             color = own;
         }
     }
@@ -140,12 +144,14 @@ define_property!(
     false
 );
 
-/// The name a `font` value stands for: a name string, a `CTFont`, or a `UIFont`.
+/// The name a `font` value stands for: a name string, a `CGFont`, a `CTFont`, or a `UIFont`.
 fn font_name(font: Id) -> String {
     if font == 0 {
         DEFAULT_FONT_NAME.to_string()
     } else if string::is_string(font) {
         string::get(font)
+    } else if let Some(state) = core_text::graphics_font_state(font) {
+        state.name.clone()
     } else {
         core_text::font_name_and_point_size(font).0
     }

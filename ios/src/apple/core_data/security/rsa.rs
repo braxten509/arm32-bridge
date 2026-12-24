@@ -114,8 +114,20 @@ impl PrivateKey {
                 return None;
             }
             let inner = reader.expect(der::OCTET_STRING)?;
-            return PrivateKey::from_der(inner);
+            return PrivateKey::from_pkcs1_der(inner);
         }
+        PrivateKey::from_pkcs1_fields(&mut reader)
+    }
+
+    fn from_pkcs1_der(bytes: &[u8]) -> Option<PrivateKey> {
+        let mut reader = Reader::new(der::single(bytes, der::SEQUENCE)?);
+        if !der::unsigned(reader.expect(der::INTEGER)?).is_empty() {
+            return None;
+        }
+        PrivateKey::from_pkcs1_fields(&mut reader)
+    }
+
+    fn from_pkcs1_fields(reader: &mut Reader<'_>) -> Option<PrivateKey> {
         let mut fields = [&[][..]; 8];
         for field in &mut fields {
             *field = der::unsigned(reader.expect(der::INTEGER)?);

@@ -59,6 +59,9 @@ extern "C" fn init_with_name_and_bundle(this: Id, _: Sel, name: Id, bundle: Id) 
         runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[])
     };
     let Some((bytes, path)) = find_asset_bytes(target_bundle, &name_text) else {
+        crate::log!(
+            "NSDataAsset: '{name_text}' not found as a loose bundle file (Assets.car archives are not read yet)"
+        );
         runtime::send(this, "release", &[]);
         return 0;
     };

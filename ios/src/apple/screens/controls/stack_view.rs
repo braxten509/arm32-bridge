@@ -153,7 +153,8 @@ extern "C" fn init_with_views(this: Id, _: Sel, list: Id) -> Id {
 fn is_plain(view: Id) -> bool {
     let selector = runtime::sel("sizeThatFits:");
     let own = runtime::imp_for(view, selector);
-    let base = lock().lookup(runtime::class_named("UIView"), selector);
+    let plain = runtime::class_named("UIView");
+    let base = lock().lookup(plain, selector);
     own == base
 }
 

@@ -41,6 +41,7 @@ pub(super) struct ListenerCore {
     pub(super) bound_port: u16,
     pub(super) bound_address: Option<SocketAddr>,
     pub(super) queue: usize,
+    pub(super) self_retain: Id,
     pub(super) state: i32,
     pub(super) started: bool,
     pub(super) worker_exited: bool,
@@ -185,17 +186,23 @@ pub(super) fn transition_listener_state(inner: &Arc<ListenerInner>, next_state: 
 pub(super) fn finalize_listener_cancelled(inner: &Arc<ListenerInner>) {
     withdraw_bonjour_if_active(inner);
     transition_listener_state(inner, LISTENER_STATE_CANCELLED, 0);
-    let handlers = {
+    let (handlers, self_retain) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         core.worker_exited = true;
-        [
-            std::mem::replace(&mut core.state_handler, 0),
-            std::mem::replace(&mut core.new_connection_handler, 0),
-            std::mem::replace(&mut core.advertised_endpoint_handler, 0),
-        ]
+        (
+            [
+                std::mem::replace(&mut core.state_handler, 0),
+                std::mem::replace(&mut core.new_connection_handler, 0),
+                std::mem::replace(&mut core.advertised_endpoint_handler, 0),
+            ],
+            std::mem::replace(&mut core.self_retain, 0),
+        )
     };
     for block in handlers {
         release_block(block);
+    }
+    if self_retain != 0 {
+        counted::release(self_retain);
     }
 }
 
@@ -214,6 +221,7 @@ fn allocate_listener(requested_port: u16, parameters: ParametersSnapshot) -> Id 
             bound_port: requested_port,
             bound_address: None,
             queue: 0,
+            self_retain: 0,
             state: 0,
             started: false,
             worker_exited: false,
@@ -248,19 +256,23 @@ fn clean_up_listener(object_id: Id) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
     if let Some(inner) = removed {
-        let (handlers, advertised) = {
+        let (queue, handlers, advertised) = {
             let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             core.cancelled = true;
+            let queue = std::mem::replace(&mut core.queue, 0);
             let handlers = [
                 std::mem::replace(&mut core.state_handler, 0),
                 std::mem::replace(&mut core.new_connection_handler, 0),
                 std::mem::replace(&mut core.advertised_endpoint_handler, 0),
             ];
-            (handlers, core.advertised_active.take())
+            (queue, handlers, core.advertised_active.take())
         };
         inner.wake();
         if let Some(entry) = advertised {
             unregister_local_bonjour(&entry.domain, &entry.service_type, &entry.name);
+        }
+        if queue != 0 {
+            counted::release(queue);
         }
         for block in handlers {
             release_block(block);
@@ -347,8 +359,22 @@ extern "C" fn listener_get_port(listener: Id) -> u16 {
 }
 
 extern "C" fn listener_set_queue(listener: Id, queue: usize) {
-    if let Some(inner) = lookup_listener(listener) {
-        inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).queue = queue;
+    if queue != 0 {
+        counted::retain(queue);
+    }
+    let previous = match lookup_listener(listener) {
+        Some(inner) => {
+            let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if core.cancelled {
+                queue
+            } else {
+                std::mem::replace(&mut core.queue, queue)
+            }
+        }
+        None => queue,
+    };
+    if previous != 0 {
+        counted::release(previous);
     }
 }
 
@@ -384,12 +410,20 @@ extern "C" fn listener_start(listener: Id) {
     let Some(inner) = lookup_listener(listener) else {
         return;
     };
-    {
+    counted::retain(listener);
+    let should_start = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if core.started || core.cancelled {
-            return;
+            false
+        } else {
+            core.started = true;
+            core.self_retain = listener;
+            true
         }
-        core.started = true;
+    };
+    if !should_start {
+        counted::release(listener);
+        return;
     }
     let worker_inner = inner.clone();
     if std::thread::Builder::new()
@@ -400,11 +434,14 @@ extern "C" fn listener_start(listener: Id) {
         let error = create_posix_error(DARWIN_EINVAL);
         transition_listener_state(&inner, LISTENER_STATE_FAILED, error);
         counted::release(error);
-        inner
-            .core
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .worker_exited = true;
+        let should_finalize_cancel = {
+            let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            core.worker_exited = true;
+            core.cancelled
+        };
+        if should_finalize_cancel {
+            finalize_listener_cancelled(&inner);
+        }
     }
 }
 

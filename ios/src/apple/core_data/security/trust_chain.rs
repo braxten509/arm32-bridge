@@ -194,6 +194,7 @@ fn find_trusted_chain<'a>(
         if anchor.subject_raw != current.issuer_raw
             || anchor.has_unknown_critical_extension
             || !anchor.can_sign_certificates()
+            || !ca_permits_chain(anchor, chain)
         {
             continue;
         }
@@ -214,6 +215,7 @@ fn find_trusted_chain<'a>(
         if intermediate.subject_raw != current.issuer_raw
             || visited.iter().any(|seen| *seen == intermediate.raw.as_slice())
             || !intermediate.can_sign_certificates()
+            || !ca_permits_chain(intermediate, chain)
         {
             continue;
         }
@@ -253,6 +255,130 @@ fn find_trusted_chain<'a>(
         *any_expired = saved_expired;
     }
     false
+}
+
+#[derive(Default)]
+struct NameConstraints {
+    permitted_dns: Vec<String>,
+    excluded_dns: Vec<String>,
+    permitted_ips: Vec<Vec<u8>>,
+    excluded_ips: Vec<Vec<u8>>,
+}
+
+/// Checks RFC 5280 `nameConstraints` (if present on `ca`) against every subordinate certificate in `chain`.
+fn ca_permits_chain(ca: &Certificate, chain: &[Arc<Certificate>]) -> bool {
+    let Some(raw) = ca.name_constraints_raw.as_deref() else {
+        return true;
+    };
+    let Some(constraints) = parse_name_constraints(raw) else {
+        return false;
+    };
+    chain.iter().enumerate().all(|(index, cert)| {
+        let use_cn_fallback = index == 0 && cert.san_dns_names.is_empty() && cert.san_ip_addresses.is_empty();
+        let dns_names: Vec<&str> = if use_cn_fallback {
+            cert.common_names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| name.contains('.') && !name.contains(' '))
+                .collect()
+        } else {
+            cert.san_dns_names.iter().map(String::as_str).collect()
+        };
+        for dns in dns_names {
+            if !constraints.permitted_dns.is_empty()
+                && !constraints
+                    .permitted_dns
+                    .iter()
+                    .any(|pattern| dns_subtree_matches(pattern, dns))
+            {
+                return false;
+            }
+            if constraints
+                .excluded_dns
+                .iter()
+                .any(|pattern| dns_subtree_matches(pattern, dns))
+            {
+                return false;
+            }
+        }
+        for ip in &cert.san_ip_addresses {
+            if !constraints.permitted_ips.is_empty()
+                && !constraints
+                    .permitted_ips
+                    .iter()
+                    .any(|mask| ip_subtree_matches(mask, ip))
+            {
+                return false;
+            }
+            if constraints.excluded_ips.iter().any(|mask| ip_subtree_matches(mask, ip)) {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+fn parse_name_constraints(value: &[u8]) -> Option<NameConstraints> {
+    let mut reader = der::Reader::new(der::single(value, der::SEQUENCE)?);
+    let mut out = NameConstraints::default();
+    if let Some(permitted) = reader.optional(der::CONTEXT_ZERO) {
+        parse_general_subtrees(permitted, &mut out.permitted_dns, &mut out.permitted_ips)?;
+    }
+    if let Some(excluded) = reader.optional(der::CONTEXT_ONE) {
+        parse_general_subtrees(excluded, &mut out.excluded_dns, &mut out.excluded_ips)?;
+    }
+    reader.is_empty().then_some(out)
+}
+
+fn parse_general_subtrees(body: &[u8], dns_out: &mut Vec<String>, ip_out: &mut Vec<Vec<u8>>) -> Option<()> {
+    let mut reader = der::Reader::new(body);
+    while !reader.is_empty() {
+        let mut subtree = der::Reader::new(reader.expect(der::SEQUENCE)?);
+        let base = subtree.read()?;
+        if base.tag == der::IMPLICIT_TWO {
+            dns_out.push(std::str::from_utf8(base.body).ok()?.to_string());
+        } else if base.tag == der::IMPLICIT_SEVEN {
+            if base.body.len() != 8 && base.body.len() != 32 {
+                return None;
+            }
+            ip_out.push(base.body.to_vec());
+        }
+    }
+    Some(())
+}
+
+fn dns_subtree_matches(constraint: &str, name: &str) -> bool {
+    let constraint = constraint.trim_end_matches('.').to_ascii_lowercase();
+    let candidate = name
+        .strip_prefix("*.")
+        .unwrap_or(name)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if constraint.is_empty() || candidate.is_empty() {
+        return false;
+    }
+    if constraint.starts_with('.') {
+        candidate.ends_with(&constraint) && candidate.len() > constraint.len()
+    } else if candidate == constraint {
+        true
+    } else {
+        candidate.len() > constraint.len()
+            && candidate.ends_with(&constraint)
+            && candidate.as_bytes()[candidate.len() - constraint.len() - 1] == b'.'
+    }
+}
+
+fn ip_subtree_matches(constraint: &[u8], address: &[u8]) -> bool {
+    let half = constraint.len() / 2;
+    if address.len() != half || constraint.len() != half * 2 {
+        return false;
+    }
+    let (base, mask) = constraint.split_at(half);
+    address
+        .iter()
+        .zip(base)
+        .zip(mask)
+        .all(|((&addr_byte, &base_byte), &mask_byte)| (addr_byte & mask_byte) == (base_byte & mask_byte))
 }
 
 fn system_anchors() -> &'static [Arc<Certificate>] {

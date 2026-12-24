@@ -18,7 +18,7 @@ use crate::loader::symbols::Registry;
 const DEFAULT_LOCALE: &std::ffi::CStr = c"en_US";
 
 /// The calls whose behaviour and C types are the same on the host, registered as they are.
-const SAME_AS_APPLE: [&str; 14] = [
+const SAME_AS_APPLE: [&str; 15] = [
     "u_charAge",
     "u_charName",
     "u_getIntPropertyValue",
@@ -31,6 +31,7 @@ const SAME_AS_APPLE: [&str; 14] = [
     "unorm2_getNFCInstance",
     "unorm2_normalize",
     "unorm2_spanQuickCheckYes",
+    "utext_close",
     "utext_openUChars",
     "utext_openUTF8",
 ];

@@ -11,6 +11,9 @@
 //! Main parts, in order: timeout constant, worker entry point (`run_connection_worker`),
 //! state/viability/cancel helpers, and send/receive completion dispatchers.
 
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::os::unix::io::RawFd;
 use std::sync::{Arc, Mutex};
 
 use super::connection_io::{
@@ -18,7 +21,7 @@ use super::connection_io::{
 };
 use super::connection_pumps::{run_inbound_udp_loop, run_socket_io_loop};
 use super::connections::{
-    ConnectionInner, ConnectionTransport, InboundUdpChannel, CONNECTION_STATE_CANCELLED, CONNECTION_STATE_FAILED,
+    ConnectionInner, ConnectionTransport, CONNECTION_STATE_CANCELLED, CONNECTION_STATE_FAILED,
     CONNECTION_STATE_PREPARING, CONNECTION_STATE_READY, CONNECTION_STATE_WAITING,
 };
 use super::endpoints;
@@ -36,6 +39,118 @@ use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::BlockHeader;
 
 const POLL_WAIT_MILLISECONDS: i32 = 250;
+
+pub(super) struct InboundUdpChannel {
+    pub(super) send_descriptor: RawFd,
+    pub(super) peer_address: SocketAddr,
+    pub(super) incoming: VecDeque<Vec<u8>>,
+    pub(super) closed: bool,
+}
+
+impl Drop for InboundUdpChannel {
+    fn drop(&mut self) {
+        if self.send_descriptor >= 0 {
+            close_socket(self.send_descriptor);
+            self.send_descriptor = -1;
+        }
+    }
+}
+
+/// Wake handle given to `listener_worker` so inbound UDP datagrams wake the connection's worker.
+pub(super) struct ConnectionInnerHandle {
+    inner: Option<Arc<ConnectionInner>>,
+}
+
+impl ConnectionInnerHandle {
+    pub(super) fn new(inner: Option<Arc<ConnectionInner>>) -> Self {
+        Self { inner }
+    }
+
+    pub(super) fn try_push_datagram(
+        channel: &Arc<Mutex<InboundUdpChannel>>,
+        handle: &Self,
+        bytes: Vec<u8>,
+    ) -> Result<(), Vec<u8>> {
+        {
+            let mut guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.closed {
+                return Err(bytes);
+            }
+            guard.incoming.push_back(bytes);
+        }
+        if let Some(inner) = &handle.inner {
+            inner.wake();
+        }
+        Ok(())
+    }
+
+    pub(super) fn close_channel(channel: &Arc<Mutex<InboundUdpChannel>>, handle: &Self) {
+        channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).closed = true;
+        if let Some(inner) = &handle.inner {
+            inner.wake();
+        }
+    }
+}
+
+/// Releases every socket, queue, endpoint, channel, and block held by a finalized connection.
+pub(super) fn clean_up_connection_inner(inner: &Arc<ConnectionInner>) {
+    let (endpoint, queue, blocks, sends, receives, descriptor, udp_channel) = {
+        let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        core.cancelled = true;
+        core.force_cancelled = true;
+        let endpoint = std::mem::replace(&mut core.endpoint, 0);
+        let queue = std::mem::replace(&mut core.queue, 0);
+        let blocks = [
+            std::mem::replace(&mut core.state_handler, 0),
+            std::mem::replace(&mut core.viability_handler, 0),
+            std::mem::replace(&mut core.better_path_handler, 0),
+            std::mem::replace(&mut core.path_handler, 0),
+        ];
+        let sends = std::mem::take(&mut core.pending_sends);
+        let receives = std::mem::take(&mut core.pending_receives);
+        let descriptor = std::mem::replace(&mut core.socket_descriptor, -1);
+        let mut udp_channel = None;
+        match &mut core.transport {
+            ConnectionTransport::AcceptedTcp {
+                descriptor: accepted, ..
+            } => {
+                let taken = std::mem::replace(accepted, -1);
+                if taken >= 0 {
+                    close_socket(taken);
+                }
+            }
+            ConnectionTransport::AcceptedUdp { channel, .. } => {
+                udp_channel = Some(channel.clone());
+            }
+            ConnectionTransport::Outbound => {}
+        }
+        (endpoint, queue, blocks, sends, receives, descriptor, udp_channel)
+    };
+    if let Some(channel) = udp_channel {
+        let mut guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.closed = true;
+        guard.incoming.clear();
+    }
+    inner.wake();
+    if descriptor >= 0 {
+        close_socket(descriptor);
+    }
+    if endpoint != 0 {
+        counted::release(endpoint);
+    }
+    if queue != 0 {
+        counted::release(queue);
+    }
+    for block in blocks {
+        release_block(block);
+    }
+    for send in sends {
+        release_block(send.completion);
+    }
+    for receive in receives {
+        release_block(receive.completion);
+    }
+}
 
 enum AcceptedReady {
     Tcp,
@@ -179,15 +294,25 @@ pub(super) fn fail_connection_io(inner: &Arc<ConnectionInner>, darwin_code: i32)
 pub(super) fn finalize_cancelled(inner: &Arc<ConnectionInner>) {
     emit_not_viable(inner);
     fail_all_pending(inner, ERROR_DOMAIN_POSIX, DARWIN_ECANCELED);
-    let (descriptor, force_cancelled, is_udp) = {
+    let (descriptor, force_cancelled, is_udp, udp_channel) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         core.worker_exited = true;
+        let udp_channel = match &core.transport {
+            ConnectionTransport::AcceptedUdp { channel, .. } => Some(channel.clone()),
+            _ => None,
+        };
         (
             std::mem::replace(&mut core.socket_descriptor, -1),
             core.force_cancelled,
             core.parameters.stack.transport_kind == Some(ProtocolKind::Udp),
+            udp_channel,
         )
     };
+    if let Some(channel) = udp_channel {
+        let mut guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.closed = true;
+        guard.incoming.clear();
+    }
     if descriptor >= 0 {
         if force_cancelled && !is_udp {
             set_abortive_linger(descriptor);
@@ -195,17 +320,23 @@ pub(super) fn finalize_cancelled(inner: &Arc<ConnectionInner>) {
         close_socket(descriptor);
     }
     transition_state(inner, CONNECTION_STATE_CANCELLED, 0);
-    let handlers = {
+    let (handlers, self_retain) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        [
-            std::mem::replace(&mut core.state_handler, 0),
-            std::mem::replace(&mut core.viability_handler, 0),
-            std::mem::replace(&mut core.better_path_handler, 0),
-            std::mem::replace(&mut core.path_handler, 0),
-        ]
+        (
+            [
+                std::mem::replace(&mut core.state_handler, 0),
+                std::mem::replace(&mut core.viability_handler, 0),
+                std::mem::replace(&mut core.better_path_handler, 0),
+                std::mem::replace(&mut core.path_handler, 0),
+            ],
+            std::mem::replace(&mut core.self_retain, 0),
+        )
     };
     for block in handlers {
         release_block(block);
+    }
+    if self_retain != 0 {
+        counted::release(self_retain);
     }
 }
 
@@ -335,7 +466,7 @@ fn mark_ready(inner: &Arc<ConnectionInner>) {
     transition_state(inner, CONNECTION_STATE_READY, 0);
 }
 
-fn finish_worker_failed(inner: &Arc<ConnectionInner>, domain: i32, code: i32) {
+pub(super) fn finish_worker_failed(inner: &Arc<ConnectionInner>, domain: i32, code: i32) {
     let error = create_error(domain, code);
     fail_all_pending(inner, domain, code);
     transition_state(inner, CONNECTION_STATE_FAILED, error);
@@ -402,6 +533,7 @@ fn emit_not_viable(inner: &Arc<ConnectionInner>) {
 fn fail_all_pending(inner: &Arc<ConnectionInner>, domain: i32, code: i32) {
     let (queue, sends, receives) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        core.failing = true;
         (
             core.queue,
             std::mem::take(&mut core.pending_sends),

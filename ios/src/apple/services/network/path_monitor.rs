@@ -244,11 +244,14 @@ fn allocate_monitor(required_interface_type: Option<i32>) -> Id {
 }
 
 fn clean_up_monitor(object_id: Id) {
-    let handler = monitors()
+    let (queue, handler) = monitors()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id)
-        .map_or(0, |state| state.update_handler);
+        .map_or((0, 0), |state| (state.queue, state.update_handler));
+    if queue != 0 {
+        counted::release(queue);
+    }
     release_block(handler);
     runtime::object_finished(object_id);
 }
@@ -389,9 +392,18 @@ extern "C" fn path_monitor_create_with_type(required_interface_type: i32) -> Id 
 }
 
 extern "C" fn path_monitor_set_queue(monitor: Id, queue: usize) {
-    let mut table = monitors().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(state) = table.get_mut(&monitor) {
-        state.queue = queue;
+    if queue != 0 {
+        counted::retain(queue);
+    }
+    let previous = {
+        let mut table = monitors().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match table.get_mut(&monitor) {
+            Some(state) if !state.cancelled => std::mem::replace(&mut state.queue, queue),
+            _ => queue,
+        }
+    };
+    if previous != 0 {
+        counted::release(previous);
     }
 }
 

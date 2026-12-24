@@ -12,6 +12,7 @@
 
 pub(in crate::apple::screens) mod coder;
 mod control_decoders;
+mod extra_control_decoders;
 mod launch;
 mod scenes;
 mod segues;
@@ -50,6 +51,7 @@ pub(super) static TEST_NIB_READY: AtomicBool = AtomicBool::new(false);
 pub fn register(_registry: &mut Registry) {
     view_decoders::register();
     control_decoders::register();
+    extra_control_decoders::register();
     scenes::register();
     segues::register();
 }

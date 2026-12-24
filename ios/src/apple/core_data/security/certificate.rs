@@ -25,8 +25,18 @@ const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
 const OID_SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11];
 /// `id-ce-basicConstraints` (2.5.29.19).
 const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+/// `id-ce-nameConstraints` (2.5.29.30).
+const OID_NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
+/// `id-ce-certificatePolicies` (2.5.29.32).
+const OID_CERTIFICATE_POLICIES: &[u8] = &[0x55, 0x1d, 0x20];
+/// `id-ce-policyMappings` (2.5.29.33).
+const OID_POLICY_MAPPINGS: &[u8] = &[0x55, 0x1d, 0x21];
+/// `id-ce-policyConstraints` (2.5.29.36).
+const OID_POLICY_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x24];
 /// `id-ce-extKeyUsage` (2.5.29.37).
 const OID_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+/// `id-ce-inhibitAnyPolicy` (2.5.29.54).
+const OID_INHIBIT_ANY_POLICY: &[u8] = &[0x55, 0x1d, 0x36];
 /// `id-kp-serverAuth` (1.3.6.1.5.5.7.3.1).
 pub const OID_SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 /// `id-kp-clientAuth` (1.3.6.1.5.5.7.3.2).
@@ -99,6 +109,7 @@ pub struct Certificate {
     pub ext_key_usage: Vec<Vec<u8>>,
     pub san_dns_names: Vec<String>,
     pub san_ip_addresses: Vec<Vec<u8>>,
+    pub name_constraints_raw: Option<Vec<u8>>,
     pub has_unknown_critical_extension: bool,
     tbs_algorithm: SignatureAlgorithm,
     outer_algorithm: SignatureAlgorithm,
@@ -183,6 +194,7 @@ impl Certificate {
             ext_key_usage: extensions.ext_key_usage,
             san_dns_names: extensions.san_dns_names,
             san_ip_addresses: extensions.san_ip_addresses,
+            name_constraints_raw: extensions.name_constraints_raw,
             has_unknown_critical_extension: extensions.has_unknown_critical,
             tbs_algorithm,
             outer_algorithm,
@@ -282,6 +294,7 @@ struct ParsedExtensions {
     ext_key_usage: Vec<Vec<u8>>,
     san_dns_names: Vec<String>,
     san_ip_addresses: Vec<Vec<u8>>,
+    name_constraints_raw: Option<Vec<u8>>,
     has_unknown_critical: bool,
 }
 
@@ -402,6 +415,8 @@ fn parse_extensions(box_body: &[u8], out: &mut ParsedExtensions) -> Option<()> {
             OID_KEY_USAGE => parse_key_usage(value, out)?,
             OID_EXT_KEY_USAGE => parse_ext_key_usage(value, out)?,
             OID_SUBJECT_ALT_NAME => parse_subject_alt_name(value, out)?,
+            OID_NAME_CONSTRAINTS => out.name_constraints_raw = Some(value.to_vec()),
+            OID_CERTIFICATE_POLICIES | OID_POLICY_MAPPINGS | OID_POLICY_CONSTRAINTS | OID_INHIBIT_ANY_POLICY => {}
             _ if critical => out.has_unknown_critical = true,
             _ => {}
         }
@@ -502,6 +517,9 @@ fn parse_small_usize(integer_bytes: &[u8]) -> Option<usize> {
 fn parse_time(element: Element<'_>) -> Option<i64> {
     let text = std::str::from_utf8(element.body).ok()?;
     let digits = text.strip_suffix('Z')?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     let (year, rest) = match (element.tag, digits.len()) {
         (der::UTC_TIME, 12) => {
             let short_year: i64 = digits[0..2].parse().ok()?;

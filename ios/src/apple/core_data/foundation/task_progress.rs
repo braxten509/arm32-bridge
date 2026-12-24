@@ -185,6 +185,13 @@ fn attach(parent: Id, child: Id, share: i64) {
         state.share = share;
     });
     changing(parent, || with(parent, |state| state.children.push(child)));
+    let (cancelled, paused) = with(parent, |state| (state.cancelled, state.paused));
+    if cancelled {
+        cancel_tree(child);
+    }
+    if paused {
+        pause_tree(child);
+    }
     settle(child);
 }
 
@@ -311,16 +318,28 @@ fn settle(this: Id) {
         return;
     }
     will_change(parent, COMPLETED);
+    let mut took = false;
     changing(parent, || {
-        with(this, |state| state.parent = 0);
-        with(parent, |state| {
-            state.children.retain(|&child| child != this);
-            state.completed = state.completed.saturating_add(share);
+        took = with(this, |state| {
+            if state.parent == parent {
+                state.parent = 0;
+                true
+            } else {
+                false
+            }
         });
+        if took {
+            with(parent, |state| {
+                state.children.retain(|&child| child != this);
+                state.completed = state.completed.saturating_add(share);
+            });
+        }
     });
     did_change(parent, COMPLETED);
-    counted::release(this);
-    settle(parent);
+    if took {
+        counted::release(this);
+        settle(parent);
+    }
 }
 
 fn counts(this: Id) -> (i64, i64) {

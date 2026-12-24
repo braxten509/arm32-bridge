@@ -447,22 +447,7 @@ extern "C" fn endpoint_copy_interface(endpoint: Id) -> Id {
 
 fn format_apple_sockaddr(bytes: &[u8]) -> Option<String> {
     if let Some(socket_address) = apple_bytes_to_socket_address(bytes) {
-        return Some(match socket_address {
-            SocketAddr::V4(ipv4) => {
-                if ipv4.port() == 0 {
-                    ipv4.ip().to_string()
-                } else {
-                    format!("{}:{}", ipv4.ip(), ipv4.port())
-                }
-            }
-            SocketAddr::V6(ipv6) => {
-                if ipv6.port() == 0 {
-                    ipv6.ip().to_string()
-                } else {
-                    format!("[{}]:{}", ipv6.ip(), ipv6.port())
-                }
-            }
-        });
+        return Some(socket_address.ip().to_string());
     }
     apple_bytes_to_unix_path(bytes)
 }

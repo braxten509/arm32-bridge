@@ -522,19 +522,94 @@ extern "C" fn calendar_trigger_components(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn calendar_trigger_next_date(this: Id, _: Sel) -> Id {
-    let components = calendar_trigger_components(this, 0);
-    if components == 0 {
+    const UNDEFINED: isize = isize::MAX;
+    const ALL_UNITS: usize = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 9);
+    let given = calendar_trigger_components(this, 0);
+    if given == 0 {
         return 0;
     }
-    let date = runtime::send(components, "date", &[]);
-    if date == 0 {
+    let calendar = match runtime::send(given, "calendar", &[]) {
+        0 => runtime::send(runtime::class_named("NSCalendar"), "currentCalendar", &[]),
+        found => found,
+    };
+    let now = extras::now_since_2001();
+    let base = runtime::send(calendar, "components:fromDate:", &[ALL_UNITS, extras::date(now)]);
+    if base == 0 {
         return 0;
     }
-    let target = extras::date_value(date);
-    if !trigger_repeats(this, 0) && target <= extras::now_since_2001() {
+    let time_zone = runtime::send(given, "timeZone", &[]);
+    if time_zone != 0 {
+        runtime::send(base, "setTimeZone:", &[time_zone]);
+    }
+    let [year, month, day, hour, minute, second, weekday] =
+        ["year", "month", "day", "hour", "minute", "second", "weekday"]
+            .map(|selector| runtime::send(given, selector, &[]) as isize);
+    let current_weekday = runtime::send(base, "weekday", &[]) as isize;
+    let mut reset_finer = false;
+    for (value, setter, floor) in [
+        (year, "setYear:", 1usize),
+        (month, "setMonth:", 1),
+        (day, "setDay:", 1),
+        (hour, "setHour:", 0),
+        (minute, "setMinute:", 0),
+        (second, "setSecond:", 0),
+    ] {
+        if value != UNDEFINED {
+            runtime::send(base, setter, &[value as usize]);
+            reset_finer = true;
+        } else if reset_finer {
+            runtime::send(base, setter, &[floor]);
+        }
+        if setter == "setDay:" && weekday != UNDEFINED {
+            reset_finer = true;
+        }
+    }
+    runtime::send(base, "setWeekday:", &[UNDEFINED as usize]);
+    let mut candidate = runtime::send(calendar, "dateFromComponents:", &[base]);
+    if candidate == 0 {
         return 0;
     }
-    date
+    let add_unit = |unit, step, date| {
+        runtime::send(
+            calendar,
+            "dateByAddingUnit:value:toDate:options:",
+            &[unit, step, date, 0],
+        )
+    };
+    if weekday != UNDEFINED && day == UNDEFINED {
+        let offset = (weekday - current_weekday).rem_euclid(7);
+        if offset != 0 {
+            candidate = add_unit(1 << 4, offset as usize, candidate);
+        }
+    }
+    if extras::date_value(candidate) <= now {
+        if year != UNDEFINED {
+            return 0;
+        }
+        let Some((_, unit, step)) = [
+            (month, 1 << 2, 1usize),
+            (day, 1 << 3, 1),
+            (weekday, 1 << 4, 7),
+            (hour, 1 << 4, 1),
+            (minute, 1 << 5, 1),
+            (second, 1 << 6, 1),
+        ]
+        .into_iter()
+        .find(|&(value, _, _)| value != UNDEFINED) else {
+            return 0;
+        };
+        for _ in 0..2 {
+            candidate = add_unit(unit, step, candidate);
+            if candidate == 0 || extras::date_value(candidate) > now {
+                break;
+            }
+        }
+    }
+    if candidate != 0 && extras::date_value(candidate) > now {
+        candidate
+    } else {
+        0
+    }
 }
 
 extern "C" fn request_create(class: Class, _: Sel, identifier: Id, content: Id, trigger: Id) -> Id {

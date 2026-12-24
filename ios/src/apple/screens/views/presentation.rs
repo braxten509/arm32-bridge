@@ -207,13 +207,22 @@ pub(super) fn close_presented(owner: Id, animated: bool, restore: bool) -> f64 {
         closed.push(shown);
         shown = property_get(shown, "presented").unwrap_or(0) as Id;
     }
-    // Their views leave the window top first. The top one puts back the view
-    // the bottom one covered, under itself: `owner`'s comes back on screen
-    // as the top one goes, and the ones in between (never uncovered) hear nothing.
+    // Hide any alert overlays first, then dismiss the remaining screens top first so
+    // the top non-overlay screen restores `owner`'s covered view instead of an overlay
+    // swallowing `restore = true`.
     let mut seconds = 0.0f64;
-    let bottom = closed.first().copied().unwrap_or(0);
-    for (index, &controller) in closed.iter().enumerate().rev() {
-        let top = index + 1 == closed.len();
+    let mut screens = Vec::new();
+    for &controller in closed.iter().rev() {
+        if runtime::responds(controller, "gamebridgeHideOverlay") {
+            seconds = seconds.max(hide_presented(controller, controller, 0, animated, false));
+        } else {
+            screens.push(controller);
+        }
+    }
+    screens.reverse();
+    let bottom = screens.first().copied().unwrap_or(0);
+    for (index, &controller) in screens.iter().enumerate().rev() {
+        let top = index + 1 == screens.len();
         seconds = seconds.max(hide_presented(
             controller,
             if top { bottom } else { controller },
