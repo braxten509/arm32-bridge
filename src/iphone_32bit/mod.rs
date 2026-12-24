@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::android::system_calls;
 use crate::engine::log;
+use crate::engine::missing_list;
 use crate::engine::runtime::{self, Args, GuestCpu, Handler, PlatformHooks, Ret, Uc};
 
 pub use loader::{
@@ -288,6 +289,7 @@ fn missing_function(uc: &mut Uc, args: &mut Args) -> Ret {
             }
         }
     };
+    missing_list::called("function", &name, || format!("{lr:#010x}"));
     if KEEP_GOING.load(Ordering::Relaxed) {
         if first_time {
             log::line(&format!(

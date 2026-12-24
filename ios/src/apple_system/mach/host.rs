@@ -1,13 +1,13 @@
 //! Mach host facts and clocks: host information, clock services, and `clock_gettime_nsec_np`.
 //!
 //! Used by `super::register` and `crate::apple_system::timers` (`MachTimespec`). Uses
-//! `super::kernel` for clock readings and page counts, `crate::apple_system::io` for the device's
+//! `super::kernel` for clock readings and page counts, `crate::apple_system::system_information` for the device's
 //! processor facts, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: Mach and clock numbers, `MachTimespec`, `register`, and the entry points.
 
 use super::kernel::{now_nanos, page_counts, wall_nanos, KERN_SUCCESS};
-use crate::apple_system::io::sysctl_value;
+use crate::apple_system::system_information::sysctl_value;
 use crate::loader::symbols::Registry;
 
 const KERN_INVALID_ARGUMENT: i32 = 4;

@@ -16,7 +16,7 @@ mod loading;
 mod runtime_tests;
 
 use std::ffi::CStr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 
 // FxHash: the bridge's tables are keyed by addresses and short names
@@ -445,7 +445,8 @@ impl Runtime {
         if object == 0 {
             return 0;
         }
-        unsafe { *(object as *const usize) }
+        // Atomic: object_setClass may be changing it on another thread.
+        unsafe { (*(object as *const AtomicUsize)).load(Ordering::Relaxed) }
     }
 
     pub fn is_class_object(&self, object: Id) -> bool {

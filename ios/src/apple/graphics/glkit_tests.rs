@@ -262,16 +262,17 @@ fn collection_scroll_document_close_and_stream_delegate_regressions() {
         CLOSE_CALLBACK_CALLED.store(true, Ordering::SeqCst);
         CLOSE_CALLBACK_RESULT.store(succeeded & 0xFF != 0, Ordering::SeqCst);
     }
-    let block = CloseBlock {
+    // Leaked: the queued call may run on another test's turn, after this test has ended.
+    let block: &'static CloseBlock = Box::leak(Box::new(CloseBlock {
         isa: 0,
         flags: 1 << 28,
         reserved: 0,
         invoke: record_close,
-    };
+    }));
     runtime::send(
         document,
         "closeWithCompletionHandler:",
-        &[&block as *const CloseBlock as usize],
+        &[block as *const CloseBlock as usize],
     );
     assert_eq!(runtime::send(document, "hasUnsavedChanges", &[]) & 0xFF, 1);
     assert_eq!(runtime::send(document, "documentState", &[]) & 1, 0);

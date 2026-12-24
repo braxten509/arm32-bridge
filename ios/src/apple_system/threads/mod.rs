@@ -23,7 +23,7 @@ mod threads_tests;
 
 use crate::loader::symbols::Registry;
 
-pub use cancellation::{blocking, cancel_point, ios_fsync, ios_read, ios_write, waiting};
+pub use cancellation::{blocking, cancel_point, cancel_waiting, ios_fsync, ios_read, ios_write, waiting};
 pub use lifecycle::note_this_thread;
 
 /// Registers all Apple thread, lock, cancellation, atomic, jump, and signal stand-ins.

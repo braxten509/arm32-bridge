@@ -8,6 +8,7 @@
 //! Main parts, in order: shared Java and window statics, the thread-detach guard, exported JNI
 //! entry points, and private helpers for calling back into the Android activity.
 
+use arm32_bridge::engine::missing_list::{self, FILE_NAME};
 use jni_sys::*;
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -146,8 +147,11 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeSetRe
     name: jstring,
     folder: jstring,
 ) {
-    std::env::set_var("IOS_GAME_NAME", java_string(environment, name));
-    std::env::set_var("IOS_REPORT_DIR", java_string(environment, folder));
+    let (name, folder) = (java_string(environment, name), java_string(environment, folder));
+    // The list of missing functions sits beside the crash reports, one for all iPhone games.
+    missing_list::keep_in(&std::path::Path::new(&folder).join(FILE_NAME), &name);
+    std::env::set_var("IOS_GAME_NAME", name);
+    std::env::set_var("IOS_REPORT_DIR", folder);
 }
 
 /// Applies `"NAME=VALUE;..."` per-game switches before `nativeStart` runs.
