@@ -1,8 +1,8 @@
 //! Apple `VideoToolbox`, CoreMedia video format descriptions, and H.264/HEVC video decoding.
 //!
 //! Used by `crate::apple::register`, `super::video_assets::{reader, tracks}`, and
-//! `super::media::video_output`. Combines Android hardware `AMediaCodec` (`libmediandk.so`) for
-//! H.264 and HEVC with software Cisco `openh264` decoding on Linux and as an Android fallback.
+//! `super::media::video_output`. Uses Android system `AMediaCodec` (`libmediandk.so`) exclusively
+//! on Android for H.264 and HEVC, and `openh264` only in non-Android PC test builds (`ios-run`).
 //!
 //! Main parts, in order: job submodules (`bitstream`, `decoder`, `format_description`,
 //! `mediacodec`, `mp4_video`, `sample_buffers`, `session`, `session_properties`,

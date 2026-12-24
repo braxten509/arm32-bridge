@@ -146,7 +146,7 @@ All 12 chunks across Steps 1–5 were implemented in isolated worktrees, reviewe
    - **5B:** `JavaScriptCore` C and Objective-C APIs backed by QuickJS (`rquickjs-sys`).
    - **5C:** `SpriteKit` 2D scene graph, actions, 2D physics, textures/atlases, and software renderer.
    - **5D:** `SceneKit` 3D scene graph, math/ABI, procedural meshes, shading, actions, 3D physics, and software rasterizer.
-   - **5E:** real H.264/HEVC decoding in `VideoToolbox`, `AVAssetReader`, and `AVPlayerItemVideoOutput` via Android `AMediaCodec` (`libmediandk.so`) plus `openh264` software fallback. *(Licensing note: Cisco's royalty-free H.264 patent license covers Cisco's prebuilt binaries only, not source-built `openh264`; review before public distribution.)*
+   - **5E:** real H.264/HEVC decoding in `VideoToolbox`, `AVAssetReader`, and `AVPlayerItemVideoOutput` via Android system `AMediaCodec` (`libmediandk.so`) exclusively on Android, with `openh264` scoped strictly to non-Android PC test builds (`ios-run`) so no source-built H.264 codec is compiled into shipped Android APKs.
 6. **Foundation methods uncovered during Adventure City boot (`ee2795a`, `2a37c30`, `9087446`, `4de6204`, `ab340e6`):**
    - `NSString` `-containsString:` / `-localizedCaseInsensitiveContainsString:` / `-localizedStandardContainsString:`; `NSUserDefaults` suites (`-initWithSuiteName:`, `addSuiteNamed:`, `removeSuiteNamed:`, `stringArrayForKey:`, `URLForKey:`); `NSLocale` iOS 10+ properties and `localizedStringFor*:`; `NSOperation`/`NSOperationQueue` `qualityOfService`, `underlyingQueue`, `addBarrierBlock:`, `threadPriority`; `NSThread` `callStackReturnAddresses`, `callStackSymbols`, block initializers, and QoS.
 

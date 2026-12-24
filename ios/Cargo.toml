@@ -34,7 +34,6 @@ rustc-hash = "2.1"
 # Font files: glyph outlines and measures for NSString drawing.
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "aac", "alac", "isomp4"] }
-openh264 = "0.9"
 # Embedded QuickJS engine backing Apple's JavaScriptCore C and Objective-C APIs.
 rquickjs-sys = { version = "0.15", features = ["bindgen"] }
 
@@ -43,6 +42,11 @@ cc = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = "0.3"
+
+# Software H.264 decode for local Linux PC test builds (`ios-run`) only; Android APKs use system
+# `AMediaCodec` exclusively so no source-built H.264 codec is shipped in release APKs.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+openh264 = "0.9"
 
 [dev-dependencies]
 # Tests drive the phone app's way in (java_text.rs) with a stand-in JNI table.

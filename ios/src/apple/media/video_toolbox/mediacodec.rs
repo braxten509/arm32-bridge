@@ -68,6 +68,8 @@ const H264_NAL_TYPE_SPS: u8 = 7;
 const H264_NAL_TYPE_PPS: u8 = 8;
 
 #[cfg(target_os = "android")]
+static H264_AVAILABLE: OnceLock<bool> = OnceLock::new();
+#[cfg(target_os = "android")]
 static HEVC_AVAILABLE: OnceLock<bool> = OnceLock::new();
 
 #[cfg(target_os = "android")]
@@ -491,6 +493,18 @@ fn crop_span(first: Option<i32>, last: Option<i32>, coded: usize, declared: usiz
         None => coded,
     };
     (start, length.clamp(1, coded - start))
+}
+
+/// Reports whether Android system `AMediaCodec` can decode H.264 on this device.
+pub fn h264_supported() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        *H264_AVAILABLE.get_or_init(|| probe_decoder(c"video/avc"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
 }
 
 /// Reports whether Android hardware `AMediaCodec` can decode HEVC on this device.

@@ -1,17 +1,24 @@
-//! Unified H.264 and HEVC video decoder over `AMediaCodec` and `openh264`.
+//! Unified H.264 and HEVC video decoder over Android `AMediaCodec` (and PC `openh264`).
 //!
 //! Used by `super::{format_description, mp4_video, session, video_stream}` and
-//! `crate::apple::media::media::video_output`. Uses `super::{bitstream, mediacodec, yuv}` and the
-//! `openh264` crate for software H.264 decoding on Linux and as an Android fallback.
+//! `crate::apple::media::media::video_output`. Uses Android system `AMediaCodec` exclusively on
+//! Android, and `openh264` only in non-Android Linux PC test builds (`ios-run`).
 //!
 //! Main parts, in order: codec constants, `VideoCodec` and `CodecConfig`, `VideoDecoder`, the
-//! software backend, and private helpers.
+//! non-Android software backend, and private helpers.
 
-use super::bitstream::{holds_h264_picture, packet_to_annexb, parameter_sets_to_annexb};
+use super::bitstream::packet_to_annexb;
+#[cfg(not(target_os = "android"))]
+use super::bitstream::{holds_h264_picture, parameter_sets_to_annexb};
 use super::mediacodec;
-use super::yuv::{DecodedFrame, DecodedPlanes};
+use super::yuv::DecodedFrame;
+#[cfg(not(target_os = "android"))]
+use super::yuv::DecodedPlanes;
+#[cfg(not(target_os = "android"))]
 use openh264::decoder::{DecodedYUV, Decoder as OpenH264Decoder, DecoderConfig, Flush};
+#[cfg(not(target_os = "android"))]
 use openh264::formats::YUVSource;
+#[cfg(not(target_os = "android"))]
 use openh264::OpenH264API;
 
 pub const CODEC_H264: u32 = u32::from_be_bytes(*b"avc1");
@@ -20,6 +27,7 @@ pub const CODEC_HEVC: u32 = u32::from_be_bytes(*b"hvc1");
 pub const CODEC_HEVC_HEV1: u32 = u32::from_be_bytes(*b"hev1");
 
 /// More pictures than H.264 ever holds back for reordering; beyond it a time is stale.
+#[cfg(not(target_os = "android"))]
 const MAX_WAITING_TIMES: usize = 32;
 
 /// Supported compressed video codecs.
@@ -41,7 +49,7 @@ pub struct CodecConfig {
     pub parameter_sets: Vec<Vec<u8>>,
 }
 
-/// Active H.264 or HEVC decoder backed by Android `AMediaCodec` or Cisco `openh264`.
+/// Active H.264 or HEVC decoder backed by Android `AMediaCodec` (or `openh264` on PC builds).
 pub struct VideoDecoder {
     config: CodecConfig,
     backend: DecoderBackend,
@@ -50,9 +58,11 @@ pub struct VideoDecoder {
 enum DecoderBackend {
     #[cfg(target_os = "android")]
     Android(mediacodec::MediaCodecDecoder),
+    #[cfg(not(target_os = "android"))]
     OpenH264(OpenH264Backend),
 }
 
+#[cfg(not(target_os = "android"))]
 struct OpenH264Backend {
     decoder: OpenH264Decoder,
     parameter_sets_annexb: Vec<u8>,
@@ -62,22 +72,17 @@ struct OpenH264Backend {
 }
 
 impl VideoDecoder {
-    /// Creates a video decoder for `config`, preferring hardware `AMediaCodec` on Android.
+    /// Creates a video decoder for `config` using `AMediaCodec` on Android or `openh264` on PC.
     pub fn new(config: CodecConfig) -> Result<Self, String> {
         #[cfg(target_os = "android")]
         {
-            match mediacodec::MediaCodecDecoder::new(&config) {
-                Ok(hardware) => {
-                    return Ok(Self {
-                        config,
-                        backend: DecoderBackend::Android(hardware),
-                    });
-                }
-                Err(error) => {
-                    crate::log!("VideoToolbox: AMediaCodec unavailable ({error}); trying software fallback");
-                }
-            }
+            let hardware = mediacodec::MediaCodecDecoder::new(&config)?;
+            Ok(Self {
+                config,
+                backend: DecoderBackend::Android(hardware),
+            })
         }
+        #[cfg(not(target_os = "android"))]
         match config.codec {
             VideoCodec::H264 => {
                 let software = OpenH264Backend::new(&config)?;
@@ -102,6 +107,7 @@ impl VideoDecoder {
         match &mut self.backend {
             #[cfg(target_os = "android")]
             DecoderBackend::Android(hardware) => hardware.decode_annexb(&annexb, presentation_time_us),
+            #[cfg(not(target_os = "android"))]
             DecoderBackend::OpenH264(software) => software.decode_annexb(&annexb, presentation_time_us),
         }
     }
@@ -111,6 +117,7 @@ impl VideoDecoder {
         match &mut self.backend {
             #[cfg(target_os = "android")]
             DecoderBackend::Android(hardware) => hardware.drain_delayed(),
+            #[cfg(not(target_os = "android"))]
             DecoderBackend::OpenH264(software) => software.flush(),
         }
     }
@@ -120,6 +127,7 @@ impl VideoDecoder {
         match &mut self.backend {
             #[cfg(target_os = "android")]
             DecoderBackend::Android(hardware) => hardware.flush_frames(),
+            #[cfg(not(target_os = "android"))]
             DecoderBackend::OpenH264(software) => software.flush(),
         }
     }
@@ -129,6 +137,7 @@ impl VideoDecoder {
         match &mut self.backend {
             #[cfg(target_os = "android")]
             DecoderBackend::Android(hardware) => hardware.reset(),
+            #[cfg(not(target_os = "android"))]
             DecoderBackend::OpenH264(software) => software.reset(&self.config),
         }
     }
@@ -138,13 +147,17 @@ impl VideoDecoder {
         match self.backend {
             #[cfg(target_os = "android")]
             DecoderBackend::Android(_) => true,
+            #[cfg(not(target_os = "android"))]
             DecoderBackend::OpenH264(_) => false,
         }
     }
 
-    /// Reports whether `codec_fourcc` can be decoded on this platform (in hardware or software).
+    /// Reports whether `codec_fourcc` can be decoded on this platform.
     pub fn is_hardware_supported(codec_fourcc: u32) -> bool {
         match codec_from_fourcc(codec_fourcc) {
+            #[cfg(target_os = "android")]
+            Some(VideoCodec::H264) => mediacodec::h264_supported(),
+            #[cfg(not(target_os = "android"))]
             Some(VideoCodec::H264) => true,
             Some(VideoCodec::Hevc) => mediacodec::hevc_supported(),
             None => false,
@@ -152,6 +165,7 @@ impl VideoDecoder {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl OpenH264Backend {
     fn new(config: &CodecConfig) -> Result<Self, String> {
         let decoder = make_openh264_decoder()?;
@@ -233,17 +247,20 @@ pub fn codec_from_fourcc(codec_fourcc: u32) -> Option<VideoCodec> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn take_earliest(times: &mut Vec<i64>) -> Option<i64> {
     let (position, _) = times.iter().enumerate().min_by_key(|(_, &time)| time)?;
     Some(times.remove(position))
 }
 
+#[cfg(not(target_os = "android"))]
 fn make_openh264_decoder() -> Result<OpenH264Decoder, String> {
     let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
     OpenH264Decoder::with_api_config(OpenH264API::from_source(), config)
         .map_err(|error| format!("failed to initialize openh264 decoder: {error}"))
 }
 
+#[cfg(not(target_os = "android"))]
 fn copy_openh264_yuv(yuv: &DecodedYUV<'_>, presentation_time_us: i64) -> DecodedFrame {
     let (width, height) = yuv.dimensions();
     let (luma_stride, chroma_blue_stride, chroma_red_stride) = yuv.strides();
