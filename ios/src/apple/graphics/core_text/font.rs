@@ -38,6 +38,8 @@ use crate::loader::symbols::Registry;
 pub(super) const TRAIT_BOLD: u32 = 1 << 1;
 
 const DEFAULT_FONT_SIZE: f64 = 12.0;
+/// The lightest `kCTFontWeightTrait` (semibold) drawn with a bold face.
+const BOLD_FACE_WEIGHT: f64 = 0.3;
 const TRAIT_ITALIC: u32 = 1 << 0;
 const TRAIT_MONOSPACE: u32 = 1 << 10;
 const UI_FONT_FIXED_PITCH: u32 = 1;
@@ -229,6 +231,17 @@ pub(super) fn apply_descriptor_to_font(base: &FontState, descriptor: Id) -> Font
     let name = dictionary_string(attributes, KEY_FONT_NAME)
         .or_else(|| dictionary_string(attributes, KEY_FONT_FAMILY_NAME))
         .unwrap_or_else(|| base.name.clone());
+    // A wanted weight picks the bold face when no font is named outright.
+    let traits_dictionary = dictionary_entry(attributes, KEY_FONT_TRAITS);
+    let wanted_weight = (traits_dictionary != 0)
+        .then(|| dictionary_f64(traits_dictionary, KEY_FONT_WEIGHT_TRAIT))
+        .flatten();
+    let name = match wanted_weight {
+        Some(weight) if weight >= BOLD_FACE_WEIGHT && dictionary_string(attributes, KEY_FONT_NAME).is_none() => {
+            bold_face_name(name)
+        }
+        _ => name,
+    };
     let size = dictionary_f64(attributes, KEY_FONT_SIZE).unwrap_or(base.size);
     let mut extras = base.extra_attributes.clone();
     for (key, value) in descriptor_pairs(descriptor) {
@@ -241,7 +254,6 @@ pub(super) fn apply_descriptor_to_font(base: &FontState, descriptor: Id) -> Font
         }
     }
     let mut next = build_font_state(&name, size, base.matrix, None, extras);
-    let traits_dictionary = dictionary_entry(attributes, KEY_FONT_TRAITS);
     if traits_dictionary != 0 {
         if let Some(symbolic) = dictionary_f64(traits_dictionary, KEY_FONT_SYMBOLIC_TRAIT) {
             next.traits = symbolic as u32;
@@ -261,6 +273,20 @@ fn face_name_record(loaded: Option<LoadedFace>, name_id: u16) -> Option<String> 
         .filter(|record| record.name_id == name_id)
         .find_map(|record| record.to_string())
         .filter(|text| !text.is_empty())
+}
+
+/// `name`'s bold face, or `name` itself when no bold face of its family is found (a game's own
+/// font without one would otherwise turn into the system's bold font).
+fn bold_face_name(name: String) -> String {
+    if is_bold_name(&name) {
+        return name;
+    }
+    let bold = format!("{name}-Bold");
+    let family = |face| face_name_record(loaded_face_named(face), 1);
+    match (family(&name), family(&bold)) {
+        (Some(base), Some(candidate)) if base.eq_ignore_ascii_case(&candidate) => bold,
+        _ => name,
+    }
 }
 
 fn name_id_for_key(key: &str) -> Option<u16> {

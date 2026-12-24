@@ -18,6 +18,8 @@ mod samples;
 
 #[cfg(test)]
 mod motion_tests;
+#[cfg(test)]
+pub(crate) use motion_tests::MOTION_TEST_LOCK;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

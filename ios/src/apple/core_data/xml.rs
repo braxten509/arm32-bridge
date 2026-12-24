@@ -5,6 +5,8 @@
 //! and `string`, plus `apple::services::extras`, `apple::shared::{counted, object, properties}`,
 //! `apple_objects::runtime`, and `loader::symbols`.
 //!
+//! The sibling `xml_push` (libxml2's push parser) uses `reference_character` and `windows_1252`.
+//!
 //! Main parts, in order: parser constants, `Event`, public `events` and `register`, entity/encoding
 //! helpers, `NSXMLParser` Objective-C methods, and unit tests.
 
@@ -79,21 +81,7 @@ fn decode(text: &str) -> String {
             rest = &rest[1..];
             continue;
         };
-        let name = &rest[1..end];
-        let letter = match name {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ => name
-                .strip_prefix("#x")
-                .or_else(|| name.strip_prefix("#X"))
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .or_else(|| name.strip_prefix('#').and_then(|decimal| decimal.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        match letter {
+        match reference_character(&rest[1..end]) {
             Some(letter) => {
                 output.push(letter);
                 rest = &rest[end + 1..];
@@ -106,6 +94,23 @@ fn decode(text: &str) -> String {
     }
     output.push_str(rest);
     output
+}
+
+/// The character of `&name;`: one of XML's five names, or `#n` or `#xn`.
+pub(super) fn reference_character(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => name
+            .strip_prefix("#x")
+            .or_else(|| name.strip_prefix("#X"))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .or_else(|| name.strip_prefix('#').and_then(|decimal| decimal.parse().ok()))
+            .and_then(char::from_u32),
+    }
 }
 
 /// Reads `text` into `output`; on a fault `output` keeps the events before it.
@@ -292,7 +297,7 @@ fn document_text(bytes: &[u8]) -> String {
 }
 
 /// Converts one Windows-1252 byte to its Unicode scalar value.
-fn windows_1252(byte: u8) -> char {
+pub(super) fn windows_1252(byte: u8) -> char {
     match byte {
         0x80..=0x9F => char::from_u32(WINDOWS_1252_HIGH[(byte - 0x80) as usize] as u32).unwrap_or('\u{FFFD}'),
         _ => byte as char,

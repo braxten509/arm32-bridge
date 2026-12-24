@@ -45,6 +45,7 @@ It runs by itself before every commit (git hook `tools/githooks/pre-commit`, tur
 | `ios/src/apple/services/` | Game Center, StoreKit, network status, contacts, and unavailable-service responses (ads, mail, location). |
 | `ios/src/iphone_32bit/` | The 32-bit iPhone adapter (`apple/` for Apple C functions, `objects/` for 32-bit objects, `game_fixes/` for isolated per-game fixes). |
 | `ios/iphone_32bit_reader/` | Pure-Rust 32-bit Apple program reader and memory planner. |
+| `ios/libcxx64/` | Build of LLVM's libc++ for 64-bit iPhone games and its additions to the C++ runtime. |
 | `ios/build/`, `ios/tools/` | iOS build helpers and PC/phone run scripts. |
 | `android/` | The Game Bridge phone app (`app/` split by feature, `iphone-launcher/` template, `tools/`, `art/`, `gradle/`). |
 | `android-link-stubs/` | Minimal Android NDK link stub needed for cross-compiling. |
@@ -146,14 +147,14 @@ old_list: docs/structure_old_files.txt
 # Fixed folder names required by Cargo and Android Gradle (still banned as variable names in code):
 allowed_folders: src res
 # Places where any file name is allowed (third-party code, pictures, Android resources, test binaries):
-any_name: vendor/** ios/cxxrt/** ios/guest32-cxx/** android/gradle/** android/gradlew android/app/src/main/res/** android/app/src/main/assets/** android/iphone-launcher/res/** converter/assets/** converter/src/testdata/** ios/src/iphone_32bit/objects/framework_selectors.tsv android/art/** android-link-stubs/**
+any_name: vendor/** ios/cxxrt/** ios/guest32-cxx/** ios/libcxx64/** android/gradle/** android/gradlew android/app/src/main/res/** android/app/src/main/assets/** android/iphone-launcher/res/** converter/assets/** converter/src/testdata/** ios/src/iphone_32bit/objects/framework_selectors.tsv android/art/** android-link-stubs/**
 # Places where names may use - as well as _ (shell scripts, docs, lock files, Gradle folders):
 dash_names: tools/** ios/tools/** android/tools/** docs/** build-phone.sh .cargo/** android/iphone-launcher/** ios/iphone_32bit_reader/tools/**
 # Files whose names may have capitals (Markdown, Kotlin/Java classes, Cargo and Gradle files):
 capital_names: **/*.md LICENSE* **/*.kt **/*.java **/Cargo.toml **/Cargo.lock **/AndroidManifest.xml **/*.gradle.kts **/*.properties
 companion_endings:
 # Code files the per-file code rules skip (third-party code and generated tables):
-skip_code_rules: vendor/** ios/cxxrt/** ios/guest32-cxx/** src/android/system_calls/gles_generated.rs src/android/system_calls/vulkan_generated.rs ios/src/iphone_32bit/apple/generated.rs
+skip_code_rules: vendor/** ios/cxxrt/** ios/guest32-cxx/** ios/libcxx64/** src/android/system_calls/gles_generated.rs src/android/system_calls/vulkan_generated.rs ios/src/iphone_32bit/apple/generated.rs
 # Words that may be short in names (loop counters, coordinates, and Rust's built-in number widths), and cut-down words that are not allowed:
 short_words: i j x y z w h _ u8 u16 u32 u64 i8 i16 i32 i64 f32 f64
 more_cut_words:
@@ -231,6 +232,7 @@ ios/src/iphone_32bit/**
 ios/iphone_32bit_reader/**
 ios/cxxrt/**
 ios/guest32-cxx/**
+ios/libcxx64/**
 # Android phone app and launcher
 android/settings.gradle.kts
 android/build.gradle.kts

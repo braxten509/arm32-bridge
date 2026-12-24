@@ -4,7 +4,7 @@
 //! `crate::apple::services::paths`, `crate::loader::symbols`, the offline socket table, host `libc`.
 //!
 //! Main parts, in order: Apple's flag numbers, `register`, `creat` and `open_dprotected_np`,
-//! `faccessat`, `pread` and `readv`, `utime`, and `dup2`.
+//! `faccessat`, `pread`, `readv` and `writev`, `utime`, and `dup2`.
 
 use gamebridge_offline::socket_http;
 
@@ -18,7 +18,7 @@ const APPLE_AT_EACCESS: i32 = 0x10;
 const APPLE_AT_SYMLINK_NOFOLLOW: i32 = 0x20;
 /// The permission bits a new file can be given.
 const PERMISSION_BITS: u32 = 0o7777;
-/// Darwin refuses a `readv` of no pieces, or of more than this.
+/// Darwin refuses a `readv` or `writev` of no pieces, or of more than this.
 const MOST_PIECES: i32 = 1024;
 
 crate::apple_system::libc::variadic!(ios_open_dprotected, 4, ios_open_dprotected_impl);
@@ -29,6 +29,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("faccessat", ios_faccessat as usize);
     registry.function("pread", ios_pread as usize);
     registry.function("readv", ios_readv as usize);
+    registry.function("writev", ios_writev as usize);
     registry.function("utime", ios_utime as usize);
     registry.function("dup2", ios_dup2 as usize);
 }
@@ -93,6 +94,14 @@ extern "C" fn ios_readv(descriptor: i32, pieces: *const libc::iovec, count: i32)
         return -1;
     }
     blocking(|| unsafe { libc::readv(descriptor, pieces, count) })
+}
+
+extern "C" fn ios_writev(descriptor: i32, pieces: *const libc::iovec, count: i32) -> isize {
+    if count <= 0 || count > MOST_PIECES {
+        set_host_errno(libc::EINVAL);
+        return -1;
+    }
+    blocking(|| unsafe { libc::writev(descriptor, pieces, count) })
 }
 
 /// `struct utimbuf` (two 64-bit times) is the same on both; null means now.

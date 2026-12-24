@@ -14,7 +14,10 @@ of its names private; `ios/src/cxx.rs` registers the Apple names listed in
 | `unwind/` | GCC 4.2.1 `gcc/unwind-dw2.c`, `unwind.inc` and headers; `gamebridge_unwind.*` is Game Bridge's | the unwinder: DWARF CFI, Apple compact unwind, register save/restore |
 | `glue/` | Game Bridge | Objective-C exceptions on the C++ ones (as objc4) |
 | `adapt/` | Game Bridge | `gamebridge_prelude.h`: Apple's 128-byte `mbstate_t`, `wint_t`, ctype classes |
+| | | `ios/libcxx64/` adds libc++ and a few `std::` members to the same object; `eh_*` and `unwind-cxx.h` count references for its `std::exception_ptr` |
 | `test/` | Game Bridge | `throw_test`: arm64 iPhone program (C++ and Objective-C++) for the exception unit test (`ios/tools/build-cxx-test.sh`) |
+
+It is compiled with `-fc++-abi=arm`, so constructors and destructors return `this` as on Apple arm64.
 
 Changes to the GCC/Apple files are marked `GAME BRIDGE`. Apple-specific
 points kept or matched: `streamoff` is `long long`, `fpos` holds the 128-byte

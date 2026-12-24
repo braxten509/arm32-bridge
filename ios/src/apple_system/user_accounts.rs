@@ -7,9 +7,12 @@
 //! groups are known; other names and numbers are answered "no such entry".
 //!
 //! Main parts, in order: the accounts, Apple's `passwd` and `group` layouts, owner mapping,
-//! `register`, the lookup entry points, and packing answers into the caller's buffer.
+//! `register`, the lookup entry points, those that answer in the thread's own room, and packing
+//! answers into a buffer.
 
+use std::cell::RefCell;
 use std::ffi::CStr;
+use std::mem::MaybeUninit;
 
 use crate::apple::core_data::foundation;
 use crate::loader::symbols::Registry;
@@ -28,6 +31,8 @@ const GROUPS: [(&str, u32, &[&str]); 2] = [("wheel", ROOT_ID, &["root"]), ("mobi
 const ROOT_HOME: &str = "/var/root";
 const SHELL: &str = "/bin/sh";
 const NO_PASSWORD: &str = "*";
+/// Room for the texts of an answer: a home folder's path is the longest.
+const ANSWER_BYTES: usize = libc::PATH_MAX as usize + 256;
 
 /// Apple's `struct passwd`.
 #[repr(C)]
@@ -51,6 +56,17 @@ struct AppleGroup {
     password: *mut libc::c_char,
     group: u32,
     members: *mut *mut libc::c_char,
+}
+
+/// The last answer of `getpwuid` and the like, kept for the thread that asked.
+struct Answer<Entry> {
+    entry: MaybeUninit<Entry>,
+    texts: [u8; ANSWER_BYTES],
+}
+
+thread_local! {
+    static USER_ANSWER: RefCell<Box<Answer<ApplePassword>>> = Answer::empty();
+    static GROUP_ANSWER: RefCell<Box<Answer<AppleGroup>>> = Answer::empty();
 }
 
 /// The unused part of the caller's buffer.
@@ -86,6 +102,10 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("getpwnam_r", ios_password_by_name as usize);
     registry.function("getgrgid_r", ios_group_by_number as usize);
     registry.function("getgrnam_r", ios_group_by_name as usize);
+    registry.function("getpwuid", ios_own_password_by_user as usize);
+    registry.function("getpwnam", ios_own_password_by_name as usize);
+    registry.function("getgrgid", ios_own_group_by_number as usize);
+    registry.function("getgrnam", ios_own_group_by_name as usize);
 }
 
 extern "C" fn ios_getuid() -> u32 {
@@ -134,6 +154,59 @@ unsafe extern "C" fn ios_group_by_name(
 ) -> i32 {
     let index = text_of(name).and_then(|name| GROUPS.iter().position(|row| row.0.as_bytes() == name));
     answer_group(index, entry, Room::new(buffer, length), result)
+}
+
+extern "C" fn ios_own_password_by_user(user: u32) -> *mut ApplePassword {
+    own_answer(&USER_ANSWER, |entry, texts, length, result| unsafe {
+        ios_password_by_user(user, entry, texts, length, result)
+    })
+}
+
+extern "C" fn ios_own_password_by_name(name: *const libc::c_char) -> *mut ApplePassword {
+    own_answer(&USER_ANSWER, |entry, texts, length, result| unsafe {
+        ios_password_by_name(name, entry, texts, length, result)
+    })
+}
+
+extern "C" fn ios_own_group_by_number(group: u32) -> *mut AppleGroup {
+    own_answer(&GROUP_ANSWER, |entry, texts, length, result| unsafe {
+        ios_group_by_number(group, entry, texts, length, result)
+    })
+}
+
+extern "C" fn ios_own_group_by_name(name: *const libc::c_char) -> *mut AppleGroup {
+    own_answer(&GROUP_ANSWER, |entry, texts, length, result| unsafe {
+        ios_group_by_name(name, entry, texts, length, result)
+    })
+}
+
+/// Runs an `_r` lookup into the thread's own room; null when there is no such entry.
+fn own_answer<Entry>(
+    place: &'static std::thread::LocalKey<RefCell<Box<Answer<Entry>>>>,
+    lookup: impl FnOnce(*mut Entry, *mut u8, usize, *mut *mut Entry) -> i32,
+) -> *mut Entry {
+    place.with_borrow_mut(|answer| {
+        let mut result = std::ptr::null_mut();
+        let error = lookup(
+            answer.entry.as_mut_ptr(),
+            answer.texts.as_mut_ptr(),
+            ANSWER_BYTES,
+            &mut result,
+        );
+        if error != 0 {
+            crate::apple_system::set_host_errno(libc::ERANGE);
+        }
+        result
+    })
+}
+
+impl<Entry> Answer<Entry> {
+    fn empty() -> RefCell<Box<Answer<Entry>>> {
+        RefCell::new(Box::new(Answer {
+            entry: MaybeUninit::uninit(),
+            texts: [0; ANSWER_BYTES],
+        }))
+    }
 }
 
 unsafe fn text_of<'a>(name: *const libc::c_char) -> Option<&'a [u8]> {

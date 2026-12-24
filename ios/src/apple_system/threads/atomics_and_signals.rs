@@ -201,8 +201,13 @@ extern "C" fn ios_sigaltstack(_new: usize, old: *mut u8) -> i32 {
 }
 
 extern "C" fn ios_raise(signal: i32) -> i32 {
+    // A dispatch signal source listening for it hears it, whatever its handler does.
+    let heard = crate::apple_system::sources::signal_raised(signal);
     if signals::is_timer_signal(signal) {
         return signals::raise_timer_signal(signal);
+    }
+    if heard {
+        return 0;
     }
     crate::log!("STOP: the game raised signal {signal}");
     report::finish(1);

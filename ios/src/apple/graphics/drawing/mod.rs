@@ -26,6 +26,7 @@ mod graphics_font;
 mod image_decode;
 mod image_extras;
 mod image_objects;
+mod image_renderer;
 mod patterns;
 mod pdf;
 mod picture_files;
@@ -65,6 +66,7 @@ pub(crate) use context_extras::context_color_component_count;
 pub use generated_images::{color_picture, darker_image, dot_picture, glossy_image, glow_image, Gloss, DOT_PIXELS};
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, make_image, make_image_shared, set_image_release, set_image_type};
+pub(crate) use image_renderer::layer_picture;
 pub(crate) use patterns::pattern_is_colored;
 pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
@@ -146,5 +148,6 @@ pub fn register(registry: &mut Registry) {
     pdf::register(registry);
     shapes::register(registry);
     text::register();
+    image_renderer::register();
     crate::apple::graphics::core_image::register(registry);
 }

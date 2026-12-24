@@ -30,6 +30,7 @@ mod encodings;
 mod errors_uuids;
 mod file_security;
 mod formatter_constants;
+mod hashes_and_autorelease;
 mod locales;
 mod number_formatters;
 mod plugins;
@@ -150,6 +151,7 @@ pub fn register(registry: &mut Registry) {
     run_loop_sources::register(registry);
     ports::register(registry);
     file_security::register(registry);
+    hashes_and_autorelease::register(registry);
     sockets::register(registry);
     socket_registry::register(registry);
     read_streams::register(registry);

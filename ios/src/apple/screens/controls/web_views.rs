@@ -90,7 +90,7 @@ pub(super) fn register() {
             ("stopLoading", stubs::return_nothing as usize),
         ],
     );
-    let _ = crate::apple::shared::object::define_class("WKWebViewConfiguration", "NSObject", 8);
+    crate::apple::shared::object::define_class("WKWebViewConfiguration", "NSObject", 8);
 }
 
 define_property!(web_delegate, web_set_delegate, "delegate", assign, 0);
@@ -296,8 +296,13 @@ extern "C" fn web_load_request(this: Id, _: Sel, request: Id) {
     web_fail(this, request, address);
 }
 
-extern "C" fn wk_init_with_configuration(this: Id, _: Sel, frame: Rect, _configuration: Id) -> Id {
+/// Keeps a copy of the configuration, as WebKit does, for `-configuration`.
+extern "C" fn wk_init_with_configuration(this: Id, _: Sel, frame: Rect, configuration: Id) -> Id {
     super_init_frame(this, "UIView", frame);
+    if configuration != 0 {
+        let copy = runtime::send(configuration, "copyWithZone:", &[0]);
+        property_set_object(this, "webConfiguration", copy);
+    }
     this
 }
 

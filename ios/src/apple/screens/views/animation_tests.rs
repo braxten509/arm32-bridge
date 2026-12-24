@@ -35,6 +35,8 @@ use crate::apple_system::mach::test_blocks::{counting, Counts};
 use crate::loader::run;
 use crate::loader::symbols::leak;
 
+static OLD_ANIMATION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 fn new_test_view(class: &str, frame: Rect) -> Id {
     view_init_with_frame(runtime::send(runtime::class_named(class), "alloc", &[]), 0, frame)
 }
@@ -62,6 +64,9 @@ fn test_completion(invoke: extern "C" fn(usize, u8)) -> usize {
 /// Checks nested legacy `beginAnimations:context:` / `commitAnimations` delegate callbacks.
 #[test]
 fn old_style_animations_tell_their_delegate_when_they_stop() {
+    let _old_animation_guard = OLD_ANIMATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static HEARD: Mutex<Vec<(&'static str, Id, Option<bool>, usize)>> = Mutex::new(Vec::new());
@@ -197,6 +202,9 @@ fn view_animations_show_the_way_and_finish_at_the_end() {
         let function: extern "C" fn(Class, Sel, f64) = unsafe { std::mem::transmute(implementation) };
         function(uiview, selector, value)
     };
+    let _old_animation_guard = OLD_ANIMATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     runtime::send(uiview, "beginAnimations:context:", &[0, 0]);
     send_f64("setAnimationDuration:", 0.3);
     runtime::send(uiview, "setAnimationCurve:", &[3]);
@@ -314,6 +322,9 @@ fn completion_blocks_are_released_after_they_run() {
 fn empty_old_style_commits_tell_did_stop_at_once() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
+    let _old_animation_guard = OLD_ANIMATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     static HEARD: Mutex<Vec<(&'static str, Id, Option<bool>, usize)>> = Mutex::new(Vec::new());
     extern "C" fn stopped(_this: Id, _selector: Sel, identifier: Id, finished: Id, context: usize) {
         HEARD.lock().unwrap().push((
@@ -508,6 +519,9 @@ fn size_and_colour_animate_in_block() {
 /// Checks that legacy `setAnimationTransition:forView:cache:` attaches its `CATransition` at commit.
 #[test]
 fn old_style_block_transition_is_made_at_its_commit() {
+    let _old_animation_guard = OLD_ANIMATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static STOPS: AtomicUsize = AtomicUsize::new(0);

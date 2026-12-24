@@ -1,7 +1,8 @@
 //! Apple offline name resolution and text-to-address conversion stand-ins.
 //!
 //! Used by `super::register`, `super::net_tests`, and `crate::iphone_32bit::net`. Uses
-//! `super::addresses` for socket-address conversion and offline logging, `crate::loader::symbols`
+//! `super::addresses` for socket-address conversion and offline logging, `super::lookup_errors` for
+//! `h_errno`, `crate::loader::symbols`
 //! for registration, and `crate::loader::varargs::write_bounded` for `getnameinfo` output.
 //!
 //! Main parts, in order: host C imports, Apple flag/error constants, `AppleAddrinfo`/`Hints`/
@@ -13,6 +14,7 @@ use super::addresses::{
     apple_family, host_address, host_family, is_localhost_address, log_once, loopback_number, set_errno,
     write_apple_address, HostAddress, APPLE_AF_INET6, IPV6_ADDRESS_BYTES,
 };
+use super::lookup_errors::{note_not_found, note_system_error};
 use crate::loader::symbols::Registry;
 use std::ffi::CStr;
 
@@ -138,20 +140,29 @@ pub(crate) extern "C" fn ios_gethostbyname(name: *const libc::c_char) -> usize {
     }
     let mut number = 0u32;
     let text = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let ask_system = || {
+        let entry = unsafe { gethostbyname(name) };
+        if entry == 0 {
+            note_system_error();
+        }
+        entry
+    };
     if is_localhost(text) || unsafe { inet_aton(name, &mut number) } != 0 {
-        return unsafe { gethostbyname(name) };
+        return ask_system();
     }
     match global_mode() {
-        OfflineMode::Record => unsafe { gethostbyname(name) },
+        OfflineMode::Record => ask_system(),
         OfflineMode::Offline => {
             let hostname = String::from_utf8_lossy(text);
             let Some(ipv4) = socket_http::resolve_synthetic_host(&hostname) else {
+                note_not_found();
                 return 0;
             };
             host_entry(&hostname, libc::AF_INET, &ipv4)
         }
         OfflineMode::Off => {
             log_once("gethostbyname", "of a name: answered 'not found' (offline)");
+            note_not_found();
             0
         }
     }
@@ -192,6 +203,7 @@ unsafe extern "C" fn ios_gethostbyaddr(address: *const u8, length: u32, family: 
         Some(name) => host_entry(&name, family, bytes),
         None => {
             log_once("gethostbyaddr", "of an address: answered 'not found' (offline)");
+            note_not_found();
             0
         }
     }

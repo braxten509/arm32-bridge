@@ -36,6 +36,8 @@ const MODAL_STYLE_PARTIAL_CURL: isize = 3;
 const MODAL_DURATION_DEFAULT: f64 = 0.4;
 const MODAL_DURATION_FLIP: f64 = 0.7;
 const MODAL_DURATION_CURL: f64 = 0.6;
+/// How long a controller drawn over the window (an alert) takes to come or go.
+const OVERLAY_SECONDS: f64 = 0.25;
 const MAX_MODAL_STACK_DEPTH: usize = 64;
 
 /// A modal transition whose completion callback has not yet fired.
@@ -346,6 +348,14 @@ fn modal_motion(controller: Id, view: Id, seconds: f64, off: bool) {
     );
 }
 
+fn overlay_seconds(animated: bool) -> f64 {
+    if animated {
+        OVERLAY_SECONDS
+    } else {
+        0.0
+    }
+}
+
 /// Links `controller` as presented by `this` and displays it unless `this` is already busy.
 fn present(this: Id, controller: Id, animated: bool) -> Option<f64> {
     let shown = property_get(this, "presented").unwrap_or(0) as Id;
@@ -368,8 +378,12 @@ fn present(this: Id, controller: Id, animated: bool) -> Option<f64> {
     let mut seconds = 0.0;
     if controller != 0 {
         property_set(controller, "presenting", this as u64);
-        // Screens for services this phone doesn't offer have nothing to show.
-        if !runtime::responds(controller, "gamebridgeAnswerShown") {
+        if runtime::responds(controller, "gamebridgeShowOverlay") {
+            // An alert draws itself over the window; nothing slides in.
+            runtime::send(controller, "gamebridgeShowOverlay", &[]);
+            seconds = overlay_seconds(animated);
+        } else if !runtime::responds(controller, "gamebridgeAnswerShown") {
+            // Screens for services this phone doesn't offer have nothing to show.
             seconds = show_presented(this, controller, animated);
         }
         put_on_screen(controller);
@@ -380,6 +394,10 @@ fn present(this: Id, controller: Id, animated: bool) -> Option<f64> {
 /// Removes a presented controller's view from its window and optionally restores the covered view.
 fn hide_presented(controller: Id, bottom: Id, uncovered: Id, animated: bool, restore: bool) -> f64 {
     modal_begin(controller);
+    if runtime::responds(controller, "gamebridgeHideOverlay") {
+        runtime::send(controller, "gamebridgeHideOverlay", &[]);
+        return overlay_seconds(animated);
+    }
     let Some(window) = property_get(controller, "presentedInWindow")
         .map(|window| window as Id)
         .filter(|&window| window != 0)

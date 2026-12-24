@@ -5,12 +5,13 @@
 //! to and from Linux/Android while keeping all non-loopback network traffic offline.
 //!
 //! Main parts, in order: job submodules (`addresses`, `control`, `interfaces`, `lookup`,
-//! `messages`, `options`, `resolver`, `send_file`, `sockets`), crate-internal re-exports for the 32-bit bridge, companion tests, and `register`.
+//! `lookup_errors`, `messages`, `options`, `resolver`, `send_file`, `sockets`), crate-internal re-exports for the 32-bit bridge, companion tests, and `register`.
 
 mod addresses;
 mod control;
 mod interfaces;
 mod lookup;
+mod lookup_errors;
 mod messages;
 mod options;
 mod resolver;
@@ -29,6 +30,7 @@ pub(crate) use lookup::{
 };
 #[cfg(test)]
 pub(crate) use lookup::{ios_getaddrinfo, AppleAddrinfo};
+pub(crate) use lookup_errors::last_lookup_error;
 pub(crate) use options::{ios_getsockopt, ios_setsockopt};
 pub(crate) use sockets::{
     ios_accept, ios_bind, ios_connect, ios_getpeername, ios_getsockname, ios_listen, ios_recv, ios_recvfrom, ios_send,
@@ -41,6 +43,7 @@ pub fn register(registry: &mut Registry) {
     options::register(registry);
     control::register(registry);
     lookup::register(registry);
+    lookup_errors::register(registry);
     interfaces::register(registry);
     messages::register(registry);
     resolver::register(registry);
