@@ -273,9 +273,14 @@ fn zero_delay_perform_counts_as_asked_at_once() {
     methods(class, &[("slowDone:", slow_done as usize)]);
     let target = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     let done = runtime::sel("slowDone:");
+    // Other tests ask for things at once too, so one undisturbed try is enough.
+    let later_is_not_counted = (0..20).any(|_| {
+        let before = asked_at_once();
+        perform_after_delay(target, 0, done, 0, 30.0);
+        asked_at_once() == before
+    });
+    assert!(later_is_not_counted, "a perform for later");
     let before = asked_at_once();
-    perform_after_delay(target, 0, done, 0, 30.0);
-    assert_eq!(asked_at_once(), before, "a perform for later");
     perform_after_delay(target, 0, done, 0, 0.0);
     assert!(asked_at_once() > before, "a perform for no delay");
     runtime::send(

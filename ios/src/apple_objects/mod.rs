@@ -4,11 +4,13 @@
 //! framework and 32-bit bridge layers via its `runtime`, `reflect`, and `forward` submodules.
 //! Uses `crate::loader::{report, symbols}`, `crate::apple_system::mach`, and `crate::fw::{counted, string}`.
 //!
-//! Main parts, in order: public submodules, shared locks and synchronization state, symbol
-//! registration (`register`), property and struct-copy hooks, `@synchronized` and associated
-//! objects, exception/lookup helpers, and ARC reference-counting entry points.
+//! Main parts, in order: public submodules (`forward`, `message_forward`, `reflect`,
+//! `runtime`), shared locks and synchronization state, symbol registration (`register`),
+//! property and struct-copy hooks, `@synchronized` and associated objects, exception/lookup
+//! helpers, and ARC reference-counting entry points.
 
 pub mod forward;
+pub mod message_forward;
 pub mod reflect;
 pub mod runtime;
 
@@ -93,6 +95,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("protocol_conformsToProtocol", protocol_conforms as usize);
     registry.function("__objc_personality_v0", personality as usize);
     reflect::register(registry);
+    message_forward::register(registry);
     registry.data("_objc_empty_cache", leak([0usize; 4]));
     registry.data("_objc_empty_vtable", leak([0usize; 4]));
     // Exception type records; only read while an exception is in flight.
@@ -277,6 +280,23 @@ extern "C" fn set_associated(object: Id, key: usize, value: Id, policy: usize) {
     }
 }
 
+/// Drops everything associated with an object being destroyed, releasing what was retained.
+fn remove_associated(object: Id) {
+    let mut released = Vec::new();
+    if let Some(table) = ASSOCIATED.lock().unwrap().as_mut() {
+        table.retain(|&(owner, _), &mut (value, retained)| {
+            if owner == object && retained {
+                released.push(value);
+            }
+            owner != object
+        });
+    }
+    // Outside the lock: releasing may run clean-up that associates or removes.
+    for value in released {
+        crate::apple::shared::counted::release(value);
+    }
+}
+
 extern "C" fn protocol_conforms(protocol: usize, other: usize) -> bool {
     if protocol == other {
         return true;
@@ -348,8 +368,8 @@ extern "C" fn arc_retain_autorelease(object: Id) -> Id {
     crate::apple::shared::counted::autorelease(crate::apple::shared::counted::retain(object))
 }
 
-// Weak references: zeroed when a counted object goes (fw/counted.rs);
-// for every other object they are plain stores, as objects never go.
+// Weak references (fw/counted.rs): zeroed when a counted object goes, or one the
+// game destroys with object_dispose; other objects never go.
 
 extern "C" fn arc_store_weak(location: *mut Id, object: Id) -> Id {
     crate::apple::shared::counted::store_weak(location, object)

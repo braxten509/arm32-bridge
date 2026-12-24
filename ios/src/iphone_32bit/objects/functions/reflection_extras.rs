@@ -116,7 +116,7 @@ pub(super) fn object_indexed_ivars(context: &Ctx, words: Words) -> Result<u64, S
     }
     let is_class = {
         let bridge = context.lock();
-        bridge.classes.class(object).is_some() || reflection_protocols::is_dynamic_class(object)
+        bridge.classes.class(object).is_some() || reflection_protocols::is_dynamic_class(context, object)
     };
     if is_class {
         return ok(object + CLASS_STRUCT_BYTES);
@@ -411,7 +411,7 @@ fn framework_class_info(context: &Ctx, class: u32) -> (String, bool) {
 fn apply_method_imp(context: &Ctx, method_entry: u32, new_imp: u32) -> u32 {
     let old_imp = context.word(method_entry + METHOD_IMP_OFFSET);
     context.set_word(method_entry + METHOD_IMP_OFFSET, new_imp);
-    let Some((class, name)) = method_owner(method_entry) else {
+    let Some((class, name)) = method_owner(context, method_entry) else {
         return old_imp;
     };
     let types = context.cstr(context.word(method_entry + METHOD_TYPES_OFFSET));

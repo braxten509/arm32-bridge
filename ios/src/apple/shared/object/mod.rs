@@ -23,8 +23,8 @@ mod observing_tests;
 pub use coding::register_collection_coding;
 pub use fields::{float_as_double, set_extra_fields, set_extra_method_types, type_codes, Field};
 pub use observing::{
-    did_change, is_observed_setter, kvo_active, kvo_notify, kvo_object_gone, kvo_registrations_naming,
-    observed_setter_key, will_change, SETTERS_ADDED,
+    did_change, is_observed_setter, kvo_active, kvo_forget_object, kvo_notify, kvo_object_gone,
+    kvo_registrations_naming, observed_setter_key, will_change, SETTERS_ADDED,
 };
 
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};

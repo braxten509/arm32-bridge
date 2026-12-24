@@ -4,13 +4,15 @@
 //! (via `get_instance_variable`), and Objective-C code that inspects or edits classes at
 //! run time. Uses `super::runtime` and `crate::loader::symbols`.
 //!
-//! Main parts, in order: submodules (`block_implementations`, `classes`, `metadata`, and
-//! unit tests), re-exports,
+//! Main parts, in order: submodules (`accessors`, `block_implementations`, `classes`,
+//! `instances`, `metadata`, and unit tests), re-exports,
 //! symbol registration (`register`), method lookup and swizzling handlers, and shared
 //! read-only class helpers.
 
+mod accessors;
 mod block_implementations;
 mod classes;
+mod instances;
 mod metadata;
 
 #[cfg(test)]
@@ -20,7 +22,7 @@ use crate::loader::symbols::Registry;
 
 use super::runtime::{cstr, lock, Class, ClassObject, Imp, MethodObject, Sel};
 
-pub(crate) use metadata::get_instance_variable;
+pub(crate) use metadata::{add_category_properties, get_instance_variable};
 pub use metadata::{attribute_string, parse_attributes, MethodDescription};
 
 const CLASS_DATA_MASK: usize = !7;
@@ -49,8 +51,10 @@ pub fn register(registry: &mut Registry) {
     registry.function("method_getReturnType", method_get_return_type as usize);
     registry.function("method_copyArgumentType", method_copy_argument_type as usize);
     registry.function("method_getArgumentType", method_get_argument_type as usize);
+    accessors::register(registry);
     block_implementations::register(registry);
     classes::register(registry);
+    instances::register(registry);
     metadata::register(registry);
 }
 
@@ -84,6 +88,14 @@ pub(super) unsafe fn read<T: Copy>(address: usize) -> T {
 /// A class's compiled description (class_ro_t).
 pub(super) fn class_read_only(class: Class) -> usize {
     unsafe { (*(class as *const ClassObject)).data & CLASS_DATA_MASK }
+}
+
+/// The class itself, or for a metaclass the class it belongs to (the one +initialize is sent to).
+pub(super) fn paired_class(class: Class) -> Class {
+    match lock().classes.get(&class) {
+        Some(record) if record.meta => record.partner,
+        _ => class,
+    }
 }
 
 pub(super) extern "C" fn get_instance_method(class: Class, selector: Sel) -> usize {
@@ -156,11 +168,19 @@ pub(super) extern "C" fn method_exchange_implementations(first: usize, second: u
     lock().exchange_methods(first, second);
 }
 
+/// The code a message would run; `_objc_msgForward` when there is none, after the class's
+/// resolver had its chance to add one. As on Apple, +initialize runs first (it may add methods).
 extern "C" fn get_method_implementation(class: Class, selector: Sel) -> Imp {
     if class == 0 || selector == 0 {
         return 0;
     }
-    lock().lookup(class, selector).unwrap_or(0)
+    super::runtime::ensure_initialized(paired_class(class));
+    if let Some(implementation) = lock().lookup(class, selector) {
+        return implementation;
+    }
+    super::forward::resolve_method(class, selector);
+    let found = lock().lookup(class, selector);
+    found.unwrap_or_else(super::message_forward::address)
 }
 
 extern "C" fn copy_method_list(class: Class, count: *mut u32) -> usize {
@@ -242,10 +262,7 @@ extern "C" fn method_get_argument_type(
 }
 
 fn method_encoding_parts(method: usize) -> Vec<String> {
-    if method == 0 {
-        return Vec::new();
-    }
-    let types = unsafe { (*(method as *const MethodObject)).types };
+    let types = accessors::type_encoding(method);
     if types == 0 {
         return Vec::new();
     }
