@@ -322,11 +322,11 @@ pub(super) extern "C" fn storage_from_drawable(this: Id, _: Sel, target: Enum, l
 }
 
 pub(super) extern "C" fn retain(this: Id, _: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 pub(super) extern "C" fn release(this: Id, _: Sel) {
-    counted::release(this)
+    counted::root_release(this)
 }
 
 pub(super) extern "C" fn autorelease(this: Id, _: Sel) -> Id {

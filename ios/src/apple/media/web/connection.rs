@@ -23,7 +23,7 @@ use super::transport::{
 };
 use crate::apple::core_data::{collections, data, run_loop, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::ignore_object;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -248,14 +248,14 @@ fn deliver_async_handler(raw: usize) {
 }
 
 extern "C" fn connection_init(this: Id, _selector: Sel, request: Id, delegate: Id) -> Id {
-    property_set(this, "request", request as u64);
+    property_set_held(this, "request", request);
     hold_delegate(this, delegate);
     start_connection(this);
     this
 }
 
 extern "C" fn connection_init_start(this: Id, _selector: Sel, request: Id, delegate: Id, start: u8) -> Id {
-    property_set(this, "request", request as u64);
+    property_set_held(this, "request", request);
     hold_delegate(this, delegate);
     if start != 0 {
         start_connection(this);

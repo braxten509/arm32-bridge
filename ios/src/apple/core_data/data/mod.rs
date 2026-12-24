@@ -23,6 +23,7 @@ use crate::apple::shared::object::define_class;
 use crate::apple_objects::runtime::{self, lock, Class, Id};
 use crate::loader::symbols::Registry;
 
+pub(in crate::apple::core_data) use methods::file_error;
 pub use storage::{game_free, keep_bytes_in, ByteHeap, Bytes, HeapHeld};
 
 const DATA_INSTANCE_SIZE: usize = 16;

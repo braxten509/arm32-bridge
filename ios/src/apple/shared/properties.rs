@@ -193,6 +193,14 @@ pub fn property_set(object: Id, key: &'static str, value: u64) {
     crate::apple::core_data::changes::changed(object);
 }
 
+/// Stores an object property like `property_set`, for objects that are never let go.
+///
+/// Most objects need no keeping, since they never end; those that count for themselves do.
+pub fn property_set_held(object: Id, key: &'static str, value: Id) {
+    super::self_counted::hold(value);
+    property_set(object, key, value as u64);
+}
+
 /// Returns the drawing-content version stamp for `object`, or `0` if never updated.
 pub fn content_stamp(object: Id) -> u64 {
     property_get(object, CONTENT_STAMP_KEY).unwrap_or(0)

@@ -212,6 +212,7 @@ extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
         "dataStore",
         "pagePreferences",
         "agentName",
+        "schemeHandlers",
     ] {
         property_set_object(copy, key, get_id(this, key));
     }
@@ -222,6 +223,9 @@ extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
         "pictureInPicture",
         "suppresses",
         "detectorTypes",
+        "requiresUserActionForMediaPlayback",
+        "limitsNavigationsToAppBoundDomains",
+        "upgradeKnownHostsToHTTPS",
     ] {
         if let Some(value) = property_get(this, key) {
             property_set(copy, key, value);

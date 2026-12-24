@@ -13,6 +13,7 @@ mod archiver;
 mod encoding;
 mod motion;
 mod pasteboard;
+mod secure_archives;
 mod time_zone;
 mod unarchiver;
 
@@ -47,6 +48,7 @@ pub fn register(registry: &mut Registry) {
     }
     archiver::register();
     unarchiver::register();
+    secure_archives::register();
 
     let object = runtime::class_named("NSObject");
     methods(

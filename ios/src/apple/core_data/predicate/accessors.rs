@@ -98,6 +98,7 @@ pub(super) fn predicate_text(predicate_id: Id) -> String {
     match predicate_of(predicate_id) {
         Some(Predicate::Value(true)) => "TRUEPREDICATE".into(),
         Some(Predicate::Value(false)) => "FALSEPREDICATE".into(),
+        Some(Predicate::Block(block)) => format!("BLOCKPREDICATE({block:#x})"),
         Some(Predicate::Compound { kind, subpredicates }) => {
             let parts: Vec<String> = subpredicates
                 .iter()

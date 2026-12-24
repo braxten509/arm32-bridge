@@ -18,6 +18,7 @@ use crate::apple::services::extras;
 use crate::apple_objects::runtime::{self, Id};
 
 const NOT_CONNECTED_ERROR: isize = -1009;
+const STREAM_PIECE_BYTES: usize = 65536;
 
 /// Creates the standard `NSURLErrorNotConnectedToInternet` (`-1009`) error object.
 pub(crate) fn offline_error() -> Id {
@@ -76,8 +77,11 @@ pub(crate) fn extract_ns_url_request(request_object: Id) -> Option<(Id, Request)
         }
     }
     let body_object = runtime::send(request_object, "HTTPBody", &[]);
-    let body = if body_object == 0 {
+    // Without a network nothing is sent, and the stream stays unread for whoever else wants it.
+    let body = if body_object == 0 && global_mode() == OfflineMode::Off {
         Vec::new()
+    } else if body_object == 0 {
+        body_from_stream(runtime::send(request_object, "HTTPBodyStream", &[]))
     } else {
         data::bytes(body_object)
     };
@@ -93,6 +97,25 @@ pub(crate) fn extract_ns_url_request(request_object: Id) -> Option<(Id, Request)
             body,
         },
     ))
+}
+
+/// What a request's body stream has ready to give. One still waiting to be filled gives nothing.
+fn body_from_stream(stream: Id) -> Vec<u8> {
+    let mut body = Vec::new();
+    if stream == 0 {
+        return body;
+    }
+    let mut piece = vec![0u8; STREAM_PIECE_BYTES];
+    runtime::send(stream, "open", &[]);
+    while runtime::send(stream, "hasBytesAvailable", &[]) & 0xFF != 0 {
+        let count = runtime::send(stream, "read:maxLength:", &[piece.as_mut_ptr() as usize, piece.len()]) as isize;
+        if count <= 0 {
+            break;
+        }
+        body.extend_from_slice(&piece[..count as usize]);
+    }
+    runtime::send(stream, "close", &[]);
+    body
 }
 
 /// Builds an `NSHTTPURLResponse` and uncompressed body bytes matching iOS automatic gzip decoding.

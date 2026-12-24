@@ -14,7 +14,7 @@
 use super::array::{array_from, array_items};
 use super::enumerator::enumerator;
 use super::{
-    compare_with_block, keep_all, keys_equal, let_go_all, merge_sort, nil_entry, out_of_range,
+    compare_with_block, keep_all, keys_equal, let_go_all, merge_sort, nil_entry, nil_terminated, out_of_range,
     COLLECTION_INSTANCE_SIZE, NOT_FOUND, PAYLOAD_OFFSET,
 };
 use crate::apple::core_data::string;
@@ -26,6 +26,8 @@ use crate::apple_system::mach::BlockHeader;
 
 const ENUMERATION_REVERSE: usize = 2;
 const FAST_ENUMERATION_WORDS: usize = 8;
+
+crate::apple_system::libc::variadic!(ios_ordered_set_with_objects, 3, ios_ordered_set_with_objects_impl);
 
 /// Registers `NSOrderedSet` and `NSMutableOrderedSet` classes and Objective-C methods.
 pub(super) fn register() {
@@ -40,6 +42,7 @@ pub(super) fn register() {
             ("orderedSetWithSet:", ordered_with_set as usize),
             ("orderedSetWithOrderedSet:", ordered_with_ordered as usize),
             ("orderedSetWithObjects:count:", ordered_with_objects_count as usize),
+            ("orderedSetWithObjects:", ios_ordered_set_with_objects as usize),
         ],
     );
     methods(
@@ -204,6 +207,15 @@ extern "C" fn ordered_init_ordered(this: Id, _: Sel, other: Id) -> Id {
 
 extern "C" fn ordered_with_objects_count(class: Class, selector: Sel, list: *const Id, count: usize) -> Id {
     ordered_init_objects_count(runtime::alloc_instance(class), selector, list, count)
+}
+
+#[no_mangle]
+extern "C" fn ios_ordered_set_with_objects_impl(class: Class, _: Sel, first: Id, arguments: *const u64) -> Id {
+    let object = runtime::alloc_instance(class);
+    for item in nil_terminated(first, arguments) {
+        push_unique(object, item);
+    }
+    object
 }
 
 extern "C" fn ordered_init_objects_count(this: Id, _: Sel, list: *const Id, count: usize) -> Id {

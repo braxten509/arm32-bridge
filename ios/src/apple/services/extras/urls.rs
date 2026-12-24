@@ -43,6 +43,10 @@ pub(super) fn register() {
             ("fileURLWithPathComponents:", url_file_with_components as usize),
             ("URLWithString:", url_with_string as usize),
             ("URLWithString:relativeToURL:", url_with_string_relative as usize),
+            (
+                "URLWithString:encodingInvalidCharacters:",
+                url_with_string_encoding as usize,
+            ),
         ],
     );
     methods(
@@ -297,6 +301,25 @@ extern "C" fn url_with_string(_: Class, _: Sel, text: Id) -> Id {
     } else {
         url(&string::get(text), false)
     }
+}
+
+/// Characters no part of an address may hold as they are get percent codes, or make it nil.
+extern "C" fn url_with_string_encoding(class: Class, selector: Sel, text: Id, encodes: u8) -> Id {
+    const PLAIN: &str = "-._~:/?#[]@!$&'()*+,;=%";
+    if text == 0 {
+        return 0;
+    }
+    let mut encoded = String::new();
+    for byte in string::get(text).bytes() {
+        if byte.is_ascii_alphanumeric() || PLAIN.contains(byte as char) && byte.is_ascii() {
+            encoded.push(byte as char);
+        } else if encodes != 0 {
+            encoded.push_str(&format!("%{byte:02X}"));
+        } else {
+            return 0;
+        }
+    }
+    url_with_string(class, selector, string::make(&encoded))
 }
 
 extern "C" fn url_init_with_string(_this: Id, _: Sel, text: Id) -> Id {

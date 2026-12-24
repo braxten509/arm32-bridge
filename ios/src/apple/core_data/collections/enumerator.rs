@@ -17,12 +17,17 @@ use super::dictionary::{dictionary_pairs, pairs};
 use super::hash_order::hash_order;
 use super::{COLLECTION_INSTANCE_SIZE, PAYLOAD_OFFSET};
 use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::self_counted;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 static ENUMERATOR_CLASS: OnceLock<Class> = OnceLock::new();
 
 /// Allocates an `NSEnumerator` walking `list` from index 0.
+///
+/// Entries that count for themselves stay until the pool drains: a class with storage of its own
+/// may have made them only for this list.
 pub fn enumerator(list: Vec<Id>) -> Id {
+    list.iter().for_each(|&item| self_counted::keep_for_pool(item));
     let object = runtime::alloc_instance(*ENUMERATOR_CLASS.get().unwrap());
     unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut (Vec<Id>, usize)) = Box::into_raw(Box::new((list, 0))) };
     object

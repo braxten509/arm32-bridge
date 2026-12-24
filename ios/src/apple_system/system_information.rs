@@ -11,6 +11,8 @@ use crate::apple::core_data::system_version;
 use crate::loader::symbols::{leak_cstr, Registry};
 use crate::loader::{try_loaded, varargs};
 use std::ffi::CStr;
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn device_model() -> String {
     std::env::var("IOS_DEVICE").unwrap_or_else(|_| "iPhone6,1".into())
@@ -28,7 +30,13 @@ pub fn sysctl_value(name: &str) -> Option<Vec<u8>> {
         "kern.osversion" => [system_version::build_version().as_bytes(), b"\0"].concat(),
         "kern.osrelease" => b"14.0.0\0".to_vec(),
         "kern.ostype" => b"Darwin\0".to_vec(),
-        "hw.ncpu" | "hw.activecpu" | "hw.physicalcpu" | "hw.logicalcpu" => cpus.to_le_bytes().to_vec(),
+        "kern.boottime" => boot_time().to_vec(),
+        "kern.bootsessionuuid" => {
+            let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+            [boot.trim().to_uppercase().as_bytes(), b"\0"].concat()
+        }
+        "hw.ncpu" | "hw.activecpu" | "hw.availcpu" | "hw.physicalcpu" | "hw.logicalcpu" | "hw.physicalcpu_max"
+        | "hw.logicalcpu_max" => cpus.to_le_bytes().to_vec(),
         "hw.memsize" => (1u64 << 30).to_le_bytes().to_vec(),
         "hw.physmem" | "hw.usermem" => (1u32 << 30).to_le_bytes().to_vec(),
         "hw.pagesize" => 16384i32.to_le_bytes().to_vec(),
@@ -40,6 +48,23 @@ pub fn sysctl_value(name: &str) -> Option<Vec<u8>> {
         "hw.cputype" => 0x0100_000Ci32.to_le_bytes().to_vec(),
         "hw.cpusubtype" => 0i32.to_le_bytes().to_vec(),
         _ => return None,
+    })
+}
+
+/// When the device was started, as a 64-bit `struct timeval` (seconds, then microseconds in the
+/// low half of the second word). Worked out once, so that it never moves, as Apple's does not.
+fn boot_time() -> [u8; 16] {
+    static STARTED: OnceLock<[u8; 16]> = OnceLock::new();
+    *STARTED.get_or_init(|| {
+        let mut awake: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut awake) };
+        let running = Duration::new(awake.tv_sec as u64, awake.tv_nsec as u32);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let started = now.saturating_sub(running);
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&started.as_secs().to_le_bytes());
+        bytes[8..12].copy_from_slice(&started.subsec_micros().to_le_bytes());
+        bytes
     })
 }
 
@@ -86,8 +111,16 @@ pub fn sysctl_name(parts: &[i32]) -> Option<&'static str> {
         [6, 3, ..] => Some("hw.ncpu"),
         [6, 5, ..] => Some("hw.physmem"),
         [6, 7, ..] => Some("hw.pagesize"),
+        [6, 16, ..] => Some("hw.cachelinesize"),
+        [6, 17, ..] => Some("hw.l1icachesize"),
+        [6, 18, ..] => Some("hw.l1dcachesize"),
+        [6, 20, ..] => Some("hw.l2cachesize"),
         [6, 24, ..] => Some("hw.memsize"),
+        [6, 25, ..] => Some("hw.availcpu"),
         [6, 15, ..] => Some("hw.cpufrequency"),
+        [1, 1, ..] => Some("kern.ostype"),
+        [1, 2, ..] => Some("kern.osrelease"),
+        [1, 21, ..] => Some("kern.boottime"),
         [1, 65, ..] => Some("kern.osversion"),
         _ => None,
     }

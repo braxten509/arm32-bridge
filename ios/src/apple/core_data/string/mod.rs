@@ -6,7 +6,7 @@
 //!
 //! Uses `crate::apple::shared::object`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`, delegating method groups to `creation`, `encoding`, `formatting`,
-//! `operations`, and `paths`.
+//! `operations`, and `paths`, and classes with storage of their own to `other_storage`.
 //!
 //! Main parts, in order: submodule declarations and re-exports, layout and hash constants, `Text`
 //! and `Range` types, `register`, public string inspection and hashing functions, and sibling
@@ -18,6 +18,7 @@ mod encoding_extras;
 mod formatting;
 mod operations;
 mod operations_extras;
+mod other_storage;
 mod paths;
 
 #[cfg(test)]
@@ -108,8 +109,9 @@ pub fn is_string(object: Id) -> bool {
     runtime_state.is_subclass(class, string_class())
 }
 
-/// Returns the mutable `Text` storage behind any string object (ours or compiled-in constant).
-pub fn text(object: Id) -> *mut Text {
+/// Returns the mutable `Text` storage behind one of our string objects or a compiled-in constant.
+/// Never for a class with storage of its own (`other_storage`).
+fn text(object: Id) -> *mut Text {
     // The class pointer is the object's first word (no runtime lock needed).
     let class = if object == 0 {
         0
@@ -154,7 +156,7 @@ pub fn get(object: Id) -> String {
     if !is_string(object) {
         return describe(object);
     }
-    unsafe { (*text(object)).string() }
+    string_of(object)
 }
 
 /// Formats an object for `%@` and logs: strings directly, other objects via `-description`.
@@ -163,7 +165,7 @@ pub fn describe(object: Id) -> String {
         return "(null)".into();
     }
     if is_string(object) {
-        return unsafe { (*text(object)).string() };
+        return string_of(object);
     }
     if runtime::responds(object, "description") {
         let described = runtime::send(object, "description", &[]);
@@ -218,7 +220,9 @@ pub fn plain_units(object: Id) -> Option<*const [u16]> {
         runtime_state.is_subclass(runtime_state.class_of(object), string_class())
     };
     // Through imp_for, so a subclass's +initialize has run (it may add its own -isEqual:).
-    let plain = is_string_subclass && runtime::imp_for(object, selector) == Some(operations::is_equal as usize);
+    let plain = is_string_subclass
+        && runtime::imp_for(object, selector) == Some(operations::is_equal as usize)
+        && other_storage::keeps_our_text(object);
     plain.then(|| unsafe { (*text(object)).units.as_slice() as *const [u16] })
 }
 
@@ -298,7 +302,21 @@ pub(super) fn make_in(class: Class, value: &str) -> Id {
     object
 }
 
+fn string_of(object: Id) -> String {
+    if other_storage::keeps_our_text(object) {
+        unsafe { (*text(object)).string() }
+    } else {
+        String::from_utf16_lossy(&other_storage::units_by_message(object))
+    }
+}
+
 pub(super) fn set(object: Id, value: Vec<u16>) {
+    if !other_storage::keeps_our_text(object) {
+        if !other_storage::replace_by_message(object, &value) {
+            crate::log!("NSString: {object:#x} keeps its text its own way and can't be changed");
+        }
+        return;
+    }
     unsafe {
         let storage = text(object);
         (*storage).units = value;
@@ -306,9 +324,18 @@ pub(super) fn set(object: Id, value: Vec<u16>) {
     }
 }
 
-pub(super) fn units(object: Id) -> Vec<u16> {
+/// Where one of our strings holds its UTF-16 units; `None` for a class with its own storage.
+pub(crate) fn units_pointer(object: Id) -> Option<*const u16> {
+    other_storage::keeps_our_text(object).then(|| unsafe { (*text(object)).units.as_ptr() })
+}
+
+/// A copy of any string's UTF-16 units.
+pub(crate) fn units(object: Id) -> Vec<u16> {
     if object == 0 {
         return Vec::new();
+    }
+    if !other_storage::keeps_our_text(object) {
+        return other_storage::units_by_message(object);
     }
     unsafe { (*text(object)).units.clone() }
 }

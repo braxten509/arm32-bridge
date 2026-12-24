@@ -182,11 +182,11 @@ extern "C" fn options_init(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn options_retain(this: Id, _selector: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn options_release(this: Id, _selector: Sel) {
-    counted::release(this);
+    counted::root_release(this);
 }
 
 extern "C" fn options_autorelease(this: Id, _selector: Sel) -> Id {

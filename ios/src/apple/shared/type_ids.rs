@@ -93,11 +93,11 @@ pub fn type_id_of(object: Id) -> Option<usize> {
 }
 
 extern "C" fn retain_method(this: Id, _: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn release_method(this: Id, _: Sel) {
-    counted::release(this)
+    counted::root_release(this)
 }
 
 extern "C" fn autorelease_method(this: Id, _: Sel) -> Id {

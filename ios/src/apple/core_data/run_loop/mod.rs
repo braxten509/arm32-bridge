@@ -18,6 +18,7 @@ mod perform;
 mod port;
 mod thread;
 mod timer;
+mod timer_blocks;
 
 #[cfg(test)]
 mod loop_tests;

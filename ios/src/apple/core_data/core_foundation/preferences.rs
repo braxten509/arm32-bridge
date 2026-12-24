@@ -167,10 +167,15 @@ extern "C" fn cf_preferences_copy_app_value(key: Id, application_id: Id) -> Id {
             return plist::to_immutable_object(value);
         }
     }
-    stores
+    let shared = stores
         .get(ANY_APPLICATION_KEY)
         .and_then(|map| map.get(&key_name))
-        .map_or(0, plist::to_immutable_object)
+        .map_or(0, plist::to_immutable_object);
+    drop(stores);
+    match shared {
+        0 => counted::retain(foundation::global_setting(key)),
+        found => found,
+    }
 }
 
 extern "C" fn cf_preferences_copy_application_list(_user: Id, _host: Id) -> Id {

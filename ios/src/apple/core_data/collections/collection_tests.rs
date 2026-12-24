@@ -15,6 +15,7 @@ use std::cmp::Ordering;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Mutex, Once};
 
+use super::dictionary::dictionary_object_for_key;
 use super::{
     array_from, array_items, dictionary_from, dictionary_get, dictionary_pairs, enumerator, keys_equal, number_as_i64,
     number_int,
@@ -111,7 +112,7 @@ extern "C" fn own_words_remove(_this: Id, _: Sel, key: Id) {
 }
 
 extern "C" fn shouting_object_for_key(this: Id, _: Sel, key: Id) -> Id {
-    let value = dictionary_get(this, key);
+    let value = dictionary_object_for_key(this, 0, key);
     if value == 0 {
         0
     } else {

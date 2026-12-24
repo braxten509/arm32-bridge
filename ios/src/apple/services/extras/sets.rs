@@ -9,16 +9,20 @@
 //! Main parts, in order: payload constants, public `set_from`, internal storage helpers and
 //! `register`, variadic constructors, and Objective-C set query/mutation methods.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
-use crate::apple::core_data::{collections, predicate, string};
+use crate::apple::core_data::collections::{self, make_with_initializer};
+use crate::apple::core_data::{predicate, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
 const PAYLOAD_OFFSET: usize = 8;
+/// The initializer every way of filling a set can go through.
+const INITIALIZER: &str = "initWithObjects:count:";
 const FAST_ENUMERATION_WORDS: usize = 8;
 
 /// Per-element multiplicities for `NSCountedSet` instances keyed by `(set_id, stored_item_id)`.
@@ -136,6 +140,22 @@ pub(super) fn items(object: Id) -> &'static mut Vec<Id> {
     }
 }
 
+/// A set's members for reading. A class with storage of its own (Swift hands its sets over as
+/// such) is asked for them through `-objectEnumerator`, one of the methods it must have.
+fn members(set: Id) -> Cow<'static, [Id]> {
+    if set == 0 {
+        return Cow::Borrowed(&[]);
+    }
+    static ENUMERATOR: OnceLock<Sel> = OnceLock::new();
+    let selector = *ENUMERATOR.get_or_init(|| runtime::sel("objectEnumerator"));
+    if runtime::imp_for(set, selector) == Some(set_enumerator as usize) {
+        return Cow::Borrowed(items(set));
+    }
+    let enumerator = runtime::send(set, "objectEnumerator", &[]);
+    let next = || Some(runtime::send(enumerator, "nextObject", &[])).filter(|&item| item != 0);
+    Cow::Owned(std::iter::from_fn(next).collect())
+}
+
 fn same(first: Id, second: Id) -> bool {
     first == second || (first != 0 && second != 0 && runtime::send(first, "isEqual:", &[second]) & 0xFF != 0)
 }
@@ -164,7 +184,7 @@ fn remove_where(set: Id, gone: impl Fn(Id) -> bool) {
 /// Creates a new `NSSet` containing the same retained members as `this`.
 fn new_copy(this: Id) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSSet"));
-    *items(object) = items(this).clone();
+    *items(object) = members(this).into_owned();
     items(object).iter().for_each(|&entry| counted::keep(entry));
     object
 }
@@ -192,8 +212,12 @@ crate::apple_system::libc::variadic!(ios_set_init_with_objects, 3, ios_set_init_
 
 #[no_mangle]
 extern "C" fn ios_set_with_objects_impl(class: Class, _: Sel, first: Id, varargs: *const u64) -> Id {
+    let list = nil_terminated(first, varargs);
+    if let Some(made) = make_with_initializer(class, &[(INITIALIZER, &[list.as_ptr() as usize, list.len()])]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
-    for item in nil_terminated(first, varargs) {
+    for item in list {
         add(object, item);
     }
     object
@@ -208,13 +232,16 @@ extern "C" fn ios_set_init_with_objects_impl(this: Id, _: Sel, first: Id, vararg
 }
 
 extern "C" fn set_empty(class: Class, _: Sel) -> Id {
+    if let Some(made) = make_with_initializer(class, &[("init", &[]), (INITIALIZER, &[0, 0])]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
     items(object);
     object
 }
 
-extern "C" fn set_with_capacity(class: Class, selector: Sel, _capacity: usize) -> Id {
-    set_empty(class, selector)
+extern "C" fn set_with_capacity(class: Class, selector: Sel, capacity: usize) -> Id {
+    make_with_initializer(class, &[("initWithCapacity:", &[capacity])]).unwrap_or_else(|| set_empty(class, selector))
 }
 
 extern "C" fn set_init(this: Id, _: Sel) -> Id {
@@ -228,20 +255,31 @@ extern "C" fn set_init_capacity(this: Id, _: Sel, _capacity: usize) -> Id {
 }
 
 extern "C" fn set_with_object(class: Class, _: Sel, item: Id) -> Id {
+    if let Some(made) = make_with_initializer(class, &[(INITIALIZER, &[&item as *const Id as usize, 1])]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
     add(object, item);
     object
 }
 
 extern "C" fn set_with_array(class: Class, _: Sel, array: Id) -> Id {
+    let list = collections::array_items(array);
+    let given = [list.as_ptr() as usize, list.len()];
+    if let Some(made) = make_with_initializer(class, &[("initWithArray:", &[array]), (INITIALIZER, &given)]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
-    for item in collections::array_items(array) {
+    for item in list {
         add(object, item);
     }
     object
 }
 
 extern "C" fn set_with_set(class: Class, selector: Sel, other: Id) -> Id {
+    if let Some(made) = make_with_initializer(class, &[("initWithSet:", &[other])]) {
+        return made;
+    }
     let all = if other == 0 {
         collections::array_from(&[])
     } else {
@@ -255,11 +293,11 @@ extern "C" fn set_count(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn set_contains(this: Id, _: Sel, item: Id) -> bool {
-    items(this).iter().any(|&entry| same(entry, item))
+    members(this).iter().any(|&entry| same(entry, item))
 }
 
 extern "C" fn set_member(this: Id, _: Sel, item: Id) -> Id {
-    items(this)
+    members(this)
         .iter()
         .copied()
         .find(|&entry| same(entry, item))
@@ -267,11 +305,11 @@ extern "C" fn set_member(this: Id, _: Sel, item: Id) -> Id {
 }
 
 extern "C" fn set_any(this: Id, _: Sel) -> Id {
-    collections::hash_order(items(this)).first().copied().unwrap_or(0)
+    collections::hash_order(&members(this)).first().copied().unwrap_or(0)
 }
 
 extern "C" fn set_all(this: Id, _: Sel) -> Id {
-    collections::array_from(&collections::hash_order(items(this)))
+    collections::array_from(&collections::hash_order(&members(this)))
 }
 
 extern "C" fn set_add(this: Id, _: Sel, item: Id) {
@@ -301,7 +339,7 @@ extern "C" fn set_copy(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn set_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSMutableSet"));
-    *items(object) = items(this).clone();
+    *items(object) = members(this).into_owned();
     items(object).iter().for_each(|&entry| counted::keep(entry));
     object
 }
@@ -313,21 +351,7 @@ extern "C" fn set_enumerate(
     buffer: *mut Id,
     length: usize,
 ) -> usize {
-    unsafe {
-        let list = collections::hash_order(items(this));
-        let start = (*state)[0];
-        if start >= list.len() {
-            return 0;
-        }
-        let count = (list.len() - start).min(length.max(1));
-        for index in 0..count {
-            *buffer.add(index) = list[start + index];
-        }
-        (*state)[0] = start + count;
-        (*state)[1] = buffer as usize;
-        (*state)[2] = (&(*state)[3]) as *const usize as usize;
-        count
-    }
+    collections::fast_enumerate_slice(&collections::hash_order(&members(this)), state, buffer, length)
 }
 
 extern "C" fn set_init_with_array(this: Id, _: Sel, array: Id) -> Id {
@@ -338,6 +362,9 @@ extern "C" fn set_init_with_array(this: Id, _: Sel, array: Id) -> Id {
 }
 
 extern "C" fn set_with_objects_count(class: Class, _: Sel, list: *const Id, count: usize) -> Id {
+    if let Some(made) = make_with_initializer(class, &[(INITIALIZER, &[list as usize, count])]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
     for index in 0..count {
         add(object, unsafe { *list.add(index) });
@@ -352,26 +379,29 @@ extern "C" fn set_add_from_array(this: Id, _: Sel, array: Id) {
 }
 
 extern "C" fn set_union(this: Id, _: Sel, other: Id) {
-    for item in items(other).clone() {
+    for item in members(other).into_owned() {
         add(this, item);
     }
 }
 
 extern "C" fn set_minus(this: Id, _: Sel, other: Id) {
-    let remove = items(other).clone();
+    // A copy: `other` may be this very set.
+    let remove = members(other).into_owned();
     remove_where(this, |entry| remove.iter().any(|&other_item| same(entry, other_item)));
 }
 
 extern "C" fn set_intersects(this: Id, _: Sel, other: Id) -> bool {
-    items(this)
+    let others = members(other);
+    members(this)
         .iter()
-        .any(|&entry| items(other).iter().any(|&other_item| same(entry, other_item)))
+        .any(|&entry| others.iter().any(|&other_item| same(entry, other_item)))
 }
 
 extern "C" fn set_is_subset(this: Id, _: Sel, other: Id) -> bool {
-    items(this)
+    let others = members(other);
+    members(this)
         .iter()
-        .all(|&entry| items(other).iter().any(|&other_item| same(entry, other_item)))
+        .all(|&entry| others.iter().any(|&other_item| same(entry, other_item)))
 }
 
 extern "C" fn set_adding(this: Id, _: Sel, item: Id) -> Id {
@@ -414,7 +444,7 @@ extern "C" fn set_objects_passing(this: Id, _: Sel, block: usize) -> Id {
     let invoke: extern "C" fn(usize, Id, *mut u8) -> u8 = unsafe { std::mem::transmute((*header).invoke) };
     let result = set_empty(runtime::class_named("NSSet"), 0);
     let mut stop = 0u8;
-    for item in items(this).clone() {
+    for item in members(this).into_owned() {
         if invoke(block, item, &mut stop) != 0 {
             add(result, item);
         }
@@ -429,7 +459,7 @@ extern "C" fn set_enumerate_block(this: Id, _: Sel, block: usize) {
     let header = block as *const BlockHeader;
     let invoke: extern "C" fn(usize, Id, *mut u8) = unsafe { std::mem::transmute((*header).invoke) };
     let mut stop = 0u8;
-    for item in items(this).clone() {
+    for item in members(this).into_owned() {
         invoke(block, item, &mut stop);
         if stop != 0 {
             break;
@@ -489,7 +519,7 @@ extern "C" fn set_is_equal(this: Id, _: Sel, other: Id) -> bool {
     if !same_kind {
         return false;
     }
-    let left = items(this).clone();
+    let left = members(this);
     let right = collections::array_items(runtime::send(other, "allObjects", &[]));
     left.len() == right.len()
         && left
@@ -499,20 +529,20 @@ extern "C" fn set_is_equal(this: Id, _: Sel, other: Id) -> bool {
 
 extern "C" fn set_make_perform(this: Id, _: Sel, selector: Sel) {
     let name = runtime::lock().sel_name(selector);
-    for item in collections::hash_order(items(this)) {
+    for item in collections::hash_order(&members(this)) {
         runtime::send(item, &name, &[]);
     }
 }
 
 extern "C" fn set_make_perform_with(this: Id, _: Sel, selector: Sel, argument: Id) {
     let name = runtime::lock().sel_name(selector);
-    for item in collections::hash_order(items(this)) {
+    for item in collections::hash_order(&members(this)) {
         runtime::send(item, &name, &[argument]);
     }
 }
 
 extern "C" fn set_description(this: Id, _: Sel) -> Id {
-    let parts: Vec<String> = collections::hash_order(items(this))
+    let parts: Vec<String> = collections::hash_order(&members(this))
         .into_iter()
         .map(string::describe)
         .collect();

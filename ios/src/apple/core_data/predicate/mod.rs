@@ -75,6 +75,8 @@ static CLASSES: OnceLock<Classes> = OnceLock::new();
 
 pub(super) enum Predicate {
     Value(bool),
+    /// A copied block that answers for one object (`+predicateWithBlock:`).
+    Block(usize),
     Comparison {
         left: Id,
         right: Id,
@@ -140,7 +142,7 @@ pub(super) fn expression_of(object: Id) -> Option<&'static Expression> {
 
 pub(super) fn make_predicate(value: Predicate) -> Id {
     let class = match value {
-        Predicate::Value(_) => classes().predicate,
+        Predicate::Value(_) | Predicate::Block(_) => classes().predicate,
         Predicate::Comparison { .. } => classes().comparison,
         Predicate::Compound { .. } => classes().compound,
     };
@@ -152,7 +154,7 @@ pub(super) fn fill_predicate(object: Id, value: Predicate) -> Id {
     match &value {
         Predicate::Comparison { left, right, .. } => [*left, *right].iter().for_each(|&item| counted::keep(item)),
         Predicate::Compound { subpredicates, .. } => subpredicates.iter().for_each(|&item| counted::keep(item)),
-        Predicate::Value(_) => {}
+        Predicate::Value(_) | Predicate::Block(_) => {}
     }
     unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut Predicate) = Box::into_raw(Box::new(value)) };
     object

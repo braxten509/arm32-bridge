@@ -4,9 +4,10 @@
 //! `NSString` `UIStringDrawing` methods, measure and render `UILabel`/`UIButton` text looks, and
 //! cache rendered text PNGs across screens. Uses `ttf_parser`, `drawing`'s `Canvas`, and `shapes`.
 //!
-//! Main parts, in order: job submodules (`fonts`, `labels`, `layout`, `string_drawing`),
+//! Main parts, in order: job submodules (`attribute_drawing`, `fonts`, `labels`, `layout`, `string_drawing`),
 //! companion tests, public re-exports, and the drawing-internal `look_bitmap` re-export.
 
+mod attribute_drawing;
 mod fonts;
 mod labels;
 mod layout;

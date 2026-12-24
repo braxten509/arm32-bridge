@@ -411,6 +411,11 @@ fn sysctl_value32(name: &str) -> Option<Vec<u8>> {
         "hw.pagesize" => PAGE_SIZE.to_le_bytes().to_vec(),
         "hw.cputype" => CPU_TYPE_ARM.to_le_bytes().to_vec(),
         "hw.cpusubtype" => CPU_SUBTYPE_ARMV7.to_le_bytes().to_vec(),
+        // A 32-bit `struct timeval`: the low halves of the 64-bit one's seconds and microseconds.
+        "kern.boottime" => {
+            let wide = system_information::sysctl_value(name)?;
+            [&wide[..4], &wide[8..12]].concat()
+        }
         _ => system_information::sysctl_value(name)?,
     })
 }

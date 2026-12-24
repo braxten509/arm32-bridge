@@ -94,7 +94,7 @@ pub(super) fn utf16_units(text: Id) -> Vec<u16> {
         return Vec::new();
     }
     if string::is_string(text) {
-        unsafe { (*string::text(text)).units.clone() }
+        string::units(text)
     } else {
         string::get(text).encode_utf16().collect()
     }
@@ -318,8 +318,8 @@ extern "C" fn cf_string_get_characters_pointer(text: Id) -> *const u16 {
     if text == 0 || !string::is_string(text) {
         return std::ptr::null();
     }
-    let backing = unsafe { &*string::text(text) };
-    backing.units.as_ptr()
+    // Null means "ask for a copy", as Apple answers for text it does not hold itself.
+    string::units_pointer(text).unwrap_or(std::ptr::null())
 }
 
 extern "C" fn cf_string_get_double_value(text: Id) -> f64 {

@@ -102,9 +102,9 @@ pub(super) use ui_image::{draw_shown, shown_image, ShownImage};
 // Internal drawing items shared across sibling submodules (`compose`, `render`, `shapes`, `text`).
 use canvas_state::{standard, Blend, GraphicsState, Shadow};
 use color_space::{space_components, to_rgba, Gradient};
+pub(crate) use context_calls::current_context;
 use context_calls::{
-    canvas, context_concat_ctm, context_get_ctm, context_restore_gstate, context_save_gstate, current_context,
-    draw_text_look,
+    canvas, context_concat_ctm, context_get_ctm, context_restore_gstate, context_save_gstate, draw_text_look,
 };
 use image_decode::MOST_PIXEL_BYTES;
 use image_objects::{classes, complain, drawable, image, make_mask, state, wrap, MaskFormat};

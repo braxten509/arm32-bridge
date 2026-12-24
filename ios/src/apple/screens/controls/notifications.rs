@@ -11,7 +11,7 @@
 
 use super::helpers::{get_id, later, tell, OBJECT_INSTANCE_SIZE};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Handles `-[UIApplication registerUserNotificationSettings:]` by replying with none allowed.
@@ -54,7 +54,7 @@ pub(super) fn register() {
 extern "C" fn settings_for_types(class: Class, _: Sel, types: usize, categories: Id) -> Id {
     let object = runtime::alloc_instance(class);
     property_set(object, "types", types as u64);
-    property_set(object, "categories", categories as u64);
+    property_set_held(object, "categories", categories);
     object
 }
 

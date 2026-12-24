@@ -6,11 +6,12 @@
 //!
 //! Uses `super::{bytes, make, methods, new_object, store}`, `super::super::{plist, string}`,
 //! `crate::apple::services::extras`, `crate::apple::shared::{counted, object}`, and
-//! `crate::apple_objects::runtime`.
+//! `crate::apple_objects::runtime` and `crate::apple_system::mach` blocks.
 //!
 //! Main parts, in order: search and decoding option constants, `register_methods`, URL I/O
 //! handlers, search/Base64 handlers, and mutable byte-range handlers.
 
+use super::super::string::Range;
 use super::super::{plist, string};
 use super::methods::{
     data_init_with_contents_of_file_options, data_with_contents_of_file_options, data_write_to_file,
@@ -20,7 +21,8 @@ use super::{bytes, make, new_object, store};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple_objects::runtime::{Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::BlockHeader;
 
 const SEARCH_BACKWARDS: usize = 1;
 const SEARCH_ANCHORED: usize = 2;
@@ -49,6 +51,7 @@ pub(super) fn register_methods(data_class: Class, mutable_data_class: Class) {
             ("writeToURL:options:error:", data_write_to_url_options as usize),
             ("getBytes:", data_get_bytes as usize),
             ("rangeOfData:options:range:", data_range_of_data as usize),
+            ("enumerateByteRangesUsingBlock:", data_enumerate_byte_ranges as usize),
             ("base64Encoding", data_base64_legacy as usize),
             ("initWithBase64Encoding:", data_init_base64_legacy as usize),
             ("initWithBase64EncodedString:options:", data_init_base64_string as usize),
@@ -289,4 +292,17 @@ extern "C" fn data_reset_bytes(this: Id, _: Sel, range: string::Range) {
     let mut updated = all.as_slice().to_vec();
     updated[range.location..end].fill(0);
     all.set(&updated);
+}
+
+/// Our bytes are always in one piece, so the block is called once.
+extern "C" fn data_enumerate_byte_ranges(this: Id, _: Sel, block: usize) {
+    let length = runtime::send(this, "length", &[]);
+    if length == 0 || block == 0 {
+        return;
+    }
+    let bytes = runtime::send(this, "bytes", &[]);
+    let whole = Range { location: 0, length };
+    let header = block as *const BlockHeader;
+    let visit: extern "C" fn(usize, usize, Range, *mut u8) = unsafe { std::mem::transmute((*header).invoke) };
+    visit(block, bytes, whole, &mut 0);
 }

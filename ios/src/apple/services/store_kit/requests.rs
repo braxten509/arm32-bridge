@@ -18,7 +18,7 @@ use crate::apple::core_data::string;
 use crate::apple::media::media;
 use crate::apple::screens::controls;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -191,7 +191,7 @@ extern "C" fn request_cancel(this: Id, _: Sel) {
 }
 
 extern "C" fn receipt_request_init(this: Id, _: Sel, properties: Id) -> Id {
-    property_set(this, "receiptProperties", properties as u64);
+    property_set_held(this, "receiptProperties", properties);
     this
 }
 

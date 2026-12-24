@@ -19,7 +19,9 @@ use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{load_default_view, screen_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_held, property_set_object,
+};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -339,7 +341,7 @@ extern "C" fn tab_bar_set_items_animated(this: Id, _: Sel, items: Id, _animated:
 }
 
 extern "C" fn tab_bar_set_selected_item(this: Id, _: Sel, item: Id) {
-    property_set(this, "selectedItem", item as u64);
+    property_set_held(this, "selectedItem", item);
     refresh_tab_bar(this);
 }
 

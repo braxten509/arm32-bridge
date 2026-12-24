@@ -388,6 +388,7 @@ fn class_for_message(receiver: Id, selector: Sel, caller: usize) -> (Class, bool
     if !known {
         let name = lock().sel_name(selector);
         crate::log!("STOP: message {name} sent to {receiver:#x}, which is not an object we know (isa {isa:#x})");
+        crate::log!("  call chain:{}", crate::loader::report::call_chain());
         crate::loader::report::finish(1);
     }
     ensure_initialized(if is_class { receiver } else { isa });

@@ -14,7 +14,7 @@ use crate::apple::core_data::foundation;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
 use crate::apple::shared::stubs::return_false;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
@@ -144,6 +144,11 @@ pub(super) fn register(registry: &mut Registry) {
         &[
             ("setCategory:error:", session_set_category as usize),
             ("setCategory:withOptions:error:", session_set_category_options as usize),
+            ("setCategory:mode:options:error:", session_set_category_mode as usize),
+            (
+                "setCategory:mode:routeSharingPolicy:options:error:",
+                session_set_category_policy as usize,
+            ),
             ("category", session_category as usize),
             ("setActive:error:", yes_with_error as usize),
             ("setActive:withOptions:error:", yes_with_options_error as usize),
@@ -411,7 +416,7 @@ extern "C" fn session_shared(_class: Class, _selector: Sel) -> Id {
 }
 
 extern "C" fn session_set_category(this: Id, _selector: Sel, category: Id, _error: usize) -> bool {
-    property_set(this, "category", category as u64);
+    property_set_held(this, "category", category);
     true
 }
 
@@ -424,6 +429,30 @@ extern "C" fn session_set_category_options(
 ) -> bool {
     property_set(this, "categoryOptions", options as u64);
     session_set_category(this, selector, category, error)
+}
+
+extern "C" fn session_set_category_mode(
+    this: Id,
+    selector: Sel,
+    category: Id,
+    mode: Id,
+    options: usize,
+    error: usize,
+) -> bool {
+    session_set_mode(this, selector, mode, error)
+        && session_set_category_options(this, selector, category, options, error)
+}
+
+extern "C" fn session_set_category_policy(
+    this: Id,
+    selector: Sel,
+    category: Id,
+    mode: Id,
+    _policy: usize,
+    options: usize,
+    error: usize,
+) -> bool {
+    session_set_category_mode(this, selector, category, mode, options, error)
 }
 
 extern "C" fn session_set_mode(this: Id, _: Sel, mode: Id, error: usize) -> bool {

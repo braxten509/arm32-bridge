@@ -27,6 +27,8 @@ const CLASS_RO_NAME_OFFSET: usize = 24;
 const CLASS_RO_METHODS_OFFSET: usize = 32;
 const CLASS_RO_PROTOCOLS_OFFSET: usize = 40;
 const CLASS_RO_IVARS_OFFSET: usize = 48;
+/// The field `SWIFT_HEAPOBJECT_NON_OBJC_MEMBERS` declares in the open-source Swift runtime.
+const SWIFT_COUNT_FIELD: &str = "refCounts";
 const WORD_ALIGN_ROUND: usize = 7;
 const WORD_ALIGN_MASK: usize = !7;
 const METACLASS_INSTANCE_SIZE: usize = 40;
@@ -406,6 +408,20 @@ pub(super) unsafe fn protocol_list(list: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Whether a class's first field is the reference count of Swift's own objects.
+///
+/// Swift's collection base classes (`__SwiftNativeNSSetBase` and the like) are such. The Swift
+/// library is compiled with that count at byte 8 and its fields right after it, so they can't
+/// move for a parent of ours that is bigger than Apple's. They never use the parent's storage.
+pub(super) unsafe fn begins_with_swift_count(read_only: usize) -> bool {
+    let ivars = read::<usize>(read_only + CLASS_RO_IVARS_OFFSET);
+    if ivars == 0 || read::<u32>(ivars + LIST_COUNT_OFFSET) == 0 {
+        return false;
+    }
+    let name = read::<usize>(ivars + LIST_HEADER_BYTES + POINTER_BYTES);
+    name != 0 && cstr(name) == SWIFT_COUNT_FIELD
+}
+
 /// Slides a class's compiled ivar offset cells up by an 8-byte-aligned delta and returns it.
 pub(super) unsafe fn slide_ivars(read_only: usize, gap: usize) -> usize {
     let delta = (gap + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK;
@@ -449,7 +465,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
             .get(&superclass)
             .map(|record| record.instance_size)
             .unwrap_or(0);
-        if superclass != 0 && super_size > instance_start {
+        if superclass != 0 && super_size > instance_start && !begins_with_swift_count(read_only) {
             // Our parent class is bigger than the game expected: move the
             // game's fields up, as Apple's runtime does.
             let delta = slide_ivars(read_only, super_size - instance_start);
@@ -513,6 +529,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
                 constructs: None,
             },
         );
+        runtime.note_counting(class);
         let taken = runtime
             .by_name
             .get(&name)

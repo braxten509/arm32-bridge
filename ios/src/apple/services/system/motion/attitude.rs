@@ -366,11 +366,11 @@ extern "C" fn attitude_alloc_with_zone(class: Class, _selector: Sel, _zone: usiz
 }
 
 extern "C" fn attitude_retain(this: Id, _selector: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn attitude_release(this: Id, _selector: Sel) {
-    counted::release(this);
+    counted::root_release(this);
 }
 
 extern "C" fn attitude_autorelease(this: Id, _selector: Sel) -> Id {

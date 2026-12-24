@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 use crate::apple::core_data::{collections, string, system_version};
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader;
 use crate::loader::symbols::Registry;
@@ -66,8 +67,20 @@ pub(super) fn register(registry: &mut Registry) {
             ("systemUptime", process_system_uptime as usize),
             ("processIdentifier", process_identifier as usize),
             ("globallyUniqueString", process_globally_unique as usize),
+            // `NSProcessInfoThermalStateNominal`.
+            ("thermalState", stubs::return_nil as usize),
+            ("isLowPowerModeEnabled", stubs::return_false as usize),
+            ("isMacCatalystApp", stubs::return_false as usize),
+            ("isiOSAppOnMac", stubs::return_false as usize),
+            ("beginActivityWithOptions:reason:", process_begin_activity as usize),
+            ("endActivity:", stubs::ignore_object as usize),
         ],
     );
+}
+
+/// A token for work that must not be interrupted; nothing here interrupts it.
+extern "C" fn process_begin_activity(_this: Id, _: Sel, _options: u64, _reason: Id) -> Id {
+    runtime::alloc_instance(runtime::class_named("NSObject"))
 }
 
 crate::apple_system::libc::variadic!(ios_nslog, 1, ios_nslog_impl);

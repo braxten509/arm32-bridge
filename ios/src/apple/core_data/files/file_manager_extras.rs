@@ -3,7 +3,7 @@
 //! Companion module called by `super::file_manager::register` so `file_manager.rs` stays concise
 //! while exposing Apple's full iOS 6.1 `NSFileManager` selector surface.
 //!
-//! Uses `super::file_manager`, `crate::apple::core_data::{collections, foundation, string}`,
+//! Uses `super::file_manager`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::services::extras`, `crate::apple::shared::{object, properties, stubs}`, and
 //! `crate::apple_objects::runtime`.
 //!
@@ -16,7 +16,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::file_manager::{attributes_from_metadata, path_of, set_error};
-use crate::apple::core_data::{collections, foundation, string};
+use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -43,11 +43,6 @@ pub(super) fn register(manager: Class) {
             ("copyItemAtURL:toURL:error:", copy_item_url as usize),
             ("moveItemAtURL:toURL:error:", move_item_url as usize),
             ("removeItemAtURL:error:", remove_item_url as usize),
-            ("URLsForDirectory:inDomains:", urls_for_directory as usize),
-            (
-                "URLForDirectory:inDomain:appropriateForURL:create:error:",
-                url_for_directory as usize,
-            ),
             (
                 "replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:",
                 replace_item_url as usize,
@@ -152,7 +147,7 @@ fn url_path_id(url: Id) -> Id {
     }
 }
 
-fn file_url(path: &str) -> Id {
+pub(super) fn file_url(path: &str) -> Id {
     runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[string::make(path)])
 }
 
@@ -295,36 +290,6 @@ extern "C" fn remove_item_url(this: Id, _: Sel, url: Id, error: *mut Id) -> bool
         return false;
     }
     runtime::send(this, "removeItemAtPath:error:", &[path, error as usize]) & 0xFF != 0
-}
-
-extern "C" fn urls_for_directory(_this: Id, _: Sel, directory: usize, _domains: usize) -> Id {
-    let urls: Vec<Id> = foundation::search_paths_for_directory(directory)
-        .iter()
-        .map(|path| file_url(path))
-        .collect();
-    collections::array_from(&urls)
-}
-
-extern "C" fn url_for_directory(
-    _this: Id,
-    _: Sel,
-    directory: usize,
-    _domain: usize,
-    _appropriate_url: Id,
-    should_create: u8,
-    error: *mut Id,
-) -> Id {
-    let Some(path) = foundation::search_paths_for_directory(directory).into_iter().next() else {
-        set_error(error, format!("unknown search path directory {directory}"));
-        return 0;
-    };
-    if should_create != 0 {
-        if let Err(io_error) = fs::create_dir_all(&path) {
-            set_error(error, format!("can't create folder {path}: {io_error}"));
-            return 0;
-        }
-    }
-    file_url(&path)
 }
 
 extern "C" fn replace_item_url(

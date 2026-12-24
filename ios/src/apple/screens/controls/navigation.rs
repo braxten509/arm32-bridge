@@ -19,7 +19,7 @@ use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::views::{load_default_view, screen_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -140,14 +140,14 @@ extern "C" fn controller_title(this: Id, _: Sel) -> Id {
 
 extern "C" fn controller_set_title(this: Id, _: Sel, title: Id) {
     let title = copied(title);
-    property_set(this, "title", title as u64);
+    property_set_held(this, "title", title);
     if let Some(item) = property_get(this, "navigationItem") {
         runtime::send(item as Id, "setTitle:", &[title]);
     }
 }
 
 extern "C" fn controller_set_toolbar_items_animated(this: Id, _: Sel, items: Id, _animated: u8) {
-    property_set(this, "toolbarItems", items as u64);
+    property_set_held(this, "toolbarItems", items);
 }
 
 fn nav_stack(this: Id) -> Vec<Id> {

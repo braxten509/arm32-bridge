@@ -13,6 +13,7 @@ mod file_manager;
 mod file_manager_extras;
 mod locale;
 mod locale_properties;
+mod standard_folders;
 mod stream_events;
 mod streams;
 

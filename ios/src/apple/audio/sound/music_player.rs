@@ -521,11 +521,11 @@ extern "C" fn player_data(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn player_retain(this: Id, _: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn player_release(this: Id, _: Sel) {
-    counted::release(this)
+    counted::root_release(this)
 }
 
 extern "C" fn player_autorelease(this: Id, _: Sel) -> Id {

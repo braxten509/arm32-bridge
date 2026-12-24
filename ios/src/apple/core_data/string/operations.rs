@@ -3,7 +3,7 @@
 //! Used by `super::register` to register text operations on `NSString`, by `super::creation`
 //! for `NSMutableString` occurrence replacement, and by `super::plain_units` to verify `is_equal`.
 //!
-//! Uses `super` helpers, `crate::apple::core_data::{collections, scanner}`,
+//! Uses `super` helpers, `crate::apple::core_data::{collections, regex, scanner}`,
 //! `crate::apple::shared::object::methods`, `crate::apple_objects::runtime`, and
 //! `crate::apple_system::mach::BlockHeader`.
 //!
@@ -11,7 +11,7 @@
 //! comparison/case/slice/search handlers, numeric parsers, and splitting/replacing/trimming.
 
 use super::{get, is_string, make, set, units, Range};
-use crate::apple::core_data::{collections, scanner};
+use crate::apple::core_data::{collections, regex, scanner};
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -19,6 +19,8 @@ use crate::apple_system::mach::BlockHeader;
 const OPTION_CASE_INSENSITIVE: usize = 1;
 const OPTION_BACKWARDS: usize = 4;
 const OPTION_ANCHORED: usize = 8;
+/// `NSRegularExpressionSearch`: what is searched for is a pattern.
+const OPTION_PATTERN: usize = 1024;
 const ASCII_CASE_DELTA: u16 = 32;
 const NOT_FOUND: usize = isize::MAX as usize;
 const LINE_FEED: u16 = 0x0A;
@@ -86,6 +88,11 @@ pub(super) fn replace_occurrences_in_units(
     options: usize,
     range: Range,
 ) -> (Vec<u16>, usize) {
+    if options & OPTION_PATTERN != 0 && !target.is_empty() {
+        let pattern = String::from_utf16_lossy(target);
+        let (compiling, matching) = pattern_options(options);
+        return regex::replaced_units(haystack, &pattern, replacement, compiling, matching, range);
+    }
     let end = range.location.saturating_add(range.length).min(haystack.len());
     let begin = range.location.min(end);
     if target.is_empty() || target.len() > end - begin {
@@ -141,6 +148,15 @@ pub(super) fn replace_occurrences_in_units(
     }
     output.extend_from_slice(&haystack[copied_until..]);
     (output, positions.len())
+}
+
+/// The compiling and matching options of `regex` that a pattern search's options stand for.
+fn pattern_options(options: usize) -> (usize, usize) {
+    let choose = |asked: usize, meaning: usize| if options & asked != 0 { meaning } else { 0 };
+    (
+        choose(OPTION_CASE_INSENSITIVE, regex::CASE_INSENSITIVE),
+        choose(OPTION_ANCHORED, regex::MATCH_ANCHORED),
+    )
 }
 
 extern "C" fn is_equal_to_string(this: Id, _: Sel, other: Id) -> bool {
@@ -346,6 +362,15 @@ extern "C" fn range_of_string_options(this: Id, selector: Sel, other: Id, option
 /// Honours bit 1 (ASCII case-insensitive), bit 4 (backwards), and bit 8 (anchored at start or
 /// end); literal bit 2 requires no extra handling on plain UTF-16 units.
 extern "C" fn range_of_string_in(this: Id, _: Sel, other: Id, options: usize, range: Range) -> Range {
+    if options & OPTION_PATTERN != 0 {
+        let (compiling, matching) = pattern_options(options);
+        let pattern = Some(units(other)).filter(|pattern| !pattern.is_empty());
+        let found = pattern.and_then(|_| regex::first_range(&units(this), &get(other), compiling, matching, range));
+        return found.unwrap_or(Range {
+            location: NOT_FOUND,
+            length: 0,
+        });
+    }
     let case_insensitive = options & OPTION_CASE_INSENSITIVE != 0;
     let backwards = options & OPTION_BACKWARDS != 0;
     let anchored = options & OPTION_ANCHORED != 0;

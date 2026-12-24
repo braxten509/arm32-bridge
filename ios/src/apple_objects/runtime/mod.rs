@@ -2,7 +2,8 @@
 //!
 //! Used by the loader, reflection, forwarding, framework stand-ins, and the 32-bit bridge so
 //! the game's compiled classes and our stand-in Apple classes live side by side. Uses
-//! `crate::loader::symbols` and re-exports `dispatch`, `diagnostics`, `loading`, and `members`.
+//! `crate::loader::symbols` and `crate::apple::shared::self_counted`, and re-exports `dispatch`,
+//! `diagnostics`, `loading`, and `members`.
 //!
 //! Main parts, in order: submodules and re-exports, layout constants, public ABI types and
 //! `Runtime` tables, `Runtime` class/selector/method operations, lock and subclass helpers,
@@ -27,6 +28,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 // times more there.
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use crate::apple::shared::self_counted;
 use crate::loader::symbols::{leak, leak_cstr};
 
 pub(crate) use diagnostics::{message_trace_on, traced_message_text};
@@ -285,6 +287,25 @@ impl Runtime {
         self.protocols.values().copied().collect()
     }
 
+    /// Tells `counted` how a class counts references, once it and its parent are recorded.
+    pub(super) fn note_counting(&mut self, class: Class) {
+        let [retain, release, retain_weakly] = ["retain", "release", "retainWeakReference"].map(|name| self.sel(name));
+        self_counted::note_selectors(retain, release, retain_weakly);
+        let Some(record) = self.classes.get(&class) else {
+            return;
+        };
+        let own = |selector: Sel| match record.from_game {
+            true => record.methods.get(&selector).copied().unwrap_or(0),
+            false => 0,
+        };
+        let methods = self_counted::OwnMethods {
+            retain: own(retain),
+            release: own(release),
+            retain_weakly: own(retain_weakly),
+        };
+        self_counted::note_class(class, record.superclass, methods);
+    }
+
     /// Clears message dispatch and subclass caches after a class's tables change at run time.
     pub(super) fn invalidate_caches(&mut self, class: Class, meta: Class) {
         self.cache.clear();
@@ -310,6 +331,7 @@ impl Runtime {
         }
         let meta = record.partner;
         self.classes.remove(&meta);
+        self_counted::note_class(class, 0, self_counted::OwnMethods::default());
         self.method_objects
             .retain(|&(owner, _), _| owner != class && owner != meta);
         self.method_owner
@@ -487,6 +509,7 @@ impl Runtime {
                 constructs: None,
             },
         );
+        self.note_counting(class);
     }
 
     pub fn class_of(&self, object: Id) -> Class {

@@ -20,7 +20,7 @@ use crate::apple::graphics::drawing::{color_rgba, draw_text_here, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{send_rect, view_state, view_state_mut};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -263,7 +263,7 @@ extern "C" fn text_set(this: Id, _: Sel, text: Id) {
 }
 
 extern "C" fn text_font_set(this: Id, _: Sel, label_font: Id) {
-    property_set(this, "font", label_font as u64);
+    property_set_held(this, "font", label_font);
     runtime::send(this, "setNeedsDisplay", &[]);
 }
 

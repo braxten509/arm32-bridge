@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{register, foundation_tests}`, `crate::apple::shared::counted`, `crate::apple::screens::typing`,
 //! and Apple framework lifecycle events. Uses `super::defaults`, `crate::apple::core_data::{run_loop,
-//! string}`, `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
+//! string}`, `crate::apple::shared::{object, self_counted}`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!
 //! Main parts, in order: layout constants and observer globals, `Observer` and `QueuedNote` types,
 //! public `notification_registrations_naming`/`post` functions, `register`, and Objective-C handlers.
@@ -12,8 +12,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::defaults::save_changed_defaults;
 use crate::apple::core_data::{run_loop, string};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, self_counted};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
@@ -32,6 +32,8 @@ static CENTER: OnceLock<Id> = OnceLock::new();
 struct Observer {
     /// Unique registration token checked before each call so removals mid-post take effect.
     token: u64,
+    /// The center it was added to: a game may make centers of its own beside the default one.
+    center: Id,
     target: Id,
     selector: Sel,
     name: Option<String>,
@@ -67,7 +69,7 @@ pub fn forget_notification_observer(target: Id) {
 /// Posts a notification named `name` with `sender` and `info` to all matching observers.
 pub fn post(name: &str, sender: Id, info: Id) {
     let note = notification(string::make(name), sender, info);
-    deliver(note);
+    deliver(default_center(0, 0), note);
 }
 
 /// Registers `NSNotificationCenter` and `NSNotification`.
@@ -97,6 +99,7 @@ pub(super) fn register() {
             ("name", note_name as usize),
             ("object", note_object as usize),
             ("userInfo", note_user_info as usize),
+            ("initWithName:object:userInfo:", note_init as usize),
         ],
     );
     class_methods(
@@ -116,10 +119,11 @@ fn name_of(name: Id) -> Option<String> {
     }
 }
 
-fn register_observer(target: Id, selector: Sel, name: Id, sender: Id, block: usize, queue: Id) {
+fn register_observer(center: Id, target: Id, selector: Sel, name: Id, sender: Id, block: usize, queue: Id) {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     OBSERVERS.lock().unwrap().push(Observer {
         token,
+        center,
         target,
         selector,
         name: name_of(name),
@@ -145,31 +149,32 @@ fn remove_observers_where(gone: impl Fn(&Observer) -> bool) {
 
 fn notification(name: Id, sender: Id, info: Id) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSNotification"));
+    fill_notification(object, name, sender, info)
+}
+
+fn fill_notification(object: Id, name: Id, sender: Id, info: Id) -> Id {
     unsafe {
-        *((object + NAME_OFFSET) as *mut Id) = name;
-        *((object + OBJECT_OFFSET) as *mut Id) = sender;
-        *((object + USER_INFO_OFFSET) as *mut Id) = info;
+        *((object + NAME_OFFSET) as *mut Id) = self_counted::hold(name);
+        *((object + OBJECT_OFFSET) as *mut Id) = self_counted::hold(sender);
+        *((object + USER_INFO_OFFSET) as *mut Id) = self_counted::hold(info);
     }
     object
 }
 
-fn deliver(note: Id) {
-    let (name, sender) = unsafe {
-        (
-            string::get(*((note + NAME_OFFSET) as *const Id)),
-            *((note + OBJECT_OFFSET) as *const Id),
-        )
-    };
+fn deliver(center: Id, note: Id) {
+    // Asked for, as a class of the game's own may keep them its own way.
+    let name = string::get(runtime::send(note, "name", &[]));
+    let sender = runtime::send(note, "object", &[]);
     let matching: Vec<Observer> = OBSERVERS
         .lock()
         .unwrap()
         .iter()
         .filter(|observer| {
-            observer
-                .name
-                .as_deref()
-                .map(|observer_name| observer_name == name)
-                .unwrap_or(true)
+            observer.center == center
+                && observer
+                    .name
+                    .as_deref()
+                    .is_none_or(|observer_name| observer_name == name)
                 && (observer.sender == 0 || observer.sender == sender)
         })
         .cloned()
@@ -242,41 +247,42 @@ extern "C" fn default_center(_: Class, _: Sel) -> Id {
     *CENTER.get_or_init(|| runtime::alloc_instance(runtime::class_named("NSNotificationCenter")))
 }
 
-extern "C" fn add_observer(_this: Id, _: Sel, target: Id, selector: Sel, name: Id, sender: Id) {
-    register_observer(target, selector, name, sender, 0, 0);
+extern "C" fn add_observer(this: Id, _: Sel, target: Id, selector: Sel, name: Id, sender: Id) {
+    register_observer(this, target, selector, name, sender, 0, 0);
 }
 
-extern "C" fn add_observer_block(_this: Id, _: Sel, name: Id, sender: Id, queue: Id, block: usize) -> Id {
+extern "C" fn add_observer_block(this: Id, _: Sel, name: Id, sender: Id, queue: Id, block: usize) -> Id {
     let block = block_copy(block as *mut _) as usize;
     let token = runtime::alloc_instance(runtime::class_named("NSObject"));
-    register_observer(token, 0, name, sender, block, queue);
+    register_observer(this, token, 0, name, sender, block, queue);
     token
 }
 
-extern "C" fn remove_observer(_this: Id, _: Sel, target: Id) {
-    remove_observers_where(|observer| observer.target == target);
+extern "C" fn remove_observer(this: Id, _: Sel, target: Id) {
+    remove_observers_where(|observer| observer.center == this && observer.target == target);
 }
 
 /// Removes `target`'s registrations matching `name` (`nil` = any) and `sender` (`nil` = any).
-extern "C" fn remove_observer_named(_this: Id, _: Sel, target: Id, name: Id, sender: Id) {
+extern "C" fn remove_observer_named(this: Id, _: Sel, target: Id, name: Id, sender: Id) {
     let name = name_of(name);
     remove_observers_where(|observer| {
-        observer.target == target
+        observer.center == this
+            && observer.target == target
             && (name.is_none() || observer.name == name)
             && (sender == 0 || observer.sender == sender)
     });
 }
 
-extern "C" fn post_notification(_this: Id, _: Sel, note: Id) {
-    deliver(note);
+extern "C" fn post_notification(this: Id, _: Sel, note: Id) {
+    deliver(this, note);
 }
 
-extern "C" fn post_name_object(_this: Id, _: Sel, name: Id, sender: Id) {
-    deliver(notification(name, sender, 0));
+extern "C" fn post_name_object(this: Id, _: Sel, name: Id, sender: Id) {
+    deliver(this, notification(name, sender, 0));
 }
 
-extern "C" fn post_name_object_info(_this: Id, _: Sel, name: Id, sender: Id, info: Id) {
-    deliver(notification(name, sender, info));
+extern "C" fn post_name_object_info(this: Id, _: Sel, name: Id, sender: Id, info: Id) {
+    deliver(this, notification(name, sender, info));
 }
 
 extern "C" fn note_name(this: Id, _: Sel) -> Id {
@@ -289,6 +295,10 @@ extern "C" fn note_object(this: Id, _: Sel) -> Id {
 
 extern "C" fn note_user_info(this: Id, _: Sel) -> Id {
     unsafe { *((this + USER_INFO_OFFSET) as *const Id) }
+}
+
+extern "C" fn note_init(this: Id, _: Sel, name: Id, sender: Id, info: Id) -> Id {
+    fill_notification(this, name, sender, info)
 }
 
 extern "C" fn note_with_name(_: Class, _: Sel, name: Id, sender: Id) -> Id {

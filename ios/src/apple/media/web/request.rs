@@ -1,7 +1,7 @@
 //! `NSURLRequest` and `NSMutableURLRequest` stand-in implementations.
 //!
 //! Used by `super::register` and `super::connection` (which reads the request URL when logging
-//! refused offline calls). Uses `crate::apple::shared::{object, properties, stubs}`,
+//! refused offline calls). Uses `crate::apple::shared::{object, properties, stored_settings}`,
 //! `crate::apple_objects::runtime`, and `crate::fw::{collections, string}`.
 //!
 //! Main parts, in order: default timeout constant, `register`, `request_url`, macro-defined
@@ -10,8 +10,10 @@
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
-use crate::apple::shared::stubs::ignore_bool;
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_held, property_set_object,
+};
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
@@ -63,17 +65,46 @@ pub(super) fn register() {
             ("setCachePolicy:", request_set_cache_policy as usize),
             ("setTimeoutInterval:", request_set_timeout as usize),
             ("setMainDocumentURL:", request_set_main_document_url as usize),
-            ("setHTTPShouldHandleCookies:", ignore_bool as usize),
             ("setHTTPShouldUsePipelining:", request_set_pipelining as usize),
         ],
     );
+    // The setters are on the base class too, which has no harm: Apple's has none to call.
+    stored_settings(
+        request,
+        &[
+            ("HTTPBodyStream", Setting::Object),
+            ("HTTPShouldHandleCookies", Setting::Flag(true)),
+            ("networkServiceType", Setting::Integer(0)),
+            ("allowsCellularAccess", Setting::Flag(true)),
+            ("allowsExpensiveNetworkAccess", Setting::Flag(true)),
+            ("allowsConstrainedNetworkAccess", Setting::Flag(true)),
+            ("assumesHTTP3Capable", Setting::Flag(false)),
+            ("attribution", Setting::Integer(0)),
+        ],
+    );
+    methods(request, &[("setHTTPBodyStream:", request_set_body_stream as usize)]);
+}
+
+extern "C" fn request_body(this: Id, _: Sel) -> Id {
+    property_get(this, "body").unwrap_or(0) as Id
+}
+
+/// A request has a body or a stream for it: setting one clears the other.
+extern "C" fn request_set_body(this: Id, _: Sel, body: Id) {
+    let copied = if body == 0 { 0 } else { runtime::send(body, "copy", &[]) };
+    property_set_object(this, "HTTPBodyStream", 0);
+    property_set_object(this, "body", copied);
+}
+
+extern "C" fn request_set_body_stream(this: Id, _: Sel, stream: Id) {
+    property_set_object(this, "body", 0);
+    property_set_object(this, "HTTPBodyStream", stream);
 }
 
 pub(super) extern "C" fn request_url(this: Id, _selector: Sel) -> Id {
     property_get(this, "url").unwrap_or(0) as Id
 }
 
-define_property!(request_body, request_set_body, "body", copy, 0);
 define_property!(
     request_main_document_url,
     request_set_main_document_url,
@@ -92,25 +123,27 @@ define_property!(request_pipelining, request_set_pipelining, "pipelining", bool,
 
 extern "C" fn request_with_url(class: Class, _selector: Sel, url: Id) -> Id {
     let object = runtime::alloc_instance(class);
-    property_set(object, "url", url as u64);
+    property_set_held(object, "url", url);
     object
 }
 
-extern "C" fn request_with_url_policy(class: Class, selector: Sel, url: Id, _policy: usize, _timeout: f64) -> Id {
-    request_with_url(class, selector, url)
+extern "C" fn request_with_url_policy(class: Class, selector: Sel, url: Id, policy: usize, timeout: f64) -> Id {
+    request_init_with_url_policy(runtime::alloc_instance(class), selector, url, policy, timeout)
 }
 
 extern "C" fn request_init_with_url(this: Id, _selector: Sel, url: Id) -> Id {
-    property_set(this, "url", url as u64);
+    property_set_held(this, "url", url);
     this
 }
 
-extern "C" fn request_init_with_url_policy(this: Id, selector: Sel, url: Id, _policy: usize, _timeout: f64) -> Id {
+extern "C" fn request_init_with_url_policy(this: Id, selector: Sel, url: Id, policy: usize, timeout: f64) -> Id {
+    property_set(this, "cachePolicy", policy as u64);
+    property_set(this, "timeout", timeout.to_bits());
     request_init_with_url(this, selector, url)
 }
 
 extern "C" fn request_set_url(this: Id, _selector: Sel, url: Id) {
-    property_set(this, "url", url as u64);
+    property_set_held(this, "url", url);
 }
 
 /// Copies a request into a separate instance so later mutations do not alter the copy.
@@ -124,16 +157,31 @@ fn copy_request(this: Id, class_name: &str) -> Id {
         "timeout",
         "cachePolicy",
         "mainDocumentURL",
+        "pipelining",
+        "HTTPBodyStream",
+        "HTTPShouldHandleCookies",
+        "networkServiceType",
+        "allowsCellularAccess",
+        "allowsExpensiveNetworkAccess",
+        "allowsConstrainedNetworkAccess",
+        "assumesHTTP3Capable",
+        "attribution",
     ] {
-        if let Some(value) = property_get(this, key) {
-            property_set(object, key, value);
+        match (property_get(this, key), key) {
+            // Kept by the copy too: the original lets go of its own when it is changed.
+            (Some(value), "body" | "mainDocumentURL" | "HTTPBodyStream") => {
+                property_set_object(object, key, value as Id)
+            }
+            (Some(value), _) => property_set(object, key, value),
+            (None, _) => {}
         }
     }
     object
 }
 
+/// A changeable request's copy is changeable too: Swift's `URLRequest` is built on it.
 extern "C" fn request_copy(this: Id, _selector: Sel, _zone: usize) -> Id {
-    copy_request(this, "NSURLRequest")
+    copy_request(this, "NSMutableURLRequest")
 }
 
 extern "C" fn request_mutable_copy(this: Id, _selector: Sel, _zone: usize) -> Id {
@@ -213,5 +261,5 @@ extern "C" fn request_method(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn request_set_method(this: Id, _selector: Sel, method: Id) {
-    property_set(this, "method", method as u64);
+    property_set_held(this, "method", method);
 }

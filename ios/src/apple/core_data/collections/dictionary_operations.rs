@@ -13,8 +13,11 @@
 use std::cmp::Ordering;
 
 use super::array::{array_from, array_items};
-use super::dictionary::{dictionary_init_objects_keys_count, dictionary_pairs, is_dictionary, table_get};
+use super::dictionary::{
+    dictionary_get, dictionary_init_objects_keys_count, dictionary_pairs, is_dictionary, INITIALIZER,
+};
 use super::number::{is_number, number_as_i64};
+use super::subclasses::{make_with_initializer, Initializer};
 use super::{
     compare_with_block, compare_with_selector, init_with_contents_of_file, keys_equal, merge_sort, raise_named,
     write_to_file,
@@ -131,7 +134,17 @@ extern "C" fn dictionary_with_contents_of_url(class: Class, selector: Sel, url: 
 }
 
 extern "C" fn dictionary_with_objects_for_keys(class: Class, selector: Sel, values: Id, keys: Id) -> Id {
-    dictionary_init_objects_for_keys(runtime::alloc_instance(class), selector, values, keys)
+    let (value_list, key_list) = (array_items(values), array_items(keys));
+    let given = [value_list.as_ptr() as usize, key_list.as_ptr() as usize, key_list.len()];
+    let basic: &[Initializer] = &[("initWithObjects:forKeys:", &[values, keys]), (INITIALIZER, &given)];
+    // Lists of different lengths go to our own initializer, which raises the error.
+    let usable = if value_list.len() == key_list.len() {
+        basic
+    } else {
+        &basic[..1]
+    };
+    make_with_initializer(class, usable)
+        .unwrap_or_else(|| dictionary_init_objects_for_keys(runtime::alloc_instance(class), selector, values, keys))
 }
 
 extern "C" fn dictionary_init_objects_for_keys(this: Id, selector: Sel, values: Id, keys: Id) -> Id {
@@ -166,7 +179,7 @@ extern "C" fn dictionary_objects_for_keys(this: Id, _: Sel, keys: Id, marker: Id
     let values: Vec<Id> = array_items(keys)
         .into_iter()
         .map(|key| {
-            let value = table_get(this, key);
+            let value = dictionary_get(this, key);
             if value == 0 {
                 marker
             } else {
@@ -185,7 +198,7 @@ extern "C" fn dictionary_is_equal(this: Id, _: Sel, other: Id) -> bool {
     first.len() == second.len()
         && first
             .iter()
-            .all(|&(key, value)| keys_equal(table_get(other, key), value))
+            .all(|&(key, value)| keys_equal(dictionary_get(other, key), value))
 }
 
 extern "C" fn dictionary_keys_for_object(this: Id, _: Sel, value: Id) -> Id {
@@ -317,7 +330,7 @@ extern "C" fn dictionary_with_shared_key_set(class: Class, _: Sel, _key_set: Id)
 }
 
 fn attribute_object(this: Id, key: &str) -> Id {
-    table_get(this, string::make(key))
+    dictionary_get(this, string::make(key))
 }
 
 fn attribute_i64(this: Id, key: &str) -> i64 {

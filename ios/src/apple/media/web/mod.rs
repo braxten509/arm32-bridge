@@ -28,7 +28,9 @@ mod response;
 mod service_text_records;
 mod session;
 mod session_metrics;
+mod session_settings;
 mod socket_stream;
+mod status_texts;
 mod stream_task;
 mod transport;
 mod url_cache_entries;
@@ -63,6 +65,7 @@ pub fn register(registry: &mut Registry) {
     connection::register();
     session::register();
     session_metrics::register();
+    session_settings::register();
     stream_task::register();
     response::register();
     cookies_and_cache::register();

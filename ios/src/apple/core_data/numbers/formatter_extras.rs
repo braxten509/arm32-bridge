@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::super::string;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_FORMATTER_BEHAVIOR: usize = 1040;
@@ -134,7 +134,7 @@ macro_rules! usize_property {
             property_get(this, $key).map_or($default, |value| value as usize)
         }
         extern "C" fn $setter(this: Id, _: Sel, value: usize) {
-            property_set(this, $key, value as u64);
+            property_set_held(this, $key, value);
         }
     };
 }

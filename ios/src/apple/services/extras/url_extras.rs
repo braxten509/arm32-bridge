@@ -19,7 +19,7 @@ use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::stubs;
-use crate::apple_objects::runtime::{Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const APPLE_EPOCH_OFFSET_SECONDS: f64 = 978_307_200.0;
 const FILE_NO_SUCH_FILE_ERROR: isize = 260;
@@ -51,6 +51,8 @@ pub(super) fn register(url_class: Class) {
                 url_init_resolving_bookmark as usize,
             ),
             ("checkResourceIsReachableAndReturnError:", url_check_reachable as usize),
+            ("fileSystemRepresentation", url_file_text as usize),
+            ("getFileSystemRepresentation:maxLength:", url_copy_file_text as usize),
             ("getResourceValue:forKey:error:", url_get_resource_value as usize),
             ("resourceValuesForKeys:error:", url_resource_values as usize),
             ("setResourceValue:forKey:error:", url_set_resource_value as usize),
@@ -66,6 +68,19 @@ pub(super) fn register(url_class: Class) {
             ),
         ],
     );
+}
+
+/// The path as C text, for the file calls.
+extern "C" fn url_file_text(this: Id, _: Sel) -> usize {
+    match runtime::send(this, "path", &[]) {
+        0 => 0,
+        path => runtime::send(path, "fileSystemRepresentation", &[]),
+    }
+}
+
+extern "C" fn url_copy_file_text(this: Id, _: Sel, out: usize, room: usize) -> bool {
+    let path = runtime::send(this, "path", &[]);
+    path != 0 && runtime::send(path, "getFileSystemRepresentation:maxLength:", &[out, room]) & 0xFF != 0
 }
 
 fn missing_error(error_out: *mut Id, message: &str) {

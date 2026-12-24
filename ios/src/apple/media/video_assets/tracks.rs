@@ -17,7 +17,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{self, Size, Transform};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::return_true;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use std::collections::HashMap;
@@ -345,12 +345,12 @@ extern "C" fn asset_with_url(class: Class, _selector: Sel, url: Id) -> Id {
     } else {
         class
     });
-    property_set(object, "url", url as u64);
+    property_set_held(object, "url", url);
     object
 }
 
 extern "C" fn asset_init_with_url(this: Id, _selector: Sel, url: Id, _options: Id) -> Id {
-    property_set(this, "url", url as u64);
+    property_set_held(this, "url", url);
     this
 }
 
@@ -535,7 +535,7 @@ extern "C" fn item_presentation_size(this: Id, selector: Sel) -> Size {
 }
 
 extern "C" fn item_set_audio_mix(this: Id, _selector: Sel, mix: Id) {
-    property_set(this, "audioMix", mix as u64);
+    property_set_held(this, "audioMix", mix);
     let volumes: Vec<f32> = collections::array_items(property_get(mix, "inputParameters").unwrap_or(0) as Id)
         .into_iter()
         .map(|parameters| volume_at(parameters, 0.0))

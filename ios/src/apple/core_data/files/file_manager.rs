@@ -60,6 +60,11 @@ pub(super) fn register(registry: &mut Registry) {
             ("isDeletableFileAtPath:", is_writable as usize),
             ("currentDirectoryPath", current_directory as usize),
             ("URLForUbiquityContainerIdentifier:", ubiquity_container as usize),
+            // An app without the App Group permission gets nil; no group is shared here.
+            (
+                "containerURLForSecurityApplicationGroupIdentifier:",
+                ubiquity_container as usize,
+            ),
             ("enumeratorAtPath:", enumerator_at_path as usize),
             (
                 "stringWithFileSystemRepresentation:length:",
@@ -72,6 +77,7 @@ pub(super) fn register(registry: &mut Registry) {
         ],
     );
     super::file_manager_extras::register(manager);
+    super::standard_folders::register(manager);
 }
 
 pub(super) fn path_of(object: Id) -> String {

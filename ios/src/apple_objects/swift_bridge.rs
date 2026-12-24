@@ -174,11 +174,11 @@ extern "C" fn root_alloc_with_zone(class: Class, _zone: usize) -> Id {
 }
 
 extern "C" fn root_retain(object: Id) -> Id {
-    counted::retain(object)
+    counted::root_retain(object)
 }
 
 extern "C" fn root_release(object: Id) {
-    counted::release(object);
+    counted::root_release(object);
 }
 
 extern "C" fn root_release_was_zero(object: Id) -> bool {
@@ -186,7 +186,7 @@ extern "C" fn root_release_was_zero(object: Id) -> bool {
         return false;
     }
     let was_one = counted::count(object) == Some(1) || counted::game_count(object) == Some(1);
-    counted::release(object);
+    counted::root_release(object);
     was_one
 }
 
@@ -221,7 +221,7 @@ extern "C" fn root_try_retain(object: Id) -> bool {
     match counted::try_retain_live(object) {
         Some(retained) => retained,
         None => {
-            counted::retain(object);
+            counted::root_retain(object);
             true
         }
     }

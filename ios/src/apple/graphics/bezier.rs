@@ -14,9 +14,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::drawing::{self, StrokeStyle};
-use super::geometry::{Point, Rect, Transform};
+use super::geometry::{Point, Rect, Size, Transform};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const INSTANCE_SIZE: usize = 8;
@@ -38,6 +38,10 @@ pub fn register() {
             ("bezierPathWithRect:", bezier_rect as usize),
             ("bezierPathWithOvalInRect:", bezier_oval as usize),
             ("bezierPathWithRoundedRect:cornerRadius:", bezier_rounded as usize),
+            (
+                "bezierPathWithRoundedRect:byRoundingCorners:cornerRadii:",
+                bezier_some_corners as usize,
+            ),
             (
                 "bezierPathWithArcCenter:radius:startAngle:endAngle:clockwise:",
                 bezier_arc as usize,
@@ -131,6 +135,52 @@ extern "C" fn bezier_oval(class: Class, _: Sel, rect: Rect) -> Id {
     made
 }
 
+/// `UIRectCorner` bits: top left 1, top right 2, bottom left 4, bottom right 8. As on iOS, the
+/// radius is the given width, and never more than half a side.
+extern "C" fn bezier_some_corners(class: Class, _: Sel, rect: Rect, corners: usize, radii: Size) -> Id {
+    // How far a cubic curve's handles reach along a quarter circle.
+    const HANDLE: f64 = 0.552_284_749_8;
+    let made = make(class);
+    // A negative size means the same rectangle, given from its other corner.
+    let (width, height) = (rect.size.width.abs(), rect.size.height.abs());
+    let radius = radii.width.min(width / 2.0).min(height / 2.0).max(0.0);
+    let left = rect.origin.x + rect.size.width.min(0.0);
+    let top = rect.origin.y + rect.size.height.min(0.0);
+    let (right, bottom) = (left + width, top + height);
+    // Each corner with the direction the outline arrives in and the one it leaves in.
+    let places = [
+        (2, right, top, (1.0, 0.0), (0.0, 1.0)),
+        (8, right, bottom, (0.0, 1.0), (-1.0, 0.0)),
+        (4, left, bottom, (-1.0, 0.0), (0.0, -1.0)),
+        (1, left, top, (0.0, -1.0), (1.0, 0.0)),
+    ];
+    for (index, (corner, x, y, arrive, leave)) in places.into_iter().enumerate() {
+        let radius = if corners & corner != 0 { radius } else { 0.0 };
+        let point = |direction: (f64, f64), distance: f64| Point {
+            x: x + direction.0 * distance,
+            y: y + direction.1 * distance,
+        };
+        let start = point(arrive, -radius);
+        if index == 0 {
+            bezier_move(made, 0, start);
+        } else {
+            bezier_line(made, 0, start);
+        }
+        if radius > 0.0 {
+            let handle = radius * (1.0 - HANDLE);
+            bezier_curve(
+                made,
+                0,
+                point(leave, radius),
+                point(arrive, -handle),
+                point(leave, handle),
+            );
+        }
+    }
+    bezier_close(made, 0);
+    made
+}
+
 extern "C" fn bezier_rounded(class: Class, _: Sel, rect: Rect, radius: f64) -> Id {
     let made = make(class);
     drawing::path_rounded_rect(path_of(made), rect, radius);
@@ -202,7 +252,7 @@ extern "C" fn bezier_set_cg_path(this: Id, _: Sel, path: Id) {
     } else {
         drawing::path_copy(path)
     };
-    property_set(this, "cgPath", path as u64);
+    property_set_held(this, "cgPath", path);
 }
 
 extern "C" fn bezier_is_empty(this: Id, _: Sel) -> bool {

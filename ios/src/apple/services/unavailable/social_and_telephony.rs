@@ -154,6 +154,9 @@ fn register_telephony() {
                 telephony_set_notifier as usize,
             ),
             ("currentRadioAccessTechnology", stubs::return_nil as usize),
+            ("serviceCurrentRadioAccessTechnology", stubs::return_nil as usize),
+            ("serviceSubscriberCellularProviders", stubs::return_nil as usize),
+            ("dataServiceIdentifier", stubs::return_nil as usize),
             ("dealloc", telephony_dealloc as usize),
         ],
     );

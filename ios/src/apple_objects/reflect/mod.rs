@@ -177,7 +177,7 @@ pub(super) extern "C" fn method_exchange_implementations(first: usize, second: u
 
 /// The code a message would run; `_objc_msgForward` when there is none, after the class's
 /// resolver had its chance to add one. As on Apple, +initialize runs first (it may add methods).
-extern "C" fn get_method_implementation(class: Class, selector: Sel) -> Imp {
+pub(crate) extern "C" fn get_method_implementation(class: Class, selector: Sel) -> Imp {
     if class == 0 || selector == 0 {
         return 0;
     }

@@ -27,6 +27,7 @@ pub use observing::{
     kvo_registrations_naming, observed_setter_key, will_change, SETTERS_ADDED,
 };
 
+use crate::apple_objects::reflect::get_method_implementation;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::loader::symbols::{leak, leak_cstr, Registry};
 
@@ -58,6 +59,7 @@ pub fn define(_: &mut Registry) -> Class {
             ("isMemberOfClass:", is_member_of as usize),
             ("respondsToSelector:", responds_to as usize),
             ("conformsToProtocol:", conforms_to as usize),
+            ("methodForSelector:", method_for_selector as usize),
             ("hash", hash as usize),
             ("isEqual:", is_equal as usize),
             ("description", description as usize),
@@ -112,6 +114,7 @@ pub fn define(_: &mut Registry) -> Class {
             ("load", nothing as usize),
             ("isSubclassOfClass:", is_subclass_of as usize),
             ("instancesRespondToSelector:", instances_respond_to as usize),
+            ("instanceMethodForSelector:", instance_method_for_selector as usize),
             ("conformsToProtocol:", class_conforms_to as usize),
             ("description", class_description as usize),
             ("copyWithZone:", return_self_with as usize),
@@ -324,7 +327,7 @@ extern "C" fn release(this: Id, _: Sel) {
 }
 
 extern "C" fn autorelease(this: Id, _: Sel) -> Id {
-    super::counted::game_autorelease(this);
+    super::counted::root_autorelease(this);
     this
 }
 
@@ -365,6 +368,16 @@ extern "C" fn responds_to(this: Id, _: Sel, selector: Sel) -> bool {
 
 extern "C" fn instances_respond_to(this: Class, _: Sel, selector: Sel) -> bool {
     lock().lookup(this, selector).is_some()
+}
+
+/// The code the object runs for `selector`; for a class, that of its class method.
+extern "C" fn method_for_selector(this: Id, _: Sel, selector: Sel) -> usize {
+    let class = lock().class_of(this);
+    get_method_implementation(class, selector)
+}
+
+extern "C" fn instance_method_for_selector(this: Class, _: Sel, selector: Sel) -> usize {
+    get_method_implementation(this, selector)
 }
 
 extern "C" fn conforms_to(this: Id, _: Sel, protocol: usize) -> bool {

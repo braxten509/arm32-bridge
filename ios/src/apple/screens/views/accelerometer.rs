@@ -294,11 +294,11 @@ extern "C" fn acceleration_alloc_with_zone(class: Class, _selector: Sel, _zone: 
 }
 
 extern "C" fn acceleration_retain(this: Id, _selector: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn acceleration_release(this: Id, _selector: Sel) {
-    counted::release(this);
+    counted::root_release(this);
 }
 
 extern "C" fn acceleration_autorelease(this: Id, _selector: Sel) -> Id {

@@ -21,7 +21,11 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const OPTION_STRONG_MEMORY: usize = 0;
 const OPTION_ZEROING_WEAK_MEMORY: usize = 1;
 const OPTION_WEAK_MEMORY: usize = 5;
-const OPTION_OBJECT_POINTER_PERSONALITY: usize = 512;
+/// How entries are compared (`NSPointerFunctionsOptions`, the byte above the memory kind).
+const PERSONALITY_MASK: usize = 0xFF00;
+const PERSONALITY_OBJECT: usize = 0;
+/// The entries are C strings.
+const PERSONALITY_TEXT: usize = 3 << 8;
 const OPTION_COPY_IN: usize = 1 << 16;
 const MEMORY_MASK: usize = 0xFF;
 const FAST_ENUMERATION_WORDS: usize = 8;
@@ -224,11 +228,18 @@ fn mode_for(options: usize) -> StorageMode {
     }
 }
 
+/// Whether two entries count as the same. Only objects are asked with `-isEqual:`: plain
+/// addresses, numbers and object pointers are the same only when their values are.
 fn same_by_options(options: usize, left: Id, right: Id) -> bool {
-    if options & OPTION_OBJECT_POINTER_PERSONALITY != 0 {
-        left == right
-    } else {
-        keys_equal(left, right)
+    match options & PERSONALITY_MASK {
+        PERSONALITY_OBJECT => keys_equal(left, right),
+        PERSONALITY_TEXT => {
+            left == right
+                || left != 0
+                    && right != 0
+                    && unsafe { libc::strcmp(left as *const libc::c_char, right as *const libc::c_char) } == 0
+        }
+        _ => left == right,
     }
 }
 
@@ -424,6 +435,12 @@ extern "C" fn hash_copy(this: Id, _: Sel, _zone: usize) -> Id {
     copy
 }
 
+fn holds_same(items: &[HeldItem], options: usize, wanted: &HeldItem) -> bool {
+    items
+        .iter()
+        .any(|item| same_by_options(options, wanted.value, item.value))
+}
+
 extern "C" fn hash_intersects(this: Id, _: Sel, other: Id) -> bool {
     if other == 0 {
         return false;
@@ -431,11 +448,7 @@ extern "C" fn hash_intersects(this: Id, _: Sel, other: Id) -> bool {
     let options = hash_state(this).options;
     let left_items = compact_hash(this);
     let right_items = compact_hash(other);
-    left_items.iter().any(|left| {
-        right_items
-            .iter()
-            .any(|right| same_by_options(options, left.value, right.value))
-    })
+    left_items.iter().any(|left| holds_same(&right_items, options, left))
 }
 
 extern "C" fn hash_is_subset(this: Id, _: Sel, other: Id) -> bool {
@@ -445,11 +458,7 @@ extern "C" fn hash_is_subset(this: Id, _: Sel, other: Id) -> bool {
     }
     let options = hash_state(this).options;
     let right_items = compact_hash(other);
-    left_items.iter().all(|left| {
-        right_items
-            .iter()
-            .any(|right| same_by_options(options, left.value, right.value))
-    })
+    left_items.iter().all(|left| holds_same(&right_items, options, left))
 }
 
 extern "C" fn hash_is_equal(this: Id, selector: Sel, other: Id) -> bool {
@@ -479,11 +488,7 @@ extern "C" fn hash_intersect(this: Id, _: Sel, other: Id) {
     let options = hash_state(this).options;
     let remove: Vec<HeldItem> = compact_hash(this)
         .into_iter()
-        .filter(|left| {
-            !right_items
-                .iter()
-                .any(|right| same_by_options(options, left.value, right.value))
-        })
+        .filter(|left| !holds_same(&right_items, options, left))
         .collect();
     for item in &remove {
         hash_remove(this, 0, item.value);
@@ -653,7 +658,8 @@ extern "C" fn map_fast_enum(
     fast_enumerate_slice(&keys, state, buffer, length)
 }
 
-fn fast_enumerate_slice(
+/// Hands the next part of `list` to a `for ... in` loop (`countByEnumeratingWithState:...`).
+pub fn fast_enumerate_slice(
     list: &[Id],
     state: *mut [usize; FAST_ENUMERATION_WORDS],
     buffer: *mut Id,

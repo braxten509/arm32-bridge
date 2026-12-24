@@ -21,7 +21,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 pub(super) const DEFAULT_ITEM_SIDE: f64 = 50.0;
@@ -523,7 +523,7 @@ extern "C" fn layout_attributes_in_rect(this: Id, _: Sel, rect: Rect) -> Id {
 
 extern "C" fn attributes_for_cell(_: Class, _: Sel, path: Id) -> Id {
     let object = new_object("UICollectionViewLayoutAttributes");
-    property_set(object, "indexPath", path as u64);
+    property_set_held(object, "indexPath", path);
     property_set(object, "category", ELEMENT_CATEGORY_CELL as u64);
     property_set(object, "alpha", 1.0_f64.to_bits());
     counted::autorelease(object)
@@ -531,9 +531,9 @@ extern "C" fn attributes_for_cell(_: Class, _: Sel, path: Id) -> Id {
 
 extern "C" fn attributes_for_supplementary(_: Class, _: Sel, kind: Id, path: Id) -> Id {
     let object = new_object("UICollectionViewLayoutAttributes");
-    property_set(object, "indexPath", path as u64);
+    property_set_held(object, "indexPath", path);
     property_set(object, "category", ELEMENT_CATEGORY_SUPPLEMENTARY as u64);
-    property_set(object, "elementKind", kind as u64);
+    property_set_held(object, "elementKind", kind);
     property_set(object, "alpha", 1.0_f64.to_bits());
     counted::autorelease(object)
 }

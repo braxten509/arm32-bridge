@@ -16,7 +16,7 @@ use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
 use crate::apple::shared::stubs::{ignore_double, return_true};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
@@ -228,7 +228,7 @@ fn movie_path(player: Id) -> String {
 
 extern "C" fn movie_init_with_url(this: Id, _selector: Sel, url: Id) -> Id {
     property_set(this, "moviePlayer", 1);
-    property_set(this, "url", url as u64);
+    property_set_held(this, "url", url);
     this
 }
 
@@ -242,7 +242,7 @@ extern "C" fn movie_set_url(this: Id, _selector: Sel, url: Id) {
     if property_get(this, "playbackState").unwrap_or(MOVIE_STOPPED) != MOVIE_STOPPED {
         movie_stop(this, 0);
     }
-    property_set(this, "url", url as u64);
+    property_set_held(this, "url", url);
     property_set(this, "loadTold", 0);
     if was_playing && property_get(this, "shouldAutoplay").unwrap_or(1) != 0 {
         run_loop::post(run_loop::Work::Native(Box::new(move || {

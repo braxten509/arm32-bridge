@@ -16,7 +16,7 @@ use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::screens::views;
 use crate::apple::shared::object::{self, class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::{ignore_object, return_nothing};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{self, BlockHeader, MALLOC_BLOCK_CLASS};
@@ -215,6 +215,8 @@ pub(super) fn register(registry: &mut Registry) {
     methods(
         item,
         &[
+            ("initWithAsset:", item_init_with_asset as usize),
+            ("initWithURL:", item_init_with_url as usize),
             ("asset", item_asset as usize),
             ("status", ready_status as usize),
             ("currentTime", item_current_time as usize),
@@ -417,22 +419,28 @@ fn finish_seek_later(completion: usize) {
 
 extern "C" fn asset_with_url(class: Class, _selector: Sel, url: Id, _options: Id) -> Id {
     let object = runtime::alloc_instance(class);
-    property_set(object, "url", url as u64);
+    property_set_held(object, "url", url);
     object
 }
 
 extern "C" fn item_with_asset(class: Class, _selector: Sel, asset: Id) -> Id {
     let object = runtime::alloc_instance(class);
-    property_set(object, "asset", asset as u64);
+    property_set_held(object, "asset", asset);
     object
 }
 
-extern "C" fn item_with_url(class: Class, _selector: Sel, url: Id) -> Id {
-    let asset = runtime::alloc_instance(runtime::class_named("AVURLAsset"));
-    property_set(asset, "url", url as u64);
-    let object = runtime::alloc_instance(class);
-    property_set(object, "asset", asset as u64);
-    object
+extern "C" fn item_init_with_asset(this: Id, _selector: Sel, asset: Id) -> Id {
+    property_set_held(this, "asset", asset);
+    this
+}
+
+extern "C" fn item_init_with_url(this: Id, selector: Sel, url: Id) -> Id {
+    let asset = asset_with_url(runtime::class_named("AVURLAsset"), selector, url, 0);
+    item_init_with_asset(this, selector, asset)
+}
+
+extern "C" fn item_with_url(class: Class, selector: Sel, url: Id) -> Id {
+    item_init_with_url(runtime::alloc_instance(class), selector, url)
 }
 
 extern "C" fn item_asset(this: Id, _selector: Sel) -> Id {
@@ -446,12 +454,12 @@ extern "C" fn ready_status(_this: Id, _selector: Sel) -> isize {
 
 extern "C" fn player_with_item(class: Class, _selector: Sel, item: Id) -> Id {
     let object = runtime::alloc_instance(class);
-    property_set(object, "item", item as u64);
+    property_set_held(object, "item", item);
     object
 }
 
 extern "C" fn player_init_with_item(this: Id, _selector: Sel, item: Id) -> Id {
-    property_set(this, "item", item as u64);
+    property_set_held(this, "item", item);
     this
 }
 
@@ -463,7 +471,7 @@ extern "C" fn player_replace_item(this: Id, _selector: Sel, item: Id) {
     if player_item(this, 0) != item {
         close_video_of(this);
     }
-    property_set(this, "item", item as u64);
+    property_set_held(this, "item", item);
 }
 
 extern "C" fn player_play(this: Id, _selector: Sel) {

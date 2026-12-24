@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -75,7 +75,7 @@ fn items(this: Id) -> Id {
 }
 
 fn set_items(this: Id, list: Id) {
-    property_set(this, "items", list as u64);
+    property_set_held(this, "items", list);
     let count = property_get(this, "changeCount").unwrap_or(0) + 1;
     property_set(this, "changeCount", count);
 }

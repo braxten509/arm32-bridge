@@ -60,7 +60,7 @@ pub(super) extern "C" fn cf_string_get_bytes(
     used: *mut isize,
 ) -> isize {
     let units: Vec<u16> = if string::is_string(text) {
-        unsafe { (*string::text(text)).units.clone() }
+        string::units(text)
     } else {
         string::get(text).encode_utf16().collect()
     };

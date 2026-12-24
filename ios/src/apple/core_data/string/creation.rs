@@ -11,7 +11,10 @@
 
 use super::encoding::{decode, NS_MAC_ROMAN};
 use super::operations::replace_occurrences_in_units;
-use super::{cf_hash, constant_class, make_in, mutable_class, set, string_class, string_class_for, text, units, Range};
+use super::{
+    cf_hash, constant_class, make_in, mutable_class, other_storage, set, string_class, string_class_for, text, units,
+    Range,
+};
 use crate::apple::core_data::data;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -115,7 +118,9 @@ extern "C" fn empty_string(class: Class, _: Sel) -> Id {
 }
 
 extern "C" fn init_empty(this: Id, _: Sel) -> Id {
-    text(this);
+    if other_storage::keeps_our_text(this) {
+        text(this);
+    }
     this
 }
 
@@ -204,11 +209,11 @@ extern "C" fn string_with_legacy_cstring_length(class: Class, selector: Sel, byt
     init_with_legacy_cstring_length(object, selector, bytes, length)
 }
 
-extern "C" fn length(this: Id, _: Sel) -> usize {
+pub(super) extern "C" fn length(this: Id, _: Sel) -> usize {
     unsafe { (*text(this)).units.len() }
 }
 
-extern "C" fn character_at(this: Id, _: Sel, index: usize) -> u16 {
+pub(super) extern "C" fn character_at(this: Id, _: Sel, index: usize) -> u16 {
     unsafe {
         let text_ref = &*text(this);
         text_ref.units.get(index).copied().unwrap_or(0)
@@ -277,7 +282,7 @@ extern "C" fn delete_characters(this: Id, _: Sel, range: Range) {
     set(this, value);
 }
 
-extern "C" fn replace_characters(this: Id, _: Sel, range: Range, other: Id) {
+pub(super) extern "C" fn replace_characters(this: Id, _: Sel, range: Range, other: Id) {
     let mut value = units(this);
     let end = range.location.saturating_add(range.length).min(value.len());
     let start = range.location.min(end);

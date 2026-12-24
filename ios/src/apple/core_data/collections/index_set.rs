@@ -18,6 +18,9 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
+/// `NSEnumerationReverse`.
+const ENUMERATION_REVERSE: usize = 2;
+
 /// Disjoint, non-adjacent half-open intervals `[start, end)`, matching Apple's `NSIndexSet`.
 #[derive(Clone, Default, PartialEq)]
 pub struct Ranges(BTreeMap<usize, usize>);
@@ -26,6 +29,11 @@ impl Ranges {
     /// Iterates lazily over every index in ascending order without materializing huge ranges.
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.0.iter().flat_map(|(&start, &end)| start..end)
+    }
+
+    /// The same from the last index down.
+    pub fn iter_down(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().rev().flat_map(|(&start, &end)| (start..end).rev())
     }
 
     /// Iterates over every stored `[start, end)` range in ascending order.
@@ -158,6 +166,10 @@ pub(super) fn register() {
             ("isEqualToIndexSet:", index_set_is_equal as usize),
             ("isEqual:", index_set_is_equal as usize),
             ("enumerateIndexesUsingBlock:", index_set_enumerate as usize),
+            (
+                "enumerateIndexesWithOptions:usingBlock:",
+                index_set_enumerate_options as usize,
+            ),
             ("copyWithZone:", index_set_copy as usize),
             ("mutableCopyWithZone:", index_set_mutable_copy as usize),
             ("description", index_set_description as usize),
@@ -274,10 +286,27 @@ extern "C" fn index_set_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
 
 /// Invokes `block(index, &stop)` for each index in ascending order.
 extern "C" fn index_set_enumerate(this: Id, _: Sel, block: usize) {
+    each_index(block, index_set(this).iter());
+}
+
+/// The same, from the last index down if the options say so; "concurrent" is only permission.
+extern "C" fn index_set_enumerate_options(this: Id, _: Sel, options: usize, block: usize) {
+    let set = index_set(this);
+    if options & ENUMERATION_REVERSE == 0 {
+        each_index(block, set.iter());
+    } else {
+        each_index(block, set.iter_down());
+    }
+}
+
+fn each_index(block: usize, indexes: impl Iterator<Item = usize>) {
+    if block == 0 {
+        return;
+    }
     let header = block as *const BlockHeader;
     let invoke: extern "C" fn(usize, usize, *mut u8) = unsafe { std::mem::transmute((*header).invoke) };
     let mut stop = 0u8;
-    for index in index_set(this).iter() {
+    for index in indexes {
         invoke(block, index, &mut stop);
         if stop != 0 {
             break;

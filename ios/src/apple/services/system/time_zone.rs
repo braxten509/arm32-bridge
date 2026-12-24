@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const SECONDS_PER_HOUR: i64 = 3600;
@@ -29,6 +30,8 @@ pub(super) fn register() {
             ("localTimeZone", time_zone_local as usize),
             ("systemTimeZone", time_zone_local as usize),
             ("defaultTimeZone", time_zone_local as usize),
+            // The zone is always read anew, so there is nothing to reset.
+            ("resetSystemTimeZone", stubs::return_nothing as usize),
             ("timeZoneForSecondsFromGMT:", time_zone_for_seconds as usize),
             ("timeZoneWithName:", time_zone_with_name as usize),
             ("timeZoneWithAbbreviation:", time_zone_with_name as usize),

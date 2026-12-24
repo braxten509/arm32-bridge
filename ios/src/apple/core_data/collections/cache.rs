@@ -3,7 +3,7 @@
 //! Used by `super::register` to define `NSCache`. Uses a single reentrant lock so a key's
 //! `-isEqual:` implementation can safely inspect a cache on the same thread.
 //!
-//! Uses `super::dictionary` storage helpers, `crate::apple::shared::object`,
+//! Uses `super::dictionary` storage helpers, `crate::apple::shared::{object, stored_settings}`,
 //! `crate::apple_objects::runtime`, and `crate::apple_system::libc::parking::Reentrant`.
 //!
 //! Main parts, in order: reentrant lock static, `register`, lock helper, and `NSCache` methods.
@@ -13,6 +13,7 @@ use super::dictionary::{
 };
 use super::COLLECTION_INSTANCE_SIZE;
 use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::libc::parking::Reentrant;
 
@@ -31,11 +32,16 @@ pub(super) fn register() {
             ("setObject:forKey:cost:", cache_set_with_cost as usize),
             ("removeObjectForKey:", cache_remove as usize),
             ("removeAllObjects", cache_remove_all as usize),
-            ("setDelegate:", ignore_value as usize),
-            ("setName:", ignore_value as usize),
-            ("setCountLimit:", ignore_value as usize),
-            ("setTotalCostLimit:", ignore_value as usize),
-            ("setEvictsObjectsWithDiscardedContent:", ignore_value as usize),
+        ],
+    );
+    stored_settings(
+        cache,
+        &[
+            ("name", Setting::Copied),
+            ("delegate", Setting::Weak),
+            ("countLimit", Setting::Integer(0)),
+            ("totalCostLimit", Setting::Integer(0)),
+            ("evictsObjectsWithDiscardedContent", Setting::Flag(true)),
         ],
     );
 }
@@ -66,5 +72,3 @@ extern "C" fn cache_remove(this: Id, selector: Sel, key: Id) {
 extern "C" fn cache_remove_all(this: Id, selector: Sel) {
     with_cache(|| dictionary_remove_all(this, selector))
 }
-
-extern "C" fn ignore_value(_this: Id, _: Sel, _value: usize) {}

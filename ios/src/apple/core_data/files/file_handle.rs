@@ -43,6 +43,12 @@ pub(super) fn register() {
             ("fileHandleForReadingAtPath:", file_handle_for_reading as usize),
             ("fileHandleForWritingAtPath:", file_handle_for_writing as usize),
             ("fileHandleForUpdatingAtPath:", file_handle_for_updating as usize),
+            (
+                "fileHandleForReadingFromURL:error:",
+                file_handle_for_reading_url as usize,
+            ),
+            ("fileHandleForWritingToURL:error:", file_handle_for_writing_url as usize),
+            ("fileHandleForUpdatingURL:error:", file_handle_for_updating_url as usize),
             ("fileHandleWithStandardInput", file_handle_standard_input as usize),
             ("fileHandleWithStandardOutput", file_handle_standard_output as usize),
             ("fileHandleWithStandardError", file_handle_standard_error as usize),
@@ -107,16 +113,35 @@ fn operation_failed(what: &str, error: std::io::Error) {
 }
 
 fn open_with_options(path: Id, options: std::fs::OpenOptions) -> Id {
+    options.open(string::get(path)).map_or(0, owning_handle)
+}
+
+/// A new file handle that closes its file at its end.
+fn owning_handle(file: std::fs::File) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSFileHandle"));
-    match options.open(string::get(path)) {
-        Ok(file) => {
-            let state = handle(object);
-            state.file = Some(file);
-            state.close_on_dealloc = true;
-        }
-        Err(_) => return 0,
-    }
+    *handle(object) = Handle {
+        file: Some(file),
+        close_on_dealloc: true,
+    };
     object
+}
+
+/// Opens the file of a `file:` address, or gives nil and says why in `error`.
+fn open_address(address: Id, reads: bool, writes: bool, error: *mut Id) -> Id {
+    let path = string::get(runtime::send(address, "path", &[]));
+    let opened = match runtime::send(address, "isFileURL", &[]) & 0xFF {
+        0 => Err(std::io::ErrorKind::Unsupported.into()),
+        _ => std::fs::OpenOptions::new().read(reads).write(writes).open(&path),
+    };
+    match opened {
+        Ok(file) => owning_handle(file),
+        Err(problem) => {
+            if !error.is_null() {
+                unsafe { *error = data::file_error(&problem, &path, writes) };
+            }
+            0
+        }
+    }
 }
 
 fn standard_handle(descriptor: i32, slot: &'static OnceLock<Id>) -> Id {
@@ -151,6 +176,18 @@ extern "C" fn file_handle_for_updating(_class: Class, _selector: Sel, path: Id) 
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true);
     open_with_options(path, options)
+}
+
+extern "C" fn file_handle_for_reading_url(_class: Class, _selector: Sel, address: Id, error: *mut Id) -> Id {
+    open_address(address, true, false, error)
+}
+
+extern "C" fn file_handle_for_writing_url(_class: Class, _selector: Sel, address: Id, error: *mut Id) -> Id {
+    open_address(address, false, true, error)
+}
+
+extern "C" fn file_handle_for_updating_url(_class: Class, _selector: Sel, address: Id, error: *mut Id) -> Id {
+    open_address(address, true, true, error)
 }
 
 extern "C" fn file_handle_standard_input(_class: Class, _selector: Sel) -> Id {

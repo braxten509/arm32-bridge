@@ -283,11 +283,11 @@ extern "C" fn data_init_with_length(this: Id, _: Sel, length: usize) -> Id {
 // ----- reference counting -----
 
 extern "C" fn data_retain(this: Id, _: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn data_release(this: Id, _: Sel) {
-    counted::release(this)
+    counted::root_release(this)
 }
 
 extern "C" fn data_autorelease(this: Id, _: Sel) -> Id {
@@ -427,7 +427,7 @@ extern "C" fn data_replace_bytes(this: Id, _: Sel, range: string::Range, raw_byt
 }
 
 /// Translates a host I/O error into its Cocoa `NSCocoaErrorDomain` file error code.
-fn file_error(error: &std::io::Error, path: &str, writing: bool) -> Id {
+pub(in crate::apple::core_data) fn file_error(error: &std::io::Error, path: &str, writing: bool) -> Id {
     let code = match (error.kind(), writing) {
         (std::io::ErrorKind::NotFound, false) => COCOA_READ_NO_SUCH_FILE_ERROR,
         (std::io::ErrorKind::PermissionDenied, false) => COCOA_READ_NO_PERMISSION_ERROR,

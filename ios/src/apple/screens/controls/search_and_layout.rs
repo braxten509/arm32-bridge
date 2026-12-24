@@ -507,7 +507,7 @@ extern "C" fn text_range_is_empty(this: Id, _: Sel) -> bool {
     start == end || property_get(start, "offset") == property_get(end, "offset")
 }
 
-extern "C" fn constraint_make(
+pub(super) extern "C" fn constraint_make(
     _: Class,
     _: Sel,
     first_item: Id,

@@ -24,7 +24,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::leak;
 use std::collections::HashMap;
@@ -143,7 +143,7 @@ extern "C" fn reader_init(this: Id, _selector: Sel, asset: Id, error: *mut Id) -
         }
         return 0;
     }
-    property_set(this, "asset", asset as u64);
+    property_set_held(this, "asset", asset);
     property_set(this, "outputs", collections::array_from(&[]) as u64);
     let range = CmTimeRange {
         start: CmTime::new(0, 1),
@@ -391,7 +391,7 @@ extern "C" fn output_with_track(class: Class, selector: Sel, track: Id, settings
 
 extern "C" fn output_init(this: Id, _selector: Sel, track: Id, settings: Id) -> Id {
     property_set(this, "track", track as u64);
-    property_set(this, "settings", settings as u64);
+    property_set_held(this, "settings", settings);
     this
 }
 

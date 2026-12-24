@@ -14,17 +14,20 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, Once, OnceLock};
 
+use super::subclasses::make_with_initializer;
 use super::{
     answers, classes, count_of, isa, keep_all, keeps_our_storage, keys_equal, let_go_all, nil_entry, nil_terminated,
     out_of_range, raise_named, PrimitiveSelector, COUNT_SELECTOR, NOT_FOUND, PAYLOAD_OFFSET,
 };
 use crate::apple::core_data::string::{self, Range};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
+use crate::apple::shared::{counted, self_counted};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
 /// Maximum entries read from a foreign collection via its primitive `count` / `objectAtIndex:`.
 const MAX_FOREIGN_ITEMS: usize = 16 * 1024 * 1024;
+/// The initializer every way of filling an array can go through.
+const INITIALIZER: &str = "initWithObjects:count:";
 
 static OBJECT_AT_SELECTOR: PrimitiveSelector = PrimitiveSelector("objectAtIndex:", OnceLock::new());
 static RAW_ARRAYS: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
@@ -82,9 +85,10 @@ pub fn is_raw_array(object: Id) -> bool {
 /// Creates a new `NSArray` whose retained tracked entries are autoreleased for the current pool.
 pub fn array_autoreleased(list: &[Id]) -> Id {
     let object = array_from(list);
-    list.iter().for_each(|&object| {
-        counted::autorelease(object);
-    });
+    // The array lets go of what it kept: of ours only, since what counts for itself would end.
+    for &item in list.iter().filter(|&&item| !self_counted::counts_itself(item)) {
+        counted::autorelease(item);
+    }
     object
 }
 
@@ -232,7 +236,7 @@ pub(super) fn register_methods(array: Class, mutable_array: Class) {
             ("initWithArray:", array_init_with_array as usize),
             ("count", array_count as usize),
             ("objectAtIndex:", array_object_at as usize),
-            ("objectAtIndexedSubscript:", array_object_at as usize),
+            ("objectAtIndexedSubscript:", array_subscript as usize),
             ("firstObject", array_first as usize),
             ("lastObject", array_last as usize),
             ("containsObject:", array_contains as usize),
@@ -274,8 +278,12 @@ pub(super) fn register_methods(array: Class, mutable_array: Class) {
 
 #[no_mangle]
 pub(super) extern "C" fn ios_array_with_objects_impl(class: Class, _: Sel, first: Id, arguments: *const u64) -> Id {
+    let list = nil_terminated(first, arguments);
+    if let Some(made) = make_with_initializer(class, &[(INITIALIZER, &[list.as_ptr() as usize, list.len()])]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
-    *items(object) = nil_terminated(first, arguments);
+    *items(object) = list;
     keep_all(items(object));
     object
 }
@@ -302,12 +310,18 @@ extern "C" fn array_init(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn array_empty(class: Class, _: Sel) -> Id {
+    if let Some(made) = make_with_initializer(class, &[("init", &[]), (INITIALIZER, &[0, 0])]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
     items(object);
     object
 }
 
 extern "C" fn array_with_object(class: Class, _: Sel, item: Id) -> Id {
+    if let Some(made) = make_with_initializer(class, &[(INITIALIZER, &[&item as *const Id as usize, 1])]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
     counted::keep(item);
     items(object).push(item);
@@ -315,7 +329,8 @@ extern "C" fn array_with_object(class: Class, _: Sel, item: Id) -> Id {
 }
 
 extern "C" fn array_with_objects_count(class: Class, selector: Sel, list: *const Id, count: usize) -> Id {
-    array_init_with_objects_count(runtime::alloc_instance(class), selector, list, count)
+    make_with_initializer(class, &[(INITIALIZER, &[list as usize, count])])
+        .unwrap_or_else(|| array_init_with_objects_count(runtime::alloc_instance(class), selector, list, count))
 }
 
 /// Initializes an array from `count` pointers, raising `NSInvalidArgumentException` on nil.
@@ -338,8 +353,13 @@ extern "C" fn array_init_with_objects_count(this: Id, _: Sel, list: *const Id, c
 }
 
 extern "C" fn array_with_array(class: Class, _: Sel, other: Id) -> Id {
+    let list = array_items(other);
+    let given = [list.as_ptr() as usize, list.len()];
+    if let Some(made) = make_with_initializer(class, &[("initWithArray:", &[other]), (INITIALIZER, &given)]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
-    *items(object) = array_items(other);
+    *items(object) = list;
     keep_all(items(object));
     object
 }
@@ -362,6 +382,15 @@ extern "C" fn array_object_at(this: Id, _: Sel, index: usize) -> Id {
             out_of_range("objectAtIndex:", index, items(this).len());
             0
         }
+    }
+}
+
+/// `list[index]` is `-objectAtIndex:`, which a class with storage of its own answers itself.
+extern "C" fn array_subscript(this: Id, selector: Sel, index: usize) -> Id {
+    if our_list(this) {
+        array_object_at(this, selector, index)
+    } else {
+        runtime::send(this, "objectAtIndex:", &[index])
     }
 }
 
@@ -527,7 +556,10 @@ extern "C" fn array_init_capacity(this: Id, _: Sel, _capacity: usize) -> Id {
     this
 }
 
-extern "C" fn array_with_capacity(class: Class, _: Sel, _capacity: usize) -> Id {
+extern "C" fn array_with_capacity(class: Class, _: Sel, capacity: usize) -> Id {
+    if let Some(made) = make_with_initializer(class, &[("initWithCapacity:", &[capacity])]) {
+        return made;
+    }
     let object = runtime::alloc_instance(class);
     items(object);
     object

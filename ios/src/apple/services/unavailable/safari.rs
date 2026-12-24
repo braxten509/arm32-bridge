@@ -12,7 +12,9 @@ use super::{delegate, get_id};
 use crate::apple::core_data::string;
 use crate::apple::screens::controls::{not_drawn, tell};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_held, property_set_object,
+};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -39,7 +41,7 @@ pub(super) fn register() {
 }
 
 extern "C" fn safari_init(this: Id, _: Sel, url: Id) -> Id {
-    property_set(this, "URL", url as u64);
+    property_set_held(this, "URL", url);
     this
 }
 

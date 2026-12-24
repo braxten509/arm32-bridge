@@ -18,7 +18,9 @@ use super::{
 use crate::apple::graphics::drawing::{make_image, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_held, property_set_object,
+};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach;
@@ -290,7 +292,7 @@ extern "C" fn authenticate_handler(_this: Id, _: Sel) -> usize {
 
 /// Initializer storing the single identifier object passed to achievements or scores.
 extern "C" fn init_with_identifier(this: Id, _: Sel, value: Id) -> Id {
-    property_set(this, "identifier", value as u64);
+    property_set_held(this, "identifier", value);
     this
 }
 

@@ -25,10 +25,13 @@ use crate::apple::services::app;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs::{
-    ignore_bool, ignore_integer, ignore_object, return_false_for_object, return_nothing, return_true,
+    ignore_bool, ignore_double, ignore_integer, ignore_object, return_false_for_object, return_nothing, return_true,
 };
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
+
+/// `UIBackgroundRefreshStatusAvailable`.
+const BACKGROUND_REFRESH_AVAILABLE: isize = 2;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const VIEW_INSTANCE_SIZE: usize = 16;
@@ -114,6 +117,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("keyWindow", app_key_window as usize),
             ("windows", app_windows as usize),
             ("applicationState", app_state as usize),
+            ("backgroundRefreshStatus", app_background_refresh as usize),
+            ("setMinimumBackgroundFetchInterval:", ignore_double as usize),
             ("statusBarOrientation", app_status_bar_orientation as usize),
             (
                 "statusBarOrientationAnimationDuration",
@@ -178,6 +183,8 @@ pub(super) fn register(registry: &mut Registry) {
         ],
     );
     registry.data("UIBackgroundTaskInvalid", leak(BACKGROUND_TASK_INVALID));
+    registry.data("UIApplicationBackgroundFetchIntervalMinimum", leak(0.0f64));
+    registry.data("UIApplicationBackgroundFetchIntervalNever", leak(f64::MAX));
     registry.data(
         "UIApplicationOpenURLOptionUniversalLinksOnly",
         leak(string::make("UIApplicationOpenURLOptionUniversalLinksOnly")),
@@ -241,6 +248,11 @@ extern "C" fn app_windows(_this: Id, _selector: Sel) -> Id {
 
 extern "C" fn app_state(_this: Id, _selector: Sel) -> isize {
     app::STATE.load(Ordering::SeqCst) as isize
+}
+
+/// Allowed, as on a phone whose owner left the setting alone; no refresh is ever started here.
+extern "C" fn app_background_refresh(_this: Id, _selector: Sel) -> isize {
+    BACKGROUND_REFRESH_AVAILABLE
 }
 
 extern "C" fn app_status_bar_orientation(_this: Id, _selector: Sel) -> isize {

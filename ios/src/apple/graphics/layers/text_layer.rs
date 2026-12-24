@@ -17,7 +17,7 @@ use super::geometry::bounds;
 use super::state::is_kind;
 use crate::apple::core_data::{attributed, string};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get, property_set_held, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const INSTANCE_SIZE: usize = 8;
@@ -173,7 +173,7 @@ extern "C" fn text_color(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn set_text_color(this: Id, _: Sel, color: Id) {
-    property_set(this, "foregroundColor", color as u64);
+    property_set_held(this, "foregroundColor", color);
 }
 
 extern "C" fn text_truncation(this: Id, _: Sel) -> Id {

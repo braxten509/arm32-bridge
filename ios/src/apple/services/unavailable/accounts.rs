@@ -16,7 +16,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::media::media;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_set};
+use crate::apple::shared::properties::{define_property, property_set, property_set_held};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
@@ -142,7 +142,7 @@ extern "C" fn get_identifier(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn account_init_with_type(this: Id, _: Sel, kind: Id) -> Id {
-    property_set(this, "accountType", kind as u64);
+    property_set_held(this, "accountType", kind);
     this
 }
 

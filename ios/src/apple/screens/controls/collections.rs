@@ -30,7 +30,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_set};
+use crate::apple::shared::properties::{define_property, property_set, property_set_held};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::call_block;
@@ -218,7 +218,7 @@ extern "C" fn collection_layout(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn collection_set_layout(this: Id, _: Sel, layout: Id) {
-    property_set(this, "collectionViewLayout", layout as u64);
+    property_set_held(this, "collectionViewLayout", layout);
     if layout != 0 {
         property_set(layout, "collectionView", this as u64);
     }
@@ -586,7 +586,7 @@ extern "C" fn collection_set_content_offset(this: Id, _: Sel, offset: Point) {
 }
 
 extern "C" fn collection_controller_init_layout(this: Id, _: Sel, layout: Id) -> Id {
-    property_set(this, "layout", layout as u64);
+    property_set_held(this, "layout", layout);
     this
 }
 

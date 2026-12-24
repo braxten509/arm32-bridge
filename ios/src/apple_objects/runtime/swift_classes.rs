@@ -2,14 +2,14 @@
 //!
 //! Used by `apple_objects::swift_bridge` (for `_objc_realizeClassFromSwift`), re-exported from
 //! `super`. Uses `super` runtime tables and `super::loading` metadata readers (`method_list`,
-//! `protocol_list`, `slide_ivars`, `record_image_class`).
+//! `protocol_list`, `slide_ivars`, `begins_with_swift_count`, `record_image_class`).
 //!
 //! Main parts, in order: Mach-O class metadata constants, public `realize_swift_class`, and the
 //! recursive realization and stub-merging helpers.
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::loading::{method_list, protocol_list, record_image_class, slide_ivars};
+use super::loading::{begins_with_swift_count, method_list, protocol_list, record_image_class, slide_ivars};
 use super::{cstr, lock, read, Class, ClassObject, ClassRec, Imp, Init, Runtime, Sel};
 
 const MAX_SUPERCLASS_DEPTH: usize = 256;
@@ -65,7 +65,7 @@ fn realize_swift_inner(runtime: &mut Runtime, class: Class, previously: Class, d
             .get(&superclass)
             .map(|record| record.instance_size)
             .unwrap_or(0);
-        if !already_realized && superclass != 0 && super_size > instance_start {
+        if !already_realized && superclass != 0 && super_size > instance_start && !begins_with_swift_count(read_only) {
             instance_size += slide_ivars(read_only, super_size - instance_start);
         }
         instance_size = instance_size.max(MIN_CLASS_INSTANCE_SIZE);
@@ -174,6 +174,7 @@ fn update_existing_class(
     if !name.is_empty() && !runtime.by_name.contains_key(&name) {
         runtime.by_name.insert(name, class);
     }
+    runtime.note_counting(class);
     runtime.invalidate_caches(class, meta);
 }
 
@@ -255,6 +256,7 @@ fn insert_new_class(
             runtime.by_name.insert(name, class);
         }
     }
+    runtime.note_counting(class);
     runtime.invalidate_caches(class, meta);
     record_image_class(class);
 }

@@ -93,17 +93,24 @@ Reach near-100% theoretical and practical compatibility for modern 64-bit iOS ga
 
 ---
 
-## Step 10: Synthetic Mach-O Stub Image & Anti-Hook / Telemetry SDK Resilience
+## Step 10: Stand-in dyld image — done 2026-12-24
 
-**Why:** Real modern mobile games embed ad, analytics, and anti-tamper SDKs (e.g., ByteDance Pangle in Adventure City) that inspect loaded binaries in memory. Today, Adventure City finishes all 48/48 bundled frameworks and all main-binary `+load`s, then crashes inside Pangle's C++ constructor (`0x1021f0da8`) because it takes the address of an imported Apple symbol and walks backwards in 16 KB pages searching for `0xfeedfacf` (`MH_MAGIC_64`), faulting off the start of our host ELF binary (`ios-run` / `libgamebridge_ios.so`).
+**What was really wrong:** this plan first said that ByteDance Pangle walks back from the address of an imported Apple
+function. Its code shows otherwise. The constructor reads its own **return address** (its caller), walks back in 16 KB
+pages to a `0xfeedfacf` header, and expects file type 7 (`MH_DYLINKER`): on an iPhone the caller of every start-up
+function is dyld. Jump thunks for all system symbols, as first planned, would not have helped.
 
-### Scope
-- **Virtual Mach-O stub image for bridge exports (`ios/src/loader/virtual_macho.rs`):**
-  - Allocate a read-only/executable guest page block headed by a valid minimal `mach_header_64` (`MH_MAGIC_64`, `CPU_TYPE_ARM64`, `MH_DYLIB`, `__TEXT` + `__LINKEDIT` load commands) containing lightweight ARM64 jump thunks (or a trampoline table) for stand-in system symbols, registered in our `_dyld` image table under standard Apple system paths (e.g., `/usr/lib/libSystem.B.dylib`, `/System/Library/Frameworks/Foundation.framework/Foundation`).
-  - Ensure `dladdr()` on any exported stand-in symbol returns a valid `Dl_info` pointing inside that synthetic Mach-O image (`dli_fbase` = header address, `dli_fname` = Apple framework path, `dli_sname` = symbol name).
-- **Safe Mach-O image enumeration:**
-  - Verify `_dyld_image_count`, `_dyld_get_image_header`, `_dyld_get_image_name`, and `_dyld_get_image_vmaddr_slide` consistently expose both the game's loaded Mach-O images and the virtual system stub image(s).
-- **Check:** Adventure City boots past ByteDance Pangle's constructor (`0x1021f0da8`) without faulting, and a Step 6 conformance test verifying `dladdr` + `mach_header_64` inspection matches Apple's contract.
+**What was built (`ios/src/loader/program_loader_image.rs`):**
+
+- One 16 KB page with a valid arm64 dyld header (`__TEXT,__text`, `LC_ID_DYLINKER`, `LC_UUID`) and a small calling
+  function of our own. Every start-up function and `main` are called through it.
+- `dladdr` and crash reports know the page. As on an iPhone, `_dyld_image_count` does not list dyld.
+- A missing method now logs the call chain that asked for it.
+
+**Check:** Adventure City finishes all 417 start-up functions and `main`. The sample apps and Crowntakers are unchanged.
+
+**Left out until a game needs it:** pretend files for the other Apple libraries (`libSystem`, `Foundation`, ...), with a
+jump thunk per function. No game seen so far looks for them, and they would add a step to every system call.
 
 ---
 
@@ -112,11 +119,31 @@ Reach near-100% theoretical and practical compatibility for modern 64-bit iOS ga
 **Why:** Theory ends the moment real games hit the loader, shader compiler, ObjC runtime, and phone GPU. Testing 3–5 diverse real modern IPAs closes the final 5–10% that no synthetic test anticipates.
 
 ### Target Test Matrix (local only — kept strictly outside git)
-1. **Adventure City** (Cocos2d-x + OpenGL ES + bundled Swift + heavy modern SDK stack) — re-test after Step 10 to push past startup constructors to first rendered frame.
+1. **Adventure City** (Cocos2d-x + OpenGL ES + bundled Swift + heavy modern SDK stack) — title screen reached; going further needs its online server.
 2. **1 modern Unity (IL2CPP + Metal) IPA** — exercises real Unity `.metallib` shaders, Mach exceptions, `CAMetalLayer`, multi-threaded rendering, and C++ `libc++`.
 3. **1 modern Unreal Engine (Metal) IPA** — exercises complex `.metallib` AIR opcodes, function constants, UBO/SSBO layouts, compute/post-processing, and large multi-framework assets.
 4. **1 modern SpriteKit or SceneKit IPA** — exercises `SKScene`/`SCNScene` live rendering, actions, physics, and `AVAudioEngine`.
 5. **1 iOS 13+ pure-Swift IPA (no bundled `libswift*.dylib`)** — exercises Step 8 `swift-stdlib` + `UIScene` launch lifecycle.
+
+### Adventure City — title screen reached 2026-12-24
+
+On the PC the game starts all its bundled libraries, runs its scripts and draws its title and login screen. It then stops
+at "The Internet connection appears to be offline": it is an online game and Game Bridge has no network by design.
+
+What it needed, all of it general:
+
+- **Objects that count themselves** (`shared/self_counted.rs`): Swift frees its objects by its own count, so our keeps
+  and releases now call the class's own `-retain` and `-release`, as `objc_retain` does. Swift's base classes keep
+  their compiled layout (`refCounts` at byte 8).
+- **Foreign subclasses**: collections and strings ask a class with storage of its own through its basic methods.
+- **Swift errors**: `NSError` methods ask for `domain`, `code` and `userInfo` by message, since Swift's own error
+  class stores them in another order.
+- **Separate notification centers**: each `NSNotificationCenter` has its own observers.
+- **The phone's own settings** in `NSUserDefaults`: `AppleLanguages` and `AppleLocale`.
+- **About 90 newer Apple methods**: block timers, secure archives, web session settings, layout anchors and others.
+
+Limits: Auto Layout rules are only remembered, never worked out. Swift objects taken out of our collections are not
+released, as with all other objects there.
 
 ### Hardware & Release Checks on Android Pixel
 - Build Android APK (`aarch64-linux-android`, verified zero `openh264` in `cargo tree`).
@@ -131,7 +158,7 @@ Reach near-100% theoretical and practical compatibility for modern 64-bit iOS ga
 ## Recommended Execution Order
 
 1. **Step 6 (Apple Conformance Oracle)** — build the harness + golden transcripts/Apple `.metallib` fixtures first so every subsequent step has ground truth.
-2. **Step 10 (Virtual Mach-O Stub Image)** — small, self-contained, immediately unblocks Adventure City and anti-hook SDKs.
+2. **Step 10 (stand-in dyld image)** — done 2026-12-24.
 3. **Step 7A + 7B (Real `.metallib` AIR + Function Constants + Vulkan `MetalBackend`)** — unlocks real Unity/Unreal Metal games and removes GLES 3 limits.
 4. **Step 9 (`AVAudioEngine` + Android GameController/CoreHaptics wiring)** — completes modern game audio/input.
 5. **Step 8 (Open-source `swift-stdlib` for ARM64 Darwin ABI)** — unlocks iOS 12.2+ pure-Swift games.

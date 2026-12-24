@@ -22,6 +22,10 @@ const DEFAULTS_INSTANCE_SIZE: usize = 8;
 /// Delay in seconds before unsaved preference edits flush automatically on the main loop.
 const DEFAULTS_SAVE_DELAY: f64 = 5.0;
 
+/// Keys of the global domain, which holds the phone's own settings.
+const LANGUAGES_KEY: &str = "AppleLanguages";
+const REGION_KEY: &str = "AppleLocale";
+
 static DEFAULTS: Mutex<Option<Defaults>> = Mutex::new(None);
 static DEFAULTS_OBJECT: OnceLock<Id> = OnceLock::new();
 static SUITE_DEFAULTS: LazyLock<Mutex<HashMap<String, Defaults>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -194,8 +198,36 @@ fn defaults_get(this: Id, key: Id) -> Id {
                 return found;
             }
         }
-        collections::dictionary_get(registered, key)
+        match global_setting(key) {
+            0 => collections::dictionary_get(registered, key),
+            found => found,
+        }
     })
+}
+
+/// A setting of the phone itself, which every app can read: its languages and its region.
+pub fn global_setting(key: Id) -> Id {
+    if !string::is_string(key) {
+        return 0;
+    }
+    let locale = || runtime::class_named("NSLocale");
+    match string::get(key).as_str() {
+        LANGUAGES_KEY => runtime::send(locale(), "preferredLanguages", &[]),
+        REGION_KEY => {
+            let current = runtime::send(locale(), "currentLocale", &[]);
+            runtime::send(current, "localeIdentifier", &[])
+        }
+        _ => 0,
+    }
+}
+
+/// All settings of the phone itself, as the global domain holds them.
+fn global_domain() -> Id {
+    let settings = [LANGUAGES_KEY, REGION_KEY].map(|name| {
+        let key = string::make(name);
+        (key, global_setting(key))
+    });
+    collections::dictionary_from(&settings)
 }
 
 /// Stores an immutable property-list deep copy of `value` for `key`, rejecting non-plist values.
@@ -480,7 +512,9 @@ extern "C" fn defaults_dictionary(this: Id, _: Sel) -> Id {
     locked_defaults(|| {
         let (values, registered) = with_instance_defaults(this, |defaults| (defaults.values, defaults.registered));
         let merged = runtime::send(registered, "mutableCopy", &[]);
-        runtime::send(merged, "addEntriesFromDictionary:", &[values]);
+        for list in [global_domain(), values] {
+            runtime::send(merged, "addEntriesFromDictionary:", &[list]);
+        }
         merged
     })
 }
@@ -493,7 +527,10 @@ extern "C" fn defaults_persistent_domain(_this: Id, _: Sel, name: Id) -> Id {
             runtime::send(values, "copy", &[])
         });
     }
-    if domain.is_empty() || domain == "NSGlobalDomain" {
+    if domain == "NSGlobalDomain" {
+        return global_domain();
+    }
+    if domain.is_empty() {
         return 0;
     }
     locked_defaults(|| {

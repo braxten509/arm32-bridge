@@ -22,7 +22,9 @@ use crate::apple::core_data::string;
 use crate::apple::screens::controls::{later, tell};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_held, property_set_object,
+};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
@@ -332,7 +334,7 @@ extern "C" fn place_init_full(
     } else {
         timestamp
     };
-    property_set(this, "timestamp", timestamp as u64);
+    property_set_held(this, "timestamp", timestamp);
     this
 }
 

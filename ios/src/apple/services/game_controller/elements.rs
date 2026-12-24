@@ -18,7 +18,9 @@ use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_held, property_set_object,
+};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
@@ -130,7 +132,7 @@ pub(super) fn configure_element(
     analog: bool,
     symbol: &str,
 ) {
-    property_set(element, KEY_PROFILE, profile as u64);
+    property_set_held(element, KEY_PROFILE, profile);
     property_set(element, KEY_COLLECTION, collection as u64);
     property_set(element, KEY_ANALOG, u64::from(analog));
     let name_object = string::make(name);

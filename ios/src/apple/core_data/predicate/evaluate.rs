@@ -3,7 +3,7 @@
 //! Used by `super::mod` (which re-exports `compare_values` and `matches`), `super::sort` (via
 //! `key_path_value`), `super::accessors` (via `value_of`), and `super::register`. Uses
 //! `crate::apple::core_data::{collections, exception, string}`, `crate::apple::services::extras`,
-//! `crate::apple::shared::object`, and `crate::apple_objects::runtime`.
+//! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!
 //! Main parts, in order: public `compare_values` and `matches`, `register`, shared key-path and
 //! expression-value helpers, comparison/wildcard/regex helpers, and collection filtering methods.
@@ -15,10 +15,11 @@ use super::{
     CONTAINS, DIACRITIC_INSENSITIVE, ENDS_WITH, EQUAL, GREATER, GREATER_OR_EQUAL, IN, LESS, LESS_OR_EQUAL, LIKE,
     MATCHES, NOT_EQUAL, OR,
 };
-use crate::apple::core_data::{collections, exception, string};
+use crate::apple::core_data::{collections, exception, regex, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::BlockHeader;
 
 /// Orders two values like `NSComparisonPredicate`: numbers, folded strings, or `-compare:`.
 pub fn compare_values(left: Id, right: Id, options: usize) -> Option<Ordering> {
@@ -178,6 +179,7 @@ fn like_match(text: &[char], pattern: &[char]) -> bool {
 
 fn compare_one(left: Id, right: Id, operator: usize, options: usize) -> bool {
     let text = |value: Id| string::is_string(value).then(|| fold(&string::get(value), options));
+    let pattern = |value: Id| string::is_string(value).then(|| fold(&string::get(value), options & !CASE_INSENSITIVE));
     match operator {
         EQUAL => values_equal(left, right, options),
         NOT_EQUAL => !values_equal(left, right, options),
@@ -197,11 +199,17 @@ fn compare_one(left: Id, right: Id, operator: usize, options: usize) -> bool {
             (Some(lhs), Some(rhs)) => like_match(&lhs.chars().collect::<Vec<_>>(), &rhs.chars().collect::<Vec<_>>()),
             _ => false,
         },
-        MATCHES => match (text(left), text(right)) {
-            (Some(lhs), Some(rhs)) => regex::RegexBuilder::new(&format!("^(?:{rhs})$"))
-                .case_insensitive(options & CASE_INSENSITIVE != 0)
-                .build()
-                .is_ok_and(|compiled| compiled.is_match(&lhs)),
+        // The pattern keeps its case, which means something in it: `\D` is not `\d`.
+        MATCHES => match (text(left), pattern(right)) {
+            (Some(lhs), Some(rhs)) => {
+                let compiling = if options & CASE_INSENSITIVE != 0 {
+                    regex::CASE_INSENSITIVE
+                } else {
+                    0
+                };
+                regex::compile(&format!(r"\A(?:{rhs})\z"), compiling)
+                    .is_ok_and(|compiled| compiled.is_match(&lhs).unwrap_or(false))
+            }
             _ => false,
         },
         CONTAINS => match members(left) {
@@ -228,9 +236,17 @@ fn compare_one(left: Id, right: Id, operator: usize, options: usize) -> bool {
     }
 }
 
+/// Asks a predicate's block about one object.
+fn call_test(block: usize, object: Id, variables: Id) -> bool {
+    let header = block as *const BlockHeader;
+    let test: extern "C" fn(usize, Id, Id) -> u8 = unsafe { std::mem::transmute((*header).invoke) };
+    test(block, object, variables) != 0
+}
+
 fn evaluate(predicate_id: Id, object: Id, variables: Id) -> bool {
     match predicate_of(predicate_id) {
         Some(Predicate::Value(value)) => *value,
+        Some(Predicate::Block(block)) => call_test(*block, object, variables),
         Some(Predicate::Compound { kind, subpredicates }) => match *kind {
             AND => subpredicates
                 .iter()

@@ -16,7 +16,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_set};
+use crate::apple::shared::properties::{define_property, property_set, property_set_held};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -210,12 +210,12 @@ extern "C" fn bar_layout_subviews(this: Id, _: Sel) {
 }
 
 extern "C" fn bar_set_items(this: Id, _: Sel, items: Id) {
-    property_set(this, "items", items as u64);
+    property_set_held(this, "items", items);
     refresh_bar(this);
 }
 
 extern "C" fn bar_set_items_animated(this: Id, _: Sel, items: Id, _animated: u8) {
-    property_set(this, "items", items as u64);
+    property_set_held(this, "items", items);
     refresh_bar(this);
 }
 
@@ -301,7 +301,7 @@ extern "C" fn item_init_title(this: Id, _: Sel, title: Id, style: isize, target:
 }
 
 extern "C" fn item_init_image(this: Id, _: Sel, image: Id, style: isize, target: Id, action: Sel) -> Id {
-    property_set(this, "image", image as u64);
+    property_set_held(this, "image", image);
     property_set(this, "style", style as u64);
     property_set(this, "target", target as u64);
     property_set(this, "action", action as u64);
@@ -338,22 +338,22 @@ extern "C" fn nav_item_set_title(this: Id, _: Sel, title: Id) {
 }
 
 extern "C" fn nav_item_set_right(this: Id, _: Sel, item: Id) {
-    property_set(this, "rightBarButtonItem", item as u64);
+    property_set_held(this, "rightBarButtonItem", item);
     refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_right_animated(this: Id, _: Sel, item: Id, _animated: u8) {
-    property_set(this, "rightBarButtonItem", item as u64);
+    property_set_held(this, "rightBarButtonItem", item);
     refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_left(this: Id, _: Sel, item: Id) {
-    property_set(this, "leftBarButtonItem", item as u64);
+    property_set_held(this, "leftBarButtonItem", item);
     refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_left_animated(this: Id, _: Sel, item: Id, _animated: u8) {
-    property_set(this, "leftBarButtonItem", item as u64);
+    property_set_held(this, "leftBarButtonItem", item);
     refresh_owning_bar(this);
 }
 

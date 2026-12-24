@@ -61,6 +61,7 @@ pub(super) fn register(registry: &mut Registry) {
         &[
             ("init", uuid_init as usize),
             ("initWithUUIDString:", uuid_init_with_string as usize),
+            ("initWithUUIDBytes:", uuid_init_with_bytes as usize),
             ("UUIDString", uuid_string as usize),
             ("getUUIDBytes:", uuid_get_bytes as usize),
             ("description", uuid_string as usize),
@@ -99,6 +100,13 @@ extern "C" fn uuid_init(this: Id, _: Sel) -> Id {
 
 extern "C" fn uuid_init_with_string(_this: Id, _: Sel, text: Id) -> Id {
     uuid_from_string(&string::get(text))
+}
+
+extern "C" fn uuid_init_with_bytes(this: Id, _: Sel, bytes: *const [u8; UUID_BYTES]) -> Id {
+    unsafe {
+        *((this + PAYLOAD_OFFSET) as *mut [u8; UUID_BYTES]) = if bytes.is_null() { [0; UUID_BYTES] } else { *bytes }
+    };
+    this
 }
 
 extern "C" fn uuid_string(this: Id, _: Sel) -> Id {

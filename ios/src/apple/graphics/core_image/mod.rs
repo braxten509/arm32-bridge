@@ -171,11 +171,11 @@ fn retain_object(object: Id) -> Id {
 }
 
 extern "C" fn retain(this: Id, _: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn release(this: Id, _: Sel) {
-    counted::release(this);
+    counted::root_release(this);
 }
 
 extern "C" fn autorelease(this: Id, _: Sel) -> Id {

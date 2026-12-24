@@ -23,6 +23,7 @@ mod forward_tests;
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 
+use crate::apple::shared::self_counted;
 use crate::loader::symbols::{leak, Registry};
 use runtime::{lock, Id, Sel};
 
@@ -30,6 +31,8 @@ const STRUCT_LOCK_COUNT: usize = 64;
 const STRUCT_LOCK_ADDRESS_SHIFT: usize = 4;
 const PROPERTY_COPY_MUTABLE: i8 = 2;
 const ASSOCIATION_ASSIGN: usize = 0;
+/// The bits both "copy" policies have (3 and 0x303); the "retain" ones are 1 and 0x301.
+const ASSOCIATION_COPY: usize = 3;
 
 /// Like Apple's runtime: atomic struct properties are guarded by one of a
 /// few locks picked by the property's address.
@@ -112,11 +115,31 @@ extern "C" fn autorelease_pool_pop(token: usize) {
     crate::apple::shared::counted::pool_pop(token)
 }
 
-extern "C" fn get_property(this: Id, _: Sel, offset: isize, _atomic: bool) -> Id {
+extern "C" fn get_property(this: Id, _: Sel, offset: isize, atomic: bool) -> Id {
     if this == 0 {
         return 0;
     }
-    unsafe { *((this as isize + offset) as *const usize) }
+    let slot = (this as isize + offset) as *const usize;
+    if !atomic || !self_counted::any() {
+        return unsafe { *slot };
+    }
+    // Another thread may set the property now, and its old value would end under the caller.
+    let _guard = struct_lock(slot as usize)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let value = unsafe { *slot };
+    self_counted::keep_for_pool(value);
+    value
+}
+
+/// Puts `value` in a property's place and gives back the old one; see `get_property`.
+fn swap_property(slot: *mut usize, value: Id) -> Id {
+    let _guard = self_counted::any().then(|| {
+        struct_lock(slot as usize)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    });
+    unsafe { std::mem::replace(&mut *slot, value) }
 }
 
 extern "C" fn set_property(this: Id, _: Sel, offset: isize, value: Id, _atomic: bool, copy: i8) {
@@ -133,21 +156,21 @@ extern "C" fn set_property(this: Id, _: Sel, offset: isize, value: Id, _atomic: 
         crate::apple::shared::counted::retain(stored);
     }
     let slot = (this as isize + offset) as *mut usize;
-    let old = unsafe { std::mem::replace(&mut *slot, stored) };
-    crate::apple::shared::counted::release(old);
+    crate::apple::shared::counted::release(swap_property(slot, stored));
 }
 
 extern "C" fn set_property_plain(this: Id, _: Sel, value: Id, offset: isize) {
     if this != 0 {
-        let old = unsafe { std::mem::replace(&mut *((this as isize + offset) as *mut usize), value) };
-        crate::apple::shared::counted::replace(old, value);
+        crate::apple::shared::counted::retain(value);
+        let old = swap_property((this as isize + offset) as *mut usize, value);
+        crate::apple::shared::counted::release(old);
     }
 }
 
 extern "C" fn set_property_copy(this: Id, _: Sel, value: Id, offset: isize) {
     if this != 0 {
         let copied = runtime::send(value, "copy", &[]);
-        let old = unsafe { std::mem::replace(&mut *((this as isize + offset) as *mut usize), copied) };
+        let old = swap_property((this as isize + offset) as *mut usize, copied);
         crate::apple::shared::counted::release(old);
     }
 }
@@ -259,11 +282,11 @@ extern "C" fn get_associated(object: Id, key: usize) -> Id {
 
 extern "C" fn set_associated(object: Id, key: usize, value: Id, policy: usize) {
     // OBJC_ASSOCIATION_ASSIGN (0) holds without a retain; every other policy
-    // holds a reference (counts matter for counted objects only, whose copy
-    // is themselves).
+    // holds a reference, the "copy" ones to a copy (a block may still be on the stack).
     let (value, retained) = match policy {
         _ if value == 0 => (0, false),
         ASSOCIATION_ASSIGN => (value, false),
+        _ if policy & ASSOCIATION_COPY == ASSOCIATION_COPY => (runtime::send(value, "copy", &[]), true),
         _ => (crate::apple::shared::counted::retain(value), true),
     };
     let old = {

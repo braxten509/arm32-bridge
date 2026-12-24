@@ -25,11 +25,17 @@ pub(super) fn register() {
     );
     class_methods(color_class, &named_colors());
     methods(color_class, &[("CGColor", color_cg as usize)]);
+    super::color_parts::register(color_class);
 }
 
-fn color(red: f64, green: f64, blue: f64, alpha: f64) -> Id {
+/// The red, green, blue and alpha of a color, for reading and for filling in a new one.
+pub(super) fn channels(color: Id) -> &'static mut [f64; 4] {
+    unsafe { &mut *((color + COLOR_CHANNELS_OFFSET) as *mut [f64; 4]) }
+}
+
+pub fn color(red: f64, green: f64, blue: f64, alpha: f64) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("UIColor"));
-    unsafe { *((object + COLOR_CHANNELS_OFFSET) as *mut [f64; 4]) = [red, green, blue, alpha] };
+    *channels(object) = [red, green, blue, alpha];
     object
 }
 

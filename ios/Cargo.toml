@@ -29,6 +29,8 @@ libc = "0.2.190"
 miniz_oxide = "0.8"
 libsqlite3-sys = { version = "0.38.2", features = ["bundled"] }
 regex = "1.13.1"
+# Apple's text patterns (NSRegularExpression): look-around and back references, which `regex` lacks.
+fancy-regex = "0.22"
 # A fast hash for the bridge's lookup tables (apple_objects/runtime, iphone_32bit/objects).
 rustc-hash = "2.1"
 # Font files: glyph outlines and measures for NSString drawing.

@@ -16,7 +16,7 @@ use super::loop_core::{end_thread_loop, is_main_thread};
 use super::{runtime_send_f64, waiting, STATE_OFFSET};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::{counted, properties, stubs};
+use crate::apple::shared::{counted, properties, self_counted, stubs};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
 use crate::apple_system::threads;
@@ -151,7 +151,8 @@ extern "C" fn thread_detach(_: Class, _: Sel, selector: Sel, target: Id, argumen
 
 extern "C" fn thread_init_with_target(this: Id, _: Sel, target: Id, selector: Sel, argument: Id) -> Id {
     unsafe {
-        *((this + STATE_OFFSET) as *mut [usize; 3]) = [target, selector, argument];
+        *((this + STATE_OFFSET) as *mut [usize; 3]) =
+            [self_counted::hold(target), selector, self_counted::hold(argument)];
     }
     this
 }
@@ -244,7 +245,7 @@ extern "C" fn thread_dictionary(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn thread_set_name(this: Id, _: Sel, name: Id) {
-    properties::property_set(this, "name", name as u64);
+    properties::property_set_held(this, "name", name);
 }
 
 extern "C" fn thread_name(this: Id, _: Sel) -> Id {

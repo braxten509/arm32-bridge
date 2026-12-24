@@ -2,7 +2,7 @@
 //!
 //! Used by `crate::apple_objects` ARC hooks, `crate::apple::shared::{object, properties}`,
 //! `crate::apple_system::mach`, framework picture/audio classes, and the 32-bit bridge. Uses
-//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `super::{object, properties}`,
+//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `super::{object, properties, self_counted}`,
 //! and `crate::fw`.
 //!
 //! Host objects that hold large buffers (images, contexts) or active playback (`AVAudioPlayer`)
@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 
-use crate::apple::shared::properties;
+use crate::apple::shared::{properties, self_counted};
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::{block_release, BlockHeader};
 
@@ -177,8 +177,17 @@ pub fn count(object: Id) -> Option<usize> {
         .map(|entry| entry.count)
 }
 
-/// Adds one reference for a tracked host object or a 32-bit game object, returning `object`.
+/// Adds one reference to any object, returning `object`. A class that counts for itself
+/// (`super::self_counted`) is asked, as `objc_retain` does on an iPhone.
 pub fn retain(object: Id) -> Id {
+    if !self_counted::retain(object) {
+        root_retain(object);
+    }
+    object
+}
+
+/// `NSObject`'s own keep, for a tracked host object or a 32-bit game object.
+pub fn root_retain(object: Id) -> Id {
     if counted_class(object) {
         if let Some(entry) = live().as_mut().and_then(|entries| entries.get_mut(&object)) {
             entry.count += 1;
@@ -202,8 +211,16 @@ pub fn keep(object: Id) {
     }
 }
 
-/// Releases one reference of a tracked host object or queues a 32-bit game object for `-dealloc`.
+/// Gives up one reference to any object (see `retain`).
 pub fn release(object: Id) {
+    if !self_counted::release(object) {
+        root_release(object);
+    }
+}
+
+/// `NSObject`'s own release: a tracked host object may end, and a 32-bit game object is queued
+/// for `-dealloc`.
+pub fn root_release(object: Id) {
     if !counted_class(object) {
         return game_release(object);
     }
@@ -466,7 +483,7 @@ pub fn load_weak_retained(location: *const Id) -> Id {
         return 0;
     }
     // Under the weak lock, so the object cannot be cleared halfway through loading.
-    let _guard = weak();
+    let guard = weak();
     let object = unsafe { *location };
     if object == 0 || is_ending(object) {
         return 0;
@@ -492,6 +509,12 @@ pub fn load_weak_retained(location: *const Id) -> Id {
         }
         return object;
     }
+    // Swift's own answer takes no locks.
+    if let Some(alive) = self_counted::retain_weakly(object) {
+        return if alive { object } else { 0 };
+    }
+    // A game's own `-retain` may use weak references itself. Its objects are never freed.
+    drop(guard);
     retain(object)
 }
 
@@ -508,9 +531,19 @@ pub fn autorelease(object: Id) -> Id {
     if is_tracked(object) {
         POOL.with(|pool| pool.borrow_mut().push(object));
     } else {
-        game_autorelease(object);
+        root_autorelease(object);
     }
     object
+}
+
+/// `NSObject`'s own autorelease: a class that counts for itself gets its `-release` when the pool
+/// drains, a 32-bit game object too.
+pub fn root_autorelease(object: Id) {
+    if self_counted::counts_itself(object) {
+        POOL.with(|pool| pool.borrow_mut().push(object));
+    } else {
+        game_autorelease(object);
+    }
 }
 
 /// Pushes one reference to a heap block into the innermost pool, released when it drains.
@@ -540,8 +573,7 @@ pub fn pool_drain(mark: usize) {
         });
         match next {
             Some(block) if block & BLOCK_MARK != 0 => block_release((block & !BLOCK_MARK) as *mut BlockHeader),
-            Some(object) if counted_class(object) => release(object),
-            Some(object) => game_release(object),
+            Some(object) => release(object),
             None => break,
         }
     }

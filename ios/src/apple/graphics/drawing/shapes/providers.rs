@@ -341,11 +341,11 @@ extern "C" fn data_provider_copy_data(provider: Id) -> Id {
 }
 
 extern "C" fn provider_retain_method(this: Id, _: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn provider_release_method(this: Id, _: Sel) {
-    counted::release(this)
+    counted::root_release(this)
 }
 
 extern "C" fn provider_retain_count_method(this: Id, _: Sel) -> usize {

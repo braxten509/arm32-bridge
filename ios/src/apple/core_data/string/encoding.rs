@@ -12,7 +12,7 @@
 
 use std::ffi::CString;
 
-use super::{get, make_in, set, string_class_for, text, units};
+use super::{get, make_in, other_storage, set, string_class_for, text, units};
 use crate::apple::core_data::{core_foundation, data};
 use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
@@ -346,7 +346,10 @@ extern "C" fn write_to_file(this: Id, selector: Sel, path: Id, atomically: u8) -
     write_to_file_encoding(this, selector, path, atomically, NS_UTF8, std::ptr::null_mut())
 }
 
-extern "C" fn utf8_string(this: Id, _: Sel) -> usize {
+extern "C" fn utf8_string(this: Id, selector: Sel) -> usize {
+    if !other_storage::keeps_our_text(this) {
+        return cstring_using(this, selector, NS_UTF8);
+    }
     unsafe {
         let storage = text(this);
         if (*storage).utf8.is_none() {

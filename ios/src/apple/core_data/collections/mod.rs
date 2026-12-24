@@ -25,6 +25,7 @@ mod number;
 mod ordered_set;
 mod pointer_array;
 mod pointer_tables;
+mod subclasses;
 mod value;
 
 #[cfg(test)]
@@ -58,6 +59,8 @@ pub use number::{
     decimal_number, decimal_object, decimal_of, is_number, number, number_as_f64, number_as_i64, number_bool,
     number_float, number_int, number_is_bool, number_is_float, store_decimal,
 };
+pub use pointer_tables::fast_enumerate_slice;
+pub(crate) use subclasses::make_with_initializer;
 pub use value::{
     value_struct, value_with, value_with_bytes, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE,
     THREE_DIMENSIONAL_TRANSFORM_TYPE as TRANSFORM_3D_TYPE, TRANSFORM_TYPE,

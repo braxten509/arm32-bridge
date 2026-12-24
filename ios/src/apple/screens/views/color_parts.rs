@@ -1,0 +1,170 @@
+//! `UIColor` made from, changed by, and taken apart into its parts.
+//!
+//! Used by `super::color::register`. Uses `super::color` (`channels`, `color`),
+//! `crate::apple::shared::{object, properties}` and `crate::apple_objects::runtime`.
+//!
+//! Main parts, in order: `register`, hue conversion both ways, constructors, and the getters,
+//! which fill in what the caller asks for.
+
+use super::color::{channels, color};
+use crate::apple::shared::object::{class_methods, methods};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+
+/// Adds the methods to `UIColor`.
+pub(super) fn register(class: Class) {
+    class_methods(
+        class,
+        &[
+            ("colorWithHue:saturation:brightness:alpha:", with_hue as usize),
+            ("colorWithDisplayP3Red:green:blue:alpha:", with_wide_display as usize),
+            ("colorWithCGColor:", with_core_color as usize),
+            ("colorWithDynamicProvider:", with_provider as usize),
+        ],
+    );
+    methods(
+        class,
+        &[
+            ("initWithRed:green:blue:alpha:", init_with_red as usize),
+            ("initWithWhite:alpha:", init_with_white as usize),
+            ("initWithHue:saturation:brightness:alpha:", init_with_hue as usize),
+            ("initWithDisplayP3Red:green:blue:alpha:", init_with_red as usize),
+            ("initWithCGColor:", init_with_core_color as usize),
+            ("colorWithAlphaComponent:", with_alpha as usize),
+            ("resolvedColorWithTraitCollection:", resolved as usize),
+            ("getRed:green:blue:alpha:", get_red as usize),
+            ("getWhite:alpha:", get_white as usize),
+            ("getHue:saturation:brightness:alpha:", get_hue as usize),
+        ],
+    );
+}
+
+// ----- Hue, saturation and brightness -----
+
+fn from_hue(hue: f64, saturation: f64, brightness: f64) -> [f64; 3] {
+    let sector = hue.clamp(0.0, 1.0) * 6.0;
+    let saturation = saturation.clamp(0.0, 1.0);
+    // How far each channel is from full: 0 at its own hue, 1 on the other side of the circle.
+    [5.0, 3.0, 1.0].map(|shift: f64| {
+        let place = (shift + sector) % 6.0;
+        let distance = place.min(4.0 - place).clamp(0.0, 1.0);
+        brightness * (1.0 - saturation * distance)
+    })
+}
+
+fn to_hue([red, green, blue]: [f64; 3]) -> [f64; 3] {
+    let most = red.max(green).max(blue);
+    let spread = most - red.min(green).min(blue);
+    if spread <= 0.0 {
+        return [0.0, 0.0, most];
+    }
+    let sector = if most == red {
+        ((green - blue) / spread).rem_euclid(6.0)
+    } else if most == green {
+        (blue - red) / spread + 2.0
+    } else {
+        (red - green) / spread + 4.0
+    };
+    let saturation = if most > 0.0 { spread / most } else { 0.0 };
+    [sector / 6.0, saturation, most]
+}
+
+// ----- Constructors -----
+
+extern "C" fn with_hue(_: Class, _: Sel, hue: f64, saturation: f64, brightness: f64, alpha: f64) -> Id {
+    let [red, green, blue] = from_hue(hue, saturation, brightness);
+    color(red, green, blue, alpha)
+}
+
+/// The screen is treated as plain sRGB, so the wider P3 numbers are taken as they are.
+extern "C" fn with_wide_display(_: Class, _: Sel, red: f64, green: f64, blue: f64, alpha: f64) -> Id {
+    color(red, green, blue, alpha)
+}
+
+/// `CGColor` and `UIColor` are the same object here.
+extern "C" fn with_core_color(_: Class, _: Sel, core: Id) -> Id {
+    core
+}
+
+extern "C" fn init_with_core_color(this: Id, _: Sel, core: Id) -> Id {
+    match core {
+        0 => 0,
+        _ => fill(this, *channels(core)),
+    }
+}
+
+/// Asked once, for the traits in force now; the look never changes while a game runs.
+extern "C" fn with_provider(_: Class, _: Sel, provider: usize) -> Id {
+    use crate::apple_system::mach::BlockHeader;
+    if provider == 0 {
+        return 0;
+    }
+    let traits = runtime::send(runtime::class_named("UITraitCollection"), "currentTraitCollection", &[]);
+    let header = provider as *const BlockHeader;
+    let choose: extern "C" fn(usize, Id) -> Id = unsafe { std::mem::transmute((*header).invoke) };
+    choose(provider, traits)
+}
+
+fn fill(this: Id, values: [f64; 4]) -> Id {
+    if this != 0 {
+        *channels(this) = values;
+    }
+    this
+}
+
+extern "C" fn init_with_red(this: Id, _: Sel, red: f64, green: f64, blue: f64, alpha: f64) -> Id {
+    fill(this, [red, green, blue, alpha])
+}
+
+extern "C" fn init_with_white(this: Id, _: Sel, white: f64, alpha: f64) -> Id {
+    fill(this, [white, white, white, alpha])
+}
+
+extern "C" fn init_with_hue(this: Id, _: Sel, hue: f64, saturation: f64, brightness: f64, alpha: f64) -> Id {
+    let [red, green, blue] = from_hue(hue, saturation, brightness);
+    fill(this, [red, green, blue, alpha])
+}
+
+extern "C" fn with_alpha(this: Id, _: Sel, alpha: f64) -> Id {
+    let [red, green, blue, _] = *channels(this);
+    color(red, green, blue, alpha)
+}
+
+extern "C" fn resolved(this: Id, _: Sel, _traits: Id) -> Id {
+    this
+}
+
+// ----- Getters -----
+
+/// Stores each value where the caller has room for it.
+fn hand_over<const COUNT: usize>(values: [f64; COUNT], places: [*mut f64; COUNT]) -> bool {
+    for (value, place) in values.into_iter().zip(places) {
+        if !place.is_null() {
+            unsafe { *place = value };
+        }
+    }
+    true
+}
+
+extern "C" fn get_red(this: Id, _: Sel, red: *mut f64, green: *mut f64, blue: *mut f64, alpha: *mut f64) -> bool {
+    hand_over(*channels(this), [red, green, blue, alpha])
+}
+
+extern "C" fn get_white(this: Id, _: Sel, white: *mut f64, alpha: *mut f64) -> bool {
+    let [red, green, blue, opacity] = *channels(this);
+    // Only a gray has a white value.
+    let gray = red == green && green == blue;
+    gray && hand_over([red, opacity], [white, alpha])
+}
+
+extern "C" fn get_hue(
+    this: Id,
+    _: Sel,
+    hue: *mut f64,
+    saturation: *mut f64,
+    brightness: *mut f64,
+    alpha: *mut f64,
+) -> bool {
+    let [red, green, blue, opacity] = *channels(this);
+    let [h, s, b] = to_hue([red, green, blue]);
+    hand_over([h, s, b, opacity], [hue, saturation, brightness, alpha])
+}

@@ -1,0 +1,194 @@
+//! `NSURLSession` settings that are only remembered, uploads, and questions about its tasks.
+//!
+//! Used by `super::register`. Uses `super::session` (making tasks and listing them), `super::request`
+//! through its methods, `crate::apple::core_data::{collections, run_loop}`,
+//! `crate::apple::shared::{object, properties, stored_settings}`, `crate::apple_objects::runtime`
+//! and `crate::apple_system::mach` blocks.
+//!
+//! Main parts, in order: `register` with the three lists of settings, `fill_configuration`,
+//! uploads and resumed downloads, and the methods that hand tasks to a block.
+
+use super::session::{create_task_of, open_tasks, TaskKind};
+use crate::apple::core_data::{collections, run_loop};
+use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::property_set_object;
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
+use crate::apple_objects::runtime::{self, lock, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+
+const UPLOAD_TASK: &str = "NSURLSessionUploadTask";
+
+const CONFIGURATION: &[(&str, Setting)] = &[
+    ("identifier", Setting::Copied),
+    ("isDiscretionary", Setting::Flag(false)),
+    ("discretionary", Setting::Flag(false)),
+    ("sessionSendsLaunchEvents", Setting::Flag(true)),
+    ("shouldUseExtendedBackgroundIdleMode", Setting::Flag(false)),
+    ("sharedContainerIdentifier", Setting::Copied),
+    ("waitsForConnectivity", Setting::Flag(false)),
+    ("allowsCellularAccess", Setting::Flag(true)),
+    ("allowsExpensiveNetworkAccess", Setting::Flag(true)),
+    ("allowsConstrainedNetworkAccess", Setting::Flag(true)),
+    ("networkServiceType", Setting::Integer(0)),
+    ("multipathServiceType", Setting::Integer(0)),
+    ("HTTPMaximumConnectionsPerHost", Setting::Integer(4)),
+    ("HTTPShouldUsePipelining", Setting::Flag(false)),
+    ("HTTPShouldSetCookies", Setting::Flag(true)),
+    // `NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain`.
+    ("HTTPCookieAcceptPolicy", Setting::Integer(2)),
+    ("HTTPCookieStorage", Setting::Object),
+    ("URLCache", Setting::Object),
+    ("URLCredentialStorage", Setting::Object),
+    ("protocolClasses", Setting::Copied),
+    ("connectionProxyDictionary", Setting::Copied),
+    ("TLSMinimumSupportedProtocol", Setting::Integer(0)),
+    ("TLSMaximumSupportedProtocol", Setting::Integer(0)),
+    ("TLSMinimumSupportedProtocolVersion", Setting::Integer(0)),
+    ("TLSMaximumSupportedProtocolVersion", Setting::Integer(0)),
+];
+
+const TASK: &[(&str, Setting)] = &[
+    ("taskDescription", Setting::Copied),
+    ("earliestBeginDate", Setting::Copied),
+    ("countOfBytesClientExpectsToSend", Setting::Integer(-1)),
+    ("countOfBytesClientExpectsToReceive", Setting::Integer(-1)),
+    ("priority", Setting::Single(0.5)),
+    ("prefersIncrementalDelivery", Setting::Flag(true)),
+];
+
+/// Adds the settings and methods to the classes `super::session` made.
+pub(super) fn register() {
+    stored_settings(runtime::class_named("NSURLSessionConfiguration"), CONFIGURATION);
+    stored_settings(runtime::class_named("NSURLSessionTask"), TASK);
+    let session = runtime::class_named("NSURLSession");
+    stored_settings(session, &[("sessionDescription", Setting::Copied)]);
+    methods(
+        session,
+        &[
+            ("uploadTaskWithRequest:fromData:", upload_data as usize),
+            (
+                "uploadTaskWithRequest:fromData:completionHandler:",
+                upload_data_handler as usize,
+            ),
+            ("uploadTaskWithRequest:fromFile:", upload_file as usize),
+            (
+                "uploadTaskWithRequest:fromFile:completionHandler:",
+                upload_file_handler as usize,
+            ),
+            ("uploadTaskWithStreamedRequest:", upload_streamed as usize),
+            ("downloadTaskWithResumeData:", resume_download as usize),
+            (
+                "downloadTaskWithResumeData:completionHandler:",
+                resume_download_handler as usize,
+            ),
+            ("getTasksWithCompletionHandler:", tasks_by_kind as usize),
+            ("getAllTasksWithCompletionHandler:", all_tasks as usize),
+            ("resetWithCompletionHandler:", nothing_left_to_do as usize),
+            ("flushWithCompletionHandler:", nothing_left_to_do as usize),
+        ],
+    );
+    methods(
+        runtime::class_named("NSURLSessionDownloadTask"),
+        &[("cancelByProducingResumeData:", cancel_without_resume_data as usize)],
+    );
+}
+
+/// Gives a new configuration the shared stores Apple's starts with.
+pub(super) fn fill_configuration(configuration: Id) {
+    let shared = [
+        ("HTTPCookieStorage", "NSHTTPCookieStorage", "sharedHTTPCookieStorage"),
+        ("URLCache", "NSURLCache", "sharedURLCache"),
+    ];
+    for (setting, class, method) in shared {
+        let store = runtime::send(runtime::class_named(class), method, &[]);
+        property_set_object(configuration, setting, store);
+    }
+}
+
+// ----- Uploads and resumed downloads -----
+
+/// A task that sends `request` with `body` in place of the request's own.
+fn upload(session: Id, request: Id, body: Id, handler: usize) -> Id {
+    let request = runtime::send(request, "mutableCopy", &[]);
+    runtime::send(request, "setHTTPBody:", &[body]);
+    create_task_of(UPLOAD_TASK, session, request, handler, TaskKind::Data)
+}
+
+fn file_contents(address: Id) -> Id {
+    runtime::send(runtime::class_named("NSData"), "dataWithContentsOfURL:", &[address])
+}
+
+extern "C" fn upload_data(this: Id, _: Sel, request: Id, body: Id) -> Id {
+    upload(this, request, body, 0)
+}
+
+extern "C" fn upload_data_handler(this: Id, _: Sel, request: Id, body: Id, handler: usize) -> Id {
+    upload(this, request, body, handler)
+}
+
+extern "C" fn upload_file(this: Id, _: Sel, request: Id, address: Id) -> Id {
+    upload(this, request, file_contents(address), 0)
+}
+
+extern "C" fn upload_file_handler(this: Id, _: Sel, request: Id, address: Id, handler: usize) -> Id {
+    upload(this, request, file_contents(address), handler)
+}
+
+extern "C" fn upload_streamed(this: Id, _: Sel, request: Id) -> Id {
+    create_task_of(UPLOAD_TASK, this, request, 0, TaskKind::Data)
+}
+
+/// We never hand out data to resume with, so such a task ends with an error, as Apple's does
+/// for data it can't use.
+extern "C" fn resume_download(this: Id, selector: Sel, data: Id) -> Id {
+    resume_download_handler(this, selector, data, 0)
+}
+
+extern "C" fn resume_download_handler(this: Id, _: Sel, _data: Id, handler: usize) -> Id {
+    create_task_of("NSURLSessionDownloadTask", this, 0, handler, TaskKind::Download)
+}
+
+extern "C" fn cancel_without_resume_data(this: Id, _: Sel, handler: usize) {
+    runtime::send(this, "cancel", &[]);
+    call_later(handler, vec![0]);
+}
+
+// ----- Handing tasks to a block -----
+
+/// Calls `block` with `arguments` from the run loop, never before this method returns.
+fn call_later(block: usize, arguments: Vec<Id>) {
+    if block == 0 {
+        return;
+    }
+    let copy = block_copy(block as *mut BlockHeader) as usize;
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        let header = copy as *const BlockHeader;
+        let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
+        let argument = |index: usize| arguments.get(index).copied().unwrap_or(0);
+        invoke(copy, argument(0), argument(1), argument(2));
+        block_release(copy as *mut BlockHeader);
+    })));
+}
+
+extern "C" fn tasks_by_kind(this: Id, _: Sel, block: usize) {
+    let tasks = open_tasks(this);
+    let of_class = |name: &str| {
+        let class = runtime::class_named(name);
+        let list: Vec<Id> = tasks
+            .iter()
+            .copied()
+            .filter(|&task| lock().class_of(task) == class)
+            .collect();
+        collections::array_from(&list)
+    };
+    let lists = ["NSURLSessionDataTask", UPLOAD_TASK, "NSURLSessionDownloadTask"].map(of_class);
+    call_later(block, lists.to_vec());
+}
+
+extern "C" fn all_tasks(this: Id, _: Sel, block: usize) {
+    call_later(block, vec![collections::array_from(&open_tasks(this))]);
+}
+
+extern "C" fn nothing_left_to_do(_this: Id, _: Sel, block: usize) {
+    call_later(block, Vec::new());
+}

@@ -11,7 +11,7 @@
 use super::fonts::{font, font_name_and_size};
 use super::helpers::{get_id, OBJECT_INSTANCE_SIZE};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::property_set;
+use crate::apple::shared::properties::property_set_held;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Registers `UIFontMetrics`.
@@ -50,7 +50,7 @@ pub(super) fn register() {
 
 fn metrics(class: Class, style: Id) -> Id {
     let this = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
-    property_set(this, "textStyle", style as u64);
+    property_set_held(this, "textStyle", style);
     runtime::send(this, "autorelease", &[])
 }
 
@@ -63,7 +63,7 @@ extern "C" fn metrics_for_style(class: Class, _: Sel, style: Id) -> Id {
 }
 
 extern "C" fn init_for_style(this: Id, _: Sel, style: Id) -> Id {
-    property_set(this, "textStyle", style as u64);
+    property_set_held(this, "textStyle", style);
     this
 }
 

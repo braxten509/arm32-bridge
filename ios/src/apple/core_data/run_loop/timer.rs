@@ -130,6 +130,7 @@ pub(super) fn register() {
             ("setFireDate:", timer_set_fire_date as usize),
         ],
     );
+    super::timer_blocks::register(timer_class);
 
     let link = define_class("CADisplayLink", "NSObject", INSTANCE_SIZE);
     class_methods(
@@ -446,7 +447,7 @@ fn keep_frame_interval() -> bool {
 }
 
 /// Initializes an allocated `NSTimer` with an explicit first fire date (not scheduled yet).
-extern "C" fn timer_init_with_fire_date(
+pub(super) extern "C" fn timer_init_with_fire_date(
     this: Id,
     _: Sel,
     date: Id,

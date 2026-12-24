@@ -56,6 +56,13 @@ pub(super) fn register() {
             ("allHeaderFields", http_all_headers as usize),
         ],
     );
+    class_methods(
+        http,
+        &[(
+            "localizedStringForStatusCode:",
+            super::status_texts::text_for_status as usize,
+        )],
+    );
 
     let cache = define_class("NSURLCache", "NSObject", 8);
     class_methods(

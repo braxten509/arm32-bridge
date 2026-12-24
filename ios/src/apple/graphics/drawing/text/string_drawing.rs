@@ -19,7 +19,7 @@ use super::fonts::Font;
 use super::layout::{lay_out, lines_in, size_of, CENTER, CLIP, RIGHT};
 
 /// Unconstrained text layout box for single-line measuring and point drawing.
-const ANY: Size = Size {
+pub(super) const ANY: Size = Size {
     width: f64::INFINITY,
     height: f64::INFINITY,
 };
@@ -207,6 +207,7 @@ impl Canvas {
 /// Registers UIKit `NSString` measuring and drawing selectors.
 pub fn register() {
     methods(runtime::class_named("NSString"), &selectors());
+    super::attribute_drawing::register();
 }
 
 /// Lays out and draws `text` in `rect` into the current context; the size UIKit answers.
@@ -254,7 +255,7 @@ pub(super) fn selectors() -> [(&'static str, usize); 9] {
     ]
 }
 
-fn measure(text: Id, font: Id, size: Size, mode: isize, single_line: bool) -> Size {
+pub(super) fn measure(text: Id, font: Id, size: Size, mode: isize, single_line: bool) -> Size {
     let font = Font::of(font);
     let text = string::get(text);
     let lines = lay_out(

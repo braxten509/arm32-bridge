@@ -16,7 +16,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::{ignore_bool, return_false, return_false_for_object, return_nothing};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
@@ -157,7 +157,7 @@ extern "C" fn session_preset(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn session_set_preset(this: Id, _selector: Sel, preset: Id) {
-    property_set(this, "preset", preset as u64);
+    property_set_held(this, "preset", preset);
 }
 
 extern "C" fn session_yes(_this: Id, _selector: Sel, _value: Id) -> bool {
@@ -203,12 +203,12 @@ extern "C" fn data_output_settings(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn data_output_set_settings(this: Id, _selector: Sel, settings: Id) {
-    property_set(this, "videoSettings", settings as u64);
+    property_set_held(this, "videoSettings", settings);
 }
 
 extern "C" fn data_output_set_delegate(this: Id, _selector: Sel, delegate: Id, queue: Id) {
     property_set(this, "delegate", delegate as u64);
-    property_set(this, "queue", queue as u64);
+    property_set_held(this, "queue", queue);
 }
 
 extern "C" fn data_output_delegate(this: Id, _selector: Sel) -> Id {

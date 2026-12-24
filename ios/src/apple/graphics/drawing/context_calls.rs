@@ -316,7 +316,7 @@ pub(super) fn canvas(function: &str, context: Id) -> Option<MutexGuard<'static, 
     found
 }
 
-pub(super) fn current_context() -> Id {
+pub(crate) fn current_context() -> Id {
     CONTEXTS.with(|stack| stack.borrow().last().map_or(0, |entry| entry.context))
 }
 

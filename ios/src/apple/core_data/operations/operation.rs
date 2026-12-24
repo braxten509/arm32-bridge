@@ -492,11 +492,11 @@ extern "C" fn block_operation_alloc_with_zone(class: Class, _: Sel, _zone: usize
 }
 
 extern "C" fn block_operation_retain(this: Id, _: Sel) -> Id {
-    counted::retain(this)
+    counted::root_retain(this)
 }
 
 extern "C" fn block_operation_release(this: Id, _: Sel) {
-    counted::release(this);
+    counted::root_release(this);
 }
 
 extern "C" fn block_operation_autorelease(this: Id, _: Sel) -> Id {

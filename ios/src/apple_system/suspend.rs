@@ -21,6 +21,10 @@ const KERN_INVALID_ARGUMENT: i32 = 4;
 const KERN_FAILURE: i32 = 5;
 const KERN_RESOURCE_SHORTAGE: i32 = 6;
 
+/// One second of waiting: a thread that has not stopped by then blocks the signal, as helper
+/// threads of the graphics driver do, and would never answer.
+const STOP_POLLS: usize = 20;
+
 const FUTEX_WAIT_PRIVATE: i32 = 128;
 const FUTEX_WAKE_PRIVATE: i32 = 129;
 
@@ -84,19 +88,22 @@ pub(super) fn alive(tid: i32) -> bool {
     unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, 0) == 0 }
 }
 
-/// Waits until `word` stops being `value`, or the thread has ended.
-fn wait_for_thread(word: &AtomicU32, value: u32, tid: i32) -> bool {
+/// Waits until `word` stops being `value`; false if the thread ends, or after `polls` waits.
+fn wait_for_thread(word: &AtomicU32, value: u32, tid: i32, polls: usize) -> bool {
     let poll = libc::timespec {
         tv_sec: 0,
         tv_nsec: 50_000_000,
     };
-    while word.load(Ordering::Acquire) == value {
+    for _ in 0..polls {
+        if word.load(Ordering::Acquire) != value {
+            return true;
+        }
         if !alive(tid) {
             return false;
         }
         wait_while(word, value, Some(&poll));
     }
-    true
+    word.load(Ordering::Acquire) != value
 }
 
 /// Returns the current Mach suspend count for `thread_id` (0 if running).
@@ -181,7 +188,7 @@ pub(crate) extern "C" fn thread_suspend(port: u32) -> i32 {
         return KERN_SUCCESS;
     }
     let sent = unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, suspend_signal()) } == 0;
-    if !sent || !wait_for_thread(&slot.stopped, 0, tid) {
+    if !sent || !wait_for_thread(&slot.stopped, 0, tid, STOP_POLLS) {
         slot.count.store(0, Ordering::Release);
         slot.tid.store(0, Ordering::Release);
         return KERN_INVALID_ARGUMENT;
@@ -200,7 +207,7 @@ pub(crate) extern "C" fn thread_resume(port: u32) -> i32 {
     }
     slot.go.store(1, Ordering::Release);
     wake(&slot.go);
-    wait_for_thread(&slot.stopped, 1, tid);
+    wait_for_thread(&slot.stopped, 1, tid, usize::MAX);
     slot.tid.store(0, Ordering::Release);
     KERN_SUCCESS
 }

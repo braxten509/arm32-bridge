@@ -304,7 +304,7 @@ extern "C" fn return_self(this: Id, _: Sel) -> Id {
     this
 }
 
-extern "C" fn view_fitting_size(this: Id, _: Sel, target: Size) -> Size {
+pub(super) extern "C" fn view_fitting_size(this: Id, _: Sel, target: Size) -> Size {
     let selector = runtime::sel("sizeThatFits:");
     if let Some(imp) = runtime::imp_for(this, selector) {
         let function: extern "C" fn(Id, Sel, Size) -> Size = unsafe { std::mem::transmute(imp) };

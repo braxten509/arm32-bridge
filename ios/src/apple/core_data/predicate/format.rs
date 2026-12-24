@@ -2,7 +2,8 @@
 //!
 //! Used by `super::mod` (which re-exports `from_format`) and registered by `super::register`.
 //! Uses `super::{...}` AST constructors, `crate::apple::core_data::{collections, string}`,
-//! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `crate::apple_system::libc`.
+//! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and
+//! `crate::apple_system::{libc, mach}`.
 //!
 //! Main parts, in order: variadic `+predicateWithFormat:` trampoline, `FormatArguments` and
 //! `Parser` types, public `from_format`, `register`, and Objective-C format factory methods.
@@ -15,6 +16,7 @@ use super::{
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::class_methods;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, BlockHeader};
 
 crate::apple_system::libc::variadic!(ios_predicate_with_format, 3, ios_predicate_with_format_impl);
 
@@ -491,6 +493,7 @@ pub(super) fn register(predicate_class: Class) {
                 predicate_with_format_array as usize,
             ),
             ("predicateWithValue:", predicate_with_value as usize),
+            ("predicateWithBlock:", predicate_with_block as usize),
         ],
     );
 }
@@ -543,4 +546,15 @@ extern "C" fn predicate_with_format_array(_class: Class, _selector: Sel, format:
 
 extern "C" fn predicate_with_value(_class: Class, _selector: Sel, value: u8) -> Id {
     make_predicate(Predicate::Value(value != 0))
+}
+
+extern "C" fn predicate_with_block(_class: Class, _selector: Sel, block: usize) -> Id {
+    if block == 0 {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "+predicateWithBlock: needs a block".into(),
+        );
+        return 0;
+    }
+    make_predicate(Predicate::Block(block_copy(block as *mut BlockHeader) as usize))
 }

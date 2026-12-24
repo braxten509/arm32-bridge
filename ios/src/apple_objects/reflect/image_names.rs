@@ -104,6 +104,7 @@ pub(crate) fn look_up_class(name: *const libc::c_char) -> Class {
 pub(super) fn register(registry: &mut Registry) {
     registry.function("objc_setHook_getClass", set_get_class_hook as usize);
     registry.function("objc_setHook_getImageName", set_get_image_name_hook as usize);
+    registry.function("objc_addLoadImageFunc", add_load_image_function as usize);
     registry.function("class_getImageName", class_get_image_name as usize);
     registry.function("objc_copyImageNames", copy_image_names as usize);
     registry.function("objc_copyClassNamesForImage", copy_class_names_for_image as usize);
@@ -136,6 +137,12 @@ extern "C" fn default_get_image_name(class: Class, name: *mut usize) -> u8 {
     let found = image_name(class);
     unsafe { *name = found };
     u8::from(found != 0)
+}
+
+/// objc_addLoadImageFunc: `function(header)` hears of every file loaded already, and of each
+/// later one before its `+load` methods run. That is when dyld's own callbacks run here too.
+extern "C" fn add_load_image_function(function: usize) {
+    images::register_add_callback(function);
 }
 
 extern "C" fn class_get_image_name(class: Class) -> usize {

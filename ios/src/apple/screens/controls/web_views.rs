@@ -14,7 +14,9 @@ use crate::apple::core_data::{data, string};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_held, property_set_object,
+};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -276,7 +278,7 @@ fn web_fail(view: Id, request: Id, address: String) {
 }
 
 extern "C" fn web_load_request(this: Id, _: Sel, request: Id) {
-    property_set(this, "request", request as u64);
+    property_set_held(this, "request", request);
     let url = runtime::send(request, "URL", &[]);
     let address = text_of(runtime::send(url, "absoluteString", &[]));
     if url != 0 && runtime::send(url, "isFileURL", &[]) & 0xFF != 0 {
@@ -307,7 +309,7 @@ extern "C" fn wk_init_with_configuration(this: Id, _: Sel, frame: Rect, configur
 }
 
 extern "C" fn wk_load_request(this: Id, _: Sel, request: Id) -> Id {
-    property_set(this, "request", request as u64);
+    property_set_held(this, "request", request);
     let url = runtime::send(request, "URL", &[]);
     let address = text_of(runtime::send(url, "absoluteString", &[]));
     let fetched = gamebridge_offline::is_global_active()

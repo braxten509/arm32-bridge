@@ -21,7 +21,7 @@ use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY};
 use crate::apple::graphics::layers;
 use crate::apple::screens::controls::relayout_holding_stack;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::{ignore_bool, ignore_object, return_false_for_object, return_nothing};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
@@ -215,7 +215,7 @@ pub(super) extern "C" fn view_background(this: Id, _selector: Sel) -> Id {
 
 pub(super) extern "C" fn view_set_background(this: Id, _selector: Sel, color: Id) {
     will_change(this, "backgroundColor");
-    property_set(this, "background", color as u64);
+    property_set_held(this, "background", color);
 }
 
 pub(super) extern "C" fn view_init_with_frame(this: Id, _selector: Sel, frame: Rect) -> Id {

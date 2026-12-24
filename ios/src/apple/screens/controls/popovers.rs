@@ -16,7 +16,7 @@ use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::views::view_state;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_set, property_set_object};
+use crate::apple::shared::properties::{define_property, property_set, property_set_held, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
@@ -149,12 +149,12 @@ define_property!(
 );
 
 extern "C" fn popover_init(this: Id, _: Sel, content: Id) -> Id {
-    property_set(this, "contentViewController", content as u64);
+    property_set_held(this, "contentViewController", content);
     this
 }
 
 extern "C" fn popover_set_content_animated(this: Id, _: Sel, content: Id, _animated: u8) {
-    property_set(this, "contentViewController", content as u64);
+    property_set_held(this, "contentViewController", content);
 }
 
 extern "C" fn popover_set_size_animated(this: Id, selector: Sel, size: Size, _animated: u8) {

@@ -17,7 +17,7 @@ use super::super::media::make_callback;
 use super::transport::{build_ns_http_response, execute_http, extract_ns_url_request, offline_error};
 use crate::apple::core_data::{data, foundation, run_loop, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::return_nothing;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -28,7 +28,7 @@ const TASK_STATE_CANCELING: usize = 2;
 const TASK_STATE_COMPLETED: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TaskKind {
+pub(super) enum TaskKind {
     Data,
     Download,
 }
@@ -180,11 +180,15 @@ extern "C" fn config_set_cache_policy(this: Id, _selector: Sel, policy: usize) {
 }
 
 extern "C" fn config_default(class: Class, _selector: Sel) -> Id {
-    runtime::alloc_instance(class)
+    let configuration = runtime::alloc_instance(class);
+    super::session_settings::fill_configuration(configuration);
+    configuration
 }
 
-extern "C" fn config_background(class: Class, _selector: Sel, _identifier: Id) -> Id {
-    runtime::alloc_instance(class)
+extern "C" fn config_background(class: Class, selector: Sel, identifier: Id) -> Id {
+    let configuration = config_default(class, selector);
+    runtime::send(configuration, "setIdentifier:", &[identifier]);
+    configuration
 }
 
 extern "C" fn config_copy(this: Id, _selector: Sel, _zone: usize) -> Id {
@@ -195,7 +199,7 @@ extern "C" fn session_shared(class: Class, _selector: Sel) -> Id {
     static SHARED: OnceLock<Id> = OnceLock::new();
     *SHARED.get_or_init(|| {
         let instance = runtime::alloc_instance(class);
-        let config = runtime::alloc_instance(runtime::class_named("NSURLSessionConfiguration"));
+        let config = config_default(runtime::class_named("NSURLSessionConfiguration"), 0);
         property_set(instance, "configuration", config as u64);
         instance
     })
@@ -203,13 +207,13 @@ extern "C" fn session_shared(class: Class, _selector: Sel) -> Id {
 
 extern "C" fn session_with_config(class: Class, _selector: Sel, config: Id) -> Id {
     let instance = runtime::alloc_instance(class);
-    property_set(instance, "configuration", config as u64);
+    property_set_held(instance, "configuration", config);
     instance
 }
 
 extern "C" fn session_with_config_delegate(class: Class, _selector: Sel, config: Id, delegate: Id, _queue: Id) -> Id {
     let instance = runtime::alloc_instance(class);
-    property_set(instance, "configuration", config as u64);
+    property_set_held(instance, "configuration", config);
     property_set(instance, "delegate", delegate as u64);
     if delegate != 0 {
         runtime::send(delegate, "retain", &[]);
@@ -260,6 +264,22 @@ fn create_task(session: Id, request_object: Id, handler: usize, kind: TaskKind) 
         TaskKind::Data => "NSURLSessionDataTask",
         TaskKind::Download => "NSURLSessionDownloadTask",
     };
+    create_task_of(class_name, session, request_object, handler, kind)
+}
+
+/// The tasks of `session` that have not ended.
+pub(super) fn open_tasks(session: Id) -> Vec<Id> {
+    let table = tasks().lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut open: Vec<(usize, Id)> = table
+        .iter()
+        .filter(|(_, record)| record.session == session && record.state != TASK_STATE_COMPLETED)
+        .map(|(&task, record)| (record.identifier, task))
+        .collect();
+    open.sort_unstable();
+    open.into_iter().map(|(_, task)| task).collect()
+}
+
+pub(super) fn create_task_of(class_name: &str, session: Id, request_object: Id, handler: usize, kind: TaskKind) -> Id {
     let task_id = runtime::alloc_instance(runtime::class_named(class_name));
     let copied_handler = if handler == 0 {
         0
