@@ -9,6 +9,7 @@
 //! Main parts, in order: submodule declarations, StoreKit error and transaction-state constants,
 //! `register`, shared `post` run-loop dispatcher, and offline error helper.
 
+mod modern;
 mod payments;
 mod requests;
 mod storage;
@@ -44,6 +45,7 @@ pub fn register(registry: &mut Registry) {
     }
     requests::register();
     payments::register();
+    modern::register(registry);
 }
 
 /// Posts StoreKit callbacks to the main run loop, or to the active test loop under `cfg(test)`.

@@ -1,22 +1,21 @@
 //! Security RSA public keys and PKCS#1 v1.5 signature verification (`SecKeyRef`).
 //!
-//! Used by `crate::apple::register` at startup and `super::keychain` when handing out `kSecReturnRef`
-//! objects for stored `kSecClassKey` items. Uses `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
+//! Used by `crate::apple::register` at startup, `super::keychain`, `super::crypto::random_bytes`,
+//! and `crate::iphone_32bit::crypto`. Delegates live 64-bit `SecKey*`, `SecCertificate*`,
+//! `SecPolicy*`, `SecTrust*`, `SecPKCS12Import`, `SecIdentity*`, and `SecAccessControl*` APIs to
+//! `super::security`.
 //!
 //! Main parts, in order: status/padding/DigestInfo constants, `PublicKey` and Montgomery modular
 //! arithmetic types, public verification and C entry points (`verify`, `key_object`,
-//! `sec_key_raw_verify`, `register`), private DER/arithmetic helpers, and unit tests.
+//! `sec_key_raw_verify`, `register`, `sec_random_copy_bytes`), private DER/arithmetic helpers,
+//! and unit tests.
 
 use std::io::Read;
-use std::sync::OnceLock;
 
-use super::{collections, data};
-use crate::apple::shared::counted;
-use crate::apple::shared::object::define_class;
-use crate::apple::shared::properties::{property_get, property_set_object};
-use crate::apple_objects::runtime::{self, Id};
+use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
+
+use super::security;
 
 /// `errSecSuccess`: operation succeeded.
 pub const SUCCESS: i32 = 0;
@@ -50,17 +49,8 @@ const SHA2_PREFIX: [u8; 19] = [
     0x30, 0, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0, 0x05, 0x00, 0x04, 0,
 ];
 
-/// Instance size (`isa` plus boxed `PublicKey` pointer) for `__SecKey`.
-const KEY_INSTANCE_SIZE: usize = 16;
-/// Byte offset of the `PublicKey` pointer inside a `__SecKey` instance.
-const KEY_POINTER_OFFSET: usize = 8;
 /// Minimum overhead in PKCS#1 v1.5 block framing (`00 01`, at least 8 `FF` bytes, `00`).
 const PKCS1_MIN_OVERHEAD: usize = 11;
-/// `kSecTrustResultRecoverableTrustFailure`: safe offline default without trusting unverified chains.
-const TRUST_RESULT_RECOVERABLE_FAILURE: u32 = 5;
-const TRUST_OBJECT_SIZE: usize = 8;
-
-static CLASS: OnceLock<usize> = OnceLock::new();
 
 /// An RSA public key with its modulus as little-endian 32-bit limbs and big-endian exponent.
 pub struct PublicKey {
@@ -254,15 +244,10 @@ pub fn verify(key: &PublicKey, padding: u32, data: &[u8], signature: &[u8]) -> i
 
 /// Creates a `SecKeyRef` object from DER-encoded RSA public key bytes, or `None` if invalid.
 pub fn key_object(der_bytes: &[u8]) -> Option<Id> {
-    let key = PublicKey::from_der(der_bytes)?;
-    let object = runtime::alloc_instance(*CLASS.get()?);
-    unsafe { *((object + KEY_POINTER_OFFSET) as *mut *const PublicKey) = Box::into_raw(Box::new(key)) };
-    Some(object)
+    security::keys::key_object_from_bytes(der_bytes, Some("42"), Some("0"))
 }
 
 /// Verifies a signature against a `SecKeyRef` (`SecKeyRawVerify`).
-///
-/// Only public keys created by the keychain from stored RSA public-key items exist here.
 pub extern "C" fn sec_key_raw_verify(
     key: Id,
     padding: u32,
@@ -271,41 +256,14 @@ pub extern "C" fn sec_key_raw_verify(
     signature: *const u8,
     signature_length: usize,
 ) -> i32 {
-    let Some(key) = key_of(key) else { return PARAM_ERROR };
-    if (data.is_null() && length != 0) || signature.is_null() {
-        return PARAM_ERROR;
-    }
-    let data = if length == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(data, length) }
-    };
-    let signature = unsafe { std::slice::from_raw_parts(signature, signature_length) };
-    verify(key, padding, data, signature)
+    security::keys::sec_key_raw_verify(key, padding, data, length, signature, signature_length)
 }
 
-/// Registers Security key, random, certificate, policy, and trust C entry points.
+/// Registers Security key, random, certificate, policy, trust, PKCS#12, and access control C APIs.
 pub fn register(registry: &mut Registry) {
-    let _ = CLASS.set(define_class("__SecKey", "NSObject", KEY_INSTANCE_SIZE));
-    let certificate_class = define_class("__SecCertificate", "NSObject", TRUST_OBJECT_SIZE);
-    let policy_class = define_class("__SecPolicy", "NSObject", TRUST_OBJECT_SIZE);
-    let trust_class = define_class("__SecTrust", "NSObject", TRUST_OBJECT_SIZE);
-    counted::count_class(certificate_class);
-    counted::count_class(policy_class);
-    counted::count_class(trust_class);
     registry.data("kSecRandomDefault", leak(0usize));
-    registry.function("SecKeyRawVerify", sec_key_raw_verify as usize);
-    registry.function("SecKeyGetBlockSize", sec_key_get_block_size as usize);
     registry.function("SecRandomCopyBytes", sec_random_copy_bytes as usize);
-    registry.function("SecCertificateCreateWithData", sec_certificate_create as usize);
-    registry.function("SecCertificateCopyData", sec_certificate_copy_data as usize);
-    registry.function("SecPolicyCreateBasicX509", sec_policy_basic_x509 as usize);
-    registry.function("SecPolicyCreateSSL", sec_policy_ssl as usize);
-    registry.function("SecTrustCreateWithCertificates", sec_trust_create as usize);
-    registry.function("SecTrustEvaluate", sec_trust_evaluate as usize);
-    registry.function("SecTrustGetCertificateCount", sec_trust_cert_count as usize);
-    registry.function("SecTrustGetCertificateAtIndex", sec_trust_cert_at as usize);
-    registry.function("SecTrustCopyPublicKey", sec_trust_copy_public_key as usize);
+    security::register(registry);
 }
 
 /// Fills `count` bytes from `/dev/urandom` (`SecRandomCopyBytes`), returning `0` on success.
@@ -321,103 +279,6 @@ pub extern "C" fn sec_random_copy_bytes(_random: usize, count: usize, bytes: *mu
         Ok(()) => SUCCESS,
         Err(_) => -1,
     }
-}
-
-fn cleanup_certificate(certificate: Id) {
-    property_set_object(certificate, "derData", 0);
-}
-
-fn cleanup_trust(trust: Id) {
-    property_set_object(trust, "certificates", 0);
-}
-
-extern "C" fn sec_certificate_create(_allocator: usize, raw_data: Id) -> Id {
-    let data_class = runtime::class_named("NSData");
-    if raw_data == 0 || data_class == 0 || runtime::send(raw_data, "isKindOfClass:", &[data_class]) & 0xFF == 0 {
-        return 0;
-    }
-    let raw = data::bytes(raw_data);
-    if raw.is_empty() {
-        return 0;
-    }
-    let copy = data::make(&raw);
-    let certificate = runtime::alloc_instance(runtime::class_named("__SecCertificate"));
-    counted::track(certificate, cleanup_certificate);
-    property_set_object(certificate, "derData", copy);
-    counted::release(copy);
-    certificate
-}
-
-extern "C" fn sec_certificate_copy_data(certificate: Id) -> Id {
-    if certificate == 0 {
-        return 0;
-    }
-    let stored = property_get(certificate, "derData").unwrap_or(0) as Id;
-    if stored == 0 {
-        return 0;
-    }
-    data::make(&data::bytes(stored))
-}
-
-extern "C" fn sec_policy_basic_x509() -> Id {
-    let policy = runtime::alloc_instance(runtime::class_named("__SecPolicy"));
-    counted::track(policy, |_| {});
-    policy
-}
-
-extern "C" fn sec_policy_ssl(_server: u8, _hostname: Id) -> Id {
-    let policy = runtime::alloc_instance(runtime::class_named("__SecPolicy"));
-    counted::track(policy, |_| {});
-    policy
-}
-
-extern "C" fn sec_trust_create(certificates: Id, _policies: Id, trust_out: *mut Id) -> i32 {
-    if certificates == 0 || trust_out.is_null() {
-        return PARAM_ERROR;
-    }
-    let list = if runtime::responds(certificates, "count") {
-        collections::array_items(certificates)
-    } else {
-        vec![certificates]
-    };
-    let stored = collections::array_from(&list);
-    let trust = runtime::alloc_instance(runtime::class_named("__SecTrust"));
-    counted::track(trust, cleanup_trust);
-    property_set_object(trust, "certificates", stored);
-    counted::release(stored);
-    unsafe { *trust_out = trust };
-    SUCCESS
-}
-
-extern "C" fn sec_trust_evaluate(trust: Id, result_out: *mut u32) -> i32 {
-    if trust == 0 {
-        return PARAM_ERROR;
-    }
-    if !result_out.is_null() {
-        unsafe { *result_out = TRUST_RESULT_RECOVERABLE_FAILURE };
-    }
-    SUCCESS
-}
-
-extern "C" fn sec_trust_cert_count(trust: Id) -> isize {
-    if trust == 0 {
-        return 0;
-    }
-    collections::array_items(property_get(trust, "certificates").unwrap_or(0) as Id).len() as isize
-}
-
-extern "C" fn sec_trust_cert_at(trust: Id, index: isize) -> Id {
-    if trust == 0 || index < 0 {
-        return 0;
-    }
-    collections::array_items(property_get(trust, "certificates").unwrap_or(0) as Id)
-        .get(index as usize)
-        .copied()
-        .unwrap_or(0)
-}
-
-extern "C" fn sec_trust_copy_public_key(_trust: Id) -> Id {
-    0
 }
 
 /// Builds a SHA-2 `DigestInfo` prefix from its total length, hash OID index, and digest length.
@@ -482,19 +343,6 @@ fn subtract_in_place(target: &mut [u32], subtrahend: &[u32]) {
         *limb = difference as u32;
         borrow = (difference < 0) as i64;
     }
-}
-
-/// Extracts the Rust `PublicKey` stored inside a `__SecKey` instance, if valid.
-fn key_of(object: Id) -> Option<&'static PublicKey> {
-    let class = *CLASS.get()?;
-    if object == 0 || runtime::lock().class_of(object) != class {
-        return None;
-    }
-    unsafe { (*((object + KEY_POINTER_OFFSET) as *const *const PublicKey)).as_ref() }
-}
-
-extern "C" fn sec_key_get_block_size(key: Id) -> usize {
-    key_of(key).map_or(0, PublicKey::block_size)
 }
 
 #[cfg(test)]

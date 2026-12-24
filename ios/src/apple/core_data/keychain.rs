@@ -3,7 +3,7 @@
 //! Used by `crate::apple::register` at startup so games can store and query passwords or public
 //! keys in `Library/keychain.plist` and inspect or retain/release toll-free bridged CF objects.
 //!
-//! Uses `super::{collections, data, foundation, plist, security_key, string}`,
+//! Uses `super::{collections, data, foundation, plist, security, string}`,
 //! `crate::apple::media::core_video`, `crate::apple::shared::counted`, `crate::apple_objects`,
 //! `crate::apple::drawing::drawing`, and `crate::loader::symbols`.
 //!
@@ -13,7 +13,7 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
-use super::{collections, data, foundation, plist, security_key, string};
+use super::{collections, data, foundation, plist, security, string};
 use crate::apple::graphics::drawing;
 use crate::apple::media::core_video;
 use crate::apple::shared::counted;
@@ -28,6 +28,8 @@ const IO_ERROR: i32 = -36;
 
 /// Internal row identifier saved with each item so persistent references stay stable across updates.
 const ROW_KEY: &str = "gb_row";
+/// Internal access-control flags saved alongside `pdmn` when `kSecAttrAccessControl` is used.
+const ACCESS_CONTROL_FLAGS_KEY: &str = "gb_accc_flags";
 
 const CONTROL_KEYS: &[&str] = &[
     "r_Data",
@@ -39,6 +41,7 @@ const CONTROL_KEYS: &[&str] = &[
     "v_PersistentRef",
     "u_AuthUI",
     "u_OpPrompt",
+    "nleg",
 ];
 
 // CoreFoundation runtime type IDs returned by `CFGetTypeID` and `CF*GetTypeID`.
@@ -66,7 +69,10 @@ pub fn register(registry: &mut Registry) {
         ("kSecAttrService", "svce"),
         ("kSecAttrAccount", "acct"),
         ("kSecAttrAccessGroup", "agrp"),
+        ("kSecAttrAccessControl", "accc"),
         ("kSecAttrSynchronizable", "sync"),
+        ("kSecAttrSynchronizableAny", "syna"),
+        ("kSecUseDataProtectionKeychain", "nleg"),
         ("kSecAttrServer", "srvr"),
         ("kSecAttrSecurityDomain", "sdmn"),
         ("kSecAttrProtocol", "ptcl"),
@@ -75,6 +81,7 @@ pub fn register(registry: &mut Registry) {
         ("kSecAttrPath", "path"),
         ("kSecAttrAccessible", "pdmn"),
         ("kSecAttrAccessibleWhenUnlocked", "ak"),
+        ("kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly", "akpu"),
         ("kSecAttrAccessibleAfterFirstUnlock", "ck"),
         ("kSecAttrAccessibleAlways", "dk"),
         ("kSecAttrGeneric", "gena"),
@@ -217,6 +224,12 @@ fn matches(item: &Item, query: &[(String, Id)]) -> bool {
             .iter()
             .filter(|(key, _)| !CONTROL_KEYS.contains(&key.as_str()))
             .all(|(key, wanted)| {
+                if key == "sync" && string::is_string(*wanted) && string::get(*wanted) == "syna" {
+                    return true;
+                }
+                if key == "accc" {
+                    return security::access_control::matches_item(item, ACCESS_CONTROL_FLAGS_KEY, *wanted);
+                }
                 item.iter()
                     .any(|(entry_key, entry_value)| entry_key == key && same_value(entry_value, *wanted))
             })
@@ -262,10 +275,16 @@ fn next_row(items: &[Item]) -> i64 {
     row
 }
 
-/// Builds a `SecKeyRef` from a `kSecClassKey` item's stored RSA public-key bytes, if applicable.
+/// Builds a `SecKeyRef` from a `kSecClassKey` item's stored key bytes, if applicable.
 fn key_reference(item: &Item) -> Id {
+    let text_attribute = |name: &str| match item.iter().find(|(key, _)| key == name).map(|(_, value)| value) {
+        Some(plist::Value::String(text)) => Some(text.as_str()),
+        _ => None,
+    };
     match item.iter().find(|(key, _)| key == "v_Data").map(|(_, value)| value) {
-        Some(plist::Value::Data(bytes)) if item_class(item) == "keys" => security_key::key_object(bytes).unwrap_or(0),
+        Some(plist::Value::Data(bytes)) if item_class(item) == "keys" => {
+            security::keys::key_object_from_bytes(bytes, text_attribute("type"), text_attribute("kcls")).unwrap_or(0)
+        }
         _ => 0,
     }
 }
@@ -300,7 +319,7 @@ fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
     if want_attributes || kinds > 1 {
         let mut entries: Vec<(String, plist::Value)> = if want_attributes {
             item.iter()
-                .filter(|(key, _)| key != "v_Data" && key != ROW_KEY)
+                .filter(|(key, _)| key != "v_Data" && key != ROW_KEY && key != ACCESS_CONTROL_FLAGS_KEY)
                 .cloned()
                 .collect()
         } else {
@@ -316,12 +335,29 @@ fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
         }
         let dictionary = plist::to_object(&plist::Value::Dict(entries));
         let key = if want_reference { key_reference(item) } else { 0 };
-        if key == 0 {
+        let access_control = if want_attributes {
+            security::access_control::from_item(item, ACCESS_CONTROL_FLAGS_KEY)
+        } else {
+            0
+        };
+        if key == 0 && access_control == 0 {
             return dictionary;
         }
         let mut pairs = collections::dictionary_pairs(dictionary);
-        pairs.push((string::make("v_Ref"), key));
-        return collections::dictionary_from(&pairs);
+        if key != 0 {
+            pairs.push((string::make("v_Ref"), key));
+        }
+        if access_control != 0 {
+            pairs.push((string::make("accc"), access_control));
+        }
+        let combined = collections::dictionary_from(&pairs);
+        if key != 0 {
+            counted::release(key);
+        }
+        if access_control != 0 {
+            counted::release(access_control);
+        }
+        return combined;
     }
     if want_data {
         return stored_data();
@@ -358,12 +394,30 @@ extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
     SUCCESS
 }
 
-fn item_from(attributes: &[(String, Id)]) -> Item {
-    attributes
-        .iter()
-        .filter(|(key, _)| !CONTROL_KEYS.contains(&key.as_str()) || key == "v_Data")
-        .filter_map(|(key, value)| Some((key.clone(), plist::from_object(*value)?)))
-        .collect()
+fn item_from(attributes: &[(String, Id)]) -> Result<Item, i32> {
+    let has_access_control = attributes.iter().any(|(key, _)| key == "accc");
+    let has_accessible = attributes.iter().any(|(key, _)| key == "pdmn");
+    if has_access_control && has_accessible {
+        return Err(BAD_PARAMETER);
+    }
+    let mut item = Vec::new();
+    for (key, value) in attributes {
+        if CONTROL_KEYS.contains(&key.as_str()) && key != "v_Data" {
+            continue;
+        }
+        if key == "accc" {
+            let Some((protection, flags)) = security::access_control::access_control_parts(*value) else {
+                return Err(BAD_PARAMETER);
+            };
+            item.push(("pdmn".into(), plist::Value::String(protection)));
+            item.push((ACCESS_CONTROL_FLAGS_KEY.into(), plist::Value::Integer(flags as i64)));
+            continue;
+        }
+        if let Some(converted) = plist::from_object(*value) {
+            item.push((key.clone(), converted));
+        }
+    }
+    Ok(item)
 }
 
 extern "C" fn add(attributes: Id, result: *mut Id) -> i32 {
@@ -373,7 +427,10 @@ extern "C" fn add(attributes: Id, result: *mut Id) -> i32 {
         Ok(items) => items,
         Err(code) => return code,
     };
-    let mut new_item = item_from(&attributes);
+    let mut new_item = match item_from(&attributes) {
+        Ok(item) => item,
+        Err(code) => return code,
+    };
     let new_identity = identity(&new_item);
     if items.iter().any(|item| identity(item) == new_identity) {
         return DUPLICATE;
@@ -394,7 +451,10 @@ extern "C" fn add(attributes: Id, result: *mut Id) -> i32 {
 extern "C" fn update(query: Id, changes: Id) -> i32 {
     let _guard = LOCK.lock().unwrap();
     let query = query_pairs(query);
-    let changes = item_from(&query_pairs(changes));
+    let changes = match item_from(&query_pairs(changes)) {
+        Ok(item) => item,
+        Err(code) => return code,
+    };
     let mut items = match load() {
         Ok(items) => items,
         Err(code) => return code,

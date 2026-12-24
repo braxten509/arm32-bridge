@@ -35,6 +35,7 @@ pub mod progress;
 pub mod regex;
 pub mod run_loop;
 pub mod scanner;
+pub mod security;
 pub mod security_key;
 pub mod sqlite;
 pub mod string;

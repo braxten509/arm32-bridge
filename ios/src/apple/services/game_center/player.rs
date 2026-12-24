@@ -53,7 +53,7 @@ pub fn ask_authenticate_handler_again() -> bool {
 }
 
 /// Registers `GKPlayer`, `GKLocalPlayer`, `GKAchievement`, `GKAchievementDescription`, `GKScore`,
-/// and `GKLeaderboard`.
+/// `GKLeaderboard`, and `GKLeaderboardSet`.
 pub(super) fn register() {
     let player = define_class("GKPlayer", "NSObject", 8);
     class_methods(
@@ -211,6 +211,27 @@ pub(super) fn register() {
             ("range", leaderboard_range as usize),
             ("setRange:", leaderboard_set_range as usize),
             ("loadScoresWithCompletionHandler:", nothing_then_error as usize),
+        ],
+    );
+
+    let leaderboard_set = define_class("GKLeaderboardSet", "NSObject", 8);
+    class_methods(
+        leaderboard_set,
+        &[(
+            "loadLeaderboardSetsWithCompletionHandler:",
+            class_nothing_then_error as usize,
+        )],
+    );
+    methods(
+        leaderboard_set,
+        &[
+            ("title", stubs::return_nil as usize),
+            ("groupIdentifier", stubs::return_nil as usize),
+            ("identifier", identifier as usize),
+            ("setIdentifier:", set_identifier as usize),
+            ("loadLeaderboardsWithCompletionHandler:", nothing_then_error as usize),
+            ("loadLeaderboardsWithHandler:", nothing_then_error as usize),
+            ("loadImageWithCompletionHandler:", nothing_then_error as usize),
         ],
     );
 }
