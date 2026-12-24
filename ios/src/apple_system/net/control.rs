@@ -36,12 +36,20 @@ const APPLE_POLL_EVENTS: [(i16, i16); 9] = [
 
 crate::apple_system::libc::variadic!(ios_ioctl, 2, ios_ioctl_handler);
 
-/// Registers `ioctl`, `pipe`, `select`, and `poll`.
+/// Registers `ioctl`, `pipe`, `select`, `poll`, and the `FD_SET` check.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("ioctl", ios_ioctl as usize);
     registry.function("pipe", libc::pipe as usize);
     registry.function("select", ios_select as usize);
     registry.function("poll", ios_poll as usize);
+    registry.function("__darwin_check_fd_set_overflow", ios_check_fd_set as usize);
+}
+
+/// What `FD_SET` and its kin ask first: 1 to go on, 0 to leave the set alone because the
+/// descriptor won't fit in it (unless the game was built for unlimited sets).
+extern "C" fn ios_check_fd_set(descriptor: i32, _set: *const libc::fd_set, unlimited: i32) -> i32 {
+    let fits = (0..APPLE_FD_SETSIZE).contains(&descriptor);
+    i32::from(fits || (descriptor >= 0 && unlimited != 0))
 }
 
 /// Waits for descriptor readiness; Apple's `fd_set` bit layout matches the host's.

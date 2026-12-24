@@ -146,6 +146,19 @@ impl Forwarding for HostMessage {
     }
 }
 
+/// Step 1 alone, for `class_getMethodImplementation`: the class's resolver may add the method.
+pub(crate) fn resolve_method(class: Class, selector: Sel) {
+    let message = HostMessage {
+        receiver: 0,
+        isa: class,
+        start: class,
+        selector,
+    };
+    if let Err(error) = message.resolve() {
+        crate::log!("resolving {}: {error}", lock().sel_name(selector));
+    }
+}
+
 /// Apple's forwarding steps, in order.
 pub fn steps<F: Forwarding>(forwarding: &F) -> Result<Outcome<F::Value>, String> {
     forwarding.resolve()?;

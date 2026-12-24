@@ -1,7 +1,8 @@
 //! Startup runner for an iPhone app bundle: registers stand-ins, loads binary, and calls `main`.
 //!
 //! Used by `ios/src/main.rs` (PC runner) and `super::android` (phone launcher). Uses
-//! `super::{cxx, load, report, symbols}`, `crate::apple_objects`, `crate::apple_system`,
+//! `super::{cxx, load, report, symbols}`, `crate::apple_objects`, `crate::apple_system` (with its
+//! `program_arguments`),
 //! `crate::fw`, and `crate::iphone_32bit` (when launching a 32-bit iPhone program).
 //!
 //! Main parts, in order: `setup` symbol registration, `run` launcher, and `find_program`.
@@ -59,15 +60,13 @@ pub fn run(app_folder: &str) -> Result<(), String> {
         loaded.image.rebases.len(),
         loaded.image.binds.len()
     );
+    // `+load` methods may already ask for them (`_NSGetArgv`).
+    crate::apple_system::program_arguments::set(&program);
     crate::apple_objects::runtime::run_load_methods();
 
-    let argv_strings = [CString::new(program.clone()).unwrap()];
-    let argv: Vec<usize> = argv_strings
-        .iter()
-        .map(|text| text.as_ptr() as usize)
-        .chain([0])
-        .collect();
-    let envp: Vec<usize> = vec![0];
+    let count = crate::apple_system::program_arguments::count();
+    let argv = crate::apple_system::program_arguments::arguments();
+    let envp = crate::apple_system::program_arguments::environment();
     let apple_strings = [CString::new(format!("executable_path={program}")).unwrap()];
     let apple: Vec<usize> = apple_strings
         .iter()
@@ -78,15 +77,15 @@ pub fn run(app_folder: &str) -> Result<(), String> {
 
     if let Some(section) = loaded.image.section("__DATA", "__mod_init_func") {
         let start = section.address.wrapping_add(loaded.slide) as usize;
-        let count = section.size as usize / 8;
-        crate::log!("running {count} start-up functions");
-        for index in 0..count {
+        let functions = section.size as usize / 8;
+        crate::log!("running {functions} start-up functions");
+        for index in 0..functions {
             let function = unsafe { *((start + index * 8) as *const usize) };
             let initializer: extern "C" fn(i32, usize, usize, usize, usize) = unsafe { std::mem::transmute(function) };
             initializer(
-                1,
-                argv.as_ptr() as usize,
-                envp.as_ptr() as usize,
+                count,
+                argv,
+                envp,
                 apple.as_ptr() as usize,
                 program_vars.as_ptr() as usize,
             );
@@ -98,12 +97,7 @@ pub fn run(app_folder: &str) -> Result<(), String> {
     let main_address = loaded.start + entry as usize;
     crate::log!("calling main at {}", super::load::describe_address(main_address));
     let main: extern "C" fn(i32, usize, usize, usize) -> i32 = unsafe { std::mem::transmute(main_address) };
-    let code = main(
-        1,
-        argv.as_ptr() as usize,
-        envp.as_ptr() as usize,
-        apple.as_ptr() as usize,
-    );
+    let code = main(count, argv, envp, apple.as_ptr() as usize);
     crate::log!("main returned {code}");
     super::report::finish(code);
 }

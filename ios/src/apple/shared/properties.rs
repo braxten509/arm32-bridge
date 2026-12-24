@@ -5,8 +5,8 @@
 //! accessors without copying boilerplate macros. Uses `apple_objects::runtime`, `counted`, and
 //! `changes`.
 //!
-//! Main parts, in order: content-stamp constants and property map, `define_property!` macro,
-//! public read/write/stamp functions, and private compositing-key helpers.
+//! Main parts, in order: content-stamp constants and property table, `define_property!` macro,
+//! public read/write/stamp/forget functions, and private compositing-key helpers.
 
 use crate::apple_objects::runtime::Id;
 use rustc_hash::FxHashMap;
@@ -16,8 +16,27 @@ use std::sync::Mutex;
 /// Property key that holds an object's drawing-content version stamp.
 const CONTENT_STAMP_KEY: &str = "~content";
 
-/// Global per-object property map keyed by `(object_id, property_name)`.
-static PROPERTIES: Mutex<Option<FxHashMap<(Id, &'static str), u64>>> = Mutex::new(None);
+/// Global per-object property map.
+static PROPERTIES: Mutex<Option<Table>> = Mutex::new(None);
+
+/// The stored properties, and which keys each object has so that its end finds them.
+#[derive(Default)]
+struct Table {
+    /// `(object, key)` to the value, and whether `property_set_object` stored it (a reference held).
+    values: FxHashMap<(Id, &'static str), (u64, bool)>,
+    keys: FxHashMap<Id, Vec<&'static str>>,
+}
+
+impl Table {
+    /// Stores one value and gives the one it replaced.
+    fn insert(&mut self, object: Id, key: &'static str, value: u64, retained: bool) -> Option<u64> {
+        let previous = self.values.insert((object, key), (value, retained));
+        if previous.is_none() {
+            self.keys.entry(object).or_default().push(key);
+        }
+        previous.map(|(value, _)| value)
+    }
+}
 
 /// Defines an Objective-C getter/setter pair backed by the shared property table.
 macro_rules! define_property {
@@ -162,14 +181,14 @@ pub fn property_get(object: Id, key: &'static str) -> Option<u64> {
         .lock()
         .unwrap()
         .as_ref()
-        .and_then(|table| table.get(&(object, key)).copied())
+        .and_then(|table| table.values.get(&(object, key)).map(|&(value, _)| value))
 }
 
 /// Stores a raw 64-bit property value, updates content stamps when needed, and marks changes.
 pub fn property_set(object: Id, key: &'static str, value: u64) {
     let mut properties = PROPERTIES.lock().unwrap();
-    let properties = properties.get_or_insert_with(FxHashMap::default);
-    properties.insert((object, key), value);
+    let properties = properties.get_or_insert_with(Table::default);
+    properties.insert(object, key, value, false);
     stamp_content(properties, object, key);
     crate::apple::core_data::changes::changed(object);
 }
@@ -183,13 +202,31 @@ pub fn content_stamp(object: Id) -> u64 {
 pub fn property_set_object(object: Id, key: &'static str, value: Id) {
     let previous = {
         let mut properties = PROPERTIES.lock().unwrap();
-        let properties = properties.get_or_insert_with(FxHashMap::default);
-        let previous = properties.insert((object, key), value as u64);
+        let properties = properties.get_or_insert_with(Table::default);
+        let previous = properties.insert(object, key, value as u64, true);
         stamp_content(properties, object, key);
         previous
     };
     super::counted::replace(previous.unwrap_or(0) as Id, value);
     crate::apple::core_data::changes::changed(object);
+}
+
+/// Removes every property of an object that has ended, releasing the references held.
+///
+/// A new object at the same address then starts with none.
+pub fn forget(object: Id) {
+    let mut released = Vec::new();
+    if let Some(table) = PROPERTIES.lock().unwrap().as_mut() {
+        for key in table.keys.remove(&object).unwrap_or_default() {
+            if let Some((value, true)) = table.values.remove(&(object, key)) {
+                released.push(value);
+            }
+        }
+    }
+    // Outside the lock: releasing may run clean-up that stores or forgets properties.
+    for value in released {
+        super::counted::release(value as Id);
+    }
 }
 
 /// Reports whether `key` only affects view compositing and not its rendered contents.
@@ -211,9 +248,10 @@ fn compositing_only(key: &str) -> bool {
 }
 
 /// Assigns a fresh monotonic content stamp when `key` changes what `object` draws.
-fn stamp_content(properties: &mut FxHashMap<(Id, &'static str), u64>, object: Id, key: &'static str) {
+fn stamp_content(properties: &mut Table, object: Id, key: &'static str) {
     static STAMPS: AtomicU64 = AtomicU64::new(0);
     if !compositing_only(key) {
-        properties.insert((object, CONTENT_STAMP_KEY), STAMPS.fetch_add(1, Ordering::Relaxed) + 1);
+        let stamp = STAMPS.fetch_add(1, Ordering::Relaxed) + 1;
+        properties.insert(object, CONTENT_STAMP_KEY, stamp, false);
     }
 }
