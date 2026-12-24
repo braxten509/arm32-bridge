@@ -222,7 +222,7 @@ impl Bitmap {
     }
 
     /// Expands an indexed bitmap into 32-bit RGBX bytes for fast drawing, or `None` if not indexed.
-    pub(super) fn unindexed(&self) -> Option<Bitmap> {
+    pub fn unindexed(&self) -> Option<Bitmap> {
         let Space::Indexed(palette) = self.space else {
             return None;
         };

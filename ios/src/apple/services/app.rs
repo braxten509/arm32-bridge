@@ -2,6 +2,7 @@
 //!
 //! Used by `crate::apple::register`, `crate::loader::android` (foreground/background transitions),
 //! and `crate::apple::screens::views` (reading `STATE`).
+//! Apps with a scene manifest get their scene, and hear it, through `screens::views`.
 //!
 //! Uses `crate::apple::shared::{bridge_hooks, counted, object}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach`, `super::game_center`, `crate::fw` UIKit/Foundation modules,
@@ -24,6 +25,7 @@ use crate::apple::screens::nib;
 use crate::apple::screens::storyboard;
 use crate::apple::screens::touch;
 use crate::apple::screens::typing;
+use crate::apple::screens::views;
 use crate::apple::shared::bridge_hooks;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -106,7 +108,9 @@ pub fn change_state(to_background: bool) {
             if method.contains("Did") {
                 STATE.store(state, Ordering::SeqCst);
             }
-            if delegate_object != 0 && runtime::responds(delegate_object, method) {
+            // A scene-based app hears its scene delegate instead of the app delegate.
+            if !views::scene_state_changed(method) && delegate_object != 0 && runtime::responds(delegate_object, method)
+            {
                 crate::log!("calling {method}");
                 runtime::send(delegate_object, method, &[app]);
             }
@@ -241,7 +245,12 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     // Apple's launch order: the main storyboard (window, root view
     // controller) first, then willFinish..., didFinish..., and the window
     // is shown after them unless the app showed one.
-    let storyboard_window = storyboard::load_main_interface(delegate_object);
+    // A scene-based app gets its window with its scene, after didFinish....
+    let storyboard_window = if views::uses_scenes(delegate_object) {
+        0
+    } else {
+        storyboard::load_main_interface(delegate_object)
+    };
     finish_launching(app, delegate_object, &class_name, storyboard_window);
     let seconds: f64 = std::env::var("IOS_RUN_SECONDS")
         .ok()
@@ -332,8 +341,15 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
     }
     storyboard::show_main_window(delegate_object, storyboard_window);
     foundation::post("UIApplicationDidFinishLaunchingNotification", app, 0);
+    let scene_based = views::connect_launch_scene(app, delegate_object);
+    if !scene_based && storyboard_window == 0 && views::uses_scenes(delegate_object) {
+        // The scene delegate class could not be found after all: the classic window instead.
+        storyboard::show_main_window(delegate_object, storyboard::load_main_interface(delegate_object));
+    }
     STATE.store(STATE_ACTIVE, Ordering::SeqCst);
-    if runtime::responds(delegate_object, "applicationDidBecomeActive:") {
+    if scene_based {
+        views::scene_state_changed("applicationDidBecomeActive:");
+    } else if runtime::responds(delegate_object, "applicationDidBecomeActive:") {
         crate::log!("calling -[{class_name} applicationDidBecomeActive:]");
         runtime::send(delegate_object, "applicationDidBecomeActive:", &[app]);
     }

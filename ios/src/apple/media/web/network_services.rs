@@ -194,7 +194,7 @@ fn unregister_record(domain: &str, service_type: &str, name: &str) {
         .retain(|record| !(record.domain == domain && record.service_type == service_type && record.name == name));
 }
 
-fn loopback_sockaddr(port: i32) -> Vec<u8> {
+pub(super) fn loopback_sockaddr(port: i32) -> Vec<u8> {
     let mut bytes = vec![0u8; 16];
     bytes[0] = 16;
     bytes[1] = APPLE_AF_INET;

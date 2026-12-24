@@ -4,7 +4,7 @@
 //! overriding any existing method implementation (`add_missing_methods`).
 //!
 //! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::geometry`,
-//! `screens::views`, `shared::{counted, object, properties, stubs}`, and `apple_objects::runtime`.
+//! `screens::views`, `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: intrinsic-size and layout-priority constants, `register`, shared
 //! `add_missing_methods` helper, generated properties, and per-class handlers.
@@ -13,7 +13,6 @@ use super::helpers::{frame_of, get_flag, get_float, get_id, insets_property, set
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{image_info, view_state_mut};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_set, property_set_object};
 use crate::apple::shared::stubs;
@@ -166,22 +165,17 @@ fn register_image_extras() {
                 "animatedResizableImageNamed:capInsets:resizingMode:duration:",
                 image_animated_resizable_mode as usize,
             ),
-            ("imageWithCIImage:", image_nil_one as usize),
-            ("imageWithCIImage:scale:orientation:", image_nil_core_image as usize),
         ],
     );
     add_missing_methods(
         image,
         &[
-            ("CIImage", stubs::return_nil as usize),
             ("alignmentRectInsets", image_alignment_insets as usize),
             ("imageWithAlignmentRectInsets:", image_with_alignment_insets as usize),
             ("images", image_images as usize),
             ("duration", image_duration as usize),
             ("resizingMode", image_resizing_mode as usize),
             ("drawAsPatternInRect:", image_draw_pattern as usize),
-            ("initWithCIImage:", image_init_nil_one as usize),
-            ("initWithCIImage:scale:orientation:", image_init_nil_core_image as usize),
         ],
     );
     let _ = (image_set_images_unused, image_set_duration_unused);
@@ -493,24 +487,6 @@ extern "C" fn image_draw_pattern(this: Id, _: Sel, rect: Rect) {
         let function: extern "C" fn(Id, Sel, Rect) = unsafe { std::mem::transmute(imp) };
         function(this, selector, rect);
     }
-}
-
-extern "C" fn image_nil_one(_: Class, _: Sel, _value: Id) -> Id {
-    0
-}
-
-extern "C" fn image_nil_core_image(_: Class, _: Sel, _value: Id, _scale: f64, _orientation: isize) -> Id {
-    0
-}
-
-extern "C" fn image_init_nil_one(this: Id, _: Sel, _value: Id) -> Id {
-    counted::release(this);
-    0
-}
-
-extern "C" fn image_init_nil_core_image(this: Id, _: Sel, _value: Id, _scale: f64, _orientation: isize) -> Id {
-    counted::release(this);
-    0
 }
 
 extern "C" fn image_view_init_pair(this: Id, _: Sel, image: Id, highlighted: Id) -> Id {

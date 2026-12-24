@@ -3,15 +3,19 @@
 //! Used by `fw::register` and every higher Apple framework (`screens`, `graphics`, `audio`,
 //! `media`, `services`). Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: text and collections, dates/numbers/data formats, run loop and async
+//! Main parts, in order: text (with `NSTextStorage` and attachments) and collections, dates/numbers/data formats, run loop and async
 //! primitives, and predicates/CoreFoundation/files/security modules.
 
 pub mod accelerate;
+mod accelerate_image_filters;
+mod accelerate_images;
 mod accelerate_matrix;
 #[cfg(test)]
 mod accelerate_tests;
 pub mod attributed;
+mod attributed_documents;
 mod attributed_runs;
+pub mod bzip2;
 pub mod changes;
 pub mod coalesced;
 pub mod collections;
@@ -22,10 +26,12 @@ pub mod dates;
 pub mod exception;
 pub mod files;
 pub mod foundation;
+mod html_text;
 pub mod invocation;
 pub mod json;
 pub mod keychain;
 pub mod locks;
+pub mod managed_objects;
 pub mod numbers;
 pub mod operations;
 mod paragraph_style;
@@ -39,5 +45,9 @@ pub mod security;
 pub mod security_key;
 pub mod sqlite;
 pub mod string;
+mod text_attachment;
+mod text_storage;
+pub mod unicode;
 pub mod workers;
 pub mod xml;
+pub mod xml_push;

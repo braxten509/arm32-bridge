@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::generated_images::forget_darker;
 use super::image_decode::decode;
-use super::image_objects::make_image;
+use super::image_objects::{make_image, set_image_type};
 use super::ui_image::{encode_png, upright_rgba};
 use crate::apple::core_data::{changes, foundation};
 use crate::apple::screens::views;
@@ -123,8 +123,12 @@ pub fn image_cg(picture: Id) -> Id {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         let bytes = bytes.or_else(|| std::fs::read(&info.path).ok().map(Arc::new));
-        match bytes.and_then(|bytes| decode(bytes.as_slice())) {
-            Some((bitmap, _)) => make_image(bitmap),
+        match bytes.and_then(|bytes| Some((decode(bytes.as_slice())?.0, bytes))) {
+            Some((bitmap, bytes)) => {
+                let picture = make_image(bitmap);
+                set_image_type(picture, &bytes);
+                picture
+            }
             None => {
                 crate::log!("UIImage {}: can't read its pixels", info.path);
                 0

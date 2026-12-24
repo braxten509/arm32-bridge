@@ -2,7 +2,8 @@
 //!
 //! Used by `super::run` (to register C++ runtime exports) and `super::load` (`add_image` hands
 //! loaded unwind tables to the unwinder). Uses `super::{load, report, symbols}`, `crate::apple_objects`,
-//! `crate::apple_system`, and the static library built by `ios/build.rs` from `ios/cxxrt/`.
+//! `crate::apple_system`, and the static library built by `ios/build.rs` from `ios/cxxrt/` with the
+//! newer libc++ (`ios/libcxx64/`) in the same object; `super::cxx_newer` starts that one.
 //!
 //! Main parts, in order: `Export` table declaration, `exports` / `register` / `address` / `add_image`,
 //! C callbacks from `ios/cxxrt/` (`maskrune`, `fopen`, unwind hooks, Objective-C exception hooks),
@@ -49,6 +50,7 @@ pub fn register(registry: &mut Registry) {
             registry.function(name, address);
         }
     }
+    super::cxx_newer::prepare(registry);
 }
 
 /// Address of a runtime name (for tests and for code here that calls it).

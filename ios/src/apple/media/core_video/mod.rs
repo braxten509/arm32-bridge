@@ -22,8 +22,8 @@ use crate::loader::symbols::Registry;
 
 pub use lifetime::{released, retained};
 pub use pixel_buffer::{
-    buffer_of, layout, make_buffer, PixelBuffer, Plane, FORMAT_565, FORMAT_ARGB, FORMAT_BGRA, FORMAT_LUMA8,
-    FORMAT_LUMA8 as FORMAT_L8, FORMAT_RGB24, FORMAT_RGBA, FORMAT_YUV420_FULL_RANGE,
+    buffer_of, layout, make_buffer, with_locked_pixels, PixelBuffer, Plane, FORMAT_565, FORMAT_ARGB, FORMAT_BGRA,
+    FORMAT_LUMA8, FORMAT_LUMA8 as FORMAT_L8, FORMAT_RGB24, FORMAT_RGBA, FORMAT_YUV420_FULL_RANGE,
     FORMAT_YUV420_FULL_RANGE as FORMAT_420F, FORMAT_YUV420_VIDEO_RANGE, FORMAT_YUV420_VIDEO_RANGE as FORMAT_420V,
 };
 pub use samples::{make_audio_sample, make_image_sample, Sample};

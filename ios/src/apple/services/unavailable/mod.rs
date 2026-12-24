@@ -18,6 +18,8 @@ mod metrics;
 mod notification_items;
 mod notifications;
 mod safari;
+mod sharing;
+mod sign_in;
 mod social_and_telephony;
 
 #[cfg(test)]
@@ -41,6 +43,8 @@ pub fn register(registry: &mut Registry) {
     metrics::register();
     notifications::register();
     safari::register();
+    sharing::register();
+    sign_in::register(registry);
     social_and_telephony::register(registry);
 }
 

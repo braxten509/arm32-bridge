@@ -1,0 +1,248 @@
+//! WebKit's script classes: content controller, user script, content world, and script message.
+//!
+//! Used by `web_kit_settings`. Uses `super::helpers`, `core_data::{collections, string}`,
+//! `shared::{object, properties, stubs}`, `apple_objects::runtime`, and `loader`.
+//!
+//! Main parts, in order: `register`, content worlds, user scripts, message handlers, and script
+//! messages.
+//!
+//! There is no JavaScript engine here: handlers and scripts are kept as asked, but no script runs,
+//! so no message ever arrives.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use super::helpers::{copied, get_id, text_of, OBJECT_INSTANCE_SIZE};
+use crate::apple::core_data::{collections, string};
+use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::stubs;
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+
+const PAGE_WORLD: &str = "gamebridge.page";
+const CLIENT_WORLD: &str = "gamebridge.defaultClient";
+
+static WORLDS: Mutex<BTreeMap<String, Id>> = Mutex::new(BTreeMap::new());
+/// Each controller's handlers by (world, name).
+static HANDLERS: Mutex<BTreeMap<(Id, Id, String), Id>> = Mutex::new(BTreeMap::new());
+
+/// Registers the script classes.
+pub(super) fn register() {
+    register_world_and_script();
+    let message = define_class("WKScriptMessage", "NSObject", OBJECT_INSTANCE_SIZE);
+    methods(
+        message,
+        &[
+            ("body", message_body as usize),
+            ("name", message_name as usize),
+            ("webView", message_web_view as usize),
+            ("frameInfo", stubs::return_nil as usize),
+            ("world", message_world as usize),
+        ],
+    );
+    let controller = define_class("WKUserContentController", "NSObject", OBJECT_INSTANCE_SIZE);
+    methods(
+        controller,
+        &[
+            ("userScripts", user_scripts as usize),
+            ("addUserScript:", add_user_script as usize),
+            ("removeAllUserScripts", remove_all_user_scripts as usize),
+            ("addScriptMessageHandler:name:", add_handler as usize),
+            ("addScriptMessageHandler:contentWorld:name:", add_world_handler as usize),
+            (
+                "addScriptMessageHandlerWithReply:contentWorld:name:",
+                add_world_handler as usize,
+            ),
+            ("removeScriptMessageHandlerForName:", remove_handler as usize),
+            (
+                "removeScriptMessageHandlerForName:contentWorld:",
+                remove_world_handler as usize,
+            ),
+            ("removeAllScriptMessageHandlers", remove_all_handlers as usize),
+            (
+                "removeAllScriptMessageHandlersFromContentWorld:",
+                remove_world_handlers as usize,
+            ),
+            // No rule list can be made here, so there are never any to remove.
+            ("removeAllContentRuleLists", stubs::return_nothing as usize),
+        ],
+    );
+}
+
+fn register_world_and_script() {
+    let world = define_class("WKContentWorld", "NSObject", OBJECT_INSTANCE_SIZE);
+    class_methods(
+        world,
+        &[
+            ("pageWorld", page_world as usize),
+            ("defaultClientWorld", client_world as usize),
+            ("worldWithName:", named_world as usize),
+        ],
+    );
+    methods(world, &[("name", world_name as usize)]);
+    let script = define_class("WKUserScript", "NSObject", OBJECT_INSTANCE_SIZE);
+    methods(
+        script,
+        &[
+            ("initWithSource:injectionTime:forMainFrameOnly:", script_init as usize),
+            (
+                "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:",
+                script_init_in_world as usize,
+            ),
+            ("source", script_source as usize),
+            ("injectionTime", script_time as usize),
+            ("isForMainFrameOnly", script_main_only as usize),
+            ("copyWithZone:", copy as usize),
+        ],
+    );
+}
+
+extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
+    runtime::send(this, "retain", &[])
+}
+
+/// The one world object for `key`.
+fn world(key: &str, name: Option<&str>) -> Id {
+    if let Some(&made) = WORLDS.lock().unwrap().get(key) {
+        return made;
+    }
+    let class = runtime::class_named("WKContentWorld");
+    let made = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
+    if let Some(name) = name {
+        property_set_object(made, "worldName", string::make(name));
+    }
+    *WORLDS.lock().unwrap().entry(key.to_string()).or_insert(made)
+}
+
+extern "C" fn page_world(_: Class, _: Sel) -> Id {
+    world(PAGE_WORLD, None)
+}
+
+extern "C" fn client_world(_: Class, _: Sel) -> Id {
+    world(CLIENT_WORLD, None)
+}
+
+extern "C" fn named_world(_: Class, _: Sel, name: Id) -> Id {
+    let name = text_of(name);
+    world(&format!("named.{name}"), Some(&name))
+}
+
+extern "C" fn world_name(this: Id, _: Sel) -> Id {
+    get_id(this, "worldName")
+}
+
+extern "C" fn script_init(this: Id, _: Sel, source: Id, time: isize, main_only: u8) -> Id {
+    property_set_object(this, "scriptSource", copied(source));
+    property_set(this, "scriptTime", time as u64);
+    property_set(this, "scriptMainOnly", u64::from(main_only != 0));
+    this
+}
+
+extern "C" fn script_init_in_world(this: Id, selector: Sel, source: Id, time: isize, main_only: u8, _world: Id) -> Id {
+    script_init(this, selector, source, time, main_only)
+}
+
+extern "C" fn script_source(this: Id, _: Sel) -> Id {
+    get_id(this, "scriptSource")
+}
+
+extern "C" fn script_time(this: Id, _: Sel) -> isize {
+    property_get(this, "scriptTime").unwrap_or(0) as isize
+}
+
+extern "C" fn script_main_only(this: Id, _: Sel) -> bool {
+    property_get(this, "scriptMainOnly").unwrap_or(0) != 0
+}
+
+extern "C" fn user_scripts(this: Id, _: Sel) -> Id {
+    collections::array_from(&collections::array_items(get_id(this, "userScripts")))
+}
+
+extern "C" fn add_user_script(this: Id, _: Sel, script: Id) {
+    if script == 0 {
+        return;
+    }
+    let mut scripts = collections::array_items(get_id(this, "userScripts"));
+    scripts.push(script);
+    property_set_object(this, "userScripts", collections::array_from(&scripts));
+}
+
+extern "C" fn remove_all_user_scripts(this: Id, _: Sel) {
+    property_set_object(this, "userScripts", 0);
+}
+
+/// Keeps `handler` under `name`; a name already taken raises, as in WebKit.
+fn keep_handler(this: Id, world: Id, handler: Id, name: Id) {
+    let name = text_of(name);
+    if handler == 0 || name.is_empty() {
+        return;
+    }
+    if HANDLERS.lock().unwrap().contains_key(&(this, world, name.clone())) {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            format!("Attempt to add script message handler with name '{name}' when one already exists."),
+        );
+        return;
+    }
+    let kept = runtime::send(handler, "retain", &[]);
+    HANDLERS.lock().unwrap().insert((this, world, name), kept);
+}
+
+/// Lets go of every handler whose key `wanted` picks, outside the lock.
+fn drop_handlers(wanted: impl Fn(&(Id, Id, String)) -> bool) {
+    let mut gone = Vec::new();
+    HANDLERS.lock().unwrap().retain(|key, &mut handler| {
+        let keep = !wanted(key);
+        if !keep {
+            gone.push(handler);
+        }
+        keep
+    });
+    for handler in gone {
+        runtime::send(handler, "release", &[]);
+    }
+}
+
+extern "C" fn add_handler(this: Id, _: Sel, handler: Id, name: Id) {
+    keep_handler(this, world(PAGE_WORLD, None), handler, name);
+}
+
+extern "C" fn add_world_handler(this: Id, _: Sel, handler: Id, world: Id, name: Id) {
+    keep_handler(this, world, handler, name);
+}
+
+extern "C" fn remove_handler(this: Id, selector: Sel, name: Id) {
+    remove_world_handler(this, selector, name, world(PAGE_WORLD, None));
+}
+
+extern "C" fn remove_world_handler(this: Id, _: Sel, name: Id, world: Id) {
+    let name = text_of(name);
+    drop_handlers(|key| key.0 == this && key.1 == world && key.2 == name);
+}
+
+extern "C" fn remove_all_handlers(this: Id, _: Sel) {
+    drop_handlers(|key| key.0 == this);
+}
+
+extern "C" fn remove_world_handlers(this: Id, _: Sel, world: Id) {
+    drop_handlers(|key| key.0 == this && key.1 == world);
+}
+
+extern "C" fn message_body(this: Id, _: Sel) -> Id {
+    get_id(this, "messageBody")
+}
+
+extern "C" fn message_name(this: Id, _: Sel) -> Id {
+    get_id(this, "messageName")
+}
+
+extern "C" fn message_web_view(this: Id, _: Sel) -> Id {
+    get_id(this, "messageWebView")
+}
+
+extern "C" fn message_world(this: Id, _: Sel) -> Id {
+    match get_id(this, "messageWorld") {
+        0 => world(PAGE_WORLD, None),
+        world => world,
+    }
+}

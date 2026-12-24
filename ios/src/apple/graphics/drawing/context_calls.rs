@@ -44,6 +44,11 @@ pub fn current_ui_context() -> Id {
     current_context()
 }
 
+/// `CGContextDrawImage`.
+pub fn draw_image_in(context: Id, rect: Rect, picture: Id) {
+    context_draw_image(context, rect, picture);
+}
+
 pub fn save_state(context: Id) {
     context_save_gstate(context);
 }

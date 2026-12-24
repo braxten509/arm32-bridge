@@ -2,7 +2,8 @@
 //!
 //! Used by `sound::register` and `sound::mix` to register and play short sound files one at a
 //! time (built-in phone IDs like vibrate are no-ops). Uses `sound::music_decode`,
-//! `sound::music_player`, `apple_objects::runtime`, `fw::string`, and `loader::symbols`.
+//! `sound::music_player`, `apple_objects::runtime`, `apple_system::mach`, `fw::string`, and
+//! `loader::symbols`.
 //!
 //! Main parts, in order: ID/error constants and statics, `register()` and mixing/playback helpers,
 //! and private `AudioServices*` C ABI entry points.
@@ -16,6 +17,7 @@ use super::music_player::Player;
 use super::start;
 use crate::apple::core_data::{run_loop, string};
 use crate::apple_objects::runtime::{self, Id};
+use crate::apple_system::mach::{self, BlockHeader};
 use crate::loader::symbols::Registry;
 
 /// First ID handed out; Apple's IDs start above built-in system sound IDs.
@@ -45,6 +47,8 @@ static SYSTEM_SOUNDS: Mutex<Option<HashMap<u32, Source>>> = Mutex::new(None);
 static COMPLETIONS: Mutex<Option<HashMap<u32, CompletionEntry>>> = Mutex::new(None);
 /// Per-sound boolean properties (`isui`, `ifdi`).
 static SOUND_PROPERTIES: Mutex<Option<HashMap<(u32, u32), u32>>> = Mutex::new(None);
+/// Blocks to run when a playback ends: `(player address, heap block)`.
+static PLAYBACK_BLOCKS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 /// The system sound currently playing, if any: `(sound_id, player)`.
 pub(super) static SOUNDING: Mutex<Option<(u32, Arc<Player>)>> = Mutex::new(None);
 
@@ -53,6 +57,10 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("AudioServicesCreateSystemSoundID", create_system_sound as usize);
     registry.function("AudioServicesDisposeSystemSoundID", dispose_system_sound as usize);
     registry.function("AudioServicesPlaySystemSound", play_system_sound as usize);
+    registry.function(
+        "AudioServicesPlaySystemSoundWithCompletion",
+        play_system_sound_with_completion as usize,
+    );
     // An alert sound also vibrates on iPhone; here it only plays.
     registry.function("AudioServicesPlayAlertSound", play_system_sound as usize);
     registry.function(
@@ -71,20 +79,29 @@ pub(super) fn register(registry: &mut Registry) {
 /// Starts playing `source` as the single active system sound, retiring any previous one.
 #[cfg(test)]
 pub(super) fn play_system_source(source: Source) -> Option<Arc<Player>> {
-    play_system_source_with_id(0, source)
+    play_system_source_with_id(0, source, 0)
 }
 
-fn play_system_source_with_id(sound_id: u32, source: Source) -> Option<Arc<Player>> {
+/// Plays `source`; `block` (a heap block this takes over, or 0) runs when the playback ends.
+fn play_system_source_with_id(sound_id: u32, source: Source, block: usize) -> Option<Arc<Player>> {
     let rate = match open(&source) {
         Ok((_, rate)) => rate,
         Err(error) => {
             crate::log!("AudioServicesPlaySystemSound: {error}");
+            run_later(block);
             return None;
         }
     };
     let player = Player::new(source, rate);
     player.ensure_worker();
     player.playing.store(true, Ordering::Relaxed);
+    // Noted before the mixer can see the player, so a very short sound can't end unheard of.
+    if block != 0 {
+        PLAYBACK_BLOCKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((Arc::as_ptr(&player) as usize, block));
+    }
     let old = SOUNDING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -100,6 +117,29 @@ pub(super) fn retire(player: &Player) {
     player.playing.store(false, Ordering::Relaxed);
     player.queue().quit = true;
     player.wake.notify_all();
+    let ended: Vec<usize> = {
+        let mut blocks = PLAYBACK_BLOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let address = player as *const Player as usize;
+        let ended = blocks
+            .iter()
+            .filter(|(owner, _)| *owner == address)
+            .map(|&(_, block)| block)
+            .collect();
+        blocks.retain(|(owner, _)| *owner != address);
+        ended
+    };
+    for block in ended {
+        run_later(block);
+    }
+}
+
+/// Runs a heap block this owns on a background queue, then lets it go.
+fn run_later(block: usize) {
+    if block == 0 {
+        return;
+    }
+    mach::dispatch_async(mach::dispatch_get_global_queue(0, 0), block);
+    mach::block_release(block as *mut BlockHeader);
 }
 
 /// Mixes the currently active system sound into `out`, retiring it once it finishes.
@@ -215,7 +255,29 @@ extern "C" fn play_system_sound(id: u32) {
         return;
     };
     start();
-    play_system_source_with_id(id, source);
+    play_system_source_with_id(id, source, 0);
+}
+
+/// Like `AudioServicesPlaySystemSound`, then runs `block` once the sound is over (at once for
+/// an ID with no sound file, such as vibration).
+extern "C" fn play_system_sound_with_completion(id: u32, block: usize) {
+    let block = if block == 0 {
+        0
+    } else {
+        mach::block_copy(block as *mut BlockHeader) as usize
+    };
+    let source = SYSTEM_SOUNDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|sounds| sounds.get(&id).cloned());
+    let Some(source) = source else {
+        notify_completion(id);
+        run_later(block);
+        return;
+    };
+    start();
+    play_system_source_with_id(id, source, block);
 }
 
 extern "C" fn add_system_sound_completion(

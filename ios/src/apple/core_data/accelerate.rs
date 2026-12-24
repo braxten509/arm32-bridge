@@ -1,14 +1,15 @@
 //! Apple `Accelerate` core `vDSP` float vector arithmetic, reductions, and conversions.
 //!
 //! Used by `crate::apple::register` and bridged for 32-bit games by `iphone_32bit::apple::accelerate`.
-//! Matrix, complex packing, FFT, and `cblas` entry points live in sibling `accelerate_matrix`.
+//! Matrix, complex packing, FFT, and `cblas` entry points live in sibling `accelerate_matrix`,
+//! vImage in `accelerate_images` and `accelerate_image_filters`, registered from here.
 //!
 //! Uses `super::accelerate_matrix` and `crate::loader::symbols::Registry`.
 //!
 //! Main parts, in order: shared complex types, `register`, strided accessors, and `vDSP` vector,
 //! reduction, and integer-conversion functions.
 
-use super::accelerate_matrix;
+use super::{accelerate_image_filters, accelerate_images, accelerate_matrix};
 use crate::loader::symbols::Registry;
 
 /// Apple's `DSPSplitComplex` pointing at separate real and imaginary float buffers.
@@ -35,6 +36,8 @@ pub fn register(registry: &mut Registry) {
         ("vDSP_vmul", vdsp_vmul as usize),
         ("vDSP_vdiv", vdsp_vdiv as usize),
         ("vDSP_vsmul", vdsp_vsmul as usize),
+        ("vDSP_vsdiv", vdsp_vsdiv as usize),
+        ("vvexpf", vvexpf as usize),
         ("vDSP_vsadd", vdsp_vsadd as usize),
         ("vDSP_vma", vdsp_vma as usize),
         ("vDSP_vsma", vdsp_vsma as usize),
@@ -60,6 +63,8 @@ pub fn register(registry: &mut Registry) {
         registry.function(name, function);
     }
     accelerate_matrix::register_matrix_and_fft(registry);
+    accelerate_images::register(registry);
+    accelerate_image_filters::register(registry);
 }
 
 pub(super) unsafe fn read_strided(base: *const f32, stride: isize, index: usize) -> f32 {
@@ -159,6 +164,34 @@ extern "C" fn vdsp_vsmul(
                 read_strided(input, input_stride, index) * factor,
             );
         }
+    }
+}
+
+extern "C" fn vdsp_vsdiv(
+    input: *const f32,
+    input_stride: isize,
+    scalar: *const f32,
+    output: *mut f32,
+    output_stride: isize,
+    count: usize,
+) {
+    let divisor = unsafe { *scalar };
+    for index in 0..count {
+        unsafe {
+            write_strided(
+                output,
+                output_stride,
+                index,
+                read_strided(input, input_stride, index) / divisor,
+            );
+        }
+    }
+}
+
+/// vForce `vvexpf(y, x, n)`: `y[i] = expf(x[i])`, with the count passed by address.
+extern "C" fn vvexpf(output: *mut f32, input: *const f32, count: *const i32) {
+    for index in 0..unsafe { *count }.max(0) as usize {
+        unsafe { *output.add(index) = (*input.add(index)).exp() };
     }
 }
 

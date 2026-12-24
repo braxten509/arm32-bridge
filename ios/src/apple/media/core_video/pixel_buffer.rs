@@ -224,6 +224,22 @@ pub(super) fn with_buffer<Output>(object: Id, callback: impl FnOnce(&mut PixelBu
     Some(callback(&mut guard))
 }
 
+/// Runs `work` on a buffer's pixels between a lock and an unlock, so textures made from it
+/// are read first and, unless `read_only`, updated after.
+pub fn with_locked_pixels<Output>(
+    object: Id,
+    read_only: bool,
+    work: impl FnOnce(&mut PixelBuffer) -> Output,
+) -> Option<Output> {
+    let flags = if read_only { LOCK_READ_ONLY } else { 0 };
+    if pixel_buffer_lock(object, flags) != RETURN_SUCCESS {
+        return None;
+    }
+    let output = with_buffer(object, work);
+    pixel_buffer_unlock(object, flags);
+    output
+}
+
 /// Removes `object` from the pixel-buffer table and returns its previously attached texture IDs.
 pub(super) fn remove_buffer(object: Id) -> Option<Vec<Id>> {
     let buffer = BUFFERS

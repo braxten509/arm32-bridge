@@ -12,8 +12,8 @@
 
 use super::fonts::{font, font_name_and_size, font_size, text_size, SYSTEM_FONT};
 use super::helpers::{
-    class_is, copied, frame_of, get_flag, get_float, get_id, not_drawn, set_float, super_init_frame, text_of,
-    view_class,
+    class_is, copied, frame_of, get_flag, get_float, get_id, not_drawn, relayout_holding_stack, set_float,
+    super_init_frame, text_of, view_class,
 };
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::drawing::{color_rgba, draw_text_here, TextLook};
@@ -252,6 +252,7 @@ extern "C" fn text_get(this: Id, _: Sel) -> Id {
 extern "C" fn text_set(this: Id, _: Sel, text: Id) {
     property_set(this, "text", copied(text) as u64);
     runtime::send(this, "setNeedsDisplay", &[]);
+    relayout_holding_stack(this);
     if text != 0 && !class_is(this, "UILabel") && !class_is(this, "UITextField") && !class_is(this, "UITextView") {
         not_drawn(&format!(
             "{} text \"{}\"",

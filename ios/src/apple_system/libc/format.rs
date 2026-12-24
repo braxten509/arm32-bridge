@@ -5,7 +5,8 @@
 //! `crate::apple_system::io::STDOUT_CELL`, and `crate::loader::{report, symbols, varargs}`.
 //!
 //! Main parts, in order: `variadic!` assembly trampolines, `sscanf`/`swscanf` pointer
-//! forwarders, `stdout_file` and `printf`/`snprintf`/`puts` implementations, and `register`.
+//! forwarders (with the format fitted to the host), `stdout_file` and `printf`/`snprintf`/`puts`
+//! implementations, and `register`.
 
 use super::{overflows, stop_overflow};
 use crate::apple_system::io::STDOUT_CELL;
@@ -95,13 +96,62 @@ unsafe fn scan_pointers(slots: *const u64, needed: usize, what: &str) -> [usize;
     out
 }
 
+/// A NUL-terminated copy of a scanf format for the host. Apple's `long double` is an 8-byte `double`
+/// and the host's is 16 bytes, so a float conversion asking for it (`%Lf`, also `%qf` and `%llf`, which
+/// glibc reads the same way) asks for a `double` (`%lf`) instead.
+fn host_scan_format<Unit: Copy + Into<u32> + From<u8>>(format: &[Unit]) -> Vec<Unit> {
+    let is = |at: usize, set: &[u8]| {
+        format
+            .get(at)
+            .is_some_and(|&unit| set.iter().any(|&byte| unit.into() == u32::from(byte)))
+    };
+    let skip = |mut at: usize, set: &[u8]| {
+        while is(at, set) {
+            at += 1;
+        }
+        at
+    };
+    let mut out = Vec::with_capacity(format.len() + 1);
+    let (mut copied, mut at) = (0, 0);
+    while at < format.len() {
+        if !is(at, b"%") {
+            at += 1;
+        } else if is(at + 1, b"%") {
+            at += 2;
+        } else {
+            // `*`, the width, a position (`2$`) and the host's flags come before the length letters.
+            let length = skip(at + 1, b"*'Im$0123456789");
+            let conversion = skip(length, b"hlLqjzt");
+            let long_double = is(length, b"Lq") || (is(length, b"l") && is(length + 1, b"l"));
+            if long_double && is(conversion, b"aAeEfFgG") {
+                out.extend_from_slice(&format[copied..length]);
+                out.push(Unit::from(b'l'));
+                copied = conversion;
+            }
+            at = conversion + 1;
+            // A scanset's characters are not conversions; a `]` right at its start is one of them.
+            if is(conversion, b"[") {
+                at = skip(skip(at, b"^"), b"]");
+                while at < format.len() && !is(at, b"]") {
+                    at += 1;
+                }
+                at += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&format[copied..]);
+    out.push(Unit::from(0));
+    out
+}
+
 #[no_mangle]
 unsafe extern "C" fn ios_sscanf_impl(text: *const libc::c_char, format: *const libc::c_char, slots: *const u64) -> i32 {
     let bytes = std::ffi::CStr::from_ptr(format).to_bytes();
     let pointers = scan_pointers(slots, scan_targets(bytes.iter().map(|&byte| byte as u32)), "sscanf");
+    let format = host_scan_format(bytes);
     host_sscanf(
         text,
-        format,
+        format.as_ptr().cast(),
         pointers[0],
         pointers[1],
         pointers[2],
@@ -129,9 +179,10 @@ unsafe extern "C" fn ios_swscanf_impl(text: *const i32, format: *const i32, slot
     }
     let wide = std::slice::from_raw_parts(format as *const u32, length);
     let pointers = scan_pointers(slots, scan_targets(wide.iter().copied()), "swscanf");
+    let format = host_scan_format(wide);
     host_swscanf(
         text,
-        format,
+        format.as_ptr().cast(),
         pointers[0],
         pointers[1],
         pointers[2],

@@ -6,7 +6,8 @@
 //! Uses `crate::apple::core_data::string` and `crate::loader::symbols`.
 //!
 //! Main parts, in order: CoreText version constant, shared attribute/descriptor key constants,
-//! the full 119-entry `kCT*` symbol table, public `register`, and `CTGetCoreTextVersion`.
+//! the full 119-entry `kCT*` symbol table, UIKit's descriptor key names, public `register`, and
+//! `CTGetCoreTextVersion`.
 
 use crate::apple::core_data::string;
 use crate::loader::symbols::{leak, Registry};
@@ -215,10 +216,22 @@ const STRING_CONSTANTS: &[(&str, &str)] = &[
     ("kCTWritingDirectionAttributeName", "NSWritingDirection"),
 ];
 
-/// Registers `CTGetCoreTextVersion` and all 119 `kCT*` string constants.
+/// UIKit's names for eight of the same keys (`UIFontDescriptor` attributes are CoreText's).
+const UIKIT_STRING_CONSTANTS: [(&str, &str); 8] = [
+    ("UIFontDescriptorNameAttribute", KEY_FONT_NAME),
+    ("UIFontDescriptorFamilyAttribute", KEY_FONT_FAMILY_NAME),
+    ("UIFontDescriptorSizeAttribute", KEY_FONT_SIZE),
+    ("UIFontDescriptorTraitsAttribute", KEY_FONT_TRAITS),
+    ("UIFontSymbolicTrait", KEY_FONT_SYMBOLIC_TRAIT),
+    ("UIFontWeightTrait", KEY_FONT_WEIGHT_TRAIT),
+    ("UIFontWidthTrait", KEY_FONT_WIDTH_TRAIT),
+    ("UIFontSlantTrait", KEY_FONT_SLANT_TRAIT),
+];
+
+/// Registers `CTGetCoreTextVersion`, all 119 `kCT*` string constants and UIKit's eight.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("CTGetCoreTextVersion", get_core_text_version as usize);
-    for &(symbol_name, string_value) in STRING_CONSTANTS {
+    for &(symbol_name, string_value) in STRING_CONSTANTS.iter().chain(&UIKIT_STRING_CONSTANTS) {
         registry.data(symbol_name, leak(string::make(string_value)));
     }
 }

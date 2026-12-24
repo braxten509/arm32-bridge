@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use super::color_space::space_object;
 use super::pixel_format::{layout, premultiply, scaled, Bitmap, Layout, Space, ALPHA_MASK, PREMULTIPLIED_LAST};
 use super::shapes;
+use crate::apple::graphics::image_files;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -42,6 +43,10 @@ pub(super) struct ImageState {
     pub(super) provider: OnceLock<Id>,
     /// Lazily expanded RGBX pixels for indexed images so drawing uses the fast path.
     pub(super) colours: Mutex<Option<Arc<Bitmap>>>,
+    /// The type identifier of the file the pixels came from, for `CGImageGetUTType`.
+    source_type: OnceLock<Id>,
+    /// Gives back memory the image took over, when its last reference goes.
+    release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Format metadata stored for an image mask created by `CGImageMaskCreate`.
@@ -64,7 +69,29 @@ pub fn make_image_shared(bitmap: Arc<Bitmap>) -> Id {
         mask: None,
         provider: OnceLock::new(),
         colours: Mutex::new(None),
+        source_type: OnceLock::new(),
+        release: Mutex::new(None),
     })
+}
+
+/// Records that `picture` was decoded from a file starting with `bytes`.
+pub fn set_image_type(picture: Id, bytes: &[u8]) {
+    let Some(identifier) = image_files::type_of_bytes(bytes) else {
+        return;
+    };
+    if let Some(image_state) = state::<ImageState>(picture, classes().image) {
+        image_state.source_type.get_or_init(|| identifier);
+    }
+}
+
+/// Runs `release` once, when `picture`'s last reference goes.
+pub fn set_image_release(picture: Id, release: Box<dyn FnOnce() + Send>) {
+    if let Some(image_state) = state::<ImageState>(picture, classes().image) {
+        *image_state
+            .release
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(release);
+    }
 }
 
 /// Defines the Core Graphics ObjC wrapper classes and wires reference-counting methods.
@@ -126,6 +153,7 @@ pub(super) fn register_functions(registry: &mut Registry) {
     registry.function("CGImageIsMask", image_is_mask as usize);
     registry.function("CGImageGetDecode", image_get_decode as usize);
     registry.function("CGImageCreateWithMask", image_create_with_mask as usize);
+    registry.function("CGImageGetUTType", image_get_type as usize);
     registry.function("CGImageRetain", cf_style_retain as usize);
     registry.function("CGImageRelease", cf_style_release as usize);
     registry.function("CGContextRetain", cf_style_retain as usize);
@@ -158,6 +186,8 @@ pub(super) fn make_mask(samples: Bitmap, format: MaskFormat, provider: Id) -> Id
         mask: Some(format),
         provider: OnceLock::from(provider),
         colours: Mutex::new(None),
+        source_type: OnceLock::new(),
+        release: Mutex::new(None),
     })
 }
 
@@ -246,6 +276,13 @@ pub(super) extern "C" fn image_get_data_provider(object: Id) -> Id {
     }
     let Some(bitmap) = image(object) else { return 0 };
     *image_state.provider.get_or_init(|| shapes::picture_provider(bitmap))
+}
+
+/// The type of the file an image was read from, or null for one made in memory.
+extern "C" fn image_get_type(object: Id) -> Id {
+    state::<ImageState>(object, classes().image)
+        .and_then(|image_state| image_state.source_type.get().copied())
+        .unwrap_or(0)
 }
 
 pub(super) extern "C" fn image_is_mask(object: Id) -> bool {
@@ -381,6 +418,15 @@ fn free_image(object: Id) {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         if let Some(&provider) = image_state.provider.get() {
             counted::release(provider);
+        }
+        let release = image_state
+            .release
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        // Outside the lock: this may run the game's own callback.
+        if let Some(release) = release {
+            release();
         }
     }
     super::image_extras::clear_image_options(object);

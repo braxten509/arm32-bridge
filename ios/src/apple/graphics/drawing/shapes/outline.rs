@@ -17,6 +17,8 @@ use super::super::standard;
 const ELLIPSE_SEGMENTS: usize = 64;
 const CUBIC_STEPS: usize = 24;
 const QUAD_CONTROL_WEIGHT: f64 = 2.0 / 3.0;
+/// How far a cubic's control point goes towards the corner to draw a quarter ellipse.
+const QUARTER_CIRCLE_CONTROL: f64 = 0.552_284_749_830_793_6;
 
 /// Flattening density (segments per radian) and upper bound for circular arcs.
 const ARC_SEGMENTS_PER_RADIAN: f64 = 16.0;
@@ -219,6 +221,45 @@ impl Outline {
         self.commands.push(PathCommand::LineTo(corners[2]));
         self.commands.push(PathCommand::LineTo(corners[3]));
         self.commands.push(PathCommand::CloseSubpath);
+    }
+
+    /// A rectangle whose corners are quarter ellipses `corner_width` by `corner_height`
+    /// (each held to half the side), as `CGPathAddRoundedRect` draws them.
+    pub(super) fn elliptical_rounded_rect(
+        &mut self,
+        rect: Rect,
+        (corner_width, corner_height): (f64, f64),
+        map: &dyn Fn((f64, f64)) -> (f64, f64),
+    ) {
+        let rect = standard(rect);
+        let across = corner_width.max(0.0).min(rect.size.width / 2.0);
+        let up = corner_height.max(0.0).min(rect.size.height / 2.0);
+        let (x0, y0, x1, y1) = (
+            rect.origin.x,
+            rect.origin.y,
+            rect.origin.x + rect.size.width,
+            rect.origin.y + rect.size.height,
+        );
+        let middle = y0 + rect.size.height / 2.0;
+        // Each corner: the point the side reaches, the corner itself and the next side's point.
+        let corners = [
+            ((x1, y1 - up), (x1, y1), (x1 - across, y1)),
+            ((x0 + across, y1), (x0, y1), (x0, y1 - up)),
+            ((x0, y0 + up), (x0, y0), (x0 + across, y0)),
+            ((x1 - across, y0), (x1, y0), (x1, y0 + up)),
+        ];
+        self.move_to(map((x1, middle)));
+        for (from, corner, to) in corners {
+            self.line_to(map(from));
+            let toward = |point: (f64, f64)| {
+                (
+                    point.0 + QUARTER_CIRCLE_CONTROL * (corner.0 - point.0),
+                    point.1 + QUARTER_CIRCLE_CONTROL * (corner.1 - point.1),
+                )
+            };
+            self.append_cubic_curve(toward(from), toward(to), to, map, Some(from));
+        }
+        self.close();
     }
 
     /// Adds a rectangle with round corners (the radius at most half the

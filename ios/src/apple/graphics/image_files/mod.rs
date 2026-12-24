@@ -43,6 +43,11 @@ pub fn register(registry: &mut Registry) {
     destination::register(registry);
 }
 
+/// The permanent type identifier string for a file that starts with `bytes`, if it is a picture.
+pub fn type_of_bytes(bytes: &[u8]) -> Option<Id> {
+    detect_uti(bytes).map(static_uti_string)
+}
+
 /// Identifies an image container's Apple UTI string from its magic header bytes.
 pub(super) fn detect_uti(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {

@@ -6,6 +6,8 @@
 //! Main parts, in order: flag and rounding constants, `CmTime` and `CmTimeRange` types, public
 //! conversion and comparison functions, `register`, module-internal arithmetic, and C wrappers.
 
+use crate::apple::core_data::{collections, string};
+use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
 
 pub const TIME_VALID: u32 = 1;
@@ -24,6 +26,10 @@ const ROUND_DOWN: u32 = 6;
 
 /// Largest timescale a `CMTime` supports (`kCMTimeMaxTimescale`).
 const MAX_TIMESCALE: i64 = i32::MAX as i64;
+/// `CMTimeMultiplyByFloat64` doubles a coarser timescale until it reaches this.
+const FLOAT_PRODUCT_TIMESCALE: i64 = 65_536;
+/// Largest whole number a double holds without gaps (`2^53`).
+const EXACT_WHOLE_DOUBLE: f64 = 9_007_199_254_740_992.0;
 /// Exact `2^63` boundary: first float strictly past `i64::MAX` and equal to `-i64::MIN`.
 const I64_OVERFLOW_BOUND: f64 = 9_223_372_036_854_775_808.0;
 
@@ -189,6 +195,13 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CMTimeRangeMake", time_range_make as usize);
     registry.function("CMTimeRangeGetEnd", time_range_get_end as usize);
     registry.function("CMTimeRangeGetIntersection", time_range_get_intersection as usize);
+    registry.function("CMTimeRangeGetUnion", time_range_get_union as usize);
+    registry.function("CMTimeRangeFromTimeToTime", time_range_from_time_to_time as usize);
+    registry.function("CMTimeRangeContainsTime", time_range_contains_time as usize);
+    registry.function("CMTimeRangeContainsTimeRange", time_range_contains_range as usize);
+    registry.function("CMTimeRangeEqual", time_range_equal as usize);
+    registry.function("CMTimeMultiplyByFloat64", time_multiply_by_float as usize);
+    registry.function("CMTimeMakeFromDictionary", time_from_dictionary as usize);
     registry.data("kCMTimeInvalid", leak(CmTime::INVALID));
     registry.data(
         "kCMTimeIndefinite",
@@ -426,15 +439,7 @@ extern "C" fn time_range_get_end(range: CmTimeRange) -> CmTime {
 /// zeros); ranges with a gap between them give `kCMTimeRangeZero`; ranges that
 /// only touch give an empty range at that time.
 extern "C" fn time_range_get_intersection(first: CmTimeRange, second: CmTimeRange) -> CmTimeRange {
-    // `CMTIMERANGE_IS_VALID`, plus times that claim to be numbers but have no scale.
-    let valid = |range: &CmTimeRange| {
-        range.start.flags & range.duration.flags & TIME_VALID != 0
-            && range.duration.epoch == 0
-            && range.duration.value >= 0
-            && !range.start.is_broken()
-            && !range.duration.is_broken()
-    };
-    if !valid(&first) || !valid(&second) {
+    if !range_is_valid(&first) || !range_is_valid(&second) {
         return CmTimeRange::default();
     }
     let start = if compare_times(&first.start, &second.start) >= 0 {
@@ -448,8 +453,7 @@ extern "C" fn time_range_get_intersection(first: CmTimeRange, second: CmTimeRang
     } else {
         second_end
     };
-    let differ = |one: &CmTime, other: &CmTime| one.is_numeric() && other.is_numeric() && one.epoch != other.epoch;
-    let other_epoch = differ(&first.start, &second.start) || differ(&start, &end);
+    let other_epoch = epochs_differ(&first.start, &second.start) || epochs_differ(&start, &end);
     if other_epoch || compare_times(&end, &start) < 0 {
         return CmTimeRange {
             start: CmTime::new(0, 1),
@@ -460,4 +464,140 @@ extern "C" fn time_range_get_intersection(first: CmTimeRange, second: CmTimeRang
         start,
         duration: combine(&end, &start, true),
     }
+}
+
+/// The smallest range covering both; `kCMTimeRangeInvalid` if either is invalid or their
+/// times belong to different epochs.
+extern "C" fn time_range_get_union(first: CmTimeRange, second: CmTimeRange) -> CmTimeRange {
+    if !range_is_valid(&first) || !range_is_valid(&second) || epochs_differ(&first.start, &second.start) {
+        return CmTimeRange::default();
+    }
+    let start = if compare_times(&first.start, &second.start) <= 0 {
+        first.start
+    } else {
+        second.start
+    };
+    let (first_end, second_end) = (time_range_get_end(first), time_range_get_end(second));
+    let end = if compare_times(&first_end, &second_end) >= 0 {
+        first_end
+    } else {
+        second_end
+    };
+    CmTimeRange {
+        start,
+        duration: combine(&end, &start, true),
+    }
+}
+
+/// The range from `start` up to `end`; an end before the start gives a negative duration.
+extern "C" fn time_range_from_time_to_time(start: CmTime, end: CmTime) -> CmTimeRange {
+    CmTimeRange {
+        start,
+        duration: combine(&end, &start, true),
+    }
+}
+
+/// Whether `time` is in the range: its start is, its end is not.
+extern "C" fn time_range_contains_time(range: CmTimeRange, time: CmTime) -> u8 {
+    let inside = range_is_valid(&range)
+        && time.flags & TIME_VALID != 0
+        && compare_times(&time, &range.start) >= 0
+        && compare_times(&time, &time_range_get_end(range)) < 0;
+    u8::from(inside)
+}
+
+/// Whether all of `other` lies within `range`.
+extern "C" fn time_range_contains_range(range: CmTimeRange, other: CmTimeRange) -> u8 {
+    let inside = range_is_valid(&range)
+        && range_is_valid(&other)
+        && compare_times(&other.start, &range.start) >= 0
+        && compare_times(&time_range_get_end(other), &time_range_get_end(range)) <= 0;
+    u8::from(inside)
+}
+
+extern "C" fn time_range_equal(first: CmTimeRange, second: CmTimeRange) -> u8 {
+    u8::from(compare_times(&first.start, &second.start) == 0 && compare_times(&first.duration, &second.duration) == 0)
+}
+
+/// The product keeps the timescale, doubled until it is at least 65536; a value too big for
+/// 64 bits halves it again, and past timescale 1 the answer is infinite.
+extern "C" fn time_multiply_by_float(time: CmTime, multiplier: f64) -> CmTime {
+    if time.flags & TIME_VALID == 0 || time.is_broken() || multiplier.is_nan() {
+        return CmTime::INVALID;
+    }
+    if time.flags & TIME_INDEFINITE != 0 {
+        return time;
+    }
+    let infinite_time = time.flags & (TIME_POSITIVE_INFINITY | TIME_NEGATIVE_INFINITY) != 0;
+    if infinite_time || multiplier.is_infinite() {
+        let negative_time = time.flags & TIME_NEGATIVE_INFINITY != 0 || (!infinite_time && time.value < 0);
+        if multiplier == 0.0 || (!infinite_time && time.value == 0) {
+            return CmTime::INVALID;
+        }
+        return infinity(negative_time == (multiplier < 0.0));
+    }
+    let mut scale = time.timescale as i64;
+    while scale < FLOAT_PRODUCT_TIMESCALE && scale * 2 <= MAX_TIMESCALE {
+        scale *= 2;
+    }
+    let was_rounded = time.flags & TIME_ROUNDED != 0;
+    loop {
+        // Exact for whole multipliers; otherwise in floating point.
+        let (value, rounded) = if multiplier.fract() == 0.0 && multiplier.abs() < EXACT_WHOLE_DOUBLE {
+            let wide = time.value as i128 * multiplier as i128;
+            rescale(wide, time.timescale as i64, scale, ROUND_HALF_AWAY)
+        } else {
+            let exact = time.value as f64 * multiplier * (scale as f64 / time.timescale as f64);
+            (exact.round() as i128, exact.round() != exact)
+        };
+        if value >= i64::MIN as i128 && value <= i64::MAX as i128 {
+            return CmTime {
+                value: value as i64,
+                timescale: scale as i32,
+                flags: TIME_VALID | if rounded || was_rounded { TIME_ROUNDED } else { 0 },
+                epoch: time.epoch,
+            };
+        }
+        if scale == 1 {
+            return infinity(value > 0);
+        }
+        scale /= 2;
+    }
+}
+
+/// Reads the `CFDictionary` form of a time; anything missing gives `kCMTimeInvalid`.
+extern "C" fn time_from_dictionary(dictionary: Id) -> CmTime {
+    if dictionary == 0 || !collections::is_dictionary(dictionary) {
+        return CmTime::INVALID;
+    }
+    let number = |name: &str| {
+        collections::dictionary_pairs(dictionary)
+            .into_iter()
+            .find(|&(key, _)| string::is_string(key) && string::get(key) == name)
+            .map(|(_, value)| value)
+            .filter(|&value| collections::is_number(value))
+            .map(collections::number_as_i64)
+    };
+    match (number("value"), number("timescale"), number("epoch"), number("flags")) {
+        (Some(value), Some(timescale), Some(epoch), Some(flags)) => CmTime {
+            value,
+            timescale: timescale as i32,
+            flags: flags as u32,
+            epoch,
+        },
+        _ => CmTime::INVALID,
+    }
+}
+
+/// `CMTIMERANGE_IS_VALID`, plus times that claim to be numbers but have no scale.
+fn range_is_valid(range: &CmTimeRange) -> bool {
+    range.start.flags & range.duration.flags & TIME_VALID != 0
+        && range.duration.epoch == 0
+        && range.duration.value >= 0
+        && !range.start.is_broken()
+        && !range.duration.is_broken()
+}
+
+fn epochs_differ(first: &CmTime, second: &CmTime) -> bool {
+    first.is_numeric() && second.is_numeric() && first.epoch != second.epoch
 }

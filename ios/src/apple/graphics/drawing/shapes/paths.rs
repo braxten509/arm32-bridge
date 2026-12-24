@@ -372,6 +372,7 @@ pub(super) fn register(registry: &mut Registry) {
         ("CGPathAddArcToPoint", path_add_arc_to_point as usize),
         ("CGPathAddArc", path_add_arc as usize),
         ("CGPathAddRect", path_add_rect as usize),
+        ("CGPathAddRoundedRect", path_add_rounded_rect as usize),
         ("CGPathAddEllipseInRect", path_add_ellipse_in_rect as usize),
         ("CGPathCloseSubpath", path_close_subpath as usize),
     ] {
@@ -494,6 +495,18 @@ extern "C" fn path_add_arc(
 
 extern "C" fn path_add_rect(path: Id, matrix: *const Transform, rect: Rect) {
     edit_path("CGPathAddRect", path, matrix, |outline, map| outline.rect(rect, map));
+}
+
+extern "C" fn path_add_rounded_rect(
+    path: Id,
+    matrix: *const Transform,
+    rect: Rect,
+    corner_width: f64,
+    corner_height: f64,
+) {
+    edit_path("CGPathAddRoundedRect", path, matrix, |outline, map| {
+        outline.elliptical_rounded_rect(rect, (corner_width, corner_height), map)
+    });
 }
 
 extern "C" fn path_add_ellipse_in_rect(path: Id, matrix: *const Transform, rect: Rect) {

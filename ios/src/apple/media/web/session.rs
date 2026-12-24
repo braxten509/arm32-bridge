@@ -55,7 +55,7 @@ struct TaskDelivery {
     response: Option<Response>,
 }
 
-static NEXT_TASK_ID: AtomicUsize = AtomicUsize::new(1);
+pub(super) static NEXT_TASK_ID: AtomicUsize = AtomicUsize::new(1);
 
 fn tasks() -> &'static Mutex<HashMap<Id, TaskRecord>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, TaskRecord>>> = OnceLock::new();
@@ -226,6 +226,7 @@ extern "C" fn session_delegate(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn session_invalidate_cancel(this: Id, _selector: Sel) {
+    super::stream_task::cancel_session(this);
     let delegate = property_get(this, "delegate").unwrap_or(0) as Id;
     if delegate != 0 {
         property_set(this, "delegate", 0);
@@ -338,6 +339,7 @@ extern "C" fn task_resume(this: Id, _selector: Sel) {
         record.state = TASK_STATE_RUNNING;
         (record.request_object, record.parsed_request.clone())
     };
+    super::session_metrics::note_start(this);
 
     if super::url_protocol::try_start_protocol(
         this,
@@ -543,6 +545,7 @@ fn finish_task_callbacks(
     ns_response: Id,
     ns_error: Id,
 ) {
+    super::session_metrics::report(session, task);
     if handler != 0 {
         let header = handler as *const BlockHeader;
         let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };

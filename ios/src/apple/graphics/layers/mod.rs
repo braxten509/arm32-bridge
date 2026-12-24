@@ -1,4 +1,4 @@
-//! `CALayer` state, geometry, actions, hierarchy, appearance, timing, KVC, and layer subclasses.
+//! `CALayer` state, geometry, actions, hierarchy, appearance, timing, KVC, and subclasses (text too).
 //!
 //! Used by `crate::apple::register`, `crate::apple::screens::views`, `crate::apple::screens::touch`, `crate::apple::screens::controls`,
 //! and sibling `graphics::{animation, drawing, pictures}`. Uses `super::{animation, drawing, geometry}`,
@@ -19,6 +19,7 @@ mod hierarchy;
 mod key_value;
 mod state;
 mod subclasses;
+mod text_layer;
 mod timing;
 
 #[cfg(test)]
@@ -41,6 +42,7 @@ pub use state::{
     anchor, commit_new, created, has_state, sublayer_transform, sublayers_of, view_anchor, view_of, z_position,
 };
 pub use subclasses::{gradient_points, gradient_stops, replication, shape_fill, shape_line, shape_look};
+pub use text_layer::text_layer_look;
 #[cfg(test)]
 pub(crate) use timing::layer_set_speed;
 pub use timing::{global_time, local_time};
@@ -56,4 +58,5 @@ pub fn register() {
     key_value::register(layer);
     extras::register(layer);
     subclasses::register();
+    text_layer::register();
 }

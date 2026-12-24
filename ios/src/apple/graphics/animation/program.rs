@@ -15,6 +15,7 @@ use super::super::geometry::Point;
 use super::super::layers;
 use super::curves::{curve_of, Curve};
 use super::objects::{anim_calculation_mode, is_group, number, object};
+use super::spring::{spring_of, Spring};
 use super::timing::{timing_of, Timing};
 use super::values::{read_value, Shown, Value};
 use crate::apple::core_data::{collections, string};
@@ -66,11 +67,21 @@ pub struct Property {
     pub path: Option<Vec<Vec<Point>>>,
     /// `rotationMode` (`"auto"` or `"autoReverse"`).
     pub rotation: Option<String>,
+    /// A `CASpringAnimation`'s spring, which shapes the progress in place of a fixed curve.
+    pub spring: Option<Spring>,
 }
 
 impl Program {
     pub(super) fn eased(&self, progress: f64) -> f64 {
         self.curve.map_or(progress, |curve| curve.at(progress))
+    }
+
+    /// How far along its values `property` is at `progress`: curved, then sprung if it has a spring.
+    pub(super) fn eased_property(&self, progress: f64, property: &Property) -> f64 {
+        let eased = self.eased(progress);
+        property
+            .spring
+            .map_or(eased, |spring| spring.value(eased * self.timing.duration))
     }
 
     /// Applies this program at parent-layer `time` onto `shown`.
@@ -100,7 +111,7 @@ impl Program {
                 }
             }
             ProgramKind::Property(property) => {
-                let eased = self.eased(progress);
+                let eased = self.eased_property(progress, property);
                 if let Some(value) = shown
                     .get(&property.key)
                     .and_then(|model| property.value_over(eased, self.timing.lap(time), model))
@@ -284,6 +295,7 @@ pub fn program_of(animation: Id, fallback: f64) -> Program {
             path => Some(drawing::path_points(path)),
         },
         rotation: text("rotationMode"),
+        spring: spring_of(animation),
     };
     Program {
         timing,
