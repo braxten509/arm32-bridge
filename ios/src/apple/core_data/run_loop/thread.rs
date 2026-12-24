@@ -18,6 +18,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::{counted, properties, stubs};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
 use crate::apple_system::threads;
 
 // ----- NSThread: { isa, target, selector, argument, stack size } -----
@@ -26,6 +27,7 @@ const THREAD_INSTANCE_SIZE: usize = 40;
 const THREAD_STACK_BYTES: usize = 16 << 20;
 const MAX_SLEEP_SECONDS: f64 = 3600.0;
 const DEFAULT_THREAD_PRIORITY: f64 = 0.5;
+const QUALITY_OF_SERVICE_DEFAULT: isize = -1;
 
 thread_local! {
     pub(super) static CURRENT_THREAD: Cell<Id> = const { Cell::new(0) };
@@ -38,6 +40,7 @@ pub(super) fn register() {
         thread,
         &[
             ("detachNewThreadSelector:toTarget:withObject:", thread_detach as usize),
+            ("detachNewThreadWithBlock:", thread_detach_block as usize),
             ("currentThread", thread_current as usize),
             ("mainThread", thread_main as usize),
             ("isMainThread", thread_is_main_class as usize),
@@ -46,20 +49,30 @@ pub(super) fn register() {
             ("setThreadPriority:", thread_set_priority as usize),
             ("threadPriority", thread_priority as usize),
             ("isMultiThreaded", thread_is_multithreaded as usize),
+            ("callStackReturnAddresses", thread_call_stack as usize),
+            ("callStackSymbols", thread_call_stack as usize),
+            ("exit", stubs::return_nothing as usize),
         ],
     );
     methods(
         thread,
         &[
             ("initWithTarget:selector:object:", thread_init_with_target as usize),
+            ("initWithBlock:", thread_init_with_block as usize),
             ("start", thread_start as usize),
             ("isMainThread", thread_is_main as usize),
             ("threadDictionary", thread_dictionary as usize),
             ("setName:", thread_set_name as usize),
             ("name", thread_name as usize),
-            ("setStackSize:", stubs::ignore_integer as usize),
+            ("setStackSize:", thread_set_stack_size as usize),
+            ("stackSize", thread_stack_size as usize),
             ("setThreadPriority:", thread_set_priority as usize),
-            ("isCancelled", stubs::return_false as usize),
+            ("threadPriority", thread_priority as usize),
+            ("qualityOfService", thread_quality_of_service as usize),
+            ("setQualityOfService:", thread_set_quality_of_service as usize),
+            ("cancel", thread_cancel as usize),
+            ("isCancelled", thread_is_cancelled as usize),
+            ("isExecuting", thread_is_executing as usize),
             ("isFinished", thread_is_finished as usize),
         ],
     );
@@ -85,10 +98,12 @@ pub(super) fn spawn(thread: Id, target: Id, selector: Sel, argument: Id, why: &s
         .spawn(move || {
             threads::note_this_thread();
             CURRENT_THREAD.with(|cell| cell.set(thread));
+            properties::property_set(thread, "executing", 1);
             runtime::send(target, &name, &[argument]);
             counted::release(argument);
             counted::release(target);
             end_thread_loop(thread);
+            properties::property_set(thread, "executing", 0);
             properties::property_set(thread, "finished", 1);
             // Final safe point for any deallocations queued while this thread ran.
             counted::dealloc_pending();
@@ -141,7 +156,48 @@ extern "C" fn thread_init_with_target(this: Id, _: Sel, target: Id, selector: Se
     this
 }
 
+extern "C" fn thread_init_with_block(this: Id, _: Sel, block: usize) -> Id {
+    if block != 0 {
+        let copied = block_copy(block as *mut BlockHeader) as usize;
+        properties::property_set(this, "block", copied as u64);
+    }
+    this
+}
+
+fn spawn_block(thread: Id, copied_block: usize, why: &str) {
+    crate::log!("thread started: block ({why})");
+    std::thread::Builder::new()
+        .stack_size(THREAD_STACK_BYTES)
+        .spawn(move || {
+            threads::note_this_thread();
+            CURRENT_THREAD.with(|cell| cell.set(thread));
+            properties::property_set(thread, "executing", 1);
+            unsafe { call_block(copied_block) };
+            block_release(copied_block as *mut BlockHeader);
+            end_thread_loop(thread);
+            properties::property_set(thread, "executing", 0);
+            properties::property_set(thread, "finished", 1);
+            counted::dealloc_pending();
+        })
+        .expect("can't start a thread");
+}
+
+extern "C" fn thread_detach_block(_: Class, _: Sel, block: usize) {
+    if block == 0 {
+        return;
+    }
+    let copied = block_copy(block as *mut BlockHeader) as usize;
+    spawn_block(new_thread(0, 0, 0), copied, "detachNewThreadWithBlock");
+}
+
 extern "C" fn thread_start(this: Id, _: Sel) {
+    if let Some(block) = properties::property_get(this, "block") {
+        if block != 0 {
+            properties::property_set(this, "block", 0);
+            spawn_block(this, block as usize, "NSThread initWithBlock start");
+            return;
+        }
+    }
     let [target, selector, argument] = unsafe { *((this + STATE_OFFSET) as *const [usize; 3]) };
     if target != 0 {
         spawn(this, target, selector, argument, "NSThread start");
@@ -197,4 +253,38 @@ extern "C" fn thread_name(this: Id, _: Sel) -> Id {
 
 extern "C" fn thread_is_finished(this: Id, _: Sel) -> bool {
     properties::property_get(this, "finished").is_some()
+}
+
+extern "C" fn thread_is_executing(this: Id, _: Sel) -> bool {
+    properties::property_get(this, "executing").unwrap_or(0) != 0
+}
+
+extern "C" fn thread_cancel(this: Id, _: Sel) {
+    properties::property_set(this, "cancelled", 1);
+}
+
+extern "C" fn thread_is_cancelled(this: Id, _: Sel) -> bool {
+    properties::property_get(this, "cancelled").unwrap_or(0) != 0
+}
+
+extern "C" fn thread_set_stack_size(this: Id, _: Sel, size: usize) {
+    properties::property_set(this, "stackSize", size as u64);
+}
+
+extern "C" fn thread_stack_size(this: Id, _: Sel) -> usize {
+    properties::property_get(this, "stackSize").unwrap_or(THREAD_STACK_BYTES as u64) as usize
+}
+
+extern "C" fn thread_quality_of_service(this: Id, _: Sel) -> isize {
+    properties::property_get(this, "qualityOfService")
+        .map(|value| value as isize)
+        .unwrap_or(QUALITY_OF_SERVICE_DEFAULT)
+}
+
+extern "C" fn thread_set_quality_of_service(this: Id, _: Sel, quality: isize) {
+    properties::property_set(this, "qualityOfService", quality as u64);
+}
+
+extern "C" fn thread_call_stack(_: Class, _: Sel) -> Id {
+    collections::array_from(&[])
 }

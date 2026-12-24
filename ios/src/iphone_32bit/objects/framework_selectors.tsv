@@ -1478,6 +1478,7 @@ destinationOfSymbolicLinkAtPath:error:	@@:@^@
 destinationViewController	@@:
 destructiveButtonIndex	i@:
 detachNewThreadSelector:toTarget:withObject:	v@::@@
+detachNewThreadWithBlock:	v@:@?
 detailTextLabel	@@:
 detectConflictsForObject:	v@:@
 detectorOfType:context:options:	@@:@@@
@@ -2388,6 +2389,7 @@ initWithBarButtonSystemItem:target:action:	@@:i@:
 initWithBase64EncodedData:options:	@@:@I
 initWithBase64EncodedString:options:	@@:@I
 initWithBitmapData:bytesPerRow:size:format:colorSpace:	@@:@I{CGSize=ff}i^{CGColorSpace=}
+initWithBlock:	@@:@?
 initWithBool:	@@:c
 initWithBytes:length:	@@:^vI
 initWithBytes:length:encoding:	@@:^vII
