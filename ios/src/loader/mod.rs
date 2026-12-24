@@ -5,7 +5,7 @@
 //! existing callers of the loader keep working without path churn.
 //!
 //! Main parts, in order: cross-platform Mach-O parser and logger (`macho`, `report`, `crash`),
-//! ARM64 loader and runtime glue (`load`, `symbols`, `trap`, `run`, `output`, `varargs`, `cxx`),
+//! ARM64 loader and runtime glue (`load`, `symbols`, `trap`, `run`, `output`, `varargs`, `cxx`, `cxx_newer`),
 //! and Android bridge helpers (`android`, `java_text`).
 
 pub mod crash;
@@ -14,6 +14,10 @@ pub mod report;
 
 #[cfg(target_arch = "aarch64")]
 pub mod cxx;
+#[cfg(target_arch = "aarch64")]
+mod cxx_newer;
+#[cfg(target_arch = "aarch64")]
+mod cxx_newer_fallbacks;
 #[cfg(target_arch = "aarch64")]
 pub mod load;
 #[cfg(target_arch = "aarch64")]

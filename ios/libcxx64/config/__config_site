@@ -1,0 +1,21 @@
+// libc++ settings for the 64-bit iPhone games' library (ios/libcxx64).
+//
+// Only what differs from libc++'s own choice for an arm64 Apple target is set
+// here: the string layout, type_info comparison and random_device source come
+// from the target (README.md).
+#ifndef _LIBCPP___CONFIG_SITE
+#define _LIBCPP___CONFIG_SITE
+
+#define _LIBCPP_ABI_VERSION 1
+#define _LIBCPP_ABI_NAMESPACE __1
+#define _LIBCPP_HAS_THREAD_API_PTHREAD
+#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS
+#define _LIBCPP_HAS_NO_FILESYSTEM
+#define _LIBCPP_HAS_NO_STD_MODULES
+#define _LIBCPP_HAS_NO_TIME_ZONE_DATABASE
+#define _LIBCPP_PSTL_BACKEND_SERIAL
+#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
+// The darwin-include headers have no aligned_alloc; posix_memalign is used.
+#define _LIBCPP_HAS_NO_C11_ALIGNED_ALLOC
+
+#endif // _LIBCPP___CONFIG_SITE

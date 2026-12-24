@@ -2,16 +2,20 @@
 //!
 //! Invoked by Cargo when building the `gamebridge-ios` crate. Uses `build/method_types.rs` and
 //! `build/source_scan.rs` for type encodings, `cc` and LLVM tools for the 64-bit C++ runtime in `ios/cxxrt/`,
-//! and `ios/guest32-cxx/build.sh` for the 32-bit C++ runtime.
+//! `build/cxx_newer.rs` for the 64-bit libc++ (`ios/libcxx64/`), joined into the same object, and
+//! `ios/guest32-cxx/build.sh` for the 32-bit C++ runtime.
 //!
 //! Every 64-bit C++ runtime object is joined into one and localized so nothing collides with the host C++
 //! library or unwinder. Only `gamebridge_cxxrt_exports` (built from `ios/cxxrt/exports.txt`, produced by
-//! `ios/tools/cxxrt-exports.sh`) and `gamebridge_unwind_add_image` remain visible.
+//! `ios/tools/cxxrt-exports.sh`, and libc++'s names), `gamebridge_unwind_add_image` and libc++'s
+//! `gamebridge_apple_imports` and `gamebridge_apple_start` remain visible.
 //!
 //! Main parts, in order: build constants, `main` (method-type generation plus the 64-bit C++ runtime build on
 //! `aarch64`), `guest32_cxx` (32-bit C++ runtime build), and helpers for file listing, command execution, LLVM
 //! tool lookup, and export-table generation.
 
+#[path = "build/cxx_newer.rs"]
+mod cxx_newer;
 #[path = "build/guest_libraries.rs"]
 mod guest_libraries;
 #[path = "build/method_types.rs"]
@@ -31,6 +35,9 @@ const CXX_COMPILE_FLAGS: &[&str] = &[
     "-fPIC",
     "-std=gnu++98",
     "-nostdinc++",
+    // Apple arm64's C++ rules, as the games and libc++ are built: constructors and destructors
+    // return `this`, which their callers then use.
+    "-fc++-abi=arm",
     "-fsigned-char",
     "-fvisibility=hidden",
     "-fvisibility-global-new-delete=force-hidden",
@@ -52,7 +59,7 @@ const UNWINDER_COMPILE_FLAGS: &[&str] = &[
     "-w",
 ];
 const EXPORT_TABLE_COMPILE_FLAGS: &[&str] = &["-c", "-O1", "-fPIC", "-fvisibility=hidden"];
-const JOIN_LINKER_SCRIPT: &str = "SECTIONS {\n  .text.gamebridge_cxxrt : {\n    HIDDEN(gamebridge_cxxrt_text_start = .);\n    *(.text .text.*)\n    HIDDEN(gamebridge_cxxrt_text_end = .);\n  }\n}\n";
+const JOIN_LINKER_SCRIPT: &str = "SECTIONS {\n  .text.gamebridge_cxxrt : {\n    HIDDEN(gamebridge_cxxrt_text_start = .);\n    *(.text .text.*)\n    HIDDEN(gamebridge_cxxrt_text_end = .);\n  }\n  .data.rel.ro.gamebridge_cxx_constructors : {\n    HIDDEN(gamebridge_cxx_constructors_start = .);\n    KEEP(*(SORT_BY_NAME(gamebridge_cxx_constructors.*)))\n    HIDDEN(gamebridge_cxx_constructors_end = .);\n  }\n}\n";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -63,7 +70,8 @@ fn main() {
     }
     guest32_cxx();
     guest_libraries::build();
-    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("cxxrt");
+    let ios_folder = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let root = ios_folder.join("cxxrt");
     let output_folder = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("cxxrt");
     std::fs::create_dir_all(&output_folder).unwrap();
 
@@ -79,9 +87,12 @@ fn main() {
             }
         }
     }
+    sources.extend(cxx_newer::runtime_sources(&ios_folder));
     sources.sort();
+    let newer = cxx_newer::build(&ios_folder, &output_folder.join("libcxx64"));
+    let older_names = std::fs::read_to_string(root.join("exports.txt")).unwrap();
     let table_path = output_folder.join("exports_table.c");
-    std::fs::write(&table_path, export_table(&root.join("exports.txt"))).unwrap();
+    std::fs::write(&table_path, export_table(&(older_names + &newer.exports))).unwrap();
 
     let build = cc::Build::new();
     let cxx_compiler = build.clone().cpp(true).get_compiler();
@@ -151,6 +162,14 @@ fn main() {
         .arg("-o")
         .arg(&table_object);
     run(command, "compiling the export table");
+    let imports_object = output_folder.join("imports.o");
+    let mut command = cc_compiler.to_command();
+    command
+        .args(EXPORT_TABLE_COMPILE_FLAGS)
+        .arg(&newer.imports_source)
+        .arg("-o")
+        .arg(&imports_object);
+    run(command, "compiling libc++'s jumps into Apple's C library");
 
     // One object, then every name it defines made local except the table
     // (and the unwinder's image registration). All of the runtime's code
@@ -167,7 +186,9 @@ fn main() {
         .args(["-r", "-nostdlib", "-fuse-ld=lld", "-o"])
         .arg(&first_joined)
         .args(&objects)
-        .arg(&table_object);
+        .args(&newer.objects)
+        .arg(&table_object)
+        .arg(&imports_object);
     run(command, "joining the C++ runtime objects");
     let mut command = Command::new(tools_folder.join("llvm-objcopy"));
     command.args(["--remove-section=.group"]).arg(&first_joined);
@@ -268,14 +289,16 @@ fn ndk_tools() -> PathBuf {
     ndk_root.join("toolchains/llvm/prebuilt/linux-x86_64/bin")
 }
 
-/// C source of the table: { Apple name without its leading "_", address, 1 if data }.
-fn export_table(list_path: &Path) -> String {
-    let text = std::fs::read_to_string(list_path).unwrap();
+/// C source of the table: { Apple name without its leading "_", address, 1 if data }, from lines
+/// of "F name" or "D name". A name listed twice is taken once.
+fn export_table(text: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
     let mut declarations = String::new();
     let mut rows = String::new();
     for (index, line) in text
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .filter(|line| seen.insert(line.split_once(' ').unwrap().1))
         .enumerate()
     {
         let (kind, name) = line.split_once(' ').unwrap();

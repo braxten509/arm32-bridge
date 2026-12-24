@@ -132,7 +132,7 @@ gamebridge_objc_current_exception()
   __cxa_exception* header = globals->caughtExceptions;
   if (header == 0 || !is_objc(header->exceptionType))
     return 0;
-  return static_cast<objc_exception*>(static_cast<void*>(header + 1))->object;
+  return static_cast<objc_exception*>(__gxx_thrown_object(header))->object;
 }
 
 }

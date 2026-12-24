@@ -19,7 +19,7 @@ translated like the game's own.
 | `test.sh` | the test: builds, then runs `test/cxxtest.cpp` on the translator (qemu-aarch64 on the PC) |
 | `check-game-imports.sh <App.app>…` | every C++ runtime import of a game must be exported (reads the game in place) |
 | `config/__config_site` | libc++ settings |
-| `darwin-include/` | Game Bridge's own minimal Darwin armv7 C headers (Apple's types, sizes and constants; not Apple's files) |
+| `darwin-include/` | Game Bridge's own minimal Darwin armv7 C headers (Apple's types, sizes and constants; not Apple's files). `ios/libcxx64/` compiles with them for arm64 too |
 | `glue/cxa_atexit.c` | `__cxa_atexit` / `__cxa_finalize` (libSystem's on iOS) |
 | `glue/libstdcxx.cpp` | GNU libstdc++'s exception constructors from its `std::string` (`runtime_error(const string&)`, …) building libc++abi's classes, and `__gnu_cxx::__verbose_terminate_handler` |
 | `glue/gnu_kept.cc` | GNU inline functions Apple's libstdc++ exported (its -O0 build kept them), and Apple's spelling of two names |
