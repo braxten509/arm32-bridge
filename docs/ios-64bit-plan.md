@@ -1,11 +1,10 @@
 # Plan: more 64-bit iPhone games
 
-Written 2026-12-23. Status: approved by the owner on 2026-12-23; **Steps 0–3 and the Step 4 library batch are merged into `main`**.
+Written 2026-12-23; updated 2026-12-24. Status: approved by the owner; **the earlier Steps 0–4 library batch and modern compatibility Steps 1–5 are all merged locally onto `main`**.
 
-- Steps 0, 1, 2, 3, and all 16 translation groups from the scan are merged into `main` (`3f311cc`, plus review fixes across the last 6 groups). Stand-in symbols grew from `9,307` to `12,577` (plus 21 `kCIInput*Key` constants and `utext_close`).
-- All 16 groups have now been code-reviewed (10 before merge, and the remaining 6 — `text_libraries`, `foundation`, `screens_controls`, `graphics_media`, `network`, `services` — reviewed by Claude Sonnet 5.6 and fixed on `main`; tracked in `~/dev/arm32-bridge-games/analysis/translation-swarm-2026-12-23/notes/to-review-later.md`).
-- Left out on purpose: the 86 optional Swift names (step 5), the 5 Metal texture calls, and the 2 optional names of Apple's JavaScript engine.
-- Next up: fill the runtime-uncovered gaps below and start Step 5 (Swift) starting from `libswiftCore.dylib`'s system version dictionary check.
+- Earlier baseline: Steps 0–3 and all 16 scan translation groups merged (`3f311cc`, plus Sonnet 5.6 review fixes in `2123fec`), bringing stand-in symbols from `9,307` to `12,577`.
+- Modern 64-bit compatibility Steps 1–5 (2026-12-24): all 12 chunks implemented by `gemini-4-neon-high`, each reviewed and fixed in place by `claude-sonnet-5-6` (high), and merged onto `main` (`1580188`), bringing stand-in symbols to `13,279` (`2,950` checked files, `0` old files still to fix).
+- Live PC checks: all **13** existing ARM64 sample apps (`209/209`), the **11/11** Steps 1–5 ARM64 smoke app (including real MSL → GLSL ES 3 → GLES 3.2 rendering and `CAMetalLayer` PNG capture), and **Crowntakers** (`200/200` frames, `0` missing symbols) all pass. Adventure City loads with `0` missing functions, `0` missing data, and `0` missing classes, finishes all `48/48` bundled frameworks/Swift dylibs and all main-binary `+load`s, and enters its `417` C++ startup constructors.
 
 ## Goal
 
@@ -126,6 +125,39 @@ Each step ends with a build, the existing checks, one review and a local commit.
   - 56 missing functions: `CCCryptorCreateWithMode`, `__cxa_demangle`, `_exit`, `acosh`, `acosl`, `asinh`, `atanh`, `atoll`, `cbrt`, `class_addIvar`, `clock_gettime`, `cosh`, `coshf`, `div`, `dup`, `dyld_stub_binder`, `erf`, `erfc`, `expm1`, `fdim`, `fdopen`, `frexpl`, `getline`, `hypot`, `hypotf`, `isprint`, `isxdigit`, `ldexpl`, `log1p`, `log2`, `logb`, `lrint`, `nan`, `nextafter`, `nice`, `pthread_once`, `pthread_sigmask`, `putc`, `remainder`, `remove`, `remquo`, `rewind`, `scalbn`, `setvbuf`, `sinh`, `sinhf`, `strerror_r`, `strtof`, `strtold`, `syscall`, `tanh`, `tanhf`, `tgamma`, `ungetc`, `y0`, `y1`.
   - 3 missing function-as-data binds: `ceil`, `floor`, `round`.
   - 2 missing non-JavaScriptCore classes: `NSShadow`, `UIFontDescriptor`.
+
+## Results after modern compatibility Steps 1–5 (2026-12-24)
+
+All 12 chunks across Steps 1–5 were implemented in isolated worktrees, reviewed and fixed in one pass by Claude Sonnet 5.6 (high), and merged locally onto `main` (unpushed):
+
+1. **Step 1 — Runtime-uncovered tail (`53a8f0f`, `cf93bcb`):**
+   - **1A:** 34 libc math functions, 3 function-as-data binds (`ceil`, `floor`, `round`), and 11 stdio/character/parsing functions.
+   - **1B:** POSIX (`_exit`, `clock_gettime`, `dup`, `nice`, `syscall`, `strerror_r`), Darwin `pthread_once` & `pthread_sigmask`, CommonCrypto `CCCryptorCreateWithMode`, LLVM 19.1.7 `__cxa_demangle`, ObjC `class_addIvar` & `dyld_stub_binder`, `NSShadow`, and `UIFontDescriptor`.
+2. **Step 2 — Swift support (`1fb6f5d`, `876eea7`):**
+   - **2A (bundled Swift):** virtual `/System/Library/CoreServices/SystemVersion.plist`, `_CFCopySystemVersionDictionary`, ObjC runtime hooks for bundled Swift dylibs, and register-preserving `objc_retain_xN`/`objc_release_xN`.
+   - **2B (system Swift):** pure-Rust Swift 5 C-runtime ABI (`ios/src/apple_objects/swift_runtime/`, 190 `swift_*` symbols for iOS 12.2+ games that link `/usr/lib/swift/libswiftCore.dylib`; coexists with bundled `@rpath/libswiftCore.dylib` via two-level lookup).
+3. **Step 3 — Real Metal over OpenGL ES 3 (`b6561ac`, `1580188`):**
+   - **3A:** pure-Rust `.metallib` (LLVM AIR) & MSL → GLSL ES 3.00/3.10 compiler (`ios/src/apple/graphics/metal_shaders/`).
+   - **3B:** real Metal Objective-C API (`MTLDevice`, `MTLBuffer`, `MTLTexture`, `MTLLibrary`, `MTLRenderPipelineState`, `MTLComputePipelineState`, `MTLCommandQueue`, `MTLCommandBuffer`, render/blit/compute encoders), OpenGL ES 3 backend behind an internal `MetalBackend` trait, `CAMetalLayer`, live `MTKView`, and `CVMetalTextureCache*` / `CVMetalTexture*`.
+4. **Step 4 — Game-engine Mach plumbing (`6c2e7ad`):**
+   - Mach ports, `mach_msg`, Mach exception ports wired to `crash.rs`, ARM64 thread states/suspend, and `mach_vm_*` / `vm_map` / `mach_make_memory_entry_64`.
+5. **Step 5 — Missing game & media frameworks (`d827921`, `22271e8`, `e0d14e7`, `3413d08`, `49dc10b`):**
+   - **5A:** `GameController` and `CoreHaptics`.
+   - **5B:** `JavaScriptCore` C and Objective-C APIs backed by QuickJS (`rquickjs-sys`).
+   - **5C:** `SpriteKit` 2D scene graph, actions, 2D physics, textures/atlases, and software renderer.
+   - **5D:** `SceneKit` 3D scene graph, math/ABI, procedural meshes, shading, actions, 3D physics, and software rasterizer.
+   - **5E:** real H.264/HEVC decoding in `VideoToolbox`, `AVAssetReader`, and `AVPlayerItemVideoOutput` via Android `AMediaCodec` (`libmediandk.so`) plus `openh264` software fallback. *(Licensing note: Cisco's royalty-free H.264 patent license covers Cisco's prebuilt binaries only, not source-built `openh264`; review before public distribution.)*
+6. **Foundation methods uncovered during Adventure City boot (`ee2795a`, `2a37c30`, `9087446`, `4de6204`, `ab340e6`):**
+   - `NSString` `-containsString:` / `-localizedCaseInsensitiveContainsString:` / `-localizedStandardContainsString:`; `NSUserDefaults` suites (`-initWithSuiteName:`, `addSuiteNamed:`, `removeSuiteNamed:`, `stringArrayForKey:`, `URLForKey:`); `NSLocale` iOS 10+ properties and `localizedStringFor*:`; `NSOperation`/`NSOperationQueue` `qualityOfService`, `underlyingQueue`, `addBarrierBlock:`, `threadPriority`; `NSThread` `callStackReturnAddresses`, `callStackSymbols`, block initializers, and QoS.
+
+### Verification on `main` (`1580188`)
+
+- **Structure & lint:** `python3 -u tools/structure/check_structure.py ios` (including `rustfmt`, host clippy, and Android `aarch64-linux-android` clippy `-D warnings`) passed (`2,950` files, `0` old files still to fix; `13,279` stand-in symbols).
+- **Existing live ARM64 samples:** all **13** sample apps passed (**209/209** checks: `loader-sample` old & new, `libcxx`, and all 10 `calls-sample` groups).
+- **Steps 1–5 live ARM64 smoke app:** **11/11** checks passed under `qemu-aarch64` (Steps 1A, 1B, 2A, 2B, 3A+3B Metal MSL→GLES 3.2 render & pixel readback + `CAMetalLayer` `64x64` PNG capture, 4 Mach port/msg/VM, 5A GameController/CoreHaptics, 5B JavaScriptCore C+ObjC, 5C SpriteKit, 5D SceneKit, 5E CoreMedia H.264 + VideoToolbox).
+- **Crowntakers (PC, hidden & silent):** reaches `didFinishLaunching`, renders all `200` frames (`exit 0`, `0` missing functions/data/classes, `11` PNG frames captured) — no OpenGL ES regression with Metal active.
+- **Adventure City (PC, hidden & silent):** loads with **`0` missing functions, `0` missing data, and `0` missing classes** (`1,904` functions + `939` data resolved), finishes all **48/48** bundled frameworks and Swift dylibs (`libswiftCore`, `libswiftDispatch`, `libswift_Concurrency`, `Firebase*`, `ThinkingSDK`, `AppLovinQualityService`, `AppLovinSDK`) and all main-binary ObjC `+load` classes/categories, and enters the main binary's `417` C++ startup constructors. Next blocker there: ByteDance's Pangle ad SDK constructor (`0x1021f0da8`) walks backwards in 16 KB pages from a stand-in symbol address searching for `0xfeedfacf` (`MH_MAGIC_64`) and faults past the host ELF mapping.
+- **Unit test suite:** `6/6` one-at-a-time (`--ignored`) passed; `14/16` parallel runs across two `8x` batches passed `882/882`. The 2 failures were a pre-existing parallel-test race in untouched `ios/src/apple/screens/controls/scroll_motion_tests.rs:82` (`flick_coasts_and_stops` does not lock `TEST_LOCK`, so `scroll_drag_tests`'s `stop_all_coasting()` can clear its coast mid-test).
 
 ## Proposed tests (not approved yet; only with the owner's yes)
 
