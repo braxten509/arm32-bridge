@@ -10,7 +10,7 @@
 use std::sync::OnceLock;
 
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -143,14 +143,14 @@ extern "C" fn default_manager(_class: Class, _selector: Sel) -> Id {
 }
 
 extern "C" fn file_exists(_this: Id, _selector: Sel, path: Id) -> bool {
-    path != 0 && std::path::Path::new(&path_of(path)).exists()
+    path != 0 && std::path::Path::new(&paths::host_path_string(&path_of(path))).exists()
 }
 
 extern "C" fn file_exists_is_directory(_this: Id, _selector: Sel, path: Id, is_directory: *mut u8) -> bool {
     if path == 0 {
         return false;
     }
-    match std::fs::metadata(path_of(path)) {
+    match std::fs::metadata(paths::host_path_string(&path_of(path))) {
         Ok(metadata) => {
             if !is_directory.is_null() {
                 unsafe { *is_directory = metadata.is_dir() as u8 };
@@ -241,7 +241,7 @@ extern "C" fn contents_of_directory(_this: Id, _selector: Sel, path: Id, error: 
 }
 
 extern "C" fn attributes_of_item(_this: Id, _selector: Sel, path: Id, error: *mut Id) -> Id {
-    match std::fs::symlink_metadata(path_of(path)) {
+    match std::fs::symlink_metadata(paths::host_path_string(&path_of(path))) {
         Ok(metadata) => attributes_from_metadata(&metadata),
         Err(io_error) => {
             set_error(error, format!("can't read {}: {io_error}", path_of(path)));
@@ -272,14 +272,14 @@ extern "C" fn create_file(_this: Id, _selector: Sel, path: Id, contents: Id, _at
 }
 
 extern "C" fn contents_at_path(_this: Id, _selector: Sel, path: Id) -> Id {
-    match std::fs::read(path_of(path)) {
+    match std::fs::read(paths::host_path_string(&path_of(path))) {
         Ok(bytes) => counted::autorelease(data::make(&bytes)),
         Err(_) => 0,
     }
 }
 
 extern "C" fn is_readable(_this: Id, _selector: Sel, path: Id) -> bool {
-    let path = std::ffi::CString::new(path_of(path)).unwrap_or_default();
+    let path = std::ffi::CString::new(paths::host_path_string(&path_of(path))).unwrap_or_default();
     unsafe { libc::access(path.as_ptr(), libc::R_OK) == 0 }
 }
 

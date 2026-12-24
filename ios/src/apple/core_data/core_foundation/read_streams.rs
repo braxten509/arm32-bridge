@@ -23,7 +23,7 @@ use super::sockets::CFSocketSignature;
 use super::urls::file_path_of;
 use super::write_streams::{alloc_write_stream, WriteSink};
 use crate::apple::core_data::{collections, data};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
@@ -136,7 +136,7 @@ pub fn open_read_stream(stream: Id) -> Option<bool> {
     let ok = match &mut entry.source {
         ReadSource::Memory { .. } | ReadSource::Bound(_) => true,
         ReadSource::NativeSocket { descriptor, .. } => *descriptor >= 0,
-        ReadSource::File { path, handle, .. } => match File::open(path) {
+        ReadSource::File { path, handle, .. } => match File::open(paths::host_path_string(path)) {
             Ok(file) => {
                 *handle = Some(file);
                 true

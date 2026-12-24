@@ -45,6 +45,7 @@ pub mod security;
 pub mod security_key;
 pub mod sqlite;
 pub mod string;
+pub mod system_version;
 mod text_attachment;
 mod text_storage;
 pub mod unicode;

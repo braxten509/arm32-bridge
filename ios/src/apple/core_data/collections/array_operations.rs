@@ -22,6 +22,7 @@ use super::{
     merge_sort, out_of_range, write_to_file, NOT_FOUND,
 };
 use crate::apple::core_data::{plist, string};
+use crate::apple::services::paths;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -75,7 +76,7 @@ pub(super) fn register_methods(array: Class, mutable_array: Class) {
 }
 
 pub(super) extern "C" fn array_with_contents_of_file(_: Class, _: Sel, path: Id) -> Id {
-    match std::fs::read(string::get(path))
+    match std::fs::read(paths::host_path_string(&string::get(path)))
         .ok()
         .and_then(|bytes| plist::parse(&bytes))
     {

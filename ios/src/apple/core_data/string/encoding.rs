@@ -14,7 +14,7 @@ use std::ffi::CString;
 
 use super::{get, make_in, set, string_class_for, text, units};
 use crate::apple::core_data::{core_foundation, data};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -235,7 +235,7 @@ extern "C" fn string_with_cstring(class: Class, selector: Sel, bytes: usize, enc
 
 /// Reads a text file, detecting UTF-16 or UTF-8 by BOM and falling back from UTF-8 to Latin-1.
 fn read_text_file(path: &str) -> Option<(Vec<u16>, usize)> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(paths::host_path_string(path)).ok()?;
     if bytes.starts_with(&[0xFF, 0xFE]) {
         return Some((decode(&bytes[2..], NS_UTF16_LE)?, NS_UTF16));
     }
@@ -290,7 +290,7 @@ pub(super) extern "C" fn init_with_contents_encoding(
     error: *mut Id,
 ) -> Id {
     let path_text = get(path);
-    match std::fs::read(&path_text)
+    match std::fs::read(paths::host_path_string(&path_text))
         .ok()
         .and_then(|bytes| decode(&bytes, encoding))
     {

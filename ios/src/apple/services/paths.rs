@@ -1,26 +1,29 @@
-//! Translates Apple-side file paths and redirects Unreal Engine 3 startup files.
+//! Translates Apple-side file paths and redirects virtual system and Unreal Engine 3 files.
 //!
-//! Used by `crate::apple_system::{io, extra, mach}`, `crate::apple_objects::reflect`, and
-//! `crate::apple::graphics::opengl`. Most paths pass through unchanged because games see real device folders
-//! directly; Unreal Engine 3 command lines and packed settings redirect to patched copies.
+//! Used by `crate::apple_system::{io, extra, mach}`, `crate::apple_objects::reflect`,
+//! `crate::apple::core_data`, and `crate::apple::graphics::opengl`. Most paths pass through
+//! unchanged because games see real device folders directly; virtual iOS system version plists
+//! and Unreal Engine 3 command lines and packed settings redirect to generated copies.
 //!
-//! Uses `crate::loader::try_loaded` and `crate::fw::{coalesced, foundation}`.
+//! Uses `crate::loader::{try_app_folder, try_loaded}` and
+//! `crate::apple::core_data::{coalesced, foundation, system_version}`.
 //!
-//! Main parts, in order: compatibility alias, Unreal Engine 3 constants and caches, text
-//! encoding type, public path functions, Unreal replacement helpers, and unit tests.
+//! Main parts, in order: compatibility alias, virtual/Unreal path constants and caches, text
+//! encoding type, public path functions, virtual/Unreal replacement helpers, and unit tests.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
-use crate::apple::core_data::coalesced;
-use crate::apple::core_data::foundation;
-use crate::loader::try_loaded;
+use crate::apple::core_data::{coalesced, foundation, system_version};
+use crate::loader::{try_app_folder, try_loaded};
 
 // Temporary alias kept while `apple_system` callers migrate to `host_path_bytes`.
 pub use host_path_bytes as host_path_c;
 
+const SYSTEM_VERSION_PLIST: &str = "/System/Library/CoreServices/SystemVersion.plist";
+const PRODUCT_VERSION_PLIST: &str = "/System/Library/CoreServices/ProductVersion.plist";
 const COMMAND_LINE: &str = "/CookedIPhone/UE3CommandLine.txt";
 const OUR_COMMANDS: &str = "GameBridgeCommands.txt";
 const MIN_SCREEN_REFRESH_HZ: f32 = 30.0;
@@ -45,25 +48,48 @@ enum Encoding {
     Utf16Be,
 }
 
-/// Returns the host C path for an Apple path, applying Unreal Engine 3 copy redirections.
+/// Returns the host C path for an Apple path, applying virtual and Unreal copy redirections.
 pub unsafe fn host_path_bytes(path: *const libc::c_char) -> CString {
     if path.is_null() {
         return CString::default();
     }
     let original = CStr::from_ptr(path);
-    if let Some(replacement) = original
-        .to_str()
-        .ok()
-        .and_then(|text| unreal_replacement(text).or_else(|| settings_replacement(text)))
-    {
+    if let Some(replacement) = original.to_str().ok().and_then(redirected_path) {
         return replacement;
     }
     original.to_owned()
 }
 
+/// Returns the host path string for an Apple path, applying virtual and Unreal copy redirections.
+pub fn host_path_string(path: &str) -> String {
+    redirected_path(path)
+        .and_then(|replacement| replacement.into_string().ok())
+        .unwrap_or_else(|| path.to_string())
+}
+
 /// Returns the loaded Apple binary's executable path, or an empty string if none is loaded.
 pub fn apple_executable_path() -> String {
     try_loaded().map(|loaded| loaded.path.clone()).unwrap_or_default()
+}
+
+fn redirected_path(path: &str) -> Option<CString> {
+    system_version_replacement(path)
+        .or_else(|| unreal_replacement(path))
+        .or_else(|| settings_replacement(path))
+}
+
+fn system_version_replacement(path: &str) -> Option<CString> {
+    if path != SYSTEM_VERSION_PLIST && path != PRODUCT_VERSION_PLIST {
+        return None;
+    }
+    let mut copies = COPIES.lock().unwrap();
+    let copies = copies.get_or_insert_with(HashMap::new);
+    if let Some(made) = copies.get(path) {
+        return made.clone();
+    }
+    let made = write_copy(path, &system_version::plist_xml_bytes());
+    copies.insert(path.to_string(), made.clone());
+    made
 }
 
 // ----- Unreal Engine 3 frame limit -----
@@ -269,7 +295,14 @@ fn write_copy(asked: &str, contents: &[u8]) -> Option<CString> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     asked.hash(&mut hasher);
     let name = asked.rsplit_once('/').map_or(asked, |(_, name)| name);
-    let folder = format!("{}/tmp/gamebridge", foundation::home());
+    let folder = if std::env::var("IOS_HOME").is_ok() || try_app_folder().is_some() {
+        format!("{}/tmp/gamebridge", foundation::home())
+    } else {
+        std::env::temp_dir()
+            .join("gamebridge-system-files")
+            .to_string_lossy()
+            .into_owned()
+    };
     std::fs::create_dir_all(&folder).ok()?;
     let path = format!("{folder}/{:016x}-{name}", hasher.finish());
     // Same copy as last run: kept as it is.

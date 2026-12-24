@@ -4,15 +4,17 @@
 //! framework and 32-bit bridge layers via its `runtime`, `reflect`, and `forward` submodules.
 //! Uses `crate::loader::{report, symbols}`, `crate::apple_system::mach`, and `crate::fw::{counted, string}`.
 //!
-//! Main parts, in order: public submodules (`forward`, `message_forward`, `reflect`,
-//! `runtime`), shared locks and synchronization state, symbol registration (`register`),
+//! Main parts, in order: submodules (`forward`, `message_forward`, `reflect`, `runtime`,
+//! `swift_bridge`, `register_retain_release`), shared locks and synchronization state, symbol registration (`register`),
 //! property and struct-copy hooks, `@synchronized` and associated objects, exception/lookup
 //! helpers, and ARC reference-counting entry points.
 
 pub mod forward;
 pub mod message_forward;
 pub mod reflect;
+mod register_retain_release;
 pub mod runtime;
+pub mod swift_bridge;
 
 #[cfg(test)]
 mod forward_tests;
@@ -20,7 +22,7 @@ mod forward_tests;
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 
-use crate::loader::symbols::{leak, leak_cstr, Registry};
+use crate::loader::symbols::{leak, Registry};
 use runtime::{lock, Id, Sel};
 
 const STRUCT_LOCK_COUNT: usize = 64;
@@ -91,6 +93,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("__objc_personality_v0", personality as usize);
     reflect::register(registry);
     message_forward::register(registry);
+    swift_bridge::register(registry);
     registry.data("_objc_empty_cache", leak([0usize; 4]));
     registry.data("_objc_empty_vtable", leak([0usize; 4]));
     // Exception type records; only read while an exception is in flight.
@@ -309,8 +312,11 @@ extern "C" fn object_get_class(object: Id) -> usize {
 }
 
 extern "C" fn class_get_name(class: usize) -> usize {
-    let name = lock().class_name(class);
-    leak_cstr(&name)
+    static NIL: &[u8] = b"nil\0";
+    if class == 0 {
+        return NIL.as_ptr() as usize;
+    }
+    swift_bridge::lasting_string_pointer(&swift_bridge::class_name(class))
 }
 
 extern "C" fn personality() -> i32 {

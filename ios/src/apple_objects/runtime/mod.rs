@@ -13,6 +13,7 @@ mod dispatch;
 mod loading;
 mod members;
 mod method_lists;
+mod swift_classes;
 
 #[cfg(test)]
 mod runtime_tests;
@@ -38,6 +39,7 @@ pub use loading::{
 };
 pub use members::{construct_members, destruct_members};
 pub(crate) use method_lists::compiled_methods;
+pub use swift_classes::realize_swift_class;
 
 const MAX_SUPERCLASS_DEPTH: usize = 256;
 const CLASS_DATA_MASK: usize = !7;
@@ -281,6 +283,21 @@ impl Runtime {
     /// Returns all protocol pointers known to the runtime.
     pub fn protocol_pointers(&self) -> Vec<usize> {
         self.protocols.values().copied().collect()
+    }
+
+    /// Clears message dispatch and subclass caches after a class's tables change at run time.
+    pub(super) fn invalidate_caches(&mut self, class: Class, meta: Class) {
+        self.cache.clear();
+        self.chain_done.remove(&class);
+        self.chain_done.remove(&meta);
+        self.resolutions_refused
+            .retain(|&(owner, _)| owner != class && owner != meta);
+        // A class given its parent late also changes the answers cached for its subclasses.
+        subclass_cache()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        dispatch::METHODS_CHANGED.fetch_add(1, Ordering::Release);
     }
 
     /// Removes a runtime-allocated class pair (`class` and its metaclass partner) from all tables.

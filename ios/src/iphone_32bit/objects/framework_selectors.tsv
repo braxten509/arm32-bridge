@@ -2895,6 +2895,7 @@ isNotifying	c@:
 isOn	c@:
 isOneway	c@:
 isOpaque	c@:
+isOperatingSystemAtLeastVersion:	c@:{NSOperatingSystemVersion=iii}
 isOptional	c@:
 isOrdered	c@:
 isOrientationSupported	c@:
@@ -3667,6 +3668,7 @@ openWithCompletionHandler:	v@:@?
 operand	@@:
 operatingSystem	I@:
 operatingSystemName	@@:
+operatingSystemVersion	{NSOperatingSystemVersion=iii}@:
 operatingSystemVersionString	@@:
 operationCount	I@:
 operations	@@:

@@ -13,6 +13,7 @@ use crate::apple::shared::{counted, object as shared_object};
 use crate::loader::symbols::{leak, Registry};
 
 use super::super::runtime::{self, lock, Class, Id};
+use super::super::swift_bridge;
 use super::{class_read_only, read};
 
 /// The bits of an object's first word that are its class.
@@ -74,7 +75,7 @@ extern "C" fn destruct_instance(object: Id) -> Id {
 }
 
 /// Destructs the object and frees its memory; always returns nil.
-extern "C" fn dispose(object: Id) -> Id {
+pub(crate) extern "C" fn dispose(object: Id) -> Id {
     if object == 0 {
         return 0;
     }
@@ -92,12 +93,20 @@ extern "C" fn dispose(object: Id) -> Id {
 /// The name of the object's class ("nil" for nil), as a string that lives as long as the class.
 extern "C" fn get_class_name(object: Id) -> usize {
     static NIL: &[u8] = b"nil\0";
-    let runtime = lock();
-    let class = runtime.class_of(object);
-    if !runtime.classes.contains_key(&class) {
-        return NIL.as_ptr() as usize;
+    let class = {
+        let runtime = lock();
+        let class = runtime.class_of(object);
+        if !runtime.classes.contains_key(&class) {
+            return NIL.as_ptr() as usize;
+        }
+        class
+    };
+    let pointer = unsafe { read::<usize>(class_read_only(class) + CLASS_RO_NAME_OFFSET) };
+    if pointer != 0 {
+        return pointer;
     }
-    unsafe { read::<usize>(class_read_only(class) + CLASS_RO_NAME_OFFSET) }
+    // A Swift class made at run time has no name in its data.
+    swift_bridge::lasting_string_pointer(&swift_bridge::class_name(class))
 }
 
 /// Whether the object is itself a class or a metaclass.

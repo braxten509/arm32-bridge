@@ -20,7 +20,7 @@ use super::{
     write_to_file,
 };
 use crate::apple::core_data::{plist, string};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, paths};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -110,7 +110,7 @@ pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
 }
 
 pub(super) extern "C" fn dictionary_with_contents_of_file(_: Class, _: Sel, path: Id) -> Id {
-    match std::fs::read(string::get(path))
+    match std::fs::read(paths::host_path_string(&string::get(path)))
         .ok()
         .and_then(|bytes| plist::parse(&bytes))
     {

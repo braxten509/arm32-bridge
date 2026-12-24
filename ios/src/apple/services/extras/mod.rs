@@ -93,8 +93,7 @@ extern "C" fn string_from_class(class: Class) -> Id {
     if class == 0 {
         return 0;
     }
-    let name = lock().class_name(class);
-    string::make(&name)
+    string::make(&crate::apple_objects::swift_bridge::class_name(class))
 }
 
 extern "C" fn selector_from_string(name: Id) -> Sel {
