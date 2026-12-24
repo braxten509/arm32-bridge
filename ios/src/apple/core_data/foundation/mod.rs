@@ -15,8 +15,12 @@ mod bundle_extras;
 mod bundle_info;
 mod cloud;
 mod defaults;
+mod functions;
+mod notification_queue;
 mod notifications;
+mod person_name;
 mod process;
+mod task_progress;
 
 #[cfg(test)]
 mod cloud_tests;
@@ -120,6 +124,10 @@ pub fn register(registry: &mut Registry) {
     defaults::register();
     notifications::register();
     process::register(registry);
+    functions::register(registry);
+    person_name::register();
+    notification_queue::register();
+    task_progress::register(registry);
 
     for name in SELF_NAMED_CONSTANTS
         .iter()

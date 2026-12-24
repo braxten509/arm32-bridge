@@ -34,13 +34,13 @@ enum StorageMode {
 }
 
 /// Pinned heap slot so zeroing weak references stay registered at a stable address.
-struct Entry {
+pub(super) struct Entry {
     slot: Box<Id>,
     mode: StorageMode,
 }
 
 impl Entry {
-    fn new(options: usize, item: Id) -> Self {
+    pub(super) fn new(options: usize, item: Id) -> Self {
         let mode = mode_for(options);
         let mut slot = Box::new(0usize);
         match mode {
@@ -76,6 +76,11 @@ impl Entry {
                 (value != 0).then_some(HeldItem { value, retained: false })
             }
         }
+    }
+
+    /// The pointer held now: 0 for NULL or a weak object that has gone.
+    pub(super) fn read(&self) -> Id {
+        self.load().map_or(0, HeldItem::into_return)
     }
 
     fn is_alive(&self) -> bool {

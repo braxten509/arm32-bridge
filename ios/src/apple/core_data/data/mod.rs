@@ -8,6 +8,7 @@
 //! public constructors and readers (`make`, `make_mutable`, `make_over`, `is_data`, `bytes`,
 //! `register`), and internal slot/lifecycle helpers shared with `methods`.
 
+pub(crate) mod deallocators;
 mod extras;
 mod methods;
 mod storage;

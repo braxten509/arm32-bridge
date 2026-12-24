@@ -1,0 +1,529 @@
+//! Apple's `NSDecimal`: its 20-byte layout and exact base-10 arithmetic.
+//!
+//! Used by `super::decimal_functions` (the C calls), `super::decimal_number` (`NSDecimalNumber`),
+//! and `crate::apple::core_data::collections` (reading a decimal back as a number). Has no
+//! Objective-C dependencies.
+//!
+//! A value is `mantissa × 10^exponent` with a mantissa below 2^128 and an exponent of -128 to 127.
+//! Sums and products are worked out exactly in lists of decimal digits and then fitted back.
+//!
+//! Main parts, in order: limits and codes, the `NsDecimal` and `Digits` types, arithmetic and
+//! comparison, text conversion, and the digit-list helpers.
+
+use std::cmp::Ordering;
+
+/// `NSRoundingMode`.
+pub const ROUND_PLAIN: usize = 0;
+pub const ROUND_DOWN: usize = 1;
+pub const ROUND_UP: usize = 2;
+pub const ROUND_BANKERS: usize = 3;
+
+/// `NSCalculationError`.
+pub const NO_ERROR: usize = 0;
+pub const LOSS_OF_PRECISION: usize = 1;
+pub const UNDERFLOW: usize = 2;
+pub const OVERFLOW: usize = 3;
+pub const DIVIDE_BY_ZERO: usize = 4;
+
+const MINIMUM_EXPONENT: i32 = -128;
+const MAXIMUM_EXPONENT: i32 = 127;
+const WORDS: usize = 8;
+const BITS_PER_WORD: usize = 16;
+const LENGTH_SHIFT: u32 = 8;
+const LENGTH_MASK: u32 = 0xF;
+const NEGATIVE_BIT: u32 = 1 << 12;
+const COMPACT_BIT: u32 = 1 << 13;
+const BASE: u8 = 10;
+/// Quotient digits worked out before rounding: more than a 128-bit mantissa can hold.
+const QUOTIENT_DIGITS: usize = 41;
+/// Digits of the largest mantissa, `u128::MAX`.
+const MANTISSA_DIGITS: usize = 39;
+/// Text exponents beyond this overflow or underflow whatever the digits are.
+const TEXT_EXPONENT_LIMIT: i32 = 100_000;
+
+/// The C struct: `_exponent:8, _length:4, _isNegative:1, _isCompact:1, _reserved:18, _mantissa[8]`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct NsDecimal {
+    bits: u32,
+    mantissa: [u16; WORDS],
+}
+
+/// An unbounded decimal integer, least significant digit first, with no leading zeros.
+type Digits = Vec<u8>;
+
+impl NsDecimal {
+    /// Not a number: no mantissa words, negative bit set.
+    pub fn invalid() -> NsDecimal {
+        NsDecimal {
+            bits: NEGATIVE_BIT,
+            mantissa: [0; WORDS],
+        }
+    }
+
+    pub fn from_signed(value: i64) -> NsDecimal {
+        Self::fitted(value < 0, value.unsigned_abs() as u128, 0)
+    }
+
+    pub fn from_unsigned(value: u64) -> NsDecimal {
+        Self::fitted(false, value as u128, 0)
+    }
+
+    /// The shortest decimal that reads back as `value`; NaN and infinities are not numbers.
+    pub fn from_f64(value: f64) -> NsDecimal {
+        if !value.is_finite() {
+            return Self::invalid();
+        }
+        Self::parse(&format!("{value:e}"), ".")
+    }
+
+    /// `mantissa × 10^exponent`, not a number when it cannot be held.
+    pub fn fitted(negative: bool, mantissa: u128, exponent: i32) -> NsDecimal {
+        fit(negative, digits_of(mantissa), exponent, ROUND_PLAIN, false).0
+    }
+
+    pub fn is_invalid(&self) -> bool {
+        self.length() == 0 && self.bits & NEGATIVE_BIT != 0
+    }
+
+    pub fn is_negative(&self) -> bool {
+        self.bits & NEGATIVE_BIT != 0 && self.length() != 0
+    }
+
+    /// `NSComparisonResult` order; not-a-number sorts below every number.
+    pub fn compare(&self, other: &NsDecimal) -> Ordering {
+        match (self.is_invalid(), other.is_invalid()) {
+            (true, true) => return Ordering::Equal,
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            (false, false) => {}
+        }
+        let sign = |value: &NsDecimal| match value.mantissa() {
+            0 => 0,
+            _ if value.is_negative() => -1,
+            _ => 1,
+        };
+        let (mine, theirs) = (sign(self), sign(other));
+        if mine != theirs || mine == 0 {
+            return mine.cmp(&theirs);
+        }
+        let common = self.exponent().min(other.exponent());
+        let magnitude = compare_digits(
+            &shifted(self.digits(), (self.exponent() - common) as usize),
+            &shifted(other.digits(), (other.exponent() - common) as usize),
+        );
+        if mine < 0 {
+            magnitude.reverse()
+        } else {
+            magnitude
+        }
+    }
+
+    pub fn add(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, usize) {
+        self.sum(other, other.is_negative(), mode)
+    }
+
+    pub fn subtract(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, usize) {
+        self.sum(other, !other.is_negative(), mode)
+    }
+
+    pub fn multiply(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, usize) {
+        if self.is_invalid() || other.is_invalid() {
+            return (Self::invalid(), OVERFLOW);
+        }
+        let product = multiplied(&self.digits(), &other.digits());
+        let negative = self.is_negative() != other.is_negative();
+        fit(negative, product, self.exponent() + other.exponent(), mode, false)
+    }
+
+    pub fn divide(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, usize) {
+        if self.is_invalid() || other.is_invalid() {
+            return (Self::invalid(), OVERFLOW);
+        }
+        let (dividend, divisor) = (self.digits(), other.digits());
+        if divisor.is_empty() {
+            return (Self::invalid(), DIVIDE_BY_ZERO);
+        }
+        if dividend.is_empty() {
+            return (Self::packed(false, 0, 0), NO_ERROR);
+        }
+        let shift = (QUOTIENT_DIGITS + divisor.len()).saturating_sub(dividend.len());
+        let (quotient, inexact) = divided(&shifted(dividend, shift), &divisor);
+        let exponent = self.exponent() - other.exponent() - shift as i32;
+        let negative = self.is_negative() != other.is_negative();
+        fit(negative, quotient, exponent, mode, inexact)
+    }
+
+    /// `self` to the `power`, by repeated squaring, rounding at each step.
+    pub fn power(&self, power: u64, mode: usize) -> (NsDecimal, usize) {
+        if self.is_invalid() {
+            return (Self::invalid(), OVERFLOW);
+        }
+        let (mut result, mut base, mut left) = (Self::from_unsigned(1), *self, power);
+        let mut worst = NO_ERROR;
+        while left > 0 {
+            if left & 1 != 0 {
+                let (product, error) = result.multiply(&base, mode);
+                result = product;
+                worst = worst.max(error);
+            }
+            left >>= 1;
+            if left > 0 {
+                let (square, error) = base.multiply(&base, mode);
+                base = square;
+                worst = worst.max(error);
+            }
+            if worst == OVERFLOW {
+                return (Self::invalid(), OVERFLOW);
+            }
+        }
+        (result, worst)
+    }
+
+    /// `self × 10^power`.
+    pub fn times_power_of_ten(&self, power: i32, mode: usize) -> (NsDecimal, usize) {
+        if self.is_invalid() {
+            return (Self::invalid(), OVERFLOW);
+        }
+        let exponent = self.exponent().saturating_add(power);
+        fit(self.is_negative(), self.digits(), exponent, mode, false)
+    }
+
+    /// Keeps at most `scale` digits after the decimal point; says whether anything was lost.
+    pub fn rounded(&self, scale: i32, mode: usize) -> (NsDecimal, bool) {
+        let drop = -scale - self.exponent();
+        if self.is_invalid() || drop <= 0 {
+            return (*self, false);
+        }
+        let (mut kept, lost) = dropped(&self.digits(), drop as usize, self.is_negative(), mode, false);
+        if kept.is_empty() {
+            return (Self::packed(false, 0, 0), lost);
+        }
+        let zeros = kept.iter().take_while(|&&digit| digit == 0).count();
+        kept.drain(..zeros);
+        let (value, _) = fit(self.is_negative(), kept, zeros as i32 - scale, mode, false);
+        (value, lost)
+    }
+
+    /// Strips trailing zeros from the mantissa (`NSDecimalCompact`).
+    pub fn compacted(&self) -> NsDecimal {
+        if self.is_invalid() {
+            return *self;
+        }
+        fit(self.is_negative(), self.digits(), self.exponent(), ROUND_PLAIN, false).0
+    }
+
+    /// Plain notation with `separator` for the decimal point, `NaN` for not-a-number.
+    pub fn text(&self, separator: &str) -> String {
+        if self.is_invalid() {
+            return "NaN".into();
+        }
+        let mut digits: String = self.mantissa().to_string();
+        let exponent = self.exponent();
+        if self.mantissa() == 0 {
+            return digits;
+        }
+        if exponent >= 0 {
+            digits.push_str(&"0".repeat(exponent as usize));
+        } else {
+            let places = (-exponent) as usize;
+            if digits.len() <= places {
+                digits.insert_str(0, &"0".repeat(places - digits.len() + 1));
+            }
+            digits.insert_str(digits.len() - places, separator);
+        }
+        if self.is_negative() {
+            digits.insert(0, '-');
+        }
+        digits
+    }
+
+    pub fn to_f64(self) -> f64 {
+        if self.is_invalid() {
+            return f64::NAN;
+        }
+        let sign = if self.is_negative() { "-" } else { "" };
+        format!("{sign}{}e{}", self.mantissa(), self.exponent())
+            .parse()
+            .unwrap_or(f64::NAN)
+    }
+
+    /// The value as an `i64`, only when that is exact.
+    pub fn whole(&self) -> Option<i64> {
+        if self.is_invalid() || self.exponent() < 0 {
+            return None;
+        }
+        let scale = 10i128.checked_pow(self.exponent() as u32)?;
+        let magnitude = i128::try_from(self.mantissa()).ok()?.checked_mul(scale)?;
+        let signed = if self.is_negative() { -magnitude } else { magnitude };
+        i64::try_from(signed).ok()
+    }
+
+    /// Reads the number at the start of `text` (after spaces); not-a-number when none starts it.
+    pub fn parse(text: &str, separator: &str) -> NsDecimal {
+        let bytes = text.trim_start().as_bytes();
+        let negative = bytes.first() == Some(&b'-');
+        let mut at = usize::from(matches!(bytes.first(), Some(b'-' | b'+')));
+        let mut digits = Digits::new();
+        let (mut exponent, mut seen, mut point) = (0i32, false, false);
+        while let Some(&byte) = bytes.get(at) {
+            if byte.is_ascii_digit() {
+                seen = true;
+                if !(digits.is_empty() && byte == b'0') {
+                    digits.push(byte - b'0');
+                }
+                exponent = exponent.saturating_sub(i32::from(point));
+                at += 1;
+            } else if !point && !separator.is_empty() && bytes[at..].starts_with(separator.as_bytes()) {
+                point = true;
+                at += separator.len();
+            } else {
+                break;
+            }
+        }
+        if !seen {
+            return Self::invalid();
+        }
+        if matches!(bytes.get(at), Some(b'e' | b'E')) {
+            let mut next = at + 1;
+            let minus = bytes.get(next) == Some(&b'-');
+            if matches!(bytes.get(next), Some(b'-' | b'+')) {
+                next += 1;
+            }
+            let mut value = 0i32;
+            while let Some(digit) = bytes.get(next).filter(|byte| byte.is_ascii_digit()) {
+                value = (value * 10 + i32::from(digit - b'0')).min(TEXT_EXPONENT_LIMIT);
+                next += 1;
+            }
+            exponent = exponent.saturating_add(if minus { -value } else { value });
+        }
+        digits.reverse();
+        fit(negative, digits, exponent, ROUND_PLAIN, false).0
+    }
+
+    /// Packs a value that already fits; zero is always positive with exponent 0.
+    fn packed(negative: bool, exponent: i32, mantissa: u128) -> NsDecimal {
+        if mantissa == 0 {
+            return NsDecimal {
+                bits: COMPACT_BIT,
+                mantissa: [0; WORDS],
+            };
+        }
+        let mut words = [0u16; WORDS];
+        for (index, word) in words.iter_mut().enumerate() {
+            *word = (mantissa >> (index * BITS_PER_WORD)) as u16;
+        }
+        let length = words.iter().rposition(|&word| word != 0).map_or(0, |at| at + 1);
+        let mut bits = (exponent as u8) as u32 | (length as u32) << LENGTH_SHIFT | COMPACT_BIT;
+        if negative {
+            bits |= NEGATIVE_BIT;
+        }
+        NsDecimal { bits, mantissa: words }
+    }
+
+    fn length(&self) -> usize {
+        ((self.bits >> LENGTH_SHIFT) & LENGTH_MASK).min(WORDS as u32) as usize
+    }
+
+    fn exponent(&self) -> i32 {
+        self.bits as u8 as i8 as i32
+    }
+
+    fn mantissa(&self) -> u128 {
+        self.mantissa[..self.length()]
+            .iter()
+            .rev()
+            .fold(0, |total, &word| total << BITS_PER_WORD | word as u128)
+    }
+
+    fn digits(&self) -> Digits {
+        digits_of(self.mantissa())
+    }
+
+    fn sum(&self, other: &NsDecimal, other_negative: bool, mode: usize) -> (NsDecimal, usize) {
+        if self.is_invalid() || other.is_invalid() {
+            return (Self::invalid(), OVERFLOW);
+        }
+        let common = self.exponent().min(other.exponent());
+        let mine = shifted(self.digits(), (self.exponent() - common) as usize);
+        let theirs = shifted(other.digits(), (other.exponent() - common) as usize);
+        let negative = self.is_negative();
+        let (negative, total) = if negative == other_negative {
+            (negative, added(&mine, &theirs))
+        } else if compare_digits(&mine, &theirs) == Ordering::Less {
+            (other_negative, subtracted(&theirs, &mine))
+        } else {
+            (negative, subtracted(&mine, &theirs))
+        };
+        fit(negative, total, common, mode, false)
+    }
+}
+
+/// Rounds `digits × 10^exponent` into an `NsDecimal`; `inexact` says digits were already cut off.
+fn fit(negative: bool, digits: Digits, exponent: i32, mode: usize, inexact: bool) -> (NsDecimal, usize) {
+    if digits.is_empty() {
+        let error = if inexact { LOSS_OF_PRECISION } else { NO_ERROR };
+        return (NsDecimal::packed(false, 0, 0), error);
+    }
+    let mut drop = digits
+        .len()
+        .saturating_sub(MANTISSA_DIGITS)
+        .max(MINIMUM_EXPONENT.saturating_sub(exponent).max(0) as usize);
+    let (mut mantissa, lost) = loop {
+        let (kept, lost) = dropped(&digits, drop, negative, mode, inexact);
+        match value_of(&kept) {
+            Some(value) => break (value, lost),
+            None => drop += 1,
+        }
+    };
+    let mut exponent = exponent.saturating_add(drop.min(TEXT_EXPONENT_LIMIT as usize) as i32);
+    if mantissa == 0 {
+        return (NsDecimal::packed(false, 0, 0), UNDERFLOW);
+    }
+    while mantissa.is_multiple_of(BASE as u128) && exponent < MAXIMUM_EXPONENT {
+        mantissa /= BASE as u128;
+        exponent += 1;
+    }
+    while exponent > MAXIMUM_EXPONENT {
+        let Some(larger) = mantissa.checked_mul(BASE as u128) else {
+            return (NsDecimal::invalid(), OVERFLOW);
+        };
+        mantissa = larger;
+        exponent -= 1;
+    }
+    let error = if lost { LOSS_OF_PRECISION } else { NO_ERROR };
+    (NsDecimal::packed(negative, exponent, mantissa), error)
+}
+
+/// Removes the lowest `count` digits, rounding by `mode`; also says whether the value changed.
+fn dropped(digits: &[u8], count: usize, negative: bool, mode: usize, inexact: bool) -> (Digits, bool) {
+    let mut kept: Digits = digits.get(count..).map_or_else(Vec::new, <[u8]>::to_vec);
+    // The first digit cut off, and whether anything non-zero lies below it.
+    let (first, below) = match count {
+        0 => (0, inexact),
+        _ => (
+            digits.get(count - 1).copied().unwrap_or(0),
+            inexact || digits.iter().take(count - 1).any(|&digit| digit != 0),
+        ),
+    };
+    let lost = first != 0 || below;
+    let half = BASE / 2;
+    let up = lost
+        && match mode {
+            ROUND_DOWN => negative,
+            ROUND_UP => !negative,
+            ROUND_BANKERS => {
+                first > half || (first == half && (below || kept.first().is_some_and(|digit| digit % 2 == 1)))
+            }
+            // `ROUND_PLAIN`: halves go away from zero.
+            _ => first >= half,
+        };
+    if up {
+        kept = added(&kept, &[1]);
+    }
+    (kept, lost)
+}
+
+fn digits_of(mut value: u128) -> Digits {
+    let mut digits = Digits::new();
+    while value > 0 {
+        digits.push((value % BASE as u128) as u8);
+        value /= BASE as u128;
+    }
+    digits
+}
+
+fn value_of(digits: &[u8]) -> Option<u128> {
+    digits.iter().rev().try_fold(0u128, |total, &digit| {
+        total.checked_mul(BASE as u128)?.checked_add(digit as u128)
+    })
+}
+
+fn shifted(digits: Digits, places: usize) -> Digits {
+    if digits.is_empty() {
+        return digits;
+    }
+    let mut result = vec![0; places];
+    result.extend(digits);
+    result
+}
+
+fn compare_digits(first: &[u8], second: &[u8]) -> Ordering {
+    first
+        .len()
+        .cmp(&second.len())
+        .then_with(|| first.iter().rev().cmp(second.iter().rev()))
+}
+
+fn added(first: &[u8], second: &[u8]) -> Digits {
+    let mut result = Digits::new();
+    let mut carry = 0;
+    for index in 0..first.len().max(second.len()) {
+        let total = first.get(index).unwrap_or(&0) + second.get(index).unwrap_or(&0) + carry;
+        result.push(total % BASE);
+        carry = total / BASE;
+    }
+    if carry > 0 {
+        result.push(carry);
+    }
+    result
+}
+
+/// `larger - smaller`.
+fn subtracted(larger: &[u8], smaller: &[u8]) -> Digits {
+    let mut result = Digits::new();
+    let mut borrow = 0;
+    for (index, &digit) in larger.iter().enumerate() {
+        let taken = smaller.get(index).unwrap_or(&0) + borrow;
+        borrow = u8::from(digit < taken);
+        result.push(digit + borrow * BASE - taken);
+    }
+    while result.last() == Some(&0) {
+        result.pop();
+    }
+    result
+}
+
+fn multiplied(first: &[u8], second: &[u8]) -> Digits {
+    if first.is_empty() || second.is_empty() {
+        return Digits::new();
+    }
+    let mut totals = vec![0u32; first.len() + second.len()];
+    for (low, &left) in first.iter().enumerate() {
+        for (high, &right) in second.iter().enumerate() {
+            totals[low + high] += left as u32 * right as u32;
+        }
+    }
+    let mut carry = 0;
+    let mut result: Digits = totals
+        .into_iter()
+        .map(|total| {
+            let sum = total + carry;
+            carry = sum / BASE as u32;
+            (sum % BASE as u32) as u8
+        })
+        .collect();
+    while result.last() == Some(&0) {
+        result.pop();
+    }
+    result
+}
+
+/// Long division: the whole quotient, and whether a remainder was left.
+fn divided(dividend: &[u8], divisor: &[u8]) -> (Digits, bool) {
+    let mut quotient = vec![0; dividend.len()];
+    let mut remainder = Digits::new();
+    for (index, &digit) in dividend.iter().enumerate().rev() {
+        if !remainder.is_empty() || digit != 0 {
+            remainder.insert(0, digit);
+        }
+        while compare_digits(&remainder, divisor) != Ordering::Less {
+            remainder = subtracted(&remainder, divisor);
+            quotient[index] += 1;
+        }
+    }
+    while quotient.last() == Some(&0) {
+        quotient.pop();
+    }
+    (quotient, !remainder.is_empty())
+}
