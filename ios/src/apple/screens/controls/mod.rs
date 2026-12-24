@@ -22,6 +22,7 @@ mod collections;
 mod control;
 mod controller_and_table_extras;
 mod documents;
+mod dynamic_type;
 mod fonts;
 mod helpers;
 mod labels;
@@ -33,6 +34,7 @@ mod scroll;
 mod scroll_drag;
 mod scroll_motion;
 mod search_and_layout;
+mod sharing;
 mod sliders;
 mod tables;
 mod tabs;
@@ -75,6 +77,8 @@ pub(crate) use tables::{clear_selection, deselect_path, registered_class, same_p
 pub fn register(registry: &mut Registry) {
     accessibility::register(registry);
     fonts::register();
+    dynamic_type::register(registry);
+    sharing::register(registry);
     labels::register();
     control::register();
     sliders::register();
