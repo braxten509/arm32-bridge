@@ -8,6 +8,7 @@
 //! entry points, `GroupBlock` wrapper for `dispatch_group_async`, tests, and `register`.
 
 use super::mach::{self, BlockHeader};
+use crate::apple::shared::counted;
 use crate::loader::symbols::{leak, Registry};
 use std::sync::{Condvar, Mutex};
 
@@ -33,7 +34,7 @@ fn group(group: usize) -> &'static Group {
     unsafe { &*(group as *const Group) }
 }
 
-/// Groups are never freed (dispatch_release does nothing here).
+/// Groups are never freed (releasing one does nothing).
 pub(crate) extern "C" fn dispatch_group_create() -> usize {
     Box::leak(Box::new(Group {
         state: Mutex::new(GroupState::default()),
@@ -65,6 +66,7 @@ extern "C" fn dispatch_group_leave(handle: usize) {
     group.empty.notify_all();
     for (queue, block) in ready {
         mach::send_copied(queue, block);
+        counted::release(queue);
     }
 }
 
@@ -103,6 +105,8 @@ pub(crate) extern "C" fn dispatch_group_notify(handle: usize, queue: usize, bloc
         drop(state);
         mach::send_copied(queue, copy);
     } else {
+        // Held until the block is sent.
+        counted::retain(queue);
         state.notify.push((queue, copy));
     }
 }
@@ -161,7 +165,21 @@ pub(crate) extern "C" fn dispatch_group_async(handle: usize, queue: usize, block
     mach::send_copied(queue, copy as usize);
 }
 
+extern "C" fn group_async_function(group: usize, queue: usize, context: usize, function: usize) {
+    let block = mach::function_block(context, function);
+    dispatch_group_async(group, queue, block);
+    mach::block_release(block as *mut BlockHeader);
+}
+
+extern "C" fn group_notify_function(group: usize, queue: usize, context: usize, function: usize) {
+    let block = mach::function_block(context, function);
+    dispatch_group_notify(group, queue, block);
+    mach::block_release(block as *mut BlockHeader);
+}
+
 pub fn register(registry: &mut Registry) {
+    registry.function("dispatch_group_async_f", group_async_function as usize);
+    registry.function("dispatch_group_notify_f", group_notify_function as usize);
     registry.function("dispatch_group_create", dispatch_group_create as usize);
     registry.function("dispatch_group_enter", dispatch_group_enter as usize);
     registry.function("dispatch_group_leave", dispatch_group_leave as usize);
