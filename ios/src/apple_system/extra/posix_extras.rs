@@ -11,6 +11,8 @@
 //! Main parts, in order: Darwin limit/confstr constants, `register`, BSD sorting entry points,
 //! string/formatting helpers, resource/process helpers, and filesystem helpers.
 
+use std::mem::MaybeUninit;
+
 use crate::apple::core_data::foundation;
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::{leak, Registry};
@@ -31,6 +33,9 @@ const CS_PATH: i32 = 1;
 const CONFSTR_DARWIN_USER_FOLDER: i32 = 65536;
 const CONFSTR_DARWIN_USER_TEMP_FOLDER: i32 = 65537;
 const CONFSTR_DARWIN_USER_CACHE_FOLDER: i32 = 65538;
+
+/// Apple's `mergesort` takes items of at least half a pointer.
+const SMALLEST_MERGED_ITEM: usize = 4;
 
 const FALLBACK_DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -101,19 +106,23 @@ extern "C" fn bsd_block_sort(base: *mut u8, count: usize, width: usize, block: *
     sort_items(base, count, width, |left, right| compare(block, left, right));
 }
 
-/// BSD `mergesort(base, count, width, compare)` returning `0` on success, `-1` on invalid arguments.
+/// BSD `mergesort(base, count, width, compare)` returning `0` on success, `-1` on items under 4 bytes
+/// (Apple's own rule) or when memory is out.
 extern "C" fn bsd_mergesort(
     base: *mut u8,
     count: usize,
     width: usize,
     compare: extern "C" fn(*const u8, *const u8) -> i32,
 ) -> i32 {
-    if width == 0 {
+    if width < SMALLEST_MERGED_ITEM {
         super::set_errno(libc::EINVAL);
         return -1;
     }
-    if !base.is_null() && count > 1 {
-        sort_items(base, count, width, |left, right| compare(left, right));
+    let sorted =
+        base.is_null() || count <= 1 || { sort_stably(base, count, width, &mut |left, right| compare(left, right)) };
+    if !sorted {
+        super::set_errno(libc::ENOMEM);
+        return -1;
     }
     0
 }
@@ -135,16 +144,40 @@ extern "C" fn bsd_heapsort(
     0
 }
 
+/// Sorts in place of C's own sorts, with or without room for the stable one.
+fn sort_items(base: *mut u8, count: usize, width: usize, mut compare: impl FnMut(*const u8, *const u8) -> i32) {
+    if !sort_stably(base, count, width, &mut compare) {
+        sort_in_place(base, count, width, &mut compare);
+    }
+}
+
 /// Stable index-based sort so caller comparators always inspect intact item buffers.
+///
+/// False, with nothing moved, when there is no memory for its lists.
 ///
 /// A comparison that contradicts itself (games shuffle with random ones) only
 /// gives an odd order, as in C; Rust's own sort may stop the program on one.
-fn sort_items(base: *mut u8, count: usize, width: usize, mut compare: impl FnMut(*const u8, *const u8) -> i32) {
+fn sort_stably(
+    base: *mut u8,
+    count: usize,
+    width: usize,
+    compare: &mut impl FnMut(*const u8, *const u8) -> i32,
+) -> bool {
+    // Bytes that may be unset: the padding inside a game's records.
+    let mut snapshot: Vec<MaybeUninit<u8>> = Vec::new();
+    let (mut order, mut merged): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    let total_bytes = count.saturating_mul(width);
+    if snapshot.try_reserve_exact(total_bytes).is_err()
+        || order.try_reserve_exact(count).is_err()
+        || merged.try_reserve_exact(count).is_err()
+    {
+        return false;
+    }
+    order.extend(0..count);
+    merged.extend(0..count);
     // The array is not moved until the order is known, so comparators get pointers
     // into it, as C's sorts give them.
     let item = |index: usize| unsafe { base.add(index * width).cast_const() };
-    let mut order: Vec<usize> = (0..count).collect();
-    let mut merged = order.clone();
     let mut run = 1;
     while run < count {
         for start in (0..count).step_by(run.saturating_mul(2)) {
@@ -161,12 +194,42 @@ fn sort_items(base: *mut u8, count: usize, width: usize, mut compare: impl FnMut
         std::mem::swap(&mut order, &mut merged);
         run = run.saturating_mul(2);
     }
-    let total_bytes = count.saturating_mul(width);
-    let snapshot = unsafe { std::slice::from_raw_parts(base, total_bytes) }.to_vec();
-    for (slot, original) in order.into_iter().enumerate() {
-        unsafe {
-            std::ptr::copy_nonoverlapping(snapshot.as_ptr().add(original * width), base.add(slot * width), width);
+    unsafe {
+        std::ptr::copy_nonoverlapping(base.cast_const().cast(), snapshot.as_mut_ptr(), total_bytes);
+        for (slot, original) in order.into_iter().enumerate() {
+            let from = snapshot.as_ptr().add(original * width);
+            std::ptr::copy_nonoverlapping(from.cast(), base.add(slot * width), width);
         }
+    }
+    true
+}
+
+/// Heap sort needing no memory of its own.
+fn sort_in_place(base: *mut u8, count: usize, width: usize, compare: &mut impl FnMut(*const u8, *const u8) -> i32) {
+    let item = |index: usize| unsafe { base.add(index * width) };
+    let swap = |one: usize, other: usize| unsafe {
+        std::ptr::swap_nonoverlapping(item(one).cast::<MaybeUninit<u8>>(), item(other).cast(), width);
+    };
+    let mut sink = |mut parent: usize, end: usize| loop {
+        let mut child = 2 * parent + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && compare(item(child), item(child + 1)) < 0 {
+            child += 1;
+        }
+        if compare(item(parent), item(child)) >= 0 {
+            break;
+        }
+        swap(parent, child);
+        parent = child;
+    };
+    for parent in (0..count / 2).rev() {
+        sink(parent, count);
+    }
+    for end in (1..count).rev() {
+        swap(0, end);
+        sink(0, end);
     }
 }
 
