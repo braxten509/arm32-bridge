@@ -1,4 +1,4 @@
-//! Core UIKit views, windows, view controllers, screens, colors, images, and animations.
+//! Core UIKit views, windows, view controllers, screens, scenes, colors, images, and animations.
 //!
 //! Used by `apple::register`, sibling `screens` modules (`controls`, `gestures`, `nib`,
 //! `pickers`, `storyboard`, `tables`, `touch`, `typing`), `graphics::{animation, drawing,
@@ -23,7 +23,9 @@ mod layer;
 mod layout;
 mod presentation;
 mod responder;
+mod scenes;
 mod screen;
+mod traits;
 mod transitions;
 mod view;
 mod window;
@@ -67,6 +69,7 @@ pub use layout::{display_pass, layout_pass};
 pub(crate) use layout::{display_tree, draws_itself};
 pub use presentation::modal_transition_running;
 pub(crate) use responder::{first_responder_for, next_responder, pass_touch};
+pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, window_turn};
 pub(crate) use view::{send_rect, view_frame};
@@ -89,4 +92,6 @@ pub fn register(registry: &mut Registry) {
     image_view::register();
     accelerometer::register();
     application::register(registry);
+    traits::register();
+    scenes::register(registry);
 }

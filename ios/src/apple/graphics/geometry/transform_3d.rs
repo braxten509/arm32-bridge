@@ -64,6 +64,10 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CATransform3DTranslate", transform_3d_translate as usize);
     registry.function("CATransform3DConcat", transform_3d_concat as usize);
     registry.function("CATransform3DIsIdentity", transform_3d_is_identity as usize);
+    registry.function(
+        "CATransform3DGetAffineTransform",
+        transform_3d_get_affine_transform as usize,
+    );
     registry.data("CATransform3DIdentity", leak(IDENTITY_MATRIX));
 }
 
@@ -106,6 +110,18 @@ extern "C" fn transform_3d_concat(first: Transform3D, second: Transform3D) -> Tr
 
 extern "C" fn transform_3d_is_identity(transform: Transform3D) -> bool {
     transform == IDENTITY_MATRIX
+}
+
+/// The flat part of `matrix` (undefined on iOS too when the matrix is not an affine one).
+extern "C" fn transform_3d_get_affine_transform(matrix: Transform3D) -> Transform {
+    Transform {
+        a: matrix.0[0],
+        b: matrix.0[1],
+        c: matrix.0[4],
+        d: matrix.0[5],
+        tx: matrix.0[12],
+        ty: matrix.0[13],
+    }
 }
 
 extern "C" fn transform_3d_make_affine_transform(transform: Transform) -> Transform3D {

@@ -21,6 +21,13 @@ use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
+/// Asks the stack view arranging `view`, if one does, to lay out again: its size may have changed.
+pub(crate) fn relayout_holding_stack(view: Id) {
+    if let Some(stack) = property_get(view, "stackedIn").filter(|&stack| stack != 0) {
+        runtime::send(stack as Id, "setNeedsLayout", &[]);
+    }
+}
+
 /// Maximum number of individual "not drawn yet" messages printed before summarizing.
 const MAX_NOT_DRAWN_LOGS: usize = 60;
 /// Instance size in bytes for `UIView` subclasses.

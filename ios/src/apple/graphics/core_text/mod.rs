@@ -38,6 +38,12 @@ use crate::loader::symbols::Registry;
 pub(crate) use font_metrics::postscript_name_to_character;
 pub(crate) use font_tables::sfnt_tables;
 
+/// The PostScript name and point size of a `CTFontRef` or `UIFont`.
+pub(crate) fn font_name_and_point_size(font: crate::apple_objects::runtime::Id) -> (String, f64) {
+    let state = font::resolve_font_state(font).unwrap_or_else(font::default_font_state);
+    (state.name, state.size)
+}
+
 const INSTANCE_SIZE: usize = 16;
 const PAYLOAD_OFFSET: usize = 8;
 

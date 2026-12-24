@@ -3,7 +3,7 @@
 //! Used by `fw::register` and every higher Apple framework (`screens`, `graphics`, `audio`,
 //! `media`, `services`). Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: text and collections, dates/numbers/data formats, run loop and async
+//! Main parts, in order: text (with `NSTextStorage` and attachments) and collections, dates/numbers/data formats, run loop and async
 //! primitives, and predicates/CoreFoundation/files/security modules.
 
 pub mod accelerate;
@@ -38,5 +38,7 @@ pub mod scanner;
 pub mod security_key;
 pub mod sqlite;
 pub mod string;
+mod text_attachment;
+mod text_storage;
 pub mod workers;
 pub mod xml;
