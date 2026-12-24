@@ -413,10 +413,10 @@ fn make_job(block: usize, sent_to: usize, turn: Option<Arc<Turn>>, barrier: bool
 
 /// Runs a job; sync blocks belong to the caller, while async blocks are released once done.
 ///
-/// A waiting caller runs its block on its own thread; only the main thread runs one for it.
-fn run_job(work: Job) {
+/// A waiting caller runs its block on its own thread; only the main queue runs one for it.
+fn run_job(work: Job, on_main_queue: bool) {
     if let Some(turn) = &work.turn {
-        if !crate::apple::core_data::run_loop::is_main_thread() {
+        if !on_main_queue {
             return turn.call();
         }
     }
@@ -499,7 +499,7 @@ fn drain_concurrent(runner: usize, queue: &'static ConcurrentQueue, mut state: M
         let work_order = work.order;
         WORKERS.run(Box::new(move || {
             let ran = if let Some(work) = try_hold(work, runner) {
-                run_job(work);
+                run_job(work, false);
                 true
             } else {
                 false
@@ -575,7 +575,7 @@ fn start_worker(queue: usize, state: &'static SerialQueue, mut jobs: MutexGuard<
                 }
             };
             if let Some(work) = try_hold(work, queue) {
-                run_job(work);
+                run_job(work, false);
             }
         }
         // The pool thread may serve another queue next.
@@ -645,7 +645,7 @@ fn submit_with(locked: Option<&mut Suspensions>, work: Job) {
     if runner == main_queue() {
         crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Queue(Box::new(move || {
             if let Some(work) = try_hold(work, runner) {
-                run_job(work);
+                run_job(work, true);
             }
         })));
     } else if let Some(state) = serial_queue(runner) {
@@ -655,7 +655,7 @@ fn submit_with(locked: Option<&mut Suspensions>, work: Job) {
     } else {
         WORKERS.run(Box::new(move || {
             if let Some(work) = try_hold(work, runner) {
-                run_job(work);
+                run_job(work, false);
             }
         }));
     }
