@@ -1,12 +1,12 @@
 //! CommonCrypto symmetric block and stream ciphers (`CCCrypt` and streaming `Cryptor`).
 //!
-//! Used by `super::mod` (which re-exports `crypt`, `Cryptor`, and `cc_crypt`), `super::register`,
+//! Used by `super::mod` (which re-exports `crypt`, `Cryptor`, and `cc_crypt`), `super::cipher_calls`,
 //! and `crate::iphone_32bit::crypto`. Uses the `aes`, `des`, `cast5`, `blowfish`, and `cipher` crates,
-//! `super::{read_bytes, write_bytes}`, and `crate::loader::symbols`.
+//! and `super::{read_bytes, write_bytes}`.
 //!
 //! Main parts, in order: status/option/algorithm constants and logging counters, `BlockCipher`,
-//! `Rc4`, and `Cryptor` types, public one-shot `crypt` and `cc_crypt`, `register`, and private
-//! padding/RC4 helpers.
+//! `Rc4`, and `Cryptor` types, public one-shot `crypt` and `cc_crypt`, and private padding/RC4
+//! helpers.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -15,7 +15,6 @@ use cipher::generic_array::GenericArray;
 use cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 
 use super::{read_bytes, write_bytes};
-use crate::loader::symbols::Registry;
 
 /// `CCCryptorStatus` status codes.
 pub(super) const SUCCESS: i32 = 0;
@@ -24,6 +23,7 @@ pub(super) const BUFFER_TOO_SMALL: i32 = -4301;
 pub(super) const ALIGNMENT_ERROR: i32 = -4303;
 pub(super) const DECODE_ERROR: i32 = -4304;
 pub(super) const UNIMPLEMENTED: i32 = -4305;
+pub(super) const KEY_SIZE_ERROR: i32 = -4310;
 
 /// `CCOptions` bit flags.
 pub(super) const PKCS7_PADDING: u32 = 1;
@@ -200,12 +200,17 @@ impl Cryptor {
         Ok(())
     }
 
+    /// Whether this is a CBC cryptor, the only kind with an initial vector.
+    pub(super) fn chains(&self) -> bool {
+        self.chained && self.cipher.is_ok()
+    }
+
     /// Returns the maximum bytes written for `length` additional input bytes.
     pub fn output_length(&self, length: usize, last: bool) -> usize {
-        let total = self.pending.len() + length;
+        let total = self.pending.len().saturating_add(length);
         match (last, self.decrypt, self.padded) {
             (false, _, _) => self.ready(total),
-            (true, false, true) => total / self.block_size() * self.block_size() + self.block_size(),
+            (true, false, true) => (total / self.block_size() * self.block_size()).saturating_add(self.block_size()),
             (true, _, _) => total,
         }
     }
@@ -429,11 +434,6 @@ pub(crate) extern "C" fn cc_crypt(
             status
         }
     }
-}
-
-/// Registers the `CCCrypt` C symbol.
-pub(super) fn register(registry: &mut Registry) {
-    registry.function("CCCrypt", cc_crypt as usize);
 }
 
 /// Returns the output buffer size `CCCrypt` requires before executing (`CCCryptorGetOutputLength`).

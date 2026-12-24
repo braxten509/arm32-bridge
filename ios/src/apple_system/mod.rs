@@ -12,9 +12,11 @@ pub mod groups;
 pub mod heap;
 pub mod io;
 pub mod libc;
+pub mod logging;
 pub mod mach;
 pub mod near;
 pub mod net;
+pub mod notifications;
 pub mod suspend;
 pub mod threads;
 pub mod timers;
@@ -33,6 +35,8 @@ pub fn register(registry: &mut Registry) {
     net::register(registry);
     timers::register(registry);
     groups::register(registry);
+    logging::register(registry);
+    notifications::register(registry);
 }
 
 /// The system's own error number for this thread (named differently on Android).

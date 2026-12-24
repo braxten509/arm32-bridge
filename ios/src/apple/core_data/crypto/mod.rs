@@ -1,19 +1,25 @@
 //! CommonCrypto hashing, encryption, and password-key entry points.
 //!
-//! Covers `CC_MD5`, `CC_SHA1`, `CC_SHA256`, `CCHmac`, `CCCrypt`, and `CCKeyDerivationPBKDF`.
+//! Covers the MD5 and SHA digests, `CCHmac` (one-shot and in pieces), `CCCrypt`, the `CCCryptor`
+//! functions, `CCKeyDerivationPBKDF`, and `CCRandomGenerateBytes`.
 //!
 //! Used by `crate::apple::register`, `crate::apple::core_data::security_key` tests, and
 //! `crate::iphone_32bit` (via `md5`, `sha1`, `sha256`, `crypt`, `Cryptor`, and `cc_crypt`).
 //!
 //! Uses `crate::loader::symbols::Registry` and delegates hashing to `digest` and `wide_digest`,
-//! block/stream ciphers to `cipher`, and PBKDF2 to `derivation`.
+//! block/stream ciphers to `cipher` (called by 64-bit games through `cipher_calls`), piecewise
+//! HMAC to `streaming_hmac`,
+//! PBKDF2 to `derivation`, and `CCRandomGenerateBytes` to `random_bytes`.
 //!
 //! Main parts, in order: submodule declarations, public re-exports, `register`, and shared raw
 //! byte-slice helpers used by both submodules.
 
 mod cipher;
+mod cipher_calls;
 mod derivation;
 mod digest;
+mod random_bytes;
+mod streaming_hmac;
 mod wide_digest;
 
 #[cfg(test)]
@@ -25,11 +31,13 @@ pub(crate) use cipher::cc_crypt;
 pub use cipher::{crypt, Cryptor};
 pub use digest::{md5, sha1, sha256};
 
-/// Registers CommonCrypto digest, HMAC, one-shot encryption, and key derivation C entry points.
+/// Registers CommonCrypto digest, HMAC, encryption, and key derivation C entry points.
 pub fn register(registry: &mut Registry) {
     digest::register(registry);
-    cipher::register(registry);
+    cipher_calls::register(registry);
     derivation::register(registry);
+    random_bytes::register(registry);
+    streaming_hmac::register(registry);
 }
 
 /// Views a raw pointer and length as an immutable byte slice, returning `&[]` if null or empty.
