@@ -2571,6 +2571,7 @@ initWithString:locale:	@@:@@
 initWithString:relativeToURL:	@@:@@
 initWithStyle:	@@:i
 initWithStyle:reuseIdentifier:	@@:i@
+initWithSuiteName:	@@:@
 initWithTCPPort:	@@:S
 initWithTabBarSystemItem:tag:	@@:ii
 initWithTagSchemes:options:	@@:@I

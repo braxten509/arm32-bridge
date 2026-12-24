@@ -7,11 +7,12 @@
 //! Main parts, in order: save delay and locking globals, `Defaults` struct, `save_changed_defaults`
 //! and `register`, internal read/write helpers, and `NSUserDefaults` Objective-C method handlers.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use super::bundle::{bundle_identifier, home};
-use crate::apple::core_data::{collections, plist, run_loop, string};
+use crate::apple::core_data::{collections, data, plist, run_loop, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::libc::parking::Reentrant;
@@ -23,6 +24,9 @@ const DEFAULTS_SAVE_DELAY: f64 = 5.0;
 
 static DEFAULTS: Mutex<Option<Defaults>> = Mutex::new(None);
 static DEFAULTS_OBJECT: OnceLock<Id> = OnceLock::new();
+static SUITE_DEFAULTS: LazyLock<Mutex<HashMap<String, Defaults>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static INSTANCE_SUITES: LazyLock<Mutex<HashMap<Id, Option<String>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static INSTANCE_EXTRA_SUITES: LazyLock<Mutex<HashMap<Id, Vec<String>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Reentrant lock serializing all reads, edits, and disk saves of `NSUserDefaults`.
 ///
@@ -40,6 +44,7 @@ pub(super) static TEST_DEFAULTS_PATH: Mutex<Option<String>> = Mutex::new(None);
 struct Defaults {
     values: Id,
     registered: Id,
+    dirty: bool,
 }
 
 /// Flushes user defaults to disk if any setting has changed since the last save.
@@ -56,18 +61,24 @@ pub(super) fn register() {
     methods(
         defaults,
         &[
+            ("initWithSuiteName:", defaults_init_with_suite as usize),
+            ("addSuiteNamed:", defaults_add_suite as usize),
+            ("removeSuiteNamed:", defaults_remove_suite as usize),
             ("objectForKey:", defaults_object_for_key as usize),
             ("valueForKey:", defaults_object_for_key as usize),
             ("stringForKey:", defaults_string_for_key as usize),
+            ("stringArrayForKey:", defaults_string_array_for_key as usize),
             ("arrayForKey:", defaults_typed_object as usize),
             ("dictionaryForKey:", defaults_typed_object as usize),
             ("dataForKey:", defaults_typed_object as usize),
+            ("URLForKey:", defaults_url_for_key as usize),
             ("boolForKey:", defaults_bool as usize),
             ("integerForKey:", defaults_integer as usize),
             ("floatForKey:", defaults_float as usize),
             ("doubleForKey:", defaults_double as usize),
             ("setObject:forKey:", defaults_set_object as usize),
             ("setValue:forKey:", defaults_set_object as usize),
+            ("setURL:forKey:", defaults_set_url as usize),
             ("setBool:forKey:", defaults_set_bool as usize),
             ("setInteger:forKey:", defaults_set_integer as usize),
             ("setFloat:forKey:", defaults_set_float as usize),
@@ -86,6 +97,45 @@ pub(super) fn register() {
     );
 }
 
+fn suite_name_for(instance: Id) -> Option<String> {
+    if instance == 0 {
+        return None;
+    }
+    INSTANCE_SUITES.lock().unwrap().get(&instance).cloned().flatten()
+}
+
+fn suite_path(suite: &str) -> String {
+    let safe: String = suite
+        .chars()
+        .map(|character| {
+            if character == '/' || character == '\\' || character == '\0' {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let safe = safe.replace("..", "_");
+    format!("{}/Library/Preferences/{safe}.plist", home())
+}
+
+fn load_defaults_from(path: &str) -> Defaults {
+    // Loaded values stay immutable inside the mutable root dictionary, matching Apple.
+    let values = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| plist::parse(&bytes))
+        .map(|parsed| plist::to_immutable_object(&parsed))
+        .filter(|&object| collections::is_dictionary(object))
+        .map(|object| runtime::send(object, "mutableCopy", &[]))
+        .unwrap_or_else(|| runtime::send(collections::dictionary_from(&[]), "mutableCopy", &[]));
+    let registered = runtime::send(collections::dictionary_from(&[]), "mutableCopy", &[]);
+    Defaults {
+        values,
+        registered,
+        dirty: false,
+    }
+}
+
 fn defaults_path() -> String {
     #[cfg(test)]
     if let Some(path) = TEST_DEFAULTS_PATH.lock().unwrap().clone() {
@@ -97,18 +147,24 @@ fn defaults_path() -> String {
 fn with_defaults<R>(action: impl FnOnce(&mut Defaults) -> R) -> R {
     let mut guard = DEFAULTS.lock().unwrap();
     if guard.is_none() {
-        // Loaded values stay immutable inside the mutable root dictionary, matching Apple.
-        let values = std::fs::read(defaults_path())
-            .ok()
-            .and_then(|bytes| plist::parse(&bytes))
-            .map(|parsed| plist::to_immutable_object(&parsed))
-            .filter(|&object| collections::is_dictionary(object))
-            .map(|object| runtime::send(object, "mutableCopy", &[]))
-            .unwrap_or_else(|| runtime::send(collections::dictionary_from(&[]), "mutableCopy", &[]));
-        let registered = runtime::send(collections::dictionary_from(&[]), "mutableCopy", &[]);
-        *guard = Some(Defaults { values, registered });
+        *guard = Some(load_defaults_from(&defaults_path()));
     }
     action(guard.as_mut().unwrap())
+}
+
+fn with_suite_defaults<R>(suite: &str, action: impl FnOnce(&mut Defaults) -> R) -> R {
+    let mut guard = SUITE_DEFAULTS.lock().unwrap();
+    let entry = guard
+        .entry(suite.to_string())
+        .or_insert_with(|| load_defaults_from(&suite_path(suite)));
+    action(entry)
+}
+
+fn with_instance_defaults<R>(this: Id, action: impl FnOnce(&mut Defaults) -> R) -> R {
+    match suite_name_for(this) {
+        Some(suite) => with_suite_defaults(&suite, action),
+        None => with_defaults(action),
+    }
 }
 
 fn locked_defaults<R>(work: impl FnOnce() -> R) -> R {
@@ -118,20 +174,32 @@ fn locked_defaults<R>(work: impl FnOnce() -> R) -> R {
     result
 }
 
-fn defaults_get(key: Id) -> Id {
+fn defaults_get(this: Id, key: Id) -> Id {
     locked_defaults(|| {
-        let (values, registered) = with_defaults(|defaults| (defaults.values, defaults.registered));
+        let (values, registered) = with_instance_defaults(this, |defaults| (defaults.values, defaults.registered));
         let value = collections::dictionary_get(values, key);
         if value != 0 {
-            value
-        } else {
-            collections::dictionary_get(registered, key)
+            return value;
         }
+        let extra_suites = INSTANCE_EXTRA_SUITES
+            .lock()
+            .unwrap()
+            .get(&this)
+            .cloned()
+            .unwrap_or_default();
+        for suite in extra_suites {
+            let suite_values = with_suite_defaults(&suite, |defaults| defaults.values);
+            let found = collections::dictionary_get(suite_values, key);
+            if found != 0 {
+                return found;
+            }
+        }
+        collections::dictionary_get(registered, key)
     })
 }
 
 /// Stores an immutable property-list deep copy of `value` for `key`, rejecting non-plist values.
-fn defaults_set(key: Id, value: Id) {
+fn defaults_set(this: Id, key: Id, value: Id) {
     let copy = if value == 0 {
         0
     } else {
@@ -148,7 +216,10 @@ fn defaults_set(key: Id, value: Id) {
         }
     };
     locked_defaults(|| {
-        let values = with_defaults(|defaults| defaults.values);
+        let values = with_instance_defaults(this, |defaults| {
+            defaults.dirty = true;
+            defaults.values
+        });
         if copy == 0 {
             runtime::send(values, "removeObjectForKey:", &[key]);
         } else {
@@ -186,12 +257,59 @@ extern "C" fn standard_defaults(_: Class, _: Sel) -> Id {
     *DEFAULTS_OBJECT.get_or_init(|| runtime::alloc_instance(runtime::class_named("NSUserDefaults")))
 }
 
-extern "C" fn defaults_object_for_key(_this: Id, _: Sel, key: Id) -> Id {
-    defaults_get(key)
+extern "C" fn defaults_init_with_suite(this: Id, _: Sel, suite: Id) -> Id {
+    if this == 0 {
+        return 0;
+    }
+    INSTANCE_EXTRA_SUITES.lock().unwrap().remove(&this);
+    if suite == 0 {
+        INSTANCE_SUITES.lock().unwrap().insert(this, None);
+        return this;
+    }
+    let name = string::get(suite);
+    if name.is_empty() {
+        INSTANCE_SUITES.lock().unwrap().insert(this, None);
+        return this;
+    }
+    if name == "NSGlobalDomain" || name == bundle_identifier() {
+        INSTANCE_SUITES.lock().unwrap().remove(&this);
+        return 0;
+    }
+    INSTANCE_SUITES.lock().unwrap().insert(this, Some(name));
+    this
 }
 
-extern "C" fn defaults_string_for_key(_this: Id, _: Sel, key: Id) -> Id {
-    let value = defaults_get(key);
+extern "C" fn defaults_add_suite(this: Id, _: Sel, suite: Id) {
+    if this == 0 || suite == 0 {
+        return;
+    }
+    let name = string::get(suite);
+    if name.is_empty() || name == "NSGlobalDomain" || name == bundle_identifier() {
+        return;
+    }
+    let mut table = INSTANCE_EXTRA_SUITES.lock().unwrap();
+    let suites = table.entry(this).or_default();
+    if !suites.iter().any(|existing| existing == &name) {
+        suites.push(name);
+    }
+}
+
+extern "C" fn defaults_remove_suite(this: Id, _: Sel, suite: Id) {
+    if this == 0 || suite == 0 {
+        return;
+    }
+    let name = string::get(suite);
+    if let Some(suites) = INSTANCE_EXTRA_SUITES.lock().unwrap().get_mut(&this) {
+        suites.retain(|existing| existing != &name);
+    }
+}
+
+extern "C" fn defaults_object_for_key(this: Id, _: Sel, key: Id) -> Id {
+    defaults_get(this, key)
+}
+
+extern "C" fn defaults_string_for_key(this: Id, _: Sel, key: Id) -> Id {
+    let value = defaults_get(this, key);
     if string::is_string(value) {
         value
     } else if collections::is_number(value) {
@@ -201,83 +319,166 @@ extern "C" fn defaults_string_for_key(_this: Id, _: Sel, key: Id) -> Id {
     }
 }
 
-extern "C" fn defaults_typed_object(_this: Id, _: Sel, key: Id) -> Id {
-    defaults_get(key)
+extern "C" fn defaults_string_array_for_key(this: Id, _: Sel, key: Id) -> Id {
+    let value = defaults_get(this, key);
+    if !collections::is_array(value) {
+        return 0;
+    }
+    let count = runtime::send(value, "count", &[]);
+    for index in 0..count {
+        let item = runtime::send(value, "objectAtIndex:", &[index]);
+        if !string::is_string(item) {
+            return 0;
+        }
+    }
+    value
 }
 
-extern "C" fn defaults_bool(_this: Id, _: Sel, key: Id) -> bool {
-    number_of(defaults_get(key)) != 0.0
+extern "C" fn defaults_typed_object(this: Id, _: Sel, key: Id) -> Id {
+    defaults_get(this, key)
 }
 
-extern "C" fn defaults_integer(_this: Id, _: Sel, key: Id) -> isize {
-    number_of(defaults_get(key)) as isize
+extern "C" fn defaults_url_for_key(this: Id, _: Sel, key: Id) -> Id {
+    let value = defaults_get(this, key);
+    if value == 0 {
+        return 0;
+    }
+    if string::is_string(value) {
+        let text = string::get(value);
+        if text.contains("://") {
+            return runtime::send(runtime::class_named("NSURL"), "URLWithString:", &[value]);
+        }
+        return runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[value]);
+    }
+    if data::is_data(value) {
+        return runtime::send(
+            runtime::class_named("NSKeyedUnarchiver"),
+            "unarchiveObjectWithData:",
+            &[value],
+        );
+    }
+    0
 }
 
-extern "C" fn defaults_float(_this: Id, _: Sel, key: Id) -> f32 {
-    number_of(defaults_get(key)) as f32
+extern "C" fn defaults_bool(this: Id, _: Sel, key: Id) -> bool {
+    number_of(defaults_get(this, key)) != 0.0
 }
 
-extern "C" fn defaults_double(_this: Id, _: Sel, key: Id) -> f64 {
-    number_of(defaults_get(key))
+extern "C" fn defaults_integer(this: Id, _: Sel, key: Id) -> isize {
+    number_of(defaults_get(this, key)) as isize
 }
 
-extern "C" fn defaults_set_object(_this: Id, _: Sel, value: Id, key: Id) {
-    defaults_set(key, value);
+extern "C" fn defaults_float(this: Id, _: Sel, key: Id) -> f32 {
+    number_of(defaults_get(this, key)) as f32
 }
 
-extern "C" fn defaults_set_bool(_this: Id, _: Sel, value: u8, key: Id) {
-    defaults_set(key, collections::number_bool(value != 0));
+extern "C" fn defaults_double(this: Id, _: Sel, key: Id) -> f64 {
+    number_of(defaults_get(this, key))
 }
 
-extern "C" fn defaults_set_integer(_this: Id, _: Sel, value: isize, key: Id) {
-    defaults_set(key, collections::number_int(value as i64));
+extern "C" fn defaults_set_object(this: Id, _: Sel, value: Id, key: Id) {
+    defaults_set(this, key, value);
 }
 
-extern "C" fn defaults_set_float(_this: Id, _: Sel, value: f32, key: Id) {
-    defaults_set(key, collections::number_float(value as f64));
+extern "C" fn defaults_set_url(this: Id, _: Sel, url: Id, key: Id) {
+    if url == 0 {
+        defaults_set(this, key, 0);
+        return;
+    }
+    let is_file = runtime::send(url, "isFileURL", &[]) != 0;
+    let stored = if is_file {
+        runtime::send(url, "path", &[])
+    } else {
+        runtime::send(
+            runtime::class_named("NSKeyedArchiver"),
+            "archivedDataWithRootObject:",
+            &[url],
+        )
+    };
+    defaults_set(this, key, stored);
 }
 
-extern "C" fn defaults_set_double(_this: Id, _: Sel, value: f64, key: Id) {
-    defaults_set(key, collections::number_float(value));
+extern "C" fn defaults_set_bool(this: Id, _: Sel, value: u8, key: Id) {
+    defaults_set(this, key, collections::number_bool(value != 0));
 }
 
-extern "C" fn defaults_remove(_this: Id, _: Sel, key: Id) {
-    defaults_set(key, 0);
+extern "C" fn defaults_set_integer(this: Id, _: Sel, value: isize, key: Id) {
+    defaults_set(this, key, collections::number_int(value as i64));
 }
 
-extern "C" fn defaults_register(_this: Id, _: Sel, values: Id) {
+extern "C" fn defaults_set_float(this: Id, _: Sel, value: f32, key: Id) {
+    defaults_set(this, key, collections::number_float(value as f64));
+}
+
+extern "C" fn defaults_set_double(this: Id, _: Sel, value: f64, key: Id) {
+    defaults_set(this, key, collections::number_float(value));
+}
+
+extern "C" fn defaults_remove(this: Id, _: Sel, key: Id) {
+    defaults_set(this, key, 0);
+}
+
+extern "C" fn defaults_register(this: Id, _: Sel, values: Id) {
     locked_defaults(|| {
-        let registered = with_defaults(|defaults| defaults.registered);
+        let registered = with_instance_defaults(this, |defaults| defaults.registered);
         runtime::send(registered, "addEntriesFromDictionary:", &[values]);
     });
 }
 
+fn write_plist_atomic(values: Id, path: &str) -> bool {
+    match plist::from_object(values) {
+        Some(value) => {
+            let temporary = format!("{path}.part");
+            std::fs::write(&temporary, plist::to_xml(&value))
+                .and_then(|_| std::fs::rename(&temporary, path))
+                .is_ok()
+        }
+        None => false,
+    }
+}
+
 /// Atomically writes the preferences XML plist via a `.part` file, retrying later on failure.
-extern "C" fn defaults_synchronize(_this: Id, _: Sel) -> bool {
+extern "C" fn defaults_synchronize(this: Id, _: Sel) -> bool {
     locked_defaults(|| {
-        let values = with_defaults(|defaults| defaults.values);
-        let written = match plist::from_object(values) {
-            Some(value) => {
-                let path = defaults_path();
-                let temporary = format!("{path}.part");
-                std::fs::write(&temporary, plist::to_xml(&value))
-                    .and_then(|_| std::fs::rename(&temporary, &path))
-                    .is_ok()
+        if let Some(suite) = suite_name_for(this) {
+            let values = with_suite_defaults(&suite, |defaults| defaults.values);
+            let written = write_plist_atomic(values, &suite_path(&suite));
+            if written {
+                with_suite_defaults(&suite, |defaults| defaults.dirty = false);
             }
-            None => false,
-        };
-        if written {
+            return written;
+        }
+        let values = with_defaults(|defaults| defaults.values);
+        let mut all_written = write_plist_atomic(values, &defaults_path());
+        if all_written {
+            with_defaults(|defaults| defaults.dirty = false);
+        }
+        let dirty_suites: Vec<(String, Id)> = SUITE_DEFAULTS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, defaults)| defaults.dirty)
+            .map(|(name, defaults)| (name.clone(), defaults.values))
+            .collect();
+        for (suite, suite_values) in dirty_suites {
+            if write_plist_atomic(suite_values, &suite_path(&suite)) {
+                with_suite_defaults(&suite, |defaults| defaults.dirty = false);
+            } else {
+                all_written = false;
+            }
+        }
+        if all_written {
             DEFAULTS_CHANGED.store(false, Ordering::SeqCst);
         } else if DEFAULTS_CHANGED.load(Ordering::SeqCst) {
             save_later();
         }
-        written
+        all_written
     })
 }
 
-extern "C" fn defaults_dictionary(_this: Id, _: Sel) -> Id {
+extern "C" fn defaults_dictionary(this: Id, _: Sel) -> Id {
     locked_defaults(|| {
-        let (values, registered) = with_defaults(|defaults| (defaults.values, defaults.registered));
+        let (values, registered) = with_instance_defaults(this, |defaults| (defaults.values, defaults.registered));
         let merged = runtime::send(registered, "mutableCopy", &[]);
         runtime::send(merged, "addEntriesFromDictionary:", &[values]);
         merged
@@ -285,23 +486,47 @@ extern "C" fn defaults_dictionary(_this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn defaults_persistent_domain(_this: Id, _: Sel, name: Id) -> Id {
-    if string::get(name) != bundle_identifier() {
+    let domain = string::get(name);
+    if domain == bundle_identifier() {
+        return locked_defaults(|| {
+            let values = with_defaults(|defaults| defaults.values);
+            runtime::send(values, "copy", &[])
+        });
+    }
+    if domain.is_empty() || domain == "NSGlobalDomain" {
         return 0;
     }
     locked_defaults(|| {
-        let values = with_defaults(|defaults| defaults.values);
-        runtime::send(values, "copy", &[])
+        let values = with_suite_defaults(&domain, |defaults| defaults.values);
+        if runtime::send(values, "count", &[]) == 0 {
+            0
+        } else {
+            runtime::send(values, "copy", &[])
+        }
     })
 }
 
 extern "C" fn defaults_set_persistent_domain(_this: Id, _: Sel, domain: Id, name: Id) {
-    if string::get(name) != bundle_identifier() {
-        crate::log!("settings for another app ({}) were not saved", string::get(name));
+    let target = string::get(name);
+    let copy = runtime::send(domain, "mutableCopy", &[]);
+    if target == bundle_identifier() {
+        locked_defaults(|| {
+            with_defaults(|defaults| {
+                defaults.values = copy;
+                defaults.dirty = true;
+            });
+            defaults_changed();
+        });
         return;
     }
-    let copy = runtime::send(domain, "mutableCopy", &[]);
+    if target.is_empty() || target == "NSGlobalDomain" {
+        return;
+    }
     locked_defaults(|| {
-        with_defaults(|defaults| defaults.values = copy);
+        with_suite_defaults(&target, |defaults| {
+            defaults.values = copy;
+            defaults.dirty = true;
+        });
         defaults_changed();
     });
 }
