@@ -5,8 +5,8 @@
 //! `CTCarrier`, `GKLocalPlayer`/`GKLeaderboard`/`GKAchievement`, `CMMotionManager`,
 //! `CLLocationManager`, and `SecRandomCopyBytes`.
 //!
-//! Uses `crate::apple::core_data::{run_loop, string}`, `crate::apple_objects::runtime`, and
-//! `crate::loader::run`.
+//! Uses `crate::apple::core_data::{run_loop, string}`, `crate::apple::services::system`,
+//! `crate::apple_objects::runtime`, and `crate::loader::run`.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Once;
@@ -149,6 +149,9 @@ fn ad_client_twitter_social_and_telephony_classes_answer_offline() {
 
 #[test]
 fn game_center_motion_and_location_missing_selectors_round_trip() {
+    let _motion_guard = crate::apple::services::system::MOTION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
     let local = runtime::send(runtime::class_named("GKLocalPlayer"), "localPlayer", &[]);
     assert_eq!(runtime::send(local, "friends", &[]), 0);

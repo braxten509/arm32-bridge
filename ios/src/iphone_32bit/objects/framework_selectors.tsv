@@ -7195,3 +7195,8 @@ determineAppInstallationAttributionWithCompletionHandler:	v@:@?
 lookupAdConversionDetails:	v@:@?
 requestAttributionDetailsWithBlock:	v@:@?
 sharedClient	@@:
+initWithData:options:documentAttributes:error:	@@:@@^@^@
+openURL:options:completionHandler:	v@:@@@?
+preferredContentSizeCategory	@@:
+preferredFontForTextStyle:	@@:@
+systemFontOfSize:weight:	@@:ff

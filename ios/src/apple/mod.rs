@@ -35,6 +35,7 @@ const IMMUTABLE_COPY_CLASSES: &[&str] = &[
 pub fn register(registry: &mut Registry) {
     shared::object::define(registry);
     shared::object::define_proxy();
+    crate::apple_system::logging::define_log_class(registry);
     core_data::string::register(registry);
     services::contacts::register(registry);
     core_data::attributed::register(registry);

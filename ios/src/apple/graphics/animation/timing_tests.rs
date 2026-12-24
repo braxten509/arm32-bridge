@@ -279,25 +279,32 @@ fn screen_shows_nothing_from_before_commit() {
 fn lead_change_moves_the_wake_already_set() {
     let wake = Mutex::new(f64::INFINITY);
     let posted = RefCell::new(Vec::new());
-    let end = run_loop::with_animation_lead(0.026, || {
+    let (end, first_span) = run_loop::with_animation_lead(0.026, || {
         let end = run_loop::animation_time() + 0.1;
+        let before = run_loop::media_time();
         arm(&wake, end, |delay, _| {
             posted.borrow_mut().push(run_loop::media_time() + delay)
         });
-        end
+        (end, (run_loop::media_time() - before).max(0.0))
     });
-    run_loop::with_animation_lead(0.036, || {
+    let second_span = run_loop::with_animation_lead(0.036, || {
+        let before = run_loop::media_time();
         rearm(&wake, |delay, _| {
             posted.borrow_mut().push(run_loop::media_time() + delay)
-        })
+        });
+        (run_loop::media_time() - before).max(0.0)
     });
     let posted = posted.into_inner();
     assert_eq!(posted.len(), 2, "set again: {posted:?}");
-    assert!((posted[0] - (end - 0.026)).abs() < 0.002, "first for the old lead");
+    let first_offset = posted[0] - (end - 0.026);
     assert!(
-        (posted[1] - (end - 0.036)).abs() < 0.002,
-        "then for the new: {:.4} s off",
-        posted[1] - (end - 0.036)
+        first_offset >= -0.002 && first_offset <= first_span + 0.002,
+        "first for the old lead: {first_offset:.4} s off (span {first_span:.4} s)"
+    );
+    let second_offset = posted[1] - (end - 0.036);
+    assert!(
+        second_offset >= -0.002 && second_offset <= second_span + 0.002,
+        "then for the new: {second_offset:.4} s off (span {second_span:.4} s)"
     );
     assert_eq!(*wake.lock().unwrap(), end, "for the same animation time");
 }

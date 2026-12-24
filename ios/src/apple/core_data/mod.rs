@@ -11,6 +11,7 @@ mod accelerate_matrix;
 #[cfg(test)]
 mod accelerate_tests;
 pub mod attributed;
+mod attributed_documents;
 mod attributed_runs;
 pub mod bzip2;
 pub mod changes;
@@ -23,6 +24,7 @@ pub mod dates;
 pub mod exception;
 pub mod files;
 pub mod foundation;
+mod html_text;
 pub mod invocation;
 pub mod json;
 pub mod keychain;

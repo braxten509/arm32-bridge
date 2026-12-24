@@ -83,4 +83,6 @@ pub fn register(registry: &mut Registry) {
     registry.data("CGSizeZero", leak(Size::default()));
     // UIEdgeInsets: top, left, bottom, right.
     registry.data("UIEdgeInsetsZero", leak([0.0f64; 4]));
+    // UIOffset: horizontal, vertical.
+    registry.data("UIOffsetZero", leak([0.0f64; 2]));
 }

@@ -27,10 +27,6 @@ const STRUCT_LOCK_COUNT: usize = 64;
 const STRUCT_LOCK_ADDRESS_SHIFT: usize = 4;
 const PROPERTY_COPY_MUTABLE: i8 = 2;
 const ASSOCIATION_ASSIGN: usize = 0;
-const PROTOCOL_NAME_OFFSET: usize = 8;
-const PROTOCOL_LIST_OFFSET: usize = 16;
-const PROTOCOL_LIST_HEADER_BYTES: usize = 8;
-const POINTER_BYTES: usize = 8;
 
 /// Like Apple's runtime: atomic struct properties are guarded by one of a
 /// few locks picked by the property's address.
@@ -92,7 +88,6 @@ pub fn register(registry: &mut Registry) {
     registry.function("sel_getName", sel_get_name as usize);
     registry.function("object_getClass", object_get_class as usize);
     registry.function("class_getName", class_get_name as usize);
-    registry.function("protocol_conformsToProtocol", protocol_conforms as usize);
     registry.function("__objc_personality_v0", personality as usize);
     reflect::register(registry);
     message_forward::register(registry);
@@ -294,25 +289,6 @@ fn remove_associated(object: Id) {
     // Outside the lock: releasing may run clean-up that associates or removes.
     for value in released {
         crate::apple::shared::counted::release(value);
-    }
-}
-
-extern "C" fn protocol_conforms(protocol: usize, other: usize) -> bool {
-    if protocol == other {
-        return true;
-    }
-    unsafe {
-        let name = runtime::cstr(*((other + PROTOCOL_NAME_OFFSET) as *const usize));
-        let list = *((protocol + PROTOCOL_LIST_OFFSET) as *const usize);
-        if list == 0 {
-            return false;
-        }
-        let count = *(list as *const u64) as usize;
-        (0..count).any(|i| {
-            let adopted = *((list + PROTOCOL_LIST_HEADER_BYTES + i * POINTER_BYTES) as *const usize);
-            runtime::cstr(*((adopted + PROTOCOL_NAME_OFFSET) as *const usize)) == name
-                || protocol_conforms(adopted, other)
-        })
     }
 }
 
