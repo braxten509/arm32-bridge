@@ -4,13 +4,17 @@
 //! Apple's socket address layout, IPv6 family number, option/flag/poll bits, and lookup errors
 //! to and from Linux/Android while keeping all non-loopback network traffic offline.
 //!
-//! Main parts, in order: job submodules (`addresses`, `control`, `lookup`, `options`, `sockets`),
-//! crate-internal re-exports for the 32-bit bridge, companion tests, and `register`.
+//! Main parts, in order: job submodules (`addresses`, `control`, `interfaces`, `lookup`,
+//! `messages`, `options`, `resolver`, `send_file`, `sockets`), crate-internal re-exports for the 32-bit bridge, companion tests, and `register`.
 
 mod addresses;
 mod control;
+mod interfaces;
 mod lookup;
+mod messages;
 mod options;
+mod resolver;
+mod send_file;
 mod sockets;
 
 #[cfg(test)]
@@ -37,4 +41,8 @@ pub fn register(registry: &mut Registry) {
     options::register(registry);
     control::register(registry);
     lookup::register(registry);
+    interfaces::register(registry);
+    messages::register(registry);
+    resolver::register(registry);
+    send_file::register(registry);
 }

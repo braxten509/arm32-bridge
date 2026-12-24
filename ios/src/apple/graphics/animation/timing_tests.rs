@@ -156,68 +156,72 @@ fn the_animation_clock_leads_by_the_phones_present_lead() {
         run_loop::lead_with_extra(0.026, 50.0)
     );
     for lead in [0.0, 0.026] {
-        run_loop::with_animation_lead(lead, || {
-            let layer = runtime::send(
-                runtime::send(runtime::class_named("CALayer"), "alloc", &[]),
-                "init",
-                &[],
-            );
-            let fade = basic(
-                "opacity",
-                collections::number_float(0.0),
-                collections::number_float(1.0),
-            );
-            anim_set_duration(fade, 0, 0.1);
-            let before = run_loop::media_time();
-            add(layer, fade, string::make("fade"));
-            let added = run_loop::media_time();
-            let copy = layer_animation_for_key(layer, 0, string::make("fade"));
-            let begin = number(copy, "beginTime", 0.0);
-            assert!(
-                begin >= before + lead - 1e-9 && begin <= added + lead + 1e-9,
-                "lead {lead}: added, begins {:.4} s after now",
-                begin - before
-            );
-            // Busy for 20 ms more in the same turn: the animation begins at commit.
-            std::thread::sleep(Duration::from_millis(20));
-            let (before, _) = (run_loop::media_time(), commit());
-            let after = run_loop::media_time();
-            let begin = number(copy, "beginTime", 0.0);
-            assert!(
-                begin >= before + lead - 1e-9 && begin <= after + lead + 1e-9,
-                "lead {lead}: committed, begins {:.4} s after now",
-                begin - before
-            );
-            // Tick on the animation clock until removed: it must end `lead` sooner in real time.
-            // Each tick's clock reading is fenced by media time read just before and after, so
-            // the check holds however late the ticks run on a busy machine.
-            let (expected_end, give_up) = (begin + 0.1 - lead, before + 0.4);
-            let (mut last_kept, mut removed) = (f64::NEG_INFINITY, None);
-            loop {
-                let media_before = run_loop::media_time();
-                let clock = run_loop::animation_time();
-                let media_after = run_loop::media_time();
-                tick_at(Some(layer), clock);
-                if layer_animation_for_key(layer, 0, string::make("fade")) == 0 {
-                    removed = Some(media_after);
-                    break;
-                }
-                if media_before > give_up {
-                    break;
-                }
-                last_kept = media_before;
-                std::thread::sleep(Duration::from_micros(500));
-            }
-            let removed = removed.unwrap_or_else(|| panic!("lead {lead}: never removed"));
-            assert!(
-                last_kept < expected_end + 1e-6 && removed >= expected_end - 1e-6,
-                "lead {lead}: still shown {:.4} s and gone {:.4} s after its last frame",
-                last_kept - expected_end,
-                removed - expected_end
-            );
-            layer_remove_all_animations(layer, 0);
-        });
+        // One main turn throughout: another test's run loop would tick this animation too, and
+        // could remove it between a clock reading here and the look at it.
+        run_loop::as_main(|| run_loop::with_animation_lead(lead, || check_animation_under_lead(lead)));
     }
+}
+
+fn check_animation_under_lead(lead: f64) {
+    let layer = runtime::send(
+        runtime::send(runtime::class_named("CALayer"), "alloc", &[]),
+        "init",
+        &[],
+    );
+    let fade = basic(
+        "opacity",
+        collections::number_float(0.0),
+        collections::number_float(1.0),
+    );
+    anim_set_duration(fade, 0, 0.1);
+    let before = run_loop::media_time();
+    add(layer, fade, string::make("fade"));
+    let added = run_loop::media_time();
+    let copy = layer_animation_for_key(layer, 0, string::make("fade"));
+    let begin = number(copy, "beginTime", 0.0);
+    assert!(
+        begin >= before + lead - 1e-9 && begin <= added + lead + 1e-9,
+        "lead {lead}: added, begins {:.4} s after now",
+        begin - before
+    );
+    // Busy for 20 ms more in the same turn: the animation begins at commit.
+    std::thread::sleep(Duration::from_millis(20));
+    let (before, _) = (run_loop::media_time(), commit());
+    let after = run_loop::media_time();
+    let begin = number(copy, "beginTime", 0.0);
+    assert!(
+        begin >= before + lead - 1e-9 && begin <= after + lead + 1e-9,
+        "lead {lead}: committed, begins {:.4} s after now",
+        begin - before
+    );
+    // Tick on the animation clock until removed: it must end `lead` sooner in real time.
+    // Each tick's clock reading is fenced by media time read just before and after, so
+    // the check holds however late the ticks run on a busy machine.
+    let (expected_end, give_up) = (begin + 0.1 - lead, before + 0.4);
+    let (mut last_kept, mut removed) = (f64::NEG_INFINITY, None);
+    loop {
+        let media_before = run_loop::media_time();
+        let clock = run_loop::animation_time();
+        let media_after = run_loop::media_time();
+        tick_at(Some(layer), clock);
+        if layer_animation_for_key(layer, 0, string::make("fade")) == 0 {
+            removed = Some(media_after);
+            break;
+        }
+        if media_before > give_up {
+            break;
+        }
+        last_kept = media_before;
+        std::thread::sleep(Duration::from_micros(500));
+    }
+    let removed = removed.unwrap_or_else(|| panic!("lead {lead}: never removed"));
+    assert!(
+        last_kept < expected_end + 1e-6 && removed >= expected_end - 1e-6,
+        "lead {lead}: still shown {:.4} s and gone {:.4} s after its last frame",
+        last_kept - expected_end,
+        removed - expected_end
+    );
+    layer_remove_all_animations(layer, 0);
 }
 
 /// The render server never draws a time before the commit that began an animation.

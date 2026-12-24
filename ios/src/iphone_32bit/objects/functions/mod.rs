@@ -114,6 +114,12 @@ impl Ctx<'_> {
         self.lock().guest_selector(self.g, text)
     }
 
+    /// Tells this game's records from another's: two games' memory (as in
+    /// checks running side by side) can use the same guest addresses.
+    pub(super) fn game(&self) -> usize {
+        std::ptr::from_ref(self.bridge) as usize
+    }
+
     fn lock(&self) -> MutexGuard<'_, Bridge> {
         self.bridge.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

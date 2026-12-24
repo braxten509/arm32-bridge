@@ -6,7 +6,7 @@
 //! Uses `super::{archive, decoder, outlet_collection, placeholders}`,
 //! `crate::apple::core_data::{collections, data, plist, string}`,
 //! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
-//! `crate::apple_system::io`, and `crate::loader::try_app_folder`.
+//! `crate::apple_system::system_information`, and `crate::loader::try_app_folder`.
 //!
 //! Main parts, in order: cache and layout constants, `NibFile`, public main-nib helpers, `register`,
 //! bundle lookup and instantiation helpers, and Objective-C `UINib`/`NSBundle` methods.
@@ -23,7 +23,7 @@ use crate::apple::core_data::{collections, data, plist, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::io;
+use crate::apple_system::system_information;
 use crate::loader::try_app_folder;
 
 const NIB_FILE_OFFSET: usize = 8;
@@ -87,7 +87,7 @@ pub fn load_main_nib(app: Id) -> Id {
     else {
         return 0;
     };
-    let tablet = io::device_model().starts_with("iPad");
+    let tablet = system_information::device_model().starts_with("iPad");
     load_main_nib_from(
         &info,
         runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[]),
@@ -157,7 +157,7 @@ fn nib_from_bytes(bytes: &[u8], bundle: Id, place: &str) -> Id {
 /// reading `runtime.nib` or the last `.nib` file inside.
 fn find_nib(folder: &str, name: &str) -> Option<(String, Vec<u8>)> {
     let name = name.strip_suffix(".nib").unwrap_or(name);
-    let device = if io::device_model().starts_with("iPad") {
+    let device = if system_information::device_model().starts_with("iPad") {
         "~ipad"
     } else {
         "~iphone"

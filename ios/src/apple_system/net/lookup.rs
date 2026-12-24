@@ -10,7 +10,8 @@
 use gamebridge_offline::{global_mode, socket_http, OfflineMode};
 
 use super::addresses::{
-    apple_family, host_address, host_family, is_localhost_address, log_once, write_apple_address, HostAddress,
+    apple_family, host_address, host_family, is_localhost_address, log_once, loopback_number, set_errno,
+    write_apple_address, HostAddress, APPLE_AF_INET6, IPV6_ADDRESS_BYTES,
 };
 use crate::loader::symbols::Registry;
 use std::ffi::CStr;
@@ -22,7 +23,7 @@ extern "C" {
     fn inet_ntoa(address: u32) -> usize;
     fn inet_ntop(family: i32, source: *const u8, out: *mut libc::c_char, size: u32) -> usize;
     fn inet_pton(family: i32, text: *const libc::c_char, out: *mut u8) -> i32;
-    fn if_nametoindex(name: *const libc::c_char) -> u32;
+    fn gethostbyaddr(address: *const libc::c_void, length: u32, family: i32) -> *const libc::hostent;
 }
 
 const APPLE_AI_NUMERICHOST: i32 = 0x4;
@@ -94,19 +95,19 @@ pub(crate) struct AddressEntry {
     pub canonname: Option<Vec<u8>>,
 }
 
-/// Registers name-lookup, address-formatting, and interface-index functions.
+/// Registers name-lookup and address-formatting functions.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("getaddrinfo", ios_getaddrinfo as usize);
     registry.function("freeaddrinfo", ios_freeaddrinfo as usize);
     registry.function("gai_strerror", ios_gai_strerror as usize);
     registry.function("getnameinfo", ios_getnameinfo as usize);
     registry.function("gethostbyname", ios_gethostbyname as usize);
+    registry.function("gethostbyaddr", ios_gethostbyaddr as usize);
     registry.function("inet_addr", inet_addr as usize);
     registry.function("inet_aton", inet_aton as usize);
     registry.function("inet_ntoa", inet_ntoa as usize);
     registry.function("inet_ntop", ios_inet_ntop as usize);
     registry.function("inet_pton", ios_inet_pton as usize);
-    registry.function("if_nametoindex", if_nametoindex as usize);
 }
 
 /// Converts a host `getaddrinfo`/`getnameinfo` error code into Apple's numbering.
@@ -147,10 +148,50 @@ pub(crate) extern "C" fn ios_gethostbyname(name: *const libc::c_char) -> usize {
             let Some(ipv4) = socket_http::resolve_synthetic_host(&hostname) else {
                 return 0;
             };
-            synthetic_hostent(&hostname, ipv4)
+            host_entry(&hostname, libc::AF_INET, &ipv4)
         }
         OfflineMode::Off => {
             log_once("gethostbyname", "of a name: answered 'not found' (offline)");
+            0
+        }
+    }
+}
+
+/// The name of an address: `localhost` for this device's, the name a synthetic offline address
+/// was made for, live reverse DNS in Record mode; otherwise null (not found).
+unsafe extern "C" fn ios_gethostbyaddr(address: *const u8, length: u32, family: i32) -> usize {
+    let size = match family {
+        libc::AF_INET => 4,
+        APPLE_AF_INET6 => IPV6_ADDRESS_BYTES,
+        _ => {
+            set_errno(libc::EAFNOSUPPORT);
+            return 0;
+        }
+    };
+    if address.is_null() || length as usize != size {
+        set_errno(libc::EINVAL);
+        return 0;
+    }
+    // Copied: the game may pass the address inside this thread's last answer, which is filled anew below.
+    let mut copy = [0u8; IPV6_ADDRESS_BYTES];
+    copy[..size].copy_from_slice(std::slice::from_raw_parts(address, size));
+    let bytes = &copy[..size];
+    let name = if bytes == loopback_number(size) {
+        Some("localhost".to_string())
+    } else if global_mode() == OfflineMode::Record {
+        let entry = gethostbyaddr(address.cast(), length, host_family(family));
+        entry
+            .as_ref()
+            .map(|entry| CStr::from_ptr(entry.h_name).to_string_lossy().into_owned())
+    } else {
+        <[u8; 4]>::try_from(bytes)
+            .ok()
+            .and_then(socket_http::lookup_synthetic_host)
+    };
+    match name {
+        Some(name) => host_entry(&name, family, bytes),
+        None => {
+            log_once("gethostbyaddr", "of an address: answered 'not found' (offline)");
             0
         }
     }
@@ -473,9 +514,11 @@ fn parse_service_port(service: *const libc::c_char) -> u16 {
     }
 }
 
-fn synthetic_hostent(hostname: &str, ipv4: [u8; 4]) -> usize {
+/// A `struct hostent` (the same layout on both) for one name and address, kept per thread.
+/// `family` is Apple's number.
+fn host_entry(hostname: &str, family: i32, address: &[u8]) -> usize {
     #[repr(C)]
-    struct SyntheticHostent {
+    struct HostEntry {
         name: *mut libc::c_char,
         aliases: *mut *mut libc::c_char,
         addrtype: i32,
@@ -483,20 +526,20 @@ fn synthetic_hostent(hostname: &str, ipv4: [u8; 4]) -> usize {
         addr_list: *mut *mut u8,
         null_alias: *mut libc::c_char,
         addr_pointers: [*mut u8; 2],
-        ipv4: [u8; 4],
+        address: [u8; IPV6_ADDRESS_BYTES],
         name_bytes: [u8; 256],
     }
     thread_local! {
-        static ENTRY: std::cell::UnsafeCell<SyntheticHostent> = const {
-            std::cell::UnsafeCell::new(SyntheticHostent {
+        static ENTRY: std::cell::UnsafeCell<HostEntry> = const {
+            std::cell::UnsafeCell::new(HostEntry {
                 name: std::ptr::null_mut(),
                 aliases: std::ptr::null_mut(),
-                addrtype: libc::AF_INET,
-                length: 4,
+                addrtype: 0,
+                length: 0,
                 addr_list: std::ptr::null_mut(),
                 null_alias: std::ptr::null_mut(),
                 addr_pointers: [std::ptr::null_mut(); 2],
-                ipv4: [0; 4],
+                address: [0; IPV6_ADDRESS_BYTES],
                 name_bytes: [0; 256],
             })
         };
@@ -507,13 +550,15 @@ fn synthetic_hostent(hostname: &str, ipv4: [u8; 4]) -> usize {
         let copy_length = bytes.len().min(record.name_bytes.len() - 1);
         record.name_bytes[..copy_length].copy_from_slice(&bytes[..copy_length]);
         record.name_bytes[copy_length] = 0;
-        record.ipv4 = ipv4;
+        record.addrtype = family;
+        record.length = address.len() as i32;
+        record.address[..address.len()].copy_from_slice(address);
         record.null_alias = std::ptr::null_mut();
-        record.addr_pointers[0] = record.ipv4.as_mut_ptr();
+        record.addr_pointers[0] = record.address.as_mut_ptr();
         record.addr_pointers[1] = std::ptr::null_mut();
         record.name = record.name_bytes.as_mut_ptr() as *mut libc::c_char;
         record.aliases = &mut record.null_alias;
         record.addr_list = record.addr_pointers.as_mut_ptr();
-        (record as *mut SyntheticHostent) as usize
+        (record as *mut HostEntry) as usize
     })
 }

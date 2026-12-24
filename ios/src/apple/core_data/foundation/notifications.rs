@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::defaults::save_changed_defaults;
 use crate::apple::core_data::{run_loop, string};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -56,6 +57,11 @@ pub fn notification_registrations_naming(object: Id) -> usize {
         .iter()
         .filter(|observer| observer.target == object || observer.sender == object)
         .count()
+}
+
+/// Drops the registrations of an observer being destroyed, as iOS 9 and later do.
+pub fn forget_notification_observer(target: Id) {
+    remove_observers_where(|observer| observer.target == target);
 }
 
 /// Posts a notification named `name` with `sender` and `info` to all matching observers.
@@ -180,7 +186,7 @@ fn deliver(note: Id) {
         if let Some(block) = held {
             call_block_observer(block, observer.queue, note);
             block_release(block as *mut _);
-        } else {
+        } else if !counted::is_ending(observer.target) {
             let selector_name = lock().sel_name(observer.selector);
             runtime::send(observer.target, &selector_name, &[note]);
         }

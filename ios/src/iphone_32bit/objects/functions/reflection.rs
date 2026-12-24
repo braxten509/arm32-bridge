@@ -41,9 +41,12 @@ const MAX_SUPERCLASS_DEPTH: usize = 256;
 /// Maximum protocol inheritance depth in `protocol_getMethodDescription`.
 pub(super) const MAX_PROTOCOL_DEPTH: u32 = 16;
 
-static IVARS: Mutex<Option<HashMap<(u32, String), u32>>> = Mutex::new(None);
-static METHODS: Mutex<Option<HashMap<(u32, String), u32>>> = Mutex::new(None);
-static METHOD_OWNERS: Mutex<Option<HashMap<u32, (u32, String)>>> = Mutex::new(None);
+/// `ivar_t` records handed out, by game (`Ctx::game`), class and name.
+static IVARS: Mutex<Option<HashMap<(usize, u32, String), u32>>> = Mutex::new(None);
+/// `method_t` records handed out, by game, class and selector name.
+static METHODS: Mutex<Option<HashMap<(usize, u32, String), u32>>> = Mutex::new(None);
+/// The class and selector name of each handed-out `method_t`, by game and address.
+static METHOD_OWNERS: Mutex<Option<HashMap<(usize, u32), (u32, String)>>> = Mutex::new(None);
 
 /// Looks up a class by name: the game's own class, else a host framework class copy, else `0`.
 pub(super) fn class_named(context: &Ctx, name: &str) -> u32 {
@@ -133,7 +136,8 @@ pub(super) fn instance_variable(context: &Ctx, words: Words) -> Result<u64, Stri
 pub(super) fn ivar_entry(context: &Ctx, owner: u32, ivar: &Ivar32) -> u32 {
     let mut cache_guard = IVARS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let cache = cache_guard.get_or_insert_with(HashMap::new);
-    if let Some(&existing) = cache.get(&(owner, ivar.name.clone())) {
+    let key = (context.game(), owner, ivar.name.clone());
+    if let Some(&existing) = cache.get(&key) {
         return existing;
     }
     let (name_cstring, type_cstring) = (context.name(&ivar.name), context.name(&ivar.type_encoding));
@@ -149,7 +153,7 @@ pub(super) fn ivar_entry(context: &Ctx, owner: u32, ivar: &Ivar32) -> u32 {
         entry,
         &fields.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>(),
     );
-    cache.insert((owner, ivar.name.clone()), entry);
+    cache.insert(key, entry);
     entry
 }
 
@@ -300,7 +304,7 @@ pub(super) fn cache_method_entry(
 ) -> u32 {
     let mut cache_guard = METHODS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let cache = cache_guard.get_or_insert_with(HashMap::new);
-    let key = (class, name.to_string());
+    let key = (context.game(), class, name.to_string());
     let entry = *cache
         .entry(key)
         .or_insert_with(|| context.g.alloc_permanent(METHOD_ENTRY_BYTES));
@@ -308,7 +312,7 @@ pub(super) fn cache_method_entry(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
-        .insert(entry, (class, name.to_string()));
+        .insert((context.game(), entry), (class, name.to_string()));
     let types_cstring = bridge.guest_selector(context.g, types);
     let canonical = bridge.guest_selector(context.g, name);
     context.g.write(
@@ -327,19 +331,19 @@ pub(super) fn update_cached_method_imp(context: &Ctx, class: u32, name: &str, im
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
-        .and_then(|cache| cache.get(&(class, name.to_string())).copied());
+        .and_then(|cache| cache.get(&(context.game(), class, name.to_string())).copied());
     if let Some(entry) = entry {
         context.set_word(entry + METHOD_IMP_OFFSET, implementation);
     }
 }
 
 /// Returns the `(class, selector_name)` owning cached `method_t` handle `entry`, if tracked.
-pub(super) fn method_owner(entry: u32) -> Option<(u32, String)> {
+pub(super) fn method_owner(context: &Ctx, entry: u32) -> Option<(u32, String)> {
     METHOD_OWNERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
-        .and_then(|owners| owners.get(&entry).cloned())
+        .and_then(|owners| owners.get(&(context.game(), entry)).cloned())
 }
 
 /// Implements `protocol_getMethodDescription(result, protocol, sel, required, instance)`.
@@ -367,11 +371,16 @@ pub(super) fn make_string(context: &Ctx, text: &str) -> Result<u64, String> {
 ///
 /// Metadata entries without an image address get a single permanent 8-byte record per declaration.
 fn property_entry(context: &Ctx, class: u32, property: &Property32) -> u32 {
-    static ENTRIES: Mutex<Option<HashMap<(u32, String, String), u32>>> = Mutex::new(None);
+    static ENTRIES: Mutex<Option<HashMap<(usize, u32, String, String), u32>>> = Mutex::new(None);
     if property.address != 0 {
         return property.address;
     }
-    let key = (class, property.name.clone(), property.attributes.clone());
+    let key = (
+        context.game(),
+        class,
+        property.name.clone(),
+        property.attributes.clone(),
+    );
     if let Some(&entry) = ENTRIES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

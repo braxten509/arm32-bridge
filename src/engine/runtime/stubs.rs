@@ -19,6 +19,7 @@ use unicorn_engine::{MemType, RegisterARM, Unicorn};
 
 use crate::engine::log;
 use crate::engine::memory;
+use crate::engine::missing_list;
 
 use super::call_guest::{call_guest, Args};
 use super::guest_lock::{gil_held, share_gil, share_gil_after_time_slice, ENGINE};
@@ -393,6 +394,8 @@ pub fn call_stub(uc: &mut Uc, index: u32) {
             result
         }
         None => {
+            let caller = uc.reg(LR);
+            missing_list::called("function", name, || format!("{caller:#010x}"));
             let mut shared = shared();
             if !shared.missing.iter().any(|missing| missing == name) {
                 shared.missing.push(name.to_string());
@@ -554,6 +557,9 @@ fn make_stub(shared: &mut Shared, name: &str) -> u32 {
     assert!(index * 8 < memory::layout().stub_size, "too many stubs");
     let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
     let handler = (platform().resolve_stub)(name);
+    if handler.is_none() {
+        missing_list::needed("function", missing_list::State::Needed, [name.to_string()]);
+    }
     let light = light_kind(name, handler);
     let stub = Stub {
         name: leaked,

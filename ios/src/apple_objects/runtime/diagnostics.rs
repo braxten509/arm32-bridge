@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::Duration;
 
+use arm32_bridge::engine::missing_list;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{lock, runtime, Class, Imp, Sel};
@@ -25,10 +26,14 @@ pub(super) const TRACE_LIMIT: u32 = 50;
 /// Counts a call to a method nobody has (named like "-[Class selector]");
 /// says whether it is the first.
 pub fn note_missing_method(text: &str) -> bool {
-    let mut runtime = lock();
-    let count = runtime.missing_methods.entry(text.to_string()).or_default();
-    *count += 1;
-    *count == 1
+    let first = {
+        let mut runtime = lock();
+        let count = runtime.missing_methods.entry(text.to_string()).or_default();
+        *count += 1;
+        *count == 1
+    };
+    missing_list::called("method", text, String::new);
+    first
 }
 
 /// Methods asked for that don't exist. Gives nothing if the runtime is busy
@@ -87,6 +92,7 @@ pub(super) fn missing_method(class: Class, receiver_is_class: bool, selector: Se
     } else {
         crate::loader::describe_address(caller)
     };
+    missing_list::called("method", &text, || place.clone());
     if crate::loader::trap::KEEP_GOING.load(Ordering::Relaxed) {
         if first {
             crate::log!("missing method {text} (called from {place}), returning 0");

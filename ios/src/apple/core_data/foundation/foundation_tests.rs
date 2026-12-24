@@ -3,7 +3,7 @@
 //! Run under `cargo test` for `crate::apple::core_data::foundation`. Uses `super::{defaults, post,
 //! save_changed_defaults}`, `crate::apple::core_data::{collections, data, plist, string}`,
 //! `crate::apple::services::extras`, `crate::apple::shared::object`, `crate::apple_objects::runtime`,
-//! `crate::apple_system::{io, mach}`, and `crate::loader::run`.
+//! `crate::apple_system::{mach, system_information}`, and `crate::loader::run`.
 //!
 //! Main parts, in order: shared test fixtures, bundle/localization tests, notification center
 //! observer tests, user defaults persistence/concurrency tests, and Foundation method coverage.
@@ -19,8 +19,8 @@ use crate::apple::core_data::{collections, data, plist, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::apple_system::io;
 use crate::apple_system::mach::BlockHeader;
+use crate::apple_system::system_information;
 use crate::loader::run;
 
 const GLOBAL_BLOCK_FLAG: i32 = 1 << 28;
@@ -502,7 +502,7 @@ fn apple_resources_prefer_device_variants_and_folder_languages() {
     let folder = std::env::temp_dir().join(format!("gamebridge-variants-{}", std::process::id()));
     let root = folder.join("Game.bundle");
     std::fs::create_dir_all(root.join("Art/en.lproj")).unwrap();
-    let device = if io::device_model().starts_with("iPad") {
+    let device = if system_information::device_model().starts_with("iPad") {
         "ipad"
     } else {
         "iphone"

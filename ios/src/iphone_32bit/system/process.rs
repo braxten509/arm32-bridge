@@ -1,7 +1,7 @@
 //! Darwin process queries, clocks, `dlopen`/`dlsym`, `atexit`/`exit`, `reallocf`, and interfaces.
 //!
 //! Used by `super::register` and tested by `crate::iphone_32bit::darwin_abi_tests` and
-//! `crate::iphone_32bit::runtime_libraries_tests`. Uses `crate::apple_system::{extra, io}`,
+//! `crate::iphone_32bit::runtime_libraries_tests`. Uses `crate::apple_system::{extra, system_information}`,
 //! `arm32_bridge::{engine::runtime, iphone_32bit}`, and `super::text::darwin_strerror`.
 //!
 //! Main parts, in order: Darwin system/clock/interface constants, `register`, and private
@@ -16,7 +16,7 @@ use arm32_bridge::iphone_32bit;
 use super::super::{alloc, cstring_permanent, free, function, main_image};
 use super::text::darwin_strerror;
 use super::{bionic, checked, forward, guest_export};
-use crate::apple_system::{extra, io};
+use crate::apple_system::{extra, system_information};
 
 const DARWIN_EPERM: u32 = 1;
 const DARWIN_ENOENT: u32 = 2;
@@ -59,10 +59,10 @@ pub(super) fn register() {
         handler!(|uc, args| {
             let (mib, count, old, old_length) = (args.u32(), args.u32(), args.u32(), args.u32());
             let parts: Vec<i32> = (0..count.min(8)).map(|i| mem().read_u32(mib + i * 4) as i32).collect();
-            if let Some(value) = io::sysctl_name(&parts).and_then(sysctl_value32) {
+            if let Some(value) = system_information::sysctl_name(&parts).and_then(sysctl_value32) {
                 return sysctl_answer(uc, &value, old, old_length);
             }
-            if let Some(value) = io::sysctl_numeric(&parts) {
+            if let Some(value) = system_information::sysctl_numeric(&parts) {
                 return sysctl_answer(uc, &value, old, old_length);
             }
             if let [1, 14, ..] = parts.as_slice() {
@@ -411,7 +411,7 @@ fn sysctl_value32(name: &str) -> Option<Vec<u8>> {
         "hw.pagesize" => PAGE_SIZE.to_le_bytes().to_vec(),
         "hw.cputype" => CPU_TYPE_ARM.to_le_bytes().to_vec(),
         "hw.cpusubtype" => CPU_SUBTYPE_ARMV7.to_le_bytes().to_vec(),
-        _ => io::sysctl_value(name)?,
+        _ => system_information::sysctl_value(name)?,
     })
 }
 
