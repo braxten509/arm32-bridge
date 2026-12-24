@@ -74,6 +74,7 @@ pub fn register(registry: &mut Registry) {
     services::services::register(registry);
     services::network::register(registry);
     media::web::register(registry);
+    media::javascript::register(registry);
     core_data::xml::register(registry);
     core_data::sqlite::register(registry);
     core_data::bzip2::register(registry);

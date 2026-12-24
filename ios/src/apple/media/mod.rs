@@ -8,6 +8,7 @@
 //! asset readers (`video_assets`), and web views (`web`).
 
 pub mod core_video;
+pub mod javascript;
 #[allow(clippy::module_inception)]
 pub mod media;
 pub mod photo_manager;

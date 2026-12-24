@@ -34,6 +34,8 @@ rustc-hash = "2.1"
 # Font files: glyph outlines and measures for NSString drawing.
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "aac", "alac", "isomp4"] }
+# Embedded QuickJS engine backing Apple's JavaScriptCore C and Objective-C APIs.
+rquickjs-sys = { version = "0.15", features = ["bindgen"] }
 
 [build-dependencies]
 cc = "1"
