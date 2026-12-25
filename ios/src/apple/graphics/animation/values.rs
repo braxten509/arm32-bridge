@@ -12,6 +12,7 @@ use std::ffi::{c_char, CStr};
 use super::super::drawing;
 use super::super::geometry::{concat_3d, decompose, recompose, Point, Rect, Size, Transform, Transform3D};
 use super::super::layers::{self, unboxed};
+use super::super::scene_kit::math::{ScnMatrix4, ScnVector3, ScnVector4};
 use crate::apple::core_data::collections;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -24,6 +25,28 @@ pub enum Value {
     /// Straight RGBA colour components.
     Color([f64; 4]),
     Rect(Rect),
+    /// Three numbers of a 3D scene: a place, a size or angles.
+    Vector3([f64; 3]),
+    /// Four numbers of a 3D scene: an axis with its angle, or a quaternion.
+    Vector4([f64; 4]),
+}
+
+/// Something whose values animations read and change by key path.
+pub trait Animated {
+    /// The value under `path`, or `None` when it has none that moves.
+    fn value(&self, path: &str) -> Option<Value>;
+    /// Changes the value under `path`; one of another kind changes nothing.
+    fn set_value(&mut self, path: &str, value: Value);
+}
+
+impl Animated for Shown {
+    fn value(&self, path: &str) -> Option<Value> {
+        self.get(path)
+    }
+
+    fn set_value(&mut self, path: &str, value: Value) {
+        self.set(path, value);
+    }
 }
 
 /// The animatable properties currently shown for a layer (opacity, position, transform, background, bounds).
@@ -63,6 +86,12 @@ impl Value {
                     mix(start_numbers[i], end_numbers[i])
                 })))
             }
+            (Value::Vector3(start), Value::Vector3(end)) => {
+                Value::Vector3(std::array::from_fn(|i| mix(start[i], end[i])))
+            }
+            (Value::Vector4(start), Value::Vector4(end)) => {
+                Value::Vector4(std::array::from_fn(|i| mix(start[i], end[i])))
+            }
             _ => return None,
         })
     }
@@ -82,6 +111,12 @@ impl Value {
                     left_numbers[i] + right_numbers[i]
                 })))
             }
+            (Value::Vector3(left), Value::Vector3(right)) => {
+                Value::Vector3(std::array::from_fn(|i| left[i] + right[i]))
+            }
+            (Value::Vector4(left), Value::Vector4(right)) => {
+                Value::Vector4(std::array::from_fn(|i| left[i] + right[i]))
+            }
             _ => return None,
         })
     }
@@ -100,6 +135,12 @@ impl Value {
                     left_numbers[i] - right_numbers[i]
                 })))
             }
+            (Value::Vector3(left), Value::Vector3(right)) => {
+                Value::Vector3(std::array::from_fn(|i| left[i] - right[i]))
+            }
+            (Value::Vector4(left), Value::Vector4(right)) => {
+                Value::Vector4(std::array::from_fn(|i| left[i] - right[i]))
+            }
             _ => return None,
         })
     }
@@ -117,6 +158,8 @@ impl Value {
             }
             Value::Color(color) => Value::Color(color.map(|channel| channel * count)),
             Value::Rect(rect) => Value::Rect(numbers_rect(rect_numbers(rect).map(|edge| edge * count))),
+            Value::Vector3(numbers) => Value::Vector3(numbers.map(|number| number * count)),
+            Value::Vector4(numbers) => Value::Vector4(numbers.map(|number| number * count)),
         }
     }
 
@@ -130,6 +173,8 @@ impl Value {
                 .map(|i| (rect_numbers(end)[i] - rect_numbers(start)[i]).powi(2))
                 .sum::<f64>()
                 .sqrt(),
+            (Value::Vector3(start), Value::Vector3(end)) => apart(&start, &end),
+            (Value::Vector4(start), Value::Vector4(end)) => apart(&start, &end),
             _ => 1.0,
         }
     }
@@ -226,6 +271,12 @@ impl Shown {
     }
 }
 
+/// How far two lists of numbers are from each other.
+fn apart(start: &[f64], end: &[f64]) -> f64 {
+    let squares = start.iter().zip(end).map(|(one, other)| (other - one).powi(2));
+    squares.sum::<f64>().sqrt()
+}
+
 /// The turn of a matrix that only turns within the screen, exactly as it was put in.
 fn flat_turn(transform: &Transform3D) -> Option<f64> {
     let matrix = &transform.0;
@@ -269,6 +320,15 @@ pub fn read_value(object: Id) -> Option<Value> {
     } else if text.starts_with("{CGAffineTransform") {
         unboxed::<Transform>(object, "CGAffineTransformValue")
             .map(|transform| Value::Transform(layers::affine_to_3d(transform)))
+    } else if text.starts_with("{SCNVector3") {
+        unboxed::<ScnVector3>(object, "SCNVector3Value")
+            .map(|vector| Value::Vector3([vector.x, vector.y, vector.z].map(f64::from)))
+    } else if text.starts_with("{SCNVector4") {
+        unboxed::<ScnVector4>(object, "SCNVector4Value")
+            .map(|vector| Value::Vector4([vector.x, vector.y, vector.z, vector.w].map(f64::from)))
+    } else if text.starts_with("{SCNMatrix4") {
+        unboxed::<ScnMatrix4>(object, "SCNMatrix4Value")
+            .map(|matrix| Value::Transform(Transform3D(matrix.values.map(f64::from))))
     } else if matches!(
         text.as_str(),
         "f" | "d" | "i" | "I" | "l" | "L" | "q" | "Q" | "c" | "C" | "s" | "S"
@@ -287,6 +347,14 @@ pub fn boxed_value(value: Value) -> Id {
         Value::Transform(matrix) => layers::boxed("valueWithCATransform3D:", matrix),
         Value::Color(color) => drawing::make_color(color),
         Value::Rect(rect) => layers::boxed("valueWithCGRect:", rect),
+        Value::Vector3([x, y, z]) => {
+            let (x, y, z) = (x as f32, y as f32, z as f32);
+            layers::boxed("valueWithSCNVector3:", ScnVector3 { x, y, z })
+        }
+        Value::Vector4([x, y, z, w]) => {
+            let (x, y, z, w) = (x as f32, y as f32, z as f32, w as f32);
+            layers::boxed("valueWithSCNVector4:", ScnVector4 { x, y, z, w })
+        }
     }
 }
 

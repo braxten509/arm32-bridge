@@ -35,7 +35,64 @@ impl Args {
 /// Formats like printf. `objects` turns on %@ (Objective-C objects). Wide
 /// text (%ls, %lc) is converted in the game's LC_CTYPE.
 pub fn format(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
-    crate::apple_system::extra::with_guest_ctype(|| format_in_locale(fmt, args, objects))
+    let kind = if objects { Kind::Objects } else { Kind::Plain };
+    crate::apple_system::extra::with_guest_ctype(|| format_in_locale(fmt, args, kind))
+}
+
+/// Formats like `wprintf`, from and to UTF-8: widths, precisions and `%n` count characters.
+pub fn format_wide(fmt: &[u8], args: &mut Args) -> Vec<u8> {
+    crate::apple_system::extra::with_guest_ctype(|| format_in_locale(fmt, args, Kind::Wide))
+}
+
+/// Whose format it is.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    /// `NSString`'s, which knows `%@`.
+    Objects,
+    /// `wprintf`'s, which counts characters and not bytes.
+    Wide,
+}
+
+/// Cuts and pads a text as its conversion says. `spec` is the conversion without its last letters.
+fn padded_text(spec: &[u8], text: &str, by_characters: bool) -> Vec<u8> {
+    let spec = std::str::from_utf8(&spec[1..]).unwrap_or("");
+    let (before, precision) = spec.split_once('.').map_or((spec, None), |(before, after)| {
+        // A negative one counts as none at all.
+        (
+            before,
+            if after.is_empty() {
+                Some(0)
+            } else {
+                after.parse::<usize>().ok()
+            },
+        )
+    });
+    let digits = before.trim_start_matches(['-', '+', ' ', '#', '0', '\'']);
+    let to_left = before[..before.len() - digits.len()].contains('-');
+    let size = |text: &str| {
+        if by_characters {
+            text.chars().count()
+        } else {
+            text.len()
+        }
+    };
+    let mut end = text.len();
+    if let Some(most) = precision {
+        let starts = text
+            .char_indices()
+            .map(|(at, letter)| at + letter.len_utf8())
+            .enumerate();
+        let fits = |(count, end): &(usize, usize)| if by_characters { *count < most } else { *end <= most };
+        end = starts.take_while(fits).last().map_or(0, |(_, end)| end);
+    }
+    let text = &text[..end];
+    let padding = " ".repeat(digits.parse::<usize>().unwrap_or(0).saturating_sub(size(text)));
+    if to_left {
+        format!("{text}{padding}").into_bytes()
+    } else {
+        format!("{padding}{text}").into_bytes()
+    }
 }
 
 pub unsafe fn null_terminated_bytes<'a>(pointer: *const libc::c_char) -> &'a [u8] {
@@ -89,7 +146,8 @@ fn host_format(spec: &[u8], value: impl Fn(*mut libc::c_char, usize, *const libc
     }
 }
 
-fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
+fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind) -> Vec<u8> {
+    let (objects, wide) = (kind == Kind::Objects, kind == Kind::Wide);
     let mut out = Vec::with_capacity(fmt.len() + 16);
     let mut i = 0;
     while i < fmt.len() {
@@ -211,6 +269,10 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
                     libc::snprintf(buffer, limit, format_spec, value)
                 }));
             }
+            b'c' | b'C' if wide => {
+                let character = char::from_u32(args.next() as u32).unwrap_or('\u{FFFD}');
+                out.extend(padded_text(&spec, &character.to_string(), true));
+            }
             b'c' | b'C' => {
                 let value = args.next() as u32;
                 if length == "l" || conversion == b'C' {
@@ -222,19 +284,24 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
                     libc::snprintf(buffer, limit, format_spec, value)
                 }));
             }
-            b's' | b'S' => {
+            // Wide text is written as UTF-8 whatever the game's character set: nothing is lost that way.
+            b's' | b'S' if wide || length == "l" || conversion == b'S' => {
                 let pointer = args.next() as usize;
-                if length == "l" || conversion == b'S' {
-                    spec.extend(b"ls");
+                let bytes = match pointer {
+                    0 => b"(null)".to_vec(),
+                    _ if length == "l" || conversion == b'S' => unsafe { wide_to_utf8(pointer as *const i32) },
+                    _ => unsafe { null_terminated_bytes(pointer as *const libc::c_char) }.to_vec(),
+                };
+                out.extend(padded_text(&spec, &String::from_utf8_lossy(&bytes), wide));
+            }
+            b's' => {
+                let pointer = args.next() as usize;
+                spec.push(b's');
+                let pointer = if pointer == 0 {
+                    c"(null)".as_ptr() as usize
                 } else {
-                    spec.push(b's');
-                }
-                let null = b"(null)\0";
-                let pointer = if pointer == 0 { null.as_ptr() as usize } else { pointer };
-                if pointer == null.as_ptr() as usize && (length == "l" || conversion == b'S') {
-                    spec.truncate(spec.len() - 2);
-                    spec.push(b's');
-                }
+                    pointer
+                };
                 out.extend(host_format(&spec, |buffer, limit, format_spec| unsafe {
                     libc::snprintf(buffer, limit, format_spec, pointer)
                 }));
@@ -267,7 +334,10 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
             b'n' => {
                 let place = args.next() as usize;
                 if place != 0 {
-                    let count = out.len();
+                    let count = match wide {
+                        true => String::from_utf8_lossy(&out).chars().count(),
+                        false => out.len(),
+                    };
                     unsafe {
                         match length.as_str() {
                             "hh" => *(place as *mut i8) = count as i8,

@@ -17,7 +17,7 @@ use super::curves::{curve_of, Curve};
 use super::objects::{anim_calculation_mode, is_group, number, object};
 use super::spring::{spring_of, Spring};
 use super::timing::{timing_of, Timing};
-use super::values::{read_value, Shown, Value};
+use super::values::{read_value, Animated, Shown, Value};
 use crate::apple::core_data::{collections, string};
 use crate::apple_objects::runtime::Id;
 
@@ -88,7 +88,7 @@ impl Program {
     ///
     /// When `screen` is `true`, animations with `removedOnCompletion` disappear at their exact end
     /// (matching Core Animation's render server) and never sample before their commit timestamp.
-    pub fn apply(&self, time: f64, shown: &mut Shown, screen: bool) {
+    pub fn apply(&self, time: f64, shown: &mut impl Animated, screen: bool) {
         // The render server never draws a frame from before the commit that began an animation.
         let time = match self.committed {
             Some(commit_time) if screen => time.max(commit_time),
@@ -113,12 +113,12 @@ impl Program {
             ProgramKind::Property(property) => {
                 let eased = self.eased_property(progress, property);
                 if let Some(value) = shown
-                    .get(&property.key)
+                    .value(&property.key)
                     .and_then(|model| property.value_over(eased, self.timing.lap(time), model))
                 {
-                    shown.set(&property.key, value);
+                    shown.set_value(&property.key, value);
                     if let Some(turn) = property.turn(eased) {
-                        shown.set("transform.rotation", Value::Number(turn));
+                        shown.set_value("transform.rotation", Value::Number(turn));
                     }
                 }
             }

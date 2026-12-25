@@ -9,6 +9,7 @@
 //! Main parts, in order: error domain constants, Metal enum constants, `PixelFormatInfo`,
 //! `register_constants`, and `pixel_format_info`.
 
+use super::texture_loader::OPTION_NAMES;
 use crate::apple::core_data::string;
 use crate::loader::symbols::{leak, Registry};
 
@@ -252,7 +253,10 @@ pub(super) fn register_constants(registry: &mut Registry) {
         ("MTLLibraryErrorDomain", LIBRARY_ERROR_DOMAIN),
         ("MTLCommandBufferErrorDomain", COMMAND_BUFFER_ERROR_DOMAIN),
         ("MTKTextureLoaderErrorDomain", TEXTURE_LOADER_ERROR_DOMAIN),
-    ] {
+    ]
+    .into_iter()
+    .chain(OPTION_NAMES.map(|name| (name, name)))
+    {
         if registry.get(symbol).is_none() {
             registry.data(symbol, leak(string::make(text)));
         }

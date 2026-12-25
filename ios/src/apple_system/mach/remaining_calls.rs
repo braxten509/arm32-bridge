@@ -102,6 +102,9 @@ unsafe extern "C" fn all_times(absolute: *mut u64, continuous: *mut u64, wall: *
 // ----- Processor caches -----
 
 unsafe extern "C" fn prepare_code(start: usize, length: usize) {
+    if length == 0 {
+        return;
+    }
     let end = start.saturating_add(length);
     let first = start & !(CACHE_LINE - 1);
     for line in (first..end).step_by(CACHE_LINE) {
@@ -115,6 +118,9 @@ unsafe extern "C" fn prepare_code(start: usize, length: usize) {
 }
 
 unsafe extern "C" fn write_back(start: usize, length: usize) {
+    if length == 0 {
+        return;
+    }
     let end = start.saturating_add(length);
     for line in (start & !(CACHE_LINE - 1)..end).step_by(CACHE_LINE) {
         std::arch::asm!("dc cvac, {line}", line = in(reg) line, options(nostack, preserves_flags));

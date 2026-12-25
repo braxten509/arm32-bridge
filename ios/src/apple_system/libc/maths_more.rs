@@ -30,6 +30,8 @@ const EXCEPTION_BITS: u64 = 0x9F;
 extern "C" {
     fn rint(value: f64) -> f64;
     fn rintf(value: f32) -> f32;
+    fn nearbyint(value: f64) -> f64;
+    fn nearbyintf(value: f32) -> f32;
     fn llrint(value: f64) -> i64;
     fn llrintf(value: f32) -> i64;
     #[link_name = "lgamma_r"]
@@ -103,7 +105,7 @@ pub(super) fn register(registry: &mut Registry) {
         ($($name:literal: $function:expr),* $(,)?) => { $(registry.function($name, $function as usize);)* };
     }
     functions!(
-        "rint": rint, "rintf": rintf, "nearbyint": rint, "nearbyintf": rintf, "llrint": llrint, "llrintf": llrintf,
+        "rint": rint, "rintf": rintf, "nearbyint": nearbyint, "nearbyintf": nearbyintf, "llrint": llrint, "llrintf": llrintf,
         "frexpf": host_frexpf, "lround": round_to_whole, "llround": round_to_whole,
         "lroundf": round_single_to_whole, "llroundf": round_single_to_whole, "roundf": round_single,
         "trunc": truncate, "truncf": truncate_single, "ceilf": ceiling_single, "floorf": floor_single,

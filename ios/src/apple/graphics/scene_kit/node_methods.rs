@@ -21,6 +21,7 @@ use super::node::{
     node_set_opacity, node_set_orientation, node_set_position, node_set_scale, node_set_world_position,
     node_world_matrix, with_node, with_node_mut,
 };
+use super::node_animations::{changing, presentation_of};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_set_object};
@@ -137,12 +138,14 @@ pub(super) extern "C" fn node_transform(this: Id, _: Sel) -> ScnMatrix4 {
 
 pub(super) extern "C" fn node_set_transform(this: Id, _: Sel, matrix: ScnMatrix4) {
     let (position, orientation, scale) = matrix4_decompose(matrix);
-    with_node_mut(this, |state| {
-        state.position = position;
-        state.orientation = orientation;
-        (state.euler, state.rotation) = (None, None);
-        state.scale = scale;
-        state.custom_transform = Some(matrix);
+    changing(this, "transform", || {
+        with_node_mut(this, |state| {
+            state.position = position;
+            state.orientation = orientation;
+            (state.euler, state.rotation) = (None, None);
+            state.scale = scale;
+            state.custom_transform = Some(matrix);
+        });
     });
 }
 
@@ -151,7 +154,7 @@ pub(super) extern "C" fn node_position(this: Id, _: Sel) -> ScnVector3 {
 }
 
 pub(super) extern "C" fn node_set_position_method(this: Id, _: Sel, position: ScnVector3) {
-    node_set_position(this, position);
+    changing(this, "position", || node_set_position(this, position));
 }
 
 pub(super) extern "C" fn node_rotation(this: Id, _: Sel) -> ScnVector4 {
@@ -163,8 +166,10 @@ pub(super) extern "C" fn node_rotation(this: Id, _: Sel) -> ScnVector4 {
 }
 
 pub(super) extern "C" fn node_set_rotation(this: Id, _: Sel, rotation: ScnVector4) {
-    node_set_orientation(this, quaternion_from_axis_angle(rotation));
-    with_node_mut(this, |state| (state.euler, state.rotation) = (None, Some(rotation)));
+    changing(this, "rotation", || {
+        node_set_orientation(this, quaternion_from_axis_angle(rotation));
+        with_node_mut(this, |state| (state.euler, state.rotation) = (None, Some(rotation)));
+    });
 }
 
 pub(super) extern "C" fn node_orientation(this: Id, _: Sel) -> ScnVector4 {
@@ -172,15 +177,15 @@ pub(super) extern "C" fn node_orientation(this: Id, _: Sel) -> ScnVector4 {
 }
 
 pub(super) extern "C" fn node_set_orientation_method(this: Id, _: Sel, orientation: ScnVector4) {
-    node_set_orientation(this, orientation);
+    changing(this, "orientation", || node_set_orientation(this, orientation));
 }
 
 extern "C" fn node_euler_angles(this: Id, _: Sel) -> ScnVector3 {
     node_euler(this)
 }
 
-extern "C" fn node_set_euler_angles(this: Id, _: Sel, euler: ScnVector3) {
-    node_set_euler(this, euler);
+pub(super) extern "C" fn node_set_euler_angles(this: Id, _: Sel, euler: ScnVector3) {
+    changing(this, "eulerAngles", || node_set_euler(this, euler));
 }
 
 pub(super) extern "C" fn node_scale(this: Id, _: Sel) -> ScnVector3 {
@@ -188,7 +193,7 @@ pub(super) extern "C" fn node_scale(this: Id, _: Sel) -> ScnVector3 {
 }
 
 pub(super) extern "C" fn node_set_scale_method(this: Id, _: Sel, scale: ScnVector3) {
-    node_set_scale(this, scale);
+    changing(this, "scale", || node_set_scale(this, scale));
 }
 
 pub(super) extern "C" fn node_pivot(this: Id, _: Sel) -> ScnMatrix4 {
@@ -214,12 +219,12 @@ pub(super) extern "C" fn node_world_position(this: Id, _: Sel) -> ScnVector3 {
     }
 }
 
-extern "C" fn node_set_world_position_method(this: Id, _: Sel, world_position: ScnVector3) {
-    node_set_world_position(this, world_position);
+pub(super) extern "C" fn node_set_world_position_method(this: Id, _: Sel, world_position: ScnVector3) {
+    changing(this, "position", || node_set_world_position(this, world_position));
 }
 
 extern "C" fn node_presentation(this: Id, _: Sel) -> Id {
-    this
+    presentation_of(this)
 }
 
 /// Turns the node's front to a place in the world, keeping its own top as far up as it is now.
@@ -277,7 +282,8 @@ pub(super) extern "C" fn node_look_at_up_front(
     } else {
         world_rotation
     };
-    node_set_orientation(this, quaternion_from_matrix4(local_rotation));
+    let orientation = quaternion_from_matrix4(local_rotation);
+    changing(this, "orientation", || node_set_orientation(this, orientation));
 }
 
 /// A rotation whose rows are right, up, and backward for something facing along unit `forward`.
@@ -357,7 +363,7 @@ extern "C" fn node_opacity(this: Id, _: Sel) -> f64 {
 }
 
 extern "C" fn node_set_opacity_method(this: Id, _: Sel, value: f64) {
-    node_set_opacity(this, value);
+    changing(this, "opacity", || node_set_opacity(this, value));
 }
 
 extern "C" fn node_rendering_order(this: Id, _: Sel) -> isize {

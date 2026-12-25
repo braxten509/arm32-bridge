@@ -14,7 +14,7 @@
 use std::arch::aarch64::float32x4_t;
 
 use super::math::{ScnMatrix4, ScnVector3, ScnVector4};
-use super::node::{node_euler, node_local_matrix, node_set_euler, node_set_world_position, node_world_matrix};
+use super::node::{node_euler, node_local_matrix, node_world_matrix};
 use super::{node_hierarchy, node_methods, node_world};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -80,13 +80,13 @@ passed!(ScnVector3, set set_position = |node, value| node_methods::node_set_posi
 passed!(ScnVector3, get scale = |node| node_methods::node_scale(node, 0));
 passed!(ScnVector3, set set_scale = |node, value| node_methods::node_set_scale_method(node, 0, value));
 passed!(ScnVector3, get euler = node_euler);
-passed!(ScnVector3, set set_euler = node_set_euler);
+passed!(ScnVector3, set set_euler = |node, value| node_methods::node_set_euler_angles(node, 0, value));
 passed!(ScnVector4, get rotation = |node| node_methods::node_rotation(node, 0));
 passed!(ScnVector4, set set_rotation = |node, value| node_methods::node_set_rotation(node, 0, value));
 passed!(ScnVector4, get orientation = |node| node_methods::node_orientation(node, 0));
 passed!(ScnVector4, set set_orientation = |node, value| node_methods::node_set_orientation_method(node, 0, value));
 passed!(ScnVector3, get world_position = |node| node_methods::node_world_position(node, 0));
-passed!(ScnVector3, set set_world_position = node_set_world_position);
+passed!(ScnVector3, set set_world_position = |node, value| node_methods::node_set_world_position_method(node, 0, value));
 passed!(ScnVector4, get world_orientation = |node| node_world::world_orientation(node, 0));
 passed!(ScnVector4, set set_world_orientation = |node, value| node_world::set_world_orientation(node, 0, value));
 passed!(ScnVector3, get world_front = |node| node_world::world_front(node, 0));

@@ -21,6 +21,7 @@ use super::math::{
     quaternion_normalize, quaternion_to_euler, vector3_length, vector3_sub, ScnBoundingBox, ScnMatrix4, ScnVector3,
     ScnVector4, MATRIX4_IDENTITY, QUATERNION_IDENTITY, VECTOR3_ONE, VECTOR3_ZERO,
 };
+use super::node_animations;
 use super::node_hierarchy;
 use super::{node_methods, node_vectors, node_world};
 use crate::apple::shared::object::define_class;
@@ -94,7 +95,12 @@ pub(super) fn register() {
 }
 
 /// Runs `operation` with read-only access to `node`'s state, creating a default entry if absent.
+///
+/// While `node_animations::presenting` runs, an animated node shows its moving values.
 pub fn with_node<ResultType>(node: Id, operation: impl FnOnce(&NodeState) -> ResultType) -> ResultType {
+    if let Some(state) = node_animations::shown(node) {
+        return operation(&state);
+    }
     let mut guard = NODE_TABLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let table = guard.get_or_insert_with(HashMap::new);
     let state = table.entry(node).or_default();
@@ -376,4 +382,5 @@ pub(super) fn forget_node(node: Id) {
         table.remove(&node);
     }
     action_runner::forget_node_actions(node);
+    node_animations::forget(node);
 }

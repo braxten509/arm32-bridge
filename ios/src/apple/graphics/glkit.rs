@@ -369,7 +369,7 @@ fn info_from_ui_image(image: Id, error_out: *mut Id) -> Id {
     counted::autorelease(info)
 }
 
-fn deliver_texture_async(info: Id, error: Id, handler: usize) {
+pub(crate) fn deliver_texture_async(info: Id, error: Id, handler: usize) {
     if handler == 0 {
         return;
     }

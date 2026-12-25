@@ -37,6 +37,9 @@ const OBJECT_KEYS: &[&str] = &[
     "type",
     "subtype",
     "rotationMode",
+    "animationEvents",
+    "animationDidStart",
+    "animationDidStop",
 ];
 
 /// Keys holding floating-point bit patterns (`f64::to_bits`) in the property store.
@@ -58,6 +61,11 @@ const NUMBER_KEYS: &[&str] = &[
     "damping",
     "initialVelocity",
     "allowsOverdamping",
+    "usesSceneTimeBase",
+    "fadeInDuration",
+    "fadeOutDuration",
+    "startDelay",
+    "appliedOnCompletion",
 ];
 
 const ANIMATION_KEYS: &[(&str, Kind)] = &[
@@ -254,20 +262,20 @@ pub(super) fn register() {
     );
 }
 
-pub(super) fn number(target: Id, key: &'static str, default: f64) -> f64 {
+pub(crate) fn number(target: Id, key: &'static str, default: f64) -> f64 {
     property_get(target, key).map(f64::from_bits).unwrap_or(default)
 }
 
-pub(super) fn set_number(target: Id, key: &'static str, value: f64) {
+pub(crate) fn set_number(target: Id, key: &'static str, value: f64) {
     property_set(target, key, value.to_bits());
 }
 
-pub(super) fn object(animation: Id, key: &'static str) -> Id {
+pub(crate) fn object(animation: Id, key: &'static str) -> Id {
     property_get(animation, key).unwrap_or(0) as Id
 }
 
 /// Stores an object property on `animation`, copying strings and arrays to match Core Animation.
-pub(super) fn hold(animation: Id, key: &'static str, value: Id) {
+pub(crate) fn hold(animation: Id, key: &'static str, value: Id) {
     let copied = matches!(
         key,
         "fillMode"

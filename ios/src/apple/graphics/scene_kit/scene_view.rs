@@ -14,6 +14,7 @@
 
 use super::action_runner::step_tree_actions;
 use super::math::ScnVector3;
+use super::node_animations::presenting;
 use super::physics_world::step_physics_world;
 use super::renderer::{render_scene_to_bitmap, RenderOptions};
 use super::scene::{ensure_scene_children, read_scene_fog, scene_paused};
@@ -21,7 +22,7 @@ use super::scene_queries::{
     node_in_frustum, project_world_point, ray_hit_test_scene, resolve_camera_matrices, unproject_screen_point,
 };
 use super::shading::FogSettings;
-use super::transaction::run_block_later;
+use super::transaction::{self, run_block_later};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::drawing::{self, Bitmap};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -226,6 +227,7 @@ pub(super) fn step_scene(renderer: Id, current_time: f64, longest: f64) {
     if !current_time.is_finite() {
         return;
     }
+    transaction::end_turn();
     let scene = renderer_scene(renderer, 0);
     let delegate = renderer_delegate(renderer, 0);
     let last_time = property_get(renderer, "scnLastTickTime")
@@ -313,7 +315,7 @@ pub(super) fn render_frame(renderer: Id, (width, height): (usize, usize), clear:
     } else {
         FogSettings::default()
     };
-    render_scene_to_bitmap(&RenderOptions {
+    let options = RenderOptions {
         root_node,
         point_of_view: renderer_point_of_view(renderer, 0),
         background_property,
@@ -322,7 +324,8 @@ pub(super) fn render_frame(renderer: Id, (width, height): (usize, usize), clear:
         fog,
         width,
         height,
-    })
+    };
+    presenting(|| render_scene_to_bitmap(&options))
 }
 
 fn present_view_frame(view: Id) {
@@ -562,8 +565,9 @@ extern "C" fn renderer_hit_test(this: Id, _: Sel, point: Point, _options: Id) ->
     }
     let (root_node, _) = ensure_scene_children(scene);
     let (width, height, _) = viewport_dimensions(this);
-    let camera = resolve_camera_matrices(root_node, renderer_point_of_view(this, 0), width, height);
-    let hits = ray_hit_test_scene(root_node, &camera, point.x as f32, point.y as f32, width, height);
+    let camera = presenting(|| resolve_camera_matrices(root_node, renderer_point_of_view(this, 0), width, height));
+    // What was touched is what was seen: moving things are where their animations have them.
+    let hits = presenting(|| ray_hit_test_scene(root_node, &camera, point.x as f32, point.y as f32, width, height));
     collections::array_autoreleased(&hits)
 }
 
@@ -571,7 +575,7 @@ extern "C" fn renderer_project_point(this: Id, _: Sel, point: ScnVector3) -> Scn
     let scene = renderer_scene(this, 0);
     let root_node = if scene != 0 { ensure_scene_children(scene).0 } else { 0 };
     let (width, height, _) = viewport_dimensions(this);
-    let camera = resolve_camera_matrices(root_node, renderer_point_of_view(this, 0), width, height);
+    let camera = presenting(|| resolve_camera_matrices(root_node, renderer_point_of_view(this, 0), width, height));
     project_world_point(&camera, point, width, height)
 }
 
@@ -579,7 +583,7 @@ extern "C" fn renderer_unproject_point(this: Id, _: Sel, point: ScnVector3) -> S
     let scene = renderer_scene(this, 0);
     let root_node = if scene != 0 { ensure_scene_children(scene).0 } else { 0 };
     let (width, height, _) = viewport_dimensions(this);
-    let camera = resolve_camera_matrices(root_node, renderer_point_of_view(this, 0), width, height);
+    let camera = presenting(|| resolve_camera_matrices(root_node, renderer_point_of_view(this, 0), width, height));
     unproject_screen_point(&camera, point, width, height)
 }
 
@@ -592,7 +596,7 @@ extern "C" fn renderer_node_in_frustum(this: Id, _: Sel, node: Id, point_of_view
     } else {
         renderer_point_of_view(this, 0)
     };
-    let camera = resolve_camera_matrices(root_node, effective_pov, width, height);
+    let camera = presenting(|| resolve_camera_matrices(root_node, effective_pov, width, height));
     node_in_frustum(node, &camera)
 }
 

@@ -10,7 +10,7 @@
 
 use libc::{c_char, FILE};
 
-use crate::apple_system::extra::with_guest_ctype;
+use crate::apple_system::extra::{with_guest_ctype, with_locale};
 use crate::apple_system::io::{STDIN_CELL, STDOUT_CELL};
 use crate::apple_system::set_host_errno;
 use crate::loader::symbols::Registry;
@@ -37,9 +37,29 @@ pub(super) fn register(registry: &mut Registry) {
     functions!(
         "fgetwc": read, "getwc": read, "getwchar": read_input, "fgetws": read_line, "ungetwc": put_back,
         "fputwc": write, "putwc": write, "putwchar": write_output, "fputws": write_text, "fwide": lean,
-        "fgetwc_l": read, "getwc_l": read, "getwchar_l": read_input, "fgetws_l": read_line, "ungetwc_l": put_back,
-        "fputwc_l": write, "putwc_l": write, "putwchar_l": write_output, "fputws_l": write_text,
+        "fgetwc_l": read_in, "getwc_l": read_in, "getwchar_l": read_input_in, "fgetws_l": read_line_in,
+        "ungetwc_l": put_back_in, "fputwc_l": write_in, "putwc_l": write_in, "putwchar_l": write_output_in,
+        "fputws_l": write_text_in,
     );
+}
+
+/// Defines `$name`: like `$plain`, in the locale it is given last.
+macro_rules! in_locale {
+    ($($name:ident: $plain:ident($($part:ident: $kind:ty),*) -> $answer:ty;)*) => { $(
+        unsafe extern "C" fn $name($($part: $kind,)* locale: usize) -> $answer {
+            with_locale(locale, || $plain($($part),*))
+        }
+    )* };
+}
+
+in_locale! {
+    read_in: read(file: *mut FILE) -> u32;
+    read_input_in: read_input() -> u32;
+    read_line_in: read_line(out: *mut u32, room: i32, file: *mut FILE) -> *mut u32;
+    put_back_in: put_back(character: u32, file: *mut FILE) -> u32;
+    write_in: write(character: u32, file: *mut FILE) -> u32;
+    write_output_in: write_output(character: u32) -> u32;
+    write_text_in: write_text(text: *const u32, file: *mut FILE) -> i32;
 }
 
 /// `fwide`: every stream here takes both kinds, so it leans whichever way the game asks.
@@ -50,23 +70,36 @@ extern "C" fn lean(_file: *mut FILE, way: i32) -> i32 {
 // ----- Reading -----
 
 unsafe extern "C" fn read(file: *mut FILE) -> u32 {
+    read_character(file).unwrap_or(NO_CHARACTER)
+}
+
+/// Why no character came.
+#[derive(PartialEq)]
+enum Missing {
+    End,
+    /// Bytes that are no character.
+    Broken,
+}
+
+unsafe fn read_character(file: *mut FILE) -> Result<u32, Missing> {
     let mut state = 0u64;
     loop {
         let byte = libc::fgetc(file);
         if byte == libc::EOF {
             if state != 0 {
                 set_host_errno(libc::EILSEQ);
+                return Err(Missing::Broken);
             }
-            return NO_CHARACTER;
+            return Err(Missing::End);
         }
         let mut character = 0;
         match with_guest_ctype(|| mbrtowc(&mut character, &(byte as c_char), 1, &raw mut state as usize)) {
             NOT_WHOLE => {}
             INVALID_CHARACTER => {
                 set_host_errno(libc::EILSEQ);
-                return NO_CHARACTER;
+                return Err(Missing::Broken);
             }
-            _ => return character as u32,
+            _ => return Ok(character as u32),
         }
     }
 }
@@ -87,18 +120,22 @@ unsafe extern "C" fn read_line(out: *mut u32, room: i32, file: *mut FILE) -> *mu
     }
     flockfile(file);
     let mut length = 0;
+    let mut broken = false;
     while length < room as usize - 1 {
-        let character = read(file);
-        if character == NO_CHARACTER {
-            break;
-        }
+        let character = match read_character(file) {
+            Ok(character) => character,
+            Err(missing) => {
+                broken = missing == Missing::Broken;
+                break;
+            }
+        };
         *out.add(length) = character;
         length += 1;
         if character == '\n' as u32 {
             break;
         }
     }
-    let failed = libc::ferror(file) != 0;
+    let failed = broken || libc::ferror(file) != 0;
     funlockfile(file);
     if failed || (length == 0 && room > 1) {
         return std::ptr::null_mut();

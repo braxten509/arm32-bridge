@@ -302,6 +302,11 @@ fn action_of(signal: i32) -> AppleAction {
     }
 }
 
+/// The handler a timer signal has now.
+pub(crate) fn handler_of(signal: i32) -> usize {
+    action_of(signal).handler
+}
+
 /// Records the game's action and gives the system the matching one.
 fn install(signal: i32, new: AppleAction) -> bool {
     let Some(host) = host_signal(signal) else {

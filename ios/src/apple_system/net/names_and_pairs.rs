@@ -154,11 +154,19 @@ extern "C" fn host_named(name: *const c_char, family: i32) -> usize {
     }
 }
 
+/// `inet_network`: one to four numbers with points between, one byte each, the last one lowest.
 unsafe extern "C" fn address_in_own_order(text: *const c_char) -> u32 {
-    extern "C" {
-        fn inet_addr(text: *const c_char) -> u32;
+    let text = String::from_utf8_lossy(null_terminated_bytes(text)).into_owned();
+    let part = |part: &str| match part.strip_prefix("0x").or(part.strip_prefix("0X")) {
+        Some(digits) => u8::from_str_radix(digits, 16).ok(),
+        None if part.len() > 1 && part.starts_with('0') => u8::from_str_radix(part, 8).ok(),
+        None => part.parse().ok(),
+    };
+    let parts: Option<Vec<u8>> = text.trim_end().split('.').map(part).collect();
+    match parts {
+        Some(parts) if parts.len() <= 4 => parts.iter().fold(0, |all, &part| all << 8 | u32::from(part)),
+        _ => u32::MAX,
     }
-    u32::from_be(inet_addr(text))
 }
 
 /// `socketpair`: only sockets inside the device pair up; both kinds have Apple's numbers.

@@ -147,6 +147,11 @@ pub fn mark_main_thread() {
     MAIN_THREAD.store(unsafe { libc::pthread_self() } as u64, Ordering::Relaxed);
 }
 
+/// The main thread's pthread identifier, 0 before one was recorded.
+pub fn main_thread_id() -> u64 {
+    MAIN_THREAD.load(Ordering::Relaxed)
+}
+
 /// Reports whether the calling thread is the main thread (or if no main thread was marked yet).
 pub fn is_main_thread() -> bool {
     let main = MAIN_THREAD.load(Ordering::Relaxed);

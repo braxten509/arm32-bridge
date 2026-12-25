@@ -61,7 +61,10 @@ unsafe extern "C" fn digits_after_point(value: f64, count: i32, point: *mut i32,
     if let Some(text) = note(value, point, sign) {
         return text;
     }
-    let count = count.clamp(0, MOST_DIGITS) as usize;
+    if count < 0 {
+        return digits_before_point(value.abs(), count.unsigned_abs() as i32, point);
+    }
+    let count = count.min(MOST_DIGITS) as usize;
     let digits = format!("{:.*}", count, value.abs()).replace('.', "");
     let whole = digits.len() - count;
     let leading = digits.len() - digits.trim_start_matches('0').len();
@@ -72,6 +75,20 @@ unsafe extern "C" fn digits_after_point(value: f64, count: i32, point: *mut i32,
     }
     *point = whole as i32 - leading as i32;
     kept(digits[leading..].to_string())
+}
+
+/// `fcvt` with fewer than no digits after the point: the last `left_out` before it are rounded away.
+unsafe fn digits_before_point(value: f64, left_out: i32, point: *mut i32) -> *const c_char {
+    let whole = format!("{value:.0}").len() as i32;
+    let kept_digits = whole - left_out;
+    if value < 1.0 || kept_digits <= 0 {
+        *point = left_out.min(MOST_DIGITS);
+        return kept(String::new());
+    }
+    let text = format!("{:.*e}", kept_digits as usize - 1, value);
+    let (digits, power) = text.split_once('e').unwrap_or((&text, "0"));
+    *point = power.parse().unwrap_or(0) + 1;
+    kept(digits.replace('.', ""))
 }
 
 unsafe extern "C" fn shortest_text(value: f64, count: i32, out: *mut c_char) -> *mut c_char {

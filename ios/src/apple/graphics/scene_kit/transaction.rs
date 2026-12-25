@@ -3,7 +3,7 @@
 //! Used by `super::register` so games wrapping SceneKit property mutations in
 //! `+[SCNTransaction begin]` / `+[SCNTransaction commit]` get consistent duration, timing
 //! function, disable-actions flag, recursive lock/unlock, and completion block invocation.
-//! `super::scene_view` uses it to run a completion handler later.
+//! `super::scene_view` uses it to run a completion handler later, `super::node_animations` to let changes glide.
 //!
 //! Uses `crate::apple::core_data::run_loop`, `crate::apple::shared::object`,
 //! `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
@@ -16,6 +16,7 @@ use std::sync::{Condvar, Mutex};
 use std::thread::{self, ThreadId};
 
 use crate::apple::core_data::run_loop;
+use crate::apple::graphics::animation::{curve_of, Curve};
 use crate::apple::shared::object::{class_methods, define_class};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
@@ -42,6 +43,8 @@ struct TransactionFrame {
     timing_function: Id,
     disable_actions: bool,
     completion_block: usize,
+    /// Opened by the game with `begin`, and not by a setting changed outside of one.
+    begun: bool,
 }
 
 impl Default for TransactionFrame {
@@ -51,6 +54,7 @@ impl Default for TransactionFrame {
             timing_function: 0,
             disable_actions: false,
             completion_block: 0,
+            begun: true,
         }
     }
 }
@@ -106,7 +110,12 @@ fn change_innermost(change: impl FnOnce(&mut TransactionFrame)) {
     TRANSACTION_STACK.with(|stack| {
         let mut stack = stack.borrow_mut();
         if stack.is_empty() {
-            stack.push(TransactionFrame::default());
+            // Without `begin`, changes happen at once unless the game sets a duration.
+            stack.push(TransactionFrame {
+                duration: 0.0,
+                begun: false,
+                ..TransactionFrame::default()
+            });
         }
         if let Some(frame) = stack.last_mut() {
             change(frame);
@@ -114,13 +123,32 @@ fn change_innermost(change: impl FnOnce(&mut TransactionFrame)) {
     });
 }
 
+/// How long a property changed right now takes to get there and along which curve; `None` when it happens at once.
+pub(super) fn glide() -> Option<(f64, Option<Curve>)> {
+    let (duration, curve) = innermost(|frame| {
+        let moves = !frame.disable_actions && frame.duration > 0.0;
+        moves.then_some((frame.duration, frame.timing_function))
+    })??;
+    Some((duration, curve_of(curve).or_else(|| Curve::named("easeInEaseOut"))))
+}
+
+/// Ends what was set outside of `begin` and `commit`: it holds until the next frame.
+pub(super) fn end_turn() {
+    TRANSACTION_STACK.with(|stack| stack.borrow_mut().retain(|frame| frame.begun));
+}
+
 extern "C" fn transaction_begin(_: Class, _: Sel) {
     TRANSACTION_STACK.with(|stack| {
         let mut stack = stack.borrow_mut();
         // A nested transaction starts with its parent's timing, but its own completion block.
+        let outer = stack
+            .last()
+            .filter(|frame| frame.begun || frame.duration > 0.0)
+            .copied();
         let frame = TransactionFrame {
             completion_block: 0,
-            ..stack.last().copied().unwrap_or_default()
+            begun: true,
+            ..outer.unwrap_or_default()
         };
         stack.push(frame);
     });
@@ -137,7 +165,9 @@ extern "C" fn transaction_commit(_: Class, _: Sel) {
     }
 }
 
-extern "C" fn transaction_flush(_: Class, _: Sel) {}
+extern "C" fn transaction_flush(_: Class, _: Sel) {
+    end_turn();
+}
 
 extern "C" fn transaction_lock(_: Class, _: Sel) {
     let current = thread::current().id();

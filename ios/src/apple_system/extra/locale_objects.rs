@@ -144,7 +144,7 @@ fn in_locale_is_utf8(locale: usize) -> bool {
 }
 
 unsafe extern "C" fn new_locale(mask: i32, name: *const libc::c_char, base: usize) -> usize {
-    if !MASKS.contains(&mask) {
+    if mask != 0 && !MASKS.contains(&mask) {
         set_errno(libc::EINVAL);
         return 0;
     }

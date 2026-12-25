@@ -63,7 +63,6 @@ extern "C" {
     fn wcscat(to: *mut i32, from: *const i32) -> *mut i32;
     fn wcschr(text: *const i32, character: i32) -> *mut i32;
     fn wcscpy(to: *mut i32, from: *const i32) -> *mut i32;
-    fn wcsncmp(first: *const i32, second: *const i32, count: usize) -> i32;
     fn wcsncpy(to: *mut i32, from: *const i32, count: usize) -> *mut i32;
     fn wcsrchr(text: *const i32, character: i32) -> *mut i32;
     fn wcsstr(text: *const i32, wanted: *const i32) -> *mut i32;
@@ -75,10 +74,8 @@ extern "C" {
     fn wmemcpy(to: *mut i32, from: *const i32, count: usize) -> *mut i32;
     fn wmemmove(to: *mut i32, from: *const i32, count: usize) -> *mut i32;
     fn wmemset(to: *mut i32, character: i32, count: usize) -> *mut i32;
-    fn wmemcmp(first: *const i32, second: *const i32, count: usize) -> i32;
     fn wcslen(text: *const i32) -> usize;
     fn wcsnlen(text: *const i32, count: usize) -> usize;
-    fn wcscmp(first: *const i32, second: *const i32) -> i32;
     fn wcstok(text: *mut i32, separators: *const i32, rest: *mut *mut i32) -> *mut i32;
     fn wcstod(text: *const i32, end: *mut *mut i32) -> f64;
     fn wcstoll(text: *const i32, end: *mut *mut i32, base: i32) -> i64;
@@ -135,19 +132,40 @@ pub(super) fn register(registry: &mut Registry) {
     }
     functions!(
         "wcscat": wcscat, "wcschr": wcschr, "wcscpy": wcscpy, "wcslen": wcslen, "wcsnlen": wcsnlen,
-        "wcscmp": wcscmp, "wcsncmp": wcsncmp, "wcsncpy": wcsncpy, "wcsrchr": wcsrchr, "wcsstr": wcsstr,
+        "wcscmp": compare, "wcsncmp": compare_start, "wcsncpy": wcsncpy, "wcsrchr": wcsrchr, "wcsstr": wcsstr,
         "wcsncat": wcsncat, "wcsspn": wcsspn, "wcscspn": wcscspn, "wcspbrk": wcspbrk, "wcstod": wcstod,
         "wcstof": wcstof, "wcstof_l": wcstof, "wcstol": wcstoll, "wcstoll": wcstoll, "wcstoul": wcstoull,
-        "wcstoull": wcstoull, "wmemcpy": wmemcpy, "wmemmove": wmemmove, "wmemset": wmemset, "wmemcmp": wmemcmp,
+        "wcstoull": wcstoull, "wmemcpy": wmemcpy, "wmemmove": wmemmove, "wmemset": wmemset, "wmemcmp": compare_units,
         "mbsinit": mbsinit, "mbsinit_l": mbsinit, "wcsdup": copy_to_new, "wcpcpy": copy_to_end,
         "wcpncpy": copy_bounded_to_end, "wcslcpy": copy_fitting, "wcslcat": append_fitting, "wcstok": wcstok,
-        "wcscoll": wcscmp, "wcscoll_l": wcscmp, "wcsxfrm": copy_fitting, "wcsxfrm_l": copy_fitting,
+        "wcscoll": compare, "wcscoll_l": compare, "wcsxfrm": copy_fitting, "wcsxfrm_l": copy_fitting,
         "wmemchr": wmemchr, "wcstold": wcstod, "wcstod_l": wcstod, "wcstold_l": wcstod, "wcstoimax": wcstoll,
         "wcstoumax": wcstoull, "wcstoll_l": wcstoll, "wcstol_l": wcstoll, "wcstoull_l": wcstoull,
         "wcstoul_l": wcstoull, "wcsftime": date_text, "wcsftime_l": date_text, "wctype": kind_named,
         "wctype_l": kind_named, "iswctype": is_of_kind, "iswctype_l": is_of_kind_in, "wctrans": change_named,
         "wctrans_l": change_named, "towctrans": changed, "towctrans_l": changed_in,
     );
+}
+
+// ----- Order: Apple's characters are signed numbers, the host's are not -----
+
+unsafe extern "C" fn compare(first: *const i32, second: *const i32) -> i32 {
+    compare_start(first, second, usize::MAX)
+}
+
+unsafe extern "C" fn compare_start(first: *const i32, second: *const i32, count: usize) -> i32 {
+    for at in 0..count {
+        let (one, other) = (*first.add(at), *second.add(at));
+        if one != other || one == 0 {
+            return one.cmp(&other) as i32;
+        }
+    }
+    0
+}
+
+unsafe extern "C" fn compare_units(first: *const i32, second: *const i32, count: usize) -> i32 {
+    let differ = (0..count).find(|&at| *first.add(at) != *second.add(at));
+    differ.map_or(0, |at| (*first.add(at)).cmp(&*second.add(at)) as i32)
 }
 
 // ----- Copies -----

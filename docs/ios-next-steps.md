@@ -37,8 +37,8 @@ Modern apps keep their pictures, colors and data in one packed file. The reader 
 - [x] Compare with Apple: 2,796 of 2,831 answers agree; the rest is the test screen's size and lossy photos
 - [x] Review by Neon (ten findings, all fixed), commit
 
-Known gaps: pictures kept only as vector drawings are not drawn, 16-bit wide-color pictures and `MTKTextureLoader`'s names are not read from packs, and HEVC photos open only on Android 11 or
-newer (unchecked: needs the phone).
+Known gaps: pictures kept only as vector drawings are not drawn, 16-bit wide-color pictures are not read from packs, and HEVC photos open only on
+Android 11 or newer (unchecked: needs the phone).
 
 ### 2. Newer sound system (`AVAudioEngine`): done
 
@@ -135,8 +135,10 @@ Known differences:
 
 ### 8. Ideas for later (ask the owner)
 
-- [ ] 3D scenes: animations on nodes (`addAnimation:forKey:`), particles, bones and shape changes (`SCNSkinner`,
-      `SCNMorpher`), sound in space
+- [x] 3D scenes: animations on nodes (`addAnimation:forKey:`, `SCNTransaction`, `presentationNode`)
+- [x] `MTKTextureLoader`: pictures, KTX, PVR and ASTC files, their options and smaller sizes
+- [ ] 3D scenes: particles, bones and shape changes (`SCNSkinner`, `SCNMorpher`), sound in space, and scene files
+      (`.scn`, `.sks`), which open empty: needs sample files made in Xcode
 - [x] Sprites: a full physics engine (real outlines, tumbling, joints, fields), in `sprite_kit/rigid_bodies/`
 - [x] Tinted pictures and `maskedCorners`
 - [ ] `GCVirtualController` (its look needs the owner's choice)
@@ -173,4 +175,7 @@ Known differences:
   "New Ga…"; they now measure the real letters.
 - 2026-12-25: most of Apple's missing C functions, tinted template pictures, layers with only some corners rounded, and a
   new physics engine for sprites. Bounces and resting heights equal Apple's stored answers. Still to compare when the Mac
-  is on: `sprite_bodies`, `tint_and_corners`, `c_functions`, `c_more` and `away_functions` (`both.sh`).
+  is on: `sprite_bodies`, `tint_and_corners`, `c_functions`, `c_more`, `away_functions`, `scene_glides` and
+  `texture_loader` (`both.sh`).
+- 2026-12-25: 25 review points on the C functions settled, 3D objects can be animated, and `MTKTextureLoader`, which was
+  missing altogether, reads pictures and texture files. The curve of `SCNTransaction` without one given is a guess.

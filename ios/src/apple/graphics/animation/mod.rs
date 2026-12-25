@@ -39,6 +39,9 @@ use crate::loader::symbols::Registry;
 pub use constants::CONSTANT_NAMES;
 pub use curves::{curve_of, timing_function, Curve};
 pub use layer_bridge::{model_of, shown_value};
+pub(crate) use objects::{
+    hold as hold_stored, number as stored_number, object as stored_object, set_number as set_stored_number,
+};
 pub use program::{present, program_of, runs_on_phone, Program, ProgramKind, Property};
 pub use query::{
     animated_layers, animates_contents, animating, any_running, keys, latest_end, presented, presented_at,
@@ -50,7 +53,7 @@ pub(crate) use running::tick_at;
 pub use running::{add, animate_view_change, commit, reschedule, tick, uncommitted, when_stopped, ViewTiming};
 pub use spring::Spring;
 pub use timing::{State, Timing};
-pub use values::{boxed_value, read_value, Shown, Value};
+pub use values::{boxed_value, read_value, Animated, Shown, Value};
 
 /// Fallback animation duration (in seconds) when an animation's own duration is zero.
 pub(super) const DEFAULT_DURATION: f64 = 0.25;

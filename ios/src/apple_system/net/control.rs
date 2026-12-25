@@ -85,7 +85,7 @@ extern "C" fn ios_pselect(
         set_errno(libc::EINVAL);
         return -1;
     }
-    let mask = unsafe { held_back.as_ref() }.map(|&mask| host_set(mask));
+    let mask = unsafe { held_back.as_ref() }.map(|&mask| host_set(mask & !crate::apple_system::signals::HOST_OWNED));
     let mask = mask.as_ref().map_or(std::ptr::null(), |mask| mask as *const _);
     blocking(|| unsafe { libc::pselect(count, read, write, error, timeout, mask) })
 }

@@ -26,6 +26,7 @@ use super::node::{
     node_euler, node_set_euler, node_set_hidden, node_set_opacity, node_set_orientation, node_set_position,
     node_set_scale, node_state_snapshot,
 };
+use super::node_animations;
 use super::node_hierarchy::{detach_from_parent, walk_subtree};
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{Id, Sel};
@@ -92,14 +93,14 @@ impl RunningAction {
     }
 }
 
-/// Advances every active `SCNAction` attached to `root` and its non-paused descendants.
+/// Advances every active `SCNAction` and animation on `root` and its non-paused descendants.
 pub fn step_tree_actions(root: Id, delta_seconds: f64) {
     if root == 0 || delta_seconds < 0.0 || delta_seconds.is_nan() {
         return;
     }
     let mut nodes = Vec::new();
     walk_subtree(root, (), |node, state, _| (!state.paused).then(|| nodes.push(node)));
-    for node in nodes {
+    for &node in &nodes {
         // Actions added by a block during this pass start on the next one.
         let serials: Vec<u64> = with_actions(|table| {
             table
@@ -111,6 +112,7 @@ pub fn step_tree_actions(root: Id, delta_seconds: f64) {
             step_slot(node, serial, delta_seconds);
         }
     }
+    node_animations::step(&nodes, delta_seconds);
 }
 
 /// Drops all running actions associated with a deallocated node.

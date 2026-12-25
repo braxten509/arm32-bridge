@@ -10,11 +10,13 @@
 //! bytes, 48-bit random numbers, sorting and searching, linked rings, and the odds and ends.
 
 use std::mem::size_of;
+use std::num::IntErrorKind;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use libc::{c_char, c_void};
 
 use super::random_numbers;
-use crate::apple_system::extra::{self, with_guest_ctype};
+use crate::apple_system::extra::{self, with_guest_ctype, with_locale};
 use crate::apple_system::mach::BlockHeader;
 use crate::apple_system::set_host_errno;
 use crate::loader::symbols::{lasting_text, leak, Registry};
@@ -38,7 +40,6 @@ extern "C" {
     fn hcreate(count: usize) -> i32;
     fn hdestroy();
     fn getloadavg(out: *mut f64, count: i32) -> i32;
-    fn getsubopt(options: *mut *mut c_char, names: *const *mut c_char, value: *mut *mut c_char) -> i32;
 }
 
 /// Two 64-bit answers, handed back in two registers.
@@ -60,20 +61,20 @@ pub(super) fn register(registry: &mut Registry) {
         "strtoul_l": libc::strtoull, "strtoull_l": libc::strtoull, "atof_l": libc::atof, "atoi_l": libc::atoi,
         "atol_l": libc::atol, "atoll_l": libc::atol, "mblen": bytes_of_character, "mbtowc": read_character,
         "wctomb": write_character, "mbstowcs": read_characters, "wcstombs": write_characters,
-        "mbtowc_l": read_character, "wctomb_l": write_character, "mbstowcs_l": read_characters,
-        "wcstombs_l": write_characters, "lrand48": random_positive, "nrand48": random_positive_from,
+        "mbtowc_l": read_character_in, "wctomb_l": write_character_in, "mbstowcs_l": read_characters_in,
+        "wcstombs_l": write_characters_in, "lrand48": random_positive, "nrand48": random_positive_from,
         "mrand48": random_signed, "jrand48": random_signed_from, "erand48": random_fraction_from,
         "seed48": seed_generator, "lcong48": set_generator, "rand_r": random_from, "sranddev": seed_randomly,
         "arc4random_stir": nothing, "arc4random_addrandom": nothing, "bsearch_b": search_with_block,
         "heapsort_b": sort_with_block, "mergesort_b": sort_with_block, "psort": libc::qsort,
         "lfind": find_in_list, "lsearch": find_or_add, "tsearch": tsearch, "tfind": tfind, "tdelete": tdelete,
         "twalk": twalk, "hcreate": hcreate, "hdestroy": hdestroy, "hsearch": search_table, "insque": put_in_ring,
-        "remque": take_from_ring, "getloadavg": getloadavg, "getsubopt": getsubopt, "putenv": put_environment,
+        "remque": take_from_ring, "getloadavg": getloadavg, "getsubopt": next_option, "putenv": put_environment,
         "setprogname": nothing, "getbsize": block_size, "getdtablesize": files_allowed, "_Exit": leave,
         "rpmatch": answer_yes_or_no, "devname": no_device, "a64l": read_base_64,
         "l64a": write_base_64,
     );
-    registry.data("suboptarg", leak(0usize));
+    registry.data("suboptarg", &CURRENT_OPTION as *const AtomicUsize as usize);
 }
 
 /// Names that mean the same as one registered elsewhere; called once those are known.
@@ -86,6 +87,54 @@ pub(super) fn register_other_names(registry: &mut Registry) {
 }
 
 extern "C" fn nothing() {}
+
+/// `suboptarg`: the option `getsubopt` looked at last.
+static CURRENT_OPTION: AtomicUsize = AtomicUsize::new(0);
+
+/// `getsubopt`: takes the next `name` or `name=value` off a list and answers which of `names` it is.
+unsafe extern "C" fn next_option(list: *mut *mut c_char, names: *const *mut c_char, value: *mut *mut c_char) -> i32 {
+    let between = |at: *mut c_char| matches!(*at as u8, b',' | b' ' | b'\t');
+    let skip_gaps = |mut at: *mut c_char| {
+        while between(at) {
+            at = at.add(1);
+        }
+        at
+    };
+    CURRENT_OPTION.store(0, Ordering::Relaxed);
+    *value = std::ptr::null_mut();
+    if list.is_null() || (*list).is_null() {
+        return -1;
+    }
+    let option = skip_gaps(*list);
+    *list = option;
+    if *option == 0 {
+        return -1;
+    }
+    CURRENT_OPTION.store(option as usize, Ordering::Relaxed);
+    let mut at = option.add(1);
+    while *at != 0 && !between(at) && *at as u8 != b'=' {
+        at = at.add(1);
+    }
+    if *at as u8 == b'=' {
+        *at = 0;
+        at = at.add(1);
+        *value = at;
+        while *at != 0 && !between(at) {
+            at = at.add(1);
+        }
+    }
+    if *at != 0 {
+        *at = 0;
+        at = skip_gaps(at.add(1));
+    }
+    *list = at;
+    let is_option = |name: *mut c_char| std::ffi::CStr::from_ptr(name) == std::ffi::CStr::from_ptr(option);
+    (0..)
+        .map(|index| *names.add(index))
+        .take_while(|name| !name.is_null())
+        .position(is_option)
+        .map_or(-1, |index| index as i32)
+}
 
 // ----- Whole numbers -----
 
@@ -114,9 +163,14 @@ extern "C" fn divide(number: i64, by: i64) -> Divided {
 /// `strtonum`: a number that must lie from `least` to `most`; what is wrong goes in `problem`.
 unsafe extern "C" fn read_within(text: *const c_char, least: i64, most: i64, problem: *mut usize) -> i64 {
     let bytes = std::ffi::CStr::from_ptr(text).to_bytes();
-    let number = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|text| text.trim_start().parse::<i128>().ok());
+    let number = match std::str::from_utf8(bytes).unwrap_or("").trim_start().parse::<i128>() {
+        Ok(number) => Some(number),
+        Err(problem) => match problem.kind() {
+            IntErrorKind::PosOverflow => Some(i128::MAX),
+            IntErrorKind::NegOverflow => Some(i128::MIN),
+            _ => None,
+        },
+    };
     let (value, wrong, error) = match number {
         _ if least > most => (0, Some(MESSAGE_INVALID), libc::EINVAL),
         None => (0, Some(MESSAGE_INVALID), libc::EINVAL),
@@ -173,6 +227,22 @@ unsafe extern "C" fn write_character(out: *mut c_char, character: i32) -> i32 {
 
 unsafe extern "C" fn read_characters(out: *mut i32, text: *const c_char, count: usize) -> usize {
     with_guest_ctype(|| mbstowcs(out, text, count))
+}
+
+unsafe extern "C" fn read_character_in(out: *mut i32, text: *const c_char, count: usize, locale: usize) -> i32 {
+    with_locale(locale, || read_character(out, text, count))
+}
+
+unsafe extern "C" fn write_character_in(out: *mut c_char, character: i32, locale: usize) -> i32 {
+    with_locale(locale, || write_character(out, character))
+}
+
+unsafe extern "C" fn read_characters_in(out: *mut i32, text: *const c_char, count: usize, locale: usize) -> usize {
+    with_locale(locale, || read_characters(out, text, count))
+}
+
+unsafe extern "C" fn write_characters_in(out: *mut c_char, text: *const i32, count: usize, locale: usize) -> usize {
+    with_locale(locale, || write_characters(out, text, count))
 }
 
 unsafe extern "C" fn write_characters(out: *mut c_char, text: *const i32, count: usize) -> usize {

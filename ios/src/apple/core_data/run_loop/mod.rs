@@ -39,8 +39,8 @@ pub use clock::{animation_time, media_time, set_animation_lead};
 #[cfg(test)]
 pub use loop_core::{as_main, run_main_loop_briefly, run_this_threads_loop_briefly};
 pub use loop_core::{
-    is_main_thread, is_main_thread_id, mark_main_thread, post, post_after, post_to, post_to_object, run_main_loop,
-    this_threads_loop, wake_main, Loop, Work,
+    is_main_thread, is_main_thread_id, main_thread_id, mark_main_thread, post, post_after, post_to, post_to_object,
+    run_main_loop, this_threads_loop, wake_main, Loop, Work,
 };
 pub use perform::perform_pending;
 pub(crate) use timer::refresh_seconds;

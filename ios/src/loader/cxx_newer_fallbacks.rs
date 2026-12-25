@@ -393,7 +393,7 @@ extern "C" fn unget_wide(wide: i32, file: *mut libc::FILE) -> i32 {
 /// swprintf: -1 when the text and its end mark don't fit in `room` wide characters.
 unsafe extern "C" fn wide_format(buffer: *mut i32, room: usize, format: *const i32, arguments: *const u64) -> i32 {
     let format = varargs::wide_to_utf8(format);
-    let text = varargs::format(&format, &mut varargs::Args::new(arguments), false);
+    let text = varargs::format_wide(&format, &mut varargs::Args::new(arguments));
     let characters: Vec<i32> = String::from_utf8_lossy(&text)
         .chars()
         .map(|character| character as i32)

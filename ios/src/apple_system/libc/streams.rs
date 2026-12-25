@@ -10,8 +10,9 @@
 //! Main parts, in order: host functions, `register`, positions, lines, single characters, streams
 //! made of functions, temporary names, and the check of a format.
 
-use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
+use std::sync::Mutex;
 
 use libc::{c_char, FILE};
 
@@ -50,7 +51,7 @@ pub(super) fn register(registry: &mut Registry) {
     }
     functions!(
         "fgetpos": save_position, "fsetpos": return_to_position, "freopen": open_again, "fgetln": next_line,
-        "fpurge": forget_buffer, "setbuf": setbuf, "setbuffer": setbuffer, "setlinebuf": set_line_buffer,
+        "fpurge": forget_buffer, "setbuf": setbuf, "setbuffer": set_buffer, "setlinebuf": set_line_buffer,
         "ftrylockfile": ftrylockfile, "getchar": read_input, "getchar_unlocked": read_input,
         "getc_unlocked": getc_unlocked, "putc_unlocked": putc_unlocked, "putchar_unlocked": write_output,
         "getw": read_number, "putw": write_number, "gets": read_input_line, "funopen": open_functions,
@@ -101,24 +102,30 @@ unsafe extern "C" fn set_line_buffer(file: *mut FILE) -> i32 {
     0
 }
 
+/// `setbuffer`: Apple's size is a 32-bit `int`, the host's is wider.
+unsafe extern "C" fn set_buffer(file: *mut FILE, buffer: *mut c_char, size: i32) {
+    setbuffer(file, buffer, size.max(0) as usize);
+}
+
 // ----- Lines -----
 
-/// `fgetln`: the next line with its newline and no zero, good until the next call here.
+/// `fgetln`: the next line with its newline and no zero, good until the next call for the same stream.
+///
+/// A stream keeps its room after it is closed; the next one at that address uses it again.
 unsafe extern "C" fn next_line(file: *mut FILE, length: *mut usize) -> *mut c_char {
-    thread_local! {
-        static LINE: RefCell<(usize, usize)> = const { RefCell::new((0, 0)) };
+    static LINES: Mutex<BTreeMap<usize, (usize, usize)>> = Mutex::new(BTreeMap::new());
+    let lines = || LINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Not held while reading, which may wait for more to come.
+    let (memory, mut room) = lines().get(&(file as usize)).copied().unwrap_or((0, 0));
+    let mut line = memory as *mut c_char;
+    let read = super::standard_io::read_up_to(&mut line, &mut room, i32::from(b'\n'), file);
+    lines().insert(file as usize, (line as usize, room));
+    *length = read.max(0) as usize;
+    if read > 0 {
+        line
+    } else {
+        std::ptr::null_mut()
     }
-    LINE.with_borrow_mut(|(memory, room)| {
-        let mut line = *memory as *mut c_char;
-        let read = super::standard_io::read_up_to(&mut line, room, i32::from(b'\n'), file);
-        *memory = line as usize;
-        *length = read.max(0) as usize;
-        if read > 0 {
-            line
-        } else {
-            std::ptr::null_mut()
-        }
-    })
 }
 
 /// `gets`: a line of the standard input, without its newline.

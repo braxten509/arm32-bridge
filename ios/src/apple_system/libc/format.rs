@@ -166,7 +166,7 @@ unsafe extern "C" fn ios_sprintf_chk_impl(
 #[no_mangle]
 unsafe extern "C" fn ios_wprintf_impl(format: *const i32, arguments: *const u64) -> i32 {
     let format = varargs::wide_to_utf8(format);
-    let text = varargs::format(&format, &mut Args::new(arguments), false);
+    let text = varargs::format_wide(&format, &mut Args::new(arguments));
     host_write(stdout_file(), &text);
     text.chars_count()
 }
@@ -261,7 +261,7 @@ unsafe extern "C" fn ios_swprintf_impl(
     arguments: *const u64,
 ) -> i32 {
     let format = varargs::wide_to_utf8(format);
-    let text = varargs::format(&format, &mut Args::new(arguments), false);
+    let text = varargs::format_wide(&format, &mut Args::new(arguments));
     let characters: Vec<i32> = String::from_utf8_lossy(&text)
         .chars()
         .map(|character| character as i32)
@@ -282,7 +282,7 @@ unsafe extern "C" fn ios_swprintf_impl(
 #[no_mangle]
 unsafe extern "C" fn ios_fwprintf_impl(file: *mut libc::FILE, format: *const i32, arguments: *const u64) -> i32 {
     let format = varargs::wide_to_utf8(format);
-    let text = varargs::format(&format, &mut Args::new(arguments), false);
+    let text = varargs::format_wide(&format, &mut Args::new(arguments));
     host_write(file, &text);
     text.chars_count()
 }

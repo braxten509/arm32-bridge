@@ -11,7 +11,7 @@
 
 use libc::c_char;
 
-use crate::apple_system::extra::with_guest_ctype;
+use crate::apple_system::extra::{with_guest_ctype, with_locale};
 use crate::apple_system::io::STDIN_CELL;
 use crate::loader::report;
 use crate::loader::symbols::Registry;
@@ -56,22 +56,45 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// How many pointers a scanf format takes (`%%` and `%*...` take none).
 fn scan_targets(format: impl Iterator<Item = u32>) -> usize {
-    let mut count = 0;
-    let mut chars = format.peekable();
-    while let Some(unit) = chars.next() {
-        if unit != '%' as u32 {
+    let format: Vec<char> = format.map(|unit| char::from_u32(unit).unwrap_or('?')).collect();
+    let (mut in_order, mut highest) = (0, 0);
+    let mut at = 0;
+    while at < format.len() {
+        at += 1;
+        if format[at - 1] != '%' {
             continue;
         }
-        match chars.peek() {
-            Some(&next) if next == '%' as u32 => {
-                chars.next();
+        let rest = &format[at..];
+        let digits = rest.iter().take_while(|letter| letter.is_ascii_digit()).count();
+        match rest.first() {
+            Some('%') => {
+                at += 1;
+                continue;
             }
-            Some(&next) if next == '*' as u32 => {}
-            Some(_) => count += 1,
-            None => {}
+            Some('*') | None => {}
+            // `%2$d` names its place itself.
+            Some(_) if digits > 0 && rest.get(digits) == Some(&'$') => {
+                let place = rest[..digits].iter().collect::<String>().parse().unwrap_or(usize::MAX);
+                highest = highest.max(place);
+            }
+            Some(_) => in_order += 1,
+        }
+        // The characters of a set like `%[^%]` are no conversions.
+        at += rest
+            .iter()
+            .take_while(|&&letter| "*$'Imhlqjzt0123456789L".contains(letter))
+            .count();
+        if format.get(at) == Some(&'[') {
+            at += 1;
+            at += usize::from(format.get(at) == Some(&'^'));
+            at += usize::from(format.get(at) == Some(&']'));
+            at += format[at.min(format.len())..]
+                .iter()
+                .take_while(|&&letter| letter != ']')
+                .count();
         }
     }
-    count
+    highest.max(in_order)
 }
 
 unsafe fn scan_pointers(slots: *const u64, needed: usize, what: &str) -> [usize; SCAN_SLOTS] {
@@ -121,7 +144,8 @@ fn host_scan_format<Unit: Copy + Into<u32> + From<u8>>(format: &[Unit]) -> Vec<U
             at = conversion + 1;
             // A scanset's characters are not conversions; a `]` right at its start is one of them.
             if is(conversion, b"[") {
-                at = skip(skip(at, b"^"), b"]");
+                at += usize::from(is(at, b"^"));
+                at += usize::from(is(at, b"]"));
                 while at < format.len() && !is(at, b"]") {
                     at += 1;
                 }
@@ -207,11 +231,11 @@ unsafe extern "C" fn ios_sscanf_impl(text: *const c_char, format: *const c_char,
 #[no_mangle]
 unsafe extern "C" fn ios_sscanf_in_locale_impl(
     text: *const c_char,
-    _locale: usize,
+    locale: usize,
     format: *const c_char,
     slots: *const u64,
 ) -> i32 {
-    ios_sscanf_impl(text, format, slots)
+    with_locale(locale, || ios_sscanf_impl(text, format, slots))
 }
 
 #[no_mangle]

@@ -101,6 +101,14 @@ impl Timing {
         }
     }
 
+    /// How many times the values were gone through by parent `time`, there and back counting as two (1.5: halfway the second).
+    pub fn laps_done(&self, time: f64) -> f64 {
+        if time < self.begin || self.duration <= 0.0 {
+            return -1.0;
+        }
+        ((time - self.begin) * self.speed).min(self.active()) / self.duration
+    }
+
     /// Returns when the animation finishes in its parent's time (infinity at `speed <= 0` or infinite repeat).
     pub fn end(&self) -> f64 {
         if self.speed <= 0.0 {

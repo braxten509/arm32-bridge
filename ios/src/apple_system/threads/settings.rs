@@ -29,8 +29,9 @@ const APPLE_JOINABLE: i32 = 1;
 const APPLE_DETACHED: i32 = 2;
 const APPLE_INHERIT: i32 = 1;
 const APPLE_EXPLICIT: i32 = 2;
-const HOST_INHERIT: i32 = 0;
-const HOST_EXPLICIT: i32 = 1;
+// Android and Linux number these two the other way round.
+const HOST_INHERIT: i32 = libc::PTHREAD_INHERIT_SCHED;
+const HOST_EXPLICIT: i32 = libc::PTHREAD_EXPLICIT_SCHED;
 const APPLE_OTHER: i32 = 1;
 const APPLE_ROUND_ROBIN: i32 = 2;
 const APPLE_FIRST_IN: i32 = 4;
@@ -261,8 +262,12 @@ extern "C" fn stack_size(thread: pthread_t) -> usize {
     }
 }
 
+/// The game's main thread, which on the phone is not the process's first one.
 extern "C" fn main_thread() -> pthread_t {
-    super::lifecycle::thread_numbered(unsafe { libc::getpid() as u32 })
+    match crate::apple::core_data::run_loop::main_thread_id() {
+        0 => super::lifecycle::thread_numbered(unsafe { libc::getpid() as u32 }),
+        main => main as pthread_t,
+    }
 }
 
 extern "C" fn give_way() {

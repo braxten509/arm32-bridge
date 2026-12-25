@@ -47,7 +47,7 @@ pub(super) fn register(registry: &mut Registry) {
         "renameat": rename_inside, "renamex_np": rename_with, "renameatx_np": rename_inside_with,
         "linkat": link_inside, "symlinkat": symbolic_link_inside, "readlinkat": read_link_inside,
         "fchmodat": change_rights_inside, "fchmod": change_rights_of, "lchmod": change_rights_of_link,
-        "lchflags": change_nothing, "chown": change_owner, "lchown": change_owner, "fchown": change_owner_of,
+        "lchflags": change_nothing, "chown": change_owner, "lchown": change_owner_of_link, "fchown": change_owner_of,
         "fchownat": change_owner_inside, "umask": libc::umask, "fdopendir": libc::fdopendir, "dirfd": libc::dirfd,
         "rewinddir": libc::rewinddir, "seekdir": libc::seekdir, "telldir": libc::telldir, "fchdir": libc::fchdir,
         "readdir_r": read_entry_into, "scandir": list_folder, "scandir_b": list_folder_with_blocks,
@@ -234,6 +234,11 @@ unsafe extern "C" fn change_rights_of(descriptor: i32, mode: u32) -> i32 {
 
 /// `chown`: an app may only give a file to the owner it already has.
 unsafe extern "C" fn change_owner(name: *const c_char, user: u32, group: u32) -> i32 {
+    let here = crate::apple_system::io::APPLE_CURRENT_DIRECTORY;
+    change_owner_inside(here, name, user, group, 0)
+}
+
+unsafe extern "C" fn change_owner_of_link(name: *const c_char, user: u32, group: u32) -> i32 {
     let here = crate::apple_system::io::APPLE_CURRENT_DIRECTORY;
     change_owner_inside(here, name, user, group, APPLE_AT_SYMLINK_NOFOLLOW)
 }

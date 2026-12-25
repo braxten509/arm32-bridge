@@ -124,17 +124,18 @@ extern "C" fn set_handler(signal: i32, handler: usize) -> usize {
     if !known(signal) {
         return SIG_ERROR;
     }
-    if handler == SIG_HOLD {
-        let held = change(APPLE_SIG_BLOCK, bit(signal)) & bit(signal) != 0;
-        return if held { SIG_HOLD } else { 0 };
-    }
-    let before = if signals::is_timer_signal(signal) {
-        signals::timer_handler(signal, handler)
-    } else {
-        0
+    let holds = handler == SIG_HOLD;
+    let mask = change(if holds { APPLE_SIG_BLOCK } else { APPLE_SIG_UNBLOCK }, bit(signal));
+    let before = match signals::is_timer_signal(signal) {
+        true if holds => signals::handler_of(signal),
+        true => signals::timer_handler(signal, handler),
+        false => 0,
     };
-    release(signal);
-    before
+    if mask & bit(signal) != 0 {
+        SIG_HOLD
+    } else {
+        before
+    }
 }
 
 /// `siginterrupt`: handlers here always let an interrupted call go on.
@@ -165,8 +166,13 @@ unsafe extern "C" fn suspend(set: *const u32) -> i32 {
     blocking(|| libc::sigsuspend(&set))
 }
 
-unsafe extern "C" fn pause(set: u32) -> i32 {
-    suspend(&set)
+/// `sigpause`: waits while one signal, held back until now, may come through.
+unsafe extern "C" fn pause(signal: i32) -> i32 {
+    if !known(signal) {
+        return -1;
+    }
+    let mask = change(APPLE_SIG_BLOCK, 0) & !bit(signal);
+    suspend(&mask)
 }
 
 /// `sigwait`: takes one of the set's signals without running its handler. Answers an error number.
@@ -205,5 +211,9 @@ extern "C" fn alarm_in_millionths(first: u32, interval: u32) -> u32 {
 
 /// `killpg`: an app is alone in its group.
 extern "C" fn kill_group(group: i32, signal: i32) -> i32 {
-    signals::kill(if group == 0 { 0 } else { -group }, signal)
+    if group < 0 {
+        crate::apple_system::set_host_errno(libc::ESRCH);
+        return -1;
+    }
+    signals::kill(-group, signal)
 }

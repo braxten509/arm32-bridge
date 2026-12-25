@@ -1,7 +1,7 @@
 //! `SceneKit` 3D game framework (`SCNScene`, `SCNNode`, geometry, materials, physics, and renderer).
 //!
 //! Registered by `crate::apple::register` after `drawing`, `run_loop`, `glkit`, and `metal`.
-//! Provides Apple ARM64 ABI math symbols, a full scene graph, procedural primitives, actions,
+//! Provides Apple ARM64 ABI math symbols, a full scene graph, procedural primitives, actions, animations,
 //! transactions, 3D rigid-body physics, ray-triangle hit testing, and software 3D rendering.
 //!
 //! Uses `crate::loader::symbols::Registry` and sibling submodules under `scene_kit`.
@@ -17,8 +17,10 @@ mod material;
 pub mod math;
 mod math_symbols;
 mod node;
+mod node_animations;
 mod node_hierarchy;
 mod node_methods;
+mod node_values;
 mod node_vectors;
 mod node_world;
 mod physics;
@@ -30,6 +32,7 @@ mod programs;
 mod quaternion;
 mod renderer;
 mod scene;
+mod scene_animation;
 mod scene_passes;
 mod scene_queries;
 mod scene_view;
@@ -39,7 +42,18 @@ mod texture;
 mod transaction;
 mod tube_mesh;
 
+use crate::apple_objects::runtime;
 use crate::loader::symbols::Registry;
+
+/// The classes whose objects take animations (`SCNAnimatable`).
+const ANIMATED_CLASSES: [&str; 6] = [
+    "SCNNode",
+    "SCNGeometry",
+    "SCNMaterial",
+    "SCNMaterialProperty",
+    "SCNLight",
+    "SCNCamera",
+];
 
 /// Registers every `SceneKit` Objective-C class, constant, `NSValue` category, and C math symbol.
 pub fn register(registry: &mut Registry) {
@@ -56,4 +70,8 @@ pub fn register(registry: &mut Registry) {
     scene::register();
     scene_view::register();
     scene_passes::register();
+    scene_animation::register();
+    for class in ANIMATED_CLASSES {
+        node_animations::register_methods(runtime::class_named(class));
+    }
 }

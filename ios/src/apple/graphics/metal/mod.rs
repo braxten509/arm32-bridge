@@ -49,6 +49,8 @@ mod render_bindings;
 mod render_encoder;
 mod samplers_sync;
 mod texture_descriptor;
+mod texture_files;
+mod texture_loader;
 mod textures;
 
 use crate::apple::core_data::{collections, string};
@@ -204,6 +206,7 @@ pub fn register(registry: &mut Registry) {
     buffers::register();
     texture_descriptor::register();
     textures::register();
+    texture_loader::register();
     samplers_sync::register();
     pipeline_descriptors::register();
     pass_descriptors::register();

@@ -114,10 +114,9 @@ unsafe extern "C" fn copy_file(from: *const c_char, to: *const c_char, state: *m
     let Some(from) = host_path(from) else { return -1 };
     if flags & COPY_CHECK != 0 {
         // Asks which of the wanted parts the file has.
-        return if from.symlink_metadata().is_ok() {
-            (flags & (COPY_STATUS | COPY_DATA)) as i32
-        } else {
-            0
+        return match from.symlink_metadata() {
+            Ok(_) => (flags & (COPY_STATUS | COPY_DATA)) as i32,
+            Err(error) => answer(Err(error)),
         };
     }
     let Some(to) = host_path(to) else { return -1 };
@@ -203,7 +202,7 @@ fn copy_contents(from: &Path, to: &Path, parts: u32, copied: &mut u64) -> Result
     if same {
         return Ok(());
     }
-    *copied = std::io::copy(&mut source, &mut fs::File::create(to)?)?;
+    *copied += std::io::copy(&mut source, &mut fs::File::create(to)?)?;
     Ok(())
 }
 
