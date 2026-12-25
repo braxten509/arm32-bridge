@@ -1,8 +1,9 @@
 //! The shaders of lit meshes: the same light as `scene_kit::shading` computes on the processor.
 //!
-//! Used by `super::solid_meshes`. Uses nothing.
+//! Used by `super::{lamp_pictures, solid_meshes}`. Uses nothing.
 //!
-//! Main parts, in order: `MOST_LIGHTS`, `SHADERS`, and `layered_shaders` with the shaders it adds to them.
+//! Main parts, in order: `MOST_LIGHTS`, `SHADERS` with what all share, `Looks` and `shaders_for` with the texts it
+//! puts together, and `LAMP_SHADERS`.
 //!
 //! `scene_kit::chip` writes the numbers of `Frame` and `Look` in the order given here.
 
@@ -16,7 +17,7 @@ struct Light {
     float4 color;     // times its strength; then its kind: 0 around, 1 far, 2 lamp, 3 spot, 4 other
     float4 place;     // then how fast it fades
     float4 direction; // then the cosine of the cone's inner edge
-    float4 reach;     // where it starts and ends to fade, the cosine of the outer edge
+    float4 reach;     // where it starts and ends to fade, the cosine of the outer edge, which lamp with shadows
 };
 struct Frame {
     float4 eye;       // then the number of lights
@@ -58,6 +59,9 @@ struct Surface {
     float3 mirrored;
     float mirror;     // 0 for none, otherwise 1
     float rim;
+    float3 shade0;    // how much light of each lamp with shadows gets here
+    float3 shade1;
+    float3 shade2;
 };
 struct Corner {
     float3 place [[attribute(0)]];
@@ -103,6 +107,9 @@ static Surface surface_of(Point point, bool from_front, constant Look& look) {
     surface.mirrored = float3(0.0);
     surface.mirror = 0.0;
     surface.rim = 0.0;
+    surface.shade0 = float3(1.0);
+    surface.shade1 = float3(1.0);
+    surface.shade2 = float3(1.0);
     return surface;
 }
 static float3 lit(float3 world, float3 color, float3 found, constant Frame& frame, constant Look& look, Surface surface) {
@@ -169,7 +176,9 @@ static float3 lit(float3 world, float3 color, float3 found, constant Frame& fram
             middle = middle / max(length(middle), 0.000001);
             glint = pow(max(dot(normal, middle), 0.000001), surface.exponent);
         }
-        total += (color * facing * scattered + tint * glint) * light.color.rgb * strength;
+        float lamp = light.reach.w;
+        float3 shade = lamp < 0.5 ? float3(1.0) : lamp < 1.5 ? surface.shade0 : lamp < 2.5 ? surface.shade1 : surface.shade2;
+        total += (color * facing * scattered + tint * glint) * light.color.rgb * strength * shade;
     }
     return total;
 }
@@ -192,30 +201,119 @@ static float4 color_of(Point point, float4 found, constant Frame& frame, constan
     color = clamp(color, 0.0, 1.0);
     return float4(look.way.z > 0.5 ? color : color * alpha, alpha);
 }
+";
+
+/// What the shader of a surface has to do.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) struct Looks {
+    /// Whether to leave out what can't be seen, so that it leaves no depth.
+    pub(super) has_holes: bool,
+    /// Whether parts of the surface are pictures.
+    pub(super) has_layers: bool,
+    /// How many lamps cast shadows on it.
+    pub(super) lamps: usize,
+}
+
+/// The shaders `solid_corner` and `solid_color` for surfaces with these looks.
+pub(super) fn shaders_for(looks: Looks) -> String {
+    let mut whole = String::from(SHADERS);
+    let (mut inputs, mut steps) = (String::new(), String::new());
+    if looks.has_layers {
+        whole += LAYER_HELPERS;
+        inputs += LAYER_INPUTS;
+        steps += LAYER_STEPS;
+    }
+    if looks.lamps > 0 {
+        whole += LAMP_NUMBERS;
+        inputs += ", constant Lamps& lamps [[buffer(4)]]";
+        steps += LAMP_START;
+    }
+    for lamp in 0..looks.lamps {
+        let place = FIRST_LAMP + lamp;
+        inputs += &format!(
+            ", depth2d<float> lamp{lamp} [[texture({place})]], sampler lamp{lamp}_reading [[sampler({place})]]"
+        );
+        steps += &LAMP_STEPS.replace("LAMP", &lamp.to_string());
+    }
+    let holes = if looks.has_holes {
+        "if (color.a <= 0.001) { discard_fragment(); }"
+    } else {
+        ""
+    };
+    whole
+        + &COLOR
+            .replace("INPUTS", &inputs)
+            .replace("STEPS", &steps)
+            .replace("HOLES", holes)
+}
+
+const COLOR: &str = "
 fragment float4 solid_color(Point point [[stage_in]], bool from_front [[front_facing]],
                             constant Frame& frame [[buffer(1)]], constant Look& look [[buffer(2)]],
-                            texture2d<float> picture [[texture(0)]], sampler reading [[sampler(0)]]) {
-    return color_of(point, picture.sample(reading, point.spot), frame, look, surface_of(point, from_front, look));
-}
-fragment float4 holed_color(Point point [[stage_in]], bool from_front [[front_facing]],
-                            constant Frame& frame [[buffer(1)]], constant Look& look [[buffer(2)]],
-                            texture2d<float> picture [[texture(0)]], sampler reading [[sampler(0)]]) {
-    float4 color = color_of(point, picture.sample(reading, point.spot), frame, look, surface_of(point, from_front, look));
-    if (color.a <= 0.001) {
-        discard_fragment();
-    }
+                            texture2d<float> picture [[texture(0)]], sampler reading [[sampler(0)]] INPUTS) {
+    Surface surface = surface_of(point, from_front, look);
+    STEPS
+    float4 color = color_of(point, picture.sample(reading, point.spot), frame, look, surface);
+    HOLES
     return color;
 }
 ";
 
-/// The shaders of surfaces with pictures for their parts, one of which leaves out what can't be seen.
-pub(super) fn layered_shaders() -> String {
-    let whole = LAYERED.replace("HOLES", "").replace("NAME", "layered_color");
-    let holed = LAYERED
-        .replace("HOLES", "if (color.a <= 0.001) { discard_fragment(); }")
-        .replace("NAME", "layered_holed_color");
-    format!("{SHADERS}{LAYER_HELPERS}{whole}{holed}")
+/// The place of the first lamp's picture among the pictures of `solid_color`.
+pub(super) const FIRST_LAMP: usize = 10;
+
+const LAMP_NUMBERS: &str = "
+struct Lamps {
+    float4x4 from_world[3];
+    float4 look[3];   // how far out of the surface and how much nearer to look, and how far apart
+    float4 color[3];
+};
+";
+
+const LAMP_START: &str = "
+    float3 outward = point.normal / max(length(point.normal), 0.000001);
+    outward = from_front ? outward : -outward;
+";
+
+/// Finds how much of one lamp's light gets to a spot, from nine places around it.
+const LAMP_STEPS: &str = "
+    if (look.way.x < 0.5) {
+        float distance = (lamps.from_world[LAMP] * float4(point.world, 1.0)).w;
+        float3 near_spot = point.world + outward * (lamps.look[LAMP].x * distance);
+        float4 place = lamps.from_world[LAMP] * float4(near_spot, 1.0);
+        float3 seen = place.xyz / max(place.w, 0.000001);
+        float2 middle = float2(seen.x * 0.5 + 0.5, 0.5 - seen.y * 0.5);
+        float depth = seen.z * 0.5 + 0.5;
+        bool is_known = place.w > 0.0 && depth < 1.0 && middle.x > 0.0 && middle.x < 1.0 && middle.y > 0.0 && middle.y < 1.0;
+        if (is_known) {
+            float open = 0.0;
+            for (int index = 0; index < 9; index++) {
+                float2 step_by = float2(float(index % 3) - 1.0, float(index / 3) - 1.0) * lamps.look[LAMP].z;
+                open += lampLAMP.sample_compare(lampLAMP_reading, middle + step_by, depth - lamps.look[LAMP].y);
+            }
+            float3 dark = mix(float3(1.0), lamps.color[LAMP].rgb, lamps.color[LAMP].a);
+            surface.shadeLAMP = mix(dark, float3(1.0), open / 9.0);
+        }
+    }
+";
+
+/// Draws only how far away things are from a lamp.
+pub(super) const LAMP_SHADERS: &str = "
+#include <metal_stdlib>
+using namespace metal;
+struct Corner {
+    float3 place [[attribute(0)]];
+};
+struct Point {
+    float4 position [[position]];
+};
+vertex Point lamp_corner(Corner corner [[stage_in]], constant float4x4& to_lamp [[buffer(1)]]) {
+    Point made;
+    made.position = to_lamp * float4(corner.place, 1.0);
+    made.position.z = (made.position.z + made.position.w) * 0.5;
+    return made;
 }
+";
 
 const LAYER_HELPERS: &str = "
 static float2 spot_on(constant Layers& layers, int part, float4 raw_spots) {
@@ -238,11 +336,7 @@ static float3 flat_side(float3 side, float3 normal) {
 }
 ";
 
-const LAYERED: &str = "
-fragment float4 NAME(Point point [[stage_in]], bool from_front [[front_facing]],
-                     constant Frame& frame [[buffer(1)]], constant Look& look [[buffer(2)]],
-                     constant Layers& layers [[buffer(3)]],
-                     texture2d<float> picture [[texture(0)]], sampler reading [[sampler(0)]],
+const LAYER_INPUTS: &str = ", constant Layers& layers [[buffer(3)]],
                      texture2d<float> multiplied [[texture(1)]], sampler multiplied_reading [[sampler(1)]],
                      texture2d<float> clear [[texture(2)]], sampler clear_reading [[sampler(2)]],
                      texture2d<float> shiny [[texture(3)]], sampler shiny_reading [[sampler(3)]],
@@ -251,8 +345,9 @@ fragment float4 NAME(Point point [[stage_in]], bool from_front [[front_facing]],
                      texture2d<float> rough [[texture(6)]], sampler rough_reading [[sampler(6)]],
                      texture2d<float> corners [[texture(7)]], sampler corners_reading [[sampler(7)]],
                      texture2d<float> bumps [[texture(8)]], sampler bumps_reading [[sampler(8)]],
-                     texture2d<float> around [[texture(9)]], sampler around_reading [[sampler(9)]]) {
-    Surface surface = surface_of(point, from_front, look);
+                     texture2d<float> around [[texture(9)]], sampler around_reading [[sampler(9)]]";
+
+const LAYER_STEPS: &str = "
     float4 raw_spots = point.raw_spots;
     // Read outside of any condition, since how small a picture is seen is found from the spots nearby.
     float4 multiplied_here = multiplied.sample(multiplied_reading, spot_on(layers, 0, raw_spots));
@@ -300,8 +395,4 @@ fragment float4 NAME(Point point [[stage_in]], bool from_front [[front_facing]],
         surface.mirror = 1.0;
         surface.rim = layers.lines[24].z;
     }
-    float4 color = color_of(point, picture.sample(reading, point.spot), frame, look, surface);
-    HOLES
-    return color;
-}
 ";

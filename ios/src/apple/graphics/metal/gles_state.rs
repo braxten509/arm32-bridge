@@ -24,8 +24,9 @@ use super::constants::{
 };
 use super::gles_backend::GlesState;
 use super::gles_symbols::{
-    glClearBufferfi, glClearBufferfv, glClearBufferiv, glClearBufferuiv, glDepthFunc, glDepthMask, glPolygonOffset,
-    glStencilFuncSeparate, glStencilMaskSeparate, glStencilOpSeparate, gl_compare_func, GL_TEXTURE_TWO_DIMENSIONAL,
+    glClearBufferfi, glClearBufferfv, glClearBufferiv, glClearBufferuiv, glDepthFunc, glDepthMask, glDrawBuffers,
+    glPolygonOffset, glStencilFuncSeparate, glStencilMaskSeparate, glStencilOpSeparate, gl_compare_func,
+    GL_TEXTURE_TWO_DIMENSIONAL,
 };
 use super::gles_textures::attach_texture_raw;
 use crate::apple::graphics::opengl::{self, Enum};
@@ -45,6 +46,7 @@ const GL_RGBA_INTEGER: Enum = 0x8D99;
 const GL_BYTE: Enum = 0x1400;
 const GL_SHORT: Enum = 0x1402;
 const GL_INT: Enum = 0x1404;
+const GL_NONE_ATTACHMENT: Enum = 0;
 
 /// Blend calls that set one color target of several, from OpenGL ES 3.2.
 #[derive(Clone, Copy)]
@@ -387,6 +389,41 @@ pub(super) fn attach_to_fbo(
             attachment.level,
             attachment.slice,
         );
+    }
+}
+
+/// Binds the color attachments of `pass` onto the active framebuffer, and says which of them are drawn to.
+pub(super) fn attach_colors(state: &mut GlesState, pass: &RenderPassSpec) {
+    // What an earlier pass left in a further slot would cut this pass to its own size.
+    let left_over = state.colors_attached.saturating_sub(pass.color_attachments.len());
+    let slots = pass
+        .color_attachments
+        .iter()
+        .chain(std::iter::repeat_n(&None, left_over));
+    state.colors_attached = pass
+        .color_attachments
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(0, |last| last + 1);
+    let mut draw_buffers = Vec::with_capacity(pass.color_attachments.len() + left_over);
+    for (slot, attachment) in slots.enumerate() {
+        let color_slot = opengl::COLOR_ATTACHMENT0 + slot as Enum;
+        if let Some(attachment) = attachment {
+            attach_to_fbo(state, opengl::FRAMEBUFFER, color_slot, attachment);
+            draw_buffers.push(color_slot);
+        } else {
+            unsafe {
+                opengl::glFramebufferTexture2D(opengl::FRAMEBUFFER, color_slot, GL_TEXTURE_TWO_DIMENSIONAL, 0, 0);
+            }
+            draw_buffers.push(GL_NONE_ATTACHMENT);
+        }
+    }
+    // Some chips take only 4 entries, so the list ends at the last slot in use.
+    while draw_buffers.len() > 1 && draw_buffers.last() == Some(&GL_NONE_ATTACHMENT) {
+        draw_buffers.pop();
+    }
+    if !draw_buffers.is_empty() {
+        unsafe { glDrawBuffers(draw_buffers.len() as i32, draw_buffers.as_ptr()) };
     }
 }
 

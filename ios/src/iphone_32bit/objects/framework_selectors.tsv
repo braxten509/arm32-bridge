@@ -15,6 +15,7 @@
 #   in-array     counted id* or CGFloat* input array read before the call;
 #   out-array    counted id* or CGFloat* output array filled by the host;
 #   counted-out  array filled up to the integer written to an out-parameter;
+#   all-out      array filled with all the receiver holds;
 #   host-bytes   returned pointer points to host bytes sized by an out-parameter;
 #   not-found    integer result is an index that may be NSNotFound;
 #   unsupported  this class passes four numbers in one register here: left out;
@@ -1157,7 +1158,7 @@ cancelReading	v@:
 cancelTrackingWithEvent:	v@:@
 cancelWithCloseCode:reason:	v@:i@
 cancelWriting	v@:
-cancellationHandler	I@:
+cancellationHandler	@?@:
 cancelsTouchesInView	c@:
 canonicalLanguageIdentifierFromString:	@@:@
 canonicalLocaleIdentifierFromString:	@@:@
@@ -1408,7 +1409,7 @@ completedUnitCount	q@:
 completionBlock	@?@:
 completionDate	@@:
 completionHandler	@?@:
-completionWithItemsHandler	I@:
+completionWithItemsHandler	@?@:
 completionsForPartialWordRange:inString:language:	@@:{_NSRange=II}@@
 component:fromDate:	i@:I@
 componentClass	#@:
@@ -2587,11 +2588,11 @@ facts	@@:
 fadeAlphaBy:duration:	@@:fd
 fadeAlphaTo:duration:	@@:fd
 fadeDuration	d@:
-fadeInDuration	d@:
+fadeInDuration	f@:
 fadeInWithDuration:	@@:d
 fadeOpacityBy:duration:	@@:fd
 fadeOpacityTo:duration:	@@:fd
-fadeOutDuration	d@:
+fadeOutDuration	f@:
 fadeOutWithDuration:	@@:d
 fadeWithColor:duration:	@@:@d
 fadeWithDuration:	@@:d
@@ -2700,6 +2701,7 @@ fileWrappers	@@:
 filename	@@:
 fill	v@:
 fillColor	^{CGColor=}@:
+fillColor	@@:	class:SKShapeNode
 fillColor	@@:	class:MKOverlayPathView
 fillMode	@@:
 fillMode	I@:	class:SCNMaterial
@@ -2945,9 +2947,9 @@ getEra:yearForWeekOfYear:weekOfYear:weekday:fromDate:	v@:^i^i^i^i@
 getFileSystemRepresentation:maxLength:	c@:*I
 getHour:minute:second:nanosecond:fromDate:	v@:^i^i^i^i@
 getHue:saturation:brightness:alpha:	c@:^f^f^f^f
-getIndexes:	v@:^I
-getIndexes:maxCount:inIndexRange:	I@:^II^{_NSRange=II}
-getIndexes:range:	v@:^I{_NSRange=II}
+getIndexes:	v@:^I	all-out
+getIndexes:maxCount:inIndexRange:	I@:^II^{_NSRange=II}	out-array
+getIndexes:range:	v@:^I{_NSRange=II}	out-array
 getInputStream:outputStream:	c@:^@^@
 getKeyframeTimeForIndex:	f@:I
 getKeyframeValueForIndex:	@@:I
@@ -2957,9 +2959,9 @@ getNotificationCategoriesWithCompletionHandler:	v@:@?
 getNotificationSettingsWithCompletionHandler:	v@:@?
 getObjectValue:forString:errorDescription:	c@:^@@^@
 getObjectValue:forString:range:error:	c@:^@@^{_NSRange=II}^@
-getObjects:	v@:^@
-getObjects:andKeys:	v@:^@^@
-getObjects:andKeys:count:	v@:^@^@I
+getObjects:	v@:^@	all-out
+getObjects:andKeys:	v@:^@^@	all-out
+getObjects:andKeys:count:	v@:^@^@I	out-array
 getObjects:range:	v@:^@{_NSRange=II}	out-array
 getOffset:error:	c@:^Q^@
 getOpacityRampForTime:startOpacity:endOpacity:timeRange:	c@:{CMTime=qiIq}^f^f^{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}	float
@@ -3027,7 +3029,7 @@ gridOrigin	d@:
 gridPosition	d@:
 gridWidth	I@:
 gridWithColumns:rows:	@@:ii
-gridWithColumns:rows:sourcePositions:destPositions:	@@:iiII
+gridWithColumns:rows:sourcePositions:destPositions:	@@:ii^v^v
 group:	@@:@
 groupForURL:resultBlock:failureBlock:	v@:@@?@?
 groupIdentifier	@@:
@@ -3083,7 +3085,7 @@ hasNewPixelBufferForItemTime:	c@:{CMTime=qiIq}
 hasNotes	c@:
 hasOnlySecureContent	c@:
 hasPassword	c@:
-hasPersistentChangedValues	I@:
+hasPersistentChangedValues	c@:
 hasPrefix:	c@:@
 hasProperty:	c@:@
 hasProtectedContent	c@:
@@ -3277,7 +3279,7 @@ indexPathForRow:inSection:	@@:ii
 indexPathForRowAtPoint:	@@:{CGPoint=ff}
 indexPathForSelectedRow	@@:
 indexPathWithIndex:	@@:I
-indexPathWithIndexes:length:	@@:^II
+indexPathWithIndexes:length:	@@:^II	in-array
 indexPathsForRowsInRect:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}
 indexPathsForSelectedItems	@@:
 indexPathsForSelectedRows	@@:
@@ -3377,7 +3379,7 @@ initWithBytes:length:	@@:^vI
 initWithBytes:length:encoding:	@@:^vII
 initWithBytes:objCType:	@@:^v*
 initWithBytesNoCopy:length:	@@:^vI
-initWithBytesNoCopy:length:deallocator:	@@:^vII
+initWithBytesNoCopy:length:deallocator:	@@:^vI@?
 initWithBytesNoCopy:length:encoding:freeWhenDone:	@@:^vIIc
 initWithBytesNoCopy:length:freeWhenDone:	@@:^vIc
 initWithCGAffineTransform:	@@:{CGAffineTransform=ffffff}
@@ -3525,7 +3527,7 @@ initWithImage:style:target:action:	@@:@i@:
 initWithImageNamed:	@@:@
 initWithIndex:	@@:I
 initWithIndexSet:	@@:@
-initWithIndexes:length:	@@:^II
+initWithIndexes:length:	@@:^II	in-array
 initWithIndexesInRange:	@@:{_NSRange=II}
 initWithInsertedObjects:updatedObjects:deletedObjects:lockedObjects:	@@:@@@@
 initWithInt:	@@:i
@@ -4314,7 +4316,7 @@ jointWithBodyA:frameA:bodyB:frameB:	@@:@{SCNMatrix4=ffffffffffffffff}@{SCNMatrix
 joints	@@:
 jpegStillImageNSDataRepresentation:	@@:^{opaqueCMSampleBuffer=}
 key	@@:
-keyChangedHandler	I@:
+keyChangedHandler	@?@:
 keyCommandWithInput:modifierFlags:action:	@@:@i:
 keyCommandWithInput:modifierFlags:action:discoverabilityTitle:	@@:@i:@
 keyEnumerator	@@:
@@ -4421,6 +4423,7 @@ leftViewMode	i@:
 leftViewRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 legibilityWeight	i@:
 length	I@:
+length	q@:	class:AVAudioFile
 length	f@:	class:UILayoutGuide
 length	f@:	class:SCNGeometry
 lengthOfBytesUsingEncoding:	I@:I
@@ -4777,6 +4780,7 @@ maximumContentWidth	f@:
 maximumDate	@@:
 maximumDecimalNumber	@@:
 maximumDistance	f@:	float-result
+maximumDistance	f@:	class:SCNDistanceConstraint
 maximumFractionDigits	I@:
 maximumFramesPerSecond	i@:
 maximumGradeForFacts:	f@:@	float-result
@@ -4817,6 +4821,7 @@ mediaSubTypes	@@:
 mediaTimeScale	i@:
 mediaType	@@:
 mediaTypes	i@:
+mediaTypes	I@:	class:MPMediaPickerController
 mediaTypes	@@:	class:UIImagePickerController
 mediaTypesRequiringUserActionForPlayback	i@:
 member:	@@:@
@@ -4945,7 +4950,7 @@ motionEffects	@@:
 motionEnded:withEvent:	v@:i@
 mountedVolumeURLsIncludingResourceValuesForKeys:options:	@@:@I
 mouseInput	@@:
-mouseMovedHandler	I@:
+mouseMovedHandler	@?@:
 mouthPosition	{CGPoint=ff}@:
 moveBy:duration:	@@:{CGVector=ff}d
 moveBy:duration:	@@:{SCNVector3=fff}d	class:SCNAction
@@ -5484,7 +5489,7 @@ paused	c@:
 pausesIncomingScene	c@:
 pausesLocationUpdatesAutomatically	c@:
 pausesOutgoingScene	c@:
-pausingHandler	I@:
+pausingHandler	@?@:
 payment	@@:
 paymentMode	I@:
 paymentQueue:removedTransactions:	v@:@@
@@ -5522,7 +5527,7 @@ perform	v@:
 perform:	v@:@
 performActionWithSystem:	v@:@
 performActivity	v@:
-performActivityWithOptions:reason:usingBlock:	v@:I@@?
+performActivityWithOptions:reason:usingBlock:	v@:Q@@?
 performAsCurrentTraitCollection:	v@:@?
 performAsynchronousFileAccessUsingBlock:	v@:@?
 performAutoFillAssistedRequests	v@:
@@ -5712,6 +5717,7 @@ popoverControllerShouldDismissPopover:	c@:@
 popoverLayoutMargins	{UIEdgeInsets=ffff}@:
 popoverPresentationController	@@:
 port	i@:
+port	@@:	class:NSURLComponents
 port	I@:	class:MIDINetworkHost
 port	@@:	class:NSPort
 port	@@:	class:NSURL
@@ -5722,6 +5728,7 @@ portWithMachPort:	@@:I
 portWithMachPort:options:	@@:II
 ports	@@:
 position	{CGPoint=ff}@:
+position	i@:	class:SKOverlayAppConfiguration
 position	{_GLKVector4=[4f]}@:	class:GLKEffectPropertyLight
 position	i@:	class:AVCaptureDevice
 position	{AVAudio3DPoint=fff}@:	class:AVAudioNode
@@ -5948,7 +5955,7 @@ productsRequest:didReceiveResponse:	v@:@@
 program	@@:
 progress	f@:	float-result
 progress	@@:	class:NSOperationQueue
-progressHandler	I@:
+progressHandler	@?@:
 progressImage	@@:
 progressTintColor	@@:
 progressViewStyle	i@:
@@ -6026,6 +6033,8 @@ quoteCheckingResultWithRange:replacementString:	@@:{_NSRange=II}@
 radialGravityField	@@:
 radialSegmentCount	i@:
 radius	d@:
+radius	f@:	class:SCNPhysicsVehicleWheel
+radius	f@:	class:SCNSliderConstraint
 radius	f@:	float-result,class:GKAgent
 radius	f@:	float-result,class:GKCircleObstacle
 radius	f@:	float-result,class:GKPath
@@ -6341,7 +6350,7 @@ removeObjectIdenticalTo:	v@:@
 removeObjectIdenticalTo:inRange:	v@:@{_NSRange=II}
 removeObjectsAtIndexes:	v@:@
 removeObjectsForKeys:	v@:@
-removeObjectsFromIndices:numIndices:	v@:^II
+removeObjectsFromIndices:numIndices:	v@:^II	in-array
 removeObjectsInArray:	v@:@
 removeObjectsInRange:	v@:{_NSRange=II}
 removeObserver:	v@:@
@@ -6510,7 +6519,7 @@ reservedSpaceLength	I@:
 reset	v@:
 resetAchievementsWithCompletionHandler:	v@:@?
 resetBytesInRange:	v@:{_NSRange=II}
-resetHandler	I@:
+resetHandler	@?@:
 resetSimulation	v@:
 resetStandardUserDefaults	v@:
 resetSystemTimeZone	v@:
@@ -6566,7 +6575,7 @@ resumeAnimationForKey:	v@:@
 resumeAtTime:error:	c@:d^@
 resumeDownloads:	v@:@
 resumeOnDidBecomeActive	c@:
-resumingHandler	I@:
+resumingHandler	@?@:
 retain	@@:
 retainArguments	v@:
 retainCount	I@:
@@ -6677,7 +6686,8 @@ salience	i@:
 sampleAtTime:	@@:f
 sampleBufferCallbackQueue	@@:
 sampleBufferDelegate	@@:
-sampleCount	d@:
+sampleCount	I@:
+sampleCount	d@:	class:GKNoiseMap
 samplePresentationTimeForTrackTime:	{CMTime=qiIq}@:{CMTime=qiIq}
 sampleRate	d@:
 sampleRateConverterQuality	i@:
@@ -6876,7 +6886,7 @@ seekToEndOfFile	Q@:
 seekToEndReturningOffset:error:	c@:^Q^@
 seekToFileOffset:	v@:Q
 seekToOffset:error:	c@:Q^@
-seekToOffset:error:	c@:d^@	class:CHHapticPatternPlayer
+seekToOffset:error:	c@:d^@	class:CHHapticConcretePatternPlayer
 seekToTime:	v@:{CMTime=qiIq}
 seekToTime:completionHandler:	v@:{CMTime=qiIq}@?
 seekToTime:toleranceBefore:toleranceAfter:	v@:{CMTime=qiIq}{CMTime=qiIq}{CMTime=qiIq}
@@ -7584,8 +7594,8 @@ setExtendedLayoutIncludesOpaqueBars:	v@:c
 setExternalPlaybackVideoGravity:	v@:@
 setExtraAttributes:	v@:@
 setExtrusionDepth:	v@:f
-setFadeInDuration:	v@:d
-setFadeOutDuration:	v@:d
+setFadeInDuration:	v@:f
+setFadeOutDuration:	v@:f
 setFalloff:	v@:f	float
 setFalloff:	v@:f	class:SKLightNode
 setFamilyName:	v@:@
@@ -7609,6 +7619,7 @@ setFileWrapper:	v@:@
 setFilename:	v@:@
 setFill	v@:
 setFillColor:	v@:^{CGColor=}
+setFillColor:	v@:@	class:SKShapeNode
 setFillColor:	v@:@	class:MKOverlayPathView
 setFillMode:	v@:@
 setFillMode:	v@:I	class:SCNMaterial
@@ -7942,6 +7953,7 @@ setMaximumContentHeight:	v@:f
 setMaximumContentWidth:	v@:f
 setMaximumDate:	v@:@
 setMaximumDistance:	v@:f	float
+setMaximumDistance:	v@:f	class:SCNDistanceConstraint
 setMaximumFractionDigits:	v@:I
 setMaximumIntegerDigits:	v@:I
 setMaximumLineHeight:	v@:f
@@ -7960,6 +7972,7 @@ setMediaPlaybackAllowsAirPlay:	v@:c
 setMediaPlaybackRequiresUserAction:	v@:c
 setMediaTimeScale:	v@:i
 setMediaTypes:	v@:@
+setMediaTypes:	v@:I	class:MPMediaPickerController
 setMediaTypesRequiringUserActionForPlayback:	v@:i
 setMemoryCapacity:	v@:I
 setMenuItems:	v@:@
@@ -8112,7 +8125,9 @@ setObservationInfo:	v@:^v
 setObservationInfo:	v@:@	class:NSManagedObject
 setOctaveCount:	v@:i
 setOffImage:	v@:@
-setOffset:	v@:{SCNVector3=fff}
+setOffset:	v@:I
+setOffset:	v@:{SCNVector3=fff}	class:SCNSliderConstraint
+setOffset:	v@:{SCNVector3=fff}	class:SCNPhysicsField
 setOn:	v@:c
 setOn:animated:	v@:cc
 setOnImage:	v@:@
@@ -8251,6 +8266,7 @@ setPopoverContentSize:animated:	v@:{CGSize=ff}c
 setPopoverLayoutMargins:	v@:{UIEdgeInsets=ffff}
 setPort:	v@:@
 setPosition:	v@:{CGPoint=ff}
+setPosition:	v@:i	class:SKOverlayAppConfiguration
 setPosition:	v@:{_GLKVector4=[4f]}	class:GLKEffectPropertyLight
 setPosition:	v@:{AVAudio3DPoint=fff}	class:AVAudioNode
 setPosition:	v@:{SCNVector3=fff}	class:SCNNode
@@ -8284,7 +8300,7 @@ setPreferredFilename:	v@:@
 setPreferredFramesPerSecond:	v@:i
 setPreferredHardwareSampleRate:error:	c@:d^@
 setPreferredIOBufferDuration:error:	c@:d^@
-setPreferredInput:error:	c@:I^@
+setPreferredInput:error:	c@:@^@
 setPreferredInputNumberOfChannels:error:	c@:I^@
 setPreferredMaxLayoutWidth:	v@:f
 setPreferredOutputNumberOfChannels:error:	c@:I^@
@@ -8353,6 +8369,8 @@ setQueueWithItemCollection:	v@:@
 setQueueWithQuery:	v@:@
 setRadialSegmentCount:	v@:i
 setRadius:	v@:d
+setRadius:	v@:f	class:SCNPhysicsVehicleWheel
+setRadius:	v@:f	class:SCNSliderConstraint
 setRadius:	v@:f	float,class:GKAgent
 setRadius:	v@:f	float,class:GKCircleObstacle
 setRadius:	v@:f	float,class:GKPath
@@ -8697,6 +8715,8 @@ setString:forKey:	v@:@@
 setStrings:	v@:@
 setStroke	v@:
 setStrokeColor:	v@:^{CGColor=}
+setStrokeColor:	v@:@	class:UIBackgroundConfiguration
+setStrokeColor:	v@:@	class:SKShapeNode
 setStrokeColor:	v@:@	class:MKOverlayPathView
 setStrokeEnd:	v@:f
 setStrokeStart:	v@:f
@@ -9233,6 +9253,7 @@ sourceEntityVersionHash	@@:
 sourceExpression	@@:
 sourceFormatHint	^{opaqueCMFormatDescription=}@:
 sourceIdentifier	@@:
+sourceIdentifier	C@:	class:UIEventAttribution
 sourceInstancesForEntityMappingNamed:destinationInstances:	@@:@@
 sourceMode	i@:
 sourceModel	@@:
@@ -9294,6 +9315,8 @@ standaloneWeekdaySymbols	@@:
 standardUserDefaults	@@:
 standardizedURL	@@:
 start	v@:
+start	c@:	class:SFAuthenticationSession
+start	c@:	class:ASWebAuthenticationSession
 start	f@:	float-result,class:GLKEffectPropertyFog
 start	@@:	class:UITextRange
 startAbsoluteAltitudeUpdatesToQueue:withHandler:	v@:@@?
@@ -9401,7 +9424,7 @@ stopVoiceChatWithParticipantID:	v@:@
 stopWirelessControllerDiscovery	v@:
 stopWithBlendOutDuration:	v@:d
 stopWithCompletionHandler:	v@:@?
-stoppedHandler	I@:
+stoppedHandler	@?@:
 storageMode	I@:
 storagePolicy	I@:
 storeCachedResponse:forRequest:	v@:@@
@@ -9478,6 +9501,8 @@ strings	@@:
 stringsByAppendingPaths:	@@:@
 stroke	v@:
 strokeColor	^{CGColor=}@:
+strokeColor	@@:	class:UIBackgroundConfiguration
+strokeColor	@@:	class:SKShapeNode
 strokeColor	@@:	class:MKOverlayPathView
 strokeEnd	f@:
 strokePath:inContext:	v@:^{CGPath=}^{CGContext=}
@@ -9804,6 +9829,8 @@ timerWithTimeInterval:invocation:repeats:	@@:d@c
 timerWithTimeInterval:repeats:block:	@@:dc@?
 timerWithTimeInterval:target:selector:userInfo:repeats:	@@:d@:@c
 timestamp	d@:
+timestamp	@@:	class:SKAdImpression
+timestamp	{CMTime=qiIq}@:	class:AVCaptureSynchronizedData
 timestamp	@@:	class:CLHeading
 timestamp	@@:	class:CLLocation
 timingCurveType	i@:
@@ -9872,7 +9899,7 @@ touchMoved	@?@:
 touchState	i@:
 touchSurface	@@:
 touchUp	@?@:
-touchedChangedHandler	I@:
+touchedChangedHandler	@?@:
 touchesBegan:withEvent:	v@:@@
 touchesCancelled:withEvent:	v@:@@
 touchesEnded:withEvent:	v@:@@
@@ -9950,7 +9977,7 @@ trigger	@@:
 triggerWithDateMatchingComponents:repeats:	@@:@c
 triggerWithTimeInterval:repeats:	@@:dc
 trueHeading	d@:
-truncateAtOffset:error:	c@:I^@
+truncateAtOffset:error:	c@:Q^@
 truncateFileAtOffset:	v@:Q
 truncationMode	@@:
 tryLock	c@:
@@ -10014,6 +10041,7 @@ unionSet:	v@:@
 uniqueID	@@:
 uniqueIdentifier	@@:
 unit	@@:
+unit	I@:	class:SKProductSubscriptionPeriod
 unknownPersonViewController:didResolveToPerson:	v@:@^v
 unknownPersonViewController:shouldPerformDefaultActionForPerson:property:identifier:	c@:@^vii
 unknownPersonViewDelegate	@@:
@@ -10128,6 +10156,9 @@ validateValue:forKeyPath:error:	c@:^@@^@
 validationPredicates	@@:
 validationWarnings	@@:
 value	@@:
+value	f@:	float-result,class:CHHapticParameterCurveControlPoint
+value	f@:	float-result,class:CHHapticDynamicParameter
+value	f@:	float-result,class:CHHapticEventParameter
 value	f@:	float-result,class:UISlider
 value	d@:	class:UIStepper
 value	q@:	class:GKScore
@@ -10138,7 +10169,7 @@ valueAtIndex:	f@:I
 valueAtIndex:	@@:I	class:JSValue
 valueAtPosition:	f@:d	float-result
 valueChangedHandler	@?@:
-valueDidChangeHandler	I@:
+valueDidChangeHandler	@?@:
 valueExpression	@@:
 valueForAttribute:	@@:@
 valueForAttributeNamed:	@@:@
@@ -10328,7 +10359,7 @@ wait	v@:
 waitForDataInBackgroundAndNotify	v@:
 waitForDataInBackgroundAndNotifyForModes:	v@:@
 waitForDuration:	@@:d
-waitForDuration:withRange:	@@:df
+waitForDuration:withRange:	@@:dd
 waitUntilAllOperationsAreFinished	v@:
 waitUntilDate:	c@:@
 waitUntilFinished	v@:

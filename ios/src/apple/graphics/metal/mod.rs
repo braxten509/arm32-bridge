@@ -40,6 +40,7 @@ mod gles_textures;
 mod gles_values;
 mod gles_views;
 mod indirect_commands;
+mod lamp_pictures;
 mod libraries;
 mod metal_layer;
 mod metal_view;
@@ -70,6 +71,7 @@ pub(crate) use chip_pictures::{
 pub(crate) use constants::pixel_format_info;
 pub(crate) use device::system_default_device;
 pub(crate) use flat_pictures::{draw_passes, Filling, FlatPass, FlatPiece, FlatShader, Mixing};
+pub(crate) use lamp_pictures::{Caster, LampView, MOST_LAMPS};
 pub(crate) use picture_passes::{begin_pass, draw_chip_picture, draw_picture, end_pass};
 pub(crate) use render_encoder::pass_size;
 pub(crate) use solid_meshes::{

@@ -23,20 +23,19 @@ use super::gles_groups::Settings;
 use super::gles_held::{bind_held, StageBindings};
 use super::gles_samplers::bind_texture;
 use super::gles_state::{
-    apply_blend_states, apply_depth_stencil_state, apply_pass_clears, attach_depth_stencil, attach_to_fbo,
+    apply_blend_states, apply_depth_stencil_state, apply_pass_clears, attach_colors, attach_depth_stencil,
     decode_vertex_format, gl_primitive_mode, resolve_attachments, resolve_target, GL_BACK, GL_FRONT,
 };
 use super::gles_symbols::{
     glBindBufferRange, glBlendColor, glBufferData, glCullFace, glDepthMask, glDepthRangef, glDisableVertexAttribArray,
-    glDrawArraysInstanced, glDrawBuffers, glDrawElementsInstanced, glEnableVertexAttribArray, glFrontFace,
-    glVertexAttribDivisor, glVertexAttribIPointer, glVertexAttribPointer, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER,
-    GL_DYNAMIC_DRAW, GL_ELEMENT_ARRAY_BUFFER, GL_TEXTURE_TWO_DIMENSIONAL, GL_UNIFORM_BUFFER,
+    glDrawArraysInstanced, glDrawElementsInstanced, glEnableVertexAttribArray, glFrontFace, glVertexAttribDivisor,
+    glVertexAttribIPointer, glVertexAttribPointer, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW,
+    GL_ELEMENT_ARRAY_BUFFER, GL_UNIFORM_BUFFER,
 };
 use super::gles_views::{refresh, written};
 use crate::apple::graphics::metal_shaders::ShaderStage;
 use crate::apple::graphics::opengl::{self, Enum};
 
-const GL_NONE_ATTACHMENT: Enum = 0;
 const GL_CW: Enum = 0x0900;
 const GL_CCW: Enum = 0x0901;
 const MAX_TRACKED_ATTRIBUTES: u32 = 16;
@@ -88,26 +87,7 @@ pub(super) fn execute_render_pass(state: &mut GlesState, pass: &RenderPassSpec, 
         refresh(state, target);
     }
     unsafe { opengl::glBindFramebuffer(opengl::FRAMEBUFFER, state.render_fbo) };
-    let mut draw_buffers = Vec::with_capacity(pass.color_attachments.len());
-    for (slot, attachment) in pass.color_attachments.iter().enumerate() {
-        let color_slot = opengl::COLOR_ATTACHMENT0 + slot as Enum;
-        if let Some(attachment) = attachment {
-            attach_to_fbo(state, opengl::FRAMEBUFFER, color_slot, attachment);
-            draw_buffers.push(color_slot);
-        } else {
-            unsafe {
-                opengl::glFramebufferTexture2D(opengl::FRAMEBUFFER, color_slot, GL_TEXTURE_TWO_DIMENSIONAL, 0, 0);
-            }
-            draw_buffers.push(GL_NONE_ATTACHMENT);
-        }
-    }
-    // Some chips take only 4 entries, so the list ends at the last slot in use.
-    while draw_buffers.len() > 1 && draw_buffers.last() == Some(&GL_NONE_ATTACHMENT) {
-        draw_buffers.pop();
-    }
-    if !draw_buffers.is_empty() {
-        unsafe { glDrawBuffers(draw_buffers.len() as i32, draw_buffers.as_ptr()) };
-    }
+    attach_colors(state, pass);
     attach_depth_stencil(state, pass);
 
     let status = unsafe { opengl::glCheckFramebufferStatus(opengl::FRAMEBUFFER) };

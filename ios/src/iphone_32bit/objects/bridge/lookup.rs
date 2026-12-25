@@ -76,6 +76,12 @@ pub(super) fn host_signature(
     selector: &str,
 ) -> Result<(Signature, HostCallOptions), String> {
     if let Some(entry) = framework_row(class, selector) {
+        if entry.unsupported {
+            return Err(format!(
+                "{MISSING_METHOD}{}[{class} {selector}]: it passes four numbers in one register, which no 32-bit game can",
+                if meta { "+" } else { "-" }
+            ));
+        }
         let options = HostCallOptions {
             real_float: entry.real_float,
             real_float_result: entry.real_float_result,
@@ -156,9 +162,12 @@ impl Bridge {
     /// Whether the values of a host method are known, so that a 32-bit game can call it. A game that is told
     /// "no" takes its way for older iPhones.
     fn can_be_called(&self, class: &str, meta: bool, selector: &str) -> bool {
-        let known = framework_row(class, selector).is_some()
-            || self.classes.types_for_selector(selector).is_some()
-            || described_types(class, meta, selector).is_some();
+        let known = match framework_row(class, selector) {
+            Some(row) => !row.unsupported,
+            None => {
+                self.classes.types_for_selector(selector).is_some() || described_types(class, meta, selector).is_some()
+            }
+        };
         if !known {
             crate::log!("{class} answers {selector}, but how a 32-bit game passes its values isn't known");
         }
@@ -190,7 +199,9 @@ impl Bridge {
             }
             let (host, host_selector) = (runtime::existing_class(class, meta)?, runtime::sel(selector));
             runtime::lock().lookup(host, host_selector)?;
-            framework_row(class, selector).map(|row| row.encoding.to_string())
+            framework_row(class, selector)
+                .filter(|row| !row.unsupported)
+                .map(|row| row.encoding.to_string())
         };
         if self.classes.class(isa).is_some() {
             return match self.classes.lookup(isa, selector) {

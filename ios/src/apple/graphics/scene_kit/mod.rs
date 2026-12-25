@@ -60,6 +60,7 @@ mod scene_queries;
 mod scene_sounds;
 mod scene_view;
 mod shading;
+mod shadows;
 mod shape_pieces;
 mod skies;
 mod solid_bodies;

@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use super::math::{
     matrix4_orthographic, matrix4_perspective, matrix4_transform_direction, vector3_normalize, ScnMatrix4, ScnVector3,
 };
+use super::shadows::{shadow_of, Shadow};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing;
 use crate::apple::shared::counted;
@@ -111,6 +112,7 @@ pub struct ResolvedLight {
     pub attenuation_falloff: f32,
     pub spot_inner_cosine: f32,
     pub spot_outer_cosine: f32,
+    pub shadow: Option<Shadow>,
 }
 
 /// Registers `SCNCamera`, `SCNLight`, and all `SCNLightType*` string constants.
@@ -261,7 +263,14 @@ pub fn resolve_light(light: Id, world_matrix: ScnMatrix4) -> ResolvedLight {
     ));
     let inner_rad = (light_spot_inner_angle(light, 0) as f32 * 0.5).to_radians();
     let outer_rad = (light_spot_outer_angle(light, 0) as f32 * 0.5).to_radians();
+    let is_far = kind == LIGHT_TYPE_DIRECTIONAL;
+    let shadow = if is_far || kind == LIGHT_TYPE_SPOT {
+        shadow_of(light, is_far, 2.0 * outer_rad, world_matrix)
+    } else {
+        None
+    };
     ResolvedLight {
+        shadow,
         kind,
         color,
         intensity,

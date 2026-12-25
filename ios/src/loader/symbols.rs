@@ -92,10 +92,9 @@ pub fn leak<T>(value: T) -> usize {
 
 /// The names of all data that is one plain word, most of them texts.
 pub fn word_names() -> Vec<String> {
-    let words = WORDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(words) = words.as_ref() else {
-        return Vec::new();
-    };
+    // Copied first: registering holds the table while it leaks, so the two locks are never taken this way round.
+    let words = WORDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let words = words.unwrap_or_default();
     with(|table| {
         let data = table
             .entries

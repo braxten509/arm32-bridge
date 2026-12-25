@@ -74,6 +74,7 @@ pub(super) struct DrawItem {
     transparent: bool,
     /// Whether it lies behind everything and is neither lit nor in the fog.
     pub(super) is_sky: bool,
+    pub(super) casts_shadow: bool,
 }
 
 /// What a scene shows from where it is seen, in the order it is drawn.
@@ -179,6 +180,7 @@ fn sky_item(sky: Sky) -> (DrawItem, ScnMatrix4) {
         camera_distance_sq: 0.0,
         transparent: false,
         is_sky: true,
+        casts_shadow: false,
     };
     (item, sky.view_projection)
 }
@@ -195,6 +197,7 @@ fn light_all_around(color: [f32; 3]) -> ResolvedLight {
         attenuation_falloff: 2.0,
         spot_inner_cosine: 1.0,
         spot_outer_cosine: 0.5,
+        shadow: None,
     }
 }
 
@@ -211,6 +214,7 @@ fn item_of(cloud: Cloud, eye: ScnVector3) -> DrawItem {
         camera_distance_sq: vector3_dot(away, away),
         transparent: true,
         is_sky: false,
+        casts_shadow: false,
     }
 }
 
@@ -269,6 +273,7 @@ fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Ve
                 camera_distance_sq: vector3_dot(delta, delta),
                 transparent,
                 is_sky: false,
+                casts_shadow: state.casts_shadow,
             });
         }
         Some((opacity, world_matrix))
@@ -288,6 +293,7 @@ fn append_default_lights(lights: &mut Vec<ResolvedLight>, eye: ScnVector3) {
         attenuation_falloff: 2.0,
         spot_inner_cosine: 1.0,
         spot_outer_cosine: 0.5,
+        shadow: None,
     });
     lights.push(ResolvedLight {
         kind: LIGHT_TYPE_DIRECTIONAL.to_string(),
@@ -304,6 +310,7 @@ fn append_default_lights(lights: &mut Vec<ResolvedLight>, eye: ScnVector3) {
         attenuation_falloff: 2.0,
         spot_inner_cosine: 1.0,
         spot_outer_cosine: 0.5,
+        shadow: None,
     });
 }
 

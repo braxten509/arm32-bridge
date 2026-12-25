@@ -1,7 +1,8 @@
 //! Has the graphics chip draw a 3D scene.
 //!
 //! Used by `super::{scene_passes, scene_view}`. Uses `super::{camera_light, geometry_buffers, material,
-//! math, node, renderer, shading, surface_pictures, texture}` and `crate::apple::graphics::metal`.
+//! math, node, renderer, shading, shadows, surface_pictures,
+//! texture}` and `crate::apple::graphics::metal`.
 //!
 //! Main parts, in order: `is_allowed` and `draw_scene`, the numbers of a frame and of a look for the shaders,
 //! materials, and the meshes kept on the chip.
@@ -20,16 +21,18 @@ use super::material::{
     LIGHTING_MODEL_PHYSICALLY_BASED,
 };
 use super::math::{
-    matrix4_multiply, matrix4_transform_vector4, ScnBoundingBox, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY,
+    matrix4_multiply, matrix4_transform_point, matrix4_transform_vector4, ScnBoundingBox, ScnMatrix4, ScnVector3,
+    MATRIX4_IDENTITY,
 };
 use super::node::{box_corners, expand_bounds};
 use super::renderer::{scene_items, DrawItem, RenderOptions, SceneItems};
 use super::shading::FogSettings;
+use super::shadows::{outlook_of, Outlook, Seen, Shadow};
 use super::surface_pictures::{Part, SurfacePicture, PARTS};
 use super::texture::{SampledTexture, WRAP_MIRROR, WRAP_REPEAT};
 use crate::apple::graphics::metal::{
-    self, ChipPicture, Covering, Layers, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing, Targets, Unseen,
-    CORNER_NUMBERS, MOST_LIGHTS,
+    self, Caster, ChipPicture, Covering, LampView, Layers, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing,
+    Targets, Unseen, CORNER_NUMBERS, MOST_LAMPS, MOST_LIGHTS,
 };
 
 /// Frames after which the meshes nobody has any more are looked for.
@@ -40,6 +43,12 @@ const LIGHT_NUMBERS: usize = 16;
 /// How many numbers the shaders have for each picture of a surface's parts.
 const LAYER_NUMBERS: usize = 12;
 const MIRROR_NUMBERS: usize = 4;
+/// Things weaker than this cast no shadow.
+const CASTS_FROM: f32 = 0.5;
+/// How far apart, as a share of a shadow's radius, the shaders look at its edge.
+const BLUR_STEPS: f32 = 3.0;
+/// How much deeper than a caster something must lie at least, to be in its shadow and not cast it.
+const LEAST_BIAS: f32 = 0.0002;
 /// `MTLSamplerAddressModeClampToEdge`, `Repeat` and `MirrorRepeat`.
 const BEYOND_CLAMP: usize = 0;
 const BEYOND_REPEAT: usize = 2;
@@ -72,6 +81,7 @@ pub(super) fn draw_scene(options: &RenderOptions, samples: usize, target: &ChipP
     for item in &items.draws {
         add_item(item, items.view_projection, &mut draws);
     }
+    let lamps = lamps_of(&items);
     forget_old_meshes();
     let [red, green, blue, alpha] = background.map(|channel| f64::from(channel.clamp(0.0, 1.0)));
     let frame = SolidFrame {
@@ -79,6 +89,7 @@ pub(super) fn draw_scene(options: &RenderOptions, samples: usize, target: &ChipP
         samples,
         settings: frame_numbers(&items, &options.fog),
         draws,
+        lamps,
     };
     metal::draw_solid(&frame, target, targets)
 }
@@ -91,14 +102,24 @@ fn frame_numbers(items: &SceneItems, fog: &FogSettings) -> Vec<f32> {
     let mut numbers = vec![eye.x, eye.y, eye.z, count as f32];
     numbers.extend([fog.start_distance, fog.end_distance, fog.density_exponent, 0.0]);
     numbers.extend([fog.color[0], fog.color[1], fog.color[2], 1.0]);
+    let mut lamps = 0;
     for light in &items.lights[..count] {
-        numbers.extend(light_numbers(light));
+        if light.shadow.is_some() {
+            lamps += 1;
+        }
+        let lamp = if light.shadow.is_some() && lamps <= MOST_LAMPS {
+            lamps
+        } else {
+            0
+        };
+        numbers.extend(light_numbers(light, lamp as f32));
     }
     numbers.resize(numbers.len() + (MOST_LIGHTS - count) * LIGHT_NUMBERS, 0.0);
     numbers
 }
 
-fn light_numbers(light: &ResolvedLight) -> [f32; LIGHT_NUMBERS] {
+/// `lamp` counts those that cast shadows from 1 on; 0 for the others.
+fn light_numbers(light: &ResolvedLight, lamp: f32) -> [f32; LIGHT_NUMBERS] {
     let kind = match light.kind.as_str() {
         LIGHT_TYPE_AMBIENT => 0.0,
         LIGHT_TYPE_DIRECTIONAL => 1.0,
@@ -125,7 +146,7 @@ fn light_numbers(light: &ResolvedLight) -> [f32; LIGHT_NUMBERS] {
         light.attenuation_start,
         light.attenuation_end,
         light.spot_outer_cosine,
-        0.0,
+        lamp,
     ]
 }
 
@@ -260,6 +281,7 @@ fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
         look: look_numbers(&standing, &material, WAY_PLAIN, 1.0),
         covering: Some(covering_of(picture)?),
         layers: None,
+        takes_shadows: false,
         mixing: SolidMixing::Replace,
         reads_depth: false,
         writes_depth: false,
@@ -316,6 +338,7 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidD
                     || material.surface.pictures.iter().any(SurfacePicture::shows_through),
                 covering,
                 layers: if is_surface { layers_of(material) } else { None },
+                takes_shadows: way == WAY_LIT,
                 mixing: if is_surface {
                     mixing_of(material.blend_mode)
                 } else {
@@ -339,6 +362,92 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidD
         }
         add(Shape::Lines, &element.lines);
         add(Shape::Points, &element.points);
+    }
+}
+
+// ----- Shadows -----
+
+/// A thing that stands in the light, and the chip's copy of it.
+struct Standee<'a> {
+    item: &'a DrawItem,
+    kept: Arc<ChipMesh>,
+}
+
+/// What the lamps that cast shadows see, in the order of the lights.
+fn lamps_of(items: &SceneItems) -> Vec<LampView> {
+    let lights = &items.lights[..items.lights.len().min(MOST_LIGHTS)];
+    let shadows: Vec<&Shadow> = lights
+        .iter()
+        .filter_map(|light| light.shadow.as_ref())
+        .take(MOST_LAMPS)
+        .collect();
+    if shadows.is_empty() {
+        return Vec::new();
+    }
+    let standees: Vec<Standee> = items
+        .draws
+        .iter()
+        .filter_map(|item| {
+            let wired = item.materials.iter().any(|material| material.wireframe);
+            let kept = chip_mesh(&item.mesh, wired)?;
+            Some(Standee { item, kept })
+        })
+        .collect();
+    let seen: Vec<Seen> = standees
+        .iter()
+        .map(|standee| Seen {
+            corners: box_corners(standee.kept.bounds)
+                .map(|corner| matrix4_transform_point(standee.item.world_matrix, corner)),
+            casts: standee.item.casts_shadow,
+        })
+        .collect();
+    shadows
+        .into_iter()
+        .map(|shadow| lamp_view(shadow, &standees, outlook_of(shadow, &seen, items.view_projection)))
+        .collect()
+}
+
+fn lamp_view(shadow: &Shadow, standees: &[Standee], outlook: Option<Outlook>) -> LampView {
+    // Without anything to see all lies in the light.
+    let Some(outlook) = outlook else {
+        return LampView {
+            dots: 1,
+            from_world: MATRIX4_IDENTITY.values,
+            look: [0.0; 4],
+            color: [0.0; 4],
+            casters: Vec::new(),
+        };
+    };
+    let mut casters = Vec::new();
+    for standee in standees.iter().filter(|standee| standee.item.casts_shadow) {
+        let to_lamp = matrix4_multiply(standee.item.world_matrix, outlook.from_world);
+        if is_out_of_sight(standee.kept.bounds, to_lamp) {
+            continue;
+        }
+        let materials = standee.item.materials.iter().cycle();
+        for (element, material) in standee.kept.elements.iter().zip(materials) {
+            let strength = standee.item.opacity * material.transparency * material.diffuse_color[3];
+            if strength > CASTS_FROM && !element.triangles.is_empty() {
+                casters.push(Caster {
+                    mesh: standee.kept.buffers.clone(),
+                    part: element.triangles.clone(),
+                    to_lamp: to_lamp.values,
+                });
+            }
+        }
+    }
+    let spread = shadow.radius / BLUR_STEPS;
+    LampView {
+        dots: shadow.dots,
+        from_world: outlook.from_world.values,
+        look: [
+            outlook.dot * (1.0 + spread) * shadow.bias,
+            LEAST_BIAS + outlook.dot_depth * shadow.bias,
+            spread / shadow.dots as f32,
+            0.0,
+        ],
+        color: shadow.color,
+        casters,
     }
 }
 

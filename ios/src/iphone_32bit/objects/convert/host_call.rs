@@ -3,11 +3,13 @@
 //! Used by `objects::bridge` and `objects::classes` (via `objects::convert`) to convert 32-bit
 //! guest messages and C calls into 64-bit host calls, including cached [`CallPlan`]s, out-params,
 //! counted object/`CGFloat` arrays, `va_list`/variadic arguments, and `NSNotFound` adjustment.
-//! Uses `objects::{encoding, selectors}`, `super::Boundary`, and sibling `convert` modules.
+//! Uses `objects::{encoding, selectors}`, `super::Boundary`, sibling `convert` modules and `apple_objects::runtime`.
 //!
 //! Main parts, in order: array limit constants, public plan/option/call types (`HostCallOptions`,
 //! `CallPlan`, `PreparedHostCall`), public prepare/finish functions, and private out-parameter
 //! temporary-mapping helpers.
+
+use crate::apple_objects::runtime;
 
 use super::super::encoding::{align_up, Signature, Ty};
 use super::super::selectors::{IdArrays, Varargs};
@@ -217,6 +219,7 @@ pub fn prepare_planned(
     let mut out_parameters = Vec::new();
     let array_count = match options.arrays {
         IdArrays::None => None,
+        IdArrays::AllOut => Some(held_by(boundary.id_to_host(words(plan.words[0]))?)),
         // Use the last integer argument, or the length field of the last NSRange (getObjects:range:).
         _ => signature
             .args
@@ -259,19 +262,22 @@ pub fn prepare_planned(
         if let Ty::Pointer(pointee) = argument_type {
             let address = guest_u32(&guest);
             if let (Some(host_type), true) = (plan.out_types[index].clone(), address != 0) {
-                // Counted arrays hold ids or CGFloats; other pointers hold one value.
-                let is_array_element = matches!(**pointee, Ty::Object | Ty::Float);
+                // Counted arrays hold ids, CGFloats or indexes; other pointers hold one value.
+                let holds_whole = matches!(**pointee, Ty::Int { .. });
+                let is_array_element = matches!(**pointee, Ty::Object | Ty::Float)
+                    || (holds_whole && options.arrays != IdArrays::CountedOut);
                 let counted = options.arrays == IdArrays::CountedOut && is_array_element;
                 let (count, read_in, write_back) = match (array_count, is_array_element) {
                     _ if counted => (COUNTED_OUT_MOST, false, true),
                     (Some(limit), true) if limit > MAX_ID_ARRAY => return Err(format!("an array of {limit} elements")),
                     (Some(limit), true) => (
                         limit.max(1),
-                        options.arrays == IdArrays::In,
-                        options.arrays == IdArrays::Out,
+                        // The host may fill fewer indexes than there is room for: the others stay.
+                        options.arrays == IdArrays::In || holds_whole,
+                        options.arrays != IdArrays::In,
                     ),
                     // A lone CGFloat * is read in and written back.
-                    (None, true) if **pointee == Ty::Float => (1, true, true),
+                    (None, true) if **pointee != Ty::Object => (1, true, true),
                     // id * (such as NSError **) is output-only: guest slots may be uninitialized.
                     (None, true) => (1, false, true),
                     _ => (1, true, true),
@@ -477,6 +483,16 @@ fn guest_offset(guest_type: &Ty, host_type: &HostTy, offset: u32) -> Option<u32>
         guest += field.guest_size();
     }
     None
+}
+
+/// How many things `receiver`, a list, a table or an index path, writes out when asked for all of them.
+fn held_by(receiver: usize) -> u32 {
+    let is_path = {
+        let state = runtime::lock();
+        let paths = state.by_name.get("NSIndexPath").copied().unwrap_or(0);
+        receiver != 0 && paths != 0 && state.is_subclass(state.class_of(receiver), paths)
+    };
+    runtime::send(receiver, if is_path { "length" } else { "count" }, &[]) as u32
 }
 
 /// Returns the temporary host type when a pointer's pointee differs across the ABI boundary.

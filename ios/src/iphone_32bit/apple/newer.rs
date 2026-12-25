@@ -16,10 +16,12 @@ use super::{
 use crate::apple::graphics::glkit_math::{Matrix3, Matrix4, Vector3, Vector4};
 use crate::apple::graphics::scene_kit::math::{ScnMatrix4, ScnVector3, ScnVector4};
 use crate::apple_objects::runtime;
+use crate::iphone_32bit::data_words;
+use crate::iphone_32bit::objects::bridge::is_host_object;
 use crate::loader::symbols;
 
-/// No words below this are addresses.
-const SMALLEST_ADDRESS: usize = 0x1_0000;
+/// `kAudio_ParamError`.
+const AUDIO_PARAM_ERROR: i32 = -50;
 
 /// Makes a structure that holds nothing but C floats known to `host_functions`.
 macro_rules! plain_floats {
@@ -162,17 +164,19 @@ fn new_input(uc: &mut Uc, format: u32, loop_and_mode: (usize, usize), flags: u32
     let Some(make) = host_fn!("AudioQueueNewInput": NewInput) else {
         return no_host_function(uc, "AudioQueueNewInput");
     };
+    if out == 0 {
+        return Ret::U32(AUDIO_PARAM_ERROR as u32);
+    }
     let (run_loop, mode) = loop_and_mode;
     let mut queue = 0usize;
     let status = unsafe { make(mem().host_or_null(format), 0, 0, run_loop, mode, flags, &mut queue) };
-    if out != 0 {
-        mem().write_u32(out, if status == 0 { handle_to_guest(queue) } else { 0 });
-    }
+    mem().write_u32(out, if status == 0 { handle_to_guest(queue) } else { 0 });
     Ret::U32(status as u32)
 }
 
 /// Gives the names of texts and other objects that only the 64-bit side knows, such as `SCNLightTypeOmni`.
 fn register_object_constants() {
+    let block_class = symbols::lookup("__NSConcreteGlobalBlock").map_or(0, |(address, _)| address);
     for name in symbols::word_names() {
         // Apple's texts start with a capital letter or a `k`; other words may be masks that look like addresses.
         if !name.starts_with(|first: char| first.is_ascii_uppercase() || first == 'k') {
@@ -181,15 +185,18 @@ fn register_object_constants() {
         if iphone_32bit::provides_data(&name) || iphone_32bit::provides_function(&name) {
             continue;
         }
-        let holds_object = symbols::lookup(&name).is_some_and(|(address, _)| {
-            // Smaller or uneven words are counts and the like, and all others here are addresses.
-            let word = unsafe { *(address as *const usize) };
-            word > SMALLEST_ADDRESS && word % 8 == 0 && {
-                let runtime = runtime::lock();
-                runtime.classes.contains_key(&runtime.class_of(word))
-            }
-        });
-        if holds_object {
+        let Some((address, _)) = symbols::lookup(&name) else {
+            continue;
+        };
+        let word = unsafe { *(address as *const usize) };
+        // Other words are counts and the like.
+        if !is_host_object(word) {
+            continue;
+        }
+        if runtime::lock().class_of(word) == block_class {
+            // Blocks that free a buffer, such as `NSDataDeallocatorFree`: none, so the buffer stays.
+            data_words(&name, vec![0]);
+        } else {
             object_constant(Box::leak(name.into_boxed_str()));
         }
     }

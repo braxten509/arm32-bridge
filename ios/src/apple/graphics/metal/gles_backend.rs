@@ -117,6 +117,8 @@ pub(super) struct GlesState {
     pub render_pipelines: HashMap<u64, Arc<CompiledRenderPipeline>>,
     pub compute_pipelines: HashMap<u64, CompiledComputePipeline>,
     pub render_fbo: u32,
+    /// How many color slots of `render_fbo` the last pass left something in.
+    pub colors_attached: usize,
     pub read_fbo: u32,
     pub draw_fbo: u32,
     pub draw_vao: u32,
@@ -170,6 +172,7 @@ impl GlesState {
             render_pipelines: HashMap::new(),
             compute_pipelines: HashMap::new(),
             render_fbo: 0,
+            colors_attached: 0,
             read_fbo: 0,
             draw_fbo: 0,
             draw_vao: 0,

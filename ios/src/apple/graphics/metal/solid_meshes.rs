@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use super::backend::{
     backend, BoundBuffer, ColorAttachmentBlend, DepthStencilSpec, RecordedCommand, RenderAction, RenderAttachmentSpec,
@@ -23,34 +23,36 @@ use super::constants::{
     SAMPLER_MIP_NOT_MIPMAPPED, STEP_FUNCTION_PER_VERTEX, STORE_ACTION_DONT_CARE, STORE_ACTION_MULTISAMPLE_RESOLVE,
     STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL, WINDING_CLOCKWISE,
 };
-use super::solid_shaders::layered_shaders;
+use super::lamp_pictures::{lamp_pass, numbers_of, pictures_for, readable, LampView};
+use super::solid_shaders::{shaders_for, Looks};
 use super::MetalClearColor;
-use crate::apple::graphics::metal_shaders::{compile_msl, ShaderLibrary};
+use crate::apple::graphics::metal_shaders::{compile_msl, ShaderLibrary, TranslatedFunction};
 
-const NUMBER_BYTES: usize = 4;
+pub(super) const NUMBER_BYTES: usize = 4;
 /// How many numbers a corner's place, direction, two spots in pictures and color take up.
 const ATTRIBUTES: [usize; 4] = [3, 3, 4, 4];
 pub(crate) const CORNER_NUMBERS: usize = 14;
 /// `MTLVertexFormatFloat`, one less than that of two numbers.
-const ONE_NUMBER: usize = 28;
-const INDEX_TYPE_UINT32: usize = 1;
-const PRIMITIVE_TRIANGLE: usize = 3;
+pub(super) const ONE_NUMBER: usize = 28;
+pub(super) const INDEX_TYPE_UINT32: usize = 1;
+pub(super) const PRIMITIVE_TRIANGLE: usize = 3;
 const WINDING_COUNTERCLOCKWISE: usize = 1;
 /// Where settings may begin in a buffer on every chip.
 const SETTINGS_STEP: usize = 256;
 /// Buffer places of the shaders.
-const CORNERS_AT: usize = 0;
+pub(super) const CORNERS_AT: usize = 0;
 const FRAME_AT: usize = 1;
 const LOOK_AT: usize = 2;
 const LAYERS_AT: usize = 3;
+const LAMPS_AT: usize = 4;
 /// The picture and sampler of the first layer; the surface's own is before it.
 const FIRST_LAYER: usize = 1;
 
 /// Corners and their order, kept on the chip.
 pub(crate) struct MeshBuffers {
-    corners: u64,
-    corner_bytes: usize,
-    order: u64,
+    pub(super) corners: u64,
+    pub(super) corner_bytes: usize,
+    pub(super) order: u64,
 }
 
 impl MeshBuffers {
@@ -127,6 +129,8 @@ pub(crate) struct SolidDraw {
     pub(crate) look: Vec<f32>,
     pub(crate) covering: Option<Covering>,
     pub(crate) layers: Option<Layers>,
+    /// Whether the lamps' shadows fall on it.
+    pub(crate) takes_shadows: bool,
     pub(crate) mixing: SolidMixing,
     pub(crate) reads_depth: bool,
     pub(crate) writes_depth: bool,
@@ -146,6 +150,8 @@ pub(crate) struct SolidFrame {
     /// The numbers of the shaders' `Frame`.
     pub(crate) settings: Vec<f32>,
     pub(crate) draws: Vec<SolidDraw>,
+    /// The lamps that cast shadows, `MOST_LAMPS` at the most.
+    pub(crate) lamps: Vec<LampView>,
 }
 
 /// Draws `frame` into `target`; `false` when the chip cannot.
@@ -178,6 +184,15 @@ pub(crate) fn draw_solid(frame: &SolidFrame, target: &ChipPicture, targets: &mut
             (place(&draw.look), layers_at)
         })
         .collect();
+    let lamps_at = place(&numbers_of(&frame.lamps));
+    let casters_at: Vec<Vec<usize>> = frame
+        .lamps
+        .iter()
+        .map(|lamp| lamp.casters.iter().map(|caster| place(&caster.to_lamp)).collect())
+        .collect();
+    let Some(lamp_pictures) = pictures_for(&frame.lamps, targets) else {
+        return false;
+    };
     let buffer = backend().create_buffer(bytes.len(), Some(&bytes));
     let shared = (buffer, bytes.len());
     let mut actions = Vec::with_capacity(frame.draws.len() * 8 + 2);
@@ -189,6 +204,13 @@ pub(crate) fn draw_solid(frame: &SolidFrame, target: &ChipPicture, targets: &mut
         index: FRAME_AT,
         binding: Some(bound(shared, settings_at)),
     });
+    if !frame.lamps.is_empty() {
+        actions.push(RenderAction::SetFragmentBuffer {
+            index: LAMPS_AT,
+            binding: Some(bound(shared, lamps_at)),
+        });
+        actions.extend(readable(&lamp_pictures));
+    }
     let recorded = frame
         .draws
         .iter()
@@ -197,11 +219,23 @@ pub(crate) fn draw_solid(frame: &SolidFrame, target: &ChipPicture, targets: &mut
             if let (Some(layers), Some(at)) = (&draw.layers, layers_at) {
                 record_layers(layers, bound(shared, at), &mut actions)?;
             }
-            record(draw, bound(shared, look_at), bound(shared, look_at), &mut actions)
+            let lamps = if draw.takes_shadows { frame.lamps.len() } else { 0 };
+            record(
+                draw,
+                lamps,
+                bound(shared, look_at),
+                bound(shared, look_at),
+                &mut actions,
+            )
         });
     let done = recorded.and_then(|()| {
+        let mut commands = Vec::with_capacity(frame.lamps.len() + 1);
+        for ((lamp, picture), places) in frame.lamps.iter().zip(&lamp_pictures).zip(&casters_at) {
+            commands.push(lamp_pass(lamp, picture, places, shared)?);
+        }
         let pass = pass_of(frame, target, smoothed.as_ref(), &depth);
-        backend().execute_commands(&[RecordedCommand::RenderPass { pass, actions }], &[])
+        commands.push(RecordedCommand::RenderPass { pass, actions });
+        backend().execute_commands(&commands, &[])
     });
     backend().destroy_buffer(buffer);
     if let Err(problem) = &done {
@@ -210,7 +244,7 @@ pub(crate) fn draw_solid(frame: &SolidFrame, target: &ChipPicture, targets: &mut
     done.is_ok()
 }
 
-fn bound((handle, total_length): (u64, usize), offset: usize) -> BoundBuffer {
+pub(super) fn bound((handle, total_length): (u64, usize), offset: usize) -> BoundBuffer {
     BoundBuffer::DeviceBuffer {
         handle,
         offset,
@@ -285,6 +319,7 @@ fn record_layers(layers: &Layers, numbers: BoundBuffer, actions: &mut Vec<Render
 
 fn record(
     draw: &SolidDraw,
+    lamps: usize,
     look_for_corners: BoundBuffer,
     look_for_colors: BoundBuffer,
     actions: &mut Vec<RenderAction>,
@@ -304,7 +339,14 @@ fn record(
         COMPARE_ALWAYS
     };
     actions.extend([
-        RenderAction::SetPipeline(pipeline_of(draw.mixing, draw.has_holes, draw.layers.is_some())?),
+        RenderAction::SetPipeline(pipeline_of(
+            draw.mixing,
+            Looks {
+                has_holes: draw.has_holes,
+                has_layers: draw.layers.is_some(),
+                lamps,
+            },
+        )?),
         RenderAction::SetDepthStencil(DepthStencilSpec {
             depth_compare: compare,
             depth_write_enabled: draw.writes_depth,
@@ -403,14 +445,14 @@ fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool) -> u64 {
     })
 }
 
-fn pipeline_of(mixing: SolidMixing, has_holes: bool, has_layers: bool) -> Result<u64, String> {
-    type Known = HashMap<(SolidMixing, bool, bool), Result<u64, String>>;
+fn pipeline_of(mixing: SolidMixing, looks: Looks) -> Result<u64, String> {
+    type Known = HashMap<(SolidMixing, Looks), Result<u64, String>>;
     static PIPELINES: Mutex<Option<Known>> = Mutex::new(None);
     let mut pipelines = PIPELINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = pipelines.get_or_insert_with(HashMap::new);
     known
-        .entry((mixing, has_holes, has_layers))
-        .or_insert_with(|| make_pipeline(mixing, has_holes, has_layers))
+        .entry((mixing, looks))
+        .or_insert_with(|| make_pipeline(mixing, looks))
         .clone()
 }
 
@@ -453,21 +495,14 @@ fn blend_of(mixing: SolidMixing) -> ColorAttachmentBlend {
     }
 }
 
-/// The shaders, translated once for all ways of mixing.
-fn library() -> Result<&'static ShaderLibrary, String> {
-    static LIBRARY: OnceLock<Result<ShaderLibrary, String>> = OnceLock::new();
-    LIBRARY
-        .get_or_init(|| compile_msl(&layered_shaders(), &[]))
-        .as_ref()
-        .map_err(Clone::clone)
+pub(super) fn function_in(library: &ShaderLibrary, name: &str) -> Result<TranslatedFunction, String> {
+    let known = library.functions.iter().find(|function| function.name == name);
+    known.cloned().ok_or(format!("no shader {name}"))
 }
 
-fn make_pipeline(mixing: SolidMixing, has_holes: bool, has_layers: bool) -> Result<u64, String> {
-    let library = library()?;
-    let function = |name: &str| {
-        let known = library.functions.iter().find(|function| function.name == name);
-        known.cloned().ok_or(format!("no shader {name}"))
-    };
+fn make_pipeline(mixing: SolidMixing, looks: Looks) -> Result<u64, String> {
+    let library = compile_msl(&shaders_for(looks), &[])?;
+    let function = |name: &str| function_in(&library, name);
     let mut offset = 0;
     let vertex_attributes = ATTRIBUTES
         .iter()
@@ -485,12 +520,7 @@ fn make_pipeline(mixing: SolidMixing, has_holes: bool, has_layers: bool) -> Resu
         .collect();
     backend().create_render_pipeline(&RenderPipelineSpec {
         vertex_function: function("solid_corner")?,
-        fragment_function: Some(function(match (has_holes, has_layers) {
-            (false, false) => "solid_color",
-            (true, false) => "holed_color",
-            (false, true) => "layered_color",
-            (true, true) => "layered_holed_color",
-        })?),
+        fragment_function: Some(function("solid_color")?),
         vertex_attributes,
         vertex_layouts: vec![VertexLayoutSpec {
             buffer_index: CORNERS_AT,

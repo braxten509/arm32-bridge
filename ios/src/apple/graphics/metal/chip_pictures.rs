@@ -353,6 +353,14 @@ impl Targets {
         })
     }
 
+    /// Room for how far away everything is from a lamp, which shaders can read.
+    pub(super) fn take_lamp(&mut self, dots: usize) -> Option<ChipPicture> {
+        self.take_exact(TextureSpec {
+            pixel_format: PIXEL_FORMAT_DEPTH32_FLOAT,
+            ..sampled_spec((dots, dots), 1)
+        })
+    }
+
     /// Room for several samples of each pixel of a target of exactly this size.
     pub(super) fn take_samples(&mut self, size: (usize, usize), samples: usize) -> Option<ChipPicture> {
         self.take_exact(TextureSpec {

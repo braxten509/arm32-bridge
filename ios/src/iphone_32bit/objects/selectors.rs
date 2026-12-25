@@ -26,7 +26,8 @@ pub enum Varargs {
 ///
 /// Covers counted messages like `objects:count:` or CGFloat `pattern:count:`:
 /// arguments either hold elements read before the call (`in-array`), filled by
-/// the call (`out-array`), or sized by an integer out-parameter (`counted-out`).
+/// the call (`out-array`), sized by an integer out-parameter (`counted-out`), or filled with all
+/// the receiver holds (`all-out`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IdArrays {
     #[default]
@@ -34,6 +35,7 @@ pub enum IdArrays {
     In,
     Out,
     CountedOut,
+    AllOut,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +111,8 @@ impl FrameworkSelectors {
                 IdArrays::Out
             } else if notes.contains(&"counted-out") {
                 IdArrays::CountedOut
+            } else if notes.contains(&"all-out") {
+                IdArrays::AllOut
             } else {
                 IdArrays::None
             };
@@ -159,13 +163,12 @@ impl FrameworkSelectors {
 
     /// The row for a message to a receiver: its class's own row (`is_kind`
     /// tells whether the receiver is of a named class), else the general one.
-    /// `None` when that class's row is marked `unsupported`.
+    /// That row may be marked `unsupported`.
     pub fn get_for(&self, selector: &str, is_kind: impl Fn(&str) -> bool) -> Option<&FrameworkSelector> {
         self.by_class
             .get(selector)
             .and_then(|rows| rows.iter().find(|(class, _)| is_kind(class)).map(|(_, entry)| entry))
             .or_else(|| self.get(selector))
-            .filter(|entry| !entry.unsupported)
     }
 
     pub fn len(&self) -> usize {

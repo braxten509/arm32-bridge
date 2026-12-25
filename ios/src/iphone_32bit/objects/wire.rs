@@ -388,7 +388,7 @@ pub fn install_program() -> Result<(), String> {
     mirror::set_dispatch(Box::new(|frame| {
         let Some(bridge) = BRIDGE.get() else { return };
         if let Err(error) = dispatch_from_host(bridge, &Translator, frame) {
-            let _gil = runtime::hold_gil();
+            let gil = runtime::hold_gil();
             let current = CURRENT_ENGINE.with(|cell| cell.get());
             let engine = if current.is_null() {
                 runtime::engine()
@@ -398,6 +398,8 @@ pub fn install_program() -> Result<(), String> {
             // The game ended itself: from a button, or a frame of its own.
             if let Some(code) = engine.get_data().exit_code {
                 crate::log!("32-bit program called exit({code})");
+                // Ending may wait for a message on the screen, which other threads mustn't.
+                drop(gil);
                 report::finish(code);
             }
             // Which host call into the game failed, for the log (blocks have no selector).

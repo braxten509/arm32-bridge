@@ -225,3 +225,9 @@ Known differences:
   with two sets of spots drew its color picture by the second one; both are known now. Left out: a third set,
   `displacement`, and square pictures for `reflective`. To ask the Mac: `surfaces` of the check programs, above all how
   strong bumps and rough mirrors look.
+- 2026-12-25: far lights and spots cast shadows in 3D scenes (`scene_kit/shadows.rs` says what a lamp looks at,
+  `metal/lamp_pictures.rs` draws it). At most 3 lamps, only on the graphics chip, and only things at least half solid.
+  On the way: a pass without colors kept the color picture of the pass before it, which cut it to that size. To ask the
+  Mac: `shadows` of the check programs, for how soft the edges are.
+- 2026-12-25: the review of the 32-bit rows is worked in: blocks a game reads back, lists of indexes of any length
+  (before, only the first one crossed over), 30 calls whose values differ from class to class.
