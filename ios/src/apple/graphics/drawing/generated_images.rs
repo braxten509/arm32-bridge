@@ -10,10 +10,10 @@
 //! Main parts, in order: dot-size constant and the caches of copies, `Gloss` style struct,
 //! public image generators, `forget_copies` cleanup hook, and `dot_pixels` rasterizer.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
-use super::image_objects::make_image;
+use super::image_objects::{image, make_image};
 use super::picture_files::write_png_file;
 use super::pixel_format::{Bitmap, Space, PREMULTIPLIED_LAST};
 use super::ui_image::{encode_png, upright_rgba};
@@ -289,6 +289,70 @@ pub fn tinted_image(picture: Id, rgba: [f64; 4]) -> Id {
         counted::release(oldest);
     }
     made
+}
+
+/// A `CGImage` with its colors multiplied by a color of `COLOR_STEPS` shades each way.
+///
+/// White gives the picture itself, and so does one that can't be read. The copies last as long as the app:
+/// there are few pictures, and the shades keep their number down. When `COPIES_BYTES` are used up, the
+/// nearest shade made so far stands in.
+pub fn multiplied_picture(picture: Id, color: [f64; 3]) -> Id {
+    static MADE: Mutex<(BTreeMap<(Id, [u8; 3]), Id>, usize)> = Mutex::new((BTreeMap::new(), 0));
+    const COLOR_STEPS: f64 = 15.0;
+    const COPIES_BYTES: usize = 24 << 20;
+    let shade = color.map(|part| (part.clamp(0.0, 1.0) * COLOR_STEPS).round() as u8);
+    if shade == [COLOR_STEPS as u8; 3] {
+        return picture;
+    }
+    let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (made, bytes) = &mut *made;
+    if let Some(&known) = made.get(&(picture, shade)) {
+        return known;
+    }
+    if *bytes >= COPIES_BYTES {
+        let away = |other: &[u8; 3]| -> u32 {
+            shade
+                .iter()
+                .zip(other)
+                .map(|(&own, &its)| u32::from(own.abs_diff(its)))
+                .sum()
+        };
+        let ours = made.range((picture, [0; 3])..=(picture, [u8::MAX; 3]));
+        let nearest = ours.min_by_key(|((_, other), _)| away(other));
+        return nearest.map_or(picture, |(_, &copy)| copy);
+    }
+    let Some((copy, size)) = multiplied(picture, shade.map(|part| f64::from(part) / COLOR_STEPS)) else {
+        return picture;
+    };
+    // Held, so that no other picture can come to its address while the copies are known by it.
+    counted::keep(picture);
+    made.insert((picture, shade), copy);
+    *bytes += size;
+    copy
+}
+
+/// The copy, and its bytes.
+fn multiplied(picture: Id, color: [f64; 3]) -> Option<(Id, usize)> {
+    let source = image(picture)?;
+    let (width, height) = (source.width, source.height);
+    let mut data = source.straight_rgba()?;
+    for pixel in data.chunks_exact_mut(4) {
+        let alpha = f64::from(pixel[3]) / 255.0;
+        for (part, by) in pixel.iter_mut().zip(color) {
+            *part = (f64::from(*part) * by * alpha).round() as u8;
+        }
+    }
+    let size = data.len();
+    let copy = make_image(Bitmap {
+        width,
+        height,
+        bits_per_pixel: 32,
+        bytes_per_row: width * 4,
+        info: PREMULTIPLIED_LAST,
+        space: Space::Rgb,
+        data,
+    });
+    Some((copy, size))
 }
 
 /// Releases the darkened and tinted copies of a `UIImage` being deallocated.

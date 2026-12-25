@@ -69,6 +69,13 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("class_copyIvarList", copy_ivar_list as usize);
     registry.function("object_getIvar", object_get_ivar as usize);
     registry.function("object_setIvar", object_set_ivar as usize);
+    registry.function("object_setIvarWithStrongDefault", object_set_ivar_strongly as usize);
+    registry.function("object_getInstanceVariable", object_get_named as usize);
+    registry.function("object_setInstanceVariable", object_set_named as usize);
+    registry.function(
+        "object_setInstanceVariableWithStrongDefault",
+        object_set_named_strongly as usize,
+    );
     registry.function("object_getIndexedIvars", object_get_indexed_ivars as usize);
 }
 
@@ -141,6 +148,48 @@ extern "C" fn object_set_ivar(object: Id, ivar: usize, value: Id) {
         }
         Ownership::Unretained => unsafe { slot.write_unaligned(value) },
     }
+}
+
+/// Like `object_setIvar`, but a variable nobody declared the holding of is held.
+extern "C" fn object_set_ivar_strongly(object: Id, ivar: usize, value: Id) {
+    if object == 0 || ivar == 0 {
+        return;
+    }
+    let offset = ivar_get_offset(ivar);
+    match ownership(object, ivar, offset as usize) {
+        Ownership::Unretained => arc_store_strong((object as isize + offset) as *mut usize, value),
+        Ownership::Strong | Ownership::Weak => object_set_ivar(object, ivar, value),
+    }
+}
+
+/// The variable called `name` of `object`, whose value goes to `value`.
+extern "C" fn object_get_named(object: Id, name: *const libc::c_char, value: *mut usize) -> usize {
+    let ivar = named_ivar(object, name);
+    if !value.is_null() {
+        // SAFETY: the caller hands over room for one pointer.
+        unsafe { value.write_unaligned(object_get_ivar(object, ivar)) };
+    }
+    ivar
+}
+
+extern "C" fn object_set_named(object: Id, name: *const libc::c_char, value: usize) -> usize {
+    let ivar = named_ivar(object, name);
+    object_set_ivar(object, ivar, value);
+    ivar
+}
+
+extern "C" fn object_set_named_strongly(object: Id, name: *const libc::c_char, value: usize) -> usize {
+    let ivar = named_ivar(object, name);
+    object_set_ivar_strongly(object, ivar, value);
+    ivar
+}
+
+fn named_ivar(object: Id, name: *const libc::c_char) -> usize {
+    if object == 0 {
+        return 0;
+    }
+    let class = lock().class_of(object);
+    get_instance_variable(class, name)
 }
 
 /// Adds an instance variable to a pending runtime-allocated non-metaclass pair.

@@ -16,11 +16,11 @@ use std::sync::Arc;
 use super::cache::{cached, reusable, with_caching, Classes, BUILT};
 use super::resolve::{CG_IMAGE_PREFIX, GRADIENT_PREFIX, IMAGE_PREFIX, SHAPE_PREFIX};
 use super::snapshot::{coming_times, in_z_order, poses, presented, shown_now, snapshot, z_of, DELAY};
-use super::types::{live_anim, Node, Shadow, Shown};
+use super::types::{live_anim, Node, Pose, Shadow, Shown};
 use crate::apple::graphics::animation;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{concat_3d, Point, Rect, Size, IDENTITY_3D};
-use crate::apple::graphics::layers::{self, Child};
+use crate::apple::graphics::layers::{self, Child, Drawn};
 use crate::apple::media::media;
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, Id};
@@ -47,6 +47,9 @@ pub(super) fn layer_children(layer: Id, view: Id, classes: &Classes, depth: usiz
             .collect(),
         )
     };
+    if let Some(particles) = layers::particles(layer, shown_now(), &coming_times()) {
+        return nodes().into_iter().chain([swarm_node(layer, &particles)]).collect();
+    }
     if !Classes::is(layer, runtime::class_named("CAReplicatorLayer")) {
         return nodes();
     }
@@ -75,6 +78,72 @@ pub(super) fn layer_children(layer: Id, view: Id, classes: &Classes, depth: usiz
             copy
         })
         .collect()
+}
+
+/// An emitter layer's particles, each as a small node that moves by itself through the coming frames.
+///
+/// Particles start and end without anything being marked, so it always changes.
+fn swarm_node(layer: Id, particles: &[Vec<Drawn>]) -> Arc<Node> {
+    let bounds = layers::bounds(layer);
+    Arc::new(Node {
+        frame: bounds,
+        alpha: 1.0,
+        changing: true,
+        bounds_origin: bounds.origin,
+        children: particles
+            .iter()
+            .filter(|looks| !looks.is_empty())
+            .map(|looks| Arc::new(particle_node(looks)))
+            .collect(),
+        ..Default::default()
+    })
+}
+
+fn particle_node(looks: &[Drawn]) -> Node {
+    let now = looks[0];
+    // It is drawn at one size, and its transform makes it smaller, larger, and turns it.
+    let (wide, high) = drawing::cg_size(now.picture).map_or((1.0, 1.0), |(w, h)| (w as f64, h as f64));
+    let bounds = Rect::new(0.0, 0.0, wide, high);
+    let pose = |look: &Drawn| {
+        let (sine, cosine) = look.angle.sin_cos();
+        let (across, down) = (look.size.0 / wide, look.size.1 / high);
+        let mut transform = IDENTITY_3D;
+        (transform.0[0], transform.0[1]) = (cosine * across, sine * across);
+        (transform.0[4], transform.0[5]) = (-sine * down, cosine * down);
+        Pose {
+            origin: Point {
+                x: look.place[0] - wide / 2.0,
+                y: look.place[1] - high / 2.0,
+            },
+            transform,
+            alpha: look.color[3],
+            background: None,
+            bounds,
+        }
+    };
+    let [red, green, blue, _] = now.color;
+    let picture = drawing::multiplied_picture(now.picture, [red, green, blue]);
+    let first = pose(&now);
+    Node {
+        frame: Rect {
+            origin: first.origin,
+            size: bounds.size,
+        },
+        transform: Some(first.transform),
+        alpha: first.alpha,
+        pictures: vec![Shown {
+            path: format!("{CG_IMAGE_PREFIX}{picture:x}"),
+            mode: 0,
+            size: (wide, high),
+            rect: bounds,
+            caps: None,
+            tile: false,
+            text: None,
+            alpha: 1.0,
+        }],
+        motion: looks[1..].iter().map(pose).collect(),
+        ..Default::default()
+    }
 }
 
 /// A layer of its own (made by the game) as `flatten` reads it, taken from

@@ -64,7 +64,8 @@ pub use context_calls::{
 pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
 pub(crate) use context_extras::context_color_component_count;
 pub use generated_images::{
-    color_picture, darker_image, dot_picture, glossy_image, glow_image, tinted_image, Gloss, DOT_PIXELS,
+    color_picture, darker_image, dot_picture, glossy_image, glow_image, multiplied_picture, tinted_image, Gloss,
+    DOT_PIXELS,
 };
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, make_image, make_image_shared, set_image_release, set_image_type};

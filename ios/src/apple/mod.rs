@@ -94,6 +94,7 @@ pub fn register(registry: &mut Registry) {
     graphics::sprite_kit::register(registry);
     audio::sound::register(registry);
     services::game_center::register(registry);
+    services::gameplay_kit::register();
     audio::openal::register(registry);
     services::store_kit::register(registry);
     core_data::dates::register(registry);

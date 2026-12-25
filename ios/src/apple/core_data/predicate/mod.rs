@@ -13,6 +13,7 @@
 //! instance allocation helpers.
 
 mod accessors;
+mod calls;
 mod evaluate;
 mod format;
 mod functions;

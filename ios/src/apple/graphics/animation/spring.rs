@@ -28,6 +28,14 @@ const REST_THRESHOLD: f64 = 0.001;
 const CRITICAL_BAND: f64 = 1e-6;
 /// Longest settling time reported (a spring without damping never rests).
 const LONGEST_SETTLING_SECONDS: f64 = 3600.0;
+/// How much of the swing may be left when a spring made for a set duration ends.
+const LEFT_AT_THE_END: f64 = 0.001;
+/// Below this a spring would swing dozens of times.
+const LEAST_DAMPING: f64 = 0.05;
+/// The search for a spring's frequency: in steps of this factor from this many radians on, then by halving.
+const SEARCH_FACTOR: f64 = 0.9;
+const SEARCH_START: f64 = 1000.0;
+const SEARCH_HALVINGS: usize = 40;
 /// How far apart the times are at which a spring without swings is looked at.
 const SETTLING_STEP_SECONDS: f64 = 0.1;
 
@@ -47,6 +55,49 @@ impl Spring {
     /// pass 1 and come back).
     pub fn value(&self, seconds: f64) -> f64 {
         1.0 - self.displacement(seconds.max(0.0))
+    }
+
+    /// The spring of a `UIView` animation, which has to come to rest within `duration` seconds.
+    ///
+    /// How fast it swings follows from that: the part of its swing that is left when the time is over is
+    /// `LEFT_AT_THE_END`. `velocity` is in whole ways to the target per second.
+    pub fn lasting(duration: f64, ratio: f64, velocity: f64) -> Self {
+        let duration = duration.max(f64::MIN_POSITIVE);
+        let ratio = ratio.clamp(LEAST_DAMPING, 1.0);
+        let made = |natural: f64| Spring {
+            mass: DEFAULT_MASS,
+            stiffness: natural * natural,
+            damping: 2.0 * ratio * natural,
+            initial_velocity: velocity,
+            allows_overdamping: false,
+        };
+        let left = |turns: f64| {
+            let natural = turns / duration;
+            let size = if ratio < 1.0 - CRITICAL_BAND {
+                (ratio * natural - velocity) / (natural * (1.0 - ratio * ratio).sqrt())
+            } else {
+                1.0 + (natural - velocity) * duration
+            };
+            size.abs() * (-ratio * turns).exp()
+        };
+        let mut high = SEARCH_START;
+        let mut low = high * SEARCH_FACTOR;
+        while left(low) < LEFT_AT_THE_END {
+            (high, low) = (low, low * SEARCH_FACTOR);
+            if low < 1.0 {
+                // Hardly damped at all: one swing in the time there is.
+                return made(2.0 * PI / duration);
+            }
+        }
+        for _ in 0..SEARCH_HALVINGS {
+            let middle = f64::midpoint(low, high);
+            if left(middle) < LEFT_AT_THE_END {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        made(high / duration)
     }
 
     /// Returns the time after which the spring counts as at rest, as Core Animation works it out.
@@ -101,6 +152,20 @@ impl Spring {
             let (slow, fast) = (-natural * (ratio - root), -natural * (ratio + root));
             let first = (-velocity - fast) / (slow - fast);
             first * (slow * seconds).exp() + (1.0 - first) * (fast * seconds).exp()
+        }
+    }
+}
+
+impl Spring {
+    /// Gives a `CASpringAnimation` these settings.
+    pub(super) fn set_on(&self, animation: Id) {
+        for (name, value) in [
+            ("mass", self.mass),
+            ("stiffness", self.stiffness),
+            ("damping", self.damping),
+            ("initialVelocity", self.initial_velocity),
+        ] {
+            set_number(animation, name, value);
         }
     }
 }

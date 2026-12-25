@@ -21,14 +21,14 @@ use crate::apple_system::mach::{block_copy, BlockHeader};
 crate::apple_system::libc::variadic!(ios_predicate_with_format, 3, ios_predicate_with_format_impl);
 
 /// Source of sequential `%@`, `%K`, `%d`, and `%f` substitution arguments while parsing.
-enum FormatArguments<'a> {
+pub(super) enum FormatArguments<'a> {
     Slots(*const u64),
     List(&'a [Id]),
 }
 
-struct Parser<'a> {
-    characters: Vec<char>,
-    index: usize,
+pub(super) struct Parser<'a> {
+    pub(super) characters: Vec<char>,
+    pub(super) index: usize,
     arguments: FormatArguments<'a>,
     next_argument: usize,
 }
@@ -62,17 +62,17 @@ impl Parser<'_> {
         }
     }
 
-    fn peek(&self) -> Option<char> {
+    pub(super) fn peek(&self) -> Option<char> {
         self.characters.get(self.index).copied()
     }
 
-    fn fail<Value>(&self, what: &str) -> Result<Value, String> {
+    pub(super) fn fail<Value>(&self, what: &str) -> Result<Value, String> {
         let text: String = self.characters.iter().collect();
         Err(format!("{what} at {} in \"{text}\"", self.index))
     }
 
     /// Reads an identifier word at `offset` without advancing the parser cursor.
-    fn word_at(&self, offset: usize) -> String {
+    pub(super) fn word_at(&self, offset: usize) -> String {
         self.characters[offset.min(self.characters.len())..]
             .iter()
             .take_while(|character| character.is_alphanumeric() || **character == '_')
@@ -91,7 +91,7 @@ impl Parser<'_> {
         }
     }
 
-    fn symbol(&mut self, text: &str) -> bool {
+    pub(super) fn symbol(&mut self, text: &str) -> bool {
         self.skip_space();
         let target: Vec<char> = text.chars().collect();
         if self.characters.get(self.index..self.index + target.len()) == Some(&target[..]) {
@@ -108,7 +108,7 @@ impl Parser<'_> {
         self.characters.get(self.index..self.index + target.len()) == Some(&target[..])
     }
 
-    fn predicate(&mut self) -> Result<Id, String> {
+    pub(super) fn predicate(&mut self) -> Result<Id, String> {
         let mut parts = vec![self.and_predicate()?];
         while self.keyword("OR") || self.symbol("||") {
             parts.push(self.and_predicate()?);
@@ -259,7 +259,7 @@ impl Parser<'_> {
     }
 
     /// An expression, where `+` and `-` bind loosest and `**` tightest; equals go left to right.
-    fn expression(&mut self) -> Result<Id, String> {
+    pub(super) fn expression(&mut self) -> Result<Id, String> {
         self.arithmetic(&[&["+", "-"], &["*", "/"], &["**"]])
     }
 
@@ -293,7 +293,8 @@ impl Parser<'_> {
             self.index += 1;
             let name = self.word_at(self.index);
             self.index += name.chars().count();
-            return Ok(make_expression(Expression::Variable(name)));
+            let variable = make_expression(Expression::Variable(name));
+            return Ok(self.key_of(variable));
         }
         if character.is_ascii_digit()
             || ((character == '-' || character == '+')
@@ -328,6 +329,9 @@ impl Parser<'_> {
         let word: String = self.characters[start..self.index].iter().collect();
         if word.is_empty() {
             return self.fail("value expected");
+        }
+        if !escaped && self.peek() == Some('(') {
+            return self.call(&word);
         }
         if !escaped {
             match word.to_ascii_uppercase().as_str() {

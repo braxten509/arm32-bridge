@@ -18,6 +18,7 @@ use super::super::{drawing, layers, pictures};
 use super::curves::{make_curve, Curve};
 use super::objects::{anim_set_delegate, hold, number, object, set_number};
 use super::program::{program_of, Program};
+use super::spring::Spring;
 use super::timing::timing_of;
 use super::values::{boxed_value, Value};
 use super::DEFAULT_DURATION;
@@ -57,6 +58,8 @@ pub struct ViewTiming {
     pub duration: f64,
     pub delay: f64,
     pub curve: Curve,
+    /// Takes the place of the curve.
+    pub spring: Option<Spring>,
     pub repeat_count: f64,
     pub autoreverses: bool,
     /// Media time when the block opened; all animations in the block align together at commit.
@@ -166,11 +169,12 @@ pub fn reschedule() {
 
 /// Starts a `CABasicAnimation` for a `UIView` animation block change from `from` to the new model value.
 pub fn animate_view_change(layer: Id, key: &str, from: Value, timing: ViewTiming) -> Id {
-    let animation = runtime::send(
-        runtime::send(runtime::class_named("CABasicAnimation"), "alloc", &[]),
-        "init",
-        &[],
-    );
+    let class = if timing.spring.is_some() {
+        "CASpringAnimation"
+    } else {
+        "CABasicAnimation"
+    };
+    let animation = runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
     let key = string::make(key);
     hold(animation, "keyPath", key);
     hold(animation, "fromValue", boxed_value(from));
@@ -188,8 +192,14 @@ pub fn animate_view_change(layer: Id, key: &str, from: Value, timing: ViewTiming
     hold(
         animation,
         "timingFunction",
-        make_curve(runtime::class_named("CAMediaTimingFunction"), timing.curve),
+        make_curve(
+            runtime::class_named("CAMediaTimingFunction"),
+            timing.spring.map_or(timing.curve, |_| Curve::LINEAR),
+        ),
     );
+    if let Some(spring) = timing.spring {
+        spring.set_on(animation);
+    }
     let copy = add(layer, animation, key);
     if let Some(entry) = running().iter_mut().find(|entry| entry.animation == copy) {
         entry.begun_on_add = Some((timing.asked, std::thread::current().id()));

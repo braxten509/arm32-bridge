@@ -105,6 +105,7 @@ pub(super) fn slide(view: Id, key: &str, from: Value) {
             duration: SLIDE_SECONDS,
             delay: 0.0,
             curve: Curve::named("easeInEaseOut").unwrap_or(Curve::LINEAR),
+            spring: None,
             repeat_count: 0.0,
             autoreverses: false,
             asked: run_loop::media_time(),

@@ -9,6 +9,7 @@
 
 use super::evaluate::value_of;
 use super::format::{expression_with_arguments, expression_with_array};
+use super::functions::KEY_PATH_FUNCTION;
 use super::{
     expression_of, fill_predicate, make_expression, make_predicate, predicate_of, return_self, Expression, Predicate,
     SetMix, AGGREGATE_TYPE, ALL, AND, ANY, BEGINS_WITH, BETWEEN, BLOCK_TYPE, CASE_INSENSITIVE, CONSTANT_TYPE, CONTAINS,
@@ -177,6 +178,13 @@ fn expression_text(expression_id: Id) -> String {
         }
         Some(Expression::Aggregate(list)) => format!("{{{}}}", texts(list)),
         Some(Expression::Function { name, arguments }) if arguments.is_empty() => format!("{name}()"),
+        Some(Expression::Function { name, arguments }) if *name == KEY_PATH_FUNCTION => {
+            let path = expression_of(arguments[1]).and_then(|path| match path {
+                Expression::Constant(path) => Some(string::get(*path)),
+                _ => None,
+            });
+            format!("{}.{}", expression_text(arguments[0]), path.unwrap_or_default())
+        }
         Some(Expression::Function { name, arguments }) => format!("{name}({})", texts(arguments)),
         Some(Expression::Block { block, arguments }) => format!("BLOCK({block:#x}, {})", texts(arguments)),
         Some(Expression::Sets { mix, left, right }) => {

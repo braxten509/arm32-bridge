@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use super::transitions::add_view_transition;
 use super::view::{make_layer_for, view_alpha, view_background, view_bounds, view_center, view_layer, view_state};
 use crate::apple::core_data::run_loop::{self, Work};
-use crate::apple::graphics::animation::{self, Curve, Value, ViewTiming};
+use crate::apple::graphics::animation::{self, Curve, Spring, Value, ViewTiming};
 use crate::apple::graphics::{drawing, layers};
 use crate::apple::shared::object::class_methods;
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -34,7 +34,6 @@ const OVERRIDE_INHERITED_DURATION: usize = 1 << 5;
 const OVERRIDE_INHERITED_CURVE: usize = 1 << 6;
 const CURVE_OPTION_SHIFT: usize = 16;
 const CURVE_MASK: usize = 3;
-const EASE_OUT_CURVE: usize = 2;
 
 thread_local! {
     /// Each thread's open blocks, as Core Animation keeps a transaction per thread.
@@ -161,6 +160,7 @@ pub(super) fn view_timing(duration: f64, delay: f64, options: usize) -> BlockTim
         duration,
         delay: delay.max(0.0),
         curve: view_curve(options >> CURVE_OPTION_SHIFT),
+        spring: None,
         repeat_count: if options & REPEAT_OPTION != 0 {
             f64::INFINITY
         } else {
@@ -324,6 +324,7 @@ fn inherited(mut timing: BlockTiming) -> BlockTiming {
         }
         if timing.options & OVERRIDE_INHERITED_CURVE == 0 {
             timing.curve = outer.curve;
+            timing.spring = timing.spring.or(outer.spring);
         }
     }
     timing
@@ -349,19 +350,17 @@ extern "C" fn animate_spring(
     _selector: Sel,
     duration: f64,
     delay: f64,
-    _damping: f64,
-    _velocity: f64,
+    damping: f64,
+    velocity: f64,
     options: usize,
     animations: usize,
     completion: usize,
 ) {
-    // A spring settles fast and slows into place: ease-out, unless the options pick a curve.
-    let options = if (options >> CURVE_OPTION_SHIFT) & CURVE_MASK == 0 {
-        options | (EASE_OUT_CURVE << CURVE_OPTION_SHIFT)
-    } else {
-        options
-    };
-    animate(view_timing(duration, delay, options), animations, completion);
+    let mut timing = inherited(view_timing(duration, delay, options));
+    timing.spring = Some(Spring::lasting(timing.duration, damping, velocity));
+    animate_with(timing, animations, completion, |work| {
+        run_loop::post(Work::Native(work))
+    });
 }
 
 extern "C" fn perform_without_animation(_class: Class, _selector: Sel, actions: usize) {

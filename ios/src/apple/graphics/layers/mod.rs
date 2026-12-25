@@ -13,6 +13,8 @@
 
 mod actions;
 mod appearance;
+mod emitter_layer;
+mod emitter_particles;
 mod extras;
 mod geometry;
 mod hierarchy;
@@ -31,6 +33,8 @@ pub use appearance::{
     background, contents, contents_are_flipped, contents_gravity, contents_scale, double_sided, hidden, looks,
     mask_owner, masks, opacity, path_holders, rasterizes, Looks, BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT,
 };
+pub use emitter_layer::particles;
+pub use emitter_particles::Drawn;
 pub use geometry::{
     affine_of, affine_to_3d, bounds, frame, position, to_parent, to_root, transform, view_transform_set,
 };
@@ -58,5 +62,6 @@ pub fn register() {
     key_value::register(layer);
     extras::register(layer);
     subclasses::register();
+    emitter_layer::register();
     text_layer::register();
 }

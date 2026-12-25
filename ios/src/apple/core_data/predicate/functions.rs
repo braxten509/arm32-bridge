@@ -7,7 +7,7 @@
 //! Main parts, in order: `register`, the constructors, `worked_out`, number and list functions, and
 //! the property getters.
 
-use super::evaluate::{arithmetic, compare_values, evaluate, members, value_of};
+use super::evaluate::{arithmetic, compare_values, evaluate, key_path_value, members, value_of};
 use super::{expression_of, make_expression, Expression, SetMix};
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
@@ -40,6 +40,12 @@ const OTHER_FUNCTIONS: [&str; 22] = [
     "onesComplement:",
     "noindex:",
 ];
+/// The functions of one list, which may also be written out as several arguments.
+const OF_LISTS: [&str; 8] = [
+    "sum:", "count:", "min:", "max:", "average:", "median:", "mode:", "stddev:",
+];
+/// How `$thing.name` in a format string is kept: as a call that looks the keys up in the first argument.
+pub(super) const KEY_PATH_FUNCTION: &str = "valueForKeyPath:";
 /// Functions that are the same as a sign between two numbers.
 const TWO_NUMBERS: [(&str, &str); 5] = [
     ("add:to:", "+"),
@@ -101,6 +107,18 @@ extern "C" fn for_function(_: Class, _: Sel, name: Id, arguments: Id) -> Id {
             0
         }
     }
+}
+
+/// The full name of a function called `name` in a format string.
+pub(super) fn known_function(name: &str) -> Option<&'static str> {
+    OTHER_FUNCTIONS
+        .iter()
+        .find(|known| known.trim_end_matches(':') == name)
+        .copied()
+}
+
+pub(super) fn for_list(name: &str) -> bool {
+    OF_LISTS.contains(&name)
 }
 
 extern "C" fn for_block(_: Class, _: Sel, block: usize, arguments: Id) -> Id {
@@ -195,6 +213,7 @@ fn call_function(name: &str, values: &[Id]) -> Id {
     match (name, values) {
         ("now", _) => runtime::send(runtime::class_named("NSDate"), "date", &[]),
         ("noindex:", &[value]) => value,
+        (KEY_PATH_FUNCTION, &[object, path]) => key_path_value(object, &string::get(path)),
         ("uppercase:" | "lowercase:", &[text]) if string::is_string(text) => {
             let selector = if name == "uppercase:" {
                 "uppercaseString"

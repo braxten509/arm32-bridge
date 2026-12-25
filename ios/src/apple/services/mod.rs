@@ -4,7 +4,7 @@
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
 //! Main parts, in order: `app`, `contacts`, `extras`, `game_center`, `game_controller`,
-//! `haptics`, `network`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
+//! `gameplay_kit`, `haptics`, `network`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
 //! `unavailable`, `uniform_types`, and `user_activity`.
 
 pub mod app;
@@ -12,6 +12,7 @@ pub mod contacts;
 pub mod extras;
 pub mod game_center;
 pub mod game_controller;
+pub mod gameplay_kit;
 pub mod haptics;
 pub mod network;
 pub mod paths;
