@@ -143,7 +143,7 @@ crate::apple_system::libc::variadic!(ios_asl_log, 4, ios_asl_log_impl);
 /// `asl_log(client, message, level, format, ...)`. The message object only carries extra
 /// keys, and nothing registered here makes one.
 #[no_mangle]
-unsafe extern "C" fn ios_asl_log_impl(
+pub(super) unsafe extern "C" fn ios_asl_log_impl(
     handle: usize,
     _message: usize,
     level: i32,

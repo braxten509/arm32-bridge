@@ -62,10 +62,6 @@ extern "C" {
 
 /// Registers `OSAtomic*`, `OSSpinLock*`, `setjmp`/`longjmp`, signal stubs, and `backtrace`.
 pub(super) fn register(registry: &mut Registry) {
-    registry.function("OSAtomicAdd32", os_atomic_add_32 as usize);
-    registry.function("OSAtomicAdd32Barrier", os_atomic_add_32 as usize);
-    registry.function("OSAtomicAdd64", os_atomic_add_64 as usize);
-    registry.function("OSAtomicAdd64Barrier", os_atomic_add_64 as usize);
     registry.function("OSAtomicCompareAndSwap32", os_atomic_compare_and_swap_32 as usize);
     registry.function(
         "OSAtomicCompareAndSwap32Barrier",
@@ -85,7 +81,6 @@ pub(super) fn register(registry: &mut Registry) {
         "OSAtomicCompareAndSwapLongBarrier",
         os_atomic_compare_and_swap_64 as usize,
     );
-    registry.function("OSAtomicIncrement32", os_atomic_increment_32 as usize);
     registry.function("pthread_main_np", pthread_main_np as usize);
     registry.function("OSMemoryBarrier", os_memory_barrier as usize);
     registry.function("OSSpinLockLock", os_spin_lock as usize);
@@ -95,19 +90,14 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("_setjmp", ios_setjmp as usize);
     registry.function("longjmp", ios_longjmp as usize);
     registry.function("_longjmp", ios_longjmp as usize);
+    // Whether held-back signals are kept too makes no difference: games' handlers never run.
+    registry.function("sigsetjmp", ios_setjmp as usize);
+    registry.function("siglongjmp", ios_longjmp as usize);
     registry.function("sigaction", ios_sigaction as usize);
     registry.function("signal", ios_signal as usize);
     registry.function("sigaltstack", ios_sigaltstack as usize);
     registry.function("raise", ios_raise as usize);
     registry.function("backtrace", ios_backtrace as usize);
-}
-
-extern "C" fn os_atomic_add_32(amount: i32, value: *const AtomicI32) -> i32 {
-    unsafe { (*value).fetch_add(amount, Ordering::SeqCst) + amount }
-}
-
-extern "C" fn os_atomic_increment_32(value: *const AtomicI32) -> i32 {
-    unsafe { (*value).fetch_add(1, Ordering::SeqCst).wrapping_add(1) }
 }
 
 extern "C" fn os_atomic_compare_and_swap_32(old: i32, new: i32, value: *const AtomicI32) -> bool {
@@ -136,10 +126,6 @@ extern "C" fn os_atomic_compare_and_swap_pointer(old: usize, new: usize, value: 
 
 extern "C" fn pthread_main_np() -> i32 {
     i32::from(crate::apple::core_data::run_loop::is_main_thread())
-}
-
-extern "C" fn os_atomic_add_64(amount: i64, value: *const AtomicI64) -> i64 {
-    unsafe { (*value).fetch_add(amount, Ordering::SeqCst) + amount }
 }
 
 extern "C" fn os_memory_barrier() {

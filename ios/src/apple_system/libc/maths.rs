@@ -215,7 +215,12 @@ extern "C" fn exp10f(value: f32) -> f32 {
 }
 
 extern "C" fn fpclassify_double(value: f64) -> i32 {
-    match value.classify() {
+    class_number(value.classify())
+}
+
+/// Apple's number for a class of numbers.
+pub(super) fn class_number(class: FpCategory) -> i32 {
+    match class {
         FpCategory::Nan => FP_NAN,
         FpCategory::Infinite => FP_INFINITE,
         FpCategory::Zero => FP_ZERO,
@@ -225,7 +230,7 @@ extern "C" fn fpclassify_double(value: f64) -> i32 {
 }
 
 /// Runs a host maths call and puts the error number back as it was.
-fn keeping_errno<T>(work: impl FnOnce() -> T) -> T {
+pub(super) fn keeping_errno<T>(work: impl FnOnce() -> T) -> T {
     let errno = crate::apple_system::host_errno();
     let before = unsafe { *errno };
     let result = work();

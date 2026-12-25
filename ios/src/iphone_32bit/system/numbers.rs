@@ -15,6 +15,7 @@ use arm32_bridge::handler;
 use super::super::function;
 use super::data::rune_type;
 use crate::apple::core_data::crypto;
+use crate::apple_system::libc::random_numbers;
 
 const PARK_MILLER_ZERO_SEED: i64 = 123_459_876;
 const PARK_MILLER_QUOTIENT: i64 = 127_773;
@@ -25,11 +26,6 @@ const RAND_MODULUS: u32 = 0x8000_0000;
 
 /// Darwin's `rand()` state (Park-Miller minimal standard generator from Libc `rand.c`, seed 1).
 static RAND_STATE: Mutex<u32> = Mutex::new(1);
-
-extern "C" {
-    fn random() -> libc::c_long;
-    fn srandom(seed: libc::c_uint);
-}
 
 /// Registers Darwin trig/rounding helpers, compiler-rt ops, PRNGs, `CC_MD5`/`CC_SHA1`, and `__maskrune`.
 pub(super) fn register() {
@@ -242,12 +238,12 @@ pub(super) fn register() {
     );
     function(
         "random",
-        handler!(|uc, args| Ret::U32(unsafe { random() } as u32)).unwrap(),
+        handler!(|uc, args| Ret::U32(random_numbers::additive_next() as u32)).unwrap(),
     );
     function(
         "srandom",
         handler!(|uc, args| {
-            unsafe { srandom(args.u32()) };
+            random_numbers::additive_seed(args.u32());
             Ret::Void
         })
         .unwrap(),
@@ -256,8 +252,8 @@ pub(super) fn register() {
         let mut seed = 0u32;
         unsafe {
             libc::getrandom((&mut seed as *mut u32).cast(), std::mem::size_of::<u32>(), 0);
-            srandom(seed);
         }
+        random_numbers::additive_seed(seed);
         Ret::Void
     });
     function(

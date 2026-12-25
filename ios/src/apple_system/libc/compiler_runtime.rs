@@ -23,6 +23,15 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("__modti3", modulo_signed as usize);
     registry.function("__chkstk_darwin", check_stack as usize);
     registry.function("__floattidf", double_from_signed as usize);
+    registry.function("__floattisf", float_from_signed as usize);
+    registry.function("__floatuntidf", double_from_unsigned as usize);
+    registry.function("__floatuntisf", float_from_unsigned as usize);
+    registry.function("__fixdfti", signed_from_double as usize);
+    registry.function("__fixsfti", signed_from_float as usize);
+    registry.function("__fixunsdfti", unsigned_from_double as usize);
+    registry.function("__fixunssfti", unsigned_from_float as usize);
+    registry.function("__multi3", multiply as usize);
+    registry.function("__muloti4", multiply_checked as usize);
     registry.function("__powidf2", power_of_double as usize);
     registry.function("__atomic_load", atomic_load as usize);
 }
@@ -56,6 +65,46 @@ extern "C" fn modulo_signed(dividend: i128, divisor: i128) -> i128 {
 #[unsafe(naked)]
 unsafe extern "C" fn check_stack() {
     std::arch::naked_asm!("ret");
+}
+
+extern "C" fn float_from_signed(value: i128) -> f32 {
+    value as f32
+}
+
+extern "C" fn double_from_unsigned(value: u128) -> f64 {
+    value as f64
+}
+
+extern "C" fn float_from_unsigned(value: u128) -> f32 {
+    value as f32
+}
+
+/// A number too big for the answer gives the biggest one, as Apple's helpers do.
+extern "C" fn signed_from_double(value: f64) -> i128 {
+    value as i128
+}
+
+extern "C" fn signed_from_float(value: f32) -> i128 {
+    value as i128
+}
+
+extern "C" fn unsigned_from_double(value: f64) -> u128 {
+    value as u128
+}
+
+extern "C" fn unsigned_from_float(value: f32) -> u128 {
+    value as u128
+}
+
+extern "C" fn multiply(first: i128, second: i128) -> i128 {
+    first.wrapping_mul(second)
+}
+
+/// `__muloti4`: also tells whether the answer did not fit.
+unsafe extern "C" fn multiply_checked(first: i128, second: i128, too_big: *mut i32) -> i128 {
+    let (product, overflowed) = first.overflowing_mul(second);
+    *too_big = i32::from(overflowed);
+    product
 }
 
 extern "C" fn double_from_signed(value: i128) -> f64 {

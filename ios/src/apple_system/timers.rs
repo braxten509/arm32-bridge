@@ -25,6 +25,7 @@ use super::sources::{
 use crate::loader::symbols::leak;
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -135,6 +136,8 @@ extern "C" fn dispatch_walltime(when: *const libc::timespec, delta: i64) -> u64 
 
 struct Semaphore {
     count: Mutex<(i64, bool)>,
+    /// How many threads wait; changed only while `count` is locked.
+    waiting: AtomicI64,
     wake: Condvar,
 }
 
@@ -160,6 +163,7 @@ extern "C" fn semaphore_create(_task: u32, out: *mut u32, _policy: i32, value: i
         port,
         Arc::new(Semaphore {
             count: Mutex::new((i64::from(value), false)),
+            waiting: AtomicI64::new(0),
             wake: Condvar::new(),
         }),
     );
@@ -191,6 +195,18 @@ extern "C" fn semaphore_signal(port: u32) -> i32 {
     KERN_SUCCESS
 }
 
+/// Wakes every thread that waits now. The count stays as it is when none does.
+extern "C" fn semaphore_signal_all(port: u32) -> i32 {
+    let Some(semaphore) = semaphore(port) else {
+        return KERN_INVALID_ARGUMENT;
+    };
+    let mut count = semaphore.count.lock().unwrap();
+    count.0 = count.0.max(semaphore.waiting.load(Ordering::SeqCst));
+    drop(count);
+    semaphore.wake.notify_all();
+    KERN_SUCCESS
+}
+
 /// Waits at most `span` (measured from now).
 extern "C" fn semaphore_timedwait(port: u32, span: MachTimespec) -> i32 {
     let Some(semaphore) = semaphore(port) else {
@@ -204,15 +220,18 @@ extern "C" fn semaphore_timedwait(port: u32, span: MachTimespec) -> i32 {
     }
     let deadline = Instant::now() + Duration::new(u64::from(span.seconds), nanoseconds);
     let mut count = semaphore.count.lock().unwrap();
+    semaphore.waiting.fetch_add(1, Ordering::SeqCst);
     while count.0 <= 0 && !count.1 {
         let Some(left) = deadline
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
         else {
+            semaphore.waiting.fetch_sub(1, Ordering::SeqCst);
             return KERN_OPERATION_TIMED_OUT;
         };
         count = semaphore.wake.wait_timeout(count, left).unwrap().0;
     }
+    semaphore.waiting.fetch_sub(1, Ordering::SeqCst);
     if count.1 {
         return KERN_TERMINATED;
     }
@@ -225,9 +244,11 @@ extern "C" fn semaphore_wait(port: u32) -> i32 {
         return KERN_INVALID_ARGUMENT;
     };
     let mut count = semaphore.count.lock().unwrap();
+    semaphore.waiting.fetch_add(1, Ordering::SeqCst);
     while count.0 <= 0 && !count.1 {
         count = semaphore.wake.wait(count).unwrap();
     }
+    semaphore.waiting.fetch_sub(1, Ordering::SeqCst);
     if count.1 {
         return KERN_TERMINATED;
     }
@@ -245,6 +266,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("semaphore_create", semaphore_create as usize);
     registry.function("semaphore_destroy", semaphore_destroy as usize);
     registry.function("semaphore_signal", semaphore_signal as usize);
+    registry.function("semaphore_signal_all", semaphore_signal_all as usize);
     registry.function("semaphore_wait", semaphore_wait as usize);
     registry.function("semaphore_timedwait", semaphore_timedwait as usize);
 }

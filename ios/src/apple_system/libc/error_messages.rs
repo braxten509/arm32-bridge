@@ -17,7 +17,7 @@ use std::ffi::CString;
 use libc::c_char;
 
 use crate::apple_system::io::apple_errno;
-use crate::loader::symbols::Registry;
+use crate::loader::symbols::{lasting_text, leak, Registry};
 
 /// Apple's `sys_errlist`, from number 0 to `ELAST` (107).
 const DARWIN_ERROR_MESSAGES: [&str; 108] = [
@@ -134,6 +134,8 @@ const DARWIN_ERROR_MESSAGES: [&str; 108] = [
 pub(super) fn register(registry: &mut Registry) {
     registry.function("strerror", error_string as usize);
     registry.function("strerror_r", error_string_reentrant as usize);
+    registry.data("sys_errlist", leak(DARWIN_ERROR_MESSAGES.map(lasting_text)));
+    registry.data("sys_nerr", leak(DARWIN_ERROR_MESSAGES.len() as i32));
 }
 
 /// Apple's words for one of its error numbers, or `None` for a number it does not know.

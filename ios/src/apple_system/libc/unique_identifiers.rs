@@ -19,6 +19,14 @@ const HYPHEN_PLACES: [usize; 4] = [8, 13, 18, 23];
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("uuid_generate_random", generate as usize);
+    registry.function("uuid_generate", generate as usize);
+    registry.function("uuid_generate_time", generate as usize);
+    registry.function("uuid_clear", clear as usize);
+    registry.function("uuid_copy", copy as usize);
+    registry.function("uuid_compare", compare as usize);
+    registry.function("uuid_is_null", is_empty as usize);
+    registry.function("uuid_unparse_upper", write_capitals as usize);
+    registry.data("UUID_NULL", crate::loader::symbols::leak([0u8; UUID_BYTES]));
     registry.function("uuid_parse", parse as usize);
     registry.function("uuid_unparse", write_capitals as usize);
     registry.function("uuid_unparse_lower", write_small_letters as usize);
@@ -26,6 +34,23 @@ pub(super) fn register(registry: &mut Registry) {
 
 unsafe extern "C" fn generate(out: *mut [u8; UUID_BYTES]) {
     out.write(random_uuid_bytes());
+}
+
+unsafe extern "C" fn clear(out: *mut [u8; UUID_BYTES]) {
+    out.write([0; UUID_BYTES]);
+}
+
+unsafe extern "C" fn copy(out: *mut [u8; UUID_BYTES], from: *const [u8; UUID_BYTES]) {
+    out.write(from.read());
+}
+
+/// Below, equal to or above zero, byte by byte.
+unsafe extern "C" fn compare(first: *const [u8; UUID_BYTES], second: *const [u8; UUID_BYTES]) -> i32 {
+    (*first).cmp(&*second) as i32
+}
+
+unsafe extern "C" fn is_empty(uuid: *const [u8; UUID_BYTES]) -> i32 {
+    i32::from(*uuid == [0; UUID_BYTES])
 }
 
 /// Returns 0, or -1 (leaving `out` alone) when the text is not exactly a UUID.

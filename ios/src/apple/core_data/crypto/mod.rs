@@ -21,6 +21,7 @@ mod hash_kind;
 mod random_bytes;
 mod streaming_hmac;
 mod wide_digest;
+mod wide_streams;
 
 #[cfg(test)]
 mod crypto_tests;
@@ -40,6 +41,7 @@ pub fn register(registry: &mut Registry) {
     derivation::register(registry);
     random_bytes::register(registry);
     streaming_hmac::register(registry);
+    wide_streams::register(registry);
 }
 
 /// Views a raw pointer and length as an immutable byte slice, returning `&[]` if null or empty.

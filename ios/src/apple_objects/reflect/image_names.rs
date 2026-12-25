@@ -1,6 +1,6 @@
 //! Which file a class comes from, class lookup by name, and the runtime's two hooks.
 //!
-//! Used by `super::register`, `objc_getClass` and its relatives, and `NSClassFromString`
+//! Used by `super::register`, `super::system_code`, `objc_getClass` and its relatives, and `NSClassFromString`
 //! (`look_up_class`). Uses `super::super::runtime`, `super::classes` and
 //! `crate::loader::images`.
 //!
@@ -181,7 +181,7 @@ fn image_name(class: Class) -> usize {
 }
 
 /// Where an iPhone keeps the class of this name.
-fn library_of(class_name: &str) -> String {
+pub(super) fn library_of(class_name: &str) -> String {
     if class_name == "NSObject" || class_name == "Protocol" {
         return RUNTIME_LIBRARY.into();
     }
@@ -199,7 +199,7 @@ fn library_of(class_name: &str) -> String {
     format!("/System/Library/Frameworks/{framework}.framework/{framework}")
 }
 
-fn system_path(path: &str) -> usize {
+pub(super) fn system_path(path: &str) -> usize {
     static PATHS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
     *PATHS
         .lock()

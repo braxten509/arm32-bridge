@@ -6,6 +6,7 @@
 //! Main parts, in order: the job files (`message_format`, `os_log`, `signposts`, `system_log`),
 //! `define_log_class`, `register`, and `keeping_errno`, which every logging call goes through.
 
+mod log_messages;
 mod message_format;
 mod os_log;
 mod signposts;
@@ -22,6 +23,7 @@ pub(super) fn register(registry: &mut Registry) {
     os_log::register(registry);
     signposts::register(registry);
     system_log::register(registry);
+    log_messages::register(registry);
 }
 
 /// Runs a logging call with Apple's error number, and leaves that number as it was: a game

@@ -5,7 +5,7 @@
 //! run time. Uses `super::runtime` and `crate::loader::symbols`.
 //!
 //! Main parts, in order: submodules (`accessors`, `block_implementations`, `classes`,
-//! `image_names`, `instances`, `metadata`, and unit tests), re-exports,
+//! `image_names`, `instances`, `metadata`, `system_code`, and unit tests), re-exports,
 //! symbol registration (`register`), method lookup and swizzling handlers, and shared
 //! read-only class helpers.
 
@@ -16,6 +16,7 @@ mod image_names;
 mod instances;
 mod ivars;
 mod metadata;
+mod system_code;
 
 #[cfg(test)]
 mod reflect_tests;
@@ -29,6 +30,7 @@ pub(crate) use image_names::look_up_class;
 pub(crate) use instances::dispose as dispose_object;
 pub(crate) use metadata::{add_category_properties, get_instance_variable};
 pub use metadata::{attribute_string, parse_attributes, MethodDescription};
+pub(crate) use system_code::system_code_at;
 
 const CLASS_DATA_MASK: usize = !7;
 const POINTER_BYTES: usize = 8;

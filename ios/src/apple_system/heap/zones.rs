@@ -10,7 +10,7 @@
 //! entry points, and the zone's functions.
 
 use super::{free, malloc, malloc_good_size, malloc_size};
-use crate::loader::symbols::{leak, Registry};
+use crate::loader::symbols::{leak, leak_cstr, Registry};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -68,6 +68,28 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("malloc_default_zone", default_zone as usize);
     registry.function("malloc_zone_from_ptr", zone_of as usize);
     registry.function("mstats", heap_statistics as usize);
+    registry.function("malloc_create_zone", new_zone as usize);
+    registry.function("malloc_destroy_zone", ignore as usize);
+    registry.function("malloc_zone_malloc", zone_malloc as usize);
+    registry.function("malloc_zone_calloc", zone_calloc as usize);
+    registry.function("malloc_zone_valloc", zone_valloc as usize);
+    registry.function("malloc_zone_free", zone_free as usize);
+    registry.function("malloc_zone_realloc", zone_realloc as usize);
+    registry.function("malloc_zone_memalign", zone_memalign as usize);
+    registry.function("malloc_zone_batch_malloc", batch_malloc as usize);
+    registry.function("malloc_zone_batch_free", batch_free as usize);
+    registry.function("malloc_zone_check", check as usize);
+    registry.function("malloc_zone_print", ignore as usize);
+    registry.function("malloc_zone_log", ignore as usize);
+    registry.function("malloc_zone_statistics", statistics as usize);
+    registry.function("malloc_zone_pressure_relief", answer_no as usize);
+    registry.function("malloc_zone_register", ignore as usize);
+    registry.function("malloc_zone_unregister", ignore as usize);
+    registry.function("malloc_get_zone_name", zone_name as usize);
+    registry.function("malloc_set_zone_name", set_zone_name as usize);
+    registry.function("malloc_get_all_zones", all_zones as usize);
+    registry.function("malloc_make_purgeable", ignore as usize);
+    registry.function("malloc_make_nonpurgeable", stays as usize);
 }
 
 pub(super) fn block_added(size: usize) {
@@ -142,6 +164,39 @@ extern "C" fn default_zone() -> usize {
             pressure_relief: answer_no as usize,
         })
     })
+}
+
+/// `malloc_create_zone`: a zone with the default one's functions, so that it can have its own name.
+///
+/// Destroying it does nothing: a game that frees its blocks that way keeps the memory.
+unsafe extern "C" fn new_zone(_size: usize, _flags: u32) -> usize {
+    let own: Zone = std::ptr::read(default_zone() as *const Zone);
+    leak(Zone { name: 0, ..own })
+}
+
+unsafe extern "C" fn zone_name(zone: *const Zone) -> usize {
+    (*zone).name
+}
+
+unsafe extern "C" fn set_zone_name(zone: *mut Zone, name: *const libc::c_char) {
+    (*zone).name = if name.is_null() {
+        0
+    } else {
+        leak_cstr(&std::ffi::CStr::from_ptr(name).to_string_lossy())
+    };
+}
+
+/// `malloc_get_all_zones`: a list of the one zone every block is in.
+unsafe extern "C" fn all_zones(_task: u32, _reader: usize, zones: *mut usize, count: *mut u32) -> i32 {
+    static LIST: OnceLock<usize> = OnceLock::new();
+    *zones = *LIST.get_or_init(|| leak([default_zone()]));
+    *count = 1;
+    0
+}
+
+/// `malloc_make_nonpurgeable`: 0 says that nothing was thrown away.
+extern "C" fn stays() -> i32 {
+    0
 }
 
 /// The zone of a block, or null for any other pointer.

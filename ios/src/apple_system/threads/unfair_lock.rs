@@ -21,6 +21,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("os_unfair_lock_trylock", try_lock as usize);
     registry.function("os_unfair_lock_unlock", unlock as usize);
     registry.function("os_unfair_lock_assert_owner", assert_owner as usize);
+    registry.function("os_unfair_lock_assert_not_owner", assert_not_owner as usize);
     registry.function("os_unfair_recursive_lock_lock_with_options", lock_again as usize);
     registry.function("os_unfair_recursive_lock_trylock", try_lock_again as usize);
     registry.function("os_unfair_recursive_lock_unlock", unlock_once as usize);
@@ -119,6 +120,12 @@ extern "C" fn unlock(word: *const AtomicU32) {
 extern "C" fn assert_owner(word: *const AtomicU32) {
     if unsafe { &*word }.load(Ordering::Relaxed) & !HAS_WAITERS != own_number() {
         stop("os_unfair_lock_assert_owner failed");
+    }
+}
+
+extern "C" fn assert_not_owner(word: *const AtomicU32) {
+    if unsafe { &*word }.load(Ordering::Relaxed) & !HAS_WAITERS == own_number() {
+        stop("os_unfair_lock_assert_not_owner failed");
     }
 }
 

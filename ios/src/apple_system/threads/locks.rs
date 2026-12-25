@@ -188,7 +188,7 @@ extern "C" fn condition_signal(condition: *mut libc::pthread_cond_t) -> i32 {
     }
 }
 
-extern "C" fn condition_broadcast(condition: *mut libc::pthread_cond_t) -> i32 {
+pub(super) extern "C" fn condition_broadcast(condition: *mut libc::pthread_cond_t) -> i32 {
     unsafe {
         fix_condition(condition);
         libc::pthread_cond_broadcast(condition)

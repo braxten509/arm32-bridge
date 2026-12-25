@@ -4,14 +4,15 @@
 //! `crate::loader::varargs` (`format`). Uses `crate::loader::{symbols, varargs}` and host
 //! `newlocale`/`uselocale` without mutating the process-wide locale.
 //!
-//! Main parts, in order: Apple locale category constants and state, public `with_guest_ctype`,
-//! `ios_setlocale` entry point and `register`, and internal locale table helpers.
+//! Main parts, in order: Apple locale category constants and state, public `with_guest_ctype` and
+//! one thread's own character set, `ios_setlocale` entry point and `register`, and internal locale table helpers.
 
 use super::set_errno;
 use crate::loader::symbols::{leak_cstr, Registry};
 use crate::loader::varargs;
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub(super) const APPLE_LC_ALL: i32 = 0;
@@ -27,6 +28,16 @@ static LOCALE: Mutex<[&'static str; 6]> = Mutex::new(["C"; 6]);
 /// classes and case, printf-style formatting) run inside it.
 static GUEST_CTYPE: AtomicUsize = AtomicUsize::new(0);
 
+/// The most bytes a UTF-8 character takes, by Apple's count.
+pub(super) const LONGEST_UTF8: i32 = 4;
+/// Apple's `__mb_cur_max`: the most bytes a character takes in the locale `setlocale` set.
+pub(super) static LONGEST_CHARACTER: AtomicI32 = AtomicI32::new(1);
+
+thread_local! {
+    /// What `uselocale` or a call ending in `_l` put in place of the game's LC_CTYPE on this thread.
+    static THREAD_CTYPE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
 extern "C" {
     fn newlocale(mask: i32, name: *const libc::c_char, base: usize) -> usize;
     fn uselocale(locale: usize) -> usize;
@@ -34,7 +45,7 @@ extern "C" {
 
 /// Runs a host call the game made inside the game's LC_CTYPE.
 pub fn with_guest_ctype<T>(work: impl FnOnce() -> T) -> T {
-    let locale = GUEST_CTYPE.load(Ordering::Relaxed);
+    let locale = guest_ctype();
     if locale == 0 {
         return work();
     }
@@ -42,6 +53,28 @@ pub fn with_guest_ctype<T>(work: impl FnOnce() -> T) -> T {
     let result = work();
     unsafe { uselocale(before) };
     result
+}
+
+fn guest_ctype() -> usize {
+    THREAD_CTYPE
+        .get()
+        .unwrap_or_else(|| GUEST_CTYPE.load(Ordering::Relaxed))
+}
+
+/// Whether the game's text is UTF-8 right now, not plain C.
+pub(crate) fn is_utf8() -> bool {
+    guest_ctype() != 0
+}
+
+/// Puts a locale's character set in place of the game's on this thread. `None` brings the game's
+/// back. Answers what was there, to be put back later.
+pub(crate) fn replace_thread_ctype(utf8: Option<bool>) -> Option<usize> {
+    THREAD_CTYPE.replace(utf8.map(|utf8| if utf8 { utf8_locale() } else { 0 }))
+}
+
+/// Undoes `replace_thread_ctype`.
+pub(crate) fn restore_thread_ctype(before: Option<usize>) {
+    THREAD_CTYPE.set(before);
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -81,7 +114,7 @@ pub(super) extern "C" fn ios_setlocale(category: i32, asked: *const libc::c_char
     locale_answer(&names, category)
 }
 
-fn locale_name(category: i32, asked: &str) -> Option<&'static str> {
+pub(super) fn locale_name(category: i32, asked: &str) -> Option<&'static str> {
     match asked {
         "" | "C" | "POSIX" => Some("C"),
         "UTF-8" | "C.UTF-8" | "en_US.UTF-8" if category == APPLE_LC_CTYPE => Some("UTF-8"),
@@ -108,23 +141,25 @@ fn locale_answer(names: &[&'static str; 6], category: i32) -> usize {
         .or_insert_with(|| leak_cstr(&text))
 }
 
+/// The host's UTF-8 locale, or 0 when it has none.
+fn utf8_locale() -> usize {
+    static UTF8: OnceLock<usize> = OnceLock::new();
+    *UTF8.get_or_init(|| {
+        [c"C.UTF-8", c"en_US.UTF-8"]
+            .iter()
+            .map(|candidate| unsafe { newlocale(CTYPE_MASK, candidate.as_ptr(), 0) })
+            .find(|&locale| locale != 0)
+            .unwrap_or(0)
+    })
+}
+
 /// Switches the game's character handling to "UTF-8" or plain "C". False: the system can't.
 fn set_guest_ctype(name: &str) -> bool {
-    static UTF8: OnceLock<usize> = OnceLock::new();
-    let locale = if name == "UTF-8" {
-        *UTF8.get_or_init(|| {
-            [c"C.UTF-8", c"en_US.UTF-8"]
-                .iter()
-                .map(|candidate| unsafe { newlocale(CTYPE_MASK, candidate.as_ptr(), 0) })
-                .find(|&locale| locale != 0)
-                .unwrap_or(0)
-        })
-    } else {
-        0
-    };
+    let locale = if name == "UTF-8" { utf8_locale() } else { 0 };
     if name == "UTF-8" && locale == 0 {
         return false;
     }
     GUEST_CTYPE.store(locale, Ordering::Relaxed);
+    LONGEST_CHARACTER.store(if locale == 0 { 1 } else { LONGEST_UTF8 }, Ordering::Relaxed);
     true
 }

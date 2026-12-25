@@ -78,6 +78,11 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("setxattr", ios_setxattr as usize);
     registry.function("getxattr", ios_getxattr as usize);
     registry.function("removexattr", ios_removexattr as usize);
+    registry.function("fsetxattr", set_open_attribute as usize);
+    registry.function("fgetxattr", get_open_attribute as usize);
+    registry.function("fremovexattr", remove_open_attribute as usize);
+    registry.function("listxattr", list_attributes as usize);
+    registry.function("flistxattr", list_open_attributes as usize);
     registry.function("hash_create", hash_create as usize);
     registry.function("hash_search", hash_search as usize);
     registry.function("NXGetLocalArchInfo", nx_get_local_arch_info as usize);
@@ -88,7 +93,26 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// The file's own identity (device, inode) so different spellings of a path agree.
 fn attribute_key(path: *const libc::c_char, name: *const libc::c_char) -> Option<(Vec<u8>, Vec<u8>)> {
-    if path.is_null() || name.is_null() {
+    if name.is_null() {
+        set_errno(libc::EINVAL);
+        return None;
+    }
+    Some((file_at(path)?, unsafe { varargs::null_terminated_bytes(name).to_vec() }))
+}
+
+fn open_attribute_key(descriptor: i32, name: *const libc::c_char) -> Option<(Vec<u8>, Vec<u8>)> {
+    if name.is_null() {
+        set_errno(libc::EINVAL);
+        return None;
+    }
+    Some((open_file(descriptor)?, unsafe {
+        varargs::null_terminated_bytes(name).to_vec()
+    }))
+}
+
+/// The identity of the file at a path.
+fn file_at(path: *const libc::c_char) -> Option<Vec<u8>> {
+    if path.is_null() {
         set_errno(libc::EINVAL);
         return None;
     }
@@ -97,8 +121,20 @@ fn attribute_key(path: *const libc::c_char, name: *const libc::c_char) -> Option
     if unsafe { libc::stat(host.as_ptr(), &mut status) } != 0 {
         return None;
     }
-    let file = format!("{}:{}", status.st_dev, status.st_ino).into_bytes();
-    Some((file, unsafe { varargs::null_terminated_bytes(name).to_vec() }))
+    Some(identity(&status))
+}
+
+/// The identity of an open file.
+fn open_file(descriptor: i32) -> Option<Vec<u8>> {
+    let mut status: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(descriptor, &mut status) } != 0 {
+        return None;
+    }
+    Some(identity(&status))
+}
+
+fn identity(status: &libc::stat) -> Vec<u8> {
+    format!("{}:{}", status.st_dev, status.st_ino).into_bytes()
 }
 
 extern "C" fn ios_setxattr(
@@ -109,7 +145,22 @@ extern "C" fn ios_setxattr(
     _position: u32,
     options: i32,
 ) -> i32 {
-    let Some(key) = attribute_key(path, name) else {
+    set_attribute(attribute_key(path, name), value, size, options)
+}
+
+extern "C" fn set_open_attribute(
+    descriptor: i32,
+    name: *const libc::c_char,
+    value: *const u8,
+    size: usize,
+    _position: u32,
+    options: i32,
+) -> i32 {
+    set_attribute(open_attribute_key(descriptor, name), value, size, options)
+}
+
+fn set_attribute(key: Option<(Vec<u8>, Vec<u8>)>, value: *const u8, size: usize, options: i32) -> i32 {
+    let Some(key) = key else {
         return -1;
     };
     let mut table = ATTRIBUTES.lock().unwrap();
@@ -140,7 +191,22 @@ extern "C" fn ios_getxattr(
     _position: u32,
     _options: i32,
 ) -> isize {
-    let Some(key) = attribute_key(path, name) else {
+    get_attribute(attribute_key(path, name), value, size)
+}
+
+extern "C" fn get_open_attribute(
+    descriptor: i32,
+    name: *const libc::c_char,
+    value: *mut u8,
+    size: usize,
+    _position: u32,
+    _options: i32,
+) -> isize {
+    get_attribute(open_attribute_key(descriptor, name), value, size)
+}
+
+fn get_attribute(key: Option<(Vec<u8>, Vec<u8>)>, value: *mut u8, size: usize) -> isize {
+    let Some(key) = key else {
         return -1;
     };
     let table = ATTRIBUTES.lock().unwrap();
@@ -160,7 +226,48 @@ extern "C" fn ios_getxattr(
 }
 
 extern "C" fn ios_removexattr(path: *const libc::c_char, name: *const libc::c_char, _options: i32) -> i32 {
-    let Some(key) = attribute_key(path, name) else {
+    remove_attribute(attribute_key(path, name))
+}
+
+extern "C" fn remove_open_attribute(descriptor: i32, name: *const libc::c_char, _options: i32) -> i32 {
+    remove_attribute(open_attribute_key(descriptor, name))
+}
+
+extern "C" fn list_attributes(path: *const libc::c_char, out: *mut u8, room: usize, _options: i32) -> isize {
+    attribute_names(file_at(path), out, room)
+}
+
+extern "C" fn list_open_attributes(descriptor: i32, out: *mut u8, room: usize, _options: i32) -> isize {
+    attribute_names(open_file(descriptor), out, room)
+}
+
+/// Every attribute's name with a zero after it; only the length when there is nowhere to put them.
+fn attribute_names(file: Option<Vec<u8>>, out: *mut u8, room: usize) -> isize {
+    let Some(file) = file else {
+        return -1;
+    };
+    let table = ATTRIBUTES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut names: Vec<&[u8]> = table
+        .iter()
+        .flat_map(|table| table.keys())
+        .filter(|(owner, _)| *owner == file)
+        .map(|(_, name)| name.as_slice())
+        .collect();
+    names.sort_unstable();
+    let list: Vec<u8> = names.iter().flat_map(|name| [name, &b"\0"[..]].concat()).collect();
+    if out.is_null() {
+        return list.len() as isize;
+    }
+    if room < list.len() {
+        set_errno(libc::ERANGE);
+        return -1;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(list.as_ptr(), out, list.len()) };
+    list.len() as isize
+}
+
+fn remove_attribute(key: Option<(Vec<u8>, Vec<u8>)>) -> i32 {
+    let Some(key) = key else {
         return -1;
     };
     if ATTRIBUTES

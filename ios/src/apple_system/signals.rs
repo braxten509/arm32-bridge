@@ -1,6 +1,6 @@
 //! Darwin signals a game can really use: masks, `kill`, interval timers, and timer signal handlers.
 //!
-//! Used by `super::register` and `super::threads` (`sigaction`, `signal` and `raise` pass the
+//! Used by `super::register`, `super::signal_sets` and `super::threads` (`sigaction`, `signal` and `raise` pass the
 //! timer signals on to here). Uses `crate::loader::{report, symbols}` and the system's signals.
 //!
 //! Signal numbers, sets and structures are Darwin's. Crash signals keep the layer's own handlers;
@@ -20,7 +20,7 @@ const SIG_IGN: usize = 1;
 const SIG_ERROR: usize = usize::MAX;
 
 /// Darwin has signals 1 to 31.
-const SIGNAL_COUNT: i32 = 32;
+pub(super) const SIGNAL_COUNT: i32 = 32;
 const SIGQUIT: i32 = 3;
 const SIGILL: i32 = 4;
 const SIGTRAP: i32 = 5;
@@ -42,12 +42,12 @@ const SIGINFO: i32 = 29;
 const SIGUSR1: i32 = 30;
 
 /// Signals whose blocking is only remembered: the bridge and Android's Java runtime need them.
-const HOST_OWNED: u32 =
+pub(super) const HOST_OWNED: u32 =
     bit(SIGQUIT) | bit(SIGILL) | bit(SIGTRAP) | bit(SIGABRT) | bit(SIGFPE) | bit(SIGBUS) | bit(SIGSEGV) | bit(SIGUSR1);
 
-const APPLE_SIG_BLOCK: i32 = 1;
-const APPLE_SIG_UNBLOCK: i32 = 2;
-const APPLE_SIG_SETMASK: i32 = 3;
+pub(super) const APPLE_SIG_BLOCK: i32 = 1;
+pub(super) const APPLE_SIG_UNBLOCK: i32 = 2;
+pub(super) const APPLE_SIG_SETMASK: i32 = 3;
 
 const APPLE_SA_RESTART: i32 = 0x2;
 const APPLE_SA_RESETHAND: i32 = 0x4;
@@ -157,7 +157,7 @@ pub(crate) fn raise_timer_signal(signal: i32) -> i32 {
 }
 
 /// `sigprocmask` on Darwin's 32-bit sets, for the calling thread.
-extern "C" fn change_mask(how: i32, set: *const u32, old: *mut u32) -> i32 {
+pub(super) extern "C" fn change_mask(how: i32, set: *const u32, old: *mut u32) -> i32 {
     match update_mask(how, set, old) {
         Ok(()) => 0,
         Err(host_error) => refused(host_error),
@@ -206,7 +206,7 @@ fn update_mask(how: i32, set: *const u32, old: *mut u32) -> Result<(), i32> {
 }
 
 /// An app may signal only itself; other processes are outside its sandbox.
-extern "C" fn kill(process: i32, signal: i32) -> i32 {
+pub(super) extern "C" fn kill(process: i32, signal: i32) -> i32 {
     if !(0..SIGNAL_COUNT).contains(&signal) {
         return refused(libc::EINVAL);
     }
@@ -370,12 +370,12 @@ unsafe fn call_with_context(handler: usize, signal: i32, host: *const libc::ucon
     handler(signal, information.as_ptr(), context.as_ptr());
 }
 
-const fn bit(signal: i32) -> u32 {
+pub(super) const fn bit(signal: i32) -> u32 {
     1 << (signal - 1)
 }
 
 /// The system's signals for a Darwin set.
-fn host_set(apple: u32) -> libc::sigset_t {
+pub(crate) fn host_set(apple: u32) -> libc::sigset_t {
     let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
     unsafe { libc::sigemptyset(&mut set) };
     for signal in (1..SIGNAL_COUNT).filter(|&signal| apple & bit(signal) != 0) {
@@ -387,7 +387,7 @@ fn host_set(apple: u32) -> libc::sigset_t {
 }
 
 /// The system's number for a Darwin signal (`SIGEMT` and `SIGINFO` have none).
-fn host_signal(apple: i32) -> Option<i32> {
+pub(super) fn host_signal(apple: i32) -> Option<i32> {
     const HOST: [i32; SIGNAL_COUNT as usize] = [
         0,
         libc::SIGHUP,

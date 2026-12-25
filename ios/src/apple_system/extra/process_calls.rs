@@ -1,14 +1,15 @@
 //! Apple process, clock, descriptor duplication, priority, and BSD `syscall` entry points.
 //!
 //! Used by `extra::register` to provide `_exit`, `clock_gettime`, `clock_getres`, `dup`, `nice`, and `syscall`
-//! with Darwin clock identifiers, nice-value tracking, and Darwin ARM64 variadic syscall dispatch.
+//! with Darwin clock identifiers, nice-value tracking, and Darwin ARM64 variadic syscall dispatch, and the calls
+//! that start another program (`system`, `fork`, `popen`, `execv` and others), which an iPhone refuses.
 //!
 //! Uses `crate::apple_system::{file_calls, host_errno, io, libc, net, priority,
 //! system_information, threads, user_accounts}`, `crate::loader::{report, symbols}`, and host
 //! `libc`.
 //!
 //! Main parts, in order: Darwin syscall number constants, unsupported-syscall log state and
-//! the syscall return pair, `register`, the six C entry points, and the private pipe, entropy
+//! the syscall return pair, `register`, the refused calls, the six C entry points, and the private pipe, entropy
 //! and logging helpers.
 
 use std::collections::HashSet;
@@ -76,6 +77,40 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("dup", ios_dup as usize);
     registry.function("nice", ios_nice as usize);
     registry.function("syscall", ios_syscall as usize);
+    registry.function("system", ios_system as usize);
+    registry.function("fork", refuse_program as usize);
+    registry.function("vfork", refuse_program as usize);
+    registry.function("execv", refuse_program as usize);
+    registry.function("execve", refuse_program as usize);
+    registry.function("execvp", refuse_program as usize);
+    registry.function("popen", ios_popen as usize);
+    registry.function("posix_spawn", ios_spawn as usize);
+    registry.function("posix_spawnp", ios_spawn as usize);
+}
+
+/// An iPhone's sandbox lets no app start a program: there is no shell (`system(NULL)` is 0), commands get `EPERM`.
+extern "C" fn ios_system(command: usize) -> i32 {
+    if command == 0 {
+        0
+    } else {
+        refuse_program()
+    }
+}
+
+extern "C" fn refuse_program() -> i32 {
+    super::set_errno(libc::EPERM);
+    -1
+}
+
+/// `popen`: no stream.
+extern "C" fn ios_popen() -> usize {
+    super::set_errno(libc::EPERM);
+    0
+}
+
+/// `posix_spawn` gives the error number itself.
+extern "C" fn ios_spawn() -> i32 {
+    libc::EPERM
 }
 
 /// Ends the process without running C `atexit` handlers while flushing the bridge summary.
@@ -221,7 +256,7 @@ unsafe fn pipe_in_registers() -> SyscallAnswer {
     }
 }
 
-unsafe fn fill_entropy(buffer: *mut u8, length: usize) -> i32 {
+pub(crate) unsafe fn fill_entropy(buffer: *mut u8, length: usize) -> i32 {
     if length > MAXIMUM_ENTROPY_BYTES {
         super::set_errno(libc::EINVAL);
         return -1;

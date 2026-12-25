@@ -15,7 +15,9 @@ mod locks;
 mod named_semaphores;
 mod names;
 mod once;
+mod plain_atomics;
 mod reader_writer_locks;
+mod settings;
 mod specific_data;
 mod unfair_lock;
 
@@ -33,6 +35,8 @@ pub fn register(registry: &mut Registry) {
     lifecycle::register(registry);
     cancellation::register(registry);
     atomics_and_signals::register(registry);
+    plain_atomics::register(registry);
+    settings::register(registry);
     attributes::register(registry);
     named_semaphores::register(registry);
     names::register(registry);

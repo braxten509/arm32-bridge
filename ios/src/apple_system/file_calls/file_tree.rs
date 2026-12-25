@@ -1,6 +1,6 @@
 //! `nftw`: calls a game's function for every file and folder under a path, as Apple's Libc does.
 //!
-//! Used by `super::register`. Uses `crate::apple_system::io` (Apple's `struct stat`),
+//! Used by `super::register` and `super::tree_reader`. Uses `crate::apple_system::io` (Apple's `struct stat`),
 //! `crate::apple::services::paths`, `crate::loader::symbols`, and host `libc`.
 //!
 //! Follows Apple's `nftw.c`: the start must be a folder (a link to one is followed, even in a
@@ -28,15 +28,17 @@ const APPLE_DEPTH_FIRST: i32 = 0x04;
 const APPLE_CHANGE_FOLDER: i32 = 0x08;
 
 const APPLE_IS_FILE: i32 = 0;
-const APPLE_IS_FOLDER: i32 = 1;
+pub(super) const APPLE_IS_FOLDER: i32 = 1;
 const APPLE_UNREADABLE_FOLDER: i32 = 2;
 const APPLE_FOLDER_AFTER: i32 = 3;
-const APPLE_NO_STATUS: i32 = 4;
-const APPLE_LINK: i32 = 5;
-const APPLE_BROKEN_LINK: i32 = 6;
+pub(super) const APPLE_NO_STATUS: i32 = 4;
+pub(super) const APPLE_LINK: i32 = 5;
+pub(super) const APPLE_BROKEN_LINK: i32 = 6;
 
 /// The game's function: path, `struct stat`, kind, and `struct FTW`.
 type Visitor = extern "C" fn(*const libc::c_char, *const u8, i32, *const Position) -> i32;
+
+type PlainVisitor = extern "C" fn(*const libc::c_char, *const u8, i32) -> i32;
 
 /// Apple's `struct FTW`: where the name starts in the path, and how deep it is.
 #[repr(C)]
@@ -46,9 +48,9 @@ struct Position {
 }
 
 /// What one path is, and its status when it has one.
-struct Entry {
-    kind: i32,
-    status: libc::stat,
+pub(super) struct Found {
+    pub(super) kind: i32,
+    pub(super) status: libc::stat,
     /// A link that only ever leads back to itself.
     endless: bool,
 }
@@ -66,6 +68,21 @@ struct Walk {
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("nftw", ios_nftw as usize);
+    registry.function("ftw", ios_ftw as usize);
+}
+
+/// `ftw`: the older form of `nftw`, whose function isn't told where in the tree it is.
+unsafe extern "C" fn ios_ftw(path: *const libc::c_char, visitor: Option<PlainVisitor>, descriptors: i32) -> i32 {
+    thread_local! {
+        static VISITOR: std::cell::Cell<Option<PlainVisitor>> = const { std::cell::Cell::new(None) };
+    }
+    extern "C" fn visit(path: *const libc::c_char, status: *const u8, kind: i32, _: *const Position) -> i32 {
+        VISITOR.get().map_or(0, |visitor| visitor(path, status, kind))
+    }
+    let before = VISITOR.replace(visitor);
+    let result = ios_nftw(path, visitor.map(|_| visit as Visitor), descriptors, 0);
+    VISITOR.set(before);
+    result
 }
 
 unsafe extern "C" fn ios_nftw(
@@ -119,7 +136,7 @@ unsafe extern "C" fn ios_nftw(
 
 impl Walk {
     /// Reports `path` and, for a folder, all under it. `Err` stops the walk with that result.
-    unsafe fn visit(&mut self, path: &[u8], entry: &Entry, base: usize, level: i32) -> Result<(), i32> {
+    unsafe fn visit(&mut self, path: &[u8], entry: &Found, base: usize, level: i32) -> Result<(), i32> {
         let position = Position {
             base: base as i32,
             level,
@@ -180,7 +197,7 @@ impl Walk {
 
     /// Calls the game's function. When the game asked to change folders, it runs inside the folder
     /// being reported, or the one holding the path for anything else.
-    unsafe fn report(&self, path: &[u8], entry: &Entry, kind: i32, position: &Position) -> Result<(), i32> {
+    unsafe fn report(&self, path: &[u8], entry: &Found, kind: i32, position: &Position) -> Result<(), i32> {
         let moved = self.start_folder >= 0;
         if moved {
             let folder = match &path[..position.base as usize] {
@@ -215,7 +232,7 @@ unsafe fn host_path(path: &[u8]) -> CString {
 }
 
 /// What is at `path`, following a link there when `follow` is set. A failure leaves its reason in errno.
-unsafe fn examine(path: &[u8], follow: bool) -> Entry {
+pub(super) unsafe fn examine(path: &[u8], follow: bool) -> Found {
     let host = host_path(path);
     let mut status: libc::stat = std::mem::zeroed();
     if follow {
@@ -223,14 +240,14 @@ unsafe fn examine(path: &[u8], follow: bool) -> Entry {
             let error = *crate::apple_system::host_errno();
             let is_link = libc::lstat(host.as_ptr(), &mut status) == 0;
             set_host_errno(error);
-            return Entry {
+            return Found {
                 kind: if is_link { APPLE_BROKEN_LINK } else { APPLE_NO_STATUS },
                 status,
                 endless: is_link && error == libc::ELOOP,
             };
         }
     } else if libc::lstat(host.as_ptr(), &mut status) != 0 {
-        return Entry {
+        return Found {
             kind: APPLE_NO_STATUS,
             status,
             endless: false,
@@ -241,7 +258,7 @@ unsafe fn examine(path: &[u8], follow: bool) -> Entry {
         libc::S_IFLNK => APPLE_LINK,
         _ => APPLE_IS_FILE,
     };
-    Entry {
+    Found {
         kind,
         status,
         endless: false,
@@ -249,7 +266,7 @@ unsafe fn examine(path: &[u8], follow: bool) -> Entry {
 }
 
 /// The names in a folder, in the order the host lists them, or the host's error number.
-unsafe fn list(path: &[u8]) -> Result<Vec<Vec<u8>>, i32> {
+pub(super) unsafe fn list(path: &[u8]) -> Result<Vec<Vec<u8>>, i32> {
     let host = host_path(path);
     let folder = std::path::Path::new(std::ffi::OsStr::from_bytes(host.as_bytes()));
     let error_number = |error: std::io::Error| error.raw_os_error().unwrap_or(libc::EIO);
@@ -260,7 +277,7 @@ unsafe fn list(path: &[u8]) -> Result<Vec<Vec<u8>>, i32> {
 }
 
 /// Where the name starts in the starting path (`fts` takes what follows the last `/`).
-fn root_name_start(path: &[u8]) -> usize {
+pub(super) fn root_name_start(path: &[u8]) -> usize {
     match path.iter().rposition(|&byte| byte == b'/') {
         Some(slash) if slash != 0 || path.len() > 1 => slash + 1,
         _ => 0,

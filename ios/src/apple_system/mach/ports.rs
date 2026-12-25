@@ -134,6 +134,17 @@ pub(super) fn allocate_reply_port() -> u32 {
     name
 }
 
+/// `mig_get_reply_port`: one port per thread, made the first time it is asked for.
+pub(super) extern "C" fn own_reply_port() -> u32 {
+    thread_local! {
+        static PORT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    if PORT.get() == 0 {
+        PORT.set(allocate_reply_port());
+    }
+    PORT.get()
+}
+
 /// Destroys an internal port and wakes any sleeping receivers.
 pub(super) fn destroy_internal_port(name: u32) {
     let hub = port_hub();

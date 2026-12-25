@@ -3,7 +3,7 @@
 //! Used by `extra::register` to expose BSD `qsort_r`/`qsort_b`/`mergesort`/`heapsort`, `strlcat`,
 //! `strcasestr`, `memmem`, `vasprintf`, `getrusage`, `getrlimit`/`setrlimit`, `confstr`,
 //! `truncate`, `realpath`, `readlink`, `symlink`, `link`, `mkdtemp`, `futimes`, `chflags`,
-//! `fchflags`, `backtrace_symbols`, and the `optarg`/`optind` data symbols.
+//! `fchflags` and `backtrace_symbols`.
 //!
 //! Uses `crate::apple::services::paths`, `crate::apple_system::mach` (block layout),
 //! `crate::loader::{symbols, varargs}`, and host `libc`.
@@ -15,7 +15,7 @@ use std::mem::MaybeUninit;
 
 use crate::apple::core_data::foundation;
 use crate::apple_system::mach::BlockHeader;
-use crate::loader::symbols::{leak, Registry};
+use crate::loader::symbols::Registry;
 use crate::loader::varargs;
 
 const DARWIN_RLIMIT_CPU: i32 = 0;
@@ -48,13 +48,8 @@ extern "C" {
     ) -> i32;
 }
 
-/// Registers additional Darwin POSIX/BSD functions and `opt*` data globals.
+/// Registers additional Darwin POSIX/BSD functions.
 pub(super) fn register(registry: &mut Registry) {
-    registry.data("optarg", leak(0usize));
-    registry.data("optind", leak(1i32));
-    registry.data("opterr", leak(1i32));
-    registry.data("optopt", leak(0i32));
-
     registry.function("qsort_r", bsd_reentrant_sort as usize);
     registry.function("qsort_b", bsd_block_sort as usize);
     registry.function("mergesort", bsd_mergesort as usize);
@@ -95,7 +90,7 @@ extern "C" fn bsd_reentrant_sort(
 
 /// BSD `qsort_b(base, count, width, block)`: `qsort` whose comparison is an Apple block,
 /// `int (^)(const void *, const void *)`.
-extern "C" fn bsd_block_sort(base: *mut u8, count: usize, width: usize, block: *const BlockHeader) {
+pub(crate) extern "C" fn bsd_block_sort(base: *mut u8, count: usize, width: usize, block: *const BlockHeader) {
     if base.is_null() || block.is_null() || count <= 1 || width == 0 {
         return;
     }
@@ -293,7 +288,11 @@ extern "C" fn ios_memmem(
         .map_or(std::ptr::null(), |offset| unsafe { haystack.add(offset) })
 }
 
-extern "C" fn ios_vasprintf(out: *mut *mut libc::c_char, format: *const libc::c_char, arguments: *const u64) -> i32 {
+pub(crate) unsafe extern "C" fn ios_vasprintf(
+    out: *mut *mut libc::c_char,
+    format: *const libc::c_char,
+    arguments: *const u64,
+) -> i32 {
     if out.is_null() || format.is_null() {
         return -1;
     }

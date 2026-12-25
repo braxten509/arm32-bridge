@@ -8,18 +8,21 @@
 
 use crate::loader::symbols::{leak, Registry};
 
-const RUNE_ALPHA: u32 = 0x100;
-const RUNE_CONTROL: u32 = 0x200;
-const RUNE_DIGIT: u32 = 0x400;
-const RUNE_GRAPHIC: u32 = 0x800;
-const RUNE_LOWER: u32 = 0x1000;
-const RUNE_PUNCTUATION: u32 = 0x2000;
-const RUNE_SPACE: u32 = 0x4000;
-const RUNE_UPPER: u32 = 0x8000;
-const RUNE_HEX: u32 = 0x10000;
-const RUNE_BLANK: u32 = 0x20000;
-const RUNE_PRINT: u32 = 0x40000;
-const RUNE_WIDTH_ONE: u32 = 0x4000_0000;
+pub(super) const RUNE_ALPHA: u32 = 0x100;
+pub(super) const RUNE_CONTROL: u32 = 0x200;
+pub(super) const RUNE_DIGIT: u32 = 0x400;
+pub(super) const RUNE_GRAPHIC: u32 = 0x800;
+pub(super) const RUNE_LOWER: u32 = 0x1000;
+pub(super) const RUNE_PUNCTUATION: u32 = 0x2000;
+pub(super) const RUNE_SPACE: u32 = 0x4000;
+pub(super) const RUNE_UPPER: u32 = 0x8000;
+pub(super) const RUNE_HEX: u32 = 0x10000;
+pub(super) const RUNE_BLANK: u32 = 0x20000;
+pub(super) const RUNE_PRINT: u32 = 0x40000;
+pub(super) const RUNE_IDEOGRAM: u32 = 0x80000;
+pub(super) const RUNE_SPECIAL: u32 = 0x10_0000;
+pub(super) const RUNE_PHONOGRAM: u32 = 0x20_0000;
+pub(super) const RUNE_WIDTH_ONE: u32 = 0x4000_0000;
 
 pub(crate) extern "C" fn maskrune(code: i32, mask: u64) -> u64 {
     if (0..128).contains(&code) {
@@ -109,7 +112,7 @@ fn default_rune_locale() -> usize {
     table as usize
 }
 
-extern "C" fn apple_toupper(code: i32) -> i32 {
+pub(super) extern "C" fn apple_toupper(code: i32) -> i32 {
     if (0..128).contains(&code) {
         (code as u8).to_ascii_uppercase() as i32
     } else {
@@ -117,7 +120,7 @@ extern "C" fn apple_toupper(code: i32) -> i32 {
     }
 }
 
-extern "C" fn apple_tolower(code: i32) -> i32 {
+pub(super) extern "C" fn apple_tolower(code: i32) -> i32 {
     if (0..128).contains(&code) {
         (code as u8).to_ascii_lowercase() as i32
     } else {

@@ -170,7 +170,7 @@ pub(super) extern "C" fn mach_thread_self() -> u32 {
     unsafe { libc::gettid() as u32 }
 }
 
-extern "C" fn mach_absolute_time() -> u64 {
+pub(super) extern "C" fn mach_absolute_time() -> u64 {
     now_nanos()
 }
 

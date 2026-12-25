@@ -13,6 +13,7 @@ mod interfaces;
 mod lookup;
 mod lookup_errors;
 mod messages;
+mod names_and_pairs;
 mod options;
 mod resolver;
 mod send_file;
@@ -47,5 +48,6 @@ pub fn register(registry: &mut Registry) {
     interfaces::register(registry);
     messages::register(registry);
     resolver::register(registry);
+    names_and_pairs::register(registry);
     send_file::register(registry);
 }

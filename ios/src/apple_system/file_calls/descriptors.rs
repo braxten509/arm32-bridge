@@ -4,7 +4,7 @@
 //! `crate::apple::services::paths`, `crate::loader::symbols`, the offline socket table, host `libc`.
 //!
 //! Main parts, in order: Apple's flag numbers, `register`, `creat` and `open_dprotected_np`,
-//! `faccessat`, `pread`, `readv` and `writev`, `utime`, and `dup2`.
+//! `faccessat`, `pread` and its kin, `lockf`, `readv` and `writev`, `utime`, and `dup2`.
 
 use gamebridge_offline::socket_http;
 
@@ -28,6 +28,12 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("open_dprotected_np", ios_open_dprotected as usize);
     registry.function("faccessat", ios_faccessat as usize);
     registry.function("pread", ios_pread as usize);
+    registry.function("pwrite", ios_pwrite as usize);
+    registry.function("preadv", ios_preadv as usize);
+    registry.function("pwritev", ios_pwritev as usize);
+    registry.function("lockf", ios_lockf as usize);
+    registry.function("fdatasync", ios_fdatasync as usize);
+    registry.function("sync", libc::sync as usize);
     registry.function("readv", ios_readv as usize);
     registry.function("writev", ios_writev as usize);
     registry.function("utime", ios_utime as usize);
@@ -86,6 +92,35 @@ unsafe extern "C" fn ios_faccessat(directory: i32, path: *const libc::c_char, mo
 
 pub(crate) extern "C" fn ios_pread(descriptor: i32, buffer: *mut libc::c_void, count: usize, offset: i64) -> isize {
     blocking(|| unsafe { libc::pread(descriptor, buffer, count, offset as libc::off_t) })
+}
+
+extern "C" fn ios_pwrite(descriptor: i32, buffer: *const libc::c_void, count: usize, offset: i64) -> isize {
+    blocking(|| unsafe { libc::pwrite(descriptor, buffer, count, offset as libc::off_t) })
+}
+
+extern "C" fn ios_preadv(descriptor: i32, pieces: *const libc::iovec, count: i32, offset: i64) -> isize {
+    if count <= 0 || count > MOST_PIECES {
+        set_host_errno(libc::EINVAL);
+        return -1;
+    }
+    blocking(|| unsafe { libc::preadv(descriptor, pieces, count, offset as libc::off_t) })
+}
+
+extern "C" fn ios_pwritev(descriptor: i32, pieces: *const libc::iovec, count: i32, offset: i64) -> isize {
+    if count <= 0 || count > MOST_PIECES {
+        set_host_errno(libc::EINVAL);
+        return -1;
+    }
+    blocking(|| unsafe { libc::pwritev(descriptor, pieces, count, offset as libc::off_t) })
+}
+
+/// `lockf`: its four commands have the same numbers on both.
+extern "C" fn ios_lockf(descriptor: i32, command: i32, length: i64) -> i32 {
+    blocking(|| unsafe { libc::lockf(descriptor, command, length as libc::off_t) })
+}
+
+extern "C" fn ios_fdatasync(descriptor: i32) -> i32 {
+    blocking(|| unsafe { libc::fdatasync(descriptor) })
 }
 
 extern "C" fn ios_readv(descriptor: i32, pieces: *const libc::iovec, count: i32) -> isize {

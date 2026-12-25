@@ -21,6 +21,7 @@ const OBJECT_FILE: u32 = 1;
 const SEGMENT_COMMAND: u32 = 0x19;
 const SEGMENT_NAME_OFFSET: usize = 8;
 const SEGMENT_ADDRESS_OFFSET: usize = 24;
+const SEGMENT_SIZE_OFFSET: usize = 32;
 const SEGMENT_SECTION_COUNT_OFFSET: usize = 64;
 const SEGMENT_BYTES: usize = 72;
 const SECTION_BYTES: usize = 80;
@@ -29,14 +30,14 @@ const SECTION_ADDRESS_OFFSET: usize = 32;
 const SECTION_SIZE_OFFSET: usize = 40;
 const NAME_BYTES: usize = 16;
 
-/// A section found in a header.
-struct Found {
-    /// Its `section_64` record.
-    record: usize,
-    address: u64,
-    size: u64,
+/// A section or segment found in a header.
+pub(super) struct Found {
+    /// Its `section_64` or `segment_command_64` record.
+    pub(super) record: usize,
+    pub(super) address: u64,
+    pub(super) size: u64,
     /// How far the file was moved from where it was linked.
-    slide: u64,
+    pub(super) slide: u64,
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -92,7 +93,7 @@ extern "C" fn get_execute_header() -> usize {
 }
 
 /// getsectbynamefromheader(_64): the section's own record in the header, or null.
-extern "C" fn get_section_record(header: usize, segment: *const u8, section: *const u8) -> usize {
+pub(super) extern "C" fn get_section_record(header: usize, segment: *const u8, section: *const u8) -> usize {
     unsafe { find_section(header, segment, section) }.map_or(0, |found| found.record)
 }
 
@@ -107,7 +108,12 @@ extern "C" fn get_section_data_narrow(header: usize, segment: *const u8, section
 }
 
 /// getsectdatafromheader_64: the address as linked (not moved), and the size.
-extern "C" fn get_section_data_unslid(header: usize, segment: *const u8, section: *const u8, size: *mut u64) -> usize {
+pub(super) extern "C" fn get_section_data_unslid(
+    header: usize,
+    segment: *const u8,
+    section: *const u8,
+    size: *mut u64,
+) -> usize {
     let found = unsafe { find_section(header, segment, section) };
     if !size.is_null() {
         unsafe { size.write_unaligned(found.as_ref().map_or(0, |found| found.size)) };
@@ -124,6 +130,36 @@ extern "C" fn get_section_data(header: usize, segment: *const u8, section: *cons
         unsafe { size.write_unaligned(found.size) };
     }
     found.address.wrapping_add(found.slide) as usize
+}
+
+/// The segment with this name in a 64-bit header in memory.
+pub(super) unsafe fn find_segment(header: usize, name: *const u8) -> Option<Found> {
+    if header == 0 || name.is_null() {
+        return None;
+    }
+    let word = |at: usize| (at as *const u32).read_unaligned();
+    let long = |at: usize| (at as *const u64).read_unaligned();
+    let matches = |at: usize, wanted: *const u8| libc::strncmp(at as *const _, wanted.cast(), NAME_BYTES) == 0;
+    let mut found = None;
+    let mut slide = 0;
+    let mut command = header + HEADER_BYTES;
+    for _ in 0..word(header + COMMAND_COUNT_OFFSET) {
+        if word(command) == SEGMENT_COMMAND {
+            if matches(command + SEGMENT_NAME_OFFSET, c"__TEXT".as_ptr().cast()) {
+                slide = (header as u64).wrapping_sub(long(command + SEGMENT_ADDRESS_OFFSET));
+            }
+            if found.is_none() && matches(command + SEGMENT_NAME_OFFSET, name) {
+                found = Some(command);
+            }
+        }
+        command += word(command + 4) as usize;
+    }
+    found.map(|record| Found {
+        record,
+        address: long(record + SEGMENT_ADDRESS_OFFSET),
+        size: long(record + SEGMENT_SIZE_OFFSET),
+        slide,
+    })
 }
 
 /// Looks through the load commands after a 64-bit header in memory.

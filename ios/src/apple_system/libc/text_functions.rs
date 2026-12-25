@@ -53,7 +53,7 @@ extern "C" fn digit_to_int(code: i32) -> i32 {
 
 /// BSD's `strtok_r`: after the last token `*last` is null (glibc leaves it
 /// pointing at the end of the text).
-unsafe extern "C" fn split_tokens(text: *mut u8, separators: *const c_char, last: *mut *mut u8) -> *mut u8 {
+pub(super) unsafe extern "C" fn split_tokens(text: *mut u8, separators: *const c_char, last: *mut *mut u8) -> *mut u8 {
     let separators = varargs::null_terminated_bytes(separators);
     let mut at = if text.is_null() { *last } else { text };
     if at.is_null() {

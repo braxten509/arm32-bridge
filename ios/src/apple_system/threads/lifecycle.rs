@@ -20,7 +20,7 @@ extern "C" {
     fn pthread_attr_setschedpolicy(attr: *mut libc::pthread_attr_t, policy: i32) -> i32;
     fn pthread_attr_getdetachstate(attr: *const libc::pthread_attr_t, state: *mut i32) -> i32;
     fn pthread_atfork(prepare: usize, parent: usize, child: usize) -> i32;
-    fn pthread_getattr_np(thread: libc::pthread_t, attr: *mut libc::pthread_attr_t) -> i32;
+    pub(super) fn pthread_getattr_np(thread: libc::pthread_t, attr: *mut libc::pthread_attr_t) -> i32;
 }
 
 const APPLE_PTHREAD_CREATE_DETACHED: i32 = 2;
@@ -227,6 +227,11 @@ extern "C" fn pthread_from_mach_thread_number(number: u32) -> libc::pthread_t {
     if !suspend::alive(number as i32) {
         return 0;
     }
+    thread_numbered(number)
+}
+
+/// The noted thread with this number, or 0.
+pub(super) fn thread_numbered(number: u32) -> libc::pthread_t {
     THREAD_IDS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

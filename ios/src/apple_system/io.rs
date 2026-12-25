@@ -15,6 +15,7 @@ use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 
 pub static STDOUT_CELL: CellAddr = CellAddr::new();
+pub static STDIN_CELL: CellAddr = CellAddr::new();
 
 /// A fixed spot holding a pointer, filled at start-up.
 pub struct CellAddr(std::sync::atomic::AtomicUsize);
@@ -88,7 +89,7 @@ const APPLE_OPEN_ACCESS_MASK: i32 = 0x3;
 /// How long a thread waiting for a locked file rests between tries.
 const FILE_LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
 /// `AT_FDCWD`: the directory number that means the current directory.
-const APPLE_CURRENT_DIRECTORY: i32 = -2;
+pub(super) const APPLE_CURRENT_DIRECTORY: i32 = -2;
 
 /// Apple's open flags whose only difference on Linux is their number.
 const APPLE_OPEN_RENUMBERED: [(i32, i32); 6] = [
@@ -218,7 +219,7 @@ pub(super) unsafe fn open_in_directory(
 
 /// The host directory number and path for `openat`. A path below a directory number is looked up
 /// by its full name, as our replaced files are.
-unsafe fn host_place(directory: i32, path: *const libc::c_char) -> (i32, CString) {
+pub(super) unsafe fn host_place(directory: i32, path: *const libc::c_char) -> (i32, CString) {
     let name = CStr::from_ptr(path);
     if directory != libc::AT_FDCWD && !name.to_bytes().starts_with(b"/") {
         if let Ok(folder) = std::fs::read_link(format!("/proc/self/fd/{directory}")) {
@@ -356,7 +357,7 @@ extern "C" fn ios_opendir(path: *const libc::c_char) -> *mut libc::DIR {
     unsafe { libc::opendir(path.as_ptr()) }
 }
 
-extern "C" fn ios_readdir(directory: *mut libc::DIR) -> *mut u8 {
+pub(super) extern "C" fn ios_readdir(directory: *mut libc::DIR) -> *mut u8 {
     unsafe {
         let entry = libc::readdir(directory);
         if entry.is_null() {
@@ -489,7 +490,9 @@ pub fn register(registry: &mut Registry) {
     let stderr = output::game_file(2) as usize;
     let stdout_cell = leak(stdout);
     STDOUT_CELL.0.store(stdout_cell, std::sync::atomic::Ordering::Relaxed);
-    registry.data("__stdinp", leak(stdin));
+    let stdin_cell = leak(stdin);
+    STDIN_CELL.0.store(stdin_cell, std::sync::atomic::Ordering::Relaxed);
+    registry.data("__stdinp", stdin_cell);
     registry.data("__stdoutp", stdout_cell);
     registry.data("__stderrp", leak(stderr));
     registry.function("__error", error_location as usize);

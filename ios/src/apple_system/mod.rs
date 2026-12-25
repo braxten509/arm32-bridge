@@ -6,6 +6,7 @@
 //! Main parts, in order: public submodules for each system area, `register` to bind all
 //! exported symbols, `host_errno` for host error access, and raw `host` C declarations.
 
+pub mod command_options;
 pub mod extra;
 pub mod file_calls;
 pub mod file_systems;
@@ -20,7 +21,9 @@ pub mod near;
 pub mod net;
 pub mod notifications;
 pub mod priority;
+pub mod processes;
 pub mod program_arguments;
+pub mod signal_sets;
 pub mod signals;
 pub mod source_monitors;
 pub mod sources;
@@ -41,6 +44,7 @@ pub fn register(registry: &mut Registry) {
     threads::register(registry);
     mach::register(registry);
     extra::register(registry);
+    libc::register_other_names(registry);
     net::register(registry);
     timers::register(registry);
     groups::register(registry);
@@ -49,6 +53,9 @@ pub fn register(registry: &mut Registry) {
     memory_advice::register(registry);
     priority::register(registry);
     signals::register(registry);
+    signal_sets::register(registry);
+    processes::register(registry);
+    command_options::register(registry);
     file_calls::register(registry);
     program_arguments::register(registry);
     user_accounts::register(registry);
@@ -73,8 +80,6 @@ pub(crate) fn set_host_errno(linux: i32) {
 /// System functions the libc crate doesn't declare on every system.
 pub mod host {
     extern "C" {
-        pub fn rand() -> i32;
-        pub fn srand(seed: u32);
         pub fn pthread_attr_setschedparam(attr: *mut ::libc::pthread_attr_t, param: *const ::libc::sched_param) -> i32;
         pub fn pthread_attr_getschedparam(attr: *const ::libc::pthread_attr_t, param: *mut ::libc::sched_param) -> i32;
         pub fn pthread_attr_getschedpolicy(attr: *const ::libc::pthread_attr_t, policy: *mut i32) -> i32;

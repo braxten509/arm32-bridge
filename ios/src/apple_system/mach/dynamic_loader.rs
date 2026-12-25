@@ -2,7 +2,7 @@
 //!
 //! Used by `super::register` when initializing Apple system symbols. Uses `crate::loader`
 //! (the loaded files, their exported names and the loading of more) and
-//! `crate::apple_objects::runtime::cstr` for C strings.
+//! `crate::apple_objects` for C strings and for the names of our own code (`dladdr`).
 //!
 //! A handle is the address of our record of a file or of one of Apple's libraries; bit 0
 //! marks RTLD_FIRST, as in Apple's dyld. `dlopen(NULL)` gives a special handle instead. Files stay mapped after `dlclose`: dyld keeps
@@ -18,6 +18,7 @@ use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use crate::apple_objects::reflect::system_code_at;
 use crate::apple_objects::runtime::cstr;
 use crate::loader::images::{self, Dependency};
 use crate::loader::symbols::{leak_cstr, Registry};
@@ -102,7 +103,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 #[no_mangle]
-extern "C" fn gamebridge_dlopen_from(path: *const libc::c_char, mode: i32, caller: usize) -> usize {
+pub(super) extern "C" fn gamebridge_dlopen_from(path: *const libc::c_char, mode: i32, caller: usize) -> usize {
     clear_error();
     let first_only = if mode & RTLD_FIRST != 0 { FIRST_ONLY_BIT } else { 0 };
     if path.is_null() {
@@ -223,7 +224,18 @@ extern "C" fn ios_dladdr(address: usize, info: *mut DynamicLinkInfo) -> i32 {
         return 1;
     }
     let Some(file) = images::image_containing(address) else {
-        return 0;
+        let Some(code) = system_code_at(address) else {
+            return 0;
+        };
+        unsafe {
+            info.write_unaligned(DynamicLinkInfo {
+                file_name: code.library,
+                file_base: program_loader_image::header(),
+                symbol_name: code.name,
+                symbol_address: if code.name == 0 { 0 } else { address },
+            });
+        }
+        return 1;
     };
     let symbol = crate::loader::nearest_symbol(file, address)
         .filter(|(_, name)| !name.is_empty() && *name != "__mh_execute_header");

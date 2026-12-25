@@ -24,6 +24,7 @@ mod exceptions;
 mod host;
 mod internal_threads;
 mod kernel;
+mod legacy_loader;
 mod loaded_images;
 mod memory_mapping;
 mod memory_regions;
@@ -36,6 +37,7 @@ mod queue_functions;
 mod queue_records;
 mod queues;
 pub(crate) mod register_state;
+mod remaining_calls;
 mod sync_turns;
 mod thread_state;
 
@@ -90,6 +92,8 @@ pub fn register(registry: &mut Registry) {
     channels::register(registry);
     dynamic_loader::register(registry);
     loaded_images::register(registry);
+    legacy_loader::register(registry);
+    remaining_calls::register(registry);
     errors::register(registry);
     ports::register(registry);
     messages::register(registry);

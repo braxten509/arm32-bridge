@@ -8,6 +8,7 @@
 //! crate-internal `ios_select` and `ios_poll`, and private conversion helpers.
 
 use super::addresses::set_errno;
+use crate::apple_system::signals::host_set;
 use crate::apple_system::threads::blocking;
 use crate::loader::symbols::Registry;
 use std::time::{Duration, Instant};
@@ -41,6 +42,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("ioctl", ios_ioctl as usize);
     registry.function("pipe", libc::pipe as usize);
     registry.function("select", ios_select as usize);
+    registry.function("pselect", ios_pselect as usize);
     registry.function("poll", ios_poll as usize);
     registry.function("__darwin_check_fd_set_overflow", ios_check_fd_set as usize);
 }
@@ -68,6 +70,24 @@ pub(crate) extern "C" fn ios_select(
     let mut time = unsafe { host_time(timeout) };
     let time_pointer = time.as_mut().map_or(std::ptr::null_mut(), |value| value as *mut _);
     blocking(|| unsafe { libc::select(count, read, write, error, time_pointer) })
+}
+
+/// `select` with a time to the billionth, and other signals held back meanwhile.
+extern "C" fn ios_pselect(
+    count: i32,
+    read: *mut libc::fd_set,
+    write: *mut libc::fd_set,
+    error: *mut libc::fd_set,
+    timeout: *const libc::timespec,
+    held_back: *const u32,
+) -> i32 {
+    if !(0..=APPLE_FD_SETSIZE).contains(&count) {
+        set_errno(libc::EINVAL);
+        return -1;
+    }
+    let mask = unsafe { held_back.as_ref() }.map(|&mask| host_set(mask));
+    let mask = mask.as_ref().map_or(std::ptr::null(), |mask| mask as *const _);
+    blocking(|| unsafe { libc::pselect(count, read, write, error, timeout, mask) })
 }
 
 pub(crate) extern "C" fn ios_poll(descriptors: *mut libc::pollfd, count: u32, timeout: i32) -> i32 {

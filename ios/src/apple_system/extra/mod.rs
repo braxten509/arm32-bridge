@@ -11,10 +11,15 @@ mod attributes;
 #[cfg(test)]
 mod extra_tests;
 mod locale;
+mod locale_objects;
 mod posix_extras;
 mod process_calls;
 
+pub(crate) use locale::is_utf8;
 pub use locale::with_guest_ctype;
+pub(crate) use locale_objects::with_locale;
+pub(crate) use posix_extras::{bsd_block_sort, ios_vasprintf};
+pub(crate) use process_calls::fill_entropy;
 
 use super::program_arguments;
 use crate::loader::symbols::{leak_cstr, Registry};
@@ -135,6 +140,7 @@ pub fn register(registry: &mut Registry) {
     locale::register(registry);
     attributes::register(registry);
     posix_extras::register(registry);
+    locale_objects::register(registry);
     process_calls::register(registry);
 }
 
@@ -286,7 +292,7 @@ pub(super) extern "C" fn ios_getenv(name: *const libc::c_char) -> usize {
 }
 
 /// Values stay readable after a change (getenv hands out their address).
-extern "C" fn ios_setenv(name: *const libc::c_char, value: *const libc::c_char, overwrite: i32) -> i32 {
+pub(crate) extern "C" fn ios_setenv(name: *const libc::c_char, value: *const libc::c_char, overwrite: i32) -> i32 {
     let name = if name.is_null() {
         &[][..]
     } else {

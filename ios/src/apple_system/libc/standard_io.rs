@@ -48,6 +48,7 @@ impl Drop for StreamLock {
 pub(super) fn register(registry: &mut Registry) {
     registry.function("fdopen", open_descriptor_stream as usize);
     registry.function("getline", read_line as usize);
+    registry.function("getdelim", read_up_to as usize);
     registry.function("putc", put_character as usize);
     registry.function("remove", remove_path as usize);
     registry.function("rewind", rewind_stream as usize);
@@ -63,10 +64,19 @@ extern "C" fn open_descriptor_stream(descriptor: i32, mode: *const c_char) -> *m
     unsafe { libc::fdopen(descriptor, mode) }
 }
 
-/// POSIX `getline` backed by the game's heap so callers can safely pass `*line_pointer` to `free`.
 extern "C" fn read_line(
     line_pointer: *mut *mut c_char,
     capacity_pointer: *mut usize,
+    stream: *mut libc::FILE,
+) -> isize {
+    read_up_to(line_pointer, capacity_pointer, i32::from(b'\n'), stream)
+}
+
+/// POSIX `getdelim` backed by the game's heap so callers can safely pass `*line_pointer` to `free`.
+pub(super) extern "C" fn read_up_to(
+    line_pointer: *mut *mut c_char,
+    capacity_pointer: *mut usize,
+    last: i32,
     stream: *mut libc::FILE,
 ) -> isize {
     if line_pointer.is_null() || capacity_pointer.is_null() || stream.is_null() {
@@ -125,7 +135,7 @@ extern "C" fn read_line(
         }
         unsafe { *buffer.add(length) = byte as u8 };
         length += 1;
-        if byte == i32::from(b'\n') {
+        if byte == last {
             break;
         }
     }

@@ -25,19 +25,30 @@ macro_rules! variadic {
 pub(crate) use variadic;
 
 mod availability;
+mod bsd_text;
+mod characters;
 mod checked_buffers;
 mod compiler_runtime;
+mod dates;
+mod digits;
 mod error_messages;
 mod format;
 mod maths;
-mod random_numbers;
+mod maths_more;
+mod numbers_and_lists;
+pub(crate) mod random_numbers;
 pub(crate) mod regular_expressions;
 mod runes;
+mod scanning;
 mod standard_io;
+mod streams;
+mod text_conversion;
 mod text_functions;
 mod time_zones;
 mod unique_identifiers;
 mod vector_matrices;
+mod wide_streams;
+mod wide_text;
 
 pub(crate) use error_messages::error_message;
 pub use format::stdout_file;
@@ -69,30 +80,6 @@ extern "C" {
     fn sinf(x: f32) -> f32;
     fn tanf(x: f32) -> f32;
     fn __cxa_atexit(callback: usize, argument: usize, dso: usize) -> i32;
-    fn wcscat(first: usize, second: usize) -> usize;
-    fn wcschr(text: usize, character: i32) -> usize;
-    fn wcscmp(first: usize, second: usize) -> i32;
-    fn wcscpy(first: usize, second: usize) -> usize;
-    fn wcslen(text: usize) -> usize;
-    fn wcsncmp(first: usize, second: usize, limit: usize) -> i32;
-    fn wcsncpy(first: usize, second: usize, limit: usize) -> usize;
-    fn wcsrchr(text: usize, character: i32) -> usize;
-    fn wcsstr(first: usize, second: usize) -> usize;
-    fn wcstod(text: usize, end: usize) -> f64;
-    fn wcstoul(text: usize, end: usize, base: i32) -> u64;
-    fn wcstoull(text: usize, end: usize, base: i32) -> u64;
-    fn wcstol(text: usize, end: usize, base: i32) -> i64;
-    fn wcstoll(text: usize, end: usize, base: i32) -> i64;
-    fn wcstof(text: usize, end: usize) -> f32;
-    fn wcsncat(first: usize, second: usize, limit: usize) -> usize;
-    fn wcsspn(first: usize, second: usize) -> usize;
-    fn wcscspn(first: usize, second: usize) -> usize;
-    fn wcspbrk(first: usize, second: usize) -> usize;
-    fn wcsnlen(text: usize, limit: usize) -> usize;
-    fn wmemcpy(first: usize, second: usize, count: usize) -> usize;
-    fn wmemset(first: usize, character: u32, count: usize) -> usize;
-    fn wmemmove(first: usize, second: usize, count: usize) -> usize;
-    fn wmemcmp(first: usize, second: usize, count: usize) -> i32;
 }
 
 #[repr(C)]
@@ -210,8 +197,6 @@ pub fn register(registry: &mut Registry) {
         strspn,
         strpbrk
     );
-    registry.function("rand", super::host::rand as usize);
-    registry.function("srand", super::host::srand as usize);
     registry.function("div", integer_div as usize);
     registry.function("bzero", libc_bzero as usize);
     registry.function("memset_s", memset_secure as usize);
@@ -232,52 +217,6 @@ pub fn register(registry: &mut Registry) {
     registry.function("powf", powf as usize);
     registry.function("sinf", sinf as usize);
     registry.function("tanf", tanf as usize);
-    macro_rules! wide {
-        ($($name:ident),* $(,)?) => { $( registry.function(stringify!($name), $name as usize); )* };
-    }
-    wide!(
-        wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, wcstod, wcstoul, wcstoull, wcstol,
-        wcstoll, wcstof, wcsncat, wcsspn, wcscspn, wcspbrk, wcsnlen, wmemcpy, wmemset, wmemmove, wmemcmp
-    );
-    // These depend on the character set, so they run in the game's LC_CTYPE.
-    macro_rules! in_guest_ctype {
-        ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty),* $(,)?) => {
-            $(
-                extern "C" fn $name($($arg: $ty),*) -> $ret {
-                    crate::apple_system::extra::with_guest_ctype(|| unsafe { host::$name($($arg),*) })
-                }
-                registry.function(stringify!($name), $name as usize);
-            )*
-        };
-    }
-    mod host {
-        extern "C" {
-            pub fn towlower(character: u32) -> u32;
-            pub fn towupper(character: u32) -> u32;
-            pub fn iswspace(character: u32) -> i32;
-            pub fn iswalpha(character: u32) -> i32;
-            pub fn iswdigit(character: u32) -> i32;
-            pub fn iswalnum(character: u32) -> i32;
-            pub fn iswupper(character: u32) -> i32;
-            pub fn iswlower(character: u32) -> i32;
-            pub fn iswpunct(character: u32) -> i32;
-            pub fn wcscasecmp(first: usize, second: usize) -> i32;
-            pub fn wcsncasecmp(first: usize, second: usize, limit: usize) -> i32;
-        }
-    }
-    in_guest_ctype!(
-        towlower(character: u32) -> u32,
-        towupper(character: u32) -> u32,
-        iswspace(character: u32) -> i32,
-        iswalpha(character: u32) -> i32,
-        iswdigit(character: u32) -> i32,
-        iswalnum(character: u32) -> i32,
-        iswupper(character: u32) -> i32,
-        iswlower(character: u32) -> i32,
-        iswpunct(character: u32) -> i32,
-        wcscasecmp(first: usize, second: usize) -> i32,
-        wcsncasecmp(first: usize, second: usize, limit: usize) -> i32,
-    );
     registry.function("__sincosf_stret", sincosf_stret as usize);
     registry.function("memset_pattern4", memset_pattern4 as usize);
     registry.function("memset_pattern16", memset_pattern16 as usize);
@@ -298,10 +237,21 @@ pub fn register(registry: &mut Registry) {
     format::register(registry);
     runes::register(registry);
     maths::register(registry);
+    maths_more::register(registry);
+    characters::register(registry);
+    bsd_text::register(registry);
+    numbers_and_lists::register(registry);
+    scanning::register(registry);
+    streams::register(registry);
+    wide_text::register(registry);
+    wide_streams::register(registry);
+    dates::register(registry);
+    digits::register(registry);
     compiler_runtime::register(registry);
     vector_matrices::register(registry);
     random_numbers::register(registry);
     text_functions::register(registry);
+    text_conversion::register(registry);
     standard_io::register(registry);
     error_messages::register(registry);
     checked_buffers::register(registry);
@@ -309,6 +259,12 @@ pub fn register(registry: &mut Registry) {
     unique_identifiers::register(registry);
     regular_expressions::register(registry);
     availability::register(registry);
+}
+
+/// Second names of functions; called when every other C function is registered.
+pub(super) fn register_other_names(registry: &mut Registry) {
+    maths_more::register_long_double_names(registry);
+    numbers_and_lists::register_other_names(registry);
 }
 
 extern "C" fn sincosf_stret(x: f32) -> SinCos {

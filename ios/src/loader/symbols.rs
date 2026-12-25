@@ -3,7 +3,8 @@
 //! Used by `super::run` (during registration), `super::load` (to bind Mach-O imports), and
 //! every stand-in module (`apple_objects`, `apple_system`, `fw`, `cxx`). Uses `std::collections::HashMap`.
 //!
-//! Main parts, in order: `Kind`, `Registry`, global `with` / `lookup`, and permanent `leak` / `leak_cstr`.
+//! Main parts, in order: `Kind`, `Registry`, global `with` / `lookup`, and permanent `leak` / `leak_cstr` /
+//! `lasting_text`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -38,6 +39,16 @@ impl Registry {
 
     pub fn get(&self, name: &str) -> Option<(usize, Kind)> {
         self.entries.get(name).copied()
+    }
+
+    /// The name of the function at `address`: the first by name when several share it.
+    pub fn function_at(&self, address: usize) -> Option<String> {
+        self.entries
+            .iter()
+            .filter(|(_, &entry)| entry == (address, Kind::Function))
+            .map(|(name, _)| name)
+            .min()
+            .cloned()
     }
 
     pub fn len(&self) -> usize {
@@ -75,6 +86,17 @@ pub fn leak_cstr(text: &str) -> usize {
     let mut bytes = text.as_bytes().to_vec();
     bytes.push(0);
     Box::leak(bytes.into_boxed_slice()).as_ptr() as usize
+}
+
+/// Like `leak_cstr`, but one text is made only once however often it is asked for.
+pub fn lasting_text(text: &str) -> usize {
+    static TEXTS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+    *TEXTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .entry(text.to_string())
+        .or_insert_with(|| leak_cstr(text))
 }
 
 fn registry() -> &'static Mutex<Registry> {

@@ -54,6 +54,11 @@ pub fn count() -> i32 {
     COUNT.load(Ordering::SeqCst)
 }
 
+/// Where the program's own name is kept, as `_NSGetProgname` hands it out.
+pub fn name_cell() -> usize {
+    PROGRAM_NAME.as_ptr() as usize
+}
+
 /// The `argv` list, as an address.
 pub fn arguments() -> usize {
     ARGUMENTS.load(Ordering::SeqCst) as usize
