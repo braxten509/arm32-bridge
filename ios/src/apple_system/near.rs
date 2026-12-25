@@ -8,15 +8,26 @@
 //! pages consume no RAM. Free `(start, length)` runs are coalesced on release, and callers
 //! fall back to the host allocator if the stretch fills up.
 //!
-//! Main parts, in order: reservation constants, `Area` and signal-masking `Quiet` guard,
+//! The stretch, and the programs `loader::mapping` places with `map_low`, sit at low
+//! addresses as on an iPhone. LuaJIT takes no memory at 2^47 or above, where Android puts
+//! everything by itself.
+//!
+//! Main parts, in order: reservation constants, `Area` and signal-masking `Quiet` guard, `map_low`,
 //! public `contains`/`map`/`unmap`/`claim`/`first_used_part` entry points, free-run `join`, and unit tests.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const SIZE: usize = 12 << 30;
 const LINE: usize = 4 << 30;
+/// Where `map_low` starts looking: above the first 4 GiB, which Android's own runtime uses.
+const LOWEST: usize = 16 << 30;
+/// The first address LuaJIT refuses.
+const LOW_END: usize = 1 << 47;
+/// How far `map_low` moves on when a place is taken, and how often it does.
+const LOW_STEP: usize = 1 << 30;
+const LOW_TRIES: usize = 256;
 
 struct Area {
     start: usize,
@@ -28,7 +39,7 @@ struct Area {
 fn area() -> Option<&'static Area> {
     static AREA: OnceLock<Option<Area>> = OnceLock::new();
     AREA.get_or_init(|| {
-        let raw = reserve(0, SIZE + LINE, false)?;
+        let raw = map_low(SIZE + LINE, libc::PROT_NONE, libc::MAP_NORESERVE)?;
         let start = (raw + LINE - 1) & !(LINE - 1);
         unsafe {
             if start > raw {
@@ -46,12 +57,32 @@ fn area() -> Option<&'static Area> {
     .as_ref()
 }
 
-/// Maps `length` bytes of inaccessible, uncommitted pages (at `address` exactly
-/// when it isn't 0).
-fn reserve(address: usize, length: usize, fixed: bool) -> Option<usize> {
-    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | if fixed { libc::MAP_FIXED } else { 0 };
+/// Maps `length` fresh bytes at a low address, or wherever the system likes when it has no low place left.
+pub fn map_low(length: usize, protection: i32, extra_flags: i32) -> Option<usize> {
+    static NEXT: AtomicUsize = AtomicUsize::new(LOWEST);
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | extra_flags;
+    let map_at = |hint: usize| {
+        let raw = unsafe { libc::mmap(hint as *mut _, length, protection, flags, -1, 0) };
+        (raw != libc::MAP_FAILED).then_some(raw as usize)
+    };
+    for _ in 0..LOW_TRIES {
+        let taken = length.checked_next_multiple_of(LOW_STEP)?;
+        let hint = NEXT.fetch_add(taken, Ordering::Relaxed);
+        // The hint is only a wish: a taken place gives another one, often a high one.
+        let address = map_at(hint)?;
+        if address.checked_add(length)? <= LOW_END {
+            return Some(address);
+        }
+        unsafe { libc::munmap(address as *mut _, length) };
+    }
+    map_at(0)
+}
+
+/// Makes the pages at `address` inaccessible and empty again.
+fn reserve(address: usize, length: usize) -> bool {
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED;
     let raw = unsafe { libc::mmap(address as *mut _, length, libc::PROT_NONE, flags, -1, 0) };
-    (raw != libc::MAP_FAILED).then_some(raw as usize)
+    raw != libc::MAP_FAILED
 }
 
 /// The free runs, with every signal held back while they are locked: a thread
@@ -138,7 +169,7 @@ pub fn unmap(address: usize, length: usize) -> bool {
     }
     let start = address & !(area.page - 1);
     let end = (address.saturating_add(length).saturating_add(area.page - 1) & !(area.page - 1)).min(area.start + SIZE);
-    if end > start && reserve(start, end - start, true).is_some() {
+    if end > start && reserve(start, end - start) {
         join(&mut lock_free(area).1, start, end - start);
     }
     true

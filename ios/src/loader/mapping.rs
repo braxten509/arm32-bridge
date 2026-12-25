@@ -14,6 +14,7 @@ use super::images::{Dependency, Loaded};
 use super::library_search::{self, Asker, Place};
 use super::macho::{Image, LibraryKind, FILE_TYPE_EXECUTABLE};
 use super::swift_libraries;
+use crate::apple_system::near;
 
 /// How every name made by Swift 5 and later starts in a program.
 const SWIFT_NAME_START: &str = "_$s";
@@ -226,26 +227,14 @@ fn map_file(path: &str, app_folder: &str) -> Result<Loaded, String> {
         .max()
         .ok_or("program has no segments")?;
     let span = (top - base) as usize;
-    let memory = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            span,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-            0,
-        )
-    };
-    if memory == libc::MAP_FAILED {
-        return Err(format!("can't reserve {span} bytes for the program"));
-    }
-    let start = memory as usize;
+    let start = near::map_low(span, libc::PROT_READ | libc::PROT_WRITE, 0)
+        .ok_or_else(|| format!("can't reserve {span} bytes for the program"))?;
     let slide = (start as u64).wrapping_sub(base);
     for segment in image.segments.iter().filter(|segment| segment.name != "__PAGEZERO") {
         let from = segment.file_offset as usize;
         let size = segment.file_size.min(segment.vm_size) as usize;
         let Some(bytes) = from.checked_add(size).and_then(|past| image.data.get(from..past)) else {
-            unsafe { libc::munmap(memory, span) };
+            unsafe { libc::munmap(start as *mut _, span) };
             return Err(format!("segment {} lies outside the file", segment.name));
         };
         let to = (segment.vm_address - base) as usize;
