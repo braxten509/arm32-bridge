@@ -17,6 +17,7 @@ use arm32_bridge::iphone_32bit;
 use arm32_bridge::translator::send_cache;
 
 use super::test_support::{alloc, call, cstring, errno, setup, three_words, words};
+use crate::apple::shared::test_gate::HANG_LIMIT;
 
 #[test]
 fn signals_use_darwins_numbers_and_layouts() {
@@ -169,10 +170,8 @@ fn mach_memory_calls_work_on_guest_memory() {
 #[test]
 fn mach_suspends_blocked_guest_with_nested_counts() {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     const MARKER: u32 = 0x1234_9876;
-    const WAIT_LIMIT: Duration = Duration::from_millis(500);
     static READY: Mutex<Option<mpsc::Sender<u32>>> = Mutex::new(None);
     static RELEASE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
 
@@ -183,7 +182,7 @@ fn mach_suspends_blocked_guest_with_nested_counts() {
         let release = RELEASE.lock().unwrap().take().unwrap();
         runtime::without_gil(|| {
             ready.send(port).unwrap();
-            release.recv_timeout(WAIT_LIMIT).unwrap();
+            release.recv_timeout(HANG_LIMIT).unwrap();
         });
         Ret::U32(marker)
     }
@@ -199,7 +198,7 @@ fn mach_suspends_blocked_guest_with_nested_counts() {
         let _gil = runtime::hold_gil();
         runtime::call_guest(runtime::engine(), entry, &[MARKER]).unwrap()
     });
-    let port = waiting.recv_timeout(WAIT_LIMIT).unwrap();
+    let port = waiting.recv_timeout(HANG_LIMIT).unwrap();
     let state = alloc(17 * 4);
     let count = words(&[17]);
     let port_array = alloc(4);
@@ -230,43 +229,63 @@ fn mach_suspends_blocked_guest_with_nested_counts() {
 fn mach_suspends_running_guest() {
     setup();
     let gate = words(&[0, 0]);
-    // mov r2, #1; str r2, [r0, #4]; ldr r2, [r0]; cmp r2, #0; beq ldr; bx lr
+    let mut pipe = [0i32; 2];
+    assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+    // push {r4,lr}; mov r4, r0; mov r0, r1; add r1, r4, #4; mov r2, #1; str r2, [r4, #4];
+    // mov r12, #4; svc #0x80 (write one byte); ldr r2, [r4]; cmp r2, #0; beq ldr; pop {r4,pc}
     let entry = words(&[
+        0xE92D_4010,
+        0xE1A0_4000,
+        0xE1A0_0001,
+        0xE284_1004,
         0xE3A0_2001,
-        0xE580_2004,
-        0xE590_2000,
+        0xE584_2004,
+        0xE3A0_C004,
+        0xEF00_0080,
+        0xE594_2000,
         0xE352_0000,
         0x0AFF_FFFC,
-        0xE12F_FF1E,
+        0xE8BD_8010,
     ]);
     let (ready, waiting) = std::sync::mpsc::channel();
+    let write_end = pipe[1] as u32;
     let worker = std::thread::spawn(move || {
         let _gil = runtime::hold_gil();
         let uc = runtime::engine();
         ready
             .send(arm32_bridge::android::system_calls::threads::current_handle())
             .unwrap();
-        runtime::call_guest(uc, entry, &[gate]).unwrap();
+        runtime::call_guest(uc, entry, &[gate, write_end]).unwrap();
     });
     let stop = unsafe { &*mem().host(gate).cast::<AtomicU32>() };
-    let started = unsafe { &*mem().host(gate + 4).cast::<AtomicU32>() };
-    let port = waiting.recv_timeout(std::time::Duration::from_millis(500)).unwrap();
-    if !super::test_support::soon(|| started.load(Ordering::Acquire) != 0) {
+    let port = waiting.recv_timeout(HANG_LIMIT).unwrap();
+    // The guest's write wakes this read just before its loop starts.
+    let mut readable = libc::pollfd {
+        fd: pipe[0],
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let limit = HANG_LIMIT.as_millis() as i32;
+    if unsafe { libc::poll(&mut readable, 1, limit) } != 1 {
         stop.store(1, Ordering::Release);
-        panic!("the guest did not reach its loop");
+        panic!("hung: the guest did not reach its loop");
     }
     let state = alloc(17 * 4);
     let count = words(&[17]);
     let suspended = call("thread_suspend", [port, 0, 0, 0], &[]).0;
     let status = call("thread_get_state", [port, 1, state, count], &[]).0;
     let address = mem().read_u32(state + 15 * 4);
-    let argument = mem().read_u32(state);
+    let argument = mem().read_u32(state + 4 * 4);
     stop.store(1, Ordering::Release);
     let resumed = call("thread_resume", [port, 0, 0, 0], &[]).0;
     worker.join().unwrap();
     assert_eq!((suspended, status, resumed), (0, 0, 0));
     assert_eq!(argument, gate);
-    assert!((entry + 8..entry + 24).contains(&address));
+    // At the write or in the loop after it.
+    assert!((entry + 28..entry + 48).contains(&address), "{:#x}", address - entry);
+    for descriptor in pipe {
+        unsafe { libc::close(descriptor) };
+    }
 }
 
 /// Verifies host threads (dispatch workers, timers) return their guest stack when they exit.
@@ -395,33 +414,37 @@ fn send_lane_jumps_straight_to_remembered_method() {
     let selector = cstring("testLaneSelector");
     let _gil = runtime::hold_gil();
     let uc = runtime::engine();
-    let mut send_selector =
-        |receiver: u32, selector: u32| runtime::call_guest(uc, caller, &[receiver, selector, 5, stub]).unwrap() as u32;
+    // Calls `target` with a message send's arguments.
+    let mut call = |target: u32, receiver: u32, selector: u32| {
+        runtime::call_guest(uc, caller, &[receiver, selector, 5, target]).unwrap() as u32
+    };
     // Colliding selector in the same cache slot.
     let other = selector + (4 << send_cache::BITS);
     let calls = || CALLS.load(Ordering::SeqCst);
-    assert_eq!(send_selector(receiver, selector), 1000, "not remembered yet");
+    assert_eq!(call(stub, receiver, selector), 1000, "not remembered yet");
     cache.put(class, selector, method | 1);
-    let mut tries = 0;
-    while send_selector(receiver, selector) == 1000 {
-        tries += 1;
-        assert!(tries < 100_000, "the lane never took the message");
+    // The lane just made goes live with the next batch of translated blocks: run more
+    // new code (`bx lr`, Thumb) than a batch holds, so nothing waits for the batch's age.
+    let fresh = alloc(64 * 4);
+    for block in (0..64).map(|index| fresh + index * 4) {
+        mem().write_bytes(block, &0x4770u16.to_le_bytes());
+        call(block | 1, receiver, selector);
     }
     let before = calls();
     assert_eq!(
-        send_selector(receiver, selector),
+        call(stub, receiver, selector),
         6,
         "straight to the method, r2 as the caller left it"
     );
     assert_eq!(calls(), before, "the function was not called");
-    assert_eq!(send_selector(0, selector), 1000, "a nil receiver goes to the function");
+    assert_eq!(call(stub, 0, selector), 1000, "a nil receiver goes to the function");
     assert_eq!(
-        send_selector(receiver, other),
+        call(stub, receiver, other),
         1000,
         "another selector goes to the function"
     );
     cache.clear();
-    assert_eq!(send_selector(receiver, selector), 1000, "forgotten");
+    assert_eq!(call(stub, receiver, selector), 1000, "forgotten");
 }
 
 #[test]

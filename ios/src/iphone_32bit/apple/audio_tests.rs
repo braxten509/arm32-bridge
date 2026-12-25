@@ -85,18 +85,13 @@ fn render_call_is_silent_while_the_guest_lock_is_kept() {
     let keeper = std::thread::spawn(move || {
         let _gil = runtime::hold_gil();
         held.send(()).unwrap();
-        let _ = wait_over.recv_timeout(std::time::Duration::from_millis(500));
+        // Ends early only in a hung run: a render that waits for the lock then runs game code.
+        let _ = wait_over.recv_timeout(crate::apple::shared::test_gate::HANG_LIMIT);
     });
     holding.recv().unwrap();
-    let started = std::time::Instant::now();
     let out = sound::render_input(unit, 0, 64);
-    let waited = started.elapsed();
     over.send(()).unwrap();
     keeper.join().unwrap();
-    assert!(
-        waited < std::time::Duration::from_millis(150),
-        "waited {waited:?} for the guest lock"
-    );
     assert!(
         out.iter().all(|&sample| sample == 0.0),
         "silence while the lock is kept"

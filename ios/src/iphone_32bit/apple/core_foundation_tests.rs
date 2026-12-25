@@ -10,10 +10,13 @@
 //!
 //! Main parts, in order: Core Foundation string encoding constants followed by the ten test cases.
 
+use std::sync::Arc;
+
 use arm32_bridge::engine::runtime::{self, mem};
 
-use crate::apple::core_data::{collections, crypto, data, foundation, string};
+use crate::apple::core_data::{collections, crypto, data, foundation, run_loop, string};
 use crate::apple::shared::counted;
+use crate::apple::shared::test_gate::{open_when_blocking, Gate};
 use crate::apple_objects::runtime as objc_runtime;
 use crate::loader;
 
@@ -384,14 +387,34 @@ fn the_bundle_url_path_is_the_bundle_path() {
 fn cf_run_loop_run_in_mode_takes_the_guest_double_and_times_out() {
     setup();
     let mode = guest_of(string::make("kCFRunLoopDefaultMode"));
-    let bits = 0.1f64.to_bits();
-    let start = std::time::Instant::now();
-    let (result, _) = call("CFRunLoopRunInMode", [mode, bits as u32, (bits >> 32) as u32, 0], &[]);
-    let elapsed = start.elapsed().as_secs_f64();
-    assert_eq!(result, 3, "kCFRunLoopRunTimedOut");
-    // Its halves swapped read as a number below zero, which ends at once. No upper limit: a busy
-    // computer may take any time to get back here.
-    assert!(elapsed >= 0.08, "the timeout double arrived ({elapsed}s)");
+    let run = |seconds: f64, return_after: u32| {
+        let bits = seconds.to_bits();
+        call(
+            "CFRunLoopRunInMode",
+            [mode, bits as u32, (bits >> 32) as u32, return_after],
+            &[],
+        )
+        .0
+    };
+    run_loop::as_main(|| {
+        assert_eq!(run(0.0, 0), 3, "kCFRunLoopRunTimedOut");
+        // A long time keeps the loop asleep until work arrives. With its halves swapped it reads
+        // as next to nothing, and the run ends before any can.
+        let asleep = Arc::new(Gate::new());
+        let run_loop = run_loop::this_threads_loop();
+        let poster = std::thread::spawn({
+            let asleep = asleep.clone();
+            move || {
+                asleep.wait();
+                run_loop::post_to(run_loop, run_loop::Work::Native(Box::new(|| {})));
+            }
+        });
+        open_when_blocking(&asleep);
+        let result = run(1000.0, 1);
+        asleep.open();
+        poster.join().unwrap();
+        assert_eq!(result, 4, "the timeout double arrived");
+    });
 }
 
 #[test]

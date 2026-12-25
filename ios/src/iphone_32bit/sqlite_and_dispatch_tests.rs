@@ -8,17 +8,18 @@
 //! SQLite callback lock-release test.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use arm32_bridge::engine::runtime::{self, mem, ArgSource, Args, Ret, Uc};
 use arm32_bridge::iphone_32bit;
+
+use crate::apple::shared::test_gate::{open_when_blocking, Gate, HANG_LIMIT};
 
 use super::objects::bridge::{dispatch_from_host, set_block_owner, Bridge, Special};
 use super::objects::functions::{call_function, Ctx};
 use super::objects::mirror;
 use super::objects::testing::Fake;
-use super::test_support::{alloc, call, cstring, setup, soon};
+use super::test_support::{alloc, call, cstring, setup};
 
 #[test]
 fn sqlite_round_trip_with_guest_callbacks() {
@@ -158,8 +159,10 @@ fn dispatch_groups_timers_and_after_run_guest_blocks() {
         call_function(&context, name, &word_at).unwrap()
     };
     let runs: &'static Mutex<Vec<u32>> = Box::leak(Box::new(Mutex::new(Vec::new())));
+    let ran: &'static Gate = Box::leak(Box::default());
     guest.code(0x5101, move |words| {
         runs.lock().unwrap().push(guest.u32_at(words[0] + 20));
+        ran.open();
         0
     });
     let descriptor = guest.words(&[0, 24, guest.text("v4@?0")]);
@@ -180,16 +183,27 @@ fn dispatch_groups_timers_and_after_run_guest_blocks() {
     assert_ne!(call_dispatch("dispatch_group_wait", &[group, 0, 0]) as u32, 0);
     let queue = call_dispatch("dispatch_queue_create", &[guest.text("timers"), 0]) as u32;
     call_dispatch("dispatch_group_notify", &[group, queue, block(4)]);
-    std::thread::sleep(Duration::from_millis(30));
+    // Returns once everything sent to the queue before it has run.
+    let drain = || {
+        call_dispatch("dispatch_sync", &[queue, block(0)]);
+    };
+    drain();
     assert_eq!(count(4), 0, "the group isn't empty yet");
     call_dispatch("dispatch_group_leave", &[group]);
-    assert!(soon(|| count(4) == 1), "notify ran once the group emptied");
+    drain();
+    assert_eq!(count(4), 1, "notify ran once the group emptied");
 
-    // dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 ms), queue, block)
-    let later = call_dispatch("dispatch_time", &[0, 0, 20_000_000, 0]);
-    let [low, high] = split(later);
-    call_dispatch("dispatch_after", &[low, high, queue, block(5)]);
-    assert!(soon(|| count(5) == 1), "dispatch_after ran its block");
+    // dispatch_after: an hour ahead the block is held back; a time that has come runs it.
+    let after = |delta: u64, number: u32| {
+        let [delta_low, delta_high] = split(delta);
+        let [low, high] = split(call_dispatch("dispatch_time", &[0, 0, delta_low, delta_high]));
+        call_dispatch("dispatch_after", &[low, high, queue, block(number)]);
+    };
+    after(3_600_000_000_000, 7);
+    after(0, 5);
+    drain();
+    assert_eq!(count(5), 1, "dispatch_after ran its block");
+    assert_eq!(count(7), 0, "dispatch_after ran its block early");
 
     // Timer source: starts suspended, fires repeatedly after resume, and stops when suspended.
     let kind = iphone_32bit::data_address("_dispatch_source_type_timer").expect("_dispatch_source_type_timer");
@@ -197,18 +211,21 @@ fn dispatch_groups_timers_and_after_run_guest_blocks() {
     assert_ne!(source, 0);
     call_dispatch("dispatch_source_set_event_handler", &[source, block(6)]);
     let [start_low, start_high] = split(call_dispatch("dispatch_time", &[0, 0, 0, 0]));
+    // Every nanosecond: it is due again whenever its thread looks.
     call_dispatch(
         "dispatch_source_set_timer",
-        &[source, start_low, start_high, 5_000_000, 0, 0, 0],
+        &[source, start_low, start_high, 1, 0, 0, 0],
     );
-    std::thread::sleep(Duration::from_millis(30));
+    drain();
     assert_eq!(count(6), 0, "a new source is suspended");
     call_dispatch("dispatch_resume", &[source]);
-    assert!(soon(|| count(6) >= 2), "the timer fires again and again");
+    ran.wait_until(|| count(6) >= 2);
     call_dispatch("dispatch_suspend", &[source]);
-    std::thread::sleep(Duration::from_millis(30));
+    // A handler already sent finds the source suspended; after it nothing more is sent.
+    drain();
     let fired = count(6);
-    std::thread::sleep(Duration::from_millis(50));
+    drain();
+    drain();
     assert_eq!(count(6), fired, "suspended, it stops");
 }
 
@@ -297,14 +314,15 @@ fn gil_mode_sqlite_callbacks_let_other_threads_wait_for_the_connection() {
     static DATABASE: AtomicU32 = AtomicU32::new(0);
     static OTHER: Mutex<Option<std::sync::mpsc::Receiver<u32>>> = Mutex::new(None);
     fn row(_uc: &mut Uc, _args: &mut Args) -> Ret {
-        let (entering, entered) = std::sync::mpsc::channel();
+        let entering = Arc::new(Gate::new());
         let (finished, result) = std::sync::mpsc::channel();
         *OTHER.lock().unwrap() = Some(result);
+        let blocking = entering.clone();
         std::thread::spawn(move || {
             let _gil = runtime::hold_gil();
             let out = alloc(4);
             let sql = cstring("select 2");
-            entering.send(()).unwrap();
+            open_when_blocking(&blocking);
             let answer = call(
                 "sqlite3_prepare_v2",
                 [DATABASE.load(Ordering::SeqCst), sql, u32::MAX, out],
@@ -313,10 +331,8 @@ fn gil_mode_sqlite_callbacks_let_other_threads_wait_for_the_connection() {
             .0;
             finished.send(answer).unwrap();
         });
-        runtime::without_gil(|| {
-            entered.recv().unwrap();
-            std::thread::sleep(Duration::from_millis(100));
-        });
+        // Until the other thread is about to wait for the connection, without the guest lock.
+        runtime::without_gil(|| entering.wait());
         Ret::U32(0)
     }
     setup();
@@ -336,15 +352,14 @@ fn gil_mode_sqlite_callbacks_let_other_threads_wait_for_the_connection() {
         .0;
         done.send(answer).unwrap();
     });
-    let wait = Duration::from_secs(5);
     assert_eq!(
-        exec.recv_timeout(wait),
+        exec.recv_timeout(HANG_LIMIT),
         Ok(0),
         "deadlock: the callback couldn't get the guest lock back"
     );
     let other = OTHER.lock().unwrap().take().expect("the callback ran");
     assert_eq!(
-        other.recv_timeout(wait),
+        other.recv_timeout(HANG_LIMIT),
         Ok(0),
         "the other thread's prepare went through after exec"
     );

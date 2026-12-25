@@ -359,7 +359,7 @@ fn gil_mode_waiting_threads_let_others_run_game_code() {
     extern "C" fn serve(_: Id, _: Sel, from_game: Id) {
         let _gil = (from_game != 0).then(runtime::hold_gil);
         loop {
-            run_loop::run_this_threads_loop_briefly();
+            run_loop::run_this_threads_loop_once();
         }
     }
     setup();
