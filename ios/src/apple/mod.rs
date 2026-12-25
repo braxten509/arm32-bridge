@@ -120,6 +120,7 @@ pub fn register(registry: &mut Registry) {
     core_data::data::deallocators::register(registry);
     services::uniform_types::register(registry);
     services::user_activity::register(registry);
+    services::everyday::register();
     services::haptics::register(registry);
     services::game_controller::register(registry);
     shared::sdk_constants::register(registry);

@@ -142,6 +142,7 @@ Known differences:
 - [x] Sprites: a full physics engine (real outlines, tumbling, joints, fields), in `sprite_kit/rigid_bodies/`
 - [x] Tinted pictures and `maskedCorners`
 - [x] GameplayKit (`services/gameplay_kit/`) and particle layers (`CAEmitterLayer`, `layers/emitter_*.rs`)
+- [x] Everyday classes that only keep settings or that this phone lacks, as tables (`shared/described.rs`, `services/everyday/`, `services/unavailable/absent_*.rs`)
 - [ ] `GCVirtualController` (its look needs the owner's choice)
 
 ## Log
@@ -181,5 +182,6 @@ Known differences:
 - 2026-12-25: 25 review points on the C functions settled, 3D objects can be animated, and `MTKTextureLoader`, which was
   missing altogether, reads pictures and texture files. The curve of `SCNTransaction` without one given is a guess.
 - 2026-12-25: GameplayKit and particle layers written from Apple's documentation, and spring animations of views swing.
+- 2026-12-25: about 190 everyday classes added (undo, file sizes, "5 minutes ago", notification buttons, photos, nearby players, ...); `programs/everyday.m` checks them.
   Not yet compared with Apple: `game_logic` and `particles`. Random numbers of a given seed differ from Apple's, and
   particles that add light (`additive`) are drawn over each other.

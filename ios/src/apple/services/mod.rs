@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod contacts;
+pub mod everyday;
 pub mod extras;
 pub mod game_center;
 pub mod game_controller;

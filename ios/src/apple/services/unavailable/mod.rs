@@ -9,6 +9,8 @@
 //!
 //! Main parts, in order: submodule declarations, `register`, and shared delegate/property helpers.
 
+mod absent_networks;
+mod absent_services;
 mod accounts;
 mod ads;
 mod authentication;
@@ -35,6 +37,8 @@ use crate::loader::symbols::Registry;
 /// LocalAuthentication, CoreLocation, iAd, MessageUI, MetricKit, SafariServices, Social, and
 /// CoreTelephony classes and constants.
 pub fn register(registry: &mut Registry) {
+    absent_services::register();
+    absent_networks::register();
     accounts::register(registry);
     ads::register(registry);
     authentication::register(registry);
