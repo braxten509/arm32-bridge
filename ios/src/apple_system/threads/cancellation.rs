@@ -149,6 +149,8 @@ pub fn waiting<T>(condition: usize, work: impl FnOnce() -> T) -> T {
         slot.blocked_in.store(condition, Ordering::SeqCst);
     }
     cancel_point();
+    #[cfg(test)]
+    crate::apple::shared::test_gate::about_to_block();
     let result = work();
     if let Some(slot) = slot {
         slot.blocked_in.store(BLOCKED_IN_NONE, Ordering::SeqCst);
@@ -176,6 +178,8 @@ pub fn blocking<T: PartialEq + From<i8>>(mut work: impl FnMut() -> T) -> T {
             slot.blocked_in.store(BLOCKED_IN_SYSCALL, Ordering::SeqCst);
         }
         cancel_point();
+        #[cfg(test)]
+        crate::apple::shared::test_gate::about_to_block();
         let result = work();
         let error = unsafe { *host_errno() };
         if let Some(slot) = slot {

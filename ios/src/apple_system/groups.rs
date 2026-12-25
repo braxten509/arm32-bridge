@@ -80,6 +80,8 @@ pub(crate) extern "C" fn dispatch_group_wait(handle: usize, timeout: u64) -> isi
     }
     let started = state.emptied;
     while state.emptied == started {
+        #[cfg(test)]
+        crate::apple::shared::test_gate::about_to_block();
         match deadline {
             None => state = group.empty.wait(state).unwrap(),
             Some(at) => {
@@ -191,19 +193,25 @@ pub fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use crate::apple::shared::test_gate::{open_when_blocking, Gate, HANG_LIMIT};
+    use std::sync::Arc;
 
     #[test]
     fn wait_ends_when_work_finished_even_if_new_work_entered_since() {
         let group = dispatch_group_create();
         dispatch_group_enter(group);
         let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || done.send(dispatch_group_wait(group, !0)).unwrap());
-        std::thread::sleep(Duration::from_millis(50)); // the waiter sleeps at count 1
-                                                       // The group empties, then new work enters before the waiter wakes up.
+        let waiting = Arc::new(Gate::new());
+        let waiter = waiting.clone();
+        std::thread::spawn(move || {
+            open_when_blocking(&waiter);
+            done.send(dispatch_group_wait(group, !0)).unwrap();
+        });
+        waiting.wait(); // the waiter sleeps at count 1
+                        // The group empties, then new work enters before the waiter wakes up.
         dispatch_group_leave(group);
         dispatch_group_enter(group);
-        let answer = finished.recv_timeout(Duration::from_millis(500));
+        let answer = finished.recv_timeout(HANG_LIMIT);
         dispatch_group_leave(group);
         assert_eq!(answer, Ok(0), "the wait ends: the group was empty after it began");
     }
@@ -213,7 +221,8 @@ mod tests {
     fn timed_out_wait_answers_49() {
         let group = dispatch_group_create();
         dispatch_group_enter(group);
-        assert_eq!(dispatch_group_wait(group, mach::now_nanos() + 1_000_000), 49);
+        // A time that has already come when the wait looks at it.
+        assert_eq!(dispatch_group_wait(group, mach::now_nanos()), 49);
         dispatch_group_leave(group);
     }
 }

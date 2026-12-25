@@ -406,8 +406,14 @@ unsafe fn apply_neon_registers(slot: &Slot, context: *mut libc::ucontext_t) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
-    use std::time::Duration;
+    use crate::apple::shared::test_gate::HANG_LIMIT;
+    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+    /// Whether the thread is parked in the suspend handler, `count` suspends deep.
+    fn parked(port: u32, count: u32) -> bool {
+        let slot = super::find(port as i32);
+        super::suspend_count(port as i32) == count && slot.is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == 1)
+    }
 
     fn function(name: &str) -> usize {
         let mut registry = crate::loader::symbols::Registry::default();
@@ -429,23 +435,32 @@ mod tests {
         static PORT: AtomicI32 = AtomicI32::new(0);
         static STACK: AtomicUsize = AtomicUsize::new(0);
         static STOP: AtomicI32 = AtomicI32::new(0);
+        // Futex words, so a suspended thread never holds a lock the test needs.
+        static STARTED: AtomicU32 = AtomicU32::new(0);
+        let (ended, end) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let local = 0u64;
             STACK.store(&local as *const u64 as usize, Ordering::SeqCst);
             PORT.store(mach_thread_self() as i32, Ordering::SeqCst);
+            STARTED.store(1, Ordering::SeqCst);
+            super::wake(&STARTED);
             while STOP.load(Ordering::Relaxed) == 0 {
                 COUNTER.fetch_add(1, Ordering::Relaxed);
             }
+            ended.send(()).unwrap();
         });
-        while PORT.load(Ordering::SeqCst) == 0 {
-            std::thread::yield_now();
-        }
+        let limit = libc::timespec {
+            tv_sec: HANG_LIMIT.as_secs() as _,
+            tv_nsec: 0,
+        };
+        super::wait_while(&STARTED, 0, Some(&limit));
+        assert_eq!(STARTED.load(Ordering::SeqCst), 1, "hung: the thread never started");
         let port = PORT.load(Ordering::SeqCst) as u32;
         assert_eq!(resume(port), 5, "resuming a running thread worked");
         assert_eq!(suspend(port), 0, "thread_suspend failed");
         assert_eq!(suspend(port), 0, "a second thread_suspend failed");
         let stopped_at = COUNTER.load(Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(30));
+        assert!(parked(port, 2), "thread_suspend returned before the thread stopped");
         assert_eq!(
             COUNTER.load(Ordering::SeqCst),
             stopped_at,
@@ -475,17 +490,17 @@ mod tests {
         );
 
         assert_eq!(resume(port), 0);
-        std::thread::sleep(Duration::from_millis(30));
+        assert!(parked(port, 1), "one resume undid two suspends");
         assert_eq!(
             COUNTER.load(Ordering::SeqCst),
             stopped_at,
-            "one resume undid two suspends"
+            "the thread ran after one of two resumes"
         );
         assert_eq!(resume(port), 0);
-        while COUNTER.load(Ordering::SeqCst) == stopped_at {
-            std::thread::yield_now();
-        }
+        // The thread has to run again to see this and end.
         STOP.store(1, Ordering::SeqCst);
+        end.recv_timeout(HANG_LIMIT)
+            .expect("hung: the resumed thread never ran");
         worker.join().unwrap();
     }
 }
