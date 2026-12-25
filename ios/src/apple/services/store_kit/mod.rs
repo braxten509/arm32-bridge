@@ -1,8 +1,7 @@
-//! In-app purchases (StoreKit) backed by a per-game owned-purchases file.
+//! In-app purchases (StoreKit) as on an iPhone that can't reach the store.
 //!
-//! Used by `crate::apple::register`. Reads `<game home>/owned-purchases.txt` (one product
-//! identifier per line, `#` comments) so owned DLC answers product requests, restores cleanly,
-//! and re-downloads for free while unowned items fail like an offline iPhone.
+//! Used by `crate::apple::register`. Product requests and payments fail with Apple's
+//! "cannot connect" error and restoring brings back nothing, so games carry on without the store.
 //!
 //! Uses `super::extras`, `crate::fw::{runloop, string}`, and `crate::loader::symbols`.
 //!
@@ -28,9 +27,7 @@ pub(super) const SK_ERROR_UNKNOWN: isize = 0;
 
 /// `SKPaymentTransactionState` values.
 pub(super) const PURCHASING: isize = 0;
-pub(super) const PURCHASED: isize = 1;
 pub(super) const FAILED: isize = 2;
-pub(super) const RESTORED: isize = 3;
 
 /// Registers StoreKit string constants, payment queue classes, and product/receipt requests.
 pub fn register(registry: &mut Registry) {

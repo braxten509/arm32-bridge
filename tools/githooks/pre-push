@@ -6,6 +6,11 @@ private=$(git rev-list main..owner 2>/dev/null)
 while read -r local_ref local_sha _remote_ref _remote_sha; do
     case $local_ref in refs/heads/owner|refs/heads/ios/owned-purchases*) echo "pre-push: $local_ref is owner-only; push it to 'private', not $remote_url" >&2; exit 1 ;; esac
     [ "$local_sha" = 0000000000000000000000000000000000000000 ] && continue
+    # What the code holds, too: once an owner-only commit is merged into main by mistake, the
+    # commit list above is empty and can no longer catch it.
+    if git grep -q -i -e 'owned-purchases' "$local_sha" -- . ':!tools/githooks' 2>/dev/null; then
+        echo "pre-push: $local_ref holds the owner-only purchase code; not pushing to $remote_url" >&2; exit 1
+    fi
     for c in $private; do
         if git merge-base --is-ancestor "$c" "$local_sha" 2>/dev/null; then
             echo "pre-push: $local_ref contains owner-only commit $c; not pushing to $remote_url" >&2; exit 1

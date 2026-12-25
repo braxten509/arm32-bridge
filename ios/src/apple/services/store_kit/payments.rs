@@ -6,21 +6,18 @@
 //!
 //! Uses `super::{post, storage, store_unavailable_error}`, `super::super::extras`,
 //! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`,
-//! and `crate::fw::{collections, data, runloop, string}`.
+//! and `crate::apple::core_data::{collections, run_loop, string}`.
 //!
-//! Main parts, in order: transaction-ID constants, `Queue` state and `QUEUES` map,
-//! `register`, queue delivery helpers, transaction builders, and Objective-C methods.
+//! Main parts, in order: the default quantity, `Queue` state and `QUEUES` map,
+//! `register`, queue delivery helpers, payment helpers, and Objective-C methods.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::extras;
-use super::storage::{copied, field, field_set, invalid_argument, object_with, owned, store_value, stored};
-use super::{post, store_unavailable_error, FAILED, PURCHASED, PURCHASING, RESTORED};
+use super::storage::{copied, field, field_set, invalid_argument, object_with, store_value, stored};
+use super::{post, store_unavailable_error, FAILED, PURCHASING};
 use crate::apple::core_data::collections;
-use crate::apple::core_data::data;
 use crate::apple::core_data::run_loop::Work;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -28,9 +25,6 @@ use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x100_0000_01b3;
-const ORIGINAL_NUMBER_MODULUS: u64 = 100_000_000_000_000;
 const DEFAULT_PAYMENT_QUANTITY: isize = 1;
 
 static QUEUES: Mutex<Option<HashMap<Id, Queue>>> = Mutex::new(None);
@@ -69,7 +63,7 @@ pub(super) fn register() {
                 restore_for_user as usize,
             ),
             ("transactions", transactions as usize),
-            // Owned products have nothing to download.
+            // Nothing is ever bought here, so there is nothing to download.
             ("startDownloads:", stubs::ignore_object as usize),
             ("pauseDownloads:", stubs::ignore_object as usize),
             ("resumeDownloads:", stubs::ignore_object as usize),
@@ -141,63 +135,17 @@ define_property!(
     DEFAULT_PAYMENT_QUANTITY
 );
 
-fn transaction_number() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
-    format!("{seconds}{:05}", NEXT.fetch_add(1, Ordering::Relaxed))
-}
-
-/// Returns a stable deterministic identifier for a product's original purchase.
-fn original_number(identifier: &str) -> String {
-    let hash = identifier.bytes().fold(FNV_OFFSET_BASIS, |hash, byte| {
-        (hash ^ byte as u64).wrapping_mul(FNV_PRIME)
-    });
-    format!("1{:014}", hash % ORIGINAL_NUMBER_MODULUS)
-}
-
 fn payment_for(identifier: &str) -> Id {
     object_with("SKPayment", &[("productIdentifier", string::make(identifier))])
 }
 
-/// Creates a settled `SKPaymentTransaction` for `payment`'s product.
-///
-/// Purchased or restored transactions carry an original transaction and empty
-/// receipt; failed ones carry the offline error, and `downloads` stays nil.
-fn transaction(identifier: &str, state: isize, payment: Id) -> Id {
-    let made = object_with("SKPaymentTransaction", &[("payment", payment)]);
-    settle(made, identifier, state);
-    made
-}
-
-/// Transitions a transaction to Purchased, Failed, or Restored.
-fn settle(made: Id, identifier: &str, state: isize) {
-    let now = extras::now_since_2001();
-    let mut values = vec![
-        ("transactionState", state as Id),
-        ("transactionDate", extras::date(now)),
-    ];
-    if state == FAILED {
-        values.push(("error", store_unavailable_error()));
-    } else {
-        let original = object_with(
-            "SKPaymentTransaction",
-            &[
-                ("payment", payment_for(identifier)),
-                ("transactionState", PURCHASED as Id),
-                ("transactionIdentifier", string::make(&original_number(identifier))),
-                ("transactionDate", extras::date(now)),
-                ("transactionReceipt", data::make(&[])),
-            ],
-        );
-        values.extend([
-            ("transactionIdentifier", string::make(&transaction_number())),
-            ("transactionReceipt", data::make(&[])),
-            ("originalTransaction", original),
-        ]);
-    }
-    for (name, value) in values {
+/// Ends a transaction as Failed, with the error an unreachable store gives.
+fn fail(made: Id) {
+    for (name, value) in [
+        ("transactionState", FAILED as Id),
+        ("transactionDate", extras::date(extras::now_since_2001())),
+        ("error", store_unavailable_error()),
+    ] {
         field_set(made, name, value);
     }
 }
@@ -303,7 +251,7 @@ extern "C" fn remove_observer(this: Id, _: Sel, observer: Id) {
     });
 }
 
-/// Queues a payment, succeeding for owned products and failing offline for unowned ones.
+/// Queues a payment, which then fails because the store can't be reached.
 ///
 /// Copies the payment up front so later mutations on `SKMutablePayment` have no
 /// effect. Notifies observers synchronously with `Purchasing`, then settles the
@@ -332,13 +280,7 @@ extern "C" fn add_payment(this: Id, _: Sel, payment: Id) {
         copied(runtime::send(payment, "applicationUsername", &[])),
     );
     field_set(copy, "requestData", runtime::send(payment, "requestData", &[]));
-    let state = if owned().contains(&identifier) {
-        crate::log!("store: game buys {identifier}: owned, so it is handed over again");
-        PURCHASED
-    } else {
-        crate::log!("store: game buys {identifier}: not owned, answered 'cannot connect'");
-        FAILED
-    };
+    crate::log!("store: game buys {identifier}: answered 'cannot connect'");
     let made = object_with(
         "SKPaymentTransaction",
         &[("payment", copy), ("transactionState", PURCHASING as Id)],
@@ -359,26 +301,14 @@ extern "C" fn add_payment(this: Id, _: Sel, payment: Id) {
             runtime::send(observer, updated, &[this, collections::array_from(&[made])]);
         }
     }
-    post(Work::Native(Box::new(move || settle(made, &identifier, state))));
+    post(Work::Native(Box::new(move || fail(made))));
     tell_later(this);
 }
 
-/// Restores every owned product and queues the restore-completed notification.
+/// Has nothing to restore, and queues the restore-completed notification.
 extern "C" fn restore(this: Id, _: Sel) {
-    let owned = owned();
-    crate::log!(
-        "store: game restores purchases: {} owned ({})",
-        owned.len(),
-        owned.join(", ")
-    );
-    let made: Vec<Id> = owned
-        .iter()
-        .map(|identifier| transaction(identifier, RESTORED, payment_for(identifier)))
-        .collect();
-    with_queue(this, |queue_state| {
-        queue_state.unfinished.extend(&made);
-        queue_state.restore_pending = true;
-    });
+    crate::log!("store: game restores purchases: there are none here");
+    with_queue(this, |queue_state| queue_state.restore_pending = true);
     tell_later(this);
 }
 

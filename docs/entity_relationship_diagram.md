@@ -1428,7 +1428,6 @@ erDiagram
     IOS_HOME_SANDBOX ||--o| DEVICE_ID_FILE : "Library/device-id"
     IOS_HOME_SANDBOX ||--o{ GBTX_TEXTURE_CACHE : "Library/Caches/GameBridge textures/*.rgba"
     IOS_HOME_SANDBOX ||--o{ UE3_PATCHED_TMP : "tmp/gamebridge/*"
-    IOS_HOME_SANDBOX ||--o| OWNED_PURCHASES_TXT : "owned-purchases.txt (read-only)"
     IOS_HOME_SANDBOX ||--o| IOS_RUN_LOG : "ios-run.log + ios-run.prev.log"
     IOS_HOME_SANDBOX ||--o{ GAME_OWN_SAVES : "Documents/* and SQLite DBs"
     IOS_HOME_SANDBOX {
@@ -1465,10 +1464,6 @@ erDiagram
 
     UE3_PATCHED_TMP {
         string file_name PK "{hash16}-UE3CommandLine/GameBridgeCommands/Coalesced_*"
-    }
-
-    OWNED_PURCHASES_TXT {
-        path file_path PK "One product id per line (# comments)"
     }
 
     IOS_RUN_LOG ||..o{ CRASH_REPORT_TXT : "copied on nonzero exit"
@@ -1684,7 +1679,6 @@ erDiagram
 | UE3 patched files | Disk (private) | `<home>/tmp/gamebridge/<hash16>-<name>` | Text / binary (`UE3CommandLine.txt`, `GameBridgeCommands.txt`, `Coalesced_*.bin`) | `services/paths.rs::write_copy` | 64-bit `apple_system/io.rs` (`paths::host_path_c`) | Created when `IOS_SCREEN_HZ` or full-size textures apply |
 | Temp rendered pictures | Disk (private) | `<home>/tmp/.gamebridge-pictures/<pid>-<n>.png` | PNG files | `graphics/drawing/picture_files.rs` | Android `IosPicturesView` (`IosPictureDrawing.kt`) | Wiped at each app start |
 | Temp download bodies | Disk (private) | `<home>/tmp/gb-download-<id>.bin` | Raw bytes | `media/web/session.rs` | `NSURLSessionDownloadTask` completion | Temporary per download |
-| Owned purchases list | Disk (private) | `<home>/owned-purchases.txt` | One product ID per line (`#` comments) | Manual / external only | `services/store_kit/storage.rs::owned` | Read-only; never written by iOS layer |
 | Run logs | Disk (private) | `<home>/ios-run.log`, `<home>/ios-run.prev.log` | Plain text | `loader/android.rs` + `loader/output.rs` (stdout/stderr pipe) | `loader/report.rs`, debugging | Rotated to `.prev.log` on every start |
 | Crash reports | Disk (shared) | `Download/Game Bridge/logs/<game> <YYYY-MM-DD HHMMSS>.txt` | Copy of run log + `imports:` + crash stacks + milestones | `loader/report.rs::save_report` on nonzero exit | User / developer (readable without root) | 1-byte pipe alerts `IosGameActivity` (`1`=saved, `2`=failed) |
 | Game-created saves & SQLite | Disk (private) | `<home>/Documents/*` (or path requested by game) | Game files, XML/binary plists, `NSKeyedArchiver`, SQLite 3 (`libsqlite3_sys`) | Game via `NSData`/`NSString`/`NSArray`/`NSDictionary`/`sqlite3_*` | Game process; backed up by `Backups` | 64-bit C I/O rewrites paths via `paths::host_path_c`; 32-bit `sqlite3_open` passes path unchanged |
@@ -1769,7 +1763,6 @@ flowchart TD
 │   │   └── device-id                    # Vendor UUID text
 │   ├── tmp/                     # UE3 patched files, .gamebridge-pictures/, gb-download-*.bin
 │   ├── gamebridge-offline/      # Shared Offline Vault (same layout as Android below)
-│   ├── owned-purchases.txt      # Optional read-only StoreKit product IDs
 │   ├── ios-run.log              # Current run log (plus ios-run.prev.log)
 │   └── lists/pictures-*.txt     # Optional debug render snapshots (IOS_TRACE_LISTS)
 ├── ios-reset/<name>/            # Single undo copy after Reset progress

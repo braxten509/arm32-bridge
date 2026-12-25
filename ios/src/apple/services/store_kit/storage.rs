@@ -1,63 +1,20 @@
-//! Owned-purchase list loading, dynamic StoreKit object fields, and argument exceptions.
+//! Dynamic StoreKit object fields and argument exceptions.
 //!
-//! Used by `super::{payments, requests, store_kit_tests}` so owned DLC identifiers and
-//! selector-keyed StoreKit properties live in one place.
+//! Used by `super::{payments, requests}` so selector-keyed StoreKit properties live in one place.
 //!
-//! Uses `crate::apple_objects::runtime` and `crate::fw::{collections, exception, foundation, string}`.
+//! Uses `crate::apple_objects::runtime` and `crate::apple::core_data::{collections, exception, string}`.
 //!
-//! Main parts, in order: static owned list and field tables, owned-purchase parsers,
-//! field read/write helpers, dynamic getter/setter methods, and exception helper.
+//! Main parts, in order: static field table, field read/write helpers, dynamic getter/setter methods, and exception helper.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use crate::apple::core_data::collections;
 use crate::apple::core_data::exception;
-use crate::apple::core_data::foundation;
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
-static OWNED: Mutex<Option<Vec<String>>> = Mutex::new(None);
 static FIELDS: Mutex<Option<HashMap<(Id, String), Id>>> = Mutex::new(None);
-
-/// Parses product identifiers one per line, stripping `#` comments and duplicates.
-pub(super) fn parse_owned(text: &str) -> Vec<String> {
-    let mut list: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let identifier = line.split('#').next().unwrap_or("").trim();
-        if !identifier.is_empty() && !list.iter().any(|known| known == identifier) {
-            list.push(identifier.to_string());
-        }
-    }
-    list
-}
-
-/// Returns the game's owned product identifiers, loaded once from `owned-purchases.txt`.
-pub(super) fn owned() -> Vec<String> {
-    OWNED
-        .lock()
-        .unwrap()
-        .get_or_insert_with(|| {
-            let path = format!("{}/owned-purchases.txt", foundation::home());
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    let list = parse_owned(&text);
-                    crate::log!("store: {} owned purchases in {path}: {}", list.len(), list.join(", "));
-                    list
-                }
-                Err(_) => {
-                    crate::log!("store: no {path}, so nothing is owned");
-                    Vec::new()
-                }
-            }
-        })
-        .clone()
-}
-
-#[cfg(test)]
-pub(super) fn set_owned(list: Vec<String>) {
-    *OWNED.lock().unwrap() = Some(list);
-}
 
 pub(super) fn field_set(object: Id, name: &str, value: Id) {
     FIELDS

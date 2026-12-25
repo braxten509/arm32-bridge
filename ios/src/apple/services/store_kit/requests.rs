@@ -1,20 +1,19 @@
 //! StoreKit product models, product/receipt requests, and store product view controller.
 //!
-//! Used by `super::register`. Answers `SKProductsRequest` with owned products from
-//! `owned-purchases.txt` (or fails offline if nothing is owned) and dismisses store sheets.
+//! Used by `super::register`. Fails `SKProductsRequest` as an offline iPhone does and
+//! dismisses store sheets.
 //!
 //! Uses `super::{post, storage, store_unavailable_error}`, `crate::apple::media::media`,
 //! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`,
 //! and `crate::fw::{collections, controls, runloop, string}`.
 //!
-//! Main parts, in order: `register`, `define_property!` delegate accessors, product
-//! construction, request start/cancel handlers, and store product view controller methods.
+//! Main parts, in order: `register`, `define_property!` delegate accessors,
+//! request start/cancel handlers, and store product view controller methods.
 
-use super::storage::{copied, field, field_set, object_with, owned, stored, string_list};
+use super::storage::{copied, field, field_set, stored, string_list};
 use super::{post, store_unavailable_error};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::run_loop::Work;
-use crate::apple::core_data::string;
 use crate::apple::media::media;
 use crate::apple::screens::controls;
 use crate::apple::shared::object::{define_class, methods};
@@ -103,25 +102,6 @@ pub(super) fn register() {
 
 define_property!(request_delegate, request_set_delegate, "delegate", assign, 0);
 
-fn product(identifier: &str) -> Id {
-    let name = string::make(identifier);
-    let locale = runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[]);
-    object_with(
-        "SKProduct",
-        &[
-            ("productIdentifier", name),
-            ("localizedTitle", name),
-            ("localizedDescription", name),
-            ("price", collections::decimal_number(0)),
-            ("priceLocale", locale),
-            ("downloadContentLengths", collections::array_from(&[])),
-            ("downloadContentVersion", string::make("")),
-            ("contentVersion", string::make("")),
-            ("discounts", collections::array_from(&[])),
-        ],
-    )
-}
-
 /// Stores a copy of the product identifiers passed to `-initWithProductIdentifiers:`.
 extern "C" fn request_init(this: Id, _: Sel, identifiers: Id) -> Id {
     let asked = if identifiers == 0 {
@@ -134,40 +114,11 @@ extern "C" fn request_init(this: Id, _: Sel, identifiers: Id) -> Id {
     this
 }
 
-/// Delivers owned products and invalid identifiers to the delegate, or fails if nothing is owned.
+/// Logs which products the game asked about, then fails like any request without a store.
 extern "C" fn products_request_start(this: Id, selector: Sel) {
     let asked = string_list(field(this, "productIdentifiers"));
     crate::log!("store: game asked about products: {}", asked.join(", "));
-    let owned = owned();
-    if owned.is_empty() {
-        return request_start(this, selector);
-    }
-    let request = this;
-    post(Work::Native(Box::new(move || {
-        if property_get(request, "cancelled").is_some() {
-            return;
-        }
-        let (have, missing): (Vec<String>, Vec<String>) =
-            asked.into_iter().partition(|identifier| owned.contains(identifier));
-        let products: Vec<Id> = have.iter().map(|identifier| product(identifier)).collect();
-        let invalid: Vec<Id> = missing.iter().map(|identifier| string::make(identifier)).collect();
-        let response = object_with(
-            "SKProductsResponse",
-            &[
-                ("products", collections::array_from(&products)),
-                ("invalidProductIdentifiers", collections::array_from(&invalid)),
-            ],
-        );
-        let delegate = property_get(request, "delegate").unwrap_or(0) as Id;
-        if delegate != 0 && runtime::responds(delegate, "productsRequest:didReceiveResponse:") {
-            runtime::send(delegate, "productsRequest:didReceiveResponse:", &[request, response]);
-        }
-        // Read again: the game may let go of (or replace) it while answering.
-        let delegate = property_get(request, "delegate").unwrap_or(0) as Id;
-        if delegate != 0 && runtime::responds(delegate, "requestDidFinish:") {
-            runtime::send(delegate, "requestDidFinish:", &[request]);
-        }
-    })));
+    request_start(this, selector)
 }
 
 /// Posts `request:didFailWithError:` to the delegate on the run loop.
