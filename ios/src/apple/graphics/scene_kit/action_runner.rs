@@ -12,6 +12,7 @@
 //! `step_tree_actions`, `forget_node_actions`, and `node_*` action methods, and stepping helpers.
 
 use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -19,11 +20,11 @@ use super::actions::{
     action_definition, ActionDefinition, ActionKind, TIMING_EASE_IN, TIMING_EASE_IN_OUT, TIMING_EASE_OUT,
 };
 use super::math::{
-    quaternion_from_axis_angle, quaternion_from_euler, quaternion_multiply, quaternion_slerp, vector3_add,
-    vector3_lerp, vector3_scale, ScnVector3, ScnVector4,
+    quaternion_from_axis_angle, quaternion_multiply, vector3_add, vector3_lerp, vector3_scale, ScnVector3, ScnVector4,
 };
 use super::node::{
-    node_set_hidden, node_set_opacity, node_set_orientation, node_set_position, node_set_scale, node_state_snapshot,
+    node_euler, node_set_euler, node_set_hidden, node_set_opacity, node_set_orientation, node_set_position,
+    node_set_scale, node_state_snapshot,
 };
 use super::node_hierarchy::{detach_from_parent, walk_subtree};
 use crate::apple::core_data::string;
@@ -32,6 +33,11 @@ use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 static NODE_ACTIONS: Mutex<Option<ActionTable>> = Mutex::new(None);
 static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+/// Less than this is no time at all.
+const LEAST_TIME: f64 = 1e-9;
+/// How often a repeated action may start again within one frame; the rest waits for the next one.
+const MOST_REPEATS: usize = 1000;
 
 type ActionTable = HashMap<Id, Vec<ActionSlot>>;
 
@@ -44,6 +50,8 @@ struct ActionSlot {
     action_object: Id,
     completion_block: usize,
     running: Option<RunningAction>,
+    /// Whether a frame saw it before: its time starts at the first one.
+    seen: bool,
 }
 
 struct RunningAction {
@@ -51,13 +59,14 @@ struct RunningAction {
     elapsed: f64,
     previous_fraction: f64,
     initial_position: Option<ScnVector3>,
-    initial_orientation: Option<ScnVector4>,
+    initial_euler: Option<ScnVector3>,
     initial_scale: Option<ScnVector3>,
     initial_opacity: Option<f64>,
     sequence_index: usize,
     repeat_done: usize,
     children: Vec<RunningAction>,
     started: bool,
+    done: bool,
 }
 
 impl RunningAction {
@@ -71,20 +80,21 @@ impl RunningAction {
             elapsed: 0.0,
             previous_fraction: 0.0,
             initial_position: None,
-            initial_orientation: None,
+            initial_euler: None,
             initial_scale: None,
             initial_opacity: None,
             sequence_index: 0,
             repeat_done: 0,
             children,
             started: false,
+            done: false,
         }
     }
 }
 
 /// Advances every active `SCNAction` attached to `root` and its non-paused descendants.
 pub fn step_tree_actions(root: Id, delta_seconds: f64) {
-    if root == 0 || delta_seconds <= 0.0 {
+    if root == 0 || delta_seconds < 0.0 || delta_seconds.is_nan() {
         return;
     }
     let mut nodes = Vec::new();
@@ -188,6 +198,7 @@ fn enqueue_node_action(node: Id, action: Id, key: Option<String>, completion: us
         action_object: action,
         completion_block: block_copy(completion as *mut BlockHeader) as usize,
         running: Some(RunningAction::new(definition)),
+        seen: false,
     };
     let replaced = with_actions(|table| {
         let list = table.entry(node).or_default();
@@ -202,12 +213,14 @@ fn enqueue_node_action(node: Id, action: Id, key: Option<String>, completion: us
 fn step_slot(node: Id, serial: u64, delta_seconds: f64) {
     let taken = with_actions(|table| {
         let slot = table.get_mut(&node)?.iter_mut().find(|slot| slot.serial == serial)?;
-        slot.running.take()
+        let seen = std::mem::replace(&mut slot.seen, true);
+        Some((slot.running.take()?, seen))
     });
-    let Some(mut running) = taken else {
+    let Some((mut running, seen)) = taken else {
         return;
     };
-    let finished = step_running_action(node, &mut running, delta_seconds);
+    let seconds = if seen { delta_seconds } else { 0.0 };
+    let finished = step_running_action(node, &mut running, seconds).is_some();
     // A block run by the step may have removed this action; then there is nothing to put back.
     let completion = with_actions(|table| {
         let list = table.get_mut(&node)?;
@@ -227,104 +240,117 @@ fn step_slot(node: Id, serial: u64, delta_seconds: f64) {
 
 fn apply_timing(mode: isize, raw_fraction: f64) -> f64 {
     let clamped = raw_fraction.clamp(0.0, 1.0);
+    let slow_start = |fraction: f64| fraction * fraction * (2.0 - fraction);
     match mode {
-        TIMING_EASE_IN => clamped * clamped,
-        TIMING_EASE_OUT => 1.0 - (1.0 - clamped) * (1.0 - clamped),
+        TIMING_EASE_IN => slow_start(clamped),
+        TIMING_EASE_OUT => 1.0 - slow_start(1.0 - clamped),
         TIMING_EASE_IN_OUT => clamped * clamped * (3.0 - 2.0 * clamped),
         _ => clamped,
     }
 }
 
-fn step_running_action(node: Id, running: &mut RunningAction, delta_seconds: f64) -> bool {
-    let scaled_delta = delta_seconds * running.definition.speed.max(0.0);
+/// Moves an action on by `seconds`; gives how much of them it did not need, once it is done.
+fn step_running_action(node: Id, running: &mut RunningAction, seconds: f64) -> Option<f64> {
+    if running.done {
+        return Some(seconds);
+    }
+    let speed = running.definition.speed.max(0.0);
+    if speed == 0.0 {
+        return None;
+    }
+    let left = step_kind(node, running, seconds * speed)?;
+    running.done = true;
+    Some(left / speed)
+}
+
+fn step_kind(node: Id, running: &mut RunningAction, seconds: f64) -> Option<f64> {
     match running.definition.kind.clone() {
         ActionKind::Sequence(items) => {
-            while running.sequence_index < items.len() {
+            let mut left = seconds;
+            while let Some(item) = items.get(running.sequence_index) {
                 if running.children.is_empty() {
-                    running
-                        .children
-                        .push(RunningAction::new(items[running.sequence_index].clone()));
+                    running.children.push(RunningAction::new(item.clone()));
                 }
-                if step_running_action(node, &mut running.children[0], scaled_delta) {
-                    running.children.clear();
-                    running.sequence_index += 1;
-                } else {
-                    return false;
-                }
+                // The next one goes on with the time this one did not need.
+                left = step_running_action(node, &mut running.children[0], left)?;
+                running.children.clear();
+                running.sequence_index += 1;
             }
-            true
+            Some(left)
         }
-        ActionKind::Group(items) => {
-            if items.is_empty() {
-                return true;
-            }
-            let mut all_done = true;
+        ActionKind::Group(_) => {
+            // Every one goes on, also after one that is not done yet.
+            let mut least = Some(seconds);
             for child in &mut running.children {
-                if !step_running_action(node, child, scaled_delta) {
-                    all_done = false;
-                }
+                let left = step_running_action(node, child, seconds);
+                least = least.zip(left).map(|(least, left)| least.min(left));
             }
-            all_done
+            least
         }
         ActionKind::Repeat { inner, count } => {
-            if let Some(limit) = count {
-                if limit == 0 || running.repeat_done >= limit {
-                    return true;
-                }
-            }
-            if running.children.is_empty() {
-                running.children.push(RunningAction::new((*inner).clone()));
-            }
-            if step_running_action(node, &mut running.children[0], scaled_delta) {
-                running.repeat_done += 1;
-                running.children.clear();
+            let mut left = seconds;
+            for _ in 0..MOST_REPEATS {
                 if count.is_some_and(|limit| running.repeat_done >= limit) {
-                    return true;
+                    return Some(left);
                 }
+                if running.children.is_empty() {
+                    running.children.push(RunningAction::new((*inner).clone()));
+                }
+                let after = step_running_action(node, &mut running.children[0], left)?;
+                running.children.clear();
+                running.repeat_done += 1;
+                // An endless repeat of something that takes no time happens once a frame.
+                if count.is_none() && after + LEAST_TIME >= left {
+                    return None;
+                }
+                left = after;
             }
-            false
+            None
         }
         ActionKind::SetHidden(hidden) => {
             node_set_hidden(node, hidden);
-            true
+            Some(seconds)
         }
         ActionKind::RemoveFromParent => {
             detach_from_parent(node);
-            true
+            Some(seconds)
         }
         ActionKind::RunBlock(block) => {
             invoke_node_block(block, node);
-            true
+            Some(seconds)
         }
-        ActionKind::Wait => {
-            running.elapsed += scaled_delta;
-            running.elapsed >= running.definition.duration
-        }
+        ActionKind::Wait => advance(running, seconds),
         ActionKind::CustomBlock(block) => {
-            running.elapsed = (running.elapsed + scaled_delta).min(running.definition.duration.max(0.0));
+            let left = advance(running, seconds);
             invoke_custom_action_block(block, node, running.elapsed);
-            running.elapsed >= running.definition.duration
+            left
         }
-        kind => step_interpolated_action(node, running, scaled_delta, kind),
+        kind => step_interpolated_action(node, running, seconds, kind),
     }
 }
 
-fn step_interpolated_action(node: Id, running: &mut RunningAction, scaled_delta: f64, kind: ActionKind) -> bool {
+/// Adds time to an action; gives the time that is too much, once its end is reached.
+fn advance(running: &mut RunningAction, seconds: f64) -> Option<f64> {
+    let duration = running.definition.duration.max(0.0);
+    let reached = running.elapsed + seconds;
+    running.elapsed = reached.min(duration);
+    // The sum of many small steps may stop a hair before the end.
+    (reached + LEAST_TIME >= duration).then(|| (reached - duration).max(0.0))
+}
+
+fn step_interpolated_action(node: Id, running: &mut RunningAction, seconds: f64, kind: ActionKind) -> Option<f64> {
     let snapshot = node_state_snapshot(node);
     if !running.started {
         running.started = true;
         running.initial_position = Some(snapshot.position);
-        running.initial_orientation = Some(snapshot.orientation);
+        running.initial_euler = Some(node_euler(node));
         running.initial_scale = Some(snapshot.scale);
         running.initial_opacity = Some(snapshot.opacity);
     }
-    let duration = running.definition.duration;
-    let raw_fraction = if duration <= 1e-6 {
-        running.elapsed = duration;
-        1.0
-    } else {
-        running.elapsed = (running.elapsed + scaled_delta).min(duration);
-        (running.elapsed / duration).clamp(0.0, 1.0)
+    let left = advance(running, seconds);
+    let raw_fraction = match left {
+        Some(_) => 1.0,
+        None => running.elapsed / running.definition.duration,
     };
     let mut eased = apply_timing(running.definition.timing_mode, raw_fraction);
     if running.definition.timing_function != 0 {
@@ -350,15 +376,20 @@ fn step_interpolated_action(node: Id, running: &mut RunningAction, scaled_delta:
             );
         }
         ActionKind::RotateByEuler(delta) => {
-            let increment = quaternion_from_euler(vector3_scale(delta, step_fraction));
-            node_set_orientation(node, quaternion_multiply(increment, snapshot.orientation));
+            node_set_euler(node, vector3_add(node_euler(node), vector3_scale(delta, step_fraction)));
         }
-        ActionKind::RotateToEuler(target) => {
-            let start = running.initial_orientation.unwrap_or(snapshot.orientation);
-            node_set_orientation(
-                node,
-                quaternion_slerp(start, quaternion_from_euler(target), eased as f32),
-            );
+        ActionKind::RotateToEuler(target, short) => {
+            let start = running.initial_euler.unwrap_or(target);
+            let way = |from: f32, to: f32| match short {
+                true => (to - from + PI).rem_euclid(TAU) - PI,
+                false => to - from,
+            };
+            let turn = ScnVector3 {
+                x: way(start.x, target.x),
+                y: way(start.y, target.y),
+                z: way(start.z, target.z),
+            };
+            node_set_euler(node, vector3_add(start, vector3_scale(turn, eased as f32)));
         }
         ActionKind::RotateByAxisAngle { axis, angle } => {
             let increment = quaternion_from_axis_angle(ScnVector4 {
@@ -397,7 +428,7 @@ fn step_interpolated_action(node: Id, running: &mut RunningAction, scaled_delta:
         }
         _ => {}
     }
-    raw_fraction >= 1.0
+    left
 }
 
 fn invoke_void_block(block: usize) {

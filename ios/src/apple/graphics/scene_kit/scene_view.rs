@@ -220,14 +220,18 @@ fn notify_delegate_scene_time(delegate: Id, selector_name: &str, renderer: Id, s
 
 /// Advances scene time, actions, and physics to `current_time`, telling the delegate as it goes.
 ///
-/// Actions and physics run whether or not the view is `playing`, as they do in an `SCNView`.
-pub(super) fn step_scene(renderer: Id, current_time: f64) {
+/// Actions and physics run whether or not the view is `playing`, as they do in an `SCNView`. After a
+/// break longer than `longest`, the scene goes on from where it was.
+pub(super) fn step_scene(renderer: Id, current_time: f64, longest: f64) {
+    if !current_time.is_finite() {
+        return;
+    }
     let scene = renderer_scene(renderer, 0);
     let delegate = renderer_delegate(renderer, 0);
     let last_time = property_get(renderer, "scnLastTickTime")
         .map(f64::from_bits)
         .unwrap_or(current_time);
-    let delta = (current_time - last_time).clamp(0.0, MAX_STEP_DELTA_SECONDS);
+    let delta = (current_time - last_time).clamp(0.0, longest);
     property_set(renderer, "scnLastTickTime", current_time.to_bits());
 
     let (root_node, physics_world) = if scene != 0 {
@@ -235,7 +239,7 @@ pub(super) fn step_scene(renderer: Id, current_time: f64) {
     } else {
         (0, 0)
     };
-    let running = root_node != 0 && !scene_paused(scene) && delta > 0.0;
+    let running = root_node != 0 && !scene_paused(scene);
     if running && renderer_is_playing(renderer, 0) {
         let next_scene_time = renderer_scene_time(renderer, 0) + delta;
         renderer_set_scene_time(renderer, 0, next_scene_time);
@@ -489,7 +493,7 @@ extern "C" fn view_set_preferred_fps(this: Id, selector: Sel, fps: isize) {
 
 extern "C" fn view_display_link_tick(this: Id, _: Sel, _display_link: Id) {
     let now = run_loop::media_time();
-    step_scene(this, now);
+    step_scene(this, now, MAX_STEP_DELTA_SECONDS);
     notify_will_render(this, now);
     present_view_frame(this);
     notify_did_render(this, now);
@@ -534,13 +538,13 @@ extern "C" fn renderer_with_device(class: Class, _: Sel, device: Id, _options: I
 
 extern "C" fn renderer_render_at_time(this: Id, _: Sel, time: f64) {
     // There is no GPU context to draw into, so only the scene and its delegate move on.
-    step_scene(this, time);
+    step_scene(this, time, f64::INFINITY);
     notify_will_render(this, time);
     notify_did_render(this, time);
 }
 
 extern "C" fn renderer_snapshot_at_time(this: Id, _: Sel, time: f64, size: Size, _antialiasing: usize) -> Id {
-    step_scene(this, time);
+    step_scene(this, time, f64::INFINITY);
     let fitted = fit_within(size.width, size.height, MAX_SNAPSHOT_PIXELS);
     let cg_image = render_frame_cg_image(this, Some(fitted));
     if cg_image == 0 {

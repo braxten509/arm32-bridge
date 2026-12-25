@@ -93,18 +93,9 @@ pub fn generate() {
         .into_iter()
         .map(|(file_name, text)| (file_name, source_scan::expand_with_macros(&text, &shared_macros)))
         .collect();
-    // Every extern "C" fn by name, per file and over all files (when unique).
-    let mut all_signatures: HashMap<String, Vec<Signature>> = HashMap::new();
-    let per_file: Vec<HashMap<String, Signature>> = sources
-        .iter()
-        .map(|(_, text)| {
-            let found = source_scan::signatures(text);
-            for (name, signature) in &found {
-                all_signatures.entry(name.clone()).or_default().push(signature.clone());
-            }
-            found
-        })
-        .collect();
+    // Every extern "C" fn of each file by name.
+    let per_file: Vec<HashMap<String, Signature>> =
+        sources.iter().map(|(_, text)| source_scan::signatures(text)).collect();
     // A function serving several selectors is a shared helper whose Rust
     // types are loose (an Id standing for a BOOL, an i64 for an int): none
     // of its selectors get types from it.
@@ -114,29 +105,33 @@ pub fn generate() {
         .zip(&parameters)
         .map(|((file_name, text), parameters)| source_scan::registrations(file_name, text, parameters))
         .collect();
-    let mut selectors_of: HashMap<String, HashSet<String>> = HashMap::new();
-    for registration in found.iter().flatten() {
-        selectors_of
-            .entry(registration.function.rsplit("::").next().unwrap().to_string())
-            .or_default()
-            .insert(registration.selector.clone());
+    // Files may use the same name for different functions, so each is told apart by the file it is in:
+    // the one that registers it, or else the only one that has it, when that is brought in from there.
+    let owner_of = |file: usize, function: &str| {
+        let short_name = function.rsplit("::").next().unwrap().to_string();
+        let has_it = |file: &usize| per_file[*file].contains_key(&short_name);
+        let owner = Some(file).filter(has_it).or_else(|| {
+            let brought_in = function.contains("::") || imports(&sources[file].1, &short_name);
+            let mut owners = (0..per_file.len()).filter(|other| brought_in && has_it(other));
+            owners.next().filter(|_| owners.next().is_none())
+        });
+        (owner, short_name)
+    };
+    let mut selectors_of: HashMap<(Option<usize>, String), HashSet<String>> = HashMap::new();
+    for (file, registrations) in found.iter().enumerate() {
+        for registration in registrations {
+            selectors_of
+                .entry(owner_of(file, &registration.function))
+                .or_default()
+                .insert(registration.selector.clone());
+        }
     }
-    for (((file_name, _), local_signatures), registered) in sources.iter().zip(&per_file).zip(found) {
-        let lookup = |name: &str| -> Option<Signature> {
-            let short_name = name.rsplit("::").next().unwrap();
-            local_signatures.get(short_name).cloned().or_else(|| {
-                all_signatures
-                    .get(short_name)
-                    .filter(|matches| matches.len() == 1)
-                    .map(|matches| matches[0].clone())
-            })
-        };
+    for (file, ((file_name, _), registered)) in sources.iter().zip(found).enumerate() {
         for registration in registered {
-            let function_name = registration.function.rsplit("::").next().unwrap();
-            let dedicated = selectors_of
-                .get(function_name)
-                .is_some_and(|selectors| selectors.len() == 1);
-            match lookup(&registration.function)
+            let place = owner_of(file, &registration.function);
+            let dedicated = selectors_of.get(&place).is_some_and(|selectors| selectors.len() == 1);
+            let signature = place.0.and_then(|owner| per_file[owner].get(&place.1).cloned());
+            match signature
                 .filter(|_| dedicated)
                 .and_then(|signature| encode_signature(&signature, &registration.selector))
             {
@@ -168,6 +163,17 @@ pub fn generate() {
     output.push_str("];\n");
     let target = Path::new(&std::env::var("OUT_DIR").unwrap()).join("method_types.rs");
     std::fs::write(target, output).unwrap();
+}
+
+/// Whether a `use` line of `text` brings in `name`, or everything there is.
+fn imports(text: &str, name: &str) -> bool {
+    text.split(';').any(|line| {
+        let Some((_, path)) = line.rsplit_once("use ") else {
+            return false;
+        };
+        let mut words = path.split(|letter: char| !letter.is_alphanumeric() && letter != '_' && letter != '*');
+        words.any(|word| word == name || word == "*")
+    })
 }
 
 /// Apple's encoding (return, self, `_cmd`, then each argument) when every
@@ -230,8 +236,10 @@ fn encode_type(rust_type: &str, hints: &[String], selector: &str) -> Option<Stri
             "usize" | "u64" | "isize" | "i64" if has_word(hints, BLOCK_WORDS) => "@?",
             "usize" | "u64" | "isize" | "i64" if has_word(hints, CSTRING_WORDS) => "*",
             "usize" | "u64" if integer => "Q",
-            "isize" | "i64" if integer => "q",
-            "usize" | "u64" | "isize" | "i64" => return None,
+            // An object or a pointer is never written as a signed number.
+            "isize" => "q",
+            "i64" if integer => "q",
+            "usize" | "u64" | "i64" => return None,
             "bool" => "B",
             // BOOL is bool on arm64; an unsigned char says so in the selector.
             "u8" if selector.contains("Char") => "C",

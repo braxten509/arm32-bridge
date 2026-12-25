@@ -49,7 +49,8 @@ compare the answers. The programs, scripts and saved Apple answers live outside 
   (Metal takes a triangle's first corner, OpenGL ES its last), a few rounding steps between chips, a math result Metal
   leaves open, and the simulator's own way of reading smaller mipmap levels.
 
-Not covered yet: UIKit, Core Animation, Swift, JavaScript, sprites and 3D scenes, and a real iPhone's graphics chip.
+UIKit, Core Animation, Swift, JavaScript, sprites and 3D scenes were compared too; the known differences are in
+[ios-next-steps.md](ios-next-steps.md). Not covered yet: a real iPhone's graphics chip.
 
 ---
 

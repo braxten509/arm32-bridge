@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::buttons::{center_glow, GLOW_TAG};
 use super::control::{control_state, has_own, state_get};
-use super::fonts::{font, font_name_and_size, text_size, SYSTEM_FONT};
+use super::fonts::{font, font_name_and_size, SYSTEM_FONT};
 use super::helpers::{colored, get_flag, get_float, get_id, new_view_named, set_float, text_of, Insets};
 use super::labels::text_font;
 use crate::apple::core_data::{attributed, string};
@@ -28,7 +28,6 @@ use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
 pub(super) const BUTTON_TITLE_FONT_SIZE: f64 = 15.0;
 const BUTTON_TITLE_LINE_BREAK_MIDDLE: isize = 5;
-const BUTTON_MIN_FITTING_SIZE: f64 = 30.0;
 const DRAW_MODE_NORMAL: usize = 0;
 const DRAW_MODE_DISABLED: usize = 1;
 const DRAW_MODE_HIGHLIGHTED: usize = 2;
@@ -219,15 +218,6 @@ pub(super) extern "C" fn button_layout_subviews(this: Id, _: Sel) {
     let glow = runtime::send(this, "viewWithTag:", &[GLOW_TAG]);
     if glow != 0 {
         center_glow(this, glow);
-    }
-}
-
-pub(super) extern "C" fn button_size_that_fits(this: Id, _: Sel, _size: Size) -> Size {
-    let title = text_of(state_get(this, "title", control_state(this)));
-    let text = text_size(&title, BUTTON_TITLE_FONT_SIZE, f64::INFINITY, 1);
-    Size {
-        width: text.width.max(BUTTON_MIN_FITTING_SIZE),
-        height: text.height.max(BUTTON_MIN_FITTING_SIZE),
     }
 }
 

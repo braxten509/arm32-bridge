@@ -58,7 +58,7 @@ impl Rect {
     }
 
     /// Returns an equivalent rectangle with non-negative width and height.
-    pub(super) fn standard(self) -> Rect {
+    pub fn standard(self) -> Rect {
         let mut rect = self;
         if rect.size.width < 0.0 {
             rect.origin.x += rect.size.width;

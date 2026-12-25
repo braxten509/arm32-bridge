@@ -10,6 +10,8 @@
 //! Main parts, in order: tree-depth constant, transform and frame helpers, name pattern matching
 //! (`find_child_by_name`, `matching_nodes`), hit testing (`nodes_at_point_in`), and geometry math.
 
+use std::collections::HashSet;
+
 use super::bridge::class_is;
 use super::state::{NodeState, LABELS, NODES, SHAPES, SPRITES};
 use crate::apple::graphics::drawing;
@@ -205,26 +207,31 @@ pub(super) fn matching_nodes(root: Id, pattern: &str) -> Vec<Id> {
     if root == 0 || pattern.is_empty() {
         return Vec::new();
     }
-    if let Some(recursive) = pattern.strip_prefix("//") {
-        let search_root = scene_of(root);
-        let start = if search_root != 0 { search_root } else { root };
-        let mut results = Vec::new();
-        collect_recursive_matches(start, recursive, &mut results, 0);
-        return results;
-    }
     let (start_node, trimmed) = if let Some(from_root) = pattern.strip_prefix('/') {
         let scene = scene_of(root);
         (if scene != 0 { scene } else { root }, from_root)
     } else {
         (root, pattern)
     };
-    let segments: Vec<&str> = trimmed.split('/').filter(|segment| !segment.is_empty()).collect();
-    if segments.is_empty() {
+    if trimmed.split('/').all(str::is_empty) {
         return Vec::new();
     }
     let mut current_set = vec![start_node];
-    for segment in segments {
+    let mut at_any_depth = false;
+    for segment in trimmed.split('/') {
+        // Nothing between two slashes: the next name may be at any depth.
+        if segment.is_empty() {
+            at_any_depth = true;
+            continue;
+        }
         let mut next_set = Vec::new();
+        if std::mem::take(&mut at_any_depth) {
+            current_set = all_below(&current_set)
+                .into_iter()
+                .filter(|&node| node_name_matches(node, segment))
+                .collect();
+            continue;
+        }
         for candidate in current_set {
             if segment == "." {
                 next_set.push(candidate);
@@ -241,28 +248,40 @@ pub(super) fn matching_nodes(root: Id, pattern: &str) -> Vec<Id> {
                 }
             }
         }
+        let mut met = HashSet::new();
+        next_set.retain(|&node| met.insert(node));
         current_set = next_set;
     }
     current_set
 }
 
-/// Returns all nodes in `root`'s visible subtree containing `point` (front-to-back order).
+/// Every node below `nodes`, a whole level at a time.
+fn all_below(nodes: &[Id]) -> Vec<Id> {
+    let mut found = Vec::new();
+    let mut met = HashSet::new();
+    let mut level = nodes.to_vec();
+    for _ in 0..MAX_TREE_DEPTH {
+        level = level
+            .into_iter()
+            .flat_map(children_of)
+            .filter(|&node| met.insert(node))
+            .collect();
+        if level.is_empty() {
+            break;
+        }
+        found.extend_from_slice(&level);
+    }
+    found
+}
+
+/// Returns the visible nodes below `root` whose whole tree covers `point`, front to back.
+///
+/// A height above the screen adds up from parent to child; of two the same, the later is in front.
 pub(super) fn nodes_at_point_in(root: Id, point: Point) -> Vec<Id> {
     let mut ordered = Vec::new();
-    collect_hit_candidates(root, IDENTITY, &mut ordered, 0);
+    collect_hit_candidates(root, point, 0.0, &mut ordered, 0);
     ordered.sort_by(|left, right| left.1.total_cmp(&right.1).then_with(|| left.2.cmp(&right.2)));
-    let mut hits = Vec::new();
-    for (candidate, _z, _order, to_root) in ordered.into_iter().rev() {
-        let Some(inverse) = geometry::invert(to_root) else {
-            continue;
-        };
-        let (local_x, local_y) = geometry::apply(inverse, point.x, point.y);
-        let bounds = local_content_rect(candidate);
-        if point_in_rect(Point { x: local_x, y: local_y }, bounds) {
-            hits.push(candidate);
-        }
-    }
-    hits
+    ordered.into_iter().rev().map(|(node, ..)| node).collect()
 }
 
 /// Transforms `rect`'s four corners by `transform` and returns the enclosing axis-aligned rectangle.
@@ -318,74 +337,97 @@ fn node_name_matches(node: Id, pattern: &str) -> bool {
     }
 }
 
+/// One place of a name pattern: any letters at all (`*`), or one of these (`[a1-9]`, or just `a`).
+enum Place {
+    Anything,
+    OneOf(Vec<(char, char)>),
+}
+
+fn places(pattern: &str) -> Vec<Place> {
+    let letters: Vec<char> = pattern.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(&letter) = letters.get(at) {
+        let end = letters[at..]
+            .iter()
+            .position(|&other| other == ']')
+            .map(|length| at + length);
+        match (letter, end) {
+            ('*', _) => found.push(Place::Anything),
+            ('[', Some(end)) => {
+                let set = &letters[at + 1..end];
+                let mut ranges = Vec::new();
+                let mut next = 0;
+                while let Some(&first) = set.get(next) {
+                    let last = set.get(next + 2).filter(|_| set.get(next + 1) == Some(&'-'));
+                    ranges.push((first, *last.unwrap_or(&first)));
+                    next += if last.is_some() { 3 } else { 1 };
+                }
+                found.push(Place::OneOf(ranges));
+                at = end;
+            }
+            _ => found.push(Place::OneOf(vec![(letter, letter)])),
+        }
+        at += 1;
+    }
+    found
+}
+
 fn wildcard_matches(pattern: &str, text: &str) -> bool {
-    let pattern_chars: Vec<char> = pattern.chars().collect();
-    let text_chars: Vec<char> = text.chars().collect();
-    let mut pattern_index = 0;
-    let mut text_index = 0;
-    let mut star_pattern = None;
-    let mut star_text = 0;
-    while text_index < text_chars.len() {
-        if pattern_index < pattern_chars.len() && pattern_chars[pattern_index] == text_chars[text_index] {
-            pattern_index += 1;
-            text_index += 1;
-        } else if pattern_index < pattern_chars.len() && pattern_chars[pattern_index] == '*' {
-            star_pattern = Some(pattern_index);
-            star_text = text_index;
-            pattern_index += 1;
-        } else if let Some(star) = star_pattern {
-            pattern_index = star + 1;
-            star_text += 1;
-            text_index = star_text;
+    let places = places(pattern);
+    let letters: Vec<char> = text.chars().collect();
+    let fits = |place: Option<&Place>, letter: char| matches!(place, Some(Place::OneOf(ranges)) if ranges.iter().any(|&(first, last)| (first..=last).contains(&letter)));
+    let (mut place, mut at) = (0, 0);
+    // Where to go on from when a try fails: after the last `*`, one letter later.
+    let mut again = None;
+    while at < letters.len() {
+        if fits(places.get(place), letters[at]) {
+            place += 1;
+            at += 1;
+        } else if matches!(places.get(place), Some(Place::Anything)) {
+            place += 1;
+            again = Some((place, at));
+        } else if let Some((after, from)) = again {
+            place = after;
+            at = from + 1;
+            again = Some((after, at));
         } else {
             return false;
         }
     }
-    while pattern_index < pattern_chars.len() && pattern_chars[pattern_index] == '*' {
-        pattern_index += 1;
-    }
-    pattern_index == pattern_chars.len()
+    places[place..].iter().all(|place| matches!(place, Place::Anything))
 }
 
-fn collect_recursive_matches(node: Id, pattern: &str, results: &mut Vec<Id>, depth: usize) {
+/// Collects the nodes below `node` that cover `point`, given in `node`'s own coordinates.
+fn collect_hit_candidates(node: Id, point: Point, height: f64, collected: &mut Vec<(Id, f64, usize)>, depth: usize) {
     if depth >= MAX_TREE_DEPTH {
         return;
     }
     for child in children_of(node) {
-        if node_name_matches(child, pattern) {
-            results.push(child);
+        let snapshot = NODES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|map| map.get(&child).cloned())
+            .unwrap_or_default();
+        if snapshot.hidden || snapshot.alpha <= 0.0 {
+            continue;
         }
-        collect_recursive_matches(child, pattern, results, depth + 1);
-    }
-}
-
-fn collect_hit_candidates(
-    node: Id,
-    parent_transform: Transform,
-    collected: &mut Vec<(Id, f64, usize, Transform)>,
-    depth: usize,
-) {
-    if node == 0 || depth >= MAX_TREE_DEPTH {
-        return;
-    }
-    let snapshot = NODES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|map| map.get(&node).cloned())
-        .unwrap_or_default();
-    if snapshot.hidden || snapshot.alpha <= 0.0 {
-        return;
-    }
-    let to_root = if depth == 0 {
-        IDENTITY
-    } else {
-        geometry::concat(local_transform(&snapshot), parent_transform)
-    };
-    let order = collected.len();
-    collected.push((node, snapshot.z_position, order, to_root));
-    for child in snapshot.children {
-        collect_hit_candidates(child, to_root, collected, depth + 1);
+        let height = height + snapshot.z_position;
+        let frame = accumulated_frame(child);
+        let covers = point.x >= frame.origin.x
+            && point.x <= frame.origin.x + frame.size.width
+            && point.y >= frame.origin.y
+            && point.y <= frame.origin.y + frame.size.height;
+        if !covers {
+            continue;
+        }
+        let order = collected.len();
+        collected.push((child, height, order));
+        if let Some(inverse) = geometry::invert(local_transform(&snapshot)) {
+            let (x, y) = geometry::apply(inverse, point.x, point.y);
+            collect_hit_candidates(child, Point { x, y }, height, collected, depth + 1);
+        }
     }
 }
 

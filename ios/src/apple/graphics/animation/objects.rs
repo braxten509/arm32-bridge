@@ -90,6 +90,9 @@ const ANIMATION_KEYS: &[(&str, Kind)] = &[
     ("damping", Kind::Double),
     ("initialVelocity", Kind::Double),
     ("allowsOverdamping", Kind::Bool),
+    ("settlingDuration", Kind::Double),
+    ("startProgress", Kind::Float),
+    ("endProgress", Kind::Float),
 ];
 
 macro_rules! double_property {

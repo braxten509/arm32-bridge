@@ -56,6 +56,7 @@ fn register_sprite_node() {
             ("setNormalTexture:", sprite_set_normal_texture as usize),
             ("size", sprite_size as usize),
             ("setSize:", sprite_set_size as usize),
+            ("scaleToSize:", sprite_scale_to_size as usize),
             ("anchorPoint", sprite_anchor_point as usize),
             ("setAnchorPoint:", sprite_set_anchor_point as usize),
             ("color", sprite_color as usize),
@@ -202,11 +203,43 @@ extern "C" fn sprite_set_normal_texture(this: Id, _selector: Sel, texture: Id) {
 }
 
 extern "C" fn sprite_size(this: Id, _selector: Sel) -> Size {
-    read_sprite(this, |state| state.size, Size::default())
+    let size = read_sprite(this, |state| state.size, Size::default());
+    let (across, up) = scale_of(this);
+    Size {
+        width: size.width * across,
+        height: size.height * up,
+    }
 }
 
 extern "C" fn sprite_set_size(this: Id, _selector: Sel, size: Size) {
+    let (across, up) = scale_of(this);
+    let unscaled = |side: f64, scale: f64| if scale == 0.0 { side } else { side / scale };
+    let size = Size {
+        width: unscaled(size.width, across),
+        height: unscaled(size.height, up),
+    };
     with_sprite_mut(this, |state| state.size = size);
+}
+
+/// Makes the sprite look this big by its scale alone.
+extern "C" fn sprite_scale_to_size(this: Id, _: Sel, size: Size) {
+    let own = read_sprite(this, |state| state.size, Size::default());
+    let mut guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(state) = guard.as_mut().and_then(|map| map.get_mut(&this)) {
+        if own.width != 0.0 {
+            state.x_scale = size.width / own.width;
+        }
+        if own.height != 0.0 {
+            state.y_scale = size.height / own.height;
+        }
+    }
+}
+
+/// How much bigger than its own size the sprite shows, which a game sees in its `size`.
+fn scale_of(sprite: Id) -> (f64, f64) {
+    let guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = guard.as_ref().and_then(|map| map.get(&sprite));
+    state.map_or((1.0, 1.0), |state| (state.x_scale.abs(), state.y_scale.abs()))
 }
 
 extern "C" fn sprite_anchor_point(this: Id, _selector: Sel) -> Point {

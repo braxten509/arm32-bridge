@@ -7,6 +7,8 @@
 //! Main parts, in order: layout constants, `register`, RGBA allocation helper, named-color
 //! table macro, and Objective-C methods.
 
+use std::sync::OnceLock;
+
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -51,7 +53,9 @@ extern "C" fn color_white_alpha(_class: Class, _selector: Sel, white: f64, alpha
 macro_rules! named_colors {
     ($($function:ident $selector:literal [$red:expr, $green:expr, $blue:expr, $alpha:expr]),* $(,)?) => {
         $(extern "C" fn $function(_class: Class, _selector: Sel) -> Id {
-            color($red, $green, $blue, $alpha)
+            // One object for each name, so that games may compare them by address.
+            static COLOR: OnceLock<Id> = OnceLock::new();
+            *COLOR.get_or_init(|| color($red, $green, $blue, $alpha))
         })*
         fn named_colors() -> Vec<(&'static str, usize)> {
             vec![$(($selector, $function as usize)),*]

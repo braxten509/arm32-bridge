@@ -344,12 +344,10 @@ fn subviews_follow_their_autoresizing_masks() {
         Rect::new(10.0, 10.0, 548.0, 20.0),
         "grandchildren follow"
     );
-    // 88 more points: left margin 100 of the 408 flexible takes its share.
+    // 88 more points: left margin 100 of the 408 flexible takes its share, cut to a whole pixel.
     let moved = frame(centred);
-    assert!(
-        (moved.origin.x - (100.0 + 88.0 * 100.0 / 408.0)).abs() < 1e-9 && moved.size.width == 72.0,
-        "{moved:?}"
-    );
+    let cut_off = 100.0 + 88.0 * 100.0 / 408.0 - moved.origin.x;
+    assert!((0.0..1.0).contains(&cut_off) && moved.size.width == 72.0, "{moved:?}");
     assert_eq!(moved.origin.y, 200.0, "same height: nothing moves down");
     assert_eq!(frame(fixed), Rect::new(10.0, 10.0, 20.0, 20.0));
     assert_eq!(frame(right), Rect::new(488.0, 10.0, 50.0, 20.0));

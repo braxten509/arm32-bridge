@@ -22,6 +22,7 @@ use crate::apple::graphics::geometry::Point;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set_object};
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::type_ids::bind_counted_class;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -77,7 +78,8 @@ impl BodyState {
             angular_velocity: ScnVector4::default(),
             affected_by_gravity: true,
             category_bit_mask: if body_type == BODY_STATIC { 2 } else { 1 },
-            collision_bit_mask: usize::MAX,
+            // Things that never move do not hit each other.
+            collision_bit_mask: if body_type == BODY_STATIC { !2 } else { usize::MAX },
             contact_test_bit_mask: 0,
             accumulated_force: VECTOR3_ZERO,
             accumulated_torque: VECTOR3_ZERO,
@@ -130,6 +132,7 @@ pub(super) fn register() {
     );
 
     let body_class = define_class("SCNPhysicsBody", "NSObject", OBJECT_INSTANCE_SIZE);
+    stored_settings(body_class, &[("rollingFriction", Setting::Number(0.0))]);
     class_methods(
         body_class,
         &[
@@ -171,6 +174,7 @@ pub(super) fn register() {
             ("applyForce:impulse:", body_apply_force as usize),
             ("applyForce:atPosition:impulse:", body_apply_force_at_position as usize),
             ("applyTorque:impulse:", body_apply_torque as usize),
+            ("isResting", body_is_resting as usize),
             ("clearAllForces", body_clear_all_forces as usize),
             ("resetTransform", body_reset_transform as usize),
         ],
@@ -494,6 +498,10 @@ extern "C" fn body_apply_torque(this: Id, _: Sel, torque: ScnVector4, impulse: u
             state.accumulated_torque = vector3_add(state.accumulated_torque, vector);
         }
     });
+}
+/// Our bodies never fall asleep.
+extern "C" fn body_is_resting(_: Id, _: Sel) -> bool {
+    false
 }
 extern "C" fn body_clear_all_forces(this: Id, _: Sel) {
     with_body_mut(this, |state| {

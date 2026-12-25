@@ -16,6 +16,7 @@ mod class_callbacks;
 mod class_exotic;
 mod classes;
 mod context_api;
+mod first_objects;
 mod group_lock;
 mod handles;
 mod object_properties;

@@ -166,6 +166,7 @@ fn clone_single_node(source: Id, recursive: bool) -> Id {
     with_node_mut(cloned, |state| {
         state.position = snapshot.position;
         state.orientation = snapshot.orientation;
+        (state.euler, state.rotation) = (snapshot.euler, snapshot.rotation);
         state.scale = snapshot.scale;
         state.pivot = snapshot.pivot;
         state.custom_transform = snapshot.custom_transform;
@@ -313,27 +314,32 @@ extern "C" fn node_enumerate_hierarchy(this: Id, _: Sel, block: usize) {
     }
 }
 
-extern "C" fn node_convert_position_to(this: Id, _: Sel, position: ScnVector3, target: Id) -> ScnVector3 {
+pub(super) extern "C" fn node_convert_position_to(this: Id, _: Sel, position: ScnVector3, target: Id) -> ScnVector3 {
     matrix4_transform_point(convert_matrix_between(this, target), position)
 }
 
-extern "C" fn node_convert_position_from(this: Id, _: Sel, position: ScnVector3, source: Id) -> ScnVector3 {
+pub(super) extern "C" fn node_convert_position_from(this: Id, _: Sel, position: ScnVector3, source: Id) -> ScnVector3 {
     matrix4_transform_point(convert_matrix_between(source, this), position)
 }
 
-extern "C" fn node_convert_vector_to(this: Id, _: Sel, vector: ScnVector3, target: Id) -> ScnVector3 {
+pub(super) extern "C" fn node_convert_vector_to(this: Id, _: Sel, vector: ScnVector3, target: Id) -> ScnVector3 {
     matrix4_transform_direction(convert_matrix_between(this, target), vector)
 }
 
-extern "C" fn node_convert_vector_from(this: Id, _: Sel, vector: ScnVector3, source: Id) -> ScnVector3 {
+pub(super) extern "C" fn node_convert_vector_from(this: Id, _: Sel, vector: ScnVector3, source: Id) -> ScnVector3 {
     matrix4_transform_direction(convert_matrix_between(source, this), vector)
 }
 
-extern "C" fn node_convert_transform_to(this: Id, _: Sel, transform: ScnMatrix4, target: Id) -> ScnMatrix4 {
+pub(super) extern "C" fn node_convert_transform_to(this: Id, _: Sel, transform: ScnMatrix4, target: Id) -> ScnMatrix4 {
     matrix4_multiply(transform, convert_matrix_between(this, target))
 }
 
-extern "C" fn node_convert_transform_from(this: Id, _: Sel, transform: ScnMatrix4, source: Id) -> ScnMatrix4 {
+pub(super) extern "C" fn node_convert_transform_from(
+    this: Id,
+    _: Sel,
+    transform: ScnMatrix4,
+    source: Id,
+) -> ScnMatrix4 {
     matrix4_multiply(transform, convert_matrix_between(source, this))
 }
 

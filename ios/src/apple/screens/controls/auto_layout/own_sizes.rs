@@ -35,6 +35,21 @@ const STRENGTHS: [[&str; 2]; 2] = [
     ["huggingPriority.h", "huggingPriority.v"],
     ["compressionPriority.h", "compressionPriority.v"],
 ];
+/// Apple's controls that fit in the size they ask for, however much room there is.
+const FITS_ITS_OWN_SIZE: [&str; 7] = [
+    "UIButton",
+    "UIImageView",
+    "UITextField",
+    "UISlider",
+    "UIProgressView",
+    "UIActivityIndicatorView",
+    "UIPageControl",
+];
+/// The room a text view keeps beside its text, and above and below it, both sides together.
+const TEXT_VIEW_ROOM: Size = Size {
+    width: 10.0,
+    height: 16.0,
+};
 const MOST_WIDTH: &str = "preferredMaxLayoutWidth";
 
 thread_local! {
@@ -59,6 +74,7 @@ const EMPTY_BUTTON: Size = Size {
 };
 const TITLE_ROOM: f64 = 12.0;
 const BUTTON_TEXT_SIZE: f64 = 17.0;
+const TEXT_VIEW_TEXT_SIZE: f64 = 12.0;
 /// `UITextBorderStyleRoundedRect`, its height, and the room beside the text of a text box.
 const ROUNDED_BORDER: u64 = 3;
 const ROUNDED_HEIGHT: f64 = 34.0;
@@ -104,6 +120,16 @@ pub(super) fn register() {
     for (class, size) in sizes {
         methods(runtime::class_named(class), &[("intrinsicContentSize", size as usize)]);
     }
+    for class in FITS_ITS_OWN_SIZE {
+        methods(
+            runtime::class_named(class),
+            &[("sizeThatFits:", own_size_that_fits as usize)],
+        );
+    }
+    methods(
+        runtime::class_named("UITextView"),
+        &[("sizeThatFits:", text_view_size_that_fits as usize)],
+    );
     methods(
         runtime::class_named("UILabel"),
         &[
@@ -329,6 +355,44 @@ extern "C" fn text_box_size(this: Id, _: Sel) -> Size {
     Size {
         width: text.width + if rounded { ROUNDED_ROOM } else { TEXT_BOX_ROOM },
         height: if rounded { ROUNDED_HEIGHT.max(line) } else { line.ceil() },
+    }
+}
+
+/// The control's own size; where it has none, a bar takes the room it is offered.
+extern "C" fn own_size_that_fits(this: Id, _: Sel, room: Size) -> Size {
+    let own = own_size(this);
+    if own == NOTHING {
+        return Size::default();
+    }
+    Size {
+        width: if own.width < 0.0 { room.width } else { own.width },
+        height: if own.height < 0.0 { room.height } else { own.height },
+    }
+}
+
+extern "C" fn text_view_size_that_fits(this: Id, _: Sel, room: Size) -> Size {
+    let font = get_id(this, "font");
+    let text = text_of(get_id(this, "text"));
+    let size = if font == 0 {
+        TEXT_VIEW_TEXT_SIZE
+    } else {
+        font_size(font)
+    };
+    let line = text_size("Ag", size, f64::INFINITY, 1).height;
+    if text.is_empty() {
+        return Size {
+            width: 0.0,
+            height: (line + TEXT_VIEW_ROOM.height).round(),
+        };
+    }
+    let most = match room.width {
+        width if width > TEXT_VIEW_ROOM.width => width - TEXT_VIEW_ROOM.width,
+        _ => f64::INFINITY,
+    };
+    let filled = text_size(&text, size, most, 0);
+    Size {
+        width: filled.width + TEXT_VIEW_ROOM.width,
+        height: filled.height + TEXT_VIEW_ROOM.height,
     }
 }
 

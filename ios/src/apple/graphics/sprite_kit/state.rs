@@ -456,9 +456,14 @@ pub(super) fn cleanup_object(object: Id) {
     let mut released_cg: Vec<Id> = Vec::new();
     let mut invalidated_link: Id = 0;
 
-    if let Some(map) = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
-        map.remove(&object);
-    }
+    // Taken out first and dropped without the lock: its actions let go of blocks and objects, which
+    // may be the last hold on other nodes.
+    let node = NODES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|map| map.remove(&object));
+    drop(node);
     if let Some(map) = SPRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
         map.remove(&object);
     }

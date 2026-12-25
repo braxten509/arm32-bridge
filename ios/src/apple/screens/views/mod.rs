@@ -17,6 +17,7 @@ mod color;
 mod color_parts;
 mod controller;
 mod device;
+mod first_settings;
 mod hierarchy;
 mod image;
 mod image_view;

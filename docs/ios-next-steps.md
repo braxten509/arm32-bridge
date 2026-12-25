@@ -114,9 +114,32 @@ library is replaced by ours, because our clock counts nanoseconds; text transfor
 leave the text as it is; a change to a watched list or set is told as a whole new list; `NSOrderedCollectionDifference`
 and `NSURLSessionWebSocketMessage` are missing.
 
-### 7. Compare the rest with Apple
+### 7. Compare the rest with Apple: done
 
-- [ ] Views and menus, animation, Swift, JavaScript, sprites and 3D scenes
+- [x] Views, layers, colors and touch settings (`view_answers`)
+- [x] Springs and animation (`spring_answers`)
+- [x] JavaScript (`script_answers`)
+- [x] Sprites (`sprite_answers`, `sprite_more`, `sprite_bounce`)
+- [x] 3D scenes (`scene_answers`, `scene_moves`, `scene_vectors`, `scene_pivot`)
+- [x] Review, full check, commit
+
+Known differences:
+
+- Views: this PC reports a screen scale of 2 and Apple's test phone 3, so sizes in whole pixels differ; bars, pickers and
+  switches keep older sizes; springs without a bounce count a little longer; every corner of a layer is rounded, also
+  when only some were asked for (`maskedCorners`).
+- JavaScript: error texts have other words, `Intl` and `WebAssembly` are missing, dates show no time zone name.
+- Sprites: shapes made from paths, pictures or several bodies hit by their outer box, only round bodies roll, and joints
+  and fields do nothing. Apple's own renderer jumps ahead after a pause; ours goes on where it stopped.
+- 3D scenes: a new shape's parts are cut up differently (a box has six, Apple's one), and Apple's `worldTransform` with a
+  `pivot` is not what Apple draws, so ours gives what is drawn.
+
+### 8. Ideas for later (ask the owner)
+
+- [ ] 3D scenes: animations on nodes (`addAnimation:forKey:`), particles, bones and shape changes (`SCNSkinner`,
+      `SCNMorpher`), sound in space
+- [ ] Sprites: a full physics engine (real outlines, tumbling, joints, fields)
+- [ ] The other known gaps above: tinted pictures, `GCVirtualController`, `maskedCorners`
 
 ## Log
 
@@ -129,3 +152,8 @@ and `NSURLSessionWebSocketMessage` are missing.
 - 2026-12-24: harder Metal graphics done and reviewed (17 points, all settled). A few colors differ from Apple by one shade.
 - 2026-12-24: Swift's open libraries done and reviewed. Its 20 points were settled with Apple's answers
   (`review_answers_two.txt`): about half were already as Apple does it, the rest are fixed.
+- 2026-12-24: views, animation, JavaScript, sprites and 3D scenes compared with Apple and reviewed. The largest fixes: 3D
+  objects turned the wrong way when given several angles, pushes on sprites were 150 times too strong, and the newer
+  `simd` calls that Swift games use were missing.
+  The review's 16 points were settled with Apple's answers (`review_answers_three.txt`): two were already as Apple
+  does it. A sprite action whose curve never reaches its end goes on forever on Apple; ours finishes.

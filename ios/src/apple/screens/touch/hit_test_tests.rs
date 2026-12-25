@@ -92,18 +92,18 @@ fn hit_testing_asks_the_views() {
     let selector = runtime::sel("setAlpha:");
     let set_alpha: extern "C" fn(Id, Sel, f64) =
         unsafe { std::mem::transmute(runtime::imp_for(faint, selector).unwrap()) };
-    set_alpha(faint, selector, 0.01);
+    set_alpha(faint, selector, 0.02);
     runtime::send(window, "addSubview:", &[faint]);
     assert_eq!(
         hit_test(window, Point { x: 30.0, y: 30.0 }),
         faint,
-        "alpha 0.01 still takes touches (Apple skips only below 0.01)"
+        "a hardly visible view still takes touches"
     );
-    set_alpha(faint, selector, 0.009);
+    set_alpha(faint, selector, 0.01);
     assert_eq!(
         hit_test(window, Point { x: 30.0, y: 30.0 }),
         behind,
-        "below 0.01 counts as see-through"
+        "alpha 0.01 counts as see-through, as on Apple's simulator"
     );
     HEARD.lock().unwrap().clear();
 }

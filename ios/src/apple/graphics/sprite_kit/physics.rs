@@ -1,9 +1,9 @@
-//! `SKPhysicsBody` shapes, physical material properties, forces, impulses, and bit masks.
+//! `SKPhysicsBody` shapes, physical material properties, and bit masks.
 //!
 //! Used by `sprite_kit::register`, `node` (attaching bodies), `physics_engine` (stepping bodies),
 //! and `physics_queries` (spatial lookups).
 //!
-//! Uses `super::{bridge, state}`, `crate::apple::core_data::collections`,
+//! Uses `super::{bridge, pushes, state}`, `crate::apple::core_data::collections`,
 //! `crate::apple::graphics::{drawing, geometry}`, `crate::apple::shared::object`, and
 //! `crate::apple_objects::runtime`.
 //!
@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use super::bridge::attach_protocols;
 use super::state::ALL_MASK_BITS;
-use super::{Vector, OBJECT_INSTANCE_SIZE};
+use super::{pushes, Vector, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -26,7 +26,8 @@ const DEFAULT_FRICTION: f64 = 0.2;
 const DEFAULT_RESTITUTION: f64 = 0.2;
 const DEFAULT_DAMPING: f64 = 0.1;
 const DEFAULT_DENSITY: f64 = 1.0;
-const PIXELS_PER_METER: f64 = 150.0;
+/// Points in one of the metres that physics counts in.
+pub(super) const PIXELS_PER_METER: f64 = 150.0;
 
 /// Geometric shape backing an `SKPhysicsBody`.
 #[derive(Clone)]
@@ -73,7 +74,7 @@ impl BodyShape {
             }
             BodyShape::EdgeSegment { .. } | BodyShape::EdgeLoopRect { .. } => 0.0,
         };
-        (points_area / (PIXELS_PER_METER * PIXELS_PER_METER)).max(0.01)
+        points_area / (PIXELS_PER_METER * PIXELS_PER_METER)
     }
 }
 
@@ -221,8 +222,6 @@ pub(super) fn register() {
             ("setAngularDamping:", body_set_angular_damping as usize),
             ("density", body_density as usize),
             ("setDensity:", body_set_density as usize),
-            ("mass", body_mass as usize),
-            ("setMass:", body_set_mass as usize),
             ("area", body_area as usize),
             ("velocity", body_velocity as usize),
             ("setVelocity:", body_set_velocity as usize),
@@ -239,16 +238,11 @@ pub(super) fn register() {
             ("usesPreciseCollisionDetection", body_precise as usize),
             ("setUsesPreciseCollisionDetection:", body_set_precise as usize),
             ("node", body_node as usize),
-            ("applyForce:", body_apply_force as usize),
-            ("applyForce:atPoint:", body_apply_force_at_point as usize),
-            ("applyImpulse:", body_apply_impulse as usize),
-            ("applyImpulse:atPoint:", body_apply_impulse_at_point as usize),
-            ("applyTorque:", body_apply_torque as usize),
-            ("applyAngularImpulse:", body_apply_angular_impulse as usize),
             ("allContactedBodies", body_all_contacted as usize),
             ("copyWithZone:", body_copy_with_zone as usize),
         ],
     );
+    pushes::register(body_class);
 }
 
 fn make_body(shape: BodyShape, is_edge: bool) -> Id {
@@ -261,7 +255,7 @@ fn make_body(shape: BodyShape, is_edge: bool) -> Id {
     instance
 }
 
-fn read_body<ResultType>(
+pub(super) fn read_body<ResultType>(
     body: Id,
     read: impl FnOnce(&PhysicsBodyState) -> ResultType,
     fallback: ResultType,
@@ -274,7 +268,7 @@ fn read_body<ResultType>(
         .unwrap_or(fallback)
 }
 
-fn with_body_mut(body: Id, update: impl FnOnce(&mut PhysicsBodyState)) {
+pub(super) fn with_body_mut(body: Id, update: impl FnOnce(&mut PhysicsBodyState)) {
     let mut guard = BODIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(state) = guard.as_mut().and_then(|map| map.get_mut(&body)) {
         update(state);
@@ -473,20 +467,7 @@ extern "C" fn body_set_density(this: Id, _selector: Sel, value: f64) {
     with_body_mut(this, |state| {
         state.density = value.max(0.0);
         if !state.is_edge {
-            state.mass = (state.area * state.density).max(0.001);
-        }
-    });
-}
-
-extern "C" fn body_mass(this: Id, _selector: Sel) -> f64 {
-    read_body(this, |state| state.mass, 0.0)
-}
-
-extern "C" fn body_set_mass(this: Id, _selector: Sel, value: f64) {
-    with_body_mut(this, |state| {
-        state.mass = value.max(0.0);
-        if state.area > 0.0 {
-            state.density = state.mass / state.area;
+            state.mass = state.area * state.density;
         }
     });
 }
@@ -559,49 +540,6 @@ extern "C" fn body_set_precise(this: Id, _selector: Sel, enabled: u8) {
 
 extern "C" fn body_node(this: Id, _selector: Sel) -> Id {
     read_body(this, |state| state.node, 0)
-}
-
-extern "C" fn body_apply_force(this: Id, _selector: Sel, force: Vector) {
-    with_body_mut(this, |state| {
-        state.force.x += force.x;
-        state.force.y += force.y;
-        state.resting = false;
-    });
-}
-
-extern "C" fn body_apply_force_at_point(this: Id, _selector: Sel, force: Vector, _point: Point) {
-    body_apply_force(this, 0, force);
-}
-
-extern "C" fn body_apply_impulse(this: Id, _selector: Sel, impulse: Vector) {
-    with_body_mut(this, |state| {
-        if state.dynamic && !state.pinned && state.mass > 0.0 {
-            let factor = PIXELS_PER_METER / state.mass;
-            state.velocity.x += impulse.x * factor;
-            state.velocity.y += impulse.y * factor;
-            state.resting = false;
-        }
-    });
-}
-
-extern "C" fn body_apply_impulse_at_point(this: Id, _selector: Sel, impulse: Vector, _point: Point) {
-    body_apply_impulse(this, 0, impulse);
-}
-
-extern "C" fn body_apply_torque(this: Id, _selector: Sel, torque: f64) {
-    with_body_mut(this, |state| {
-        state.torque += torque;
-        state.resting = false;
-    });
-}
-
-extern "C" fn body_apply_angular_impulse(this: Id, _selector: Sel, impulse: f64) {
-    with_body_mut(this, |state| {
-        if state.dynamic && state.allows_rotation && state.mass > 0.0 {
-            state.angular_velocity += impulse / state.mass;
-            state.resting = false;
-        }
-    });
 }
 
 extern "C" fn body_all_contacted(this: Id, _selector: Sel) -> Id {

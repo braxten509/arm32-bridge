@@ -82,8 +82,9 @@ pub use pixel_format::{
 pub use render::render_layer;
 pub use shapes::{
     clip_path_in, fill_path_in, new_path, path_append, path_apply, path_arc, path_bounds, path_close, path_contains,
-    path_copy, path_current, path_curve, path_is_empty, path_line, path_move, path_oval, path_points, path_quad,
-    path_rect, path_rounded_rect, provider_bytes, stroke_path_in, write_consumer, Outline, StrokeStyle,
+    path_copy, path_current, path_curve, path_is_empty, path_line, path_lines, path_move, path_oval, path_points,
+    path_quad, path_rect, path_rounded_rect, path_words, provider_bytes, stroke_path_in, write_consumer, Outline,
+    StrokeStyle,
 };
 pub(crate) use text::{
     all_available_fonts, is_bold_name, is_custom_font_registered, load_face_from_path, loaded_face_named,

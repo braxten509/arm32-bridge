@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::bridge::{attach_protocols, read_color, RetainedBlock};
+use super::more_actions::MoreKind;
 use super::state::DEFAULT_WHITE;
 use super::{Vector, OBJECT_INSTANCE_SIZE, TIMING_LINEAR};
 use crate::apple::core_data::{collections, string};
@@ -111,6 +112,7 @@ pub(super) enum ActionKind {
         file_name: String,
         wait_for_completion: bool,
     },
+    More(MoreKind),
 }
 
 /// Complete specification stored for an `SKAction` Objective-C instance.
@@ -124,7 +126,7 @@ pub(super) struct ActionSpec {
 }
 
 impl ActionSpec {
-    fn new(kind: ActionKind, duration: f64) -> Self {
+    pub(super) fn new(kind: ActionKind, duration: f64) -> Self {
         Self {
             kind,
             duration: duration.max(0.0),
@@ -134,64 +136,13 @@ impl ActionSpec {
         }
     }
 
-    /// Produces the reversed counterpart of this action following SpriteKit rules.
-    pub(super) fn reversed(&self) -> Self {
-        let kind = match &self.kind {
-            ActionKind::MoveBy { delta_x, delta_y } => ActionKind::MoveBy {
-                delta_x: -delta_x,
-                delta_y: -delta_y,
-            },
-            ActionKind::RotateBy { delta_angle } => ActionKind::RotateBy {
-                delta_angle: -delta_angle,
-            },
-            ActionKind::ScaleBy { scale_x, scale_y } => ActionKind::ScaleBy {
-                scale_x: if *scale_x != 0.0 { 1.0 / scale_x } else { 1.0 },
-                scale_y: if *scale_y != 0.0 { 1.0 / scale_y } else { 1.0 },
-            },
-            ActionKind::FadeAlphaBy { delta_alpha } => ActionKind::FadeAlphaBy {
-                delta_alpha: -delta_alpha,
-            },
-            ActionKind::FadeAlphaTo { target_alpha } => ActionKind::FadeAlphaTo {
-                target_alpha: (1.0 - *target_alpha).clamp(0.0, 1.0),
-            },
-            ActionKind::SetHidden { hidden } => ActionKind::SetHidden { hidden: !hidden },
-            ActionKind::AnimateTextures {
-                textures,
-                time_per_frame,
-                resize,
-                restore,
-            } => {
-                let mut reversed_textures = textures.clone();
-                reversed_textures.reverse();
-                ActionKind::AnimateTextures {
-                    textures: reversed_textures,
-                    time_per_frame: *time_per_frame,
-                    resize: *resize,
-                    restore: *restore,
-                }
-            }
-            ActionKind::Sequence { actions } => ActionKind::Sequence {
-                actions: actions.iter().rev().map(ActionSpec::reversed).collect(),
-            },
-            ActionKind::Group { actions } => ActionKind::Group {
-                actions: actions.iter().map(ActionSpec::reversed).collect(),
-            },
-            ActionKind::Repeat { action, count } => ActionKind::Repeat {
-                action: Box::new(action.reversed()),
-                count: *count,
-            },
-            ActionKind::RunActionOnChild { action, child_name } => ActionKind::RunActionOnChild {
-                action: Box::new(action.reversed()),
-                child_name: child_name.clone(),
-            },
-            other => other.clone(),
-        };
-        ActionSpec {
-            kind,
-            duration: self.duration,
-            timing_mode: self.timing_mode,
-            timing_function: self.timing_function.clone(),
-            speed: self.speed,
+    /// How long the parts of a list of actions take, whatever duration the list itself was given.
+    pub(super) fn length_of_parts(&self) -> f64 {
+        match &self.kind {
+            ActionKind::Sequence { actions } => actions.iter().map(|spec| spec.duration).sum(),
+            ActionKind::Group { actions } => actions.iter().map(|spec| spec.duration).fold(0.0, f64::max),
+            ActionKind::Repeat { action, count } => count.map_or(f64::INFINITY, |count| action.duration * count as f64),
+            _ => self.duration,
         }
     }
 }
@@ -212,9 +163,13 @@ pub(super) fn action_spec(action: Id) -> Option<ActionSpec> {
 
 /// Removes `object` from the action table when deallocated.
 pub(super) fn cleanup_action(object: Id) {
-    if let Some(map) = ACTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
-        map.remove(&object);
-    }
+    // Dropped without the lock, since a block it holds may be the last hold on another action.
+    let spec = ACTIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|map| map.remove(&object));
+    drop(spec);
 }
 
 /// Registers `SKAction` and all factory/property methods.
@@ -287,7 +242,7 @@ pub(super) fn register() {
     );
 }
 
-fn make_action(spec: ActionSpec) -> Id {
+pub(super) fn make_action(spec: ActionSpec) -> Id {
     let instance = runtime::alloc_instance(runtime::class_named("SKAction"));
     ACTIONS
         .lock()
@@ -515,13 +470,13 @@ extern "C" fn action_run_block_queue(_class: Class, _selector: Sel, block: usize
 
 extern "C" fn action_run_on_child(_class: Class, _selector: Sel, action: Id, child_name: Id) -> Id {
     let inner = action_spec(action).unwrap_or_else(|| ActionSpec::new(ActionKind::Wait { duration_range: 0.0 }, 0.0));
-    let duration = inner.duration;
+    // It only starts the action there, which takes no time.
     make_action(ActionSpec::new(
         ActionKind::RunActionOnChild {
             action: Box::new(inner),
             child_name: string::get(child_name),
         },
-        duration,
+        0.0,
     ))
 }
 
@@ -614,11 +569,13 @@ extern "C" fn action_timing_function(this: Id, _selector: Sel) -> usize {
 }
 
 extern "C" fn action_set_timing_function(this: Id, _selector: Sel, block: usize) {
-    let captured = RetainedBlock::capture(block);
+    let mut captured = RetainedBlock::capture(block);
     let mut guard = ACTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(spec) = guard.as_mut().and_then(|map| map.get_mut(&this)) {
-        spec.timing_function = captured;
+        std::mem::swap(&mut spec.timing_function, &mut captured);
     }
+    // The older block goes only after the table is unlocked.
+    drop(guard);
 }
 
 extern "C" fn action_speed(this: Id, _selector: Sel) -> f64 {

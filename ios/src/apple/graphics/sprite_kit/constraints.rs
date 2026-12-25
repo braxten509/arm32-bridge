@@ -28,8 +28,8 @@ pub(super) struct RangeState {
 impl Default for RangeState {
     fn default() -> Self {
         Self {
-            lower: f64::NEG_INFINITY,
-            upper: f64::INFINITY,
+            lower: f64::MIN,
+            upper: f64::MAX,
         }
     }
 }
@@ -215,15 +215,15 @@ extern "C" fn range_value_variance(_class: Class, _selector: Sel, value: f64, va
 }
 
 extern "C" fn range_lower_only(_class: Class, _selector: Sel, lower: f64) -> Id {
-    make_range(lower, f64::INFINITY)
+    make_range(lower, f64::MAX)
 }
 
 extern "C" fn range_upper_only(_class: Class, _selector: Sel, upper: f64) -> Id {
-    make_range(f64::NEG_INFINITY, upper)
+    make_range(f64::MIN, upper)
 }
 
 extern "C" fn range_no_limits(_class: Class, _selector: Sel) -> Id {
-    make_range(f64::NEG_INFINITY, f64::INFINITY)
+    make_range(f64::MIN, f64::MAX)
 }
 
 extern "C" fn range_get_lower(this: Id, _selector: Sel) -> f64 {

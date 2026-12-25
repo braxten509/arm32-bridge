@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::drawing::{self, StrokeStyle};
-use super::geometry::{Point, Rect, Size, Transform};
+use super::geometry::{Point, Rect, Size, Transform, NULL_RECT};
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -53,6 +54,7 @@ pub fn register() {
         class,
         &[
             ("init", bezier_init as usize),
+            ("description", bezier_description as usize),
             ("moveToPoint:", bezier_move as usize),
             ("addLineToPoint:", bezier_line as usize),
             ("addCurveToPoint:controlPoint1:controlPoint2:", bezier_curve as usize),
@@ -260,7 +262,15 @@ extern "C" fn bezier_is_empty(this: Id, _: Sel) -> bool {
 }
 
 extern "C" fn bezier_bounds(this: Id, _: Sel) -> Rect {
-    drawing::path_bounds(path_of(this))
+    match path_of(this) {
+        path if drawing::path_is_empty(path) => NULL_RECT,
+        path => drawing::path_bounds(path),
+    }
+}
+
+extern "C" fn bezier_description(this: Id, _: Sel) -> Id {
+    let steps = drawing::path_words(path_of(this)).join(",\n ");
+    string::make(&format!("<{}: {this:#x}; {steps}", string::describe_class_of(this)))
 }
 
 extern "C" fn bezier_current_point(this: Id, _: Sel) -> Point {

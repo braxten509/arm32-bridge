@@ -13,13 +13,13 @@
 use super::action_runner;
 use super::math::{
     matrix4_decompose, matrix4_invert, matrix4_multiply, matrix4_transpose, quaternion_from_axis_angle,
-    quaternion_from_euler, quaternion_from_matrix4, quaternion_to_axis_angle, quaternion_to_euler, vector3_cross,
-    vector3_length, vector3_normalize, vector3_scale, vector3_sub, ScnBoundingBox, ScnBoundingSphere, ScnMatrix4,
-    ScnVector3, ScnVector4, VECTOR3_ZERO,
+    quaternion_from_matrix4, quaternion_to_axis_angle, vector3_cross, vector3_length, vector3_normalize, vector3_scale,
+    vector3_sub, ScnBoundingBox, ScnBoundingSphere, ScnMatrix4, ScnVector3, ScnVector4, VECTOR3_ZERO,
 };
 use super::node::{
-    forget_node, node_local_bounds, node_local_matrix, node_set_hidden, node_set_opacity, node_set_orientation,
-    node_set_position, node_set_scale, node_set_world_position, node_world_matrix, with_node, with_node_mut,
+    forget_node, node_bounding_ball, node_euler, node_local_bounds, node_local_matrix, node_set_euler, node_set_hidden,
+    node_set_opacity, node_set_orientation, node_set_position, node_set_scale, node_set_world_position,
+    node_world_matrix, with_node, with_node_mut,
 };
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
@@ -131,65 +131,71 @@ extern "C" fn node_with_geometry(class: Class, _: Sel, geometry_object: Id) -> I
     node
 }
 
-extern "C" fn node_transform(this: Id, _: Sel) -> ScnMatrix4 {
+pub(super) extern "C" fn node_transform(this: Id, _: Sel) -> ScnMatrix4 {
     node_local_matrix(this)
 }
 
-extern "C" fn node_set_transform(this: Id, _: Sel, matrix: ScnMatrix4) {
+pub(super) extern "C" fn node_set_transform(this: Id, _: Sel, matrix: ScnMatrix4) {
     let (position, orientation, scale) = matrix4_decompose(matrix);
     with_node_mut(this, |state| {
         state.position = position;
         state.orientation = orientation;
+        (state.euler, state.rotation) = (None, None);
         state.scale = scale;
         state.custom_transform = Some(matrix);
     });
 }
 
-extern "C" fn node_position(this: Id, _: Sel) -> ScnVector3 {
+pub(super) extern "C" fn node_position(this: Id, _: Sel) -> ScnVector3 {
     with_node(this, |state| state.position)
 }
 
-extern "C" fn node_set_position_method(this: Id, _: Sel, position: ScnVector3) {
+pub(super) extern "C" fn node_set_position_method(this: Id, _: Sel, position: ScnVector3) {
     node_set_position(this, position);
 }
 
-extern "C" fn node_rotation(this: Id, _: Sel) -> ScnVector4 {
-    with_node(this, |state| quaternion_to_axis_angle(state.orientation))
+pub(super) extern "C" fn node_rotation(this: Id, _: Sel) -> ScnVector4 {
+    with_node(this, |state| {
+        state
+            .rotation
+            .unwrap_or_else(|| quaternion_to_axis_angle(state.orientation))
+    })
 }
 
-extern "C" fn node_set_rotation(this: Id, _: Sel, rotation: ScnVector4) {
+pub(super) extern "C" fn node_set_rotation(this: Id, _: Sel, rotation: ScnVector4) {
     node_set_orientation(this, quaternion_from_axis_angle(rotation));
+    with_node_mut(this, |state| (state.euler, state.rotation) = (None, Some(rotation)));
 }
 
-extern "C" fn node_orientation(this: Id, _: Sel) -> ScnVector4 {
+pub(super) extern "C" fn node_orientation(this: Id, _: Sel) -> ScnVector4 {
     with_node(this, |state| state.orientation)
 }
 
-extern "C" fn node_set_orientation_method(this: Id, _: Sel, orientation: ScnVector4) {
+pub(super) extern "C" fn node_set_orientation_method(this: Id, _: Sel, orientation: ScnVector4) {
     node_set_orientation(this, orientation);
 }
 
 extern "C" fn node_euler_angles(this: Id, _: Sel) -> ScnVector3 {
-    with_node(this, |state| quaternion_to_euler(state.orientation))
+    node_euler(this)
 }
 
 extern "C" fn node_set_euler_angles(this: Id, _: Sel, euler: ScnVector3) {
-    node_set_orientation(this, quaternion_from_euler(euler));
+    node_set_euler(this, euler);
 }
 
-extern "C" fn node_scale(this: Id, _: Sel) -> ScnVector3 {
+pub(super) extern "C" fn node_scale(this: Id, _: Sel) -> ScnVector3 {
     with_node(this, |state| state.scale)
 }
 
-extern "C" fn node_set_scale_method(this: Id, _: Sel, scale: ScnVector3) {
+pub(super) extern "C" fn node_set_scale_method(this: Id, _: Sel, scale: ScnVector3) {
     node_set_scale(this, scale);
 }
 
-extern "C" fn node_pivot(this: Id, _: Sel) -> ScnMatrix4 {
+pub(super) extern "C" fn node_pivot(this: Id, _: Sel) -> ScnMatrix4 {
     with_node(this, |state| state.pivot)
 }
 
-extern "C" fn node_set_pivot(this: Id, _: Sel, pivot: ScnMatrix4) {
+pub(super) extern "C" fn node_set_pivot(this: Id, _: Sel, pivot: ScnMatrix4) {
     with_node_mut(this, |state| {
         state.pivot = pivot;
     });
@@ -199,7 +205,7 @@ extern "C" fn node_world_transform(this: Id, _: Sel) -> ScnMatrix4 {
     node_world_matrix(this)
 }
 
-extern "C" fn node_world_position(this: Id, _: Sel) -> ScnVector3 {
+pub(super) extern "C" fn node_world_position(this: Id, _: Sel) -> ScnVector3 {
     let world = node_world_matrix(this);
     ScnVector3 {
         x: world.values[12],
@@ -216,12 +222,13 @@ extern "C" fn node_presentation(this: Id, _: Sel) -> Id {
     this
 }
 
-extern "C" fn node_look_at(this: Id, _: Sel, target: ScnVector3) {
+/// Turns the node's front to a place in the world, keeping its own top as far up as it is now.
+pub(super) extern "C" fn node_look_at(this: Id, _: Sel, target: ScnVector3) {
     node_look_at_up_front(
         this,
         0,
         target,
-        ScnVector3 { x: 0.0, y: 1.0, z: 0.0 },
+        super::node_world::world_up(this, 0),
         ScnVector3 {
             x: 0.0,
             y: 0.0,
@@ -230,7 +237,7 @@ extern "C" fn node_look_at(this: Id, _: Sel, target: ScnVector3) {
     );
 }
 
-extern "C" fn node_look_at_up_front(
+pub(super) extern "C" fn node_look_at_up_front(
     this: Id,
     _: Sel,
     target: ScnVector3,
@@ -426,32 +433,15 @@ extern "C" fn node_set_bounding_box(this: Id, _: Sel, minimum: *const ScnVector3
 }
 
 extern "C" fn node_get_bounding_sphere(this: Id, _: Sel, center: *mut ScnVector3, radius: *mut f64) -> bool {
-    let Some(bounds) = node_local_bounds(this) else {
-        if !center.is_null() {
-            unsafe { *center = VECTOR3_ZERO };
-        }
-        if !radius.is_null() {
-            unsafe { *radius = 0.0 };
-        }
-        return false;
-    };
-    let mid = ScnVector3 {
-        x: (bounds.minimum.x + bounds.maximum.x) * 0.5,
-        y: (bounds.minimum.y + bounds.maximum.y) * 0.5,
-        z: (bounds.minimum.z + bounds.maximum.z) * 0.5,
-    };
-    let half = ScnVector3 {
-        x: (bounds.maximum.x - bounds.minimum.x) * 0.5,
-        y: (bounds.maximum.y - bounds.minimum.y) * 0.5,
-        z: (bounds.maximum.z - bounds.minimum.z) * 0.5,
-    };
+    let ball = node_bounding_ball(this);
+    let (middle, size) = ball.unwrap_or((VECTOR3_ZERO, 0.0));
     if !center.is_null() {
-        unsafe { *center = mid };
+        unsafe { *center = middle };
     }
     if !radius.is_null() {
-        unsafe { *radius = vector3_length(half) as f64 };
+        unsafe { *radius = f64::from(size) };
     }
-    true
+    ball.is_some()
 }
 
 extern "C" fn node_bounding_box(this: Id, _: Sel) -> ScnBoundingBox {

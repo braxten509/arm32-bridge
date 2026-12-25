@@ -5,7 +5,7 @@
 //! and exposes Rust helpers for computing local/world matrices and bounding volumes.
 //!
 //! Uses `super::actions`, `super::geometry`, `super::math`, `super::node_hierarchy`,
-//! `super::node_methods`, `crate::apple::shared::object`, and `crate::apple_objects::runtime`.
+//! `super::{node_methods, node_vectors, node_world}`, `crate::apple::shared::object`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: node table and `NodeState`, `register`, state/transform helpers
 //! (`with_node`, `node_local_matrix`, `node_world_matrix`, `node_set_*`, `node_local_bounds`,
@@ -17,11 +17,12 @@ use std::sync::Mutex;
 use super::action_runner;
 use super::geometry;
 use super::math::{
-    matrix4_compose, matrix4_invert, matrix4_multiply, matrix4_transform_point, quaternion_normalize, ScnBoundingBox,
-    ScnMatrix4, ScnVector3, ScnVector4, MATRIX4_IDENTITY, QUATERNION_IDENTITY, VECTOR3_ONE, VECTOR3_ZERO,
+    matrix4_compose, matrix4_invert, matrix4_multiply, matrix4_transform_point, quaternion_from_euler,
+    quaternion_normalize, quaternion_to_euler, vector3_length, vector3_sub, ScnBoundingBox, ScnMatrix4, ScnVector3,
+    ScnVector4, MATRIX4_IDENTITY, QUATERNION_IDENTITY, VECTOR3_ONE, VECTOR3_ZERO,
 };
 use super::node_hierarchy;
-use super::node_methods;
+use super::{node_methods, node_vectors, node_world};
 use crate::apple::shared::object::define_class;
 use crate::apple_objects::runtime::Id;
 
@@ -37,6 +38,9 @@ pub struct NodeState {
     pub children: Vec<Id>,
     pub position: ScnVector3,
     pub orientation: ScnVector4,
+    /// The turn just as the game gave it, which it gets back: many angles give the same turn.
+    pub euler: Option<ScnVector3>,
+    pub rotation: Option<ScnVector4>,
     pub scale: ScnVector3,
     pub pivot: ScnMatrix4,
     pub custom_transform: Option<ScnMatrix4>,
@@ -60,6 +64,8 @@ impl Default for NodeState {
             children: Vec::new(),
             position: VECTOR3_ZERO,
             orientation: QUATERNION_IDENTITY,
+            euler: None,
+            rotation: None,
             scale: VECTOR3_ONE,
             pivot: MATRIX4_IDENTITY,
             custom_transform: None,
@@ -82,6 +88,8 @@ impl Default for NodeState {
 pub(super) fn register() {
     let node_class = define_class("SCNNode", "NSObject", NODE_INSTANCE_SIZE);
     node_methods::register_methods(node_class);
+    node_world::register_methods(node_class);
+    node_vectors::register_methods(node_class);
     node_hierarchy::register_methods(node_class);
 }
 
@@ -178,9 +186,26 @@ pub fn node_set_orientation(node: Id, orientation: ScnVector4) {
         return;
     }
     with_node_mut(node, |state| {
-        state.orientation = quaternion_normalize(orientation);
+        let orientation = quaternion_normalize(orientation);
+        if orientation != state.orientation {
+            (state.euler, state.rotation) = (None, None);
+        }
+        state.orientation = orientation;
         state.custom_transform = None;
     });
+}
+
+/// `node`'s turn as angles around X, Y and Z.
+pub fn node_euler(node: Id) -> ScnVector3 {
+    with_node(node, |state| {
+        state.euler.unwrap_or_else(|| quaternion_to_euler(state.orientation))
+    })
+}
+
+/// Turns `node` by angles around X, Y and Z, which it keeps as they are.
+pub fn node_set_euler(node: Id, euler: ScnVector3) {
+    node_set_orientation(node, quaternion_from_euler(euler));
+    with_node_mut(node, |state| (state.euler, state.rotation) = (Some(euler), None));
 }
 
 /// Updates `node`'s local scale directly (used by actions).
@@ -251,6 +276,25 @@ pub fn node_local_bounds(node: Id) -> Option<ScnBoundingBox> {
         }
     }
     combined
+}
+
+/// The ball around `node`'s own shape and everything below it, as a centre and a radius.
+pub fn node_bounding_ball(node: Id) -> Option<(ScnVector3, f32)> {
+    let bounds = node_local_bounds(node)?;
+    let state = node_state_snapshot(node);
+    if state.geometry != 0 && state.children.is_empty() && state.custom_bounds.is_none() {
+        return geometry::geometry_ball(state.geometry);
+    }
+    let center = bounds_center(bounds);
+    Some((center, vector3_length(vector3_sub(bounds.maximum, center))))
+}
+
+pub fn bounds_center(bounds: ScnBoundingBox) -> ScnVector3 {
+    ScnVector3 {
+        x: (bounds.minimum.x + bounds.maximum.x) * 0.5,
+        y: (bounds.minimum.y + bounds.maximum.y) * 0.5,
+        z: (bounds.minimum.z + bounds.maximum.z) * 0.5,
+    }
 }
 
 /// Returns the 8 corner vertices of an axis-aligned bounding box.

@@ -6,6 +6,7 @@
 //! Main parts, in order: `IDENTITY_MATRIX` constant, `Transform3D` struct, public Rust helpers
 //! (`concat_3d`, `transform_3d_make_rotation`), `register`, and `CATransform3D*` C exports.
 
+use super::decompose::invert_4x4;
 use super::Transform;
 use crate::loader::symbols::{leak, Registry};
 
@@ -63,6 +64,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CATransform3DScale", transform_3d_scale as usize);
     registry.function("CATransform3DTranslate", transform_3d_translate as usize);
     registry.function("CATransform3DConcat", transform_3d_concat as usize);
+    registry.function("CATransform3DInvert", transform_3d_invert as usize);
     registry.function("CATransform3DIsIdentity", transform_3d_is_identity as usize);
     registry.function(
         "CATransform3DGetAffineTransform",
@@ -106,6 +108,11 @@ extern "C" fn transform_3d_translate(
 
 extern "C" fn transform_3d_concat(first: Transform3D, second: Transform3D) -> Transform3D {
     concat_3d(first, second)
+}
+
+/// The way back; a matrix that has none is given back as it is.
+extern "C" fn transform_3d_invert(transform: Transform3D) -> Transform3D {
+    invert_4x4(&transform.0).map_or(transform, Transform3D)
 }
 
 extern "C" fn transform_3d_is_identity(transform: Transform3D) -> bool {

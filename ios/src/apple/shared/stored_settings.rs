@@ -6,8 +6,8 @@
 //! Used by `crate::apple::{core_data, media, screens, services}`. Uses `super::{object, properties}`
 //! and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `Setting`, the tables behind it, public `stored_settings`, and the
-//! handlers, which find their setting by the method name they were called with.
+//! Main parts, in order: `Setting`, the tables behind it, public `stored_settings` and
+//! `copy_settings`, and the handlers, which find their setting by the method name they were called with.
 
 use std::sync::RwLock;
 
@@ -67,6 +67,18 @@ pub fn stored_settings(class: Class, list: &[(&'static str, Setting)]) {
             defaults
                 .get_or_insert_with(FxHashMap::default)
                 .insert((class, key), first);
+        }
+    }
+}
+
+/// Gives `to` the settings of `list` that were set on `from`.
+pub fn copy_settings(from: Id, to: Id, list: &[(&'static str, Setting)]) {
+    for &(getter, setting) in list {
+        let key = key(runtime::sel(getter));
+        match (property_get(from, key), setting) {
+            (Some(object), Setting::Object | Setting::Copied) => property_set_object(to, key, object as Id),
+            (Some(value), _) => property_set(to, key, value),
+            (None, _) => {}
         }
     }
 }

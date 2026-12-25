@@ -303,7 +303,15 @@ unsafe extern "C" fn trampoline_objc_block_call(
         ));
     }
     let callee_handle = quickjs::JS_VALUE_GET_PTR(function_object) as ObjectHandle;
+    // A plain call has the global object as its `this`.
+    let global = quickjs::JS_GetGlobalObject(raw_context);
+    let this_value = if quickjs::JS_IsUndefined(this_value) {
+        global
+    } else {
+        this_value
+    };
     let this_handle = runtime::expose_callback_argument(raw_context, group, this_value, &mut frame_handles);
+    quickjs::JS_FreeValue(raw_context, global);
     let (result_handle, thrown) = runtime::run_without_group_lock(group, raw_runtime, || {
         let context_object = context_api::context_object_for_handle(context_handle);
         let wrapped_callee = value_api::wrap_value(context_object, callee_handle);

@@ -84,38 +84,53 @@ pub fn quaternion_to_axis_angle(quaternion: ScnVector4) -> ScnVector4 {
 
 /// Converts SceneKit Euler angles `(pitch_x, yaw_y, roll_z)` into a unit quaternion.
 ///
-/// SceneKit applies roll around Z first, then yaw around Y, then pitch around X (`q_x * q_y * q_z`).
+/// Apple turns around X first, then Y, then Z (`q_z * q_y * q_x`).
 pub fn quaternion_from_euler(euler: ScnVector3) -> ScnVector4 {
     let (half_x, half_y, half_z) = (euler.x * 0.5, euler.y * 0.5, euler.z * 0.5);
     let (sin_x, cos_x) = half_x.sin_cos();
     let (sin_y, cos_y) = half_y.sin_cos();
     let (sin_z, cos_z) = half_z.sin_cos();
     quaternion_normalize(ScnVector4 {
-        x: sin_x * cos_y * cos_z + cos_x * sin_y * sin_z,
-        y: cos_x * sin_y * cos_z - sin_x * cos_y * sin_z,
-        z: cos_x * cos_y * sin_z + sin_x * sin_y * cos_z,
-        w: cos_x * cos_y * cos_z - sin_x * sin_y * sin_z,
+        x: sin_x * cos_y * cos_z - cos_x * sin_y * sin_z,
+        y: cos_x * sin_y * cos_z + sin_x * cos_y * sin_z,
+        z: cos_x * cos_y * sin_z - sin_x * sin_y * cos_z,
+        w: cos_x * cos_y * cos_z + sin_x * sin_y * sin_z,
     })
 }
 
 /// Extracts SceneKit Euler angles `(pitch_x, yaw_y, roll_z)` from a unit quaternion.
 ///
-/// Straight up or down, pitch and roll turn around the same axis, so all of it is given as pitch.
+/// A quarter turn sideways, pitch and roll turn around the same axis, so all of it is given as pitch.
 pub fn quaternion_to_euler(quaternion: ScnVector4) -> ScnVector3 {
     let ScnVector4 { x, y, z, w } = quaternion_normalize(quaternion);
-    let sin_yaw = (2.0 * (x * z + w * y)).clamp(-1.0, 1.0);
+    let sin_yaw = (2.0 * (w * y - x * z)).clamp(-1.0, 1.0);
     if sin_yaw.abs() >= GIMBAL_LOCK_SINE {
         return ScnVector3 {
-            x: (2.0 * (y * z + w * x)).atan2(1.0 - 2.0 * (x * x + z * z)),
+            x: (sin_yaw.signum() * 2.0 * (x * y - w * z)).atan2(1.0 - 2.0 * (x * x + z * z)),
             y: sin_yaw.asin(),
             z: 0.0,
         };
     }
     ScnVector3 {
-        x: (2.0 * (w * x - y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
+        x: (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
         y: sin_yaw.asin(),
-        z: (2.0 * (w * z - x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
+        z: (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
     }
+}
+
+/// The turn that undoes a unit quaternion.
+pub fn quaternion_inverse(quaternion: ScnVector4) -> ScnVector4 {
+    ScnVector4 {
+        x: -quaternion.x,
+        y: -quaternion.y,
+        z: -quaternion.z,
+        w: quaternion.w,
+    }
+}
+
+/// Turns a direction by a unit quaternion.
+pub fn quaternion_rotate(quaternion: ScnVector4, vector: ScnVector3) -> ScnVector3 {
+    super::math::matrix4_transform_direction(matrix4_from_quaternion(quaternion), vector)
 }
 
 /// Spherically interpolates between two unit quaternions along the shortest arc.

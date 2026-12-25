@@ -198,7 +198,7 @@ fn minus3(first: Vector3, second: Vector3) -> Vector3 {
 }
 
 /// Computes the inverse of a 4x4 row-major matrix, returning `None` if singular.
-fn invert_4x4(matrix: &[f64; 16]) -> Option<[f64; 16]> {
+pub(super) fn invert_4x4(matrix: &[f64; 16]) -> Option<[f64; 16]> {
     let mut working = *matrix;
     let mut inverse = IDENTITY_MATRIX.0;
     for column in 0..4 {

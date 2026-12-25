@@ -331,7 +331,7 @@ extern "C" fn spinner_animating(this: Id, _selector: Sel) -> bool {
 
 define_property!(
     spinner_hides_when_stopped,
-    spinner_set_hides_when_stopped,
+    spinner_store_hides_when_stopped,
     "hidesWhenStopped",
     bool,
     true
@@ -345,12 +345,25 @@ extern "C" fn spinner_set_style(this: Id, selector: Sel, style: isize) {
     controls::own_size_changed(this);
 }
 
+/// Hides a spinner that stands still, unless the game wants it seen.
+pub(super) fn spinner_show(this: Id) {
+    let hidden = !spinner_animating(this, 0) && spinner_hides_when_stopped(this, 0);
+    runtime::send(this, "setHidden:", &[usize::from(hidden)]);
+}
+
+extern "C" fn spinner_set_hides_when_stopped(this: Id, selector: Sel, hides: u8) {
+    spinner_store_hides_when_stopped(this, selector, hides);
+    spinner_show(this);
+}
+
 extern "C" fn spinner_start(this: Id, _selector: Sel) {
     property_set(this, "animating", 1);
+    spinner_show(this);
 }
 
 extern "C" fn spinner_stop(this: Id, _selector: Sel) {
     property_set(this, "animating", 0);
+    spinner_show(this);
 }
 
 // A local notification only keeps what the game sets; scheduling one does

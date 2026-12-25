@@ -158,7 +158,7 @@ impl Shown {
                 "scale.x" => Value::Number(scale_x),
                 "scale.y" => Value::Number(scale_y),
                 "scale.z" => Value::Number(scale_z),
-                "rotation" | "rotation.z" => Value::Number(angle_z),
+                "rotation" | "rotation.z" => Value::Number(flat_turn(&self.transform).unwrap_or(angle_z)),
                 "rotation.x" => Value::Number(angle_x),
                 "rotation.y" => Value::Number(angle_y),
                 "translation" => Value::Point(Point {
@@ -224,6 +224,14 @@ impl Shown {
             _ => {}
         }
     }
+}
+
+/// The turn of a matrix that only turns within the screen, exactly as it was put in.
+fn flat_turn(transform: &Transform3D) -> Option<f64> {
+    let matrix = &transform.0;
+    let leans = [2, 6, 8, 9].iter().any(|&place| matrix[place] != 0.0);
+    let flips = matrix[0] * matrix[5] - matrix[1] * matrix[4] < 0.0 || matrix[10] < 0.0;
+    (!leans && !flips).then(|| matrix[1].atan2(matrix[0]))
 }
 
 /// Decodes an Objective-C `NSNumber`, `UIColor`, or `NSValue` into a typed animation `Value`.

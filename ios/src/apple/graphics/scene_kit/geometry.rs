@@ -19,9 +19,9 @@ use super::geometry_buffers::{
     self, build_element, build_source, decode_sources_and_elements, source_snapshot, PRIMITIVE_TRIANGLES,
     SEMANTIC_NORMAL, SEMANTIC_TEXCOORD, SEMANTIC_VERTEX,
 };
-use super::math::{vector3_length, ScnBoundingBox, ScnBoundingSphere, ScnVector3, VECTOR3_ZERO};
-use super::node::expand_bounds;
-use super::primitives::copy_shape_properties;
+use super::math::{vector3_length, vector3_sub, ScnBoundingBox, ScnBoundingSphere, ScnVector3, VECTOR3_ZERO};
+use super::node::{bounds_center, expand_bounds};
+use super::shape_pieces::copy_shape_properties;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -201,6 +201,17 @@ pub fn geometry_bounds(geometry: Id) -> Option<ScnBoundingBox> {
     bounds
 }
 
+/// The ball around the middle of `geometry`'s box that all its points are in.
+pub fn geometry_ball(geometry: Id) -> Option<(ScnVector3, f32)> {
+    let center = bounds_center(geometry_bounds(geometry)?);
+    let mesh = decoded_mesh(geometry);
+    let far = mesh
+        .positions
+        .iter()
+        .map(|&point| vector3_length(vector3_sub(point, center)));
+    Some((center, far.fold(0.0, f32::max)))
+}
+
 fn with_geometry<ResultType>(geometry: Id, operation: impl FnOnce(&GeometryState) -> ResultType) -> ResultType {
     let mut guard = GEOMETRY_TABLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let table = guard.get_or_insert_with(HashMap::new);
@@ -278,6 +289,10 @@ extern "C" fn geometry_element_at_index(this: Id, _: Sel, index: usize) -> Id {
 }
 
 extern "C" fn geometry_materials(this: Id, _: Sel) -> Id {
+    // Apple's own shapes begin with one plain material.
+    if with_geometry(this, |state| state.materials.is_empty() && state.procedural) {
+        geometry_first_material(this, 0);
+    }
     collections::array_autoreleased(&with_geometry(this, |state| state.materials.clone()))
 }
 
@@ -402,32 +417,15 @@ extern "C" fn geometry_set_bounding_box(this: Id, _: Sel, minimum: *const ScnVec
 }
 
 extern "C" fn geometry_get_bounding_sphere(this: Id, _: Sel, center: *mut ScnVector3, radius: *mut f64) -> bool {
-    let Some(bounds) = geometry_bounds(this) else {
-        if !center.is_null() {
-            unsafe { *center = VECTOR3_ZERO };
-        }
-        if !radius.is_null() {
-            unsafe { *radius = 0.0 };
-        }
-        return false;
-    };
-    let mid = ScnVector3 {
-        x: (bounds.minimum.x + bounds.maximum.x) * 0.5,
-        y: (bounds.minimum.y + bounds.maximum.y) * 0.5,
-        z: (bounds.minimum.z + bounds.maximum.z) * 0.5,
-    };
-    let half = ScnVector3 {
-        x: (bounds.maximum.x - bounds.minimum.x) * 0.5,
-        y: (bounds.maximum.y - bounds.minimum.y) * 0.5,
-        z: (bounds.maximum.z - bounds.minimum.z) * 0.5,
-    };
+    let ball = geometry_ball(this);
+    let (middle, size) = ball.unwrap_or((VECTOR3_ZERO, 0.0));
     if !center.is_null() {
-        unsafe { *center = mid };
+        unsafe { *center = middle };
     }
     if !radius.is_null() {
-        unsafe { *radius = vector3_length(half) as f64 };
+        unsafe { *radius = f64::from(size) };
     }
-    true
+    ball.is_some()
 }
 
 extern "C" fn geometry_bounding_box(this: Id, _: Sel) -> ScnBoundingBox {

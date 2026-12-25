@@ -32,6 +32,8 @@ const AUTORESIZE_FLEXIBLE_RIGHT: u64 = 4;
 const AUTORESIZE_FLEXIBLE_TOP: u64 = 8;
 const AUTORESIZE_FLEXIBLE_HEIGHT: u64 = 16;
 const AUTORESIZE_FLEXIBLE_BOTTOM: u64 = 32;
+/// A place this close under a whole pixel is on it.
+const PIXEL_SLACK: f64 = 1e-6;
 
 /// Some view was marked for layout since the last layout pass.
 static LAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
@@ -137,7 +139,7 @@ pub(super) fn resized_view(view: Id, old: Size) {
             let mask = property_get(child, "autoresizing").unwrap_or(0);
             // Rules place it, whatever its mask says.
             if mask != 0 && !view_state(child).automatic.is_placed_by_rules() {
-                let frame = autoresized(view_state(child).frame, mask, old, new);
+                let frame = on_pixels(autoresized(view_state(child).frame, mask, old, new), mask);
                 send_rect(child, "setFrame:", frame);
             }
         }
@@ -208,6 +210,23 @@ fn autoresized(frame: Rect, mask: u64, old: Size, new: Size) -> Rect {
         ],
     );
     Rect::new(x, y, width, height)
+}
+
+/// The part of a frame that moved or grew, cut to whole pixels and never less than nothing.
+fn on_pixels(frame: Rect, mask: u64) -> Rect {
+    let scale = screen_points().2;
+    let cut = |value: f64, flexible: u64| match mask & flexible {
+        0 => value,
+        _ => (value * scale + PIXEL_SLACK).floor() / scale,
+    };
+    let across = AUTORESIZE_FLEXIBLE_LEFT | AUTORESIZE_FLEXIBLE_WIDTH | AUTORESIZE_FLEXIBLE_RIGHT;
+    let down = AUTORESIZE_FLEXIBLE_TOP | AUTORESIZE_FLEXIBLE_HEIGHT | AUTORESIZE_FLEXIBLE_BOTTOM;
+    Rect::new(
+        cut(frame.origin.x, across),
+        cut(frame.origin.y, down),
+        cut(frame.size.width, across).max(0.0),
+        cut(frame.size.height, down).max(0.0),
+    )
 }
 
 fn lay_out(view: Id) {

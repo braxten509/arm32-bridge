@@ -5,7 +5,7 @@
 //! Main parts, in order: registration, the listener, distance settings, and echo settings.
 
 use super::graph::{with_node, Kind, Room};
-use super::node_objects::{add_mixing, add_single, room_init, Point};
+use super::node_objects::{add_mixing, add_single, room_init, RoomPoint};
 use crate::apple::core_data::collections;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
@@ -18,8 +18,8 @@ const WAYS: [i64; 4] = [0, 1, 2, 5];
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Facing {
-    forward: Point,
-    up: Point,
+    forward: RoomPoint,
+    up: RoomPoint,
 }
 
 pub(super) fn register() {
@@ -90,11 +90,11 @@ extern "C" fn next_input(this: Id, _: Sel) -> usize {
 
 // ----- The listener -----
 
-extern "C" fn listener_position(this: Id, _: Sel) -> Point {
+extern "C" fn listener_position(this: Id, _: Sel) -> RoomPoint {
     with_room(this, |room| room.listener.place.into())
 }
 
-extern "C" fn set_listener_position(this: Id, _: Sel, place: Point) {
+extern "C" fn set_listener_position(this: Id, _: Sel, place: RoomPoint) {
     with_room(this, |room| room.listener.place = place.into());
 }
 
@@ -113,11 +113,11 @@ extern "C" fn set_listener_facing(this: Id, _: Sel, facing: Facing) {
 }
 
 /// Turn, nod and tilt in degrees.
-extern "C" fn listener_angles(this: Id, _: Sel) -> Point {
+extern "C" fn listener_angles(this: Id, _: Sel) -> RoomPoint {
     with_room(this, |room| room.listener.angles().into())
 }
 
-extern "C" fn set_listener_angles(this: Id, _: Sel, angles: Point) {
+extern "C" fn set_listener_angles(this: Id, _: Sel, angles: RoomPoint) {
     let [turn, nod, tilt] = angles.into();
     with_room(this, |room| room.listener.face(turn, nod, tilt));
 }

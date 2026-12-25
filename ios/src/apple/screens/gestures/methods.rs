@@ -258,8 +258,8 @@ pub(super) extern "C" fn view(this: Id, _: Sel) -> Id {
     with(this, |record| record.view).unwrap_or(0)
 }
 
-extern "C" fn number_of_touches(this: Id, _: Sel) -> usize {
-    with(this, |record| record.fingers.len()).unwrap_or(0)
+extern "C" fn number_of_touches(this: Id, _: Sel) -> isize {
+    with(this, |record| record.fingers.len() as isize).unwrap_or(0)
 }
 
 /// Returns the active fingers' centroid, or their last centroid once lifted.

@@ -8,7 +8,7 @@
 //! helpers (`send_struct`, `boxed`, `unboxed`, `number_value`, `kvc_get`, `kvc_set`), `register`,
 //! selector lookup helpers, and `CALayer` KVC Objective-C methods.
 
-use super::super::geometry::{Point, Rect, Size};
+use super::super::geometry::{Point, Rect, Size, Transform3D};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -55,6 +55,32 @@ const LAYER_KEYS: &[(&str, Kind)] = &[
     ("string", Kind::Object),
     ("fontSize", Kind::Double),
     ("foregroundColor", Kind::Object),
+    ("transform", Kind::Transform),
+    ("sublayerTransform", Kind::Transform),
+    ("sublayers", Kind::Object),
+    ("superlayer", Kind::Object),
+    ("anchorPointZ", Kind::Double),
+    ("doubleSided", Kind::Bool),
+    ("opaque", Kind::Bool),
+    ("geometryFlipped", Kind::Bool),
+    ("contentsScale", Kind::Double),
+    ("contentsRect", Kind::Rect),
+    ("contentsCenter", Kind::Rect),
+    ("contentsGravity", Kind::Object),
+    ("magnificationFilter", Kind::Object),
+    ("minificationFilter", Kind::Object),
+    ("edgeAntialiasingMask", Kind::Word),
+    ("maskedCorners", Kind::Integer),
+    ("cornerCurve", Kind::Object),
+    ("allowsEdgeAntialiasing", Kind::Bool),
+    ("allowsGroupOpacity", Kind::Bool),
+    ("duration", Kind::Double),
+    ("repeatDuration", Kind::Double),
+    ("repeatCount", Kind::Float),
+    ("autoreverses", Kind::Bool),
+    ("fillMode", Kind::Object),
+    ("actions", Kind::Object),
+    ("style", Kind::Object),
 ];
 
 /// Storage type of a Core Animation property key for `valueForKey:` and `setValue:forKey:`.
@@ -65,9 +91,12 @@ pub(crate) enum Kind {
     Float,
     Bool,
     Integer,
+    /// A whole number of 32 bits without a sign.
+    Word,
     Point,
     Size,
     Rect,
+    Transform,
 }
 
 /// Sends a one-argument struct message to `object`, doing nothing if it does not respond.
@@ -141,6 +170,9 @@ pub(crate) fn kvc_get(object: Id, key: Id, keys: &[(&str, Kind)]) -> Id {
             Kind::Bool => collections::number_bool(std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> bool>(
                 implementation,
             )(object, selector)),
+            Kind::Word => collections::number_int(i64::from(
+                std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> u32>(implementation)(object, selector),
+            )),
             Kind::Integer => collections::number_int(std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> isize>(
                 implementation,
             )(object, selector) as i64),
@@ -155,6 +187,10 @@ pub(crate) fn kvc_get(object: Id, key: Id, keys: &[(&str, Kind)]) -> Id {
             Kind::Rect => boxed(
                 "valueWithCGRect:",
                 std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> Rect>(implementation)(object, selector),
+            ),
+            Kind::Transform => boxed(
+                "valueWithCATransform3D:",
+                std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> Transform3D>(implementation)(object, selector),
             ),
         }
     }
@@ -189,6 +225,11 @@ pub(crate) fn kvc_set(object: Id, value: Id, key: Id, keys: &[(&str, Kind)]) {
                     selector,
                     (number_value(value) != 0.0) as u8,
                 ),
+                Kind::Word => std::mem::transmute::<usize, extern "C" fn(Id, Sel, u32)>(implementation)(
+                    object,
+                    selector,
+                    number_value(value) as u32,
+                ),
                 Kind::Integer => std::mem::transmute::<usize, extern "C" fn(Id, Sel, isize)>(implementation)(
                     object,
                     selector,
@@ -212,6 +253,13 @@ pub(crate) fn kvc_set(object: Id, value: Id, key: Id, keys: &[(&str, Kind)]) {
                     if let Some(rect) = unboxed::<Rect>(value, "CGRectValue") {
                         std::mem::transmute::<usize, extern "C" fn(Id, Sel, Rect)>(implementation)(
                             object, selector, rect,
+                        )
+                    }
+                }
+                Kind::Transform => {
+                    if let Some(transform) = unboxed::<Transform3D>(value, "CATransform3DValue") {
+                        std::mem::transmute::<usize, extern "C" fn(Id, Sel, Transform3D)>(implementation)(
+                            object, selector, transform,
                         )
                     }
                 }

@@ -86,12 +86,13 @@ pub(super) fn apply_leaf_effect(
             target_angle,
             shortest_unit_arc,
         } => {
-            let start = runner.start_angle;
+            // The short way ends at the very angle asked for, so it may start whole turns away.
             let difference = if *shortest_unit_arc {
-                shortest_angle_delta(start, *target_angle)
+                shortest_angle_delta(runner.start_angle, *target_angle)
             } else {
-                *target_angle - start
+                *target_angle - runner.start_angle
             };
+            let start = *target_angle - difference;
             mutate_node(node, |state| state.z_rotation = start + difference * curved);
         }
         ActionKind::ScaleBy { scale_x, scale_y } => {
@@ -201,6 +202,7 @@ pub(super) fn apply_leaf_effect(
         | ActionKind::Group { .. }
         | ActionKind::Repeat { .. }
         | ActionKind::RunActionOnChild { .. }
+        | ActionKind::More(_)
         | ActionKind::PlaySound { .. } => {}
     }
 }

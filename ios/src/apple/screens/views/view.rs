@@ -221,13 +221,15 @@ pub(super) extern "C" fn view_set_background(this: Id, _selector: Sel, color: Id
 }
 
 pub(super) extern "C" fn view_init_with_frame(this: Id, _selector: Sel, frame: Rect) -> Id {
-    view_state_mut(this).frame = frame;
+    view_state_mut(this).frame = frame.standard();
     make_layer_for(this);
+    super::first_settings::give(this);
     this
 }
 
 /// Updates frame while keeping any non-identity transform intact, as Core Animation does.
 pub(super) extern "C" fn view_set_frame(this: Id, _selector: Sel, frame: Rect) {
+    let frame = frame.standard();
     will_change(this, "position");
     will_change(this, "bounds");
     let anchor = layers::view_anchor(this);

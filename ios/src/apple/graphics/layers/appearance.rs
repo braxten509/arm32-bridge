@@ -101,6 +101,31 @@ pub fn contents_gravity(layer: Id) -> String {
     }
 }
 
+extern "C" fn layer_gravity_name(this: Id, selector: Sel) -> Id {
+    match layer_contents_gravity(this, selector) {
+        0 => string::make("resize"),
+        name => name,
+    }
+}
+
+/// How a layer shows outside its time, and how its corners bend: words Apple starts with.
+extern "C" fn layer_fill_mode(this: Id, selector: Sel) -> Id {
+    match kept_fill_mode(this, selector) {
+        0 => string::make("removed"),
+        name => name,
+    }
+}
+
+extern "C" fn layer_corner_curve(this: Id, selector: Sel) -> Id {
+    match kept_corner_curve(this, selector) {
+        0 => string::make("continuous"),
+        name => name,
+    }
+}
+
+define_property!(kept_fill_mode, layer_set_fill_mode, "layerFillMode", copy, 0);
+define_property!(kept_corner_curve, layer_set_corner_curve, "layerCornerCurve", copy, 0);
+
 /// Returns the layer's `contentsScale` (default `1.0`).
 pub fn contents_scale(layer: Id) -> f64 {
     layer_contents_scale(layer, 0)
@@ -185,8 +210,12 @@ pub(super) fn register(layer: Class) {
             ("setMask:", layer_set_mask as usize),
             ("contents", layer_contents as usize),
             ("setContents:", layer_set_contents as usize),
-            ("contentsGravity", layer_contents_gravity as usize),
+            ("contentsGravity", layer_gravity_name as usize),
             ("setContentsGravity:", layer_set_contents_gravity as usize),
+            ("fillMode", layer_fill_mode as usize),
+            ("setFillMode:", layer_set_fill_mode as usize),
+            ("cornerCurve", layer_corner_curve as usize),
+            ("setCornerCurve:", layer_set_corner_curve as usize),
             ("contentsScale", layer_contents_scale as usize),
             ("setContentsScale:", layer_set_contents_scale as usize),
             ("isGeometryFlipped", layer_geometry_flipped as usize),

@@ -35,7 +35,8 @@ pub enum ActionKind {
     MoveBy(ScnVector3),
     MoveTo(ScnVector3),
     RotateByEuler(ScnVector3),
-    RotateToEuler(ScnVector3),
+    /// To these angles, straight there or the short way around.
+    RotateToEuler(ScnVector3, bool),
     RotateByAxisAngle {
         axis: ScnVector3,
         angle: f32,
@@ -199,25 +200,14 @@ extern "C" fn action_rotate_by_xyz(_: Class, _: Sel, x: f64, y: f64, z: f64, dur
     )
 }
 extern "C" fn action_rotate_to_xyz(_: Class, _: Sel, x: f64, y: f64, z: f64, duration: f64) -> Id {
-    store_action(
-        ActionKind::RotateToEuler(ScnVector3 {
-            x: x as f32,
-            y: y as f32,
-            z: z as f32,
-        }),
-        duration,
-    )
+    make_rotate_to(x, y, z, duration, false)
 }
-extern "C" fn action_rotate_to_xyz_arc(
-    class: Class,
-    selector: Sel,
-    x: f64,
-    y: f64,
-    z: f64,
-    duration: f64,
-    _shortest: u8,
-) -> Id {
-    action_rotate_to_xyz(class, selector, x, y, z, duration)
+fn make_rotate_to(x: f64, y: f64, z: f64, duration: f64, short: bool) -> Id {
+    let [x, y, z] = [x, y, z].map(|angle| angle as f32);
+    store_action(ActionKind::RotateToEuler(ScnVector3 { x, y, z }, short), duration)
+}
+extern "C" fn action_rotate_to_xyz_arc(_: Class, _: Sel, x: f64, y: f64, z: f64, duration: f64, shortest: u8) -> Id {
+    make_rotate_to(x, y, z, duration, shortest != 0)
 }
 extern "C" fn action_rotate_by_axis(_: Class, _: Sel, angle: f64, axis: ScnVector3, duration: f64) -> Id {
     store_action(
@@ -319,7 +309,8 @@ extern "C" fn action_repeat_forever(_: Class, _: Sel, action: Id) -> Id {
             inner: Box::new(inner),
             count: None,
         },
-        f64::INFINITY,
+        // Apple says an endless action takes no time at all.
+        0.0,
     )
 }
 extern "C" fn action_reversed(this: Id, _: Sel) -> Id {

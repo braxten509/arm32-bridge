@@ -78,7 +78,7 @@ fn draw_scene(renderer: Id, viewport: Rect, encoder: Id) {
 
 extern "C" fn update_at_time(this: Id, _: Sel, time: f64) {
     property_set(this, TIME, time.to_bits());
-    step_scene(this, time);
+    step_scene(this, time, f64::INFINITY);
 }
 
 extern "C" fn render_pass(this: Id, _: Sel, viewport: Rect, command_buffer: Id, descriptor: Id) {

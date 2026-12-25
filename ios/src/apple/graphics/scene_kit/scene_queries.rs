@@ -160,8 +160,13 @@ pub fn ray_hit_test_scene(
         width,
         height,
     );
-    let ray_direction = vector3_normalize(vector3_sub(far_world, near_world));
-    if vector3_length(ray_direction) <= RAY_EPSILON {
+    segment_hits(root_node, near_world, far_world)
+}
+
+/// What the straight line between two points of the scene goes through, nearest first.
+pub fn segment_hits(root_node: Id, near_world: ScnVector3, far_world: ScnVector3) -> Vec<Id> {
+    let length = vector3_length(vector3_sub(far_world, near_world));
+    if length <= RAY_EPSILON {
         return Vec::new();
     }
     let mut hits: Vec<(f32, HitTestState)> = Vec::new();
@@ -203,6 +208,7 @@ pub fn ray_hit_test_scene(
                     if best_for_node
                         .as_ref()
                         .is_some_and(|(existing, _)| world_distance >= *existing)
+                        || world_distance > length
                     {
                         continue;
                     }

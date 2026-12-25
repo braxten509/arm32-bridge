@@ -29,6 +29,7 @@ use super::physics_queries::{world_contact_between, world_contact_with_body, wor
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
@@ -88,6 +89,7 @@ pub(super) fn register() {
             ("updateCollisionPairs", world_update_collision_pairs as usize),
         ],
     );
+    stored_settings(world_class, &[("timeStep", Setting::Number(1.0 / 60.0))]);
 }
 
 /// Associates `world` with its owning scene's `root_node`.

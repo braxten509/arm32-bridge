@@ -65,7 +65,7 @@ pub(super) fn register() {
         &[
             ("initWithFrame:", scroll_init_with_frame as usize),
             ("contentSize", scroll_content_size as usize),
-            ("setContentSize:", scroll_set_content_size as usize),
+            ("setContentSize:", scroll_resize_content as usize),
             ("contentOffset", scroll_content_offset as usize),
             ("setContentOffset:", scroll_set_content_offset as usize),
             (
@@ -73,7 +73,7 @@ pub(super) fn register() {
                 scroll_set_content_offset_animated as usize,
             ),
             ("contentInset", scroll_content_inset as usize),
-            ("setContentInset:", scroll_set_content_inset as usize),
+            ("setContentInset:", scroll_change_inset as usize),
             ("scrollIndicatorInsets", scroll_indicator_insets as usize),
             ("setScrollIndicatorInsets:", scroll_set_indicator_insets as usize),
             ("scrollRectToVisible:animated:", scroll_rect_visible as usize),
@@ -205,6 +205,33 @@ pub(super) fn clamp_content_offset(view: Id, offset: Point) -> Point {
         x: offset.x.clamp(min_x, max_x),
         y: offset.y.clamp(min_y, max_y),
     }
+}
+
+/// Moves a scroll view at rest back when it shows a place past the end of its content.
+fn stay_within_end(view: Id) {
+    let moving = |name: &str| runtime::send(view, name, &[]) & 0xFF != 0;
+    if moving("isDragging") || moving("isDecelerating") {
+        return;
+    }
+    let offset = view_state(view).bounds_origin;
+    let inside = clamp_content_offset(view, offset);
+    let target = Point {
+        x: offset.x.min(inside.x),
+        y: offset.y.min(inside.y),
+    };
+    if target != offset {
+        send_point(view, "setContentOffset:", target);
+    }
+}
+
+extern "C" fn scroll_resize_content(this: Id, selector: Sel, size: Size) {
+    scroll_set_content_size(this, selector, size);
+    stay_within_end(this);
+}
+
+extern "C" fn scroll_change_inset(this: Id, selector: Sel, inset: Insets) {
+    scroll_set_content_inset(this, selector, inset);
+    stay_within_end(this);
 }
 
 pair_property!(
@@ -409,15 +436,17 @@ extern "C" fn scroll_rect_visible(this: Id, _: Sel, rect: Rect, animated: u8) {
     let state = view_state(this);
     let mut offset = state.bounds_origin;
     let size = state.frame.size;
-    if rect.origin.x < offset.x {
-        offset.x = rect.origin.x;
-    } else if rect.origin.x + rect.size.width > offset.x + size.width {
-        offset.x = rect.origin.x + rect.size.width - size.width;
+    let inset = scroll_content_inset(this, 0);
+    // The part under the insets does not count as seen.
+    if rect.origin.x < offset.x + inset.left {
+        offset.x = rect.origin.x - inset.left;
+    } else if rect.origin.x + rect.size.width > offset.x + size.width - inset.right {
+        offset.x = rect.origin.x + rect.size.width - size.width + inset.right;
     }
-    if rect.origin.y < offset.y {
-        offset.y = rect.origin.y;
-    } else if rect.origin.y + rect.size.height > offset.y + size.height {
-        offset.y = rect.origin.y + rect.size.height - size.height;
+    if rect.origin.y < offset.y + inset.top {
+        offset.y = rect.origin.y - inset.top;
+    } else if rect.origin.y + rect.size.height > offset.y + size.height - inset.bottom {
+        offset.y = rect.origin.y + rect.size.height - size.height + inset.bottom;
     }
     let target = clamp_content_offset(this, offset);
     scroll_set_content_offset_animated(this, 0, target, animated);

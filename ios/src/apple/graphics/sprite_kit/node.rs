@@ -251,7 +251,13 @@ extern "C" fn node_set_hidden(this: Id, _selector: Sel, hidden: u8) {
 }
 
 extern "C" fn node_is_paused(this: Id, _selector: Sel) -> bool {
-    read_node(this, |state| state.paused, false)
+    // A pause also holds everything below the node.
+    let above = std::iter::successors(Some(this), |&node| {
+        Some(read_node(node, |state| state.parent, 0)).filter(|&parent| parent != 0)
+    });
+    above
+        .take(MAX_TREE_DEPTH)
+        .any(|node| read_node(node, |state| state.paused, false))
 }
 
 extern "C" fn node_set_paused(this: Id, _selector: Sel, paused: u8) {

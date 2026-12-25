@@ -257,6 +257,9 @@ pub(super) fn ensure(recognizer: Id) {
         .or_insert_with(|| Recognizer::new(kind));
 }
 
+/// The most fingers a pan takes unless told otherwise.
+const MOST_TOUCHES: isize = u32::MAX as isize;
+
 pub(super) fn setting(object: Id, key: &'static str, default: isize) -> isize {
     property_get(object, key).map(|value| value as isize).unwrap_or(default)
 }
@@ -266,7 +269,7 @@ pub(super) fn settings_of(recognizer: Id) -> Settings {
         taps: setting(recognizer, "numberOfTapsRequired", 1).max(1),
         touches: setting(recognizer, "numberOfTouchesRequired", 1).max(1),
         min_touches: setting(recognizer, "minimumNumberOfTouches", 1).max(1),
-        max_touches: setting(recognizer, "maximumNumberOfTouches", isize::MAX),
+        max_touches: setting(recognizer, "maximumNumberOfTouches", MOST_TOUCHES),
         direction: setting(recognizer, "direction", SWIPE_RIGHT),
         press: press_duration(recognizer, 0),
         movement: allowed_movement(recognizer, 0),
@@ -383,8 +386,8 @@ pub(super) fn register_properties(base: Class, tap: Class, pan: Class, swipe: Cl
             ("setAllowableMovement:", set_allowed_movement as usize),
             ("numberOfTouchesRequired", touches_required as usize),
             ("setNumberOfTouchesRequired:", set_touches_required as usize),
-            ("numberOfTapsRequired", taps_required as usize),
-            ("setNumberOfTapsRequired:", set_taps_required as usize),
+            ("numberOfTapsRequired", taps_before_press as usize),
+            ("setNumberOfTapsRequired:", set_taps_before_press as usize),
         ],
     );
 }
@@ -395,6 +398,14 @@ define_property!(delays_began, set_delays_began, "delaysTouchesBegan", bool, fal
 define_property!(delays_ended, set_delays_ended, "delaysTouchesEnded", bool, true);
 define_property!(delegate, set_delegate, "gestureDelegate", assign, 0);
 define_property!(taps_required, set_taps_required, "numberOfTapsRequired", isize, 1);
+// Taps that come before the finger stays down.
+define_property!(
+    taps_before_press,
+    set_taps_before_press,
+    "numberOfTapsRequired",
+    isize,
+    0
+);
 define_property!(
     touches_required,
     set_touches_required,
@@ -408,7 +419,7 @@ define_property!(
     set_maximum_touches,
     "maximumNumberOfTouches",
     isize,
-    isize::MAX
+    MOST_TOUCHES
 );
 define_property!(direction, set_direction, "direction", isize, SWIPE_RIGHT);
 define_property!(

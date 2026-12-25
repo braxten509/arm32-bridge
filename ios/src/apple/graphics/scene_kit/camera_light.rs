@@ -23,6 +23,7 @@ use crate::apple::graphics::drawing;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::stored_settings::{copy_settings, stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
@@ -36,6 +37,54 @@ const DEFAULT_LIGHT_TEMPERATURE: f64 = 6500.0;
 const DEFAULT_SPOT_INNER_ANGLE: f64 = 0.0;
 const DEFAULT_SPOT_OUTER_ANGLE: f64 = 45.0;
 const DEFAULT_ATTENUATION_FALLOFF: f64 = 2.0;
+
+/// Millimetres of film behind the lens.
+const DEFAULT_SENSOR_HEIGHT: f64 = 24.0;
+
+/// Settings that are kept but change nothing in our pictures.
+const CAMERA_SETTINGS: &[(&str, Setting)] = &[
+    ("projectionDirection", Setting::Integer(0)),
+    ("wantsHDR", Setting::Flag(false)),
+    ("wantsDepthOfField", Setting::Flag(false)),
+    ("wantsExposureAdaptation", Setting::Flag(true)),
+    ("exposureOffset", Setting::Number(0.0)),
+    ("averageGray", Setting::Number(0.18)),
+    ("whitePoint", Setting::Number(1.0)),
+    ("minimumExposure", Setting::Number(-15.0)),
+    ("maximumExposure", Setting::Number(15.0)),
+    ("bloomIntensity", Setting::Number(0.0)),
+    ("bloomThreshold", Setting::Number(1.0)),
+    ("bloomBlurRadius", Setting::Number(4.0)),
+    ("motionBlurIntensity", Setting::Number(0.0)),
+    ("vignettingPower", Setting::Number(0.0)),
+    ("vignettingIntensity", Setting::Number(0.0)),
+    ("colorFringeStrength", Setting::Number(0.0)),
+    ("colorFringeIntensity", Setting::Number(1.0)),
+    ("saturation", Setting::Number(1.0)),
+    ("contrast", Setting::Number(0.0)),
+    ("focusDistance", Setting::Number(2.5)),
+    ("fStop", Setting::Number(5.6)),
+    ("apertureBladeCount", Setting::Integer(6)),
+    ("categoryBitMask", Setting::Integer(-1)),
+    ("automaticallyAdjustsZRange", Setting::Flag(false)),
+];
+const LIGHT_SETTINGS: &[(&str, Setting)] = &[
+    ("shadowRadius", Setting::Number(3.0)),
+    ("shadowColor", Setting::Object),
+    ("shadowSampleCount", Setting::Integer(0)),
+    ("shadowMode", Setting::Integer(0)),
+    ("shadowBias", Setting::Number(1.0)),
+    ("shadowCascadeCount", Setting::Integer(1)),
+    ("shadowCascadeSplittingFactor", Setting::Number(0.15)),
+    ("maximumShadowDistance", Setting::Number(100.0)),
+    ("automaticallyAdjustsShadowProjection", Setting::Flag(true)),
+    ("forcesBackFaceCasters", Setting::Flag(false)),
+    ("sampleDistributedShadowMaps", Setting::Flag(false)),
+    ("orthographicScale", Setting::Number(1.0)),
+    ("zNear", Setting::Number(1.0)),
+    ("zFar", Setting::Number(100.0)),
+    ("gobo", Setting::Object),
+];
 
 pub const LIGHT_TYPE_AMBIENT: &str = "ambient";
 pub const LIGHT_TYPE_OMNI: &str = "omni";
@@ -105,8 +154,13 @@ pub(super) fn register(registry: &mut Registry) {
                 camera_projection_with_size as usize,
             ),
             ("copyWithZone:", camera_copy_with_zone as usize),
+            ("focalLength", camera_focal_length as usize),
+            ("setFocalLength:", camera_set_focal_length as usize),
+            ("sensorHeight", camera_sensor_height as usize),
+            ("setSensorHeight:", camera_set_sensor_height as usize),
         ],
     );
+    stored_settings(camera_class, CAMERA_SETTINGS);
 
     let light_class = define_class("SCNLight", "NSObject", OBJECT_INSTANCE_SIZE);
     class_methods(light_class, &[("light", light_create as usize)]);
@@ -140,6 +194,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("copyWithZone:", light_copy_with_zone as usize),
         ],
     );
+    stored_settings(light_class, LIGHT_SETTINGS);
 }
 
 /// Computes the 4x4 projection matrix for `camera` at viewport `aspect_ratio` (`width / height`).
@@ -263,6 +318,33 @@ define_property!(
     DEFAULT_ORTHOGRAPHIC_SCALE
 );
 
+define_property!(
+    camera_sensor_height,
+    keep_sensor_height,
+    "scnCamSensorHeight",
+    f64,
+    DEFAULT_SENSOR_HEIGHT
+);
+
+/// How far the lens is from the film: another way to say how wide the camera sees.
+extern "C" fn camera_focal_length(this: Id, selector: Sel) -> f64 {
+    let half_view = (camera_field_of_view(this, selector) / 2.0).to_radians();
+    camera_sensor_height(this, selector) / 2.0 / half_view.tan()
+}
+
+extern "C" fn camera_set_focal_length(this: Id, selector: Sel, length: f64) {
+    if length >= 0.0 {
+        let half_view = (camera_sensor_height(this, selector) / 2.0 / length).atan();
+        camera_set_field_of_view(this, selector, (half_view * 2.0).to_degrees());
+    }
+}
+
+extern "C" fn camera_set_sensor_height(this: Id, selector: Sel, height: f64) {
+    let length = camera_focal_length(this, selector);
+    keep_sensor_height(this, selector, height);
+    camera_set_focal_length(this, selector, length);
+}
+
 extern "C" fn camera_create(class: Class, _: Sel) -> Id {
     counted::autorelease(runtime::alloc_instance(class))
 }
@@ -302,6 +384,7 @@ extern "C" fn camera_copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
         "scnCamZFar",
         "scnCamOrtho",
         "scnCamOrthoScale",
+        "scnCamSensorHeight",
     ] {
         if let Some(raw) = property_get(this, key) {
             property_set(cloned, key, raw);
@@ -315,6 +398,7 @@ extern "C" fn camera_copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
     if let Some(matrix) = custom {
         camera_set_projection_transform(cloned, 0, matrix);
     }
+    copy_settings(this, cloned, CAMERA_SETTINGS);
     let name = property_get(this, "scnCamName").unwrap_or(0) as Id;
     if name != 0 {
         property_set_object(cloned, "scnCamName", name);
@@ -429,9 +513,9 @@ extern "C" fn light_copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
             property_set_object(cloned, key, value);
         }
     }
+    // Apple's copy begins with the usual color temperature again.
     for key in [
         "scnLightIntensity",
-        "scnLightTemperature",
         "scnLightCastsShadow",
         "scnLightAttenStart",
         "scnLightAttenEnd",
@@ -444,5 +528,6 @@ extern "C" fn light_copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
             property_set(cloned, key, raw);
         }
     }
+    copy_settings(this, cloned, LIGHT_SETTINGS);
     cloned
 }

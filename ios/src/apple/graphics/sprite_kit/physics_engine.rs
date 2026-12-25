@@ -7,12 +7,13 @@
 //! `crate::apple::graphics::geometry`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: simulation constants, `SimBody` and `CollisionHit` types, public
-//! `step_world` pipeline, integration helpers, and impulse-based collision resolution.
+//! `step_world` pipeline in small steps, impulse-based collision resolution, and rubbing.
 
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::TAU;
 
 use super::node_query::world_transform;
-use super::physics::{BodyShape, BODIES};
+use super::physics::{BodyShape, BODIES, PIXELS_PER_METER};
 use super::physics_queries::detect_collision;
 use super::physics_world::{make_contact, PhysicsContactState, WORLDS};
 use super::state::{ACTIVE_CONTACT_TRACKER, NODES};
@@ -20,9 +21,10 @@ use super::{bounded, Vector};
 use crate::apple::graphics::geometry::{self, Point, IDENTITY};
 use crate::apple_objects::runtime::{self, Id};
 
-/// Points per meter used to scale SpriteKit's metric gravity (`(0, -9.8)` m/s^2) into points/s^2.
-const GRAVITY_POINTS_PER_METER: f64 = 150.0;
-const MAX_PHYSICS_STEP_SECONDS: f64 = 1.0 / 20.0;
+/// The longest frame that physics follows; a longer one slows it down.
+const MAX_FRAME_SECONDS: f64 = 1.0 / 20.0;
+/// How many small steps Apple takes in a second.
+const STEPS_PER_SECOND: f64 = 120.0;
 const POSITION_CORRECTION_PERCENT: f64 = 0.8;
 const PENETRATION_SLOP: f64 = 0.01;
 
@@ -39,6 +41,14 @@ pub(super) struct SimBody {
     pub(super) velocity_y: f64,
     pub(super) angular_velocity: f64,
     pub(super) inverse_mass: f64,
+    /// How easily rubbing starts it rolling: only for round bodies, the others hit as if never turned.
+    rolls: f64,
+    /// Speed and spin added in a second by gravity and the forces of this frame.
+    pull: Vector,
+    twist: f64,
+    linear_damping: f64,
+    angular_damping: f64,
+    resting: bool,
     pub(super) restitution: f64,
     pub(super) friction: f64,
     pub(super) dynamic: bool,
@@ -72,16 +82,58 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
     else {
         return;
     };
-    let step = (delta_time * speed).clamp(0.0, MAX_PHYSICS_STEP_SECONDS);
-    if step <= 0.0 || scene == 0 {
+    let whole = (delta_time * speed).clamp(0.0, MAX_FRAME_SECONDS);
+    if whole <= 0.0 || scene == 0 {
         return;
     }
+    let steps = (whole * STEPS_PER_SECOND).round().max(1.0);
 
-    let mut bodies = collect_scene_bodies(scene, gravity, step);
+    let mut bodies = collect_scene_bodies(scene, gravity);
     let mut current_pairs: HashSet<(Id, Id)> = HashSet::new();
     let mut contact_events: HashMap<(Id, Id), PhysicsContactState> = HashMap::new();
     let mut touched_by: HashMap<Id, Vec<Id>> = HashMap::new();
 
+    for _ in 0..steps as usize {
+        for body in &mut bodies {
+            body.advance(whole / steps);
+        }
+        collide(&mut bodies, &mut current_pairs, &mut contact_events, &mut touched_by);
+    }
+
+    write_back_bodies(&bodies, &touched_by);
+    dispatch_contacts(world, contact_delegate, current_pairs, &contact_events);
+}
+
+type Pair = (Id, Id);
+
+impl SimBody {
+    /// Moves on by one small step, before anything is in the way.
+    fn advance(&mut self, step: f64) {
+        if !self.dynamic || self.resting {
+            return;
+        }
+        if !self.pinned {
+            let kept = 1.0 / (1.0 + step * self.linear_damping);
+            self.velocity_x = (self.velocity_x + self.pull.x * step) * kept;
+            self.velocity_y = (self.velocity_y + self.pull.y * step) * kept;
+            self.world_x += self.velocity_x * step;
+            self.world_y += self.velocity_y * step;
+        }
+        if self.allows_rotation {
+            let kept = 1.0 / (1.0 + step * self.angular_damping);
+            self.angular_velocity = (self.angular_velocity + self.twist * step) * kept;
+            self.rotation += self.angular_velocity * step;
+        }
+    }
+}
+
+/// Pushes bodies that overlap apart, and notes who touched whom.
+fn collide(
+    bodies: &mut [SimBody],
+    current_pairs: &mut HashSet<Pair>,
+    contact_events: &mut HashMap<Pair, PhysicsContactState>,
+    touched_by: &mut HashMap<Id, Vec<Id>>,
+) {
     for first_index in 0..bodies.len() {
         for second_index in (first_index + 1)..bodies.len() {
             let (left_slice, right_slice) = bodies.split_at_mut(second_index);
@@ -108,8 +160,8 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
                 0.0
             };
             let pair = ordered_pair(first.body, second.body);
-            touched_by.entry(first.body).or_default().push(second.body);
-            touched_by.entry(second.body).or_default().push(first.body);
+            note_touch(touched_by, first.body, second.body);
+            note_touch(touched_by, second.body, first.body);
             if wants_contact {
                 current_pairs.insert(pair);
                 contact_events.insert(
@@ -128,9 +180,13 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
             }
         }
     }
+}
 
-    write_back_bodies(&bodies, &touched_by);
-    dispatch_contacts(world, contact_delegate, current_pairs, &contact_events);
+fn note_touch(touched_by: &mut HashMap<Id, Vec<Id>>, body: Id, other: Id) {
+    let others = touched_by.entry(body).or_default();
+    if !others.contains(&other) {
+        others.push(other);
+    }
 }
 
 fn dispatch_contacts(
@@ -183,7 +239,7 @@ fn dispatch_contacts(
     }
 }
 
-fn collect_scene_bodies(scene: Id, gravity: Vector, step: f64) -> Vec<SimBody> {
+fn collect_scene_bodies(scene: Id, gravity: Vector) -> Vec<SimBody> {
     let nodes_with_bodies: Vec<(Id, Id)> = {
         let guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut stack = vec![scene];
@@ -210,31 +266,18 @@ fn collect_scene_bodies(scene: Id, gravity: Vector, step: f64) -> Vec<SimBody> {
         let Some(state) = guard.as_mut().and_then(|map| map.get_mut(&body)) else {
             continue;
         };
-        let mut world_x = transform.tx;
-        let mut world_y = transform.ty;
-        let mut next_rotation = rotation;
-        if state.dynamic && !state.resting {
-            let mass = state.mass.max(0.001);
-            if !state.pinned {
-                if state.affected_by_gravity {
-                    state.velocity.x += gravity.x * GRAVITY_POINTS_PER_METER * step;
-                    state.velocity.y += gravity.y * GRAVITY_POINTS_PER_METER * step;
-                }
-                state.velocity.x += (state.force.x * GRAVITY_POINTS_PER_METER / mass) * step;
-                state.velocity.y += (state.force.y * GRAVITY_POINTS_PER_METER / mass) * step;
-                let linear_decay = (1.0 - state.linear_damping * step).clamp(0.0, 1.0);
-                state.velocity.x *= linear_decay;
-                state.velocity.y *= linear_decay;
-                world_x += state.velocity.x * step;
-                world_y += state.velocity.y * step;
-            }
-            if state.allows_rotation {
-                state.angular_velocity += (state.torque / mass) * step;
-                let angular_decay = (1.0 - state.angular_damping * step).clamp(0.0, 1.0);
-                state.angular_velocity *= angular_decay;
-                next_rotation += state.angular_velocity * step;
-            }
+        let mut pull = Vector::default();
+        if state.mass > 0.0 {
+            pull = Vector {
+                x: state.force.x / state.mass,
+                y: state.force.y / state.mass,
+            };
         }
+        if state.affected_by_gravity {
+            pull.x += gravity.x * PIXELS_PER_METER;
+            pull.y += gravity.y * PIXELS_PER_METER;
+        }
+        let twist = state.spin_from(state.torque);
         state.force = Vector::default();
         state.torque = 0.0;
 
@@ -246,14 +289,23 @@ fn collect_scene_bodies(scene: Id, gravity: Vector, step: f64) -> Vec<SimBody> {
         result.push(SimBody {
             body,
             node,
-            world_x,
-            world_y,
-            rotation: next_rotation,
+            world_x: transform.tx,
+            world_y: transform.ty,
+            rotation,
             start_rotation: rotation,
             velocity_x: state.velocity.x,
             velocity_y: state.velocity.y,
             angular_velocity: state.angular_velocity,
             inverse_mass,
+            rolls: match state.shape {
+                BodyShape::Circle { .. } => state.inverse_inertia(),
+                _ => 0.0,
+            },
+            pull,
+            twist,
+            linear_damping: state.linear_damping,
+            angular_damping: state.angular_damping,
+            resting: state.resting,
             restitution: state.restitution,
             friction: state.friction,
             dynamic: state.dynamic,
@@ -301,8 +353,11 @@ fn write_back_bodies(bodies: &[SimBody], touched_by: &HashMap<Id, Vec<Id>>) {
                     node_state.position = Point { x: local_x, y: local_y };
                 }
                 // Adding the change keeps parent rotation and mirrored scales out of the node.
-                if simulated.allows_rotation {
-                    node_state.z_rotation += simulated.rotation - simulated.start_rotation;
+                // A body that turned gives an angle within half a turn either way, as Apple's does.
+                let turned = simulated.rotation - simulated.start_rotation;
+                if simulated.allows_rotation && turned != 0.0 {
+                    let angle = node_state.z_rotation + turned;
+                    node_state.z_rotation = angle - TAU * (angle / TAU).round();
                 }
             }
         }
@@ -334,7 +389,7 @@ fn resolve_collision(
     if normal_velocity > 0.0 {
         return 0.0;
     }
-    let restitution = first.restitution.min(second.restitution);
+    let restitution = first.restitution.max(second.restitution);
     let impulse_scalar = -(1.0 + restitution) * normal_velocity / inverse_mass_sum;
     let impulse_x = impulse_scalar * hit.normal_x;
     let impulse_y = impulse_scalar * hit.normal_y;
@@ -343,21 +398,54 @@ fn resolve_collision(
     second.velocity_x += impulse_x * second_inverse_mass;
     second.velocity_y += impulse_y * second_inverse_mass;
 
-    let tangent_x = relative_vx - normal_velocity * hit.normal_x;
-    let tangent_y = relative_vy - normal_velocity * hit.normal_y;
-    let tangent_length = (tangent_x * tangent_x + tangent_y * tangent_y).sqrt();
-    if tangent_length > 1e-6 {
-        let unit_tx = tangent_x / tangent_length;
-        let unit_ty = tangent_y / tangent_length;
-        let friction_factor = (first.friction * second.friction).sqrt();
-        let max_friction = impulse_scalar * friction_factor;
-        let friction_impulse = bounded(-tangent_length / inverse_mass_sum, -max_friction, max_friction);
-        first.velocity_x -= unit_tx * friction_impulse * first_inverse_mass;
-        first.velocity_y -= unit_ty * friction_impulse * first_inverse_mass;
-        second.velocity_x += unit_tx * friction_impulse * second_inverse_mass;
-        second.velocity_y += unit_ty * friction_impulse * second_inverse_mass;
-    }
+    let friction = (first.friction * second.friction).sqrt();
+    rub(
+        first,
+        second,
+        hit,
+        impulse_scalar * friction,
+        (first_pushed, second_pushed),
+    );
     impulse_scalar.abs()
+}
+
+/// Slows two touching bodies sideways, at most by `limit`, and sets round ones rolling.
+fn rub(first: &mut SimBody, second: &mut SimBody, hit: &CollisionHit, limit: f64, pushed: (bool, bool)) {
+    // Along the surface, a quarter turn from the way the bodies press.
+    let (along_x, along_y) = (-hit.normal_y, hit.normal_x);
+    // How far the push goes past the middle: what it turns the body by.
+    let arm = |body: &SimBody| {
+        (hit.contact_point.x - body.world_x) * along_y - (hit.contact_point.y - body.world_y) * along_x
+    };
+    let (first_arm, second_arm) = (arm(first), arm(second));
+    let sliding = |body: &SimBody, arm: f64| {
+        let turning = if body.rolls > 0.0 {
+            body.angular_velocity * arm
+        } else {
+            0.0
+        };
+        body.velocity_x * along_x + body.velocity_y * along_y + turning
+    };
+    let slide = sliding(second, second_arm) - sliding(first, first_arm);
+    let ease = |body: &SimBody, arm: f64, pushed: bool| match pushed {
+        true => body.inverse_mass + arm * arm * body.rolls,
+        false => 0.0,
+    };
+    let give = ease(first, first_arm, pushed.0) + ease(second, second_arm, pushed.1);
+    if give <= 0.0 {
+        return;
+    }
+    let impulse = bounded(-slide / give, -limit, limit);
+    for (body, arm, pushed, way) in [
+        (first, first_arm, pushed.0, -impulse),
+        (second, second_arm, pushed.1, impulse),
+    ] {
+        if pushed {
+            body.velocity_x += along_x * way * body.inverse_mass;
+            body.velocity_y += along_y * way * body.inverse_mass;
+            body.angular_velocity += arm * way * body.rolls;
+        }
+    }
 }
 
 fn ordered_pair(first: Id, second: Id) -> (Id, Id) {

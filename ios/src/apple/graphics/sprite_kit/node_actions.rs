@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::action::action_spec;
+use super::action::{action_spec, ActionSpec};
 use super::action_engine::ActionRunner;
 use super::bridge::RetainedBlock;
 use super::node::read_node;
@@ -61,6 +61,24 @@ fn attach_action(node: Id, action: Id, key: Option<String>, completion: Option<u
     let mut guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let state = guard.get_or_insert_with(HashMap::new).entry(node).or_default();
     state.running_actions.push(running);
+}
+
+/// Starts an action on `node` that no `SKAction` object stands for.
+pub(super) fn run_spec(node: Id, spec: ActionSpec) {
+    if node == 0 {
+        return;
+    }
+    let running = RunningAction {
+        serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+        key: None,
+        action_object: 0,
+        runtime: Some(ActionRunner::from_spec(spec)),
+        completion: None,
+    };
+    let mut guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(state) = guard.as_mut().and_then(|map| map.get_mut(&node)) {
+        state.running_actions.push(running);
+    }
 }
 
 /// Removes the matching actions, releasing their blocks only after the node table is unlocked.

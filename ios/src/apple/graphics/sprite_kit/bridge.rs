@@ -6,7 +6,7 @@
 //! Uses `crate::apple::graphics::{drawing, geometry}`, `crate::apple_objects::runtime`, and
 //! `crate::apple_system::mach`.
 //!
-//! Main parts, in order: `RetainedBlock` wrapper, protocol helpers, typed Objective-C message
+//! Main parts, in order: `RetainedBlock` and `RetainedObject`, protocol helpers, typed Objective-C message
 //! dispatch helpers, and `UIColor` conversion helpers.
 
 use std::ffi::CString;
@@ -78,6 +78,26 @@ impl Drop for RetainedBlock {
         if self.pointer != 0 {
             block_release(self.pointer as *mut BlockHeader);
         }
+    }
+}
+
+/// An object that is kept for as long as this is.
+pub(super) struct RetainedObject(Id);
+
+impl RetainedObject {
+    pub(super) fn keep(object: Id) -> Arc<RetainedObject> {
+        runtime::send(object, "retain", &[]);
+        Arc::new(RetainedObject(object))
+    }
+
+    pub(super) fn object(&self) -> Id {
+        self.0
+    }
+}
+
+impl Drop for RetainedObject {
+    fn drop(&mut self) {
+        runtime::send(self.0, "release", &[]);
     }
 }
 

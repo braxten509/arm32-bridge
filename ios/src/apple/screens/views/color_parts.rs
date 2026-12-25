@@ -7,6 +7,9 @@
 //! which fill in what the caller asks for.
 
 use super::color::{channels, color};
+use crate::apple::core_data::collections::general_text;
+use crate::apple::core_data::string;
+use crate::apple::graphics::layers::is_kind;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -34,14 +37,27 @@ pub(super) fn register(class: Class) {
             ("getRed:green:blue:alpha:", get_red as usize),
             ("getWhite:alpha:", get_white as usize),
             ("getHue:saturation:brightness:alpha:", get_hue as usize),
+            ("isEqual:", is_equal as usize),
+            ("hash", hash as usize),
+            ("description", description as usize),
         ],
     );
 }
 
+/// How much of a color's light each channel gives, and the numbers of the sRGB curve.
+const LIGHT_SHARES: [f64; 3] = [0.2225, 0.7169, 0.0606];
+const DARK_NUMBER: f64 = 0.04045;
+const DARK_SLOPE: f64 = 12.92;
+const CURVE_OFFSET: f64 = 0.055;
+const CURVE_POWER: f64 = 2.4;
+
+/// How many digits of a number a description shows.
+const PRINTED_DIGITS: i32 = 6;
+
 // ----- Hue, saturation and brightness -----
 
 fn from_hue(hue: f64, saturation: f64, brightness: f64) -> [f64; 3] {
-    let sector = hue.clamp(0.0, 1.0) * 6.0;
+    let sector = hue.rem_euclid(1.0) * 6.0;
     let saturation = saturation.clamp(0.0, 1.0);
     // How far each channel is from full: 0 at its own hue, 1 on the other side of the circle.
     [5.0, 3.0, 1.0].map(|shift: f64| {
@@ -151,9 +167,62 @@ extern "C" fn get_red(this: Id, _: Sel, red: *mut f64, green: *mut f64, blue: *m
 
 extern "C" fn get_white(this: Id, _: Sel, white: *mut f64, alpha: *mut f64) -> bool {
     let [red, green, blue, opacity] = *channels(this);
-    // Only a gray has a white value.
-    let gray = red == green && green == blue;
-    gray && hand_over([red, opacity], [white, alpha])
+    hand_over([brightness_of([red, green, blue]), opacity], [white, alpha])
+}
+
+/// The gray that looks as bright as a color: its light is added up, not its numbers.
+fn brightness_of([red, green, blue]: [f64; 3]) -> f64 {
+    if red == green && green == blue {
+        return red;
+    }
+    let light: f64 = [red, green, blue]
+        .iter()
+        .zip(LIGHT_SHARES)
+        .map(|(&number, share)| share * to_light(number))
+        .sum();
+    from_light(light)
+}
+
+/// How much light an sRGB number stands for; below zero the curve is mirrored.
+fn to_light(number: f64) -> f64 {
+    let size = number.abs();
+    let light = if size <= DARK_NUMBER {
+        size / DARK_SLOPE
+    } else {
+        ((size + CURVE_OFFSET) / (1.0 + CURVE_OFFSET)).powf(CURVE_POWER)
+    };
+    light.copysign(number)
+}
+
+fn from_light(light: f64) -> f64 {
+    let size = light.abs();
+    let number = if size <= DARK_NUMBER / DARK_SLOPE {
+        size * DARK_SLOPE
+    } else {
+        (1.0 + CURVE_OFFSET) * size.powf(1.0 / CURVE_POWER) - CURVE_OFFSET
+    };
+    number.copysign(light)
+}
+
+extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
+    this == other || (is_kind(other, "UIColor") && *channels(this) == *channels(other))
+}
+
+extern "C" fn hash(this: Id, _: Sel) -> usize {
+    // Adding zero makes one zero of the two, which count as equal.
+    channels(this).iter().fold(0, |sum: usize, number| {
+        sum.rotate_left(7) ^ (number + 0.0).to_bits() as usize
+    })
+}
+
+/// The color space and the numbers, as an iPhone prints them.
+extern "C" fn description(this: Id, _: Sel) -> Id {
+    let [red, green, blue, alpha] = channels(this).map(|number| general_text(number, PRINTED_DIGITS));
+    string::make(&if red == green && green == blue {
+        format!("UIExtendedGrayColorSpace {red} {alpha}")
+    } else {
+        format!("UIExtendedSRGBColorSpace {red} {green} {blue} {alpha}")
+    })
 }
 
 extern "C" fn get_hue(

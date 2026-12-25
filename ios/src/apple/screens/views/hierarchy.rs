@@ -277,6 +277,10 @@ fn to_screen(view: Id, beside: Id) -> Transform {
 
 /// Builds the coordinate transform from `from` into `to` (either may be nil).
 fn conversion(from: Id, to: Id, receiver: Id) -> Transform {
+    // Without a window there is nothing "nil" could stand for.
+    if (from == 0 || to == 0) && runtime::send(receiver, "window", &[]) == 0 {
+        return IDENTITY;
+    }
     let back = geometry::invert(to_screen(to, receiver)).unwrap_or(IDENTITY);
     geometry::concat(to_screen(from, receiver), back)
 }

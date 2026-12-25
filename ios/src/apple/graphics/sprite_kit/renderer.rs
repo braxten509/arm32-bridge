@@ -14,7 +14,7 @@ use super::bridge::send_point_for_object;
 use super::node_query::{scene_of, world_transform};
 use super::render::render_scene_over;
 use super::scene::{convert_point_from_view, scene_view};
-use super::view::{run_scene_frame, MAX_FRAME_DELTA_SECONDS};
+use super::view::run_scene_frame;
 use super::OBJECT_INSTANCE_SIZE;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, IDENTITY};
 use crate::apple::graphics::metal;
@@ -90,13 +90,13 @@ extern "C" fn renderer_set_scene(this: Id, _selector: Sel, scene: Id) {
 
 extern "C" fn renderer_update_at_time(this: Id, _selector: Sel, current_time: f64) {
     let scene = renderer_scene(this, 0);
-    if scene == 0 {
+    if scene == 0 || !current_time.is_finite() {
         return;
     }
     let previous = property_get(this, "lastTime").map(f64::from_bits);
     property_set(this, "lastTime", current_time.to_bits());
     let delta = previous
-        .map(|last| (current_time - last).clamp(0.0, MAX_FRAME_DELTA_SECONDS))
+        .map(|last| (current_time - last).max(0.0))
         .unwrap_or(1.0 / 60.0);
     run_scene_frame(scene, current_time, delta);
 }

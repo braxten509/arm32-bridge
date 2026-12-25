@@ -15,7 +15,7 @@ use crate::apple::shared::properties::property_get;
 use crate::apple_objects::forward;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
-/// Minimum view alpha that still accepts touches (matching UIKit's `alpha < 0.01` check).
+/// Views fainter than this take no touches. Alpha is kept as a small float, so 0.01 itself is just under it.
 const MIN_TOUCHABLE_ALPHA: f64 = 0.01;
 const MAX_GL_SEARCH_DEPTH: usize = 64;
 
@@ -27,12 +27,14 @@ const MAX_GL_SEARCH_DEPTH: usize = 64;
 pub(crate) fn view_hit_test(view: Id, point: Point, event: Id) -> Id {
     let asks = |name: &str| runtime::send(view, name, &[]) & 0xFF != 0;
     // OpenGL layers render regardless of view alpha, so a transparent GL host still takes touches.
-    let invisible = view_alpha_message(view) < MIN_TOUCHABLE_ALPHA && !holds_gl_picture(view);
+    let invisible = f64::from(view_alpha_message(view) as f32) < MIN_TOUCHABLE_ALPHA && !holds_gl_picture(view);
     if !asks("isUserInteractionEnabled") || asks("isHidden") || invisible {
         return 0;
     }
     let state = view_state(view);
-    if state.superview != 0 && send_point_query(view, "pointInside:withEvent:", point, event) & 0xFF == 0 {
+    // A game's window takes every touch on the screen, however it is turned.
+    let is_window = state.superview == 0 && runtime::is_kind_of(view, runtime::class_named("UIWindow"));
+    if !is_window && send_point_query(view, "pointInside:withEvent:", point, event) & 0xFF == 0 {
         return 0;
     }
     for child in state.subviews.clone().into_iter().rev() {

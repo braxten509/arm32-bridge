@@ -30,6 +30,8 @@ use super::{capitalized, exception_named, is_kind_of, methods};
 const SETTER_ARGUMENT_INDEX: usize = 3;
 /// Bitmask extracting an Objective-C `BOOL` byte from a register return value.
 const BOOL_BYTE_MASK: usize = 0xFF;
+/// The first page of memory is never used, so a result this small can't be an object.
+const LAST_NUMBER: u64 = 4095;
 /// Largest whole-number magnitude boxed as an integer before falling back to float for `@sum`.
 const EXACT_DOUBLE_INTEGER_LIMIT: f64 = 9.0e15;
 
@@ -248,7 +250,11 @@ fn boxed_result(receiver: Id, selector: Sel) -> Id {
                 }
             }
         }
-        _ => word() as Id,
+        _ => match word() {
+            // Nothing lives this low in memory: it is a number whose kind we don't know.
+            small @ 1..=LAST_NUMBER => number_int(small as i64),
+            object => object as Id,
+        },
     }
 }
 

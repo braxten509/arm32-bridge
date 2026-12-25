@@ -11,6 +11,7 @@ use super::super::animation;
 use super::hierarchy::parent_of;
 use super::state::{read, with};
 use crate::apple::shared::object::methods;
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 
 const MAX_TIMING_CHAIN: usize = 64;
@@ -47,6 +48,18 @@ pub(super) fn register(layer: Class) {
             ("setSpeed:", layer_set_speed as usize),
             ("timeOffset", layer_offset as usize),
             ("setTimeOffset:", layer_set_offset as usize),
+        ],
+    );
+    // A layer lasts as long as its parent unless told otherwise.
+    stored_settings(
+        layer,
+        &[
+            ("duration", Setting::Number(f64::INFINITY)),
+            ("repeatDuration", Setting::Number(0.0)),
+            ("repeatCount", Setting::Single(0.0)),
+            ("autoreverses", Setting::Flag(false)),
+            // All four; ours always rounds them all.
+            ("maskedCorners", Setting::Integer(0b1111)),
         ],
     );
 }

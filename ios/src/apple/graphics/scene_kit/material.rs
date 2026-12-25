@@ -23,6 +23,7 @@ use crate::apple::graphics::drawing;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::stored_settings::{copy_settings, stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
@@ -45,6 +46,32 @@ pub const BLEND_MULTIPLY: isize = 3;
 pub const BLEND_SCREEN: isize = 4;
 /// `SCNBlendModeReplace`.
 pub const BLEND_REPLACE: isize = 5;
+
+/// Settings that are only remembered.
+const MATERIAL_SETTINGS: &[(&str, Setting)] = &[
+    ("locksAmbientWithDiffuse", Setting::Flag(true)),
+    ("transparencyMode", Setting::Integer(0)),
+];
+
+/// How light the plain gray is that each part of a new material begins with.
+const FIRST_COLORS: &[(&str, f64)] = &[
+    ("scnMatDiffuse", 1.0),
+    ("scnMatAmbient", HALF_GRAY),
+    ("scnMatSpecular", 0.0),
+    ("scnMatEmission", 0.0),
+    ("scnMatTransparent", 1.0),
+    ("scnMatReflective", 0.0),
+    ("scnMatMultiply", 1.0),
+    ("scnMatNormal", 1.0),
+    ("scnMatMetalness", 0.0),
+    ("scnMatRoughness", HALF_GRAY),
+    ("scnMatSelfIllumination", 0.0),
+    ("scnMatAmbientOcclusion", 1.0),
+    (DISPLACEMENT, 0.0),
+];
+/// Apple's middle gray, after its trip through the screen's colors.
+const HALF_GRAY: f64 = 0.4845;
+const DISPLACEMENT: &str = "scnMatDisplacement";
 
 pub const LIGHTING_MODEL_PHONG: &str = "SCNLightingModelPhong";
 pub const LIGHTING_MODEL_BLINN: &str = "SCNLightingModelBlinn";
@@ -162,6 +189,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("selfIllumination", material_self_illumination as usize),
             ("metalness", material_metalness as usize),
             ("roughness", material_roughness as usize),
+            ("displacement", material_displacement as usize),
             ("shininess", material_shininess as usize),
             ("setShininess:", material_set_shininess as usize),
             ("transparency", material_transparency as usize),
@@ -191,6 +219,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("copyWithZone:", material_copy_with_zone as usize),
         ],
     );
+    stored_settings(material_class, MATERIAL_SETTINGS);
     programs::register();
 }
 
@@ -269,7 +298,8 @@ pub fn resolve_material(material: Id) -> ResolvedMaterial {
     let diffuse_prop = property_get(material, "scnMatDiffuse").unwrap_or(0) as Id;
     let (diffuse_color, diffuse_texture) = resolve_property_contents(diffuse_prop, [1.0, 1.0, 1.0, 1.0]);
     let ambient_prop = property_get(material, "scnMatAmbient").unwrap_or(0) as Id;
-    let ambient_color = if ambient_prop != 0 && prop_contents(ambient_prop, 0) != 0 {
+    let own_ambient = runtime::send(material, "locksAmbientWithDiffuse", &[]) & 0xFF == 0;
+    let ambient_color = if own_ambient && ambient_prop != 0 {
         let (rgba, _) = resolve_property_contents(ambient_prop, [1.0, 1.0, 1.0, 1.0]);
         [rgba[0], rgba[1], rgba[2]]
     } else {
@@ -326,6 +356,10 @@ pub fn lazy_material_property(owner: Id, key: &'static str) -> Id {
     let created = runtime::alloc_instance(runtime::class_named("SCNMaterialProperty"));
     property_set_object(owner, key, created);
     counted::release(created);
+    let first = FIRST_COLORS.iter().find(|(slot, _)| *slot == key);
+    if let Some(&(_, gray)) = first {
+        prop_set_contents(created, 0, drawing::make_color([gray, gray, gray, 1.0]));
+    }
     created
 }
 
@@ -333,7 +367,7 @@ define_property!(prop_contents, prop_set_contents, "scnPropContents", id, 0);
 define_property!(prop_intensity, prop_set_intensity, "scnPropIntensity", f64, 1.0);
 define_property!(prop_min_filter, prop_set_min_filter, "scnPropMinFilter", isize, 2);
 define_property!(prop_mag_filter, prop_set_mag_filter, "scnPropMagFilter", isize, 2);
-define_property!(prop_mip_filter, prop_set_mip_filter, "scnPropMipFilter", isize, 0);
+define_property!(prop_mip_filter, prop_set_mip_filter, "scnPropMipFilter", isize, 1);
 define_property!(
     prop_wrap_horizontal,
     prop_set_wrap_horizontal,
@@ -500,6 +534,9 @@ extern "C" fn material_self_illumination(this: Id, _: Sel) -> Id {
 extern "C" fn material_metalness(this: Id, _: Sel) -> Id {
     lazy_material_property(this, "scnMatMetalness")
 }
+extern "C" fn material_displacement(this: Id, _: Sel) -> Id {
+    lazy_material_property(this, DISPLACEMENT)
+}
 extern "C" fn material_roughness(this: Id, _: Sel) -> Id {
     lazy_material_property(this, "scnMatRoughness")
 }
@@ -546,21 +583,21 @@ extern "C" fn material_copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
         "scnMatSelfIllumination",
         "scnMatMetalness",
         "scnMatRoughness",
+        DISPLACEMENT,
     ] {
         let existing = property_get(this, slot).unwrap_or(0) as Id;
         if existing != 0 {
             copy_property_slot(existing, lazy_material_property(cloned, slot));
         }
     }
+    copy_settings(this, cloned, MATERIAL_SETTINGS);
     cloned
 }
 
 /// Gives a copied material property the same contents, strength, filters, wrapping, and transform.
 fn copy_property_slot(from: Id, to: Id) {
-    let contents = prop_contents(from, 0);
-    if contents != 0 {
-        property_set_object(to, "scnPropContents", contents);
-    }
+    // No contents at all are copied too, instead of the first color of a new slot.
+    property_set_object(to, "scnPropContents", prop_contents(from, 0));
     for key in [
         "scnPropIntensity",
         "scnPropMinFilter",

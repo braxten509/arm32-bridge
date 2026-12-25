@@ -331,31 +331,32 @@ extern "C" fn remove_tap(this: Id, _: Sel, _bus: usize) {
 
 // ----- Mixing -----
 
+/// Apple's `AVAudio3DPoint`: a place in the room that sounds are heard in, or three angles.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Point {
+pub struct RoomPoint {
     pub x: f32,
     pub y: f32,
     pub z: f32,
 }
 
-impl From<[f32; 3]> for Point {
-    fn from([x, y, z]: [f32; 3]) -> Point {
-        Point { x, y, z }
+impl From<[f32; 3]> for RoomPoint {
+    fn from([x, y, z]: [f32; 3]) -> RoomPoint {
+        RoomPoint { x, y, z }
     }
 }
 
-impl From<Point> for [f32; 3] {
-    fn from(point: Point) -> [f32; 3] {
+impl From<RoomPoint> for [f32; 3] {
+    fn from(point: RoomPoint) -> [f32; 3] {
         [point.x, point.y, point.z].map(|part| if part.is_finite() { part } else { 0.0 })
     }
 }
 
-extern "C" fn position(this: Id, _: Sel) -> Point {
+extern "C" fn position(this: Id, _: Sel) -> RoomPoint {
     with_node(node_behind(this), |node| node.place.into()).unwrap_or_default()
 }
 
-extern "C" fn set_position(this: Id, _: Sel, place: Point) {
+extern "C" fn set_position(this: Id, _: Sel, place: RoomPoint) {
     with_node(node_behind(this), |node| node.place = place.into());
 }
 

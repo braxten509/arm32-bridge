@@ -19,6 +19,8 @@ mod math_symbols;
 mod node;
 mod node_hierarchy;
 mod node_methods;
+mod node_vectors;
+mod node_world;
 mod physics;
 mod physics_queries;
 mod physics_world;
@@ -32,8 +34,10 @@ mod scene_passes;
 mod scene_queries;
 mod scene_view;
 mod shading;
+mod shape_pieces;
 mod texture;
 mod transaction;
+mod tube_mesh;
 
 use crate::loader::symbols::Registry;
 

@@ -572,7 +572,7 @@ extern "C" fn context_set_exception_handler(this: Id, _: Sel, handler: usize) {
     let previous = {
         let mut table = context_table().lock().unwrap();
         if let Some(state) = table.get_mut(&this) {
-            state.has_custom_handler = true;
+            state.has_custom_handler = copied != 0;
             std::mem::replace(&mut state.exception_handler, copied)
         } else {
             0

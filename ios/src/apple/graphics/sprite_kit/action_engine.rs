@@ -3,13 +3,13 @@
 //! Used by `node` (creating `ActionRunner`s when `runAction:` is called) and `view` (stepping
 //! every active node's actions during each frame's `didEvaluateActions` phase).
 //!
-//! Uses `super::{action, action_effects, node_query, state}`,
+//! Uses `super::{action, action_effects, more_actions, node_actions, node_query, state}`,
 //! `crate::apple::core_data::string`, `crate::apple::graphics::geometry`,
 //! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, and
 //! `crate::loader::app_folder`.
 //!
 //! Main parts, in order: `ActionRunner` state struct, public `step_tree_actions`, composite
-//! action steppers (sequence, group, repeat, child, sound), timing evaluation, and audio helper.
+//! action steppers (sequence, group, repeat, sound), timing evaluation, and audio helper.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,15 +17,19 @@ use std::sync::{Arc, Mutex};
 
 use super::action::{ActionKind, ActionSpec};
 use super::action_effects::{apply_leaf_effect, capture_start_state};
+use super::more_actions::{Began, Progress};
+use super::node_actions::run_spec;
 use super::node_query::find_child_by_name;
 use super::state::{RunningAction, NODES};
-use super::{TIMING_EASE_IN, TIMING_EASE_IN_OUT, TIMING_EASE_OUT};
+use super::{TIMING_EASE_IN, TIMING_EASE_IN_OUT, TIMING_EASE_OUT, TIMING_LINEAR};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Point, Size};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::app_folder;
 
+/// Less than this is no time at all.
+const LEAST_TIME: f64 = 1e-9;
 const MAX_REPEAT_STEPS_PER_FRAME: usize = 64;
 
 static WAIT_SEED: AtomicU64 = AtomicU64::new(0xA5A5_1234_9876_5432);
@@ -54,7 +58,9 @@ pub(super) struct ActionRunner {
     effective_duration: f64,
     elapsed: f64,
     last_curved: f64,
+    seen: bool,
     started: bool,
+    pub(super) began: Began,
     pub(super) start_point: Point,
     pub(super) start_angle: f64,
     pub(super) start_scale_x: f64,
@@ -88,7 +94,9 @@ impl ActionRunner {
             effective_duration,
             elapsed: 0.0,
             last_curved: 0.0,
+            seen: false,
             started: false,
+            began: Began::default(),
             start_point: Point::default(),
             start_angle: 0.0,
             start_scale_x: 1.0,
@@ -114,15 +122,15 @@ impl ActionRunner {
 /// Never holds any internal lock across Objective-C callbacks (`runBlock:`, `customAction`,
 /// `timingFunction`, or completion blocks) so game callbacks can freely mutate the scene.
 pub(super) fn step_tree_actions(root: Id, delta_time: f64) {
-    if root == 0 || delta_time <= 0.0 {
+    if root == 0 || delta_time < 0.0 || delta_time.is_nan() {
         return;
     }
     let active_nodes = collect_active_nodes(root, 1.0);
     for (node, combined_speed) in active_nodes {
-        let scaled_delta = delta_time * combined_speed;
-        if scaled_delta <= 0.0 {
+        if combined_speed <= 0.0 {
             continue;
         }
+        let scaled_delta = delta_time * combined_speed;
         // Actions a callback adds during this frame start on the next one.
         for serial in action_serials(node) {
             step_one_action(node, serial, scaled_delta);
@@ -135,10 +143,18 @@ fn step_one_action(node: Id, serial: u64, delta_time: f64) {
     let Some(mut runner) = with_running(node, serial, |running| running.runtime.take()).flatten() else {
         return;
     };
+    // An action's time starts at the first frame that sees it.
+    let delta_time = if std::mem::replace(&mut runner.seen, true) {
+        delta_time
+    } else {
+        0.0
+    };
     let (finished, _leftover) = step_runner(&mut runner, node, delta_time);
     if !finished {
         // An entry removed by a callback stays removed: its runner is simply dropped.
-        with_running(node, serial, |running| running.runtime = Some(runner));
+        // That happens here, after the table is unlocked, since it lets go of the action's blocks.
+        let mut kept = Some(runner);
+        with_running(node, serial, |running| running.runtime = kept.take());
         return;
     }
     let removed = {
@@ -214,17 +230,42 @@ fn step_runner(runner: &mut ActionRunner, node: Id, delta_time: f64) -> (bool, f
         return (true, delta_time);
     }
     let speed = runner.spec.speed.max(0.0);
-    let scaled_delta = delta_time * speed;
+    let scaled_delta = bend_time(runner, delta_time * speed);
     let (finished, leftover) = match &runner.spec.kind {
         ActionKind::Sequence { .. } => step_sequence(runner, node, scaled_delta),
         ActionKind::Group { .. } => step_group(runner, node, scaled_delta),
         ActionKind::Repeat { .. } => step_repeat(runner, node, scaled_delta),
-        ActionKind::RunActionOnChild { .. } => step_child_action(runner, node, scaled_delta),
+        ActionKind::RunActionOnChild { action, child_name } => {
+            let target = find_child_by_name(node, child_name);
+            run_spec(target, (**action).clone());
+            (true, scaled_delta)
+        }
         ActionKind::PlaySound { .. } => step_play_sound(runner, scaled_delta),
         _ => step_leaf(runner, node, scaled_delta),
     };
     runner.done = finished;
     (finished, if speed > 0.0 { leftover / speed } else { delta_time })
+}
+
+/// Bends the time that a list of actions sees, when the list itself starts or ends slowly.
+///
+/// How long the list lasts is what its actions add up to, even when it was told another duration. Time
+/// after its end is not bent, so that the actions finish when a curve stops short of the whole.
+fn bend_time(runner: &mut ActionRunner, seconds: f64) -> f64 {
+    let lists = matches!(
+        runner.spec.kind,
+        ActionKind::Sequence { .. } | ActionKind::Group { .. } | ActionKind::Repeat { .. }
+    );
+    let straight = runner.spec.timing_mode == TIMING_LINEAR && runner.spec.timing_function.is_none();
+    let whole = runner.spec.length_of_parts();
+    if !lists || straight || whole <= 0.0 || !whole.is_finite() {
+        return seconds;
+    }
+    let reached = runner.elapsed + seconds;
+    runner.elapsed = reached.min(whole);
+    let bent = whole * evaluate_timing(&runner.spec, runner.elapsed / whole);
+    let before = std::mem::replace(&mut runner.last_curved, bent);
+    bent - before + (reached - whole).max(0.0)
 }
 
 fn step_sequence(runner: &mut ActionRunner, node: Id, mut remaining: f64) -> (bool, f64) {
@@ -307,30 +348,15 @@ fn step_repeat(runner: &mut ActionRunner, node: Id, mut remaining: f64) -> (bool
             }
         }
         runner.child_runners[0] = ActionRunner::from_spec(inner_spec.clone());
-        // An endless repeat of an instant action runs once per frame, as on Apple.
-        let used_no_time = target_count.is_none() && leftover >= remaining;
+        let used_no_time = leftover >= remaining;
         remaining = leftover;
-        if remaining <= 0.0 || used_no_time {
+        // An endless repeat of an instant action runs once per frame, as on Apple; a counted one
+        // runs all its times at once.
+        if used_no_time && target_count.is_none() || !used_no_time && remaining <= 0.0 {
             return (false, 0.0);
         }
     }
     (false, 0.0)
-}
-
-fn step_child_action(runner: &mut ActionRunner, node: Id, delta_time: f64) -> (bool, f64) {
-    let (inner_spec, child_name) = match &runner.spec.kind {
-        ActionKind::RunActionOnChild { action, child_name } => ((**action).clone(), child_name.clone()),
-        _ => return (true, delta_time),
-    };
-    let target = find_child_by_name(node, &child_name);
-    if target == 0 {
-        return (true, delta_time);
-    }
-    if !runner.started {
-        runner.started = true;
-        runner.child_runners = vec![ActionRunner::from_spec(inner_spec)];
-    }
-    step_runner(&mut runner.child_runners[0], target, delta_time)
 }
 
 fn step_play_sound(runner: &mut ActionRunner, delta_time: f64) -> (bool, f64) {
@@ -364,8 +390,9 @@ fn step_leaf(runner: &mut ActionRunner, node: Id, delta_time: f64) -> (bool, f64
     let next_elapsed = runner.elapsed + delta_time;
     let (clamped_elapsed, finished, leftover) = if duration <= 0.0 {
         (0.0, true, delta_time)
-    } else if next_elapsed >= duration {
-        (duration, true, next_elapsed - duration)
+    } else if next_elapsed + LEAST_TIME >= duration {
+        // The sum of many small steps may stop a hair before the end.
+        (duration, true, (next_elapsed - duration).max(0.0))
     } else {
         (next_elapsed, false, 0.0)
     };
@@ -376,11 +403,26 @@ fn step_leaf(runner: &mut ActionRunner, node: Id, delta_time: f64) -> (bool, f64
     };
     let curved = evaluate_timing(&runner.spec, linear_progress);
     let delta_curved = curved - runner.last_curved;
-    runner.elapsed = clamped_elapsed;
+    let before = std::mem::replace(&mut runner.elapsed, clamped_elapsed);
     runner.last_curved = curved;
 
+    let seconds_added = clamped_elapsed - before;
+    if let ActionKind::More(kind) = &runner.spec.kind {
+        let progress = Progress {
+            share: curved,
+            share_added: delta_curved,
+            seconds_added,
+        };
+        kind.apply(&mut runner.began, node, progress);
+        return (finished, leftover);
+    }
     apply_leaf_effect(runner, node, curved, delta_curved, clamped_elapsed, finished);
     (finished, leftover)
+}
+
+/// Apple's slow start.
+fn ease_in(linear: f64) -> f64 {
+    linear * linear * (2.0 - linear)
 }
 
 fn evaluate_timing(spec: &ActionSpec, linear: f64) -> f64 {
@@ -388,8 +430,8 @@ fn evaluate_timing(spec: &ActionSpec, linear: f64) -> f64 {
         return block.call_timing(linear as f32) as f64;
     }
     match spec.timing_mode {
-        TIMING_EASE_IN => linear * linear,
-        TIMING_EASE_OUT => 1.0 - (1.0 - linear) * (1.0 - linear),
+        TIMING_EASE_IN => ease_in(linear),
+        TIMING_EASE_OUT => 1.0 - ease_in(1.0 - linear),
         TIMING_EASE_IN_OUT => linear * linear * (3.0 - 2.0 * linear),
         _ => linear,
     }

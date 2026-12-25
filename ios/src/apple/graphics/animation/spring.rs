@@ -28,7 +28,8 @@ const REST_THRESHOLD: f64 = 0.001;
 const CRITICAL_BAND: f64 = 1e-6;
 /// Longest settling time reported (a spring without damping never rests).
 const LONGEST_SETTLING_SECONDS: f64 = 3600.0;
-const SEARCH_STEPS: usize = 60;
+/// How far apart the times are at which a spring without swings is looked at.
+const SETTLING_STEP_SECONDS: f64 = 0.1;
 
 /// A spring's settings, as plain data so the render thread can evaluate it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,35 +49,30 @@ impl Spring {
         1.0 - self.displacement(seconds.max(0.0))
     }
 
-    /// Returns the time after which the spring stays within `REST_THRESHOLD` of its end.
+    /// Returns the time after which the spring counts as at rest, as Core Animation works it out.
     pub fn settling_duration(&self) -> f64 {
         let (natural, ratio) = self.frequency_and_ratio();
         if ratio <= 0.0 {
-            return LONGEST_SETTLING_SECONDS;
+            return f64::from(f32::MAX);
         }
         if ratio < 1.0 - CRITICAL_BAND {
             // The swings stay under the decaying envelope.
             let decay = ratio * natural;
             let damped = natural * (1.0 - ratio * ratio).sqrt();
             let sine = (decay - self.initial_velocity) / damped;
-            let envelope = 1.0f64.hypot(sine);
-            return ((envelope / REST_THRESHOLD).ln() / decay).clamp(0.0, LONGEST_SETTLING_SECONDS);
+            return (((1.0 + sine.abs()) / REST_THRESHOLD).ln() / decay).max(0.0);
         }
-        // Without swings: find where the tail drops under the threshold.
-        let mut late = 1.0 / natural;
-        while late < LONGEST_SETTLING_SECONDS && self.displacement(late).abs() >= REST_THRESHOLD {
-            late *= 2.0;
+        // Without swings: the first tenth of a second at which it is close enough, and not only on its
+        // way past the end, which a fast start can carry it over once.
+        let moving = |seconds: f64| {
+            let left = self.displacement(seconds).abs();
+            left >= REST_THRESHOLD || self.displacement(seconds + SETTLING_STEP_SECONDS).abs() > left
+        };
+        let mut seconds = 0.0;
+        while seconds < LONGEST_SETTLING_SECONDS && moving(seconds) {
+            seconds += SETTLING_STEP_SECONDS;
         }
-        let mut early = late / 2.0;
-        for _ in 0..SEARCH_STEPS {
-            let middle = (early + late) / 2.0;
-            if self.displacement(middle).abs() >= REST_THRESHOLD {
-                early = middle;
-            } else {
-                late = middle;
-            }
-        }
-        late.min(LONGEST_SETTLING_SECONDS)
+        seconds
     }
 
     /// The undamped angular frequency and the damping ratio, with unusable settings replaced.

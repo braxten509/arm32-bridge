@@ -37,12 +37,15 @@ pub(super) fn register() {
     }
 }
 
+/// `UIViewTintAdjustmentModeNormal`, what a view answers unless one above it is dimmed.
+const NORMAL_TINT: isize = 1;
+
 const SETTINGS: &[(&str, &[(&str, Setting)])] = &[
     (
         "UIView",
         &[
             ("semanticContentAttribute", Setting::Integer(0)),
-            ("tintAdjustmentMode", Setting::Integer(0)),
+            ("tintAdjustmentMode", Setting::Integer(NORMAL_TINT)),
         ],
     ),
     // How a see-through layer's parts are blended is not changed by these.

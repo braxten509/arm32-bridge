@@ -12,7 +12,8 @@
 
 pub use super::quaternion::{
     matrix4_from_quaternion, quaternion_from_axis_angle, quaternion_from_euler, quaternion_from_matrix4,
-    quaternion_multiply, quaternion_normalize, quaternion_slerp, quaternion_to_axis_angle, quaternion_to_euler,
+    quaternion_inverse, quaternion_multiply, quaternion_normalize, quaternion_rotate, quaternion_slerp,
+    quaternion_to_axis_angle, quaternion_to_euler,
 };
 
 const SINGULAR_EPSILON: f64 = 1e-12;
@@ -214,9 +215,10 @@ pub fn matrix4_decompose(matrix: ScnMatrix4) -> (ScnVector3, ScnVector4, ScnVect
     };
     let mut rotation_only = matrix;
     if vector3_dot(vector3_cross(basis_x, basis_y), basis_z) < 0.0 {
-        scale.x = -scale.x;
-        for value in &mut rotation_only.values[0..3] {
-            *value = -*value;
+        // Apple calls a mirrored node one that is mirrored along all three sides, and turned.
+        scale = vector3_scale(scale, -1.0);
+        for row in rotation_only.values[..12].chunks_mut(4) {
+            row[..3].iter_mut().for_each(|value| *value = -*value);
         }
     }
     (position, quaternion_from_matrix4(rotation_only), scale)

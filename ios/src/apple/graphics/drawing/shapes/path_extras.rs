@@ -129,7 +129,7 @@ pub(in crate::apple::graphics::drawing) fn stroked_outline(outline: &Outline, pe
     Outline { figures, commands }
 }
 
-fn clone_outline(path: Id) -> Option<Outline> {
+pub(super) fn clone_outline(path: Id) -> Option<Outline> {
     let state_lock = path_state(path)?;
     Some(
         state_lock

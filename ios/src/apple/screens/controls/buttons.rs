@@ -144,7 +144,6 @@ pub(super) fn register() {
             ("setHighlighted:", button_set_highlighted as usize),
             ("setSelected:", button_set_selected as usize),
             ("setEnabled:", button_set_enabled as usize),
-            ("sizeThatFits:", button_layout::button_size_that_fits as usize),
             ("setFrame:", button_layout::button_set_frame as usize),
             ("setBounds:", button_layout::button_set_bounds as usize),
             ("dealloc", button_dealloc as usize),

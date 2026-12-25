@@ -100,7 +100,6 @@ pub fn register() {
             ("currentPageIndicatorTintColor", current_dot_color as usize),
             ("setCurrentPageIndicatorTintColor:", set_current_dot_color as usize),
             ("sizeForNumberOfPages:", size_for_pages as usize),
-            ("sizeThatFits:", page_size_that_fits as usize),
             ("endTrackingWithTouch:withEvent:", page_end_tracking as usize),
         ],
     );
@@ -207,10 +206,6 @@ extern "C" fn size_for_pages(_this: Id, _: Sel, count: isize) -> Size {
         width: dots_width(count),
         height: PAGE_CONTROL_HEIGHT,
     }
-}
-
-extern "C" fn page_size_that_fits(this: Id, _: Sel, _size: Size) -> Size {
-    size_for_pages(this, 0, pages(this, 0))
 }
 
 /// Returns the page dot rectangles centred within the control bounds.

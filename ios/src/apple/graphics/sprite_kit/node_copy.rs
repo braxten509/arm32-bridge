@@ -6,7 +6,8 @@
 //! Uses `super::{node, state}`, `crate::apple::graphics::drawing`, `crate::apple::shared::object`,
 //! and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `register`, the table copy helper, and the copy method itself.
+//! Main parts, in order: `register`, the table copy helper, the copy method itself, and the check
+//! that says a copy equals its original.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -17,11 +18,14 @@ use crate::apple::graphics::drawing;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-/// Adds `copyWithZone:` to `SKNode`.
+/// Adds `copyWithZone:` and `isEqualToNode:` to `SKNode`.
 pub(super) fn register() {
     methods(
         runtime::class_named("SKNode"),
-        &[("copyWithZone:", node_copy_with_zone as usize)],
+        &[
+            ("copyWithZone:", node_copy_with_zone as usize),
+            ("isEqualToNode:", node_is_equal as usize),
+        ],
     );
 }
 
@@ -79,4 +83,39 @@ extern "C" fn node_copy_with_zone(this: Id, _selector: Sel, _zone: usize) -> Id 
         }
     }
     copy
+}
+
+/// Whether two nodes, and everything below them, are of the same kind and stand the same way.
+fn alike(first: Id, second: Id) -> bool {
+    if first == second {
+        return true;
+    }
+    if first == 0 || second == 0 {
+        return false;
+    }
+    let same_class = {
+        let known = runtime::lock();
+        known.class_of(first) == known.class_of(second)
+    };
+    if !same_class {
+        return false;
+    }
+    let [one, other] = [first, second].map(|node| read_node(node, Clone::clone, NodeState::default()));
+    let place = |state: &NodeState| {
+        let turned = [state.z_position, state.z_rotation, state.x_scale, state.y_scale];
+        (state.position.x, state.position.y, turned, state.alpha, state.speed)
+    };
+    place(&one) == place(&other)
+        && one.name == other.name
+        && one.hidden == other.hidden
+        && one.children.len() == other.children.len()
+        && one
+            .children
+            .iter()
+            .zip(&other.children)
+            .all(|(&first, &second)| alike(first, second))
+}
+
+extern "C" fn node_is_equal(this: Id, _selector: Sel, other: Id) -> bool {
+    alike(this, other)
 }

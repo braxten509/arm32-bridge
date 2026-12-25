@@ -4,7 +4,7 @@
 //! `JSContextGroupRef` and `JSGlobalContextRef` handles, delegate handle tracking to `handles`,
 //! and evaluate or syntax-check JavaScript scripts.
 //!
-//! Uses `rquickjs_sys`, `super::{classes, group_lock, handles, strings}`, and
+//! Uses `rquickjs_sys`, `super::{classes, first_objects, group_lock, handles, strings}`, and
 //! `crate::loader::symbols::Registry`.
 //!
 //! Main parts, in order: re-exports from `handles`, `ContextGroup`/`ContextRecord`, `register`,
@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use rquickjs_sys as quickjs;
 
 use super::classes::{self, JavaScriptClassHandle};
+use super::first_objects;
 use super::group_lock::{self, RecursiveLock};
 use super::handles::{self, GroupTables};
 use super::strings::{self, JavaScriptStringHandle};
@@ -407,6 +408,10 @@ extern "C" fn global_context_create_in_group(
     if raw_context.is_null() {
         context_group_release(group_handle);
         return 0;
+    }
+    {
+        let _guard = group_record.lock.acquire(raw_runtime);
+        unsafe { first_objects::add(raw_context) };
     }
     if global_class != 0 {
         classes::retain_class(global_class);
