@@ -26,14 +26,14 @@ const JOINED_FRAMES: u64 = 4096;
 
 /// Where a player's encoded audio originates.
 #[derive(Clone)]
-pub(super) enum Source {
+pub(in crate::apple::audio) enum Source {
     File(String),
     Bytes(Arc<Vec<u8>>),
 }
 
 // `Opened` is held once per active music player on the heap; keeping `Parsed` inline avoids double indirection.
 #[allow(clippy::large_enum_variant)]
-pub(super) enum Opened {
+pub(in crate::apple::audio) enum Opened {
     /// Containers Symphonia decodes directly (MP3, WAV, MP4/M4A, ADTS).
     Read {
         reader: Box<dyn FormatReader>,
@@ -50,7 +50,7 @@ pub(super) enum Opened {
 }
 
 /// Opens `source` via Symphonia or `audio_file` and returns `(opened, output_sample_rate)`.
-pub(super) fn open(source: &Source) -> Result<(Opened, f64), String> {
+pub(in crate::apple::audio) fn open(source: &Source) -> Result<(Opened, f64), String> {
     let mut head = [0u8; 12];
     match source {
         Source::File(path) => {
@@ -94,7 +94,7 @@ pub(super) fn open(source: &Source) -> Result<(Opened, f64), String> {
 /// Opens a CAF or AIFF container through `audio_file` positioned at or just before `seconds`.
 ///
 /// Returns `(opened, decoded_rate, actual_start_seconds)`.
-pub(super) fn open_packets(source: &Source, seconds: f64) -> Result<(Opened, f64, f64), String> {
+pub(in crate::apple::audio) fn open_packets(source: &Source, seconds: f64) -> Result<(Opened, f64, f64), String> {
     let parsed = match source {
         Source::File(path) => audio_file::parse_path(path),
         Source::Bytes(bytes) => audio_file::parse(bytes),
@@ -148,7 +148,7 @@ pub(super) fn open_packets(source: &Source, seconds: f64) -> Result<(Opened, f64
 }
 
 /// Decodes the next packet as interleaved stereo floats, returning `None` at end of file.
-pub(super) fn decode_packet(opened: &mut Opened) -> Option<Vec<f32>> {
+pub(in crate::apple::audio) fn decode_packet(opened: &mut Opened) -> Option<Vec<f32>> {
     match opened {
         Opened::Read { reader, decoder, track } => loop {
             let packet = reader.next_packet().ok()?;
@@ -196,7 +196,12 @@ pub(super) fn decode_packet(opened: &mut Opened) -> Option<Vec<f32>> {
 }
 
 /// Seeks `opened` to or just before `seconds`, returning the actual timestamp or `None`.
-pub(super) fn seek_opened(opened: &mut Opened, source: &Source, seconds: f64, rate: f64) -> Option<f64> {
+pub(in crate::apple::audio) fn seek_opened(
+    opened: &mut Opened,
+    source: &Source,
+    seconds: f64,
+    rate: f64,
+) -> Option<f64> {
     match opened {
         Opened::Read { reader, decoder, track } => {
             let to = SeekTo::Time {
@@ -205,7 +210,16 @@ pub(super) fn seek_opened(opened: &mut Opened, source: &Source, seconds: f64, ra
             };
             let seeked = reader.seek(SeekMode::Coarse, to).ok()?;
             decoder.reset();
-            Some(seeked.actual_ts as f64 / rate)
+            // A track counts in units of its own, often but not always one frame.
+            let own_track = reader.tracks().iter().find(|known| known.id == *track);
+            let base = own_track.and_then(|known| known.codec_params.time_base);
+            Some(match base {
+                Some(base) => {
+                    let time = base.calc_time(seeked.actual_ts);
+                    time.seconds as f64 + time.frac
+                }
+                None => seeked.actual_ts as f64 / rate,
+            })
         }
         Opened::Packets { .. } => {
             let (fresh, _, actual) = open_packets(source, seconds).ok()?;

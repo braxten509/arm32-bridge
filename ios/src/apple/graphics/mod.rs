@@ -10,6 +10,7 @@
 //! picture list encoding (`pictures`, `png`).
 
 pub mod animation;
+pub mod asset_packs;
 pub mod bezier;
 pub mod core_image;
 pub mod core_text;

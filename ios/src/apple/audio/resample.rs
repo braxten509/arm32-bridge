@@ -1,9 +1,9 @@
 //! Band-limited windowed-sinc resampling for reading audio between sample frames.
 //!
-//! Used by `openal::mixer` so lower-rate sounds played at the output rate keep their high
+//! Used by `engine::rate_reader` and by `openal::mixer` so lower-rate sounds played at the output rate keep their high
 //! frequencies without adding aliased mirror tones. Uses only `std::sync::OnceLock`.
 //!
-//! Main parts, in order: filter constants, public resampling entry points (`read_slice`, `read`),
+//! Main parts, in order: filter constants, public resampling entry points (`reach`, `read_slice`, `read`),
 //! private Kaiser-windowed sinc lookup table and Bessel helpers, and unit tests.
 
 use std::sync::OnceLock;
@@ -21,6 +21,11 @@ const BESSEL_TOLERANCE: f64 = 1e-12;
 /// Minimum total filter weight before normalizing the accumulated frame.
 const MIN_WEIGHT_SUM: f32 = 1e-6;
 
+/// Frames the filter looks at on each side of a place when moving `step` input frames each time.
+pub fn reach(step: f64) -> usize {
+    (ZEROS as f64 / (PASS * (1.0 / step).min(1.0))).ceil() as usize
+}
+
 /// Reads directly from one interleaved sample slice using the same sums as `read`.
 ///
 /// Supports 1 or 2 interleaved channels and returns `None` when the filter reaches past either
@@ -28,7 +33,7 @@ const MIN_WEIGHT_SUM: f32 = 1e-6;
 /// this fast path for nearly every output frame (~70 taps each).
 pub fn read_slice(data: &[f32], channels: usize, at: f64, step: f64) -> Option<(f32, f32)> {
     let scale = PASS * (1.0 / step).min(1.0);
-    let reach = (ZEROS as f64 / scale).ceil() as isize;
+    let reach = reach(step) as isize;
     let base = at.floor() as isize;
     let (first, last) = (base - reach + 1, base + reach);
     let frames = (data.len() / channels) as isize;
@@ -70,7 +75,7 @@ pub fn read_slice(data: &[f32], channels: usize, at: f64, step: f64) -> Option<(
 pub fn read(at: f64, step: f64, frame: impl Fn(isize) -> (f32, f32)) -> (f32, f32) {
     // Faster than the output: cut below the output's half rate instead.
     let scale = PASS * (1.0 / step).min(1.0);
-    let reach = (ZEROS as f64 / scale).ceil() as isize;
+    let reach = reach(step) as isize;
     let base = at.floor() as isize;
     let (mut left, mut right, mut total) = (0.0f32, 0.0f32, 0.0f32);
     for i in base - reach + 1..=base + reach {

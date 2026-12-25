@@ -9,7 +9,7 @@
 //! Main parts, in order: intrinsic-size and layout-priority constants, `register`, shared
 //! `add_missing_methods` helper, generated properties, and per-class handlers.
 
-use super::helpers::{frame_of, get_flag, get_float, get_id, insets_property, set_float, text_of, Insets};
+use super::helpers::{frame_of, get_flag, get_float, get_id, set_float, text_of, Insets};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{image_info, view_state_mut};
@@ -170,8 +170,6 @@ fn register_image_extras() {
     add_missing_methods(
         image,
         &[
-            ("alignmentRectInsets", image_alignment_insets as usize),
-            ("imageWithAlignmentRectInsets:", image_with_alignment_insets as usize),
             ("images", image_images as usize),
             ("duration", image_duration as usize),
             ("resizingMode", image_resizing_mode as usize),
@@ -227,11 +225,6 @@ define_property!(
     true
 );
 define_property!(view_clears_context, view_set_clears_unused, "clearsContext", bool, true);
-insets_property!(
-    image_alignment_insets,
-    image_set_alignment_insets,
-    "alignmentRectInsets"
-);
 define_property!(image_images, image_set_images_unused, "animatedImages", id, 0);
 define_property!(image_duration, image_set_duration_unused, "animatedDuration", f64, 0.0);
 define_property!(
@@ -472,13 +465,8 @@ extern "C" fn image_animated_resizable_mode(
     image_animated_named(class, 0, name, duration)
 }
 
-extern "C" fn image_with_alignment_insets(this: Id, _: Sel, insets: Insets) -> Id {
-    image_set_alignment_insets(this, 0, insets);
-    this
-}
-
 extern "C" fn image_resizing_mode(this: Id, _: Sel) -> isize {
-    isize::from(image_info(this).is_some_and(|info| !info.tile))
+    isize::from(image_info(this).is_some_and(|info| info.caps.is_some() && !info.tile))
 }
 
 extern "C" fn image_draw_pattern(this: Id, _: Sel, rect: Rect) {

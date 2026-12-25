@@ -1,24 +1,28 @@
 //! `NSDataAsset` for reading named raw-data assets out of an app bundle.
 //!
 //! Used by `super::register` when registering UIKit's controls and data helpers. Uses
-//! `super::helpers`, `crate::apple::core_data::{data, string}`, `crate::apple::shared`, and
+//! `super::helpers`, `crate::apple::core_data::{data, string}`, `crate::apple::graphics::asset_packs`,
+//! `crate::apple::screens::views`, `crate::apple::shared`, and
 //! `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, initializers (`init_with_name`, `init_with_name_and_bundle`),
 //! property getters (`asset_name`, `asset_data`, `type_identifier`, `copy_with_zone`), and
 //! bundle resource lookup helpers.
 //!
-//! Game Bridge does not yet parse compiled `Assets.car` archives, so lookup checks loose files
-//! inside the requested bundle (and `<name>.dataset` folders) and returns `nil` when absent,
-//! matching iOS when a data asset is missing.
+//! The bundle's packed file (`Assets.car`) is asked first, then loose files inside the bundle (and
+//! `<name>.dataset` folders). An asset that is nowhere gives `nil`, as on an iPhone.
 
 use std::path::{Path, PathBuf};
 
 use super::helpers::{copied, get_id, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{data, string};
+use crate::apple::graphics::asset_packs;
+use crate::apple::screens::views;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::property_set_object;
 use crate::apple_objects::runtime::{self, Id, Sel};
+
+const UNKNOWN_TYPE: &str = "public.data";
 
 /// Registers UIKit's `NSDataAsset` class.
 pub(super) fn register() {
@@ -58,15 +62,19 @@ extern "C" fn init_with_name_and_bundle(this: Id, _: Sel, name: Id, bundle: Id) 
     } else {
         runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[])
     };
-    let Some((bytes, path)) = find_asset_bytes(target_bundle, &name_text) else {
-        crate::log!(
-            "NSDataAsset: '{name_text}' not found as a loose bundle file (Assets.car archives are not read yet)"
-        );
+    let folder = string::get(runtime::send(target_bundle, "resourcePath", &[]));
+    let packed = asset_packs::data(&folder, &name_text, &views::wanted_traits(0));
+    let loose = || {
+        let (bytes, path) = find_asset_bytes(target_bundle, &name_text)?;
+        Some((bytes, Some(infer_type_identifier(&path).to_string())))
+    };
+    let Some((bytes, type_identifier)) = packed.or_else(loose) else {
+        crate::log!("NSDataAsset: '{name_text}' not found in {folder}");
         runtime::send(this, "release", &[]);
         return 0;
     };
     let payload = data::make(&bytes);
-    let kind = string::make(infer_type_identifier(&path));
+    let kind = string::make(type_identifier.as_deref().unwrap_or(UNKNOWN_TYPE));
     property_set_object(this, "dataAssetName", copied(name));
     property_set_object(this, "dataAssetData", payload);
     property_set_object(this, "dataAssetTypeIdentifier", kind);
@@ -135,6 +143,6 @@ fn infer_type_identifier(path: &Path) -> &'static str {
         "xml" => "public.xml",
         "plist" => "com.apple.property-list",
         "txt" | "text" => "public.plain-text",
-        _ => "public.data",
+        _ => UNKNOWN_TYPE,
     }
 }

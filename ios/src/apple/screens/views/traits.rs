@@ -1,7 +1,7 @@
 //! `UITraitCollection`, and the `traitCollection` of views, view controllers, and screens.
 //!
-//! Used by `views::register` and `scenes`. Uses `super::screen`,
-//! `core_data::{collections, string}`, `shared::{object, properties, stubs}`,
+//! Used by `views::register`, `named_images` and `scenes`. Uses `super::screen`,
+//! `core_data::{collections, string}`, `graphics::asset_packs`, `shared::{object, properties, stubs}`,
 //! `apple_objects::runtime`, and `apple_system::mach`.
 //!
 //! Main parts, in order: the traits and their unspecified values, `register`, interned
@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 use super::screen::screen_points;
 use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::asset_packs::Wanted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -59,6 +60,7 @@ const PHONE: i64 = 0;
 const COMPACT: i64 = 1;
 const REGULAR: i64 = 2;
 const LIGHT_STYLE: i64 = 1;
+const DARK_STYLE: i64 = 2;
 /// `UIForceTouchCapabilityUnavailable`.
 const NO_FORCE_TOUCH: i64 = 1;
 /// The narrow side, in points, from which a phone is "regular" wide when turned sideways.
@@ -196,6 +198,23 @@ fn device_traits() -> Traits {
 /// The collection describing the device as it is now.
 pub(super) fn device_collection() -> Id {
     interned(device_traits())
+}
+
+/// What a pack should choose its version for: `collection`'s traits, and the device's own for the rest.
+pub(crate) fn wanted(collection: Id) -> Wanted {
+    let mut traits = device_traits();
+    for (index, value) in traits_of(collection).into_iter().enumerate() {
+        if value != UNSPECIFIED[index] {
+            traits[index] = value;
+        }
+    }
+    Wanted {
+        scale: f64::from_bits(traits[SCALE] as u64).round().max(1.0) as u16,
+        device: (traits[IDIOM] + 1) as u16,
+        dark: traits[STYLE] == DARK_STYLE,
+        width_class: traits[HORIZONTAL] as u16,
+        height_class: traits[VERTICAL] as u16,
+    }
 }
 
 extern "C" fn of_object(_this: Id, _: Sel) -> Id {

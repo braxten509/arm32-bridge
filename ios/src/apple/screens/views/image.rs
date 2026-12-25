@@ -23,7 +23,6 @@ use crate::apple::screens::controls;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::loader::app_folder;
 
 const IMAGE_INSTANCE_SIZE: usize = 16;
 const IMAGE_INFO_OFFSET: usize = 8;
@@ -53,6 +52,10 @@ pub struct ImageInfo {
     pub caps: Option<[f64; 4]>,
     /// Whether the stretchable center is tiled instead of stretched (`UIImageResizingModeTile`).
     pub tile: bool,
+    /// `UIImageRenderingMode`: `0` automatic, `1` original, `2` template.
+    pub rendering_mode: i64,
+    /// `alignmentRectInsets` in points (top, left, bottom, right).
+    pub aligned: [f64; 4],
     /// Backing `CGImage` created on demand by `graphics::drawing`.
     pub cg: OnceLock<Id>,
     /// Upright PNG cached on disk for Android screen display.
@@ -113,10 +116,7 @@ pub(super) fn register() {
     let image = define_class("UIImage", "NSObject", IMAGE_INSTANCE_SIZE);
     class_methods(
         image,
-        &[
-            ("imageNamed:", image_named as usize),
-            ("imageWithContentsOfFile:", image_with_contents_of_file as usize),
-        ],
+        &[("imageWithContentsOfFile:", image_with_contents_of_file as usize)],
     );
     methods(
         image,
@@ -227,7 +227,7 @@ fn list_files(folder: &str) -> HashSet<String> {
 }
 
 /// Checks whether `candidate` exists inside `folder` using the cached bundle listing when possible.
-fn app_has_file(folder: &str, candidate: &str) -> bool {
+pub(super) fn app_has_file(folder: &str, candidate: &str) -> bool {
     let listed = candidate.starts_with(folder)
         && APP_FILES
             .lock()
@@ -239,8 +239,8 @@ fn app_has_file(folder: &str, candidate: &str) -> bool {
     listed || std::path::Path::new(candidate).is_file()
 }
 
-/// Creates an autoreleased `UIImage` sharing `image`'s backing data with stretchable `caps`.
-fn image_with_caps(image: Id, caps: [f64; 4], tile: bool) -> Id {
+/// Creates an autoreleased `UIImage` sharing `image`'s pixels, after `change` has altered its settings.
+pub(crate) fn image_changed(image: Id, change: impl FnOnce(&mut ImageInfo)) -> Id {
     let Some(info) = image_info(image) else { return 0 };
     let bytes = info
         .bytes
@@ -256,75 +256,29 @@ fn image_with_caps(image: Id, caps: [f64; 4], tile: bool) -> Id {
         counted::retain(picture);
         let _ = cg.set(picture);
     }
-    let copy = ImageInfo {
+    let mut copy = ImageInfo {
         path: info.path.clone(),
         bytes: Mutex::new(bytes),
         pixels: info.pixels,
         scale: info.scale,
         orientation: info.orientation,
-        caps: Some(caps),
-        tile,
+        caps: info.caps,
+        tile: info.tile,
+        rendering_mode: info.rendering_mode,
+        aligned: info.aligned,
         cg,
         ..Default::default()
     };
+    change(&mut copy);
     counted::autorelease(make_image(copy))
 }
 
-extern "C" fn image_named(_class: Class, _selector: Sel, name: Id) -> Id {
-    let name = string::get(name);
-    let folder = app_folder();
-    // UIKit keeps named images in its cache (which holds its own reference),
-    // and an app's pictures don't change: a name seen before (found or not)
-    // is answered without looking at the files again.
-    static CACHE: Mutex<Option<HashMap<(String, String), Id>>> = Mutex::new(None);
-    // One picture per file, whichever name found it.
-    static BY_FILE: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
-    let key = (folder, name);
-    if let Some(&image) = CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .get(&key)
-    {
-        return image;
-    }
-    let (folder, name) = &key;
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((base, suffix)) if !base.is_empty() => (base.to_string(), suffix.to_string()),
-        _ => (name.clone(), "png".to_string()),
-    };
-    let candidates = [
-        format!("{folder}/{stem}@2x.{extension}"),
-        format!("{folder}/{stem}.{extension}"),
-        format!("{folder}/{name}"),
-    ];
-    // A file only: an empty name would otherwise find the app's folder.
-    let image = match candidates.iter().find(|candidate| app_has_file(folder, candidate)) {
-        Some(path) => {
-            let mut by_file = BY_FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let by_file = by_file.get_or_insert_with(HashMap::new);
-            match by_file.get(path) {
-                Some(&image) => image,
-                None => {
-                    let image = image_from_path(path);
-                    if image != 0 {
-                        by_file.insert(path.clone(), image);
-                    }
-                    image
-                }
-            }
-        }
-        None => {
-            crate::log!("imageNamed {name}: not in the app");
-            0
-        }
-    };
-    CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(key, image);
-    image
+/// The same picture with stretchable `caps`.
+fn image_with_caps(image: Id, caps: [f64; 4], tile: bool) -> Id {
+    image_changed(image, |info| {
+        info.caps = Some(caps);
+        info.tile = tile;
+    })
 }
 
 extern "C" fn image_with_contents_of_file(_class: Class, _selector: Sel, path: Id) -> Id {

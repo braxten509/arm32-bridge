@@ -12,7 +12,7 @@ mod aaudio;
 mod graph;
 mod graph_extras;
 mod graph_render;
-mod music_decode;
+pub(super) mod music_decode;
 mod music_player;
 mod system_sounds;
 mod unit_controls;
@@ -49,7 +49,7 @@ pub fn wait_for_mix() {
     drop(QUEUE_MIXING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
 }
 
-/// Fills `out` (stereo, interleaved) with all playing graphs, music, system sounds, queues, and OpenAL.
+/// Fills `out` (stereo, interleaved) with all playing graphs, music, system sounds, queues, OpenAL, and sound engines.
 pub fn mix(out: &mut [f32], rate: u32) {
     out.fill(0.0);
     let frames = out.len() / 2;
@@ -61,8 +61,10 @@ pub fn mix(out: &mut [f32], rate: u32) {
         super::audio_queue::mix(out, frames, rate as f64);
     }
     super::openal::mix(out, frames, rate as f64);
+    super::engine::mix(out, frames, rate as f64);
     for sample in out.iter_mut() {
-        *sample = sample.clamp(-1.0, 1.0);
+        // A sound gone wrong must not reach the speaker, nor may "not a number".
+        *sample = if sample.is_nan() { 0.0 } else { sample.clamp(-1.0, 1.0) };
     }
 }
 
@@ -102,6 +104,7 @@ pub fn register(registry: &mut Registry) {
     graph::register(registry);
     system_sounds::register(registry);
     music_player::register();
+    super::engine::register();
 }
 
 /// Formats a big-endian four-character Apple code as printable ASCII (or `?` for non-graphic bytes).

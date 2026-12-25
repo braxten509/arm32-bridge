@@ -22,6 +22,7 @@ mod image;
 mod image_view;
 mod layer;
 mod layout;
+mod named_images;
 mod presentation;
 mod responder;
 mod scenes;
@@ -76,6 +77,7 @@ pub(crate) use responder::{first_responder_for, next_responder, pass_touch};
 pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, window_turn};
+pub(crate) use traits::wanted as wanted_traits;
 pub(crate) use view::{send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};
 pub use window::{key_window, windows};
@@ -97,5 +99,6 @@ pub fn register(registry: &mut Registry) {
     accelerometer::register();
     application::register(registry);
     traits::register();
+    named_images::register();
     scenes::register(registry);
 }

@@ -1,10 +1,11 @@
 //! `SKTextureAtlas` bundle folders, compiled `.atlasc` sprite sheets, and dictionary atlases.
 //!
 //! Used by `sprite_kit::register` to expose `SKTextureAtlas` loading. Xcode compiles `X.atlas`
-//! into `X.atlasc`, whose plist places each sprite (maybe rotated or trimmed) on a sheet.
+//! into `X.atlasc`, whose plist places each sprite (maybe rotated or trimmed) on a sheet, or puts
+//! the atlas into the app's packed picture file.
 //!
 //! Uses `super::{bridge, state, texture}`, `crate::apple::core_data::{collections, plist, string}`,
-//! `crate::apple::graphics::{drawing, geometry}`, `crate::apple::screens::views`,
+//! `crate::apple::graphics::{asset_packs, drawing, geometry}`, `crate::apple::screens::views`,
 //! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `crate::loader::app_folder`.
 //!
 //! Main parts, in order: constants and the loaded-atlas cache, `register`, sprite naming, folder
@@ -22,6 +23,7 @@ use super::texture::{
 };
 use super::OBJECT_INSTANCE_SIZE;
 use crate::apple::core_data::{collections, plist, string};
+use crate::apple::graphics::asset_packs;
 use crate::apple::graphics::drawing::{Bitmap, Space, ALPHA_LAST};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::views::screen_points;
@@ -305,7 +307,11 @@ fn bundle_atlas(name: &str) -> TextureAtlasState {
         folder.join(name),
     ];
     let Some(path) = candidates.into_iter().find(|path| !name.is_empty() && path.is_dir()) else {
-        return TextureAtlasState::default();
+        // An atlas in the asset catalog: `textureNamed:` finds its pictures by their names alone.
+        return TextureAtlasState {
+            names: asset_packs::atlas_names(&app_folder(), trimmed),
+            ..Default::default()
+        };
     };
     let cached = LOADED
         .lock()

@@ -1,0 +1,98 @@
+# To do: what iPhone games still need
+
+This is the running to-do list for the work the owner approved on 2026-12-24. It is kept up to date while the work goes
+on, so another agent can pick it up at any point. The bigger picture is in [ios-modern-plan.md](ios-modern-plan.md).
+
+## How to pick this up
+
+1. Read [STRUCTURE.md](../STRUCTURE.md) (the project's law) and this file.
+2. Run `git status` and `git log -5`. Uncommitted work belongs to the step marked "in progress" below.
+3. Go on with the first box that is not ticked. The order was agreed with the owner.
+4. Tick a box, and write a line in the log at the end, as soon as a thing is done and checked.
+
+## Rules for this work
+
+- **Clean room.** Never copy, ship or take apart Apple's own system files. File formats are learned from public
+  descriptions and from files Apple's tools make out of our own pictures and programs.
+- **No game files in git.** Games and saved answers stay outside the repo (`~/dev/arm32-bridge-games`,
+  `~/.cache/ipa-inspect`, `~/.cache/ios-debug`).
+- **General fixes only**, never for one game. What already works must keep working.
+- **Check against Apple.** Our own test programs run on the owner's Mac (simulated iPhone) and on Game Bridge. The tools
+  are in `~/dev/arm32-bridge-games/analysis/apple-oracle-2026-12-24/` (`both.sh NAME`, `compare.py`,
+  `compare_graphics.py`). Apple's saved answers work without the Mac.
+- **One review per finished step**, by Gemini 4 Neon xhigh, read-only, before the commit. Never review the same code twice.
+- **Ask the owner first** before adding project tests, pushing to GitHub, using the phone, or choosing how something looks.
+- Nothing may appear on the owner's screens or make a sound.
+
+## Steps
+
+### 1. Packed pictures (`Assets.car`): done
+
+Modern apps keep their pictures, colors and data in one packed file. The reader is in
+`ios/src/apple/graphics/asset_packs/`, the methods games call in `ios/src/apple/screens/views/named_images.rs`.
+
+- [x] Read the pack: names, sizes, screen scales, iPhone and iPad, light and dark versions
+- [x] Unpack every way of storing pixels that our own test packs show
+- [x] `imageNamed:` and its bundle versions, `colorNamed:`, `NSDataAsset`, sprite atlases with cut-off edges
+- [x] Compare with Apple: 2,796 of 2,831 answers agree; the rest is the test screen's size and lossy photos
+- [x] Review by Neon (ten findings, all fixed), commit
+
+Known gaps: template pictures are not tinted when drawn, pictures kept only as vector drawings are not drawn, 16-bit
+wide-color pictures and `MTKTextureLoader`'s names are not read from packs, and HEVC photos open only on Android 11 or
+newer (unchecked: needs the phone).
+
+### 2. Newer sound system (`AVAudioEngine`): done
+
+The code is in `ios/src/apple/audio/engine/`. Apple's answers are in `apple/engine_answers.txt`, `engine_more.txt` and
+`engine_last.txt` of the comparison folder.
+
+- [x] Formats, buffers and files (`AVAudioFormat`, `AVAudioPCMBuffer`, `AVAudioFile`)
+- [x] The engine, its mixers and `AVAudioPlayerNode`
+- [x] 3D sound (`AVAudioEnvironmentNode`) and the common effects
+- [x] Compare with Apple (rendered to memory, no sound played): 398 of 436 answers agree
+- [x] Review by Neon (15 findings), commit
+
+Known differences: a newly added buffer starts at once instead of up to 512 frames later, Apple's three head-like 3D
+ways are approximated, reverb is close but not the same, AAC files are written unpacked, and `AVAudioUnitSampler`,
+`AVAudioSequencer` and `manualRenderingBlock` make no sound. Files that play are decoded on the sound thread.
+
+### 3. Automatic screen layout (Auto Layout): in progress
+
+The code goes to `ios/src/apple/screens/controls/auto_layout/`. Apple's answers are in `apple/layout_answers.txt`,
+`layout_more.txt`, `layout_last.txt` and `layout_file.txt` of the comparison folder.
+
+- [ ] The solver: rules, strengths, sizes that views ask for themselves
+- [ ] Layout passes, guides, safe areas, stack views, rules in nibs and storyboards
+- [ ] Compare frames with Apple, review, commit
+
+### 4. Game controllers and vibration in the phone app
+
+The iPhone side exists. The Android app does not pass anything through yet.
+
+- [ ] Controller buttons and sticks from Android to `GCController`
+- [ ] Vibration from `CoreHaptics` to Android's vibrator
+- [ ] Review, commit; the last check needs the phone (ask first)
+
+### 5. Harder 3D graphics (Metal)
+
+- [ ] Flat colors from a triangle's first corner, as Metal does
+- [ ] Drawing a SpriteKit or SceneKit scene into a Metal pass
+- [ ] Argument buffers, indirect command buffers, texture views, compressed 3D and array textures
+- [ ] A Vulkan version behind the `MetalBackend` trait (plan step 7B)
+- [ ] Compare with Apple, review, commit
+
+### 6. Apple's built-in Swift code
+
+- [ ] Build the open-source Swift library for iPhone programs (plan step 8)
+- [ ] Use it when a game brings no copy of its own
+- [ ] Compare with Apple, review, commit
+
+### 7. Compare the rest with Apple
+
+- [ ] Views and menus, animation, Swift, JavaScript, sprites and 3D scenes
+
+## Log
+
+- 2026-12-24: list written. Work before it is in `4b31c0a` (text, numbers, dates and Metal checked against Apple).
+- 2026-12-24: step 1 done.
+- 2026-12-24: packed pictures and the newer sound system done, compared and reviewed.

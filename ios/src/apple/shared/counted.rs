@@ -22,8 +22,8 @@ use crate::apple::shared::{properties, self_counted};
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::{block_release, BlockHeader};
 
-/// Maximum number of host classes whose instances use real reference counting.
-const MAX_COUNTED_CLASSES: usize = 256;
+/// Slot count (a power of two) for host classes whose instances use real reference counting.
+const COUNTED_CLASS_SLOTS: usize = 4096;
 /// Low-bit alignment mask for real heap object pointers (filters tagged pointers).
 pub(super) const POINTER_ALIGNMENT_MASK: usize = 7;
 /// Clears the ARM64 top-byte-ignore tag (Android Scudo `0xb4` or MTE tags) without touching the address.
@@ -34,8 +34,6 @@ const MINIMUM_OBJECT_ADDRESS: usize = 0x1000;
 const TOP_BYTE_TAG_BITS: u32 = 8;
 /// Open-addressing slot count for mirror classes belonging to a 32-bit game.
 const GAME_CLASS_SLOTS: usize = 16384;
-/// Number of hash bits addressing `GAME_CLASSES` (`1 << 14 == 16384`).
-const GAME_CLASS_SLOT_BITS: usize = 14;
 /// Shift removing the 8-byte alignment zeros before hashing a class pointer.
 const CLASS_ALIGNMENT_SHIFT: usize = 3;
 /// Golden-ratio multiplier for Fibonacci hashing of class pointers.
@@ -75,7 +73,7 @@ type DeallocReady = Arc<dyn Fn() -> bool + Send + Sync>;
 
 static LIVE: Mutex<Option<HashMap<Id, Entry>>> = Mutex::new(None);
 /// The classes whose objects count (exact classes: only our code makes them).
-static CLASSES: [AtomicUsize; MAX_COUNTED_CLASSES] = [const { AtomicUsize::new(0) }; MAX_COUNTED_CLASSES];
+static CLASSES: [AtomicUsize; COUNTED_CLASS_SLOTS] = [const { AtomicUsize::new(0) }; COUNTED_CLASS_SLOTS];
 /// Called by `keep` for every kept object (see `set_keep_hook`).
 static KEEP_HOOK: OnceLock<fn(Id)> = OnceLock::new();
 /// Open-addressing table of 32-bit game mirror class pointers, filled once per class.
@@ -101,14 +99,7 @@ thread_local! {
 
 /// Objects of `class` count references from now on (see `track`).
 pub fn count_class(class: usize) {
-    for slot in &CLASSES {
-        match slot.compare_exchange(0, class, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => return,
-            Err(existing) if existing == class => return,
-            Err(_) => {}
-        }
-    }
-    panic!("counted: too many counted classes");
+    assert!(add_class(&CLASSES, class), "counted: too many counted classes");
 }
 
 /// Lists a new object of a counted class with one reference; `clean_up` runs when the last goes.
@@ -282,13 +273,8 @@ pub fn set_dealloc_hook(hook: DeallocHook, ready: DeallocReady) {
 
 /// Registers `class` (a host mirror of a 32-bit game class) for game-object reference counting.
 pub fn count_game_class(class: usize) {
-    let mut slot_index = class_slot(class);
-    for _ in 0..GAME_CLASS_SLOTS {
-        match GAME_CLASSES[slot_index].compare_exchange(0, class, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return,
-            Err(existing) if existing == class => return,
-            Err(_) => slot_index = (slot_index + 1) % GAME_CLASS_SLOTS,
-        }
+    if add_class(&GAME_CLASSES, class) {
+        return;
     }
     static FULL: Once = Once::new();
     FULL.call_once(|| crate::log!("counted: more than {GAME_CLASS_SLOTS} game classes; the rest are not counted"));
@@ -626,34 +612,43 @@ pub(super) fn is_plausible_object(object: Id) -> bool {
 /// Checks without locking whether `object` is an instance of a counted host class.
 #[inline]
 fn counted_class(object: Id) -> bool {
-    if !is_plausible_object(object) {
-        return false;
-    }
-    let class_pointer = unsafe { *(object as *const usize) };
-    CLASSES.iter().any(|slot| {
-        let stored = slot.load(Ordering::Relaxed);
-        stored != 0 && stored == class_pointer
-    })
-}
-
-fn class_slot(class: usize) -> usize {
-    (class >> CLASS_ALIGNMENT_SHIFT).wrapping_mul(CLASS_HASH_MULTIPLIER)
-        >> (usize::BITS as usize - GAME_CLASS_SLOT_BITS)
+    is_plausible_object(object) && has_class(&CLASSES, unsafe { *(object as *const usize) })
 }
 
 /// Checks without locking whether `object` is an instance of a registered 32-bit game class.
 #[inline]
 fn game_class_of(object: Id) -> bool {
-    if !is_plausible_object(object) {
-        return false;
+    is_plausible_object(object) && has_class(&GAME_CLASSES, unsafe { *(object as *const usize) })
+}
+
+/// Where to begin looking for `class` in an open-addressing table of `slots` (a power of two).
+#[inline]
+fn class_slot(class: usize, slots: usize) -> usize {
+    (class >> CLASS_ALIGNMENT_SHIFT).wrapping_mul(CLASS_HASH_MULTIPLIER) >> (slots.leading_zeros() + 1)
+}
+
+/// Adds `class` to a table that is only ever filled. Gives whether it is in there now.
+fn add_class(table: &[AtomicUsize], class: usize) -> bool {
+    let mut slot = class_slot(class, table.len());
+    for _ in 0..table.len() {
+        match table[slot].compare_exchange(0, class, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(existing) if existing == class => return true,
+            Err(_) => slot = (slot + 1) % table.len(),
+        }
     }
-    let class_pointer = unsafe { *(object as *const usize) };
-    let mut slot_index = class_slot(class_pointer);
-    for _ in 0..GAME_CLASS_SLOTS {
-        match GAME_CLASSES[slot_index].load(Ordering::Relaxed) {
+    false
+}
+
+/// Asked for nearly every reference counted anywhere, so it ends at the first free slot.
+#[inline]
+fn has_class(table: &[AtomicUsize], class: usize) -> bool {
+    let mut slot = class_slot(class, table.len());
+    for _ in 0..table.len() {
+        match table[slot].load(Ordering::Relaxed) {
             0 => return false,
-            stored if stored == class_pointer => return true,
-            _ => slot_index = (slot_index + 1) % GAME_CLASS_SLOTS,
+            stored if stored == class => return true,
+            _ => slot = (slot + 1) % table.len(),
         }
     }
     false

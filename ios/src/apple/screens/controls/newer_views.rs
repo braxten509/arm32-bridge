@@ -1,4 +1,4 @@
-//! Methods later iOS versions added to views, screens, pictures and the app object.
+//! Methods later iOS versions added to views, screens and the app object.
 //!
 //! Settings that change nothing here are only remembered (`stored_settings`).
 //!
@@ -6,11 +6,10 @@
 //! `crate::apple::core_data::string`, `crate::apple::graphics::geometry`,
 //! `crate::apple::shared::{object, properties, stored_settings, stubs}` and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `register` with its lists, views, pictures from a bundle, and the app.
+//! Main parts, in order: `register` with its lists, views, and the app.
 
 use super::helpers::{get_id, new_view_named};
 use super::layout_anchors::bounds_of;
-use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
@@ -29,7 +28,6 @@ const SYSTEM_BLUE: [f64; 3] = [0.0, 122.0 / 255.0, 1.0];
 /// Adds the methods to classes registered before.
 pub(super) fn register() {
     register_views();
-    register_pictures();
     register_app();
     for (class, settings) in SETTINGS {
         let class = runtime::class_named(class);
@@ -126,22 +124,6 @@ fn register_views() {
     );
 }
 
-fn register_pictures() {
-    let image = runtime::class_named("UIImage");
-    class_methods(
-        image,
-        &[
-            (
-                "imageNamed:inBundle:compatibleWithTraitCollection:",
-                image_in_bundle as usize,
-            ),
-            ("imageNamed:inBundle:withConfiguration:", image_in_bundle as usize),
-        ],
-    );
-    // A picture is drawn in its own colors in every mode.
-    methods(image, &[("imageWithRenderingMode:", same_picture as usize)]);
-}
-
 fn register_app() {
     methods(
         runtime::class_named("UIApplication"),
@@ -223,36 +205,6 @@ extern "C" fn fitting_size(this: Id, selector: Sel, target: Size, _horizontal: f
 
 extern "C" fn frames_per_second(_this: Id, _: Sel) -> isize {
     (1.0 / crate::apple::core_data::run_loop::refresh_seconds()).round() as isize
-}
-
-// ----- Pictures from a bundle -----
-
-/// A named picture in a bundle's folder; the app's own pictures, or no bundle, as `imageNamed:`.
-extern "C" fn image_in_bundle(class: Class, _: Sel, name: Id, bundle: Id, _traits: Id) -> Id {
-    if name == 0 {
-        return 0;
-    }
-    let own = runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[]);
-    if bundle != 0 && bundle != own {
-        let folder = string::get(runtime::send(bundle, "resourcePath", &[]));
-        let name = string::get(name);
-        let (stem, suffix) = match name.rsplit_once('.') {
-            Some((stem, suffix)) if !stem.is_empty() => (stem, suffix),
-            _ => (name.as_str(), "png"),
-        };
-        for scale in ["@3x", "@2x", ""] {
-            let path = format!("{folder}/{stem}{scale}.{suffix}");
-            if std::path::Path::new(&path).is_file() {
-                return runtime::send(class, "imageWithContentsOfFile:", &[string::make(&path)]);
-            }
-        }
-        return 0;
-    }
-    runtime::send(class, "imageNamed:", &[name])
-}
-
-extern "C" fn same_picture(this: Id, _: Sel, _mode: isize) -> Id {
-    this
 }
 
 // ----- The app -----
