@@ -23,7 +23,7 @@ use super::scene_queries::{
 use super::shading::FogSettings;
 use super::transaction::run_block_later;
 use crate::apple::core_data::{collections, run_loop, string};
-use crate::apple::graphics::drawing;
+use crate::apple::graphics::drawing::{self, Bitmap};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{screen_points, view_state};
 use crate::apple::shared::counted;
@@ -37,8 +37,9 @@ const DEFAULT_PREFERRED_FPS: isize = 60;
 const MAX_STEP_DELTA_SECONDS: f64 = 0.05;
 /// Longest side, in pixels, of the frames drawn for a view and for a snapshot.
 const MAX_VIEW_PIXELS: usize = 768;
-const MAX_SNAPSHOT_PIXELS: usize = 1024;
+pub(super) const MAX_SNAPSHOT_PIXELS: usize = 1024;
 const FALLBACK_RENDER_SIZE: usize = 320;
+const VIEWPORT: [&str; 2] = ["scnViewport.w", "scnViewport.h"];
 
 /// Registers `SCNView` and `SCNRenderer` Objective-C classes and methods.
 pub(super) fn register() {
@@ -136,10 +137,6 @@ fn register_scene_renderer() {
             ),
             ("renderAtTime:", renderer_render_at_time as usize),
             (
-                "renderAtTime:viewport:commandBuffer:passDescriptor:",
-                renderer_render_at_time as usize,
-            ),
-            (
                 "snapshotAtTime:withSize:antialiasingMode:",
                 renderer_snapshot_at_time as usize,
             ),
@@ -161,7 +158,30 @@ fn viewport_dimensions(object: Id) -> (f32, f32, f64) {
             return (width, height, scale.max(1.0));
         }
     }
+    if let Some(size) = viewport_size(object) {
+        return (size.width as f32, size.height as f32, 1.0);
+    }
     (FALLBACK_RENDER_SIZE as f32, FALLBACK_RENDER_SIZE as f32, 1.0)
+}
+
+/// The scene a view or renderer shows, or 0.
+pub(super) fn scene_of(renderer: Id) -> Id {
+    renderer_scene(renderer, 0)
+}
+
+/// The size in pixels of what a renderer last drew into, once it has.
+pub(super) fn viewport_size(renderer: Id) -> Option<Size> {
+    let [width, height] = VIEWPORT.map(|key| property_get(renderer, key).map(f64::from_bits));
+    Some(Size {
+        width: width?,
+        height: height?,
+    })
+}
+
+pub(super) fn set_viewport_size(renderer: Id, size: Size) {
+    for (key, length) in VIEWPORT.into_iter().zip([size.width, size.height]) {
+        property_set(renderer, key, length.to_bits());
+    }
 }
 
 fn read_clear_color(renderer: Id) -> [f32; 4] {
@@ -201,7 +221,7 @@ fn notify_delegate_scene_time(delegate: Id, selector_name: &str, renderer: Id, s
 /// Advances scene time, actions, and physics to `current_time`, telling the delegate as it goes.
 ///
 /// Actions and physics run whether or not the view is `playing`, as they do in an `SCNView`.
-fn step_scene(renderer: Id, current_time: f64) {
+pub(super) fn step_scene(renderer: Id, current_time: f64) {
     let scene = renderer_scene(renderer, 0);
     let delegate = renderer_delegate(renderer, 0);
     let last_time = property_get(renderer, "scnLastTickTime")
@@ -232,7 +252,7 @@ fn step_scene(renderer: Id, current_time: f64) {
     notify_delegate_time(delegate, "renderer:didApplyConstraintsAtTime:", renderer, current_time);
 }
 
-fn notify_will_render(renderer: Id, current_time: f64) {
+pub(super) fn notify_will_render(renderer: Id, current_time: f64) {
     let (delegate, scene) = (renderer_delegate(renderer, 0), renderer_scene(renderer, 0));
     if scene != 0 {
         notify_delegate_scene_time(
@@ -245,7 +265,7 @@ fn notify_will_render(renderer: Id, current_time: f64) {
     }
 }
 
-fn notify_did_render(renderer: Id, current_time: f64) {
+pub(super) fn notify_did_render(renderer: Id, current_time: f64) {
     let (delegate, scene) = (renderer_delegate(renderer, 0), renderer_scene(renderer, 0));
     if scene != 0 {
         notify_delegate_scene_time(
@@ -259,7 +279,7 @@ fn notify_did_render(renderer: Id, current_time: f64) {
 }
 
 /// Shrinks a pixel size to `limit` on its longer side, keeping its shape.
-fn fit_within(width: f64, height: f64, limit: usize) -> (usize, usize) {
+pub(super) fn fit_within(width: f64, height: f64, limit: usize) -> (usize, usize) {
     let shrink = (limit as f64 / width.max(height).max(1.0)).min(1.0);
     (
         (width * shrink).round().max(1.0) as usize,
@@ -269,12 +289,17 @@ fn fit_within(width: f64, height: f64, limit: usize) -> (usize, usize) {
 
 /// Draws the scene as it stands into a new `CGImage` that the caller releases.
 fn render_frame_cg_image(renderer: Id, explicit_size: Option<(usize, usize)>) -> Id {
+    let (point_width, point_height, scale) = viewport_dimensions(renderer);
+    let size = explicit_size
+        .unwrap_or_else(|| fit_within(point_width as f64 * scale, point_height as f64 * scale, MAX_VIEW_PIXELS));
+    drawing::make_image(render_frame(renderer, size, false))
+}
+
+/// Draws the scene as it stands, over nothing at all when it is `clear`.
+pub(super) fn render_frame(renderer: Id, (width, height): (usize, usize), clear: bool) -> Bitmap {
     let scene = renderer_scene(renderer, 0);
     let root_node = if scene != 0 { ensure_scene_children(scene).0 } else { 0 };
-    let (point_width, point_height, scale) = viewport_dimensions(renderer);
-    let (pixel_width, pixel_height) = explicit_size
-        .unwrap_or_else(|| fit_within(point_width as f64 * scale, point_height as f64 * scale, MAX_VIEW_PIXELS));
-    let background_property = if scene != 0 {
+    let background_property = if scene != 0 && !clear {
         property_get(scene, "scnSceneBackground").unwrap_or(0) as Id
     } else {
         0
@@ -284,17 +309,16 @@ fn render_frame_cg_image(renderer: Id, explicit_size: Option<(usize, usize)>) ->
     } else {
         FogSettings::default()
     };
-    let bitmap = render_scene_to_bitmap(&RenderOptions {
+    render_scene_to_bitmap(&RenderOptions {
         root_node,
         point_of_view: renderer_point_of_view(renderer, 0),
         background_property,
-        fallback_clear_color: read_clear_color(renderer),
+        fallback_clear_color: if clear { [0.0; 4] } else { read_clear_color(renderer) },
         auto_default_lighting: renderer_auto_lighting(renderer, 0),
         fog,
-        width: pixel_width,
-        height: pixel_height,
-    });
-    drawing::make_image(bitmap)
+        width,
+        height,
+    })
 }
 
 fn present_view_frame(view: Id) {

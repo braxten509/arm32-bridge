@@ -190,6 +190,7 @@ pub(super) const BLEND_OPERATION_MAX: usize = 4;
 pub(super) const COLOR_WRITE_MASK_ALL: usize = 0xF;
 
 // `MTLCullMode`, `MTLWinding`, `MTLPrimitiveType`, `MTLIndexType`, `MTLVertexStepFunction`
+pub(super) const CULL_NONE: usize = 0;
 pub(super) const CULL_FRONT: usize = 1;
 pub(super) const CULL_BACK: usize = 2;
 pub(super) const WINDING_CLOCKWISE: usize = 0;

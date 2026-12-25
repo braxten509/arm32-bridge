@@ -84,13 +84,20 @@ Known differences:
 On the PC, `IOS_CONTROLLER='0.3 join; 1 buttons=1; 1.2 buttons=0'` plays a pretend controller (`scripted.rs`).
 Missing: the on-screen `GCVirtualController` (its look needs a choice), sound-driven haptics, and release times.
 
-### 5. Harder 3D graphics (Metal)
+### 5. Harder 3D graphics (Metal): done, except the Vulkan version
 
-- [ ] Flat colors from a triangle's first corner, as Metal does
-- [ ] Drawing a SpriteKit or SceneKit scene into a Metal pass
-- [ ] Argument buffers, indirect command buffers, texture views, compressed 3D and array textures
+- [x] Flat colors from a triangle's first corner, as Metal does (`metal/gles_corners.rs`, `metal_shaders/air_corners.rs`)
+- [x] Drawing a SpriteKit or SceneKit scene into a Metal pass (`metal/picture_passes.rs`, `scene_kit/scene_passes.rs`)
+- [x] Argument buffers (`metal/argument_encoders.rs`, `metal/gles_held.rs`, `metal_shaders/air_held.rs`), indirect command
+      buffers (`metal/indirect_commands.rs`), draws that read their counts from a buffer (`metal/draws_from_buffers.rs`),
+      texture views (`metal/gles_views.rs`), compressed 3D and array textures
+- [x] Compare with Apple, review, commit
 - [ ] A Vulkan version behind the `MetalBackend` trait (plan step 7B)
-- [ ] Compare with Apple, review, commit
+
+Known differences: argument buffers work only for shaders Apple's tools compiled (`.metallib`), and not with textures that
+are both read and written or buffers picked while the shader runs; indirect command buffers hold no compute; resetting or
+copying one happens when it is asked for, not when the pass runs; a scene drawn into a pass keeps its own depth and
+blending; compressed 3D textures need a chip that has them.
 
 ### 6. Apple's built-in Swift code
 
@@ -110,3 +117,4 @@ Missing: the on-screen `GCVirtualController` (its look needs a choice), sound-dr
 - 2026-12-24: automatic layout done: 493 of 542 answers as Apple's, the rest are the known differences above. The
   review's points were settled with Apple's answers (`layout_review.txt`).
 - 2026-12-24: controllers and vibration done and reviewed, also for 32-bit games; not yet tried on the phone.
+- 2026-12-24: harder Metal graphics done and reviewed (17 points, all settled). A few colors differ from Apple by one shade.

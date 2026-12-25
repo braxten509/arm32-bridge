@@ -364,6 +364,27 @@ fn edge_function(first: [f32; 3], second: [f32; 3], point_x: f32, point_y: f32) 
     (point_x - first[0]) * (second[1] - first[1]) - (point_y - first[1]) * (second[0] - first[0])
 }
 
+/// Whether a point is on the inner side of one edge.
+///
+/// A point exactly on an edge belongs to the triangle that has it as a top or left edge, so that
+/// two triangles sharing the edge never both draw it. The edge is measured from the same end for
+/// both of them, which keeps rounding from opening a gap.
+fn edge_covers(from: [f32; 3], to: [f32; 3], point_x: f32, point_y: f32, clockwise: bool) -> bool {
+    let turned = (from[0], from[1]) > (to[0], to[1]);
+    let side = if turned {
+        -edge_function(to, from, point_x, point_y)
+    } else {
+        edge_function(from, to, point_x, point_y)
+    };
+    let (across, down) = (to[0] - from[0], to[1] - from[1]);
+    let (side, across, down) = if clockwise {
+        (side, across, down)
+    } else {
+        (-side, -across, -down)
+    };
+    side > 0.0 || (side == 0.0 && (down > 0.0 || (down == 0.0 && across < 0.0)))
+}
+
 fn rasterize_triangle(
     framebuffer: &mut FrameBuffer,
     vertices: [ClipVertex; 3],
@@ -421,12 +442,20 @@ fn rasterize_triangle(
         let sample_y = row as f32 + 0.5;
         for column in min_x..=max_x {
             let sample_x = column as f32 + 0.5;
+            let sides = [
+                (screen_second, screen_third),
+                (screen_third, screen_first),
+                (screen_first, screen_second),
+            ];
+            let covered = sides
+                .iter()
+                .all(|(from, to)| edge_covers(*from, *to, sample_x, sample_y, signed_area > 0.0));
+            if !covered {
+                continue;
+            }
             let weight_first = edge_function(screen_second, screen_third, sample_x, sample_y) * inv_area;
             let weight_second = edge_function(screen_third, screen_first, sample_x, sample_y) * inv_area;
             let weight_third = 1.0 - weight_first - weight_second;
-            if weight_first < 0.0 || weight_second < 0.0 || weight_third < 0.0 {
-                continue;
-            }
             let depth =
                 screen_first[2] * weight_first + screen_second[2] * weight_second + screen_third[2] * weight_third;
             if !(0.0..=1.0).contains(&depth) {

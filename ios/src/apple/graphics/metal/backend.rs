@@ -17,7 +17,9 @@ use super::constants::{
     SAMPLER_FILTER_NEAREST, SAMPLER_MIP_NOT_MIPMAPPED, STENCIL_KEEP, STEP_FUNCTION_PER_VERTEX, STORAGE_MODE_SHARED,
     STORE_ACTION_DONT_CARE, TEXTURE_TYPE_TWO_DIMENSIONAL, TEXTURE_USAGE_SHADER_READ,
 };
+use super::draws_from_buffers::{CountsPlace, IndexList};
 use super::gles_backend::GlesBackend;
+use super::gles_views::ViewPlace;
 use super::{MetalClearColor, MetalOrigin, MetalRegion, MetalScissorRect, MetalSize, MetalViewport};
 use crate::apple::graphics::metal_shaders::TranslatedFunction;
 use crate::apple_objects::runtime::Id;
@@ -337,6 +339,14 @@ pub(super) enum RenderAction {
         base_vertex: isize,
         base_instance: usize,
     },
+    /// A draw whose counts are read from a buffer when its turn comes.
+    DrawFromBuffer {
+        primitive_type: usize,
+        indices: Option<IndexList>,
+        counts: CountsPlace,
+    },
+    /// Actions after which the encoder's state is as it was before them.
+    Group(Vec<RenderAction>),
 }
 
 /// One recorded blit operation inside an `MTLBlitCommandEncoder`.
@@ -386,7 +396,6 @@ pub(super) enum BlitAction {
     },
     GenerateMipmaps {
         texture_handle: u64,
-        texture_type: usize,
     },
     FillBuffer {
         buffer_handle: u64,
@@ -426,6 +435,11 @@ pub(super) enum ComputeAction {
         threads: MetalSize,
         per_group: MetalSize,
     },
+    /// Like `Dispatch`, with the number of groups in a buffer.
+    DispatchFromBuffer {
+        counts: CountsPlace,
+        per_group: MetalSize,
+    },
 }
 
 /// Top-level command batch recorded into an `MTLCommandBuffer`.
@@ -456,6 +470,8 @@ pub(super) trait MetalBackend: Send + Sync {
     fn destroy_buffer(&self, handle: u64);
 
     fn create_texture(&self, spec: &TextureSpec) -> u64;
+    /// A texture that shows a part of another, or `None` when the chip cannot do that.
+    fn create_view(&self, spec: &TextureSpec, place: ViewPlace) -> Option<u64>;
     #[allow(clippy::too_many_arguments)]
     fn upload_texture(
         &self,

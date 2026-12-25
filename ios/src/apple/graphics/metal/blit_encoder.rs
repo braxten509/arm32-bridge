@@ -17,7 +17,7 @@ use super::backend::{BlitAction, RecordedCommand};
 use super::buffers::{buffer_info, sync_buffer_from_gpu, sync_buffer_to_gpu};
 use super::commands::{append_recorded_command, hold_resource};
 use super::textures::{region_fits, texture_info};
-use super::{define_metal_class, MetalOrigin, MetalRange, MetalRegion, MetalSize};
+use super::{define_metal_class, indirect_commands, MetalOrigin, MetalRange, MetalRegion, MetalSize};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -93,6 +93,7 @@ pub(super) fn register() {
             ("endEncoding", blit_end_encoding as usize),
         ],
     );
+    indirect_commands::register_clearing(blit);
 }
 
 /// Allocates an autoreleased `MTLBlitCommandEncoder` for `command_buffer`.
@@ -413,16 +414,13 @@ extern "C" fn blit_copy_texture_whole(this: Id, _: Sel, source_texture: Id, dest
 }
 
 extern "C" fn blit_generate_mipmaps(this: Id, _: Sel, texture_object: Id) {
-    let Some((texture_handle, spec)) = texture_info(texture_object) else {
+    let Some((texture_handle, _)) = texture_info(texture_object) else {
         return;
     };
     hold(this, &[texture_object]);
     if let Some(state) = blit_encoders().lock().unwrap().get_mut(&this) {
         if !state.ended {
-            state.actions.push(BlitAction::GenerateMipmaps {
-                texture_handle,
-                texture_type: spec.texture_type,
-            });
+            state.actions.push(BlitAction::GenerateMipmaps { texture_handle });
         }
     }
 }

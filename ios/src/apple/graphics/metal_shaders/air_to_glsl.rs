@@ -2,7 +2,7 @@
 //!
 //! Used by `compile_metallib` in `metal_shaders/mod.rs` to turn an `AirModule` and entry point
 //! name into a `TranslatedFunction` with resource and vertex attribute reflection. Uses
-//! `air_metadata`, `air_samplers`, `air_values`, `air_instructions`, `air_memory`, `glsl_memory`,
+//! `air_held`, `air_metadata`, `air_samplers`, `air_values`, `air_instructions`, `air_memory`, `glsl_memory`,
 //! `glsl_shapes` and `bitcode_model`.
 //!
 //! Main parts, in order: `translate_air_entry`, the constants set up before `main`, texture
@@ -10,6 +10,8 @@
 
 use std::fmt::Write as _;
 
+use super::air_corners::outputs_by_corner;
+use super::air_held::declare_written;
 use super::air_instructions::emit_function_body;
 use super::air_memory::THREADGROUP_ADDRESS_SPACE;
 use super::air_metadata::{
@@ -22,8 +24,8 @@ use super::bitcode_model::{AirFunction, AirModule, AirType};
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{header, stage_prefix, Scalar, Shape};
 use super::{
-    ConstantValues, ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction, VertexAttribute,
-    FIRST_INSTANCE, FIRST_VERTEX, GRID_GUARD_LINE, SHARED_WORDS, STORAGE_START,
+    ArgumentLayout, ConstantValues, ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
+    VertexAttribute, FIRST_INSTANCE, FIRST_VERTEX, GRID_GUARD_LINE, SHARED_WORDS, STORAGE_START,
 };
 
 /// Vectors in the largest uniform block every GLES 3 device accepts (16 KB).
@@ -37,6 +39,8 @@ struct Interface {
     vertex_attributes: Vec<VertexAttribute>,
     bindings: Vec<ResourceBinding>,
     reads_last_color: bool,
+    /// The fragment inputs that are not blended.
+    flat_inputs: Vec<String>,
 }
 
 /// Translates a decoded Apple AIR entry point into OpenGL ES 3.00 or 3.10 GLSL.
@@ -65,6 +69,7 @@ pub(crate) fn translate_air_entry(
     if stage == ShaderStage::Compute {
         main.insert_str(0, &format!("    {GRID_GUARD_LINE}\n"));
     }
+    collected.bindings.append(&mut emitter.written);
     declare_textures(&emitter.texture_uses, &mut collected);
     for name in [FIRST_INSTANCE, FIRST_VERTEX] {
         if main.contains(name) {
@@ -89,6 +94,12 @@ pub(crate) fn translate_air_entry(
         glsl_source,
         vertex_attributes: collected.vertex_attributes,
         bindings: collected.bindings,
+        held: emitter.held,
+        argument_layouts: emitter
+            .buffers
+            .iter()
+            .filter_map(|buffer| Some((buffer.metal_index, buffer.layout.clone()?)))
+            .collect(),
         shared_buffers: emitter
             .buffers
             .iter()
@@ -96,6 +107,11 @@ pub(crate) fn translate_air_entry(
             .map(|buffer| buffer.metal_index)
             .collect(),
         outputs_depth,
+        corner_varyings: if stage == ShaderStage::Vertex {
+            outputs_by_corner(module, function, &interface)
+        } else {
+            collected.flat_inputs
+        },
         constants: function_constants(module)
             .into_iter()
             .map(|(_, constant)| constant)
@@ -178,7 +194,6 @@ fn bind_arguments(
     let stage = emitter.stage;
     let prefix = stage_prefix(stage);
     let base_id = module.global_values.len();
-    let mut image_binding = 0u32;
     let mut sampler_binding = 0u32;
     for (index, semantic) in interface.parameters.iter().enumerate() {
         let id = base_id + index;
@@ -220,6 +235,9 @@ fn bind_arguments(
                 let integer = shape.base().is_some_and(|base| !base.is_float());
                 let qualifier = if *flat || integer { "flat " } else { "" };
                 let _ = writeln!(collected.declarations, "{qualifier}in {};", shape.declare(name));
+                if !qualifier.is_empty() {
+                    collected.flat_inputs.push(name.clone());
+                }
                 let read = if *straight && qualifier.is_empty() {
                     format!("({name} * gl_FragCoord.w)")
                 } else {
@@ -240,25 +258,14 @@ fn bind_arguments(
                 let lanes = ["x", "xy", "xyz", "xyzw"][(shape.lanes().clamp(1, 4) - 1) as usize];
                 Operand::Value(converted(&emitter.shape(type_index)?, &format!("{name}.{lanes}")))
             }
-            ParameterSemantic::Buffer { metal_index } => {
-                let compute = stage == ShaderStage::Compute;
+            ParameterSemantic::Buffer { metal_index, layout } => {
                 let shared = matches!(
                     module.type_at(type_index),
                     AirType::Pointer { address_space, .. } if *address_space == THREADGROUP_ADDRESS_SPACE
                 );
-                let kind = if shared { "shared" } else { "buffer" };
                 let buffer = emitter.buffers.len();
-                emitter.buffers.push(Buffer {
-                    metal_index: *metal_index,
-                    words: Words {
-                        name: format!("{prefix}_{kind}{metal_index}"),
-                        vectors: !compute,
-                        has_start: compute && !shared,
-                    },
-                    used_bytes: 0,
-                    indexed_at_run_time: false,
-                    shared,
-                });
+                let added = new_buffer(stage, *metal_index, shared, layout.clone());
+                emitter.buffers.push(added);
                 let pointee = match module.type_at(type_index) {
                     AirType::Pointer { pointee, .. } => *pointee,
                     _ => return Err("buffer argument is not a pointer".to_string()),
@@ -274,24 +281,10 @@ fn bind_arguments(
                 name,
                 texture,
             } => {
-                if texture.written && (stage != ShaderStage::Compute || texture.read_write) {
-                    return Err("this kind of writable texture is not supported".to_string());
-                }
                 let name = super::glsl_shapes::identifier(&format!("{prefix}_tex_{name}"));
                 // Pictures the shader writes have places of their own; others are declared as used.
                 if texture.written {
-                    let declaration = texture.declare(&name, false, image_binding);
-                    let _ = writeln!(collected.declarations, "{declaration}");
-                    collected.bindings.push(ResourceBinding {
-                        name: name.clone(),
-                        kind: texture.kind.clone(),
-                        metal_index: *metal_index,
-                        gl_binding: image_binding,
-                        byte_size: None,
-                        sampler: SamplerChoice::Unsampled,
-                        compares: false,
-                    });
-                    image_binding += 1;
+                    declare_written(emitter, &name, texture, *metal_index)?;
                 }
                 Operand::Texture {
                     name,
@@ -316,6 +309,24 @@ fn bind_arguments(
         emitter.operands.insert(id, operand);
     }
     Ok(())
+}
+
+/// A Metal buffer the shader reads, before anything is known of what it reaches.
+pub(crate) fn new_buffer(stage: ShaderStage, metal_index: u32, shared: bool, layout: Option<ArgumentLayout>) -> Buffer {
+    let compute = stage == ShaderStage::Compute;
+    let kind = if shared { "shared" } else { "buffer" };
+    Buffer {
+        metal_index,
+        words: Words {
+            name: format!("{}_{kind}{metal_index}", stage_prefix(stage)),
+            vectors: !compute,
+            has_start: compute && !shared,
+        },
+        used_bytes: 0,
+        indexed_at_run_time: false,
+        shared,
+        layout,
+    }
 }
 
 /// Converts a declared input to the signed or float type the AIR code works with.

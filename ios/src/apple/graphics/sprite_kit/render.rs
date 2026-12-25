@@ -145,20 +145,16 @@ struct DrawItem {
 
 /// Renders `scene` into a `FrameBuffer` sized `view_size * scale` pixels.
 pub(super) fn render_scene(scene: Id, view_size: Size, scale: f64, allows_transparency: bool) -> Option<FrameBuffer> {
+    let [red, green, blue, alpha] = scene_state(scene).background_color;
+    let background = [red, green, blue, if allows_transparency { alpha } else { 1.0 }];
+    render_scene_over(scene, view_size, scale, background)
+}
+
+/// Renders `scene` over one color instead of its own background.
+pub(super) fn render_scene_over(scene: Id, view_size: Size, scale: f64, background: [f64; 4]) -> Option<FrameBuffer> {
     let scale = if scale > 0.0 { scale } else { 1.0 };
     let width = ((view_size.width * scale).round() as usize).clamp(1, MAX_RENDER_DIMENSION);
     let height = ((view_size.height * scale).round() as usize).clamp(1, MAX_RENDER_DIMENSION);
-    let state = scene_state(scene);
-    let background = if allows_transparency {
-        state.background_color
-    } else {
-        [
-            state.background_color[0],
-            state.background_color[1],
-            state.background_color[2],
-            1.0,
-        ]
-    };
     let mut framebuffer = FrameBuffer::new(width, height, background);
     let view_to_pixel = Transform {
         a: width as f64 / view_size.width.max(1.0),

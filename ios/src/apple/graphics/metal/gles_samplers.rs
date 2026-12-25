@@ -29,6 +29,7 @@ use super::gles_symbols::{
     GL_TEXTURE_MIN_LOD, GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
 };
 use super::gles_values::float_from_half;
+use super::gles_views::refresh;
 use crate::apple::graphics::metal_shaders::SamplerChoice;
 use crate::apple::graphics::opengl;
 
@@ -124,6 +125,9 @@ pub(super) fn bind_texture(
     textures: &HashMap<usize, (u64, usize)>,
     samplers: &HashMap<usize, u64>,
 ) {
+    if let Some((handle, _)) = textures.get(&item.metal_index) {
+        refresh(state, *handle);
+    }
     let texture = textures
         .get(&item.metal_index)
         .and_then(|(handle, _)| state.textures.get(handle));

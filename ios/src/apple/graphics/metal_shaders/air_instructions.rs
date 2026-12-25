@@ -2,11 +2,12 @@
 //!
 //! Used by `air_to_glsl.rs` to generate the body of `main`: straight code for one block, a
 //! `switch` loop for several, with PHI values copied on each edge. Uses `air_values`,
-//! `air_memory`, `air_intrinsics`, `air_metadata`, `bitcode_model` and `glsl_shapes`.
+//! `air_held`, `air_memory`, `air_intrinsics`, `air_metadata`, `bitcode_model` and `glsl_shapes`.
 //!
 //! Main parts, in order: `emit_function_body`, the per-instruction lowering (`air_operators.rs`
 //! has the operators), and helpers for shuffles, struct members, edges and returns.
 
+use super::air_held::load_held;
 use super::air_intrinsics::emit_call;
 use super::air_memory::{alloca, element_pointer, load, pointer, store};
 use super::air_metadata::{Output, OutputRole};
@@ -180,7 +181,11 @@ fn emit_instruction(
             result_id,
             pointer: address,
         } => {
-            let shape = emitter.value_shape(*result_id)?;
+            let type_index = emitter.value_type(*result_id)?;
+            if matches!(emitter.module.type_at(type_index), AirType::Pointer { .. }) {
+                return load_held(emitter, *result_id, *address);
+            }
+            let shape = emitter.shape(type_index)?;
             let expression = load(emitter, *address, &shape)?;
             assign(emitter, *result_id, &expression);
         }

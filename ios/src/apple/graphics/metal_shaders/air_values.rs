@@ -16,7 +16,7 @@ use super::air_samplers::TextureUse;
 use super::bitcode_model::{AirConstant, AirFunction, AirGlobalValue, AirModule, AirType};
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{float_literal, int_literal, struct_declaration, Scalar, Shape, StructShape, TextureShape};
-use super::{ConstantValues, ShaderStage};
+use super::{ArgumentLayout, ConstantValues, HeldResource, ResourceBinding, ShaderStage};
 
 /// Deepest nesting of types or constants that is followed before giving up.
 const MAX_DEPTH: usize = 16;
@@ -36,6 +36,11 @@ pub(crate) enum Operand {
         name: String,
         texture: TextureShape,
         metal_index: u32,
+    },
+    /// One of several things from an argument buffer, by how far into it the shader looks.
+    Choice {
+        moved: String,
+        options: Vec<(u64, Operand)>,
     },
 }
 
@@ -61,6 +66,8 @@ pub(crate) struct Buffer {
     pub(crate) indexed_at_run_time: bool,
     /// Memory one compute threadgroup shares, which the game sizes but does not fill.
     pub(crate) shared: bool,
+    /// What it holds when it is an argument buffer.
+    pub(crate) layout: Option<ArgumentLayout>,
 }
 
 /// The function being translated and the GLSL produced for it.
@@ -71,6 +78,10 @@ pub(crate) struct Emitter<'a> {
     pub(crate) operands: HashMap<usize, Operand>,
     pub(crate) buffers: Vec<Buffer>,
     pub(crate) texture_uses: Vec<TextureUse>,
+    /// What the shader takes out of argument buffers.
+    pub(crate) held: Vec<HeldResource>,
+    /// The pictures a kernel writes, in the order of their places.
+    pub(crate) written: Vec<ResourceBinding>,
     /// The values the game gave for the library's constants.
     pub(crate) constants: &'a ConstantValues,
     /// Set when the shader reads a value the library computes before `main`.
@@ -99,6 +110,8 @@ impl<'a> Emitter<'a> {
             operands: HashMap::new(),
             buffers: Vec::new(),
             texture_uses: Vec::new(),
+            held: Vec::new(),
+            written: Vec::new(),
             constants,
             needs_set_up: false,
             read_colors: Vec::new(),
@@ -196,6 +209,8 @@ impl<'a> Emitter<'a> {
                     _ => return Err("AIR vector of non-scalars".to_string()),
                 }
             }
+            // A place in an argument buffer, whose 8 bytes the shader never sees as numbers.
+            AirType::Pointer { .. } => Shape::Vector(Scalar::Int, 2),
             AirType::Array { element, count } if (1..=MAX_ARRAY_LENGTH).contains(count) => {
                 let element = self.shape_within(*element, depth + 1)?;
                 if matches!(element, Shape::Array(..)) {

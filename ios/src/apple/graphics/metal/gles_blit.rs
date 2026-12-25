@@ -14,10 +14,10 @@ use super::constants::pixel_format_info;
 use super::gles_backend::{GlesState, GlesTexture};
 use super::gles_readback::read_texture;
 use super::gles_symbols::{
-    glBufferSubData, glCopyBufferSubData, texture_target_for, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER,
-    GL_COPY_WRITE_BUFFER,
+    glBufferSubData, glCopyBufferSubData, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
 };
 use super::gles_textures::{attach_texture_raw, upload_texture_with_current_context};
+use super::gles_views::{refresh, written};
 use super::{MetalOrigin, MetalRegion, MetalSize};
 use crate::apple::graphics::opengl;
 
@@ -40,6 +40,8 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                         .min(source.length.saturating_sub(*source_offset))
                         .min(destination.length.saturating_sub(*destination_offset));
                     if copy_size > 0 {
+                        state.turned_draws.forget(*destination_handle);
+                        state.held_copies.forget(*destination_handle);
                         unsafe {
                             opengl::glBindBuffer(GL_COPY_READ_BUFFER, source.gl_name);
                             opengl::glBindBuffer(GL_COPY_WRITE_BUFFER, destination.gl_name);
@@ -69,6 +71,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 destination_origin,
                 ..
             } => {
+                refresh(state, *destination_handle);
                 let (Some(source), Some(destination)) =
                     (state.buffers.get(source_handle), state.textures.get(destination_handle))
                 else {
@@ -93,6 +96,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                     *source_bytes_per_row,
                     *source_bytes_per_image,
                 );
+                written(state, *destination_handle);
             }
             BlitAction::CopyTextureToBuffer {
                 source_handle,
@@ -107,6 +111,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 destination_bytes_per_image,
                 ..
             } => {
+                refresh(state, *source_handle);
                 let Some(destination) = state.buffers.get(destination_handle) else {
                     continue;
                 };
@@ -134,6 +139,8 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                     &mut pixels,
                     row_stride,
                 );
+                state.turned_draws.forget(*destination_handle);
+                state.held_copies.forget(*destination_handle);
                 unsafe {
                     opengl::glBindBuffer(GL_COPY_WRITE_BUFFER, destination_name);
                     glBufferSubData(
@@ -157,6 +164,8 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 destination_origin,
                 ..
             } => {
+                refresh(state, *source_handle);
+                refresh(state, *destination_handle);
                 if let (Some(source), Some(destination)) = (
                     state.textures.get(source_handle),
                     state.textures.get(destination_handle),
@@ -164,6 +173,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                     let from = (source, *source_level, *source_slice, *source_origin);
                     let to = (destination, *destination_level, *destination_slice, *destination_origin);
                     if copy_exactly(state, from, to, *source_size) {
+                        written(state, *destination_handle);
                         continue;
                     }
                     let (source_name, source_target) = (source.gl_name, source.target);
@@ -203,19 +213,19 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                         opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, 0);
                         opengl::glBindFramebuffer(opengl::DRAW_FRAMEBUFFER, 0);
                     }
+                    written(state, *destination_handle);
                 }
             }
-            BlitAction::GenerateMipmaps {
-                texture_handle,
-                texture_type,
-            } => {
+            BlitAction::GenerateMipmaps { texture_handle } => {
+                refresh(state, *texture_handle);
                 if let Some(texture) = state.textures.get(texture_handle) {
-                    let target = texture_target_for(*texture_type);
+                    let target = texture.target;
                     unsafe {
                         opengl::glBindTexture(target, texture.gl_name);
                         opengl::glGenerateMipmap(target);
                         opengl::glBindTexture(target, 0);
                     }
+                    written(state, *texture_handle);
                 }
             }
             BlitAction::FillBuffer {
@@ -228,6 +238,8 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 if let Some(buffer) = state.buffers.get(buffer_handle) {
                     let fill_length = (*length).min(buffer.length.saturating_sub(*location));
                     if fill_length > 0 {
+                        state.turned_draws.forget(*buffer_handle);
+                        state.held_copies.forget(*buffer_handle);
                         let filled = vec![*value; fill_length];
                         unsafe {
                             opengl::glBindBuffer(GL_ARRAY_BUFFER, buffer.gl_name);
@@ -247,7 +259,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
 }
 
 /// Copies `length` bytes, starting at `offset`, out of a GL buffer.
-fn buffer_bytes(gl_name: u32, offset: usize, length: usize) -> Vec<u8> {
+pub(super) fn buffer_bytes(gl_name: u32, offset: usize, length: usize) -> Vec<u8> {
     let mut bytes = vec![0u8; length];
     unsafe {
         opengl::glBindBuffer(GL_COPY_READ_BUFFER, gl_name);

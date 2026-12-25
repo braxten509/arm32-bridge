@@ -19,7 +19,7 @@ use super::commands::{append_recorded_command, hold_resource};
 use super::pipelines::compute_pipeline_handle;
 use super::samplers_sync::sampler_handle;
 use super::textures::texture_info;
-use super::{define_metal_class, MetalRange, MetalSize};
+use super::{argument_encoders, define_metal_class, draws_from_buffers, MetalRange, MetalSize};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -76,8 +76,6 @@ pub(super) fn register() {
                 compute_dispatch_threads as usize,
             ),
             ("memoryBarrierWithScope:", compute_noop_one as usize),
-            ("useResource:usage:", compute_noop_two as usize),
-            ("useResources:count:usage:", compute_noop_three as usize),
             ("updateFence:", compute_noop_one as usize),
             ("waitForFence:", compute_noop_one as usize),
             ("insertDebugSignpost:", compute_noop_one as usize),
@@ -86,6 +84,8 @@ pub(super) fn register() {
             ("endEncoding", compute_end_encoding as usize),
         ],
     );
+    draws_from_buffers::register_runs(compute);
+    argument_encoders::register_uses(compute);
 }
 
 /// Allocates an autoreleased `MTLComputeCommandEncoder` for `command_buffer`.
@@ -110,7 +110,7 @@ pub(super) fn make_compute_encoder(device: Id, command_buffer: Id) -> Id {
 }
 
 /// Keeps a resource alive until the command buffer has run.
-fn hold(this: Id, resource: Id) {
+pub(super) fn hold(this: Id, resource: Id) {
     let command_buffer = compute_encoders()
         .lock()
         .unwrap()
@@ -118,6 +118,29 @@ fn hold(this: Id, resource: Id) {
         .map(|state| state.command_buffer);
     if let Some(command_buffer) = command_buffer {
         hold_resource(command_buffer, resource);
+    }
+}
+
+pub(super) fn push_action(this: Id, action: ComputeAction) {
+    if let Some(state) = compute_encoders().lock().unwrap().get_mut(&this) {
+        if !state.ended {
+            state.actions.push(action);
+        }
+    }
+}
+
+/// Has what the kernels write into a buffer brought back to the game's memory.
+pub(super) fn note_written_buffer(this: Id, buffer: Id) {
+    if let Some(state) = compute_encoders().lock().unwrap().get_mut(&this) {
+        state.sync_out.push(buffer);
+    }
+}
+
+/// Has what the game wrote into a buffer sent along before the encoder's commands run.
+pub(super) fn note_sync_buffer(this: Id, buffer: Id) {
+    hold(this, buffer);
+    if let Some(state) = compute_encoders().lock().unwrap().get_mut(&this) {
+        state.sync_in.push(buffer);
     }
 }
 
@@ -287,11 +310,7 @@ extern "C" fn compute_dispatch_threadgroups(this: Id, _: Sel, groups: MetalSize,
 }
 
 extern "C" fn compute_dispatch_threads(this: Id, _: Sel, threads: MetalSize, per_group: MetalSize) {
-    if let Some(state) = compute_encoders().lock().unwrap().get_mut(&this) {
-        if !state.ended {
-            state.actions.push(ComputeAction::Dispatch { threads, per_group });
-        }
-    }
+    push_action(this, ComputeAction::Dispatch { threads, per_group });
 }
 
 extern "C" fn compute_end_encoding(this: Id, _: Sel) {
@@ -315,5 +334,3 @@ extern "C" fn compute_end_encoding(this: Id, _: Sel) {
 
 extern "C" fn compute_noop(_this: Id, _: Sel) {}
 extern "C" fn compute_noop_one(_this: Id, _: Sel, _first: usize) {}
-extern "C" fn compute_noop_two(_this: Id, _: Sel, _first: usize, _second: usize) {}
-extern "C" fn compute_noop_three(_this: Id, _: Sel, _first: usize, _second: usize, _third: usize) {}

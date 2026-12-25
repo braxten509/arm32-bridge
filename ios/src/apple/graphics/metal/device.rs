@@ -16,11 +16,13 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+use super::argument_encoders::{layout_of, make_encoder};
 use super::buffers::{
     make_buffer_with_bytes, make_buffer_with_bytes_no_copy, make_buffer_with_length, MAX_BUFFER_LENGTH_BYTES,
 };
 use super::commands::make_command_queue;
 use super::constants::{pixel_format_info, LIBRARY_ERROR_DOMAIN};
+use super::indirect_commands::make_command_list;
 use super::libraries::{compile_library_from_bytes, compile_library_from_source, compile_options_defines};
 use super::pipeline_descriptors::render_pipeline_spec;
 use super::pipelines::{make_compute_pipeline_state, make_depth_stencil_state, make_render_pipeline_state};
@@ -41,6 +43,9 @@ const RECOMMENDED_WORKING_SET_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_THREADGROUP_WIDTH: usize = 256;
 const MAX_THREADGROUP_HEIGHT: usize = 256;
 const MAX_THREADGROUP_DEPTH: usize = 64;
+/// As on phones up to Apple's A12: every texture has to be named before a draw.
+const ARGUMENT_BUFFERS_FIRST_TIER: usize = 0;
+const MOST_ARGUMENT_SAMPLERS: usize = 16;
 const HEAP_ALIGNMENT_BYTES: usize = 256;
 const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
 const LIBRARY_ERROR_FILE_NOT_FOUND: isize = 5;
@@ -138,6 +143,13 @@ pub(super) fn register(registry: &mut Registry) {
             ),
             ("newDepthStencilStateWithDescriptor:", device_new_depth_stencil as usize),
             ("newFence", device_new_fence as usize),
+            (
+                "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
+                make_command_list as usize,
+            ),
+            ("argumentBuffersSupport", device_argument_support as usize),
+            ("maxArgumentBufferSamplerCount", device_argument_samplers as usize),
+            ("newArgumentEncoderWithArguments:", device_new_argument_encoder as usize),
             ("newEvent", device_new_event as usize),
             ("newSharedEvent", device_new_shared_event as usize),
             ("newHeapWithDescriptor:", device_new_heap as usize),
@@ -198,6 +210,18 @@ extern "C" fn device_current_allocated_size(_this: Id, _selector: Sel) -> usize 
 
 extern "C" fn device_max_buffer_length(_this: Id, _selector: Sel) -> usize {
     MAX_BUFFER_LENGTH_BYTES
+}
+
+extern "C" fn device_argument_support(_this: Id, _selector: Sel) -> usize {
+    ARGUMENT_BUFFERS_FIRST_TIER
+}
+
+extern "C" fn device_argument_samplers(_this: Id, _selector: Sel) -> usize {
+    MOST_ARGUMENT_SAMPLERS
+}
+
+extern "C" fn device_new_argument_encoder(this: Id, _selector: Sel, descriptors: Id) -> Id {
+    make_encoder(this, layout_of(descriptors))
 }
 
 extern "C" fn device_yes(_this: Id, _selector: Sel) -> bool {

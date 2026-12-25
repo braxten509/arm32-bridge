@@ -81,6 +81,11 @@ fn newer_function(version: (i32, i32), name: &str, extension: &str) -> Option<us
     if version >= (3, 2) {
         return opengl::core_function(name);
     }
+    extension_function(name, extension)
+}
+
+/// A function that a chip may offer as an extension of either kind.
+pub(super) fn extension_function(name: &str, extension: &str) -> Option<usize> {
     ["EXT", "OES"]
         .iter()
         .find(|maker| opengl::system_has_extension(&format!("GL_{maker}_{extension}")))
@@ -489,14 +494,19 @@ fn clear_color_target(slot: i32, attachment: &RenderAttachmentSpec) {
     }
 }
 
+/// The texture an attachment's samples are joined into when the pass ends, if they are.
+pub(super) fn resolve_target(attachment: &RenderAttachmentSpec) -> Option<u64> {
+    let resolves = matches!(
+        attachment.store_action,
+        STORE_ACTION_MULTISAMPLE_RESOLVE | STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE
+    );
+    attachment.resolve_handle.filter(|_| resolves)
+}
+
 /// Copies resolved color attachments into their destination textures at pass end.
 pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec) {
     for attachment in pass.color_attachments.iter().flatten() {
-        let should_resolve = matches!(
-            attachment.store_action,
-            STORE_ACTION_MULTISAMPLE_RESOLVE | STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE
-        );
-        let (Some(resolve_handle), true) = (attachment.resolve_handle, should_resolve) else {
+        let Some(resolve_handle) = resolve_target(attachment) else {
             continue;
         };
         let (Some(source), Some(destination)) = (

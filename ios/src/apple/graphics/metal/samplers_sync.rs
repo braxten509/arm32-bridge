@@ -16,9 +16,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, SamplerSpec};
-use super::buffers::make_buffer_with_length;
-use super::textures::make_texture_from_descriptor;
-use super::{alloc_tracked, define_metal_class, define_usize_property};
+use super::buffers::{buffer_info, make_buffer_with_length};
+use super::textures::{make_texture_from_descriptor, texture_info};
+use super::{alloc_tracked, argument_encoders, define_metal_class, define_usize_property};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -39,6 +39,9 @@ struct HeapState {
     storage_mode: usize,
     cpu_cache_mode: usize,
     label: String,
+    /// The buffers and textures made from it with their backend's names, which are never used
+    /// twice; some may be gone again.
+    made: Vec<(Id, u64)>,
 }
 
 static SAMPLER_DESCRIPTORS: OnceLock<Mutex<HashMap<Id, SamplerSpec>>> = OnceLock::new();
@@ -96,6 +99,8 @@ pub(super) fn register() {
             ("setCompareFunction:", sampler_set_compare as usize),
             ("label", property_label as usize),
             ("setLabel:", property_set_label as usize),
+            ("supportArgumentBuffers", sampler_for_arguments as usize),
+            ("setSupportArgumentBuffers:", sampler_set_for_arguments as usize),
         ],
     );
 
@@ -103,6 +108,7 @@ pub(super) fn register() {
     methods(
         state,
         &[
+            ("gpuResourceID", argument_encoders::sampler_resource as usize),
             ("device", sampler_state_device as usize),
             ("label", sampler_state_label as usize),
         ],
@@ -245,6 +251,7 @@ pub(super) fn make_heap(device: Id, descriptor: Id) -> Id {
             storage_mode,
             cpu_cache_mode,
             label: String::new(),
+            made: Vec::new(),
         },
     );
     counted::track(object, |dead| {
@@ -278,6 +285,12 @@ extern "C" fn sampler_descriptor_copy(this: Id, _: Sel, _zone: usize) -> Id {
     copy
 }
 
+extern "C" fn sampler_for_arguments(this: Id, _: Sel) -> bool {
+    property_get(this, "supportArgumentBuffers").unwrap_or(0) != 0
+}
+extern "C" fn sampler_set_for_arguments(this: Id, _: Sel, value: bool) {
+    property_set(this, "supportArgumentBuffers", u64::from(value));
+}
 extern "C" fn sampler_min_filter(this: Id, _: Sel) -> usize {
     with_sampler_descriptor(this, |spec| spec.min_filter)
 }
@@ -448,14 +461,48 @@ extern "C" fn heap_new_buffer(this: Id, _: Sel, length: usize, options: usize) -
         state.used_size = state.used_size.saturating_add(length);
         state.device
     };
-    make_buffer_with_length(device, length, options)
+    let buffer = make_buffer_with_length(device, length, options);
+    remember_made(this, buffer);
+    buffer
 }
+
+/// The backend's name of a buffer or a texture that is still there.
+fn resource_handle(resource: Id) -> Option<u64> {
+    let buffer = buffer_info(resource).map(|(handle, _)| handle);
+    buffer.or_else(|| texture_info(resource).map(|(handle, _)| handle))
+}
+
+fn remember_made(heap: Id, resource: Id) {
+    let Some(handle) = resource_handle(resource) else {
+        return;
+    };
+    let mut made = heap_made(heap);
+    made.push((resource, handle));
+    if let Some(state) = heaps().lock().unwrap().get_mut(&heap) {
+        state.made = made;
+    }
+}
+
+/// What a game made from a heap and still has.
+fn heap_made(heap: Id) -> Vec<(Id, u64)> {
+    let made = heaps().lock().unwrap().get(&heap).map(|state| state.made.clone());
+    let made = made.unwrap_or_default().into_iter();
+    made.filter(|&(resource, handle)| resource_handle(resource) == Some(handle))
+        .collect()
+}
+
+pub(super) fn heap_resources(heap: Id) -> Vec<Id> {
+    heap_made(heap).into_iter().map(|(resource, _)| resource).collect()
+}
+
 extern "C" fn heap_new_texture(this: Id, _: Sel, descriptor: Id) -> Id {
     let device = heap_device(this, 0);
     if device == 0 {
         return 0;
     }
-    make_texture_from_descriptor(device, descriptor)
+    let texture = make_texture_from_descriptor(device, descriptor);
+    remember_made(this, texture);
+    texture
 }
 
 extern "C" fn shared_event_value(this: Id, _: Sel) -> u64 {

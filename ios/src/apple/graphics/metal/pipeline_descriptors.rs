@@ -354,6 +354,8 @@ fn register_pipeline_descriptors() {
             ("setRasterSampleCount:", prop_set_sample_count as usize),
             ("isAlphaToCoverageEnabled", prop_alpha_to_coverage as usize),
             ("setAlphaToCoverageEnabled:", prop_set_alpha_to_coverage as usize),
+            ("supportIndirectCommandBuffers", prop_recorded_draws as usize),
+            ("setSupportIndirectCommandBuffers:", prop_set_recorded_draws as usize),
             ("isAlphaToOneEnabled", prop_alpha_to_one as usize),
             ("setAlphaToOneEnabled:", prop_set_alpha_to_one as usize),
             ("isRasterizationEnabled", prop_rasterization as usize),
@@ -517,6 +519,13 @@ define_usize_property!(
     0
 );
 define_usize_property!(prop_sample_count, prop_set_sample_count, "sampleCount", 1);
+define_property!(
+    prop_recorded_draws,
+    prop_set_recorded_draws,
+    "supportIndirectCommandBuffers",
+    bool,
+    false
+);
 define_property!(
     prop_alpha_to_coverage,
     prop_set_alpha_to_coverage,

@@ -28,6 +28,7 @@ mod programs;
 mod quaternion;
 mod renderer;
 mod scene;
+mod scene_passes;
 mod scene_queries;
 mod scene_view;
 mod shading;
@@ -50,4 +51,5 @@ pub fn register(registry: &mut Registry) {
     physics_world::register();
     scene::register();
     scene_view::register();
+    scene_passes::register();
 }

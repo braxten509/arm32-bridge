@@ -11,6 +11,7 @@
 //! Main parts, in order: submodule declarations, public re-exports, property macros, Metal C ABI
 //! structs, `register`, and shared error, protocol, allocation, and class-definition utilities.
 
+mod argument_encoders;
 mod backend;
 mod blit_encoder;
 mod buffers;
@@ -18,11 +19,15 @@ mod commands;
 mod compute_encoder;
 mod constants;
 mod device;
+mod draws_from_buffers;
 mod function_constants;
 mod gles_backend;
 mod gles_blit;
 mod gles_compute;
+mod gles_corners;
 mod gles_draw;
+mod gles_groups;
+mod gles_held;
 mod gles_present;
 mod gles_readback;
 mod gles_samplers;
@@ -31,10 +36,13 @@ mod gles_state;
 mod gles_symbols;
 mod gles_textures;
 mod gles_values;
+mod gles_views;
+mod indirect_commands;
 mod libraries;
 mod metal_layer;
 mod metal_view;
 mod pass_descriptors;
+mod picture_passes;
 mod pipeline_descriptors;
 mod pipelines;
 mod render_bindings;
@@ -50,6 +58,8 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
 pub(crate) use constants::pixel_format_info;
+pub(crate) use picture_passes::{begin_pass, draw_picture, end_pass};
+pub(crate) use render_encoder::pass_size;
 pub(crate) use textures::{create_texture_with_spec, read_texture_region, upload_texture_region};
 
 const METAL_INSTANCE_SIZE: usize = 8;
@@ -199,6 +209,8 @@ pub fn register(registry: &mut Registry) {
     pass_descriptors::register();
     function_constants::register();
     libraries::register();
+    argument_encoders::register();
+    indirect_commands::register();
     pipelines::register();
     commands::register();
     render_encoder::register();
@@ -231,6 +243,9 @@ fn register_protocols() {
         "MTLRenderCommandEncoder",
         "MTLBlitCommandEncoder",
         "MTLComputeCommandEncoder",
+        "MTLArgumentEncoder",
+        "MTLIndirectCommandBuffer",
+        "MTLIndirectRenderCommand",
         "MTLDrawable",
         "CAMetalDrawable",
     ] {
@@ -252,6 +267,15 @@ pub(super) fn define_metal_class(name: &str, parent: &str, protocols: &[&str]) -
         runtime::add_protocols(class, &protocol_ids);
     }
     class
+}
+
+/// Copies stored settings from one object to another; one never set stays that way.
+pub(super) fn copy_properties(from: Id, to: Id, names: &[&'static str]) {
+    for &name in names {
+        if let Some(value) = properties::property_get(from, name) {
+            properties::property_set(to, name, value);
+        }
+    }
 }
 
 /// Allocates an instance of a registered Metal class holding one reference.

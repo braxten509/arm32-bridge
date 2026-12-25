@@ -14,9 +14,10 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, TextureSpec};
-use super::constants::pixel_format_info;
+use super::constants::{pixel_format_info, TEXTURE_TYPE_CUBE};
+use super::gles_views::ViewPlace;
 use super::texture_descriptor::texture_descriptor_spec;
-use super::{define_metal_class, MetalRange, MetalRegion};
+use super::{argument_encoders, define_metal_class, MetalRange, MetalRegion};
 use crate::apple::core_data::string;
 use crate::apple::graphics::pvrtc;
 use crate::apple::shared::counted;
@@ -26,6 +27,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 /// Apple GPUs' largest texture side; a larger request returns `nil`.
 const MAX_TEXTURE_SIDE: usize = 16384;
 const MAX_TEXTURE_LAYERS: usize = 2048;
+const CUBE_FACES: usize = 6;
 const PURGEABLE_STATE_NON_VOLATILE: usize = 2;
 
 struct TextureState {
@@ -98,6 +100,7 @@ pub(super) fn register() {
                 texture_new_view_full as usize,
             ),
             ("setPurgeableState:", texture_purgeable as usize),
+            ("gpuResourceID", argument_encoders::texture_resource as usize),
         ],
     );
 }
@@ -433,29 +436,18 @@ extern "C" fn texture_get_bytes_slice(
 }
 
 extern "C" fn texture_new_view_format(this: Id, _: Sel, pixel_format: usize) -> Id {
-    let Some((device, handle, mut spec, framebuffer_only)) = textures()
-        .lock()
-        .unwrap()
-        .get(&this)
-        .map(|state| (state.device, state.handle, state.spec.clone(), state.framebuffer_only))
-    else {
+    let Some((_, spec)) = texture_info(this) else {
         return 0;
     };
-    spec.pixel_format = pixel_format;
-    store_texture(TextureState {
-        device,
-        handle,
-        spec,
-        owns_handle: false,
-        framebuffer_only,
-        parent_texture: counted::retain(this),
-        parent_level: 0,
-        parent_slice: 0,
-        buffer: 0,
-        buffer_offset: 0,
-        buffer_bytes_per_row: 0,
-        label: String::new(),
-    })
+    let whole = |length: usize| MetalRange { location: 0, length };
+    let layers = layer_count(&spec);
+    make_view(
+        this,
+        pixel_format,
+        spec.texture_type,
+        whole(spec.mipmap_level_count),
+        whole(layers),
+    )
 }
 
 extern "C" fn texture_new_view_full(
@@ -466,25 +458,67 @@ extern "C" fn texture_new_view_full(
     levels: MetalRange,
     slices: MetalRange,
 ) -> Id {
-    let Some((device, handle, mut spec, framebuffer_only)) = textures()
+    make_view(this, pixel_format, texture_type, levels, slices)
+}
+
+/// How many slices a texture has, as a game counts them: six for each cube.
+fn layer_count(spec: &TextureSpec) -> usize {
+    let faces = if spec.texture_type == TEXTURE_TYPE_CUBE {
+        CUBE_FACES
+    } else {
+        1
+    };
+    spec.array_length.max(1) * faces
+}
+
+/// A `+1` texture that shows some levels and slices of another, or 0 if it has no such ones.
+fn make_view(parent: Id, pixel_format: usize, texture_type: usize, levels: MetalRange, slices: MetalRange) -> Id {
+    let known = textures()
         .lock()
         .unwrap()
-        .get(&this)
-        .map(|state| (state.device, state.handle, state.spec.clone(), state.framebuffer_only))
-    else {
+        .get(&parent)
+        .map(|state| (state.device, state.handle, state.spec.clone(), state.framebuffer_only));
+    let Some((device, parent_handle, mut spec, framebuffer_only)) = known else {
         return 0;
     };
+    let inside = |range: MetalRange, count: usize| {
+        let end = range.location.checked_add(range.length);
+        range.length > 0 && end.is_some_and(|end| end <= count)
+    };
+    if !inside(levels, spec.mipmap_level_count) || !inside(slices, layer_count(&spec)) {
+        return 0;
+    }
+    let side = |full: usize| (full >> levels.location).max(1);
+    spec.width = side(spec.width);
+    spec.height = side(spec.height);
+    spec.depth = side(spec.depth);
     spec.pixel_format = pixel_format;
     spec.texture_type = texture_type;
-    spec.mipmap_level_count = levels.length.clamp(1, spec.mipmap_level_count);
-    spec.array_length = slices.length.max(1);
+    spec.mipmap_level_count = levels.length;
+    let is_cube = texture_type == TEXTURE_TYPE_CUBE;
+    if is_cube && slices.length != CUBE_FACES {
+        return 0;
+    }
+    spec.array_length = if is_cube {
+        slices.length / CUBE_FACES
+    } else {
+        slices.length
+    }
+    .max(1);
+    let place = ViewPlace {
+        parent: parent_handle,
+        level: levels.location,
+        slice: slices.location,
+    };
+    // Without a way to make views, showing the whole parent is still better than nothing.
+    let view = backend().create_view(&spec, place);
     store_texture(TextureState {
         device,
-        handle,
+        handle: view.unwrap_or(parent_handle),
         spec,
-        owns_handle: false,
+        owns_handle: view.is_some(),
         framebuffer_only,
-        parent_texture: counted::retain(this),
+        parent_texture: counted::retain(parent),
         parent_level: levels.location,
         parent_slice: slices.location,
         buffer: 0,

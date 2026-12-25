@@ -23,7 +23,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 /// Metal's number for the first of each family of types, its name, and the bytes of one number.
 ///
 /// Each family has four types in a row: one number, then vectors of two, three and four.
-const TYPE_FAMILIES: [(usize, &str, usize); 10] = [
+const TYPE_FAMILIES: [(usize, &str, usize); 11] = [
     (3, "float", 4),
     (16, "half", 2),
     (29, "int", 4),
@@ -34,8 +34,12 @@ const TYPE_FAMILIES: [(usize, &str, usize); 10] = [
     (49, "uchar", 1),
     (53, "bool", 1),
     (81, "long", 8),
+    (85, "ulong", 8),
 ];
 const FAMILY_SIZE: usize = 4;
+/// The first number of each family of matrices, and the family of its columns.
+const MATRIX_FAMILIES: [(usize, usize); 2] = [(7, 3), (20, 16)];
+const MATRICES: usize = 9;
 
 static VALUES: OnceLock<Mutex<HashMap<Id, ConstantValues>>> = OnceLock::new();
 
@@ -103,7 +107,7 @@ fn type_number(name: &str) -> usize {
 }
 
 /// The bytes a value of a type takes, and the step to the next one in a list.
-fn type_size(kind: usize) -> Option<(usize, usize)> {
+pub(super) fn type_size(kind: usize) -> Option<(usize, usize)> {
     let (first, _, bytes) = TYPE_FAMILIES
         .iter()
         .find(|(first, ..)| (*first..first + FAMILY_SIZE).contains(&kind))?;
@@ -111,6 +115,20 @@ fn type_size(kind: usize) -> Option<(usize, usize)> {
     // Vectors of three take the room of four.
     let step = if lanes == 3 { FAMILY_SIZE } else { lanes };
     Some((lanes * bytes, step * bytes))
+}
+
+/// The bytes a type takes in a buffer, and what its place must be a multiple of.
+pub(super) fn type_room(kind: usize) -> Option<(usize, usize)> {
+    let matrix = MATRIX_FAMILIES
+        .iter()
+        .find(|(first, _)| (*first..first + MATRICES).contains(&kind));
+    let Some((first, column_family)) = matrix else {
+        return type_size(kind).map(|(_, step)| (step, step));
+    };
+    // From 2 columns of 2 numbers to 4 of 4, the length of a column changing first.
+    let (columns, rows) = ((kind - first) / 3 + 2, (kind - first) % 3 + 2);
+    let (_, column) = type_size(column_family + rows - 1)?;
+    Some((columns * column, column))
 }
 
 fn read_value(value: *const u8, kind: usize) -> Option<Vec<u8>> {

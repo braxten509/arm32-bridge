@@ -90,7 +90,6 @@ pub(super) fn scene_to_view_transform(scene: Id, view_size: Size) -> Transform {
             let uniform = (view_width / scene_width).min(view_height / scene_height);
             (uniform, uniform)
         }
-        SCALE_MODE_RESIZE_FILL => (1.0, 1.0),
         _ => (view_width / scene_width, view_height / scene_height),
     };
 

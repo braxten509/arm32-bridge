@@ -99,6 +99,19 @@ system! {
         kind: Enum,
         data: *const u8
     );
+    glCompressedTexSubImage3D(
+        target: Enum,
+        level: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        width: i32,
+        height: i32,
+        depth: i32,
+        format: Enum,
+        size: i32,
+        data: *const u8
+    );
     glCompressedTexSubImage2D(
         target: Enum,
         level: i32,

@@ -15,14 +15,17 @@ use std::sync::Arc;
 
 use super::backend::{BoundBuffer, ComputeAction, ComputePipelineSpec};
 use super::constants::pixel_format_info;
+use super::draws_from_buffers::threads_from;
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, GlesState};
 use super::gles_draw::{update_buffer_offset, update_buffer_slot};
+use super::gles_held::{bind_held, StageBindings};
 use super::gles_samplers::bind_texture;
 use super::gles_shaders::{compile_and_link_compute_program, find_textures, uniform_location};
 use super::gles_symbols::{
     glBindBufferRange, glBufferData, glDeleteProgram, glUniform3ui, GL_DYNAMIC_DRAW, GL_SHADER_STORAGE_BUFFER,
     GL_TEXTURE_TWO_DIMENSIONAL,
 };
+use super::gles_views::{refresh, written};
 use super::MetalSize;
 use crate::apple::graphics::metal_shaders::{
     ResourceKind, ShaderStage, TranslatedFunction, GRID_GUARD_LINE, GROUP_SIZE_LINE, SHARED_WORDS, STORAGE_START,
@@ -353,12 +356,17 @@ pub(super) fn execute_compute_actions(state: &mut GlesState, actions: &[ComputeA
             ComputeAction::SetSampler { index, handle } => {
                 bindings.samplers.insert(*index, *handle);
             }
-            ComputeAction::Dispatch { threads, per_group } => run(state, &bindings, *threads, *per_group),
+            ComputeAction::Dispatch { threads, per_group } => run(state, &mut bindings, *threads, *per_group),
+            ComputeAction::DispatchFromBuffer { counts, per_group } => {
+                if let Some(threads) = threads_from(state, *counts, *per_group) {
+                    run(state, &mut bindings, threads, *per_group);
+                }
+            }
         }
     }
 }
 
-fn run(state: &mut GlesState, bindings: &Bindings, threads: MetalSize, per_group: MetalSize) {
+fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_group: MetalSize) {
     let grid = [threads.width, threads.height, threads.depth];
     let limits = state.compute_limits;
     let (Some(dispatch), Some(barrier)) = (limits.dispatch, limits.barrier) else {
@@ -367,6 +375,14 @@ fn run(state: &mut GlesState, bindings: &Bindings, threads: MetalSize, per_group
     if grid.contains(&0) {
         return;
     }
+    let held = state.compute_pipelines.get(&bindings.pipeline);
+    let held = held.map(|pipeline| pipeline.function.held.clone()).unwrap_or_default();
+    let stage = StageBindings {
+        buffers: &mut bindings.buffers,
+        textures: &mut bindings.textures,
+        samplers: &mut bindings.samplers,
+    };
+    bind_held(state, &held, stage);
     let Some(pipeline) = state.compute_pipelines.get_mut(&bindings.pipeline) else {
         return;
     };
@@ -394,21 +410,27 @@ fn run(state: &mut GlesState, bindings: &Bindings, threads: MetalSize, per_group
     unsafe {
         opengl::glUseProgram(program.name);
         if program.grid_location >= 0 {
-            let [width, height, depth] = grid.map(|side| side as u32);
+            let [width, height, depth] = grid.map(|side| u32::try_from(side).unwrap_or(u32::MAX));
             glUniform3ui(program.grid_location, width, height, depth);
         }
     }
     for (slot, (block, &start)) in blocks.iter().zip(&program.start_locations).enumerate() {
-        if let Some(bound) = bindings.buffers.get(&block.metal_index) {
-            let first_word = bind_storage(state, slot, block.binding_point, bound, &limits);
-            if start >= 0 {
-                unsafe { opengl::glUniform1i(start, first_word as i32) };
-            }
+        // Without a buffer it reads zeros, not what the kernel before had there.
+        let nothing = BoundBuffer::InlineBytes(Vec::new());
+        let bound = bindings.buffers.get(&block.metal_index).unwrap_or(&nothing);
+        let first_word = bind_storage(state, slot, block.binding_point, bound, &limits);
+        if start >= 0 {
+            unsafe { opengl::glUniform1i(start, first_word as i32) };
         }
     }
     for item in &program.textures {
         match item.image_unit {
-            Some(unit) => bind_written_image(state, bindings.textures.get(&item.metal_index), item, unit),
+            Some(unit) => {
+                if let Some((handle, _)) = bindings.textures.get(&item.metal_index) {
+                    refresh(state, *handle);
+                }
+                bind_written_image(state, bindings.textures.get(&item.metal_index), item, unit);
+            }
             None => bind_texture(state, item, &bindings.textures, &bindings.samplers),
         }
     }
@@ -418,6 +440,13 @@ fn run(state: &mut GlesState, bindings: &Bindings, threads: MetalSize, per_group
         barrier(GL_ALL_BARRIER_BITS);
         opengl::glUseProgram(0);
     }
+    for item in program.textures.iter().filter(|item| item.image_unit.is_some()) {
+        if let Some((handle, _)) = bindings.textures.get(&item.metal_index) {
+            written(state, *handle);
+        }
+    }
+    state.turned_draws.forget_all();
+    state.held_copies.forget_all();
 }
 
 /// Binds a buffer for reading and writing, and says at which word of what is bound it starts.

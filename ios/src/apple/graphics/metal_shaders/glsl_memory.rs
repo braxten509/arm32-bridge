@@ -14,6 +14,8 @@ use super::STORAGE_START;
 pub(crate) struct Offset {
     pub(crate) constant: u64,
     pub(crate) dynamic: Option<String>,
+    /// The size of each step that the run-time part is made of.
+    pub(crate) strides: Vec<u64>,
 }
 
 impl Offset {
@@ -21,6 +23,7 @@ impl Offset {
         Self {
             constant: self.constant.saturating_add(bytes),
             dynamic: self.dynamic.clone(),
+            strides: self.strides.clone(),
         }
     }
 
@@ -36,6 +39,7 @@ impl Offset {
                 Some(before) => format!("{before} + {term}"),
                 None => term,
             }),
+            strides: self.strides.iter().copied().chain([stride]).collect(),
         }
     }
 

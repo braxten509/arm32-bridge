@@ -2,11 +2,12 @@
 //!
 //! Used by `air_to_glsl.rs` to read `!air.vertex`, `!air.fragment` and `!air.kernel` into a list of
 //! argument roles and outputs. Metadata it does not know is an error, never a guess.
-//! Uses `bitcode_model`, `glsl_shapes` and `ShaderStage` from the parent module.
+//! Uses `argument_layouts`, `bitcode_model`, `glsl_shapes` and `ShaderStage` from the parent module.
 //!
 //! Main parts, in order: `ParameterSemantic`, `OutputRole`, `AirEntryInterface`,
 //! `extract_entry_interface`, the constants a game may set, and private metadata node decoders.
 
+use super::argument_layouts::{read_layout, ArgumentLayout};
 use super::bitcode_model::{AirFunction, AirModule};
 use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
 use super::{FunctionConstant, ShaderStage};
@@ -38,6 +39,8 @@ pub(crate) enum ParameterSemantic {
     },
     Buffer {
         metal_index: u32,
+        /// What it holds when it is an argument buffer.
+        layout: Option<ArgumentLayout>,
     },
     Texture {
         metal_index: u32,
@@ -75,22 +78,22 @@ pub(crate) struct AirEntryInterface {
 }
 
 /// The strings and keyed values of one argument or output description.
-struct Description<'a> {
-    module: &'a AirModule,
-    items: &'a [Option<usize>],
+pub(crate) struct Description<'a> {
+    pub(crate) module: &'a AirModule,
+    pub(crate) items: &'a [Option<usize>],
 }
 
 impl<'a> Description<'a> {
-    fn string_at(&self, index: usize) -> Option<&'a str> {
+    pub(crate) fn string_at(&self, index: usize) -> Option<&'a str> {
         let node = (*self.items.get(index)?)?;
         self.module.metadata_string(node)
     }
 
-    fn position_of(&self, key: &str) -> Option<usize> {
+    pub(crate) fn position_of(&self, key: &str) -> Option<usize> {
         (0..self.items.len()).find(|&index| self.string_at(index) == Some(key))
     }
 
-    fn has(&self, key: &str) -> bool {
+    pub(crate) fn has(&self, key: &str) -> bool {
         self.position_of(key).is_some()
     }
 
@@ -98,11 +101,15 @@ impl<'a> Description<'a> {
         self.string_at(self.position_of(key)? + 1)
     }
 
-    fn integer_at(&self, index: usize) -> Option<i64> {
+    pub(crate) fn node_at(&self, index: usize) -> Option<usize> {
+        *self.items.get(index)?
+    }
+
+    pub(crate) fn integer_at(&self, index: usize) -> Option<i64> {
         self.module.metadata_int((*self.items.get(index)?)?)
     }
 
-    fn integer_after(&self, key: &str) -> Option<u32> {
+    pub(crate) fn integer_after(&self, key: &str) -> Option<u32> {
         let value = self.integer_at(self.position_of(key)? + 1)?;
         u32::try_from(value).ok()
     }
@@ -241,8 +248,14 @@ fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<Para
     }
     let name = identifier(description.name());
     if let Some(metal_index) = description.integer_after("air.location_index") {
-        if description.has("air.buffer") || description.has("air.indirect_constant") {
-            return Ok(ParameterSemantic::Buffer { metal_index });
+        if ["air.buffer", "air.indirect_buffer", "air.indirect_constant"]
+            .iter()
+            .any(|kind| description.has(kind))
+        {
+            return Ok(ParameterSemantic::Buffer {
+                metal_index,
+                layout: read_layout(description),
+            });
         }
         if description.has("air.texture") {
             let type_name = description.text_after("air.arg_type_name").unwrap_or_default();
@@ -282,7 +295,8 @@ fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<Para
     ))
 }
 
-fn parse_texture(type_name: &str) -> Result<TextureShape, String> {
+/// The texture a Metal type name stands for.
+pub(crate) fn parse_texture(type_name: &str) -> Result<TextureShape, String> {
     let (base, arguments) = type_name.split_once('<').unwrap_or((type_name, ""));
     let arguments: Vec<String> = arguments
         .trim_end_matches('>')

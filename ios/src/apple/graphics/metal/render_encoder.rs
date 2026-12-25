@@ -19,7 +19,10 @@ use super::buffers::buffer_info;
 use super::commands::{append_recorded_command, hold_resource};
 use super::pass_descriptors::{pass_textures, render_pass_spec};
 use super::pipelines::{depth_stencil_state_spec, render_pipeline_handle};
-use super::{define_metal_class, render_bindings, MetalScissorRect, MetalViewport};
+use super::{
+    argument_encoders, define_metal_class, draws_from_buffers, indirect_commands, render_bindings, MetalScissorRect,
+    MetalViewport,
+};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -96,10 +99,6 @@ pub(super) fn register() {
                 "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
                 encoder_draw_indexed_full as usize,
             ),
-            ("useResource:usage:", encoder_noop_two_usize as usize),
-            ("useResources:count:usage:", encoder_noop_three_usize as usize),
-            ("useHeap:", encoder_noop_usize as usize),
-            ("useHeaps:count:", encoder_noop_two_usize as usize),
             ("updateFence:afterStages:", encoder_noop_two_usize as usize),
             ("waitForFence:beforeStages:", encoder_noop_two_usize as usize),
             ("insertDebugSignpost:", encoder_noop_usize as usize),
@@ -109,6 +108,9 @@ pub(super) fn register() {
         ],
     );
     render_bindings::register(encoder);
+    draws_from_buffers::register_draws(encoder);
+    argument_encoders::register_uses(encoder);
+    indirect_commands::register_running(encoder);
 }
 
 /// Allocates an autoreleased `MTLRenderCommandEncoder` bound to `command_buffer`.
@@ -142,6 +144,16 @@ fn free_render_encoder(object: Id) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object);
+}
+
+/// The size in pixels of what an encoder draws into.
+pub(crate) fn pass_size(this: Id) -> (usize, usize) {
+    let encoders = render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    encoders
+        .get(&this)
+        .map_or((0, 0), |state| (state.pass.width, state.pass.height))
 }
 
 pub(super) fn push_action(this: Id, action: RenderAction) {
@@ -433,4 +445,3 @@ extern "C" fn encoder_end_encoding(this: Id, _: Sel) {
 extern "C" fn encoder_noop(_this: Id, _: Sel) {}
 extern "C" fn encoder_noop_usize(_this: Id, _: Sel, _first: usize) {}
 extern "C" fn encoder_noop_two_usize(_this: Id, _: Sel, _first: usize, _second: usize) {}
-extern "C" fn encoder_noop_three_usize(_this: Id, _: Sel, _first: usize, _second: usize, _third: usize) {}

@@ -66,6 +66,11 @@ pub(super) fn build_render_pipeline(
         blocks.extend(find_blocks(program, stage, function, &mut next_point));
         textures.extend(find_textures(program, stage, function, &mut next_unit));
     }
+    let mut held = vec![(ShaderStage::Vertex, spec.vertex_function.held.clone())];
+    if let Some(fragment) = &spec.fragment_function {
+        held.push((ShaderStage::Fragment, fragment.held.clone()));
+    }
+    held.retain(|(_, items)| !items.is_empty());
     let shader_integer_locations = spec
         .vertex_function
         .vertex_attributes
@@ -73,8 +78,14 @@ pub(super) fn build_render_pipeline(
         .filter(|attribute| attribute.is_integer)
         .map(|attribute| attribute.location)
         .collect();
+    let turns_corners = spec.fragment_function.as_ref().is_some_and(|fragment| {
+        let by_corner = &spec.vertex_function.corner_varyings;
+        fragment.corner_varyings.iter().any(|name| by_corner.contains(name))
+    });
     Ok(CompiledRenderPipeline {
         program,
+        turns_corners,
+        held,
         blocks,
         textures,
         vertex_attributes: spec.vertex_attributes.clone(),

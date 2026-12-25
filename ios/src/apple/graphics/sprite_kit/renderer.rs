@@ -4,20 +4,27 @@
 //! `renderWithViewport:commandBuffer:renderPassDescriptor:`) and `UITouch`'s `locationInNode:`
 //! and `previousLocationInNode:` category methods.
 //!
-//! Uses `super::{bridge, node_query, scene, view}`, `crate::apple::graphics::geometry`,
-//! `crate::apple::shared::{object, properties}`, and `crate::apple_objects::runtime`.
+//! Uses `super::{bridge, node_query, render, scene, view}`,
+//! `crate::apple::graphics::{geometry, metal}`,
+//! `crate::apple::shared::{object, properties, stored_settings}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, `SKRenderer` methods, and `UITouch` node-space helpers.
 
 use super::bridge::send_point_for_object;
 use super::node_query::{scene_of, world_transform};
+use super::render::render_scene_over;
 use super::scene::{convert_point_from_view, scene_view};
 use super::view::{run_scene_frame, MAX_FRAME_DELTA_SECONDS};
 use super::OBJECT_INSTANCE_SIZE;
-use crate::apple::graphics::geometry::{self, Point, Rect, IDENTITY};
+use crate::apple::graphics::geometry::{self, Point, Rect, Size, IDENTITY};
+use crate::apple::graphics::metal;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+
+/// No color at all.
+const CLEAR: [f64; 4] = [0.0; 4];
 
 /// Registers `SKRenderer` and attaches SpriteKit's `UITouch` category methods.
 pub(super) fn register() {
@@ -34,8 +41,24 @@ pub(super) fn register() {
             ("updateAtTime:", renderer_update_at_time as usize),
             (
                 "renderWithViewport:commandBuffer:renderPassDescriptor:",
-                renderer_render_with_viewport as usize,
+                renderer_render_pass as usize,
             ),
+            (
+                "renderWithViewport:renderCommandEncoder:renderPassDescriptor:commandQueue:",
+                renderer_render_in_encoder as usize,
+            ),
+        ],
+    );
+    stored_settings(
+        renderer_class,
+        &[
+            ("ignoresSiblingOrder", Setting::Flag(false)),
+            ("shouldCullNonVisibleNodes", Setting::Flag(true)),
+            ("showsDrawCount", Setting::Flag(false)),
+            ("showsNodeCount", Setting::Flag(false)),
+            ("showsQuadCount", Setting::Flag(false)),
+            ("showsPhysics", Setting::Flag(false)),
+            ("showsFields", Setting::Flag(false)),
         ],
     );
 
@@ -78,14 +101,39 @@ extern "C" fn renderer_update_at_time(this: Id, _selector: Sel, current_time: f6
     run_scene_frame(scene, current_time, delta);
 }
 
-extern "C" fn renderer_render_with_viewport(
-    _this: Id,
-    _selector: Sel,
+/// Draws the scene over all of the pass. As on Apple's system the viewport changes nothing, and the
+/// scene's background color is left out: the pass clears itself.
+fn draw_scene(renderer: Id, encoder: Id) {
+    let scene = renderer_scene(renderer, 0);
+    let (width, height) = metal::pass_size(encoder);
+    if scene == 0 || width == 0 || height == 0 {
+        return;
+    }
+    let size = Size {
+        width: width as f64,
+        height: height as f64,
+    };
+    if let Some(frame) = render_scene_over(scene, size, 1.0, CLEAR) {
+        let place = Rect::new(0.0, 0.0, size.width, size.height);
+        metal::draw_picture(encoder, &frame.into_bitmap(), place);
+    }
+}
+
+extern "C" fn renderer_render_pass(this: Id, _: Sel, _viewport: Rect, command_buffer: Id, descriptor: Id) {
+    let encoder = metal::begin_pass(command_buffer, descriptor);
+    draw_scene(this, encoder);
+    metal::end_pass(encoder);
+}
+
+extern "C" fn renderer_render_in_encoder(
+    this: Id,
+    _: Sel,
     _viewport: Rect,
-    _command_buffer: Id,
+    encoder: Id,
     _descriptor: Id,
+    _command_queue: Id,
 ) {
-    // Drawing into a Metal pass is not supported yet; `SKView` is the path that shows scenes.
+    draw_scene(this, encoder);
 }
 
 fn convert_touch_to_node(touch: Id, node: Id, location_selector: &str) -> Point {

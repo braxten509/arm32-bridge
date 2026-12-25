@@ -20,7 +20,7 @@ use super::constants::{
 };
 use super::texture_descriptor::texture_descriptor_spec;
 use super::textures::create_texture_backed_by_buffer;
-use super::{define_metal_class, MetalOrigin, MetalRange, MetalRegion, MetalSize};
+use super::{argument_encoders, define_metal_class, MetalOrigin, MetalRange, MetalRegion, MetalSize};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -120,6 +120,7 @@ pub(super) fn register() {
             ("cpuCacheMode", buffer_cpu_cache_mode as usize),
             ("resourceOptions", buffer_resource_options as usize),
             ("hazardTrackingMode", buffer_zero as usize),
+            ("gpuAddress", argument_encoders::gpu_address as usize),
             ("setPurgeableState:", buffer_purgeable as usize),
             ("label", buffer_label as usize),
             ("setLabel:", buffer_set_label as usize),
@@ -213,6 +214,13 @@ pub(super) fn buffer_info(object: Id) -> Option<(u64, usize)> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&object)
         .map(|state| (state.handle, state.length))
+}
+
+/// The address of the bytes behind an `MTLBuffer` in the game's memory, and how many there are.
+pub(super) fn buffer_memory(object: Id) -> Option<(usize, usize)> {
+    let table = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = table.get(&object)?;
+    Some((state.raw_pointer() as usize, state.length))
 }
 
 /// Uploads CPU-accessible `MTLBuffer` bytes to the backend GPU buffer before GPU execution.

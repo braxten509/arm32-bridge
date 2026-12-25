@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use super::argument_encoders::make_encoder;
 use super::constants::{FUNCTION_TYPE_FRAGMENT, FUNCTION_TYPE_KERNEL, FUNCTION_TYPE_VERTEX, LIBRARY_ERROR_DOMAIN};
 use super::function_constants::{constants_dictionary, given_values};
 use super::{alloc_tracked, define_metal_class, define_usize_property, write_error};
@@ -77,6 +78,10 @@ pub(super) fn register() {
             ("vertexAttributes", function_vertex_attributes as usize),
             ("stageInputAttributes", function_vertex_attributes as usize),
             ("functionConstantsDictionary", function_constants_dictionary as usize),
+            (
+                "newArgumentEncoderWithBufferIndex:",
+                function_new_argument_encoder as usize,
+            ),
             ("device", function_device as usize),
             ("label", function_label as usize),
             ("setLabel:", function_set_label as usize),
@@ -281,6 +286,16 @@ extern "C" fn library_set_label(this: Id, _: Sel, label: Id) {
     if let Some(state) = libraries().lock().unwrap().get_mut(&this) {
         state.label = text;
     }
+}
+
+/// Makes an encoder for one of the function's argument buffers, or answers `nil` for another index.
+extern "C" fn function_new_argument_encoder(this: Id, _: Sel, index: usize) -> Id {
+    let found = functions().lock().unwrap().get(&this).and_then(|state| {
+        let layouts = &state.translated.argument_layouts;
+        let (_, layout) = layouts.iter().find(|(buffer, _)| *buffer as usize == index)?;
+        Some((state.device, layout.clone()))
+    });
+    found.map_or(0, |(device, layout)| make_encoder(device, layout))
 }
 
 extern "C" fn function_name(this: Id, _: Sel) -> Id {

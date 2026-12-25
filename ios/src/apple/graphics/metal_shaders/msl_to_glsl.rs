@@ -31,6 +31,8 @@ struct Interface {
     vertex_attributes: Vec<VertexAttribute>,
     bindings: Vec<ResourceBinding>,
     samplers: u32,
+    /// Outputs of a vertex shader, or the fragment inputs that are not blended.
+    corner_varyings: Vec<String>,
 }
 
 /// Translates all `vertex`, `fragment`, and `kernel` entry points; each result carries its name.
@@ -99,8 +101,11 @@ fn translate_entry(
         glsl_source,
         vertex_attributes: interface.vertex_attributes,
         bindings: interface.bindings,
+        held: Vec::new(),
+        argument_layouts: Vec::new(),
         shared_buffers: Vec::new(),
         outputs_depth,
+        corner_varyings: interface.corner_varyings,
         constants: Vec::new(),
     })
 }
@@ -317,13 +322,16 @@ fn bind_stage_in(
             items.push("gl_FragCoord".to_string());
         } else {
             let varying = varying_name(&field.attributes, field_name);
-            declare_varying(
+            let flat = declare_varying(
                 &mut interface.declarations,
                 "in",
                 &field.attributes,
                 field_shape,
                 &varying,
             )?;
+            if flat {
+                interface.corner_varyings.push(varying.clone());
+            }
             items.push(varying);
         }
     }
@@ -359,13 +367,14 @@ fn varying_name(attributes: &[MslAttribute], field_name: &str) -> String {
     })
 }
 
+/// Declares a value passed between the stages, and tells whether it is taken from one corner.
 fn declare_varying(
     declarations: &mut String,
     direction: &str,
     attributes: &[MslAttribute],
     shape: &Shape,
     name: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let base = shape
         .base()
         .filter(|_| !is_boolean(shape))
@@ -373,7 +382,7 @@ fn declare_varying(
     let flat = attributes.contains(&MslAttribute::Flat) || !base.is_float();
     let qualifier = if flat { "flat " } else { "" };
     let _ = writeln!(declarations, "{qualifier}{direction} {};", shape.declare(name));
-    Ok(())
+    Ok(flat)
 }
 
 /// Declares the outputs named by the return type and says where `return` puts them.
@@ -415,6 +424,7 @@ fn declare_outputs(
                         field_shape,
                         &varying,
                     )?;
+                    interface.corner_varyings.push(varying.clone());
                     varying
                 }
             } else if field.attributes.contains(&MslAttribute::Depth) {

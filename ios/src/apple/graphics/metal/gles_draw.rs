@@ -16,11 +16,15 @@ use super::backend::{BoundBuffer, DepthStencilSpec, RenderAction, RenderPassSpec
 use super::constants::{
     CULL_BACK, CULL_FRONT, INDEX_TYPE_UINT16, STEP_FUNCTION_CONSTANT, STEP_FUNCTION_PER_INSTANCE, WINDING_CLOCKWISE,
 };
+use super::draws_from_buffers::draw_with_counts;
 use super::gles_backend::GlesState;
+use super::gles_corners::{Indices, TurnedDraw};
+use super::gles_groups::Settings;
+use super::gles_held::{bind_held, StageBindings};
 use super::gles_samplers::bind_texture;
 use super::gles_state::{
     apply_blend_states, apply_depth_stencil_state, apply_pass_clears, attach_depth_stencil, attach_to_fbo,
-    decode_vertex_format, gl_primitive_mode, resolve_attachments, GL_BACK, GL_FRONT,
+    decode_vertex_format, gl_primitive_mode, resolve_attachments, resolve_target, GL_BACK, GL_FRONT,
 };
 use super::gles_symbols::{
     glBindBufferRange, glBlendColor, glBufferData, glCullFace, glDepthMask, glDepthRangef, glDisableVertexAttribArray,
@@ -28,6 +32,7 @@ use super::gles_symbols::{
     glVertexAttribDivisor, glVertexAttribIPointer, glVertexAttribPointer, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER,
     GL_DYNAMIC_DRAW, GL_ELEMENT_ARRAY_BUFFER, GL_TEXTURE_TWO_DIMENSIONAL, GL_UNIFORM_BUFFER,
 };
+use super::gles_views::{refresh, written};
 use crate::apple::graphics::metal_shaders::ShaderStage;
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -39,7 +44,9 @@ const GL_PRIMITIVE_RESTART_FIXED_INDEX: Enum = 0x8D69;
 const GL_UNSIGNED_SHORT: Enum = 0x1403;
 const GL_UNSIGNED_INT: Enum = 0x1405;
 
+#[derive(Clone)]
 struct PassBindings {
+    settings: Settings,
     pipeline_handle: u64,
     depth_stencil: DepthStencilSpec,
     stencil_front_ref: u32,
@@ -53,8 +60,9 @@ struct PassBindings {
 }
 
 impl PassBindings {
-    fn new() -> Self {
+    fn new(pass: &RenderPassSpec) -> Self {
         Self {
+            settings: Settings::new(pass.width, pass.height),
             pipeline_handle: 0,
             depth_stencil: DepthStencilSpec::default(),
             stencil_front_ref: 0,
@@ -71,6 +79,14 @@ impl PassBindings {
 
 /// Executes one recorded Metal render pass against GLES 3.
 pub(super) fn execute_render_pass(state: &mut GlesState, pass: &RenderPassSpec, actions: &[RenderAction]) {
+    let color = pass.color_attachments.iter().flatten();
+    let others = pass.depth_attachment.iter().chain(&pass.stencil_attachment);
+    let targets: Vec<u64> = color.chain(others).map(|target| target.texture_handle).collect();
+    let resolved = pass.color_attachments.iter().flatten().filter_map(resolve_target);
+    let changed: Vec<u64> = targets.into_iter().chain(resolved).collect();
+    for &target in &changed {
+        refresh(state, target);
+    }
     unsafe { opengl::glBindFramebuffer(opengl::FRAMEBUFFER, state.render_fbo) };
     let mut draw_buffers = Vec::with_capacity(pass.color_attachments.len());
     for (slot, attachment) in pass.color_attachments.iter().enumerate() {
@@ -105,7 +121,7 @@ pub(super) fn execute_render_pass(state: &mut GlesState, pass: &RenderPassSpec, 
     apply_pass_clears(pass);
     reset_pass_gl_state(state, pass);
 
-    let mut bindings = PassBindings::new();
+    let mut bindings = PassBindings::new(pass);
     for action in actions {
         apply_render_action(state, &mut bindings, action);
     }
@@ -115,6 +131,9 @@ pub(super) fn execute_render_pass(state: &mut GlesState, pass: &RenderPassSpec, 
         opengl::glBindVertexArray(0);
         opengl::glUseProgram(0);
         opengl::glBindFramebuffer(opengl::FRAMEBUFFER, 0);
+    }
+    for target in changed {
+        written(state, target);
     }
 }
 
@@ -155,8 +174,27 @@ fn reset_pass_gl_state(state: &GlesState, pass: &RenderPassSpec) {
     }
 }
 
+/// Runs a group's actions, then sets again what they changed.
+fn apply_group(state: &mut GlesState, bindings: &mut PassBindings, actions: &[RenderAction]) {
+    let before = bindings.clone();
+    for action in actions {
+        apply_render_action(state, bindings, action);
+    }
+    let changed = std::mem::replace(bindings, before);
+    if changed.settings.changes != bindings.settings.changes {
+        for action in bindings.settings.again() {
+            apply_render_action(state, bindings, &action);
+        }
+    }
+    apply_render_action(state, bindings, &RenderAction::SetPipeline(bindings.pipeline_handle));
+    let (front, back) = (bindings.stencil_front_ref, bindings.stencil_back_ref);
+    apply_depth_stencil_state(&bindings.depth_stencil, front, back);
+}
+
 fn apply_render_action(state: &mut GlesState, bindings: &mut PassBindings, action: &RenderAction) {
+    bindings.settings.note(action);
     match action {
+        RenderAction::Group(actions) => apply_group(state, bindings, actions),
         RenderAction::SetPipeline(handle) => {
             bindings.pipeline_handle = *handle;
             if let Some(pipeline) = state.render_pipelines.get(handle) {
@@ -268,13 +306,24 @@ fn apply_render_action(state: &mut GlesState, bindings: &mut PassBindings, actio
         } => {
             if *vertex_count > 0 && *instance_count > 0 && prepare_draw(state, bindings, 0, *base_instance) {
                 set_first_vertex(state, bindings, *vertex_start as i32);
-                unsafe {
-                    glDrawArraysInstanced(
-                        gl_primitive_mode(*primitive_type),
-                        *vertex_start as i32,
-                        *vertex_count as i32,
-                        *instance_count as i32,
-                    );
+                let instances = *instance_count as i32;
+                let counted = Indices::Counted {
+                    first: *vertex_start,
+                    count: *vertex_count,
+                };
+                match turned_draw(state, bindings, *primitive_type, counted) {
+                    Some(turned) => unsafe {
+                        opengl::glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, turned.name);
+                        glDrawElementsInstanced(turned.mode, turned.count, GL_UNSIGNED_INT, 0, instances);
+                    },
+                    None => unsafe {
+                        glDrawArraysInstanced(
+                            gl_primitive_mode(*primitive_type),
+                            *vertex_start as i32,
+                            *vertex_count as i32,
+                            instances,
+                        );
+                    },
                 }
             }
         }
@@ -291,7 +340,7 @@ fn apply_render_action(state: &mut GlesState, bindings: &mut PassBindings, actio
         } => {
             if *index_count > 0 && *instance_count > 0 {
                 let draw = IndexedDraw {
-                    mode: gl_primitive_mode(*primitive_type),
+                    primitive_type: *primitive_type,
                     index_count: *index_count,
                     short_indices: *index_type == INDEX_TYPE_UINT16,
                     index_buffer: *index_buffer_handle,
@@ -303,11 +352,20 @@ fn apply_render_action(state: &mut GlesState, bindings: &mut PassBindings, actio
                 draw_indexed(state, bindings, &draw);
             }
         }
+        RenderAction::DrawFromBuffer {
+            primitive_type,
+            indices,
+            counts,
+        } => {
+            if let Some(draw) = draw_with_counts(state, *primitive_type, *indices, *counts) {
+                apply_render_action(state, bindings, &draw);
+            }
+        }
     }
 }
 
 struct IndexedDraw {
-    mode: Enum,
+    primitive_type: usize,
     index_count: usize,
     short_indices: bool,
     index_buffer: u64,
@@ -317,7 +375,7 @@ struct IndexedDraw {
     base_instance: usize,
 }
 
-fn draw_indexed(state: &mut GlesState, bindings: &PassBindings, draw: &IndexedDraw) {
+fn draw_indexed(state: &mut GlesState, bindings: &mut PassBindings, draw: &IndexedDraw) {
     let Some((index_name, index_bytes)) = state
         .buffers
         .get(&draw.index_buffer)
@@ -344,22 +402,62 @@ fn draw_indexed(state: &mut GlesState, bindings: &PassBindings, draw: &IndexedDr
     }
     set_first_vertex(state, bindings, draw.base_vertex as i32);
     let instances = draw.instance_count as i32;
+    let listed = Indices::Listed {
+        handle: draw.index_buffer,
+        name: index_name,
+        offset: draw.index_offset,
+        count: count as usize,
+        short: draw.short_indices,
+    };
+    let (mode, name, count, gl_type, offset) = match turned_draw(state, bindings, draw.primitive_type, listed) {
+        Some(turned) => (turned.mode, turned.name, turned.count, GL_UNSIGNED_INT, 0),
+        None => {
+            let mode = gl_primitive_mode(draw.primitive_type);
+            (mode, index_name, count, gl_type, draw.index_offset)
+        }
+    };
     unsafe {
-        opengl::glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_name);
+        opengl::glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, name);
         match native {
-            Some(function) => {
-                let base_vertex = draw.base_vertex as i32;
-                function(draw.mode, count, gl_type, draw.index_offset, instances, base_vertex);
-            }
-            None => glDrawElementsInstanced(draw.mode, count, gl_type, draw.index_offset, instances),
+            Some(function) => function(mode, count, gl_type, offset, instances, draw.base_vertex as i32),
+            None => glDrawElementsInstanced(mode, count, gl_type, offset, instances),
         }
     }
 }
 
-fn prepare_draw(state: &mut GlesState, bindings: &PassBindings, base_vertex: isize, base_instance: usize) -> bool {
+/// The draw with each triangle turned around, when the pipeline has values that need it.
+fn turned_draw(
+    state: &mut GlesState,
+    bindings: &PassBindings,
+    primitive: usize,
+    indices: Indices,
+) -> Option<TurnedDraw> {
+    let pipeline = state.render_pipelines.get(&bindings.pipeline_handle)?;
+    if !pipeline.turns_corners {
+        return None;
+    }
+    state.turned_draws.draw(primitive, indices)
+}
+
+fn prepare_draw(state: &mut GlesState, bindings: &mut PassBindings, base_vertex: isize, base_instance: usize) -> bool {
     let Some(pipeline) = state.render_pipelines.get(&bindings.pipeline_handle).cloned() else {
         return false;
     };
+    for (stage, held) in &pipeline.held {
+        let found = match stage {
+            ShaderStage::Fragment => StageBindings {
+                buffers: &mut bindings.fragment_buffers,
+                textures: &mut bindings.fragment_textures,
+                samplers: &mut bindings.fragment_samplers,
+            },
+            _ => StageBindings {
+                buffers: &mut bindings.vertex_buffers,
+                textures: &mut bindings.vertex_textures,
+                samplers: &mut bindings.vertex_samplers,
+            },
+        };
+        bind_held(state, held, found);
+    }
 
     unsafe {
         for location in 0..MAX_TRACKED_ATTRIBUTES {

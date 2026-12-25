@@ -1,12 +1,13 @@
 //! Apple `air.*` and `llvm.*` intrinsic calls as GLSL ES expressions and statements.
 //!
 //! Used by `air_instructions.rs` for every call. A call it does not know is an error, so no shader
-//! is emitted with a function GLSL lacks. Uses `air_values`, `air_memory`, `air_math`,
-//! `air_samplers` and `glsl_shapes`.
+//! is emitted with a function GLSL lacks. Uses `air_values`, `air_held`, `air_memory`,
+//! `air_math`, `air_samplers` and `glsl_shapes`.
 //!
 //! Main parts, in order: `emit_call`, helpers for texture arguments and colors, and private
 //! lowerings for texture reads and writes, and atomics.
 
+use super::air_held::with_choice;
 use super::air_math::{convert, math, split_number};
 use super::air_memory::{pointer, store_text};
 use super::air_samplers::{gather, level_count, sample, texture_uniform};
@@ -21,6 +22,12 @@ pub(crate) fn emit_call(
     callee_name: &str,
     arguments: &[usize],
 ) -> Result<(), String> {
+    let chosen = with_choice(emitter, arguments, |emitter| {
+        emit_call(emitter, result_id, callee_name, arguments)
+    });
+    if let Some(result) = chosen {
+        return result;
+    }
     let name = callee_name.trim_start_matches('\u{1}');
     if [
         "llvm.lifetime.",

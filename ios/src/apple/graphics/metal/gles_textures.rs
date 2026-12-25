@@ -4,10 +4,10 @@
 //! current. Keeps Metal's top-left row order directly in GL texture row 0 and handles BGRA
 //! channel swizzling and software PVRTC decoding transparently.
 //!
-//! Uses `super::{backend, constants, gles_symbols, MetalRegion}` and
+//! Uses `super::{backend, constants, gles_backend, gles_symbols, MetalRegion}` and
 //! `crate::apple::graphics::{opengl, pvrtc}`.
 //!
-//! Main parts, in order: `allocate_gl_texture`, `is_filterable`,
+//! Main parts, in order: `allocate_gl_texture`, `describe_texture`, `set_first_look`, `is_filterable`,
 //! `upload_texture_with_current_context`, and `attach_texture_raw`.
 
 use std::sync::OnceLock;
@@ -17,10 +17,11 @@ use super::constants::{
     pixel_format_info, PixelFormatInfo, PIXEL_FORMAT_ALPHA8_UNORM, PIXEL_FORMAT_BGR5551_UNORM,
     TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE,
 };
+use super::gles_backend::GlesTexture;
 use super::gles_symbols::{
-    glCompressedTexSubImage2D, glDeleteTextures, glFramebufferTextureLayer, glTexStorage2D, glTexStorage3D,
-    glTexSubImage3D, texture_target_for, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST, GL_SOURCE_RED, GL_SOURCE_ZERO,
-    GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_MAG_FILTER,
+    glCompressedTexSubImage2D, glCompressedTexSubImage3D, glDeleteTextures, glFramebufferTextureLayer, glTexStorage2D,
+    glTexStorage3D, glTexSubImage3D, texture_target_for, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST, GL_SOURCE_RED,
+    GL_SOURCE_ZERO, GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_MAG_FILTER,
     GL_TEXTURE_MAX_LEVEL, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_SWIZZLE_ALPHA,
     GL_TEXTURE_SWIZZLE_BLUE, GL_TEXTURE_SWIZZLE_GREEN, GL_TEXTURE_SWIZZLE_RED, GL_TEXTURE_THREE_DIMENSIONAL,
     GL_TEXTURE_TWO_DIMENSIONAL_ARRAY, GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
@@ -30,6 +31,7 @@ use super::MetalRegion;
 use crate::apple::graphics::opengl::{self, Enum};
 use crate::apple::graphics::pvrtc;
 
+const GL_SRGB8_ALPHA8: Enum = 0x8C43;
 const GL_RED_INTEGER: Enum = 0x8D94;
 const GL_RG_INTEGER: Enum = 0x8228;
 const GL_RGBA_INTEGER: Enum = 0x8D99;
@@ -58,8 +60,7 @@ const STAND_INS: [(Enum, Enum); 6] = [
 pub(super) fn allocate_gl_texture(spec: &TextureSpec, version: (i32, i32)) -> (u32, Enum) {
     let target = texture_target_for(spec.texture_type);
     let format = pixel_format_info(spec.pixel_format);
-    let stored = stand_in(&format).unwrap_or(format.gl_internal);
-    let filter = if is_filterable(&format) { GL_LINEAR } else { GL_NEAREST };
+    let stored = stored_format(&format);
     let levels = spec.mipmap_level_count.max(1) as i32;
     let width = spec.width.max(1) as i32;
     let height = spec.height.max(1) as i32;
@@ -73,6 +74,51 @@ pub(super) fn allocate_gl_texture(spec: &TextureSpec, version: (i32, i32)) -> (u
     let mut gl_name = 0;
     unsafe {
         opengl::glGenTextures(1, &mut gl_name);
+        opengl::glBindTexture(target, gl_name);
+        match target {
+            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => {
+                let layers = spec.array_length.max(1) as i32;
+                glTexStorage3D(target, levels, stored, width, height, layers);
+            }
+            GL_TEXTURE_THREE_DIMENSIONAL => {
+                let depth = spec.depth.max(1) as i32;
+                glTexStorage3D(target, levels, stored, width, height, depth);
+            }
+            _ => glTexStorage2D(target, levels, stored, width, height),
+        }
+        opengl::glBindTexture(target, 0);
+    }
+    set_first_look(gl_name, target, spec);
+    (gl_name, target)
+}
+
+/// What the backend remembers of a new texture.
+pub(super) fn describe_texture(gl_name: u32, target: Enum, spec: &TextureSpec) -> GlesTexture {
+    let format = pixel_format_info(spec.pixel_format);
+    GlesTexture {
+        gl_name,
+        target,
+        pixel_format: spec.pixel_format,
+        srgb: format.gl_internal == GL_SRGB8_ALPHA8,
+        smoothable: is_filterable(&format),
+        levels: spec.mipmap_level_count.max(1) as i32,
+    }
+}
+
+/// The OpenGL format a texture's pixels are stored in.
+pub(super) fn stored_format(format: &PixelFormatInfo) -> Enum {
+    stand_in(format).unwrap_or(format.gl_internal)
+}
+
+/// Sets how a new texture is looked at when no sampler says otherwise, and its levels.
+pub(super) fn set_first_look(gl_name: u32, target: Enum, spec: &TextureSpec) {
+    if target == GL_TEXTURE_MULTISAMPLE {
+        return;
+    }
+    let smooth = is_filterable(&pixel_format_info(spec.pixel_format));
+    let filter = if smooth { GL_LINEAR } else { GL_NEAREST };
+    let levels = spec.mipmap_level_count.max(1) as i32;
+    unsafe {
         opengl::glBindTexture(target, gl_name);
         opengl::glTexParameteri(target, GL_TEXTURE_MIN_FILTER, filter);
         opengl::glTexParameteri(target, GL_TEXTURE_MAG_FILTER, filter);
@@ -90,20 +136,8 @@ pub(super) fn allocate_gl_texture(spec: &TextureSpec, version: (i32, i32)) -> (u
             opengl::glTexParameteri(target, GL_TEXTURE_SWIZZLE_BLUE, GL_SOURCE_ZERO);
             opengl::glTexParameteri(target, GL_TEXTURE_SWIZZLE_ALPHA, GL_SOURCE_RED);
         }
-        match target {
-            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => {
-                let layers = spec.array_length.max(1) as i32;
-                glTexStorage3D(target, levels, stored, width, height, layers);
-            }
-            GL_TEXTURE_THREE_DIMENSIONAL => {
-                let depth = spec.depth.max(1) as i32;
-                glTexStorage3D(target, levels, stored, width, height, depth);
-            }
-            _ => glTexStorage2D(target, levels, stored, width, height),
-        }
         opengl::glBindTexture(target, 0);
     }
-    (gl_name, target)
 }
 
 /// Makes a texture with several samples per pixel, which smooths edges; needs OpenGL ES 3.1.
@@ -210,22 +244,40 @@ pub(super) fn upload_texture_with_current_context(
     }
 
     if let Some(two_bits) = format.pvrtc_two_bits {
-        if let Some(decoded) = pvrtc::decode(bytes, width as u32, height as u32, two_bits) {
+        // Metal has no 3D textures of this kind.
+        let decoded = pvrtc::decode(bytes, width as u32, height as u32, two_bits);
+        if let Some(decoded) = decoded.filter(|_| target != GL_TEXTURE_THREE_DIMENSIONAL) {
             unsafe {
-                opengl::glTexSubImage2D(
-                    face_target,
-                    level as i32,
-                    region.origin.x as i32,
-                    region.origin.y as i32,
-                    width as i32,
-                    height as i32,
-                    format.gl_format,
-                    format.gl_type,
-                    decoded.as_ptr(),
-                );
-                opengl::glBindTexture(target, 0);
+                if target == GL_TEXTURE_TWO_DIMENSIONAL_ARRAY {
+                    glTexSubImage3D(
+                        target,
+                        level as i32,
+                        region.origin.x as i32,
+                        region.origin.y as i32,
+                        slice as i32,
+                        width as i32,
+                        height as i32,
+                        1,
+                        format.gl_format,
+                        format.gl_type,
+                        decoded.as_ptr(),
+                    );
+                } else {
+                    opengl::glTexSubImage2D(
+                        face_target,
+                        level as i32,
+                        region.origin.x as i32,
+                        region.origin.y as i32,
+                        width as i32,
+                        height as i32,
+                        format.gl_format,
+                        format.gl_type,
+                        decoded.as_ptr(),
+                    );
+                }
             }
         }
+        unsafe { opengl::glBindTexture(target, 0) };
         return;
     }
 
@@ -234,26 +286,48 @@ pub(super) fn upload_texture_with_current_context(
         let blocks_y = height.div_ceil(format.block_height);
         let row_bytes = blocks_x * format.bytes_per_block;
         let stride = bytes_per_row.max(row_bytes);
-        let mut packed = Vec::with_capacity(row_bytes * blocks_y);
-        for row in 0..blocks_y {
-            let start = row * stride;
-            let end = (start + row_bytes).min(bytes.len());
-            if start < bytes.len() {
-                packed.extend_from_slice(&bytes[start..end]);
-            }
+        let image_stride = bytes_per_image.max(stride * blocks_y);
+        // OpenGL takes all the blocks or none, so ones the game left out are zero.
+        let mut packed = vec![0u8; row_bytes * blocks_y * depth];
+        for (index, blocks) in packed.chunks_exact_mut(row_bytes).enumerate() {
+            let (plane, row) = (index / blocks_y, index % blocks_y);
+            let start = plane.saturating_mul(image_stride).saturating_add(row * stride);
+            let given = bytes.get(start..).unwrap_or_default();
+            let length = given.len().min(row_bytes);
+            blocks[..length].copy_from_slice(&given[..length]);
         }
+        let layer = match target {
+            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => Some(slice),
+            GL_TEXTURE_THREE_DIMENSIONAL => Some(region.origin.z),
+            _ => None,
+        };
         unsafe {
-            glCompressedTexSubImage2D(
-                face_target,
-                level as i32,
-                region.origin.x as i32,
-                region.origin.y as i32,
-                width as i32,
-                height as i32,
-                format.gl_internal,
-                packed.len() as i32,
-                packed.as_ptr(),
-            );
+            match layer {
+                Some(layer) => glCompressedTexSubImage3D(
+                    target,
+                    level as i32,
+                    region.origin.x as i32,
+                    region.origin.y as i32,
+                    layer as i32,
+                    width as i32,
+                    height as i32,
+                    depth as i32,
+                    format.gl_internal,
+                    packed.len() as i32,
+                    packed.as_ptr(),
+                ),
+                None => glCompressedTexSubImage2D(
+                    face_target,
+                    level as i32,
+                    region.origin.x as i32,
+                    region.origin.y as i32,
+                    width as i32,
+                    height as i32,
+                    format.gl_internal,
+                    packed.len() as i32,
+                    packed.as_ptr(),
+                ),
+            }
             opengl::glBindTexture(target, 0);
         }
         return;

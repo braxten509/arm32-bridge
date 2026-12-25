@@ -12,6 +12,8 @@
 //! (`ShaderStage`, `ResourceKind`, `SamplerChoice`, `FunctionConstant`, `ResourceBinding`,
 //! `VertexAttribute`, `TranslatedFunction`, `ShaderLibrary`), and the `compile_metallib` and `compile_msl` entry points.
 
+mod air_corners;
+mod air_held;
 mod air_instructions;
 mod air_intrinsics;
 mod air_math;
@@ -21,6 +23,7 @@ mod air_operators;
 mod air_samplers;
 mod air_to_glsl;
 mod air_values;
+mod argument_layouts;
 mod bitcode;
 mod bitcode_functions;
 mod bitcode_metadata;
@@ -47,6 +50,8 @@ mod msl_types;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
+
 /// The line that sets a compute shader's group size, which the game only names when it runs it.
 pub const GROUP_SIZE_LINE: &str = "layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;";
 /// Stands at the start of a compute shader, where threads outside the grid must stop.
@@ -61,6 +66,9 @@ pub const FIRST_INSTANCE: &str = "first_instance";
 pub const FIRST_VERTEX: &str = "first_vertex";
 /// Set in a sampler written in a shader when its coordinates count pixels.
 pub const FIXED_SAMPLER_COUNTS_PIXELS: u64 = 1 << 15;
+
+/// The first number of the things a shader takes out of an argument buffer, above any a game uses.
+pub const FIRST_HELD_INDEX: u32 = 1 << 16;
 
 /// Execution stage of a translated Metal shader entry point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +142,17 @@ pub struct ResourceBinding {
     pub compares: bool,
 }
 
+/// A texture, sampler or buffer that a shader takes out of an argument buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldResource {
+    /// The number the translated shader knows it by.
+    pub metal_index: u32,
+    /// The buffer that names it, which may itself be one of these, and where in it.
+    pub buffer_index: u32,
+    pub offset: u64,
+    pub kind: HeldKind,
+}
+
 /// Reflection metadata for one vertex shader input attribute (`[[attribute(N)]]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VertexAttribute {
@@ -151,9 +170,16 @@ pub struct TranslatedFunction {
     pub glsl_source: String,
     pub vertex_attributes: Vec<VertexAttribute>,
     pub bindings: Vec<ResourceBinding>,
+    /// What it takes out of argument buffers, those needed for finding others first.
+    pub held: Vec<HeldResource>,
+    /// What each argument buffer holds, by the buffer's index.
+    pub argument_layouts: Vec<(u32, ArgumentLayout)>,
     /// Indices of the memory a compute threadgroup shares, sized by the game when it runs.
     pub shared_buffers: Vec<u32>,
     pub outputs_depth: bool,
+    /// Varyings that are not blended and can matter for it: those a vertex shader may give
+    /// another value at each corner, or those a fragment shader takes from one corner.
+    pub corner_varyings: Vec<String>,
     /// Constants the game may set; the text here was made with those it gave.
     pub constants: Vec<FunctionConstant>,
 }
