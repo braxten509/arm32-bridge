@@ -1,17 +1,17 @@
 //! Unit tests for `NSData` and `NSMutableData` buffers, URL/file I/O, and ownership rules.
 //!
 //! Run under `cargo test` alongside `super`. Uses `super`, sibling `string`, `apple::shared::object`,
-//! `apple_objects::runtime`, `apple_system::heap`, and `loader::run`.
+//! `apple_objects::runtime`, and `loader::run`.
 //!
 //! Main parts, in order: foreign-subclass test fixture and test cases covering foreign data
-//! bridging, file-only URL loading, byte ranges and file errors, and `initWithBytesNoCopy:` freeing.
+//! bridging, file-only URL loading, byte ranges and file errors, and freeing handed-over bytes.
 
 use super::super::string::{self, Range};
-use super::{bytes, make};
+use super::{bytes, make, make_over};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, class_named, send, Id, Sel};
-use crate::apple_system::heap::{malloc, malloc_size};
 use crate::loader::run;
+use std::sync::Mutex;
 
 static FOREIGN_BYTES: &[u8] = b"0,#,1\r#,.,2";
 
@@ -150,17 +150,19 @@ fn byte_ranges_and_files() {
     assert_eq!(runtime::send(error, "code", &[]), 260, "NSFileReadNoSuchFileError");
 }
 
-/// Handed-over guest `malloc` blocks are read in place and freed only at the final release.
+/// Bytes handed over with no copy are read in place and freed once, at the final release.
+///
+/// The free is counted here instead of asking the shared heap about the block: another test may
+/// already have that address again, or have moved `NSData` to the 32-bit heap for a while.
 #[test]
 fn handed_over_bytes_go_with_the_last_release() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
-    let block = malloc(64);
-    let data_object = send(
-        send(class_named("NSData"), "alloc", &[]),
-        "initWithBytesNoCopy:length:",
-        &[block as usize, 64],
-    );
+    static HANDED_OVER: [u8; 64] = [7; 64];
+    static FREED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let count_free: fn(*mut u8) = |pointer| FREED.lock().unwrap().push(pointer as usize);
+    let block = HANDED_OVER.as_ptr();
+    let data_object = make_over(block, HANDED_OVER.len(), Some(count_free));
     assert_eq!(
         send(data_object, "bytes", &[]),
         block as usize,
@@ -168,7 +170,7 @@ fn handed_over_bytes_go_with_the_last_release() {
     );
     send(data_object, "retain", &[]);
     send(data_object, "release", &[]);
-    assert_ne!(malloc_size(block), 0, "still held once");
+    assert!(FREED.lock().unwrap().is_empty(), "still held once");
     send(data_object, "release", &[]);
-    assert_eq!(malloc_size(block), 0, "freed with the game's free");
+    assert_eq!(*FREED.lock().unwrap(), [block as usize], "freed once");
 }

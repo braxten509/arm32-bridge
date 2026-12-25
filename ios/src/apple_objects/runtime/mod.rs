@@ -2,8 +2,8 @@
 //!
 //! Used by the loader, reflection, forwarding, framework stand-ins, and the 32-bit bridge so
 //! the game's compiled classes and our stand-in Apple classes live side by side. Uses
-//! `crate::loader::symbols` and `crate::apple::shared::self_counted`, and re-exports `dispatch`,
-//! `diagnostics`, `loading`, and `members`.
+//! `crate::loader::symbols`, `crate::apple::shared::self_counted` and `crate::apple_system::heap`
+//! (every object's memory), and re-exports `dispatch`, `diagnostics`, `loading`, and `members`.
 //!
 //! Main parts, in order: submodules and re-exports, layout constants, public ABI types and
 //! `Runtime` tables, `Runtime` class/selector/method operations, lock and subclass helpers,
@@ -30,6 +30,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::apple::shared::self_counted;
+use crate::apple_system::heap;
 use crate::loader::symbols::{leak, leak_cstr};
 
 pub(crate) use diagnostics::{message_trace_on, traced_message_text};
@@ -662,8 +663,12 @@ pub fn alloc_instance(class: Class) -> Id {
     allocate_instance(class, 0)
 }
 
-/// The root allocator: a zeroed instance with `extra` bytes after its fields and its C++
-/// instance variables constructed; 0 if there is no memory or a constructor gave up.
+/// The root allocator: a zeroed instance with `extra` bytes after its fields.
+///
+/// Its C++ instance variables are constructed; 0 if there is no memory or a constructor gave up.
+///
+/// From the game's heap, as on Apple: games keep object addresses where only low ones fit (SDL names
+/// a touch by its `UITouch`, and LuaJIT refuses such a name at 2^47 or above).
 pub fn allocate_instance(class: Class, extra: usize) -> Id {
     let (size, constructs) = {
         let mut runtime = lock();
@@ -679,7 +684,7 @@ pub fn allocate_instance(class: Class, extra: usize) -> Id {
     let size = ((size + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK)
         .saturating_add(extra)
         .max(MIN_ALLOC_INSTANCE_SIZE);
-    let object = unsafe { libc::calloc(1, size) } as usize;
+    let object = heap::calloc(1, size) as usize;
     if object == 0 {
         return 0;
     }
@@ -688,7 +693,7 @@ pub fn allocate_instance(class: Class, extra: usize) -> Id {
     crate::apple::shared::counted::forget_ending(object);
     // As on Apple, every allocation runs the constructors of the C++ instance variables.
     if constructs && !construct_members(class, object) {
-        unsafe { libc::free(object as *mut libc::c_void) };
+        heap::free(object as *mut libc::c_void);
         return 0;
     }
     object

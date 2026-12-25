@@ -389,8 +389,9 @@ fn cf_run_loop_run_in_mode_takes_the_guest_double_and_times_out() {
     let (result, _) = call("CFRunLoopRunInMode", [mode, bits as u32, (bits >> 32) as u32, 0], &[]);
     let elapsed = start.elapsed().as_secs_f64();
     assert_eq!(result, 3, "kCFRunLoopRunTimedOut");
+    // Its halves swapped read as a number below zero, which ends at once. No upper limit: a busy
+    // computer may take any time to get back here.
     assert!(elapsed >= 0.08, "the timeout double arrived ({elapsed}s)");
-    assert!(elapsed < 0.5, "and was not misread");
 }
 
 #[test]

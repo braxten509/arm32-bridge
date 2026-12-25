@@ -2,14 +2,15 @@
 //!
 //! These are the calls the compiler makes for `[Class alloc]` and the ones game code makes to
 //! manage objects by hand. Used by `reflect::register`. Uses `super::super::runtime`, the
-//! associated objects in `apple_objects`, `apple::shared` (counting and observers), and the
-//! notification observers in `apple::core_data::foundation`.
+//! associated objects in `apple_objects`, `apple::shared` (counting and observers), the notification
+//! observers in `apple::core_data::foundation`, and `apple_system::heap` (the objects' memory).
 //!
 //! Main parts, in order: the class mask, symbol registration, allocation (`objc_alloc`,
 //! `objc_allocWithZone`), autorelease, destruction (`objc_destructInstance`,
 //! `object_dispose`), and object queries (`object_getClassName`, `object_isClass`).
 
 use crate::apple::shared::{counted, object as shared_object};
+use crate::apple_system::heap;
 use crate::loader::symbols::{leak, Registry};
 
 use super::super::runtime::{self, lock, Class, Id};
@@ -86,7 +87,7 @@ pub(crate) extern "C" fn dispose(object: Id) -> Id {
     destruct_instance(object);
     // The address is free for new objects from here on.
     counted::forget_ending(object);
-    unsafe { libc::free(object as *mut libc::c_void) };
+    heap::free(object as *mut libc::c_void);
     0
 }
 

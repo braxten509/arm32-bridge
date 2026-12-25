@@ -4,7 +4,8 @@
 //! bounding volumes, rigid-body dynamics parameters, contact records, and 3D hit-test results.
 //!
 //! Uses `super::geometry`, `super::math`, `super::node`, `crate::apple::graphics::geometry`,
-//! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
+//! `crate::apple::shared::{counted, object, properties}`, `crate::apple_objects::runtime`, and
+//! `crate::apple_system::heap`.
 //!
 //! Main parts, in order: body-type constants and state tables, `BodyState`, `ContactState`, and
 //! `HitTestState`, public `register` and shared state builders/accessors, and Objective-C methods.
@@ -25,6 +26,7 @@ use crate::apple::shared::properties::{define_property, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::type_ids::bind_counted_class;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::heap;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 
@@ -282,7 +284,7 @@ fn free_contact(contact: Id) {
     {
         table.remove(&contact);
     }
-    unsafe { libc::free(contact as *mut libc::c_void) };
+    heap::free(contact as *mut libc::c_void);
 }
 
 fn free_hit_test_result(result: Id) {
@@ -293,7 +295,7 @@ fn free_hit_test_result(result: Id) {
     {
         table.remove(&result);
     }
-    unsafe { libc::free(result as *mut libc::c_void) };
+    heap::free(result as *mut libc::c_void);
 }
 
 define_property!(shape_source_object, shape_set_source_object, "scnShapeSource", id, 0);

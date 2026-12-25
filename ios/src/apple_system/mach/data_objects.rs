@@ -2,7 +2,8 @@
 //!
 //! Each object is also an `NSData` (class `OS_dispatch_data`), as on 64-bit iPhones. Used by
 //! `super::{object_classes, channel_transfers}`, `crate::apple::core_data::data` (for `-bytes`) and
-//! games. Uses `super::{blocks, queues, queue_records}`, `apple::shared::counted` and `apple_system::io`.
+//! games. Uses `super::{blocks, queues, queue_records}`, `apple::shared::counted` and
+//! `apple_system::{heap, io}`.
 //!
 //! Main parts, in order: buffer and object types, `register`, the functions other modules use,
 //! the C entry points and messages, then the private helpers.
@@ -13,6 +14,7 @@ use super::{queue_records, queues};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::heap;
 use crate::loader::symbols::{leak, Registry};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -195,7 +197,7 @@ fn allocate(pieces: Vec<Piece>) -> usize {
         joined: OnceLock::new(),
     });
     let class = class_of_kind(ObjectKind::Data);
-    let object = unsafe { libc::calloc(1, DATA_INSTANCE_SIZE) } as usize;
+    let object = heap::calloc(1, DATA_INSTANCE_SIZE) as usize;
     assert!(object != 0, "out of memory for a data object");
     unsafe {
         *(object as *mut usize) = class;
@@ -268,7 +270,7 @@ impl Drop for Buffer {
         match self.ending {
             Ending::Owned(_) => {}
             // The game's own memory, from our `malloc`.
-            Ending::Free => crate::apple_system::heap::free(self.pointer as *mut libc::c_void),
+            Ending::Free => heap::free(self.pointer as *mut libc::c_void),
             Ending::Unmap => {
                 crate::apple_system::io::ios_munmap(self.pointer, self.length);
             }
