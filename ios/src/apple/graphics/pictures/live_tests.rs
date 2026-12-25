@@ -9,7 +9,6 @@
 //! cross-thread frame serialization parity test, and still one-picture layer caching test.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::cache::Classes;
 use super::live;
@@ -359,7 +358,7 @@ fn live_scenes_show_any_moment_where_list_would() {
             let _ = tell.send(other.frame_bytes(between, &mut out).map(|_| out));
         });
         let bytes = told
-            .recv_timeout(Duration::from_millis(500))
+            .recv_timeout(crate::apple::shared::test_gate::HANG_LIMIT)
             .expect("drawn without the runtime")
             .expect("a frame");
         drop(held);

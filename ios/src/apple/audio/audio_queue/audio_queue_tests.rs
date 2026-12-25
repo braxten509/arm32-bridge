@@ -15,7 +15,8 @@ use super::super::audio_file::{self, four, Asbd};
 use super::offline::{offline_render, set_offline_render_format};
 use super::playback::{allocate_buffer, dispose, enqueue_buffer, new_output, reset, start, stop};
 use super::properties::{get_property, set_property};
-use super::{deliver, queue, CALLBACK_WAIT, ENQUEUE_DURING_RESET, INVALID_PROPERTY, PARAMETER};
+use super::{deliver, queue, CALLBACK_WAIT_HERE, ENQUEUE_DURING_RESET, INVALID_PROPERTY, PARAMETER};
+use crate::apple::shared::test_gate::{open_when_blocking, Gate, HANG_LIMIT};
 
 struct Feeder {
     queue: usize,
@@ -149,25 +150,22 @@ fn offline_render_decodes_resamples_and_hands_buffers_back() {
         0
     );
     assert_eq!(value, four(b"tido"));
-    // Stop never reports success while a callback on another thread still runs.
+    // Stop never reports success while a callback on another thread still runs: here the
+    // callback stays until let go, and Stop's wait for it is over at once.
     let queue_ref = queue(queue_handle).unwrap();
-    let (started, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let (started_flag, done_flag) = (started.clone(), done.clone());
+    let (started, let_go) = (Arc::new(Gate::new()), Arc::new(Gate::new()));
+    let (started_in_callback, let_go_in_callback) = (started.clone(), let_go.clone());
     let thread = std::thread::spawn(move || {
         deliver(&queue_ref, None, || {
-            started_flag.store(true, Ordering::SeqCst);
-            std::thread::sleep(CALLBACK_WAIT + Duration::from_millis(100));
-            done_flag.store(true, Ordering::SeqCst);
+            started_in_callback.open();
+            let_go_in_callback.wait();
         })
     });
-    while !started.load(Ordering::SeqCst) {
-        std::thread::yield_now();
-    }
-    let stopped = stop(queue_handle, 1);
-    assert!(
-        stopped != 0 || done.load(Ordering::SeqCst),
-        "Stop said done while a callback ran"
-    );
+    started.wait();
+    CALLBACK_WAIT_HERE.set(Duration::ZERO);
+    assert_ne!(stop(queue_handle, 1), 0, "Stop said done while a callback ran");
+    CALLBACK_WAIT_HERE.set(HANG_LIMIT);
+    let_go.open();
     thread.join().unwrap();
     assert_eq!(stop(queue_handle, 1), 0);
     // Apple's property IDs: metering is kept and reads back; made-up IDs are refused.
@@ -192,18 +190,20 @@ fn offline_render_decodes_resamples_and_hands_buffers_back() {
     );
     // Dispose returns only after a callback running on another thread has finished.
     let queue_ref = queue(queue_handle).unwrap();
-    let (started, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-    let (started_flag, done_flag) = (started.clone(), done.clone());
+    let (started, disposing) = (Arc::new(Gate::new()), Arc::new(Gate::new()));
+    let done = Arc::new(AtomicBool::new(false));
+    let (started_in_callback, disposing_in_callback) = (started.clone(), disposing.clone());
+    let done_flag = done.clone();
     let thread = std::thread::spawn(move || {
         deliver(&queue_ref, None, || {
-            started_flag.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(150));
+            started_in_callback.open();
+            // The callback ends only once Dispose is waiting for it.
+            disposing_in_callback.wait();
             done_flag.store(true, Ordering::SeqCst);
         })
     });
-    while !started.load(Ordering::SeqCst) {
-        std::thread::yield_now();
-    }
+    started.wait();
+    open_when_blocking(&disposing);
     assert_eq!(dispose(queue_handle, 1), 0);
     assert!(done.load(Ordering::SeqCst), "dispose waited for the callback");
     thread.join().unwrap();

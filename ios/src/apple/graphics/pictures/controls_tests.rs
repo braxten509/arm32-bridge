@@ -12,7 +12,6 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::cache::Classes;
 use super::resolve::{color_path, pixels_per_point, resolve, screen_pictures, IMAGE_PREFIX};
@@ -564,15 +563,12 @@ fn pressed_pictures_are_ready_on_first_pressed_frame() {
         runtime::send(button, "layoutIfNeeded", &[]);
         resolve(flatten(&window(vec![snapshot(button, &Classes::find(), 0)]))).len()
     };
-    // Shown normally until its picture file is ready (made on its own thread).
-    for _ in 0..200 {
-        if drawn() == 1 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // Shown normally once its picture files are ready (made on their own threads). Drawing asks
+    // for them, and may ask for more once the first are there.
+    drawn();
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::writing_here() == 0);
     assert_eq!(drawn(), 1);
-    std::thread::sleep(Duration::from_millis(500));
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::writing_here() == 0);
     runtime::send(button, "setHighlighted:", &[1]);
     assert_eq!(drawn(), 1, "the darker background is ready at once");
 }

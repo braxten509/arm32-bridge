@@ -184,15 +184,12 @@ fn resizable_images_keep_the_picture_and_their_caps() {
     );
     // The parts: corners 2x1, the middle 2x2 holding columns 2 and 3.
     let mut parts = Vec::new();
-    for _ in 0..500 {
+    drawing::PICTURE_WRITTEN.wait_until(|| {
         parts = (0..9)
             .map(|part_index| drawing::picture_part_file(stretched, part_index))
             .collect();
-        if parts.iter().all(|part| part.is_some()) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        parts.iter().all(|part| part.is_some())
+    });
     let read = |part_index: usize| {
         ::image::open(parts[part_index].as_ref().expect("part file made"))
             .unwrap()

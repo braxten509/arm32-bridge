@@ -58,6 +58,10 @@ pub(super) struct Queue {
     pub(super) quit: bool,
 }
 
+/// Opened each time a decoder thread has got further, or ended, so a test can wait for that.
+#[cfg(test)]
+pub(super) static DECODER_MOVED: crate::apple::shared::test_gate::Gate = crate::apple::shared::test_gate::Gate::new();
+
 pub(super) struct Player {
     source: Source,
     queue: Mutex<Queue>,
@@ -95,7 +99,14 @@ impl Player {
         self.worker.call_once(move || {
             std::thread::Builder::new()
                 .name("ios-music".into())
-                .spawn(move || player_ref.work())
+                .spawn(move || {
+                    player_ref.work();
+                    #[cfg(test)]
+                    {
+                        drop(player_ref);
+                        DECODER_MOVED.open();
+                    }
+                })
                 .expect("music thread");
         });
     }
@@ -126,9 +137,20 @@ impl Player {
 
     /// Mixes into `out`; returns `true` when the track just reached its end.
     pub(super) fn mix_into(&self, out: &mut [f32], frames: usize, out_rate: f64) -> bool {
-        let Ok(mut queue) = self.queue.try_lock() else {
+        let Ok(queue) = self.queue.try_lock() else {
             return false;
         };
+        self.mix_queue(queue, out, frames, out_rate)
+    }
+
+    /// Does the mixing for [`Player::mix_into`], once the queue is held.
+    pub(super) fn mix_queue(
+        &self,
+        mut queue: MutexGuard<'_, Queue>,
+        out: &mut [f32],
+        frames: usize,
+        out_rate: f64,
+    ) -> bool {
         if queue.rate <= 0.0 {
             return false;
         }
@@ -250,6 +272,11 @@ impl Player {
                         if queue.epoch == epoch {
                             queue.ended = true;
                         }
+                        #[cfg(test)]
+                        {
+                            drop(queue);
+                            DECODER_MOVED.open();
+                        }
                         continue;
                     }
                 }
@@ -278,6 +305,11 @@ impl Player {
                     opened = None;
                 }
                 None => queue.ended = true,
+            }
+            #[cfg(test)]
+            {
+                drop(queue);
+                DECODER_MOVED.open();
             }
         }
     }

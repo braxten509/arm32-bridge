@@ -14,10 +14,8 @@ use gamebridge_offline::{EngineOptions, OfflineMode};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Mutex, Once};
-use std::time::Instant;
 
 const DEFAULT_CACHE_MEMORY_BYTES: usize = 512 * 1024;
-const CALLBACK_WAIT_SECONDS: f64 = 5.0;
 
 static WEB_TEST_LOCK: Mutex<()> = Mutex::new(());
 static COUNTS: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
@@ -70,18 +68,13 @@ fn connection_holds_its_delegate_until_its_last_callback() {
     // Cancelled before its start: other tests run the main loop too.
     runtime::send(connection, "cancel", &[]);
     runtime::send(connection, "start", &[]);
-    let start = Instant::now();
-    while start.elapsed().as_secs_f64() < CALLBACK_WAIT_SECONDS {
-        run_loop::run_main_loop_briefly();
-        if COUNTS_IN_CALLBACK
+    run_loop::run_main_loop_until(|| {
+        COUNTS_IN_CALLBACK
             .lock()
             .unwrap()
             .iter()
             .any(|entry| entry.0 == failing)
-        {
-            break;
-        }
-    }
+    });
     let heard = COUNTS_IN_CALLBACK.lock().unwrap().clone();
     assert_eq!(
         heard
@@ -311,13 +304,7 @@ fn url_connection_and_session_record_then_replay_offline_without_server() {
     let download_task = runtime::send(session, "downloadTaskWithURL:", &[url_two]);
     runtime::send(download_task, "resume", &[]);
 
-    let start = Instant::now();
-    while start.elapsed().as_secs_f64() < CALLBACK_WAIT_SECONDS {
-        run_loop::run_main_loop_briefly();
-        if RECEIVED_EVENTS.lock().unwrap().len() >= 7 {
-            break;
-        }
-    }
+    run_loop::run_main_loop_until(|| RECEIVED_EVENTS.lock().unwrap().len() >= 7);
     let events = RECEIVED_EVENTS.lock().unwrap().clone();
     assert!(events.contains(&"response:200".to_string()), "got {events:?}");
     assert!(events.contains(&"data:hello-recorded".to_string()), "got {events:?}");

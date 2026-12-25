@@ -11,7 +11,6 @@
 //! commit/frame snapshot helpers, and pixel/image creation helpers.
 
 use std::sync::{Arc, Mutex, Once};
-use std::time::Duration;
 
 use super::cache::{build_windows, commit_dirty, keep_reusable, Classes};
 use super::snapshot::snapshot;
@@ -83,16 +82,6 @@ pub(super) fn at(picture: &Picture, x: f64, y: f64) -> (f64, f64) {
         (place.a * x + place.c * y + place.tx).round(),
         (place.b * x + place.d * y + place.ty).round(),
     )
-}
-
-/// Polls (20 ms steps, at most 0.5 s) until `done`.
-pub(super) fn soon(done: impl Fn() -> bool) -> bool {
-    (0..25).any(|_| {
-        done() || {
-            std::thread::sleep(Duration::from_millis(20));
-            false
-        }
-    }) || done()
 }
 
 /// One commit as `tick` makes it: the marks since the last one are

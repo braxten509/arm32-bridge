@@ -45,6 +45,11 @@ struct BlockDescriptor {
     dispose: extern "C" fn(*mut BlockHeader),
 }
 
+/// Opened each time a queued delivery lets go of what it held, so a test can wait for that.
+#[cfg(test)]
+pub(super) static DELIVERY_RELEASED: crate::apple::shared::test_gate::Gate =
+    crate::apple::shared::test_gate::Gate::new();
+
 static QUEUED_MOTION_DESCRIPTOR: BlockDescriptor = BlockDescriptor {
     reserved: 0,
     size: std::mem::size_of::<QueuedMotionDelivery>(),
@@ -109,6 +114,8 @@ fn release_delivery_resources(delivery: &QueuedMotionDelivery) {
     if was_in_flight {
         finish_in_flight(delivery.manager_id, delivery.kind, delivery.generation);
     }
+    #[cfg(test)]
+    DELIVERY_RELEASED.open();
 }
 
 extern "C" fn copy_queued_motion(destination: *mut BlockHeader, source: *const BlockHeader) {
@@ -153,4 +160,6 @@ extern "C" fn run_queued_motion(block: usize) {
     if was_in_flight {
         finish_in_flight(delivery.manager_id, delivery.kind, delivery.generation);
     }
+    #[cfg(test)]
+    DELIVERY_RELEASED.open();
 }

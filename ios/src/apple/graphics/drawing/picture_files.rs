@@ -38,6 +38,22 @@ thread_local! {
 #[cfg(test)]
 static HELD_WRITERS: (Mutex<Vec<Id>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
 
+/// Opened each time a background picture writer has finished, so a test can wait for that.
+#[cfg(test)]
+pub static PICTURE_WRITTEN: crate::apple::shared::test_gate::Gate = crate::apple::shared::test_gate::Gate::new();
+
+#[cfg(test)]
+thread_local! {
+    /// How many of the writers started by this thread are still at work.
+    static WRITING_HERE: Arc<AtomicUsize> = Arc::default();
+}
+
+/// Returns how many picture writers started by the calling thread have not finished.
+#[cfg(test)]
+pub fn writing_here() -> usize {
+    WRITING_HERE.with(|writing| writing.load(Ordering::SeqCst))
+}
+
 /// Increments the live-scene pin count for each path so `remove_picture_file` defers deletion.
 pub fn pin_files(files: &[String]) {
     let mut pinned = PINNED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -172,7 +188,7 @@ pub fn picture_file(picture: Id) -> Option<String> {
     if !info.picture_started.swap(true, Ordering::Relaxed) {
         // Retain across the worker thread so the image stays valid while writing.
         counted::retain(picture);
-        std::thread::spawn(move || {
+        spawn_writer(move || {
             writer_may_start(picture);
             let made = write_picture_file(picture);
             if let Some(info) = views::image_info(picture) {
@@ -201,7 +217,7 @@ pub fn picture_part_file(picture: Id, part: usize) -> Option<String> {
     if !info.parts_started.swap(true, Ordering::Relaxed) {
         // Retain across the worker thread so the image stays valid while writing.
         counted::retain(picture);
-        std::thread::spawn(move || {
+        spawn_writer(move || {
             writer_may_start(picture);
             let made = write_part_files(picture);
             if let Some(info) = views::image_info(picture) {
@@ -320,4 +336,21 @@ fn write_picture_file(picture: Id) -> Option<String> {
         &format!("UIImage {picture:#x}"),
         &encode_png(width, height, &rgba, alpha)?,
     )
+}
+
+/// Runs `write` on its own thread.
+fn spawn_writer(write: impl FnOnce() + Send + 'static) {
+    #[cfg(test)]
+    let writing = WRITING_HERE.with(|writing| {
+        writing.fetch_add(1, Ordering::SeqCst);
+        writing.clone()
+    });
+    std::thread::spawn(move || {
+        write();
+        #[cfg(test)]
+        {
+            writing.fetch_sub(1, Ordering::SeqCst);
+            PICTURE_WRITTEN.open();
+        }
+    });
 }

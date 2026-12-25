@@ -340,9 +340,20 @@ mod tests {
     fn trimming_drops_the_oldest_copies() {
         let folder = test_folder("trim");
         let pixels = vec![1u8; 16 * 8 * 4];
+        let mut dated = Vec::new();
         for seed in 0..4u8 {
             unpacked_in(&folder, &[seed; 512], 16, 8, 0x8C02, true, || Some(pixels.clone())).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            // Date the new copy by hand, each a minute younger than the one before.
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if dated.contains(&path) {
+                    continue;
+                }
+                let age = std::time::UNIX_EPOCH + std::time::Duration::from_secs(60 * u64::from(seed) + 60);
+                let file = std::fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(age).unwrap();
+                dated.push(path);
+            }
         }
         // Using the first one again makes it the newest.
         unpacked_in(&folder, &[0; 512], 16, 8, 0x8C02, true, || None).unwrap();

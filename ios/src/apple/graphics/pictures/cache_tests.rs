@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::cache::{label_look_kept, with_caching, LOOKS_MADE};
 use super::schedule::{hold_list, HOLD_MOST};
-use super::test_support::{
-    all_frames, commit_build, full_build, new_view, rect, send_struct, setup, soon, white_picture,
-};
+use super::test_support::{all_frames, commit_build, full_build, new_view, rect, send_struct, setup, white_picture};
 use super::tick::first_frame;
 use super::types::Sampling;
 use super::verify::{commit_needed, mark_committed};
@@ -63,15 +61,8 @@ fn picture_file_finishing_in_background_marks_change() {
     let image = white_picture(4, 4);
     let before = changes::generation();
     drawing::picture_file(image);
-    let mut marked = false;
-    for _ in 0..20 {
-        if changes::generation() != before {
-            marked = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(marked, "the background picture file marks a change");
+    // Hangs here if the background picture file marks no change.
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::picture_file(image).is_some() && changes::generation() != before);
 }
 
 /// An image view given a new picture made in memory: while its file is
@@ -96,10 +87,8 @@ fn new_picture_comes_with_rest_of_its_change() {
         "the list waits for the picture's file"
     );
     drawing::test_hold_writing(picture, false);
-    assert!(
-        soon(|| drawing::picture_file(picture).is_some()),
-        "the file is written once let go"
-    );
+    // The file is written once let go.
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::picture_file(picture).is_some());
     let (pictures, waiting) = first_frame(&nodes);
     assert!(
         !waiting && !hold_list(waiting, &mut since, start + Duration::from_millis(10)),
@@ -158,10 +147,8 @@ fn picture_that_cant_be_made_holds_nothing() {
     };
     runtime::send(shown, "setImage:", &[unreadable()]);
     let nodes = vec![commit_build(window, None)];
-    assert!(
-        soon(|| !first_frame(&nodes).1),
-        "once its writer gave up, nothing waits"
-    );
+    // Once its writer gave up, nothing waits.
+    drawing::PICTURE_WRITTEN.wait_until(|| !first_frame(&nodes).1);
     let mut since = None;
     assert!(!hold_list(false, &mut since, Instant::now()), "nothing is held");
     // And while its writer still tries, it waits like any other.
@@ -171,7 +158,8 @@ fn picture_that_cant_be_made_holds_nothing() {
     let nodes = vec![commit_build(window, None)];
     assert!(first_frame(&nodes).1, "a writer still at work is waited for");
     drawing::test_hold_writing(other, false);
-    assert!(soon(|| !first_frame(&nodes).1), "until it gives up");
+    // Until it gives up.
+    drawing::PICTURE_WRITTEN.wait_until(|| !first_frame(&nodes).1);
 }
 
 /// A picture whose file never comes (a game making a new picture every

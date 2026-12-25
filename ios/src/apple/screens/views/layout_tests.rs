@@ -311,8 +311,8 @@ fn view_added_by_timer_is_laid_out_in_the_same_turn() {
     let main_loop = runtime::send(runtime::class_named("NSRunLoop"), "mainRunLoop", &[]);
     run_loop::as_main(|| {
         // Use the loop this test drives and allow the timer in either default or tracking mode.
-        let now = runtime::send(runtime::class_named("NSDate"), "date", &[]);
-        runtime::send(timer, "setFireDate:", &[now]);
+        let past = runtime::send(runtime::class_named("NSDate"), "distantPast", &[]);
+        runtime::send(timer, "setFireDate:", &[past]);
         runtime::send(
             main_loop,
             "addTimer:forMode:",

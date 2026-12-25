@@ -21,6 +21,9 @@ use crate::apple::media::media;
 use crate::apple::screens::views::{property_get, property_set, screen_points, view_state, windows};
 use crate::apple_objects::runtime::{self, Id};
 
+/// Longer than a modal segue's slide.
+const SLIDE_OVER_SECONDS: f64 = 0.5;
+
 /// Decodes a scene controller's view nib name and segue templates, plus `-awakeFromNib`.
 #[test]
 fn view_controller_reads_its_scene_from_coder() {
@@ -155,163 +158,161 @@ fn storyboard_makes_its_scenes_and_their_views() {
 #[test]
 fn segue_prepares_and_presents_its_destination_in_the_window() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    setup();
-    let app = test_app("segues");
-    write_storyboard(
-        &app,
-        "en.lproj",
-        "SegueBoard",
-        "Start",
-        &[("Start", "UIViewController-start"), ("Map", "UIViewController-map")],
-    );
-    let bundle = bundle_at(&app);
-    let template = decoded(
-        "UIStoryboardModalSegueTemplate",
-        vec![
-            ("UIIdentifier", text("ShowMapView")),
-            ("UIDestinationViewControllerIdentifier", text("Map")),
-        ],
-    );
-    let source = test_controller("start-view", &[template]);
-    let destination = test_controller("map-view", &[]);
-    scene_nib(
-        "en.lproj/SegueBoard.storyboardc/UIViewController-start",
-        source,
-        vec![template],
-    );
-    scene_nib(
-        "en.lproj/SegueBoard.storyboardc/UIViewController-map",
-        destination,
-        vec![],
-    );
-    let source_view = plain_view(568.0, 320.0);
-    let destination_view = plain_view(100.0, 100.0);
-    view_nib("en.lproj/SegueBoard.storyboardc/start-view", source_view);
-    view_nib("en.lproj/SegueBoard.storyboardc/map-view", destination_view);
-    let storyboard = runtime::send(
-        runtime::class_named("UIStoryboard"),
-        "storyboardWithName:bundle:",
-        &[string::make("SegueBoard"), bundle],
-    );
-    assert_eq!(
-        runtime::send(storyboard, "instantiateInitialViewController", &[]),
-        source
-    );
+    // One main turn throughout: no other test's run loop runs anything between what is asked
+    // for here and the look at it.
+    run_loop::as_main(|| {
+        setup();
+        let app = test_app("segues");
+        write_storyboard(
+            &app,
+            "en.lproj",
+            "SegueBoard",
+            "Start",
+            &[("Start", "UIViewController-start"), ("Map", "UIViewController-map")],
+        );
+        let bundle = bundle_at(&app);
+        let template = decoded(
+            "UIStoryboardModalSegueTemplate",
+            vec![
+                ("UIIdentifier", text("ShowMapView")),
+                ("UIDestinationViewControllerIdentifier", text("Map")),
+            ],
+        );
+        let source = test_controller("start-view", &[template]);
+        let destination = test_controller("map-view", &[]);
+        scene_nib(
+            "en.lproj/SegueBoard.storyboardc/UIViewController-start",
+            source,
+            vec![template],
+        );
+        scene_nib(
+            "en.lproj/SegueBoard.storyboardc/UIViewController-map",
+            destination,
+            vec![],
+        );
+        let source_view = plain_view(568.0, 320.0);
+        let destination_view = plain_view(100.0, 100.0);
+        view_nib("en.lproj/SegueBoard.storyboardc/start-view", source_view);
+        view_nib("en.lproj/SegueBoard.storyboardc/map-view", destination_view);
+        let storyboard = runtime::send(
+            runtime::class_named("UIStoryboard"),
+            "storyboardWithName:bundle:",
+            &[string::make("SegueBoard"), bundle],
+        );
+        assert_eq!(
+            runtime::send(storyboard, "instantiateInitialViewController", &[]),
+            source
+        );
 
-    let window = new_window();
-    runtime::send(window, "setRootViewController:", &[source]);
-    runtime::send(window, "makeKeyAndVisible", &[]);
-    assert_eq!(view_state(source_view).superview, window);
-    let appeared = events_of(&[source]);
-    assert_eq!(
-        appeared,
-        [
-            (source, "viewWillAppear: NO".to_string()),
-            (source, "viewDidAppear: NO".to_string())
-        ],
-        "the root controller appears with its window"
-    );
+        let window = new_window();
+        runtime::send(window, "setRootViewController:", &[source]);
+        runtime::send(window, "makeKeyAndVisible", &[]);
+        assert_eq!(view_state(source_view).superview, window);
+        let appeared = events_of(&[source]);
+        assert_eq!(
+            appeared,
+            [
+                (source, "viewWillAppear: NO".to_string()),
+                (source, "viewDidAppear: NO".to_string())
+            ],
+            "the root controller appears with its window"
+        );
 
-    runtime::send(
-        source,
-        "performSegueWithIdentifier:sender:",
-        &[string::make("ShowMapView"), source],
-    );
-    let segue = property_get(source, "testPreparedSegue").unwrap_or(0) as Id;
-    assert_ne!(segue, 0, "the source prepared the segue");
-    assert_eq!(string::describe_class_of(segue), "UIStoryboardModalSegue");
-    assert_eq!(text_of(segue, "identifier"), "ShowMapView");
-    assert_eq!(runtime::send(segue, "sourceViewController", &[]), source);
-    assert_eq!(runtime::send(segue, "destinationViewController", &[]), destination);
-    assert_eq!(property_get(source, "testPreparedSender"), Some(source as u64));
-    assert_eq!(runtime::send(source, "presentedViewController", &[]), destination);
-    assert_eq!(runtime::send(destination, "presentingViewController", &[]), source);
-    assert_eq!(
-        view_state(destination_view).superview,
-        window,
-        "the presented view is in the window"
-    );
-    assert_eq!(
-        call::<Rect>(destination_view, "frame"),
-        call::<Rect>(window, "bounds"),
-        "full screen"
-    );
-    // Animated (a modal segue animates): the new view slides up over the
-    // source's for 0.4 s; then the source's view leaves the window, as on iOS.
-    let mut told = events_of(&[source, destination]);
-    let end = run_loop::media_time() + 0.5;
-    while view_state(source_view).superview != 0 && run_loop::media_time() < end {
-        run_loop::run_main_loop_briefly();
-    }
-    told.extend(events_of(&[source, destination]));
-    assert_eq!(
-        view_state(source_view).superview,
-        0,
-        "the source's view leaves the window once the slide is done"
-    );
-    assert_eq!(
-        told,
-        [
-            (source, "prepareForSegue:sender:".to_string()),
-            (destination, "viewWillAppear: YES".to_string()),
-            (source, "viewWillDisappear: YES".to_string()),
-            (source, "viewDidDisappear: YES".to_string()),
-            (destination, "viewDidAppear: YES".to_string()),
-        ],
-        "performSegueWithIdentifier: doesn't ask shouldPerformSegueWithIdentifier:sender:"
-    );
+        runtime::send(
+            source,
+            "performSegueWithIdentifier:sender:",
+            &[string::make("ShowMapView"), source],
+        );
+        let segue = property_get(source, "testPreparedSegue").unwrap_or(0) as Id;
+        assert_ne!(segue, 0, "the source prepared the segue");
+        assert_eq!(string::describe_class_of(segue), "UIStoryboardModalSegue");
+        assert_eq!(text_of(segue, "identifier"), "ShowMapView");
+        assert_eq!(runtime::send(segue, "sourceViewController", &[]), source);
+        assert_eq!(runtime::send(segue, "destinationViewController", &[]), destination);
+        assert_eq!(property_get(source, "testPreparedSender"), Some(source as u64));
+        assert_eq!(runtime::send(source, "presentedViewController", &[]), destination);
+        assert_eq!(runtime::send(destination, "presentingViewController", &[]), source);
+        assert_eq!(
+            view_state(destination_view).superview,
+            window,
+            "the presented view is in the window"
+        );
+        assert_eq!(
+            call::<Rect>(destination_view, "frame"),
+            call::<Rect>(window, "bounds"),
+            "full screen"
+        );
+        // Animated (a modal segue animates): the new view slides up over the
+        // source's for 0.4 s; then the source's view leaves the window, as on iOS.
+        let mut told = events_of(&[source, destination]);
+        run_loop::run_main_loop_after(SLIDE_OVER_SECONDS);
+        told.extend(events_of(&[source, destination]));
+        assert_eq!(
+            view_state(source_view).superview,
+            0,
+            "the source's view leaves the window once the slide is done"
+        );
+        assert_eq!(
+            told,
+            [
+                (source, "prepareForSegue:sender:".to_string()),
+                (destination, "viewWillAppear: YES".to_string()),
+                (source, "viewWillDisappear: YES".to_string()),
+                (source, "viewDidDisappear: YES".to_string()),
+                (destination, "viewDidAppear: YES".to_string()),
+            ],
+            "performSegueWithIdentifier: doesn't ask shouldPerformSegueWithIdentifier:sender:"
+        );
 
-    runtime::send(destination, "dismissViewControllerAnimated:completion:", &[0, 0]);
-    assert_eq!(runtime::send(source, "presentedViewController", &[]), 0);
-    assert_eq!(view_state(destination_view).superview, 0);
-    assert_eq!(
-        view_state(source_view).superview,
-        window,
-        "the source's view comes back"
-    );
-    assert_eq!(
-        events_of(&[source, destination]),
-        [
-            (destination, "viewWillDisappear: NO".to_string()),
-            (source, "viewWillAppear: NO".to_string()),
-            (destination, "viewDidDisappear: NO".to_string()),
-            (source, "viewDidAppear: NO".to_string()),
-        ]
-    );
+        runtime::send(destination, "dismissViewControllerAnimated:completion:", &[0, 0]);
+        assert_eq!(runtime::send(source, "presentedViewController", &[]), 0);
+        assert_eq!(view_state(destination_view).superview, 0);
+        assert_eq!(
+            view_state(source_view).superview,
+            window,
+            "the source's view comes back"
+        );
+        assert_eq!(
+            events_of(&[source, destination]),
+            [
+                (destination, "viewWillDisappear: NO".to_string()),
+                (source, "viewWillAppear: NO".to_string()),
+                (destination, "viewDidDisappear: NO".to_string()),
+                (source, "viewDidAppear: NO".to_string()),
+            ]
+        );
 
-    // A button wired to the template (-perform:) asks the source first.
-    property_set(source, "testRefuseSegues", 1);
-    runtime::send(template, "perform:", &[source_view]);
-    assert_eq!(runtime::send(source, "presentedViewController", &[]), 0, "refused");
-    assert_eq!(
-        events_of(&[source, destination]),
-        [(source, "shouldPerformSegueWithIdentifier:sender:".to_string())]
-    );
-    property_set(source, "testRefuseSegues", 0);
-    runtime::send(template, "perform:", &[source_view]);
-    assert_eq!(runtime::send(source, "presentedViewController", &[]), destination);
-    assert_eq!(
-        property_get(source, "testPreparedSender"),
-        Some(source_view as u64),
-        "the button is the sender"
-    );
-    // A dismiss while the slide runs is refused (as UIKit's): wait for it.
-    let end = run_loop::media_time() + 0.5;
-    while view_state(source_view).superview != 0 && run_loop::media_time() < end {
-        run_loop::run_main_loop_briefly();
-    }
-    runtime::send(source, "dismissViewControllerAnimated:completion:", &[0, 0]);
-    assert_eq!(view_state(source_view).superview, window);
+        // A button wired to the template (-perform:) asks the source first.
+        property_set(source, "testRefuseSegues", 1);
+        runtime::send(template, "perform:", &[source_view]);
+        assert_eq!(runtime::send(source, "presentedViewController", &[]), 0, "refused");
+        assert_eq!(
+            events_of(&[source, destination]),
+            [(source, "shouldPerformSegueWithIdentifier:sender:".to_string())]
+        );
+        property_set(source, "testRefuseSegues", 0);
+        runtime::send(template, "perform:", &[source_view]);
+        assert_eq!(runtime::send(source, "presentedViewController", &[]), destination);
+        assert_eq!(
+            property_get(source, "testPreparedSender"),
+            Some(source_view as u64),
+            "the button is the sender"
+        );
+        // A dismiss while the slide runs is refused (as UIKit's): wait for it.
+        run_loop::run_main_loop_after(SLIDE_OVER_SECONDS);
+        runtime::send(source, "dismissViewControllerAnimated:completion:", &[0, 0]);
+        assert_eq!(view_state(source_view).superview, window);
 
-    // An identifier no template has does nothing.
-    let _ = events_of(&[source, destination]);
-    runtime::send(
-        source,
-        "performSegueWithIdentifier:sender:",
-        &[string::make("Nothing"), 0],
-    );
-    assert_eq!(runtime::send(source, "presentedViewController", &[]), 0);
-    assert!(events_of(&[source, destination]).is_empty());
+        // An identifier no template has does nothing.
+        let _ = events_of(&[source, destination]);
+        runtime::send(
+            source,
+            "performSegueWithIdentifier:sender:",
+            &[string::make("Nothing"), 0],
+        );
+        assert_eq!(runtime::send(source, "presentedViewController", &[]), 0);
+        assert!(events_of(&[source, destination]).is_empty());
+    });
 }
 
 /// Runs the block passed to `+[UIStoryboardSegue segueWithIdentifier:source:destination:performHandler:]`.
