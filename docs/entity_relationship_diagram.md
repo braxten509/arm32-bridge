@@ -65,7 +65,7 @@ erDiagram
 
     GAME_BRIDGE_APP ||..o{ OFFLINE_VAULT : "IPC [R/U] via GameBridgeOfflineProvider"
     IPHONE_HOME_SANDBOX ||--o| OFFLINE_VAULT : "contains [C/R/U] gamebridge-offline/"
-    IPHONE_HOME_SANDBOX ||--|| IPHONE_LAYER_RUNTIME : "used by [R/U] libgamebridge_ios.so"
+    IPHONE_HOME_SANDBOX ||--|| IPHONE_LAYER_RUNTIME : "used by [R/U] libgamebridge_ios.so or libgamebridge_ios_32bit.so"
     IPHONE_LAYER_RUNTIME |o..o| BRIDGE_32BIT_RUNTIME : "32-bit iPhone reuses [Use] translator"
     IPHONE_LAYER_RUNTIME ||--o{ CRASH_REPORT_LOG : "writes [C] Download/Game Bridge/logs"
 
@@ -90,7 +90,7 @@ flowchart LR
     subgraph proc_ios["Process: dev.braxten.gamebridge:ios"]
         ios_act["IosGameActivity"]
         ios_http["OfflineIosHttp (Record live HTTP)"]
-        ios_native["libgamebridge_ios.so (64-bit / 32-bit)"]
+        ios_native["libgamebridge_ios.so (64-bit games) or libgamebridge_ios_32bit.so (32-bit games)"]
         ios_off["gamebridge_offline (in-process)"]
     end
 
@@ -1379,7 +1379,7 @@ flowchart TD
 
 ## 7. iPhone Layer — 64-bit & 32-bit (`ios/`, `src/iphone_32bit/`)
 
-Runs inside process `dev.braxten.gamebridge:ios` (`libgamebridge_ios.so`). Both 64-bit native Mach-O binaries and 32-bit ARMv7 Mach-O binaries share the same home folder, Objective-C host frameworks (`ios/src/apple/`), and offline vault engine (`gamebridge-offline`).
+Runs inside process `dev.braxten.gamebridge:ios`: `libgamebridge_ios.so` (with Swift's libraries) for 64-bit games, `libgamebridge_ios_32bit.so` (with Unicorn) for 32-bit ones, never both in one process, because their licenses don't allow Swift's libraries and Unicorn in one program (`ios/Cargo.toml`). Both 64-bit native Mach-O binaries and 32-bit ARMv7 Mach-O binaries share the same home folder, Objective-C host frameworks (`ios/src/apple/`), and offline vault engine (`gamebridge-offline`).
 
 ### 7.1 iPhone Layer ERD
 

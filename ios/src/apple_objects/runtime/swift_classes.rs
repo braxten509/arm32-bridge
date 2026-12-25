@@ -5,9 +5,11 @@
 //! `protocol_list`, `slide_ivars`, `begins_with_swift_count`, `record_image_class`) and
 //! `crate::loader::images`.
 //!
-//! Main parts, in order: Mach-O class metadata constants, public `realize_swift_class`,
-//! classes found at their first message, the recursive realization and stub-merging helpers, and
-//! moving a class under another parent.
+//! Main parts, in order: Mach-O class metadata constants, a class's Swift mark, public
+//! `realize_swift_class`, classes found at their first message, the recursive realization and
+//! stub-merging helpers, and moving a class under another parent.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -26,6 +28,36 @@ const CLASS_RO_METHODS_OFFSET: usize = 32;
 const CLASS_RO_PROTOCOLS_OFFSET: usize = 40;
 const MIN_CLASS_INSTANCE_SIZE: usize = 8;
 const METACLASS_INSTANCE_SIZE: usize = 40;
+/// The two marks a Swift class can carry in the low bits of its data word.
+const OLD_SWIFT_MARK: usize = 1;
+const SWIFT_MARK: usize = 2;
+/// Where Swift's own flags of a class begin, just behind the Objective-C part.
+const SWIFT_FLAGS_OFFSET: usize = size_of::<ClassObject>();
+/// The Swift flag of a class made before Swift 5.
+const MADE_BEFORE_SWIFT_5: u32 = 1;
+
+/// Whether the game runs on our own build of Swift's main library.
+static OUR_SWIFT: AtomicBool = AtomicBool::new(false);
+
+/// Notes that the game runs on our own build of Swift's main library.
+pub(super) fn note_our_swift() {
+    OUR_SWIFT.store(true, Ordering::Release);
+}
+
+/// Gives a class made by Swift 5 for older iPhones the mark today's Swift looks for.
+///
+/// Such a class carries the old mark, and Apple's open-source runtime changes it while loading.
+/// A game that brings its own old Swift library keeps the old mark.
+pub(super) unsafe fn renew_swift_mark(class: Class) {
+    let object = class as *mut ClassObject;
+    let data = (*object).data;
+    if OUR_SWIFT.load(Ordering::Acquire)
+        && data & (OLD_SWIFT_MARK | SWIFT_MARK) == OLD_SWIFT_MARK
+        && read::<u32>(class + SWIFT_FLAGS_OFFSET) & MADE_BEFORE_SWIFT_5 == 0
+    {
+        (*object).data = data ^ (OLD_SWIFT_MARK | SWIFT_MARK);
+    }
+}
 
 /// Realizes a Swift-defined Objective-C class and any unrealized Swift superclasses into the
 /// runtime tables, merging methods and protocols from `previously` when replacing a stub class.
@@ -69,6 +101,7 @@ fn realize_swift_inner(runtime: &mut Runtime, class: Class, previously: Class, d
         return Err(format!("class at {class:#x} exceeded superclass depth"));
     }
     unsafe {
+        renew_swift_mark(class);
         let object = &*(class as *const ClassObject);
         let superclass = object.superclass;
         let meta = object.isa;

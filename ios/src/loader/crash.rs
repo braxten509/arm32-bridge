@@ -2,7 +2,7 @@
 //!
 //! Used by `loader::run` at startup and re-exported through `loader::report` for callers that
 //! probe pointers or log stack traces. Uses `loader::load::describe_address`, `loader::report`,
-//! `arm32_bridge::runtime`, and Linux signal/pipe syscalls.
+//! `loader::translator_link`, and Linux signal/pipe syscalls.
 //!
 //! Main parts, in order: signal/probing constants and statics, public probing and diagnostic
 //! entry points, and private frame-reading and signal-handler helpers.
@@ -253,38 +253,6 @@ fn describe_pointed_memory(registers: &[u64]) {
     }
 }
 
-/// Logs the 32-bit guest registers and `r7` frame chain on a crashing thread when present.
-fn describe_guest_state() {
-    let Some(registers) = arm32_bridge::engine::runtime::guest_registers() else {
-        return;
-    };
-    let text: Vec<String> = registers
-        .iter()
-        .enumerate()
-        .map(|(index, value)| format!("r{index}={value:#x}"))
-        .collect();
-    super::report::line(&format!("  guest: {}", text.join(" ")));
-    // Apple armv7 keeps r7 as frame pointer: [r7] = caller r7, [r7 + 4] = return address.
-    let memory = arm32_bridge::engine::runtime::mem();
-    let (mut frame, mut returns) = (registers[7], Vec::new());
-    for _ in 0..24 {
-        if frame % 4 != 0 || frame < registers[13] || frame.wrapping_sub(registers[13]) > 0x10_0000 {
-            break;
-        }
-        returns.push(format!("{:#x}", memory.read_u32(frame + 4)));
-        let next = memory.read_u32(frame);
-        if next <= frame {
-            break;
-        }
-        frame = next;
-    }
-    super::report::line(&format!(
-        "  guest call chain (r7): lr={:#x} <- {}",
-        registers[14],
-        returns.join(" <- ")
-    ));
-}
-
 /// Prints crash details (fault address, registers, pointed memory, and call chain) and stops.
 ///
 /// A second crash exits immediately and a 10-second alarm caps any deadlock in crash logging.
@@ -321,7 +289,7 @@ extern "C" fn on_crash(signal: i32, info: *mut libc::siginfo_t, context: *mut li
         }
         super::report::line(&format!("  {text}sp={:#x}", machine_context.sp));
         describe_pointed_memory(&machine_context.regs[..29]);
-        describe_guest_state();
+        super::translator_link::describe_guest_state();
         let mut frame = machine_context.regs[29] as usize;
         for depth in 0..24 {
             if frame == 0 || !frame.is_multiple_of(WORD_BYTES) {

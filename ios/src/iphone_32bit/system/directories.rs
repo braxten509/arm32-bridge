@@ -1,8 +1,8 @@
 //! Darwin 32-bit directory stream calls (`opendir`, `readdir`, `readdir_r`, `closedir`, etc.).
 //!
 //! Used by `super::register` and tested by `crate::iphone_32bit::darwin_abi_tests`. Uses host
-//! `libc` directory streams, `crate::apple_system::host_errno`, and `arm32_bridge::{engine::runtime,
-//! iphone_32bit::darwin_errno}`.
+//! `libc` directory streams, `crate::apple_system::host_errno`, and `arm32_bridge::engine::{runtime,
+//! apple_error_numbers}`.
 //!
 //! Each guest `DIR` allocation holds an embedded 64-bit-inode `struct dirent` buffer while the
 //! host `libc::DIR` pointer stays in a host lookup table.
@@ -12,9 +12,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use arm32_bridge::engine::apple_error_numbers::darwin_errno;
 use arm32_bridge::engine::runtime::{mem, ArgSource, Ret, Uc};
 use arm32_bridge::handler;
-use arm32_bridge::iphone_32bit::darwin_errno;
 
 use super::super::{alloc, free, function};
 use super::{checked, host_cstring, host_errno, set_errno_from_host};

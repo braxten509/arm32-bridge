@@ -12,12 +12,13 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::operation::{self, ask, block_operation, finished_now, operation_wait, waiting, watch, with_state};
+use super::operation::{self, ask, block_operation, finished_now, operation_wait, watch, with_state};
 use super::{INSTANCE_SIZE, NO_LIMIT, STATE_OFFSET};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::translator_link::waiting;
 
 const QUEUE_WAIT_TIMEOUT: Duration = Duration::from_millis(50);
 const QUALITY_OF_SERVICE_DEFAULT: isize = -1;

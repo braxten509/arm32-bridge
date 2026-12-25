@@ -1,13 +1,15 @@
 //! Our own builds of Swift's open libraries, standing at Apple's /usr/lib/swift.
 //!
-//! Used by `super::library_search` (whether we have one) and `super::mapping` (its bytes).
+//! Used by `super::library_search` (whether we have one), `super::mapping` (its bytes) and
+//! `apple_objects::runtime` (whether a game runs on ours).
 //! Uses the packed libraries that `build/swift_libraries.rs` put into this program.
 //!
 //! Games for iOS 12.2 and later expect Swift's library on the phone instead of bringing it.
 //! `ios/swift_libraries/build.sh` builds the open source ones for the iPhone; a library we
 //! have not built stays one of Apple's, answered by the symbol registry.
 //!
-//! Main parts, in order: the packed libraries, `have`, `replacement`, `layer_over`, `read`.
+//! Main parts, in order: the packed libraries, `is_our_swift`, `have`, `replacement`,
+//! `layer_over`, `read`.
 
 use std::io::{Error, ErrorKind};
 use std::path::PathBuf;
@@ -41,12 +43,21 @@ pub(super) fn swift_name(path: &str) -> Option<&str> {
 }
 
 fn file_to_try(name: &str) -> Option<PathBuf> {
+    // The engine with Unicorn never takes these libraries in: their licenses don't go together.
+    if !cfg!(feature = "swift_libraries") {
+        return None;
+    }
     let file = PathBuf::from(std::env::var_os(FOLDER_SETTING)?).join(name);
     file.is_file().then_some(file)
 }
 
 fn packed(name: &str) -> Option<&'static (&'static str, usize, &'static [u8])> {
     PACKED.iter().find(|(known, ..)| *known == name)
+}
+
+/// Whether this file is our own build of Swift's main library.
+pub(crate) fn is_our_swift(file: &super::Loaded) -> bool {
+    swift_name(&file.path) == Some("libswiftCore.dylib")
 }
 
 /// Whether we have our own build of the library at `path` on an iPhone.

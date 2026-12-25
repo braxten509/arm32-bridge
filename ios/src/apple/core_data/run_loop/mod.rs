@@ -9,7 +9,7 @@
 //! vsync}`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: submodule declarations, public re-exports, shared mode constants,
-//! `register`, and small cross-submodule helpers (`is_common_mode`, `mode_name`, `waiting`,
+//! `register`, and small cross-submodule helpers (`is_common_mode`, `mode_name`,
 //! `runtime_send_f64`).
 
 mod clock;
@@ -74,16 +74,6 @@ pub(super) fn mode_name(mode: Id) -> String {
         DEFAULT_MODE.to_string()
     } else {
         string::get(mode)
-    }
-}
-
-/// Runs a blocking wait without holding the 32-bit guest lock in GIL mode (`ARM32_PARALLEL=0`).
-pub(super) fn waiting<R>(wait: impl FnOnce() -> R) -> R {
-    use arm32_bridge::engine::runtime::{gil_held, parallel, without_gil};
-    if !parallel() && gil_held() {
-        without_gil(wait)
-    } else {
-        wait()
     }
 }
 

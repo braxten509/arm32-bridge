@@ -2,7 +2,7 @@
 //!
 //! Used by `super::register_all` and the embedded C++ runtime (`libguest32cxx.so`). Uses
 //! `arm32_bridge::android::system_calls::{self, printf, scanf}`, `arm32_bridge::engine::runtime`,
-//! `arm32_bridge::iphone_32bit::darwin_errno`, and `super::system` rune classification tables.
+//! `arm32_bridge::engine::apple_error_numbers::darwin_errno`, and `super::system` rune classification tables.
 //!
 //! One locale exists: `"C"` with UTF-8 multibyte text (`___mb_cur_max_l` is 4). Every `locale_t`
 //! shares one handle, `_l` calls ignore their locale argument, and wide classes use Apple's
@@ -15,9 +15,9 @@
 use std::sync::OnceLock;
 
 use arm32_bridge::android::system_calls::{self, printf, scanf};
+use arm32_bridge::engine::apple_error_numbers::darwin_errno;
 use arm32_bridge::engine::runtime::{mem, ArgSource, Args, Ret, Uc};
 use arm32_bridge::handler;
-use arm32_bridge::iphone_32bit::darwin_errno;
 
 use super::function;
 use super::system::{

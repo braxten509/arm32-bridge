@@ -12,7 +12,8 @@
 //! `swift_addresses`, `mapping`, `binding`, `system_symbols`, `start_up`, `program_loader_image`,
 //! `thread_variables`, `address_names`).
 //!
-//! Last the runtime glue (`symbols`, `trap`, `run`, `output`, `varargs`, `cxx`, `cxx_newer`), and
+//! Last the runtime glue (`symbols`, `trap`, `run`, `translator_link`, `output`, `varargs`, `cxx`,
+//! `cxx_newer`), and
 //! Android bridge helpers (`android`, `android_controllers`, `java_text`).
 
 mod byte_reader;
@@ -57,13 +58,15 @@ mod swift_addresses;
 #[cfg(target_arch = "aarch64")]
 mod swift_libraries;
 #[cfg(target_arch = "aarch64")]
-pub(crate) use swift_libraries::layer_over;
+pub(crate) use swift_libraries::{is_our_swift, layer_over};
 #[cfg(target_arch = "aarch64")]
 pub mod symbols;
 #[cfg(target_arch = "aarch64")]
 pub mod system_symbols;
 #[cfg(target_arch = "aarch64")]
 pub mod thread_variables;
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod translator_link;
 #[cfg(target_arch = "aarch64")]
 pub mod trap;
 #[cfg(target_arch = "aarch64")]

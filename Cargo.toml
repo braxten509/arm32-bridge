@@ -9,17 +9,27 @@ license = "GPL-2.0-or-later"
 name = "arm32_bridge"
 crate-type = ["rlib", "cdylib"]
 
+[[bin]]
+name = "arm32-bridge"
+path = "src/main.rs"
+required-features = ["translator"]
+
+[features]
+default = ["translator"]
+# Runs 32-bit code. It needs Unicorn (GPL version 2 only), so a build that must not hold it leaves this out.
+translator = ["dep:unicorn-engine", "dep:guest32-image", "dep:image-webp"]
+
 [dependencies]
 dlmalloc = "0.2.14"
 jni-sys = "0.3"
 libc = "0.2.190"
-unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_arm"] }
+unicorn-engine = { version = "2.1.5", optional = true, default-features = false, features = ["arch_arm"] }
 # 32-bit iPhone programs (Mach-O reader and load planner; pure Rust).
-guest32-image = { path = "ios/iphone_32bit_reader" }
+guest32-image = { path = "ios/iphone_32bit_reader", optional = true }
 # The bridge's memory allocator (src/lib.rs); local-dynamic TLS because Android loads the bridge with dlopen.
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 # AI-upscaled picture packs (src/game_tweaks/texture_pack/): pure-Rust WebP, lossy with alpha.
-image-webp = "0.2"
+image-webp = { version = "0.2", optional = true }
 # Offline game-server stand-ins (src/offline_servers/storm8.rs); key order kept, Storm8's parser wants "type" first.
 serde_json = { version = "1", features = ["preserve_order"] }
 # Shared offline play engine (offline_engine/): vault storage, HTTP matching, crawlers, diagnostics, and socket replay.

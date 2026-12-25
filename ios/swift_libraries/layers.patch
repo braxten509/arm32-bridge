@@ -303,6 +303,34 @@ index 7578aa0..875bb81 100644
    }
  }
  
+diff --git a/stdlib/public/Darwin/Foundation/NSDictionary.swift b/stdlib/public/Darwin/Foundation/NSDictionary.swift
+index b519343..c5b9d4a 100644
+--- a/stdlib/public/Darwin/Foundation/NSDictionary.swift
++++ b/stdlib/public/Darwin/Foundation/NSDictionary.swift
+@@ -238,6 +238,11 @@ extension Dictionary : _ObjectiveCBridgeable {
+       defer { _fixLifetime(d) }
+     
+       let numElems = d.count
++      // Today's core gives no storage to fill for an empty dictionary.
++      if numElems == 0 {
++        result = Dictionary()
++        return
++      }
+       
+       // String and NSString have different concepts of equality, so
+       // string-keyed NSDictionaries may generate key collisions when bridged
+@@ -292,6 +297,11 @@ extension Dictionary : _ObjectiveCBridgeable {
+     defer { _fixLifetime(x) }
+     
+     let numElems = x.count
++    // Today's core gives no storage to fill for an empty dictionary.
++    if numElems == 0 {
++      result = Dictionary()
++      return true
++    }
+     var success = true
+     
+     // String and NSString have different concepts of equality, so
 diff --git a/stdlib/public/Darwin/Foundation/String.swift b/stdlib/public/Darwin/Foundation/String.swift
 index df50b1a..bdffc6a 100644
 --- a/stdlib/public/Darwin/Foundation/String.swift

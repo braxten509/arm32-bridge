@@ -7,7 +7,7 @@
 //! Main parts, in order: module declarations and re-exports, `register_families()`, legacy `Offline`
 //! pack wrapper (kept for existing callers and tests), and unit tests.
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "translator"))]
 mod jni;
 pub mod storm8;
 

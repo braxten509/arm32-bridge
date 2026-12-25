@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::android::system_calls;
+use crate::engine::apple_error_numbers::darwin_errno;
 use crate::engine::log;
 use crate::engine::missing_list;
 use crate::engine::runtime::{self, Args, GuestCpu, Handler, PlatformHooks, Ret, Uc};
@@ -24,9 +25,7 @@ pub use loader::{
     bind_target, initializers, load, load_library, prepare, prepare_library, publish_main_exports, run_initializers,
     slice_choice, start_block, start_state, startup_words, BindTarget, Loaded, Program, Provided, Start,
 };
-pub use syscalls::{
-    darwin_errno, decode_syscall, linux_errno_from_darwin, map_darwin_memory, syscall_return, with_carry, AppleCall,
-};
+pub use syscalls::{decode_syscall, map_darwin_memory, syscall_return, with_carry, AppleCall};
 
 /// Where 32-bit iPhone programs keep stand-ins and return traps: above runtime data, below the stack.
 pub const STUB_BASE: u32 = 0xD000_0000;

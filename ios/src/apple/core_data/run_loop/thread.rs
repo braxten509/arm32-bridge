@@ -1,7 +1,7 @@
 //! `NSThread` creation, execution lifecycle, sleep helpers, and thread-local identity.
 //!
 //! Used by `super::{loop_core, perform, register, perform_tests}`. Uses `super::{loop_core,
-//! runtime_send_f64, waiting}`, `crate::apple::core_data::{collections, string}`,
+//! runtime_send_f64}`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::{counted, object, properties, stubs}`, `crate::apple_objects::runtime`,
 //! and `crate::apple_system::threads`.
 //!
@@ -13,13 +13,14 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::loop_core::{end_thread_loop, is_main_thread};
-use super::{runtime_send_f64, waiting, STATE_OFFSET};
+use super::{runtime_send_f64, STATE_OFFSET};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::{counted, properties, self_counted, stubs};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
 use crate::apple_system::threads;
+use crate::loader::translator_link::waiting;
 
 // ----- NSThread: { isa, target, selector, argument, stack size } -----
 

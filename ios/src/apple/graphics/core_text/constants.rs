@@ -51,15 +51,15 @@ pub(super) const KEY_ATTRIBUTE_STROKE_WIDTH: &str = "NSStrokeWidth";
 pub(super) const KEY_ATTRIBUTE_STROKE_COLOR: &str = "CTStrokeColor";
 pub(super) const KEY_ATTRIBUTE_UNDERLINE_STYLE: &str = "NSUnderline";
 pub(super) const KEY_ATTRIBUTE_UNDERLINE_COLOR: &str = "CTUnderlineColor";
-pub(super) const KEY_ATTRIBUTE_SUPERSCRIPT: &str = "NSSuperScript";
+pub(super) const KEY_ATTRIBUTE_SUPERSCRIPT: &str = "CTSuperscript";
 pub(super) const KEY_ATTRIBUTE_RUN_DELEGATE: &str = "CTRunDelegate";
 pub(super) const KEY_ATTRIBUTE_GLYPH_INFO: &str = "NSGlyphInfo";
 pub(super) const KEY_FONT_MANAGER_ERROR_DOMAIN: &str = "com.apple.CoreText.CTFontManagerErrorDomain";
 pub(super) const KEY_FONT_MANAGER_ERROR_URLS: &str = "CTFontManagerErrorFontURLs";
 
-/// Exact iOS 6.1 CoreText `CFStringRef` data constants and their runtime string values.
+/// CoreText's `CFStringRef` constants and the texts a running iPhone gives for them.
 const STRING_CONSTANTS: &[(&str, &str)] = &[
-    ("kCTBaselineAttributeName", "NSBaselineOffset"),
+    ("kCTBaselineAttributeName", "CTBaselineOffset"),
     ("kCTBaselineClassAttributeName", "CTBaselineClass"),
     ("kCTBaselineClassHanging", "CTBaselineClassHanging"),
     (

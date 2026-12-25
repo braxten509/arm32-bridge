@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""Generates `ios/src/apple/shared/sdk_constants.tsv` from Apple's local iOS 6.1 binaries.
+"""Generates `ios/src/apple/shared/sdk_constants.tsv` by asking a running iPhone for each public constant.
 
-Run by developers whenever Apple's iOS 6.1 SDK constant coverage is refreshed. Reads
-target symbol kinds from `ios/src/iphone_32bit/apple/generated.rs` and `tools/ios32_headers.py`,
-extracts exact Apple ABI string and scalar values from the local iOS 6.1 simulator Mach-O
-binaries (`~/.cache/apple-ref/ios61-sim`), and verifies handwritten constants match Apple.
+Run by developers when the table is refreshed. The names and types come from the public SDK headers
+(`tools/ios32_headers.py`). The values come from a small program of ours that this tool writes: it runs
+on Apple's iPhone simulator on a Mac, looks each name up and prints what it holds. Nothing is read out
+of Apple's files.
 
-Main parts, in order: path constants and curated post-iOS-6.1 string constants, target
-symbol collection, Mach-O i386 binary parser, handwritten-constant mismatch checker, TSV
-formatter, and CLI entry point.
+Main parts, in order: path constants and later names, the program's text, target symbol collection, the
+program writer, the answer reader, handwritten-constant mismatch checker, TSV formatter, and command.
 
-Usage: `python3 tools/generate_ios_constants.py [sdk_path] [output.tsv]`
+Usage:
+  `python3 tools/generate_ios_constants.py program > constants.m`  (build and run it on the simulator)
+  `python3 tools/generate_ios_constants.py table answers.txt [output.tsv]`
 """
 
 from __future__ import annotations
 
 import json
 import re
-import struct
 import sys
 from collections import Counter
 from pathlib import Path
@@ -29,131 +29,182 @@ GENERATED_WRAPPERS_PATH = REPO_ROOT / "ios/src/iphone_32bit/apple/generated.rs"
 APPLE_SOURCE_ROOT = REPO_ROOT / "ios/src/apple"
 DEFAULT_OUTPUT_PATH = REPO_ROOT / "ios/src/apple/shared/sdk_constants.tsv"
 
-MACH_MAGIC_32 = 0xFEEDFACE
-MACH_HEADER_32_BYTES = 28
-MACH_COMMAND_COUNT_OFFSET = 16
-LOAD_COMMAND_HEADER_BYTES = 8
-LOAD_COMMAND_SEGMENT_32 = 0x1
-SEGMENT_32_HEADER_BYTES = 56
-SEGMENT_32_SECTION_COUNT_OFFSET = 48
-SECTION_32_ENTRY_BYTES = 68
-SECTION_NAME_BYTES = 16
-SECTION_FIELDS_OFFSET = 32
-LOAD_COMMAND_SYMTAB = 0x2
-SYMTAB_COMMAND_BYTES = 24
-SYMTAB_FIELDS_OFFSET = 8
-NLIST_32_BYTES = 12
-CFSTRING_32_BYTES = 16
-WORD_32_BYTES = 4
-WORD_64_BYTES = 8
-SIZE_32_BYTES = 8
-SECTION_TYPE_MASK = 0xFF
-SECTION_TYPE_ZEROFILL = 0x1
-SYMBOL_TYPE_MASK = 0x0E
-SYMBOL_TYPE_SECTION = 0x0E
-SYMBOL_EXTERNAL_BIT = 0x01
-SYMBOL_STAB_MASK = 0xE0
-CFSTRING_UTF16_FLAG = 0x10
+# Public constants newer than the headers, imported by late 32-bit games.
+LATER_STRING_CONSTANTS = (
+    "NSAttachmentAttributeName",
+    "NSBaselineOffsetAttributeName",
+    "NSExpansionAttributeName",
+    "NSLinkAttributeName",
+    "NSObliquenessAttributeName",
+    "NSWritingDirectionAttributeName",
+    "SKStoreProductParameterAffiliateToken",
+    "SKStoreProductParameterCampaignToken",
+    "SKStoreProductParameterProviderToken",
+    "UIApplicationOpenSettingsURLString",
+    "UIApplicationOpenURLOptionsAnnotationKey",
+    "UIApplicationOpenURLOptionsSourceApplicationKey",
+)
 
-# Common iOS 7+ public string constants imported by late 32-bit `.ipa` games.
-POST_IOS61_STRING_CONSTANTS = {
-    "NSAttachmentAttributeName": "NSAttachment",
-    "NSBaselineOffsetAttributeName": "NSBaselineOffset",
-    "NSExpansionAttributeName": "NSExpansion",
-    "NSLinkAttributeName": "NSLink",
-    "NSObliquenessAttributeName": "NSObliqueness",
-    "NSWritingDirectionAttributeName": "NSWritingDirection",
-    "SKStoreProductParameterAffiliateToken": "at",
-    "SKStoreProductParameterCampaignToken": "ct",
-    "SKStoreProductParameterProviderToken": "pt",
-    "UIApplicationOpenSettingsURLString": "app-settings:",
-    "UIApplicationOpenURLOptionsAnnotationKey": "UIApplicationOpenURLOptionsAnnotationKey",
-    "UIApplicationOpenURLOptionsSourceApplicationKey": "UIApplicationOpenURLOptionsSourceApplicationKey",
+# Public constants today's iPhones no longer have. Games only pass them back to us, so each stands for its own name.
+GONE_STRING_CONSTANTS = (
+    "AVVideoCodecAppleProRes422",
+    "AVVideoCodecAppleProRes4444",
+    "MPMoviePlayerContentPreloadDidFinishNotification",
+    "NKIssueDownloadCompletedNotification",
+    "PKErrorDomain",
+    "kCVImageBufferTransferFunction_EBU_3213",
+    "kCVImageBufferTransferFunction_SMPTE_C",
+    "kSCNetworkInterfaceTypeIrDA",
+)
+
+# Constants that say which iOS is running: Game Bridge gives its own (core_foundation/mod.rs).
+OWN_VERSION_NUMBERS = ("NSCoreDataVersionNumber", "NSFoundationVersionNumber", "kCFCoreFoundationVersionNumber")
+
+# Apple's names start this way; the rest in the headers are the C library's own variables.
+CONSTANT_NAME = re.compile(r"k?[A-Z]")
+
+# `const float` in the oldest headers, but as wide as every other screen number on a 64-bit iPhone.
+WIDE_FLOATS = ("UIScrollViewDecelerationRateFast", "UIScrollViewDecelerationRateNormal")
+
+# What a header type is on a 64-bit iPhone, in the words of the program below.
+SCALAR_TYPES = {
+    # Four bytes, kept as they are.
+    "float": "u32",
+    "CGFloat": "double",
+    "double": "double",
+    "CFTimeInterval": "double",
+    "NSTimeInterval": "double",
+    "CLLocationAccuracy": "double",
+    "CLLocationDegrees": "double",
+    "CLLocationDistance": "double",
+    "int": "u32",
+    "SInt32": "u32",
+    "CIFormat": "u32",
+    "UIAccessibilityNotifications": "u32",
+    "UIAccessibilityTraits": "u64",
+    "CFIndex": "usize",
+    "CGSize": "size",
 }
 
 HEADER_COMMENT = """\
-# Apple iOS 6.1 public string and scalar constants extracted from the local
-# iPhoneSimulator 6.1 SDK Mach-O binaries by tools/generate_ios_constants.py.
+# Public string and number constants of Apple's iPhone frameworks, as a running iPhone (simulator)
+# answers for each name in the public headers. Made by tools/generate_ios_constants.py.
 #
 # Columns: symbol, kind (string | f64 | u64 | u32 | usize | size), value.
 # Strings are JSON-encoded; floating-point values are hex bit patterns or decimals.
 """
 
+PROGRAM = r"""// Prints the value of each public constant below, one JSON line each.
+// Written by tools/generate_ios_constants.py; runs on the iPhone simulator.
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+#include <dlfcn.h>
+#include <setjmp.h>
+#include <signal.h>
 
-def collect_target_kinds(sdk_path: Path) -> dict[str, str]:
-    """Builds `{symbol: kind}` from `generated.rs` plus SDK `extern` variable declarations."""
-    targets: dict[str, str] = {}
-    generated_text = GENERATED_WRAPPERS_PATH.read_text()
-    match = re.search(r"fn register_constants\(\) \{(.*)\}", generated_text, re.S)
-    if match:
-        body = match.group(1)
-        kind_names = (
-            "object_constant",
-            "u32_constant",
-            "u64_constant",
-            "double_constant",
-            "float_constant",
-            "word_constant",
-            "bytes_constant",
-            "struct_constant",
-        )
-        for block in re.finditer(r"for name in \[(.*?)\]\s*\{(.*?)\}", body, re.S):
-            call_text = block.group(2)
-            matched_kind = next((kind for kind in kind_names if kind in call_text), None)
-            if not matched_kind:
-                continue
-            for symbol in re.findall(r'"([^"]+)"', block.group(1)):
-                targets[symbol] = matched_kind
-        for single in re.finditer(
-            r"(object_constant|u32_constant|u64_constant|double_constant|float_constant|"
-            r'word_constant|bytes_constant|struct_constant(?:::<[^>]+>)?)\(\s*"([^"]+)"',
-            body,
-        ):
-            targets[single.group(2)] = single.group(1)
+static const struct { const char *name, *type; } constants[] = {
+@ROWS@};
 
+static void load_frameworks(void) {
+  NSString *root = NSProcessInfo.processInfo.environment[@"SIMULATOR_ROOT"] ?: @"";
+  NSString *folder = [root stringByAppendingString:@"/System/Library/Frameworks"];
+  for (NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
+    NSString *name = entry.stringByDeletingPathExtension;
+    NSString *path = [NSString stringWithFormat:@"/System/Library/Frameworks/%@/%@", entry, name];
+    dlopen(path.UTF8String, RTLD_LAZY | RTLD_GLOBAL);
+  }
+}
+
+static sigjmp_buf next_constant;
+
+// A name whose memory holds no object is passed over.
+static void on_bad_memory(int number) { siglongjmp(next_constant, number); }
+
+static NSString *bits(double value) {
+  unsigned long long pattern;
+  memcpy(&pattern, &value, sizeof pattern);
+  return [NSString stringWithFormat:@"0x%016llx", pattern];
+}
+
+static void answer(const char *name, NSString *kind, NSString *value) {
+  NSData *line = [NSJSONSerialization dataWithJSONObject:@[ @(name), kind, value ] options:0 error:nil];
+  printf("%.*s\n", (int)line.length, (const char *)line.bytes);
+}
+
+int main(void) {
+  load_frameworks();
+  signal(SIGSEGV, on_bad_memory);
+  signal(SIGBUS, on_bad_memory);
+  signal(SIGILL, on_bad_memory);
+  signal(SIGABRT, on_bad_memory);
+  for (volatile size_t index = 0; index < sizeof constants / sizeof *constants; index++) {
+    const char *name = constants[index].name, *type = constants[index].type;
+    void *address = dlsym(RTLD_DEFAULT, name);
+    if (!address) continue;
+    if (sigsetjmp(next_constant, 1)) {
+      printf("no object: %s\n", constants[index].name);
+      continue;
+    }
+    if (!strcmp(type, "object")) {
+      id value = *(__unsafe_unretained id *)address;
+      if ([value isKindOfClass:NSString.class]) answer(name, @"string", value);
+    } else if (!strcmp(type, "double")) answer(name, @"f64", bits(*(double *)address));
+    else if (!strcmp(type, "u32")) answer(name, @"u32", @(*(unsigned *)address).stringValue);
+    else if (!strcmp(type, "u64")) answer(name, @"u64", @(*(unsigned long long *)address).stringValue);
+    else if (!strcmp(type, "usize")) answer(name, @"usize", @(*(unsigned long *)address).stringValue);
+    else if (!strcmp(type, "size")) {
+      CGSize size = *(CGSize *)address;
+      answer(name, @"size", [NSString stringWithFormat:@"%@,%@", bits(size.width), bits(size.height)]);
+    }
+  }
+  puts("done");
+}
+"""
+
+
+def collect_types(sdk_path: Path) -> dict[str, str]:
+    """Builds `{symbol: program type}` from the SDK's `extern` variables and the 32-bit wrappers' names."""
+    types = dict.fromkeys(LATER_STRING_CONSTANTS, "object")
+    # Names the wrappers know from headers Clang reads on its own.
+    wrappers = GENERATED_WRAPPERS_PATH.read_text()
+    match = re.search(r"fn register_constants\(\) \{(.*)\}", wrappers, re.S)
+    for block in re.finditer(r"for name in \[(.*?)\]\s*\{(.*?)\}", match.group(1) if match else "", re.S):
+        if "object_constant" in block.group(2):
+            types.update(dict.fromkeys(re.findall(r'"([^"]+)"', block.group(1)), "object"))
     index = ios32_headers.load_sdk_index(sdk_path)
     for node in index.root.get("inner", []):
-        if node.get("kind") == "VarDecl" and node.get("storageClass") == "extern":
-            symbol_name = node.get("name", "")
-            if symbol_name and symbol_name not in targets:
-                targets[symbol_name] = "object_constant"
-    return targets
-
-
-def collect_sdk_binaries(sdk_path: Path) -> list[Path]:
-    """Lists public frameworks, sub-frameworks, `usr/lib`, and private frameworks in priority order."""
-    binaries: list[Path] = []
-    for root in (sdk_path / "System/Library/Frameworks", sdk_path / "System/Library/PrivateFrameworks"):
-        if not root.is_dir():
+        if node.get("kind") != "VarDecl" or node.get("storageClass") != "extern" or not node.get("name"):
             continue
-        for framework_folder in sorted(root.glob("*.framework")):
-            binary = framework_folder / framework_folder.stem
-            if binary.is_file():
-                binaries.append(binary)
-            nested_root = framework_folder / "Frameworks"
-            if nested_root.is_dir():
-                for nested_folder in sorted(nested_root.glob("*.framework")):
-                    nested_binary = nested_folder / nested_folder.stem
-                    if nested_binary.is_file():
-                        binaries.append(nested_binary)
-        if root.name == "Frameworks":
-            library_folder = sdk_path / "usr/lib"
-            if library_folder.is_dir():
-                for dylib in sorted(library_folder.glob("*.dylib")):
-                    if dylib.is_file() and not dylib.is_symlink():
-                        binaries.append(dylib)
-    return binaries
+        declared = node["type"]["qualType"].replace("const", "").strip()
+        if declared.endswith(("*", "Ref")):
+            types[node["name"]] = "object"
+        elif declared in SCALAR_TYPES:
+            types[node["name"]] = SCALAR_TYPES[declared]
+        else:
+            types.pop(node["name"], None)
+    types.update(dict.fromkeys(WIDE_FLOATS, "double"))
+    return {name: kind for name, kind in types.items() if CONSTANT_NAME.match(name) and name not in OWN_VERSION_NUMBERS}
 
 
-def extract_constants(sdk_path: Path, targets: dict[str, str]) -> dict[str, tuple[str, str]]:
-    """Extracts exact constant `(kind, encoded_value)` rows from iOS 6.1 Mach-O binaries."""
-    extracted: dict[str, tuple[str, str]] = {}
-    for binary_path in collect_sdk_binaries(sdk_path):
-        _scan_macho_binary(binary_path, targets, extracted)
+def write_program(types: dict[str, str]) -> str:
+    """The Objective-C program that asks the simulator for every constant in `types`."""
+    rows = "".join(f'  {{"{name}", "{kind}"}},\n' for name, kind in sorted(types.items()))
+    return PROGRAM.replace("@ROWS@", rows)
 
-    for symbol_name, string_value in POST_IOS61_STRING_CONSTANTS.items():
-        extracted.setdefault(symbol_name, ("string", json.dumps(string_value, ensure_ascii=False)))
-    return extracted
+
+def read_answers(path: Path) -> dict[str, tuple[str, str]]:
+    """Reads the program's output into `{symbol: (kind, encoded value)}`."""
+    lines = path.read_text().splitlines()
+    if "done" not in lines:
+        raise SystemExit(f"{path}: the program did not reach its end")
+    answers: dict[str, tuple[str, str]] = {}
+    for line in lines:
+        if line.startswith("["):
+            name, kind, value = json.loads(line)
+            answers[name] = (kind, json.dumps(value, ensure_ascii=False) if kind == "string" else value)
+    for name in GONE_STRING_CONSTANTS:
+        answers.setdefault(name, ("string", json.dumps(name)))
+    return answers
 
 
 def verify_handwritten_constants(extracted: dict[str, tuple[str, str]]) -> list[str]:
@@ -191,160 +242,21 @@ def format_tsv(extracted: dict[str, tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _scan_macho_binary(
-    binary_path: Path,
-    targets: dict[str, str],
-    extracted: dict[str, tuple[str, str]],
-) -> None:
-    """Parses one 32-bit i386 simulator Mach-O binary and records matching target constants."""
-    data = binary_path.read_bytes()
-    if len(data) < MACH_HEADER_32_BYTES or struct.unpack_from("<I", data, 0)[0] != MACH_MAGIC_32:
-        return
-    command_count = struct.unpack_from("<I", data, MACH_COMMAND_COUNT_OFFSET)[0]
-    cursor = MACH_HEADER_32_BYTES
-    sections: list[tuple[str, str, int, int, int, int]] = []
-    symbol_table: tuple[int, int, int, int] | None = None
-
-    for _ in range(command_count):
-        if cursor + LOAD_COMMAND_HEADER_BYTES > len(data):
-            break
-        command, command_size = struct.unpack_from("<II", data, cursor)
-        if command_size < LOAD_COMMAND_HEADER_BYTES:
-            break
-        if command == LOAD_COMMAND_SEGMENT_32 and cursor + SEGMENT_32_HEADER_BYTES <= len(data):
-            section_count = struct.unpack_from("<I", data, cursor + SEGMENT_32_SECTION_COUNT_OFFSET)[0]
-            section_cursor = cursor + SEGMENT_32_HEADER_BYTES
-            for _ in range(section_count):
-                if section_cursor + SECTION_32_ENTRY_BYTES > len(data):
-                    break
-                section_name = (
-                    data[section_cursor : section_cursor + SECTION_NAME_BYTES].split(b"\x00", 1)[0].decode("latin1")
-                )
-                segment_name = (
-                    data[section_cursor + SECTION_NAME_BYTES : section_cursor + SECTION_FIELDS_OFFSET]
-                    .split(b"\x00", 1)[0]
-                    .decode("latin1")
-                )
-                address, size, offset, _, _, _, flags = struct.unpack_from(
-                    "<IIIIIII", data, section_cursor + SECTION_FIELDS_OFFSET
-                )
-                sections.append((segment_name, section_name, address, size, offset, flags))
-                section_cursor += SECTION_32_ENTRY_BYTES
-        elif command == LOAD_COMMAND_SYMTAB and cursor + SYMTAB_COMMAND_BYTES <= len(data):
-            symbol_table = struct.unpack_from("<IIII", data, cursor + SYMTAB_FIELDS_OFFSET)
-        cursor += command_size
-
-    if symbol_table is None:
-        return
-    symbol_offset, symbol_count, string_offset, _ = symbol_table
-    cfstring_ranges = [(address, address + size) for _, name, address, size, _, _ in sections if name == "__cfstring"]
-
-    for index in range(symbol_count):
-        entry_offset = symbol_offset + index * NLIST_32_BYTES
-        if entry_offset + NLIST_32_BYTES > len(data):
-            break
-        name_index, symbol_type, _, _, symbol_address = struct.unpack_from("<IBBHI", data, entry_offset)
-        if (
-            (symbol_type & SYMBOL_TYPE_MASK) != SYMBOL_TYPE_SECTION
-            or not (symbol_type & SYMBOL_EXTERNAL_BIT)
-            or (symbol_type & SYMBOL_STAB_MASK)
-        ):
-            continue
-        name_start = string_offset + name_index
-        name_end = data.find(b"\x00", name_start)
-        if name_end <= name_start:
-            continue
-        raw_name = data[name_start:name_end].decode("ascii", errors="ignore")
-        symbol_name = raw_name[1:] if raw_name.startswith("_") else raw_name
-        if symbol_name not in targets or symbol_name in extracted:
-            continue
-        file_offset = _vm_to_initialized_offset(symbol_address, sections)
-        if file_offset is None:
-            continue
-        decoded = _decode_constant(data, file_offset, targets[symbol_name], sections, cfstring_ranges)
-        if decoded is not None:
-            extracted[symbol_name] = decoded
-
-
-def _vm_to_initialized_offset(
-    address: int,
-    sections: list[tuple[str, str, int, int, int, int]],
-) -> int | None:
-    """Translates a Mach-O virtual address into a file offset inside an initialized section."""
-    for _, _, base, size, offset, flags in sections:
-        if base <= address < base + size and (flags & SECTION_TYPE_MASK) != SECTION_TYPE_ZEROFILL:
-            return offset + (address - base)
-    return None
-
-
-def _decode_constant(
-    data: bytes,
-    file_offset: int,
-    target_kind: str,
-    sections: list[tuple[str, str, int, int, int, int]],
-    cfstring_ranges: list[tuple[int, int]],
-) -> tuple[str, str] | None:
-    """Decodes one target constant from Mach-O section bytes into `(tsv_kind, encoded_value)`."""
-    if target_kind == "object_constant":
-        if file_offset + WORD_32_BYTES > len(data):
-            return None
-        pointer = struct.unpack_from("<I", data, file_offset)[0]
-        if not any(low <= pointer < high for low, high in cfstring_ranges):
-            return None
-        cfstring_offset = _vm_to_initialized_offset(pointer, sections)
-        if cfstring_offset is None or cfstring_offset + CFSTRING_32_BYTES > len(data):
-            return None
-        _, flags, character_pointer, length = struct.unpack_from("<IIII", data, cfstring_offset)
-        character_offset = _vm_to_initialized_offset(character_pointer, sections)
-        if character_offset is None:
-            return None
-        if flags & CFSTRING_UTF16_FLAG:
-            byte_length = length * 2
-            if character_offset + byte_length > len(data):
-                return None
-            text = data[character_offset : character_offset + byte_length].decode("utf-16le")
-        else:
-            if character_offset + length > len(data):
-                return None
-            text = data[character_offset : character_offset + length].decode("utf-8", errors="replace")
-        return ("string", json.dumps(text, ensure_ascii=False))
-
-    if target_kind == "u32_constant" and file_offset + WORD_32_BYTES <= len(data):
-        return ("u32", str(struct.unpack_from("<I", data, file_offset)[0]))
-    if target_kind == "u64_constant" and file_offset + WORD_64_BYTES <= len(data):
-        return ("u64", str(struct.unpack_from("<Q", data, file_offset)[0]))
-    if target_kind == "word_constant" and file_offset + WORD_32_BYTES <= len(data):
-        return ("usize", str(struct.unpack_from("<I", data, file_offset)[0]))
-    if target_kind == "double_constant" and file_offset + WORD_64_BYTES <= len(data):
-        bits = struct.unpack_from("<Q", data, file_offset)[0]
-        return ("f64", f"0x{bits:016x}")
-    if target_kind == "float_constant" and file_offset + WORD_32_BYTES <= len(data):
-        widened = float(struct.unpack_from("<f", data, file_offset)[0])
-        bits = struct.unpack("<Q", struct.pack("<d", widened))[0]
-        return ("f64", f"0x{bits:016x}")
-    if target_kind == "struct_constant::<Size>" and file_offset + SIZE_32_BYTES <= len(data):
-        width_f32, height_f32 = struct.unpack_from("<ff", data, file_offset)
-        width_bits = struct.unpack("<Q", struct.pack("<d", float(width_f32)))[0]
-        height_bits = struct.unpack("<Q", struct.pack("<d", float(height_f32)))[0]
-        return ("size", f"0x{width_bits:016x},0x{height_bits:016x}")
-    return None
-
-
 def main() -> None:
-    """Runs constant extraction, validates handwritten values, and writes `sdk_constants.tsv`."""
-    sdk_path = Path(sys.argv[1]) if len(sys.argv) > 1 else ios32_headers.DEFAULT_SDK_PATH
-    output_path = Path(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_OUTPUT_PATH
-
-    targets = collect_target_kinds(sdk_path)
-    extracted = extract_constants(sdk_path, targets)
-    mismatches = verify_handwritten_constants(extracted)
+    """Writes the asking program, or turns its answers into `sdk_constants.tsv`."""
+    if sys.argv[1:] == ["program"]:
+        print(write_program(collect_types(ios32_headers.DEFAULT_SDK_PATH)), end="")
+        return
+    if len(sys.argv) not in (3, 4) or sys.argv[1] != "table":
+        raise SystemExit(__doc__)
+    output_path = Path(sys.argv[3]) if len(sys.argv) > 3 else DEFAULT_OUTPUT_PATH
+    answers = read_answers(Path(sys.argv[2]))
+    mismatches = verify_handwritten_constants(answers)
     if mismatches:
-        details = "\n  ".join(mismatches)
-        raise SystemExit(f"Handwritten constants disagree with Apple iOS 6.1 binaries:\n  {details}")
-
-    output_path.write_text(format_tsv(extracted))
-    counts = Counter(kind for kind, _ in extracted.values())
-    print(f"Wrote {output_path} ({len(extracted)} constants: {dict(sorted(counts.items()))})")
+        raise SystemExit("Handwritten constants that differ from Apple's:\n  " + "\n  ".join(mismatches))
+    output_path.write_text(format_tsv(answers))
+    counts = Counter(kind for kind, _ in answers.values())
+    print(f"Wrote {output_path} ({len(answers)} constants: {dict(sorted(counts.items()))})")
 
 
 if __name__ == "__main__":

@@ -2,16 +2,16 @@
 //!
 //! Used by `super::register` and `super::process` (`darwin_strerror`), and tested by
 //! `crate::iphone_32bit::darwin_abi_tests`. Uses `arm32_bridge::{android::system_calls::printf,
-//! engine::runtime, iphone_32bit::linux_errno_from_darwin}`.
+//! engine::{apple_error_numbers, runtime}}`.
 //!
 //! Main parts, in order: error constant, `register` (`__*printf_chk`, `__str*_chk`,
 //! `memset_pattern*`, `bcopy`, `strerror`/`strerror_r`, `__assert_rtn`), `darwin_strerror`, and
 //! private buffer-writing helpers.
 
 use arm32_bridge::android::system_calls::printf;
+use arm32_bridge::engine::apple_error_numbers::linux_errno_from_darwin;
 use arm32_bridge::engine::runtime::{mem, shared, stop_with_fault, ArgSource, Args, Handler, Ret, Uc, VaList};
 use arm32_bridge::handler;
-use arm32_bridge::iphone_32bit::linux_errno_from_darwin;
 
 use super::super::function;
 use super::{bionic, forward, host_cstring};

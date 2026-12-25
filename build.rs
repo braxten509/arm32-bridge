@@ -7,6 +7,10 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=NDK");
     println!("cargo:rerun-if-changed=build.rs");
+    // Only 32-bit games use these libraries.
+    if std::env::var_os("CARGO_FEATURE_TRANSLATOR").is_none() {
+        return;
+    }
     let ndk = std::env::var("NDK")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap()).join("Android/Sdk/ndk/30.0.16248370"));

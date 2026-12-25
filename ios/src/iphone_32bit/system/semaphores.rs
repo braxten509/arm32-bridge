@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use arm32_bridge::engine::apple_error_numbers::darwin_errno;
 use arm32_bridge::engine::runtime::{mem, ArgSource, Ret, Uc};
 use arm32_bridge::handler;
-use arm32_bridge::iphone_32bit::darwin_errno;
 
 use super::super::{alloc, free, function};
 use super::{bionic, forward};

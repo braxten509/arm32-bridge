@@ -13,11 +13,21 @@ crate-type = ["rlib", "cdylib"]
 name = "ios-run"
 path = "src/main.rs"
 
+# The phone app holds two builds of this engine, because Unicorn (GPL version 2 only) and Swift's
+# libraries (Apache 2.0) may not be shared in one program: one for 64-bit games with `swift_libraries`,
+# one for 32-bit games with `games_32_bit` (tools/build-app.sh). Both are on by default, for work on the PC.
+[features]
+default = ["games_32_bit", "swift_libraries"]
+# 32-bit (armv7) games: they run on the translator, which needs Unicorn.
+games_32_bit = ["arm32-bridge/translator", "dep:guest32-image"]
+# Swift's open libraries, packed in for the games that expect them on the phone.
+swift_libraries = []
+
 [dependencies]
-# 32-bit (armv7) games run on the translator; its loader reads their Mach-O files.
-arm32-bridge = { path = ".." }
+arm32-bridge = { path = "..", default-features = false }
 gamebridge-offline = { path = "../offline_engine" }
-guest32-image = { path = "iphone_32bit_reader" }
+# Reads the Mach-O files of 32-bit games.
+guest32-image = { path = "iphone_32bit_reader", optional = true }
 aes = "0.8"
 blowfish = "0.9"
 cast5 = "0.11"

@@ -3,7 +3,7 @@
 //! Used by `super::register`, `super::queue` for scheduling and finishing operations, and
 //! `super::operations_tests`. Uses `crate::apple::shared::{counted, object, stubs}`,
 //! `crate::apple::core_data::{collections, string}`, `crate::apple_objects::runtime`, and
-//! `crate::apple_system::mach`.
+//! `crate::apple_system::mach`, and `crate::loader::translator_link`.
 //!
 //! Main parts, in order: poller and state globals, `Operation` struct, `register` and queue-facing
 //! lifecycle helpers, and `NSOperation` / `NSBlockOperation` Objective-C method handlers.
@@ -18,6 +18,7 @@ use crate::apple::shared::object::{self, class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
+use crate::loader::translator_link::waiting;
 
 const SLOWEST_POLL: Duration = Duration::from_secs(1);
 const DEFAULT_RETAIN_COUNT: usize = 1;
@@ -311,16 +312,6 @@ fn changing<R>(target: Id, key: &str, change: impl FnOnce() -> R) -> R {
     let result = change();
     object::did_change(target, key);
     result
-}
-
-/// Runs a blocking wait without holding the 32-bit guest lock in GIL mode.
-pub(super) fn waiting<R>(wait: impl FnOnce() -> R) -> R {
-    use arm32_bridge::engine::runtime::{gil_held, parallel, without_gil};
-    if !parallel() && gil_held() {
-        without_gil(wait)
-    } else {
-        wait()
-    }
 }
 
 extern "C" fn operation_init(this: Id, _: Sel) -> Id {

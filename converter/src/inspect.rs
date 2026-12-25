@@ -160,7 +160,13 @@ const SOUND_LIBRARIES: [&str; 8] = [
     "libfmodstudio.so",
 ];
 /// Libraries Game Bridge itself ships (in its app, and in the games it converts): never a game's engine.
-const OWN_LIBRARIES: [&str; 4] = [BRIDGE_FILE, PACER_FILE, "libapkconvert.so", "libgamebridge_ios.so"];
+const OWN_LIBRARIES: [&str; 5] = [
+    BRIDGE_FILE,
+    PACER_FILE,
+    "libapkconvert.so",
+    "libgamebridge_ios.so",
+    "libgamebridge_ios_32bit.so",
+];
 
 /// The size of the biggest library in lib/<abi>/ that looks like a game engine of the app's own.
 ///

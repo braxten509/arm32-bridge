@@ -111,7 +111,11 @@ extern "C" fn process_arguments(_this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn process_environment(_this: Id, _: Sel) -> Id {
-    collections::dictionary_from(&[])
+    let texts: Vec<(Id, Id)> = crate::apple_system::extra::environment_texts()
+        .iter()
+        .map(|(name, value)| (string::make(name), string::make(value)))
+        .collect();
+    collections::dictionary_from(&texts)
 }
 
 extern "C" fn process_name(_this: Id, _: Sel) -> Id {

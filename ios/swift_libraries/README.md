@@ -17,13 +17,16 @@ the same libraries from the pinned public sources.
 | `build_layers.sh` | builds the layers |
 | `core.patch`, `layers.patch` | our small changes |
 | `shims/` | C functions the changed layers call |
-| `license.txt` | Swift's licence: Apache 2.0 with the runtime library exception |
+| `license.txt` | Swift's license: Apache 2.0 with the runtime library exception |
 
 ## Using it
 
 1. On a Mac with Xcode, run `./build.sh`. It needs the network the first time.
 2. On another computer, copy the resulting folder to the same place there.
 3. Build Game Bridge. `ios/build/swift_libraries.rs` packs the folder into it, for Linux and Android.
+
+The phone app has them only in its engine for 64-bit games. The one for 32-bit games holds Unicorn, whose
+license (GPL version 2 only) doesn't go together with Swift's, so `tools/build-app.sh` refuses to mix them.
 
 Without the folder, Game Bridge still builds, with a warning, and these games can't start. No built
 library goes into Git. `IOS_SWIFT_LIBRARIES=folder` uses another folder, for a build and for a run.
@@ -34,7 +37,8 @@ library goes into Git. `IOS_SWIFT_LIBRARIES=folder` uses another folder, for a b
   where an iPhone has them. Timers count nanoseconds, because Game Bridge's clock does.
 - `layers.patch`: Xcode's compiler now looks for `CGFloat` in CoreFoundation, so it is built there and
   still answers to its old name, also in the CoreGraphics layer. The drawing calls Xcode's kit no
-  longer gives come from `shims/`.
+  longer gives come from `shims/`. An empty `NSDictionary` becomes an empty Swift one at once: today's core
+  gives no storage to fill for it.
 - The layers are linked with every Apple name left open. Game Bridge finds those when it loads them.
 
 The loader (`ios/src/loader/swift_libraries.rs`) goes by the folders an app names, as an iPhone does:

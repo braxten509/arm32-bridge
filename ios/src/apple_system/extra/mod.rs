@@ -266,6 +266,17 @@ pub(super) fn publish_environment() {
     with_environment(|table| program_arguments::set_environment(table));
 }
 
+/// The environment's names and values as they are now, for `NSProcessInfo`.
+pub(crate) fn environment_texts() -> Vec<(String, String)> {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    with_environment(|table| {
+        table
+            .iter()
+            .map(|(name, &value)| (text(name), text(unsafe { varargs::null_terminated_bytes(value as _) })))
+            .collect()
+    })
+}
+
 pub(super) extern "C" fn ios_getenv(name: *const libc::c_char) -> usize {
     if name.is_null() {
         return 0;

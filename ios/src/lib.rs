@@ -9,6 +9,8 @@
 
 // Stand-ins are registered by address, so functions are turned into numbers on purpose.
 #![allow(unknown_lints, function_casts_as_integer)]
+// The 64-bit side has helpers only the 32-bit side calls, which the engine for 64-bit games leaves out.
+#![cfg_attr(not(feature = "games_32_bit"), allow(dead_code, unused_imports))]
 
 pub mod loader;
 
@@ -18,5 +20,5 @@ pub mod apple;
 pub mod apple_objects;
 #[cfg(target_arch = "aarch64")]
 pub mod apple_system;
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", feature = "games_32_bit"))]
 pub mod iphone_32bit;

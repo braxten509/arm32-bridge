@@ -50,7 +50,7 @@ It runs by itself before every commit (git hook `tools/githooks/pre-commit`, tur
 | `android/` | The Game Bridge phone app (`app/` split by feature, `iphone-launcher/` template, `tools/`, `art/`, `gradle/`). |
 | `android-link-stubs/` | Minimal Android NDK link stub needed for cross-compiling. |
 | `tools/` | Build, convert, stand-in, and check scripts; `tools/structure/` is the structure check and `tools/githooks/` holds git hooks. |
-| `docs/` | Architecture plans, debugging logs, and `docs/structure_old_files.txt`. |
+| `docs/` | Architecture plans, debugging logs, `docs/structure_old_files.txt`, and in `docs/licenses/` the license texts the app shows that no other folder holds. |
 | `tests/` | Shared integration tests and 32-bit guest self-tests. |
 | `vendor/`, `ios/cxxrt/`, `ios/guest32-cxx/` | Third-party code (Unicorn engine and Apple's libstdc++ runtime); skipped by our code rules. |
 
@@ -252,6 +252,7 @@ tools/githooks/*
 tools/standin/*
 tools/*
 docs/*.md
+docs/licenses/*.txt
 docs/structure_old_files.txt
 docs/demo.mp4
 docs/demo-poster.png

@@ -157,3 +157,10 @@ Known differences:
   `simd` calls that Swift games use were missing.
   The review's 16 points were settled with Apple's answers (`review_answers_three.txt`): two were already as Apple
   does it. A sprite action whose curve never reaches its end goes on forever on Apple; ours finishes.
+- 2026-12-24: license check. The iPhone engine is now built twice, for 64-bit games (Swift, no Unicorn) and for 32-bit
+  games (Unicorn, no Swift), and the app loads the one a game needs. The table of Apple's constants was made again by
+  asking the simulator: 3,050 of 3,088 values were the same, the others are explained in the tool.
+- 2026-12-24: Adventure City, which ran with its own old Swift libraries, crashed once it used ours. Its Swift classes
+  carry the mark for older iPhones, which Apple's runtime changes while loading; ours does now too. The game also asked
+  for the environment (ours was empty), and our Foundation layer could not turn an empty dictionary into a Swift one.
+  Run this game again after every change to the loader or the Swift libraries.

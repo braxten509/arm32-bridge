@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
@@ -359,6 +360,9 @@ internal fun MainActivity.Screen() {
         )
     }
 
+    var readingLicenses by remember { mutableStateOf(false) }
+    if (readingLicenses) LicensesPage { readingLicenses = false }
+
     // Searching the whole phone takes a moment, so only when the app opens (above) and on the refresh button.
     // Back from Android's settings: check the permissions again.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -460,10 +464,12 @@ internal fun MainActivity.Screen() {
                 Message(
                     "No games or game bundles on this phone. Download a game's APK, XAPK, APKM, APKS or IPA file, then tap ↻.",
                 )
+                LicensesLink { readingLicenses = true }
             }
 
             visibleGames.isNullOrEmpty() -> {
                 Message("All found games are hidden. Open Hidden above to bring one back.")
+                LicensesLink { readingLicenses = true }
             }
 
             else -> {
@@ -501,6 +507,7 @@ internal fun MainActivity.Screen() {
                             launchInstalledGame(game)?.let { problem = it }
                         }, onProblem = { problem = it })
                     }
+                    item(span = { GridItemSpan(maxLineSpan) }) { LicensesLink { readingLicenses = true } }
                 }
             }
         }

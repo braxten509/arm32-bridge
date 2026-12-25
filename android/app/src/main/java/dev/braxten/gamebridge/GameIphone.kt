@@ -299,21 +299,40 @@ fun Games.unpackIpa(
  */
 internal fun Games.hasPlayableCode(program: File): Boolean =
     runCatching {
-        hasPlayableCode(program.inputStream().use { it.readNBytes(4096) })
+        hasPlayableCode(program.inputStream().use { it.readNBytes(PROGRAM_HEAD_BYTES) })
     }.getOrDefault(false)
 
-internal fun Games.hasPlayableCode(head: ByteArray): Boolean =
+internal fun Games.hasPlayableCode(head: ByteArray): Boolean = playableChips(head).isNotEmpty()
+
+/**
+ * The engine that runs an iPhone game: a library of this app.
+ *
+ * There are two, because Unicorn (for 32-bit code) and Swift's libraries (for newer 64-bit games) have
+ * licenses that don't allow both in one program. A game with both kinds of code runs as 64-bit.
+ */
+internal fun Games.iphoneEngine(app: File): String {
+    val info = runCatching { Plist.read(File(app, "Info.plist")) as? Map<*, *> }.getOrNull()
+    val name = (info?.get("CFBundleExecutable") as? String)?.takeIf { it.isNotBlank() } ?: app.nameWithoutExtension
+    val head = runCatching { File(app, name).inputStream().use { it.readNBytes(PROGRAM_HEAD_BYTES) } }.getOrNull()
+    val chips = head?.let { playableChips(it) }.orEmpty()
+    return if (CPU_TYPE_ARM in chips && CPU_TYPE_ARM64 !in chips) ENGINE_32_BIT else ENGINE_64_BIT
+}
+
+/** The kinds of chip, of those we run, that a program's first bytes list code for. */
+private fun playableChips(head: ByteArray): Set<Int> =
     runCatching {
         val buffer = java.nio.ByteBuffer.wrap(head)
 
         fun playable(
             cpu: Int,
             subtype: Int,
-        ) = cpu == CPU_TYPE_ARM64 ||
-            (cpu == CPU_TYPE_ARM && (subtype and CPU_SUBTYPE_MASK) in PLAYABLE_ARM_SUBTYPES)
+        ) = cpu.takeIf {
+            cpu == CPU_TYPE_ARM64 ||
+                (cpu == CPU_TYPE_ARM && (subtype and CPU_SUBTYPE_MASK) in PLAYABLE_ARM_SUBTYPES)
+        }
         when (buffer.getInt(0)) {
             0xCAFEBABE.toInt() -> {
-                (0 until minOf(buffer.getInt(4), (head.size - 8) / 20)).any {
+                (0 until minOf(buffer.getInt(4), (head.size - 8) / 20)).mapNotNull {
                     playable(
                         buffer.getInt(8 + 20 * it),
                         buffer.getInt(12 + 20 * it),
@@ -322,14 +341,16 @@ internal fun Games.hasPlayableCode(head: ByteArray): Boolean =
             }
 
             0xCFFAEDFE.toInt(), 0xCEFAEDFE.toInt() -> {
-                buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN).let { playable(it.getInt(4), it.getInt(8)) }
+                // A program with one kind of code runs whatever version of the ARM chip it names.
+                val cpu = buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(4)
+                listOfNotNull(cpu.takeIf { it == CPU_TYPE_ARM64 || it == CPU_TYPE_ARM })
             }
 
             else -> {
-                false
+                emptyList()
             }
-        }
-    }.getOrDefault(false)
+        }.toSet()
+    }.getOrDefault(emptySet())
 
 /** Candidate icon file names from an iPhone game's Info.plist, including Apple's @2x/@3x/~ipad variants. */
 internal fun Games.iphoneIconNames(info: Map<*, *>): List<String> {
@@ -421,6 +442,13 @@ internal fun Games.iphoneIcon(
         }.getOrNull()
     }
 }
+
+/** How much of a program is read to see which chips it has code for. */
+private const val PROGRAM_HEAD_BYTES = 4096
+
+/** The two iPhone engines (tools/build-app.sh), by library name. */
+private const val ENGINE_64_BIT = "gamebridge_ios"
+private const val ENGINE_32_BIT = "gamebridge_ios_32bit"
 
 /** Apple CPU type numbers: 64-bit ARM, and 32-bit ARM. */
 private const val CPU_TYPE_ARM64 = 0x0100000C

@@ -94,6 +94,8 @@ pub use trees::CFTreeContext;
 const CF_VERSION: f64 = 1142.16;
 /// Foundation version number matching iOS 8.2.
 const FOUNDATION_VERSION: f64 = 1142.14;
+/// Core Data version number of iOS 8 (`NSCoreDataVersionNumber_iOS_8_0` in the public header).
+const CORE_DATA_VERSION: f64 = 519.0;
 
 /// Named allocators besides `kCFAllocatorDefault` (`NULL`): Null, Malloc, and SystemDefault.
 pub(super) static ALLOCATORS: OnceLock<[Id; 3]> = OnceLock::new();
@@ -159,6 +161,7 @@ pub fn register(registry: &mut Registry) {
 
     registry.data("kCFCoreFoundationVersionNumber", leak(CF_VERSION));
     registry.data("NSFoundationVersionNumber", leak(FOUNDATION_VERSION));
+    registry.data("NSCoreDataVersionNumber", leak(CORE_DATA_VERSION));
     registry.data("kCFNumberNaN", leak(collections::number_float(f64::NAN)));
     registry.data(
         "kCFNumberPositiveInfinity",

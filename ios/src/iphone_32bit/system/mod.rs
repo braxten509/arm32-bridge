@@ -23,8 +23,8 @@ mod text;
 mod threads;
 
 use arm32_bridge::android::system_calls;
+use arm32_bridge::engine::apple_error_numbers::darwin_errno;
 use arm32_bridge::engine::runtime::{self, mem, shared, Args, GuestCpu, Handler, Ret, Uc};
-use arm32_bridge::iphone_32bit::darwin_errno;
 
 use super::function;
 

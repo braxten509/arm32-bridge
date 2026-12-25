@@ -16,14 +16,23 @@ const BUILT_FOLDER: &str = ".cache/gamebridge/swift-libraries";
 const PACK_LEVEL: u8 = 8;
 
 /// Writes the packed libraries and a list of them, which the loader takes in.
-pub fn build() {
+///
+/// The list is empty when they are not `wanted`: the engine for 32-bit games holds Unicorn, whose
+/// license does not go together with theirs.
+pub fn build(wanted: bool) {
     println!("cargo:rerun-if-changed=build/swift_libraries.rs");
     println!("cargo:rerun-if-env-changed={FOLDER_SETTING}");
+    println!("cargo:rerun-if-env-changed=HOME");
     let folder = std::env::var_os(FOLDER_SETTING)
+        .filter(|folder| !folder.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(BUILT_FOLDER));
     println!("cargo:rerun-if-changed={}", folder.display());
     let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
+    if !wanted {
+        std::fs::write(output.join("swift_libraries.rs"), list(&[], &output)).expect("write an empty list");
+        return;
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(&folder)
         .into_iter()
         .flatten()

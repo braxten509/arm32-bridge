@@ -2,7 +2,7 @@
 //!
 //! Used by `super::register_all` and `super::net_tests`. Uses `crate::apple_system::net` for
 //! 64-bit socket and address translation, `super::system` for Darwin `O_*` flag conversion, and
-//! `arm32_bridge::{engine::runtime, iphone_32bit::darwin_errno}`.
+//! `arm32_bridge::engine::{apple_error_numbers, runtime}`.
 //!
 //! Socket addresses share the same length and family header at 32-bit and 64-bit widths, so
 //! socket operations delegate directly to `apple_system::net`. Structures that differ (`addrinfo`,
@@ -11,9 +11,9 @@
 //! Main parts, in order: Darwin networking constants, public `register` and `timeval`, and
 //! private helpers for sockets, options, control (`fcntl`/`select`), and name resolution.
 
+use arm32_bridge::engine::apple_error_numbers::darwin_errno;
 use arm32_bridge::engine::runtime::{self, mem, ArgSource, Ret, Uc};
 use arm32_bridge::handler;
-use arm32_bridge::iphone_32bit::darwin_errno;
 
 use super::system::{apple_status_flags, host_open_flags};
 use super::{data_address, function};

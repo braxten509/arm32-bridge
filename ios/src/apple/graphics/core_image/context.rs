@@ -20,9 +20,9 @@ use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `kCIFormatARGB8`, `kCIFormatRGBA8` and `kCIFormatBGRA8`.
-const FORMAT_ARGB8: i32 = 4;
-const FORMAT_RGBA8: i32 = 6;
-const FORMAT_BGRA8: i32 = 7;
+const FORMAT_ARGB8: i32 = 265;
+const FORMAT_RGBA8: i32 = 264;
+const FORMAT_BGRA8: i32 = 266;
 /// `kEAGLRenderingAPIOpenGLES1`, which Core Image can't draw with.
 const OPENGL_ES_1: usize = 1;
 /// The largest input and output images a context takes.

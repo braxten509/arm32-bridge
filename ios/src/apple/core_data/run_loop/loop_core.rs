@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use super::clock::now;
 use super::{
-    is_common_mode, mode_name, runtime_send_f64, thread, timer, waiting, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE,
+    is_common_mode, mode_name, runtime_send_f64, thread, timer, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE,
     STATE_OFFSET, TRACKING_MODE,
 };
 use crate::apple::core_data::{changes, collections, string};
@@ -28,6 +28,7 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach;
 use crate::loader::symbols::{self, Registry};
+use crate::loader::translator_link::waiting;
 
 const MAX_IDLE_WAIT_SECONDS: f64 = 0.25;
 const MAX_DEADLINE_SECONDS: f64 = 1e9;

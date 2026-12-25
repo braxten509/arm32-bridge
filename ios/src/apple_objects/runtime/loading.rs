@@ -13,6 +13,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::loader::Loaded;
 
+use super::swift_classes::{note_our_swift, renew_swift_mark};
 use super::{
     class_protocols, compiled_methods, cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel,
 };
@@ -110,6 +111,9 @@ pub fn image_classes() -> Vec<Class> {
 /// load order (a class may inherit from one in another of them).
 pub fn load_images(files: &[&Loaded]) -> Result<(), String> {
     let mut runtime = lock();
+    if files.iter().any(|file| crate::loader::is_our_swift(file)) {
+        note_our_swift();
+    }
     for file in files {
         // Selector references: make every name point at one shared selector.
         for cell in section_words(file, DATA_SEGMENTS, "__objc_selrefs") {
@@ -450,6 +454,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
         return Ok(());
     }
     unsafe {
+        renew_swift_mark(class);
         let object = &*(class as *const ClassObject);
         let superclass = object.superclass;
         if superclass != 0 && !runtime.classes.contains_key(&superclass) {

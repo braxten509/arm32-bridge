@@ -1,7 +1,10 @@
-//! Auto-generated Apple iOS 6.1 public string, scalar, and size constants.
+//! The iPhone frameworks' public string, number and size constants, as a running iPhone answers for them.
 //!
 //! Used by `crate::apple::register` (called last, after every handwritten framework module)
-//! to register public iOS 6.1 constant symbols that no handwritten module already provides.
+//! to register public constant symbols that no handwritten module already provides.
+//!
+//! The table is made by
+//! `tools/generate_ios_constants.py`, which asks Apple's simulator for each name.
 //! Uses `crate::apple::core_data::string`, `crate::apple::graphics::geometry`, and
 //! `crate::loader::symbols`.
 //!
@@ -14,7 +17,7 @@ use crate::loader::symbols::{leak, Registry};
 
 const TABLE: &str = include_str!("sdk_constants.tsv");
 
-/// Registers every iOS 6.1 constant from `sdk_constants.tsv` not already present in `registry`.
+/// Registers every constant from `sdk_constants.tsv` not already present in `registry`.
 pub fn register(registry: &mut Registry) {
     for line in TABLE.lines() {
         if line.is_empty() || line.starts_with('#') {

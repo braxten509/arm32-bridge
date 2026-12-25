@@ -67,12 +67,15 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     method_types::generate();
     println!("cargo:rerun-if-changed=cxxrt");
-    swift_libraries::build();
+    let has_feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
+    swift_libraries::build(has_feature("SWIFT_LIBRARIES"));
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64") {
         return;
     }
-    guest32_cxx();
-    guest_libraries::build();
+    if has_feature("GAMES_32_BIT") {
+        guest32_cxx();
+        guest_libraries::build();
+    }
     let ios_folder = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root = ios_folder.join("cxxrt");
     let output_folder = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("cxxrt");

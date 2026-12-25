@@ -11,10 +11,11 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use super::loop_core::{current_loop, is_main_thread, loop_of, message, post, post_to, run_loop_of_thread};
 use super::timer::{let_go, make_timer, release_held, schedule, timer};
-use super::{thread, waiting, DEFAULT_MODE};
+use super::{thread, DEFAULT_MODE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::loader::translator_link::waiting;
 
 static DELAYED: Mutex<Vec<Id>> = Mutex::new(Vec::new());
 

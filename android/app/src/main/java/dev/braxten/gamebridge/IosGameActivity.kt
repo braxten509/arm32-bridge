@@ -209,7 +209,7 @@ class IosGameActivity :
         // Where a report goes when the game stops by mistake, readable without root.
         val reports =
             File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Game Bridge/logs")
-        System.loadLibrary("gamebridge_ios")
+        System.loadLibrary(Games.iphoneEngine(File(app)))
         nativeSetReport(name, reports.path)
         // The settings on in its card's Settings… (saved, so they hold after a restart).
         nativeSetSettings(GameSettings.env(filesDir, gameId(File(app))))
@@ -225,7 +225,9 @@ class IosGameActivity :
         }
         nativeSetVibrates(vibration.phoneVibrates)
         if (!nativeStart(holder.surface, app, home, width, height)) {
-            finish()
+            // The next game may need the other engine, and must not find anything of this one.
+            finishAndRemoveTask()
+            android.os.Process.killProcess(android.os.Process.myPid())
             return
         }
         startedApp = app

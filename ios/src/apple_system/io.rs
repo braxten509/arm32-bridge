@@ -1,7 +1,7 @@
 //! Apple file, memory-map, and error-number calls.
 //!
 //! Used by `super::register`, `super::libc`, `super::extra`, `super::net`, `crate::loader::cxx`,
-//! `crate::fw`, and `crate::iphone_32bit`. Uses `arm32_bridge::ios32` for errno tables, `super::near`
+//! `crate::fw`, and `crate::iphone_32bit`. Uses `arm32_bridge::engine::apple_error_numbers`, `super::near`
 //! and `super::threads`, `crate::loader::{output, symbols}`, and `crate::apple::services::paths`.
 //!
 //! Main parts, in order: `STDOUT_CELL`/`CellAddr`, Darwin errno translation, `open`/`openat`/`fcntl`,
@@ -37,7 +37,7 @@ impl CellAddr {
 // ----- errno -----
 
 pub(crate) fn apple_errno(linux: i32) -> i32 {
-    arm32_bridge::iphone_32bit::darwin_errno(linux)
+    arm32_bridge::engine::apple_error_numbers::darwin_errno(linux)
 }
 
 thread_local! {
@@ -69,7 +69,7 @@ pub(crate) fn set_apple_errno(apple: i32) {
 
 /// The Linux number for an Apple errno (for the system's messages).
 pub(crate) fn linux_errno(apple: i32) -> Option<i32> {
-    arm32_bridge::iphone_32bit::linux_errno_from_darwin(apple)
+    arm32_bridge::engine::apple_error_numbers::linux_errno_from_darwin(apple)
 }
 
 // ----- open / fcntl -----

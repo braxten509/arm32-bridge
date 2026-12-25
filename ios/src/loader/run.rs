@@ -2,7 +2,7 @@
 //!
 //! Used by `ios/src/main.rs` (PC runner) and `super::android` (phone launcher). Uses
 //! `super::{cxx, load, program_loader_image, report, start_up, symbols}`, `crate::apple_objects`,
-//! `crate::apple_system`, `crate::fw`, and `crate::iphone_32bit` (when launching a 32-bit
+//! `crate::apple_system`, `crate::fw`, and `super::translator_link` (when launching a 32-bit
 //! iPhone program).
 //!
 //! Main parts, in order: `setup` symbol registration, `run` launcher, and `find_program`.
@@ -46,12 +46,9 @@ pub fn run(app_folder: &str) -> Result<(), String> {
     let program = find_program(&app_folder)?;
     // armv7-only programs run on the translator; the window, run loop and the rest stay ours.
     let file = std::fs::read(&program).map_err(|error| format!("can't read {program}: {error}"))?;
-    if crate::iphone_32bit::is_guest32_program(&file) {
-        drop(file);
-        crate::log!("loading {program} (32-bit: runs on the translator)");
-        return crate::iphone_32bit::run(&app_folder, &program);
+    if let Some(ended) = super::translator_link::run_32_bit(file, &app_folder, &program) {
+        return ended;
     }
-    drop(file);
     crate::log!("loading {program}");
     let loaded = super::load::load(&app_folder, &program)?;
     crate::log!(

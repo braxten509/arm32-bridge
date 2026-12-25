@@ -2,15 +2,15 @@
 //!
 //! Used by `super::register`, `crate::iphone_32bit::net` (`host_open_flags`, `apple_status_flags`),
 //! and `crate::iphone_32bit::darwin_abi_tests`. Uses `arm32_bridge::{android::system_calls,
-//! engine::runtime, iphone_32bit::darwin_errno}` and host `libc`.
+//! engine::{apple_error_numbers, runtime}}` and host `libc`.
 //!
 //! Main parts, in order: Darwin layout and flag constants, public `STAT_SIZE`/`write_stat` and
 //! flag-conversion helpers, `register`, and private `stat`/`statfs`/`statvfs` writers.
 
 use arm32_bridge::android::system_calls::HostFile;
+use arm32_bridge::engine::apple_error_numbers::darwin_errno;
 use arm32_bridge::engine::runtime::{self, mem, shared, ArgSource, Ret, Uc};
 use arm32_bridge::handler;
-use arm32_bridge::iphone_32bit::darwin_errno;
 
 use super::super::function;
 use super::{checked, checked64, host_cstring, host_errno};

@@ -298,7 +298,7 @@ const IMAGE_PROPERTY_CONSTANTS: &[(&str, &str)] = &[
     ("kCGImagePropertyPNGAuthor", "Author"),
     ("kCGImagePropertyPNGChromaticities", "Chromaticities"),
     ("kCGImagePropertyPNGCopyright", "Copyright"),
-    ("kCGImagePropertyPNGCreationTime", "CreationTime"),
+    ("kCGImagePropertyPNGCreationTime", "Creation Time"),
     ("kCGImagePropertyPNGDescription", "Description"),
     ("kCGImagePropertyPNGDictionary", "{PNG}"),
     ("kCGImagePropertyPNGGamma", "Gamma"),

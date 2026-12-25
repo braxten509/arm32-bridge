@@ -154,10 +154,13 @@ This program is free software; you can redistribute it and/or modify it under th
 Public License as published by the Free Software Foundation; either version 2 of the License, or (at your
 option) any later version. See [LICENSE](LICENSE).
 
-The bridge and the converter are built with [Unicorn](https://www.unicorn-engine.org/) (GPL version 2, patched
-copy in `vendor/unicorn-engine-sys`, changes listed in its ARM32-BRIDGE.md), so those programs as built are
-shared under GPL version 2.
+The bridge, the converter and the engine for 32-bit iPhone games are built with
+[Unicorn](https://www.unicorn-engine.org/) (GPL version 2, patched copy in `vendor/unicorn-engine-sys`, changes
+listed in its ARM32-BRIDGE.md), so those programs as built are shared under GPL version 2.
 
-For newer iPhone games, a build can carry Swift's open libraries ([Apache 2.0 with Swift's runtime
-exception](ios/swift_libraries/license.txt), changes listed in [their README](ios/swift_libraries/README.md)). They are
-separate programs that you build yourself; none are in this repository.
+The engine for 64-bit iPhone games is a separate program without Unicorn. It can carry Swift's open libraries
+([Apache 2.0 with Swift's runtime exception](ios/swift_libraries/license.txt), changes listed in
+[their README](ios/swift_libraries/README.md)), which you build yourself; none are in this repository. As built, it
+is shared under [GPL version 3](docs/licenses/gpl_3.txt), because the Apache license doesn't go together with version 2.
+
+The app's **Licenses** link lists every part and its license (made by `tools/collect_licenses.py`).
