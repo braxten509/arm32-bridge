@@ -21,13 +21,14 @@ use super::test_support::{
 };
 use super::types::{with_sampling, Sampling, Shown};
 use super::walk::{flatten, frames};
-use crate::apple::core_data::{collections, progress, run_loop, string};
+use crate::apple::core_data::{collections, progress, string};
 use crate::apple::graphics::drawing::{self, TextLook};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::{animation, layers};
 use crate::apple::screens::controls::{self, Insets};
 use crate::apple::screens::views::{self, image_info, make_image, ImageInfo};
 use crate::apple::shared::object;
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Text on two windows at once keeps every file while both show it,
@@ -450,7 +451,15 @@ fn image_views_show_their_animation_pictures_in_turn() {
     runtime::send(shown, "startAnimating", &[]);
     animation::commit();
     assert_eq!(runtime::send(shown, "isAnimating", &[]) & 0xFF, 1);
-    let start = run_loop::media_time();
+    // The animation's own begin, so a slow machine can't move the samples along it.
+    let copy = runtime::send(
+        runtime::send(shown, "layer", &[]),
+        "animationForKey:",
+        &[string::make("contents")],
+    );
+    let start = property_get(copy, "beginTime")
+        .map(f64::from_bits)
+        .expect("a begin time");
     let at = |offset: f64| {
         let node = with_sampling(
             Sampling {

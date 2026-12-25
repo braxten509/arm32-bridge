@@ -14,7 +14,7 @@ use super::cache::Classes;
 use super::live;
 use super::resolve::{compose_groups, resolve, COLOR_PREFIX};
 use super::snapshot::snapshot;
-use super::test_support::{at, new_layer, new_view, rect, send_struct, setup, view, TEXT_FILES};
+use super::test_support::{at, new_layer, new_view, rect, send_struct, setup, view, FAR_AHEAD, TEXT_FILES};
 use super::types::{with_phone_anim, with_sampling, LiveAnim, Node, Picture, Sampling};
 use super::walk::{flatten, flatten_at};
 use crate::apple::core_data::{collections, run_loop, string};
@@ -191,7 +191,7 @@ fn live_scenes_last_until_phone_lets_them_go() {
         );
         runtime::send(window, "addSubview:", &[label]);
         let layer = runtime::send(label, "layer", &[]);
-        let begin = run_loop::media_time();
+        let begin = run_loop::media_time() + FAR_AHEAD;
         let slide = runtime::send(
             runtime::class_named("CABasicAnimation"),
             "animationWithKeyPath:",
@@ -273,7 +273,7 @@ fn live_scenes_show_any_moment_where_list_would() {
         );
         runtime::send(window, "addSubview:", &[card]);
         let layer = runtime::send(card, "layer", &[]);
-        let begin = run_loop::media_time();
+        let begin = run_loop::media_time() + FAR_AHEAD;
         let linear = runtime::send(
             runtime::class_named("CAMediaTimingFunction"),
             "functionWithName:",
@@ -409,7 +409,7 @@ fn still_one_picture_layer_can_be_in_live_scene() {
             &[runtime::send(runtime::class_named("UIColor"), "redColor", &[])],
         );
         runtime::send(window, "addSubview:", &[card]);
-        let begin = run_loop::media_time();
+        let begin = run_loop::media_time() + FAR_AHEAD;
         let linear = runtime::send(
             runtime::class_named("CAMediaTimingFunction"),
             "functionWithName:",

@@ -26,6 +26,11 @@ use crate::loader::run;
 /// checking that files stay must not see another test's screen evict them.
 pub(super) static TEXT_FILES: Mutex<()> = Mutex::new(());
 
+/// Set begin times start this many seconds ahead of now.
+///
+/// No other test's tick can then finish the animation before it is sampled, however slow the computer.
+pub(super) const FAR_AHEAD: f64 = 3600.0;
+
 /// Initializes the iOS runtime and framework classes once per test process.
 pub(super) fn setup() {
     static ONCE: Once = Once::new();

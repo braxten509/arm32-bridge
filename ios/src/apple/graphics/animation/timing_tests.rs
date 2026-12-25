@@ -270,6 +270,7 @@ fn screen_shows_nothing_from_before_commit() {
 /// the same animation timestamp 10 ms earlier in real time.
 #[test]
 fn lead_change_moves_the_wake_already_set() {
+    let _still = run_loop::hold_media_time();
     let wake = Mutex::new(f64::INFINITY);
     let posted = RefCell::new(Vec::new());
     let (end, first_span) = run_loop::with_animation_lead(0.026, || {

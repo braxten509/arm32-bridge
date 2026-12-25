@@ -398,6 +398,7 @@ fn the_keyboard_tells_when_it_shows_and_hides() {
 /// Animated progress-bar updates ease the drawn fill while updating the stored property at once.
 #[test]
 fn progress_bars_animate_their_fill() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let bar = new_view_named("UIProgressView", Rect::new(0.0, 0.0, 100.0, 9.0));

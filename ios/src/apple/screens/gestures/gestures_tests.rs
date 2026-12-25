@@ -281,6 +281,7 @@ fn touched_view_may_refuse_recognizer() {
 /// Checks failure requirements, mid-touch disabling, and scaled-view pan translation coordinates.
 #[test]
 fn recognizers_wait_for_failure_stay_off_and_measure_in_their_view() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     run_loop::as_main(wait_for_failure_stay_off_and_measure);

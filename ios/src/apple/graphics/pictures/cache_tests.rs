@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use super::cache::{label_look_kept, with_caching, LOOKS_MADE};
 use super::schedule::{hold_list, HOLD_MOST};
-use super::test_support::{all_frames, commit_build, full_build, new_view, rect, send_struct, setup, white_picture};
+use super::test_support::{
+    all_frames, commit_build, full_build, new_view, rect, send_struct, setup, white_picture, FAR_AHEAD,
+};
 use super::tick::first_frame;
 use super::types::Sampling;
 use super::verify::{commit_needed, mark_committed};
@@ -390,7 +392,7 @@ fn animated_child_under_static_parent_is_rebuilt_while_list_matches_full_build()
     );
     send_struct(animation, "setDuration:", 1.0f64);
     let layer = runtime::send(moving, "layer", &[]);
-    let start = run_loop::media_time();
+    let start = run_loop::media_time() + FAR_AHEAD;
     send_struct(animation, "setBeginTime:", start);
     runtime::send(layer, "addAnimation:forKey:", &[animation, 0]);
     // A build without coming frames (as before an animation's commit),

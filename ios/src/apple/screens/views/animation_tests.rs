@@ -131,6 +131,7 @@ fn old_style_animations_tell_their_delegate_when_they_stop() {
 /// Checks view animation presentation values, completion timing, legacy blocks, and touch ignoring.
 #[test]
 fn view_animations_show_the_way_and_finish_at_the_end() {
+    let _still = run_loop::hold_media_time();
     let _turn = typing::TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -388,6 +389,7 @@ fn empty_old_style_commits_tell_did_stop_at_once() {
 /// Checks no-op animation skipping and `BeginFromCurrentState` starting values.
 #[test]
 fn setting_the_value_an_animation_heads_for_adds_no_animation() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static FIRST: AtomicUsize = AtomicUsize::new(0);
@@ -456,6 +458,7 @@ fn setting_the_value_an_animation_heads_for_adds_no_animation() {
 /// Checks nested block timing inheritance and `UIViewAnimationOptionLayoutSubviews`.
 #[test]
 fn nested_animation_blocks_take_the_outer_blocks_timing() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let view = new_test_view("UIView", Rect::new(0.0, 0.0, 100.0, 100.0));
@@ -492,6 +495,7 @@ fn nested_animation_blocks_take_the_outer_blocks_timing() {
 /// Checks that bounds, position, and backgroundColor animate inside an animation block.
 #[test]
 fn size_and_colour_animate_in_block() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let view = new_test_view("UIView", Rect::new(0.0, 0.0, 100.0, 100.0));
