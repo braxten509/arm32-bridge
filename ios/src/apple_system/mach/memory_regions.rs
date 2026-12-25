@@ -10,7 +10,7 @@
 //! shared helpers for `memory_mapping`, remap steps, and the `/proc/self/maps` reader.
 
 use super::kernel::KERN_SUCCESS;
-use crate::apple_system::near;
+use crate::apple_system::near::{self, MAP_FIXED_NO_REPLACE};
 use crate::loader::symbols::Registry;
 
 extern "C" {
@@ -19,7 +19,6 @@ extern "C" {
 
 const MREMAP_MAY_MOVE: i32 = 1;
 const MREMAP_FIXED: i32 = 2;
-const MAP_FIXED_NO_REPLACE: i32 = 0x10_0000;
 
 const KERN_INVALID_ADDRESS: i32 = 1;
 const KERN_NO_SPACE: i32 = 3;

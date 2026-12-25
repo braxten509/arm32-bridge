@@ -15,13 +15,14 @@
 //! Main parts, in order: reservation constants, `Area` and signal-masking `Quiet` guard, `map_low`,
 //! public `contains`/`map`/`unmap`/`claim`/`first_used_part` entry points, free-run `join`, and unit tests.
 
-use arm32_bridge::engine::virtual_memory::MAP_FIXED_NOREPLACE;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const SIZE: usize = 12 << 30;
 const LINE: usize = 4 << 30;
+/// Linux's flag to map at an exact address only when nothing is there (missing in `libc` for Android).
+pub const MAP_FIXED_NO_REPLACE: i32 = 0x10_0000;
 /// Where `map_low` starts looking: above the first 4 GiB, which Android's own runtime uses.
 const LOWEST: usize = 16 << 30;
 /// The first address LuaJIT refuses.
@@ -74,7 +75,7 @@ pub fn map_low(length: usize, protection: i32, extra_flags: i32) -> Option<usize
             continue;
         }
         // Fails when something is there already. A system too old to know the flag gives another place.
-        match map_at(place, MAP_FIXED_NOREPLACE as i32) {
+        match map_at(place, MAP_FIXED_NO_REPLACE) {
             Some(address) if address == place => return Some(address),
             Some(elsewhere) => unsafe {
                 libc::munmap(elsewhere as *mut _, length);
