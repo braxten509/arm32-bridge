@@ -417,6 +417,7 @@ fn print_after(after: &After, print: &mut Print) -> Result<(), String> {
         shape,
         picture,
         label,
+        pieces,
         copies,
         step,
         inner,
@@ -535,6 +536,10 @@ fn print_after(after: &After, print: &mut Print) -> Result<(), String> {
             print.float(*minimum);
         }
         print.rect(*rect);
+    }
+    print.count(pieces.len());
+    for piece in pieces {
+        print.text(&format!("{piece:?}"));
     }
     print.count(*copies);
     print.transform(*step);

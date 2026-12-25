@@ -144,7 +144,11 @@ Known differences:
 - [x] Skies of 3D scenes: six pictures, strips and round pictures (`scene_kit/skies.rs`), and `lightingEnvironment` as one
       even light for physically based materials (`programs/skies.m`)
 - [ ] Bones, blended shapes and animations inside `.scn` files: no sample has any, so they are only named in the log
-- [ ] 3D particles that bump into things, joint limits, motors and vehicles; lights and bent sprites in 2D scenes
+- [x] 3D physics (`scene_kit/solid_bodies/`, plain numbers, tied to the scene by `world_step.rs`): real shapes, turning,
+      rubbing, piles, joints with limits and motors, cars, questions to the world (`programs/bodies_3d.m`)
+- [x] What a line or a finger hits in a 3D scene, with a game's options (`scene_kit/line_hits.rs`, `programs/line_hits.m`)
+- [x] Wheels of pickers follow a finger (`screens/controls/wheel_motion.rs`, `programs/wheel_pickers.m`, `date_wheels.m`)
+- [ ] 3D particles that bump into things; lights (their fading needs measuring on Apple's side) and bent sprites in 2D scenes
 - [x] Sprites: a full physics engine (real outlines, tumbling, joints, fields), in `sprite_kit/rigid_bodies/`
 - [x] Tinted pictures and `maskedCorners`
 - [x] GameplayKit (`services/gameplay_kit/`) and particle layers (`CAEmitterLayer`, `layers/emitter_*.rs`)
@@ -206,3 +210,7 @@ Known differences:
   of 1.8), which `services/system/saved_colors.rs` turns into the iPhone's. Its base colors differ a little too; the mix
   was worked out from colors the samples hold in both ways (72 different ones). Those with a part that was cut off at 0
   or 1 can still be up to 0.25 off. Not yet compared with Apple: `scene_files`, `scene_files_3d`, `newer_2d`, `newer_3d`.
+- 2026-12-25: 3D bodies had been balls and boxes that never turn; now they roll, topple, pile up, hang on joints and
+  drive. In the try-out a ball rolls down a slope to 0.1% of the textbook speed, and a box dropped flat stays put. To
+  ask the Mac: whether jointed bodies bump into each other, which way a car drives with a positive force, what a line
+  test finds without a search mode, and whether double-sided surfaces can be hit from behind.

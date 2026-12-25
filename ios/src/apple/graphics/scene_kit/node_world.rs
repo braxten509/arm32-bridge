@@ -3,11 +3,12 @@
 //! Used by `super::node` (`register`), and by `super::node_vectors`, which offers the same calls with
 //! vector registers.
 //!
-//! Uses `super::{math, node, node_hierarchy, node_methods, scene_queries}` and `crate::apple::shared`.
+//! Uses `super::{math, node, node_hierarchy, node_methods, line_hits}` and `crate::apple::shared`.
 //!
 //! Main parts, in order: `register_methods`, the directions, the turn and matrix in the scene, moves
 //! and turns from where the node is, and the hit test.
 
+use super::line_hits::hits_between;
 use super::math::{
     matrix4_decompose, matrix4_invert, matrix4_multiply, matrix4_transform_direction, matrix4_transform_point,
     quaternion_inverse, quaternion_multiply, quaternion_normalize, quaternion_rotate, vector3_add, vector3_normalize,
@@ -15,7 +16,6 @@ use super::math::{
 };
 use super::node::{node_set_orientation, node_set_position, node_world_matrix, with_node};
 use super::node_methods::node_set_transform;
-use super::scene_queries::segment_hits;
 use crate::apple::core_data::collections;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
@@ -157,8 +157,8 @@ pub(super) extern "C" fn rotate_around(this: Id, selector: Sel, by: ScnVector4, 
 }
 
 /// What a straight line between two points, seen from this node, goes through in the tree below it.
-extern "C" fn hit_test_segment(this: Id, _: Sel, from: ScnVector3, to: ScnVector3, _options: Id) -> Id {
+extern "C" fn hit_test_segment(this: Id, _: Sel, from: ScnVector3, to: ScnVector3, options: Id) -> Id {
     let world = node_world_matrix(this);
     let [from, to] = [from, to].map(|point| matrix4_transform_point(world, point));
-    collections::array_autoreleased(&segment_hits(this, from, to))
+    collections::array_autoreleased(&hits_between(this, from, to, options))
 }

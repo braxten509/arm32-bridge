@@ -15,14 +15,13 @@
 use super::action_runner::step_tree_actions;
 use super::frames::{self, frame_image, overlay_scene, present_view_frame};
 use super::held_nodes;
+use super::line_hits::hits_under;
 use super::math::ScnVector3;
 use super::node_animations::presenting;
 use super::particles;
 use super::physics_world::step_physics_world;
 use super::scene::{ensure_scene_children, scene_paused};
-use super::scene_queries::{
-    node_in_frustum, project_world_point, ray_hit_test_scene, resolve_camera_matrices, unproject_screen_point,
-};
+use super::scene_queries::{node_in_frustum, project_world_point, resolve_camera_matrices, unproject_screen_point};
 use super::scene_sounds;
 use super::transaction::{self, run_block_later};
 use crate::apple::core_data::{collections, run_loop, string};
@@ -519,7 +518,7 @@ extern "C" fn renderer_snapshot_at_time(this: Id, _: Sel, time: f64, size: Size,
     counted::autorelease(image)
 }
 
-extern "C" fn renderer_hit_test(this: Id, _: Sel, point: Point, _options: Id) -> Id {
+extern "C" fn renderer_hit_test(this: Id, _: Sel, point: Point, options: Id) -> Id {
     let scene = renderer_scene(this, 0);
     if scene == 0 {
         return collections::array_autoreleased(&[]);
@@ -528,7 +527,8 @@ extern "C" fn renderer_hit_test(this: Id, _: Sel, point: Point, _options: Id) ->
     let (width, height, _) = viewport_dimensions(this);
     let camera = presenting(|| resolve_camera_matrices(root_node, renderer_point_of_view(this, 0), width, height));
     // What was touched is what was seen: moving things are where their animations have them.
-    let hits = presenting(|| ray_hit_test_scene(root_node, &camera, point.x as f32, point.y as f32, width, height));
+    let (place, size) = ((point.x as f32, point.y as f32), (width, height));
+    let hits = presenting(|| hits_under(root_node, &camera, place, size, options));
     collections::array_autoreleased(&hits)
 }
 

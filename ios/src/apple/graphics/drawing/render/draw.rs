@@ -16,6 +16,7 @@ use super::super::{
 };
 use super::gather::{gather, gather_after, placement, After, Look, Own};
 use crate::apple::graphics::geometry::{self, Rect, IDENTITY};
+use crate::apple::screens::pickers::Piece;
 use crate::apple_objects::runtime::{self, Id};
 
 /// Maximum sublayer recursion depth to stop cyclic or runaway layer trees.
@@ -135,22 +136,27 @@ fn clip_to_corners_in(context: Id, look: &Look) {
     }
 }
 
+/// Fills a box, with round corners when `radius` says so.
+fn fill_box(context: Id, bounds: Rect, radius: f64, square_corners: u8, color: [f64; 4]) {
+    if let Some(mut canvas_guard) = canvas("-[CALayer renderInContext:]", context) {
+        let saved = canvas_guard.state.fill;
+        canvas_guard.state.fill = color;
+        if radius > 0.0 {
+            let mut outline = shapes::Outline::default();
+            outline.partly_rounded_rect(bounds, radius, square_corners, &canvas_guard.to_device());
+            canvas_guard.fill_outline(&outline, false);
+        } else {
+            canvas_guard.fill_rect(bounds);
+        }
+        canvas_guard.state.fill = saved;
+    }
+}
+
 /// Paints the layer's own background (rounded by `corner_radius`) and contents or `-drawInContext:`.
 fn draw_own(context: Id, layer: Id, look: &Look) {
     let (bounds, radius) = (look.bounds, look.corner_radius);
     if let Some(color) = look.background {
-        if let Some(mut canvas_guard) = canvas("-[CALayer renderInContext:]", context) {
-            let saved = canvas_guard.state.fill;
-            canvas_guard.state.fill = color;
-            if radius > 0.0 {
-                let mut outline = shapes::Outline::default();
-                outline.partly_rounded_rect(bounds, radius, look.square_corners, &canvas_guard.to_device());
-                canvas_guard.fill_outline(&outline, false);
-            } else {
-                canvas_guard.fill_rect(bounds);
-            }
-            canvas_guard.state.fill = saved;
-        }
+        fill_box(context, bounds, radius, look.square_corners, color);
     }
     match &look.own {
         Own::Picture(Some(bitmap)) => {
@@ -208,5 +214,16 @@ fn draw_over(context: Id, after: &After, bounds: Rect) {
     }
     if let Some((look, rect)) = &after.label {
         draw_text_look("-[CALayer renderInContext:]", context, look, *rect);
+    }
+    for piece in &after.pieces {
+        let (color, rect, radius) = match piece {
+            Piece::Text(look, rect) => {
+                draw_text_look("-[CALayer renderInContext:]", context, look, *rect);
+                continue;
+            }
+            Piece::Color(color, rect) => (color, rect, 0.0),
+            Piece::Dot(color, rect) => (color, rect, rect.size.width / 2.0),
+        };
+        fill_box(context, *rect, radius, 0, *color);
     }
 }

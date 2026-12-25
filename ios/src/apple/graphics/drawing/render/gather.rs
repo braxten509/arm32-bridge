@@ -14,11 +14,13 @@ use std::sync::{Arc, Mutex};
 use super::super::{
     color_rgba, drawable, image_cg, path_points, shown_image, Bitmap, ShownImage, StrokeStyle, TextLook,
 };
+use super::control_pieces::pieces_of;
 use super::draw::content_rect;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::graphics::layers::{self, Child};
 use crate::apple::graphics::metal;
 use crate::apple::screens::controls;
+use crate::apple::screens::pickers::Piece;
 use crate::apple::screens::views;
 use crate::apple::shared::bridge_hooks;
 use crate::apple_objects::runtime::{self, lock, Id};
@@ -58,6 +60,8 @@ pub(super) struct After {
     pub(super) shape: Option<ShapeLook>,
     pub(super) picture: Option<(ShownImage, Rect)>,
     pub(super) label: Option<(TextLook, Rect)>,
+    /// Page dots, picker rows, typed text and progress bars.
+    pub(super) pieces: Vec<Piece>,
     pub(super) copies: usize,
     pub(super) step: Transform,
     pub(super) inner: Transform,
@@ -210,6 +214,7 @@ pub(super) fn gather_after(layer: Id, bounds: Rect) -> After {
         shape,
         picture,
         label,
+        pieces: pieces_of(view, bounds),
         copies,
         step,
         inner: sublayer_step(layer, bounds),
@@ -276,7 +281,7 @@ fn is_own_code(implementation: usize) -> bool {
     own
 }
 
-fn is_kind(object: Id, name: &str) -> bool {
+pub(super) fn is_kind(object: Id, name: &str) -> bool {
     let class = runtime::class_named(name);
     let runtime_state = lock();
     object != 0 && class != 0 && runtime_state.is_subclass(runtime_state.class_of(object), class)

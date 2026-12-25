@@ -11,6 +11,7 @@
 mod action_runner;
 mod actions;
 mod bending;
+mod body_shapes;
 mod camera_light;
 mod chip;
 mod clipping;
@@ -23,6 +24,7 @@ mod geometry;
 mod geometry_buffers;
 mod held_nodes;
 mod joints;
+mod line_hits;
 mod material;
 pub mod math;
 mod math_symbols;
@@ -51,6 +53,7 @@ mod saved_shapes;
 mod saved_values;
 mod scene;
 mod scene_animation;
+mod scene_names;
 mod scene_passes;
 mod scene_queries;
 mod scene_sounds;
@@ -58,9 +61,12 @@ mod scene_view;
 mod shading;
 mod shape_pieces;
 mod skies;
+mod solid_bodies;
 mod texture;
 mod transaction;
 mod tube_mesh;
+mod vehicles;
+mod world_step;
 
 use crate::apple_objects::runtime;
 use crate::loader::symbols::Registry;
@@ -96,6 +102,8 @@ pub fn register(registry: &mut Registry) {
     particles::register(registry);
     extrusions::register();
     joints::register();
+    vehicles::register();
+    scene_names::register(registry);
     force_fields::register();
     scene_sounds::register();
     newer_values::register();
@@ -107,4 +115,7 @@ pub fn register(registry: &mut Registry) {
     }
     runtime::on_object_finished(node_animations::forget);
     runtime::on_object_finished(held_nodes::forget);
+    runtime::on_object_finished(body_shapes::forget);
+    runtime::on_object_finished(world_step::forget);
+    runtime::on_object_finished(vehicles::forget);
 }

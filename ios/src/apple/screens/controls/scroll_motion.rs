@@ -108,7 +108,7 @@ pub(super) fn start_slide(view: Id, to: Point, end: SlideEnd) {
         .unwrap()
         .get_or_insert_with(HashMap::new)
         .insert(view, slide);
-    run_loop::post_after(coast_delay(), Box::new(move || slide_tick(view)));
+    run_loop::post_after(frame_delay(), Box::new(move || slide_tick(view)));
 }
 
 /// Advances an active slide to `now` with cubic ease-out, returning `false` once finished.
@@ -193,7 +193,7 @@ pub(super) fn start_coast(view: Id, velocity: Point) {
             last: run_loop::media_time(),
         },
     );
-    run_loop::post_after(coast_delay(), Box::new(move || coast_tick(view)));
+    run_loop::post_after(frame_delay(), Box::new(move || coast_tick(view)));
 }
 
 /// Advances an active coast to `now`, returning `false` when speed drops below threshold or hits an edge.
@@ -284,12 +284,12 @@ pub(super) fn page_target(view: Id, axis: u8, velocity: Point) -> Point {
 fn slide_tick(view: Id) {
     pictures::draw_soon();
     if slide_step(view, run_loop::media_time()) {
-        run_loop::post_after(coast_delay(), Box::new(move || slide_tick(view)));
+        run_loop::post_after(frame_delay(), Box::new(move || slide_tick(view)));
     }
 }
 
 /// Returns the delay until the next display refresh grid tick (or 1/60 s before vsync is known).
-fn coast_delay() -> f64 {
+pub(super) fn frame_delay() -> f64 {
     let now = run_loop::media_time();
     match vsync::grid() {
         (origin, step) if step > 0.0 => vsync::next_on_grid(origin, step, now) - now,
@@ -300,7 +300,7 @@ fn coast_delay() -> f64 {
 fn coast_tick(view: Id) {
     pictures::draw_soon();
     if coast_step(view, run_loop::media_time()) {
-        run_loop::post_after(coast_delay(), Box::new(move || coast_tick(view)));
+        run_loop::post_after(frame_delay(), Box::new(move || coast_tick(view)));
     }
 }
 

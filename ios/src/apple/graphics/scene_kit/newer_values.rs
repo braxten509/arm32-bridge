@@ -169,14 +169,6 @@ const ADDED: &[Described] = &[
         of_object: &[("colorGrading", Part("SCNMaterialProperty"))],
         ..BARE
     },
-    Described {
-        name: "SCNPhysicsWorld",
-        of_object: &[(
-            "convexSweepTestWithShape:fromTransform:toTransform:options:",
-            crate::apple::shared::described::Answer::EmptyList,
-        )],
-        ..BARE
-    },
 ];
 
 pub(super) fn register() {
@@ -220,13 +212,15 @@ pub(super) fn factors(body: Id) -> [ScnVector3; 2] {
     [read(body, VELOCITY, VECTOR3_ONE), read(body, ANGULAR, VECTOR3_ONE)]
 }
 
-/// A vector with each part multiplied by the other's.
-pub(super) fn by_parts(vector: ScnVector3, parts: ScnVector3) -> ScnVector3 {
-    ScnVector3 {
-        x: vector.x * parts.x,
-        y: vector.y * parts.y,
-        z: vector.z * parts.z,
-    }
+/// How hard each axis of a body is to turn, if the game says so itself.
+pub(super) fn inertia_given(body: Id) -> Option<ScnVector3> {
+    let is_own = property_get(body, "usesDefaultMomentOfInertia") == Some(0);
+    is_own.then(|| read(body, INERTIA, VECTOR3_ZERO))
+}
+
+/// Where a body has the middle of its mass, seen from its node.
+pub(super) fn mass_offset_of(body: Id) -> ScnVector3 {
+    read(body, OFFSET, VECTOR3_ZERO)
 }
 
 vector_property!(velocity_factor, set_velocity_factor, VELOCITY, VECTOR3_ONE);

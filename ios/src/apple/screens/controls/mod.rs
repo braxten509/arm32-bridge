@@ -69,6 +69,8 @@ mod web_kit_scripts;
 mod web_kit_settings;
 mod web_kit_store;
 mod web_views;
+mod wheel_motion;
+mod wheel_picker;
 
 #[cfg(test)]
 mod alerts_tests;
@@ -108,6 +110,7 @@ pub(crate) use scroll::{scrolling, tracking};
 pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
 pub(crate) use spinners::spinner_show;
 pub(crate) use tables::{clear_selection, deselect_path, registered_class, same_path, select_path, selected};
+pub(super) use wheel_picker::pieces as picker_pieces;
 
 /// Registers all UIKit control, text, scrolling, navigation, table, collection, alert, and picker classes.
 pub fn register(registry: &mut Registry) {
@@ -147,6 +150,7 @@ pub fn register(registry: &mut Registry) {
     steppers::register();
     segmented_control::register();
     date_picker::register();
+    wheel_picker::register();
     stack_view::register(registry);
     visual_effects::register();
     motion_effects::register();

@@ -19,6 +19,7 @@ use super::math::{
     vector3_normalize, vector3_scale, vector3_sub, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY, VECTOR3_ZERO,
 };
 use super::node::node_world_matrix;
+use super::scene_names::matrix_in;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Make;
@@ -162,6 +163,11 @@ fn forget(object: Id) {
 
 fn held(object: Id, key: &'static str) -> Id {
     property_get(object, key).unwrap_or(0) as Id
+}
+
+/// Whether bones or blended shapes can move a node's shape out of the box it rests in.
+pub(super) fn bends(node: Id) -> bool {
+    ANY.load(Ordering::Relaxed) && (held(node, "morpher") != 0 || held(node, "skinner") != 0)
 }
 
 /// The mesh of a node as it is right now, and where that mesh stands when that isn't where the node does.
@@ -316,25 +322,16 @@ extern "C" fn make_skinner(class: Class, _: Sel, geometry: Id, bones: Id, rests:
                 .collect()
         })
         .collect();
-    let to_bones = collections::array_items(rests).into_iter().map(matrix_of).collect();
+    let to_bones = collections::array_items(rests)
+        .into_iter()
+        .map(|value| matrix_in(value).unwrap_or(MATRIX4_IDENTITY))
+        .collect();
     SKINS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(made, Arc::new(Skin { pulls, to_bones }));
     counted::autorelease(made)
-}
-
-/// The matrix in an `NSValue`.
-fn matrix_of(value: Id) -> ScnMatrix4 {
-    let selector = runtime::sel("SCNMatrix4Value");
-    match runtime::imp_for(value, selector) {
-        Some(implementation) if value != 0 => {
-            let read: extern "C" fn(Id, Sel) -> ScnMatrix4 = unsafe { std::mem::transmute(implementation) };
-            read(value, selector)
-        }
-        _ => MATRIX4_IDENTITY,
-    }
 }
 
 /// The mesh where its bones have it, in the world.
@@ -380,10 +377,7 @@ fn bent(skinner: Id, mesh: &DecodedMesh) -> Option<DecodedMesh> {
 }
 
 fn held_matrix(skinner: Id) -> ScnMatrix4 {
-    match held(skinner, "baseGeometryBindTransform") {
-        0 => MATRIX4_IDENTITY,
-        value => matrix_of(value),
-    }
+    matrix_in(held(skinner, "baseGeometryBindTransform")).unwrap_or(MATRIX4_IDENTITY)
 }
 
 extern "C" fn bind_transform(this: Id, _: Sel) -> ScnMatrix4 {

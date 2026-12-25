@@ -1,7 +1,7 @@
 //! `SCNPhysicsShape`, `SCNPhysicsBody`, `SCNPhysicsContact`, and `SCNHitTestResult`.
 //!
 //! Used by `super::register`, `super::physics_world`, and `super::scene_queries`. Stores shape
-//! bounding volumes, rigid-body dynamics parameters, contact records, and 3D hit-test results.
+//! sources, rigid-body dynamics parameters, contact records, and 3D hit-test results.
 //!
 //! Uses `super::geometry`, `super::math`, `super::node`, `crate::apple::graphics::geometry`,
 //! `crate::apple::shared::{counted, object, properties}`, `crate::apple_objects::runtime`, and
@@ -13,12 +13,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::geometry;
-use super::math::{
-    vector3_add, vector3_cross, vector3_length, vector3_normalize, vector3_scale, ScnBoundingBox, ScnMatrix4,
-    ScnVector3, ScnVector4, MATRIX4_IDENTITY, VECTOR3_ZERO,
-};
-use super::node::node_local_bounds;
+use super::body_shapes;
+use super::math::{vector3_add, vector3_scale, ScnMatrix4, ScnVector3, ScnVector4, MATRIX4_IDENTITY, VECTOR3_ZERO};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -41,7 +37,6 @@ const DEFAULT_RESTITUTION: f64 = 0.5;
 const DEFAULT_FRICTION: f64 = 0.5;
 const DEFAULT_DAMPING: f64 = 0.1;
 
-static SHAPE_BOUNDS: Mutex<Option<HashMap<Id, ScnBoundingBox>>> = Mutex::new(None);
 static BODY_TABLE: Mutex<Option<HashMap<Id, BodyState>>> = Mutex::new(None);
 static CONTACT_TABLE: Mutex<Option<HashMap<Id, ContactState>>> = Mutex::new(None);
 static HIT_RESULT_TABLE: Mutex<Option<HashMap<Id, HitTestState>>> = Mutex::new(None);
@@ -64,6 +59,18 @@ pub struct BodyState {
     pub contact_test_bit_mask: usize,
     pub accumulated_force: ScnVector3,
     pub accumulated_torque: ScnVector3,
+    /// Twists that act at once, waiting for the next step to know how hard the body is to turn.
+    pub torque_impulse: ScnVector3,
+    pub pushes_at: Vec<PushAt>,
+    pub is_resting: bool,
+}
+
+/// A push at a point of a body's node.
+#[derive(Clone, Copy)]
+pub struct PushAt {
+    pub at: ScnVector3,
+    pub force: ScnVector3,
+    pub at_once: bool,
 }
 
 impl BodyState {
@@ -80,11 +87,14 @@ impl BodyState {
             angular_velocity: ScnVector4::default(),
             affected_by_gravity: true,
             category_bit_mask: if body_type == BODY_STATIC { 2 } else { 1 },
-            // Things that never move do not hit each other.
+            // Apple's own fixed bodies leave out other fixed ones.
             collision_bit_mask: if body_type == BODY_STATIC { !2 } else { usize::MAX },
             contact_test_bit_mask: 0,
             accumulated_force: VECTOR3_ZERO,
             accumulated_torque: VECTOR3_ZERO,
+            torque_impulse: VECTOR3_ZERO,
+            pushes_at: Vec::new(),
+            is_resting: false,
         }
     }
 }
@@ -98,6 +108,8 @@ pub struct ContactState {
     pub contact_normal: ScnVector3,
     pub collision_impulse: f64,
     pub penetration_distance: f64,
+    /// How much of its way a moved shape had gone.
+    pub sweep_fraction: f64,
 }
 
 /// Stored fields for an `SCNHitTestResult` instance.
@@ -177,6 +189,7 @@ pub(super) fn register() {
             ("applyForce:atPosition:impulse:", body_apply_force_at_position as usize),
             ("applyTorque:impulse:", body_apply_torque as usize),
             ("isResting", body_is_resting as usize),
+            ("setResting:", body_set_resting as usize),
             ("clearAllForces", body_clear_all_forces as usize),
             ("resetTransform", body_reset_transform as usize),
         ],
@@ -194,6 +207,7 @@ pub(super) fn register() {
             ("contactNormal", contact_normal as usize),
             ("collisionImpulse", contact_collision_impulse as usize),
             ("penetrationDistance", contact_penetration_distance as usize),
+            ("sweepTestFraction", contact_sweep_fraction as usize),
         ],
     );
 
@@ -216,15 +230,6 @@ pub(super) fn register() {
             ),
         ],
     );
-}
-
-/// Returns the cached local bounding box of `shape`, if any.
-pub fn shape_bounds(shape: Id) -> Option<ScnBoundingBox> {
-    SHAPE_BOUNDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|table| table.get(&shape).copied())
 }
 
 /// Runs `operation` with read-only access to `body`'s state.
@@ -305,13 +310,7 @@ extern "C" fn shape_with_geometry(class: Class, _: Sel, geometry_object: Id, opt
     let created = runtime::alloc_instance(class);
     shape_set_source_object(created, 0, geometry_object);
     shape_set_options(created, 0, options);
-    if let Some(bounds) = geometry::geometry_bounds(geometry_object) {
-        SHAPE_BOUNDS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(created, bounds);
-    }
+    body_shapes::keep_geometry(created, geometry_object, options);
     counted::autorelease(created)
 }
 
@@ -319,19 +318,14 @@ extern "C" fn shape_with_node(class: Class, _: Sel, node: Id, options: Id) -> Id
     let created = runtime::alloc_instance(class);
     shape_set_source_object(created, 0, node);
     shape_set_options(created, 0, options);
-    if let Some(bounds) = node_local_bounds(node) {
-        SHAPE_BOUNDS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(created, bounds);
-    }
+    body_shapes::keep_node(created, node, options);
     counted::autorelease(created)
 }
 
-extern "C" fn shape_with_shapes(class: Class, _: Sel, shapes: Id, _transforms: Id) -> Id {
+extern "C" fn shape_with_shapes(class: Class, _: Sel, shapes: Id, transforms: Id) -> Id {
     let created = runtime::alloc_instance(class);
     shape_set_source_object(created, 0, shapes);
+    body_shapes::keep_several(created, shapes, transforms);
     counted::autorelease(created)
 }
 
@@ -447,68 +441,48 @@ extern "C" fn body_set_contact_mask(this: Id, _: Sel, value: usize) {
 }
 extern "C" fn body_apply_force(this: Id, _: Sel, force: ScnVector3, impulse: u8) {
     with_body_mut(this, |state| {
-        if impulse != 0 && state.mass > 0.0 {
-            state.velocity = vector3_add(state.velocity, vector3_scale(force, (1.0 / state.mass) as f32));
+        if impulse != 0 {
+            if state.mass > 0.0 {
+                state.velocity = vector3_add(state.velocity, vector3_scale(force, (1.0 / state.mass) as f32));
+            }
         } else {
             state.accumulated_force = vector3_add(state.accumulated_force, force);
         }
     });
 }
-extern "C" fn body_apply_force_at_position(
-    this: Id,
-    selector: Sel,
-    force: ScnVector3,
-    offset: ScnVector3,
-    impulse: u8,
-) {
-    body_apply_force(this, selector, force, impulse);
-    let torque = vector3_cross(offset, force);
+/// The position is one of the body's node.
+extern "C" fn body_apply_force_at_position(this: Id, _: Sel, force: ScnVector3, at: ScnVector3, impulse: u8) {
+    let at_once = impulse != 0;
     with_body_mut(this, |state| {
-        state.accumulated_torque = vector3_add(state.accumulated_torque, torque);
+        if at_once && state.mass > 0.0 {
+            state.velocity = vector3_add(state.velocity, vector3_scale(force, (1.0 / state.mass) as f32));
+        }
+        state.pushes_at.push(PushAt { at, force, at_once });
     });
 }
 extern "C" fn body_apply_torque(this: Id, _: Sel, torque: ScnVector4, impulse: u8) {
-    let vector = vector3_scale(
-        ScnVector3 {
-            x: torque.x,
-            y: torque.y,
-            z: torque.z,
-        },
-        torque.w,
-    );
+    let ScnVector4 { x, y, z, w } = torque;
+    let twist = vector3_scale(ScnVector3 { x, y, z }, w);
     with_body_mut(this, |state| {
-        if impulse != 0 && state.mass > 0.0 {
-            // Added to the spin the body already has, as vectors.
-            let spin = state.angular_velocity;
-            let current = vector3_scale(
-                ScnVector3 {
-                    x: spin.x,
-                    y: spin.y,
-                    z: spin.z,
-                },
-                spin.w,
-            );
-            let combined = vector3_add(current, vector3_scale(vector, (1.0 / state.mass) as f32));
-            let axis = vector3_normalize(combined);
-            state.angular_velocity = ScnVector4 {
-                x: axis.x,
-                y: axis.y,
-                z: axis.z,
-                w: vector3_length(combined),
-            };
-        } else {
-            state.accumulated_torque = vector3_add(state.accumulated_torque, vector);
-        }
+        let sum = match impulse != 0 {
+            true => &mut state.torque_impulse,
+            false => &mut state.accumulated_torque,
+        };
+        *sum = vector3_add(*sum, twist);
     });
 }
-/// Our bodies never fall asleep.
-extern "C" fn body_is_resting(_: Id, _: Sel) -> bool {
-    false
+extern "C" fn body_is_resting(this: Id, _: Sel) -> bool {
+    with_body(this, |state| state.is_resting)
+}
+extern "C" fn body_set_resting(this: Id, _: Sel, value: u8) {
+    with_body_mut(this, |state| state.is_resting = value != 0);
 }
 extern "C" fn body_clear_all_forces(this: Id, _: Sel) {
     with_body_mut(this, |state| {
         state.accumulated_force = VECTOR3_ZERO;
         state.accumulated_torque = VECTOR3_ZERO;
+        state.torque_impulse = VECTOR3_ZERO;
+        state.pushes_at.clear();
     });
 }
 extern "C" fn body_reset_transform(_this: Id, _: Sel) {}
@@ -539,6 +513,10 @@ extern "C" fn contact_collision_impulse(this: Id, _: Sel) -> f64 {
 }
 extern "C" fn contact_penetration_distance(this: Id, _: Sel) -> f64 {
     contact_snapshot(this).penetration_distance
+}
+
+extern "C" fn contact_sweep_fraction(this: Id, _: Sel) -> f64 {
+    contact_snapshot(this).sweep_fraction
 }
 
 fn hit_snapshot(result: Id) -> HitTestState {

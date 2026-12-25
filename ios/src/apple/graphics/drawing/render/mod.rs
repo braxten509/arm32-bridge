@@ -10,6 +10,7 @@
 //! Main parts, in order: job submodules (`draw`, `gather`, `snapshot_cache`), companion tests,
 //! `content_rect` re-export, public `render_layer`, and per-thread CPU timing helper.
 
+mod control_pieces;
 mod draw;
 mod gather;
 mod snapshot_cache;

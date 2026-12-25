@@ -3,30 +3,24 @@
 //! Used by `super::{register, force_fields}` and `super::physics_world`, once a step. Uses `super::{math, node, node_hierarchy,
 //! physics}`, `crate::apple::shared::{described, object, properties}` and `crate::apple_objects::runtime`.
 //!
-//! A joint holds two points together (a slide lets them part along its axis); the limits of its angles are kept but
-//! not obeyed. A body turns as a ball of its size and mass would.
+//! A joint becomes a link between two solid bodies, which `super::solid_bodies` keeps together. What it held at first
+//! (a point of the world, how far a slide was) is remembered for each world.
 //!
-//! Main parts, in order: the classes, vectors kept on an object, `hold`, and the methods.
+//! Main parts, in order: the classes, vectors kept on an object, joints as links, and the methods.
 
-use super::math::{
-    matrix4_transform_direction, matrix4_transform_point, vector3_add, vector3_cross, vector3_dot, vector3_length,
-    vector3_normalize, vector3_scale, vector3_sub, ScnMatrix4, ScnVector3, ScnVector4, VECTOR3_ZERO,
-};
-use super::node::{node_bounding_ball, node_set_world_position, node_world_matrix};
-use super::physics::{body_snapshot, with_body_mut, BodyState, BODY_DYNAMIC};
+use std::collections::HashMap;
+
+use super::body_shapes::{place_and_scale, wide};
+use super::math::{ScnMatrix4, ScnVector3, VECTOR3_ZERO};
+use super::newer_values::mass_offset_of;
+use super::node::node_world_matrix;
+use super::solid_bodies::{Body, Link, LinkKind, Place, Turn, Vector};
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Kind::{Copied, Real, Strong};
+use crate::apple::shared::described::Kind::{Real, Strong};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-
-/// How often all joints of a step are looked at, as holding one moves the next.
-const ROUNDS: usize = 8;
-/// The part of a joint's gap that is closed in one step.
-const CLOSING: f32 = 0.3;
-/// Of a ball's mass and squared size, what its turning weighs.
-const BALL: f32 = 0.4;
 
 const CLASSES: &[Described] = &[
     Described {
@@ -51,10 +45,10 @@ const CLASSES: &[Described] = &[
         properties: &[
             ("bodyA", Strong),
             ("bodyB", Strong),
-            ("minimumLinearLimit", Real(-1.0)),
-            ("maximumLinearLimit", Real(1.0)),
-            ("minimumAngularLimit", Real(0.0)),
-            ("maximumAngularLimit", Real(0.0)),
+            ("minimumLinearLimit", Real(f64::NEG_INFINITY)),
+            ("maximumLinearLimit", Real(f64::INFINITY)),
+            ("minimumAngularLimit", Real(-std::f64::consts::PI)),
+            ("maximumAngularLimit", Real(std::f64::consts::PI)),
             ("motorTargetLinearVelocity", Real(0.0)),
             ("motorMaximumForce", Real(0.0)),
             ("motorTargetAngularVelocity", Real(0.0)),
@@ -72,28 +66,6 @@ const CLASSES: &[Described] = &[
             ("maximumAngularLimit2", Real(0.0)),
             ("maximumTwistAngle", Real(0.0)),
         ],
-        ..BARE
-    },
-    // A vehicle and its wheels keep their settings, but nothing drives them.
-    Described {
-        name: "SCNPhysicsVehicleWheel",
-        properties: &[
-            ("node", Strong),
-            ("suspensionStiffness", Real(2.0)),
-            ("suspensionCompression", Real(4.4)),
-            ("suspensionDamping", Real(2.3)),
-            ("maximumSuspensionTravel", Real(500.0)),
-            ("frictionSlip", Real(1.0)),
-            ("maximumSuspensionForce", Real(6000.0)),
-            ("suspensionRestLength", Real(1.6)),
-            ("radius", Real(1.0)),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "SCNPhysicsVehicle",
-        parent: "SCNPhysicsBehavior",
-        properties: &[("chassisBody", Strong), ("wheels", Copied)],
         ..BARE
     },
 ];
@@ -161,6 +133,12 @@ const AXES: [Keys; 2] = [
     ["axisSecondX", "axisSecondY", "axisSecondZ"],
 ];
 
+/// The second way of a joint's frame, across its axis; nothing for a joint that was made without frames.
+const BESIDE: [Keys; 2] = [
+    ["besideFirstX", "besideFirstY", "besideFirstZ"],
+    ["besideSecondX", "besideSecondY", "besideSecondZ"],
+];
+
 pub(super) fn read(object: Id, keys: Keys, usual: ScnVector3) -> ScnVector3 {
     let part = |key, usual| property_get(object, key).map_or(usual, |bits| f32::from_bits(bits as u32));
     ScnVector3 {
@@ -193,177 +171,167 @@ vector_property!(second_anchor, set_second_anchor, ANCHORS[1], VECTOR3_ZERO);
 vector_property!(first_axis, set_first_axis, AXES[0], VECTOR3_ZERO);
 vector_property!(second_axis, set_second_axis, AXES[1], VECTOR3_ZERO);
 
-// ----- Holding -----
+// ----- As links between solid bodies -----
 
-/// A body as a joint sees it.
-struct Side {
-    body: Id,
-    node: Id,
-    state: BodyState,
-    /// How easily it is pushed and turned; 0 when nothing moves it.
-    push: f32,
-    turn: f32,
-    middle: ScnVector3,
-    spin: ScnVector3,
-    moved: ScnVector3,
-}
+/// Half a turn, just short of it: a limit from here on is none.
+const STRAIGHT: f64 = std::f64::consts::PI - 1e-3;
 
-impl Side {
-    fn new(body: Id, nodes: &[(Id, Id)]) -> Option<Self> {
-        let node = nodes.iter().find(|(_, other)| *other == body)?.0;
-        let state = body_snapshot(body);
-        let moves = state.body_type == BODY_DYNAMIC && state.mass > 0.0;
-        let push = if moves { (1.0 / state.mass) as f32 } else { 0.0 };
-        let radius = node_bounding_ball(node).map_or(0.5, |(_, radius)| radius).max(1e-3);
-        let turning = state.angular_velocity;
-        let axis = ScnVector3 {
-            x: turning.x,
-            y: turning.y,
-            z: turning.z,
-        };
-        Some(Side {
-            body,
-            node,
-            push,
-            turn: push / (BALL * radius * radius),
-            middle: matrix4_transform_point(node_world_matrix(node), VECTOR3_ZERO),
-            spin: vector3_scale(axis, turning.w),
-            moved: VECTOR3_ZERO,
-            state,
-        })
-    }
-
-    fn speed_at(&self, arm: ScnVector3) -> ScnVector3 {
-        vector3_add(self.state.velocity, vector3_cross(self.spin, arm))
-    }
-
-    fn hit(&mut self, arm: ScnVector3, impulse: ScnVector3) {
-        self.state.velocity = vector3_add(self.state.velocity, vector3_scale(impulse, self.push));
-        self.spin = vector3_add(self.spin, vector3_scale(vector3_cross(arm, impulse), self.turn));
-    }
-
-    fn finish(self) {
-        if self.push <= 0.0 {
-            return;
-        }
-        let much = vector3_length(self.spin);
-        let axis = if much > 1e-6 {
-            vector3_scale(self.spin, 1.0 / much)
-        } else {
-            VECTOR3_ZERO
-        };
-        with_body_mut(self.body, |state| {
-            state.velocity = self.state.velocity;
-            state.angular_velocity = ScnVector4 {
-                x: axis.x,
-                y: axis.y,
-                z: axis.z,
-                w: much,
-            };
-        });
-        node_set_world_position(self.node, vector3_add(self.middle, self.moved));
-    }
-}
-
-/// Solves `matrix * answer = wanted` for a matrix given by its columns.
-fn solve(columns: [ScnVector3; 3], wanted: ScnVector3) -> ScnVector3 {
-    let [first, second, third] = columns;
-    let whole = vector3_dot(first, vector3_cross(second, third));
-    if whole.abs() < 1e-12 {
-        return VECTOR3_ZERO;
-    }
-    vector3_scale(
-        ScnVector3 {
-            x: vector3_dot(wanted, vector3_cross(second, third)),
-            y: vector3_dot(first, vector3_cross(wanted, third)),
-            z: vector3_dot(first, vector3_cross(second, wanted)),
-        },
-        1.0 / whole,
-    )
+/// What is remembered of a joint between frames.
+pub(super) struct Jointed {
+    /// The points and axes it was read from; other ones start it anew.
+    given: [ScnVector3; 6],
+    /// The joint seen from the second body, or from the world when there is none.
+    second_place: Place,
+    /// How far apart the points were along the axis at first.
+    start: f64,
+    pushes: Vec<f64>,
 }
 
 pub(super) fn held(object: Id, key: &'static str) -> Id {
     property_get(object, key).unwrap_or(0) as Id
 }
 
-/// Brings the points of every joint of a world together, after the bodies have moved for `seconds`.
-pub(super) fn hold(behaviors: &[Id], nodes: &[(Id, Id)], seconds: f32) {
-    for _ in 0..if behaviors.is_empty() { 0 } else { ROUNDS } {
-        for &behavior in behaviors {
-            hold_one(behavior, nodes, seconds);
+/// A turn whose x axis goes along `axis`, and whose y axis is as near to `beside` as can be.
+fn turn_along(axis: Vector, beside: Vector) -> Turn {
+    let x = axis.unit().unwrap_or(Vector::new(1.0, 0.0, 0.0));
+    let y = (beside - x * beside.dot(x)).unit().unwrap_or(x.across()[0]);
+    Turn::from_axes(x, y, x.cross(y))
+}
+
+/// The joints of a world as links between bodies, which stand in the order of `nodes`.
+pub(super) fn links(
+    behaviors: &[Id],
+    nodes: &[(Id, Id)],
+    bodies: &[Body],
+    known: &mut HashMap<Id, Jointed>,
+) -> Vec<Link> {
+    known.retain(|joint, _| behaviors.contains(joint));
+    let links = behaviors.iter().filter_map(|&joint| link(joint, nodes, bodies, known));
+    links.collect()
+}
+
+/// Keeps the pushes for the next frame.
+pub(super) fn remember(links: Vec<Link>, known: &mut HashMap<Id, Jointed>) {
+    for link in links {
+        if let Some(jointed) = known.get_mut(&(link.name as Id)) {
+            jointed.pushes = link.pushes;
         }
     }
 }
 
-fn hold_one(joint: Id, nodes: &[(Id, Id)], seconds: f32) {
-    let Some(mut first) = Side::new(held(joint, "bodyA"), nodes) else {
-        return;
+fn link(joint: Id, nodes: &[(Id, Id)], bodies: &[Body], known: &mut HashMap<Id, Jointed>) -> Option<Link> {
+    let kind = runtime::class_named("SCNPhysicsBehavior");
+    if !runtime::is_kind_of(joint, kind) || held(joint, "bodyA") == 0 {
+        return None;
+    }
+    let find = |body: Id| nodes.iter().position(|(_, other)| *other == body);
+    let first = find(held(joint, "bodyA"))?;
+    let second = match held(joint, "bodyB") {
+        0 => None,
+        // Not in the scene yet: nothing to hold on to.
+        body => Some(find(body)?),
     };
-    let mut second = Side::new(held(joint, "bodyB"), nodes);
-    let place =
-        |node: Id, keys: Keys| matrix4_transform_point(node_world_matrix(node), read(joint, keys, VECTOR3_ZERO));
-    let here = place(first.node, ANCHORS[0]);
-    // A joint with one body holds it to the place where its anchor was at first.
-    let there = match &second {
-        Some(second) => place(second.node, ANCHORS[1]),
-        None => match property_get(joint, "isPlaced") {
-            Some(_) => read(joint, ANCHORS[1], here),
-            None => {
-                property_set(joint, "isPlaced", 1);
-                write(joint, ANCHORS[1], here);
-                here
+    let given = [ANCHORS[0], ANCHORS[1], AXES[0], AXES[1], BESIDE[0], BESIDE[1]];
+    let given = given.map(|keys| read(joint, keys, VECTOR3_ZERO));
+    let own = given.map(wide);
+    // Points are given in the space of a node, and bodies are seen from the middle of their mass.
+    let point = |place: usize, at: Vector| {
+        let (node, body) = nodes[place];
+        let (_, scale) = place_and_scale(node_world_matrix(node));
+        at.by_parts(scale) - wide(mass_offset_of(body))
+    };
+    let first_place = Place {
+        at: point(first, own[0]),
+        turn: turn_along(own[2], own[4]),
+    };
+    let is = |class: &str| runtime::is_kind_of(joint, runtime::class_named(class));
+    let seen = known.get(&joint).is_some_and(|jointed| jointed.given == given);
+    if !seen {
+        let here = &bodies[first].place;
+        let (at, turn) = (here.out(first_place.at), here.turn.after(first_place.turn));
+        let (second_place, there) = match second {
+            None => (Place { at, turn }, at),
+            Some(second) => {
+                let other = &bodies[second].place;
+                // Without a way of its own it is turned as the first is now.
+                let beside = match own[5] == Vector::default() {
+                    true => other.turn.back().of(turn.of(Vector::new(0.0, 1.0, 0.0))),
+                    false => own[5],
+                };
+                let place = Place {
+                    at: point(second, own[1]),
+                    turn: turn_along(own[3], beside),
+                };
+                (place, other.out(place.at))
             }
-        },
+        };
+        let start = (there - at).dot(turn.of(Vector::new(1.0, 0.0, 0.0)));
+        let jointed = Jointed {
+            given,
+            second_place,
+            start,
+            pushes: Vec::new(),
+        };
+        known.insert(joint, jointed);
+    }
+    let jointed = known.get(&joint)?;
+    let set = |key: &'static str| {
+        property_get(joint, key)
+            .map(f64::from_bits)
+            .filter(|value| !value.is_nan())
     };
-    let mut gap = vector3_sub(there, here);
-    let arms = [
-        vector3_sub(here, first.middle),
-        second
-            .as_ref()
-            .map_or(VECTOR3_ZERO, |second| vector3_sub(there, second.middle)),
-    ];
-    let mut speed = vector3_scale(first.speed_at(arms[0]), -1.0);
-    if let Some(second) = &second {
-        speed = vector3_add(speed, second.speed_at(arms[1]));
-    }
-    if runtime::is_kind_of(joint, runtime::class_named("SCNPhysicsSliderJoint")) {
-        // Free along its axis.
-        let axis = matrix4_transform_direction(node_world_matrix(first.node), read(joint, AXES[0], VECTOR3_ZERO));
-        let axis = vector3_normalize(axis);
-        let across = |way: ScnVector3| vector3_sub(way, vector3_scale(axis, vector3_dot(way, axis)));
-        (gap, speed) = (across(gap), across(speed));
-    }
-    let wanted = vector3_add(speed, vector3_scale(gap, CLOSING / ROUNDS as f32 / seconds.max(1e-4)));
-    let sides = [
-        (first.push, first.turn, arms[0]),
-        second
-            .as_ref()
-            .map_or((0.0, 0.0, VECTOR3_ZERO), |second| (second.push, second.turn, arms[1])),
-    ];
-    let column = |unit: ScnVector3| {
-        sides.iter().fold(VECTOR3_ZERO, |sum, (push, turn, arm)| {
-            let turned = vector3_cross(vector3_scale(vector3_cross(*arm, unit), *turn), *arm);
-            vector3_add(sum, vector3_add(vector3_scale(unit, *push), turned))
-        })
+    let limit = |key: &'static str, usual: f64| set(key).unwrap_or(usual);
+    let kind = if is("SCNPhysicsHingeJoint") {
+        LinkKind::Hinge {
+            speed: 0.0,
+            strength: 0.0,
+        }
+    } else if is("SCNPhysicsBallSocketJoint") {
+        LinkKind::Ball
+    } else if is("SCNPhysicsSliderJoint") {
+        let reach = [
+            limit("minimumLinearLimit", f64::NEG_INFINITY),
+            limit("maximumLinearLimit", f64::INFINITY),
+        ];
+        let turn = [
+            limit("minimumAngularLimit", -STRAIGHT),
+            limit("maximumAngularLimit", STRAIGHT),
+        ];
+        LinkKind::Slider {
+            reach: reach.map(|limit| limit + jointed.start),
+            turn: turn.map(|limit| {
+                if limit.abs() < STRAIGHT {
+                    limit
+                } else {
+                    limit.signum() * f64::INFINITY
+                }
+            }),
+            slide_speed: limit("motorTargetLinearVelocity", 0.0),
+            slide_strength: limit("motorMaximumForce", 0.0),
+            turn_speed: limit("motorTargetAngularVelocity", 0.0),
+            turn_strength: limit("motorMaximumTorque", 0.0),
+        }
+    } else if is("SCNPhysicsConeTwistJoint") {
+        LinkKind::Cone {
+            twist: limit("maximumTwistAngle", f64::INFINITY).max(0.0),
+            swings: [
+                limit("maximumAngularLimit2", f64::INFINITY),
+                limit("maximumAngularLimit1", f64::INFINITY),
+            ]
+            .map(|limit| limit.max(0.0)),
+        }
+    } else {
+        return None;
     };
-    let units = [
-        ScnVector3 { x: 1.0, y: 0.0, z: 0.0 },
-        ScnVector3 { x: 0.0, y: 1.0, z: 0.0 },
-        ScnVector3 { x: 0.0, y: 0.0, z: 1.0 },
-    ];
-    let impulse = solve(units.map(column), wanted);
-    first.hit(arms[0], impulse);
-    let easy = sides[0].0 + sides[1].0;
-    let share = if easy > 0.0 { CLOSING / easy } else { 0.0 };
-    first.moved = vector3_scale(gap, share * first.push);
-    if let Some(second) = &mut second {
-        second.hit(arms[1], vector3_scale(impulse, -1.0));
-        second.moved = vector3_scale(gap, -share * second.push);
-    }
-    first.finish();
-    if let Some(second) = second {
-        second.finish();
-    }
+    Some(Link {
+        name: joint as u64,
+        first,
+        second,
+        first_place,
+        second_place: jointed.second_place,
+        kind,
+        pushes: jointed.pushes.clone(),
+    })
 }
 
 fn joint(class: Class, bodies: [Id; 2], anchors: [ScnVector3; 2], axes: [ScnVector3; 2]) -> Id {
@@ -415,8 +383,23 @@ extern "C" fn with_anchor(class: Class, _: Sel, body: Id, anchor: ScnVector3) ->
     joint(class, [body, 0], [anchor, VECTOR3_ZERO], [VECTOR3_ZERO; 2])
 }
 
-fn middle_of(frame: ScnMatrix4) -> ScnVector3 {
-    matrix4_transform_point(frame, VECTOR3_ZERO)
+/// A row of a matrix: where it takes the x axis (0) or the y axis (1), or its middle (3).
+fn row(frame: ScnMatrix4, row: usize) -> ScnVector3 {
+    let [x, y, z] = [0, 1, 2].map(|part| frame.values[row * 4 + part]);
+    ScnVector3 { x, y, z }
+}
+
+fn with_both_frames(class: Class, bodies: [Id; 2], frames: [ScnMatrix4; 2]) -> Id {
+    let made = joint(
+        class,
+        bodies,
+        frames.map(|frame| row(frame, 3)),
+        frames.map(|frame| row(frame, 0)),
+    );
+    for (keys, frame) in BESIDE.into_iter().zip(frames) {
+        write(made, keys, row(frame, 1));
+    }
+    made
 }
 
 extern "C" fn with_frames(
@@ -427,10 +410,9 @@ extern "C" fn with_frames(
     second: Id,
     second_frame: ScnMatrix4,
 ) -> Id {
-    let anchors = [middle_of(first_frame), middle_of(second_frame)];
-    joint(class, [first, second], anchors, [VECTOR3_ZERO; 2])
+    with_both_frames(class, [first, second], [first_frame, second_frame])
 }
 
 extern "C" fn with_frame(class: Class, _: Sel, body: Id, frame: ScnMatrix4) -> Id {
-    joint(class, [body, 0], [middle_of(frame), VECTOR3_ZERO], [VECTOR3_ZERO; 2])
+    with_both_frames(class, [body, 0], [frame, frame])
 }

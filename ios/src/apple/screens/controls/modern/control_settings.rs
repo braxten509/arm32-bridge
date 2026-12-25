@@ -353,10 +353,6 @@ pub(super) fn register() {
         runtime::class_named("UICollectionView"),
         &[("setCollectionViewLayout:animated:completion:", set_layout as usize)],
     );
-    methods(
-        runtime::class_named("UIPickerView"),
-        &[("viewForRow:forComponent:", picker_row as usize)],
-    );
 }
 
 insets_property!(vertical_insets, set_vertical_insets, "verticalIndicatorInsets");
@@ -418,16 +414,6 @@ extern "C" fn set_layout(this: Id, _: Sel, layout: Id, animated: u8, completion:
         &[layout, usize::from(animated)],
     );
     call_with_flag(completion, true);
-}
-
-/// The view the picker's delegate would give for a row.
-extern "C" fn picker_row(this: Id, _: Sel, row: isize, component: isize) -> Id {
-    let delegate = runtime::send(this, "delegate", &[]);
-    let message = "pickerView:viewForRow:forComponent:reusingView:";
-    if delegate == 0 || !runtime::responds(delegate, message) {
-        return 0;
-    }
-    runtime::send(delegate, message, &[this, row as usize, component as usize, 0])
 }
 
 // ----- What a cell shows -----
