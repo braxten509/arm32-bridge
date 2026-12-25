@@ -1,28 +1,32 @@
 //! Apple `CoreHaptics` framework: haptic patterns, AHAP parsing, engine lifecycle, and players.
 //!
-//! Used by `crate::apple::register`, `game_controller` (`GCDeviceHaptics`), and Android/host
-//! vibrator integration via `set_haptic_sink`.
+//! Used by `crate::apple::register`, `game_controller` (`GCDeviceHaptics`), feedback generators
+//! and vibrate sounds (`output`), and the phone app's vibrator through `set_haptic_sink`.
 //!
 //! Uses `crate::apple::core_data::{collections, data, run_loop, string}`,
 //! `crate::apple::services::{extras, paths}`, `crate::apple::shared::{object, properties}`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: submodule declarations, CoreHaptics constants and error codes, host
-//! haptic pulse/sink types, `register`, public sink helpers, and shared error and clock helpers.
+//! Main parts, in order: submodule declarations, CoreHaptics constants and error codes,
+//! `register`, and shared error and clock helpers.
 
 mod engine;
+pub(crate) mod output;
 mod pattern;
 mod pattern_format;
 mod players;
 mod timeline;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
+
+pub(crate) use engine::play_on_device;
+pub(super) use output::phone_vibrates;
 
 pub(super) const INSTANCE_SIZE: usize = 8;
 pub(super) const HAPTIC_TIME_IMMEDIATE: f64 = 0.0;
@@ -114,20 +118,6 @@ const MAPPED_CONSTANTS: &[(&str, &str)] = &[
     ("CHHapticAudioResourceKeyLoopEnabled", "LoopEnabled"),
 ];
 
-/// A single scheduled haptic impulse delivered to a registered host vibration sink.
-#[derive(Clone, Debug)]
-pub struct HapticPulse {
-    pub event_type: String,
-    pub intensity: f32,
-    pub sharpness: f32,
-    pub duration: f64,
-}
-
-/// Callback implemented by the host platform (such as Android `Vibrator`) to play haptic pulses.
-pub type HapticSink = Arc<dyn Fn(HapticPulse) + Send + Sync>;
-
-static HAPTIC_SINK: Mutex<Option<HapticSink>> = Mutex::new(None);
-
 /// Registers all `CoreHaptics` constants, protocols, and Objective-C classes.
 pub fn register(registry: &mut Registry) {
     registry.data("CHHapticErrorDomain", leak(error_domain()));
@@ -138,30 +128,6 @@ pub fn register(registry: &mut Registry) {
     pattern::register();
     players::register();
     engine::register();
-}
-
-/// Installs or clears the host haptic output callback used by `CHHapticCapabilities` and players.
-pub fn set_haptic_sink(sink: Option<HapticSink>) {
-    *HAPTIC_SINK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = sink;
-}
-
-/// Reports whether a host vibration sink is currently registered.
-pub fn has_haptic_sink() -> bool {
-    HAPTIC_SINK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .is_some()
-}
-
-/// Delivers `pulse` to the registered host vibration sink outside any internal lock.
-pub(super) fn emit_haptic_pulse(pulse: HapticPulse) {
-    let sink = HAPTIC_SINK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    if let Some(callback) = sink {
-        callback(pulse);
-    }
 }
 
 /// Returns the exported `CHHapticErrorDomain` (`"com.apple.CoreHaptics"`) string singleton.

@@ -1,24 +1,26 @@
 //! CoreHaptics playback timeline scheduler, parameter/curve evaluator, and completion dispatch.
 //!
-//! Used by `super::players` to schedule haptic events onto the main run loop, evaluate dynamic
-//! parameters and linear parameter curves at event timestamps, emit pulses to the host sink, and
-//! call completion blocks outside locks.
+//! Used by `super::players` to schedule haptic events onto the main run loop, follow dynamic
+//! parameters and linear parameter curves while a long event goes on, and call completion
+//! blocks outside locks.
 //!
-//! Uses `super::{engine, pattern, players}`, `super`'s pulse and clock helpers,
+//! Uses `super::{engine, output, pattern, players}`, `super`'s clock helpers,
 //! `crate::apple::core_data::run_loop`, `crate::apple::shared::handler_blocks`,
 //! `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!
 //! Main parts, in order: playback constants, internal `delay_until`, `schedule_iteration`, and
-//! `finish_player` helpers, and private event dispatch and curve interpolation helpers.
+//! `finish_player` helpers, `refresh` (how each long event feels now), and private event
+//! dispatch and curve interpolation helpers.
 
 use std::sync::Arc;
 
 use super::pattern::{EventSpec, ParameterCurveSpec};
-use super::players::{next_number, players, PlayerState, HANDLER_COMPLETION, MINIMUM_PLAYBACK_RATE};
+use super::players::{
+    engine_of, next_number, players, position_at, LongEvent, PlayerState, HANDLER_COMPLETION, MINIMUM_PLAYBACK_RATE,
+};
 use super::{
-    emit_haptic_pulse, engine, monotonic_seconds, HapticPulse, DYNAMIC_INTENSITY_CONTROL, DYNAMIC_SHARPNESS_CONTROL,
-    EVENT_HAPTIC_CONTINUOUS, EVENT_HAPTIC_TRANSIENT, HAPTIC_TIME_IMMEDIATE, PARAMETER_HAPTIC_INTENSITY,
-    PARAMETER_HAPTIC_SHARPNESS,
+    engine, monotonic_seconds, output, DYNAMIC_INTENSITY_CONTROL, DYNAMIC_SHARPNESS_CONTROL, EVENT_HAPTIC_CONTINUOUS,
+    EVENT_HAPTIC_TRANSIENT, HAPTIC_TIME_IMMEDIATE, PARAMETER_HAPTIC_INTENSITY, PARAMETER_HAPTIC_SHARPNESS,
 };
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::shared::handler_blocks;
@@ -31,6 +33,10 @@ const MINIMUM_LOOP_DURATION: f64 = 0.001;
 /// An event this little before the starting place still plays, so that changing the rate just
 /// after a start does not drop the first tap.
 const EVENT_TIME_TOLERANCE: f64 = 0.001;
+/// How often a long event's strength is looked at again, in seconds.
+const REFRESH_INTERVAL: f64 = 1.0 / 30.0;
+/// A smaller change of strength or sharpness than this is not passed on.
+const SMALLEST_CHANGE: f32 = 0.03;
 
 /// Converts an Apple `CHHapticTime` (`0.0` = immediate or absolute engine time) to a delay.
 pub(super) fn delay_until(at_time: f64) -> Result<f64, &'static str> {
@@ -73,17 +79,20 @@ pub(super) fn schedule_iteration(player: Id, start_delay: f64, offset_seconds: f
 
     for (index, event) in spec.events.iter().enumerate() {
         // Events past a loop's end never play; queuing them would only pile up each pass.
-        if event.relative_time + EVENT_TIME_TOLERANCE < start_offset || (looping && event.relative_time > end_time) {
-            continue;
-        }
-        if event.event_type != EVENT_HAPTIC_TRANSIENT && event.event_type != EVENT_HAPTIC_CONTINUOUS {
+        let last_moment = match event.event_type.as_str() {
+            EVENT_HAPTIC_TRANSIENT => event.relative_time,
+            // A long event already begun at the starting place goes on from there.
+            EVENT_HAPTIC_CONTINUOUS => event.relative_time + event.duration.max(0.0),
+            _ => continue,
+        };
+        if last_moment + EVENT_TIME_TOLERANCE < start_offset || (looping && event.relative_time > end_time) {
             continue;
         }
         let fire_delay = start_delay + (event.relative_time - start_offset).max(0.0) / rate;
         let spec = Arc::clone(&spec);
         run_loop::post_after(
             fire_delay,
-            Box::new(move || dispatch_scheduled_event(player, generation, &spec.events[index], rate)),
+            Box::new(move || begin_event(player, generation, &spec.events[index], index)),
         );
     }
 
@@ -92,6 +101,67 @@ pub(super) fn schedule_iteration(player: Id, start_delay: f64, offset_seconds: f
         completion_delay,
         Box::new(move || handle_iteration_finished(player, generation)),
     );
+}
+
+/// Tells the output how each long event of `player` feels at this moment, and ends those that
+/// are over, stopped, or paused.
+pub(super) fn refresh(player: Id) {
+    enum Step {
+        Change(output::Touch, f64),
+        End,
+    }
+    let Some(engine_id) = engine_of(player) else {
+        return;
+    };
+    let heard = engine::engine_allows_haptic_output(engine_id);
+    let now = monotonic_seconds();
+    let steps = {
+        let mut table = players();
+        let Some(state) = table.as_mut().and_then(|map| map.get_mut(&player)) else {
+            return;
+        };
+        let mut steps = Vec::new();
+        let mut going = std::mem::take(&mut state.long_events);
+        let spec = Arc::clone(&state.spec);
+        let rate = f64::from(state.playback_rate.max(MINIMUM_PLAYBACK_RATE));
+        let position = position_at(state, now);
+        going.retain_mut(|long| {
+            let event = &spec.events[long.index];
+            let left = (event.relative_time + event.duration - position) / rate;
+            if long.generation != state.generation || !state.playing || state.paused || left <= 0.0 {
+                steps.push((long.number, Step::End));
+                return false;
+            }
+            let mut touch = touch_of(state, event, position);
+            if state.muted || !heard {
+                touch.intensity = 0.0;
+            }
+            let changed = long.felt.is_none_or(|felt| {
+                (felt.intensity - touch.intensity).abs() >= SMALLEST_CHANGE
+                    || (felt.sharpness - touch.sharpness).abs() >= SMALLEST_CHANGE
+                    || (touch.intensity == 0.0 && felt.intensity != 0.0)
+            });
+            if changed {
+                long.felt = Some(touch);
+                steps.push((long.number, Step::Change(touch, left)));
+            }
+            true
+        });
+        state.long_events = going;
+        steps
+    };
+    if steps.is_empty() {
+        return;
+    }
+    let device = engine::engine_device(engine_id);
+    for (number, step) in steps {
+        match step {
+            Step::Change(touch, left) => {
+                output::buzz(device, number, touch.intensity, touch.sharpness, left);
+            }
+            Step::End => output::end_buzz(number),
+        }
+    }
 }
 
 /// Reports a playback of `player` as over: its completion handler, then its engine.
@@ -118,26 +188,49 @@ pub(super) fn finish_player(engine_id: Id, player: Id) {
     engine::engine_player_finished(engine_id, player);
 }
 
-fn dispatch_scheduled_event(player: Id, expected_generation: u64, event: &EventSpec, rate: f64) {
-    let (engine_id, pulse) = {
-        let table = players();
-        let Some(state) = table.as_ref().and_then(|map| map.get(&player)) else {
+/// Plays the event at `index` of the pattern: a tap at once, a long event until it is over.
+fn begin_event(player: Id, expected_generation: u64, event: &EventSpec, index: usize) {
+    let (engine_id, tap) = {
+        let mut table = players();
+        let Some(state) = table.as_mut().and_then(|map| map.get_mut(&player)) else {
             return;
         };
-        if state.generation != expected_generation || !state.playing || state.paused || state.muted {
+        if state.generation != expected_generation || !state.playing || state.paused {
             return;
         }
-        let (intensity, sharpness) = evaluate_event_parameters(state, event);
-        let pulse = HapticPulse {
-            event_type: event.event_type.clone(),
-            intensity,
-            sharpness,
-            duration: (event.duration.max(0.0)) / rate,
-        };
-        (state.engine, pulse)
+        if event.event_type == EVENT_HAPTIC_CONTINUOUS {
+            state.long_events.push(LongEvent {
+                number: next_number(),
+                generation: expected_generation,
+                index,
+                felt: None,
+            });
+            (state.engine, None)
+        } else if state.muted {
+            return;
+        } else {
+            (state.engine, Some(touch_of(state, event, event.relative_time)))
+        }
     };
-    if engine::engine_allows_haptic_output(engine_id) {
-        emit_haptic_pulse(pulse);
+    match tap {
+        None => follow(player, expected_generation),
+        Some(touch) => {
+            if engine::engine_allows_haptic_output(engine_id) {
+                output::tap(engine::engine_device(engine_id), touch.intensity, touch.sharpness);
+            }
+        }
+    }
+}
+
+/// Keeps the long events of one pass of `player` up to date until none is left.
+fn follow(player: Id, generation: u64) {
+    refresh(player);
+    let goes_on = players()
+        .as_ref()
+        .and_then(|map| map.get(&player))
+        .is_some_and(|state| state.generation == generation && !state.long_events.is_empty());
+    if goes_on {
+        run_loop::post_after(REFRESH_INTERVAL, Box::new(move || follow(player, generation)));
     }
 }
 
@@ -160,20 +253,27 @@ fn handle_iteration_finished(player: Id, expected_generation: u64) {
         } else {
             state.playing = false;
             state.offset_seconds = 0.0;
+            state.forget_changes();
             Some(state.engine)
         }
     };
     match outcome {
-        None => schedule_iteration(player, 0.0, 0.0),
-        Some(engine_id) => finish_player(engine_id, player),
+        None => {
+            schedule_iteration(player, 0.0, 0.0);
+            refresh(player);
+        }
+        Some(engine_id) => {
+            refresh(player);
+            finish_player(engine_id, player);
+        }
     }
 }
 
-/// The intensity and sharpness an event plays at.
+/// How `event` feels when the pattern is at `position`.
 ///
 /// A dynamic control holds the latest value given for it, and so does a curve; neither adds to
 /// the values it replaced.
-fn evaluate_event_parameters(state: &PlayerState, event: &EventSpec) -> (f32, f32) {
+fn touch_of(state: &PlayerState, event: &EventSpec, position: f64) -> output::Touch {
     let mut intensity = DEFAULT_INTENSITY;
     let mut sharpness = DEFAULT_SHARPNESS;
     for parameter in &event.parameters {
@@ -183,26 +283,28 @@ fn evaluate_event_parameters(state: &PlayerState, event: &EventSpec) -> (f32, f3
             sharpness = parameter.value;
         }
     }
-    let at_time = event.relative_time;
+    let clock = clock_at(state, position);
     let dynamic = |control: &str| {
         state
             .spec
             .dynamic_parameters
             .iter()
-            .chain(&state.sent_parameters)
-            .filter(|parameter| parameter.parameter_id == control && parameter.relative_time <= at_time)
-            .max_by(|first, second| first.relative_time.total_cmp(&second.relative_time))
-            .map(|parameter| parameter.value)
+            .map(|parameter| (clock_at(state, parameter.relative_time), parameter))
+            .chain(state.sent_parameters.iter().map(|sent| (sent.relative_time, sent)))
+            .filter(|(from, parameter)| parameter.parameter_id == control && *from <= clock + EVENT_TIME_TOLERANCE)
+            .max_by(|first, second| first.0.total_cmp(&second.0))
+            .map(|(_, parameter)| parameter.value)
     };
     let curve = |control: &str| {
         state
             .spec
             .parameter_curves
             .iter()
-            .chain(&state.scheduled_curves)
-            .filter(|curve| curve.parameter_id == control && curve.relative_time <= at_time)
-            .max_by(|first, second| first.relative_time.total_cmp(&second.relative_time))
-            .and_then(|curve| sample_curve(curve, at_time))
+            .map(|curve| (clock_at(state, curve.relative_time), curve))
+            .chain(state.scheduled_curves.iter().map(|sent| (sent.relative_time, sent)))
+            .filter(|(from, curve)| curve.parameter_id == control && *from <= clock + EVENT_TIME_TOLERANCE)
+            .max_by(|first, second| first.0.total_cmp(&second.0))
+            .and_then(|(from, curve)| sample_curve(curve, (clock - from).max(0.0)))
     };
     for value in [dynamic(DYNAMIC_INTENSITY_CONTROL), curve(DYNAMIC_INTENSITY_CONTROL)]
         .into_iter()
@@ -216,15 +318,21 @@ fn evaluate_event_parameters(state: &PlayerState, event: &EventSpec) -> (f32, f3
     {
         sharpness += value;
     }
-    (intensity.clamp(0.0, 1.0), sharpness.clamp(0.0, 1.0))
+    output::Touch {
+        intensity: intensity.clamp(0.0, 1.0),
+        sharpness: sharpness.clamp(0.0, 1.0),
+    }
 }
 
-fn sample_curve(curve: &ParameterCurveSpec, pattern_time: f64) -> Option<f32> {
-    if curve.control_points.is_empty() || pattern_time < curve.relative_time {
-        return None;
-    }
-    let local_time = pattern_time - curve.relative_time;
-    let first = &curve.control_points[0];
+/// The engine time at which the pass now playing is (or was, or will be) at `position`.
+fn clock_at(state: &PlayerState, position: f64) -> f64 {
+    let rate = f64::from(state.playback_rate.max(MINIMUM_PLAYBACK_RATE));
+    state.start_clock + (position - state.offset_seconds) / rate
+}
+
+/// The value of `curve` this many seconds after it began.
+fn sample_curve(curve: &ParameterCurveSpec, local_time: f64) -> Option<f32> {
+    let first = curve.control_points.first()?;
     if local_time <= first.relative_time {
         return Some(first.value);
     }

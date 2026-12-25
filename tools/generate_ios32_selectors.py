@@ -211,6 +211,47 @@ NEWER_FRAMEWORK_ROWS: list[tuple[str, str, tuple[str, ...]]] = [
     ("preferredContentSizeCategory", "@@:", ()),
     ("preferredFontForTextStyle:", "@@:@", ()),
     ("systemFontOfSize:weight:", "@@:ff", ()),
+    # Game controllers (iOS 7).
+    ("buttonA", "@@:", ()),
+    ("buttonB", "@@:", ()),
+    ("buttonX", "@@:", ()),
+    ("buttonY", "@@:", ()),
+    ("controller", "@@:", ()),
+    ("controllerPausedHandler", "@?@:", ()),
+    ("controllers", "@@:", ()),
+    ("down", "@@:", ()),
+    ("dpad", "@@:", ()),
+    ("extendedGamepad", "@@:", ()),
+    ("gamepad", "@@:", ()),
+    ("handlerQueue", "@@:", ()),
+    ("isAnalog", "c@:", ()),
+    ("isAttachedToDevice", "c@:", ()),
+    ("isPressed", "c@:", ()),
+    ("left", "@@:", ()),
+    ("leftShoulder", "@@:", ()),
+    ("leftThumbstick", "@@:", ()),
+    ("leftTrigger", "@@:", ()),
+    ("playerIndex", "i@:", ()),
+    ("pressedChangedHandler", "@?@:", ()),
+    ("right", "@@:", ()),
+    ("rightShoulder", "@@:", ()),
+    ("rightThumbstick", "@@:", ()),
+    ("rightTrigger", "@@:", ()),
+    ("saveSnapshot", "@@:", ()),
+    ("setControllerPausedHandler:", "v@:@?", ()),
+    ("setHandlerQueue:", "v@:@", ()),
+    ("setPlayerIndex:", "v@:i", ()),
+    ("setPressedChangedHandler:", "v@:@?", ()),
+    ("setValueChangedHandler:", "v@:@?", ()),
+    ("startWirelessControllerDiscoveryWithCompletionHandler:", "v@:@?", ()),
+    ("stopWirelessControllerDiscovery", "v@:", ()),
+    ("up", "@@:", ()),
+    ("value", "f@:", ("float-result", "class:GCControllerAxisInput")),
+    ("value", "f@:", ("float-result", "class:GCControllerButtonInput")),
+    ("valueChangedHandler", "@?@:", ()),
+    ("vendorName", "@@:", ()),
+    ("xAxis", "@@:", ()),
+    ("yAxis", "@@:", ()),
 ]
 
 CORE_CLASS_PREFIXES = ("NS", "UI", "CA", "AV", "CG", "CL", "MP", "GK", "SK")
@@ -407,7 +448,8 @@ def resolve_selector_rows(
 
     known_selectors = set(per_selector)
     for selector, encoding, notes in EXTRA_SELECTOR_ROWS + NEWER_FRAMEWORK_ROWS:
-        if selector not in known_selectors:
+        is_override = any(note.startswith("class:") for note in notes)
+        if selector not in known_selectors or is_override:
             rows.append((selector, encoding, notes))
 
     return rows

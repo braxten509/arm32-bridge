@@ -17,6 +17,7 @@ use super::super::classes::{GuestEntry, Lookup};
 use super::super::convert::{self, HostFrame};
 use super::super::encoding::Signature;
 use super::super::{forward, functions};
+use super::block_signatures::has_plain_floats;
 use super::blocks::{wrapper_fallback_signature, wrapper_guest};
 use super::lifecycle::{class_to_initialize, construct_pending, initialize};
 use super::proxies::Session;
@@ -81,8 +82,15 @@ pub fn dispatch_from_host(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, frame: 
     if let Some(block) = wrapper_guest(host_self) {
         let signature = guest_block_signature(guest, host_self, block)?;
         let invoke = u32_at(guest, block + BLOCK_INVOKE_OFFSET);
-        let call = convert::prepare_guest_call(
+        let plain_floats = wrapper_fallback_signature(host_self).is_some_and(has_plain_floats);
+        let host_types = signature
+            .args
+            .iter()
+            .map(|kind| convert::host_ty(kind, plain_floats))
+            .collect::<Result<Vec<_>, _>>()?;
+        let call = convert::prepare_guest_call_typed(
             &signature,
+            &host_types,
             frame,
             &mut Session {
                 bridge: &mut state,
@@ -227,7 +235,7 @@ fn guest_block_signature(guest: &dyn GuestSide, host_self: usize, block: u32) ->
             }
         }
     }
-    if let Some(fallback) = wrapper_fallback_signature(host_self) {
+    if let Some(fallback) = wrapper_fallback_signature(host_self).and_then(|text| text.to_str().ok()) {
         return Signature::parse(fallback);
     }
     Err(format!(

@@ -1,8 +1,8 @@
 //! System Sound Services (`AudioServices*`) one-shot file playback and mixing.
 //!
 //! Used by `sound::register` and `sound::mix` to register and play short sound files one at a
-//! time (built-in phone IDs like vibrate are no-ops). Uses `sound::music_decode`,
-//! `sound::music_player`, `apple_objects::runtime`, `apple_system::mach`, `fw::string`, and
+//! time; the built-in IDs that vibrate are felt. Uses `sound::music_decode`, `sound::music_player`,
+//! `services::haptics::output`, `apple_objects::runtime`, `apple_system::mach`, `fw::string`, and
 //! `loader::symbols`.
 //!
 //! Main parts, in order: ID/error constants and statics, `register()` and mixing/playback helpers,
@@ -16,6 +16,7 @@ use super::music_decode::{open, Source};
 use super::music_player::Player;
 use super::start;
 use crate::apple::core_data::{run_loop, string};
+use crate::apple::services::haptics::output::{self, Touch};
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::mach::{self, BlockHeader};
 use crate::loader::symbols::Registry;
@@ -39,6 +40,13 @@ struct CompletionEntry {
     generation: u64,
 }
 
+/// `kSystemSoundID_Vibrate` and the other built-in IDs that vibrate instead of playing.
+const VIBRATE: u32 = 4095;
+const RINGER_VIBRATE: u32 = 1011;
+const PEEK: u32 = 1519;
+const POP: u32 = 1520;
+const CANCELLED: u32 = 1521;
+
 static NEXT_COMPLETION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Sounds created from files, keyed by `SystemSoundID`.
@@ -61,8 +69,11 @@ pub(super) fn register(registry: &mut Registry) {
         "AudioServicesPlaySystemSoundWithCompletion",
         play_system_sound_with_completion as usize,
     );
-    // An alert sound also vibrates on iPhone; here it only plays.
-    registry.function("AudioServicesPlayAlertSound", play_system_sound as usize);
+    registry.function("AudioServicesPlayAlertSound", play_alert_sound as usize);
+    registry.function(
+        "AudioServicesPlayAlertSoundWithCompletion",
+        play_alert_sound_with_completion as usize,
+    );
     registry.function(
         "AudioServicesAddSystemSoundCompletion",
         add_system_sound_completion as usize,
@@ -244,6 +255,40 @@ extern "C" fn dispose_system_sound(id: u32) -> i32 {
     }
 }
 
+/// Makes the phone felt for the built-in IDs that only vibrate.
+fn vibrate(id: u32) {
+    const LIGHT: Touch = Touch {
+        intensity: 0.5,
+        sharpness: 0.6,
+    };
+    const STRONG: Touch = Touch {
+        intensity: 1.0,
+        sharpness: 0.6,
+    };
+    match id {
+        VIBRATE | RINGER_VIBRATE => output::plain_vibration(),
+        PEEK => output::taps(&[(0.0, LIGHT)]),
+        POP => output::taps(&[(0.0, STRONG)]),
+        CANCELLED => output::taps(&[(0.0, LIGHT), (0.1, LIGHT), (0.2, LIGHT)]),
+        _ => {}
+    }
+}
+
+/// An alert vibrates along with its sound.
+extern "C" fn play_alert_sound(id: u32) {
+    if ![VIBRATE, RINGER_VIBRATE].contains(&id) {
+        output::plain_vibration();
+    }
+    play_system_sound(id);
+}
+
+extern "C" fn play_alert_sound_with_completion(id: u32, block: usize) {
+    if ![VIBRATE, RINGER_VIBRATE].contains(&id) {
+        output::plain_vibration();
+    }
+    play_system_sound_with_completion(id, block);
+}
+
 extern "C" fn play_system_sound(id: u32) {
     let source = SYSTEM_SOUNDS
         .lock()
@@ -251,6 +296,7 @@ extern "C" fn play_system_sound(id: u32) {
         .as_ref()
         .and_then(|sounds| sounds.get(&id).cloned());
     let Some(source) = source else {
+        vibrate(id);
         notify_completion(id);
         return;
     };
@@ -272,6 +318,7 @@ extern "C" fn play_system_sound_with_completion(id: u32, block: usize) {
         .as_ref()
         .and_then(|sounds| sounds.get(&id).cloned());
     let Some(source) = source else {
+        vibrate(id);
         notify_completion(id);
         run_later(block);
         return;

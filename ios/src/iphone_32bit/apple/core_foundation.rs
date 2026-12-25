@@ -50,6 +50,9 @@ const OBJECT_CONSTANTS: &[&str] = &[
     "kCFAllocatorNull",
     "kCFAllocatorMalloc",
     "kCFAllocatorSystemDefault",
+    // Game controllers
+    "GCControllerDidConnectNotification",
+    "GCControllerDidDisconnectNotification",
     // Security (the keychain)
     "kSecClass",
     "kSecClassGenericPassword",

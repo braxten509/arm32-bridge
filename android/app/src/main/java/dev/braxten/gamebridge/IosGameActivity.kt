@@ -1,7 +1,7 @@
 // The full-screen Android screen that runs an iPhone game, in its own process.
 // Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
-// Uses IosPicturesView.kt, IosSensors.kt, KeyboardInput.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
-// Main parts: lifecycle (create, pause, resume), the game surface, touches, video, sound interruptions, and the native calls.
+// Uses IosPicturesView.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
+// Main parts: lifecycle (create, pause, resume), the game surface, touches, controllers, video, sound interruptions, and the native calls.
 
 package dev.braxten.gamebridge
 
@@ -16,6 +16,8 @@ import android.os.Looper
 import android.os.MessageQueue
 import android.os.ParcelFileDescriptor
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -75,6 +77,12 @@ class IosGameActivity :
 
     /** Hardware motion sensors forwarded to UIAccelerometer, CoreMotion, and UIDevice. */
     private var sensors: IosSensors? = null
+
+    /** The phone's game controllers. */
+    private var controllers: IosControllers? = null
+
+    /** Makes the phone or a controller vibrate when the game asks. */
+    private lateinit var vibration: IosVibration
 
     /** True while this activity is between onResume and onPause. */
     private var resumed = false
@@ -136,6 +144,8 @@ class IosGameActivity :
                     if (started && !away) nativeAttitude(x, y, z, w, magnetic, timestamp)
                 },
             )
+        controllers = IosControllers(this, controllerListener)
+        vibration = IosVibration(this)
         setContentView(root)
         // The keyboard covers the game's lower part; the game's window keeps its size.
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
@@ -213,6 +223,7 @@ class IosGameActivity :
                 it.hasMagneticAttitude,
             )
         }
+        nativeSetVibrates(vibration.phoneVibrates)
         if (!nativeStart(holder.surface, app, home, width, height)) {
             finish()
             return
@@ -297,9 +308,12 @@ class IosGameActivity :
      * (games save then), or after 10 seconds. Leaving with Home keeps it, so it goes on where it was.
      */
     override fun onDestroy() {
-        sensors?.stop()
-        super.onDestroy()
         screens--
+        sensors?.stop()
+        // A newer screen may have the controllers already.
+        if (screens > 0) controllers?.stop() else controllers?.close()
+        if (::vibration.isInitialized) vibration.close()
+        super.onDestroy()
         if (isFinishing && started) endWhenSettled(System.currentTimeMillis() + 10_000)
     }
 
@@ -375,13 +389,41 @@ class IosGameActivity :
         nativeAudioInterruption(inCall, !inCall)
     }
 
+    /** The game feels the phone's motion and controllers, and can vibrate, only while it is on screen. */
     private fun syncSensors() {
-        if (started && resumed && !away) {
+        val onScreen = started && resumed && !away
+        if (onScreen) {
             sensors?.start()
+            controllers?.start()
         } else {
             sensors?.stop()
+            controllers?.stop()
         }
+        if (::vibration.isInitialized) vibration.allow(onScreen)
     }
+
+    private val controllerListener =
+        object : ControllerListener {
+            override fun joined(
+                device: InputDevice,
+                vibrates: Boolean,
+            ) = nativeControllerJoined(device.id, device.name, device.vendorId, device.productId, vibrates)
+
+            override fun left(device: Int) = nativeControllerLeft(device)
+
+            override fun moved(
+                device: Int,
+                axes: FloatArray,
+                buttons: Int,
+            ) = nativeControllerMoved(device, axes, buttons)
+        }
+
+    // Before anything on screen sees them, so a controller never moves Android's own focus or goes back.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        (started && controllers?.key(event) == true) || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        (started && controllers?.motion(event) == true) || super.dispatchGenericMotionEvent(event)
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         // The game pauses (told it is in the background, like on iOS) and
@@ -475,6 +517,16 @@ class IosGameActivity :
         runOnUiThread { keyboard.show(up) }
     }
 
+    /** Called by the game (any thread): what a device does from now on (IosVibration.feel). */
+    @Suppress("unused")
+    fun feel(
+        device: Int,
+        tap: Float,
+        tapSharpness: Float,
+        buzz: Float,
+        milliseconds: Int,
+    ) = vibration.feel(device, tap, tapSharpness, buzz, milliseconds)
+
     /** Called by the game (any thread): hold the video where it is. */
     @Suppress("unused")
     fun pauseVideo(token: Long) {
@@ -545,6 +597,24 @@ class IosGameActivity :
         x: Float,
         y: Float,
     )
+
+    private external fun nativeControllerJoined(
+        device: Int,
+        name: String,
+        vendor: Int,
+        product: Int,
+        vibrates: Boolean,
+    )
+
+    private external fun nativeControllerLeft(device: Int)
+
+    private external fun nativeControllerMoved(
+        device: Int,
+        axes: FloatArray,
+        buttons: Int,
+    )
+
+    private external fun nativeSetVibrates(vibrates: Boolean)
 
     private external fun nativeType(text: String)
 

@@ -91,12 +91,12 @@ pub(crate) fn wrapper_guest(host: usize) -> Option<u32> {
 }
 
 /// Returns the fallback Objective-C block signature recorded on a live wrapper, if any.
-pub(super) fn wrapper_fallback_signature(host: usize) -> Option<&'static str> {
+pub(super) fn wrapper_fallback_signature(host: usize) -> Option<&'static CStr> {
     if !live_wrappers(|live| live.contains(&host)) {
         return None;
     }
     let pointer = unsafe { (*(host as *const HostBlock)).fallback_signature.load(Ordering::Acquire) };
-    (!pointer.is_null()).then(|| unsafe { CStr::from_ptr(pointer) }.to_str().ok())?
+    (!pointer.is_null()).then(|| unsafe { CStr::from_ptr(pointer) })
 }
 
 /// Records an API-boundary fallback signature on a live host block wrapper if unset.

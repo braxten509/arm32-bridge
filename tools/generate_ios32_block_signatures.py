@@ -60,6 +60,14 @@ POST_IOS61_BLOCK_ROWS: tuple[tuple[str, int, str], ...] = (
     ("segueWithIdentifier:source:destination:performHandler:", 5, "v@?"),
     ("setRecipientResponseHandler:", 2, "v@?@i"),
     ("showBannerWithTitle:message:duration:completionHandler:", 5, "v@?"),
+    ("setControllerPausedHandler:", 2, "v@?@"),
+    ("setPressedChangedHandler:", 2, "v@?@fc\tfloat"),
+    ("GCControllerAxisInput:setValueChangedHandler:", 2, "v@?@f\tfloat"),
+    ("GCControllerButtonInput:setValueChangedHandler:", 2, "v@?@fc\tfloat"),
+    ("GCControllerDirectionPad:setValueChangedHandler:", 2, "v@?@ff\tfloat"),
+    ("GCExtendedGamepad:setValueChangedHandler:", 2, "v@?@@"),
+    ("GCGamepad:setValueChangedHandler:", 2, "v@?@@"),
+    ("startWirelessControllerDiscoveryWithCompletionHandler:", 2, "v@?"),
 )
 
 HEADER_COMMENT = """\
@@ -68,7 +76,8 @@ HEADER_COMMENT = """\
 # by tools/generate_ios32_block_signatures.py from ~/.cache/apple-ref/ios61-sim.
 #
 # Columns: selector (or ClassName:selector for class-specific overrides),
-# argument_index (0=self, 1=_cmd, 2=first parameter), armv7 block encoding.
+# argument_index (0=self, 1=_cmd, 2=first parameter), armv7 block encoding, and
+# "float" where its 'f' arguments are C float on 64-bit too (not CGFloat).
 """
 
 

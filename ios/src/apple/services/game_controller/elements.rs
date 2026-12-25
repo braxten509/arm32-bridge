@@ -3,7 +3,7 @@
 //! Used by `super::{register, direction_pads, gamepads, devices}` and host input helpers. Stores
 //! button/axis values, metadata, aliases, and block handlers while invoking callbacks outside locks.
 //!
-//! Uses `super::{dispatch_on_queue, profiles, INSTANCE_SIZE}`, `crate::apple::core_data::string`,
+//! Uses `super::{devices, dispatch_on_queue, profiles, INSTANCE_SIZE}`, `crate::apple::core_data::string`,
 //! `crate::apple::services::extras`, `crate::apple::shared::{handler_blocks, object, properties}`,
 //! `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!
@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::{dispatch_on_queue, profiles, INSTANCE_SIZE};
+use super::{devices, dispatch_on_queue, profiles, INSTANCE_SIZE};
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::handler_blocks;
@@ -110,7 +110,28 @@ pub(super) fn register() {
 
 /// Allocates and initializes a `GCControllerButtonInput` belonging to `profile`.
 pub(super) fn make_button(profile: Id, collection: Id, name: &str, aliases: &[&str], analog: bool, symbol: &str) -> Id {
-    let button = runtime::alloc_instance(runtime::class_named("GCControllerButtonInput"));
+    make_button_of(
+        "GCControllerButtonInput",
+        profile,
+        collection,
+        name,
+        aliases,
+        analog,
+        symbol,
+    )
+}
+
+/// Like `make_button`, for a kind of button with its own class.
+pub(super) fn make_button_of(
+    class_name: &str,
+    profile: Id,
+    collection: Id,
+    name: &str,
+    aliases: &[&str],
+    analog: bool,
+    symbol: &str,
+) -> Id {
+    let button = runtime::alloc_instance(runtime::class_named(class_name));
     configure_element(button, profile, collection, name, aliases, analog, symbol);
     button
 }
@@ -135,14 +156,39 @@ pub(super) fn configure_element(
     property_set_held(element, KEY_PROFILE, profile);
     property_set(element, KEY_COLLECTION, collection as u64);
     property_set(element, KEY_ANALOG, u64::from(analog));
-    let name_object = string::make(name);
-    let symbol_object = string::make(symbol);
+    let name_object = string::make(&shown_name(name));
+    let symbol_object = if symbol.is_empty() { 0 } else { string::make(symbol) };
     property_set_object(element, KEY_LOCALIZED_NAME, name_object);
     property_set_object(element, KEY_UNMAPPED_LOCALIZED_NAME, name_object);
     property_set_object(element, KEY_SF_SYMBOLS_NAME, symbol_object);
     property_set_object(element, KEY_UNMAPPED_SF_SYMBOLS_NAME, symbol_object);
     let alias_strings: Vec<Id> = aliases.iter().map(|alias| string::make(alias)).collect();
     property_set_object(element, KEY_ALIASES, extras::set_from(&alias_strings));
+}
+
+/// The name a player reads for the input `name`, such as "A Button" for "Button A".
+fn shown_name(name: &str) -> String {
+    match name {
+        "Left Shoulder" => return "L1 Button".to_string(),
+        "Right Shoulder" => return "R1 Button".to_string(),
+        "Left Trigger" => return "L2 Button".to_string(),
+        "Right Trigger" => return "R2 Button".to_string(),
+        _ => {}
+    }
+    if let Some(letter) = name.strip_prefix("Button ") {
+        return format!("{letter} Button");
+    }
+    for (ending, shown) in [("X Axis", "Horizontal"), ("Y Axis", "Vertical")] {
+        if let Some(holder) = name.strip_suffix(ending) {
+            return format!("{holder}({shown})");
+        }
+    }
+    for side in ["Up", "Down", "Left", "Right"] {
+        if let Some(holder) = name.strip_suffix(side).filter(|holder| !holder.is_empty()) {
+            return format!("{holder}({side})");
+        }
+    }
+    name.to_string()
 }
 
 /// Returns the owning `GCPhysicalInputProfile` for `element`.
@@ -432,7 +478,12 @@ extern "C" fn button_is_touched(this: Id, _: Sel) -> bool {
 extern "C" fn button_set_value(this: Id, _: Sel, value: f32) {
     let clamped = button_range(value);
     let pressed = clamped >= PRESS_THRESHOLD;
-    apply_button_input(this, clamped, pressed, pressed, 0);
+    apply_button_input(this, clamped, pressed, pressed, queue_of(this));
+}
+
+/// Where the handlers of `element` run when a game sets its value itself: never inside that call.
+pub(super) fn queue_of(element: Id) -> Id {
+    devices::controller_handler_queue(profiles::profile_device(element_profile(element)))
 }
 
 extern "C" fn button_pressed_handler(this: Id, _: Sel) -> usize {
@@ -456,5 +507,5 @@ extern "C" fn axis_value(this: Id, _: Sel) -> f32 {
 }
 
 extern "C" fn axis_set_value(this: Id, _: Sel, value: f32) {
-    apply_axis_input(this, axis_range(value), 0);
+    apply_axis_input(this, axis_range(value), queue_of(this));
 }

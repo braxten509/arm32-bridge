@@ -436,7 +436,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoEnded(
     crate::apple::media::media::video_ended(token as u64);
 }
 
-unsafe fn java_string(environment: *mut JNIEnv, value: jstring) -> String {
+pub(super) unsafe fn java_string(environment: *mut JNIEnv, value: jstring) -> String {
     let functions = &**environment;
     let chars = (functions.GetStringUTFChars.unwrap())(environment, value, std::ptr::null_mut());
     let result = CStr::from_ptr(chars as *const c_char).to_string_lossy().into_owned();
@@ -497,7 +497,7 @@ pub(super) unsafe fn current_java_environment() -> Option<(*mut JNIEnv, jobject)
 }
 
 /// Calls a void method of the Android game activity with the given arguments.
-unsafe fn call_activity(name: &CStr, signature: &CStr, arguments: &[jvalue]) -> bool {
+pub(super) unsafe fn call_activity(name: &CStr, signature: &CStr, arguments: &[jvalue]) -> bool {
     let Some((environment, activity)) = current_java_environment() else {
         return false;
     };

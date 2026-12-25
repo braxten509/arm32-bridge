@@ -1,8 +1,8 @@
-//! `GCExtendedGamepad`, `GCGamepad`, `GCMicroGamepad`, `GCDualShockGamepad`, and `GCXboxGamepad`.
+//! The controller kinds games ask for: extended, DualShock, DualSense, Xbox, basic and micro.
 //!
 //! Used by `super::{register, devices}` to build the standard controller profiles.
 //!
-//! Uses `super::{direction_pads, elements, profiles, INSTANCE_SIZE}`,
+//! Uses `super::{direction_pads, dual_sense, elements, profiles, INSTANCE_SIZE}`,
 //! `crate::apple::shared::{object, properties, stubs}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: slot property keys, `register`, internal gamepad constructors,
@@ -12,7 +12,9 @@ use super::profiles::{
     profile_capture, profile_device_method, profile_set_state, profile_set_value_handler, profile_value_handler,
     register_profile_element, set_profile_device, ElementKind,
 };
-use super::{direction_pads, elements, INSTANCE_SIZE};
+use super::{
+    direction_pads, dual_sense, elements, CATEGORY_DUAL_SENSE, CATEGORY_DUAL_SHOCK, CATEGORY_XBOX, INSTANCE_SIZE,
+};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set_object};
 use crate::apple::shared::stubs;
@@ -124,6 +126,17 @@ pub(super) fn register() {
         ],
     );
 
+    let dual_sense = define_class("GCDualSenseGamepad", "GCExtendedGamepad", INSTANCE_SIZE);
+    methods(
+        dual_sense,
+        &[
+            ("init", dualshock_init as usize),
+            ("touchpadButton", slot_touchpad_button as usize),
+            ("touchpadPrimary", slot_touchpad_primary as usize),
+            ("touchpadSecondary", slot_touchpad_secondary as usize),
+        ],
+    );
+
     let xbox = define_class("GCXboxGamepad", "GCExtendedGamepad", INSTANCE_SIZE);
     methods(
         xbox,
@@ -139,12 +152,18 @@ pub(super) fn register() {
     );
 }
 
-/// Creates a fully populated `GCExtendedGamepad` attached to `controller`.
-pub(super) fn create_extended_gamepad(controller: Id) -> Id {
-    let gamepad = runtime::alloc_instance(runtime::class_named("GCExtendedGamepad"));
+/// Creates the gamepad of `controller`: Apple's own class for its kind, all of them
+/// `GCExtendedGamepad`s.
+pub(super) fn create_extended_gamepad(controller: Id, product_category: &str) -> Id {
+    let class_name = match product_category {
+        CATEGORY_DUAL_SENSE => "GCDualSenseGamepad",
+        CATEGORY_DUAL_SHOCK => "GCDualShockGamepad",
+        CATEGORY_XBOX => "GCXboxGamepad",
+        _ => "GCExtendedGamepad",
+    };
+    let gamepad = runtime::alloc_instance(runtime::class_named(class_name));
     set_profile_device(gamepad, controller);
-    populate_extended_gamepad(gamepad);
-    gamepad
+    runtime::send(gamepad, "init", &[])
 }
 
 /// Creates a legacy `GCGamepad` attached to `controller`.
@@ -218,7 +237,7 @@ fn populate_extended_gamepad(gamepad: Id) {
         "Left Shoulder",
         &["leftShoulder"],
         false,
-        "lb.rectangle.roundedbottom",
+        "l1.rectangle.roundedbottom",
     );
     add_button(
         gamepad,
@@ -226,7 +245,7 @@ fn populate_extended_gamepad(gamepad: Id) {
         "Right Shoulder",
         &["rightShoulder"],
         false,
-        "rb.rectangle.roundedbottom",
+        "r1.rectangle.roundedbottom",
     );
     add_button(
         gamepad,
@@ -234,7 +253,7 @@ fn populate_extended_gamepad(gamepad: Id) {
         "Left Trigger",
         &["leftTrigger"],
         true,
-        "lt.rectangle.roundedtop",
+        "l2.rectangle.roundedtop",
     );
     add_button(
         gamepad,
@@ -242,7 +261,7 @@ fn populate_extended_gamepad(gamepad: Id) {
         "Right Trigger",
         &["rightTrigger"],
         true,
-        "rt.rectangle.roundedtop",
+        "r2.rectangle.roundedtop",
     );
     add_button(
         gamepad,
@@ -250,7 +269,7 @@ fn populate_extended_gamepad(gamepad: Id) {
         "Left Thumbstick Button",
         &["leftThumbstickButton"],
         false,
-        "l.joystick.press.down",
+        "l.joystick.down",
     );
     add_button(
         gamepad,
@@ -277,7 +296,7 @@ fn populate_legacy_gamepad(gamepad: Id) {
         "Left Shoulder",
         &["leftShoulder"],
         false,
-        "lb.rectangle.roundedbottom",
+        "l1.rectangle.roundedbottom",
     );
     add_button(
         gamepad,
@@ -285,7 +304,7 @@ fn populate_legacy_gamepad(gamepad: Id) {
         "Right Shoulder",
         &["rightShoulder"],
         false,
-        "rb.rectangle.roundedbottom",
+        "r1.rectangle.roundedbottom",
     );
 }
 
@@ -306,18 +325,25 @@ fn populate_micro_gamepad(gamepad: Id) {
     );
 }
 
+/// A `GCDualSenseGamepad`, whose only analog buttons are its two triggers.
+fn is_dual_sense(profile: Id) -> bool {
+    let class = runtime::class_named("GCDualSenseGamepad");
+    class != 0 && runtime::send(profile, "isKindOfClass:", &[class]) & 1 != 0
+}
+
 fn add_button(profile: Id, slot: &'static str, name: &str, aliases: &[&str], analog: bool, symbol: &str) {
-    let mut all_aliases = vec![name];
-    all_aliases.extend_from_slice(aliases);
-    let button = elements::make_button(profile, 0, name, &all_aliases, analog, symbol);
+    let class_name = if analog && is_dual_sense(profile) {
+        dual_sense::ADAPTIVE_TRIGGER
+    } else {
+        "GCControllerButtonInput"
+    };
+    let button = elements::make_button_of(class_name, profile, 0, name, &[name], analog, symbol);
     property_set_object(profile, slot, button);
     register_profile_element(profile, name, aliases, button, ElementKind::Button);
 }
 
 fn add_dpad(profile: Id, slot: &'static str, name: &str, aliases: &[&str], analog: bool, symbol: &str) {
-    let mut all_aliases = vec![name];
-    all_aliases.extend_from_slice(aliases);
-    let dpad = direction_pads::make_dpad(profile, name, &all_aliases, analog, symbol);
+    let dpad = direction_pads::make_dpad(profile, name, &[name], analog, symbol);
     property_set_object(profile, slot, dpad);
     register_profile_element(profile, name, aliases, dpad, ElementKind::DirectionPad);
 }
@@ -360,7 +386,7 @@ extern "C" fn dualshock_init(this: Id, _: Sel) -> Id {
     add_button(
         this,
         KEY_TOUCHPAD_BUTTON,
-        "DualShock Touchpad Button",
+        "Touchpad Button",
         &["touchpadButton"],
         false,
         "rectangle.and.hand.point.up.left",
@@ -369,7 +395,7 @@ extern "C" fn dualshock_init(this: Id, _: Sel) -> Id {
     add_dpad(
         this,
         KEY_TOUCHPAD_PRIMARY,
-        "DualShock Touchpad One",
+        "Touchpad 1",
         &["touchpadPrimary"],
         true,
         "hand.point.up.left",
@@ -377,7 +403,7 @@ extern "C" fn dualshock_init(this: Id, _: Sel) -> Id {
     add_dpad(
         this,
         KEY_TOUCHPAD_SECONDARY,
-        "DualShock Touchpad Two",
+        "Touchpad 2",
         &["touchpadSecondary"],
         true,
         "hand.point.up.left",
@@ -393,7 +419,7 @@ extern "C" fn xbox_init(this: Id, _: Sel) -> Id {
     add_button(
         this,
         KEY_PADDLE_ONE,
-        "Xbox Paddle One",
+        "Paddle 1",
         &["paddleButton1"],
         false,
         "p1.button.horizontal",
@@ -401,7 +427,7 @@ extern "C" fn xbox_init(this: Id, _: Sel) -> Id {
     add_button(
         this,
         KEY_PADDLE_TWO,
-        "Xbox Paddle Two",
+        "Paddle 2",
         &["paddleButton2"],
         false,
         "p2.button.horizontal",
@@ -409,7 +435,7 @@ extern "C" fn xbox_init(this: Id, _: Sel) -> Id {
     add_button(
         this,
         KEY_PADDLE_THREE,
-        "Xbox Paddle Three",
+        "Paddle 3",
         &["paddleButton3"],
         false,
         "p3.button.horizontal",
@@ -417,7 +443,7 @@ extern "C" fn xbox_init(this: Id, _: Sel) -> Id {
     add_button(
         this,
         KEY_PADDLE_FOUR,
-        "Xbox Paddle Four",
+        "Paddle 4",
         &["paddleButton4"],
         false,
         "p4.button.horizontal",

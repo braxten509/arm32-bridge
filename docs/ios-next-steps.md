@@ -73,13 +73,16 @@ Known differences:
 - Exact ties told from right to left without gaps between the views can go to another view.
 - Rules, guides and anchors are never freed, like most of this project's own objects.
 
-### 4. Game controllers and vibration in the phone app
+### 4. Game controllers and vibration in the phone app: done, not yet tried on the phone
 
-The iPhone side exists. The Android app does not pass anything through yet.
+- [x] Controller buttons and sticks from Android to `GCController` (`IosControllers.kt`, `game_controller/phone_input.rs`)
+- [x] Vibration from `CoreHaptics`, feedback generators and the vibration sound to Android (`IosVibration.kt`,
+      `haptics/output.rs`)
+- [x] Compare with Apple, review, commit
+- [ ] Try it on the phone with a real controller (ask first)
 
-- [ ] Controller buttons and sticks from Android to `GCController`
-- [ ] Vibration from `CoreHaptics` to Android's vibrator
-- [ ] Review, commit; the last check needs the phone (ask first)
+On the PC, `IOS_CONTROLLER='0.3 join; 1 buttons=1; 1.2 buttons=0'` plays a pretend controller (`scripted.rs`).
+Missing: the on-screen `GCVirtualController` (its look needs a choice), sound-driven haptics, and release times.
 
 ### 5. Harder 3D graphics (Metal)
 
@@ -106,3 +109,4 @@ The iPhone side exists. The Android app does not pass anything through yet.
 - 2026-12-24: packed pictures and the newer sound system done, compared and reviewed.
 - 2026-12-24: automatic layout done: 493 of 542 answers as Apple's, the rest are the known differences above. The
   review's points were settled with Apple's answers (`layout_review.txt`).
+- 2026-12-24: controllers and vibration done and reviewed, also for 32-bit games; not yet tried on the phone.

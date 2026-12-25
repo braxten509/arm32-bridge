@@ -19,6 +19,8 @@
     <!-- Used only when the user turns on Record mode for an iPhone game so Game Bridge can
          capture its web requests once; the user turns Network OFF afterwards for Offline Play. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- iPhone games that make the phone vibrate. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Sees which converted games are installed, to offer Open. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"

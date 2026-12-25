@@ -102,6 +102,7 @@ pub(super) fn make_dpad_of(
     symbol: &str,
 ) -> Id {
     let dpad = runtime::alloc_instance(runtime::class_named(class_name));
+    let side = |name: &str| format!("{symbol}.{name}.fill");
     configure_element(dpad, profile, 0, name, aliases, analog, symbol);
     let x_name = format!("{name} X Axis");
     let y_name = format!("{name} Y Axis");
@@ -109,12 +110,12 @@ pub(super) fn make_dpad_of(
     let down_name = format!("{name} Down");
     let left_name = format!("{name} Left");
     let right_name = format!("{name} Right");
-    let x_axis = make_axis(profile, dpad, &x_name, &[&x_name], symbol);
-    let y_axis = make_axis(profile, dpad, &y_name, &[&y_name], symbol);
-    let up = make_button(profile, dpad, &up_name, &[&up_name], analog, symbol);
-    let down = make_button(profile, dpad, &down_name, &[&down_name], analog, symbol);
-    let left = make_button(profile, dpad, &left_name, &[&left_name], analog, symbol);
-    let right = make_button(profile, dpad, &right_name, &[&right_name], analog, symbol);
+    let x_axis = make_axis(profile, dpad, &x_name, &[&x_name], "");
+    let y_axis = make_axis(profile, dpad, &y_name, &[&y_name], "");
+    let up = make_button(profile, dpad, &up_name, &[&up_name], analog, &side("up"));
+    let down = make_button(profile, dpad, &down_name, &[&down_name], analog, &side("down"));
+    let left = make_button(profile, dpad, &left_name, &[&left_name], analog, &side("left"));
+    let right = make_button(profile, dpad, &right_name, &[&right_name], analog, &side("right"));
     property_set_object(dpad, KEY_X_AXIS, x_axis);
     property_set_object(dpad, KEY_Y_AXIS, y_axis);
     property_set_object(dpad, KEY_UP, up);
@@ -228,7 +229,7 @@ extern "C" fn dpad_right(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn dpad_set_value_xy(this: Id, _: Sel, x: f32, y: f32) {
-    apply_dpad_input(this, axis_range(x), axis_range(y), 0);
+    apply_dpad_input(this, axis_range(x), axis_range(y), elements::queue_of(this));
 }
 
 extern "C" fn touchpad_init(this: Id, _: Sel) -> Id {

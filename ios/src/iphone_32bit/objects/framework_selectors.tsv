@@ -731,10 +731,14 @@ bundleURL	@@:
 bundleWithIdentifier:	@@:@
 bundleWithPath:	@@:@
 bundleWithURL:	@@:@
+buttonA	@@:
+buttonB	@@:
 buttonFontSize	f@:
 buttonTitleAtIndex:	@@:i
 buttonType	i@:
 buttonWithType:	@@:i
+buttonX	@@:
+buttonY	@@:
 byValue	@@:
 bytes	^v@:
 cString	*@:
@@ -1161,11 +1165,14 @@ continueWithoutCredentialForAuthenticationChallenge:	v@:@
 continuityValues	@@:
 controlCharacterSet	@@:
 controlStyle	i@:
+controller	@@:
 controller:didChangeObject:atIndexPath:forChangeType:newIndexPath:	v@:@@@I@
 controller:didChangeSection:atIndex:forChangeType:	v@:@@II
 controller:sectionIndexTitleForSectionName:	@@:@@
 controllerDidChangeContent:	v@:@
+controllerPausedHandler	@?@:
 controllerWillChangeContent:	v@:@
+controllers	@@:
 convertCoordinate:toPointToView:	{CGPoint=ff}@:{CLLocationCoordinate2D=dd}@
 convertPoint:fromLayer:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromView:	{CGPoint=ff}@:{CGPoint=ff}@
@@ -1633,6 +1640,7 @@ dominantLanguageForScript:	@@:@
 dominantScript	@@:
 doubleForKey:	d@:@
 doubleValue	d@:
+down	@@:
 downloadContentLengths	@@:
 downloadContentVersion	@@:
 downloadState	i@:
@@ -1643,6 +1651,7 @@ downloadTaskWithURL:completionHandler:	@@:@@?
 downloadWithDelegate:	@@:@
 downloadingAssets	@@:
 downloads	@@:
+dpad	@@:
 dragState	I@:
 drain	v@:
 draw	v@:
@@ -1907,6 +1916,7 @@ expressionWithFormat:	@@:@	format
 expressionWithFormat:argumentArray:	@@:@@
 expressionWithFormat:arguments:	@@:@*	va-list
 extendStateRestoration	v@:
+extendedGamepad	@@:
 extendedLanguageTag	@@:
 extendedLogData	@@:
 extendedLogDataStringEncoding	I@:
@@ -2103,6 +2113,7 @@ functionWithControlPoints::::	@@:ffff	float
 functionWithName:	@@:@
 gameCenterDelegate	@@:
 gameCenterViewControllerDidFinish:	v@:@
+gamepad	@@:
 generalPasteboard	@@:
 generateCGImagesAsynchronouslyForTimes:completionHandler:	v@:@@?
 generatesCalendarDates	c@:
@@ -2193,6 +2204,7 @@ handleMatchEnded:	v@:@
 handlePortMessage:	v@:@
 handleTurnEventForMatch:	v@:@
 handleTurnEventForMatch:didBecomeActive:	v@:@c
+handlerQueue	@@:
 hardwareRevision	@@:
 hasAction	c@:
 hasAlarms	c@:
@@ -2823,8 +2835,10 @@ isAdvertising	c@:
 isAdvertisingTrackingEnabled	c@:
 isAirPlayVideoActive	c@:
 isAllDay	c@:
+isAnalog	c@:
 isAnimating	c@:
 isAtEnd	c@:
+isAttachedToDevice	c@:
 isAuthenticated	c@:
 isAvailable	c@:
 isAvailableForServiceType:	c@:@
@@ -2986,6 +3000,7 @@ isPopoverVisible	c@:
 isPosition:atBoundary:inDirection:	c@:@ii
 isPosition:withinTextUnit:inDirection:	c@:@ii
 isPreparedToPlay	c@:
+isPressed	c@:
 isPrimary	c@:
 isPrintingAvailable	c@:
 isProtectedDataAvailable	c@:
@@ -3151,6 +3166,7 @@ leaderboardViewControllerDidFinish:	v@:@
 leading	f@:
 leadingAnchor	@@:
 learnWord:	v@:@
+left	@@:
 leftAnchor	@@:
 leftBarButtonItem	@@:
 leftBarButtonItems	@@:
@@ -3159,6 +3175,9 @@ leftCapWidth	i@:
 leftExpression	@@:
 leftEyePosition	{CGPoint=ff}@:
 leftItemsSupplementBackButton	c@:
+leftShoulder	@@:
+leftThumbstick	@@:
+leftTrigger	@@:
 leftView	@@:
 leftViewMode	i@:
 leftViewRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
@@ -4032,6 +4051,7 @@ playerAttributes	I@:
 playerGroup	I@:
 playerID	@@:
 playerIDs	@@:
+playerIndex	i@:
 playerItem	@@:
 playerItemWithAsset:	@@:@
 playerItemWithURL:	@@:@
@@ -4203,6 +4223,7 @@ presentsWithGesture	c@:
 preservesDepth	c@:
 preservesSuperviewLayoutMargins	c@:
 presetName	@@:
+pressedChangedHandler	@?@:
 previewController:frameForPreviewItem:inSourceView:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@@^@
 previewController:previewItemAtIndex:	@@:@i
 previewController:shouldOpenURL:forPreviewItem:	c@:@@@
@@ -4677,12 +4698,16 @@ reversedOrderedSet	@@:
 reversedSortDescriptor	@@:
 reversesTitleShadowWhenHighlighted	c@:
 revertToContentsOfURL:completionHandler:	v@:@@?
+right	@@:
 rightAnchor	@@:
 rightBarButtonItem	@@:
 rightBarButtonItems	@@:
 rightCalloutAccessoryView	@@:
 rightExpression	@@:
 rightEyePosition	{CGPoint=ff}@:
+rightShoulder	@@:
+rightThumbstick	@@:
+rightTrigger	@@:
 rightView	@@:
 rightViewMode	i@:
 rightViewRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
@@ -4721,6 +4746,7 @@ saveEvent:span:commit:error:	c@:@ic^@
 saveEvent:span:error:	c@:@i^@
 savePresentedItemChangesWithCompletionHandler:	v@:@?
 saveReminder:commit:error:	c@:@c^@
+saveSnapshot	@@:
 saveToURL:forSaveOperation:completionHandler:	v@:@i@?
 savingFileType	@@:
 scale	f@:
@@ -5220,6 +5246,7 @@ setContext:	v@:@	class:GLKView
 setContinuityValues:	v@:@
 setContinuous:	v@:c
 setControlStyle:	v@:i
+setControllerPausedHandler:	v@:@?
 setCookie:	v@:@
 setCookieAcceptPolicy:	v@:I
 setCookies:forURL:mainDocumentURL:	v@:@@@
@@ -5448,6 +5475,7 @@ setHTTPBodyStream:	v@:@
 setHTTPMethod:	v@:@
 setHTTPShouldHandleCookies:	v@:c
 setHTTPShouldUsePipelining:	v@:c
+setHandlerQueue:	v@:@
 setHasAction:	v@:c
 setHashFunction:	v@:^?
 setHavingPredicate:	v@:@
@@ -5796,6 +5824,7 @@ setPlaceholder:	v@:@
 setPlayer:	v@:@
 setPlayerAttributes:	v@:I
 setPlayerGroup:	v@:I
+setPlayerIndex:	v@:i
 setPlayerItem:	v@:@
 setPlayerScope:	v@:i
 setPlayerStateUpdateHandler:	v@:@?
@@ -5827,6 +5856,7 @@ setPreferredVolume:	v@:f	float
 setPresentsWithGesture:	v@:c
 setPreservesDepth:	v@:c
 setPreservesSuperviewLayoutMargins:	v@:c
+setPressedChangedHandler:	v@:@?
 setPrimitiveValue:forKey:	v@:@@
 setPrintFormatter:	v@:@
 setPrintFormatters:	v@:@
@@ -6232,6 +6262,7 @@ setValue:forKey:	v@:@@
 setValue:forKeyPath:	v@:@@
 setValue:forPasteboardType:	v@:@@
 setValue:forUndefinedKey:	v@:@@
+setValueChangedHandler:	v@:@?
 setValueExpression:	v@:@
 setValueFunction:	v@:@
 setValueListAttributes:	v@:@
@@ -6536,6 +6567,7 @@ startUpdatingHeading	v@:
 startUpdatingLocation	v@:
 startVideoCapture	c@:
 startVoiceChatWithParticipantID:error:	c@:@^@
+startWirelessControllerDiscoveryWithCompletionHandler:	v@:@?
 startWithCompletionHandler:	v@:@?
 startWriting	c@:
 state	i@:
@@ -6570,6 +6602,7 @@ stopUpdatingHeading	v@:
 stopUpdatingLocation	v@:
 stopVideoCapture	v@:
 stopVoiceChatWithParticipantID:	v@:@
+stopWirelessControllerDiscovery	v@:
 storagePolicy	I@:
 storeCachedResponse:forRequest:	v@:@@
 storyboard	@@:
@@ -7002,6 +7035,7 @@ unsignedLongLongValue	Q@:
 unsignedLongValue	I@:
 unsignedShortValue	S@:
 unusedTrackID	i@:
+up	@@:
 update	v@:
 updateAction	i@:
 updateCacheNode:fromManagedObject:	v@:@@
@@ -7054,8 +7088,11 @@ value	@@:
 value	f@:	float-result,class:UISlider
 value	d@:	class:UIStepper
 value	q@:	class:GKScore
+value	f@:	float-result,class:GCControllerAxisInput
+value	f@:	float-result,class:GCControllerButtonInput
 value:withObjCType:	@@:^v*
 valueAtIndex:	f@:I
+valueChangedHandler	@?@:
 valueExpression	@@:
 valueForAttribute:	@@:@
 valueForHTTPHeaderField:	@@:@
@@ -7107,6 +7144,7 @@ velocity	f@:
 velocity	f@:	float-result,class:CAEmitterLayer
 velocityInView:	{CGPoint=ff}@:@
 velocityRange	f@:
+vendorName	@@:
 version	i@:
 version	I@:	class:NSHTTPCookie
 version	Q@:	class:NSIncrementalStoreNode
@@ -7272,10 +7310,12 @@ writeabilityHandler	@?@:
 writingDirection	i@:
 x	d@:
 xAcceleration	f@:
+xAxis	@@:
 xHeight	f@:
 xSize	f@:	float-result
 y	d@:
 yAcceleration	f@:
+yAxis	@@:
 ySize	f@:	float-result
 yaw	d@:
 yawAngle	f@:

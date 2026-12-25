@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::output::Touch;
 use super::pattern::{DynamicParameterSpec, ParameterCurveSpec, PatternSpec};
 use super::{
     clear_error, engine, monotonic_seconds, pattern, timeline, write_error, ERROR_ENGINE_NOT_RUNNING,
@@ -27,6 +28,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 pub(super) const HANDLER_COMPLETION: &str = "chPlayerCompletionHandler";
 const DEFAULT_PLAYBACK_RATE: f32 = 1.0;
+/// The most curves remembered for one player; past it the oldest goes.
+const MOST_CURVES: usize = 64;
 pub(super) const MINIMUM_PLAYBACK_RATE: f32 = 0.01;
 
 pub(super) struct PlayerState {
@@ -44,10 +47,28 @@ pub(super) struct PlayerState {
     pub playback_rate: f32,
     pub start_clock: f64,
     pub offset_seconds: f64,
+    /// Values sent while playing, each with the engine time it holds from (0: always).
     pub sent_parameters: Vec<DynamicParameterSpec>,
+    /// Curves sent, each with the engine time it begins at.
     pub scheduled_curves: Vec<ParameterCurveSpec>,
+    /// Curves sent before the start, counted from it.
+    pub waiting_curves: Vec<ParameterCurveSpec>,
+    /// Long events going on now.
+    pub long_events: Vec<LongEvent>,
     /// Made by `playPatternFrom...`, which never hands the player out: forgotten when it ends.
     pub transient: bool,
+}
+
+/// A long event of the pattern that has begun.
+pub(super) struct LongEvent {
+    /// Its name at `super::output`.
+    pub number: u64,
+    /// The pass it belongs to.
+    pub generation: u64,
+    /// Its place in the pattern's events.
+    pub index: usize,
+    /// What the output last heard about it.
+    pub felt: Option<Touch>,
 }
 
 type Table = Option<HashMap<Id, PlayerState>>;
@@ -132,13 +153,11 @@ pub(super) fn play_once(engine_id: Id, spec: PatternSpec, out_error: *mut Id) ->
 
 /// Cancels any active timeline for `player` without invoking its completion handler.
 pub(super) fn cancel_player_silent(player: Id) {
+    change(player, halt);
+    timeline::refresh(player);
     let mut table = players();
-    let Some(map) = table.as_mut() else {
-        return;
-    };
-    if let Some(state) = map.get_mut(&player) {
-        halt(state);
-        if state.transient {
+    if let Some(map) = table.as_mut() {
+        if map.get(&player).is_some_and(|state| state.transient) {
             map.remove(&player);
         }
     }
@@ -167,10 +186,20 @@ fn add_player(engine_id: Id, spec: Arc<PatternSpec>, advanced: bool, transient: 
         offset_seconds: 0.0,
         sent_parameters: Vec::new(),
         scheduled_curves: Vec::new(),
+        waiting_curves: Vec::new(),
+        long_events: Vec::new(),
         transient,
     };
     players().get_or_insert_with(HashMap::new).insert(player, state);
     player
+}
+
+impl PlayerState {
+    /// Lets go of the changes sent while it played: the next start begins with the pattern as made.
+    pub(super) fn forget_changes(&mut self) {
+        self.sent_parameters.clear();
+        self.scheduled_curves.clear();
+    }
 }
 
 /// Stops `state` and winds it back to the start of the pattern.
@@ -180,10 +209,11 @@ fn halt(state: &mut PlayerState) {
     state.playing = false;
     state.paused = false;
     state.offset_seconds = 0.0;
+    state.forget_changes();
 }
 
 /// The place in the pattern that a playing `state` reaches at engine time `clock`.
-fn position_at(state: &PlayerState, clock: f64) -> f64 {
+pub(super) fn position_at(state: &PlayerState, clock: f64) -> f64 {
     let elapsed = (clock - state.start_clock).max(0.0);
     let rate = f64::from(state.playback_rate.max(MINIMUM_PLAYBACK_RATE));
     state.offset_seconds + elapsed * rate
@@ -206,6 +236,7 @@ fn stop_now(this: Id, session: Option<u64>) -> bool {
         was_playing.then_some(state.engine)
     };
     if let Some(engine_id) = engine_id {
+        timeline::refresh(this);
         timeline::finish_player(engine_id, this);
     }
     true
@@ -249,9 +280,15 @@ extern "C" fn player_start_at_time(this: Id, _: Sel, at_time: f64, out_error: *m
             state.offset_seconds = 0.0;
         }
         state.session = next_number();
+        let begins = monotonic_seconds() + delay;
+        for mut curve in std::mem::take(&mut state.waiting_curves) {
+            curve.relative_time += begins;
+            state.scheduled_curves.push(curve);
+        }
         state.offset_seconds
     };
     timeline::schedule_iteration(this, delay, offset);
+    timeline::refresh(this);
     clear_error(out_error);
     true
 }
@@ -295,24 +332,35 @@ extern "C" fn player_send_parameters(this: Id, _: Sel, parameters: Id, at_time: 
         return false;
     }
     let incoming = pattern::extract_dynamic_parameters(parameters);
-    let mut table = players();
-    let Some(state) = table.as_mut().and_then(|map| map.get_mut(&this)) else {
-        return invalid_player(out_error);
-    };
-    // Only a playing player has a place for a later time to mean; otherwise the value holds throughout.
-    let base = if at_time > HAPTIC_TIME_IMMEDIATE && state.playing {
-        position_at(state, at_time)
-    } else {
-        0.0
-    };
-    for mut item in incoming {
-        item.relative_time += base;
-        // A newer value replaces what was sent for the same control from that time on.
-        state
-            .sent_parameters
-            .retain(|old| old.parameter_id != item.parameter_id || old.relative_time < item.relative_time);
-        state.sent_parameters.push(item);
+    {
+        let mut table = players();
+        let Some(state) = table.as_mut().and_then(|map| map.get_mut(&this)) else {
+            return invalid_player(out_error);
+        };
+        let now = monotonic_seconds();
+        for mut item in incoming {
+            // Only a playing player has a later time; otherwise the value holds throughout.
+            item.relative_time = if state.playing {
+                at_time.max(now) + item.relative_time.max(0.0)
+            } else {
+                0.0
+            };
+            // A newer value replaces what was sent for the same control from that time on, and what
+            // is over by now.
+            let holding = state
+                .sent_parameters
+                .iter()
+                .filter(|old| old.parameter_id == item.parameter_id && old.relative_time <= now)
+                .map(|old| old.relative_time)
+                .fold(f64::NEG_INFINITY, f64::max);
+            state.sent_parameters.retain(|old| {
+                old.parameter_id != item.parameter_id
+                    || (old.relative_time < item.relative_time && old.relative_time >= holding)
+            });
+            state.sent_parameters.push(item);
+        }
     }
+    timeline::refresh(this);
     clear_error(out_error);
     true
 }
@@ -330,17 +378,24 @@ extern "C" fn player_schedule_curve(this: Id, _: Sel, curve: Id, at_time: f64, o
         write_error(out_error, ERROR_INVALID_PARAMETER, "Parameter curve cannot be nil.");
         return false;
     };
-    let mut table = players();
-    let Some(state) = table.as_mut().and_then(|map| map.get_mut(&this)) else {
-        return invalid_player(out_error);
-    };
-    if at_time > HAPTIC_TIME_IMMEDIATE && state.playing {
-        spec.relative_time += position_at(state, at_time);
+    {
+        let mut table = players();
+        let Some(state) = table.as_mut().and_then(|map| map.get_mut(&this)) else {
+            return invalid_player(out_error);
+        };
+        let curves = if state.playing {
+            spec.relative_time += at_time.max(monotonic_seconds());
+            &mut state.scheduled_curves
+        } else {
+            &mut state.waiting_curves
+        };
+        curves.retain(|old| old.parameter_id != spec.parameter_id || old.relative_time < spec.relative_time);
+        if curves.len() >= MOST_CURVES {
+            curves.remove(0);
+        }
+        curves.push(spec);
     }
-    state
-        .scheduled_curves
-        .retain(|old| old.parameter_id != spec.parameter_id || old.relative_time < spec.relative_time);
-    state.scheduled_curves.push(spec);
+    timeline::refresh(this);
     clear_error(out_error);
     true
 }
@@ -353,7 +408,7 @@ extern "C" fn player_cancel(this: Id, _: Sel, out_error: *mut Id) -> bool {
     true
 }
 
-fn engine_of(this: Id) -> Option<Id> {
+pub(super) fn engine_of(this: Id) -> Option<Id> {
     players()
         .as_ref()
         .and_then(|map| map.get(&this))
@@ -376,6 +431,7 @@ extern "C" fn player_is_muted(this: Id, _: Sel) -> bool {
 
 extern "C" fn player_set_is_muted(this: Id, _: Sel, muted: u8) {
     change(this, |state| state.muted = muted != 0);
+    timeline::refresh(this);
 }
 
 extern "C" fn player_loop_enabled(this: Id, _: Sel) -> bool {
@@ -415,6 +471,7 @@ extern "C" fn player_set_playback_rate(this: Id, _: Sel, rate: f32) {
     };
     if let Some((delay, position)) = resume {
         timeline::schedule_iteration(this, delay, position);
+        timeline::refresh(this);
     }
 }
 
@@ -442,6 +499,7 @@ extern "C" fn player_pause_at_time(this: Id, _: Sel, at_time: f64, out_error: *m
             state.generation = next_number();
             state.paused = true;
         });
+        timeline::refresh(this);
     };
     if delay == 0.0 {
         pause_now();
@@ -471,9 +529,20 @@ extern "C" fn player_resume_at_time(this: Id, _: Sel, at_time: f64, out_error: *
         );
         return false;
     }
-    let paused_at = read(this, None, |state| state.paused.then_some(state.offset_seconds));
-    if let Some(offset) = paused_at {
-        timeline::schedule_iteration(this, delay, offset);
+    let session = read(this, 0, |state| state.session);
+    let resume_now = move || {
+        let paused_at = read(this, None, |state| {
+            (state.paused && state.session == session).then_some(state.offset_seconds)
+        });
+        if let Some(offset) = paused_at {
+            timeline::schedule_iteration(this, 0.0, offset);
+        }
+    };
+    if delay == 0.0 {
+        resume_now();
+    } else {
+        // A pause asked for an earlier moment has come by then.
+        run_loop::post_after(delay, Box::new(resume_now));
     }
     clear_error(out_error);
     true
@@ -494,6 +563,7 @@ extern "C" fn player_seek_to_offset(this: Id, _: Sel, offset: f64, out_error: *m
     };
     if reschedule {
         timeline::schedule_iteration(this, 0.0, offset);
+        timeline::refresh(this);
     }
     clear_error(out_error);
     true

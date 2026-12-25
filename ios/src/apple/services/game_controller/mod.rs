@@ -13,10 +13,14 @@
 
 mod devices;
 mod direction_pads;
+mod dual_sense;
 mod elements;
 mod gamepads;
 mod keyboard_mouse;
+pub mod phone_input;
 mod profiles;
+mod scripted;
+mod small_classes;
 
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::string;
@@ -24,12 +28,17 @@ use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach;
 use crate::loader::symbols::{self, leak, Registry};
 
-pub use devices::{connect_controller, disconnect_controller};
+pub use devices::{connect_controller, disconnect_controller, NewController};
 
 pub(super) const INSTANCE_SIZE: usize = 8;
 pub(super) const UNSET_PLAYER_INDEX: isize = -1;
 pub(super) const BATTERY_STATE_FULL: isize = 2;
 pub(super) const FULL_BATTERY_LEVEL: f32 = 1.0;
+
+pub(super) const CATEGORY_DUAL_SENSE: &str = "DualSense";
+pub(super) const CATEGORY_DUAL_SHOCK: &str = "DualShock 4";
+pub(super) const CATEGORY_MFI: &str = "MFi";
+pub(super) const CATEGORY_XBOX: &str = "Xbox One";
 
 pub(super) const CONTROLLER_DID_CONNECT: &str = "GCControllerDidConnectNotification";
 pub(super) const CONTROLLER_DID_DISCONNECT: &str = "GCControllerDidDisconnectNotification";
@@ -47,9 +56,43 @@ const SELF_NAMED_NOTIFICATIONS: &[&str] = &[
     "GCMouseDidDisconnectNotification",
     "GCMouseDidBecomeCurrentNotification",
     "GCMouseDidStopBeingCurrentNotification",
+    "GCControllerUserCustomizationsDidChangeNotification",
 ];
 
 const MAPPED_CONSTANTS: &[(&str, &str)] = &[
+    ("GCProductCategoryDualSense", CATEGORY_DUAL_SENSE),
+    ("GCProductCategoryDualShock4", CATEGORY_DUAL_SHOCK),
+    ("GCProductCategoryMFi", CATEGORY_MFI),
+    ("GCProductCategoryXboxOne", CATEGORY_XBOX),
+    ("GCProductCategoryHID", "HID"),
+    ("GCProductCategoryArcadeStick", "Arcade Stick"),
+    ("GCProductCategorySiriRemote1stGen", "Siri Remote (1st Generation)"),
+    ("GCProductCategorySiriRemote2ndGen", "Siri Remote (2nd Generation)"),
+    ("GCProductCategoryControlCenterRemote", "Control Center Remote"),
+    (
+        "GCProductCategoryUniversalElectronicsRemote",
+        "Universal Electronics Remote",
+    ),
+    ("GCProductCategoryCoalescedRemote", "Coalesced Remote"),
+    ("GCProductCategoryMouse", "Mouse"),
+    ("GCProductCategoryKeyboard", "Keyboard"),
+    ("GCInputLeftPaddle", "Left Paddle"),
+    ("GCInputRightPaddle", "Right Paddle"),
+    ("GCInputPedalAccelerator", "Accelerator Pedal"),
+    ("GCInputPedalBrake", "Brake Pedal"),
+    ("GCInputPedalClutch", "Clutch Pedal"),
+    ("GCInputShifter", "Shifter"),
+    ("GCInputSteeringWheel", "Steering Wheel"),
+    ("GCInputLeftBumper", "Left Bumper"),
+    ("GCInputRightBumper", "Right Bumper"),
+    ("GCInputDirectionalDpad", "Direction Pad"),
+    ("GCInputDirectionalCardinalDpad", "Cardinal Direction Pad"),
+    ("GCInputDirectionalCenterButton", "Button Center"),
+    ("GCInputDirectionalTouchSurfaceButton", "Button A"),
+    ("GCInputMicroGamepadDpad", "Direction Pad"),
+    ("GCInputMicroGamepadButtonA", "Button A"),
+    ("GCInputMicroGamepadButtonX", "Button X"),
+    ("GCInputMicroGamepadButtonMenu", "Button Menu"),
     ("GCInputButtonA", "Button A"),
     ("GCInputButtonB", "Button B"),
     ("GCInputButtonX", "Button X"),
@@ -67,13 +110,13 @@ const MAPPED_CONSTANTS: &[(&str, &str)] = &[
     ("GCInputButtonOptions", "Button Options"),
     ("GCInputButtonHome", "Button Home"),
     ("GCInputButtonShare", "Button Share"),
-    ("GCInputDualShockTouchpadOne", "DualShock Touchpad One"),
-    ("GCInputDualShockTouchpadTwo", "DualShock Touchpad Two"),
-    ("GCInputDualShockTouchpadButton", "DualShock Touchpad Button"),
-    ("GCInputXboxPaddleOne", "Xbox Paddle One"),
-    ("GCInputXboxPaddleTwo", "Xbox Paddle Two"),
-    ("GCInputXboxPaddleThree", "Xbox Paddle Three"),
-    ("GCInputXboxPaddleFour", "Xbox Paddle Four"),
+    ("GCInputDualShockTouchpadOne", "Touchpad 1"),
+    ("GCInputDualShockTouchpadTwo", "Touchpad 2"),
+    ("GCInputDualShockTouchpadButton", "Touchpad Button"),
+    ("GCInputXboxPaddleOne", "Paddle 1"),
+    ("GCInputXboxPaddleTwo", "Paddle 2"),
+    ("GCInputXboxPaddleThree", "Paddle 3"),
+    ("GCInputXboxPaddleFour", "Paddle 4"),
     ("GCHapticsLocalityDefault", "Default"),
     ("GCHapticsLocalityAll", "All"),
     ("GCHapticsLocalityHandles", "Handles"),
@@ -94,10 +137,13 @@ pub fn register(registry: &mut Registry) {
     }
     elements::register();
     direction_pads::register();
+    dual_sense::register();
     profiles::register();
     gamepads::register();
+    small_classes::register();
     let device_protocol = devices::register();
     keyboard_mouse::register(device_protocol);
+    scripted::arm();
 }
 
 /// Updates a named button on `controller` and dispatches matching input handlers on its queue.
@@ -108,6 +154,7 @@ pub fn update_button(controller: Id, input_name: &str, value: f32, pressed: bool
     if controller == 0 {
         return;
     }
+    devices::became_used(controller);
     let clamped = elements::button_range(value);
     let touched = pressed || clamped > 0.0;
     let queue = devices::controller_handler_queue(controller);
@@ -134,6 +181,7 @@ pub fn update_axis(controller: Id, input_name: &str, value: f32) {
     if controller == 0 {
         return;
     }
+    devices::became_used(controller);
     let clamped = elements::axis_range(value);
     let queue = devices::controller_handler_queue(controller);
     for profile in devices::controller_profiles(controller) {
@@ -149,6 +197,7 @@ pub fn update_dpad(controller: Id, input_name: &str, x: f32, y: f32) {
     if controller == 0 {
         return;
     }
+    devices::became_used(controller);
     let clamped_x = elements::axis_range(x);
     let clamped_y = elements::axis_range(y);
     let queue = devices::controller_handler_queue(controller);

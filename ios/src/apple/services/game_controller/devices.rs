@@ -14,13 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::{
-    dispatch_on_queue, gamepads, main_queue_handle, profiles, BATTERY_STATE_FULL, CONTROLLER_DID_BECOME_CURRENT,
-    CONTROLLER_DID_CONNECT, CONTROLLER_DID_DISCONNECT, CONTROLLER_DID_STOP_CURRENT, FULL_BATTERY_LEVEL, INSTANCE_SIZE,
-    UNSET_PLAYER_INDEX,
+    dispatch_on_queue, gamepads, main_queue_handle, profiles, BATTERY_STATE_FULL, CATEGORY_MFI,
+    CONTROLLER_DID_BECOME_CURRENT, CONTROLLER_DID_CONNECT, CONTROLLER_DID_DISCONNECT, CONTROLLER_DID_STOP_CURRENT,
+    FULL_BATTERY_LEVEL, INSTANCE_SIZE, UNSET_PLAYER_INDEX,
 };
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::{collections, foundation, string};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, haptics};
 use crate::apple::shared::counted;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods, register_empty_protocol};
@@ -39,6 +39,8 @@ const KEY_LEGACY_GAMEPAD: &str = "gcLegacyGamepad";
 const KEY_MICRO_GAMEPAD: &str = "gcMicroGamepad";
 const KEY_BATTERY: &str = "gcBattery";
 const KEY_HAPTICS: &str = "gcHaptics";
+/// On a `GCDeviceHaptics`: the number of the controller it makes felt.
+const KEY_FELT_DEVICE: &str = "gcFeltDevice";
 
 const HANDLER_PAUSED: &str = "gcControllerPausedHandler";
 
@@ -133,11 +135,25 @@ pub(super) fn register() -> usize {
     device_protocol
 }
 
+/// A controller the phone found.
+pub struct NewController<'a> {
+    pub vendor_name: &'a str,
+    /// One of Apple's kinds, such as "DualSense".
+    pub product_category: &'a str,
+    /// Its number for vibration, when it can vibrate.
+    pub felt_device: Option<i32>,
+}
+
 /// Connects a new host/Android controller, makes it current, and posts connection notifications.
 ///
 /// Safe to call from any thread: the notifications are posted on the main thread.
-pub fn connect_controller(vendor_name: &str, product_category: &str) -> Id {
-    let controller = build_controller(vendor_name, product_category, false, true);
+pub fn connect_controller(new: &NewController) -> Id {
+    let controller = build_controller(new.vendor_name, new.product_category, false, true);
+    if let Some(device) = new.felt_device {
+        let haptics = runtime::alloc_instance(runtime::class_named("GCDeviceHaptics"));
+        property_set(haptics, KEY_FELT_DEVICE, i64::from(device) as u64);
+        property_set_object(controller, KEY_HAPTICS, haptics);
+    }
     let previous_current = {
         let mut guard = registry();
         let state = guard.get_or_insert_with(ControllerRegistry::default);
@@ -153,6 +169,26 @@ pub fn connect_controller(vendor_name: &str, product_category: &str) -> Id {
         foundation::post(CONTROLLER_DID_BECOME_CURRENT, controller, 0);
     })));
     controller
+}
+
+/// Makes `controller` the current one when it was not, as Apple does for the last one used.
+pub(super) fn became_used(controller: Id) {
+    let previous = {
+        let mut guard = registry();
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        if state.current == controller || !state.connected.contains(&controller) {
+            return;
+        }
+        std::mem::replace(&mut state.current, controller)
+    };
+    run_loop::post(Work::Native(Box::new(move || {
+        if previous != 0 {
+            foundation::post(CONTROLLER_DID_STOP_CURRENT, previous, 0);
+        }
+        foundation::post(CONTROLLER_DID_BECOME_CURRENT, controller, 0);
+    })));
 }
 
 /// Disconnects a previously connected controller and posts disconnect notifications.
@@ -247,17 +283,15 @@ fn populate_controller(controller: Id, vendor_name: &str, product_category: &str
     property_set(controller, KEY_ATTACHED, 0);
     property_set(controller, KEY_SNAPSHOT, u64::from(snapshot));
     if extended {
-        let gamepad = gamepads::create_extended_gamepad(controller);
+        let gamepad = gamepads::create_extended_gamepad(controller, product_category);
         let legacy = gamepads::create_legacy_gamepad(controller);
         property_set_object(controller, KEY_EXTENDED_GAMEPAD, gamepad);
         property_set_object(controller, KEY_LEGACY_GAMEPAD, legacy);
     }
     let micro = gamepads::create_micro_gamepad(controller);
     let battery = runtime::alloc_instance(runtime::class_named("GCDeviceBattery"));
-    let haptics = runtime::alloc_instance(runtime::class_named("GCDeviceHaptics"));
     property_set_object(controller, KEY_MICRO_GAMEPAD, micro);
     property_set_object(controller, KEY_BATTERY, battery);
-    property_set_object(controller, KEY_HAPTICS, haptics);
 }
 
 fn registry() -> MutexGuard<'static, Option<ControllerRegistry>> {
@@ -294,7 +328,7 @@ extern "C" fn haptics_supported_localities(_this: Id, _: Sel) -> Id {
     })
 }
 
-extern "C" fn haptics_create_engine(_this: Id, _: Sel, _locality: Id) -> Id {
+extern "C" fn haptics_create_engine(this: Id, _: Sel, _locality: Id) -> Id {
     let engine_class = runtime::class_named("CHHapticEngine");
     if engine_class == 0 {
         return 0;
@@ -302,6 +336,9 @@ extern "C" fn haptics_create_engine(_this: Id, _: Sel, _locality: Id) -> Id {
     let allocated = runtime::send(engine_class, "alloc", &[]);
     let engine = runtime::send(allocated, "initAndReturnError:", &[0]);
     if engine != 0 {
+        if let Some(device) = property_get(this, KEY_FELT_DEVICE) {
+            haptics::play_on_device(engine, device as i64 as i32);
+        }
         counted::autorelease(engine)
     } else {
         0
@@ -365,15 +402,15 @@ extern "C" fn controller_stop_discovery(_class: Class, _: Sel) {
 }
 
 extern "C" fn controller_with_extended_gamepad(_class: Class, _: Sel) -> Id {
-    build_controller("Virtual Controller", "Gamepad", true, true)
+    build_controller("ExtendedGamepad", CATEGORY_MFI, true, true)
 }
 
 extern "C" fn controller_with_micro_gamepad(_class: Class, _: Sel) -> Id {
-    build_controller("Virtual Controller", "Gamepad", true, false)
+    build_controller("MicroGamepad", "Siri Remote", true, false)
 }
 
 extern "C" fn controller_init(this: Id, _: Sel) -> Id {
-    populate_controller(this, "Generic Controller", "Gamepad", false, true);
+    populate_controller(this, "Generic Controller", CATEGORY_MFI, false, true);
     this
 }
 
@@ -415,7 +452,10 @@ extern "C" fn controller_micro_gamepad(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn controller_physical_profile(this: Id, _: Sel) -> Id {
-    controller_extended_gamepad(this)
+    match controller_extended_gamepad(this) {
+        0 => controller_micro_gamepad(this, 0),
+        gamepad => gamepad,
+    }
 }
 
 extern "C" fn controller_battery(this: Id, _: Sel) -> Id {
@@ -440,7 +480,7 @@ extern "C" fn controller_capture(this: Id, _: Sel) -> Id {
         name => string::get(name),
     };
     let category = match device_product_category(this, 0) {
-        0 => "Gamepad".to_string(),
+        0 => CATEGORY_MFI.to_string(),
         name => string::get(name),
     };
     let extended = controller_extended_gamepad(this) != 0;

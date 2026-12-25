@@ -18,19 +18,22 @@ use std::sync::{Mutex, OnceLock};
 
 use super::pattern::PatternSpec;
 use super::{
-    clear_error, has_haptic_sink, monotonic_seconds, pattern_format, players, write_error,
+    clear_error, monotonic_seconds, output, pattern_format, phone_vibrates, players, write_error,
     ERROR_INVALID_AUDIO_RESOURCE, INSTANCE_SIZE,
 };
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::string;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods, register_empty_protocol};
-use crate::apple::shared::properties::{define_property, property_get};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 const KEY_MUTED_HAPTICS: &str = "chMutedForHaptics";
 const KEY_AUDIO_ONLY: &str = "chPlaysAudioOnly";
+/// The controller an engine makes felt, as its device number plus `DEVICE_BASE`; none: the phone.
+const KEY_DEVICE: &str = "chDevice";
+const DEVICE_BASE: i64 = 1;
 
 const HANDLER_STOPPED: &str = "chEngineStoppedHandler";
 const HANDLER_RESET: &str = "chEngineResetHandler";
@@ -141,6 +144,16 @@ pub(super) fn engine_allows_haptic_output(engine: Id) -> bool {
     engine_is_running(engine) && !muted_haptics && !audio_only
 }
 
+/// Makes `engine` be felt in the controller with this device number.
+pub(crate) fn play_on_device(engine: Id, device: i32) {
+    property_set(engine, KEY_DEVICE, (i64::from(device) + DEVICE_BASE) as u64);
+}
+
+/// The device number `engine` is felt on.
+pub(super) fn engine_device(engine: Id) -> i32 {
+    property_get(engine, KEY_DEVICE).map_or(output::PHONE, |kept| (kept as i64 - DEVICE_BASE) as i32)
+}
+
 /// Marks `player` as actively playing on `engine`.
 pub(super) fn engine_player_started(engine: Id, player: Id) {
     let mut table = ENGINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -249,7 +262,7 @@ define_property!(
 );
 
 extern "C" fn capabilities_supports_haptics(_this: Id, _: Sel) -> bool {
-    has_haptic_sink()
+    phone_vibrates()
 }
 
 /// Audio events and custom waveforms are not played yet.

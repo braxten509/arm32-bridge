@@ -11,7 +11,7 @@
 //! Then the ARM64 loader (`load`, `linked_sdk`, `images`, `library_search`, `mapping`,
 //! `binding`, `system_symbols`, `start_up`, `program_loader_image`, `thread_variables`, `address_names`), runtime glue
 //! (`symbols`, `trap`, `run`, `output`, `varargs`, `cxx`, `cxx_newer`), and Android bridge
-//! helpers (`android`, `java_text`).
+//! helpers (`android`, `android_controllers`, `java_text`).
 
 mod byte_reader;
 mod chained_fixups;
@@ -63,6 +63,8 @@ pub mod varargs;
 
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod android_controllers;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android_http;
 #[cfg(any(test, all(target_arch = "aarch64", target_os = "android")))]
