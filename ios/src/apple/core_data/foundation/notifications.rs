@@ -4,9 +4,10 @@
 //! and Apple framework lifecycle events. Uses `super::defaults`, `crate::apple::core_data::{run_loop,
 //! string}`, `crate::apple::shared::{object, self_counted}`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!
-//! Main parts, in order: layout constants and observer globals, `Observer` and `QueuedNote` types,
+//! Main parts, in order: layout constants and observer globals, `Observer`, `Observers` and `QueuedNote` types,
 //! public `notification_registrations_naming`/`post` functions, `register`, and Objective-C handlers.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -24,7 +25,7 @@ const OBJECT_OFFSET: usize = 16;
 const USER_INFO_OFFSET: usize = 24;
 const GLOBAL_BLOCK_FLAG: i32 = 1 << 28;
 
-static OBSERVERS: Mutex<Vec<Observer>> = Mutex::new(Vec::new());
+static OBSERVERS: Mutex<Observers> = Mutex::new(Observers::new());
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 static CENTER: OnceLock<Id> = OnceLock::new();
 
@@ -43,6 +44,69 @@ struct Observer {
     queue: Id,
 }
 
+/// All registrations by their token, so in the order they were made, and the ways to find one.
+struct Observers {
+    all: BTreeMap<u64, Observer>,
+    /// `None` holds those that hear every name.
+    by_name: BTreeMap<Option<String>, BTreeSet<u64>>,
+    by_target: BTreeMap<Id, BTreeSet<u64>>,
+}
+
+impl Observers {
+    const fn new() -> Self {
+        Observers {
+            all: BTreeMap::new(),
+            by_name: BTreeMap::new(),
+            by_target: BTreeMap::new(),
+        }
+    }
+
+    fn add(&mut self, observer: Observer) {
+        let token = observer.token;
+        self.by_name.entry(observer.name.clone()).or_default().insert(token);
+        self.by_target.entry(observer.target).or_default().insert(token);
+        self.all.insert(token, observer);
+    }
+
+    /// Those that hear `name` from `sender` at a center, the oldest first.
+    fn hearing(&self, center: Id, name: String, sender: Id) -> Vec<Observer> {
+        let named = [Some(name), None].map(|name| self.by_name.get(&name));
+        let tokens: BTreeSet<u64> = named.into_iter().flatten().flatten().copied().collect();
+        let observers = tokens.iter().filter_map(|token| self.all.get(token));
+        observers
+            .filter(|observer| observer.center == center && (observer.sender == 0 || observer.sender == sender))
+            .cloned()
+            .collect()
+    }
+
+    /// Takes out those of a target that are `gone`.
+    fn remove(&mut self, target: Id, gone: impl Fn(&Observer) -> bool) -> Vec<Observer> {
+        let Some(tokens) = self.by_target.get_mut(&target) else {
+            return Vec::new();
+        };
+        let mut removed = Vec::new();
+        tokens.retain(|token| {
+            let is_gone = self.all.get(token).is_none_or(&gone);
+            if is_gone {
+                removed.extend(self.all.remove(token));
+            }
+            !is_gone
+        });
+        if tokens.is_empty() {
+            self.by_target.remove(&target);
+        }
+        for observer in &removed {
+            if let Some(tokens) = self.by_name.get_mut(&observer.name) {
+                tokens.remove(&observer.token);
+                if tokens.is_empty() {
+                    self.by_name.remove(&observer.name);
+                }
+            }
+        }
+        removed
+    }
+}
+
 /// Wrapper block passing a notification block and `NSNotification` into `NSBlockOperation`.
 #[repr(C)]
 struct QueuedNote {
@@ -56,14 +120,15 @@ pub fn notification_registrations_naming(object: Id) -> usize {
     OBSERVERS
         .lock()
         .unwrap()
-        .iter()
+        .all
+        .values()
         .filter(|observer| observer.target == object || observer.sender == object)
         .count()
 }
 
 /// Drops the registrations of an observer being destroyed, as iOS 9 and later do.
 pub fn forget_notification_observer(target: Id) {
-    remove_observers_where(|observer| observer.target == target);
+    remove_observers_where(target, |_| true);
 }
 
 /// Posts a notification named `name` with `sender` and `info` to all matching observers.
@@ -121,7 +186,7 @@ fn name_of(name: Id) -> Option<String> {
 
 fn register_observer(center: Id, target: Id, selector: Sel, name: Id, sender: Id, block: usize, queue: Id) {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    OBSERVERS.lock().unwrap().push(Observer {
+    OBSERVERS.lock().unwrap().add(Observer {
         token,
         center,
         target,
@@ -133,17 +198,11 @@ fn register_observer(center: Id, target: Id, selector: Sel, name: Id, sender: Id
     });
 }
 
-/// Removes matching observers and releases their copied blocks outside the observer lock.
-fn remove_observers_where(gone: impl Fn(&Observer) -> bool) {
-    let mut blocks = Vec::new();
-    OBSERVERS.lock().unwrap().retain(|observer| {
-        if gone(observer) {
-            blocks.push(observer.block);
-        }
-        !gone(observer)
-    });
-    for block in blocks.into_iter().filter(|&block| block != 0) {
-        block_release(block as *mut _);
+/// Removes a target's matching registrations and releases their copied blocks outside the observer lock.
+fn remove_observers_where(target: Id, gone: impl Fn(&Observer) -> bool) {
+    let removed = OBSERVERS.lock().unwrap().remove(target, gone);
+    for observer in removed.into_iter().filter(|observer| observer.block != 0) {
+        block_release(observer.block as *mut _);
     }
 }
 
@@ -165,25 +224,12 @@ fn deliver(center: Id, note: Id) {
     // Asked for, as a class of the game's own may keep them its own way.
     let name = string::get(runtime::send(note, "name", &[]));
     let sender = runtime::send(note, "object", &[]);
-    let matching: Vec<Observer> = OBSERVERS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|observer| {
-            observer.center == center
-                && observer
-                    .name
-                    .as_deref()
-                    .is_none_or(|observer_name| observer_name == name)
-                && (observer.sender == 0 || observer.sender == sender)
-        })
-        .cloned()
-        .collect();
+    let matching = OBSERVERS.lock().unwrap().hearing(center, name.clone(), sender);
     for observer in matching {
         // Re-check registration in case an earlier observer removed this entry; retain any block.
         let held = {
             let observers = OBSERVERS.lock().unwrap();
-            if !observers.iter().any(|entry| entry.token == observer.token) {
+            if !observers.all.contains_key(&observer.token) {
                 continue;
             }
             (observer.block != 0).then(|| block_copy(observer.block as *mut _) as usize)
@@ -259,15 +305,14 @@ extern "C" fn add_observer_block(this: Id, _: Sel, name: Id, sender: Id, queue: 
 }
 
 extern "C" fn remove_observer(this: Id, _: Sel, target: Id) {
-    remove_observers_where(|observer| observer.center == this && observer.target == target);
+    remove_observers_where(target, |observer| observer.center == this);
 }
 
 /// Removes `target`'s registrations matching `name` (`nil` = any) and `sender` (`nil` = any).
 extern "C" fn remove_observer_named(this: Id, _: Sel, target: Id, name: Id, sender: Id) {
     let name = name_of(name);
-    remove_observers_where(|observer| {
+    remove_observers_where(target, |observer| {
         observer.center == this
-            && observer.target == target
             && (name.is_none() || observer.name == name)
             && (sender == 0 || observer.sender == sender)
     });

@@ -1,6 +1,6 @@
 //! Foundation `NSPointerArray`: an array of pointers that may hold NULL, strong, weak, or plain.
 //!
-//! Used by `super::register`. Uses `super::pointer_tables` (how one entry is held),
+//! Used by `super::register`. Uses `super::pointer_entries` (how one entry is held),
 //! `super::{array_from, array_items, raise_named}`, `crate::apple::core_data::string`,
 //! `crate::apple::shared::object`, and `crate::apple_objects::runtime`.
 //!
@@ -13,15 +13,13 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
-use super::pointer_tables::Entry;
+use super::pointer_entries::{Entry, OPTION_STRONG_MEMORY, OPTION_WEAK_MEMORY};
 use super::{array_from, array_items, raise_named};
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const INSTANCE_SIZE: usize = 8;
-const OPTION_STRONG_MEMORY: usize = 0;
-const OPTION_WEAK_MEMORY: usize = 5;
 
 #[derive(Default)]
 struct State {

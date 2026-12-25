@@ -265,3 +265,8 @@ Known differences:
   look-up went through the whole list. Up to 8 entries are still looked at one by one, which is quicker. Lists, dates,
   links and bytes that are equal have the same `-hash` now. Speed and answers: `big_tables` and `small_tables` of the
   check programs.
+- 2026-12-25: work that got slower much faster than it grew is mended: notifications with many names, map and hash
+  tables, work queues with hundreds of tasks, delayed calls, and sorting by a value (asked for once for each object
+  now). A game's comparison that contradicts itself can't end the game any more. To look for more of these: `growth`,
+  `growth_more` and, for 32-bit games, `growth32` of the check programs. They run each job at one size and at four
+  times that size; about 4 times the time is right. Known and left: rich texts with hundreds of parts.

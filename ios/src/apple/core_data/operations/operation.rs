@@ -405,6 +405,33 @@ extern "C" fn operation_is_finished(this: Id, _: Sel) -> bool {
 }
 
 /// Reports ready once cancelled or when every dependency's `isFinished` returns `YES`.
+/// Remembers which classes of operations say whether they are ready, and how urgent they are, the usual way.
+#[derive(Default)]
+pub(super) struct PlainClasses(Vec<(Class, bool)>);
+
+impl PlainClasses {
+    pub(super) fn has(&mut self, target: Id) -> bool {
+        // SAFETY: an operation, as any object, starts with its class.
+        let class = unsafe { *(target as *const Class) };
+        if let Some(&(_, plain)) = self.0.iter().find(|(known, _)| *known == class) {
+            return plain;
+        }
+        let uses = |name: &str, ours: usize| runtime::imp_for(target, runtime::sel(name)) == Some(ours);
+        let plain = uses("isReady", operation_is_ready as usize) && uses("queuePriority", operation_priority as usize);
+        self.0.push((class, plain));
+        plain
+    }
+}
+
+/// What a plain operation answers without being asked: its priority if it is ready. The outer `None`: that
+/// depends on other operations, so it has to be asked.
+pub(super) fn ready_priority(target: Id) -> Option<Option<isize>> {
+    with_state(|| {
+        let state = operation(target);
+        (state.cancelled || state.dependencies.is_empty()).then_some(Some(state.priority))
+    })
+}
+
 extern "C" fn operation_is_ready(this: Id, _: Sel) -> bool {
     let (cancelled, dependencies) = with_state(|| (operation(this).cancelled, operation(this).dependencies.clone()));
     cancelled || dependencies.iter().all(|&dependency| ask(dependency, "isFinished"))

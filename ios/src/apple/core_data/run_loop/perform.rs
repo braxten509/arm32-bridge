@@ -152,7 +152,10 @@ fn perform_after_delay_in(this: Id, selector: Sel, argument: Id, delay: f64, mod
     timer(object).pass_argument = true;
     {
         let mut delayed = DELAYED.lock().unwrap();
-        delayed.retain(|&item| timer(item).valid);
+        // Those that are over are cleared away each time the list would have to grow.
+        if delayed.len() == delayed.capacity() {
+            delayed.retain(|&item| timer(item).valid);
+        }
         delayed.push(object);
     }
     for mode in modes {

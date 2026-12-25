@@ -3,138 +3,23 @@
 //! Registered by `super::register` at startup so games referencing `NSHashTable` or `NSMapTable`
 //! (with strong, zeroing-weak, or pointer-personality options) work safely without dangling pointers.
 //!
-//! Uses `super::{array, dictionary, enumerator}` helpers, `crate::apple::services::extras`,
-//! `crate::apple::shared::{counted, object}`, and `crate::apple_objects::runtime`.
+//! Uses `super::{array, dictionary, enumerator, pointer_entries}` helpers, `crate::apple::services::extras`,
+//! `crate::apple::shared::object`, and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `NSPointerFunctions` option constants, zeroing `Entry` storage types,
-//! `register`, `NSHashTable` handlers, and `NSMapTable` handlers.
+//! Main parts, in order: `register`, `NSHashTable` handlers, and `NSMapTable` handlers.
 
 use super::array::array_from;
 use super::dictionary::dictionary_from;
 use super::enumerator::enumerator;
-use super::{keys_equal, COLLECTION_INSTANCE_SIZE, PAYLOAD_OFFSET};
+use super::pointer_entries::{
+    goes_by_pointer, mark_of, same_by_options, Entry, HeldItem, OPTION_STRONG_MEMORY, OPTION_WEAK_MEMORY,
+};
+use super::{COLLECTION_INSTANCE_SIZE, PAYLOAD_OFFSET};
 use crate::apple::services::extras;
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const OPTION_STRONG_MEMORY: usize = 0;
-const OPTION_ZEROING_WEAK_MEMORY: usize = 1;
-const OPTION_WEAK_MEMORY: usize = 5;
-/// How entries are compared (`NSPointerFunctionsOptions`, the byte above the memory kind).
-const PERSONALITY_MASK: usize = 0xFF00;
-const PERSONALITY_OBJECT: usize = 0;
-/// The entries are C strings.
-const PERSONALITY_TEXT: usize = 3 << 8;
-const OPTION_COPY_IN: usize = 1 << 16;
-const MEMORY_MASK: usize = 0xFF;
 const FAST_ENUMERATION_WORDS: usize = 8;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StorageMode {
-    Strong,
-    Weak,
-    Unretained,
-}
-
-/// Pinned heap slot so zeroing weak references stay registered at a stable address.
-pub(super) struct Entry {
-    slot: Box<Id>,
-    mode: StorageMode,
-}
-
-impl Entry {
-    pub(super) fn new(options: usize, item: Id) -> Self {
-        let mode = mode_for(options);
-        let mut slot = Box::new(0usize);
-        match mode {
-            StorageMode::Strong => {
-                let stored = if options & OPTION_COPY_IN != 0 && item != 0 && runtime::responds(item, "copy") {
-                    runtime::send(item, "copy", &[])
-                } else {
-                    if item != 0 {
-                        counted::keep(item);
-                    }
-                    item
-                };
-                *slot = stored;
-            }
-            StorageMode::Weak => {
-                counted::store_weak(slot.as_mut() as *mut Id, item);
-            }
-            StorageMode::Unretained => {
-                *slot = item;
-            }
-        }
-        Self { slot, mode }
-    }
-
-    fn load(&self) -> Option<HeldItem> {
-        match self.mode {
-            StorageMode::Weak => {
-                let value = counted::load_weak_retained(self.slot.as_ref() as *const Id);
-                (value != 0).then_some(HeldItem { value, retained: true })
-            }
-            StorageMode::Strong | StorageMode::Unretained => {
-                let value = *self.slot;
-                (value != 0).then_some(HeldItem { value, retained: false })
-            }
-        }
-    }
-
-    /// The pointer held now: 0 for NULL or a weak object that has gone.
-    pub(super) fn read(&self) -> Id {
-        self.load().map_or(0, HeldItem::into_return)
-    }
-
-    fn is_alive(&self) -> bool {
-        self.load().is_some()
-    }
-}
-
-impl Drop for Entry {
-    fn drop(&mut self) {
-        match self.mode {
-            StorageMode::Weak => {
-                counted::store_weak(self.slot.as_mut() as *mut Id, 0);
-            }
-            StorageMode::Strong => {
-                let value = *self.slot;
-                *self.slot = 0;
-                if value != 0 {
-                    counted::release(value);
-                }
-            }
-            StorageMode::Unretained => {}
-        }
-    }
-}
-
-/// Temporary reference keeping a loaded weak object alive across equality checks or return.
-struct HeldItem {
-    value: Id,
-    retained: bool,
-}
-
-impl HeldItem {
-    fn into_return(mut self) -> Id {
-        let value = self.value;
-        if self.retained {
-            self.retained = false;
-            counted::autorelease(value)
-        } else {
-            value
-        }
-    }
-}
-
-impl Drop for HeldItem {
-    fn drop(&mut self) {
-        if self.retained && self.value != 0 {
-            counted::release(self.value);
-        }
-    }
-}
 
 struct HashTableState {
     options: usize,
@@ -218,29 +103,6 @@ pub(super) fn register() {
             ("countByEnumeratingWithState:objects:count:", map_fast_enum as usize),
         ],
     );
-}
-
-fn mode_for(options: usize) -> StorageMode {
-    match options & MEMORY_MASK {
-        OPTION_STRONG_MEMORY => StorageMode::Strong,
-        OPTION_WEAK_MEMORY | OPTION_ZEROING_WEAK_MEMORY => StorageMode::Weak,
-        _ => StorageMode::Unretained,
-    }
-}
-
-/// Whether two entries count as the same. Only objects are asked with `-isEqual:`: plain
-/// addresses, numbers and object pointers are the same only when their values are.
-fn same_by_options(options: usize, left: Id, right: Id) -> bool {
-    match options & PERSONALITY_MASK {
-        PERSONALITY_OBJECT => keys_equal(left, right),
-        PERSONALITY_TEXT => {
-            left == right
-                || left != 0
-                    && right != 0
-                    && unsafe { libc::strcmp(left as *const libc::c_char, right as *const libc::c_char) } == 0
-        }
-        _ => left == right,
-    }
 }
 
 fn hash_state(object: Id) -> &'static mut HashTableState {
@@ -327,11 +189,6 @@ fn free_boxed<T>(this: Id) {
     }
 }
 
-/// Whether only the very same pointer counts as the same entry.
-fn goes_by_pointer(options: usize) -> bool {
-    !matches!(options & PERSONALITY_MASK, PERSONALITY_OBJECT | PERSONALITY_TEXT)
-}
-
 /// Where a key is in a map table. Mostly it is the very same object, which is found without asking any.
 fn map_place(this: Id, key: Id) -> Option<usize> {
     let state = map_state(this);
@@ -349,14 +206,19 @@ fn map_place(this: Id, key: Id) -> Option<usize> {
     if goes_by_pointer(options) {
         return None;
     }
-    let alive = compact_map(this);
-    let found = alive
-        .iter()
-        .find(|(stored_key, _)| same_by_options(options, stored_key.value, key))?;
-    let pairs = &map_state(this).pairs;
-    pairs
-        .iter()
-        .position(|(stored_key, _)| *stored_key.slot == found.0.value)
+    let mark = mark_of(options, key);
+    let mut place = 0;
+    // Looked at anew each time, as asking an object may run a game's code, which may change the table.
+    while let Some((stored_key, value)) = map_state(this).pairs.get(place) {
+        if stored_key.mark == mark && value.is_alive() {
+            let held = stored_key.load();
+            if held.is_some_and(|held| same_by_options(options, held.value, key)) {
+                return Some(place);
+            }
+        }
+        place += 1;
+    }
+    None
 }
 
 /// Where an item is in a hash table, looked for in the same way.
@@ -370,10 +232,18 @@ fn hash_place(this: Id, item: Id) -> Option<usize> {
     if goes_by_pointer(options) {
         return None;
     }
-    let alive = compact_hash(this);
-    let found = alive.iter().find(|held| same_by_options(options, held.value, item))?;
-    let items = &hash_state(this).items;
-    items.iter().position(|entry| *entry.slot == found.value)
+    let mark = mark_of(options, item);
+    let mut place = 0;
+    while let Some(entry) = hash_state(this).items.get(place) {
+        if entry.mark == mark {
+            let held = entry.load();
+            if held.is_some_and(|held| same_by_options(options, held.value, item)) {
+                return Some(place);
+            }
+        }
+        place += 1;
+    }
+    None
 }
 
 extern "C" fn hash_dealloc(this: Id, _: Sel) {
@@ -412,7 +282,13 @@ extern "C" fn hash_contains(this: Id, _: Sel, item: Id) -> bool {
 extern "C" fn hash_add(this: Id, _: Sel, item: Id) {
     if item != 0 && hash_place(this, item).is_none() {
         let options = hash_state(this).options;
-        hash_state(this).items.push(Entry::new(options, item));
+        let entry = Entry::key(options, item);
+        let items = &mut hash_state(this).items;
+        // Those whose object has gone are cleared away each time the list would have to grow.
+        if items.len() == items.capacity() {
+            items.retain(Entry::is_alive);
+        }
+        items.push(entry);
     }
 }
 
@@ -598,7 +474,12 @@ extern "C" fn map_set_object(this: Id, _: Sel, value: Id, key: Id) {
         drop(old);
         return;
     }
-    map_state(this).pairs.push((Entry::new(key_options, key), replacement));
+    let entry = Entry::key(key_options, key);
+    let pairs = &mut map_state(this).pairs;
+    if pairs.len() == pairs.capacity() {
+        pairs.retain(|(key, value)| key.is_alive() && value.is_alive());
+    }
+    pairs.push((entry, replacement));
 }
 
 extern "C" fn map_remove_key(this: Id, _: Sel, key: Id) {

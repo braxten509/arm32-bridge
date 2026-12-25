@@ -12,7 +12,9 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use super::operation::{self, ask, block_operation, finished_now, operation_wait, watch, with_state};
+use super::operation::{
+    self, ask, block_operation, finished_now, operation_wait, ready_priority, watch, with_state, PlainClasses,
+};
 use super::{INSTANCE_SIZE, NO_LIMIT, STATE_OFFSET};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::counted;
@@ -107,11 +109,16 @@ pub(super) fn schedule(queue_object: Id) {
         });
         // Query overridable operation methods with no queue lock held.
         let mut best: Option<(Id, isize)> = None;
+        let mut plain = PlainClasses::default();
         for candidate in candidates {
-            if !ask(candidate, "isReady") {
+            let quick = plain.has(candidate).then(|| ready_priority(candidate)).flatten();
+            let asked = || {
+                let is_ready = ask(candidate, "isReady");
+                is_ready.then(|| runtime::send(candidate, "queuePriority", &[]) as isize)
+            };
+            let Some(priority) = quick.unwrap_or_else(asked) else {
                 continue;
-            }
-            let priority = runtime::send(candidate, "queuePriority", &[]) as isize;
+            };
             if best.map(|(_, best_priority)| priority > best_priority).unwrap_or(true) {
                 best = Some((candidate, priority));
             }

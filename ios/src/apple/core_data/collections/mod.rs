@@ -25,6 +25,7 @@ mod index_set_ranges;
 mod number;
 mod ordered_set;
 mod pointer_array;
+mod pointer_entries;
 mod pointer_tables;
 pub(crate) mod printing;
 mod subclasses;
