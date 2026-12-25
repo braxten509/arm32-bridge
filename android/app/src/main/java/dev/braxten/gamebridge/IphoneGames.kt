@@ -1,7 +1,7 @@
 // Opening unpacked iPhone games: from their card, from their own icons, and under their own names.
 // Used by GameDialogs.kt, MainScreen.kt, GameApks.kt, IosGameActivity.kt and OpenIphoneGame.kt.
-// Uses Android's shortcut manager and IosGameActivity.kt (the screen that runs the game).
-// Main parts: customName and rename, intent (how to open a game), and updateShortcuts (home screen icons).
+// Uses Android's shortcut manager, OpenIphoneGame.kt (checks a game may open) and IosGameActivity.kt (runs it).
+// Main parts: customName and rename, intent (the game screen), play, and updateShortcuts (home screen icons).
 
 package dev.braxten.gamebridge
 
@@ -33,13 +33,17 @@ object IphoneGames {
         names.commit()
     }
 
-    /** The game screen for `game`'s folder. Launchers start shortcuts as Game Bridge, so this works though the screen is private. */
-    private fun intent(
+    /** Opening `game` through OpenIphoneGame, which asks first if Game Bridge didn't set it up or it changed. */
+    private fun opening(
         context: Context,
         game: Game,
-    ) = intent(context, game.file!!)
+    ): Intent =
+        Intent(Intent.ACTION_MAIN)
+            .setClass(context, OpenIphoneGame::class.java)
+            .putExtra("app", game.file!!.path)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /** The game screen for an iPhone game folder. */
+    /** The game screen for an iPhone game folder: only OpenIphoneGame starts it, once the folder is checked. */
     fun intent(
         context: Context,
         folder: java.io.File,
@@ -53,8 +57,10 @@ object IphoneGames {
         context: Context,
         game: Game,
     ) {
-        if (game.file == null) return
-        context.startActivity(intent(context, game))
+        val folder = game.file ?: return
+        // The user chose this game: OpenIphoneGame trusts it if it is new (it still asks if its program changed).
+        TrustedGames.choose(folder)
+        context.startActivity(opening(context, game))
         publish(context, game)
     }
 
@@ -67,7 +73,7 @@ object IphoneGames {
             .Builder(context, "iphone:${game.packageName}")
             .setShortLabel(game.label)
             .setIcon(icon)
-            .setIntent(intent(context, game))
+            .setIntent(opening(context, game))
             .build()
     }
 

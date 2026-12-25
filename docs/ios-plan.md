@@ -367,7 +367,9 @@ start after coming back, so the game waited on a black screen
 Each iPhone game is its own app (owner's choice, 2026-10-18): a tiny app
 with the game's name and icon in the app list and on the home screen.
 It only opens the game in Game Bridge (exported `OpenIphoneGame`, which
-takes game folders on shared storage only), so saves and backups stay
+takes game folders on shared storage only and asks the user before opening
+one Game Bridge didn't set up or whose program changed, see
+`TrustedGames.kt`), so saves and backups stay
 in Game Bridge. The app is the template `assets/iphone-launcher.apk`
 (source `android/iphone-launcher`, built by
 `tools/build-iphone-launcher.sh`); Game Bridge replaces its package name

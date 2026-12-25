@@ -317,6 +317,7 @@ erDiagram
 | `iphone-names` prefs | Prefs | `shared_prefs/iphone-names.xml` | Android XML (`<bundleId> -> customName`) | `IphoneGames.rename` | `IphoneGames.customName` (`Games`, `IosGameActivity`) | Key removed when renamed blank |
 | `iphone-apps` prefs | Prefs | `shared_prefs/iphone-apps.xml` | Android XML (`declined` string set) | `IphoneApps.setDeclined` when user cancels install prompt | `IphoneApps.update` (skips declined apps) | Cleared when user taps Install app manually |
 | `moved-folders` prefs | Prefs | `shared_prefs/moved-folders.xml` | Android XML (`oldPath -> newPath`) | `Games.remember` (`GameFolders.kt`) after moving `.app` | `Games.current` (`OpenIphoneGame`, `BackupWriter`, `BackupRestore`) | Follows up to 7 redirects (8 paths incl. start) |
+| `trusted-games` prefs | Prefs | `shared_prefs/trusted-games.xml` | Android XML (`canonical .app path -> SHA-256 of its CFBundleExecutable`, plus `:existing-added`) | `TrustedGames.trust` on `.ipa` unpack, game app install, Play from a card, a yes to the question; `TrustedGames.move` after moving `.app`; `trustExistingApps` once for apps and shortcuts made before the list | `OpenIphoneGame` (opens without asking only on a matching fingerprint) | Entry moved with the folder; stale entries of deleted games stay harmless |
 | Scratch cache dirs | Disk (private) | `cacheDir/{convert,restore,iphone-app,inspect,inspect-data,inspect-engine}` | Temporary working folders | `Converter`, `BackupRestore`, `IphoneApps`, `GameApks` | Same callers during active job | `deleteRecursively()` in `finally` blocks |
 | `Conversions` live state | Live memory | `Conversions` singleton (`Conversions.kt`) | Compose `mutableStateMapOf` + flags | `Conversions.convert`, `unpack`, `move` | `MainScreen`, `GameCards`, `Backups` (locks concurrent ops) | Process lifetime |
 | `OfflineStatus` / `OfflineBadges` | Live memory | `OfflineBridge.kt`, `OfflineAutoSwitch.kt` | In-memory snapshot + poll loop (2 s) | `OfflineBridge.queryStatus` / `setMode` | `OfflineSheet`, `GameCards`, `ObserveOfflineAutoSwitch` | Refreshed on resume and poll |
@@ -346,8 +347,12 @@ flowchart TD
     launch_icon["Home-screen Launcher app tapped"] --> read_meta["Launcher.java reads meta-data game path"]
     read_meta --> open_act["OpenIphoneGame resolves moved-folders prefs"]
     open_act --> check_ext{"Inside shared storage & ends in .app & has Info.plist?"}
-    check_ext -->|"Yes"| start_ios["Start IosGameActivity in :ios process"]
+    check_ext -->|"Yes"| check_trust{"trusted-games has it with the same program fingerprint?"}
     check_ext -->|"No"| toast_err["Show missing-folder toast and exit"]
+    check_trust -->|"Yes, or new and the user pressed Play on its card"| start_ios["Start IosGameActivity in :ios process"]
+    check_trust -->|"No"| ask_user{"Ask: Open this game?"}
+    ask_user -->|"Open: trust it as it is now"| start_ios
+    ask_user -->|"Cancel"| close_act["Close without opening the game"]
 ```
 
 ---
