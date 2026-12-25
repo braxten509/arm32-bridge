@@ -54,6 +54,13 @@ static CLASSES: [Slot; SLOTS] = [const {
 }; SLOTS];
 /// Whether the table holds anything, so that games without such classes pay almost nothing.
 static ANY: AtomicBool = AtomicBool::new(false);
+/// The class of blocks on the heap, apart from the table so that ordinary objects stay quick.
+static BLOCKS: Slot = Slot {
+    class: AtomicUsize::new(0),
+    retain: AtomicUsize::new(0),
+    release: AtomicUsize::new(0),
+    retain_weakly: AtomicUsize::new(0),
+};
 static RETAIN: AtomicUsize = AtomicUsize::new(0);
 static RELEASE: AtomicUsize = AtomicUsize::new(0);
 static RETAIN_WEAKLY: AtomicUsize = AtomicUsize::new(0);
@@ -82,10 +89,17 @@ fn listed(class: Class) -> Option<&'static Slot> {
 /// The slot of the object's class, if that class counts references itself.
 #[inline]
 fn own_slot(object: Id) -> Option<&'static Slot> {
-    if !ANY.load(Ordering::Relaxed) || !super::counted::is_plausible_object(object) {
+    if !super::counted::is_plausible_object(object) {
         return None;
     }
-    listed(unsafe { *(object as *const usize) })
+    let class = unsafe { *(object as *const usize) };
+    if class != 0 && class == BLOCKS.class.load(Ordering::Acquire) {
+        return Some(&BLOCKS);
+    }
+    if !ANY.load(Ordering::Relaxed) {
+        return None;
+    }
+    listed(class)
 }
 
 /// Lists a class that has methods of its own for counting, or whose parent is listed.
@@ -115,6 +129,18 @@ pub fn note_class(class: Class, superclass: Class, own: OwnMethods) {
     );
     slot.class.store(class, Ordering::Release);
     ANY.store(true, Ordering::Release);
+}
+
+/// Names the class of blocks on the heap and what counts their references.
+pub fn note_blocks(class: Class, retain: usize, release: usize) {
+    BLOCKS.retain.store(retain, Ordering::Relaxed);
+    BLOCKS.release.store(release, Ordering::Relaxed);
+    BLOCKS.class.store(class, Ordering::Release);
+}
+
+/// Whether this is a block on the heap.
+pub fn is_block(object: Id) -> bool {
+    own_slot(object).is_some_and(|slot| std::ptr::eq(slot, &BLOCKS))
 }
 
 /// Remembers the selectors the methods are called with.

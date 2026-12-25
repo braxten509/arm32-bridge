@@ -29,6 +29,7 @@ use crate::apple::screens::views;
 use crate::apple::shared::bridge_hooks;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::self_counted;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach;
 use crate::loader::images::is_game_code;
@@ -160,12 +161,16 @@ pub fn register(registry: &mut Registry) {
         &[
             ("copy", block_copy_method as usize),
             ("copyWithZone:", block_copy_method as usize),
+            ("retain", block_retain_method as usize),
+            ("release", block_release_method as usize),
         ],
     );
     let stack = define_class("__NSStackBlock__", "NSBlock", 8);
     let malloc = define_class("__NSMallocBlock__", "NSBlock", 8);
     let global = define_class("__NSGlobalBlock__", "NSBlock", 8);
     mach::MALLOC_BLOCK_CLASS.store(malloc, Ordering::Relaxed);
+    // Blocks count their references themselves; without this ARC could never free one.
+    self_counted::note_blocks(malloc, block_retain_method as usize, block_release_method as usize);
     registry.data("_NSConcreteStackBlock", stack);
     registry.data("_NSConcreteMallocBlock", malloc);
     registry.data("_NSConcreteGlobalBlock", global);
@@ -194,6 +199,16 @@ extern "C" fn pool_drain(this: Id, _: Sel) {
 
 extern "C" fn block_copy_method(this: Id, _: Sel) -> Id {
     mach::block_copy(this as *mut _) as Id
+}
+
+/// Only a block already copied counts; one still on the stack goes with its function.
+extern "C" fn block_retain_method(this: Id, _: Sel) -> Id {
+    mach::block_retain(this as *mut _);
+    this
+}
+
+extern "C" fn block_release_method(this: Id, _: Sel) {
+    mach::block_release(this as *mut _);
 }
 
 fn class_for_name(name: Id, fallback: &str) -> Class {

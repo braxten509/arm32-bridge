@@ -83,6 +83,16 @@ pub extern "C" fn block_copy(block: *mut BlockHeader) -> *mut BlockHeader {
     }
 }
 
+/// Adds a reference to a block that was copied to the heap; others are left as they are.
+pub fn block_retain(block: *mut BlockHeader) {
+    // SAFETY: the caller has a live block.
+    unsafe {
+        if !block.is_null() && (*block).flags & BLOCK_NEEDS_FREE != 0 {
+            count_retain(std::ptr::addr_of_mut!((*block).flags));
+        }
+    }
+}
+
 /// `_Block_release`: disposes and frees a heap block when its last reference drops.
 pub extern "C" fn block_release(block: *mut BlockHeader) {
     if block.is_null() {

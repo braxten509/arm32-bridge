@@ -50,7 +50,7 @@ mod mach_tests;
 use crate::loader::symbols::Registry;
 
 pub(crate) use blocks::BLOCK_HAS_COPY_DISPOSE;
-pub use blocks::{block_copy, block_release, call_block, BlockHeader, MALLOC_BLOCK_CLASS};
+pub use blocks::{block_copy, block_release, block_retain, call_block, BlockHeader, MALLOC_BLOCK_CLASS};
 pub(crate) use channels::{resume_channel, suspend_channel};
 pub(crate) use data_objects::nsdata_contents as dispatch_data_contents;
 pub(crate) use dispatch::TIMED_OUT;
