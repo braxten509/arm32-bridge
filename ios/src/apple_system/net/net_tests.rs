@@ -65,6 +65,7 @@ fn apple_addresses_round_trip_through_socket() {
 /// Offline mode refuses remote hosts and names without waiting while keeping loopback working.
 #[test]
 fn the_network_is_offline_without_waiting() {
+    let _offline = crate::apple::media::web::keep_offline_setting_off();
     let descriptor = ios_socket(libc::AF_INET, libc::SOCK_STREAM, 0);
     let mut remote = [0u8; 16];
     remote[..8].copy_from_slice(&[16, 2, 0, 80, 192, 0, 2, 1]); // 192.0.2.1:80 (documentation address)

@@ -6,6 +6,7 @@
 //! Main parts, in order: shared retain-count tracking statics, delegate test methods, and tests
 //! for `NSURLConnection` delegate lifetime and `NSURLCache` configuration.
 
+use super::{keep_offline_setting_off, take_offline_setting};
 use crate::apple::core_data::{data, run_loop, string};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -17,7 +18,6 @@ use std::sync::{Mutex, Once};
 
 const DEFAULT_CACHE_MEMORY_BYTES: usize = 512 * 1024;
 
-static WEB_TEST_LOCK: Mutex<()> = Mutex::new(());
 static COUNTS: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
 static COUNTS_IN_CALLBACK: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
 static RECEIVED_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -29,7 +29,7 @@ static RECEIVED_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// connection tells its delegate nothing more and releases it immediately.
 #[test]
 fn connection_holds_its_delegate_until_its_last_callback() {
-    let _guard = WEB_TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _offline = keep_offline_setting_off();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let _ = gamebridge_offline::set_global_mode(OfflineMode::Off);
@@ -188,7 +188,7 @@ extern "C" fn session_delegate_complete(_this: Id, _selector: Sel, _session: Id,
 
 #[test]
 fn url_connection_and_session_record_then_replay_offline_without_server() {
-    let _guard = WEB_TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _offline = take_offline_setting();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
 

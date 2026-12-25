@@ -49,6 +49,7 @@ fn other_data_objects_are_read_through_length_and_bytes() {
 /// File URLs read their target files while web URLs return `nil` on an offline device.
 #[test]
 fn data_from_urls_reads_files_only() {
+    let _offline = crate::apple::media::web::keep_offline_setting_off();
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
     let path = std::env::temp_dir().join(format!("data-url-{}", std::process::id()));

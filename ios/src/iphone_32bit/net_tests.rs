@@ -30,6 +30,7 @@ fn close(descriptor: i32) {
 
 #[test]
 fn getaddrinfo_gives_an_armv7_list_that_freeaddrinfo_frees() {
+    let _offline = crate::apple::media::web::keep_offline_setting_off();
     let hints = alloc(32);
     mem().write_bytes(hints, &[0; 32]);
     mem().write_u32(hints, 0x4); // AI_NUMERICHOST
@@ -103,6 +104,7 @@ fn getaddrinfo_gives_an_armv7_list_that_freeaddrinfo_frees() {
 
 #[test]
 fn loopback_tcp_round_trip_uses_darwin_numbers() {
+    let _offline = crate::apple::media::web::keep_offline_setting_off();
     let server = call("socket", [2, 1, 0, 0], &[]).0 as i32;
     assert!(server >= 0, "no AF_INET/SOCK_STREAM socket");
     // Darwin's SOL_SOCKET 0xffff and SO_REUSEADDR 0x4.
@@ -235,6 +237,7 @@ fn loopback_tcp_round_trip_uses_darwin_numbers() {
 
 #[test]
 fn gethostbyname_returns_32_bit_hostent() {
+    let _offline = crate::apple::media::web::keep_offline_setting_off();
     let entry = call("gethostbyname", [cstring("127.0.0.1"), 0, 0, 0], &[]).0;
     assert_ne!(entry, 0, "no hostent for a number");
     // { char *h_name; char **h_aliases; int h_addrtype; int h_length;
