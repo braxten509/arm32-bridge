@@ -34,13 +34,39 @@ const MAX_IDLE_WAIT_SECONDS: f64 = 0.25;
 const MAX_DEADLINE_SECONDS: f64 = 1e9;
 const CF_RUN_LOOP_RUN_TIMED_OUT: i32 = 3;
 const CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
+/// An end time already past: a run loop given it does one turn and returns.
+#[cfg(test)]
+pub(super) const ALREADY_OVER: f64 = 0.0;
 
-static MAIN_LOOP: Loop = Loop::new();
+pub(super) static MAIN_LOOP: Loop = Loop::new();
 static MAIN_THREAD: AtomicU64 = AtomicU64::new(0);
 static MAIN_RUN_LOOP: OnceLock<Id> = OnceLock::new();
 
-/// Delayed native work scheduled for the main thread at monotonic timestamps.
-static MAIN_LATER: Mutex<Vec<(f64, Box<dyn FnOnce() + Send>)>> = Mutex::new(Vec::new());
+/// Native work run once its time has come.
+pub(super) type LaterWork = Box<dyn FnOnce() + Send>;
+
+/// One piece of work waiting on the main loop, and the monotonic time it is due.
+pub(super) struct Later {
+    pub(super) at: f64,
+    pub(super) work: LaterWork,
+    /// The thread that asked for it, so a test can bring its own work forward and no one else's.
+    #[cfg(test)]
+    pub(super) asked_by: std::thread::ThreadId,
+}
+
+impl Later {
+    pub(super) fn new(at: f64, work: LaterWork) -> Later {
+        Later {
+            at,
+            work,
+            #[cfg(test)]
+            asked_by: std::thread::current().id(),
+        }
+    }
+}
+
+/// Delayed native work scheduled for the main thread.
+pub(super) static MAIN_LATER: Mutex<Vec<Later>> = Mutex::new(Vec::new());
 
 /// Mapping of non-main `NSThread` IDs to their lazily created `NSRunLoop` objects.
 static THREAD_RUN_LOOPS: Mutex<Vec<(Id, Id)>> = Mutex::new(Vec::new());
@@ -170,7 +196,10 @@ pub fn post(work: Work) {
 
 /// Queues host work for the main thread's run loop to execute after `seconds` have elapsed.
 pub fn post_after(seconds: f64, work: Box<dyn FnOnce() + Send>) {
-    MAIN_LATER.lock().unwrap().push((now() + seconds.max(0.0), work));
+    MAIN_LATER
+        .lock()
+        .unwrap()
+        .push(Later::new(now() + seconds.max(0.0), work));
     MAIN_LOOP.notify();
 }
 
@@ -196,24 +225,6 @@ pub fn post_to_object(run_loop: Id, work: Work) {
 /// Runs the main thread's run loop until `until` (or indefinitely if `None`).
 pub fn run_main_loop(until: Option<f64>) {
     run_loop_until(&MAIN_LOOP, until, false, DEFAULT_MODE);
-}
-
-/// Runs `work` under the test main-thread turn lock so concurrent test threads serialize main turns.
-#[cfg(test)]
-pub fn as_main<R>(work: impl FnOnce() -> R) -> R {
-    main_work(true, work)
-}
-
-/// Runs one brief round of queued work on the main run loop in unit tests.
-#[cfg(test)]
-pub fn run_main_loop_briefly() {
-    run_loop_until(&MAIN_LOOP, Some(now() + 0.05), true, DEFAULT_MODE);
-}
-
-/// Runs one brief round of queued work on the calling thread's run loop in unit tests.
-#[cfg(test)]
-pub fn run_this_threads_loop_briefly() {
-    run_loop_until(current_loop(), Some(now() + 0.02), true, DEFAULT_MODE);
 }
 
 /// Registers `NSRunLoop` and `CFRunLoop*` functions.
@@ -447,6 +458,8 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
             && wait_until > current
         {
             let seconds = (wait_until - current).min(MAX_IDLE_WAIT_SECONDS);
+            #[cfg(test)]
+            crate::apple::shared::test_gate::about_to_block();
             waiting(|| drop(run_loop.wake.wait_timeout(guard, Duration::from_secs_f64(seconds))));
         }
     }
@@ -493,21 +506,22 @@ fn runs_now(number: u64, work: &Work, mode: &str, marker: u64) -> bool {
 
 /// Runs due delayed main-loop work and returns whether any ran plus the next due timestamp.
 fn run_due_later() -> (bool, Option<f64>) {
-    let current = now();
-    let due: Vec<Box<dyn FnOnce() + Send>> = {
-        let mut list = MAIN_LATER.lock().unwrap();
-        list.sort_by(|first, second| first.0.total_cmp(&second.0));
-        let count = list.iter().take_while(|(at, _)| *at <= current).count();
-        list.drain(..count).map(|(_, work)| work).collect()
-    };
+    let due = take_due(&mut MAIN_LATER.lock().unwrap(), now());
     let ran = !due.is_empty();
     for work in due {
         work();
     }
     (
         ran,
-        MAIN_LATER.lock().unwrap().iter().map(|(at, _)| *at).reduce(f64::min),
+        MAIN_LATER.lock().unwrap().iter().map(|later| later.at).reduce(f64::min),
     )
+}
+
+/// Takes the delayed work whose time has come by `current`, earliest first.
+pub(super) fn take_due(list: &mut Vec<Later>, current: f64) -> Vec<LaterWork> {
+    list.sort_by(|first, second| first.at.total_cmp(&second.at));
+    let count = list.iter().take_while(|later| later.at <= current).count();
+    list.drain(..count).map(|later| later.work).collect()
 }
 
 fn run_work(work: Work) {
@@ -564,7 +578,7 @@ fn discard(work: Work) {
 }
 
 /// Serializes main-loop work across parallel unit test threads while allowing same-thread nesting.
-fn main_work<R>(main: bool, work: impl FnOnce() -> R) -> R {
+pub(super) fn main_work<R>(main: bool, work: impl FnOnce() -> R) -> R {
     #[cfg(test)]
     if main {
         static TURN: Mutex<(u64, usize)> = Mutex::new((0, 0));

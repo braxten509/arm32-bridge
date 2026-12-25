@@ -301,7 +301,9 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || sender.send(summary(exception)).unwrap());
         assert_eq!(
-            receiver.recv_timeout(std::time::Duration::from_millis(500)).as_deref(),
+            receiver
+                .recv_timeout(crate::apple::shared::test_gate::HANG_LIMIT)
+                .as_deref(),
             Ok("Name: why")
         );
     }

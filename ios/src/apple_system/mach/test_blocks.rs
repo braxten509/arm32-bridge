@@ -4,19 +4,25 @@
 //! (`controls`, `operations`, `runloop`, `uikit`). Uses `super::blocks` for `BlockHeader` and
 //! block flags, and `crate::loader::symbols::leak` for static test allocations.
 //!
-//! Main parts, in order: `Counts` and internal block wrapper structs, public `counting` and
-//! `running` constructors, and private C-ABI callback shims.
+//! Main parts, in order: the lock for suspending tests, `Counts` and internal block wrapper structs,
+//! public `counting` and `running` constructors, and private C-ABI callback shims.
 
 use super::blocks::{BlockHeader, BLOCK_HAS_COPY_DISPOSE, BLOCK_IS_GLOBAL};
+use crate::apple::shared::test_gate::Gate;
 use crate::loader::symbols::leak;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+
+/// Held by a test while it suspends a queue or counts the suspended ones.
+pub static SUSPENDING: Mutex<()> = Mutex::new(());
 
 /// How often a counting block was copied to the heap and disposed.
 #[derive(Default)]
 pub struct Counts {
     pub copies: AtomicUsize,
     pub disposes: AtomicUsize,
+    /// Opened at each dispose, for a test to wait on.
+    pub disposed: Gate,
 }
 
 #[repr(C)]
@@ -74,7 +80,9 @@ extern "C" fn copied(_destination: *mut Counting, source: *const Counting) {
 }
 
 extern "C" fn disposed(block: *mut Counting) {
-    unsafe { (*block).counts.disposes.fetch_add(1, Ordering::SeqCst) };
+    let counts = unsafe { (*block).counts };
+    counts.disposes.fetch_add(1, Ordering::SeqCst);
+    counts.disposed.open();
 }
 
 extern "C" fn invoke_running(block: usize) {

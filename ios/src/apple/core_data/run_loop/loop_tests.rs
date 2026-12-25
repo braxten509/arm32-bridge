@@ -10,8 +10,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
-use super::clock::now;
-use super::loop_core::{post_after, run_loop_until, run_main_loop, Loop, Work, AT_COMMIT};
+use super::loop_core::{post_after, run_loop_until, take_due, Later, Loop, Work, ALREADY_OVER, AT_COMMIT};
+use super::test_turns::{as_main, run_main_loop_briefly};
 use super::timer::{link_interval, refresh_hz};
 use super::DEFAULT_MODE;
 use crate::apple::shared::counted;
@@ -48,18 +48,21 @@ fn asking_for_every_second_frame_does_not_slow_the_game() {
 #[test]
 fn work_posted_for_later_waits_for_its_time() {
     static ORDER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let posted = now();
-    post_after(0.15, Box::new(|| ORDER.lock().unwrap().push(2)));
-    post_after(0.05, Box::new(|| ORDER.lock().unwrap().push(1)));
-    run_main_loop(Some(now() + 0.02));
-    if now() - posted < 0.05 {
-        assert!(ORDER.lock().unwrap().is_empty(), "nothing runs before its time");
-    }
-    let end = now() + 0.5;
-    while ORDER.lock().unwrap().len() < 2 && now() < end {
-        run_main_loop(Some(now() + 0.05));
-    }
+    let note = |number: u8, at: f64| Later::new(at, Box::new(move || ORDER.lock().unwrap().push(number)));
+    let mut waiting = vec![note(2, 0.15), note(1, 0.05)];
+    assert!(take_due(&mut waiting, 0.02).is_empty(), "nothing runs before its time");
+    take_due(&mut waiting, 0.5).into_iter().for_each(|work| work());
     assert_eq!(*ORDER.lock().unwrap(), [1, 2]);
+
+    static DUE_RAN: AtomicBool = AtomicBool::new(false);
+    static LATE_RAN: AtomicBool = AtomicBool::new(false);
+    as_main(|| {
+        post_after(0.0, Box::new(|| DUE_RAN.store(true, Ordering::SeqCst)));
+        post_after(1000.0, Box::new(|| LATE_RAN.store(true, Ordering::SeqCst)));
+        run_main_loop_briefly();
+    });
+    assert!(DUE_RAN.load(Ordering::SeqCst), "due work runs on the main loop");
+    assert!(!LATE_RAN.load(Ordering::SeqCst), "nothing runs before its time");
 }
 
 /// A timer created with plain `alloc`/`init` answers like an invalidated timer.
@@ -78,7 +81,7 @@ fn plain_alloc_init_timer_can_be_invalidated() {
 #[test]
 fn turn_runs_only_main_queue_blocks_queued_before_it() {
     let run_loop: &'static Loop = Box::leak(Box::new(Loop::new()));
-    let turn = |mode: &str| run_loop_until(run_loop, Some(now() + 0.02), true, mode);
+    let turn = |mode: &str| run_loop_until(run_loop, Some(ALREADY_OVER), true, mode);
     let second = running(|| record_main_queue("b"));
     run_loop.push(Work::Block(running(move || {
         record_main_queue("a");
@@ -101,7 +104,7 @@ fn turn_runs_only_main_queue_blocks_queued_before_it() {
     run_loop.push(Work::Block(running(move || {
         record_main_queue("c");
         run_loop.push(Work::Native(Box::new(|| record_main_queue("other work"))));
-        run_loop_until(run_loop, Some(now() + 0.02), false, DEFAULT_MODE);
+        run_loop_until(run_loop, Some(ALREADY_OVER), false, DEFAULT_MODE);
         record_main_queue("c ends");
     })));
     run_loop.push(Work::Block(running(|| record_main_queue("d"))));
@@ -115,7 +118,7 @@ fn main_queue_block_that_unwinds_leaves_queue_running() {
     static RAN: AtomicBool = AtomicBool::new(false);
     let run_loop: &'static Loop = Box::leak(Box::new(Loop::new()));
     run_loop.push(Work::Queue(Box::new(|| panic!("a block that unwinds"))));
-    let turn = || run_loop_until(run_loop, Some(now() + 0.02), true, DEFAULT_MODE);
+    let turn = || run_loop_until(run_loop, Some(ALREADY_OVER), true, DEFAULT_MODE);
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(turn)).is_err());
     run_loop.push(Work::Queue(Box::new(|| RAN.store(true, Ordering::SeqCst))));
     turn();
@@ -139,7 +142,7 @@ fn turn_autoreleased_object_lives_through_commit() {
             }))
         });
     })));
-    run_loop_until(run_loop, Some(now() + 0.02), false, DEFAULT_MODE);
+    run_loop_until(run_loop, Some(ALREADY_OVER), false, DEFAULT_MODE);
     assert!(
         ALIVE_AT_COMMIT.load(Ordering::SeqCst),
         "the pool let go before the commit"

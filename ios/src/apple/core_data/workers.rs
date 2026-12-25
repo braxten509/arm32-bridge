@@ -162,17 +162,20 @@ fn pool() -> &'static Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apple::shared::test_gate::Gate;
 
     /// When pool cores are slower or wake late, the calling thread takes more than an equal share.
     #[test]
     fn the_caller_takes_up_the_work_of_slow_cores() {
         let mut items: Vec<u32> = (0..64).collect();
         let mine = AtomicUsize::new(0);
+        let most_done = Gate::new();
         split(&mut items, 8, &|part| {
             if IN_POOL.with(|flag| flag.get()) {
-                std::thread::sleep(Duration::from_millis(5 * part.len() as u64));
-            } else {
-                mine.fetch_add(part.len(), Ordering::Relaxed);
+                // A slow core: it holds its piece until the caller has done more than half.
+                most_done.wait();
+            } else if mine.fetch_add(part.len(), Ordering::Relaxed) + part.len() > 32 {
+                most_done.open();
             }
             part.iter_mut().for_each(|x| *x += 1);
         });

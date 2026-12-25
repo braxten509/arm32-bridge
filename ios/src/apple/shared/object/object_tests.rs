@@ -27,7 +27,6 @@ const INSTANCE_HEADER_BYTES: usize = 8;
 const IVAR_INSTANCE_BYTES: usize = 16;
 const IVAR_FIELD_OFFSET: usize = 8;
 const OPTION_NEW: usize = 1;
-const DEALLOC_LOG_WAIT_MILLIS: u64 = 500;
 const FIELD_WORD_BYTES: usize = 4;
 
 /// Recorded KVO notification: observer, key path, optional `new`/`old` strings, and Prior flag.
@@ -439,7 +438,8 @@ fn game_object_last_release_is_logged_as_would_be_dealloc() {
     assert!(
         watch.wait_for(
             &format!("dealloc GameCountedThing {object:#x}"),
-            Duration::from_millis(DEALLOC_LOG_WAIT_MILLIS),
+            // Written by this thread, during the call above.
+            Duration::ZERO,
         ),
         "logged"
     );

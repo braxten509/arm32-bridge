@@ -27,6 +27,11 @@ static TIMERS_FIRED: AtomicUsize = AtomicUsize::new(0);
 
 /// Count of zero-delay timers and delayed performs scheduled on the main thread.
 static AT_ONCE: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+thread_local! {
+    /// The part of `AT_ONCE` asked for on this thread, which no other test can change.
+    static AT_ONCE_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 // ----- timers (NSTimer and CADisplayLink): { isa, *mut Timer } -----
 
@@ -78,6 +83,12 @@ pub fn timers_holding(object: Id) -> usize {
 /// Returns how many zero-delay timers or delayed performs have been requested on the main thread.
 pub fn asked_at_once() -> u64 {
     AT_ONCE.load(Ordering::Relaxed)
+}
+
+/// Returns [`asked_at_once`]'s count of the requests made on this thread alone.
+#[cfg(test)]
+pub(super) fn asked_at_once_here() -> u64 {
+    AT_ONCE_HERE.with(|count| count.get())
 }
 
 /// Returns the total number of timer callbacks fired so far (for diagnostics).
@@ -217,6 +228,8 @@ pub(super) fn make_timer(class: Class, interval: f64, target: Id, selector: Sel,
     hold(target, user_info);
     if interval <= 0.0 && is_main_thread() {
         AT_ONCE.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        AT_ONCE_HERE.with(|count| count.set(count.get() + 1));
     }
     let interval = if interval <= 0.0 {
         MIN_TIMER_INTERVAL_SECONDS

@@ -165,7 +165,7 @@ fn available_data_reads_pipe_once_and_file_to_end() {
         let _ = done.send(data::bytes(payload));
     });
     let bytes = got
-        .recv_timeout(std::time::Duration::from_millis(500))
+        .recv_timeout(crate::apple::shared::test_gate::HANG_LIMIT)
         .expect("availableData waited for the pipe to close");
     assert_eq!(bytes, b"abc", "one read gives what the pipe holds");
     unsafe { libc::close(pipe_descriptors[1]) };

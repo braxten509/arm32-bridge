@@ -35,6 +35,9 @@ pub(crate) struct Workers {
     state: Mutex<WorkerState>,
     wake: Condvar,
     started: AtomicUsize,
+    /// Told each time a thread starts waiting for a job.
+    #[cfg(test)]
+    went_idle: Condvar,
 }
 
 struct WorkerState {
@@ -67,6 +70,8 @@ impl Workers {
             }),
             wake: Condvar::new(),
             started: AtomicUsize::new(0),
+            #[cfg(test)]
+            went_idle: Condvar::new(),
         }
     }
 
@@ -92,6 +97,20 @@ impl Workers {
         self.started.load(Ordering::SeqCst)
     }
 
+    /// Waits until one thread waits for work, none is queued, and `done` is true.
+    #[cfg(test)]
+    pub(crate) fn wait_until_idle(&self, done: impl Fn() -> bool) {
+        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (state, limit) = self
+            .went_idle
+            .wait_timeout_while(state, crate::apple::shared::test_gate::HANG_LIMIT, |state| {
+                state.idle != 1 || !state.jobs.is_empty() || !done()
+            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        drop(state);
+        assert!(!limit.timed_out(), "hung: no thread came back to wait for work");
+    }
+
     /// Runs queued jobs inside one autorelease pool until dry, matching `_dispatch_root_queue_drain`.
     fn serve(&self) {
         let pool = crate::apple::shared::counted::pool_mark();
@@ -110,6 +129,8 @@ impl Workers {
                 continue;
             }
             state.idle += 1;
+            #[cfg(test)]
+            self.went_idle.notify_all();
             let (returned, waited) = self
                 .wake
                 .wait_timeout(state, WORKER_IDLE)
@@ -186,6 +207,8 @@ pub(super) extern "C" fn dispatch_semaphore_wait(semaphore: usize, timeout: u64)
     let deadline = deadline_nanos(timeout);
     count.1 += 1;
     while count.0 <= 0 {
+        #[cfg(test)]
+        crate::apple::shared::test_gate::about_to_block();
         match deadline {
             None => count = semaphore.wake.wait(count).unwrap(),
             Some(target) => {
@@ -224,11 +247,6 @@ pub(super) extern "C" fn dispatch_time(when: u64, delta: i64) -> u64 {
         time if time > i128::from(i64::MAX) => !0,
         time => time.max(1) as u64,
     }
-}
-
-#[cfg(test)]
-pub(super) fn semaphore_waiter_count(semaphore: usize) -> i64 {
-    unsafe { &*(semaphore as *const Semaphore) }.count.lock().unwrap().1
 }
 
 /// Runs `work` once per Apple predicate (0 not started, 1 running, `~0` finished).

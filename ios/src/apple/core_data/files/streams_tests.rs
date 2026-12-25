@@ -358,6 +358,9 @@ fn review_regressions_weak_tables_attributed_runs_and_barriers() {
     let barrier_sync: extern "C" fn(usize, usize) =
         unsafe { std::mem::transmute(lookup_symbol("_dispatch_barrier_sync")) };
     let queue = create(0, 1);
+    let _suspending = crate::apple_system::mach::test_blocks::SUSPENDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     suspend(queue);
     run_async(queue, (&first as *const BlockHeader) as usize);
     barrier_async(queue, (&barrier as *const BlockHeader) as usize);

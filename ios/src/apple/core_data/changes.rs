@@ -182,8 +182,6 @@ fn wake_if_elsewhere() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
-    use std::time::Duration;
 
     /// A commit reads the counter and then takes the dirty set.
     ///
@@ -192,22 +190,14 @@ mod tests {
     #[test]
     fn counted_mark_is_in_the_set_the_commit_takes() {
         let changes = &Changes::new();
-        let (bumped, on_bump) = mpsc::channel();
-        let (took, on_take) = mpsc::channel();
-        let taken = std::thread::scope(|scope| {
-            scope.spawn(move || {
-                changes.mark(0x10, || {
-                    bumped.send(()).unwrap();
-                    // Paused until the commit has taken the set (or briefly while the take waits).
-                    let _ = on_take.recv_timeout(Duration::from_millis(300));
-                })
-            });
-            on_bump.recv().unwrap();
-            let generation = changes.generation.load(Ordering::Relaxed);
-            let taken = changes.take();
-            took.send(()).ok();
-            (generation, taken)
+        changes.mark(0x10, || {
+            // The count can be seen here, so a commit that takes the set now has to wait.
+            assert_eq!(changes.generation.load(Ordering::Relaxed), 1);
+            assert!(
+                changes.dirty.try_lock().is_err(),
+                "a commit could take the set between the count and the mark"
+            );
         });
-        assert_eq!(taken, (1, Some(vec![0x10])));
+        assert_eq!(changes.take(), Some(vec![0x10]));
     }
 }

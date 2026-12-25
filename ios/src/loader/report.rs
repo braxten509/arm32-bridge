@@ -21,7 +21,7 @@ macro_rules! log {
 }
 
 /// Number of recent log lines kept in memory while a test watches for output.
-const LINES_KEPT: usize = 512;
+const LINES_KEPT: usize = if cfg!(test) { 100_000 } else { 512 };
 
 static OUTPUT_LOCK: Mutex<()> = Mutex::new(());
 static MILESTONE: Mutex<Option<(bool, String)>> = Mutex::new(None);
@@ -78,6 +78,8 @@ impl LineWatch {
                 self.seen = recent.written;
                 return false;
             }
+            #[cfg(test)]
+            crate::apple::shared::test_gate::about_to_block();
             recent = RECENT_CHANGED
                 .wait_timeout(recent, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -357,29 +359,34 @@ fn save_report() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apple::shared::test_gate::{open_when_blocking, Gate, HANG_LIMIT};
+    use std::sync::Arc;
     use std::time::Duration;
 
     #[test]
     fn line_wait_catches_line_written_after_start() {
         let mut watch = LineWatch::now();
-        std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(30));
+        let waiting = Arc::new(Gate::new());
+        open_when_blocking(&waiting);
+        std::thread::spawn(move || {
+            // Written only once the watch is waiting, so the line has to wake it.
+            waiting.wait();
             line("line wait test: the menu is ready");
         });
-        assert!(watch.wait_for("the menu is ready", Duration::from_millis(400)));
+        assert!(watch.wait_for("the menu is ready", HANG_LIMIT));
     }
 
     #[test]
     fn line_wait_gives_up_at_limit() {
         let mut watch = LineWatch::now();
-        assert!(!watch.wait_for("a line this test never writes", Duration::from_millis(200)));
+        assert!(!watch.wait_for("a line this test never writes", Duration::ZERO));
     }
 
     #[test]
     fn line_wait_ignores_lines_written_before_start() {
         line("line wait test: an old line");
         let mut watch = LineWatch::now();
-        assert!(!watch.wait_for("an old line", Duration::from_millis(200)));
+        assert!(!watch.wait_for("an old line", Duration::ZERO));
     }
 
     #[test]
@@ -388,9 +395,9 @@ mod tests {
         // Both lines arrive before the first wait inspects them, so the second wait still sees it.
         line("line wait test: the first gate");
         line("line wait test: the second gate");
-        assert!(watch.wait_for("the first gate", Duration::from_millis(400)));
+        assert!(watch.wait_for("the first gate", HANG_LIMIT));
         assert!(
-            watch.wait_for("the second gate", Duration::from_millis(0)),
+            watch.wait_for("the second gate", Duration::ZERO),
             "a later wait looks at the lines the earlier wait went past"
         );
     }

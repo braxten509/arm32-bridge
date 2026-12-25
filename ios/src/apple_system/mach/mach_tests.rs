@@ -10,22 +10,21 @@
 use super::blocks::BLOCK_IS_GLOBAL;
 use super::dispatch::{
     dispatch_after, dispatch_semaphore_create, dispatch_semaphore_signal, dispatch_semaphore_wait, dispatch_time,
-    semaphore_waiter_count,
 };
 use super::kernel::{mach_host_self, mach_thread_self, KERN_SUCCESS};
 use super::queues::{
-    dispatch_get_current_queue, dispatch_set_target_queue, dispatch_sync, suspended_queue_count, waiting_job_count,
+    dispatch_get_current_queue, dispatch_set_target_queue, dispatch_sync, held_job_count, suspended_queue_count,
+    waiting_job_count,
 };
-use super::test_blocks::{counting, running, Counts};
+use super::test_blocks::{counting, running, Counts, SUSPENDING};
 use super::*;
+use crate::apple::shared::test_gate::{open_when_blocking, Gate};
 use crate::apple_system::groups;
 use crate::loader::symbols::{leak, Registry};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant};
 
-const TEST_WAIT_LIMIT_NANOSECONDS: u64 = 500_000_000;
 const TEST_CLASS_ISA: usize = 0x7000_0000;
 const MACH_TASK_PORT: u32 = 0x103;
 const KERN_INVALID_RIGHT_CODE: i32 = 17;
@@ -44,7 +43,7 @@ static FINISHED: AtomicUsize = AtomicUsize::new(0);
 static WRONG_QUEUE: AtomicUsize = AtomicUsize::new(0);
 static ORDER: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static SYNC_RUNS: Mutex<Vec<(usize, ThreadId, bool)>> = Mutex::new(Vec::new());
-static SYNC_GATE: AtomicBool = AtomicBool::new(false);
+static SYNC_GATE: LazyLock<Arc<Gate>> = LazyLock::new(Default::default);
 
 /// Every copy made by dispatch calls is released after running, and heap block counts balance.
 #[test]
@@ -76,27 +75,22 @@ fn dispatched_blocks_are_disposed_after_they_ran() {
 #[test]
 fn dispatch_after_now_keeps_order_with_later_blocks() {
     let queue = dispatch_queue_create(0, 0);
-    static STARTED: AtomicBool = AtomicBool::new(false);
-    static GATE: AtomicBool = AtomicBool::new(false);
+    static STARTED: Gate = Gate::new();
+    static GO: Gate = Gate::new();
     static RAN: Mutex<Vec<&str>> = Mutex::new(Vec::new());
     dispatch_async(
         queue,
         running(|| {
-            STARTED.store(true, Ordering::SeqCst);
-            while !GATE.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            STARTED.open();
+            GO.wait();
         }),
     );
     // The gate block has left the queue's waiting list: it holds the worker.
-    let end = now_nanos() + TEST_WAIT_LIMIT_NANOSECONDS;
-    while !STARTED.load(Ordering::SeqCst) && now_nanos() < end {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    STARTED.wait();
     dispatch_after(0, queue, running(|| RAN.lock().unwrap().push("after")));
     let queued = waiting_job_count(queue);
     dispatch_async(queue, running(|| RAN.lock().unwrap().push("async")));
-    GATE.store(true, Ordering::SeqCst);
+    GO.open();
     dispatch_sync(queue, running(|| {}));
     assert_eq!(queued, 1, "the due block was queued by dispatch_after itself");
     assert_eq!(*RAN.lock().unwrap(), ["after", "async"]);
@@ -107,8 +101,10 @@ fn dispatch_after_now_keeps_order_with_later_blocks() {
 fn worker_drains_its_pool_when_idle() {
     crate::apple::shared::counted::count_class(TEST_CLASS_ISA);
     let object = leak([TEST_CLASS_ISA, 0]);
-    crate::apple::shared::counted::track(object, |_| {});
+    static FREED: Gate = Gate::new();
+    crate::apple::shared::counted::track(object, |_| FREED.open());
     static SEEN_ALIVE: AtomicBool = AtomicBool::new(false);
+    let _suspending = SUSPENDING.lock().unwrap_or_else(PoisonError::into_inner);
     let queue = dispatch_queue_create(0, 0);
     assert!(suspend_queue(queue));
     dispatch_async(
@@ -127,10 +123,7 @@ fn worker_drains_its_pool_when_idle() {
         SEEN_ALIVE.load(Ordering::SeqCst),
         "the next block on the same worker saw the object freed"
     );
-    let end = now_nanos() + TEST_WAIT_LIMIT_NANOSECONDS;
-    while crate::apple::shared::counted::count(object).is_some() && now_nanos() < end {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    FREED.wait();
     assert_eq!(
         crate::apple::shared::counted::count(object),
         None,
@@ -176,17 +169,19 @@ fn each_priority_has_its_own_global_queue() {
 #[test]
 fn semaphore_answers_match_apples() {
     let semaphore = dispatch_semaphore_create(0);
-    assert_eq!(
-        dispatch_semaphore_wait(semaphore, dispatch_time(0, 1_000_000)),
-        TIMED_OUT
-    );
+    // A time that has already come when the wait looks at it.
+    assert_eq!(dispatch_semaphore_wait(semaphore, dispatch_time(0, 0)), TIMED_OUT);
     assert_eq!(dispatch_semaphore_signal(semaphore), 0, "nobody waited");
     assert_eq!(dispatch_semaphore_wait(semaphore, 0), 0);
-    let waiter = std::thread::spawn(move || dispatch_semaphore_wait(semaphore, !0));
-    let end = now_nanos() + TEST_WAIT_LIMIT_NANOSECONDS;
-    while semaphore_waiter_count(semaphore) == 0 && now_nanos() < end {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let waiting = Arc::new(Gate::new());
+    let waiter = std::thread::spawn({
+        let waiting = waiting.clone();
+        move || {
+            open_when_blocking(&waiting);
+            dispatch_semaphore_wait(semaphore, !0)
+        }
+    });
+    waiting.wait();
     assert_eq!(dispatch_semaphore_signal(semaphore), 1, "the signal woke a waiter");
     assert_eq!(waiter.join().unwrap(), 0);
 }
@@ -248,10 +243,8 @@ fn sync_onto_an_idle_serial_queue_runs_on_the_callers_thread() {
         "ran here, as the queue"
     );
     dispatch_async(queue, noting(1));
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(200));
-        SYNC_GATE.store(true, Ordering::SeqCst);
-    });
+    // Block 1 is let go only once this thread waits its turn behind it.
+    open_when_blocking(&SYNC_GATE);
     dispatch_sync(queue, noting(2));
     let runs = SYNC_RUNS.lock().unwrap().clone();
     assert_eq!(
@@ -270,12 +263,8 @@ fn background_jobs_reuse_an_idle_thread() {
         POOL.run(Box::new(move || {
             threads.lock().unwrap().push(std::thread::current().id())
         }));
-        let started = Instant::now();
-        while threads.lock().unwrap().len() < round && started.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        // Let the thread finish its job and wait for the next one.
-        std::thread::sleep(Duration::from_millis(20));
+        // The thread finishes its job and waits for the next one.
+        POOL.wait_until_idle(|| threads.lock().unwrap().len() == round);
     }
     let mut thread_ids = threads.lock().unwrap().clone();
     assert_eq!(thread_ids.len(), 6);
@@ -289,15 +278,29 @@ fn background_jobs_reuse_an_idle_thread() {
 
 #[test]
 fn queues_sharing_serial_target_take_turns() {
+    let _suspending = SUSPENDING.lock().unwrap_or_else(PoisonError::into_inner);
     let target = dispatch_queue_create(0, 0);
     let first = dispatch_queue_create(0, 0);
     let second = dispatch_queue_create(0, 1);
     dispatch_set_target_queue(first, target);
     dispatch_set_target_queue(second, target);
+    // The target is held busy, so every block sent to the three must be waiting on it.
+    static STARTED: Gate = Gate::new();
+    static GO: Gate = Gate::new();
+    dispatch_async(
+        target,
+        running(|| {
+            STARTED.open();
+            GO.wait();
+        }),
+    );
+    STARTED.wait();
     for i in 0..30 {
         let queue = [first, second, target][i % 3];
         dispatch_async(queue, make_test_block(i, queue));
     }
+    assert_eq!(waiting_job_count(target), 30, "blocks didn't go to the target's line");
+    GO.open();
     // A synchronous block waits its turn behind the others.
     dispatch_sync(first, make_test_block(100, first));
     assert_eq!(FINISHED.load(Ordering::SeqCst), 31);
@@ -321,7 +324,7 @@ fn queues_sharing_serial_target_take_turns() {
     for i in 200..205 {
         dispatch_async(serial, make_test_block(i, serial));
     }
-    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(held_job_count(concurrent), 5, "the blocks weren't held back");
     assert!(
         ORDER.lock().unwrap().is_empty(),
         "a block ran through a suspended concurrent queue"
@@ -343,7 +346,6 @@ extern "C" fn record(block: usize) {
     if dispatch_get_current_queue() != block.queue {
         WRONG_QUEUE.fetch_add(1, Ordering::SeqCst);
     }
-    std::thread::sleep(Duration::from_millis(2));
     ORDER.lock().unwrap().push(block.identifier);
     INSIDE.fetch_sub(1, Ordering::SeqCst);
     FINISHED.fetch_add(1, Ordering::SeqCst);
@@ -367,8 +369,8 @@ fn make_test_block(identifier: usize, queue: usize) -> usize {
 extern "C" fn note_sync_run(block: usize) {
     let block = unsafe { &*(block as *const TestBlock) };
     // Block 1 holds the queue until the test lets it go.
-    while block.identifier == 1 && !SYNC_GATE.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(1));
+    if block.identifier == 1 {
+        SYNC_GATE.wait();
     }
     let right_queue = dispatch_get_current_queue() == block.queue;
     SYNC_RUNS

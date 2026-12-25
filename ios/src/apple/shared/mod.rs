@@ -5,9 +5,13 @@
 //! `apple_system`, and `loader`.
 //!
 //! Main parts, in order: 32-bit bridge hooks (`bridge_hooks`), reference counting (`counted`),
-//! copied handler blocks (`handler_blocks`), `NSObject` root (`object`), shared property storage
-//! (`properties`), auto-generated SDK constants (`sdk_constants`), classes that count their own
-//! references (`self_counted`), remembered settings (`stored_settings`), no-op stubs (`stubs`), and dynamic CoreFoundation type IDs (`type_ids`).
+//! copied handler blocks (`handler_blocks`) and the `NSObject` root (`object`).
+//!
+//! Then shared property storage (`properties`), auto-generated SDK constants (`sdk_constants`),
+//! classes that count their own references (`self_counted`), remembered settings (`stored_settings`), no-op stubs (`stubs`), and
+//! dynamic CoreFoundation type IDs (`type_ids`).
+//!
+//! For tests only: how they wait for another thread (`test_gate`).
 
 pub mod bridge_hooks;
 pub mod counted;
@@ -22,4 +26,6 @@ mod sdk_constants_tests;
 pub mod self_counted;
 pub mod stored_settings;
 pub mod stubs;
+#[cfg(test)]
+pub mod test_gate;
 pub mod type_ids;

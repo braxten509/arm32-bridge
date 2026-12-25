@@ -384,6 +384,15 @@ pub(super) fn suspended_queue_count() -> usize {
     ANY_SUSPENDED.load(Ordering::SeqCst)
 }
 
+#[cfg(test)]
+pub(super) fn held_job_count(queue: usize) -> usize {
+    let suspensions = SUSPENSIONS.lock().unwrap();
+    suspensions
+        .as_ref()
+        .and_then(|suspensions| suspensions.held.get(&queue))
+        .map_or(0, VecDeque::len)
+}
+
 pub(super) fn target_of(queue: usize) -> Option<usize> {
     TARGETS
         .lock()

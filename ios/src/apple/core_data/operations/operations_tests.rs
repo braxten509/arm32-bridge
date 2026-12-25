@@ -9,9 +9,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
-use std::time::{Duration, Instant};
 
-use super::operation::{block_operation, operation_completion_block, operation_set_completion_block, PENDING};
+use super::operation::{block_operation, operation_completion_block, operation_set_completion_block, PENDING, WATCHED};
 use super::queue::{
     queue_add_operation, queue_add_operations, queue_operation_count, queue_set_limit, queue_set_suspended,
     queue_wait_all,
@@ -19,6 +18,7 @@ use super::queue::{
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::test_gate::{Gate, HANG_LIMIT};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::test_blocks::{counting, Counts};
 use crate::apple_system::mach::BlockHeader;
@@ -28,9 +28,10 @@ use crate::loader::run;
 const GLOBAL_BLOCK_FLAG: i32 = 1 << 28;
 
 static SECOND_RAN: AtomicBool = AtomicBool::new(false);
-static COMPLETION_DONE: AtomicBool = AtomicBool::new(false);
 static FINISHED_OPERATIONS: Mutex<Vec<Id>> = Mutex::new(Vec::new());
 static COUNT_IN_START: Mutex<Vec<Option<usize>>> = Mutex::new(Vec::new());
+static STARTED_AND_FINISHED: Gate = Gate::new();
+static COMPLETION_RAN: Gate = Gate::new();
 
 #[repr(C)]
 struct TestBlock {
@@ -63,7 +64,7 @@ extern "C" fn completion(block: usize) {
     let queue_object = unsafe { (*(block as *const TestBlock)).queue };
     let target = block_operation(runtime::class_named("NSBlockOperation"), make_test_block(second, 0));
     queue_add_operations(queue_object, 0, collections::array_from(&[target]), 1);
-    COMPLETION_DONE.store(true, Ordering::SeqCst);
+    COMPLETION_RAN.open();
 }
 
 extern "C" fn own_is_finished(this: Id, _: Sel) -> bool {
@@ -77,6 +78,7 @@ extern "C" fn finish_in_start(this: Id, _: Sel) {
     runtime::send(this, "didChangeValueForKey:", &[key]);
     counted::dealloc_pending();
     COUNT_IN_START.lock().unwrap().push(counted::game_count(this));
+    STARTED_AND_FINISHED.open();
 }
 
 extern "C" fn start_and_return(_this: Id, _: Sel) {}
@@ -106,14 +108,6 @@ fn hand_to_queue(target: Id) {
     queue_set_suspended(queue_object, 0, 0);
 }
 
-fn wait_until(condition: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !condition() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    condition()
-}
-
 /// Operations retain their dependencies so a waited-on game operation cannot dealloc early.
 #[test]
 fn operation_holds_its_dependencies() {
@@ -138,6 +132,7 @@ fn completion_block_getter_outlives_replacement() {
     static COUNTS: Counts = Counts {
         copies: AtomicUsize::new(0),
         disposes: AtomicUsize::new(0),
+        disposed: crate::apple::shared::test_gate::Gate::new(),
     };
     let target = runtime::send(
         runtime::send(runtime::class_named("NSOperation"), "alloc", &[]),
@@ -160,17 +155,19 @@ fn queued_operation_outlives_its_own_finish() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let target = game_operation("GameFinishesInStart", finish_in_start);
+    let mut log = LineWatch::now();
     hand_to_queue(target);
-    assert!(
-        wait_until(|| !COUNT_IN_START.lock().unwrap().is_empty()),
-        "never started"
-    );
+    STARTED_AND_FINISHED.wait();
     assert_eq!(
         COUNT_IN_START.lock().unwrap()[0],
         Some(1),
         "let go of inside its own -start"
     );
-    assert!(wait_until(|| counted::game_count(target) == Some(0)), "never let go of");
+    assert!(
+        log.wait_for(&format!("dealloc GameFinishesInStart {target:#x}"), HANG_LIMIT),
+        "never let go of"
+    );
+    assert_eq!(counted::game_count(target), Some(0));
 }
 
 /// An operation finished later via `isFinished` without KVO deallocs on the poller thread.
@@ -180,17 +177,11 @@ fn poller_finished_operation_deallocs() {
     ONCE.call_once(run::setup);
     let target = game_operation("GameFinishesLater", start_and_return);
     hand_to_queue(target);
-    assert!(
-        wait_until(|| PENDING.lock().unwrap().iter().any(|&(item, _, _)| item == target)),
-        "never watched"
-    );
+    WATCHED.wait_until(|| PENDING.lock().unwrap().iter().any(|&(item, _, _)| item == target));
     let mut log = LineWatch::now();
     FINISHED_OPERATIONS.lock().unwrap().push(target);
     assert!(
-        log.wait_for(
-            &format!("dealloc GameFinishesLater {target:#x}"),
-            Duration::from_millis(500)
-        ),
+        log.wait_for(&format!("dealloc GameFinishesLater {target:#x}"), HANG_LIMIT),
         "never dealloced"
     );
 }
@@ -205,14 +196,8 @@ fn completion_runs_after_the_operation_leaves_its_serial_queue() {
     let first = block_operation(runtime::class_named("NSBlockOperation"), make_test_block(nothing, 0));
     operation_set_completion_block(first, 0, make_test_block(completion, queue_object));
     queue_add_operation(queue_object, 0, first);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !COMPLETION_DONE.load(Ordering::SeqCst) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        COMPLETION_DONE.load(Ordering::SeqCst),
-        "the completion block waited forever on its own queue"
-    );
+    // Hangs here if the completion block waits forever on its own queue.
+    COMPLETION_RAN.wait();
     assert!(SECOND_RAN.load(Ordering::SeqCst));
     queue_wait_all(queue_object, 0);
     assert_eq!(queue_operation_count(queue_object, 0), 0);
