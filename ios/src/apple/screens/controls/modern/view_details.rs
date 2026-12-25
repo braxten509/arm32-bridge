@@ -21,6 +21,10 @@ use crate::apple_system::mach;
 const MAX_RESPONDERS: usize = 256;
 
 pub(super) fn register() {
+    methods(
+        runtime::class_named("UITableViewCell"),
+        &[("setEditing:animated:", cell_set_editing as usize)],
+    );
     let view = runtime::class_named("UIView");
     class_methods(
         view,
@@ -333,4 +337,8 @@ extern "C" fn screen_snapshot(_: Id, _: Sel, after_updates: u8) -> Id {
         0 => 0,
         window => runtime::send(window, "snapshotViewAfterScreenUpdates:", &[usize::from(after_updates)]),
     }
+}
+
+extern "C" fn cell_set_editing(this: Id, _: Sel, editing: u8, _animated: u8) {
+    runtime::send(this, "setEditing:", &[usize::from(editing != 0)]);
 }

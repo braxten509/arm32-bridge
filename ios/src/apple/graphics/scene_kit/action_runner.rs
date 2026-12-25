@@ -29,7 +29,8 @@ use super::node::{
 use super::node_animations;
 use super::node_hierarchy::{detach_from_parent, walk_subtree};
 use super::scene_sounds;
-use crate::apple::core_data::string;
+use crate::apple::core_data::{collections, string};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
@@ -153,6 +154,15 @@ pub(super) extern "C" fn node_action_for_key(this: Id, _: Sel, key: Id) -> Id {
             .and_then(|list| list.iter().find(|slot| slot.key.as_deref() == Some(wanted.as_str())))
             .map_or(0, |slot| slot.action_object)
     })
+}
+
+pub(super) extern "C" fn node_action_keys(this: Id, _: Sel) -> Id {
+    let keys = with_actions(|table| {
+        let running = table.get(&this).into_iter().flatten();
+        running.filter_map(|slot| slot.key.clone()).collect::<Vec<String>>()
+    });
+    let keys: Vec<Id> = keys.iter().map(|key| string::make(key)).collect();
+    counted::autorelease(collections::array_from(&keys))
 }
 
 pub(super) extern "C" fn node_remove_action_for_key(this: Id, _: Sel, key: Id) {

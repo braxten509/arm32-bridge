@@ -10,7 +10,7 @@
 //! blending helpers (`fill_background`, `shade_fragment`, `blend_pixel`), and light attenuation.
 
 use super::camera_light::{
-    ResolvedLight, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_OMNI, LIGHT_TYPE_SPOT,
+    ResolvedLight, LIGHT_SURROUNDINGS, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_OMNI, LIGHT_TYPE_SPOT,
 };
 use super::material::{
     resolve_property_contents, ResolvedMaterial, BLEND_ADD, BLEND_MULTIPLY, BLEND_REPLACE, BLEND_SCREEN,
@@ -262,6 +262,16 @@ fn evaluate_lit_rgb(
             for channel in 0..3 {
                 accum[channel] +=
                     material.ambient_color[channel] * sampled[channel] * light.color[channel] * light.intensity;
+            }
+            continue;
+        }
+        if light.kind == LIGHT_SURROUNDINGS {
+            for channel in 0..3 {
+                accum[channel] += if is_pbr {
+                    albedo[channel] * light.color[channel]
+                } else {
+                    0.0
+                };
             }
             continue;
         }

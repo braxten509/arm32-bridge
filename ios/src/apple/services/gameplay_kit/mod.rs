@@ -24,6 +24,7 @@ mod random_numbers;
 mod random_sources;
 mod random_spreads;
 mod rule_systems;
+mod saved_scenes;
 mod space_trees;
 mod state_machines;
 mod steering;
@@ -56,6 +57,7 @@ pub fn register() {
     space_trees::register();
     noise::register();
     noise_maps::register();
+    saved_scenes::register();
 }
 
 /// What each object of a class keeps outside Apple's own object types.

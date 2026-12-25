@@ -3,8 +3,6 @@
 //! Used by `super::register` and `super::physics_world` (`factors`). Uses `super::{joints, math, node_hierarchy, scene}`,
 //! `crate::apple::shared::{described, object, properties}` and `crate::apple_objects::runtime`.
 //!
-//! Scene files can't be read, so what would load one gives nothing.
-//!
 //! Main parts, in order: the tables, `register`, a body's factors, and views.
 
 use super::joints::{read, vector_property, write, Keys};
@@ -13,7 +11,7 @@ use super::node_hierarchy::collect_subtree_nodes;
 use super::scene::ensure_scene_children;
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{Nothing, Part, Tell, Whole as Number};
+use crate::apple::shared::described::Answer::{Fill, Make, Nothing, Part, Tell, Whole as Number};
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Weak, Whole};
 use crate::apple::shared::described::Told::Whole as Says;
 use crate::apple::shared::described::{describe, extend, Described, BARE};
@@ -59,18 +57,20 @@ const NEW: &[Described] = &[
         name: "SCNReferenceNode",
         parent: "SCNNode",
         properties: &[("referenceURL", Copied), ("loadingPolicy", Whole(0))],
-        of_class: &[("referenceNodeWithURL:", Number(0))],
-        of_object: &[("load", Nothing), ("unload", Nothing), ("isLoaded", Number(0))],
+        ..BARE
     },
     Described {
         name: "SCNSceneSource",
+        properties: &[("url", Copied), ("data", Copied)],
         of_class: &[
-            ("sceneSourceWithURL:options:", Number(0)),
-            ("sceneSourceWithData:options:", Number(0)),
+            ("sceneSourceWithURL:options:", Make(&["url"])),
+            ("sceneSourceWithData:options:", Make(&["data"])),
         ],
         of_object: &[
-            ("initWithURL:options:", Number(0)),
-            ("initWithData:options:", Number(0)),
+            ("initWithURL:options:", Fill(&["url"])),
+            ("initWithData:options:", Fill(&["data"])),
+            ("propertyForKey:", Nothing),
+            ("sceneWithOptions:statusHandler:", Number(0)),
         ],
         ..BARE
     },

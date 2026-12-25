@@ -137,8 +137,14 @@ Known differences:
 
 - [x] 3D scenes: animations on nodes (`addAnimation:forKey:`, `SCNTransaction`, `presentationNode`)
 - [x] `MTKTextureLoader`: pictures, KTX, PVR and ASTC files, their options and smaller sizes
-- [ ] 3D scenes: particles, bones and shape changes (`SCNSkinner`, `SCNMorpher`), sound in space, and scene files
-      (`.scn`, `.sks`), which open empty: needs sample files made in Xcode
+- [x] 3D scenes: particles, bones and shape changes (`SCNSkinner`, `SCNMorpher`), solid letters, joints, force fields
+- [x] Files of Apple's scene editors: `.sks` (`sprite_kit/saved_*.rs`, `gameplay_kit/saved_scenes.rs`) and `.scn`, `.scnp`
+      (`scene_kit/saved_*.rs`), through `services/system/saved_entries.rs`. The format was learned from sample files that
+      open projects publish; `programs/scene_files.m` and `scene_files_3d.m` open and paint them
+- [x] Skies of 3D scenes: six pictures, strips and round pictures (`scene_kit/skies.rs`), and `lightingEnvironment` as one
+      even light for physically based materials (`programs/skies.m`)
+- [ ] Bones, blended shapes and animations inside `.scn` files: no sample has any, so they are only named in the log
+- [ ] 3D particles that bump into things, joint limits, motors and vehicles; lights and bent sprites in 2D scenes
 - [x] Sprites: a full physics engine (real outlines, tumbling, joints, fields), in `sprite_kit/rigid_bodies/`
 - [x] Tinted pictures and `maskedCorners`
 - [x] GameplayKit (`services/gameplay_kit/`) and particle layers (`CAEmitterLayer`, `layers/emitter_*.rs`)
@@ -196,3 +202,7 @@ Known differences:
   copy of all of it, which made shaders huge; it now reads the buffer itself (`metal_shaders/msl_helpers.rs`).
   Constraints are written from Apple's documentation and wait for the Mac (`scene_holds`, `chip_over`, `video_queue`).
 - 2026-12-25: the review of the drawing on the graphics chip is worked in (blocks held weakly, copies let go, pictures held until they are drawn, waiting frames). New: `UIViewPropertyAnimator`, reading lists and tables from web addresses with their errors, `temporaryDirectory`. A list of 5,000 well-known calls (`programs/known_calls.m` of the check programs) found 774 absent ones; filling them is the next step, sliders and spinners first (they were never drawn).
+- 2026-12-25: files of Apple's scene editors open. Their colors are mostly in the Mac's older scale (light to the power
+  of 1.8), which `services/system/saved_colors.rs` turns into the iPhone's. Its base colors differ a little too; the mix
+  was worked out from colors the samples hold in both ways (72 different ones). Those with a part that was cut off at 0
+  or 1 can still be up to 0.25 off. Not yet compared with Apple: `scene_files`, `scene_files_3d`, `newer_2d`, `newer_3d`.

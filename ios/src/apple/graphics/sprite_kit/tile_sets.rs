@@ -11,7 +11,7 @@ use super::texture::texture_size;
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::Size;
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{Fill, Itself, Make, Nothing};
+use crate::apple::shared::described::Answer::{Fill, Itself, Make};
 use crate::apple::shared::described::Kind::{Copied, Flag, Pair, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
@@ -71,9 +71,6 @@ const CLASSES: &[Described] = &[
         of_class: &[
             ("tileSetWithTileGroups:", Make(&["tileGroups"])),
             ("tileSetWithTileGroups:tileSetType:", Make(&["tileGroups", "type"])),
-            // Sets saved in Apple's scene editor can't be read.
-            ("tileSetNamed:", Nothing),
-            ("tileSetFromURL:", Nothing),
         ],
         of_object: &[
             ("initWithTileGroups:", Fill(&["tileGroups"])),

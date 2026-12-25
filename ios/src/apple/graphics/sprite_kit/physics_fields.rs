@@ -23,6 +23,7 @@ use super::rigid_bodies::vectors::{direction, dot, vector, Turn};
 use super::state::NODES;
 use super::{Vector, OBJECT_INSTANCE_SIZE};
 use crate::apple::graphics::geometry::{self, Point};
+use crate::apple::services::system::saved_entries::Saved;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -278,6 +279,46 @@ fn make(class: Class, kind: Kind) -> Id {
     let node = ensure_node(runtime::alloc_instance(class));
     property_set(node, "fieldKind", kind as u64);
     node
+}
+
+/// Takes in what Apple's scene editor saved; the kind of field is the saved class.
+pub(super) fn read_saved(node: Id, saved: &Saved) {
+    let kind = match saved.class_name().as_str() {
+        "SKDragFieldNode" => Kind::Drag,
+        "SKVortexFieldNode" => Kind::Vortex,
+        "SKRadialGravityFieldNode" => Kind::RadialGravity,
+        "SKLinearGravityFieldNode" => Kind::LinearGravity,
+        "SKVelocityFieldNode" => Kind::Velocity,
+        "SKNoiseFieldNode" => Kind::Noise,
+        "SKTurbulenceFieldNode" => Kind::Turbulence,
+        "SKSpringFieldNode" => Kind::Spring,
+        "SKElectricFieldNode" => Kind::Electric,
+        "SKMagneticFieldNode" => Kind::Magnetic,
+        name => {
+            crate::log!("SpriteKit: a saved {name} is not known; it does nothing");
+            return;
+        }
+    };
+    property_set(node, "fieldKind", kind as u64);
+    let real = |key, usual| saved.real(key, usual) as f32;
+    field_set_enabled(node, 0, u8::from(saved.flag("_active", true)));
+    field_set_exclusive(node, 0, u8::from(saved.flag("_exclusive", false)));
+    field_set_strength(node, 0, real("_strength", 1.0));
+    field_set_falloff(node, 0, real("_falloff", 0.0));
+    field_set_minimum_radius(node, 0, real("_minimumRadius", 0.0));
+    field_set_smoothness(node, 0, real("_smoothness", 0.0));
+    field_set_animation_speed(node, 0, real("_animationSpeed", 0.0));
+    field_set_category_mask(node, 0, saved.whole("_categoryBitMask", -1) as u32);
+    let way = saved.bytes("_direction").unwrap_or_default();
+    if let [x, y, z] = way
+        .chunks_exact(4)
+        .map(|part| f32::from_le_bytes([part[0], part[1], part[2], part[3]]))
+        .collect::<Vec<f32>>()[..]
+    {
+        field_set_direction(node, 0, unsafe {
+            std::mem::transmute::<[f32; 4], float32x4_t>([x, y, z, 0.0])
+        });
+    }
 }
 
 /// Makes the class method of a kind that takes nothing.

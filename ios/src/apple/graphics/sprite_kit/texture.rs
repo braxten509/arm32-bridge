@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use super::bridge::{attach_protocols, RetainedBlock};
 use super::state::{TextureState, FULL_UNIT_RECT, TEXTURES};
+use super::texture_atlas::texture_in_any_atlas;
 use super::{bounded, FILTERING_LINEAR, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{data, run_loop, string};
 use crate::apple::graphics::drawing::{self, Bitmap, Space, PREMULTIPLIED_LAST};
@@ -41,6 +42,12 @@ pub(super) fn texture_state(texture: Id) -> Option<TextureState> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .and_then(|map| map.get(&texture).cloned())
+}
+
+/// The picture of a whole `SKTexture`, for other kits.
+pub(crate) fn picture_of_texture(texture: Id) -> Option<Arc<Bitmap>> {
+    let state = texture_state(texture)?;
+    state.bitmap.or_else(|| drawing::image_bitmap(state.cg_image))
 }
 
 /// Returns the point size of `texture`, or zero size when nil.
@@ -223,6 +230,9 @@ pub(super) extern "C" fn texture_with_image_named(_class: Class, _selector: Sel,
         if let Some(texture) = load_texture_from_file(&png_candidate) {
             return texture;
         }
+    }
+    if let Some(texture) = texture_in_any_atlas(&image_name) {
+        return texture_copy_with_zone(texture, 0, 0);
     }
     let texture = runtime::alloc_instance(runtime::class_named("SKTexture"));
     store_texture(texture, TextureState::default())

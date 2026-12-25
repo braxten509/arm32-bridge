@@ -15,6 +15,7 @@ use std::sync::Mutex;
 
 use super::material::lazy_material_property;
 use super::physics_world::attach_world_root;
+use super::saved_scenes::open_scene;
 use super::shading::FogSettings;
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing;
@@ -120,28 +121,34 @@ extern "C" fn scene_create(class: Class, _: Sel) -> Id {
 }
 
 extern "C" fn scene_named(class: Class, _: Sel, name: Id) -> Id {
-    report_unread_scene(&string::get(name));
-    scene_create(class, 0)
+    open_or_empty(class, &string::get(name))
 }
 
-extern "C" fn scene_named_in_directory(class: Class, _: Sel, name: Id, _directory: Id, _options: Id) -> Id {
-    report_unread_scene(&string::get(name));
-    scene_create(class, 0)
+extern "C" fn scene_named_in_directory(class: Class, _: Sel, name: Id, folder: Id, _options: Id) -> Id {
+    let name = string::get(name);
+    match folder {
+        0 => open_or_empty(class, &name),
+        _ => open_or_empty(class, &format!("{}/{name}", string::get(folder))),
+    }
 }
 
 extern "C" fn scene_with_url(class: Class, _: Sel, url: Id, _options: Id, error_out: *mut Id) -> Id {
-    if url != 0 {
-        report_unread_scene(&string::get(runtime::send(url, "absoluteString", &[])));
-    }
     if !error_out.is_null() {
         unsafe { *error_out = 0 };
     }
-    scene_create(class, 0)
+    match url {
+        0 => scene_create(class, 0),
+        _ => open_or_empty(class, &string::get(runtime::send(url, "path", &[]))),
+    }
 }
 
-/// Says in the log that a scene file was asked for, since it comes back empty.
-fn report_unread_scene(name: &str) {
-    crate::log!("SCNScene: scene files are not read yet, so {name} is empty");
+/// The scene of a file; an empty one when it can't be read, since games rarely look whether they got one.
+fn open_or_empty(class: Class, path: &str) -> Id {
+    if let Some(scene) = open_scene(path, class) {
+        return counted::autorelease(scene);
+    }
+    crate::log!("SCNScene: {path} can't be read, so its scene is empty");
+    scene_create(class, 0)
 }
 
 extern "C" fn scene_root_node(this: Id, _: Sel) -> Id {

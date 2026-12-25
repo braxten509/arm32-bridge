@@ -74,7 +74,6 @@ pub(super) fn register() {
         node_class,
         &[
             ("init", node_init as usize),
-            ("initWithCoder:", node_init_with_coder as usize),
             ("encodeWithCoder:", node_encode_with_coder as usize),
             ("nextResponder", node_next_responder as usize),
             ("position", node_position as usize),
@@ -159,10 +158,6 @@ extern "C" fn node_factory(class: Class, _selector: Sel) -> Id {
 }
 
 extern "C" fn node_init(this: Id, _selector: Sel) -> Id {
-    ensure_node(this)
-}
-
-extern "C" fn node_init_with_coder(this: Id, _selector: Sel, _coder: Id) -> Id {
     ensure_node(this)
 }
 
@@ -513,7 +508,7 @@ extern "C" fn node_constraints(this: Id, _selector: Sel) -> Id {
     collections::array_from(&list)
 }
 
-extern "C" fn node_set_constraints(this: Id, _selector: Sel, constraints: Id) {
+pub(super) extern "C" fn node_set_constraints(this: Id, _selector: Sel, constraints: Id) {
     let list = collections::array_items(constraints);
     with_node_mut(this, |state| state.constraints = list);
 }

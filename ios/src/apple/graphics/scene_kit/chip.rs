@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::camera_light::{
-    ResolvedLight, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_OMNI, LIGHT_TYPE_SPOT,
+    ResolvedLight, LIGHT_SURROUNDINGS, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_OMNI, LIGHT_TYPE_SPOT,
 };
 use super::geometry_buffers::DecodedMesh;
 use super::material::{
@@ -55,14 +55,16 @@ pub(super) fn is_allowed() -> bool {
 pub(super) fn draw_scene(options: &RenderOptions, samples: usize, target: &ChipPicture, targets: &mut Targets) -> bool {
     let (background, picture) = resolve_property_contents(options.background_property, options.fallback_clear_color);
     let mut draws = Vec::new();
-    if let Some(picture) = picture {
-        draws.extend(backdrop(&picture));
-    }
     let items = if options.root_node == 0 {
         SceneItems::default()
     } else {
         scene_items(options, target.width(), target.height())
     };
+    match (&items.sky, picture) {
+        (Some((sky, to_target)), _) => add_item(sky, *to_target, &mut draws),
+        (None, Some(picture)) => draws.extend(backdrop(&picture)),
+        (None, None) => {}
+    }
     for item in &items.draws {
         add_item(item, items.view_projection, &mut draws);
     }
@@ -98,6 +100,7 @@ fn light_numbers(light: &ResolvedLight) -> [f32; LIGHT_NUMBERS] {
         LIGHT_TYPE_DIRECTIONAL => 1.0,
         LIGHT_TYPE_OMNI => 2.0,
         LIGHT_TYPE_SPOT => 3.0,
+        LIGHT_SURROUNDINGS => 5.0,
         _ => 4.0,
     };
     let [red, green, blue] = light.color.map(|channel| channel * light.intensity);
@@ -228,6 +231,7 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidD
             }
             let is_surface = shape == Shape::Triangles;
             let way = match is_surface {
+                true if item.is_sky => WAY_PLAIN,
                 true if material.lighting_model == LIGHTING_MODEL_CONSTANT => WAY_OWN_COLOR,
                 true => WAY_LIT,
                 false => WAY_PLAIN,

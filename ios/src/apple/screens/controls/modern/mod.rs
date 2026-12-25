@@ -6,6 +6,7 @@
 //! Main parts, in order: the parts, `list`, and `register`.
 
 mod actions;
+mod button_looks;
 mod control_settings;
 mod pictures;
 mod screen_settings;
@@ -30,6 +31,7 @@ pub fn register() {
     view_details::register();
     text_editing::register();
     actions::register();
+    button_looks::register();
     pictures::register();
     screen_settings::register();
     control_settings::register();

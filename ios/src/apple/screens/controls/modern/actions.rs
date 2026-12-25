@@ -227,7 +227,7 @@ extern "C" fn actions_for_target(this: Id, _: Sel, target: Id, events: usize) ->
 
 // ----- UIButton -----
 
-fn take_primary(button: Id, action: Id) -> Id {
+pub(super) fn take_primary(button: Id, action: Id) -> Id {
     if action != 0 {
         let title = runtime::send(action, "title", &[]);
         if title != 0 {

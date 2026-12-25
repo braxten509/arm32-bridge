@@ -15,6 +15,7 @@ mod camera_light;
 mod chip;
 mod clipping;
 mod constraints;
+mod contents;
 mod extrusions;
 mod force_fields;
 mod frames;
@@ -44,6 +45,10 @@ mod primitives;
 mod programs;
 mod quaternion;
 mod renderer;
+mod saved_particles;
+mod saved_scenes;
+mod saved_shapes;
+mod saved_values;
 mod scene;
 mod scene_animation;
 mod scene_passes;
@@ -52,6 +57,7 @@ mod scene_sounds;
 mod scene_view;
 mod shading;
 mod shape_pieces;
+mod skies;
 mod texture;
 mod transaction;
 mod tube_mesh;
@@ -93,6 +99,9 @@ pub fn register(registry: &mut Registry) {
     force_fields::register();
     scene_sounds::register();
     newer_values::register();
+    saved_scenes::register();
+    saved_shapes::register();
+    saved_particles::register();
     for class in ANIMATED_CLASSES {
         node_animations::register_methods(runtime::class_named(class));
     }

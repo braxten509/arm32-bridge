@@ -289,6 +289,10 @@ uniform_kind!(VECTOR_2, set_floats_2, init_floats_2, with_floats_2, (x: f32, y: 
 uniform_kind!(VECTOR_3, set_floats_3, init_floats_3, with_floats_3, (x: f32, y: f32, z: f32) => [[x, y, z, 0.0]]);
 uniform_kind!(VECTOR_4, set_floats_4, init_floats_4, with_floats_4, (x: f32, y: f32, z: f32, w: f32) => [[x, y, z, w]]);
 
+pub(super) fn uniform_of_number(class: Class, name: Id, value: f64) -> Id {
+    with_float(class, 0, name, value as f32)
+}
+
 extern "C" fn set_texture(this: Id, _: Sel, texture: Id) {
     property_set(this, "uniformType", TEXTURE as u64);
     property_set_object(this, "textureValue", texture);

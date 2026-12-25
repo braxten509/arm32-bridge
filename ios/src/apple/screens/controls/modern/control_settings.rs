@@ -261,6 +261,7 @@ const LISTS: &[Described] = &[
             ("indentationWidth", Kind::Real(10.0)),
             ("focusStyle", Kind::Whole(0)),
             ("userInteractionEnabledWhileDragging", Flag(false)),
+            ("editing", Flag(false)),
             ("automaticallyUpdatesContentConfiguration", Flag(true)),
             ("automaticallyUpdatesBackgroundConfiguration", Flag(true)),
             ("backgroundConfiguration", Copied),

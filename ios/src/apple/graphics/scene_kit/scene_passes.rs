@@ -11,12 +11,13 @@
 
 use super::frames::frame_in_pass;
 use super::scene_view::{
-    notify_did_render, notify_will_render, scene_of, set_viewport_size, step_scene, viewport_size,
+    notify_did_render, notify_will_render, scene_of, set_viewport_size, step_scene, viewport_dimensions, viewport_size,
 };
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::metal;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -45,6 +46,14 @@ pub(super) fn register() {
             ("currentRenderCommandEncoder", current_encoder as usize),
             ("currentViewport", current_viewport as usize),
             ("device", device as usize),
+        ],
+    );
+    methods(
+        runtime::class_named("SCNView"),
+        &[
+            ("currentViewport", view_viewport as usize),
+            ("device", view_device as usize),
+            ("commandQueue", view_queue as usize),
         ],
     );
     stored_settings(
@@ -109,6 +118,27 @@ extern "C" fn current_viewport(this: Id, _: Sel) -> Rect {
     let size = viewport_size(this).unwrap_or_default();
     let [x, y] = VIEWPORT_ORIGIN.map(|key| property_get(this, key).map_or(0.0, f64::from_bits));
     Rect::new(x, y, size.width, size.height)
+}
+
+/// A view's own part of the screen, in the chip's dots.
+extern "C" fn view_viewport(this: Id, _: Sel) -> Rect {
+    let (width, height, scale) = viewport_dimensions(this);
+    Rect::new(0.0, 0.0, f64::from(width) * scale, f64::from(height) * scale)
+}
+
+extern "C" fn view_device(_: Id, _: Sel) -> Id {
+    metal::system_default_device()
+}
+
+extern "C" fn view_queue(this: Id, _: Sel) -> Id {
+    const QUEUE: &str = "scnViewQueue";
+    if let Some(queue) = property_get(this, QUEUE) {
+        return queue as Id;
+    }
+    let queue = runtime::send(metal::system_default_device(), "newCommandQueue", &[]);
+    property_set_object(this, QUEUE, queue);
+    counted::release(queue);
+    queue
 }
 
 extern "C" fn device(this: Id, _: Sel) -> Id {

@@ -363,6 +363,42 @@ extern "C" fn atlas_with_dictionary(_class: Class, _selector: Sel, dictionary: I
     make_atlas(state)
 }
 
+/// A picture of an atlas of the app, by both their names.
+pub(super) fn texture_of_atlas(atlas: &str, name: &str) -> Id {
+    atlas_texture_named(make_atlas(bundle_atlas(atlas)), 0, string::make(name))
+}
+
+/// A picture that is only in one of the app's atlas folders; `None` when none of them has it.
+pub(super) fn texture_in_any_atlas(name: &str) -> Option<Id> {
+    static FOUND: Mutex<Option<HashMap<String, Option<Id>>>> = Mutex::new(None);
+    let mut found = FOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let found = found.get_or_insert_with(HashMap::new);
+    if let Some(&known) = found.get(name) {
+        return known;
+    }
+    let (key, _) = sprite_key(name);
+    let folders = std::fs::read_dir(app_folder()).into_iter().flatten();
+    let mut folders: Vec<PathBuf> = folders.filter_map(|entry| Some(entry.ok()?.path())).collect();
+    folders.retain(|path| path.extension().is_some_and(|ending| ending == "atlasc") && lists(path, &key));
+    folders.sort();
+    let texture = folders.iter().find_map(|path| {
+        let atlas = path.file_stem()?.to_str()?;
+        bundle_atlas(atlas).entries.get(&key).copied()
+    });
+    found.insert(name.to_string(), texture);
+    texture
+}
+
+/// Whether the lists in an atlas folder have the letters of `name`, so that not every atlas is loaded to look.
+fn lists(folder: &Path, name: &str) -> bool {
+    let files = std::fs::read_dir(folder).into_iter().flatten();
+    files
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ending| ending == "plist"))
+        .filter_map(|path| std::fs::read(path).ok())
+        .any(|bytes| !name.is_empty() && bytes.windows(name.len()).any(|part| part == name.as_bytes()))
+}
+
 extern "C" fn atlas_texture_named(this: Id, _selector: Sel, name: Id) -> Id {
     let requested = string::get(name);
     let (key, _) = sprite_key(&requested);

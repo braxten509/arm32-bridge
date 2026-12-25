@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use super::math::{ScnVector3, ScnVector4, VECTOR3_ZERO};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing;
-use crate::apple::shared::described::Answer::{Make, Nothing, Whole as Number};
+use crate::apple::shared::described::Answer::{Make, Nothing};
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::methods;
@@ -101,11 +101,7 @@ const CLASSES: &[Described] = &[
             ("writesToDepthBuffer", Flag(false)),
             ("propertyControllers", Copied),
         ],
-        of_class: &[
-            ("particleSystem", Make(&[])),
-            // Systems saved in Apple's editor can't be read.
-            ("particleSystemNamed:inDirectory:", Number(0)),
-        ],
+        of_class: &[("particleSystem", Make(&[]))],
         of_object: &[
             ("handleEvent:forProperties:withBlock:", Nothing),
             ("addModifierForProperties:atStage:withBlock:", Nothing),
@@ -358,5 +354,9 @@ extern "C" fn color_variation(this: Id, _: Sel) -> ScnVector4 {
 }
 
 extern "C" fn set_color_variation(this: Id, _: Sel, variation: ScnVector4) {
-    change(this, |vectors| vectors.color = variation);
+    vary_color(this, variation);
+}
+
+pub(super) fn vary_color(system: Id, variation: ScnVector4) {
+    change(system, |vectors| vectors.color = variation);
 }

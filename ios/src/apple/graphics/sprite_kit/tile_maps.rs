@@ -406,6 +406,34 @@ extern "C" fn init_set_laid_out(
     this
 }
 
+/// What a file holds of a map: its settings, and each tile's group and picture (0 for none).
+pub(super) struct SavedMap {
+    pub(super) set: Id,
+    pub(super) columns: usize,
+    pub(super) rows: usize,
+    pub(super) tile_size: Size,
+    pub(super) anchor_point: Option<Point>,
+    pub(super) color: Option<[f64; 4]>,
+    pub(super) color_blend_factor: f64,
+    pub(super) blend_mode: isize,
+    pub(super) automapping: bool,
+    pub(super) tiles: Vec<(Id, Id)>,
+}
+
+pub(super) fn fill_from_saved(node: Id, saved: SavedMap) {
+    init_set(node, 0, saved.set, saved.columns, saved.rows, saved.tile_size);
+    change(node, |map| {
+        map.anchor_point = saved.anchor_point.unwrap_or(map.anchor_point);
+        map.color = saved.color.unwrap_or(map.color);
+        map.color_blend_factor = saved.color_blend_factor;
+        map.blend_mode = saved.blend_mode;
+        map.automapping = saved.automapping;
+        for (tile, (group, definition)) in map.tiles.iter_mut().zip(saved.tiles) {
+            (tile.group, tile.definition) = (keep(group), keep(definition));
+        }
+    });
+}
+
 fn choose_all(map: &mut TileMap) {
     for row in 0..map.rows {
         for column in 0..map.columns {

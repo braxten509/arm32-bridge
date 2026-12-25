@@ -191,6 +191,11 @@ extern "C" fn make_flat(class: Class, _: Sel, point: float32x2_t) -> Id {
     make_flat_node(class, from_flat(point))
 }
 
+/// Gives a node its place on the plane.
+pub(super) fn place_flat(node: Id, x: f32, y: f32) -> Id {
+    put(node, [x, y, 0.0])
+}
+
 extern "C" fn init_flat(this: Id, _: Sel, point: float32x2_t) -> Id {
     put(this, from_flat(point))
 }

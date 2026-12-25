@@ -17,9 +17,10 @@ use super::node_query::{scene_of, world_transform};
 use super::scene::{scene_local_rect, scene_state, scene_view};
 use super::OBJECT_INSTANCE_SIZE;
 use crate::apple::core_data::string;
+use crate::apple::services::system::saved_entries::Saved;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::app_folder;
@@ -265,16 +266,20 @@ extern "C" fn positional(this: Id, _: Sel) -> bool {
 }
 
 extern "C" fn set_positional(this: Id, _: Sel, on: u8) {
-    crate::apple::shared::properties::property_set(this, "positional", u64::from(on != 0));
+    property_set(this, "positional", u64::from(on != 0));
 }
 
-/// The address of a file of the app; one without an ending may be any kind of sound.
-fn address_of(name: &str) -> Option<Id> {
+/// A sound file of the app; one without an ending may be any kind of sound.
+pub(super) fn sound_file(name: &str) -> Option<std::path::PathBuf> {
     let folder = app_folder();
-    let file = ["", ".caf", ".m4a", ".mp3", ".wav", ".aif", ".aiff"]
+    ["", ".caf", ".m4a", ".mp3", ".wav", ".aif", ".aiff"]
         .iter()
         .map(|ending| std::path::Path::new(&folder).join(format!("{name}{ending}")))
-        .find(|file| file.is_file())?;
+        .find(|file| file.is_file())
+}
+
+fn address_of(name: &str) -> Option<Id> {
+    let file = sound_file(name)?;
     let path = string::make(&file.to_string_lossy());
     Some(runtime::send(
         runtime::class_named("NSURL"),
@@ -317,6 +322,15 @@ extern "C" fn init_file(this: Id, _: Sel, name: Id) -> Id {
         None => crate::log!("SpriteKit: no sound file \"{name}\""),
     }
     this
+}
+
+/// Takes in what Apple's scene editor saved.
+pub(super) fn read_saved(node: Id, saved: &Saved) {
+    property_set(node, "autoplayLooped", u64::from(saved.flag("_autoplayLooped", true)));
+    property_set(node, "positional", u64::from(saved.flag("_positional", true)));
+    if let Some(name) = saved.text("_audioName") {
+        init_file(node, 0, string::make(&name));
+    }
 }
 
 extern "C" fn init_url(this: Id, _: Sel, url: Id) -> Id {

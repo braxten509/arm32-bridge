@@ -21,6 +21,7 @@ use super::{physics_world, OBJECT_INSTANCE_SIZE};
 use crate::apple::graphics::drawing::{Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::shared::counted;
+use crate::apple::shared::described::Answer::Fill;
 use crate::apple::shared::described::Kind::{Flag, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -41,21 +42,35 @@ struct Matrix3 {
     columns: [Vector; 3],
 }
 
-const NEW: &[Described] = &[Described {
-    name: "SK3DNode",
-    parent: "SKNode",
-    properties: &[
-        ("scnScene", Strong),
-        ("pointOfView", Strong),
-        ("sceneTime", Real(0.0)),
-        ("autoenablesDefaultLighting", Flag(false)),
-        ("isPlaying", Flag(false)),
-        ("playing", Flag(false)),
-        ("loops", Flag(false)),
-        ("debugOptions", Whole(0)),
-    ],
-    ..BARE
-}];
+const NEW: &[Described] = &[
+    Described {
+        name: "SKReachConstraints",
+        properties: &[
+            ("lowerAngleLimit", Real(0.0)),
+            ("upperAngleLimit", Real(std::f64::consts::TAU)),
+        ],
+        of_object: &[(
+            "initWithLowerAngleLimit:upperAngleLimit:",
+            Fill(&["lowerAngleLimit", "upperAngleLimit"]),
+        )],
+        ..BARE
+    },
+    Described {
+        name: "SK3DNode",
+        parent: "SKNode",
+        properties: &[
+            ("scnScene", Strong),
+            ("pointOfView", Strong),
+            ("sceneTime", Real(0.0)),
+            ("autoenablesDefaultLighting", Flag(false)),
+            ("isPlaying", Flag(false)),
+            ("playing", Flag(false)),
+            ("loops", Flag(false)),
+            ("debugOptions", Whole(0)),
+        ],
+        ..BARE
+    },
+];
 
 pub(super) fn register() {
     describe(NEW);

@@ -7,11 +7,10 @@
 //! property accessors, and factory Objective-C methods.
 
 use super::effects::{is_enabled, note_effect};
-use super::node::ensure_node;
 use super::OBJECT_INSTANCE_SIZE;
-use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
-use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_objects::runtime::{Id, Sel};
 
 /// Returns `SKCropNode`'s mask node, if set.
 pub(super) fn crop_mask_node(crop_node: Id) -> Id {
@@ -76,22 +75,7 @@ fn register_auxiliary_nodes() {
         ],
     );
 
-    let reference_class = define_class("SKReferenceNode", "SKNode", OBJECT_INSTANCE_SIZE);
-    class_methods(
-        reference_class,
-        &[
-            ("referenceNodeWithFileNamed:", reference_with_file as usize),
-            ("referenceNodeWithURL:", reference_with_url as usize),
-        ],
-    );
-    methods(
-        reference_class,
-        &[
-            ("initWithFileNamed:", reference_init_file as usize),
-            ("initWithURL:", reference_init_url as usize),
-            ("resolveReferenceNode", nothing as usize),
-        ],
-    );
+    define_class("SKReferenceNode", "SKNode", OBJECT_INSTANCE_SIZE);
 }
 
 define_property!(crop_get_mask, crop_set_mask, "maskNode", id, 0);
@@ -117,28 +101,6 @@ extern "C" fn light_category_mask(this: Id, _selector: Sel) -> u32 {
 
 extern "C" fn light_set_category_mask(this: Id, _selector: Sel, mask: u32) {
     property_set(this, "categoryBitMask", mask as u64);
-}
-
-extern "C" fn nothing(_this: Id, _selector: Sel) {}
-
-extern "C" fn reference_with_file(class: Class, _selector: Sel, file: Id) -> Id {
-    reference_init_file(runtime::alloc_instance(class), 0, file)
-}
-
-extern "C" fn reference_with_url(class: Class, _selector: Sel, url: Id) -> Id {
-    reference_init_url(runtime::alloc_instance(class), 0, url)
-}
-
-extern "C" fn reference_init_file(this: Id, _selector: Sel, file: Id) -> Id {
-    ensure_node(this);
-    property_set_object(this, "fileName", file);
-    this
-}
-
-extern "C" fn reference_init_url(this: Id, _selector: Sel, url: Id) -> Id {
-    ensure_node(this);
-    property_set_object(this, "url", url);
-    this
 }
 
 extern "C" fn effect_filter(this: Id, _: Sel) -> Id {

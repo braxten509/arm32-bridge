@@ -194,6 +194,10 @@ fn render_options(renderer: Id, (width, height): (usize, usize), clear: bool) ->
     } else {
         0
     };
+    let surroundings = match scene {
+        0 => 0,
+        _ => property_get(scene, "scnSceneLightingEnv").unwrap_or(0) as Id,
+    };
     let fog = if scene != 0 {
         read_scene_fog(scene)
     } else {
@@ -203,6 +207,7 @@ fn render_options(renderer: Id, (width, height): (usize, usize), clear: bool) ->
         root_node,
         point_of_view: property_get(renderer, POINT_OF_VIEW).unwrap_or(0) as Id,
         background_property,
+        surroundings,
         fallback_clear_color: if clear { [0.0; 4] } else { read_clear_color(renderer) },
         auto_default_lighting: property_get(renderer, AUTO_LIGHTING).is_some_and(|value| value != 0),
         fog,

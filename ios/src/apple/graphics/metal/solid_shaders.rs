@@ -79,6 +79,10 @@ static float3 lit(float3 world, float3 normal, float3 color, float3 found, const
             total += look.ambient.rgb * found * light.color.rgb;
             continue;
         }
+        if (kind > 4.5) {
+            total += look.shine.z > 0.5 ? color * light.color.rgb : float3(0.0);
+            continue;
+        }
         float3 towards = -light.direction.xyz;
         float strength = 1.0;
         if (kind > 1.5) {

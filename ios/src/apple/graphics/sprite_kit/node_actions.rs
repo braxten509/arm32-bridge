@@ -41,7 +41,7 @@ pub(super) fn register() {
 }
 
 /// Attaches a running `SKAction` onto `node` with optional key and completion block.
-fn attach_action(node: Id, action: Id, key: Option<String>, completion: Option<usize>) {
+pub(super) fn attach_action(node: Id, action: Id, key: Option<String>, completion: Option<usize>) {
     if node == 0 || action == 0 {
         return;
     }

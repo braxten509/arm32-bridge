@@ -93,6 +93,8 @@ pub const LIGHT_TYPE_SPOT: &str = "spot";
 pub const LIGHT_TYPE_PROBE: &str = "probe";
 pub const LIGHT_TYPE_AREA: &str = "area";
 pub const LIGHT_TYPE_IES: &str = "IES";
+/// Not one of Apple's: the light of a scene's `lightingEnvironment`, which only physically based materials take.
+pub const LIGHT_SURROUNDINGS: &str = "surroundings";
 
 static CUSTOM_PROJECTIONS: Mutex<Option<HashMap<Id, ScnMatrix4>>> = Mutex::new(None);
 

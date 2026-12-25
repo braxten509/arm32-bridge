@@ -142,6 +142,12 @@ const CONTROLLERS: &[Described] = &[
             ("hidesBarsWhenKeyboardAppears", Flag(false)),
             ("hidesBarsWhenVerticallyCompact", Flag(false)),
         ],
+        // Swiping back is not there, so neither is what notices it.
+        of_object: &[
+            ("interactivePopGestureRecognizer", Nothing),
+            ("barHideOnTapGestureRecognizer", Nothing),
+            ("barHideOnSwipeGestureRecognizer", Nothing),
+        ],
         ..BARE
     },
     Described {

@@ -181,13 +181,7 @@ pub(super) fn apply_tree_constraints(scene: Id) {
 /// Registers `SKScene` (subclass of `SKEffectNode`) and its methods.
 pub(super) fn register() {
     let scene_class = define_class("SKScene", "SKEffectNode", OBJECT_INSTANCE_SIZE);
-    class_methods(
-        scene_class,
-        &[
-            ("sceneWithSize:", scene_with_size as usize),
-            ("nodeWithFileNamed:", scene_node_with_file as usize),
-        ],
-    );
+    class_methods(scene_class, &[("sceneWithSize:", scene_with_size as usize)]);
     methods(
         scene_class,
         &[
@@ -350,7 +344,7 @@ fn constrain_orientation_to_world_point(node: Id, target: Point, offset: RangeSt
     }
 }
 
-fn ensure_scene_state(scene: Id, size: Size) {
+pub(super) fn ensure_scene_state(scene: Id, size: Size) {
     ensure_node(scene);
     let mut guard = SCENES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let entry = guard.get_or_insert_with(HashMap::new).entry(scene).or_default();
@@ -389,8 +383,8 @@ fn init_with_size_message(instance: Id, size: Size) -> Id {
     scene_init_with_size(instance, 0, size)
 }
 
-extern "C" fn scene_node_with_file(class: Class, _selector: Sel, _file: Id) -> Id {
-    // `.sks` archives are not read yet: the game gets an empty scene of its own class.
+/// A scene of `class` for a file that can't be read.
+pub(super) fn make_empty_scene(class: Class) -> Id {
     let size = Size {
         width: 320.0,
         height: 480.0,
@@ -400,11 +394,13 @@ extern "C" fn scene_node_with_file(class: Class, _selector: Sel, _file: Id) -> I
 
 extern "C" fn scene_init(this: Id, _selector: Sel) -> Id {
     ensure_scene_state(this, Size::default());
+    runtime::send(this, "sceneDidLoad", &[]);
     this
 }
 
 extern "C" fn scene_init_with_size(this: Id, _selector: Sel, size: Size) -> Id {
     ensure_scene_state(this, size);
+    runtime::send(this, "sceneDidLoad", &[]);
     this
 }
 

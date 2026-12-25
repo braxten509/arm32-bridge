@@ -145,7 +145,7 @@ pub(super) fn register(body_class: Class) {
             ("bodyWithCircleOfRadius:center:", body_circle_center as usize),
             ("bodyWithRectangleOfSize:", body_rect as usize),
             ("bodyWithRectangleOfSize:center:", body_rect_center as usize),
-            ("bodyWithPolygonFromPath:", body_polygon as usize),
+            ("bodyWithPolygonFromPath:", polygon_body as usize),
             ("bodyWithEdgeFromPoint:toPoint:", body_edge_segment as usize),
             ("bodyWithEdgeLoopFromRect:", body_edge_loop_rect as usize),
             ("bodyWithEdgeLoopFromPath:", body_edge_loop_path as usize),
@@ -188,7 +188,7 @@ fn figures_of(path: Id) -> Vec<Vec<Point>> {
 }
 
 /// Apple asks for a convex shape; one that isn't is made of convex pieces here.
-extern "C" fn body_polygon(_class: Class, _selector: Sel, path: Id) -> Id {
+pub(super) extern "C" fn polygon_body(_class: Class, _selector: Sel, path: Id) -> Id {
     let pieces = figures_of(path)
         .into_iter()
         .flat_map(|figure| {
@@ -240,7 +240,7 @@ fn edges_of(path: Id, closed: bool) -> BodyShape {
 
 // ----- Other bodies and pictures -----
 
-extern "C" fn body_with_bodies(_class: Class, _selector: Sel, bodies: Id) -> Id {
+pub(super) extern "C" fn body_with_bodies(_class: Class, _selector: Sel, bodies: Id) -> Id {
     let mut pieces = Vec::new();
     for body in collections::array_items(bodies) {
         pieces.extend(read_body(body, |state| state.shape.pieces.to_vec(), Vec::new()));

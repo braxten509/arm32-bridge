@@ -14,7 +14,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{self, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::{Point, Size};
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{Nothing, Part, Whole as Number};
+use crate::apple::shared::described::Answer::{Nothing, Part};
 use crate::apple::shared::described::Kind::{Copied, Strong, Whole};
 use crate::apple::shared::described::{extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
@@ -57,17 +57,6 @@ const ADDED: &[Described] = &[
     Described {
         name: "SKReferenceNode",
         of_object: &[("didLoadReferenceNode:", Nothing)],
-        ..BARE
-    },
-    // Actions saved in Apple's editor can't be read, so there is none of any name.
-    Described {
-        name: "SKAction",
-        of_class: &[
-            ("actionNamed:", Number(0)),
-            ("actionNamed:fromURL:", Number(0)),
-            ("actionNamed:duration:", Number(0)),
-            ("actionNamed:fromURL:duration:", Number(0)),
-        ],
         ..BARE
     },
 ];

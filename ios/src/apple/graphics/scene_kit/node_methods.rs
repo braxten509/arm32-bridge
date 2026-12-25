@@ -104,6 +104,7 @@ pub(super) fn register_methods(node_class: Class) {
             ),
             ("hasActions", action_runner::node_has_actions as usize),
             ("actionForKey:", action_runner::node_action_for_key as usize),
+            ("actionKeys", action_runner::node_action_keys as usize),
             (
                 "removeActionForKey:",
                 action_runner::node_remove_action_for_key as usize,

@@ -16,6 +16,8 @@ use std::sync::Mutex;
 
 use super::super::extras;
 use super::encoding::{guest_memory_at, write_value};
+use super::saved_classes::{maker_of, named_class, own_class};
+use super::saved_entries::numbered;
 use super::{guard, new_coder, set_state, state_of, MAX_DEPTH};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
@@ -137,6 +139,45 @@ pub(super) fn unarchive(value: &Value) -> Option<Id> {
     (!failed && (object != 0 || root == 0)).then_some(object)
 }
 
+/// A coder at the outermost entries of an archive, where `classes` stand in for the classes of these names.
+pub(super) fn open_reader(value: Value, classes: &[(&str, Class)]) -> Option<Id> {
+    let mut reader = reader_for(value)?;
+    let named = classes.iter().map(|&(name, class)| (name.to_string(), class));
+    reader.class_map.extend(named);
+    let coder = new_coder("NSKeyedUnarchiver");
+    set_state(coder, reader);
+    Some(coder)
+}
+
+/// What an entry stands for: a reference is looked up. `None` for nil.
+pub(super) fn followed(coder: Id, entry: Value) -> Option<Value> {
+    let Some(number) = entry.as_uid() else {
+        return Some(entry);
+    };
+    let reader = guard(reader_of(coder)?);
+    let value = reader.objects.get(number as usize)?;
+    let is_nil = number == 0 && matches!(value, Value::String(text) if text == "$null");
+    (!is_nil).then(|| value.clone())
+}
+
+pub(super) fn outermost_entries(coder: Id) -> Option<Value> {
+    Some(guard(reader_of(coder)?).top.clone())
+}
+
+/// The class of a saved object, or of the one that is read now.
+pub(super) fn saved_class_name(coder: Id, object: Option<&Value>) -> Option<String> {
+    let reader = guard(reader_of(coder)?);
+    let object = match object {
+        Some(object) => object,
+        None => reader.objects.get(reader.frames.last()?.object? as usize)?,
+    };
+    let class = reader.objects.get(object.get("$class")?.as_uid()? as usize)?;
+    match class.get("$classname")? {
+        Value::String(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
 pub(super) fn entry_object(coder: Id, value: Option<Value>) -> Id {
     match value.as_ref().and_then(Value::as_uid) {
         Some(number) => decode_object(coder, number),
@@ -251,7 +292,7 @@ fn decode_object(coder: Id, number: u64) -> Id {
                     Some(Value::Integer(seconds)) => extras::date(*seconds as f64),
                     _ => extras::date(0.0),
                 },
-                "Data" => match value.get("NS.data") {
+                "Data" => match value.get("NS.data").or_else(|| value.get("NS.bytes")) {
                     Some(Value::Data(bytes)) => data::make(bytes),
                     _ => data::make(&[]),
                 },
@@ -283,14 +324,16 @@ fn decode_container(coder: Id, state: &Mutex<Reader>, number: u64, value: &Value
         reader.open.insert(number, false);
         reader.depth += 1;
     }
+    // Some writers put every member into an entry of its own.
     let list = |key: &str| -> Vec<Id> {
-        match value.get(key) {
-            Some(Value::Array(items)) => items
-                .iter()
-                .map(|item| item.as_uid().map_or(0, |uid| decode_object(coder, uid)))
-                .collect(),
-            _ => Vec::new(),
-        }
+        let items = match value.get(key) {
+            Some(Value::Array(items)) => items.clone(),
+            _ => numbered(value, key.trim_end_matches('s')),
+        };
+        let objects = items.iter().map(|item| item.as_uid());
+        objects
+            .map(|number| number.map_or(0, |number| decode_object(coder, number)))
+            .collect()
     };
     if kind == "Dictionary" {
         for (key, item) in list("NS.keys").into_iter().zip(list("NS.objects")) {
@@ -335,7 +378,7 @@ fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, n
             .collect(),
         _ => vec![name.to_string()],
     };
-    let resolve_class = |class_name: &str| -> Class {
+    let mapped_class = |class_name: &str| -> Class {
         if let Some(&mapped) = guard(state).class_map.get(class_name) {
             return mapped;
         }
@@ -345,7 +388,7 @@ fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, n
         {
             return mapped;
         }
-        runtime::class_named(class_name)
+        0
     };
     {
         let mut reader = guard(state);
@@ -356,6 +399,7 @@ fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, n
         });
         reader.depth += 1;
     }
+    let mut maker = None;
     let found = if swapped {
         let named = string::get(entry_object(coder, read_entry(coder, Some("UIClassName".into()))));
         original = string::get(entry_object(
@@ -367,11 +411,27 @@ fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, n
         names
             .iter()
             .filter(|class_name| !PLAIN_CLASSES.contains(&class_name.as_str()))
-            .map(|class_name| resolve_class(class_name))
-            .find(|&class_id| class_id != 0)
+            .find_map(|class_name| {
+                let mapped = mapped_class(class_name);
+                if mapped != 0 {
+                    return Some(mapped);
+                }
+                maker = maker_of(class_name);
+                match maker {
+                    Some(_) => Some(0),
+                    None => Some(named_class(class_name)).filter(|&class| class != 0),
+                }
+            })
             .unwrap_or(0)
     };
-    let mut made = if found == 0 {
+    // Apple's scene editor writes the game's own class next to the kit's.
+    let found = match maker {
+        Some(_) => 0,
+        None => own_class(coder, found),
+    };
+    let mut made = if let Some(maker) = maker {
+        maker(coder)
+    } else if found == 0 {
         // Apple raises NSInvalidUnarchiveOperationException.
         crate::log!("NSKeyedUnarchiver: no class {name} here; nil");
         0
@@ -402,7 +462,7 @@ fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, n
 }
 
 /// Reads the entry for `key` (or the next sequential `$n` when `None`) in the active frame.
-fn read_entry(coder: Id, key: Option<String>) -> Option<Value> {
+pub(super) fn read_entry(coder: Id, key: Option<String>) -> Option<Value> {
     let state = reader_of(coder)?;
     let mut reader = guard(state);
     let (key, object) = {

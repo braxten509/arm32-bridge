@@ -14,11 +14,16 @@
 use std::sync::Arc;
 
 use super::bending::mesh_now;
-use super::camera_light::{resolve_light, ResolvedLight, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL};
+use super::camera_light::{
+    resolve_light, ResolvedLight, LIGHT_SURROUNDINGS, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL,
+};
 use super::clipping::{clip_near_plane, edge_covers, edge_function, project_to_screen, ClipVertex, CLIP_NEAR_EPSILON};
 use super::geometry;
 use super::geometry_buffers::DecodedMesh;
-use super::material::{resolve_material, ResolvedMaterial, BLEND_ALPHA, BLEND_REPLACE, CULL_BACK, CULL_FRONT};
+use super::material::{
+    resolve_material, ResolvedMaterial, BLEND_ALPHA, BLEND_REPLACE, CULL_BACK, CULL_FRONT,
+    LIGHTING_MODEL_PHYSICALLY_BASED,
+};
 use super::math::{
     matrix4_invert, matrix4_mirrors, matrix4_multiply, matrix4_transform_direction, matrix4_transform_point,
     matrix4_transform_vector4, matrix4_transpose, vector3_dot, vector3_normalize, vector3_sub, ScnMatrix4, ScnVector3,
@@ -30,6 +35,7 @@ use super::particle_squares::{Cloud, View};
 use super::particles::clouds;
 use super::scene_queries::resolve_camera_matrices;
 use super::shading::{blend_pixel, fill_background, shade_fragment, FogSettings, FrameBuffer};
+use super::skies::{sky_around, surrounding_light, Sky};
 use super::texture::SampledTexture;
 use crate::apple::graphics::drawing::Bitmap;
 use crate::apple_objects::runtime::Id;
@@ -42,6 +48,8 @@ pub struct RenderOptions {
     pub root_node: Id,
     pub point_of_view: Id,
     pub background_property: Id,
+    /// The scene's `lightingEnvironment`.
+    pub surroundings: Id,
     pub fallback_clear_color: [f32; 4],
     pub auto_default_lighting: bool,
     pub fog: FogSettings,
@@ -62,6 +70,8 @@ pub(super) struct DrawItem {
     pub(super) opacity: f32,
     camera_distance_sq: f32,
     transparent: bool,
+    /// Whether it lies behind everything and is neither lit nor in the fog.
+    pub(super) is_sky: bool,
 }
 
 /// What a scene shows from where it is seen, in the order it is drawn.
@@ -71,6 +81,8 @@ pub(super) struct SceneItems {
     pub(super) view_projection: ScnMatrix4,
     pub(super) lights: Vec<ResolvedLight>,
     pub(super) draws: Vec<DrawItem>,
+    /// The sky, and what turns the world into what is seen of it.
+    pub(super) sky: Option<(DrawItem, ScnMatrix4)>,
 }
 
 /// Renders the 3D scene described by `options` into an RGBA8 premultiplied `Bitmap`.
@@ -88,15 +100,14 @@ pub fn render_scene_to_bitmap(options: &RenderOptions) -> Bitmap {
         return framebuffer.into_bitmap();
     }
     let items = scene_items(options, width, height);
-    for item in &items.draws {
-        render_draw_item(
-            &mut framebuffer,
-            item,
-            items.eye,
-            items.view_projection,
-            &items.lights,
-            &options.fog,
-        );
+    let no_fog = FogSettings::default();
+    let sky = items.sky.iter().map(|(item, to_target)| (item, *to_target, &no_fog));
+    let others = items
+        .draws
+        .iter()
+        .map(|item| (item, items.view_projection, &options.fog));
+    for (item, view_projection, fog) in sky.chain(others) {
+        render_draw_item(&mut framebuffer, item, items.eye, view_projection, &items.lights, fog);
     }
     framebuffer.into_bitmap()
 }
@@ -118,6 +129,14 @@ pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) 
     if lights.is_empty() && options.auto_default_lighting {
         append_default_lights(&mut lights, camera.eye);
     }
+    let takes_surroundings = |item: &DrawItem| {
+        let mut materials = item.materials.iter();
+        materials.any(|material| material.lighting_model == LIGHTING_MODEL_PHYSICALLY_BASED)
+    };
+    if draws.iter().any(takes_surroundings) {
+        // First, since the chip leaves out the last ones of very many.
+        lights.splice(0..0, surrounding_light(options.surroundings).map(light_all_around));
+    }
     draws.sort_by(|first, second| {
         first
             .rendering_order
@@ -137,6 +156,38 @@ pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) 
         view_projection: camera.view_projection,
         lights,
         draws,
+        sky: sky_around(options.background_property, camera.view_projection).map(sky_item),
+    }
+}
+
+fn sky_item(sky: Sky) -> (DrawItem, ScnMatrix4) {
+    let item = DrawItem {
+        mesh: sky.mesh,
+        materials: sky.materials,
+        world_matrix: MATRIX4_IDENTITY,
+        normal_matrix: MATRIX4_IDENTITY,
+        mirrored: false,
+        rendering_order: 0,
+        opacity: 1.0,
+        camera_distance_sq: 0.0,
+        transparent: false,
+        is_sky: true,
+    };
+    (item, sky.view_projection)
+}
+
+fn light_all_around(color: [f32; 3]) -> ResolvedLight {
+    ResolvedLight {
+        kind: LIGHT_SURROUNDINGS.to_string(),
+        color,
+        intensity: 1.0,
+        position: ScnVector3::default(),
+        direction: ScnVector3::default(),
+        attenuation_start: 0.0,
+        attenuation_end: 0.0,
+        attenuation_falloff: 2.0,
+        spot_inner_cosine: 1.0,
+        spot_outer_cosine: 0.5,
     }
 }
 
@@ -152,6 +203,7 @@ fn item_of(cloud: Cloud, eye: ScnVector3) -> DrawItem {
         opacity: cloud.opacity,
         camera_distance_sq: vector3_dot(away, away),
         transparent: true,
+        is_sky: false,
     }
 }
 
@@ -208,6 +260,7 @@ fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Ve
                 opacity: opacity as f32,
                 camera_distance_sq: vector3_dot(delta, delta),
                 transparent,
+                is_sky: false,
             });
         }
         Some((opacity, world_matrix))

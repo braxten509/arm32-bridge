@@ -41,6 +41,10 @@ mod render;
 mod renderer;
 mod reversed_actions;
 mod rigid_bodies;
+mod saved_actions;
+mod saved_files;
+mod saved_nodes;
+mod saved_tiles;
 mod scene;
 mod shader_values;
 mod shading;
@@ -58,6 +62,8 @@ mod video_nodes;
 mod view;
 
 pub(crate) use overlay::{change_overlay, draw_overlay, step_overlay, touch_overlay};
+pub(crate) use saved_files::{open_scene, scene_file};
+pub(crate) use texture::picture_of_texture;
 
 use crate::apple_objects::runtime;
 use crate::loader::symbols::Registry;
@@ -138,6 +144,10 @@ pub fn register(registry: &mut Registry) {
     view::register();
     renderer::register();
     newer_nodes::register();
+    saved_nodes::register();
+    saved_actions::register();
+    saved_tiles::register();
+    saved_files::register();
     newer_calls::register();
     runtime::on_object_finished(state::cleanup_object);
 }

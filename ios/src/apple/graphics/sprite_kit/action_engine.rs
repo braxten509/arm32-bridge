@@ -5,13 +5,11 @@
 //!
 //! Uses `super::{action, action_effects, more_actions, node_actions, node_query, state}`,
 //! `crate::apple::core_data::string`, `crate::apple::graphics::geometry`,
-//! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, and
-//! `crate::loader::app_folder`.
+//! `crate::apple::shared::counted`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `ActionRunner` state struct, public `step_tree_actions`, composite
 //! action steppers (sequence, group, repeat, sound), timing evaluation, and audio helper.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -20,13 +18,13 @@ use super::action_effects::{apply_leaf_effect, capture_start_state};
 use super::more_actions::{Began, Progress};
 use super::node_actions::run_spec;
 use super::node_query::find_child_by_name;
+use super::sound_nodes::sound_file;
 use super::state::{RunningAction, NODES};
 use super::{TIMING_EASE_IN, TIMING_EASE_IN_OUT, TIMING_EASE_OUT, TIMING_LINEAR};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Point, Size};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
-use crate::loader::app_folder;
 
 /// Less than this is no time at all.
 const LEAST_TIME: f64 = 1e-9;
@@ -449,11 +447,7 @@ pub(super) fn next_unit_random() -> f64 {
 
 fn start_bundle_sound(file_name: &str) -> Option<Arc<SoundPlayer>> {
     release_silent_sounds();
-    let folder = app_folder();
-    let candidate = Path::new(&folder).join(file_name);
-    if !candidate.is_file() {
-        return None;
-    }
+    let candidate = sound_file(file_name)?;
     let url_class = runtime::class_named("NSURL");
     let player_class = runtime::class_named("AVAudioPlayer");
     if url_class == 0 || player_class == 0 {

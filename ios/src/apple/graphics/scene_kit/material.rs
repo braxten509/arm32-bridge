@@ -1,10 +1,10 @@
 //! `SCNMaterialProperty`, `SCNMaterial`, and material channel resolution.
 //!
 //! Used by `super::register`, `super::geometry`, `super::scene`, `super::renderer`, and
-//! `super::shading`. Resolves `UIColor`, `UIImage`, `CGImage`, `NSString` image names, and numeric
-//! `NSNumber` contents into RGBA colors or bilinearly sampled textures.
+//! `super::shading`. Resolves colors, numbers and pictures (`super::contents`) into RGBA colors or bilinearly
+//! sampled textures.
 //!
-//! Uses `super::math`, `super::programs`, `super::texture`, `crate::apple::core_data::{collections, string}`,
+//! Uses `super::contents`, `super::math`, `super::programs`, `super::texture`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::graphics::drawing`, `crate::apple::shared::{counted, object, properties}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use super::contents::picture_in;
 use super::math::{ScnMatrix4, MATRIX4_IDENTITY};
 use super::programs;
 use super::texture::{SampledTexture, WRAP_CLAMP};
@@ -231,7 +232,7 @@ pub fn resolve_property_contents(property: Id, default_color: [f32; 4]) -> ([f32
     if property == 0 {
         return (default_color, None);
     }
-    let intensity = prop_intensity(property, 0).clamp(0.0, 10.0) as f32;
+    let intensity = intensity_of(property);
     let contents = prop_contents(property, 0);
     if contents == 0 {
         return (
@@ -261,36 +262,27 @@ pub fn resolve_property_contents(property: Id, default_color: [f32; 4]) -> ([f32
             );
         }
     }
-    let cg_image = if runtime::is_kind_of(contents, runtime::class_named("UIImage")) {
-        drawing::image_cg(contents)
-    } else if runtime::is_kind_of(contents, runtime::class_named("CGImage")) {
-        contents
-    } else if string::is_string(contents) {
-        let image = runtime::send(runtime::class_named("UIImage"), "imageNamed:", &[contents]);
-        if image != 0 {
-            drawing::image_cg(image)
-        } else {
-            0
-        }
-    } else {
-        0
-    };
-    if cg_image != 0 {
-        if let Some(bitmap) = drawing::image_bitmap(cg_image) {
-            if bitmap.layout().is_some() {
-                let texture = SampledTexture {
-                    wrap_horizontal: prop_wrap_horizontal(property, 0),
-                    wrap_vertical: prop_wrap_vertical(property, 0),
-                    transform: prop_contents_transform(property, 0),
-                    smooth: prop_mag_filter(property, 0) != FILTER_NEAREST,
-                    shrinks: prop_mip_filter(property, 0) != FILTER_NONE,
-                    ..SampledTexture::new(bitmap)
-                };
-                return ([intensity, intensity, intensity, 1.0], Some(texture));
-            }
-        }
+    if let Some(bitmap) = picture_in(contents) {
+        let texture = SampledTexture {
+            wrap_horizontal: prop_wrap_horizontal(property, 0),
+            wrap_vertical: prop_wrap_vertical(property, 0),
+            transform: prop_contents_transform(property, 0),
+            smooth: prop_mag_filter(property, 0) != FILTER_NEAREST,
+            shrinks: prop_mip_filter(property, 0) != FILTER_NONE,
+            ..SampledTexture::new(bitmap)
+        };
+        return ([intensity, intensity, intensity, 1.0], Some(texture));
     }
     (default_color, None)
+}
+
+/// What a game gave a part of a material; 0 for nothing.
+pub(super) fn property_contents(property: Id) -> Id {
+    prop_contents(property, 0)
+}
+
+pub(super) fn intensity_of(property: Id) -> f32 {
+    prop_intensity(property, 0).clamp(0.0, 10.0) as f32
 }
 
 /// Resolves all material channels and render state for an `SCNMaterial` (or default white material).
@@ -299,7 +291,25 @@ pub fn resolve_material(material: Id) -> ResolvedMaterial {
         return ResolvedMaterial::default();
     }
     let diffuse_prop = property_get(material, "scnMatDiffuse").unwrap_or(0) as Id;
-    let (diffuse_color, diffuse_texture) = resolve_property_contents(diffuse_prop, [1.0, 1.0, 1.0, 1.0]);
+    let (mut diffuse_color, diffuse_texture) = resolve_property_contents(diffuse_prop, [1.0, 1.0, 1.0, 1.0]);
+    // Pictures in these two are not drawn, only colors.
+    let color_in = |key| match property_get(material, key).unwrap_or(0) as Id {
+        0 => None,
+        property => match resolve_property_contents(property, [1.0; 4]) {
+            (color, None) => Some(color),
+            _ => None,
+        },
+    };
+    if let Some(color) = color_in("scnMatMultiply") {
+        for (part, share) in diffuse_color.iter_mut().zip(color).take(3) {
+            *part *= share;
+        }
+    }
+    // `SCNTransparencyModeAOne`: how solid the color is says how solid the surface is.
+    let by_alpha = runtime::send(material, "transparencyMode", &[]) == 0;
+    if let Some(color) = color_in("scnMatTransparent").filter(|_| by_alpha) {
+        diffuse_color[3] *= color[3];
+    }
     let ambient_prop = property_get(material, "scnMatAmbient").unwrap_or(0) as Id;
     let own_ambient = runtime::send(material, "locksAmbientWithDiffuse", &[]) & 0xFF == 0;
     let ambient_color = if own_ambient && ambient_prop != 0 {

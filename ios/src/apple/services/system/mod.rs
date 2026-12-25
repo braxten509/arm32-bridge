@@ -13,9 +13,12 @@ mod archiver;
 mod encoding;
 mod motion;
 mod pasteboard;
+pub(crate) mod saved_classes;
+pub(crate) mod saved_colors;
+pub(crate) mod saved_entries;
 mod secure_archives;
 pub(crate) mod time_zone;
-mod unarchiver;
+pub(crate) mod unarchiver;
 
 #[cfg(test)]
 mod archive_tests;
@@ -48,6 +51,7 @@ pub fn register(registry: &mut Registry) {
     }
     archiver::register();
     unarchiver::register();
+    saved_colors::register();
     secure_archives::register();
 
     let object = runtime::class_named("NSObject");
