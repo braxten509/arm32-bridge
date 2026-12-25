@@ -15,11 +15,13 @@ mod argument_encoders;
 mod backend;
 mod blit_encoder;
 mod buffers;
+mod chip_pictures;
 mod commands;
 mod compute_encoder;
 mod constants;
 mod device;
 mod draws_from_buffers;
+mod flat_pictures;
 mod function_constants;
 mod gles_backend;
 mod gles_blit;
@@ -48,10 +50,13 @@ mod pipelines;
 mod render_bindings;
 mod render_encoder;
 mod samplers_sync;
+mod solid_meshes;
+mod solid_shaders;
 mod texture_descriptor;
 mod texture_files;
 mod texture_loader;
 mod textures;
+mod view_frames;
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods, register_empty_protocol};
@@ -59,10 +64,17 @@ use crate::apple::shared::{counted, properties, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
+pub(crate) use chip_pictures::{copy_of, copy_with_smaller, owns_window_frames, shown_frame, ChipPicture, Targets};
 pub(crate) use constants::pixel_format_info;
-pub(crate) use picture_passes::{begin_pass, draw_picture, end_pass};
+pub(crate) use flat_pictures::{draw_passes, Filling, FlatPass, FlatPiece, Mixing};
+pub(crate) use picture_passes::{begin_pass, draw_chip_picture, draw_picture, end_pass};
 pub(crate) use render_encoder::pass_size;
+pub(crate) use solid_meshes::{
+    draw_solid, Covering, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing, Unseen, CORNER_NUMBERS,
+};
+pub(crate) use solid_shaders::MOST_LIGHTS;
 pub(crate) use textures::{create_texture_with_spec, read_texture_region, upload_texture_region};
+pub(crate) use view_frames::{forget_view, owned_picture, present_view, ViewFrame};
 
 const METAL_INSTANCE_SIZE: usize = 8;
 

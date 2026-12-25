@@ -71,6 +71,11 @@ pub fn stored_settings(class: Class, list: &[(&'static str, Setting)]) {
     }
 }
 
+/// What was set on `object` for the setting that `getter` reads; `None` while it has its first value.
+pub fn stored_setting(object: Id, getter: &str) -> Option<u64> {
+    property_get(object, key(runtime::sel(getter)))
+}
+
 /// Gives `to` the settings of `list` that were set on `from`.
 pub fn copy_settings(from: Id, to: Id, list: &[(&'static str, Setting)]) {
     for &(getter, setting) in list {

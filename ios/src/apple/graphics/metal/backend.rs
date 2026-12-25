@@ -26,7 +26,7 @@ use crate::apple_objects::runtime::Id;
 use std::sync::OnceLock;
 
 /// Specification for allocating a backend GPU texture.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextureSpec {
     pub texture_type: usize,
     pub pixel_format: usize,

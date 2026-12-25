@@ -4,7 +4,7 @@
 //! completion), `crate::fw::{pictures, uikit}`, and framework modules creating Apple callback
 //! blocks. Videos play in the phone app's native player over the game.
 //!
-//! Main parts, in order: job submodules (`audio_session`, `movie_player`, `player_view_controller`,
+//! Main parts, in order: job submodules (`audio_session`, `movie_player`, `player_view_controller`, `queue_player`,
 //! `video_output`, `video_player`), companion tests (`media_tests`), public re-exports, and `register`.
 
 mod audio_session;
@@ -12,6 +12,7 @@ mod media_extras;
 mod movie_player;
 mod music_library;
 mod player_view_controller;
+mod queue_player;
 mod video_output;
 mod video_player;
 
@@ -33,6 +34,7 @@ pub fn register(registry: &mut Registry) {
     movie_player::register(registry);
     audio_session::register(registry);
     video_player::register(registry);
+    queue_player::register();
     player_view_controller::register();
     video_output::register();
     media_extras::register();

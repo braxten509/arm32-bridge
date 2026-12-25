@@ -249,7 +249,7 @@ pub fn segment_hits(root_node: Id, near_world: ScnVector3, far_world: ScnVector3
     hits.into_iter().map(|(_, state)| make_hit_test_result(state)).collect()
 }
 
-fn find_first_camera_node(root_node: Id) -> Id {
+pub(super) fn find_first_camera_node(root_node: Id) -> Id {
     for node in collect_subtree_nodes(root_node) {
         if node_state_snapshot(node).camera != 0 {
             return node;

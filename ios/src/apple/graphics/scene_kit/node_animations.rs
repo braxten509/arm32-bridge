@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use super::held_nodes;
 use super::node::{with_node, with_node_mut, NodeState};
 use super::scene_animation::{self, tell_events, tell_started, tell_stopped};
 use super::transaction;
@@ -155,22 +156,40 @@ pub(super) fn shown(node: Id) -> Option<NodeState> {
     SHOWN.with(|shown| shown.borrow().get(&node).cloned())
 }
 
-/// Runs `look` with every node looking as its animations have it at this moment.
+/// Runs `look` with every node looking as its animations and constraints have it at this moment.
 pub(super) fn presenting<Answer>(look: impl FnOnce() -> Answer) -> Answer {
-    if COUNT.load(Ordering::Relaxed) == 0 || SHOWN.with(|shown| !shown.borrow().is_empty()) {
+    let nothing_moves = COUNT.load(Ordering::Relaxed) == 0 && !held_nodes::any();
+    if nothing_moves || SHOWN.with(|shown| !shown.borrow().is_empty()) {
         return look();
     }
-    let states: HashMap<Id, NodeState> = {
-        let list = playing();
-        let mut targets: Vec<Id> = list.iter().map(|entry| entry.target).collect();
-        targets.sort_unstable();
-        targets.dedup();
-        targets
-            .into_iter()
-            .filter(|&target| is_node(target))
-            .filter_map(|target| Some((target, moved_state(&list, target)?)))
-            .collect()
-    };
+    let mut states = animated_states();
+    held_nodes::add_held(&mut states);
+    show_while(states, look)
+}
+
+/// How every animated node looks at this moment.
+pub(super) fn animated_states() -> HashMap<Id, NodeState> {
+    if COUNT.load(Ordering::Relaxed) == 0 {
+        return HashMap::new();
+    }
+    let list = playing();
+    let mut targets: Vec<Id> = list.iter().map(|entry| entry.target).collect();
+    targets.sort_unstable();
+    targets.dedup();
+    targets
+        .into_iter()
+        .filter(|&target| is_node(target))
+        .filter_map(|target| Some((target, moved_state(&list, target)?)))
+        .collect()
+}
+
+/// Has one more node look like `state` for the rest of the `show_while` running on this thread.
+pub(super) fn show_also(node: Id, state: NodeState) {
+    SHOWN.with(|shown| shown.borrow_mut().insert(node, state));
+}
+
+/// Runs `look` with these nodes looking like this.
+pub(super) fn show_while<Answer>(states: HashMap<Id, NodeState>, look: impl FnOnce() -> Answer) -> Answer {
     SHOWN.with(|shown| *shown.borrow_mut() = states);
     let answer = look();
     SHOWN.with(|shown| shown.borrow_mut().clear());
@@ -201,15 +220,15 @@ pub(super) fn presentation_of(node: Id) -> Id {
     stand_in
 }
 
-/// Whether an animation moves `node` or something it hangs on.
+/// Whether an animation or a constraint moves `node` or something it hangs on.
 fn is_moved(node: Id) -> bool {
-    if COUNT.load(Ordering::Relaxed) == 0 {
+    if COUNT.load(Ordering::Relaxed) == 0 && !held_nodes::any() {
         return false;
     }
     let targets: Vec<Id> = playing().iter().map(|entry| entry.target).collect();
     let mut current = node;
     while current != 0 {
-        if targets.contains(&current) {
+        if targets.contains(&current) || held_nodes::is_held(current) {
             return true;
         }
         current = with_node(current, |state| state.parent);
@@ -220,6 +239,7 @@ fn is_moved(node: Id) -> bool {
 fn refresh_presentation(node: Id, stand_in: Id) {
     let moved = moved_state(&playing(), node);
     let mut state = moved.unwrap_or_else(|| with_node(node, Clone::clone));
+    held_nodes::hold(node, &mut state);
     if state.parent != 0 {
         state.parent = presentation_of(state.parent);
     }

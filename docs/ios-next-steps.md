@@ -143,6 +143,11 @@ Known differences:
 - [x] Tinted pictures and `maskedCorners`
 - [x] GameplayKit (`services/gameplay_kit/`) and particle layers (`CAEmitterLayer`, `layers/emitter_*.rs`)
 - [x] Everyday classes that only keep settings or that this phone lacks, as tables (`shared/described.rs`, `services/everyday/`, `services/unavailable/absent_*.rs`)
+- [x] The graphics chip draws 2D and 3D scenes (`sprite_kit/chip.rs`, `scene_kit/chip.rs`, `metal/flat_pictures.rs`,
+      `metal/solid_meshes.rs`); the processor still does when the chip cannot. `IOS_SPRITES_PAINTED=1` and
+      `IOS_SCENES_PAINTED=1` force the processor, to compare (`programs/chip_sprites.m`, `programs/chip_scene.m`)
+- [x] 3D scenes: constraints (`scene_kit/constraints.rs`, `held_nodes.rs`) and a 2D scene on top (`overlaySKScene`)
+- [x] `AVQueuePlayer` and `AVPlayerLooper` (`media/media/queue_player.rs`)
 - [ ] `GCVirtualController` (its look needs the owner's choice)
 
 ## Log
@@ -185,3 +190,8 @@ Known differences:
 - 2026-12-25: about 190 everyday classes added (undo, file sizes, "5 minutes ago", notification buttons, photos, nearby players, ...); `programs/everyday.m` checks them.
   Not yet compared with Apple: `game_logic` and `particles`. Random numbers of a given seed differ from Apple's, and
   particles that add light (`additive`) are drawn over each other.
+- 2026-12-25: 2D and 3D scenes are drawn by the graphics chip; pictures match the processor's but for edges and thin
+  lines. Three mistakes came out of it. A 3D view on screen never moved: it asked a field that nobody set whether it was
+  in a window. A shader with a dot size in its input was refused. And a shader function that is handed a buffer got a
+  copy of all of it, which made shaders huge; it now reads the buffer itself (`metal_shaders/msl_helpers.rs`).
+  Constraints are written from Apple's documentation and wait for the Mac (`scene_holds`, `chip_over`, `video_queue`).

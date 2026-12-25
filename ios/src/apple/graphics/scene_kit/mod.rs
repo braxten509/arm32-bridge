@@ -11,8 +11,12 @@
 mod action_runner;
 mod actions;
 mod camera_light;
+mod chip;
+mod constraints;
+mod frames;
 mod geometry;
 mod geometry_buffers;
+mod held_nodes;
 mod material;
 pub mod math;
 mod math_symbols;
@@ -64,6 +68,7 @@ pub fn register(registry: &mut Registry) {
     material::register(registry);
     camera_light::register(registry);
     actions::register();
+    constraints::register();
     transaction::register();
     physics::register();
     physics_world::register();
@@ -75,4 +80,5 @@ pub fn register(registry: &mut Registry) {
         node_animations::register_methods(runtime::class_named(class));
     }
     runtime::on_object_finished(node_animations::forget);
+    runtime::on_object_finished(held_nodes::forget);
 }

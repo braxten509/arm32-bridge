@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::math::{ScnMatrix4, MATRIX4_IDENTITY};
 use super::programs;
-use super::texture::{straight_pixels, SampledTexture, WRAP_CLAMP};
+use super::texture::{SampledTexture, WRAP_CLAMP};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing;
 use crate::apple::shared::counted;
@@ -33,6 +33,9 @@ const OBJECT_INSTANCE_SIZE: usize = 8;
 pub const CULL_BACK: isize = 0;
 /// `SCNCullModeFront`.
 pub const CULL_FRONT: isize = 1;
+/// `SCNFilterModeNone` and `SCNFilterModeNearest`.
+const FILTER_NONE: isize = 0;
+const FILTER_NEAREST: isize = 1;
 
 /// `SCNBlendModeAlpha`.
 pub const BLEND_ALPHA: isize = 0;
@@ -274,14 +277,14 @@ pub fn resolve_property_contents(property: Id, default_color: [f32; 4]) -> ([f32
     };
     if cg_image != 0 {
         if let Some(bitmap) = drawing::image_bitmap(cg_image) {
-            if let Some(rgba) = straight_pixels(&bitmap) {
+            if bitmap.layout().is_some() {
                 let texture = SampledTexture {
-                    width: bitmap.width,
-                    height: bitmap.height,
-                    rgba,
                     wrap_horizontal: prop_wrap_horizontal(property, 0),
                     wrap_vertical: prop_wrap_vertical(property, 0),
                     transform: prop_contents_transform(property, 0),
+                    smooth: prop_mag_filter(property, 0) != FILTER_NEAREST,
+                    shrinks: prop_mip_filter(property, 0) != FILTER_NONE,
+                    ..SampledTexture::new(bitmap)
                 };
                 return ([intensity, intensity, intensity, 1.0], Some(texture));
             }

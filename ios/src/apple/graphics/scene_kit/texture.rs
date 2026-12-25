@@ -9,9 +9,9 @@
 //! `straight_pixels`, and UV wrapping.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use super::math::{matrix4_transform_point, ScnMatrix4, ScnVector3};
+use super::math::{matrix4_transform_point, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY};
 use crate::apple::graphics::drawing::Bitmap;
 
 /// `SCNWrapModeClamp`.
@@ -31,16 +31,40 @@ static STRAIGHT_PIXELS: Mutex<Option<PixelCache>> = Mutex::new(None);
 pub struct SampledTexture {
     pub width: usize,
     pub height: usize,
-    pub rgba: Arc<Vec<u8>>,
+    pub bitmap: Arc<Bitmap>,
+    /// The bitmap's straight pixels, once the processor has needed them.
+    pub(super) straight: OnceLock<Arc<Vec<u8>>>,
     pub wrap_horizontal: isize,
     pub wrap_vertical: isize,
     pub transform: ScnMatrix4,
+    /// Whether colors flow into each other between pixels.
+    pub smooth: bool,
+    /// Whether smaller copies are used from afar.
+    pub shrinks: bool,
 }
 
 impl SampledTexture {
+    /// A picture as it is, held at its edges.
+    pub fn new(bitmap: Arc<Bitmap>) -> Self {
+        Self {
+            width: bitmap.width,
+            height: bitmap.height,
+            bitmap,
+            straight: OnceLock::new(),
+            wrap_horizontal: WRAP_CLAMP,
+            wrap_vertical: WRAP_CLAMP,
+            transform: MATRIX4_IDENTITY,
+            smooth: true,
+            shrinks: false,
+        }
+    }
+
     /// Samples the texture at UV `(horizontal, vertical)` with bilinear interpolation.
     pub fn sample(&self, horizontal: f32, vertical: f32) -> [f32; 4] {
-        if self.width == 0 || self.height == 0 || self.rgba.len() < self.width * self.height * 4 {
+        let rgba = self
+            .straight
+            .get_or_init(|| straight_pixels(&self.bitmap).unwrap_or_default());
+        if self.width == 0 || self.height == 0 || rgba.len() < self.width * self.height * 4 {
             return [1.0, 1.0, 1.0, 1.0];
         }
         let transformed = matrix4_transform_point(
@@ -53,8 +77,11 @@ impl SampledTexture {
         );
         let mapped_x = wrap_coordinate(transformed.x, self.wrap_horizontal);
         let mapped_y = wrap_coordinate(transformed.y, self.wrap_vertical);
-        let pixel_x = (mapped_x * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
-        let pixel_y = (mapped_y * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let mut pixel_x = (mapped_x * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
+        let mut pixel_y = (mapped_y * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+        if !self.smooth {
+            (pixel_x, pixel_y) = (pixel_x.round(), pixel_y.round());
+        }
         let x0 = pixel_x.floor() as usize;
         let y0 = pixel_y.floor() as usize;
         let x1 = (x0 + 1).min(self.width - 1);
@@ -64,10 +91,10 @@ impl SampledTexture {
         let fetch = |col: usize, row: usize| -> [f32; 4] {
             let offset = (row * self.width + col) * 4;
             [
-                self.rgba[offset] as f32 / 255.0,
-                self.rgba[offset + 1] as f32 / 255.0,
-                self.rgba[offset + 2] as f32 / 255.0,
-                self.rgba[offset + 3] as f32 / 255.0,
+                rgba[offset] as f32 / 255.0,
+                rgba[offset + 1] as f32 / 255.0,
+                rgba[offset + 2] as f32 / 255.0,
+                rgba[offset + 3] as f32 / 255.0,
             ]
         };
         let top_left = fetch(x0, y0);
@@ -85,7 +112,7 @@ impl SampledTexture {
 }
 
 /// Gives `bitmap`'s straight RGBA pixels, converting them only the first time.
-pub fn straight_pixels(bitmap: &Arc<Bitmap>) -> Option<Arc<Vec<u8>>> {
+fn straight_pixels(bitmap: &Arc<Bitmap>) -> Option<Arc<Vec<u8>>> {
     let address = Arc::as_ptr(bitmap) as usize;
     let mut guard = STRAIGHT_PIXELS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let cache = guard.get_or_insert_with(HashMap::new);

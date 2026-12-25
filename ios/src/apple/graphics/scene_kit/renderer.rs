@@ -1,6 +1,6 @@
 //! Software depth-buffered 3D forward triangle, line, and point rasterizer for `SceneKit`.
 //!
-//! Used by `super::scene_view` to render `SCNScene` graphs into Core Graphics `Bitmap`s for
+//! Gathers what a scene shows for `super::chip`, too. Used by `super::scene_view` to render `SCNScene` graphs into Core Graphics `Bitmap`s for
 //! `SCNView` presentation and `snapshot`. Delegates fragment lighting and pixel blending to
 //! `super::shading`.
 //!
@@ -18,7 +18,7 @@ use super::math::{
     matrix4_invert, matrix4_mirrors, matrix4_multiply, matrix4_transform_direction, matrix4_transform_point,
     matrix4_transform_vector4, matrix4_transpose, vector3_dot, vector3_normalize, vector3_sub, ScnMatrix4, ScnVector3,
 };
-use super::node::{node_state_snapshot, node_world_matrix};
+use super::node::node_world_matrix;
 use super::node_hierarchy::walk_subtree;
 use super::scene_queries::resolve_camera_matrices;
 use super::shading::{blend_pixel, fill_background, shade_fragment, FogSettings, FrameBuffer};
@@ -50,16 +50,26 @@ struct ClipVertex {
     vertex_color: [f32; 4],
 }
 
-struct DrawItem {
-    node: Id,
-    world_matrix: ScnMatrix4,
-    normal_matrix: ScnMatrix4,
+/// One node's geometry and how it stands in the world.
+pub(super) struct DrawItem {
+    pub(super) geometry: Id,
+    pub(super) world_matrix: ScnMatrix4,
+    pub(super) normal_matrix: ScnMatrix4,
     /// Whether the transform turns the mesh inside out, which reverses its winding.
-    mirrored: bool,
+    pub(super) mirrored: bool,
     rendering_order: isize,
-    opacity: f32,
+    pub(super) opacity: f32,
     camera_distance_sq: f32,
     transparent: bool,
+}
+
+/// What a scene shows from where it is seen, in the order it is drawn.
+#[derive(Default)]
+pub(super) struct SceneItems {
+    pub(super) eye: ScnVector3,
+    pub(super) view_projection: ScnMatrix4,
+    pub(super) lights: Vec<ResolvedLight>,
+    pub(super) draws: Vec<DrawItem>,
 }
 
 /// Renders the 3D scene described by `options` into an RGBA8 premultiplied `Bitmap`.
@@ -76,6 +86,22 @@ pub fn render_scene_to_bitmap(options: &RenderOptions) -> Bitmap {
     if options.root_node == 0 {
         return framebuffer.into_bitmap();
     }
+    let items = scene_items(options, width, height);
+    for item in &items.draws {
+        render_draw_item(
+            &mut framebuffer,
+            item,
+            items.eye,
+            items.view_projection,
+            &items.lights,
+            &options.fog,
+        );
+    }
+    framebuffer.into_bitmap()
+}
+
+/// Gathers the scene for a picture of `width` by `height` pixels.
+pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) -> SceneItems {
     let camera = resolve_camera_matrices(options.root_node, options.point_of_view, width as f32, height as f32);
     let (mut lights, mut draws) = gather_scene_items(options.root_node, camera.eye);
     if lights.is_empty() && options.auto_default_lighting {
@@ -95,17 +121,12 @@ pub fn render_scene_to_bitmap(options: &RenderOptions) -> Bitmap {
             })
     });
 
-    for item in draws {
-        render_draw_item(
-            &mut framebuffer,
-            &item,
-            camera.eye,
-            camera.view_projection,
-            &lights,
-            &options.fog,
-        );
+    SceneItems {
+        eye: camera.eye,
+        view_projection: camera.view_projection,
+        lights,
+        draws,
     }
-    framebuffer.into_bitmap()
 }
 
 fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Vec<DrawItem>) {
@@ -135,7 +156,7 @@ fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Ve
                     resolved.transparency < 0.999 || resolved.diffuse_color[3] < 0.999
                 });
             draws.push(DrawItem {
-                node,
+                geometry: state.geometry,
                 world_matrix,
                 normal_matrix: matrix4_transpose(matrix4_invert(world_matrix)),
                 mirrored: matrix4_mirrors(world_matrix),
@@ -189,7 +210,7 @@ fn render_draw_item(
     lights: &[ResolvedLight],
     fog: &FogSettings,
 ) {
-    let geometry_id = node_state_snapshot(item.node).geometry;
+    let geometry_id = item.geometry;
     let mesh = geometry::decoded_mesh(geometry_id);
     if mesh.positions.is_empty() {
         return;

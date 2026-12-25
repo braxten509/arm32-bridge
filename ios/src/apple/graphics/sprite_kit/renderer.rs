@@ -113,10 +113,9 @@ fn draw_scene(renderer: Id, encoder: Id) {
         width: width as f64,
         height: height as f64,
     };
-    if let Some(frame) = render_scene_over(scene, size, 1.0, CLEAR) {
-        let place = Rect::new(0.0, 0.0, size.width, size.height);
-        metal::draw_picture(encoder, &frame.into_bitmap(), place);
-    }
+    let frame = render_scene_over(scene, size, 1.0, CLEAR);
+    let place = Rect::new(0.0, 0.0, size.width, size.height);
+    metal::draw_picture(encoder, &frame.into_bitmap(), place);
 }
 
 extern "C" fn renderer_render_pass(this: Id, _: Sel, _viewport: Rect, command_buffer: Id, descriptor: Id) {

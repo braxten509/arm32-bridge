@@ -7,7 +7,6 @@
 //! Main parts, in order: `expression` and `value_as`, then private translators for names,
 //! members, indices, operators and calls, and the swizzle and matrix helpers.
 
-use super::glsl_memory::Offset;
 use super::glsl_shapes::{float_literal, identifier, Scalar, Shape};
 use super::msl_builtins::built_in;
 use super::msl_scope::{common_base, convert, Term, Translator};
@@ -124,10 +123,14 @@ impl Translator<'_> {
 
     fn member(&mut self, receiver: Term, field: &str) -> Result<Term, String> {
         match receiver {
-            Term::Pointer { buffer, element } => {
+            Term::Pointer {
+                buffer,
+                offset,
+                element,
+            } => {
                 let first = Term::Place {
                     buffer,
-                    offset: Offset::default(),
+                    offset,
                     shape: element,
                 };
                 self.member(first, field)
@@ -198,9 +201,13 @@ impl Translator<'_> {
 
     fn index(&mut self, receiver: Term, index: &str) -> Result<Term, String> {
         match receiver {
-            Term::Pointer { buffer, element } => Ok(Term::Place {
+            Term::Pointer {
                 buffer,
-                offset: Offset::default().add_scaled(index, element.stride()),
+                offset,
+                element,
+            } => Ok(Term::Place {
+                buffer,
+                offset: offset.add_scaled(index, element.stride()),
                 shape: element,
             }),
             Term::Place { buffer, offset, shape } => {
@@ -231,9 +238,13 @@ impl Translator<'_> {
         let term = self.expression(operand)?;
         match operator {
             "*" => match term {
-                Term::Pointer { buffer, element } => Ok(Term::Place {
+                Term::Pointer {
                     buffer,
-                    offset: Offset::default(),
+                    offset,
+                    element,
+                } => Ok(Term::Place {
+                    buffer,
+                    offset,
                     shape: element,
                 }),
                 other => Ok(other),

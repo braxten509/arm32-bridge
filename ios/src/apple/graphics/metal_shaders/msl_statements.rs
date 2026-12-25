@@ -1,17 +1,15 @@
-//! MSL statements and helper functions as GLSL ES.
+//! MSL statements as GLSL ES.
 //!
-//! Used by `msl_to_glsl.rs` for entry bodies and by `msl_expressions.rs` for helper calls, which
-//! translate each helper the first time it is needed. Uses `msl_scope`, `msl_expressions`,
-//! `msl_types` and `glsl_shapes`.
+//! Used by `msl_to_glsl.rs` for entry bodies and by `msl_helpers.rs` for function bodies. Uses `msl_scope`,
+//! `msl_expressions`, `msl_types` and `glsl_shapes`.
 //!
-//! Main parts, in order: `ReturnStyle`, `Writer`, statement emission, variable declarations, and
-//! helper function translation.
+//! Main parts, in order: `ReturnStyle`, `Writer`, statement emission, variable declarations and `return`.
 
 use std::fmt::Write as _;
 
-use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
+use super::glsl_shapes::{identifier, Scalar, Shape};
 use super::msl_scope::{array_of, Term, Translator};
-use super::msl_types::{AddressSpace, MslExpression, MslParameter, MslStatement, MslType};
+use super::msl_types::{MslExpression, MslStatement, MslType};
 use super::SamplerChoice;
 
 /// What `return` means in the function being written.
@@ -311,162 +309,6 @@ impl Translator<'_> {
         }
         Ok(())
     }
-
-    /// Calls a function of the source, translating it first if this is its first use.
-    pub(crate) fn helper_call(&mut self, name: &str, arguments: &[MslExpression]) -> Result<Term, String> {
-        let program = self.program;
-        let mut candidates = program.functions.iter().enumerate().filter(|(_, function)| {
-            function.stage.is_none() && function.name == name && function.parameters.len() == arguments.len()
-        });
-        let (mut chosen, mut function) = candidates
-            .next()
-            .ok_or_else(|| format!("no function '{name}' takes {} arguments", arguments.len()))?;
-        let overloads: Vec<_> = candidates.collect();
-        if !overloads.is_empty() {
-            // Pick the overload whose value parameters have the argument shapes.
-            let mut shapes = Vec::new();
-            for argument in arguments {
-                let term = self.expression(argument)?;
-                shapes.push(self.read(term).ok().map(|(_, shape)| shape.glsl()));
-            }
-            for (index, candidate) in std::iter::once((chosen, function)).chain(overloads) {
-                let mut exact = true;
-                for (parameter, shape) in candidate.parameters.iter().zip(&shapes) {
-                    let declared = self.resolve(&parameter.parameter_type).ok().map(|item| item.glsl());
-                    exact &= declared == *shape;
-                }
-                if exact {
-                    (chosen, function) = (index, candidate);
-                    break;
-                }
-            }
-        }
-
-        // The function looks at the textures it is given with the sampler it is given.
-        let handed_sampler = arguments.iter().find_map(|argument| self.sampler_named(argument));
-        let mut passed = Vec::new();
-        for (argument, parameter) in arguments.iter().zip(&function.parameters) {
-            let declared = self.unaliased(&parameter.parameter_type);
-            if declared.name.ends_with("sampler") {
-                continue;
-            }
-            if TextureShape::parse(&declared.name, &declared.template_arguments).is_some() {
-                let Term::Texture { name, .. } = self.expression(argument)? else {
-                    return Err(format!("'{}' needs a texture", parameter.name));
-                };
-                self.note_sampler(&name, handed_sampler);
-                passed.push(name);
-                continue;
-            }
-            let shape = self.resolve(&parameter.parameter_type)?;
-            if is_output(parameter) {
-                let Term::Value {
-                    text,
-                    shape: given,
-                    assignable: true,
-                } = self.expression(argument)?
-                else {
-                    return Err(format!("'{}' needs a local variable", parameter.name));
-                };
-                if given.glsl() != shape.glsl() {
-                    return Err(format!("'{}' needs a variable of its own type", parameter.name));
-                }
-                passed.push(text);
-            } else {
-                passed.push(self.value_as(argument, &shape)?);
-            }
-        }
-
-        let returns = self.emit_helper(chosen)?;
-        let call = format!("{}({})", identifier(name), passed.join(", "));
-        Ok(match returns {
-            Some(shape) => Term::value(call, shape),
-            None => Term::Nothing(call),
-        })
-    }
-
-    /// Translates function `index` once, after everything it calls; returns its result shape.
-    fn emit_helper(&mut self, index: usize) -> Result<Option<Shape>, String> {
-        let program = self.program;
-        let function = &program.functions[index];
-        let returns = if function.return_type.name == "void" {
-            None
-        } else {
-            Some(self.resolve(&function.return_type)?)
-        };
-        if self.emitted_helpers.contains(&index) {
-            return Ok(returns);
-        }
-        if !self.helpers_in_progress.insert(index) {
-            return Err(format!("'{}' calls itself", function.name));
-        }
-        if self.helpers_in_progress.len() > MAX_CALL_DEPTH {
-            return Err("functions call each other too deeply".to_string());
-        }
-
-        // The body sees only the program's constants and its own parameters.
-        let outer = self.scopes.split_off(1);
-        let pending = std::mem::take(&mut self.pending);
-        self.scopes.push(Default::default());
-        let mut signature = Vec::new();
-        for parameter in &function.parameters {
-            let declared = self.unaliased(&parameter.parameter_type);
-            let glsl_name = identifier(&parameter.name);
-            if declared.name.ends_with("sampler") {
-                self.declare(&parameter.name, Term::Sampler(None));
-            } else if let Some(texture) = TextureShape::parse(&declared.name, &declared.template_arguments) {
-                signature.push(texture.parameter(&glsl_name));
-                self.declare(
-                    &parameter.name,
-                    Term::Texture {
-                        name: glsl_name,
-                        texture,
-                    },
-                );
-            } else {
-                if parameter.parameter_type.is_pointer && parameter.address_space != AddressSpace::Thread {
-                    return Err(format!("'{}' takes a buffer pointer", function.name));
-                }
-                let shape = self.resolve(&parameter.parameter_type)?;
-                let direction = if is_output(parameter) { "inout " } else { "" };
-                signature.push(format!("{direction}{}", shape.declare(&glsl_name)));
-                self.declare(&parameter.name, Term::variable(glsl_name, shape));
-            }
-        }
-        let style = ReturnStyle::Helper(returns.clone());
-        let mut writer = Writer {
-            output: String::new(),
-            indent: 1,
-            returns: &style,
-        };
-        self.statements(&mut writer, &function.body)?;
-        self.scopes.truncate(1);
-        self.scopes.extend(outer);
-        self.pending = pending;
-
-        let result = returns.as_ref().map(Shape::glsl).unwrap_or_else(|| "void".to_string());
-        let _ = writeln!(
-            self.helpers,
-            "{result} {}({}) {{\n{}}}\n",
-            identifier(&function.name),
-            signature.join(", "),
-            writer.output
-        );
-        self.helpers_in_progress.remove(&index);
-        self.emitted_helpers.insert(index);
-        Ok(returns)
-    }
-}
-
-/// Most helper functions that may be nested in one another.
-const MAX_CALL_DEPTH: usize = 32;
-
-/// Whether a parameter lets the function write back to the caller.
-fn is_output(parameter: &MslParameter) -> bool {
-    let declared = &parameter.parameter_type;
-    (declared.is_reference || declared.is_pointer)
-        && !parameter.is_const
-        && matches!(parameter.address_space, AddressSpace::Thread | AddressSpace::None)
 }
 
 /// Whether a shape is a boolean, which cannot cross between shader stages.

@@ -36,6 +36,7 @@ mod msl_attributes;
 mod msl_builtins;
 mod msl_condition;
 mod msl_expressions;
+mod msl_helpers;
 mod msl_lexer;
 mod msl_parser;
 mod msl_preprocess;

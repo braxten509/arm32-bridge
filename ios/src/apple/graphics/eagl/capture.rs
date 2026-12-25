@@ -11,7 +11,7 @@
 
 use super::context::{state_of, this_thread};
 use super::present::find_buffer_for_layer;
-use crate::apple::graphics::{drawing, layers, opengl, png};
+use crate::apple::graphics::{drawing, layers, metal, opengl, png};
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
 
@@ -38,6 +38,9 @@ pub fn picture_area(window_width: i32, window_height: i32) -> (i32, i32, i32, i3
 /// bottom-up rows into top-down opaque RGBA. Returns `None` if no context owns `layer`, it is not
 /// current on this thread, or no frame has been presented yet.
 pub fn last_frame_image(layer: Id) -> Option<Id> {
+    if let Some(bitmap) = metal::shown_frame(layer) {
+        return Some(drawing::make_image(bitmap));
+    }
     let (context, renderbuffer) = find_buffer_for_layer(layer)?;
     let (width, height, es1, framebuffer) = {
         let state = state_of(context)

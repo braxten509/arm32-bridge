@@ -36,7 +36,6 @@ pub struct ViewState {
     pub subviews: Vec<Id>,
     pub layer: Id,
     pub transform: Transform,
-    pub window: Id,
     /// Marked for `-layoutSubviews` in the run loop's next layout pass.
     pub needs_layout: bool,
     /// Own layout has started and its subtree is still being laid out.
@@ -312,7 +311,6 @@ fn view_state_slot(view: Id) -> &'static mut ViewState {
                 subviews: Vec::new(),
                 layer: 0,
                 transform: IDENTITY,
-                window: 0,
                 needs_layout: false,
                 layout_active: false,
                 needs_display: true,

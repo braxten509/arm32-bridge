@@ -38,6 +38,7 @@ pub(crate) enum Term {
     /// A pointer to the first of many elements in a buffer.
     Pointer {
         buffer: usize,
+        offset: Offset,
         element: Shape,
     },
     Texture {
@@ -90,6 +91,9 @@ pub(crate) struct TextureUse {
     pub(crate) sampler: Option<SamplerChoice>,
 }
 
+/// A part of a buffer: which buffer, its fixed start, and whether a run-time start is added.
+pub(crate) type BufferKey = (usize, u64, bool);
+
 /// State shared by everything that translates one entry point.
 pub(crate) struct Translator<'p> {
     pub(crate) program: &'p MslProgram,
@@ -101,7 +105,8 @@ pub(crate) struct Translator<'p> {
     pub(crate) structs: Vec<(String, Rc<StructShape>)>,
     /// Translated helper functions, each after the ones it calls.
     pub(crate) helpers: String,
-    pub(crate) emitted_helpers: HashSet<usize>,
+    /// The GLSL name of each translated function, by its number and the parts of buffers it was handed.
+    pub(crate) emitted_helpers: HashMap<(usize, Vec<Option<BufferKey>>), String>,
     pub(crate) helpers_in_progress: HashSet<usize>,
     /// Statements an expression needs before the line that uses it.
     pub(crate) pending: Vec<String>,
@@ -118,7 +123,7 @@ impl<'p> Translator<'p> {
             textures: Vec::new(),
             structs: Vec::new(),
             helpers: String::new(),
-            emitted_helpers: HashSet::new(),
+            emitted_helpers: HashMap::new(),
             helpers_in_progress: HashSet::new(),
             pending: Vec::new(),
             temporaries: 0,

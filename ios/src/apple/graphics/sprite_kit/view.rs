@@ -2,9 +2,9 @@
 //!
 //! Used by `sprite_kit::register` and `renderer` (`run_scene_frame`) to host SpriteKit scenes in
 //! UIKit view hierarchies, execute Apple's per-frame update/action/physics/constraint/render
-//! pipeline, and upload rendered `CGImage` frames to `CALayer.contents`.
+//! pipeline, and show the frames: drawn by the graphics chip, or painted here into `CALayer.contents`.
 //!
-//! Uses `super::{action_engine, bridge, emitters, physics_engine, render, scene, state, texture,
+//! Uses `super::{action_engine, bridge, chip, emitters, physics_engine, render, scene, state, texture,
 //! touches, transition}`, `crate::apple::core_data::run_loop`,
 //! `crate::apple::graphics::{drawing, geometry}`, `crate::apple::screens::views`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
@@ -17,9 +17,10 @@ use std::sync::Arc;
 
 use super::action_engine::step_tree_actions;
 use super::bridge::{send_f64, send_rect, send_void_f64, send_void_f64_object};
+use super::chip::{node_bitmap, present_scene};
 use super::emitters::step_tree_emitters;
 use super::physics_engine::step_world;
-use super::render::{blend_transition, render_node_bitmap, render_scene};
+use super::render::{blend_transition, render_node_bitmap, render_scene, NodeView};
 use super::scene::{
     apply_tree_constraints, convert_point_from_view, convert_point_to_view, scene_state, set_scene_view,
 };
@@ -31,6 +32,7 @@ use super::{SCALE_MODE_RESIZE_FILL, VIEW_INSTANCE_SIZE};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::graphics::metal::ViewFrame;
 use crate::apple::screens::views::window_of;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
@@ -39,6 +41,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 pub(super) const MAX_FRAME_DELTA_SECONDS: f64 = 0.1;
 const DEFAULT_FRAMES_PER_SECOND: isize = 60;
+/// The finest scale worth the time when the processor paints.
+const MOST_PAINTED_SCALE: f64 = 2.0;
 
 /// Registers `SKView` (subclass of `UIView`) and its scene/presentation/touch methods.
 pub(super) fn register() {
@@ -254,14 +258,14 @@ fn advance_transition(view: Id, delta_time: f64) -> (Option<ActiveTransition>, I
 }
 
 /// Keeps a `ResizeFill` scene the size of its view, which layout may change at any time.
-fn resize_scene_to_view(scene: Id, view: Id) {
+pub(super) fn resize_scene_to_view(scene: Id, view: Id) {
     let state = scene_state(scene);
     if state.scale_mode == SCALE_MODE_RESIZE_FILL && send_rect(view, "bounds").size != state.size {
         set_scene_view(scene, view);
     }
 }
 
-/// Draws the scene (and any transition) and hands the picture to the view's layer.
+/// Draws the scene (and any transition) and shows the picture: on the graphics chip if it can.
 fn present_frame(view: Id, scene: Id, transition: Option<ActiveTransition>, allows_transparency: bool) {
     let bounds = send_rect(view, "bounds");
     let view_size = if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
@@ -269,31 +273,34 @@ fn present_frame(view: Id, scene: Id, transition: Option<ActiveTransition>, allo
     } else {
         scene_state(scene).size
     };
-    if !(view_size.width > 0.0 && view_size.height > 0.0) {
-        return;
-    }
-    let scale = send_f64(view, "contentScaleFactor", 1.0).clamp(1.0, 2.0);
-    let Some(incoming_frame) = render_scene(scene, view_size, scale, allows_transparency) else {
-        return;
-    };
-    let final_frame = if let Some(transition) = transition {
-        if let Some(outgoing_frame) = render_scene(transition.outgoing_scene, view_size, scale, allows_transparency) {
-            blend_transition(&outgoing_frame, &incoming_frame, &transition)
-        } else {
-            incoming_frame
-        }
-    } else {
-        incoming_frame
-    };
-    let bitmap = Arc::new(final_frame.into_bitmap());
-    let cg_image = drawing::make_image_shared(bitmap.clone());
-    with_view_mut(view, |state| state.last_frame_bitmap = Some(bitmap));
     let layer = runtime::send(view, "layer", &[]);
-    if layer != 0 {
-        property_set(layer, "contentsScale", scale.to_bits());
-        runtime::send(layer, "setContents:", &[cg_image]);
+    if layer == 0 || !(view_size.width > 0.0 && view_size.height > 0.0) {
+        return;
     }
-    counted::release(cg_image);
+    let scale = send_f64(view, "contentScaleFactor", 1.0).max(1.0);
+    let next = ViewFrame {
+        view,
+        layer,
+        size: view_size,
+        scale,
+        see_through: allows_transparency,
+    };
+    if present_scene(&next, scene, transition.as_ref()) {
+        return;
+    }
+    let scale = scale.min(MOST_PAINTED_SCALE);
+    let incoming = render_scene(scene, view_size, scale, allows_transparency);
+    let frame = match &transition {
+        Some(transition) => {
+            let outgoing = render_scene(transition.outgoing_scene, view_size, scale, allows_transparency);
+            blend_transition(outgoing, incoming, transition)
+        }
+        None => incoming,
+    };
+    let image = drawing::make_image_shared(Arc::new(frame.into_bitmap()));
+    property_set(layer, "contentsScale", scale.to_bits());
+    runtime::send(layer, "setContents:", &[image]);
+    counted::release(image);
 }
 
 fn read_view<ResultType>(
@@ -537,19 +544,20 @@ extern "C" fn view_convert_point_from_scene(this: Id, _selector: Sel, point: Poi
 }
 
 extern "C" fn view_texture_from_node(this: Id, _selector: Sel, node: Id) -> Id {
-    let scale = send_f64(this, "contentScaleFactor", 1.0).clamp(1.0, 2.0);
-    match render_node_bitmap(node, None, scale) {
-        Some(bitmap) => make_texture_from_bitmap(bitmap, scale),
-        None => 0,
-    }
+    texture_from_node(this, node, None)
 }
 
 extern "C" fn view_texture_from_node_crop(this: Id, _selector: Sel, node: Id, crop: Rect) -> Id {
-    let scale = send_f64(this, "contentScaleFactor", 1.0).clamp(1.0, 2.0);
-    match render_node_bitmap(node, Some(crop), scale) {
-        Some(bitmap) => make_texture_from_bitmap(bitmap, scale),
-        None => 0,
-    }
+    texture_from_node(this, node, Some(crop))
+}
+
+fn texture_from_node(view: Id, node: Id, crop: Option<Rect>) -> Id {
+    let scale = send_f64(view, "contentScaleFactor", 1.0).clamp(1.0, MOST_PAINTED_SCALE);
+    let Some(shown) = NodeView::new(node, crop, scale) else {
+        return 0;
+    };
+    let bitmap = node_bitmap(node, &shown).unwrap_or_else(|| render_node_bitmap(node, &shown));
+    make_texture_from_bitmap(bitmap, scale)
 }
 
 extern "C" fn view_touches_began(this: Id, _selector: Sel, touches: Id, event: Id) {

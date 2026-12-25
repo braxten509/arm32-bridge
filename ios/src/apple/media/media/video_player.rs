@@ -10,8 +10,8 @@
 //! playback helpers, and private `AVPlayer` Objective-C and `CMTimeGetSeconds` handlers.
 
 use super::movie_player::movie_player_ended;
+use super::queue_player::announce_end;
 use crate::apple::core_data::collections;
-use crate::apple::core_data::foundation;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::screens::views;
@@ -380,18 +380,18 @@ fn tell_ended(player: Id, item: Id) {
             REPEATED_VIDEO_SKIP_DELAY_SECONDS,
             Box::new(move || {
                 if property_get(item, "skipGeneration").unwrap_or(0) == generation {
-                    foundation::post("AVPlayerItemDidPlayToEndTimeNotification", item, 0);
+                    announce_end(player, item);
                 }
             }),
         );
         return;
     }
-    struct Ended(Id, u64);
-    let ended = Box::into_raw(Box::new(Ended(item, generation))) as usize;
+    struct Ended(Id, Id, u64);
+    let ended = Box::into_raw(Box::new(Ended(player, item, generation))) as usize;
     let block = make_callback(ended, |data| {
-        let Ended(item, expected) = *unsafe { Box::from_raw(data as *mut Ended) };
+        let Ended(player, item, expected) = *unsafe { Box::from_raw(data as *mut Ended) };
         if property_get(item, "skipGeneration").unwrap_or(0) == expected {
-            foundation::post("AVPlayerItemDidPlayToEndTimeNotification", item, 0);
+            announce_end(player, item);
         }
     });
     run_loop::post(run_loop::Work::Block(block));

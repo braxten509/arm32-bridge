@@ -17,6 +17,7 @@ use super::super::{
 use super::draw::content_rect;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::graphics::layers::{self, Child};
+use crate::apple::graphics::metal;
 use crate::apple::screens::controls;
 use crate::apple::screens::views;
 use crate::apple::shared::bridge_hooks;
@@ -109,6 +110,8 @@ pub(super) fn gather(layer: Id) -> Option<Look> {
         background: color_rgba(layers::background(layer)),
         own: if contents != 0 {
             Own::Picture(drawable(image_cg_or_self(contents)))
+        } else if let Some(frame) = metal::shown_frame(layer) {
+            Own::Picture(Some(Arc::new(frame)))
         } else {
             Own::Itself {
                 game: game_draws(layer),

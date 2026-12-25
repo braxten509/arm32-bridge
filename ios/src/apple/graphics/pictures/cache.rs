@@ -4,7 +4,7 @@
 //! cache unit tests so untouched subtrees and unchanged labels are reused across commits.
 //!
 //! Uses `super::{resolve, snapshot, types, verify}`, `crate::apple::core_data::changes`,
-//! `crate::apple::graphics::{drawing, geometry, layers}`, `crate::apple_objects::runtime`, and
+//! `crate::apple::graphics::{drawing, geometry, layers, metal}`, `crate::apple_objects::runtime`, and
 //! `crate::fw::{controls, uikit}`.
 //!
 //! Main parts, in order: dirty limit and thread-local caches, class-lookup tables (`Classes`,
@@ -22,6 +22,7 @@ use crate::apple::core_data::changes;
 use crate::apple::graphics::drawing::TextLook;
 use crate::apple::graphics::geometry::Transform;
 use crate::apple::graphics::layers;
+use crate::apple::graphics::metal;
 use crate::apple::screens::controls;
 use crate::apple::screens::views::{self, view_state};
 use crate::apple_objects::runtime::{self, Class, Id};
@@ -91,7 +92,7 @@ impl Classes {
 
     /// Reports whether `layer` is a GPU-backed OpenGL ES or Metal layer.
     pub(super) fn is_gpu_layer(&self, layer: Id) -> bool {
-        Self::is(layer, self.gl_layer) || Self::is(layer, self.metal_layer)
+        Self::is(layer, self.gl_layer) || Self::is(layer, self.metal_layer) || metal::owns_window_frames(layer)
     }
 
     /// Reports whether `view` is an instance of `class` or one of its subclasses.

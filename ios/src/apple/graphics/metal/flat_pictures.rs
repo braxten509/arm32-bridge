@@ -1,0 +1,411 @@
+//! Draws many flat pictures, plain boxes, and soft dots on the graphics chip with few calls.
+//!
+//! Used by `crate::apple::graphics::sprite_kit`, whose scenes are made of such pieces. Uses
+//! `super::{backend, constants, chip_pictures}` and `crate::apple::graphics::metal_shaders`.
+//!
+//! Main parts, in order: `Mixing`, `FlatPiece`, `FlatPass`, `draw_passes`, the shaders, and the pipelines.
+//!
+//! Every piece is a square laid over the target by three vectors. All pieces of a frame lie one after the
+//! other in one buffer, and neighbors with the same picture and mixing are drawn with one call.
+
+use std::sync::OnceLock;
+
+use super::backend::{
+    backend, BoundBuffer, ColorAttachmentBlend, RecordedCommand, RenderAction, RenderAttachmentSpec, RenderPassSpec,
+    RenderPipelineSpec, SamplerSpec, VertexAttributeSpec, VertexLayoutSpec,
+};
+use super::chip_pictures::{white_picture, ChipPicture};
+use super::constants::{
+    BLEND_FACTOR_DESTINATION_COLOR, BLEND_FACTOR_ONE, BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA,
+    BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR, BLEND_FACTOR_SOURCE_COLOR, BLEND_FACTOR_ZERO,
+    BLEND_OPERATION_REVERSE_SUBTRACT, LOAD_ACTION_CLEAR, PRIMITIVE_TRIANGLE_STRIP, SAMPLER_FILTER_LINEAR,
+    STEP_FUNCTION_PER_INSTANCE, STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL,
+};
+use super::MetalClearColor;
+use crate::apple::graphics::metal_shaders::compile_msl;
+
+const CORNERS: usize = 4;
+/// `MTLLoadActionLoad`: the target keeps what it shows.
+const LOAD_ACTION_LOAD: usize = 1;
+/// `MTLVertexFormatFloat2` and `MTLVertexFormatFloat4`.
+const TWO_NUMBERS: usize = 29;
+const FOUR_NUMBERS: usize = 31;
+const NUMBER_BYTES: usize = 4;
+const PIECE_NUMBERS: usize = 18;
+const PIECE_BYTES: usize = PIECE_NUMBERS * NUMBER_BYTES;
+/// How many numbers each attribute of a piece has, in the order of `FlatPiece::write`.
+const ATTRIBUTES: [usize; 6] = [2, 2, 2, 4, 4, 4];
+const ALL_MIXINGS: [Mixing; 8] = [
+    Mixing::Over,
+    Mixing::Add,
+    Mixing::Subtract,
+    Mixing::Multiply,
+    Mixing::MultiplyTwice,
+    Mixing::Screen,
+    Mixing::Replace,
+    Mixing::ThroughMask,
+];
+
+const SHADERS: &str = "
+#include <metal_stdlib>
+using namespace metal;
+struct Piece {
+    float2 origin [[attribute(0)]];
+    float2 across [[attribute(1)]];
+    float2 upward [[attribute(2)]];
+    float4 part [[attribute(3)]];
+    float4 tint [[attribute(4)]];
+    float4 more [[attribute(5)]];
+};
+struct Corner {
+    float4 position [[position]];
+    float2 spot;
+    float2 face;
+    float4 tint;
+    float4 more;
+};
+vertex Corner flat_corner(Piece piece [[stage_in]], uint number [[vertex_id]]) {
+    float2 face = float2(number & 1, number >> 1);
+    Corner corner;
+    corner.position = float4(piece.origin + piece.across * face.x + piece.upward * face.y, 0.0, 1.0);
+    corner.spot = mix(piece.part.xy, piece.part.zw, face);
+    corner.face = face * 2.0 - 1.0;
+    corner.tint = piece.tint;
+    corner.more = piece.more;
+    return corner;
+}
+fragment float4 flat_color(Corner corner [[stage_in]], texture2d<float> picture [[texture(0)]],
+                           sampler reading [[sampler(0)]]) {
+    float4 found = picture.sample(reading, corner.spot);
+    float strength = corner.tint.a;
+    if (corner.more.y > 0.5) {
+        found = float4(corner.tint.rgb, 1.0);
+        if (corner.more.y > 1.5) strength *= sqrt(max(0.0, 1.0 - dot(corner.face, corner.face)));
+    } else {
+        found.rgb = mix(found.rgb, corner.tint.rgb * found.a, corner.more.x);
+    }
+    found *= strength;
+    found.rgb += (1.0 - found.a) * corner.more.z;
+    return found;
+}
+fragment float4 masked_color(Corner corner [[stage_in]], texture2d<float> picture [[texture(0)]],
+                             texture2d<float> mask [[texture(1)]], sampler reading [[sampler(0)]]) {
+    return picture.sample(reading, corner.spot) * mask.sample(reading, corner.spot).a * corner.tint.a;
+}
+";
+
+/// How a piece's colors go together with those already there; the first seven are SpriteKit's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mixing {
+    Over,
+    Add,
+    Subtract,
+    Multiply,
+    MultiplyTwice,
+    Screen,
+    Replace,
+    /// Over, as strong as a second picture is opaque.
+    ThroughMask,
+}
+
+/// What a piece shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Filling {
+    Picture,
+    Plain,
+    /// A round dot that fades towards its edge.
+    Dot,
+}
+
+/// One square, its corner and sides in the target's own coordinates: from -1 to 1, with 1 at the top.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FlatPiece {
+    pub(crate) origin: [f32; 2],
+    pub(crate) across: [f32; 2],
+    pub(crate) upward: [f32; 2],
+    /// Where in the picture the origin and the corner opposite to it are, from 0 to 1, with 0 at the top.
+    pub(crate) part: [f32; 4],
+    /// The color mixed in, not multiplied by its alpha, which is the strength of the whole piece.
+    pub(crate) tint: [f32; 4],
+    /// How much of a picture's own color gives way to the tint.
+    pub(crate) factor: f32,
+    pub(crate) filling: Filling,
+}
+
+struct Run {
+    picture: u64,
+    mask: u64,
+    smooth: bool,
+    mixing: Mixing,
+    count: usize,
+}
+
+/// The pieces drawn into one target, which starts out in one color.
+pub(crate) struct FlatPass {
+    target: ChipPicture,
+    /// `None` keeps what the target shows.
+    background: Option<[f64; 4]>,
+    numbers: Vec<f32>,
+    runs: Vec<Run>,
+}
+
+impl FlatPass {
+    /// `background` is a color multiplied by its alpha.
+    pub(crate) fn new(target: &ChipPicture, background: [f64; 4]) -> Self {
+        Self {
+            target: target.clone(),
+            background: Some(background),
+            numbers: Vec::new(),
+            runs: Vec::new(),
+        }
+    }
+
+    /// Draws over what the target shows instead of a background.
+    pub(crate) fn keep_what_is_there(&mut self) {
+        self.background = None;
+    }
+
+    pub(crate) fn add(&mut self, piece: &FlatPiece, picture: Option<&ChipPicture>, smooth: bool, mixing: Mixing) {
+        self.push(piece, picture.map_or(0, ChipPicture::handle), 0, smooth, mixing);
+    }
+
+    /// Draws `picture` where `mask`, a picture of the same size, is opaque.
+    pub(crate) fn add_masked(&mut self, piece: &FlatPiece, picture: &ChipPicture, mask: &ChipPicture) {
+        self.push(piece, picture.handle(), mask.handle(), true, Mixing::ThroughMask);
+    }
+
+    fn push(&mut self, piece: &FlatPiece, picture: u64, mask: u64, smooth: bool, mixing: Mixing) {
+        let lift = if mixing == Mixing::MultiplyTwice { 0.5 } else { 0.0 };
+        let [origin, across, upward] = [piece.origin, piece.across, piece.upward];
+        for part in [&origin[..], &across, &upward, &piece.part, &piece.tint] {
+            self.numbers.extend_from_slice(part);
+        }
+        let filling = f32::from(piece.filling as u8);
+        self.numbers.extend_from_slice(&[piece.factor, filling, lift, 0.0]);
+        // A piece without a picture joins any run.
+        if let Some(run) = self.runs.last_mut() {
+            let same_picture = picture == 0 || run.picture == 0 || (run.picture == picture && run.smooth == smooth);
+            if run.mixing == mixing && run.mask == mask && same_picture {
+                if picture != 0 {
+                    (run.picture, run.smooth) = (picture, smooth);
+                }
+                run.count += 1;
+                return;
+            }
+        }
+        self.runs.push(Run {
+            picture,
+            mask,
+            smooth,
+            mixing,
+            count: 1,
+        });
+    }
+}
+
+/// Draws the passes in order; `false` when the chip cannot.
+pub(crate) fn draw_passes(passes: &[FlatPass]) -> bool {
+    let Some(tools) = tools() else {
+        return false;
+    };
+    let numbers: usize = passes.iter().map(|pass| pass.numbers.len()).sum();
+    let mut bytes = Vec::with_capacity(numbers * NUMBER_BYTES);
+    for number in passes.iter().flat_map(|pass| &pass.numbers) {
+        bytes.extend_from_slice(&number.to_ne_bytes());
+    }
+    let length = bytes.len().max(PIECE_BYTES);
+    let buffer = backend().create_buffer(length, (!bytes.is_empty()).then_some(bytes.as_slice()));
+    let mut offset = 0;
+    let commands: Vec<RecordedCommand> = passes
+        .iter()
+        .map(|pass| record(pass, tools, (buffer, length), &mut offset))
+        .collect();
+    let done = backend().execute_commands(&commands, &[]);
+    backend().destroy_buffer(buffer);
+    if let Err(problem) = &done {
+        crate::log!("Metal: a scene's pieces cannot be drawn: {problem}");
+    }
+    done.is_ok()
+}
+
+fn record(pass: &FlatPass, tools: &Tools, (buffer, length): (u64, usize), offset: &mut usize) -> RecordedCommand {
+    let [red, green, blue, alpha] = pass.background.unwrap_or_default();
+    let target = RenderAttachmentSpec {
+        texture_handle: pass.target.handle(),
+        texture_spec: pass.target.spec(),
+        load_action: if pass.background.is_some() {
+            LOAD_ACTION_CLEAR
+        } else {
+            LOAD_ACTION_LOAD
+        },
+        store_action: STORE_ACTION_STORE,
+        clear_color: MetalClearColor {
+            red,
+            green,
+            blue,
+            alpha,
+        },
+        ..RenderAttachmentSpec::default()
+    };
+    let mut actions = Vec::with_capacity(pass.runs.len() * 5);
+    let picture_at = |index: usize, handle: u64| RenderAction::SetFragmentTexture {
+        index,
+        handle: if handle == 0 { tools.white.handle() } else { handle },
+        texture_type: TEXTURE_TYPE_TWO_DIMENSIONAL,
+    };
+    let mut mixing = None;
+    for run in &pass.runs {
+        if mixing != Some(run.mixing) {
+            mixing = Some(run.mixing);
+            actions.push(RenderAction::SetPipeline(tools.pipelines[run.mixing as usize]));
+        }
+        actions.push(RenderAction::SetVertexBuffer {
+            index: 0,
+            binding: Some(BoundBuffer::DeviceBuffer {
+                handle: buffer,
+                offset: *offset,
+                total_length: length,
+            }),
+        });
+        actions.push(picture_at(0, run.picture));
+        if run.mask != 0 {
+            actions.push(picture_at(1, run.mask));
+        }
+        actions.push(RenderAction::SetFragmentSampler {
+            index: 0,
+            handle: if run.smooth { tools.smooth } else { tools.sharp },
+        });
+        actions.push(RenderAction::DrawPrimitives {
+            primitive_type: PRIMITIVE_TRIANGLE_STRIP,
+            vertex_start: 0,
+            vertex_count: CORNERS,
+            instance_count: run.count,
+            base_instance: 0,
+        });
+        *offset += run.count * PIECE_BYTES;
+    }
+    RecordedCommand::RenderPass {
+        pass: Box::new(RenderPassSpec {
+            color_attachments: vec![Some(target)],
+            width: pass.target.width(),
+            height: pass.target.height(),
+            ..RenderPassSpec::default()
+        }),
+        actions,
+    }
+}
+
+struct Tools {
+    /// One for each of `ALL_MIXINGS`.
+    pipelines: Vec<u64>,
+    smooth: u64,
+    sharp: u64,
+    white: ChipPicture,
+}
+
+/// What every frame is drawn with; `None` if the chip cannot make it.
+fn tools() -> Option<&'static Tools> {
+    static TOOLS: OnceLock<Option<Tools>> = OnceLock::new();
+    TOOLS
+        .get_or_init(|| {
+            let pipelines: Result<Vec<u64>, String> = ALL_MIXINGS.iter().map(|&mixing| make_pipeline(mixing)).collect();
+            if let Err(problem) = &pipelines {
+                crate::log!("Metal: scenes are drawn without the graphics chip: {problem}");
+            }
+            let linear = SamplerSpec {
+                min_filter: SAMPLER_FILTER_LINEAR,
+                mag_filter: SAMPLER_FILTER_LINEAR,
+                ..SamplerSpec::default()
+            };
+            Some(Tools {
+                pipelines: pipelines.ok()?,
+                smooth: backend().create_sampler(&linear),
+                sharp: backend().create_sampler(&SamplerSpec::default()),
+                white: white_picture()?,
+            })
+        })
+        .as_ref()
+}
+
+/// The factors for the colors already there, and what the alpha there becomes.
+fn blend_of(mixing: Mixing) -> ColorAttachmentBlend {
+    let over = ColorAttachmentBlend {
+        blending_enabled: true,
+        source_rgb_factor: BLEND_FACTOR_ONE,
+        destination_rgb_factor: BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA,
+        source_alpha_factor: BLEND_FACTOR_ONE,
+        destination_alpha_factor: BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA,
+        ..ColorAttachmentBlend::default()
+    };
+    match mixing {
+        Mixing::Over | Mixing::ThroughMask => over,
+        Mixing::Add => ColorAttachmentBlend {
+            destination_rgb_factor: BLEND_FACTOR_ONE,
+            ..over
+        },
+        Mixing::Subtract => ColorAttachmentBlend {
+            destination_rgb_factor: BLEND_FACTOR_ONE,
+            rgb_operation: BLEND_OPERATION_REVERSE_SUBTRACT,
+            source_alpha_factor: BLEND_FACTOR_ZERO,
+            destination_alpha_factor: BLEND_FACTOR_ONE,
+            ..over
+        },
+        Mixing::Multiply => ColorAttachmentBlend {
+            source_rgb_factor: BLEND_FACTOR_DESTINATION_COLOR,
+            ..over
+        },
+        // The shader adds half of what shows through, and both factors double it.
+        Mixing::MultiplyTwice => ColorAttachmentBlend {
+            source_rgb_factor: BLEND_FACTOR_DESTINATION_COLOR,
+            destination_rgb_factor: BLEND_FACTOR_SOURCE_COLOR,
+            ..over
+        },
+        Mixing::Screen => ColorAttachmentBlend {
+            destination_rgb_factor: BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR,
+            ..over
+        },
+        Mixing::Replace => ColorAttachmentBlend::default(),
+    }
+}
+
+fn make_pipeline(mixing: Mixing) -> Result<u64, String> {
+    let library = compile_msl(SHADERS, &[])?;
+    let function = |name: &str| {
+        let known = library.functions.iter().find(|function| function.name == name);
+        known.cloned().ok_or(format!("no shader {name}"))
+    };
+    let mut offset = 0;
+    let vertex_attributes = ATTRIBUTES
+        .iter()
+        .zip(0..)
+        .map(|(&numbers, location)| {
+            let attribute = VertexAttributeSpec {
+                location,
+                format: if numbers == 2 { TWO_NUMBERS } else { FOUR_NUMBERS },
+                offset,
+                buffer_index: 0,
+            };
+            offset += numbers * NUMBER_BYTES;
+            attribute
+        })
+        .collect();
+    let color = if mixing == Mixing::ThroughMask {
+        "masked_color"
+    } else {
+        "flat_color"
+    };
+    backend().create_render_pipeline(&RenderPipelineSpec {
+        vertex_function: function("flat_corner")?,
+        fragment_function: Some(function(color)?),
+        vertex_attributes,
+        vertex_layouts: vec![VertexLayoutSpec {
+            buffer_index: 0,
+            stride: PIECE_BYTES,
+            step_function: STEP_FUNCTION_PER_INSTANCE,
+            step_rate: 1,
+        }],
+        color_attachments: vec![blend_of(mixing)],
+        alpha_to_coverage: false,
+        rasterization_enabled: true,
+    })
+}

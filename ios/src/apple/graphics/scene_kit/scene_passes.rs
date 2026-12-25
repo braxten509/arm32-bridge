@@ -1,6 +1,6 @@
 //! `SCNRenderer` inside a game's own Metal pass.
 //!
-//! Used by `super::register`, after `super::scene_view` has made the class. Uses `super::scene_view`
+//! Used by `super::register`, after `super::scene_view` has made the class. Uses `super::{frames, scene_view}`
 //! (moving the scene on, telling the delegate, drawing), `crate::apple::graphics::{geometry, metal}`,
 //! `crate::apple::shared` and `crate::apple_objects::runtime`.
 //!
@@ -9,9 +9,9 @@
 //! As on Apple's system the scene's background is left out: the pass clears itself. What the pass
 //! drew before is always covered by the scene, for the scene does not look at the pass's depth.
 
+use super::frames::frame_in_pass;
 use super::scene_view::{
-    fit_within, notify_did_render, notify_will_render, render_frame, scene_of, set_viewport_size, step_scene,
-    viewport_size, MAX_SNAPSHOT_PIXELS,
+    notify_did_render, notify_will_render, scene_of, set_viewport_size, step_scene, viewport_size,
 };
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::metal;
@@ -69,8 +69,7 @@ fn draw_scene(renderer: Id, viewport: Rect, encoder: Id) {
     property_set(renderer, ENCODER, encoder as u64);
     notify_will_render(renderer, time);
     if viewport.size.width >= 1.0 && viewport.size.height >= 1.0 {
-        let size = fit_within(viewport.size.width, viewport.size.height, MAX_SNAPSHOT_PIXELS);
-        metal::draw_picture(encoder, &render_frame(renderer, size, true), viewport);
+        frame_in_pass(renderer, encoder, viewport);
     }
     notify_did_render(renderer, time);
     property_set(renderer, ENCODER, 0);

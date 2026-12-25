@@ -3,11 +3,12 @@
 //! Used by `crate::apple::graphics::{sprite_kit, scene_kit}`, whose scenes are drawn by this
 //! project's own code and not by Metal, when a game wants them inside its own pass.
 //!
-//! Uses `super::{backend, constants, render_encoder, textures}`,
+//! Uses `super::{backend, chip_pictures, constants, render_encoder, textures}`,
 //! `crate::apple::graphics::{drawing, geometry, metal_shaders}`, `crate::apple::shared::counted`
 //! and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: the two shaders, `begin_pass` and `end_pass`, `draw_picture`, and the pipeline and sampler all
+//! Main parts, in order: the two shaders, `begin_pass` and `end_pass`, `draw_picture` and
+//! `draw_chip_picture`, and the pipeline and sampler all
 //! pictures share.
 //!
 //! The colors go in as they are, also into a target that stores them with gamma: so do Apple's.
@@ -17,6 +18,7 @@ use std::sync::OnceLock;
 use super::backend::{
     backend, ColorAttachmentBlend, DepthStencilSpec, RenderAction, RenderPipelineSpec, SamplerSpec, TextureSpec,
 };
+use super::chip_pictures::ChipPicture;
 use super::constants::{
     BLEND_FACTOR_ONE, BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA, CULL_NONE, PIXEL_FORMAT_RGBA8_UNORM,
     PRIMITIVE_TRIANGLE_STRIP, SAMPLER_FILTER_LINEAR, TEXTURE_TYPE_TWO_DIMENSIONAL,
@@ -62,9 +64,6 @@ pub(crate) fn end_pass(encoder: Id) {
 
 /// Draws `picture`, whose colors are multiplied by their alpha, over the part `place` of the target.
 pub(crate) fn draw_picture(encoder: Id, picture: &Bitmap, place: Rect) {
-    let Some(&(pipeline, sampler)) = shared().as_ref() else {
-        return;
-    };
     let device = runtime::send(encoder, "device", &[]);
     let spec = TextureSpec {
         pixel_format: PIXEL_FORMAT_RGBA8_UNORM,
@@ -89,6 +88,18 @@ pub(crate) fn draw_picture(encoder: Id, picture: &Bitmap, place: Rect) {
     upload_texture_region(texture, whole, 0, 0, &picture.data, row, row * picture.height);
     hold(encoder, texture);
     counted::release(texture);
+    draw_texture(encoder, handle, place);
+}
+
+/// Like `draw_picture`, for a picture already on the chip that stays as it is until the pass has run.
+pub(crate) fn draw_chip_picture(encoder: Id, picture: &ChipPicture, place: Rect) {
+    draw_texture(encoder, picture.handle(), place);
+}
+
+fn draw_texture(encoder: Id, handle: u64, place: Rect) {
+    let Some(&(pipeline, sampler)) = shared().as_ref() else {
+        return;
+    };
     let viewport = MetalViewport {
         origin_x: place.origin.x,
         origin_y: place.origin.y,

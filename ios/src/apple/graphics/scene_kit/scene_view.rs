@@ -2,10 +2,10 @@
 //!
 //! Used by `super::register` to expose SceneKit's interactive `UIView` subclass and offscreen
 //! renderer. Steps actions, physics, and `SCNSceneRendererDelegate` callbacks on each tick and
-//! assigns the rendered 3D `CGImage` to `SCNView.layer.contents`.
+//! has `super::frames` show the scene.
 //!
-//! Uses `super::action_runner`, `super::math`, `super::physics_world`, `super::renderer`,
-//! `super::scene`, `super::scene_queries`, `super::shading`, `super::transaction`,
+//! Uses `super::action_runner`, `super::frames`, `super::held_nodes`, `super::math`, `super::physics_world`,
+//! `super::scene`, `super::scene_queries`, `super::transaction`,
 //! `crate::apple::core_data`, `crate::apple::graphics`,
 //! `crate::apple::screens::views`, `crate::apple::shared`, and `crate::apple_objects::runtime`.
 //!
@@ -13,20 +13,20 @@
 //! and Objective-C methods for `SCNView` and `SCNRenderer`.
 
 use super::action_runner::step_tree_actions;
+use super::frames::{self, frame_image, overlay_scene, present_view_frame};
+use super::held_nodes;
 use super::math::ScnVector3;
 use super::node_animations::presenting;
 use super::physics_world::step_physics_world;
-use super::renderer::{render_scene_to_bitmap, RenderOptions};
-use super::scene::{ensure_scene_children, read_scene_fog, scene_paused};
+use super::scene::{ensure_scene_children, scene_paused};
 use super::scene_queries::{
     node_in_frustum, project_world_point, ray_hit_test_scene, resolve_camera_matrices, unproject_screen_point,
 };
-use super::shading::FogSettings;
 use super::transaction::{self, run_block_later};
 use crate::apple::core_data::{collections, run_loop, string};
-use crate::apple::graphics::drawing::{self, Bitmap};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::screens::views::{screen_points, view_state};
+use crate::apple::graphics::{drawing, metal, sprite_kit};
+use crate::apple::screens::views::{screen_points, view_state, window_of};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -36,9 +36,10 @@ const OBJECT_INSTANCE_SIZE: usize = 8;
 const VIEW_INSTANCE_SIZE: usize = 16;
 const DEFAULT_PREFERRED_FPS: isize = 60;
 const MAX_STEP_DELTA_SECONDS: f64 = 0.05;
-/// Longest side, in pixels, of the frames drawn for a view and for a snapshot.
-const MAX_VIEW_PIXELS: usize = 768;
-pub(super) const MAX_SNAPSHOT_PIXELS: usize = 1024;
+/// Where a view or renderer keeps what `frames` asks for.
+pub(super) const POINT_OF_VIEW: &str = "scnViewPOV";
+pub(super) const AUTO_LIGHTING: &str = "scnViewAutoLighting";
+pub(super) const ANTIALIASING: &str = "scnViewAA";
 const FALLBACK_RENDER_SIZE: usize = 320;
 const VIEWPORT: [&str; 2] = ["scnViewport.w", "scnViewport.h"];
 
@@ -99,6 +100,7 @@ fn register_scene_view() {
             ("dealloc", view_dealloc as usize),
         ],
     );
+    frames::register("SCNView");
 }
 
 fn register_scene_renderer() {
@@ -141,15 +143,17 @@ fn register_scene_renderer() {
                 "snapshotAtTime:withSize:antialiasingMode:",
                 renderer_snapshot_at_time as usize,
             ),
+            ("dealloc", renderer_dealloc as usize),
             (
                 "presentScene:withTransition:incomingPointOfView:completionHandler:",
                 renderer_present_scene as usize,
             ),
         ],
     );
+    frames::register("SCNRenderer");
 }
 
-fn viewport_dimensions(object: Id) -> (f32, f32, f64) {
+pub(super) fn viewport_dimensions(object: Id) -> (f32, f32, f64) {
     if runtime::is_kind_of(object, runtime::class_named("UIView")) {
         let frame = view_state(object).frame;
         let (_, _, scale) = screen_points();
@@ -183,18 +187,6 @@ pub(super) fn set_viewport_size(renderer: Id, size: Size) {
     for (key, length) in VIEWPORT.into_iter().zip([size.width, size.height]) {
         property_set(renderer, key, length.to_bits());
     }
-}
-
-fn read_clear_color(renderer: Id) -> [f32; 4] {
-    if runtime::is_kind_of(renderer, runtime::class_named("UIView")) {
-        let background = property_get(renderer, "background").unwrap_or(0) as Id;
-        if background != 0 {
-            if let Some(rgba) = drawing::color_rgba(background) {
-                return [rgba[0] as f32, rgba[1] as f32, rgba[2] as f32, rgba[3] as f32];
-            }
-        }
-    }
-    [0.0, 0.0, 0.0, 1.0]
 }
 
 fn notify_delegate_time(delegate: Id, selector_name: &str, renderer: Id, time: f64) {
@@ -255,7 +247,12 @@ pub(super) fn step_scene(renderer: Id, current_time: f64, longest: f64) {
         step_physics_world(physics_world, root_node, delta);
     }
     notify_delegate_time(delegate, "renderer:didSimulatePhysicsAtTime:", renderer, current_time);
+    held_nodes::step(root_node, renderer_point_of_view(renderer, 0), delta);
     notify_delegate_time(delegate, "renderer:didApplyConstraintsAtTime:", renderer, current_time);
+    let overlay = overlay_scene(renderer, 0);
+    if overlay != 0 {
+        sprite_kit::step_overlay(overlay, current_time, delta);
+    }
 }
 
 pub(super) fn notify_will_render(renderer: Id, current_time: f64) {
@@ -284,65 +281,9 @@ pub(super) fn notify_did_render(renderer: Id, current_time: f64) {
     }
 }
 
-/// Shrinks a pixel size to `limit` on its longer side, keeping its shape.
-pub(super) fn fit_within(width: f64, height: f64, limit: usize) -> (usize, usize) {
-    let shrink = (limit as f64 / width.max(height).max(1.0)).min(1.0);
-    (
-        (width * shrink).round().max(1.0) as usize,
-        (height * shrink).round().max(1.0) as usize,
-    )
-}
-
-/// Draws the scene as it stands into a new `CGImage` that the caller releases.
-fn render_frame_cg_image(renderer: Id, explicit_size: Option<(usize, usize)>) -> Id {
-    let (point_width, point_height, scale) = viewport_dimensions(renderer);
-    let size = explicit_size
-        .unwrap_or_else(|| fit_within(point_width as f64 * scale, point_height as f64 * scale, MAX_VIEW_PIXELS));
-    drawing::make_image(render_frame(renderer, size, false))
-}
-
-/// Draws the scene as it stands, over nothing at all when it is `clear`.
-pub(super) fn render_frame(renderer: Id, (width, height): (usize, usize), clear: bool) -> Bitmap {
-    let scene = renderer_scene(renderer, 0);
-    let root_node = if scene != 0 { ensure_scene_children(scene).0 } else { 0 };
-    let background_property = if scene != 0 && !clear {
-        property_get(scene, "scnSceneBackground").unwrap_or(0) as Id
-    } else {
-        0
-    };
-    let fog = if scene != 0 {
-        read_scene_fog(scene)
-    } else {
-        FogSettings::default()
-    };
-    let options = RenderOptions {
-        root_node,
-        point_of_view: renderer_point_of_view(renderer, 0),
-        background_property,
-        fallback_clear_color: if clear { [0.0; 4] } else { read_clear_color(renderer) },
-        auto_default_lighting: renderer_auto_lighting(renderer, 0),
-        fog,
-        width,
-        height,
-    };
-    presenting(|| render_scene_to_bitmap(&options))
-}
-
-fn present_view_frame(view: Id) {
-    let cg_image = render_frame_cg_image(view, None);
-    if cg_image == 0 {
-        return;
-    }
-    let layer = runtime::send(view, "layer", &[]);
-    if layer != 0 {
-        runtime::send(layer, "setContents:", &[cg_image]);
-    }
-    counted::release(cg_image);
-}
-
 /// Keeps a display link going while the view is in a window and has a scene to show.
 fn sync_view_display_link(view: Id) {
-    let wanted = renderer_scene(view, 0) != 0 && view_state(view).window != 0;
+    let wanted = renderer_scene(view, 0) != 0 && window_of(view) != 0;
     let existing = property_get(view, "scnDisplayLink").unwrap_or(0) as Id;
     if wanted {
         if existing == 0 {
@@ -426,11 +367,11 @@ define_property!(
     DEFAULT_PREFERRED_FPS
 );
 extern "C" fn view_antialiasing_mode(this: Id, _: Sel) -> usize {
-    property_get(this, "scnViewAA").unwrap_or(0) as usize
+    property_get(this, ANTIALIASING).unwrap_or(0) as usize
 }
 
 extern "C" fn view_set_antialiasing_mode(this: Id, _: Sel, value: usize) {
-    property_set(this, "scnViewAA", value as u64);
+    property_set(this, ANTIALIASING, value as u64);
 }
 
 extern "C" fn view_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
@@ -450,7 +391,7 @@ extern "C" fn view_init_with_frame_options(this: Id, selector: Sel, frame: Rect,
 }
 
 extern "C" fn view_did_move_to_window(this: Id, _: Sel) {
-    if view_state(this).window != 0 {
+    if window_of(this) != 0 {
         present_view_frame(this);
         sync_view_display_link(this);
     } else {
@@ -503,7 +444,7 @@ extern "C" fn view_display_link_tick(this: Id, _: Sel, _display_link: Id) {
 }
 
 extern "C" fn view_snapshot(this: Id, _: Sel) -> Id {
-    let cg_image = render_frame_cg_image(this, None);
+    let cg_image = frame_image(this, None);
     if cg_image == 0 {
         return 0;
     }
@@ -515,8 +456,18 @@ extern "C" fn view_snapshot(this: Id, _: Sel) -> Id {
 
 extern "C" fn view_dealloc(this: Id, _: Sel) {
     stop_view_display_link(this);
+    end_object(this, "UIView");
+}
+
+extern "C" fn renderer_dealloc(this: Id, _: Sel) {
+    end_object(this, "NSObject");
+}
+
+/// Lets go of the frames, then has the class `parent` end the object.
+fn end_object(this: Id, parent: &str) {
+    metal::forget_view(this);
     let selector = runtime::sel("dealloc");
-    let parent = runtime::class_named("UIView");
+    let parent = runtime::class_named(parent);
     // Looked up first: the runtime lock must be let go before the parent's code takes it again.
     let found = runtime::lock().lookup(parent, selector);
     if let Some(implementation) = found {
@@ -546,10 +497,10 @@ extern "C" fn renderer_render_at_time(this: Id, _: Sel, time: f64) {
     notify_did_render(this, time);
 }
 
-extern "C" fn renderer_snapshot_at_time(this: Id, _: Sel, time: f64, size: Size, _antialiasing: usize) -> Id {
+extern "C" fn renderer_snapshot_at_time(this: Id, _: Sel, time: f64, size: Size, antialiasing: usize) -> Id {
     step_scene(this, time, f64::INFINITY);
-    let fitted = fit_within(size.width, size.height, MAX_SNAPSHOT_PIXELS);
-    let cg_image = render_frame_cg_image(this, Some(fitted));
+    property_set(this, ANTIALIASING, antialiasing as u64);
+    let cg_image = frame_image(this, Some((size.width, size.height)));
     if cg_image == 0 {
         return 0;
     }

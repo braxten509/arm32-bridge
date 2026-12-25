@@ -278,7 +278,11 @@ fn bind_buffer(translator: &mut Translator<'_>, parameter: &MslParameter, metal_
         indexed_at_run_time: false,
     });
     let term = if translator.unaliased(&parameter.parameter_type).is_pointer {
-        Term::Pointer { buffer, element }
+        Term::Pointer {
+            buffer,
+            offset: Offset::default(),
+            element,
+        }
     } else {
         Term::Place {
             buffer,

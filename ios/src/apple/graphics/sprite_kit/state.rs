@@ -378,7 +378,6 @@ pub(super) struct ViewRuntimeState {
     pub(super) delegate: Id,
     pub(super) display_link: Id,
     pub(super) last_timestamp: Option<f64>,
-    pub(super) last_frame_bitmap: Option<Arc<Bitmap>>,
 }
 
 impl Default for ViewRuntimeState {
@@ -402,7 +401,6 @@ impl Default for ViewRuntimeState {
             delegate: 0,
             display_link: 0,
             last_timestamp: None,
-            last_frame_bitmap: None,
         }
     }
 }
@@ -514,6 +512,8 @@ pub(super) fn cleanup_object(object: Id) {
     super::physics_world::cleanup_world(object);
     super::constraints::cleanup_constraints(object);
     super::transition::cleanup_transitions(object);
+    super::node_pictures::forget_picture(object);
+    crate::apple::graphics::metal::forget_view(object);
 
     if invalidated_link != 0 {
         runtime::send(invalidated_link, "invalidate", &[]);
