@@ -2,7 +2,7 @@
 //!
 //! As on an iPhone, the block runs on the thread that asked: `isMainThread`, thread-local values and
 //! the queues it already holds stay true inside. Only the main queue runs blocks of others itself.
-//! Used by `super::queues`. Uses nothing else of the project.
+//! Used by `super::queues`. Uses only the test hook in `crate::apple::shared::test_gate`.
 //!
 //! Main parts, in order: the stages of a turn and `Turn` with the queue's side, then the caller's side.
 
@@ -45,6 +45,8 @@ impl Turn {
 
     /// The caller's side: waits, and runs `work` here unless the main queue ran the block itself.
     pub(super) fn wait(&self, work: impl FnOnce()) {
+        #[cfg(test)]
+        crate::apple::shared::test_gate::about_to_block();
         if self.wait_while(|stage| stage == Stage::Queued) == Stage::Called {
             work();
             self.finish();

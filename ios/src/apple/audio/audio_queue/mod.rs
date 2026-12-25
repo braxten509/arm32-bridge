@@ -47,12 +47,16 @@ pub(super) const MAX_CHANNELS: u32 = 64;
 pub(super) const MAX_SAMPLE_RATE: f64 = 1e7;
 
 /// Maximum time Stop, Reset, and Dispose wait for an in-flight callback on another thread.
-///
-/// Tests use a shorter deadline so timeout paths complete quickly without stalling test runs.
 #[cfg(not(test))]
-pub(super) const CALLBACK_WAIT: Duration = Duration::from_secs(2);
+const CALLBACK_WAIT: Duration = Duration::from_secs(2);
+
 #[cfg(test)]
-pub(super) const CALLBACK_WAIT: Duration = Duration::from_millis(300);
+thread_local! {
+    /// How long this thread's Stop, Reset and Dispose wait: in tests only a hung run ends the
+    /// wait, unless the test asks for another limit.
+    pub(super) static CALLBACK_WAIT_HERE: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(crate::apple::shared::test_gate::HANG_LIMIT) };
+}
 
 pub(super) static QUEUES: Mutex<Option<HashMap<usize, Arc<Queue>>>> = Mutex::new(None);
 
@@ -167,6 +171,8 @@ impl Queue {
         let deadline = limit.map(|duration| Instant::now() + duration);
         let mut busy = self.busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         while busy.depth > 0 && busy.owner != Some(me) {
+            #[cfg(test)]
+            crate::apple::shared::test_gate::about_to_block();
             busy = match deadline {
                 None => self.idle.wait(busy).unwrap_or_else(|poisoned| poisoned.into_inner()),
                 Some(deadline) => {
@@ -189,6 +195,14 @@ impl Queue {
     pub(super) fn turn(&self) -> Turn<'_> {
         self.take_turn(None).expect("an unlimited wait ends with the turn")
     }
+}
+
+/// Returns how long Stop, Reset, and Dispose wait for a callback on another thread.
+pub(super) fn callback_wait() -> Duration {
+    #[cfg(test)]
+    return CALLBACK_WAIT_HERE.get();
+    #[cfg(not(test))]
+    CALLBACK_WAIT
 }
 
 /// Registers all `AudioQueue*` C functions in the symbol table.

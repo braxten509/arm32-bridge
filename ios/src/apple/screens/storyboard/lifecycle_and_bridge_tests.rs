@@ -61,25 +61,22 @@ fn transition_lays_out_the_arriving_view_after_will_appear() {
     let _ = runtime::send(to, "view", &[]);
     // As main-loop work, so other tests' run loop turns (which lay out shown
     // windows at the end of each turn) can't come in between.
-    let mut told: Vec<String> = run_loop::as_main(|| {
+    run_loop::as_main(|| {
         let _ = events_of(&[parent, from, to]);
         controller_transition(parent, 0, from, to, 0.0, 0, 0, 0);
-        events_of(&[to]).into_iter().map(|entry| entry.1).collect()
-    });
-    assert_eq!(
-        told.first().map(String::as_str),
-        Some("viewWillAppear: YES"),
-        "nothing laid out before it"
-    );
-    let end = run_loop::media_time() + 0.3;
-    while !told.iter().any(|entry| entry == "viewDidAppear: YES") && run_loop::media_time() < end {
-        run_loop::run_main_loop_briefly();
+        let mut told: Vec<String> = events_of(&[to]).into_iter().map(|entry| entry.1).collect();
+        assert_eq!(
+            told.first().map(String::as_str),
+            Some("viewWillAppear: YES"),
+            "nothing laid out before it"
+        );
+        run_loop::run_main_loop_after(0.0);
         told.extend(events_of(&[to]).into_iter().map(|entry| entry.1));
-    }
-    assert_eq!(
-        told,
-        ["viewWillAppear: YES", "viewDidLayoutSubviews", "viewDidAppear: YES"]
-    );
+        assert_eq!(
+            told,
+            ["viewWillAppear: YES", "viewDidLayoutSubviews", "viewDidAppear: YES"]
+        );
+    });
 }
 
 /// Propagates appearance and disappearance callbacks whenever views enter or leave a shown window.
@@ -200,89 +197,89 @@ fn controllers_appear_and_disappear_with_their_views() {
 #[test]
 fn transitions_and_stacked_dismissals_tell_the_right_controllers() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    setup();
-    let make = |class: &str| runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
-    let event = |id: Id, what: &str| (id, what.to_string());
-    let window = new_window();
-    let parent = make("StoryboardTestController");
-    runtime::send(window, "setRootViewController:", &[parent]);
-    runtime::send(window, "makeKeyAndVisible", &[]);
-    let parent_view = runtime::send(parent, "view", &[]);
-    let (from, to, inside) = (
-        make("StoryboardTestController"),
-        make("StoryboardTestController"),
-        make("StoryboardTestController"),
-    );
-    runtime::send(parent, "addChildViewController:", &[from]);
-    runtime::send(parent_view, "addSubview:", &[runtime::send(from, "view", &[])]);
-    runtime::send(parent, "addChildViewController:", &[to]);
-    runtime::send(to, "addChildViewController:", &[inside]);
-    runtime::send(
-        runtime::send(to, "view", &[]),
-        "addSubview:",
-        &[runtime::send(inside, "view", &[])],
-    );
-    let _ = events_of(&[parent, from, to, inside]);
-    controller_transition(parent, 0, from, to, 0.0, 0, 0, 0);
-    // The starts come at once; the ends after the (zero-length) animation,
-    // at a later main-loop turn. Another test may turn the shared main loop
-    // meanwhile, so the ends can already be here: the order is what counts.
-    let mut heard = events_of(&[from, to, inside]);
-    let end = run_loop::media_time() + 0.3;
-    while !heard.contains(&event(inside, "viewDidAppear: YES")) && run_loop::media_time() < end {
-        run_loop::run_main_loop_briefly();
+    // One main turn throughout: no other test's run loop runs anything between what is asked
+    // for here and the look at it.
+    run_loop::as_main(|| {
+        setup();
+        let make = |class: &str| runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
+        let event = |id: Id, what: &str| (id, what.to_string());
+        let window = new_window();
+        let parent = make("StoryboardTestController");
+        runtime::send(window, "setRootViewController:", &[parent]);
+        runtime::send(window, "makeKeyAndVisible", &[]);
+        let parent_view = runtime::send(parent, "view", &[]);
+        let (from, to, inside) = (
+            make("StoryboardTestController"),
+            make("StoryboardTestController"),
+            make("StoryboardTestController"),
+        );
+        runtime::send(parent, "addChildViewController:", &[from]);
+        runtime::send(parent_view, "addSubview:", &[runtime::send(from, "view", &[])]);
+        runtime::send(parent, "addChildViewController:", &[to]);
+        runtime::send(to, "addChildViewController:", &[inside]);
+        runtime::send(
+            runtime::send(to, "view", &[]),
+            "addSubview:",
+            &[runtime::send(inside, "view", &[])],
+        );
+        let _ = events_of(&[parent, from, to, inside]);
+        controller_transition(parent, 0, from, to, 0.0, 0, 0, 0);
+        // The starts come at once; the ends after the (zero-length) animation,
+        // at a later main-loop turn.
+        let mut heard = events_of(&[from, to, inside]);
+        run_loop::run_main_loop_after(0.0);
         heard.extend(events_of(&[from, to, inside]));
-    }
-    assert_eq!(
-        heard,
-        [
-            event(from, "viewWillDisappear: YES"),
-            event(to, "viewWillAppear: YES"),
-            event(inside, "viewWillAppear: YES"),
-            event(from, "viewDidDisappear: YES"),
-            event(to, "viewDidAppear: YES"),
-            event(inside, "viewDidAppear: YES"),
-        ],
-        "the starts, then the ends"
-    );
+        assert_eq!(
+            heard,
+            [
+                event(from, "viewWillDisappear: YES"),
+                event(to, "viewWillAppear: YES"),
+                event(inside, "viewWillAppear: YES"),
+                event(from, "viewDidDisappear: YES"),
+                event(to, "viewDidAppear: YES"),
+                event(inside, "viewDidAppear: YES"),
+            ],
+            "the starts, then the ends"
+        );
 
-    // First shows second shows third; dismissing from first.
-    let (first, second, third) = (
-        make("StoryboardTestController"),
-        make("StoryboardTestController"),
-        make("StoryboardTestController"),
-    );
-    let other = new_window();
-    runtime::send(other, "setRootViewController:", &[first]);
-    runtime::send(other, "makeKeyAndVisible", &[]);
-    runtime::send(first, "presentViewController:animated:completion:", &[second, 0, 0]);
-    runtime::send(second, "presentViewController:animated:completion:", &[third, 0, 0]);
-    let _ = events_of(&[first, second, third]);
-    runtime::send(first, "dismissViewControllerAnimated:completion:", &[0, 0]);
-    let heard = events_of(&[first, second, third]);
-    assert!(
-        heard.iter().all(|entry| entry.0 != second),
-        "B is never uncovered: {heard:?}"
-    );
-    assert_eq!(
-        heard
-            .iter()
-            .filter(|entry| entry.0 == first)
-            .cloned()
-            .collect::<Vec<_>>(),
-        [event(first, "viewWillAppear: NO"), event(first, "viewDidAppear: NO")]
-    );
-    assert_eq!(
-        heard
-            .iter()
-            .filter(|entry| entry.0 == third)
-            .cloned()
-            .collect::<Vec<_>>(),
-        [
-            event(third, "viewWillDisappear: NO"),
-            event(third, "viewDidDisappear: NO")
-        ]
-    );
+        // First shows second shows third; dismissing from first.
+        let (first, second, third) = (
+            make("StoryboardTestController"),
+            make("StoryboardTestController"),
+            make("StoryboardTestController"),
+        );
+        let other = new_window();
+        runtime::send(other, "setRootViewController:", &[first]);
+        runtime::send(other, "makeKeyAndVisible", &[]);
+        runtime::send(first, "presentViewController:animated:completion:", &[second, 0, 0]);
+        runtime::send(second, "presentViewController:animated:completion:", &[third, 0, 0]);
+        let _ = events_of(&[first, second, third]);
+        runtime::send(first, "dismissViewControllerAnimated:completion:", &[0, 0]);
+        let heard = events_of(&[first, second, third]);
+        assert!(
+            heard.iter().all(|entry| entry.0 != second),
+            "B is never uncovered: {heard:?}"
+        );
+        assert_eq!(
+            heard
+                .iter()
+                .filter(|entry| entry.0 == first)
+                .cloned()
+                .collect::<Vec<_>>(),
+            [event(first, "viewWillAppear: NO"), event(first, "viewDidAppear: NO")]
+        );
+        assert_eq!(
+            heard
+                .iter()
+                .filter(|entry| entry.0 == third)
+                .cloned()
+                .collect::<Vec<_>>(),
+            [
+                event(third, "viewWillDisappear: NO"),
+                event(third, "viewDidDisappear: NO")
+            ]
+        );
+    });
 }
 
 /// Fires `-viewDidLoad` before `-viewWillAppear:` when assigning a new root on a visible window.

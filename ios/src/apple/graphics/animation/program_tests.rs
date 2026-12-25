@@ -216,6 +216,7 @@ fn transforms_turn_in_3d() {
 /// toward the model value supplied to `present`, and past the end both revert to the model.
 #[test]
 fn programs_are_finished_at_the_commit_and_shown_at_any_moment() {
+    let _still = run_loop::hold_media_time();
     setup();
     run_loop::as_main(|| {
         let layer = runtime::send(

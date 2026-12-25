@@ -444,7 +444,7 @@ fn bytes_asks_game_override_of_length_without_holding_the_bridge() {
     let (done, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(send(bridge, fake, &[object, bytes])).unwrap());
     let copy = result
-        .recv_timeout(std::time::Duration::from_secs(10))
+        .recv_timeout(crate::apple::shared::test_gate::HANG_LIMIT)
         .expect("-bytes deadlocked on the bridge lock")
         .unwrap() as u32;
     assert_eq!(fake.read(copy, 2), &HOST_BYTES[..2]);

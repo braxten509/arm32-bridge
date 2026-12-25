@@ -9,19 +9,19 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, Once};
-use std::time::Duration;
 
-use super::clock::now;
 use super::loop_core::{
-    cf_run_loop_run_in_mode, current_loop, run_loop_current_mode, run_loop_object, run_loop_until,
-    run_this_threads_loop_briefly, Loop,
+    current_loop, loop_of, run_loop_current_mode, run_loop_object, run_loop_of_thread, run_loop_until, Loop, Work,
+    ALREADY_OVER,
 };
 use super::perform::{cancel_previous_matching, perform_after_delay, perform_pending};
-use super::thread::{new_thread, CURRENT_THREAD};
+use super::test_turns::run_this_threads_loop_briefly;
+use super::thread::{new_thread, CURRENT_THREAD, THREAD_FINISHED};
 use super::timer::timer_scheduled;
 use super::DEFAULT_MODE;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::test_gate::{Gate, HANG_LIMIT};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::run;
 
@@ -30,21 +30,17 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static MODE_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static COUNTS: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
 static COUNTS_WHEN_RUN: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
-static GO: AtomicBool = AtomicBool::new(false);
+static GO: Gate = Gate::new();
 static REENTER_TARGET: AtomicUsize = AtomicUsize::new(0);
-static KEEP_ALIVE_GO: AtomicBool = AtomicBool::new(false);
+static KEEP_ALIVE_GO: Gate = Gate::new();
 static RAN_FOR_ENDED: AtomicBool = AtomicBool::new(false);
-static END_NOW: AtomicBool = AtomicBool::new(false);
+static END_NOW: Gate = Gate::new();
+/// Opened after a message was noted, after a `check:` ran, and after a retain count changed.
+static NOTED: Gate = Gate::new();
+static CHECKED: Gate = Gate::new();
+static COUNT_CHANGED: Gate = Gate::new();
 static MODE_HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static WORKER_MODES: [Mutex<&str>; 2] = [Mutex::new(DEFAULT_MODE), Mutex::new(DEFAULT_MODE)];
-
-fn wait_for(condition: impl Fn() -> bool) -> bool {
-    let deadline = now() + 5.0;
-    while !condition() && now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    condition()
-}
 
 fn heard() -> Vec<String> {
     std::mem::take(&mut *HEARD.lock().unwrap())
@@ -68,6 +64,8 @@ fn change(object: Id, delta: isize) {
         Some(entry) => entry.1 += delta,
         None => counts.push((object, delta)),
     }
+    drop(counts);
+    COUNT_CHANGED.open();
 }
 
 extern "C" fn note(_this: Id, _: Sel, text: Id) {
@@ -75,11 +73,13 @@ extern "C" fn note(_this: Id, _: Sel, text: Id) {
         string::get(text),
         runtime::send(runtime::class_named("NSThread"), "currentThread", &[]),
     ));
+    NOTED.open();
 }
 
 extern "C" fn serve(_this: Id, _: Sel, _: Id) {
     while !STOP.load(Ordering::Relaxed) {
-        run_loop_until(current_loop(), Some(now() + 0.02), true, DEFAULT_MODE);
+        // Sleeps until something is queued for this thread.
+        run_loop_until(current_loop(), None, true, DEFAULT_MODE);
     }
 }
 
@@ -106,15 +106,12 @@ extern "C" fn check(this: Id, _: Sel, argument: Id) {
         .lock()
         .unwrap()
         .push((count_of(this), count_of(argument)));
+    CHECKED.open();
 }
 
 extern "C" fn serve_later(_this: Id, _: Sel, _: Id) {
-    while !GO.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    loop {
-        run_loop_until(current_loop(), Some(now() + 0.02), true, DEFAULT_MODE);
-    }
+    GO.wait();
+    run_loop_until(current_loop(), None, false, DEFAULT_MODE);
 }
 
 extern "C" fn noop_fired(_this: Id, _: Sel, _timer: Id) {}
@@ -139,10 +136,8 @@ extern "C" fn keep_alive_then_end(this: Id, _: Sel, _: Id) {
         this,
         1,
     );
-    run_loop_until(current_loop(), Some(now() + 0.01), true, DEFAULT_MODE);
-    while !KEEP_ALIVE_GO.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    run_loop_until(current_loop(), Some(ALREADY_OVER), true, DEFAULT_MODE);
+    KEEP_ALIVE_GO.wait();
 }
 
 extern "C" fn never_run(_this: Id, _: Sel, _: Id) {
@@ -150,25 +145,25 @@ extern "C" fn never_run(_this: Id, _: Sel, _: Id) {
 }
 
 extern "C" fn end_later(_this: Id, _: Sel, _: Id) {
-    while !END_NOW.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    END_NOW.wait();
 }
 
 extern "C" fn end_now(_this: Id, _: Sel, _: Id) {}
 
 extern "C" fn note_mode(_this: Id, _: Sel, text: Id) {
     MODE_HEARD.lock().unwrap().push(string::get(text));
+    NOTED.open();
 }
 
 extern "C" fn serve_in_mode(_this: Id, _: Sel, which: Id) {
     loop {
         let mode = *WORKER_MODES[which].lock().unwrap();
-        cf_run_loop_run_in_mode(string::make(mode), 0.02, 1);
+        // Sleeps until something is queued for this thread.
+        run_loop_until(current_loop(), None, true, mode);
     }
 }
 
-fn modes_setup(which: usize, tag: &'static str) -> (impl Fn(&str, Id, u8), impl Fn() -> Vec<String>) {
+fn modes_setup(which: usize, tag: &'static str) -> (Id, impl Fn(&str, Id, u8), impl Fn() -> Vec<String>) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         run::setup();
@@ -207,7 +202,7 @@ fn modes_setup(which: usize, tag: &'static str) -> (impl Fn(&str, Id, u8), impl 
         *all = others;
         mine.into_iter().map(|text| text[tag.len()..].to_string()).collect()
     };
-    (perform, heard)
+    (worker, perform, heard)
 }
 
 fn mode_array(names: &[&str]) -> Id {
@@ -257,12 +252,10 @@ fn messages_performed_on_thread_run_on_its_run_loop() {
         "run by the worker's loop before the call returned"
     );
     perform(worker, "soon", 0);
-    let deadline = now() + 5.0;
-    while HEARD.lock().unwrap().is_empty() && now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    NOTED.wait_until(|| !HEARD.lock().unwrap().is_empty());
     assert_eq!(heard(), ["soon"]);
     STOP.store(true, Ordering::Relaxed);
+    perform(worker, "stop", 1);
 }
 
 /// `-currentMode` returns the active mode while running and `nil` outside a run.
@@ -276,10 +269,7 @@ fn run_loop_tells_the_mode_it_runs_in() {
         CURRENT_THREAD.with(|cell| cell.set(new_thread(0, 0, 0)));
         let target = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
         record_current_mode(target, 0, 0);
-        let selector = runtime::sel("performSelector:withObject:afterDelay:");
-        let implementation = runtime::imp_for(target, selector).expect("performSelector:withObject:afterDelay:");
-        let method: extern "C" fn(Id, Sel, Sel, Id, f64) = unsafe { std::mem::transmute(implementation) };
-        method(target, selector, runtime::sel("noteMode:"), 0, 0.0);
+        current_loop().push(Work::Native(Box::new(move || record_current_mode(target, 0, 0))));
         run_this_threads_loop_briefly();
         record_current_mode(target, 0, 0);
     })
@@ -368,22 +358,15 @@ fn performed_message_holds_receiver_and_argument_until_ran() {
     perform(target, selector, runtime::sel("check:"), worker, argument, 0);
     runtime::send(target, "release", &[]);
     runtime::send(argument, "release", &[]);
-    GO.store(true, Ordering::Relaxed);
-    assert!(
-        wait_for(|| !COUNTS_WHEN_RUN.lock().unwrap().is_empty()),
-        "the message never ran"
-    );
+    GO.open();
+    CHECKED.wait_until(|| !COUNTS_WHEN_RUN.lock().unwrap().is_empty());
     let (target_count, argument_count) = COUNTS_WHEN_RUN.lock().unwrap()[0];
     assert!(
         target_count > held_by_thread && argument_count > 0,
         "released before it ran: counts {target_count}, {argument_count}"
     );
-    assert!(
-        wait_for(|| count_of(target) == held_by_thread && count_of(argument) == 0),
-        "not released after running: counts {}, {}",
-        count_of(target),
-        count_of(argument)
-    );
+    // Hangs here if the message still holds them after running.
+    COUNT_CHANGED.wait_until(|| count_of(target) == held_by_thread && count_of(argument) == 0);
 }
 
 /// Cancelling performs invokes `-isEqual:` outside timer locks so re-entrant cancels do not hang.
@@ -414,7 +397,7 @@ fn reentrant_is_equal_that_cancels_performs_does_not_hang() {
         cancel_previous_matching(0, 0, target, runtime::sel("fired:"), other);
         let _ = finished.send(());
     });
-    assert!(done.recv_timeout(Duration::from_secs(5)).is_ok(), "the cancel hung");
+    assert!(done.recv_timeout(HANG_LIMIT).is_ok(), "the cancel hung");
     assert!(
         perform_pending(target, runtime::sel("fired:")),
         "not equal: still waiting"
@@ -445,21 +428,11 @@ fn thread_timers_release_targets_when_thread_ends() {
         &[target, runtime::sel("keepAliveThenEnd:"), 0],
     );
     runtime::send(worker, "start", &[]);
-    assert!(
-        wait_for(|| count_of(target) >= 3),
-        "the timer holds its target and user info: {}",
-        count_of(target)
-    );
-    KEEP_ALIVE_GO.store(true, Ordering::SeqCst);
-    assert!(
-        wait_for(|| runtime::send(worker, "isFinished", &[]) & 0xFF != 0),
-        "the thread never finished"
-    );
-    assert!(
-        wait_for(|| count_of(target) == 1),
-        "the ended thread's timer still holds its target: {}",
-        count_of(target)
-    );
+    // The timer holds its target and user info.
+    COUNT_CHANGED.wait_until(|| count_of(target) >= 3);
+    KEEP_ALIVE_GO.open();
+    THREAD_FINISHED.wait_until(|| runtime::send(worker, "isFinished", &[]) & 0xFF != 0);
+    assert_eq!(count_of(target), 1, "the ended thread's timer still holds its target");
 }
 
 /// Queued and post-exit work targeting an ended thread releases operands and wakes waiters.
@@ -495,18 +468,16 @@ fn work_for_ended_thread_is_released() {
     let perform: extern "C" fn(Id, Sel, Sel, Id, Id, u8) =
         unsafe { std::mem::transmute(runtime::imp_for(target, selector).unwrap()) };
     perform(target, selector, runtime::sel("neverRun:"), worker, argument, 0);
-    END_NOW.store(true, Ordering::SeqCst);
-    assert!(
-        wait_for(|| (count_of(target), count_of(argument)) == baseline),
-        "work queued for an ended thread still holds its objects"
-    );
+    END_NOW.open();
+    // Hangs here if work queued for the ended thread still holds its objects.
+    COUNT_CHANGED.wait_until(|| (count_of(target), count_of(argument)) == baseline);
     let (finished, done) = mpsc::channel();
     std::thread::spawn(move || {
         perform(target, selector, runtime::sel("neverRun:"), worker, argument, 1);
         let _ = finished.send(());
     });
     assert!(
-        done.recv_timeout(Duration::from_secs(5)).is_ok(),
+        done.recv_timeout(HANG_LIMIT).is_ok(),
         "a caller waiting for an ended thread never went on"
     );
     assert_eq!((count_of(target), count_of(argument)), baseline);
@@ -541,10 +512,7 @@ fn work_for_already_ended_thread_is_released() {
         &[target, runtime::sel("endNow:"), 0],
     );
     runtime::send(worker, "start", &[]);
-    assert!(
-        wait_for(|| runtime::send(worker, "isFinished", &[]) & 0xFF != 0),
-        "the thread never finished"
-    );
+    THREAD_FINISHED.wait_until(|| runtime::send(worker, "isFinished", &[]) & 0xFF != 0);
     let baseline = (count_of(target), count_of(argument));
     let selector = runtime::sel("performSelector:onThread:withObject:waitUntilDone:");
     let perform: extern "C" fn(Id, Sel, Sel, Id, Id, u8) =
@@ -561,7 +529,7 @@ fn work_for_already_ended_thread_is_released() {
         let _ = finished.send(());
     });
     assert!(
-        done.recv_timeout(Duration::from_secs(5)).is_ok(),
+        done.recv_timeout(HANG_LIMIT).is_ok(),
         "a caller waiting for an ended thread never went on"
     );
     assert_eq!((count_of(target), count_of(argument)), baseline);
@@ -571,29 +539,33 @@ fn work_for_already_ended_thread_is_released() {
 /// `modes:` with `nil` or an empty array does nothing; common modes include default mode.
 #[test]
 fn performed_messages_with_nil_or_no_modes_do_nothing() {
-    let (perform, heard) = modes_setup(0, "a:");
+    let (_, perform, heard) = modes_setup(0, "a:");
     perform("nil", 0, 1);
     perform("none", mode_array(&[]), 1);
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(heard().is_empty(), "nil or no modes: not performed");
+    // Queued after those two, so it would run after either of them had they been queued.
     perform("common", mode_array(&["kCFRunLoopCommonModes"]), 1);
-    assert_eq!(heard(), ["common"], "the default mode is a common mode");
+    assert_eq!(
+        heard(),
+        ["common"],
+        "nil or no modes: not performed; the default mode is a common mode"
+    );
 }
 
 /// A message for named modes waits until the target thread runs its loop in one of those modes.
 #[test]
 fn performed_messages_with_modes_run_only_in_those_modes() {
-    let (perform, heard) = modes_setup(1, "b:");
+    let (worker, perform, heard) = modes_setup(1, "b:");
     perform("other", mode_array(&["TestOtherMode"]), 0);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(
-        heard().is_empty(),
+    // Queued after it and run in the default mode, which skips over what is still waiting.
+    perform("common", mode_array(&["kCFRunLoopCommonModes"]), 1);
+    assert_eq!(
+        heard(),
+        ["common"],
         "not performed while the loop runs in the default mode"
     );
     *WORKER_MODES[1].lock().unwrap() = "TestOtherMode";
-    assert!(
-        wait_for(|| MODE_HEARD.lock().unwrap().iter().any(|text| text.starts_with("b:"))),
-        "never performed in its mode"
-    );
+    // Wakes the worker so that it runs its loop again, in the new mode.
+    loop_of(run_loop_of_thread(worker)).push(Work::Native(Box::new(|| {})));
+    NOTED.wait_until(|| MODE_HEARD.lock().unwrap().iter().any(|text| text.starts_with("b:")));
     assert_eq!(heard(), ["other"]);
 }

@@ -9,15 +9,15 @@
 //! observer tests, user defaults persistence/concurrency tests, and Foundation method coverage.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{mpsc, Mutex, MutexGuard, Once};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Once};
 use std::thread::ThreadId;
-use std::time::Duration;
 
 use super::defaults::TEST_DEFAULTS_PATH;
 use super::{post, save_changed_defaults};
 use crate::apple::core_data::{collections, data, plist, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::test_gate::{open_when_blocking, Gate, HANG_LIMIT};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 use crate::apple_system::system_information;
@@ -100,7 +100,7 @@ fn heard_block() -> &'static HeardBlock {
 /// Queued observer block attempting to take the 32-bit guest lock while the poster waits.
 extern "C" fn needs_guest_lock(block: usize) {
     let block = unsafe { &*(block as *const LockBlock) };
-    let got = arm32_bridge::engine::runtime::try_hold_gil(Duration::from_millis(500));
+    let got = arm32_bridge::engine::runtime::try_hold_gil(HANG_LIMIT);
     block.got.store(got.is_some(), SeqCst);
 }
 
@@ -435,12 +435,18 @@ fn apple_queued_block_observers_run_on_their_queue_before_the_post_returns() {
     let block = heard_block();
     observe(name, stuck, block);
     let (done, finished) = mpsc::channel();
+    // Opened when the poster blocks, and again when its post returns.
+    let gate = Arc::new(Gate::new());
+    let poster_gate = gate.clone();
     std::thread::spawn(move || {
+        open_when_blocking(&poster_gate);
         runtime::send(center(), "postNotificationName:object:", &[name, 0]);
         let _ = done.send(());
+        poster_gate.open();
     });
+    gate.wait();
     assert!(
-        finished.recv_timeout(Duration::from_millis(200)).is_err(),
+        finished.try_recv().is_err(),
         "the post returned before its queue could run the block"
     );
     assert!(
@@ -449,7 +455,7 @@ fn apple_queued_block_observers_run_on_their_queue_before_the_post_returns() {
     );
     runtime::send(stuck, "setSuspended:", &[0]);
     assert!(
-        finished.recv_timeout(Duration::from_millis(500)).is_ok(),
+        finished.recv_timeout(HANG_LIMIT).is_ok(),
         "resuming the queue lets the post finish"
     );
     assert_eq!(block.heard.lock().unwrap().len(), 1, "the block ran once, on the queue");

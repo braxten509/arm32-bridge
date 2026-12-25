@@ -14,7 +14,7 @@ use super::cache::Classes;
 use super::encode::{encode, encode_frames};
 use super::resolve::{color_path, compose_groups, resolve};
 use super::snapshot::snapshot;
-use super::test_support::{at, new_layer, new_view, rect, send_struct, setup, view, window, TEXT_FILES};
+use super::test_support::{at, new_layer, new_view, rect, send_struct, setup, view, window, FAR_AHEAD, TEXT_FILES};
 use super::transitions::{layer_pictures, pick_transitions, screen_seen, TRANSITIONS};
 use super::types::{with_gl_contents, with_sampling, Picture, Sampling};
 use super::walk::frames;
@@ -178,7 +178,7 @@ fn transitions_old_pictures_are_screen_as_it_begins() {
         runtime::send(dim, "setFromValue:", &[collections::number_float(0.0)]);
         runtime::send(dim, "setToValue:", &[collections::number_float(1.0)]);
         send_struct(dim, "setDuration:", 0.4f64);
-        let start = run_loop::media_time();
+        let start = run_loop::media_time() + FAR_AHEAD;
         send_struct(dim, "setBeginTime:", start);
         runtime::send(runtime::send(cover, "layer", &[]), "addAnimation:forKey:", &[dim, 0]);
         let sampling = Sampling {
@@ -358,7 +358,7 @@ fn view_growing_in_place_grows_around_its_middle() {
         &[layers::boxed("valueWithCGRect:", rect(0.0, 0.0, 100.0, 100.0))],
     );
     send_struct(animation, "setDuration:", 1.0f64);
-    let start = run_loop::media_time();
+    let start = run_loop::media_time() + FAR_AHEAD;
     send_struct(animation, "setBeginTime:", start);
     runtime::send(
         runtime::send(target, "layer", &[]),
@@ -409,7 +409,7 @@ fn moving_views_send_their_coming_frames() {
     send_struct(animation, "setDuration:", 1.0f64);
     let layer = runtime::send(moving, "layer", &[]);
     // Begins at a set time, so a slow machine doesn't move it on before sampling.
-    let start = run_loop::media_time();
+    let start = run_loop::media_time() + FAR_AHEAD;
     send_struct(animation, "setBeginTime:", start);
     runtime::send(layer, "addAnimation:forKey:", &[animation, 0]);
     let sampling = Sampling {

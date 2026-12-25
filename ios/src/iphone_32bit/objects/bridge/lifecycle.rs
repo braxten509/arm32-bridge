@@ -281,6 +281,8 @@ pub(super) fn initialize(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, class: u
                 guest.without_guest_lock(&mut || {
                     let mut waiting = INIT_DONE.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     while matches!(read_state(&lock(bridge)), Some(InitState::Running(_))) {
+                        #[cfg(test)]
+                        crate::apple::shared::test_gate::about_to_block();
                         waiting = INIT_DONE
                             .1
                             .wait(waiting)

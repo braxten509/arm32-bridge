@@ -25,10 +25,17 @@ static LAST_ANIMATION_TIME: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     /// Per-thread animation lead override used by unit tests via [`with_animation_lead`].
     static LEAD_HERE: Cell<Option<f64>> = const { Cell::new(None) };
+    /// What [`media_time`] gives this thread while a test holds it (`hold_media_time`).
+    #[cfg(test)]
+    static HELD_HERE: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
 /// Returns monotonic seconds matching `CACurrentMediaTime` (for touches, timers, and GL frames).
 pub fn media_time() -> f64 {
+    #[cfg(test)]
+    if let Some(held) = HELD_HERE.with(|cell| cell.get()) {
+        return held;
+    }
     now()
 }
 
@@ -72,6 +79,30 @@ pub fn with_animation_lead<T>(lead: f64, make: impl FnOnce() -> T) -> T {
     let made = make();
     LEAD_HERE.with(|cell| cell.set(before));
     made
+}
+
+/// Stops this thread's media clock an hour ahead until the guard drops.
+///
+/// A slow computer then can't move an animation on between a test's steps, and no other
+/// test's tick, on the real clock, can finish it.
+#[cfg(test)]
+pub fn hold_media_time() -> HeldMediaTime {
+    const AHEAD_SECONDS: f64 = 3600.0;
+    HELD_HERE.with(|cell| cell.set(Some(now() + AHEAD_SECONDS)));
+    HeldMediaTime
+}
+
+/// Lets this thread's media clock run again when dropped (`hold_media_time`).
+///
+/// Only unit tests make one.
+#[cfg(test)]
+pub struct HeldMediaTime;
+
+#[cfg(test)]
+impl Drop for HeldMediaTime {
+    fn drop(&mut self) {
+        HELD_HERE.with(|cell| cell.set(None));
+    }
 }
 
 /// Combines measured `lead` with `extra_ms` margin (`0..=20` ms), capped at `100` ms.

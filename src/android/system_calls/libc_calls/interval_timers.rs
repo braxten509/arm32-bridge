@@ -289,6 +289,7 @@ fn timeval32(value: Duration) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::posix_timers::wait_for_interval_expiry;
     use super::*;
 
     #[test]
@@ -296,22 +297,23 @@ mod tests {
         let _ = arm_interval_timer(ITIMER_REAL, Some((Duration::ZERO, Duration::ZERO)));
         let (_, _, before_fires) = query_interval_timer(ITIMER_REAL);
 
-        let _ = arm_interval_timer(
-            ITIMER_REAL,
-            Some((Duration::from_millis(20), Duration::from_millis(25))),
-        );
+        let long = Duration::from_secs(1_000_000);
+        let _ = arm_interval_timer(ITIMER_REAL, Some((Duration::from_millis(20), long)));
         let (interval, remaining_start, _) = query_interval_timer(ITIMER_REAL);
         assert_eq!(interval, Duration::from_millis(20));
-        assert!(remaining_start > Duration::ZERO && remaining_start <= Duration::from_millis(25));
+        assert!(remaining_start > Duration::ZERO && remaining_start <= long);
 
-        std::thread::sleep(Duration::from_millis(75));
-        let (_, _, after_fires) = query_interval_timer(ITIMER_REAL);
-        assert!(after_fires > before_fires, "expected ITIMER_REAL to fire");
+        // Due as soon as the timer thread looks.
+        let _ = arm_interval_timer(ITIMER_REAL, Some((Duration::from_millis(20), Duration::from_nanos(1))));
+        assert!(
+            wait_for_interval_expiry(ITIMER_REAL, before_fires),
+            "expected ITIMER_REAL to fire"
+        );
 
-        let previous_seconds = set_alarm(3);
+        let previous_seconds = set_alarm(1_000_000);
         assert!(previous_seconds <= 1);
         let remaining_seconds = set_alarm(0);
-        assert!((2..=3).contains(&remaining_seconds));
+        assert!((999_000..=1_000_000).contains(&remaining_seconds));
 
         let (cleared_interval, cleared_remaining, _) = query_interval_timer(ITIMER_REAL);
         assert_eq!(cleared_interval, Duration::ZERO);

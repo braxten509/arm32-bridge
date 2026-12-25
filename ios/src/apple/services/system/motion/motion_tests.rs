@@ -10,12 +10,12 @@
 use crate::apple::screens::typing::TEST_LOCK;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
-use std::time::{Duration, Instant};
 
 use super::attitude::{
     CalibratedMagneticField, Quaternion, RotationMatrix, Triple, REFERENCE_FRAME_ARBITRARY_VERTICAL,
     REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL, UNAVAILABLE_HEADING,
 };
+use super::dispatch::DELIVERY_RELEASED;
 use super::{
     deliver_accelerometer, deliver_attitude, deliver_gyroscope, deliver_magnetometer, on_app_paused, reset_for_tests,
     set_hardware_availability,
@@ -31,8 +31,6 @@ const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 const EPSILON: f64 = 1e-4;
 const HALF_PI: f64 = std::f64::consts::FRAC_PI_2;
 const QUARTER_TURN_COMPONENT: f64 = std::f64::consts::FRAC_1_SQRT_2;
-const CLEANUP_WAIT_LIMIT: Duration = Duration::from_secs(2);
-const CLEANUP_POLL_STEP: Duration = Duration::from_millis(5);
 
 /// Serializes motion tests because they share the process-wide `UIAccelerometer`, `UIDevice`, and `MotionHub`.
 pub(crate) static MOTION_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -115,14 +113,6 @@ fn setup_motion_test() -> std::sync::MutexGuard<'static, ()> {
     LAST_MOTION_EVENT_TYPE.store(-1, Ordering::SeqCst);
     LAST_MOTION_EVENT_SUBTYPE.store(-1, Ordering::SeqCst);
     guard
-}
-
-fn wait_until(condition: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + CLEANUP_WAIT_LIMIT;
-    while !condition() && Instant::now() < deadline {
-        std::thread::sleep(CLEANUP_POLL_STEP);
-    }
-    condition()
 }
 
 fn send_f64(object: Id, selector_name: &str) -> f64 {
@@ -468,7 +458,8 @@ fn motion_manager_push_handlers_respect_queue_suspension_generation_and_dispose_
         counted::pool_pop(snapshot_pool);
         let delivered_gyro_sample = gyroscope_block.last_sample.load(Ordering::SeqCst);
         assert_ne!(delivered_gyro_sample, 0);
-        assert!(wait_until(|| !counted::is_tracked(delivered_gyro_sample)));
+        // Hangs here if the sample is kept.
+        DELIVERY_RELEASED.wait_until(|| !counted::is_tracked(delivered_gyro_sample));
 
         // Filling a suspended queue's in-flight budget must not starve a restarted channel on a new queue.
         let suspended_queue = runtime::send(runtime::send(queues, "alloc", &[]), "init", &[]);

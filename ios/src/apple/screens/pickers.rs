@@ -601,7 +601,7 @@ mod tests {
             let _ = sender.send(property_get(picker, "userInteraction"));
         });
         let touches = receiver
-            .recv_timeout(std::time::Duration::from_millis(500))
+            .recv_timeout(crate::apple::shared::test_gate::HANG_LIMIT)
             .expect("the picker is made");
         assert_eq!(touches, Some(1));
     }

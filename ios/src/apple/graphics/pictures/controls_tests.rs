@@ -12,7 +12,6 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::cache::Classes;
 use super::resolve::{color_path, pixels_per_point, resolve, screen_pictures, IMAGE_PREFIX};
@@ -22,13 +21,14 @@ use super::test_support::{
 };
 use super::types::{with_sampling, Sampling, Shown};
 use super::walk::{flatten, frames};
-use crate::apple::core_data::{collections, progress, run_loop, string};
+use crate::apple::core_data::{collections, progress, string};
 use crate::apple::graphics::drawing::{self, TextLook};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::{animation, layers};
 use crate::apple::screens::controls::{self, Insets};
 use crate::apple::screens::views::{self, image_info, make_image, ImageInfo};
 use crate::apple::shared::object;
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Text on two windows at once keeps every file while both show it,
@@ -451,7 +451,15 @@ fn image_views_show_their_animation_pictures_in_turn() {
     runtime::send(shown, "startAnimating", &[]);
     animation::commit();
     assert_eq!(runtime::send(shown, "isAnimating", &[]) & 0xFF, 1);
-    let start = run_loop::media_time();
+    // The animation's own begin, so a slow machine can't move the samples along it.
+    let copy = runtime::send(
+        runtime::send(shown, "layer", &[]),
+        "animationForKey:",
+        &[string::make("contents")],
+    );
+    let start = property_get(copy, "beginTime")
+        .map(f64::from_bits)
+        .expect("a begin time");
     let at = |offset: f64| {
         let node = with_sampling(
             Sampling {
@@ -564,15 +572,12 @@ fn pressed_pictures_are_ready_on_first_pressed_frame() {
         runtime::send(button, "layoutIfNeeded", &[]);
         resolve(flatten(&window(vec![snapshot(button, &Classes::find(), 0)]))).len()
     };
-    // Shown normally until its picture file is ready (made on its own thread).
-    for _ in 0..200 {
-        if drawn() == 1 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // Shown normally once its picture files are ready (made on their own threads). Drawing asks
+    // for them, and may ask for more once the first are there.
+    drawn();
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::writing_here() == 0);
     assert_eq!(drawn(), 1);
-    std::thread::sleep(Duration::from_millis(500));
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::writing_here() == 0);
     runtime::send(button, "setHighlighted:", &[1]);
     assert_eq!(drawn(), 1, "the darker background is ready at once");
 }

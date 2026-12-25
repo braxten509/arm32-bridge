@@ -335,11 +335,12 @@ fn view_layer_removed_from_its_superlayer_leaves_the_superview() {
 /// position (Apple's implicit action covers bounds too): the size doesn't jump.
 #[test]
 fn layer_new_frame_eases_its_size_too() {
+    let _still = crate::apple::core_data::run_loop::hold_media_time();
     setup();
     let layer = layer_class_layer(runtime::class_named("CALayer"), 0);
     layer_set_frame(layer, 0, Rect::new(0.0, 0.0, 100.0, 10.0));
     animation::commit();
-    // Long implicit duration so a busy machine stays near the initial size during the assertion.
+    // Long implicit duration: the size shown first is well short of the new one.
     send_struct(runtime::class_named("CATransaction"), "setAnimationDuration:", 10.0f64);
     send_struct(layer, "setFrame:", Rect::new(0.0, 0.0, 200.0, 10.0));
     assert!(
@@ -356,6 +357,7 @@ fn layer_new_frame_eases_its_size_too() {
 /// `modelLayer`: the layer itself.
 #[test]
 fn presentation_layers_show_animated_values() {
+    let _still = crate::apple::core_data::run_loop::hold_media_time();
     setup();
     let layer = layer_class_layer(runtime::class_named("CALayer"), 0);
     assert!(runtime::responds(layer, "presentationLayer") && runtime::responds(layer, "modelLayer"));

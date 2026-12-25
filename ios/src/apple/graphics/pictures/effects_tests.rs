@@ -13,7 +13,7 @@ use super::cache::Classes;
 use super::encode::encode;
 use super::resolve::{color_path, screen_pictures};
 use super::snapshot::snapshot;
-use super::test_support::{at, new_layer, new_view, rect, send_struct, setup, window, TEXT_FILES};
+use super::test_support::{at, new_layer, new_view, rect, send_struct, setup, window, FAR_AHEAD, TEXT_FILES};
 use super::types::{with_sampling, Sampling};
 use super::walk::flatten;
 use crate::apple::core_data::{collections, run_loop, string};
@@ -257,7 +257,7 @@ fn replicator_copies_run_instance_delay_apart() {
     runtime::send(slide, "setFromValue:", &[collections::number_float(5.0)]);
     runtime::send(slide, "setToValue:", &[collections::number_float(105.0)]);
     send_struct(slide, "setDuration:", 0.2f64);
-    let start = run_loop::media_time();
+    let start = run_loop::media_time() + FAR_AHEAD;
     send_struct(slide, "setBeginTime:", start);
     runtime::send(dot, "addAnimation:forKey:", &[slide, 0]);
     let sampling = Sampling {

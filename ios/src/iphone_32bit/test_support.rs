@@ -9,7 +9,6 @@
 //! direct handler/stub call runners, and C++ runtime / polling helpers.
 
 use std::sync::{Mutex, MutexGuard, Once};
-use std::time::Duration;
 
 use arm32_bridge::engine::memory;
 use arm32_bridge::engine::runtime::{self, mem, Args, GuestCpu};
@@ -17,9 +16,6 @@ use arm32_bridge::iphone_32bit;
 
 use crate::apple::core_data::data::HeapHeld;
 use crate::loader::run;
-
-const POLL_ATTEMPTS: usize = 200;
-const POLL_INTERVAL_MS: u64 = 10;
 
 /// Registers the 64-bit host symbols and 32-bit stand-ins once across every 32-bit test module.
 pub(crate) fn setup() {
@@ -132,15 +128,4 @@ pub(crate) fn program_import(name: &str) -> u32 {
         assert!(iphone_32bit::provides_function(name), "nothing provides {name}");
         runtime::stub_for(name)
     })
-}
-
-/// Polls `done` every 10 ms for up to 2 seconds and reports whether it became true.
-pub(crate) fn soon(done: impl Fn() -> bool) -> bool {
-    for _ in 0..POLL_ATTEMPTS {
-        if done() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
-    }
-    done()
 }

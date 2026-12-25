@@ -9,7 +9,6 @@
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, Once};
-use std::time::Duration;
 
 use super::super::geometry::{Point, IDENTITY_3D};
 use super::layer_bridge::{layer_animation_for_key, layer_remove_all_animations};
@@ -184,8 +183,7 @@ fn check_animation_under_lead(lead: f64) {
         "lead {lead}: added, begins {:.4} s after now",
         begin - before
     );
-    // Busy for 20 ms more in the same turn: the animation begins at commit.
-    std::thread::sleep(Duration::from_millis(20));
+    // Later in the same turn: the animation begins at commit.
     let (before, _) = (run_loop::media_time(), commit());
     let after = run_loop::media_time();
     let begin = number(copy, "beginTime", 0.0);
@@ -194,32 +192,27 @@ fn check_animation_under_lead(lead: f64) {
         "lead {lead}: committed, begins {:.4} s after now",
         begin - before
     );
-    // Tick on the animation clock until removed: it must end `lead` sooner in real time.
-    // Each tick's clock reading is fenced by media time read just before and after, so
-    // the check holds however late the ticks run on a busy machine.
-    let (expected_end, give_up) = (begin + 0.1 - lead, before + 0.4);
-    let (mut last_kept, mut removed) = (f64::NEG_INFINITY, None);
-    loop {
-        let media_before = run_loop::media_time();
-        let clock = run_loop::animation_time();
-        let media_after = run_loop::media_time();
-        tick_at(Some(layer), clock);
-        if layer_animation_for_key(layer, 0, string::make("fade")) == 0 {
-            removed = Some(media_after);
-            break;
-        }
-        if media_before > give_up {
-            break;
-        }
-        last_kept = media_before;
-        std::thread::sleep(Duration::from_micros(500));
-    }
-    let removed = removed.unwrap_or_else(|| panic!("lead {lead}: never removed"));
+    // The animation clock runs `lead` ahead of media time, and the animation is shown until its
+    // end on that clock, so it ends `lead` sooner in real time.
+    let media_before = run_loop::media_time();
+    let clock = run_loop::animation_time();
+    let media_after = run_loop::media_time();
     assert!(
-        last_kept < expected_end + 1e-6 && removed >= expected_end - 1e-6,
-        "lead {lead}: still shown {:.4} s and gone {:.4} s after its last frame",
-        last_kept - expected_end,
-        removed - expected_end
+        clock >= media_before + lead - 1e-9 && clock <= media_after + lead + 1e-9,
+        "lead {lead}: the clock is {:.4} s ahead",
+        clock - media_before
+    );
+    tick_at(Some(layer), begin + 0.1 - 1e-4);
+    assert_ne!(
+        layer_animation_for_key(layer, 0, string::make("fade")),
+        0,
+        "lead {lead}: gone before its end"
+    );
+    tick_at(Some(layer), begin + 0.1 + 1e-4);
+    assert_eq!(
+        layer_animation_for_key(layer, 0, string::make("fade")),
+        0,
+        "lead {lead}: never removed"
     );
     layer_remove_all_animations(layer, 0);
 }
@@ -277,6 +270,7 @@ fn screen_shows_nothing_from_before_commit() {
 /// the same animation timestamp 10 ms earlier in real time.
 #[test]
 fn lead_change_moves_the_wake_already_set() {
+    let _still = run_loop::hold_media_time();
     let wake = Mutex::new(f64::INFINITY);
     let posted = RefCell::new(Vec::new());
     let (end, first_span) = run_loop::with_animation_lead(0.026, || {

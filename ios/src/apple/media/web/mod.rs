@@ -5,8 +5,8 @@
 //! offline-by-default iPhone behavior; in `Record` and `Offline` modes requests route through
 //! `gamebridge_offline`.
 //!
-//! Main parts, in order: `CFNetwork` and Foundation submodules, companion tests, `register`, and
-//! shared fetch helpers.
+//! Main parts, in order: `CFNetwork` and Foundation submodules, companion tests and the lock tests
+//! share over the offline setting, `register`, and shared fetch helpers.
 
 mod cfnetwork;
 mod connection;
@@ -45,6 +45,28 @@ pub use network_constants::CFStreamError;
 
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
+
+#[cfg(test)]
+static OFFLINE_SETTING: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Keeps the offline setting, which the whole test program shares, off until the guard is dropped.
+///
+/// For a test whose result depends on it. Take it before any other test lock or a turn as the main
+/// thread, so that no two tests wait for each other.
+#[cfg(test)]
+pub(crate) fn keep_offline_setting_off() -> std::sync::RwLockReadGuard<'static, ()> {
+    OFFLINE_SETTING
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Lets one test switch the offline setting while every test that depends on it waits.
+#[cfg(test)]
+fn take_offline_setting() -> std::sync::RwLockWriteGuard<'static, ()> {
+    OFFLINE_SETTING
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Registers percent-encoding helpers, full `CFNetwork` C APIs, and Foundation URL classes.
 pub fn register(registry: &mut Registry) {

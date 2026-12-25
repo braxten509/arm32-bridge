@@ -84,6 +84,7 @@ fn shape_layers_stroke_with_their_caps_joins_and_dashes() {
 /// running Core Animation animation shows over its own values.
 #[test]
 fn views_follow_their_layers_anchor_z_order_and_animations() {
+    let _still = crate::apple::core_data::run_loop::hold_media_time();
     setup();
     let parent = new_view("UIView", rect(0.0, 0.0, 300.0, 300.0));
     let (turned, plain) = (

@@ -1,7 +1,7 @@
 //! Unit tests for snapshot node caching, dirty invalidation, label look caching, and file holding.
 //!
 //! Run under `cargo test` for `crate::apple::graphics::pictures`. Uses `super::{cache, schedule,
-//! test_support, tick, types, verify, walk}`, `crate::apple::core_data::{changes, collections,
+//! test_support, tick, types, verify, walk}`, `crate::apple::core_data::{collections,
 //! run_loop, string}`, `crate::apple::graphics::{drawing, geometry, layers}`,
 //! `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 use super::cache::{label_look_kept, with_caching, LOOKS_MADE};
 use super::schedule::{hold_list, HOLD_MOST};
 use super::test_support::{
-    all_frames, commit_build, full_build, new_view, rect, send_struct, setup, soon, white_picture,
+    all_frames, commit_build, full_build, new_view, rect, send_struct, setup, white_picture, FAR_AHEAD,
 };
 use super::tick::first_frame;
 use super::types::Sampling;
 use super::verify::{commit_needed, mark_committed};
 use super::walk::flatten;
-use crate::apple::core_data::{changes, collections, run_loop, string};
+use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::graphics::{drawing, layers};
 use crate::apple::screens::views::{self, ImageInfo};
@@ -61,17 +61,10 @@ fn no_change_commits_nothing_and_view_changes_do() {
 fn picture_file_finishing_in_background_marks_change() {
     setup();
     let image = white_picture(4, 4);
-    let before = changes::generation();
     drawing::picture_file(image);
-    let mut marked = false;
-    for _ in 0..20 {
-        if changes::generation() != before {
-            marked = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(marked, "the background picture file marks a change");
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::writing_here() == 0);
+    assert!(drawing::picture_file(image).is_some(), "the picture file is written");
+    assert_eq!(drawing::marked_here(), 1, "the background picture file marks a change");
 }
 
 /// An image view given a new picture made in memory: while its file is
@@ -96,10 +89,8 @@ fn new_picture_comes_with_rest_of_its_change() {
         "the list waits for the picture's file"
     );
     drawing::test_hold_writing(picture, false);
-    assert!(
-        soon(|| drawing::picture_file(picture).is_some()),
-        "the file is written once let go"
-    );
+    // The file is written once let go.
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::picture_file(picture).is_some());
     let (pictures, waiting) = first_frame(&nodes);
     assert!(
         !waiting && !hold_list(waiting, &mut since, start + Duration::from_millis(10)),
@@ -158,10 +149,8 @@ fn picture_that_cant_be_made_holds_nothing() {
     };
     runtime::send(shown, "setImage:", &[unreadable()]);
     let nodes = vec![commit_build(window, None)];
-    assert!(
-        soon(|| !first_frame(&nodes).1),
-        "once its writer gave up, nothing waits"
-    );
+    // Once its writer gave up, nothing waits.
+    drawing::PICTURE_WRITTEN.wait_until(|| !first_frame(&nodes).1);
     let mut since = None;
     assert!(!hold_list(false, &mut since, Instant::now()), "nothing is held");
     // And while its writer still tries, it waits like any other.
@@ -171,7 +160,8 @@ fn picture_that_cant_be_made_holds_nothing() {
     let nodes = vec![commit_build(window, None)];
     assert!(first_frame(&nodes).1, "a writer still at work is waited for");
     drawing::test_hold_writing(other, false);
-    assert!(soon(|| !first_frame(&nodes).1), "until it gives up");
+    // Until it gives up.
+    drawing::PICTURE_WRITTEN.wait_until(|| !first_frame(&nodes).1);
 }
 
 /// A picture whose file never comes (a game making a new picture every
@@ -402,7 +392,7 @@ fn animated_child_under_static_parent_is_rebuilt_while_list_matches_full_build()
     );
     send_struct(animation, "setDuration:", 1.0f64);
     let layer = runtime::send(moving, "layer", &[]);
-    let start = run_loop::media_time();
+    let start = run_loop::media_time() + FAR_AHEAD;
     send_struct(animation, "setBeginTime:", start);
     runtime::send(layer, "addAnimation:forKey:", &[animation, 0]);
     // A build without coming frames (as before an animation's commit),

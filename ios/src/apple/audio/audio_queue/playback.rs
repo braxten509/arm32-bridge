@@ -15,9 +15,9 @@ use super::super::audio_file::{Asbd, LPCM};
 use super::super::sound;
 use super::decode::{remap, stride, Decoder};
 use super::{
-    clear, decode_pending, deliver, ensure_decoder, queue, InputCallback, OutputCallback, Pending, PropertyListener,
-    Queue, State, BUFFER_EMPTY, CALLBACK_WAIT, CANNOT_START, ENQUEUE_DURING_RESET, INVALID_BUFFER, INVALID_RUN_STATE,
-    IS_RUNNING, MAX_CHANNELS, MAX_SAMPLE_RATE, OUT_OF_MEMORY, PARAMETER, QUEUES, UNSUPPORTED_FORMAT,
+    callback_wait, clear, decode_pending, deliver, ensure_decoder, queue, InputCallback, OutputCallback, Pending,
+    PropertyListener, Queue, State, BUFFER_EMPTY, CANNOT_START, ENQUEUE_DURING_RESET, INVALID_BUFFER,
+    INVALID_RUN_STATE, IS_RUNNING, MAX_CHANNELS, MAX_SAMPLE_RATE, OUT_OF_MEMORY, PARAMETER, QUEUES, UNSUPPORTED_FORMAT,
 };
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple_objects::runtime::Id;
@@ -271,7 +271,7 @@ pub(super) extern "C" fn dispose(handle: usize, _immediate: u8) -> i32 {
     let Some(queue_ref) = queue(handle) else {
         return PARAMETER;
     };
-    let Some(turn) = queue_ref.take_turn(Some(CALLBACK_WAIT)) else {
+    let Some(turn) = queue_ref.take_turn(Some(callback_wait())) else {
         crate::log!("AudioQueueDispose: a buffer callback on another thread is still running; the queue stays");
         return INVALID_RUN_STATE;
     };
@@ -549,7 +549,7 @@ fn call_back(
 /// rejecting re-enqueueing from those callbacks. If another thread's callback does not finish
 /// in time, nothing changes and `INVALID_RUN_STATE` is returned.
 fn flush_all(queue_ref: &Queue, handle: usize, stop_queue: bool) -> i32 {
-    let Some(_turn) = queue_ref.take_turn(Some(CALLBACK_WAIT)) else {
+    let Some(_turn) = queue_ref.take_turn(Some(callback_wait())) else {
         crate::log!(
             "AudioQueue{}: a buffer callback on another thread is still running; nothing was done",
             if stop_queue { "Stop" } else { "Reset" }

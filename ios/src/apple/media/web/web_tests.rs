@@ -6,6 +6,7 @@
 //! Main parts, in order: shared retain-count tracking statics, delegate test methods, and tests
 //! for `NSURLConnection` delegate lifetime and `NSURLCache` configuration.
 
+use super::{keep_offline_setting_off, take_offline_setting};
 use crate::apple::core_data::{data, run_loop, string};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -14,12 +15,9 @@ use gamebridge_offline::{EngineOptions, OfflineMode};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Mutex, Once};
-use std::time::Instant;
 
 const DEFAULT_CACHE_MEMORY_BYTES: usize = 512 * 1024;
-const CALLBACK_WAIT_SECONDS: f64 = 5.0;
 
-static WEB_TEST_LOCK: Mutex<()> = Mutex::new(());
 static COUNTS: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
 static COUNTS_IN_CALLBACK: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
 static RECEIVED_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -31,7 +29,7 @@ static RECEIVED_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// connection tells its delegate nothing more and releases it immediately.
 #[test]
 fn connection_holds_its_delegate_until_its_last_callback() {
-    let _guard = WEB_TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _offline = keep_offline_setting_off();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let _ = gamebridge_offline::set_global_mode(OfflineMode::Off);
@@ -70,18 +68,13 @@ fn connection_holds_its_delegate_until_its_last_callback() {
     // Cancelled before its start: other tests run the main loop too.
     runtime::send(connection, "cancel", &[]);
     runtime::send(connection, "start", &[]);
-    let start = Instant::now();
-    while start.elapsed().as_secs_f64() < CALLBACK_WAIT_SECONDS {
-        run_loop::run_main_loop_briefly();
-        if COUNTS_IN_CALLBACK
+    run_loop::run_main_loop_until(|| {
+        COUNTS_IN_CALLBACK
             .lock()
             .unwrap()
             .iter()
             .any(|entry| entry.0 == failing)
-        {
-            break;
-        }
-    }
+    });
     let heard = COUNTS_IN_CALLBACK.lock().unwrap().clone();
     assert_eq!(
         heard
@@ -195,13 +188,18 @@ extern "C" fn session_delegate_complete(_this: Id, _selector: Sel, _session: Id,
 
 #[test]
 fn url_connection_and_session_record_then_replay_offline_without_server() {
-    let _guard = WEB_TEST_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _offline = take_offline_setting();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
 
     let temporary_root = std::env::temp_dir().join(format!("gb-ios-web-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temporary_root);
     std::fs::create_dir_all(&temporary_root).unwrap();
+    // The download goes into the app's home, which needs a game folder: one another test chose,
+    // or else the temporary folder.
+    if crate::loader::try_app_folder().is_none() {
+        crate::loader::set_guest32_app("", &std::env::temp_dir().to_string_lossy());
+    }
     let _ = gamebridge_offline::init_global(EngineOptions {
         files_folder: temporary_root.clone(),
         library_folder: None,
@@ -311,13 +309,7 @@ fn url_connection_and_session_record_then_replay_offline_without_server() {
     let download_task = runtime::send(session, "downloadTaskWithURL:", &[url_two]);
     runtime::send(download_task, "resume", &[]);
 
-    let start = Instant::now();
-    while start.elapsed().as_secs_f64() < CALLBACK_WAIT_SECONDS {
-        run_loop::run_main_loop_briefly();
-        if RECEIVED_EVENTS.lock().unwrap().len() >= 7 {
-            break;
-        }
-    }
+    run_loop::run_main_loop_until(|| RECEIVED_EVENTS.lock().unwrap().len() >= 7);
     let events = RECEIVED_EVENTS.lock().unwrap().clone();
     assert!(events.contains(&"response:200".to_string()), "got {events:?}");
     assert!(events.contains(&"data:hello-recorded".to_string()), "got {events:?}");

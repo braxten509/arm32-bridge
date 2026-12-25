@@ -314,7 +314,11 @@ fn forget_texts(statement_handle: u32) {
 
 /// Runs a SQLite call with the guest lock released so callbacks can safely re-acquire it.
 fn unlocked<R>(call: impl FnOnce() -> R) -> R {
-    runtime::without_gil(call)
+    runtime::without_gil(|| {
+        #[cfg(test)]
+        crate::apple::shared::test_gate::about_to_block();
+        call()
+    })
 }
 
 fn database(guest: u32) -> *mut sql::sqlite3 {

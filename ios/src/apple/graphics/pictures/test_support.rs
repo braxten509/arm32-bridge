@@ -11,7 +11,6 @@
 //! commit/frame snapshot helpers, and pixel/image creation helpers.
 
 use std::sync::{Arc, Mutex, Once};
-use std::time::Duration;
 
 use super::cache::{build_windows, commit_dirty, keep_reusable, Classes};
 use super::snapshot::snapshot;
@@ -26,6 +25,11 @@ use crate::loader::run;
 /// Held by tests that make text files: they share one cache, and a test
 /// checking that files stay must not see another test's screen evict them.
 pub(super) static TEXT_FILES: Mutex<()> = Mutex::new(());
+
+/// Set begin times start this many seconds ahead of now.
+///
+/// No other test's tick can then finish the animation before it is sampled, however slow the computer.
+pub(super) const FAR_AHEAD: f64 = 3600.0;
 
 /// Initializes the iOS runtime and framework classes once per test process.
 pub(super) fn setup() {
@@ -83,16 +87,6 @@ pub(super) fn at(picture: &Picture, x: f64, y: f64) -> (f64, f64) {
         (place.a * x + place.c * y + place.tx).round(),
         (place.b * x + place.d * y + place.ty).round(),
     )
-}
-
-/// Polls (20 ms steps, at most 0.5 s) until `done`.
-pub(super) fn soon(done: impl Fn() -> bool) -> bool {
-    (0..25).any(|_| {
-        done() || {
-            std::thread::sleep(Duration::from_millis(20));
-            false
-        }
-    }) || done()
 }
 
 /// One commit as `tick` makes it: the marks since the last one are

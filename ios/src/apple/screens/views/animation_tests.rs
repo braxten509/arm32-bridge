@@ -131,129 +131,135 @@ fn old_style_animations_tell_their_delegate_when_they_stop() {
 /// Checks view animation presentation values, completion timing, legacy blocks, and touch ignoring.
 #[test]
 fn view_animations_show_the_way_and_finish_at_the_end() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(run::setup);
-    static FINISHED: AtomicUsize = AtomicUsize::new(0);
-    static STOPPED: AtomicUsize = AtomicUsize::new(0);
-    let view = runtime::send(runtime::class_named("UIView"), "alloc", &[]);
-    send_rect(view, "initWithFrame:", Rect::new(0.0, 0.0, 100.0, 100.0));
-    let layer = view_state(view).layer;
-    let shown = |time: f64| {
-        let model = animation::Shown::new(
-            view_alpha(view, 0),
-            view_center(view, 0),
-            layers::transform(layer),
-            None,
-        );
-        animation::presented_at(layer, model, time)
-    };
-    extern "C" fn completion_invoke(_block: usize, finished: u8) {
-        FINISHED.store(1 + finished as usize, Ordering::SeqCst);
-    }
-    let completion = test_completion(completion_invoke);
-    let animations = media::make_callback(view, |target| {
-        view_set_center(target, 0, Point { x: 250.0, y: 50.0 });
-        view_set_alpha(target, 0, 0.0);
-    });
-    const LINEAR: usize = 3 << 16;
-    let start = run_loop::media_time();
-    animate_delay(0, 0, 0.4, 0.1, LINEAR, animations, completion);
-    // The animation began somewhere between the two clock readings, so its halfway may lag by that.
-    let late = run_loop::media_time() - start;
-    assert_eq!(
-        (view_center(view, 0), view_alpha(view, 0)),
-        (Point { x: 250.0, y: 50.0 }, 0.0),
-        "the view takes its new values at once"
-    );
-    let waiting = shown(start + 0.05);
-    assert!(
-        (waiting.position.x - 50.0).abs() < 1.0 && waiting.opacity > 0.99,
-        "the old values show during the delay: {waiting:?}"
-    );
-    let half = shown(start + 0.3);
-    assert!(
-        (half.position.x - 150.0).abs() < 2.0 + late * 200.0 / 0.4 && (half.opacity - 0.5).abs() < 0.02 + late / 0.4,
-        "halfway along a straight curve: {half:?}"
-    );
-    animation::tick_at(Some(layer), start + 0.3);
-    assert_eq!(FINISHED.load(Ordering::SeqCst), 0, "not finished halfway");
-    animation::tick_at(Some(layer), start + 0.55);
-    assert_eq!(FINISHED.load(Ordering::SeqCst), 2, "finished = YES once they end");
-    assert_eq!(
-        shown(start + 0.6).position.x,
-        250.0,
-        "the new values show after the end"
-    );
-
-    // iOS 3 style: the block's own duration and curve; its delegate hears did-stop at the end.
-    extern "C" fn stopped(_this: Id, _selector: Sel, _identifier: Id, finished: Id, _context: usize) {
-        STOPPED.store(
-            1 + (collections::number_as_f64(finished) != 0.0) as usize,
-            Ordering::SeqCst,
-        );
-    }
-    let class = define_class("G32MovingViewDelegate", "NSObject", 8);
-    methods(class, &[("animationDidStop:finished:context:", stopped as usize)]);
-    let delegate = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
-    let uiview = runtime::class_named("UIView");
-    let send_f64 = |name: &str, value: f64| {
-        let selector = runtime::sel(name);
-        let implementation = runtime::imp_for(uiview, selector).expect(name);
-        let function: extern "C" fn(Class, Sel, f64) = unsafe { std::mem::transmute(implementation) };
-        function(uiview, selector, value)
-    };
-    let _old_animation_guard = OLD_ANIMATION_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    runtime::send(uiview, "beginAnimations:context:", &[0, 0]);
-    send_f64("setAnimationDuration:", 0.3);
-    runtime::send(uiview, "setAnimationCurve:", &[3]);
-    runtime::send(uiview, "setAnimationDelegate:", &[delegate]);
-    runtime::send(
-        uiview,
-        "setAnimationDidStopSelector:",
-        &[runtime::sel("animationDidStop:finished:context:")],
-    );
-    view_set_center(view, 0, Point { x: 50.0, y: 50.0 });
-    let start = run_loop::media_time();
-    runtime::send(uiview, "commitAnimations", &[]);
-    let late = run_loop::media_time() - start;
-    let half = shown(start + 0.15);
-    assert!(
-        (half.position.x - 150.0).abs() < 2.0 + late * 200.0 / 0.3,
-        "halfway back: {half:?}"
-    );
-    animation::tick_at(Some(layer), start + 0.1);
-    assert_eq!(STOPPED.load(Ordering::SeqCst), 0, "the delegate waits for the end");
-    animation::tick_at(Some(layer), start + 0.35);
-    assert_eq!(
-        STOPPED.load(Ordering::SeqCst),
-        2,
-        "did-stop with finished = YES at the end"
-    );
-
-    // A view resized as it moves slides there (its size animates too).
-    let resize = media::make_callback(view, |target| {
-        send_rect(target, "setFrame:", Rect::new(300.0, 0.0, 40.0, 100.0))
-    });
-    let start = run_loop::media_time();
-    animate_delay(0, 0, 0.4, 0.0, LINEAR, resize, 0);
-    let late = run_loop::media_time() - start;
-    assert!(
-        (shown(start + 0.2).position.x - 185.0).abs() < 2.0 + late * 270.0 / 0.4,
-        "resized: slides halfway too"
-    );
-
-    // While the app ignores interaction events, new touches go nowhere.
+    let _still = run_loop::hold_media_time();
     let _turn = typing::TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    begin_ignoring_interaction(0, 0);
-    begin_ignoring_interaction(0, 0);
-    end_ignoring_interaction(0, 0);
-    assert!(ignoring_touches(), "the calls nest");
-    end_ignoring_interaction(0, 0);
-    assert!(!ignoring_touches());
+    let _old_animation_guard = OLD_ANIMATION_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // One main turn throughout: no other test's run loop runs anything between what is asked
+    // for here and the look at it.
+    run_loop::as_main(|| {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(run::setup);
+        static FINISHED: AtomicUsize = AtomicUsize::new(0);
+        static STOPPED: AtomicUsize = AtomicUsize::new(0);
+        let view = runtime::send(runtime::class_named("UIView"), "alloc", &[]);
+        send_rect(view, "initWithFrame:", Rect::new(0.0, 0.0, 100.0, 100.0));
+        let layer = view_state(view).layer;
+        let shown = |time: f64| {
+            let model = animation::Shown::new(
+                view_alpha(view, 0),
+                view_center(view, 0),
+                layers::transform(layer),
+                None,
+            );
+            animation::presented_at(layer, model, time)
+        };
+        extern "C" fn completion_invoke(_block: usize, finished: u8) {
+            FINISHED.store(1 + finished as usize, Ordering::SeqCst);
+        }
+        let completion = test_completion(completion_invoke);
+        let animations = media::make_callback(view, |target| {
+            view_set_center(target, 0, Point { x: 250.0, y: 50.0 });
+            view_set_alpha(target, 0, 0.0);
+        });
+        const LINEAR: usize = 3 << 16;
+        let start = run_loop::media_time();
+        animate_delay(0, 0, 0.4, 0.1, LINEAR, animations, completion);
+        // The animation began somewhere between the two clock readings, so its halfway may lag by that.
+        let late = run_loop::media_time() - start;
+        assert_eq!(
+            (view_center(view, 0), view_alpha(view, 0)),
+            (Point { x: 250.0, y: 50.0 }, 0.0),
+            "the view takes its new values at once"
+        );
+        let waiting = shown(start + 0.05);
+        assert!(
+            (waiting.position.x - 50.0).abs() < 1.0 && waiting.opacity > 0.99,
+            "the old values show during the delay: {waiting:?}"
+        );
+        let half = shown(start + 0.3);
+        assert!(
+            (half.position.x - 150.0).abs() < 2.0 + late * 200.0 / 0.4
+                && (half.opacity - 0.5).abs() < 0.02 + late / 0.4,
+            "halfway along a straight curve: {half:?}"
+        );
+        animation::tick_at(Some(layer), start + 0.3);
+        assert_eq!(FINISHED.load(Ordering::SeqCst), 0, "not finished halfway");
+        animation::tick_at(Some(layer), start + 0.55);
+        assert_eq!(FINISHED.load(Ordering::SeqCst), 2, "finished = YES once they end");
+        assert_eq!(
+            shown(start + 0.6).position.x,
+            250.0,
+            "the new values show after the end"
+        );
+
+        // iOS 3 style: the block's own duration and curve; its delegate hears did-stop at the end.
+        extern "C" fn stopped(_this: Id, _selector: Sel, _identifier: Id, finished: Id, _context: usize) {
+            STOPPED.store(
+                1 + (collections::number_as_f64(finished) != 0.0) as usize,
+                Ordering::SeqCst,
+            );
+        }
+        let class = define_class("G32MovingViewDelegate", "NSObject", 8);
+        methods(class, &[("animationDidStop:finished:context:", stopped as usize)]);
+        let delegate = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
+        let uiview = runtime::class_named("UIView");
+        let send_f64 = |name: &str, value: f64| {
+            let selector = runtime::sel(name);
+            let implementation = runtime::imp_for(uiview, selector).expect(name);
+            let function: extern "C" fn(Class, Sel, f64) = unsafe { std::mem::transmute(implementation) };
+            function(uiview, selector, value)
+        };
+        runtime::send(uiview, "beginAnimations:context:", &[0, 0]);
+        send_f64("setAnimationDuration:", 0.3);
+        runtime::send(uiview, "setAnimationCurve:", &[3]);
+        runtime::send(uiview, "setAnimationDelegate:", &[delegate]);
+        runtime::send(
+            uiview,
+            "setAnimationDidStopSelector:",
+            &[runtime::sel("animationDidStop:finished:context:")],
+        );
+        view_set_center(view, 0, Point { x: 50.0, y: 50.0 });
+        let start = run_loop::media_time();
+        runtime::send(uiview, "commitAnimations", &[]);
+        let late = run_loop::media_time() - start;
+        let half = shown(start + 0.15);
+        assert!(
+            (half.position.x - 150.0).abs() < 2.0 + late * 200.0 / 0.3,
+            "halfway back: {half:?}"
+        );
+        animation::tick_at(Some(layer), start + 0.1);
+        assert_eq!(STOPPED.load(Ordering::SeqCst), 0, "the delegate waits for the end");
+        animation::tick_at(Some(layer), start + 0.35);
+        assert_eq!(
+            STOPPED.load(Ordering::SeqCst),
+            2,
+            "did-stop with finished = YES at the end"
+        );
+
+        // A view resized as it moves slides there (its size animates too).
+        let resize = media::make_callback(view, |target| {
+            send_rect(target, "setFrame:", Rect::new(300.0, 0.0, 40.0, 100.0))
+        });
+        let start = run_loop::media_time();
+        animate_delay(0, 0, 0.4, 0.0, LINEAR, resize, 0);
+        let late = run_loop::media_time() - start;
+        assert!(
+            (shown(start + 0.2).position.x - 185.0).abs() < 2.0 + late * 270.0 / 0.4,
+            "resized: slides halfway too"
+        );
+
+        // While the app ignores interaction events, new touches go nowhere.
+        begin_ignoring_interaction(0, 0);
+        begin_ignoring_interaction(0, 0);
+        end_ignoring_interaction(0, 0);
+        assert!(ignoring_touches(), "the calls nest");
+        end_ignoring_interaction(0, 0);
+        assert!(!ignoring_touches());
+    });
 }
 
 /// Checks `transitionFromView:toView:` subview ordering with and without a transition style.
@@ -289,32 +295,34 @@ fn view_transitions_add_on_top_and_remove_when_apple_does() {
 fn completion_blocks_are_released_after_they_run() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
-    let counts: &'static Counts = Box::leak(Box::default());
-    let mut queued: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
-    animate_with(view_timing(0.2, 0.0, 0), 0, counting(counts), |work| queued.push(work));
-    queued.pop().unwrap()();
-    assert_eq!(
-        counts.get(),
-        (1, 1),
-        "(copies, disposals): an animation block's completion"
-    );
-    transition_controllers(0, 0, 0.0, 0, 0, counting(counts), |_, work| queued.push(work));
-    queued.pop().unwrap()();
-    assert_eq!(counts.get(), (2, 2), "transitionFromViewController:'s");
-    let parent = new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
-    let (from, to) = (
-        new_test_view("UIView", Rect::default()),
-        new_test_view("UIView", Rect::default()),
-    );
-    attach(parent, from, None);
-    transition_from_view(0, 0, from, to, 0.0, 0, counting(counts));
-    complete_after(0.0, counting(counts));
-    complete_after(0.01, counting(counts));
-    let end = run_loop::media_time() + 0.5;
-    while counts.get().1 < 5 && run_loop::media_time() < end {
-        run_loop::run_main_loop_briefly();
-    }
-    assert_eq!(counts.get(), (5, 5), "transitionFromView:'s and a presentation's");
+    // One main turn throughout: no other test's run loop runs anything between what is asked
+    // for here and the look at it.
+    run_loop::as_main(|| {
+        let counts: &'static Counts = Box::leak(Box::default());
+        let mut queued: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        animate_with(view_timing(0.2, 0.0, 0), 0, counting(counts), |work| queued.push(work));
+        queued.pop().unwrap()();
+        assert_eq!(
+            counts.get(),
+            (1, 1),
+            "(copies, disposals): an animation block's completion"
+        );
+        transition_controllers(0, 0, 0.0, 0, 0, counting(counts), |_, work| queued.push(work));
+        queued.pop().unwrap()();
+        assert_eq!(counts.get(), (2, 2), "transitionFromViewController:'s");
+        let parent = new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
+        let (from, to) = (
+            new_test_view("UIView", Rect::default()),
+            new_test_view("UIView", Rect::default()),
+        );
+        attach(parent, from, None);
+        transition_from_view(0, 0, from, to, 0.0, 0, counting(counts));
+        complete_after(0.0, counting(counts));
+        complete_after(0.01, counting(counts));
+        // Past the longest of the delays.
+        run_loop::run_main_loop_after(1.0);
+        assert_eq!(counts.get(), (5, 5), "transitionFromView:'s and a presentation's");
+    });
 }
 
 /// Checks that committing an empty iOS 3 animation block calls did-stop immediately without will-start.
@@ -381,6 +389,7 @@ fn empty_old_style_commits_tell_did_stop_at_once() {
 /// Checks no-op animation skipping and `BeginFromCurrentState` starting values.
 #[test]
 fn setting_the_value_an_animation_heads_for_adds_no_animation() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     static FIRST: AtomicUsize = AtomicUsize::new(0);
@@ -449,6 +458,7 @@ fn setting_the_value_an_animation_heads_for_adds_no_animation() {
 /// Checks nested block timing inheritance and `UIViewAnimationOptionLayoutSubviews`.
 #[test]
 fn nested_animation_blocks_take_the_outer_blocks_timing() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let view = new_test_view("UIView", Rect::new(0.0, 0.0, 100.0, 100.0));
@@ -485,6 +495,7 @@ fn nested_animation_blocks_take_the_outer_blocks_timing() {
 /// Checks that bounds, position, and backgroundColor animate inside an animation block.
 #[test]
 fn size_and_colour_animate_in_block() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let view = new_test_view("UIView", Rect::new(0.0, 0.0, 100.0, 100.0));

@@ -30,6 +30,10 @@ const MAX_SLEEP_SECONDS: f64 = 3600.0;
 const DEFAULT_THREAD_PRIORITY: f64 = 0.5;
 const QUALITY_OF_SERVICE_DEFAULT: isize = -1;
 
+/// Opened each time an `NSThread` has finished, so a test can wait for that.
+#[cfg(test)]
+pub(super) static THREAD_FINISHED: crate::apple::shared::test_gate::Gate = crate::apple::shared::test_gate::Gate::new();
+
 thread_local! {
     pub(super) static CURRENT_THREAD: Cell<Id> = const { Cell::new(0) };
 }
@@ -106,6 +110,8 @@ pub(super) fn spawn(thread: Id, target: Id, selector: Sel, argument: Id, why: &s
             end_thread_loop(thread);
             properties::property_set(thread, "executing", 0);
             properties::property_set(thread, "finished", 1);
+            #[cfg(test)]
+            THREAD_FINISHED.open();
             // Final safe point for any deallocations queued while this thread ran.
             counted::dealloc_pending();
         })
@@ -179,6 +185,8 @@ fn spawn_block(thread: Id, copied_block: usize, why: &str) {
             end_thread_loop(thread);
             properties::property_set(thread, "executing", 0);
             properties::property_set(thread, "finished", 1);
+            #[cfg(test)]
+            THREAD_FINISHED.open();
             counted::dealloc_pending();
         })
         .expect("can't start a thread");

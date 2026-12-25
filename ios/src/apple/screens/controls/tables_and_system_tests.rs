@@ -13,7 +13,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
-use std::time::{Duration, Instant};
 
 use super::control::{targets_add, targets_remove};
 use super::helpers::{frame_of, new_object, new_view_named, send_point, set_frame};
@@ -31,6 +30,11 @@ use crate::loader::run;
 /// Copied framework completion blocks are released after running, replacement, or observer removal.
 #[test]
 fn framework_completion_blocks_are_released_when_done() {
+    let _offline = crate::apple::media::web::keep_offline_setting_off();
+    run_loop::as_main(release_each_completion_block);
+}
+
+fn release_each_completion_block() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let counts: &'static Counts = Box::leak(Box::default());
@@ -81,10 +85,9 @@ fn framework_completion_blocks_are_released_when_done() {
     );
     runtime::send(center, "removeObserver:", &[token]);
     assert_eq!(counts.get().0, 12, "each block was copied once");
-    let end = Instant::now() + Duration::from_millis(500);
-    while counts.get().1 < 9 && Instant::now() < end {
-        run_loop::run_main_loop_briefly();
-    }
+    // The main thread runs what was asked of it; the accounts answer arrives on a global queue.
+    run_loop::run_main_loop_after(0.0);
+    counts.disposed.wait_until(|| counts.get().1 >= 9);
     assert_eq!(counts.get(), (12, 9), "all but the three kept handlers were let go of");
 }
 
@@ -396,6 +399,7 @@ fn the_keyboard_tells_when_it_shows_and_hides() {
 /// Animated progress-bar updates ease the drawn fill while updating the stored property at once.
 #[test]
 fn progress_bars_animate_their_fill() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     let bar = new_view_named("UIProgressView", Rect::new(0.0, 0.0, 100.0, 9.0));

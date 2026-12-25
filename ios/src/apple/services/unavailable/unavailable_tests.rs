@@ -6,10 +6,10 @@
 //! Main parts, in order: test completion-block wrapper and `services_give_apples_answers_for_none`.
 
 use std::sync::{Mutex, Once};
-use std::time::{Duration, Instant};
 
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
+use crate::apple::shared::test_gate::Gate;
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::run;
@@ -18,10 +18,13 @@ use crate::loader::run;
 struct Block {
     header: BlockHeader,
     heard: Mutex<Option<(bool, Id)>>,
+    called: Gate,
 }
 
 extern "C" fn heard(block: usize, granted: bool, error: Id) {
-    unsafe { *(*(block as *const Block)).heard.lock().unwrap() = Some((granted, error)) };
+    let block = unsafe { &*(block as *const Block) };
+    *block.heard.lock().unwrap() = Some((granted, error));
+    block.called.open();
 }
 
 /// Verifies unavailable Accounts, AdSupport, and Twitter APIs return Apple's standard answers.
@@ -57,21 +60,16 @@ fn services_give_apples_answers_for_none() {
             descriptor: &descriptor,
         },
         heard: Mutex::new(None),
+        called: Gate::new(),
     };
     runtime::send(
         store,
         "requestAccessToAccountsWithType:options:completion:",
         &[twitter, 0, &block as *const Block as usize],
     );
-    let start = Instant::now();
-    while block.heard.lock().unwrap().is_none() && start.elapsed() < Duration::from_millis(500) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let (granted, error) = block
-        .heard
-        .lock()
-        .unwrap()
-        .expect("the completion handler was never called");
+    // Hangs here if the completion handler is never called.
+    block.called.wait();
+    let (granted, error) = block.heard.lock().unwrap().expect("what the handler was told");
     assert!(!granted);
     assert_eq!(string::get(runtime::send(error, "domain", &[])), "com.apple.accounts");
     assert_eq!(runtime::send(error, "code", &[]), 6, "ACErrorAccountNotFound");

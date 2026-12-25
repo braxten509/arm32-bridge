@@ -28,6 +28,7 @@ use crate::loader::run;
 /// Animated content offsets slide over 0.3 s, overscroll rubber-bands and bounces, and paging settles.
 #[test]
 fn scroll_views_slide_bounce_and_page() {
+    let _still = run_loop::hold_media_time();
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -79,6 +80,7 @@ fn content_hears_held_touch_as_it_was() {
 /// A fast release coasts with deceleration and stops once speed drops below threshold.
 #[test]
 fn flick_coasts_and_stops() {
+    let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
     run_loop::as_main(flick_coasts_and_stops_impl);

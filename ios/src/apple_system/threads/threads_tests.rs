@@ -13,10 +13,11 @@ use super::lifecycle::{
     attributes_set_schedule_policy, ios_pthread_create, ios_pthread_join, pthread_mach_thread_number,
 };
 use super::locks::{condition_wait, mutex_lock};
+use crate::apple::shared::test_gate::{open_when_blocking, Gate};
 use crate::apple_system::host;
 use crate::loader::symbols::Registry;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock};
 
 const APPLE_SCHED_FIFO: i32 = 4;
 
@@ -26,6 +27,8 @@ struct Waiter {
 }
 
 static CHILD_THREAD_ID: AtomicU64 = AtomicU64::new(0);
+/// Opened by each thread below as it blocks, waiting to be cancelled.
+static BLOCKING: LazyLock<Arc<Gate>> = LazyLock::new(Default::default);
 
 /// A thread requesting real-time priority still starts and leaves the caller's attributes intact.
 #[test]
@@ -106,7 +109,7 @@ fn cancelled_condition_waiter_ends_cancelled() {
         unsafe { libc::pthread_create(&mut thread, std::ptr::null(), wait_forever, argument) },
         0
     );
-    std::thread::sleep(Duration::from_millis(50));
+    BLOCKING.wait();
     assert_eq!(ios_pthread_cancel(thread), 0);
     let mut value: *mut libc::c_void = std::ptr::null_mut();
     assert_eq!(unsafe { libc::pthread_join(thread, &mut value) }, 0);
@@ -130,7 +133,7 @@ fn cancelled_condition_waiter_ends_cancelled() {
         ),
         0
     );
-    std::thread::sleep(Duration::from_millis(50));
+    BLOCKING.wait_for_opens(2);
     assert_eq!(ios_pthread_cancel(reader), 0);
     let mut value: *mut libc::c_void = std::ptr::null_mut();
     assert_eq!(ios_pthread_join(reader, &mut value), 0);
@@ -164,6 +167,7 @@ extern "C" fn wait_forever(waiter: *mut libc::c_void) -> *mut libc::c_void {
     let waiter = waiter as *mut Waiter;
     unsafe {
         mutex_lock(&mut (*waiter).mutex);
+        open_when_blocking(&BLOCKING);
         loop {
             condition_wait(&mut (*waiter).condition, &mut (*waiter).mutex);
         }
@@ -172,6 +176,7 @@ extern "C" fn wait_forever(waiter: *mut libc::c_void) -> *mut libc::c_void {
 
 extern "C" fn read_forever(descriptor: *mut libc::c_void) -> *mut libc::c_void {
     let mut byte = 0u8;
+    open_when_blocking(&BLOCKING);
     ios_read(descriptor as usize as i32, &mut byte as *mut u8 as *mut _, 1);
     std::ptr::null_mut()
 }

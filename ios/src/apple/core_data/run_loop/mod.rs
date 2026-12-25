@@ -16,6 +16,8 @@ mod clock;
 mod loop_core;
 mod perform;
 mod port;
+#[cfg(test)]
+mod test_turns;
 mod thread;
 mod timer;
 mod timer_blocks;
@@ -33,16 +35,19 @@ use crate::loader::symbols::Registry;
 
 #[cfg(test)]
 pub(crate) use clock::lead_with_extra;
-#[cfg(test)]
-pub use clock::with_animation_lead;
 pub use clock::{animation_time, media_time, set_animation_lead};
 #[cfg(test)]
-pub use loop_core::{as_main, run_main_loop_briefly, run_this_threads_loop_briefly};
+pub use clock::{hold_media_time, with_animation_lead};
 pub use loop_core::{
     is_main_thread, is_main_thread_id, main_thread_id, mark_main_thread, post, post_after, post_to, post_to_object,
     run_main_loop, this_threads_loop, wake_main, Loop, Work,
 };
 pub use perform::perform_pending;
+#[cfg(test)]
+pub use test_turns::{
+    as_main, run_main_loop_after, run_main_loop_briefly, run_main_loop_until, run_this_threads_loop_briefly,
+    run_this_threads_loop_once,
+};
 pub(crate) use timer::refresh_seconds;
 pub use timer::{asked_at_once, timers_fired, timers_holding, Timer, TimerState};
 

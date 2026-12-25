@@ -137,6 +137,24 @@ pub(super) fn query_interval_timer(which: usize) -> (Duration, Duration, u64) {
     (timer.interval, remaining, timer.expirations)
 }
 
+/// Told after the timer thread has counted the interval timers that were due.
+#[cfg(test)]
+static INTERVALS_COUNTED: Condvar = Condvar::new();
+
+/// Waits until interval timer `which` has fired more than `seen` times.
+///
+/// False only in a hung run.
+#[cfg(test)]
+pub(super) fn wait_for_interval_expiry(which: usize, seen: u64) -> bool {
+    let table = timers().0.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (_table, limit) = INTERVALS_COUNTED
+        .wait_timeout_while(table, Duration::from_secs(20), |table| {
+            table.interval_timers[which].expirations <= seen
+        })
+        .unwrap_or_else(|poison| poison.into_inner());
+    !limit.timed_out()
+}
+
 /// Updates an interval timer and returns its previous `(interval, remaining)` pair.
 pub(super) fn arm_interval_timer(which: usize, next: Option<(Duration, Duration)>) -> (Duration, Duration) {
     let (table_lock, ready) = timers();
@@ -501,6 +519,8 @@ fn timer_service_loop() {
             for (signal, metadata) in collect_due_interval_timers(&mut table.interval_timers) {
                 deliveries.push(TimerDelivery::ProcessSignal { signal, metadata });
             }
+            #[cfg(test)]
+            INTERVALS_COUNTED.notify_all();
             deliveries
         };
         for delivery in due {

@@ -7,12 +7,13 @@
 //! category inheritance tests, C++ `.cxx_construct` / `.cxx_destruct` tests, and reference-counted
 //! `-dealloc` and deep-chain tests.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, Once};
 
 use guest32_image::{ClassTarget, ObjcCategory32, ObjcMetadata32};
 
 use crate::apple::shared::counted;
+use crate::apple::shared::test_gate::{open_when_blocking, Gate};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::run;
 
@@ -116,10 +117,7 @@ fn other_threads_wait_for_initialize_and_the_owner_may_reenter() {
     install(bridge, fake, &metadata).unwrap();
     let ping = bridge.lock().unwrap().guest_selector(fake, "ping:");
     let log: &'static Mutex<Vec<u32>> = Box::leak(Box::new(Mutex::new(Vec::new())));
-    let (started, release): (&'static AtomicBool, &'static AtomicBool) = (
-        Box::leak(Box::new(AtomicBool::new(false))),
-        Box::leak(Box::new(AtomicBool::new(false))),
-    );
+    let (started, release): (&'static Gate, &'static Gate) = (Box::leak(Box::default()), Box::leak(Box::default()));
     fake.code(0x2611, move |words| {
         log.lock().unwrap().push(words[2]);
         0
@@ -128,24 +126,28 @@ fn other_threads_wait_for_initialize_and_the_owner_may_reenter() {
     fake.code(0x2601, move |words| {
         log.lock().unwrap().push(100);
         send(bridge, fake, &[words[0], ping, 1]).unwrap();
-        started.store(true, Ordering::SeqCst);
-        while !release.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        started.open();
+        release.wait();
         log.lock().unwrap().push(101);
         0
     });
     let first_thread = std::thread::spawn(move || send(bridge, fake, &[class, ping, 0]).unwrap());
-    while !started.load(Ordering::SeqCst) {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let second_thread = std::thread::spawn(move || send(bridge, fake, &[class, ping, 2]).unwrap());
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    started.wait();
+    let waiting = Arc::new(Gate::new());
+    let second_thread = std::thread::spawn({
+        let waiting = waiting.clone();
+        move || {
+            open_when_blocking(&waiting);
+            send(bridge, fake, &[class, ping, 2]).unwrap()
+        }
+    });
+    // Thread B waits for thread A's +initialize.
+    waiting.wait();
     assert!(
         !log.lock().unwrap().contains(&2),
         "thread B ran a method before +initialize finished"
     );
-    release.store(true, Ordering::SeqCst);
+    release.open();
     first_thread.join().unwrap();
     second_thread.join().unwrap();
     let log = log.lock().unwrap().clone();

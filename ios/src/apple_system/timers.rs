@@ -15,7 +15,7 @@ use super::mach;
 #[cfg(test)]
 use super::mach::BlockHeader;
 use super::mach::MachTimespec;
-use super::sources::{self, Kind, Source};
+use super::sources::{self, Kind, Source, SourceState};
 #[cfg(test)]
 use super::sources::{
     dispatch_source_cancel, dispatch_source_create, dispatch_source_get_data, dispatch_source_set_cancel_handler,
@@ -44,27 +44,45 @@ fn timer_type() -> usize {
     sources::type_object(Kind::Timer)
 }
 
+/// What a timer source's thread does next.
+enum Next {
+    Stop,
+    /// Sleep until the source changes.
+    Change,
+    /// Sleep until this monotonic time, or until the source changes.
+    Time(u64),
+}
+
 /// Counts a timer source's firings until it is cancelled.
 pub(super) fn timer_thread(source: &'static Source) {
     let mut state = source.state.lock().unwrap();
     loop {
+        let now = mach::now_nanos();
+        state = match advance(source, &mut state, now) {
+            Next::Stop => return,
+            Next::Change => source.wake.wait(state).unwrap(),
+            Next::Time(at) => {
+                let left = std::time::Duration::from_nanos(at - now);
+                source.wake.wait_timeout(state, left).unwrap().0
+            }
+        };
+    }
+}
+
+/// Counts the firings due at `now` and says what the timer thread waits for next.
+///
+/// Firings missed meanwhile are counted, and the next one is the first still ahead.
+fn advance(source: &'static Source, state: &mut SourceState, now: u64) -> Next {
+    loop {
         if state.cancelled {
-            return;
+            return Next::Stop;
         }
         let Some(at) = state.next.filter(|_| state.runnable()) else {
-            state = source.wake.wait(state).unwrap();
-            continue;
+            return Next::Change;
         };
-        let now = mach::now_nanos();
         if now < at {
-            state = source
-                .wake
-                .wait_timeout(state, std::time::Duration::from_nanos(at - now))
-                .unwrap()
-                .0;
-            continue;
+            return Next::Time(at);
         }
-        // Firings missed meanwhile are counted, and the next one is the first still ahead.
         let fired = match state.interval {
             Some(every) => {
                 let missed = (now - at) / every;
@@ -76,8 +94,8 @@ pub(super) fn timer_thread(source: &'static Source) {
                 1
             }
         };
-        sources::merge(source, &mut state, fired);
-        sources::schedule(source, &mut state);
+        sources::merge(source, state, fired);
+        sources::schedule(source, state);
     }
 }
 
@@ -274,7 +292,14 @@ pub fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use crate::apple::shared::test_gate::Gate;
+    use crate::apple_system::mach::test_blocks::running;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    /// The timer's interval in the test below.
+    const EVERY: u64 = 5_000_000;
+    /// Far enough ahead that the timer's own thread never gets there while the test runs.
+    const FAR_AHEAD: u64 = 3600 * NANOSECONDS_PER_SECOND as u64;
 
     static FIRED: AtomicUsize = AtomicUsize::new(0);
     static INSIDE: AtomicUsize = AtomicUsize::new(0);
@@ -282,7 +307,9 @@ mod tests {
     static MOST_DATA: AtomicU64 = AtomicU64::new(0);
     static SOURCE: AtomicUsize = AtomicUsize::new(0);
     static CANCELS: AtomicUsize = AtomicUsize::new(0);
-    static RELEASE: AtomicBool = AtomicBool::new(false);
+    static ENTERED: Gate = Gate::new();
+    static FINISH: Gate = Gate::new();
+    static RELEASE: Gate = Gate::new();
 
     extern "C" fn tick(_block: usize) {
         if INSIDE.fetch_add(1, Ordering::SeqCst) > 0 {
@@ -292,15 +319,14 @@ mod tests {
             dispatch_source_get_data(SOURCE.load(Ordering::SeqCst)),
             Ordering::SeqCst,
         );
-        std::thread::sleep(std::time::Duration::from_millis(15));
         FIRED.fetch_add(1, Ordering::SeqCst);
+        ENTERED.open();
+        FINISH.wait();
         INSIDE.fetch_sub(1, Ordering::SeqCst);
     }
 
     extern "C" fn hold_queue(_block: usize) {
-        while !RELEASE.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        RELEASE.wait();
     }
 
     extern "C" fn cancelled(_block: usize) {
@@ -317,14 +343,17 @@ mod tests {
         })
     }
 
-    fn sleep(ms: u64) {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    /// Waits until everything sent to the serial queue so far has run.
+    fn drain(queue: usize) {
+        let ran: &'static Gate = Box::leak(Box::default());
+        mach::dispatch_async(queue, running(move || ran.open()));
+        ran.wait();
     }
 
-    /// A 5 ms timer whose handler takes 15 ms on a serial queue: it waits for
-    /// resume; a handler already sent waits while the source is suspended;
-    /// late firings merge (get_data counts them); it never overlaps itself;
-    /// after cancel it stops and the cancel handler runs once.
+    /// A 5 ms timer with a slow handler: it waits for resume; a handler already
+    /// sent waits while the source is suspended; late firings merge (get_data
+    /// counts them); it never overlaps itself; after cancel it stops and the
+    /// cancel handler runs once.
     #[test]
     fn timer_sources_fire_after_resume_without_overlap() {
         let queue = mach::dispatch_queue_create(0, 0);
@@ -332,37 +361,57 @@ mod tests {
         SOURCE.store(source, Ordering::SeqCst);
         dispatch_source_set_event_handler(source, global_block(tick as usize));
         dispatch_source_set_cancel_handler(source, global_block(cancelled as usize));
-        dispatch_source_set_timer(source, 0, 5_000_000, 0);
-        sleep(40);
+        let start = mach::now_nanos() + FAR_AHEAD;
+        dispatch_source_set_timer(source, start, EVERY, 0);
+        // As the timer's thread would, once `start` plus some intervals has come.
+        let pass = |intervals: u64| {
+            let timer = sources::source_of(source).unwrap();
+            advance(timer, &mut timer.state.lock().unwrap(), start + intervals * EVERY);
+        };
+        pass(0);
+        drain(queue);
         assert_eq!(FIRED.load(Ordering::SeqCst), 0, "fired before dispatch_resume");
         // The queue is busy, so the first handler waits in it; then the source is suspended.
         mach::dispatch_async(queue, global_block(hold_queue as usize));
         dispatch_resume(source);
-        sleep(30);
+        pass(0);
         dispatch_suspend(source);
-        RELEASE.store(true, Ordering::SeqCst);
-        sleep(50);
+        RELEASE.open();
+        drain(queue);
         assert_eq!(
             FIRED.load(Ordering::SeqCst),
             0,
             "a handler sent before dispatch_suspend ran while suspended"
         );
         dispatch_resume(source);
-        sleep(200);
-        let fired = FIRED.load(Ordering::SeqCst);
-        assert!((4..=14).contains(&fired), "fired {fired} times in 200 ms");
+        ENTERED.wait();
+        // Three more intervals pass while the handler is still running.
+        (1..=3).for_each(pass);
+        FINISH.open();
+        ENTERED.wait_for_opens(2);
+        drain(queue);
+        assert_eq!(FIRED.load(Ordering::SeqCst), 2, "the late firings came as one call");
         assert!(
             MOST_DATA.load(Ordering::SeqCst) > 1,
             "late firings weren't counted together"
         );
         assert_eq!(OVERLAPPED.load(Ordering::SeqCst), 0, "handler ran twice at once");
         dispatch_source_cancel(source);
-        sleep(60);
+        drain(queue);
         assert_eq!(dispatch_source_testcancel(source), 1);
         assert_eq!(CANCELS.load(Ordering::SeqCst), 1, "cancel handler didn't run once");
-        let after_cancel = FIRED.load(Ordering::SeqCst);
-        sleep(60);
-        assert_eq!(FIRED.load(Ordering::SeqCst), after_cancel, "fired after cancel");
+        pass(10);
+        drain(queue);
+        assert_eq!(FIRED.load(Ordering::SeqCst), 2, "fired after cancel");
+
+        // The timer's own thread fires a time that has come.
+        static OWN_THREAD_FIRED: Gate = Gate::new();
+        let once = dispatch_source_create(timer_type(), 0, 0, queue);
+        dispatch_source_set_event_handler(once, running(|| OWN_THREAD_FIRED.open()));
+        dispatch_source_set_timer(once, 0, u64::MAX, 0);
+        dispatch_resume(once);
+        OWN_THREAD_FIRED.wait();
+        dispatch_source_cancel(once);
     }
 
     /// Setting a new handler lets go of the old one (libdispatch releases it).

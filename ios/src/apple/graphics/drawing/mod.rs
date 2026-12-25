@@ -76,7 +76,7 @@ pub use picture_files::{
     unpin_files,
 };
 #[cfg(test)]
-pub use picture_files::{pin_count, test_hold_writing};
+pub use picture_files::{marked_here, pin_count, test_hold_writing, writing_here, PICTURE_WRITTEN};
 pub use pixel_format::{
     layout, Bitmap, Layout, Palette, Space, ALPHA_FIRST, ALPHA_LAST, ALPHA_MASK, ALPHA_NONE, ALPHA_ONLY,
     NONE_SKIP_FIRST, NONE_SKIP_LAST, ORDER_32_BIG, ORDER_32_LITTLE, ORDER_MASK, PREMULTIPLIED_FIRST,

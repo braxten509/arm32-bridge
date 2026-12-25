@@ -9,7 +9,6 @@
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use super::super::{audio_file, audio_queue};
 use super::graph::{
@@ -18,7 +17,7 @@ use super::graph::{
 };
 use super::graph_render::mix_graph;
 use super::music_decode::{decode_packet, open, Opened, Source};
-use super::music_player::Player;
+use super::music_player::{Player, DECODER_MOVED};
 use super::system_sounds::{play_system_source, retire, SOUNDING};
 use super::unit_controls::{unit_set_parameter, unit_set_property};
 use super::wav_header;
@@ -182,14 +181,9 @@ fn music_in_caf_file_plays_and_seeks() {
     let time = player.current_time();
     assert!((time - 0.5).abs() < 0.03, "half way: {time}");
     let mut out = vec![0f32; 64 * 2];
-    // As play_for: decoded sound first, and a turn the decoder held the
-    // queue through (try_lock missed) mixes nothing, so it goes again.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !out.iter().any(|&sample| sample.abs() > 0.1) && Instant::now() < deadline {
-        wait_for_decoded(&player);
-        out.fill(0.0);
-        player.mix_into(&mut out, 64, 22050.0);
-    }
+    // As play_for: decoded sound first, then a turn that does not give way to the decoder.
+    wait_for_decoded(&player);
+    player.mix_queue(player.queue(), &mut out, 64, 22050.0);
     assert!(out.iter().any(|&sample| sample.abs() > 0.1), "the tone is heard");
     player.seek(0.6);
     assert!(!play_for(&player, 0.2));
@@ -284,13 +278,8 @@ fn new_system_sound_stops_playing_sound() {
         "only the new one is playing"
     );
     // The worker holds its own reference until it ends.
-    for _ in 0..250 {
-        if Arc::strong_count(&first) == 1 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert_eq!(Arc::strong_count(&first), 1, "the first sound's worker ended");
+    // Hangs here if the first sound's worker does not end.
+    DECODER_MOVED.wait_until(|| Arc::strong_count(&first) == 1);
     retire(&second);
     *SOUNDING.lock().unwrap() = None;
 }
@@ -368,33 +357,21 @@ fn play_for(player: &Arc<Player>, seconds: f64) -> bool {
     let mut out = vec![0f32; 512 * 2];
     for _ in 0..(seconds * 44100.0 / 512.0).round() as usize {
         wait_for_decoded(player);
-        // A turn finding the decoder holding the queue plays nothing (a
-        // real sound card's does too): this test's turns all play.
-        for _ in 0..1000 {
-            let before = player.queue().played;
-            if player.mix_into(&mut out, 512, 44100.0) {
-                return true;
-            }
-            if player.queue().played != before {
-                break;
-            }
-            std::thread::sleep(Duration::from_micros(200));
+        // A sound card's turn plays nothing when it finds the decoder holding the queue; this
+        // test's turns wait for it instead, so they all play.
+        if player.mix_queue(player.queue(), &mut out, 512, 44100.0) {
+            return true;
         }
     }
     false
 }
 
-/// Waits up to 10 seconds for the decoder worker to fill the queue or mark track end.
+/// Waits for the decoder worker to fill the queue or mark track end.
 fn wait_for_decoded(player: &Arc<Player>) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
+    DECODER_MOVED.wait_until(|| {
         let queue = player.queue();
-        if queue.ended || queue.seek.is_none() && queue.stream.frames() >= 1200 {
-            break;
-        }
-        drop(queue);
-        std::thread::sleep(Duration::from_millis(1));
-    }
+        queue.ended || queue.seek.is_none() && queue.stream.frames() >= 1200
+    });
 }
 
 /// Builds a 16-bit big-endian stereo CAF tone in memory matching `wav`.

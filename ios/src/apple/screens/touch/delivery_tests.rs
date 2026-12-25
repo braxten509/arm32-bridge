@@ -125,6 +125,7 @@ fn hold_back_and_cancel() {
 /// `begin`/`continue`/`endTrackingWithTouch:withEvent:` subclasses.
 #[test]
 fn controls_track_the_finger_and_send_their_actions() {
+    let _still = run_loop::hold_media_time();
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

@@ -9,13 +9,12 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
-use std::time::Duration;
 
 use super::clock::now;
-use super::loop_core::{run_loop_add_timer, run_loop_object, run_loop_until, Loop};
+use super::loop_core::{run_loop_add_timer, run_loop_object, run_loop_until, Loop, ALREADY_OVER};
 use super::perform::perform_after_delay;
 use super::timer::{
-    asked_at_once, display_link_add_to_run_loop, display_link_remove, display_link_with_target, timer,
+    asked_at_once_here, display_link_add_to_run_loop, display_link_remove, display_link_with_target, timer,
     timer_unscheduled,
 };
 use super::{COMMON_MODES, DEFAULT_MODE};
@@ -27,6 +26,8 @@ use crate::loader::run;
 static COUNTS: Mutex<Vec<(Id, isize)>> = Mutex::new(Vec::new());
 static COUNTS_AFTER_STOP: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static FIRED: Mutex<Vec<Id>> = Mutex::new(Vec::new());
+/// The slow frame timer's period, far longer than any test run.
+const SLOW_FRAME_SECONDS: f64 = 1000.0;
 static SLOW_LOOP: Loop = Loop::new();
 static SLOW_HEARD: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static MODE_FIRED: AtomicUsize = AtomicUsize::new(0);
@@ -71,14 +72,13 @@ extern "C" fn fired(_this: Id, _: Sel, timer_object: Id) {
     FIRED.lock().unwrap().push(timer_object);
 }
 
-/// Simulates a slow game frame that runs longer than its repeating timer and queues an at-once timer.
+/// Stands for a game frame that outlasts its repeating timer and queues an at-once timer.
 extern "C" fn slow_frame(this: Id, _: Sel, _timer: Id) {
     let first = SLOW_HEARD.lock().unwrap().is_empty();
     SLOW_HEARD.lock().unwrap().push("frame");
     if first {
         // Running the loop nested inside the timer callback must not re-fire this timer.
-        run_loop_until(&SLOW_LOOP, Some(now() + 0.005), true, DEFAULT_MODE);
-        std::thread::sleep(Duration::from_millis(30));
+        run_loop_until(&SLOW_LOOP, Some(ALREADY_OVER), true, DEFAULT_MODE);
         let at_once = timer_unscheduled(
             runtime::class_named("NSTimer"),
             0,
@@ -88,6 +88,8 @@ extern "C" fn slow_frame(this: Id, _: Sel, _timer: Id) {
             0,
             0,
         );
+        // Due already, rather than 0.1 ms from now.
+        timer(at_once).fire_at = now() - 0.001;
         run_loop_add_timer(run_loop_object(&SLOW_LOOP), 0, at_once, 0);
     }
 }
@@ -190,7 +192,7 @@ fn timer_holds_its_target_through_its_call() {
     let (scheduled, made) = make();
     run_loop_add_timer(run_loop_object(&STOP_LOOP), 0, made, 0);
     timer(made).fire_at = now() - 0.01;
-    run_loop_until(&STOP_LOOP, Some(now() + 0.02), true, DEFAULT_MODE);
+    run_loop_until(&STOP_LOOP, Some(ALREADY_OVER), true, DEFAULT_MODE);
     let (fired_by_hand, made) = make();
     runtime::send(made, "fire", &[]);
     assert_eq!(
@@ -224,7 +226,7 @@ fn due_timers_fire_earliest_first() {
     for item in [later, sooner] {
         run_loop_add_timer(run_loop, 0, item, 0);
     }
-    run_loop_until(&ORDER_LOOP, Some(now() + 0.02), true, DEFAULT_MODE);
+    run_loop_until(&ORDER_LOOP, Some(ALREADY_OVER), true, DEFAULT_MODE);
     assert_eq!(*FIRED.lock().unwrap(), [sooner, later]);
     let before = now();
     let zero = timer_unscheduled(timer_class, 0, 0.0, target, runtime::sel("fired:"), 0, 0);
@@ -248,17 +250,18 @@ fn at_once_call_in_long_timer_comes_before_next_call() {
     let frames = timer_unscheduled(
         runtime::class_named("NSTimer"),
         0,
-        1.0 / 60.0,
+        SLOW_FRAME_SECONDS,
         target,
         runtime::sel("slowFrame:"),
         0,
         1,
     );
     run_loop_add_timer(run_loop_object(&SLOW_LOOP), 0, frames, 0);
-    timer(frames).fire_at = now() - 0.001;
-    let deadline = now() + 0.3;
-    while !SLOW_HEARD.lock().unwrap().contains(&"done") && now() < deadline {
-        run_loop_until(&SLOW_LOOP, Some(now() + 0.02), true, DEFAULT_MODE);
+    // Overdue by a period and a half: a next call counted from before the frame would be due already.
+    timer(frames).fire_at = now() - 1.5 * SLOW_FRAME_SECONDS;
+    // One turn for the frame, one for what it asked for.
+    for _ in 0..2 {
+        run_loop_until(&SLOW_LOOP, Some(ALREADY_OVER), true, DEFAULT_MODE);
     }
     runtime::send(frames, "invalidate", &[]);
     let heard = SLOW_HEARD.lock().unwrap().clone();
@@ -274,16 +277,11 @@ fn zero_delay_perform_counts_as_asked_at_once() {
     methods(class, &[("slowDone:", slow_done as usize)]);
     let target = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     let done = runtime::sel("slowDone:");
-    // Other tests ask for things at once too, so one undisturbed try is enough.
-    let later_is_not_counted = (0..20).any(|_| {
-        let before = asked_at_once();
-        perform_after_delay(target, 0, done, 0, 30.0);
-        asked_at_once() == before
-    });
-    assert!(later_is_not_counted, "a perform for later");
-    let before = asked_at_once();
+    let before = asked_at_once_here();
+    perform_after_delay(target, 0, done, 0, 30.0);
+    assert_eq!(asked_at_once_here(), before, "a perform for later");
     perform_after_delay(target, 0, done, 0, 0.0);
-    assert!(asked_at_once() > before, "a perform for no delay");
+    assert!(asked_at_once_here() > before, "a perform for no delay");
     runtime::send(
         runtime::class_named("NSObject"),
         "cancelPreviousPerformRequestsWithTarget:",
@@ -305,7 +303,7 @@ fn timers_fire_only_in_their_modes() {
     let only_mine = timer_unscheduled(timer_class, 0, 0.0, target, runtime::sel("modeFired:"), 0, 0);
     run_loop_add_timer(run_loop, 0, only_mine, string::make("TestTimerMode"));
     timer(only_mine).fire_at = now() - 0.01;
-    let turn = |mode: &str| run_loop_until(&MODES_LOOP, Some(now() + 0.02), true, mode);
+    let turn = |mode: &str| run_loop_until(&MODES_LOOP, Some(ALREADY_OVER), true, mode);
     turn(DEFAULT_MODE);
     assert_eq!(MODE_FIRED.load(Ordering::SeqCst), 0, "not in the default mode");
     turn("TestTimerMode");
@@ -348,13 +346,13 @@ fn timer_added_to_second_loop_stays_on_first() {
         string::make("TestSecondLoopMode"),
     );
     timer(timer_object).fire_at = now() - 0.01;
-    run_loop_until(&FIRST, Some(now() + 0.02), true, "TestSecondLoopMode");
+    run_loop_until(&FIRST, Some(ALREADY_OVER), true, "TestSecondLoopMode");
     assert_eq!(
         OTHER_LOOP_FIRED.load(Ordering::SeqCst),
         0,
         "the first loop took on the second's mode"
     );
-    run_loop_until(&FIRST, Some(now() + 0.02), true, DEFAULT_MODE);
+    run_loop_until(&FIRST, Some(ALREADY_OVER), true, DEFAULT_MODE);
     assert_eq!(
         OTHER_LOOP_FIRED.load(Ordering::SeqCst),
         1,
@@ -422,7 +420,7 @@ fn scroll_tracking_puts_main_loop_in_tracking_mode() {
         tracking,
         string::make("UITrackingRunLoopMode"),
     );
-    let turn = || run_loop_until(&SCROLL_LOOP, Some(now() + 0.05), true, DEFAULT_MODE);
+    let turn = || run_loop_until(&SCROLL_LOOP, Some(ALREADY_OVER), true, DEFAULT_MODE);
     crate::apple::screens::controls::set_test_tracking(Some(true));
     turn();
     assert_eq!(
