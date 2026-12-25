@@ -123,6 +123,7 @@ pub fn register(registry: &mut Registry) {
     services::game_controller::register(registry);
     shared::sdk_constants::register(registry);
     immutable_copies();
+    shared::object::register_kind_questions();
 }
 
 /// Installs retain-self `-copyWithZone:` handlers on immutable Apple value classes.

@@ -134,12 +134,21 @@ fn wrap(font: &Font, text: &[char], width: f64, mode: isize, lines: &mut Vec<Vec
     }
 }
 
-/// `text` cut to fit `width` with "…" where the mode says.
+/// `text` cut to fit `width` (zero or less: no limit) with "…" where the mode says.
 fn truncate(font: &Font, text: &[char], width: f64, mode: isize) -> Vec<char> {
-    if !width.is_finite() || font.width(text) <= width {
+    if !(width.is_finite() && width > 0.0) || font.width(text) <= width {
         return text.to_vec();
     }
+    // Cut at the end, no more letters stay than fit without the "…": long texts start there.
     let mut keep = text.len();
+    if !matches!(mode, HEAD_TRUNCATION | MIDDLE_TRUNCATION) {
+        let mut used = 0.0;
+        let mut fits = |&character: &char| {
+            used += font.advance(character);
+            used <= width || character == ' '
+        };
+        keep = text.iter().take_while(|&character| fits(character)).count();
+    }
     loop {
         let cut: Vec<char> = match mode {
             HEAD_TRUNCATION => std::iter::once('…')

@@ -11,7 +11,7 @@ use std::cell::RefCell;
 
 use super::super::button_layout::{title_shown, BUTTON_TITLE_FONT_SIZE};
 use super::super::control::{control_state, state_get};
-use super::super::fonts::{font, font_size, text_size, SYSTEM_FONT};
+use super::super::fonts::{font, text_size, SYSTEM_FONT};
 use super::super::helpers::{class_is, get_float, get_id, set_float, text_of, Insets};
 use super::holding::{in_use, layout_changed, own_size_changed};
 use crate::apple::graphics::geometry::Size;
@@ -234,9 +234,16 @@ fn title_font(button: Id) -> Id {
     }
 }
 
+/// `own`, or the system font in `size` points where there is none.
+fn font_or(own: Id, size: f64) -> Id {
+    match own {
+        0 => font(SYSTEM_FONT, size),
+        own => own,
+    }
+}
+
 fn one_line(text: &str, font: Id) -> Size {
-    let size = if font == 0 { BUTTON_TEXT_SIZE } else { font_size(font) };
-    text_size(text, size, f64::INFINITY, 1)
+    text_size(text, font_or(font, BUTTON_TEXT_SIZE), f64::INFINITY, 1)
 }
 
 // ----- Methods -----
@@ -371,14 +378,9 @@ extern "C" fn own_size_that_fits(this: Id, _: Sel, room: Size) -> Size {
 }
 
 extern "C" fn text_view_size_that_fits(this: Id, _: Sel, room: Size) -> Size {
-    let font = get_id(this, "font");
+    let font = font_or(get_id(this, "font"), TEXT_VIEW_TEXT_SIZE);
     let text = text_of(get_id(this, "text"));
-    let size = if font == 0 {
-        TEXT_VIEW_TEXT_SIZE
-    } else {
-        font_size(font)
-    };
-    let line = text_size("Ag", size, f64::INFINITY, 1).height;
+    let line = text_size("Ag", font, f64::INFINITY, 1).height;
     if text.is_empty() {
         return Size {
             width: 0.0,
@@ -389,7 +391,7 @@ extern "C" fn text_view_size_that_fits(this: Id, _: Sel, room: Size) -> Size {
         width if width > TEXT_VIEW_ROOM.width => width - TEXT_VIEW_ROOM.width,
         _ => f64::INFINITY,
     };
-    let filled = text_size(&text, size, most, 0);
+    let filled = text_size(&text, font, most, 0);
     Size {
         width: filled.width + TEXT_VIEW_ROOM.width,
         height: filled.height + TEXT_VIEW_ROOM.height,

@@ -1,9 +1,9 @@
-//! `UIFont` objects, font metrics, and UIKit-compatible text size estimation.
+//! `UIFont` objects, font metrics, and text sizes measured as UIKit rounds them.
 //!
 //! Used by sibling control modules (`labels`, `buttons`, `button_layout`, `text_inputs`,
 //! `alert_drawing`), `screens::{pickers, storyboard, tables, typing}`, and `graphics::drawing`.
 //!
-//! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::geometry`,
+//! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::{drawing, geometry}`,
 //! `shared::{object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: font name and metric constants, public font lookup and text-measuring
@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 use super::helpers::{get_float, get_id, set_float, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::drawing::text_box;
 use crate::apple::graphics::geometry::Size;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set;
@@ -23,10 +24,8 @@ pub(super) const SYSTEM_FONT: &str = ".HelveticaNeueInterface-Regular";
 pub(super) const BOLD_FONT: &str = ".HelveticaNeueInterface-MediumP4";
 pub(super) const ITALIC_FONT: &str = ".HelveticaNeueInterface-Italic";
 
-const LETTER_WIDTH_NUMERATOR: f64 = 11.0;
-const LETTER_WIDTH_DENOMINATOR: f64 = 20.0;
-const LINE_HEIGHT_NUMERATOR: f64 = 6.0;
-const LINE_HEIGHT_DENOMINATOR: f64 = 5.0;
+/// `NSLineBreakByTruncatingTail`.
+const TAIL_TRUNCATION: isize = 4;
 const DEFAULT_FONT_SIZE: f64 = 17.0;
 const DEFAULT_NAMED_FONT_SIZE: f64 = 12.0;
 const SYSTEM_FONT_SIZE: f64 = 14.0;
@@ -41,39 +40,19 @@ const X_HEIGHT_RATIO: f64 = 0.517;
 const SYMBOLIC_TRAIT_ITALIC: isize = 1;
 const SYMBOLIC_TRAIT_BOLD: isize = 2;
 
-/// Estimates how big `text` is in the system font, in points, for labels and buttons.
+/// How big `text` is in the font object `font` (0: the system font), in points, rounded up like UIKit.
 ///
-/// Uses Helvetica's average letter width (0.55 em) and line height (1.2 em), wrapped at
-/// `max_width` and capped at `max_lines` (`0` for unlimited), rounded up like UIKit.
-pub fn text_size(text: &str, point_size: f64, max_width: f64, max_lines: usize) -> Size {
-    // Written as fractions so whole sizes give whole numbers without 0.55 drift.
-    let letter = point_size * LETTER_WIDTH_NUMERATOR / LETTER_WIDTH_DENOMINATOR;
-    let line_height = (point_size * LINE_HEIGHT_NUMERATOR / LINE_HEIGHT_DENOMINATOR).ceil();
-    let mut widest: f64 = 0.0;
-    let mut lines = 0usize;
-    for paragraph in text.split(['\n', '\u{2028}', '\u{2029}']) {
-        let width = paragraph.chars().count() as f64 * letter;
-        if max_width.is_finite() && max_width > 0.0 && width > max_width {
-            lines += (width / max_width).ceil() as usize;
-            widest = widest.max(max_width);
-        } else {
-            lines += 1;
-            widest = widest.max(width);
-        }
-    }
-    if max_lines > 0 {
-        lines = lines.min(max_lines);
-    }
-    if text.is_empty() {
-        return Size {
-            width: 0.0,
-            height: 0.0,
-        };
-    }
-    Size {
-        width: widest.ceil(),
-        height: lines as f64 * line_height,
-    }
+/// Measures the real letters, as drawing them does, wrapped at `max_width` and capped at
+/// `max_lines` (`0` for unlimited).
+pub fn text_size(text: &str, font: Id, max_width: f64, max_lines: usize) -> Size {
+    let (width, height) = text_box(
+        text,
+        &font_name_and_size(font),
+        max_width,
+        max_lines as isize,
+        TAIL_TRUNCATION,
+    );
+    Size { width, height }
 }
 
 /// Returns a cached `UIFont` instance for `(name, size)`.

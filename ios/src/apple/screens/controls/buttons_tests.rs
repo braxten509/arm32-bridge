@@ -387,29 +387,20 @@ fn label_text_rect_follows_its_alignment() {
     assert_eq!(shadowed.size.height, (left.size.height + 2.0).min(32.0));
 }
 
+/// Letters count with their own widths, long text wraps, and a line limit cuts the height.
 #[test]
 fn text_is_measured_wrapped_and_cut_like_uikit() {
-    assert_eq!(
-        text_size("abcdefghij", 20.0, f64::INFINITY, 1),
-        Size {
-            width: 110.0,
-            height: 24.0
-        }
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    let size_of = |text: &str, width: f64, lines: usize| text_size(text, font(SYSTEM_FONT, 20.0), width, lines);
+    let line = size_of("New Game", f64::INFINITY, 1);
+    assert!(line.width > size_of("nekosuko", f64::INFINITY, 1).width, "{line:?}");
+    let wrapped = size_of("New Game", line.width * 0.7, 0);
+    assert!(
+        wrapped.width < line.width && wrapped.height > line.height,
+        "{wrapped:?}"
     );
-    assert_eq!(
-        text_size("abcdefghij", 20.0, 50.0, 0),
-        Size {
-            width: 50.0,
-            height: 72.0
-        }
-    );
-    assert_eq!(text_size("abcdefghij", 20.0, 50.0, 1).height, 24.0);
-    assert_eq!(
-        text_size("ab\ncd", 20.0, f64::INFINITY, 0),
-        Size {
-            width: 22.0,
-            height: 48.0
-        }
-    );
-    assert_eq!(text_size("", 20.0, f64::INFINITY, 0), Size::default());
+    assert_eq!(size_of("New Game", line.width * 0.7, 1).height, line.height);
+    assert_eq!(size_of("New\nGame", f64::INFINITY, 0).height, wrapped.height);
+    assert_eq!(size_of("", f64::INFINITY, 0), Size::default());
 }

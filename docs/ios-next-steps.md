@@ -164,3 +164,10 @@ Known differences:
   carry the mark for older iPhones, which Apple's runtime changes while loading; ours does now too. The game also asked
   for the environment (ours was empty), and our Foundation layer could not turn an empty dictionary into a Swift one.
   Run this game again after every change to the loader or the Swift libraries.
+- 2026-12-24: the split app was tried on the Android emulator and on the Pixel 10 (as a separate trial app, removed
+  again): Adventure City drew 3,978 frames in about 50 seconds with none dropped, Infinity Blade and Defense RPG ran,
+  and each game loaded only its own engine. On the PC, Adventure City still crawls after about 1,000 frames; the
+  emulator went past 3,500, so that comes from the PC's software drawing. Two mistakes came out of it. Swift's library
+  asks objects what they are (`isNSString__` and eleven more); ours did not answer, so a Swift text never equaled the
+  system's own. And labels, buttons and table rows guessed their size from an average letter, which cut "New Game" to
+  "New Ga…"; they now measure the real letters.

@@ -575,17 +575,16 @@ fn tap_row(table: Id, path: Id) {
 // ----- cells -----
 
 fn line_height(label: Id) -> f64 {
-    let (_, size) = controls::font_name_and_size(runtime::send(label, "font", &[]));
-    text_size("X", size, f64::INFINITY, 1).height
+    text_size("X", runtime::send(label, "font", &[]), f64::INFINITY, 1).height
 }
 
 fn text_width(label: Id) -> f64 {
     let text = get_id(label, "text");
-    let (_, size) = controls::font_name_and_size(runtime::send(label, "font", &[]));
+    let font = runtime::send(label, "font", &[]);
     if text == 0 {
         0.0
     } else {
-        text_size(&string::get(text), size, f64::INFINITY, 1).width
+        text_size(&string::get(text), font, f64::INFINITY, 1).width
     }
 }
 

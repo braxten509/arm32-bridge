@@ -9,6 +9,7 @@
 //! Main parts, in order: bar styling constants, public `refresh_bar` and `apply_bar_background`,
 //! system item label lookup, bar-button factory, and navigation/toolbar layout routines.
 
+use super::button_layout::BUTTON_TITLE_FONT_SIZE;
 use super::fonts;
 use super::helpers::{class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of};
 use crate::apple::core_data::{collections, string};
@@ -135,7 +136,7 @@ fn make_bar_button(item: Id, bar: Id, fallback_title: &str) -> (Id, f64) {
     let measured = if label_text.is_empty() {
         BUTTON_MIN_WIDTH
     } else {
-        fonts::text_size(&label_text, 15.0, 1000.0, 1).width + BUTTON_TEXT_PADDING
+        fonts::text_size(&label_text, button_font(), 1000.0, 1).width + BUTTON_TEXT_PADDING
     };
     let width = if explicit_width > 0.0 {
         explicit_width
@@ -163,6 +164,11 @@ fn make_bar_button(item: Id, bar: Id, fallback_title: &str) -> (Id, f64) {
         );
     }
     (button, width)
+}
+
+/// The font a bar's buttons show their titles in.
+fn button_font() -> Id {
+    fonts::font(fonts::SYSTEM_FONT, BUTTON_TITLE_FONT_SIZE)
 }
 
 fn layout_navigation_bar(bar: Id) {
@@ -241,7 +247,7 @@ fn place_left_control(bar: Id, top_item: Id, back_item: Id, button_y: f64) -> f6
             format!("< {parent_title}")
         }
     };
-    let width = (fonts::text_size(&back_title, 15.0, 1000.0, 1).width + BUTTON_TEXT_PADDING)
+    let width = (fonts::text_size(&back_title, button_font(), 1000.0, 1).width + BUTTON_TEXT_PADDING)
         .clamp(BUTTON_MIN_WIDTH, BUTTON_MAX_WIDTH);
     let button = new_view_named(
         "UIButton",

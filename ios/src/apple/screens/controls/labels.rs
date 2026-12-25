@@ -11,13 +11,13 @@
 //! sibling registration/property helpers, shared text properties, and `UILabel` methods.
 
 use super::auto_layout::own_size_changed;
-use super::fonts::{font, font_name_and_size, font_size, text_size, SYSTEM_FONT};
+use super::fonts::{font, font_name_and_size, SYSTEM_FONT};
 use super::helpers::{
     class_is, copied, frame_of, get_flag, get_float, get_id, not_drawn, set_float, super_init_frame, text_of,
     view_class,
 };
 use crate::apple::core_data::{attributed, string};
-use crate::apple::graphics::drawing::{color_rgba, draw_text_here, TextLook};
+use crate::apple::graphics::drawing::{color_rgba, draw_text_here, text_box, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{send_rect, view_state, view_state_mut};
 use crate::apple::shared::object::methods;
@@ -51,20 +51,12 @@ pub fn label_look(label: Id) -> Option<TextLook> {
     let minimum = get_float(label, "minimumFontSize", 0.0);
     // Attributed text is drawn in its own font and colour, where it gives them. Its colour is
     // the one at its start, else the default black, as iOS 6's -[UILabel textColor] reads it.
-    let attributed_object = get_id(label, "attributedText");
-    let in_force = attributed_object != 0 && attributed::text(attributed_object) == text;
-    let attribute = |name: &str| {
-        if in_force {
-            attributed::attribute(attributed_object, name)
-        } else {
-            0
-        }
-    };
-    let label_font = match attribute("NSFont") {
-        0 => text_font(label, 0),
-        attributed_font => attributed_font,
-    };
-    let color = match (in_force, attribute("NSColor")) {
+    let in_force = attributed_in_force(label, &text);
+    let own_color = in_force.map_or(0, |attributed_object| {
+        attributed::attribute(attributed_object, "NSColor")
+    });
+    let label_font = shown_font(label, in_force);
+    let color = match (in_force.is_some(), own_color) {
         (true, own) if !(highlighted && get_id(label, "highlightedTextColor") != 0) => own,
         _ => color,
     };
@@ -74,11 +66,31 @@ pub fn label_look(label: Id) -> Option<TextLook> {
         color: color_parts(color).unwrap_or(DEFAULT_TEXT_COLOR),
         shadow: color_parts(get_id(label, "shadowColor")).map(|shadow| (shadow, offset)),
         alignment: property_get(label, "textAlignment").map_or(0, |value| value as isize),
-        line_break: property_get(label, "lineBreakMode").map_or(DEFAULT_LINE_BREAK_MODE, |value| value as isize),
+        line_break: line_break(label),
         lines,
         size: (size.width, size.height),
         minimum_font_size: get_flag(label, "adjustsFontSizeToFitWidth", false).then_some(minimum),
     })
+}
+
+/// The label's attributed string, if `text` is what it says.
+fn attributed_in_force(label: Id, text: &str) -> Option<Id> {
+    let attributed_object = get_id(label, "attributedText");
+    (attributed_object != 0 && attributed::text(attributed_object) == text).then_some(attributed_object)
+}
+
+/// The font the label's text is drawn in: the attributed string's where it gives one.
+fn shown_font(label: Id, in_force: Option<Id>) -> Id {
+    match in_force.map_or(0, |attributed_object| {
+        attributed::attribute(attributed_object, "NSFont")
+    }) {
+        0 => text_font(label, 0),
+        attributed_font => attributed_font,
+    }
+}
+
+fn line_break(label: Id) -> isize {
+    property_get(label, "lineBreakMode").map_or(DEFAULT_LINE_BREAK_MODE, |value| value as isize)
 }
 
 /// Reports whether `view` uses `UILabel`'s unmodified drawing methods.
@@ -192,13 +204,7 @@ pub(super) extern "C" fn label_set_shadow_offset(this: Id, _: Sel, size: Size) {
 /// Measures the text size plus shadow offset, clamps to `bounds`, places the box at the top of
 /// `bounds`, and aligns it horizontally according to `textAlignment`.
 pub(super) extern "C" fn label_text_rect(this: Id, _: Sel, bounds: Rect, lines: isize) -> Rect {
-    let label_font = text_font(this, 0);
-    let mut size = text_size(
-        &text_of(get_id(this, "text")),
-        font_size(label_font),
-        bounds.size.width,
-        lines.max(0) as usize,
-    );
+    let mut size = fitting(this, bounds.size.width, lines);
     if get_id(this, "shadowColor") != 0 && size.width > 0.0 && size.height > 0.0 {
         let offset = label_shadow_offset(this, 0);
         size.width += offset.width.abs();
@@ -310,6 +316,17 @@ fn shown_text(this: Id) -> String {
     }
 }
 
+/// The size a label's text takes in its own font, as it is drawn.
+fn fitting(label: Id, width: f64, lines: isize) -> Size {
+    let text = shown_text(label);
+    if text.is_empty() {
+        return Size::default();
+    }
+    let font = font_name_and_size(shown_font(label, attributed_in_force(label, &text)));
+    let (width, height) = text_box(&text, &font, width, lines.max(0), line_break(label));
+    Size { width, height }
+}
+
 fn label_fitting_size(this: Id, bounds: Size) -> Size {
     let lines = property_get(this, "numberOfLines")
         .map(|value| value as isize)
@@ -319,8 +336,7 @@ fn label_fitting_size(this: Id, bounds: Size) -> Size {
     } else {
         f64::INFINITY
     };
-    let label_font = text_font(this, 0);
-    text_size(&shown_text(this), font_size(label_font), width, lines.max(0) as usize)
+    fitting(this, width, lines)
 }
 
 extern "C" fn label_size_that_fits(this: Id, _: Sel, size: Size) -> Size {
@@ -328,8 +344,8 @@ extern "C" fn label_size_that_fits(this: Id, _: Sel, size: Size) -> Size {
 }
 
 extern "C" fn label_size_to_fit(this: Id, _: Sel) {
-    let state = view_state_mut(this);
-    state.frame.size = label_fitting_size(this, state.frame.size);
+    let size = label_fitting_size(this, view_state(this).frame.size);
+    view_state_mut(this).frame.size = size;
 }
 
 /// Invokes `-drawTextInRect:` across the label's bounds.

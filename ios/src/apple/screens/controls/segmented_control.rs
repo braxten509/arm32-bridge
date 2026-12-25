@@ -132,7 +132,7 @@ fn content_width(segment: &Segment) -> f64 {
     if segment.image != 0 {
         crate::apple::screens::views::image_points(segment.image).width
     } else {
-        text_size(&text_of(segment.title), TITLE_SIZE, f64::INFINITY, 1).width
+        text_size(&text_of(segment.title), font(SYSTEM_FONT, TITLE_SIZE), f64::INFINITY, 1).width
     }
 }
 

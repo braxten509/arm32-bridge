@@ -12,7 +12,7 @@
 
 use super::alerts::{alert_update_first_other, with_buttons};
 use super::control::TOUCH_UP_INSIDE;
-use super::fonts::{font, font_size, text_size, BOLD_FONT, SYSTEM_FONT};
+use super::fonts::{font, text_size, BOLD_FONT, SYSTEM_FONT};
 use super::helpers::{colored, get_id, new_view_named, set_frame, text_of};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{glossy_image, Gloss};
@@ -252,7 +252,7 @@ fn add_alert_label(parent: Id, text: &str, label_font: Id, color: [f64; 4], y: f
     if text.is_empty() {
         return 0.0;
     }
-    let height = text_size(text, font_size(label_font), width, 0).height;
+    let height = text_size(text, label_font, width, 0).height;
     let label = add_view(parent, "UILabel", Rect::new(ALERT_MARGIN, y, width, height), None);
     runtime::send(label, "setText:", &[string::make(text)]);
     runtime::send(label, "setFont:", &[label_font]);

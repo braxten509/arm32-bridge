@@ -114,6 +114,19 @@ PREFERRED_DEFAULT_CLASS = {
 
 # Private or third-party-bridged selectors kept from earlier 32-bit game captures.
 EXTRA_SELECTOR_ROWS: list[tuple[str, str, tuple[str, ...]]] = [
+    # Swift's open library asks objects what they are (shared/object/kind_questions.rs).
+    ("isNSArray__", "c@:", ()),
+    ("isNSCFConstantString__", "c@:", ()),
+    ("isNSData__", "c@:", ()),
+    ("isNSDate__", "c@:", ()),
+    ("isNSDictionary__", "c@:", ()),
+    ("isNSNumber__", "c@:", ()),
+    ("isNSObject__", "c@:", ()),
+    ("isNSOrderedSet__", "c@:", ()),
+    ("isNSSet__", "c@:", ()),
+    ("isNSString__", "c@:", ()),
+    ("isNSTimeZone__", "c@:", ()),
+    ("isNSValue__", "c@:", ()),
     ("_unhighlight", "v@:", ()),
     ("ccTouchCancelled:withEvent:", "v@:@@", ()),
     ("ccTouchEnded:withEvent:", "v@:@@", ()),
