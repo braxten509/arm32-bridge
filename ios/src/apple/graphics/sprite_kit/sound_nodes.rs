@@ -79,7 +79,7 @@ pub(super) fn step_sounds(scene: Id) {
             continue;
         }
         let looped = property_get(node, "autoplayLooped").is_none_or(|value| value != 0);
-        let heard = own_scene == scene;
+        let heard = own_scene == scene && runtime::send(node, "isPaused", &[]) & 0xFF == 0;
         let side = if heard { side_of(node, scene) } else { 0.0 };
         let next = with_sound(node, |sound| {
             let plays = heard && sound.told.unwrap_or(looped);
@@ -280,7 +280,7 @@ pub(super) fn sound_file(name: &str) -> Option<std::path::PathBuf> {
 
 fn address_of(name: &str) -> Option<Id> {
     let file = sound_file(name)?;
-    let path = string::make(&file.to_string_lossy());
+    let path = counted::autorelease(string::make(&file.to_string_lossy()));
     Some(runtime::send(
         runtime::class_named("NSURL"),
         "fileURLWithPath:",
@@ -303,7 +303,12 @@ fn give_sound(node: Id, url: Id) {
         pan: 0.0,
     };
     let mut sounds = SOUNDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    sounds.get_or_insert_with(HashMap::new).insert(node, sound);
+    let old = sounds.get_or_insert_with(HashMap::new).insert(node, sound);
+    drop(sounds);
+    if let Some(old) = old {
+        runtime::send(old.player, "stop", &[]);
+        counted::release(old.player);
+    }
 }
 
 /// A copied node gets a player of its own.
@@ -329,7 +334,7 @@ pub(super) fn read_saved(node: Id, saved: &Saved) {
     property_set(node, "autoplayLooped", u64::from(saved.flag("_autoplayLooped", true)));
     property_set(node, "positional", u64::from(saved.flag("_positional", true)));
     if let Some(name) = saved.text("_audioName") {
-        init_file(node, 0, string::make(&name));
+        init_file(node, 0, counted::autorelease(string::make(&name)));
     }
 }
 

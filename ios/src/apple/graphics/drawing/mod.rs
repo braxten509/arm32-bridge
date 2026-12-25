@@ -52,7 +52,7 @@ use drawing_tests as tests;
 use crate::loader::symbols::Registry;
 
 pub use canvas_state::Canvas;
-pub use color_space::{color_rgba, make_color, space_create_rgb, space_object, space_of};
+pub use color_space::{color_rgba, make_color, rgba_if_color, space_create_rgb, space_object, space_of};
 pub use compose::{
     box_picture, cg_picture, cg_size, gradient_picture, group_pictures, new_screen_check, only_made, shape_picture,
 };

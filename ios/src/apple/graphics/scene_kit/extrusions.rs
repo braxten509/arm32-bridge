@@ -330,7 +330,7 @@ pub(super) fn rebuild_text(this: Id) {
     if words != 0 && runtime::is_kind_of(words, runtime::class_named("NSAttributedString")) {
         if runtime::send(words, "length", &[]) > 0 {
             let looks = runtime::send(words, "attributesAtIndex:effectiveRange:", &[0, 0]);
-            let own = collections::dictionary_get(looks, string::make("NSFont"));
+            let own = collections::dictionary_get(looks, counted::autorelease(string::make("NSFont")));
             font = if own != 0 { own } else { font };
         }
         words = runtime::send(words, "string", &[]);

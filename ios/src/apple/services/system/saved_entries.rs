@@ -5,8 +5,11 @@
 //!
 //! Main parts, in order: `Saved` with where it reads from, single values, values with parts, objects, and lists.
 
+use std::sync::Arc;
+
 use super::unarchiver::{
-    entry_object, entry_real, followed, open_reader, outermost_entries, read_entry, saved_class_name, unarchive,
+    close_reader, entry_object, entry_real, followed, open_reader, outermost_entries, read_entry, saved_class_name,
+    unarchive,
 };
 use crate::apple::core_data::collections;
 use crate::apple::core_data::plist::{self, Value};
@@ -16,9 +19,21 @@ use crate::apple_objects::runtime::{self, Class, Id};
 /// What an archive holds of one object.
 #[derive(Clone)]
 pub(crate) struct Saved {
+    /// 0 when there is nothing to read.
     coder: Id,
+    /// Held by everything that still reads an archive opened here.
+    open: Option<Arc<Opened>>,
     /// The entries, for a part read without making an object of it; else those of the object being read now.
     part: Option<Value>,
+}
+
+/// An archive opened for reading, closed when nobody reads it any more.
+struct Opened(Id);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        close_reader(self.0);
+    }
 }
 
 impl Saved {
@@ -28,7 +43,8 @@ impl Saved {
     pub(crate) fn of(coder: Id) -> Saved {
         let known = runtime::is_kind_of(coder, runtime::class_named("NSKeyedUnarchiver"));
         Saved {
-            coder,
+            coder: if known { coder } else { 0 },
+            open: None,
             part: (!known).then(|| Value::Dict(Vec::new())),
         }
     }
@@ -36,7 +52,11 @@ impl Saved {
     /// The outermost entries of an archive, where `classes` stand in for the classes of these names.
     pub(crate) fn open(archive: &[u8], classes: &[(&str, Class)]) -> Option<Saved> {
         let value = plist::parse(archive)?;
-        Some(Saved::of(open_reader(value, classes)?))
+        let coder = open_reader(value, classes)?;
+        Some(Saved {
+            open: Some(Arc::new(Opened(coder))),
+            ..Saved::of(coder)
+        })
     }
 
     /// The object that an archive inside another one holds; 0 when it can't be read.
@@ -48,6 +68,7 @@ impl Saved {
     pub(crate) fn outermost(&self) -> Saved {
         Saved {
             coder: self.coder,
+            open: self.open.clone(),
             part: outermost_entries(self.coder),
         }
     }
@@ -150,6 +171,7 @@ impl Saved {
         let part = followed(self.coder, entry).filter(|value| matches!(value, Value::Dict(_)))?;
         Some(Saved {
             coder: self.coder,
+            open: self.open.clone(),
             part: Some(part),
         })
     }
@@ -191,9 +213,7 @@ impl Saved {
 
     /// The members of a saved list, each with what makes its object.
     pub(crate) fn members_of_list(&self, key: &str) -> Vec<SavedObject> {
-        let coder = self.coder;
-        let items = self.items(key).into_iter();
-        items.map(|entry| SavedObject { coder, entry }).collect()
+        self.items(key).into_iter().map(|entry| self.member_of(entry)).collect()
     }
 
     /// The object of an entry, or an `NSNumber` where a plain number is written; 0 for none.
@@ -217,14 +237,21 @@ impl Saved {
             Some(part) if part.get("NS.keys").is_none() => ["NS.key", "NS.object"].map(|name| numbered(part, name)),
             _ => ["NS.keys", "NS.objects"].map(|name| self.items(name)),
         };
-        let coder = self.coder;
         let named = names.into_iter().zip(entries);
         named
-            .filter_map(|(name, entry)| match followed(coder, name)? {
-                Value::String(name) => Some((name, SavedObject { coder, entry })),
+            .filter_map(|(name, entry)| match followed(self.coder, name)? {
+                Value::String(name) => Some((name, self.member_of(entry))),
                 _ => None,
             })
             .collect()
+    }
+
+    fn member_of(&self, entry: Value) -> SavedObject {
+        SavedObject {
+            coder: self.coder,
+            open: self.open.clone(),
+            entry,
+        }
     }
 
     /// One entry of the dictionary that is read here itself.
@@ -238,6 +265,7 @@ impl Saved {
 #[derive(Clone)]
 pub(crate) struct SavedObject {
     coder: Id,
+    open: Option<Arc<Opened>>,
     entry: Value,
 }
 
@@ -277,7 +305,12 @@ impl SavedObject {
 
     /// The object to be read without making it.
     pub(crate) fn read(&self) -> Option<Saved> {
-        Saved::of(self.coder).as_part(self.entry.clone())
+        let whole = Saved {
+            coder: self.coder,
+            open: self.open.clone(),
+            part: None,
+        };
+        whole.as_part(self.entry.clone())
     }
 }
 

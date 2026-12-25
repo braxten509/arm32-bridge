@@ -23,6 +23,9 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 static ANY_FIELDS: AtomicBool = AtomicBool::new(false);
 
+/// The part of its speed a body can lose in a second, as a multiple: at 60 steps a second, nothing swings back.
+const MOST_DRAG: f32 = 60.0;
+
 /// `SCNPhysicsField`'s kinds, as kept under "fieldKind".
 const DRAG: u64 = 1;
 const VORTEX: u64 = 2;
@@ -131,7 +134,12 @@ pub(super) fn pull_of_fields(fields: &[(Id, Id)], body: Id, state: &BodyState, a
         let middle = read(field, OFFSET, VECTOR3_ZERO);
         let half = read(field, EXTENT, EVERYWHERE);
         let inside = vector3_sub(matrix4_transform_point(back, at), middle);
-        let beyond = inside.x.abs() > half.x || inside.y.abs() > half.y || inside.z.abs() > half.z;
+        let parts = [inside.x / half.x, inside.y / half.y, inside.z / half.z];
+        let is_round = property_get(field, "usesEllipsoidalExtent").is_some_and(|value| value != 0);
+        let beyond = match is_round {
+            true => parts.iter().map(|part| part * part).sum::<f32>() > 1.0,
+            false => parts.iter().any(|part| part.abs() > 1.0),
+        };
         if beyond != (property_get(field, "scope") == Some(1)) {
             continue;
         }
@@ -164,7 +172,8 @@ fn pull_of(
     let lighter = (1.0 / state.mass.max(1e-6)) as f32;
     let way = vector3_normalize(matrix4_transform_direction(world, read(field, DIRECTION, DOWN)));
     match property_get(field, "fieldKind").unwrap_or(0) {
-        DRAG => vector3_scale(state.velocity, -strength),
+        // No more than stops a body, whatever strength the game gives.
+        DRAG => vector3_scale(state.velocity, -strength.min(MOST_DRAG)),
         VORTEX => vector3_scale(vector3_cross(way, out), strength),
         RADIAL => vector3_scale(out, -strength),
         LINEAR => vector3_scale(way, strength),
@@ -190,6 +199,10 @@ fn swirl(at: ScnVector3) -> ScnVector3 {
 fn field(class: Class, kind: u64) -> Id {
     let made = runtime::alloc_instance(class);
     property_set(made, "fieldKind", kind);
+    if matches!(kind, RADIAL | ELECTRIC) {
+        // As Apple's documentation says of these two.
+        property_set(made, "falloffExponent", 2.0_f64.to_bits());
+    }
     counted::autorelease(made)
 }
 

@@ -62,6 +62,7 @@ pub(super) fn register() {
         runtime::class_named("SCNSceneSource"),
         &[
             ("sceneWithOptions:error:", source_give_scene as usize),
+            ("sceneWithOptions:statusHandler:", source_give_scene as usize),
             ("entryWithIdentifier:withClass:", source_entry as usize),
             ("identifiersOfEntriesWithClass:", source_names as usize),
         ],
@@ -157,7 +158,7 @@ pub(super) fn open_scene(path: &str, class: Class) -> Option<Id> {
 /// The path in an `NSURL` of a file, as text.
 pub(super) fn path_in(url: &Saved) -> Option<String> {
     let text = url.text("NS.relative")?;
-    let words = [string::make(&text)];
+    let words = [counted::autorelease(string::make(&text))];
     let plain = runtime::send(words[0], "stringByRemovingPercentEncoding", &[]);
     let text = if plain == 0 { text } else { string::get(plain) };
     Some(text.strip_prefix("file://").map_or(text.clone(), str::to_string))
@@ -290,7 +291,11 @@ extern "C" fn node_read(this: Id, _: Sel, coder: Id) -> Id {
     for (key, action) in saved.pairs("actions") {
         let action = action.make();
         if action != 0 {
-            runtime::send(this, "runAction:forKey:", &[action, string::make(&key)]);
+            runtime::send(
+                this,
+                "runAction:forKey:",
+                &[action, counted::autorelease(string::make(&key))],
+            );
         }
     }
     for entry in ["skinner", "morpher", "animations"]
@@ -317,7 +322,7 @@ fn read_reference(node: Id, saved: &Saved) {
     let url = runtime::send(
         runtime::class_named("NSURL"),
         "fileURLWithPath:",
-        &[string::make(&file.to_string_lossy())],
+        &[counted::autorelease(string::make(&file.to_string_lossy()))],
     );
     property_set_object(node, "referenceURL", url);
     // Policy 0 is to load at once, 1 when the game asks.
@@ -560,7 +565,7 @@ fn make_action(coder: Id) -> Id {
         make(class, selector, values[0], values[1], values[2], values[3])
     };
     let send_list = |name: &str| {
-        let list = collections::array_from(&saved.objects("_actions"));
+        let list = counted::autorelease(collections::array_from(&saved.objects("_actions")));
         runtime::send(class, name, &[list])
     };
     let action = match saved.class_name().as_str() {

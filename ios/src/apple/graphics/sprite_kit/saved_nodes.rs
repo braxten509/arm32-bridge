@@ -71,7 +71,7 @@ fn vector(point: Point) -> Vector {
 extern "C" fn node_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     ensure_node(this);
     let saved = Saved::of(coder);
-    let kinds: [(&str, fn(Id, &Saved)); 9] = [
+    let kinds: [(&str, fn(Id, &Saved)); 8] = [
         ("SKSpriteNode", read_sprite),
         ("SKLabelNode", read_label),
         ("SKShapeNode", read_shape),
@@ -80,12 +80,15 @@ extern "C" fn node_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         ("SKFieldNode", super::physics_fields::read_saved),
         ("SKAudioNode", super::sound_nodes::read_saved),
         ("SKTileMapNode", saved_tiles::read_map),
-        ("SKReferenceNode", super::saved_files::read_reference),
     ];
     for (_, read) in kinds.iter().filter(|(class, _)| class_is(this, class)) {
         read(this, &saved);
     }
     read_any(this, &saved);
+    // Loads the other file, and tells the game, once the node is all it was saved as.
+    if class_is(this, "SKReferenceNode") {
+        super::saved_files::read_reference(this, &saved);
+    }
     if class_is(this, "SKScene") {
         runtime::send(this, "sceneDidLoad", &[]);
     }
@@ -122,7 +125,7 @@ fn read_any(node: Id, saved: &Saved) {
     }
     let constraints = saved.objects("_constraints");
     if !constraints.is_empty() {
-        node_set_constraints(node, 0, collections::array_from(&constraints));
+        node_set_constraints(node, 0, counted::autorelease(collections::array_from(&constraints)));
     }
     for child in saved.objects("_children") {
         if class_is(child, "SKNode") {
@@ -252,8 +255,7 @@ fn read_emitter(node: Id, saved: &Saved) {
     if !saved.has("_birthrate") {
         return;
     }
-    let [texture, target, action, shader] =
-        ["_particleTexture", "_target", "_particleAction", "_shader"].map(|key| kept(saved, key));
+    let [texture, target] = ["_particleTexture", "_target"].map(|key| kept(saved, key));
     // Those of color, color blend factor, alpha and scale, in the order the emitter keeps them.
     let tracks = [
         ("_particleColorSequence", "particleColorSequence"),
@@ -314,8 +316,8 @@ fn read_emitter(node: Id, saved: &Saved) {
         property_set(node, name, real(key, 0.0).to_bits());
     }
     property_set(node, "fieldBitMask", saved.whole("_fieldBitMask", 0) as u32 as u64);
-    property_set_object(node, "particleAction", action);
-    property_set_object(node, "shader", shader);
+    property_set_object(node, "particleAction", saved.object("_particleAction"));
+    property_set_object(node, "shader", saved.object("_shader"));
 }
 
 fn read_scene(scene: Id, saved: &Saved) {
@@ -391,17 +393,25 @@ fn make_saved_body(coder: Id) -> Id {
     body
 }
 
+/// Polygons one body may be made of; only a damaged file has more.
+const MOST_PARTS: i64 = 10_000;
+
 /// A body of one or more polygons, saved one after the other: the word "polygon", then its path in metres.
 fn outlined_body(saved: &Saved) -> Id {
-    let bodies: Vec<Id> = (0..saved.whole("_compoundBodyCount", 1))
+    let bodies: Vec<Id> = (0..saved.whole("_compoundBodyCount", 1).min(MOST_PARTS))
         .map(|place| saved.parts(&format!("${}", place * 2 + 1)))
         .filter(|steps| !steps.is_empty())
-        .map(|steps| polygon_body(0, 0, path_of(&steps, PIXELS_PER_METER)))
+        .map(|steps| {
+            let path = path_of(&steps, PIXELS_PER_METER);
+            let body = polygon_body(0, 0, path);
+            counted::release(path);
+            body
+        })
         .collect();
     match bodies.len() {
         0 => 0,
         1 => bodies[0],
-        _ => body_with_bodies(0, 0, collections::array_from(&bodies)),
+        _ => body_with_bodies(0, 0, counted::autorelease(collections::array_from(&bodies))),
     }
 }
 
@@ -410,18 +420,19 @@ fn outlined_body(saved: &Saved) -> Id {
 fn make_texture(coder: Id) -> Id {
     let saved = Saved::of(coder);
     let whole = if let Some(bytes) = saved.bytes("_imageData") {
-        let image = runtime::send(runtime::class_named("UIImage"), "imageWithData:", &[data::make(&bytes)]);
+        let bytes = counted::autorelease(data::make(&bytes));
+        let image = runtime::send(runtime::class_named("UIImage"), "imageWithData:", &[bytes]);
         super::texture::build_from_ui_image(image)
     } else if let (Some(atlas), Some(name)) = (saved.text("_originalAtlasName"), saved.text("_subTextureName")) {
         texture_of_atlas(&atlas, &name)
     } else {
         let name = saved.text("_imgName").unwrap_or_default();
-        texture_with_image_named(0, 0, string::make(&name))
+        texture_with_image_named(0, 0, counted::autorelease(string::make(&name)))
     };
     let part = saved.rect("_textRect");
     let is_whole = part.is_none_or(|part| part.size.width >= 1.0 && part.size.height >= 1.0);
     let texture = match part {
-        Some(part) if !is_whole && part.size.width > 0.0 => sub_texture_from(part, whole),
+        Some(part) if !is_whole && part.size.width > 0.0 && part.size.height > 0.0 => sub_texture_from(part, whole),
         _ => whole,
     };
     let size = saved.size("_size").or_else(|| saved.size("_pixelSize"));

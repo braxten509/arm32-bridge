@@ -151,7 +151,7 @@ impl Running {
 
     /// Goes on by `seconds`, and gives the places where particles died.
     fn step(&mut self, settings: &Settings, gravity: ScnVector3, seconds: f64) -> Vec<ScnVector3> {
-        let seconds = seconds * settings.speed;
+        let seconds = seconds * settings.speed.max(0.0);
         let mut pull = settings.acceleration;
         if settings.falls {
             pull = vector3_add(pull, gravity);
@@ -365,12 +365,72 @@ fn colored(settings: &Settings) -> [f32; 4] {
 
 // ----- Every frame -----
 
+/// Systems a game ends, by where they stand and what they are.
+#[derive(Clone, Copy)]
+enum Which {
+    /// All of a node, or of a scene with this root node, that is gone.
+    Of(Id),
+    /// Those of a node, or only the one given.
+    OnNode(Id, Option<Id>),
+    /// Those a game put into the scene with this root node, or only the one given.
+    InScene(Id, Option<Id>),
+}
+
+impl Which {
+    fn is(self, entry: &Running) -> bool {
+        match self {
+            Which::Of(object) => match entry.place {
+                Place::Node(node) => node == object,
+                Place::Fixed(root, _) => root == object,
+            },
+            Which::OnNode(node, system) => {
+                entry.place == Place::Node(node) && system.is_none_or(|system| system == entry.system)
+            }
+            Which::InScene(root, system) => {
+                is_fixed_in(entry, root) && system.is_none_or(|system| system == entry.system)
+            }
+        }
+    }
+}
+
+/// How often the entries are out of the table right now, and what was ended since the first time.
+static AWAY: Mutex<(usize, Vec<Which>)> = Mutex::new((0, Vec::new()));
+
+fn away() -> MutexGuard<'static, (usize, Vec<Which>)> {
+    AWAY.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// While this lives, entries are out of the table, and whatever ends is written down for them.
+struct Away;
+
+impl Away {
+    fn new() -> Self {
+        away().0 += 1;
+        Away
+    }
+}
+
+impl Drop for Away {
+    fn drop(&mut self) {
+        let mut away = away();
+        away.0 -= 1;
+        if away.0 == 0 {
+            away.1.clear();
+        }
+    }
+}
+
+fn ended_meanwhile() -> Vec<Which> {
+    away().1.clone()
+}
+
 /// Moves the particles of the scene with this root node.
 pub(super) fn step(root: Id, world: Id, seconds: f64) {
     if COUNT.load(Ordering::Relaxed) == 0 || root == 0 || seconds <= 0.0 {
         return;
     }
     // Out of the table meanwhile, as reading the settings asks other objects.
+    let _away = Away::new();
     let (mut own, others): (Vec<Running>, Vec<Running>) = std::mem::take(&mut *running())
         .into_iter()
         .partition(|entry| entry.place.root() == root);
@@ -404,9 +464,10 @@ pub(super) fn step(root: Id, world: Id, seconds: f64) {
     for (system, matrix) in started.into_iter().take(room) {
         own.push(Running::new(system, Place::Fixed(root, matrix), true));
     }
-    let (gone, kept): (Vec<Running>, Vec<Running>) = own
-        .into_iter()
-        .partition(|entry| entry.spawned && entry.over && entry.particles.is_empty());
+    let ended = ended_meanwhile();
+    let (gone, kept): (Vec<Running>, Vec<Running>) = own.into_iter().partition(|entry| {
+        entry.spawned && entry.over && entry.particles.is_empty() || ended.iter().any(|which| which.is(entry))
+    });
     let mut all = running();
     all.extend(kept);
     COUNT.store(all.len(), Ordering::Relaxed);
@@ -422,15 +483,25 @@ pub(super) fn clouds(root: Id, view: View) -> Vec<Cloud> {
         return Vec::new();
     }
     // Out of the table meanwhile: making a picture can let go of objects, which looks at the table.
+    let _away = Away::new();
     let own = std::mem::take(&mut *running());
     let clouds = own
         .iter()
         .filter(|entry| !entry.particles.is_empty() && entry.place.root() == root)
         .filter_map(|entry| cloud_of(entry, view))
         .collect();
+    let ended = ended_meanwhile();
+    let (gone, kept): (Vec<Running>, Vec<Running>) = own
+        .into_iter()
+        .partition(|entry| ended.iter().any(|which| which.is(entry)));
     let mut all = running();
-    let added = std::mem::replace(&mut *all, own);
+    let added = std::mem::replace(&mut *all, kept);
     all.extend(added);
+    COUNT.store(all.len(), Ordering::Relaxed);
+    drop(all);
+    for entry in gone {
+        counted::release(entry.system);
+    }
     clouds
 }
 
@@ -466,10 +537,7 @@ pub(super) fn register(registry: &mut Registry) {
 fn forget(object: Id) {
     particle_settings::forget(object);
     if COUNT.load(Ordering::Relaxed) > 0 {
-        take_out(|entry| match entry.place {
-            Place::Node(node) => node == object,
-            Place::Fixed(root, _) => root == object,
-        });
+        take_out(Which::Of(object));
     }
 }
 
@@ -483,9 +551,16 @@ fn add(system: Id, place: Place) {
     COUNT.store(all.len(), Ordering::Relaxed);
 }
 
-fn take_out(matches: impl Fn(&Running) -> bool) {
+fn take_out(which: Which) {
+    {
+        let mut away = away();
+        if away.0 > 0 {
+            away.1.push(which);
+        }
+    }
     let mut all = running();
-    let (taken, kept): (Vec<Running>, Vec<Running>) = std::mem::take(&mut *all).into_iter().partition(matches);
+    let (taken, kept): (Vec<Running>, Vec<Running>) =
+        std::mem::take(&mut *all).into_iter().partition(|entry| which.is(entry));
     *all = kept;
     COUNT.store(all.len(), Ordering::Relaxed);
     drop(all);
@@ -508,11 +583,11 @@ extern "C" fn node_add(this: Id, _: Sel, system: Id) {
 }
 
 extern "C" fn node_remove(this: Id, _: Sel, system: Id) {
-    take_out(|entry| entry.system == system && entry.place == Place::Node(this));
+    take_out(Which::OnNode(this, Some(system)));
 }
 
 extern "C" fn node_remove_all(this: Id, _: Sel) {
-    take_out(|entry| entry.place == Place::Node(this));
+    take_out(Which::OnNode(this, None));
 }
 
 extern "C" fn node_systems(this: Id, _: Sel) -> Id {
@@ -529,12 +604,12 @@ extern "C" fn scene_add(this: Id, _: Sel, system: Id, matrix: ScnMatrix4) {
 
 extern "C" fn scene_remove(this: Id, _: Sel, system: Id) {
     let root = ensure_scene_children(this).0;
-    take_out(|entry| entry.system == system && is_fixed_in(entry, root));
+    take_out(Which::InScene(root, Some(system)));
 }
 
 extern "C" fn scene_remove_all(this: Id, _: Sel) {
     let root = ensure_scene_children(this).0;
-    take_out(|entry| is_fixed_in(entry, root));
+    take_out(Which::InScene(root, None));
 }
 
 extern "C" fn scene_systems(this: Id, _: Sel) -> Id {

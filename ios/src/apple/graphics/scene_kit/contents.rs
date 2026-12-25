@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::{self, Bitmap};
 use crate::apple::graphics::sprite_kit;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 /// The picture in an image, a texture of the 2D kit, a layer that shows one, or a file's name or address.
@@ -47,10 +48,6 @@ static FILES: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
 
 fn image_of_file(path: &str) -> Id {
     let class = runtime::class_named("UIImage");
-    if !path.starts_with('/') {
-        let image = runtime::send(class, "imageNamed:", &[string::make(path)]);
-        return if image == 0 { 0 } else { drawing::image_cg(image) };
-    }
     let known = |files: &Mutex<Option<HashMap<String, Id>>>| {
         let files = files.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         files.as_ref().and_then(|files| files.get(path).copied())
@@ -58,11 +55,15 @@ fn image_of_file(path: &str) -> Id {
     if let Some(image) = known(&FILES) {
         return image;
     }
-    let image = runtime::send(class, "imageWithContentsOfFile:", &[string::make(path)]);
+    let finder = match path.starts_with('/') {
+        true => "imageWithContentsOfFile:",
+        false => "imageNamed:",
+    };
+    let image = runtime::send(class, finder, &[counted::autorelease(string::make(path))]);
     let image = if image == 0 {
         0
     } else {
-        drawing::image_cg(crate::apple::shared::counted::retain(image))
+        drawing::image_cg(counted::retain(image))
     };
     if image == 0 {
         crate::log!("SceneKit: no picture {path} for a material");

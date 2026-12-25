@@ -124,6 +124,7 @@ fn move_of(saved: &Saved) -> ActionKind {
     let (x, y) = (saved.real("_posTarget.x", 0.0), saved.real("_posTarget.y", 0.0));
     let (across, up) = (saved.flag("_useX", true), saved.flag("_useY", true));
     match (saved.flag("_isRelative", false), across, up) {
+        (_, false, false) => ActionKind::Wait { duration_range: 0.0 },
         (true, ..) => ActionKind::MoveBy {
             delta_x: if across { x } else { 0.0 },
             delta_y: if up { y } else { 0.0 },
@@ -141,6 +142,7 @@ fn scale_of(saved: &Saved) -> ActionKind {
     let (x, y) = (saved.real("_scaleTargetX", 1.0), saved.real("_scaleTargetY", 1.0));
     let (across, up) = (saved.flag("_useX", true), saved.flag("_useY", true));
     match (saved.flag("_isRelative", false), across, up) {
+        (_, false, false) => ActionKind::Wait { duration_range: 0.0 },
         (true, ..) => ActionKind::ScaleBy {
             scale_x: if across { x } else { 1.0 },
             scale_y: if up { y } else { 1.0 },

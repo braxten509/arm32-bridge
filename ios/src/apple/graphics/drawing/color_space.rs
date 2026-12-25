@@ -62,6 +62,12 @@ pub fn color_rgba(color: Id) -> Option<[f64; 4]> {
     Some(unsafe { *((color + 8) as *const [f64; 4]) })
 }
 
+/// The parts of a value that may be anything; `None` for all but colors.
+pub fn rgba_if_color(value: Id) -> Option<[f64; 4]> {
+    let is_color = runtime::is_kind_of(value, runtime::class_named("UIColor"));
+    is_color.then(|| color_rgba(value)).flatten()
+}
+
 /// Registers `CGColorSpace*`, `CGColor*`, and `CGGradient*` C functions in the symbol registry.
 pub(super) fn register(registry: &mut Registry) {
     // Color spaces are shared; colors and gradients are small and kept.

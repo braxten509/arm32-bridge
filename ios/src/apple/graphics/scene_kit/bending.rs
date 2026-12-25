@@ -22,7 +22,7 @@ use super::node::node_world_matrix;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Make;
-use crate::apple::shared::described::Kind::{Copied, Real, Strong, Whole};
+use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
@@ -52,7 +52,7 @@ const NEW: &[Described] = &[
         properties: &[
             ("targets", Copied),
             ("calculationMode", Whole(0)),
-            ("unifiesNormals", Whole(0)),
+            ("unifiesNormals", Flag(false)),
         ],
         ..BARE
     },
@@ -270,7 +270,7 @@ extern "C" fn weights(this: Id, _: Sel) -> Id {
     own.resize(collections::array_items(held(this, "targets")).len(), 0.0);
     let own: Vec<Id> = own
         .into_iter()
-        .map(|weight| collections::number_float(f64::from(weight)))
+        .map(|weight| counted::autorelease(collections::number_float(f64::from(weight))))
         .collect();
     counted::autorelease(collections::array_from(&own))
 }
@@ -296,8 +296,17 @@ extern "C" fn make_skinner(class: Class, _: Sel, geometry: Id, bones: Id, rests:
     }
     let vectors = |source: Id| source_snapshot(source).map_or_else(Vec::new, |source| decode_source_vectors(&source));
     let parts = source_snapshot(weights).map_or(4, |source| source.components_per_vector.clamp(1, 4) as usize);
+    // Whole numbers are read as parts of the largest one, as colors want it; bones are counted.
+    let largest = source_snapshot(places).map_or(1.0, |source| {
+        match (source.float_components, source.bytes_per_component) {
+            (false, 1) => 255.0,
+            (false, 2) => 65535.0,
+            _ => 1.0,
+        }
+    });
     let pulls = vectors(places)
         .into_iter()
+        .map(|bones| bones.map(|bone| (bone * largest).round()))
         .zip(vectors(weights))
         .map(|(bones, weights)| {
             let pairs = bones.into_iter().zip(weights).take(parts);

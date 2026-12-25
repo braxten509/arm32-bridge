@@ -257,7 +257,10 @@ extern "C" fn painted_texture(class: Class, selector: Sel, size: Size) -> Id {
 
 /// Starts empty and see-through.
 extern "C" fn painted_init(this: Id, _: Sel, size: Size) -> Id {
-    let side = |length: f64| length.clamp(1.0, MOST_PIXELS) as usize;
+    let side = |length: f64| match length.is_nan() {
+        true => 1,
+        false => length.clamp(1.0, MOST_PIXELS) as usize,
+    };
     let (width, height) = (side(size.width), side(size.height));
     let bitmap = Bitmap {
         width,

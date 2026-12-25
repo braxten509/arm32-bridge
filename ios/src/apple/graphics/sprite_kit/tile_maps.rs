@@ -159,21 +159,26 @@ impl TileMap {
                 nearest(x - up, x + up, room)
             }
             HEXAGONAL_FLAT | HEXAGONAL_POINTY => {
-                // The hexagon whose middle is nearest, among those near by.
+                // The hexagon the point lies in, among those near by.
                 let (column, row) = (x.max(0.0) as usize, y.max(0.0) as usize);
                 let (column, row) = match self.kind() {
                     HEXAGONAL_FLAT => ((x.max(0.0) / 0.75) as usize, row),
                     _ => (column, (y.max(0.0) / 0.75) as usize),
                 };
-                let columns = column.saturating_sub(2)..(column + 2).min(self.columns);
-                let away = |&(column, row): &(usize, usize)| {
+                let around = |place: usize, room: usize| place.saturating_sub(2)..place.saturating_add(2).min(room);
+                let within = |&(column, row): &(usize, usize)| {
                     let center = self.center(column, row);
-                    ((center.x - point.x) / width).hypot((center.y - point.y) / height)
+                    let (across, up) = ((center.x - point.x).abs() / width, (center.y - point.y).abs() / height);
+                    let (long, short) = match self.kind() {
+                        HEXAGONAL_FLAT => (across, up),
+                        _ => (up, across),
+                    };
+                    short <= 0.5 && long + short / 2.0 <= 0.5
                 };
-                let near = columns
-                    .flat_map(|column| (row.saturating_sub(2)..(row + 2).min(self.rows)).map(move |row| (column, row)));
-                near.min_by(|one, other| away(one).total_cmp(&away(other)))
-                    .filter(|place| away(place) <= 0.5)
+                let rows = around(row, self.rows);
+                around(column, self.columns)
+                    .flat_map(|column| rows.clone().map(move |row| (column, row)))
+                    .find(within)
             }
             _ => nearest(x, y, room),
         }

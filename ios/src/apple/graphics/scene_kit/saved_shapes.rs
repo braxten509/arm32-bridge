@@ -28,6 +28,8 @@ const POLYGONS: i64 = 4;
 const CORNERS: [usize; 4] = [3, 1, 2, 1];
 /// More corners than this can't be meant.
 const MOST_CORNERS: usize = 1 << 24;
+/// Lists of numbers a mesh may have for its corners.
+const MOST_CHANNELS: usize = 16;
 
 pub(super) fn register() {
     make_saved(&["SCNGeometry"], make_mesh);
@@ -159,6 +161,9 @@ impl Values {
     fn read(kind: &'static str, channel: usize, saved: &Saved) -> Option<Values> {
         let whole = |entry, usual| saved.whole(entry, usual).max(0) as usize;
         let (parts, part_size) = (whole("componentsPerVector", 3), whole("bytesPerComponent", 4));
+        if parts > 4 || part_size > 8 {
+            return None;
+        }
         let stride = match whole("dataStride", 0) {
             0 => parts * part_size,
             stride => stride,
@@ -167,7 +172,7 @@ impl Values {
             kind,
             channel,
             bytes: saved.bytes("data")?,
-            count: whole("vectorCount", 0),
+            count: whole("vectorCount", 0).min(MOST_CORNERS),
             parts,
             part_size,
             offset: whole("dataOffset", 0),
@@ -181,8 +186,8 @@ impl Values {
         let size = self.parts * self.part_size;
         let mut bytes = Vec::with_capacity(order.len() * size);
         for place in order {
-            let start = self.offset + place * self.stride;
-            match self.bytes.get(start..start + size) {
+            let start = place.saturating_mul(self.stride).saturating_add(self.offset);
+            match self.bytes.get(start..start.saturating_add(size)) {
                 Some(value) => bytes.extend_from_slice(value),
                 None => bytes.resize(bytes.len() + size, 0),
             }
@@ -222,9 +227,13 @@ struct Faces {
 impl Faces {
     fn read(saved: &Saved) -> Option<Faces> {
         let kind = saved.whole("primitiveType", TRIANGLES);
-        let count = saved.whole("primitiveCount", 0).max(0) as usize;
+        let count = saved.whole("primitiveCount", 0).clamp(0, MOST_CORNERS as i64) as usize;
         let size = saved.whole("bytesPerIndex", 2);
         let channels = saved.whole("indicesChannelCount", 1).max(1) as usize;
+        // Every kind of value could have its own, and more than that says nothing.
+        if channels > MOST_CHANNELS {
+            return None;
+        }
         let numbers = match saved.bytes("elementData") {
             Some(bytes) => numbers_in(&bytes, size)?,
             // Without numbers the corners simply follow each other.
@@ -248,15 +257,18 @@ impl Faces {
         let mut numbers = Vec::new();
         let mut start = 0;
         for &sides in sides {
-            for corner in 1..sides.saturating_sub(1) {
-                for place in [0, corner, corner + 1] {
-                    let at = (start + place) * self.channels;
-                    if let Some(corner) = corners.get(at..at + self.channels) {
-                        numbers.extend_from_slice(corner);
-                    }
+            // A damaged file may promise more corners than it has.
+            let end = start + sides * self.channels;
+            let Some(face) = corners.get(start..end) else {
+                break;
+            };
+            let corner = |place: usize| &face[place * self.channels..(place + 1) * self.channels];
+            for second in 1..sides.saturating_sub(1) {
+                for place in [0, second, second + 1] {
+                    numbers.extend_from_slice(corner(place));
                 }
             }
-            start += sides;
+            start = end;
         }
         Faces {
             kind: TRIANGLES,
@@ -311,7 +323,7 @@ fn make_mesh(coder: Id) -> Id {
     }
     let sources: Vec<Id> = values.into_iter().map(Values::source).collect();
     let elements: Vec<Id> = faces.iter().map(Faces::element).collect();
-    let lists = [collections::array_from(&sources), collections::array_from(&elements)];
+    let lists = [&sources, &elements].map(|list| counted::autorelease(collections::array_from(list)));
     let mesh = runtime::send(
         runtime::class_named("SCNGeometry"),
         "geometryWithSources:elements:",
@@ -405,7 +417,7 @@ pub(super) fn fill_property(property: Id, saved: &Saved) {
     let contents = if let Some(image) = saved.part("image") {
         picture_of(&image)
     } else if saved.has("float") {
-        collections::number_float(saved.real("float", 0.0))
+        counted::autorelease(collections::number_float(saved.real("float", 0.0)))
     } else {
         object_of(saved, "color")
     };
@@ -447,9 +459,9 @@ pub(super) fn picture_of(image: &Saved) -> Id {
                 let sky = computed_sky(&SkyNumbers {
                     saturation: real("saturation"),
                     sun: real("sunElevation"),
-                    ground: drawing::color_rgba(ground).unwrap_or([0.3, 0.3, 0.3, 1.0]),
+                    ground: drawing::rgba_if_color(ground).unwrap_or([0.3, 0.3, 0.3, 1.0]),
                 });
-                drawing::make_image(sky)
+                counted::autorelease(drawing::make_image(sky))
             }
             _ => {
                 crate::log!("SceneKit: a saved picture of an unknown kind is not made");
@@ -460,12 +472,13 @@ pub(super) fn picture_of(image: &Saved) -> Id {
     let class = runtime::class_named("UIImage");
     let picture = match find_file(&path) {
         Some(file) => {
-            let file = string::make(&file.to_string_lossy());
+            let file = counted::autorelease(string::make(&file.to_string_lossy()));
             runtime::send(class, "imageWithContentsOfFile:", &[file])
         }
         None => {
             let name = std::path::Path::new(&path).file_stem().unwrap_or_default();
-            runtime::send(class, "imageNamed:", &[string::make(&name.to_string_lossy())])
+            let name = counted::autorelease(string::make(&name.to_string_lossy()));
+            runtime::send(class, "imageNamed:", &[name])
         }
     };
     if picture == 0 {

@@ -38,7 +38,7 @@ fn new(class: &str) -> Id {
 
 fn set_text(object: Id, name: &'static str, text: Option<String>) {
     if let Some(text) = text {
-        property_set_object(object, name, string::make(&text));
+        property_set_object(object, name, counted::autorelease(string::make(&text)));
     }
 }
 
@@ -107,7 +107,8 @@ fn make_definition(coder: Id) -> Id {
 fn make_sequence(coder: Id) -> Id {
     let saved = Saved::of(coder);
     let sequence = new("SKKeyframeSequence");
-    let [values, times] = ["_values", "_times"].map(|key| collections::array_from(&saved.objects(key)));
+    let [values, times] =
+        ["_values", "_times"].map(|key| counted::autorelease(collections::array_from(&saved.objects(key))));
     runtime::send(sequence, "initWithKeyframeValues:times:", &[values, times]);
     property_set(
         sequence,
@@ -131,11 +132,11 @@ fn make_reach(coder: Id) -> Id {
 fn make_shader(coder: Id) -> Id {
     let saved = Saved::of(coder);
     let shader = match saved.text("_fileName") {
-        Some(name) if !saved.has("_source") => runtime::send(
+        Some(name) if !saved.has("_source") => counted::retain(runtime::send(
             runtime::class_named("SKShader"),
             "shaderWithFileNamed:",
-            &[string::make(&name)],
-        ),
+            &[counted::autorelease(string::make(&name))],
+        )),
         _ => {
             let shader = new("SKShader");
             set_text(shader, "source", saved.text("_source"));
@@ -143,12 +144,12 @@ fn make_shader(coder: Id) -> Id {
         }
     };
     set_list(shader, "uniforms", &saved.objects("_uniforms"));
-    counted::retain(shader)
+    shader
 }
 
 fn make_uniform(coder: Id) -> Id {
     let saved = Saved::of(coder);
-    let name = string::make(&saved.text("_name").unwrap_or_default());
+    let name = counted::autorelease(string::make(&saved.text("_name").unwrap_or_default()));
     let class = runtime::class_named("SKUniform");
     let texture = saved.object("_textureValue");
     if texture != 0 {

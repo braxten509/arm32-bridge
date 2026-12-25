@@ -4,7 +4,7 @@
 //! property-list containers, dates, data blobs, and custom `NSCoding` classes via
 //! `-initWithCoder:` and `-awakeAfterUsingCoder:` while preserving reference cycles.
 //!
-//! Uses `super::{encoding, guard, new_coder, set_state, state_of, MAX_DEPTH}`,
+//! Uses `super::{encoding, guard, new_coder, set_state, take_state, state_of, MAX_DEPTH}`,
 //! `super::super::extras`, `crate::apple::shared::{object, stubs}`,
 //! `crate::apple_objects::runtime`, and `crate::fw::{collections, data, plist, string}`.
 //!
@@ -18,7 +18,7 @@ use super::super::extras;
 use super::encoding::{guest_memory_at, write_value};
 use super::saved_classes::{maker_of, named_class, own_class};
 use super::saved_entries::numbered;
-use super::{guard, new_coder, set_state, state_of, MAX_DEPTH};
+use super::{guard, new_coder, set_state, state_of, take_state, MAX_DEPTH};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
 use crate::apple::core_data::plist::{self, Value};
@@ -149,6 +149,11 @@ pub(super) fn open_reader(value: Value, classes: &[(&str, Class)]) -> Option<Id>
     Some(coder)
 }
 
+/// Lets go of an archive that `open_reader` opened.
+pub(super) fn close_reader(coder: Id) {
+    drop(take_state::<Reader>(coder));
+}
+
 /// What an entry stands for: a reference is looked up. `None` for nil.
 pub(super) fn followed(coder: Id, entry: Value) -> Option<Value> {
     let Some(number) = entry.as_uid() else {
@@ -204,6 +209,9 @@ pub(super) fn entry_real(value: Option<Value>) -> f64 {
 }
 
 fn reader_of(coder: Id) -> Option<&'static Mutex<Reader>> {
+    if coder == 0 {
+        return None;
+    }
     let state = state_of(coder);
     if state.is_none() {
         crate::log!("NSKeyedUnarchiver: read before -initForReadingWithData:; nothing");
@@ -572,26 +580,20 @@ extern "C" fn decode_bytes_for_key(this: Id, _: Sel, key: Id, returned_length: *
     }
 }
 
+/// The holders of bytes the game got pointers to.
+fn take_kept_bytes(coder: Id) -> impl Iterator<Item = Id> {
+    let kept = state_of::<Reader>(coder).map(|state| std::mem::take(&mut guard(state).kept_bytes));
+    kept.unwrap_or_default().into_iter().filter(|&holder| holder != 0)
+}
+
 extern "C" fn finish_decoding(this: Id, _: Sel) {
-    let drained = state_of::<Reader>(this)
-        .map(|state| std::mem::take(&mut guard(state).kept_bytes))
-        .unwrap_or_default();
-    for holder in drained {
-        if holder != 0 {
-            counted::autorelease(holder);
-        }
+    for holder in take_kept_bytes(this) {
+        counted::autorelease(holder);
     }
 }
 
 extern "C" fn reader_dealloc(this: Id, _: Sel) {
-    let drained = state_of::<Reader>(this)
-        .map(|state| std::mem::take(&mut guard(state).kept_bytes))
-        .unwrap_or_default();
-    for holder in drained {
-        if holder != 0 {
-            counted::release(holder);
-        }
-    }
+    take_kept_bytes(this).for_each(counted::release);
 }
 
 extern "C" fn unarchiver_delegate(this: Id, _: Sel) -> Id {

@@ -7,6 +7,8 @@
 //!
 //! Main parts, in order: `register`, the scene, saved entities and components, and saved ways.
 
+use std::cell::Cell;
+
 use super::{allocated, array_of, handed_over, is_kind, keep_list, kept, list_of, INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::sprite_kit::{open_scene, scene_file};
@@ -56,6 +58,11 @@ pub(super) fn register() {
 
 // ----- The scene -----
 
+thread_local! {
+    /// The root node the game gave for the scene that is read now; 0 for the file's own.
+    static GIVEN_ROOT: Cell<Id> = const { Cell::new(0) };
+}
+
 extern "C" fn scene_with_file(class: Class, selector: Sel, name: Id) -> Id {
     scene_with_file_and_root(class, selector, name, 0)
 }
@@ -68,7 +75,10 @@ extern "C" fn scene_with_file_and_root(class: Class, _: Sel, name: Id, root: Id)
     };
     // The nodes come first: components look for theirs in them.
     let own_root = saved.object("root");
-    let scene = match saved.object("_gkScene") {
+    let earlier = GIVEN_ROOT.replace(root);
+    let made = saved.object("_gkScene");
+    GIVEN_ROOT.set(earlier);
+    let scene = match made {
         0 => allocated(class),
         scene => scene,
     };
@@ -82,7 +92,7 @@ extern "C" fn scene_read(this: Id, _: Sel, coder: Id) -> Id {
     let named: Vec<(Id, Id)> = saved
         .pairs("_graphs")
         .iter()
-        .map(|(name, graph)| (string::make(name), graph.make()))
+        .map(|(name, graph)| (counted::autorelease(string::make(name)), graph.make()))
         .filter(|(_, graph)| *graph != 0)
         .collect();
     keep_graphs(this, &named);
@@ -183,7 +193,11 @@ extern "C" fn component_read(this: Id, _: Sel, coder: Id) -> Id {
             crate::log!("GameplayKit: the value \"{name}\" of a component is not given to it");
             continue;
         }
-        runtime::send(this, "setValue:forKey:", &[value, string::make(&name)]);
+        runtime::send(
+            this,
+            "setValue:forKey:",
+            &[value, counted::autorelease(string::make(&name))],
+        );
     }
     this
 }
@@ -213,7 +227,10 @@ fn node_at(saved: &Saved) -> Id {
         Some(bytes) => packed_numbers(&bytes),
         None => vec![path.whole("NSIndexPathValue", 0).max(0) as usize],
     };
-    let mut node = saved.outermost().object("root");
+    let mut node = match GIVEN_ROOT.get() {
+        0 => saved.outermost().object("root"),
+        given => given,
+    };
     for step in steps
         .into_iter()
         .take(path.whole("NSIndexPathLength", 1).max(0) as usize)

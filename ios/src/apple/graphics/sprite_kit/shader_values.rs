@@ -141,6 +141,9 @@ pub(super) fn register() {
             ("initWithName:matrixFloat3x3:", init_matrix_3 as usize),
             ("initWithName:matrixFloat4x4:", init_matrix_4 as usize),
             ("setTextureValue:", set_texture as usize),
+            ("matrixFloat2x2Value", matrix_2 as usize),
+            ("matrixFloat3x3Value", matrix_3 as usize),
+            ("matrixFloat4x4Value", matrix_4 as usize),
             ("setMatrixFloat2x2Value:", set_matrix_2 as usize),
             ("setMatrixFloat3x3Value:", set_matrix_3 as usize),
             ("setMatrixFloat4x4Value:", set_matrix_4 as usize),
@@ -166,6 +169,7 @@ pub(super) fn register() {
         methods(
             class,
             &[
+                ("copyWithZone:", copy as usize),
                 ("floatValue", float as usize),
                 ("setFloatValue:", set_float as usize),
                 ("vectorFloat2Value", vector_2 as usize),
@@ -343,6 +347,34 @@ extern "C" fn vector_2(this: Id, _: Sel) -> float32x2_t {
 
 extern "C" fn vector_4(this: Id, _: Sel) -> float32x4_t {
     unsafe { std::mem::transmute(numbers_of(this)[0]) }
+}
+
+/// The columns of a matrix, each in a register of its own.
+#[repr(C)]
+struct Columns<Column, const COUNT: usize>([Column; COUNT]);
+
+extern "C" fn matrix_2(this: Id, _: Sel) -> Columns<float32x2_t, 2> {
+    let [first, second, ..] = numbers_of(this).map(|[x, y, ..]| unsafe { std::mem::transmute([x, y]) });
+    Columns([first, second])
+}
+
+extern "C" fn matrix_3(this: Id, _: Sel) -> Columns<float32x4_t, 3> {
+    let [first, second, third, _] = numbers_of(this).map(|column| unsafe { std::mem::transmute(column) });
+    Columns([first, second, third])
+}
+
+extern "C" fn matrix_4(this: Id, _: Sel) -> Columns<float32x4_t, 4> {
+    Columns(numbers_of(this).map(|column| unsafe { std::mem::transmute(column) }))
+}
+
+/// A copy has the same numbers.
+extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
+    let made = runtime::alloc_instance(runtime::send(this, "class", &[]));
+    property_set_object(made, "name", held(this, "name"));
+    property_set_object(made, "textureValue", held(this, "textureValue"));
+    property_set(made, "uniformType", kind_of(this) as u64);
+    set_numbers(made, numbers_of(this));
+    made
 }
 
 /// So many floats, as `GLKVector2` and its kin are returned.

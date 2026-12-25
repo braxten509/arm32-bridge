@@ -147,13 +147,13 @@ fn make_system(coder: Id) -> Id {
             let controller = controller.make();
             // The file says "Color" where the kit says "color".
             let name = format!("{}{}", name.get(..1)?.to_lowercase(), &name[1..]);
-            (controller != 0).then(|| (string::make(&name), controller))
+            (controller != 0).then(|| (counted::autorelease(string::make(&name)), controller))
         })
         .collect();
     set_word(
         system,
         "setPropertyControllers:",
-        collections::dictionary_from(&controllers),
+        counted::autorelease(collections::dictionary_from(&controllers)),
     );
     system
 }
@@ -175,9 +175,9 @@ fn make_controller(coder: Id) -> Id {
         crate::log!("SceneKit: the values of a saved particle controller can't be read");
         return controller;
     };
-    let animation = new("CAKeyframeAnimation");
+    let animation = counted::autorelease(new("CAKeyframeAnimation"));
     for (setter, list) in [("setKeyTimes:", times), ("setValues:", values)] {
-        set_word(animation, setter, collections::array_from(&list));
+        set_word(animation, setter, counted::autorelease(collections::array_from(&list)));
     }
     set_word(controller, "setAnimation:", animation);
     controller
@@ -206,12 +206,14 @@ fn listed_frames(animation: &Saved) -> Option<(Vec<Id>, Vec<Id>)> {
         _ => Some(f64::from_be_bytes(bytes.get(..8)?.try_into().ok()?)),
     });
     let length = if duration > 0.0 { duration } else { 1.0 };
-    let times = times.map(|time| collections::number_float(time / length)).collect();
+    let times = times
+        .map(|time| counted::autorelease(collections::number_float(time / length)))
+        .collect();
     let (stride, values) = row("values")?;
     let values = values.chunks_exact(stride).map(|bytes| {
         let parts = bytes.chunks_exact(4);
         let parts = parts.map(|part| f64::from(f32::from_be_bytes([part[0], part[1], part[2], part[3]])));
-        match parts.collect::<Vec<f64>>()[..] {
+        counted::autorelease(match parts.collect::<Vec<f64>>()[..] {
             // Colors are amounts of light here.
             [red, green, blue, alpha, ..] => {
                 let [red, green, blue] = [red, green, blue].map(to_screen_scale);
@@ -219,7 +221,7 @@ fn listed_frames(animation: &Saved) -> Option<(Vec<Id>, Vec<Id>)> {
             }
             [value, ..] => collections::number_float(value),
             [] => collections::number_float(0.0),
-        }
+        })
     });
     Some((times, values.collect()))
 }

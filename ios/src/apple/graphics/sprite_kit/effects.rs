@@ -91,7 +91,7 @@ pub(super) fn filtered(node: Id, filter: Id, content: Vec<Piece>) -> Option<(Arc
     if !(wide >= 1.0 && high >= 1.0 && wide.is_finite() && high.is_finite()) {
         return None;
     }
-    let look = look_of(filter, &content);
+    let look = look_of(filter, is_centered(node), &content);
     {
         let kept = PICTURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(kept) = kept.as_ref().and_then(|kept| kept.get(&node)) {
@@ -157,11 +157,13 @@ fn moved(piece: Piece, by: Transform) -> Piece {
 // ----- Whether anything changed -----
 
 /// A number that is another one when the filter's settings or anything below the node are others.
-fn look_of(filter: Id, content: &[Piece]) -> u64 {
+fn look_of(filter: Id, centered: bool, content: &[Piece]) -> u64 {
     let mut hasher = DefaultHasher::new();
     filter.hash(&mut hasher);
     for key in collections::array_items(runtime::send(filter, "inputKeys", &[])) {
-        if string::get(key) == "inputImage" {
+        // Both are set anew before the filter runs.
+        let name = string::get(key);
+        if name == "inputImage" || centered && name == "inputCenter" {
             continue;
         }
         let value = runtime::send(filter, "valueForKey:", &[key]);
@@ -211,19 +213,21 @@ fn add_look(pieces: &[Piece], hasher: &mut DefaultHasher) {
 
 // ----- The filter -----
 
+fn is_centered(node: Id) -> bool {
+    property_get(node, "centerFilter").is_none_or(|value| value != 0)
+}
+
 /// Runs the filter: what it makes, and where that lies from the given picture's top left.
 fn run(node: Id, filter: Id, below: Bitmap) -> Option<(Arc<Bitmap>, Rect)> {
     let (wide, high) = (below.width as f64, below.height as f64);
     let picture = drawing::make_image(below);
     let image = runtime::send(runtime::class_named("CIImage"), "imageWithCGImage:", &[picture]);
     counted::release(picture);
-    let key = string::make("inputImage");
-    let center = string::make("inputCenter");
-    let centered = property_get(node, "centerFilter").is_none_or(|value| value != 0);
+    let [key, center] = ["inputImage", "inputCenter"].map(|name| counted::autorelease(string::make(name)));
     let has_center = collections::array_items(runtime::send(filter, "inputKeys", &[]))
         .iter()
         .any(|key| string::get(*key) == "inputCenter");
-    if centered && has_center {
+    if is_centered(node) && has_center {
         let class = runtime::class_named("CIVector");
         let selector = runtime::sel("vectorWithX:Y:");
         if let Some(implementation) = runtime::imp_for(class, selector) {

@@ -6,7 +6,6 @@
 //!
 //! Main parts, in order: `Track`, `track_of`, `register`, and the class's methods.
 
-use super::bridge::read_color;
 use crate::apple::core_data::collections;
 use crate::apple::graphics::drawing;
 use crate::apple::shared::counted;
@@ -145,7 +144,7 @@ pub(super) fn track_of(sequence: Id) -> Option<Track> {
         .into_iter()
         .map(|(value, time)| match is_number(value) {
             true => (time, [number(value); 4]),
-            false => (time, read_color(value, [0.0; 4])),
+            false => (time, drawing::rgba_if_color(value).unwrap_or([0.0; 4])),
         })
         .collect();
     let whole = |key| property_get(sequence, key).map_or(1, |value| value as isize);
@@ -163,8 +162,9 @@ extern "C" fn init_with_room(this: Id, _: Sel, _room: usize) -> Id {
 extern "C" fn init_with_values(this: Id, _: Sel, values: Id, times: Id) -> Id {
     let times = collections::array_items(times).into_iter().map(number);
     let times = times.chain(std::iter::repeat(0.0));
-    let frames: Vec<(Id, f64)> = collections::array_items(values).into_iter().zip(times).collect();
-    set_frames(this, &frames);
+    change(this, |all| {
+        *all = collections::array_items(values).into_iter().zip(times).collect()
+    });
     this
 }
 
@@ -236,10 +236,10 @@ extern "C" fn time_at(this: Id, _: Sel, place: usize) -> f64 {
 extern "C" fn sample(this: Id, _: Sel, time: f64) -> Id {
     let all = frames(this);
     let Some(&(first, _)) = all.first() else { return 0 };
-    let is_color = !is_number(first) && drawing::color_rgba(first).is_some();
+    let is_color = drawing::rgba_if_color(first).is_some();
     match track_of(this) {
         Some(track) if is_number(first) => number_object(track.at(time)[0]),
-        Some(track) if is_color => drawing::make_color(track.at(time)),
+        Some(track) if is_color => counted::autorelease(drawing::make_color(track.at(time))),
         _ => all
             .iter()
             .rev()

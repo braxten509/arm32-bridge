@@ -78,6 +78,10 @@ pub(super) fn forget_movie(node: Id) {
     let gone = movies.as_mut().and_then(|movies| movies.remove(&node));
     drop(movies);
     if let Some(movie) = gone {
+        let item = runtime::send(movie.player, "currentItem", &[]);
+        if item != 0 && movie.output != 0 {
+            runtime::send(item, "removeOutput:", &[movie.output]);
+        }
         counted::release(movie.output);
         counted::release(movie.player);
     }
@@ -139,7 +143,7 @@ pub(super) fn register() {
 /// An output that hands out the pictures of whatever `player` plays.
 fn output_for(player: Id) -> Id {
     let format = runtime::send(runtime::class_named("NSNumber"), "numberWithInt:", &[BGRA]);
-    let settings = collections::dictionary_from(&[(string::make("PixelFormatType"), format)]);
+    let settings = collections::dictionary_from(&[(counted::autorelease(string::make("PixelFormatType")), format)]);
     let output = runtime::send(runtime::class_named("AVPlayerItemVideoOutput"), "alloc", &[]);
     let output = runtime::send(output, "initWithPixelBufferAttributes:", &[settings]);
     counted::release(settings);
@@ -182,7 +186,7 @@ extern "C" fn init_file(this: Id, selector: Sel, name: Id) -> Id {
         crate::log!("SpriteKit: no movie file \"{}\"", file.display());
         return ensure_node(this);
     }
-    let path = string::make(&file.to_string_lossy());
+    let path = counted::autorelease(string::make(&file.to_string_lossy()));
     let url = runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[path]);
     init_url(this, selector, url)
 }

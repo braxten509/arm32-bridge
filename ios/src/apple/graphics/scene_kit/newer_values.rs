@@ -12,7 +12,7 @@ use super::scene::ensure_scene_children;
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Fill, Make, Nothing, Part, Tell, Whole as Number};
-use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Weak, Whole};
+use crate::apple::shared::described::Kind::{Copied, Flag, Real, Single, Strong, Weak, Whole};
 use crate::apple::shared::described::Told::Whole as Says;
 use crate::apple::shared::described::{describe, extend, Described, BARE};
 use crate::apple::shared::object::methods;
@@ -28,11 +28,11 @@ const NEW: &[Described] = &[
             ("interactionMode", Whole(0)),
             ("automaticTarget", Flag(false)),
             ("inertiaEnabled", Flag(false)),
-            ("inertiaFriction", Real(0.05)),
-            ("minimumVerticalAngle", Real(0.0)),
-            ("maximumVerticalAngle", Real(0.0)),
-            ("minimumHorizontalAngle", Real(0.0)),
-            ("maximumHorizontalAngle", Real(0.0)),
+            ("inertiaFriction", Single(0.05)),
+            ("minimumVerticalAngle", Single(0.0)),
+            ("maximumVerticalAngle", Single(0.0)),
+            ("minimumHorizontalAngle", Single(0.0)),
+            ("maximumHorizontalAngle", Single(0.0)),
         ],
         of_object: &[
             ("stopInertia", Nothing),
@@ -70,7 +70,6 @@ const NEW: &[Described] = &[
             ("initWithURL:options:", Fill(&["url"])),
             ("initWithData:options:", Fill(&["data"])),
             ("propertyForKey:", Nothing),
-            ("sceneWithOptions:statusHandler:", Number(0)),
         ],
         ..BARE
     },

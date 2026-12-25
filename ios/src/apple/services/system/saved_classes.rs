@@ -46,7 +46,7 @@ pub(super) fn own_class(coder: Id, found: Class) -> Class {
     let saved = Saved::of(coder);
     if found == 0 {
         let original = saved.text("_originalClass").unwrap_or_default();
-        return runtime::class_named(&original);
+        return named_class(&original);
     }
     let Some((module, name)) = saved.own_class_name() else {
         return found;

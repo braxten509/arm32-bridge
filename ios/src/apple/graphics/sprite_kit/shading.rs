@@ -129,10 +129,9 @@ fn named_values(shader: Id, attributes: Id) -> (Vec<Named>, Textures) {
         let kind = property_get(attribute, "type").unwrap_or(0) as isize;
         named.push(Named {
             name: string::get(name),
-            kind: if kind > VECTOR_4 {
-                kind - VECTOR_4
-            } else {
-                kind.max(FLOAT)
+            kind: match kind {
+                kind if kind > VECTOR_4 => (kind - VECTOR_4).min(VECTOR_4),
+                kind => kind.max(FLOAT),
             },
             columns: if value == 0 {
                 Default::default()

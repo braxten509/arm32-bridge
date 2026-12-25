@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use super::math::{ScnVector3, ScnVector4, VECTOR3_ZERO};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing;
+use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Make, Nothing};
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
@@ -251,7 +252,12 @@ pub(super) fn courses_of(system: Id) -> Courses {
     if list == 0 {
         return Courses::default();
     }
-    let course = |name: &str| course_of(collections::dictionary_get(list, string::make(name)));
+    let course = |name: &str| {
+        course_of(collections::dictionary_get(
+            list,
+            counted::autorelease(string::make(name)),
+        ))
+    };
     Courses {
         opacity: course("opacity"),
         size: course("size"),
@@ -292,7 +298,7 @@ fn parts_of(value: Id) -> [f64; 4] {
     if collections::is_number(value) {
         return [collections::number_as_f64(value); 4];
     }
-    drawing::color_rgba(value).unwrap_or([1.0; 4])
+    drawing::rgba_if_color(value).unwrap_or([1.0; 4])
 }
 
 // ----- Vectors -----

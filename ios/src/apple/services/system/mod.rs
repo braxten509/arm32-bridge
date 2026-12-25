@@ -82,6 +82,13 @@ pub(super) fn set_state<T>(coder: Id, state: T) {
     unsafe { *((coder + STATE_OFFSET) as *mut *mut Mutex<T>) = Box::into_raw(Box::new(Mutex::new(state))) };
 }
 
+/// Takes back what `set_state` gave a coder; nobody may still be using it.
+pub(super) fn take_state<T>(coder: Id) -> Option<Box<Mutex<T>>> {
+    let place = (coder + STATE_OFFSET) as *mut *mut Mutex<T>;
+    let state = unsafe { std::mem::replace(&mut *place, std::ptr::null_mut()) };
+    (!state.is_null()).then(|| unsafe { Box::from_raw(state) })
+}
+
 pub(super) fn new_coder(class: &str) -> Id {
     runtime::alloc_instance(runtime::class_named(class))
 }

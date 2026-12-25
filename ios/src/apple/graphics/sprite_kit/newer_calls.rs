@@ -15,7 +15,7 @@ use crate::apple::graphics::drawing::{self, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::{Point, Size};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Nothing, Part};
-use crate::apple::shared::described::Kind::{Copied, Strong, Whole};
+use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Whole};
 use crate::apple::shared::described::{extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -51,7 +51,7 @@ const ADDED: &[Described] = &[
     },
     Described {
         name: "SKView",
-        properties: &[("disableDepthStencilBuffer", Whole(0))],
+        properties: &[("disableDepthStencilBuffer", Flag(false))],
         ..BARE
     },
     Described {
@@ -155,7 +155,9 @@ extern "C" fn set_attribute(this: Id, _: Sel, value: Id, name: Id) {
     let name_text = string::get(name);
     let mut pairs = collections::dictionary_pairs(attributes(this));
     pairs.retain(|(key, _)| string::get(*key) != name_text);
-    pairs.push((name, value));
+    if value != 0 && name != 0 {
+        pairs.push((name, value));
+    }
     let values = counted::autorelease(collections::dictionary_from(&pairs));
     runtime::send(this, "setAttributeValues:", &[values]);
 }
@@ -335,7 +337,8 @@ extern "C" fn through_filter(this: Id, _: Sel, filter: Id) -> Id {
         return this;
     }
     let image = runtime::send(runtime::class_named("CIImage"), "imageWithCGImage:", &[picture]);
-    runtime::send(filter, "setValue:forKey:", &[image, string::make("inputImage")]);
+    let key = counted::autorelease(string::make("inputImage"));
+    runtime::send(filter, "setValue:forKey:", &[image, key]);
     let made = runtime::send(filter, "outputImage", &[]);
     let shown = runtime::send(runtime::class_named("UIImage"), "imageWithCIImage:", &[made]);
     let picture = if shown == 0 {

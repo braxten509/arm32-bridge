@@ -7,6 +7,7 @@
 //!
 //! Main parts, in order: the playing sounds, `step`, `register`, and the methods.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use super::math::{matrix4_transform_point, vector3_dot, vector3_length, vector3_scale, vector3_sub, VECTOR3_ZERO};
@@ -16,7 +17,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::call_block_later;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Nothing, Part};
-use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong};
+use crate::apple::shared::described::Kind::{Copied, Flag, Single, Strong};
 use crate::apple::shared::described::{describe, extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -34,6 +35,8 @@ struct Playing {
     sound: Id,
 }
 
+/// How many there are: most objects that go need look no further.
+static COUNT: AtomicUsize = AtomicUsize::new(0);
 static PLAYING: Mutex<Vec<Playing>> = Mutex::new(Vec::new());
 
 fn playing() -> MutexGuard<'static, Vec<Playing>> {
@@ -46,9 +49,9 @@ const CLASSES: &[Described] = &[
         properties: &[
             ("url", Copied),
             ("positional", Flag(true)),
-            ("volume", Real(1.0)),
-            ("rate", Real(1.0)),
-            ("reverbBlend", Real(0.0)),
+            ("volume", Single(1.0)),
+            ("rate", Single(1.0)),
+            ("reverbBlend", Single(0.0)),
             ("loops", Flag(false)),
             ("shouldStream", Flag(false)),
         ],
@@ -119,16 +122,15 @@ pub(super) fn register() {
 fn forget(object: Id) {
     let theirs = {
         // Most objects that go have nothing to do with sounds.
-        let Ok(mut all) = PLAYING.try_lock() else {
-            return;
-        };
-        if all.is_empty() {
+        if COUNT.load(Ordering::Relaxed) == 0 {
             return;
         }
+        let mut all = playing();
         let (theirs, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
             .into_iter()
             .partition(|entry| entry.node == object);
         *all = kept;
+        COUNT.store(all.len(), Ordering::Relaxed);
         theirs
     };
     theirs.into_iter().for_each(end);
@@ -146,6 +148,7 @@ fn take(matches: impl Fn(&Playing) -> bool) -> Vec<Playing> {
     let mut all = playing();
     let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(matches);
     *all = kept;
+    COUNT.store(all.len(), Ordering::Relaxed);
     taken
 }
 
@@ -177,7 +180,11 @@ pub(super) fn step(root: Id, point_of_view: Id) {
         .collect();
     let mut over = Vec::new();
     for (node, player, sound) in sounds {
-        if sound == 0 || runtime::send(sound, "isPlaying", &[]) & 0xFF == 0 {
+        if sound == 0 {
+            // The game's own sound node: only the game knows when it ends.
+            continue;
+        }
+        if runtime::send(sound, "isPlaying", &[]) & 0xFF == 0 {
             over.push(player);
             continue;
         }
@@ -215,7 +222,7 @@ fn file_url(name: &str) -> Id {
         crate::log!("SceneKit: no sound file \"{name}\"");
         return 0;
     };
-    let path = string::make(&file.to_string_lossy());
+    let path = counted::autorelease(string::make(&file.to_string_lossy()));
     runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[path])
 }
 
@@ -288,11 +295,13 @@ extern "C" fn add(this: Id, _: Sel, player: Id) {
         runtime::send(sound, "play", &[]);
     }
     counted::retain(player);
-    playing().push(Playing {
+    let mut all = playing();
+    all.push(Playing {
         node: this,
         player,
         sound,
     });
+    COUNT.store(all.len(), Ordering::Relaxed);
 }
 
 extern "C" fn remove(this: Id, _: Sel, player: Id) {

@@ -101,7 +101,7 @@ pub(crate) fn scene_file(name: &str, ending: &str) -> Option<PathBuf> {
         .and_then(|name| name.strip_suffix('.'))
         .unwrap_or(name);
     let bundle = runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[]);
-    let words = [string::make(bare), string::make(ending)];
+    let words = [bare, ending].map(|word| counted::autorelease(string::make(word)));
     let path = runtime::send(bundle, "pathForResource:ofType:", &words);
     match path {
         0 => Some(Path::new(&app_folder()).join(name)).filter(|path| path.is_file()),
@@ -283,18 +283,21 @@ pub(super) fn named_action(name: &str) -> Option<ActionSpec> {
         actions.as_ref().and_then(|actions| actions.get(name).copied())
     };
     let action = kept(name).or_else(|| {
+        // 0 when no file has it, so that they are not all looked through again.
         let found = opening(name, || {
             let actions = files_with("actions").into_iter().chain(files_with("_actionTableDict"));
-            actions
-                .flat_map(|path| actions_in(&path))
-                .find(|(own, _)| own == name)
-                .map(|(_, action)| action.make())
+            let mut named = actions.flat_map(|path| actions_in(&path));
+            Some(
+                named
+                    .find(|(own, _)| own == name)
+                    .map_or(0, |(_, action)| action.make()),
+            )
         })?;
         let mut actions = ACTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         actions.get_or_insert_with(HashMap::new).insert(name.to_string(), found);
         Some(found)
     });
-    let spec = action.and_then(action_spec);
+    let spec = action.filter(|action| *action != 0).and_then(action_spec);
     if spec.is_none() {
         crate::log!("SpriteKit: no saved action \"{name}\"");
     }
