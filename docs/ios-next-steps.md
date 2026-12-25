@@ -37,8 +37,7 @@ Modern apps keep their pictures, colors and data in one packed file. The reader 
 - [x] Compare with Apple: 2,796 of 2,831 answers agree; the rest is the test screen's size and lossy photos
 - [x] Review by Neon (ten findings, all fixed), commit
 
-Known gaps: template pictures are not tinted when drawn, pictures kept only as vector drawings are not drawn, 16-bit
-wide-color pictures and `MTKTextureLoader`'s names are not read from packs, and HEVC photos open only on Android 11 or
+Known gaps: pictures kept only as vector drawings are not drawn, 16-bit wide-color pictures and `MTKTextureLoader`'s names are not read from packs, and HEVC photos open only on Android 11 or
 newer (unchecked: needs the phone).
 
 ### 2. Newer sound system (`AVAudioEngine`): done
@@ -126,11 +125,11 @@ and `NSURLSessionWebSocketMessage` are missing.
 Known differences:
 
 - Views: this PC reports a screen scale of 2 and Apple's test phone 3, so sizes in whole pixels differ; bars, pickers and
-  switches keep older sizes; springs without a bounce count a little longer; every corner of a layer is rounded, also
-  when only some were asked for (`maskedCorners`).
+  switches keep older sizes; springs without a bounce count a little longer.
 - JavaScript: error texts have other words, `Intl` and `WebAssembly` are missing, dates show no time zone name.
-- Sprites: shapes made from paths, pictures or several bodies hit by their outer box, only round bodies roll, and joints
-  and fields do nothing. Apple's own renderer jumps ahead after a pause; ours goes on where it stopped.
+- Sprites: Apple's own renderer jumps ahead after a pause; ours goes on where it stopped. A ball rolls 0.5% slower than
+  Apple's. Joints and tumbling boxes follow Box2D's published method, but `sprite_bodies` was not yet run on Apple's
+  side, and the strengths of `SKFieldNode`'s fields are estimates until then.
 - 3D scenes: a new shape's parts are cut up differently (a box has six, Apple's one), and Apple's `worldTransform` with a
   `pivot` is not what Apple draws, so ours gives what is drawn.
 
@@ -138,8 +137,9 @@ Known differences:
 
 - [ ] 3D scenes: animations on nodes (`addAnimation:forKey:`), particles, bones and shape changes (`SCNSkinner`,
       `SCNMorpher`), sound in space
-- [ ] Sprites: a full physics engine (real outlines, tumbling, joints, fields)
-- [ ] The other known gaps above: tinted pictures, `GCVirtualController`, `maskedCorners`
+- [x] Sprites: a full physics engine (real outlines, tumbling, joints, fields), in `sprite_kit/rigid_bodies/`
+- [x] Tinted pictures and `maskedCorners`
+- [ ] `GCVirtualController` (its look needs the owner's choice)
 
 ## Log
 
@@ -171,3 +171,6 @@ Known differences:
   asks objects what they are (`isNSString__` and eleven more); ours did not answer, so a Swift text never equaled the
   system's own. And labels, buttons and table rows guessed their size from an average letter, which cut "New Game" to
   "New Ga…"; they now measure the real letters.
+- 2026-12-25: most of Apple's missing C functions, tinted template pictures, layers with only some corners rounded, and a
+  new physics engine for sprites. Bounces and resting heights equal Apple's stored answers. Still to compare when the Mac
+  is on: `sprite_bodies`, `tint_and_corners`, `c_functions`, `c_more` and `away_functions` (`both.sh`).

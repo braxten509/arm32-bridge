@@ -1,7 +1,7 @@
 //! Secondary SpriteKit node, tile-map, and shader classes.
 //!
 //! Used by `sprite_kit::register` and `render` (`crop_mask_node`) to register `SKCropNode`,
-//! `SKEffectNode`, `SKLightNode`, `SKFieldNode`, `SKAudioNode`, `SKVideoNode`,
+//! `SKEffectNode`, `SKLightNode`, `SKAudioNode`, `SKVideoNode`,
 //! `SKReferenceNode`, `SKTile*`, `SKShader`, `SKUniform`, `SKAttribute`, and `SKAttributeValue`.
 //!
 //! Uses `super::{node, texture}`, `crate::apple::core_data::collections`,
@@ -25,7 +25,7 @@ pub(super) fn crop_mask_node(crop_node: Id) -> Id {
     property_get(crop_node, "maskNode").unwrap_or(0) as Id
 }
 
-/// Registers crop, effect, light, field, audio, video, reference, tile, and shader classes.
+/// Registers crop, effect, light, audio, video, reference, tile, and shader classes.
 pub(super) fn register() {
     register_crop_and_effect();
     register_auxiliary_nodes();
@@ -81,42 +81,6 @@ fn register_auxiliary_nodes() {
             ("setCategoryBitMask:", light_set_category_mask as usize),
             ("falloff", light_falloff as usize),
             ("setFalloff:", light_set_falloff as usize),
-        ],
-    );
-
-    let field_class = define_class("SKFieldNode", "SKNode", OBJECT_INSTANCE_SIZE);
-    class_methods(
-        field_class,
-        &[
-            ("dragField", field_factory as usize),
-            ("vortexField", field_factory as usize),
-            ("radialGravityField", field_factory as usize),
-            ("linearGravityFieldWithVector:", field_factory as usize),
-            ("velocityFieldWithVector:", field_factory as usize),
-            ("noiseFieldWithSmoothness:animationSpeed:", field_factory as usize),
-            ("turbulenceFieldWithSmoothness:animationSpeed:", field_factory as usize),
-            ("springField", field_factory as usize),
-            ("electricField", field_factory as usize),
-            ("magneticField", field_factory as usize),
-        ],
-    );
-    methods(
-        field_class,
-        &[
-            ("isEnabled", light_enabled as usize),
-            ("setEnabled:", light_set_enabled as usize),
-            ("strength", field_strength as usize),
-            ("setStrength:", field_set_strength as usize),
-            ("falloff", field_falloff as usize),
-            ("setFalloff:", field_set_falloff as usize),
-            ("minimumRadius", field_minimum_radius as usize),
-            ("setMinimumRadius:", field_set_minimum_radius as usize),
-            ("categoryBitMask", light_category_mask as usize),
-            ("setCategoryBitMask:", light_set_category_mask as usize),
-            ("region", field_region as usize),
-            ("setRegion:", field_set_region as usize),
-            ("isExclusive", field_exclusive as usize),
-            ("setExclusive:", field_set_exclusive as usize),
         ],
     );
 
@@ -337,17 +301,6 @@ define_property!(light_color, light_set_color, "lightColor", id, 0);
 define_property!(light_ambient_color, light_set_ambient_color, "ambientColor", id, 0);
 define_property!(light_shadow_color, light_set_shadow_color, "shadowColor", id, 0);
 define_property!(light_falloff, light_set_falloff, "falloff", f64, 1.0);
-define_property!(field_falloff, field_set_falloff, "falloff", f32, 1.0);
-define_property!(field_strength, field_set_strength, "strength", f32, 1.0);
-define_property!(
-    field_minimum_radius,
-    field_set_minimum_radius,
-    "minimumRadius",
-    f32,
-    0.001
-);
-define_property!(field_region, field_set_region, "region", id, 0);
-define_property!(field_exclusive, field_set_exclusive, "exclusive", bool, false);
 define_property!(audio_autoplay, audio_set_autoplay, "autoplayLooped", bool, true);
 define_property!(audio_positional, audio_set_positional, "positional", bool, true);
 define_property!(generic_name, generic_set_name, "skName", id, 0);
@@ -369,10 +322,6 @@ extern "C" fn light_category_mask(this: Id, _selector: Sel) -> u32 {
 
 extern "C" fn light_set_category_mask(this: Id, _selector: Sel, mask: u32) {
     property_set(this, "categoryBitMask", mask as u64);
-}
-
-extern "C" fn field_factory(class: Class, _selector: Sel) -> Id {
-    ensure_node(runtime::alloc_instance(class))
 }
 
 extern "C" fn audio_init_file(this: Id, _selector: Sel, file: Id) -> Id {

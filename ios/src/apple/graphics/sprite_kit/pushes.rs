@@ -9,7 +9,7 @@
 //! Main parts, in order: a shape's resistance to spinning, pushes and twists, mass, and the methods.
 
 use super::node_query::world_transform;
-use super::physics::{body_node_of, read_body, with_body_mut, BodyShape, PhysicsBodyState, PIXELS_PER_METER};
+use super::physics::{body_node_of, read_body, with_body_mut, PhysicsBodyState, PIXELS_PER_METER};
 use super::Vector;
 use crate::apple::graphics::geometry::{self, Point};
 use crate::apple::shared::object::methods;
@@ -21,20 +21,14 @@ const LEAST_MASS: f64 = 1e-5;
 const TWIST_SCALE: f64 = PIXELS_PER_METER * PIXELS_PER_METER;
 
 impl PhysicsBodyState {
-    /// One over how hard the body is to spin, in points; zero when nothing can spin it.
+    /// One over how hard the body is to spin (kilograms and metres); zero when nothing can spin it.
     pub(super) fn inverse_inertia(&self) -> f64 {
-        if !self.dynamic || !self.allows_rotation || self.mass <= 0.0 {
+        if !self.dynamic || self.is_edge || !self.allows_rotation || self.mass <= 0.0 {
             return 0.0;
         }
-        let per_mass = match &self.shape {
-            BodyShape::Circle { radius, .. } => radius * radius / 2.0,
-            shape => {
-                let size = shape.local_bounds().size;
-                (size.width * size.width + size.height * size.height) / 12.0
-            }
-        };
-        if per_mass > 0.0 {
-            1.0 / (self.mass * per_mass)
+        let inertia = self.shape.weight.inertia(self.mass, self.pinned);
+        if inertia > 0.0 {
+            1.0 / inertia
         } else {
             0.0
         }
@@ -42,16 +36,15 @@ impl PhysicsBodyState {
 
     /// The spin a twist adds.
     pub(super) fn spin_from(&self, twist: f64) -> f64 {
-        twist * TWIST_SCALE * self.inverse_inertia()
+        twist * self.inverse_inertia()
     }
 
-    /// The centre of the shape, seen from the node.
+    /// Where it turns about: its middle, or its node's place when it is pinned there.
     fn center(&self) -> Point {
-        let bounds = self.shape.local_bounds();
-        Point {
-            x: bounds.origin.x + bounds.size.width / 2.0,
-            y: bounds.origin.y + bounds.size.height / 2.0,
+        if self.pinned {
+            return Point::default();
         }
+        self.shape.center()
     }
 }
 
@@ -72,7 +65,7 @@ pub(super) fn push(body: Id, by: Vector, at: Option<Point>) {
         if state.dynamic && !state.pinned && state.mass > 0.0 {
             state.velocity.x += by.x / state.mass;
             state.velocity.y += by.y / state.mass;
-            state.resting = false;
+            state.wake();
         }
         state.angular_velocity += state.spin_from(twist);
     });
@@ -81,9 +74,9 @@ pub(super) fn push(body: Id, by: Vector, at: Option<Point>) {
 /// Changes a body's spin at once.
 pub(super) fn turn(body: Id, by: f64) {
     with_body_mut(body, |state| {
-        if state.dynamic && state.allows_rotation {
+        if state.dynamic && !state.is_edge && state.allows_rotation {
             state.angular_velocity += state.spin_from(by);
-            state.resting = false;
+            state.wake();
         }
     });
 }
@@ -135,7 +128,7 @@ fn add_force(body: Id, force: Vector, twist: f64) {
         state.force.x += force.x;
         state.force.y += force.y;
         state.torque += twist;
-        state.resting = false;
+        state.wake();
     });
 }
 

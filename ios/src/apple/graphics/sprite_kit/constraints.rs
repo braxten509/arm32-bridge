@@ -382,6 +382,11 @@ extern "C" fn region_init_path(this: Id, _selector: Sel, path: Id) -> Id {
     store_region(this, RegionShape::Path(copied))
 }
 
+/// Whether `point` (from the region's middle) is in it.
+pub(super) fn region_holds(region: Id, point: Point) -> bool {
+    read_region(region).contains(point)
+}
+
 extern "C" fn region_contains_point(this: Id, _selector: Sel, point: Point) -> bool {
     read_region(this).contains(point)
 }
