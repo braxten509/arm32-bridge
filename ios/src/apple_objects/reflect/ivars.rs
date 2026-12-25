@@ -60,6 +60,8 @@ enum Ownership {
     Strong,
     Weak,
     Unretained,
+    /// Nobody said: the class does without ARC, or the variable was added while running.
+    Unknown,
 }
 
 /// Registers instance-variable reflection and accessor functions.
@@ -146,7 +148,7 @@ extern "C" fn object_set_ivar(object: Id, ivar: usize, value: Id) {
         Ownership::Weak => {
             counted::store_weak(slot, value);
         }
-        Ownership::Unretained => unsafe { slot.write_unaligned(value) },
+        Ownership::Unretained | Ownership::Unknown => unsafe { slot.write_unaligned(value) },
     }
 }
 
@@ -157,8 +159,8 @@ extern "C" fn object_set_ivar_strongly(object: Id, ivar: usize, value: Id) {
     }
     let offset = ivar_get_offset(ivar);
     match ownership(object, ivar, offset as usize) {
-        Ownership::Unretained => arc_store_strong((object as isize + offset) as *mut usize, value),
-        Ownership::Strong | Ownership::Weak => object_set_ivar(object, ivar, value),
+        Ownership::Unknown => arc_store_strong((object as isize + offset) as *mut usize, value),
+        Ownership::Strong | Ownership::Weak | Ownership::Unretained => object_set_ivar(object, ivar, value),
     }
 }
 
@@ -319,11 +321,11 @@ fn ownership(object: Id, ivar: usize, offset: usize) -> Ownership {
         .into_iter()
         .find(|&current| compiled_ivars(current).any(|entry| entry == ivar))
     else {
-        return Ownership::Unretained;
+        return Ownership::Unknown;
     };
     let read_only = class_read_only(declaring);
     if unsafe { read::<u32>(read_only) } & CLASS_FLAG_HAS_LAYOUTS == 0 {
-        return Ownership::Unretained;
+        return Ownership::Unknown;
     }
     // The layouts count words from where the class's own fields start.
     let word = offset.saturating_sub(field_start(declaring)) / POINTER_BYTES;

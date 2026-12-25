@@ -399,7 +399,7 @@ extern "C" fn set_layer_value(this: Id, selector: Sel, value: Id, key: Id) {
 
 /// The thing a path such as `emitterCells.spark.birthRate` ends at, and the last name in it.
 ///
-/// After `emitterCells` comes the name of one of them.
+/// After `emitterCells` comes the name of one of them; a path that ends there means the cell itself, with no name.
 fn follow(object: Id, path: Id) -> (Id, Id) {
     let path = string::get(path);
     let mut names = path.split('.').peekable();
@@ -420,13 +420,13 @@ fn follow(object: Id, path: Id) -> (Id, Id) {
             next
         };
     }
-    (0, 0)
+    (current, 0)
 }
 
 extern "C" fn value_at_path(this: Id, _: Sel, path: Id) -> Id {
     let (object, key) = follow(this, path);
     if key == 0 {
-        return 0;
+        return object;
     }
     runtime::send(object, "valueForKey:", &[key])
 }

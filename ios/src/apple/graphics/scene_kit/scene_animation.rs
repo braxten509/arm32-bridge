@@ -206,7 +206,9 @@ pub(super) fn tell_events(animation: Id, target: Id, from: f64, to: f64) {
         for &event in &events {
             let moment = lap + property_get(event, "scnKeyTime").map_or(0.0, f64::from_bits);
             let block = property_get(event, "scnEventBlock").unwrap_or(0) as usize;
-            if block != 0 && moment > from && moment <= to {
+            // What starts a lap is not reached by the end of the last one.
+            let is_end = to > 0.0 && moment == lap && lap == to;
+            if block != 0 && moment > from && moment <= to && !is_end {
                 let run: extern "C" fn(usize, Id, Id, bool) =
                     unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
                 run(block, cover_of(animation), target, false);
@@ -347,12 +349,17 @@ core_answer!(cover_applied, cover_set_applied, "appliedOnCompletion", 0.0);
 core_answer!(cover_scene_time, cover_set_scene_time, "usesSceneTimeBase", 0.0);
 core_object!(cover_key_path, cover_set_key_path, "keyPath", |path| path);
 core_object!(cover_events, cover_set_events, "animationEvents", |events| events);
-core_object!(cover_on_start, cover_set_on_start, "animationDidStart", copy_of);
-core_object!(cover_on_stop, cover_set_on_stop, "animationDidStop", copy_of);
+core_object!(cover_on_start, cover_set_on_start, "animationDidStart", copy_for_pool);
+core_object!(cover_on_stop, cover_set_on_stop, "animationDidStop", copy_for_pool);
 
 /// A block the game may have on its stack is copied before it is kept.
 fn copy_of(block: Id) -> Id {
     block_copy(block as *mut BlockHeader) as Id
+}
+
+/// The same for a caller who holds what it stores itself.
+fn copy_for_pool(block: Id) -> Id {
+    counted::autorelease(copy_of(block))
 }
 
 extern "C" fn cover_timing(this: Id, _: Sel) -> Id {
@@ -457,6 +464,8 @@ extern "C" fn timing_with_curve(_class: Class, _: Sel, curve: Id) -> Id {
 extern "C" fn event_with_time(_class: Class, _: Sel, time: f64, block: Id) -> Id {
     let event = new_object("SCNAnimationEvent");
     property_set(event, "scnKeyTime", time.to_bits());
-    property_set_object(event, "scnEventBlock", copy_of(block));
+    let copied = copy_of(block);
+    property_set_object(event, "scnEventBlock", copied);
+    counted::release(copied);
     event
 }

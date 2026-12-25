@@ -280,11 +280,27 @@ fn blocks(corners: &[Place], start: Place, end: Place) -> bool {
     // A little shorter at both ends: ways start at the shape's own corners.
     let along = times(direction(minus(end, start)), TOUCH);
     let (start, end) = (plus(start, along), minus(end, along));
-    let middle = times(plus(start, end), 0.5);
-    (0..corners.len()).any(|index| {
+    let crossed = (0..corners.len()).any(|index| {
         let next = corners[(index + 1) % corners.len()];
         lines_cross(start, end, corners[index], next)
-    }) || is_strictly_inside(middle, corners)
+    });
+    if crossed {
+        return true;
+    }
+    // Between the corners it passes right through, the way is either all inside or all outside.
+    let way = minus(end, start);
+    let whole = length(way);
+    let mut stops: Vec<f32> = corners
+        .iter()
+        .filter(|&&corner| length(minus(super::steering::nearest_on_line(corner, start, end).0, corner)) <= TOUCH)
+        .map(|&corner| length(minus(corner, start)) / whole.max(f32::MIN_POSITIVE))
+        .collect();
+    stops.extend([0.0, 1.0]);
+    stops.sort_by(f32::total_cmp);
+    stops.windows(2).any(|pair| {
+        let middle = plus(start, times(way, (pair[0] + pair[1]) / 2.0));
+        is_strictly_inside(middle, corners)
+    })
 }
 
 /// Inside, and not just on the edge.
@@ -336,7 +352,10 @@ extern "C" fn buffer_radius(this: Id, _: Sel) -> f32 {
 
 extern "C" fn add_obstacles(this: Id, _: Sel, list: Id) {
     let mut all = list_of(this, OBSTACLES);
-    let class = property_get(this, NODE_CLASS).unwrap_or(0) as Class;
+    let class = match property_get(this, NODE_CLASS).unwrap_or(0) as Class {
+        0 => runtime::class_named("GKGraphNode2D"),
+        class => class,
+    };
     for obstacle in collections::array_items(list) {
         if all.contains(&obstacle) {
             continue;

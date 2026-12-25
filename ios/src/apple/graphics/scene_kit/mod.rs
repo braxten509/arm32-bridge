@@ -74,4 +74,5 @@ pub fn register(registry: &mut Registry) {
     for class in ANIMATED_CLASSES {
         node_animations::register_methods(runtime::class_named(class));
     }
+    runtime::on_object_finished(node_animations::forget);
 }

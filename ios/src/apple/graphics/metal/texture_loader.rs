@@ -151,7 +151,7 @@ impl Options {
 /// A picture's pixels as it keeps them, one gray byte or red, green, blue and alpha each, and their Metal format.
 fn stored_pixels(bitmap: &Bitmap, premultiplied: bool) -> Option<(usize, Vec<u8>)> {
     let alpha = bitmap.info & ALPHA_MASK;
-    if bitmap.space == Space::Gray && alpha == 0 && bitmap.bits_per_pixel == 8 {
+    if bitmap.space == Space::Gray && alpha == 0 && bitmap.bits_per_pixel == 8 && bitmap.bytes_per_row >= bitmap.width {
         let rows = bitmap.data.chunks(bitmap.bytes_per_row).take(bitmap.height);
         let pixels = rows.flat_map(|row| &row[..bitmap.width]).copied().collect();
         return Some((PIXEL_FORMAT_RED8_UNORM, pixels));
@@ -169,17 +169,22 @@ fn stored_pixels(bitmap: &Bitmap, premultiplied: bool) -> Option<(usize, Vec<u8>
 }
 
 fn texture_from_bitmap(device: Id, bitmap: &Bitmap, premultiplied: bool, options: &Options) -> Option<Id> {
-    let (format, mut pixels) = stored_pixels(bitmap, premultiplied)?;
     let (width, height) = (bitmap.width, bitmap.height);
-    let row = pixel_format_info(format).bytes_per_block * width;
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || bitmap.data.len() < bitmap.bytes_per_row * height {
         return None;
     }
-    if options.upside_down {
-        pixels = pixels.chunks_exact(row).rev().flatten().copied().collect();
-    }
+    let (format, mut pixels) = stored_pixels(bitmap, premultiplied)?;
+    let row = pixel_format_info(format).bytes_per_block * width;
     let cube = options.stacked_cube && height == width * 6;
     let side = if cube { width } else { height };
+    if options.upside_down {
+        // Each side of a cube on its own.
+        let faces = pixels.chunks_exact(row * side);
+        pixels = faces
+            .flat_map(|face| face.chunks_exact(row).rev().flatten())
+            .copied()
+            .collect();
+    }
     let levels = if options.allocate_sizes || options.generate_sizes {
         (usize::BITS - width.max(side).leading_zeros()) as usize
     } else {

@@ -87,14 +87,22 @@ pub(super) fn find_way(start: Id, goal: Id) -> Vec<Id> {
             continue;
         }
         for next in NODES.with(reached.node, |node| node.to.clone()) {
-            let spent = reached.spent + costs.of(reached.node, next, false).max(0.0);
+            let cost = costs.of(reached.node, next, false);
+            // Costs without an end close a way.
+            if !cost.is_finite() {
+                continue;
+            }
+            let spent = reached.spent + cost.max(0.0);
             if best.get(&next).is_some_and(|&(known, _)| known <= spent) {
                 continue;
             }
             best.insert(next, (spent, reached.node));
             turn += 1;
             open.push(Reached {
-                whole: spent + costs.of(next, goal, true),
+                whole: spent
+                    + Some(costs.of(next, goal, true))
+                        .filter(|left| left.is_finite())
+                        .unwrap_or(0.0),
                 turn,
                 spent,
                 node: next,

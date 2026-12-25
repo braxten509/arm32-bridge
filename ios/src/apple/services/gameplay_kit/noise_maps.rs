@@ -25,6 +25,8 @@ const COLORS: &str = "gkGradientColors";
 const USUAL_COUNT: i32 = 100;
 /// The most numbers each way: larger maps would not fit into memory.
 const MOST_COUNT: i32 = 16_384;
+/// Further off than any map reaches.
+const FARTHEST: f32 = 1e6;
 
 #[derive(Clone, Default)]
 struct Map {
@@ -201,7 +203,15 @@ extern "C" fn value_at(this: Id, _: Sel, square: Square) -> f32 {
 }
 
 extern "C" fn value_between(this: Id, _: Sel, place: float32x2_t) -> f32 {
-    let [across, up, _] = from_flat(place);
+    // Squares beyond the map are those at its edge, however far off.
+    let near = |place: f32| {
+        if place.is_nan() {
+            0.0
+        } else {
+            place.clamp(-FARTHEST, FARTHEST)
+        }
+    };
+    let [across, up, _] = from_flat(place).map(near);
     let (column, row) = (across.floor(), up.floor());
     let (right, above) = (across - column, up - row);
     MAPS.with(this, |map| {

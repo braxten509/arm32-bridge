@@ -382,5 +382,4 @@ pub(super) fn forget_node(node: Id) {
         table.remove(&node);
     }
     action_runner::forget_node_actions(node);
-    node_animations::forget(node);
 }

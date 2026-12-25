@@ -518,9 +518,9 @@ extern "C" fn scale_by(this: Id, _: Sel, by: *const [f64; 3]) {
     change(this, |inner| Recipe::Scaled(inner, by));
 }
 
-/// Turns by three angles in degrees, one around each direction.
+/// Turns by three angles in radians, one around each direction.
 extern "C" fn rotate_by(this: Id, _: Sel, by: *const [f64; 3]) {
-    let [first, second, third] = read_spot(by).map(f64::to_radians);
+    let [first, second, third] = read_spot(by);
     let ((sine_1, cosine_1), (sine_2, cosine_2), (sine_3, cosine_3)) =
         (first.sin_cos(), second.sin_cos(), third.sin_cos());
     let rows = [

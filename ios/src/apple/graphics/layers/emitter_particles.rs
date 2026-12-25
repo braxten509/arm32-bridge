@@ -177,16 +177,29 @@ impl Swarm {
 
     /// Lets the layer's own time go on to `to`: new particles start, old ones end.
     pub(super) fn go_on(&mut self, source: &Source, to: f64) {
+        if !to.is_finite() {
+            return;
+        }
         let longest = source.cells.iter().map(longest_life).fold(0.0, f64::max) * source.life.max(0.0);
         let mut now = match self.time {
             Some(time) if time <= to => time.max(to - longest),
             // Shown for the first time, or its time was set back.
-            _ => (to - longest).max(0.0).min(to),
+            _ => {
+                for particle in self.particles.drain(..) {
+                    counted::release(particle.picture);
+                }
+                self.due.clear();
+                (to - longest).max(0.0).min(to)
+            }
         };
         self.time = Some(to);
         let step = LONGEST_STEP.max((to - now) / MOST_STEPS);
         while now < to {
             let next = (now + step).min(to);
+            // A time so large that a step no longer changes it.
+            if next <= now {
+                break;
+            }
             self.step(source, now, next);
             now = next;
         }

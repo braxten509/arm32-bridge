@@ -102,7 +102,7 @@ fn swarm_node(layer: Id, particles: &[Vec<Drawn>]) -> Arc<Node> {
 fn particle_node(looks: &[Drawn]) -> Node {
     let now = looks[0];
     // It is drawn at one size, and its transform makes it smaller, larger, and turns it.
-    let (wide, high) = drawing::cg_size(now.picture).map_or((1.0, 1.0), |(w, h)| (w as f64, h as f64));
+    let (wide, high) = drawing::cg_size(now.picture).map_or((1.0, 1.0), |(w, h)| (w.max(1) as f64, h.max(1) as f64));
     let bounds = Rect::new(0.0, 0.0, wide, high);
     let pose = |look: &Drawn| {
         let (sine, cosine) = look.angle.sin_cos();

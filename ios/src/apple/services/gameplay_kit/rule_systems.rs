@@ -248,6 +248,9 @@ fn grade(system: Id, fact: Id) -> f32 {
 
 /// Holds a fact for truer or less true. One that is no longer true at all is dropped.
 fn change_grade(system: Id, fact: Id, by: f32) {
+    if fact == 0 || by.is_nan() {
+        return;
+    }
     let changed = (grade(system, fact) + by).clamp(0.0, 1.0);
     let mut all = list_of(system, FACTS);
     match place_of(system, fact) {

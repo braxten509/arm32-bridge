@@ -181,6 +181,10 @@ fn found(this: Id, wanted: Bounds) -> Id {
 }
 
 fn found_around(this: Id, place: Place) -> Id {
+    let spot = Bounds::new(place, place);
+    if !TREES.with(this, |tree| tree.whole.touches(&spot)) {
+        return handed_over(collections::array_from(&[]));
+    }
     found(this, TREES.with(this, |tree| tree.cell_around(place)))
 }
 

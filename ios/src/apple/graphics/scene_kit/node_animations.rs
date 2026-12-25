@@ -76,16 +76,7 @@ fn playing() -> MutexGuard<'static, Vec<Playing>> {
 
 /// Takes the matching animations out, giving objects their own values back.
 fn take_out(matches: impl Fn(&Playing) -> bool) -> Vec<Playing> {
-    if COUNT.load(Ordering::Relaxed) == 0 {
-        return Vec::new();
-    }
-    let taken = {
-        let mut list = playing();
-        let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *list).into_iter().partition(|entry| matches(entry));
-        *list = kept;
-        COUNT.store(list.len(), Ordering::Relaxed);
-        taken
-    };
+    let taken = take(matches);
     for entry in &taken {
         if property_get(entry.target, MARK).is_some() {
             for (path, value) in &entry.own_values {
@@ -93,6 +84,17 @@ fn take_out(matches: impl Fn(&Playing) -> bool) -> Vec<Playing> {
             }
         }
     }
+    taken
+}
+
+fn take(matches: impl Fn(&Playing) -> bool) -> Vec<Playing> {
+    if COUNT.load(Ordering::Relaxed) == 0 {
+        return Vec::new();
+    }
+    let mut list = playing();
+    let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *list).into_iter().partition(|entry| matches(entry));
+    *list = kept;
+    COUNT.store(list.len(), Ordering::Relaxed);
     taken
 }
 
@@ -105,9 +107,13 @@ fn let_go(entry: Playing) {
     }
 }
 
-/// Drops everything of a node that is going away.
-pub(super) fn forget(node: Id) {
-    take_out(|entry| entry.target == node).into_iter().for_each(let_go);
+/// Drops everything of an object that is going away.
+pub(super) fn forget(object: Id) {
+    take(|entry| entry.target == object).into_iter().for_each(let_go);
+}
+
+fn is_playing(serial: u64) -> bool {
+    playing().iter().any(|entry| entry.serial == serial)
 }
 
 impl Playing {
@@ -258,12 +264,14 @@ fn step_all(nodes: &[Id], seconds: f64) {
         let first = !std::mem::replace(&mut entry.seen, true);
         let state = entry.program.timing.state(entry.time);
         if state.started && !std::mem::replace(&mut entry.started, true) {
-            started.push((entry.animation, entry.target));
+            started.push((entry.serial, entry.animation, entry.target));
         }
         if entry.animation != 0 {
             let laps = |time: f64| entry.program.timing.laps_done(time);
             let from = if first { -1.0 } else { laps(before) };
-            passed.push((entry.animation, entry.target, from, laps(entry.time)));
+            // Kept while the game's code runs, which may take the animation away.
+            counted::retain(entry.animation);
+            passed.push((entry.serial, entry.animation, entry.target, from, laps(entry.time)));
         }
         if state.ended && !std::mem::replace(&mut entry.ended, true) {
             ended.push((entry.serial, entry.animation, entry.target, entry.program.removed));
@@ -277,13 +285,21 @@ fn step_all(nodes: &[Id], seconds: f64) {
     for (target, path, value) in writes {
         write_path(target, &path, value);
     }
-    for (animation, target) in started {
-        tell_started(animation, target);
+    for (serial, animation, target) in started {
+        if is_playing(serial) {
+            tell_started(animation, target);
+        }
     }
-    for (animation, target, from, to) in passed {
-        tell_events(animation, target, from, to);
+    let told: Vec<Id> = passed.iter().map(|&(_, animation, ..)| animation).collect();
+    for (serial, animation, target, from, to) in passed {
+        if is_playing(serial) {
+            tell_events(animation, target, from, to);
+        }
     }
     for (serial, animation, target, removed) in ended {
+        if !is_playing(serial) {
+            continue;
+        }
         // Taken out first, so that the game may add another one under the same key when it hears of the end.
         let taken = if removed {
             take_out(|entry| entry.serial == serial)
@@ -293,6 +309,7 @@ fn step_all(nodes: &[Id], seconds: f64) {
         tell_stopped(animation, target, true);
         taken.into_iter().for_each(let_go);
     }
+    told.into_iter().for_each(counted::release);
 }
 
 /// The animated values of an object that is not a node.
@@ -531,8 +548,10 @@ fn key_text(key: Id) -> Option<String> {
 }
 
 /// Looks at, or changes, the animation of `target` under `key`.
+///
+/// One added without a key is not found by asking for none.
 fn with_keyed<Answer>(target: Id, key: Id, work: impl FnOnce(&mut Playing) -> Answer) -> Option<Answer> {
-    let key = key_text(key);
+    let key = Some(key_text(key)?);
     playing()
         .iter_mut()
         .find(|entry| entry.target == target && entry.made_for.is_none() && entry.key == key)
@@ -549,7 +568,9 @@ extern "C" fn add_animation_player(this: Id, _: Sel, player: Id, key: Id) {
 
 extern "C" fn remove_animation(this: Id, _: Sel, key: Id) {
     let key = key_text(key);
-    remove(|entry| entry.target == this && entry.made_for.is_none() && entry.key == key);
+    if key.is_some() {
+        remove(|entry| entry.target == this && entry.made_for.is_none() && entry.key == key);
+    }
 }
 
 extern "C" fn remove_all_animations(this: Id, _: Sel) {

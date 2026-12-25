@@ -100,6 +100,20 @@ fn active_player(model: Id) -> Id {
     runtime::send(model, "activePlayer", &[])
 }
 
+/// Whether both stand for one player: a copied board may have players of its own.
+fn same_player(one: Id, other: Id) -> bool {
+    if one == other {
+        return true;
+    }
+    if one == 0 || other == 0 {
+        return false;
+    }
+    if runtime::responds(one, "playerId") && runtime::responds(other, "playerId") {
+        return runtime::send(one, "playerId", &[]) == runtime::send(other, "playerId", &[]);
+    }
+    runtime::send(one, "isEqual:", &[other]) as u8 != 0
+}
+
 /// The moves `player` can make now.
 fn moves_for(model: Id, player: Id) -> Vec<Id> {
     match runtime::send(model, "gameModelUpdatesForPlayer:", &[player]) {
@@ -141,7 +155,7 @@ impl LookAhead {
         if moves.is_empty() {
             return self.model.score(model, self.player);
         }
-        let own_move = self.is_player(mover);
+        let own_move = same_player(mover, self.player);
         let mut best = if own_move { isize::MIN } else { isize::MAX };
         for step in moves {
             let worth = self.after(model, step, |next| self.worth(next, left - 1, least, most));
@@ -157,10 +171,6 @@ impl LookAhead {
             }
         }
         best
-    }
-
-    fn is_player(&self, other: Id) -> bool {
-        other == self.player || runtime::send(self.player, "isEqual:", &[other]) as u8 != 0
     }
 
     /// Asks `work` about the position after `step`, and leaves `model` as it was.
@@ -246,8 +256,8 @@ extern "C" fn random_of_best(this: Id, _: Sel, player: Id, count: isize) -> Id {
 /// A position reached in games played by chance.
 struct Position {
     step: Id,
-    /// Who made the move that led here.
-    mover: Id,
+    /// The place among the players of who made the move that led here.
+    mover: Option<usize>,
     before: usize,
     next: Vec<usize>,
     opened: bool,
@@ -258,12 +268,14 @@ struct Position {
 struct Playing {
     model: Model,
     positions: Vec<Position>,
+    /// The strategist's own source, or 0 for the phone's.
+    source: Id,
     random: Generator,
     exploration: f64,
 }
 
 impl Playing {
-    fn add(&mut self, step: Id, mover: Id, before: usize) -> usize {
+    fn add(&mut self, step: Id, mover: Option<usize>, before: usize) -> usize {
         self.positions.push(Position {
             step: runtime::send(step, "retain", &[]),
             mover,
@@ -295,9 +307,16 @@ impl Playing {
     }
 
     /// Who won, if the game is over.
-    fn winner(&self, model: Id, players: &[Id]) -> Option<Id> {
-        let players = players.iter().copied();
-        players.clone().find(|&player| self.model.has_won(model, player))
+    fn winner(&self, model: Id, players: &[Id]) -> Option<usize> {
+        players.iter().position(|&player| self.model.has_won(model, player))
+    }
+
+    fn below(&mut self, count: usize) -> usize {
+        if self.source == 0 {
+            self.random.below(count as u64) as usize
+        } else {
+            runtime::send(self.source, "nextIntWithUpperBound:", &[count]).min(count - 1)
+        }
     }
 
     /// Plays one game on `model`, first over known positions and then by chance.
@@ -310,8 +329,9 @@ impl Playing {
         let mut winner = self.winner(model, players);
         if winner.is_none() && !self.positions[here].opened {
             let mover = active_player(model);
+            let place = players.iter().position(|&player| same_player(player, mover));
             for step in moves_for(model, mover) {
-                let new = self.add(step, mover, here);
+                let new = self.add(step, place, here);
                 self.positions[here].next.push(new);
             }
             self.positions[here].opened = true;
@@ -324,7 +344,7 @@ impl Playing {
             if moves.is_empty() {
                 break;
             }
-            let step = moves[self.random.below(moves.len() as u64) as usize];
+            let step = moves[self.below(moves.len())];
             runtime::send(model, "applyGameModelUpdate:", &[step]);
             winner = self.winner(model, players);
         }
@@ -332,7 +352,7 @@ impl Playing {
             let position = &mut self.positions[here];
             position.plays += 1.0;
             position.wins += match winner {
-                Some(player) if player == position.mover => 1.0,
+                Some(player) if Some(player) == position.mover => 1.0,
                 Some(_) => 0.0,
                 None => 0.5,
             };
@@ -352,12 +372,13 @@ extern "C" fn played_best(this: Id, _: Sel) -> Id {
     let mut playing = Playing {
         model: Model::new(model),
         positions: Vec::new(),
+        source: kept(this, RANDOM),
         random: Generator::System,
         exploration: property_get(this, "gkExploration").map_or(1.0, |value| value as i64 as f64),
     };
-    playing.add(0, 0, 0);
+    playing.add(0, None, 0);
     let players = collections::array_items(runtime::send(model, "players", &[]));
-    for _ in 0..property_get(this, "gkBudget").unwrap_or(0).max(1) {
+    for _ in 0..(property_get(this, "gkBudget").unwrap_or(0) as isize).max(1) {
         with_pool(|| {
             let board = runtime::send(model, "copy", &[]);
             playing.play(board, &players);

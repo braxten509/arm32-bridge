@@ -113,7 +113,12 @@ extern "C" fn for_function(_: Class, _: Sel, name: Id, arguments: Id) -> Id {
 pub(super) fn known_function(name: &str) -> Option<&'static str> {
     OTHER_FUNCTIONS
         .iter()
-        .find(|known| known.trim_end_matches(':') == name)
+        .find(|known| {
+            known
+                .split(':')
+                .next()
+                .is_some_and(|start| start.eq_ignore_ascii_case(name))
+        })
         .copied()
 }
 

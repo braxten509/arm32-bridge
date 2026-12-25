@@ -320,6 +320,9 @@ fn bind_stage_in(
             items.push(input);
         } else if field.attributes.contains(&MslAttribute::Position) {
             items.push("gl_FragCoord".to_string());
+        } else if field.attributes.contains(&MslAttribute::PointSize) {
+            // Only the vertex stage has a use for it, and it is not handed on.
+            items.push("0.0".to_string());
         } else {
             let varying = varying_name(&field.attributes, field_name);
             let flat = declare_varying(

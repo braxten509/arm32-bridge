@@ -6,9 +6,9 @@
 //! Main parts, in order: `TextureFile` and `read`, one reader per kind of file, and the tables of pixel formats.
 
 use super::constants::{
-    pixel_format_info, PIXEL_FORMAT_ASTC_4X4_LDR, PIXEL_FORMAT_ASTC_4X4_SRGB, PIXEL_FORMAT_BGR565_UNORM,
-    PIXEL_FORMAT_BGRA8_UNORM, PIXEL_FORMAT_EAC_RED11_UNORM, PIXEL_FORMAT_EAC_RG11_UNORM, PIXEL_FORMAT_EAC_RGBA8,
-    PIXEL_FORMAT_ETC2_RGB8, PIXEL_FORMAT_ETC2_RGB8_ALPHA1, PIXEL_FORMAT_PVRTC_RGBA_FOUR_BPP,
+    pixel_format_info, PIXEL_FORMAT_ASTC_12X12_LDR, PIXEL_FORMAT_ASTC_4X4_LDR, PIXEL_FORMAT_ASTC_4X4_SRGB,
+    PIXEL_FORMAT_BGR565_UNORM, PIXEL_FORMAT_BGRA8_UNORM, PIXEL_FORMAT_EAC_RED11_UNORM, PIXEL_FORMAT_EAC_RG11_UNORM,
+    PIXEL_FORMAT_EAC_RGBA8, PIXEL_FORMAT_ETC2_RGB8, PIXEL_FORMAT_ETC2_RGB8_ALPHA1, PIXEL_FORMAT_PVRTC_RGBA_FOUR_BPP,
     PIXEL_FORMAT_PVRTC_RGBA_TWO_BPP, PIXEL_FORMAT_PVRTC_RGB_FOUR_BPP, PIXEL_FORMAT_PVRTC_RGB_TWO_BPP,
     PIXEL_FORMAT_RED8_UNORM, PIXEL_FORMAT_RG8_UNORM, PIXEL_FORMAT_RGBA16_FLOAT, PIXEL_FORMAT_RGBA32_FLOAT,
     PIXEL_FORMAT_RGBA8_UNORM,
@@ -102,8 +102,10 @@ fn read_ktx(bytes: &[u8]) -> Option<TextureFile<'_>> {
         at += 4;
         for slice in 0..layers * faces {
             pictures.push((level, slice, bytes.get(at..at + size)?));
-            at += size.next_multiple_of(4);
+            // Only the sides of a single cube are filled up one by one.
+            at += if layers == 1 { size.next_multiple_of(4) } else { size };
         }
+        at = at.next_multiple_of(4);
     }
     Some(TextureFile {
         format,
@@ -282,7 +284,9 @@ fn read_astc(bytes: &[u8]) -> Option<TextureFile<'_>> {
 /// The same format with its colors in sRGB, if there is one.
 pub(super) fn in_srgb(format: usize) -> usize {
     match format {
-        PIXEL_FORMAT_ASTC_4X4_LDR.. => format - (PIXEL_FORMAT_ASTC_4X4_LDR - PIXEL_FORMAT_ASTC_4X4_SRGB),
+        PIXEL_FORMAT_ASTC_4X4_LDR..=PIXEL_FORMAT_ASTC_12X12_LDR => {
+            format - (PIXEL_FORMAT_ASTC_4X4_LDR - PIXEL_FORMAT_ASTC_4X4_SRGB)
+        }
         _ if has_srgb_twin(format) => format + 1,
         _ => format,
     }

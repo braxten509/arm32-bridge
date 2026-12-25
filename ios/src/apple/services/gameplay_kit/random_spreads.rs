@@ -160,11 +160,15 @@ fn next(this: Id) -> isize {
 
 extern "C" fn next_below(this: Id, _: Sel, bound: usize) -> usize {
     let limit = bound.min(isize::MAX as usize) as isize;
-    (0..MOST_DRAWS)
-        .map(|_| next(this))
-        .find(|&number| number < limit)
-        .unwrap_or(limit - 1)
-        .max(0) as usize
+    let (lowest, highest) = ends(this);
+    let (least, most) = (lowest.max(0), highest.min(limit - 1));
+    if most < least {
+        return 0;
+    }
+    let fits = |number: &isize| (least..=most).contains(number);
+    // Where hardly any number of the spread fits, one of those that do is taken instead.
+    let drawn = (0..MOST_DRAWS).map(|_| next(this)).find(fits);
+    drawn.unwrap_or_else(|| least + draw_below(this, (most - least) as usize + 1) as isize) as usize
 }
 
 /// From lowest divided by highest up to 1.

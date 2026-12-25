@@ -134,7 +134,13 @@ pub(super) fn glide() -> Option<(f64, Option<Curve>)> {
 
 /// Ends what was set outside of `begin` and `commit`: it holds until the next frame.
 pub(super) fn end_turn() {
-    TRANSACTION_STACK.with(|stack| stack.borrow_mut().retain(|frame| frame.begun));
+    let over: Vec<TransactionFrame> = TRANSACTION_STACK.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        let over = stack.iter().filter(|frame| !frame.begun).copied().collect();
+        stack.retain(|frame| frame.begun);
+        over
+    });
+    over.iter().for_each(run_completion);
 }
 
 extern "C" fn transaction_begin(_: Class, _: Sel) {
@@ -158,6 +164,10 @@ extern "C" fn transaction_commit(_: Class, _: Sel) {
     let Some(frame) = TRANSACTION_STACK.with(|stack| stack.borrow_mut().pop()) else {
         return;
     };
+    run_completion(&frame);
+}
+
+fn run_completion(frame: &TransactionFrame) {
     if frame.completion_block != 0 {
         // Apple calls it once the animations are over, never from inside `commit`.
         let wait = if frame.disable_actions { 0.0 } else { frame.duration };
