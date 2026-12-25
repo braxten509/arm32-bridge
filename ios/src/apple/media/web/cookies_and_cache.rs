@@ -63,6 +63,7 @@ fn register_cookie() {
             ("commentURL", cookie_comment_url as usize),
             ("portList", cookie_port_list as usize),
             ("isEqual:", cookie_is_equal as usize),
+            ("hash", cookie_hash as usize),
             ("description", cookie_description as usize),
         ],
     );
@@ -460,6 +461,10 @@ extern "C" fn cookie_is_equal(this: Id, _: Sel, other: Id) -> bool {
     }
     cookie_identity(this) == cookie_identity(other)
         && string::get(cookie_value(this, 0)) == string::get(cookie_value(other, 0))
+}
+
+extern "C" fn cookie_hash(this: Id, _: Sel) -> usize {
+    string::cf_hash(cookie_value(this, 0)) as usize
 }
 
 extern "C" fn cookie_description(this: Id, _: Sel) -> Id {

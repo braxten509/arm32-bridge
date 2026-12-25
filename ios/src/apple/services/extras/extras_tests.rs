@@ -28,7 +28,7 @@ fn adding_to_set_leaves_original_alone() {
             &[collections::array_from(&[fourth])],
         ),
     ];
-    assert_eq!(*items(original), [first], "the original changed");
+    assert_eq!(**items(original), [first], "the original changed");
     assert_eq!(more.map(|set| items(set).len()), [2, 2, 2]);
 }
 

@@ -33,6 +33,7 @@ mod formatter_constants;
 mod hashes_and_autorelease;
 mod locales;
 mod number_formatters;
+mod places;
 mod plugins;
 mod ports;
 mod preferences;

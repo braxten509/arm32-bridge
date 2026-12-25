@@ -6,7 +6,8 @@
 //! Main parts, in order: constants, `register`, the layout (`layout_cell`), what stands at its right and below
 //! it (accessories and the line), `cell_fill`, being chosen, and touches.
 
-use super::{editing, flag, frame_of, get_id, is_instance, new_view, rows_of, set_frame, string, tap_row, tell};
+use super::choosing::tap_row;
+use super::{editing, flag, frame_of, get_id, is_instance, new_view, rows_of, set_frame, string, tell};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::{self, text_size, Insets};
@@ -85,6 +86,14 @@ pub(super) fn layout_cell(cell: Id, table: Id) {
         set_frame(content, Rect::new(start, 0.0, size.width, size.height));
     }
     lay_line(cell, table);
+    let chosen = get_id(cell, "selectedBackgroundView");
+    if chosen != 0 {
+        if view_state(chosen).superview == cell {
+            set_frame(chosen, Rect::new(0.0, 0.0, frame_of(cell).size.width, size.height));
+        } else {
+            show_cell_state(cell);
+        }
+    }
     let level = property_get(cell, "indentationLevel").unwrap_or(0) as i64 as f64;
     let mut left = margin + level * property_get(cell, "indentationWidth").map_or(INDENTATION, f64::from_bits);
     let right = size.width - margin;
@@ -175,10 +184,11 @@ extern "C" fn set_accessory_view(this: Id, selector: Sel, view: Id) {
 /// Places what stands at the right of a cell before `end`, and says where the room for the content ends.
 fn lay_accessory(cell: Id, end: f64, height: f64) -> f64 {
     let is_editing = flag(cell, "editing", false);
-    let own = match is_editing {
-        true => get_id(cell, "editingAccessoryView"),
-        false => get_id(cell, "accessoryView"),
-    };
+    let (usual, edited) = (get_id(cell, "accessoryView"), get_id(cell, "editingAccessoryView"));
+    let (own, other) = if is_editing { (edited, usual) } else { (usual, edited) };
+    if other != 0 && other != own && view_state(other).superview == cell {
+        runtime::send(other, "removeFromSuperview", &[]);
+    }
     let kind = match (own, is_editing) {
         (0, true) => property_get(cell, "editingAccessoryType").unwrap_or(ACCESSORY_NONE),
         (0, false) => property_get(cell, "accessoryType").unwrap_or(ACCESSORY_NONE),
@@ -424,7 +434,11 @@ extern "C" fn cell_touches_began(this: Id, _: Sel, touches: Id, _event: Id) {
         return;
     }
     property_set(this, "tapping", 1);
-    if found.is_some_and(|(table, _)| flag(table, "allowsSelection", true)) {
+    let may_choose = |table: Id| match flag(table, "editing", false) {
+        true => flag(table, "allowsSelectionDuringEditing", false),
+        false => flag(table, "allowsSelection", true),
+    };
+    if found.is_some_and(|(table, _)| may_choose(table)) {
         runtime::send(this, "setHighlighted:animated:", &[1, 0]);
     }
 }
@@ -463,6 +477,7 @@ extern "C" fn cell_touches_ended(this: Id, _: Sel, _touches: Id, _event: Id) {
 
 extern "C" fn cell_touches_cancelled(this: Id, _: Sel, _touches: Id, _event: Id) {
     property_set(this, "tapping", 0);
+    property_set(this, "swiping", 0);
     runtime::send(this, "setHighlighted:animated:", &[0, 0]);
 }
 

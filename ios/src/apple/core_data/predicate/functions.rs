@@ -265,8 +265,9 @@ fn of_list(name: &str, list: &[Id]) -> Id {
     if name == "count:" {
         return collections::number_int(list.len() as i64);
     }
-    let mut sorted = list.to_vec();
-    sorted.sort_by(|&left, &right| compare_values(left, right, 0).unwrap_or(std::cmp::Ordering::Equal));
+    let sorted = collections::merge_sort(list.to_vec(), &mut |left, right| {
+        compare_values(left, right, 0).unwrap_or(std::cmp::Ordering::Equal)
+    });
     match name {
         "min:" => return sorted.first().copied().unwrap_or(0),
         "max:" => return sorted.last().copied().unwrap_or(0),

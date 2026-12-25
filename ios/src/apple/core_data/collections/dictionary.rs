@@ -4,7 +4,7 @@
 //! across Apple frameworks (via `dictionary_from`, `dictionary_get`, `dictionary_pairs`, and
 //! `is_dictionary`). Foreign class-cluster subclasses are accessed through their primitive methods.
 //!
-//! Uses `super::{array, hash_order}` helpers, `crate::apple::core_data::string`,
+//! Uses `super::{array, table}` helpers, `crate::apple::core_data::string`,
 //! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`, and
 //! `crate::apple_system::libc::variadic`.
 //!
@@ -14,10 +14,10 @@
 use std::sync::{Once, OnceLock};
 
 use super::array::{array_from, array_items};
-use super::hash_order::hash_order;
 use super::subclasses::make_with_initializer;
+use super::table::{find, Table};
 use super::{
-    answers, classes, isa, keep_all, keeps_our_storage, keys_equal, let_go_all, nil_terminated, raise_named,
+    answers, classes, hand_out, isa, keep_all, keeps_our_storage, let_go_all, nil_terminated, raise_named,
     PrimitiveSelector, COUNT_SELECTOR, PAYLOAD_OFFSET,
 };
 use crate::apple::core_data::string;
@@ -42,7 +42,7 @@ crate::apple_system::libc::variadic!(
 pub fn dictionary_from(list: &[(Id, Id)]) -> Id {
     let object = runtime::alloc_instance(classes().dictionary);
     list.iter().for_each(|&(key, value)| keep_all(&[key, value]));
-    *pairs(object) = list.to_vec();
+    fill(object, list.to_vec());
     object
 }
 
@@ -65,14 +65,9 @@ fn stored_value(object: Id, key: Id) -> Id {
     if object == 0 {
         return 0;
     }
-    match find_key(object, key) {
-        Some(found) => pairs(object)
-            .iter()
-            .find(|(stored_key, _)| *stored_key == found)
-            .map(|(_, value)| *value)
-            .unwrap_or(0),
-        None => 0,
-    }
+    let place = find(pairs(object), key);
+    let entry = place.and_then(|place| pairs(object).get(place));
+    entry.map_or(0, |&(_, value)| value)
 }
 
 /// Returns a dictionary's entries in Apple `CFBasicHash` enumeration order (or via primitives).
@@ -86,42 +81,47 @@ pub fn dictionary_pairs(object: Id) -> Vec<(Id, Id)> {
             .map(|key| (key, runtime::send(object, "objectForKey:", &[key])))
             .collect();
     }
-    let list = pairs(object).clone();
-    let ordered = hash_order(&list.iter().map(|(key, _)| *key).collect::<Vec<_>>());
-    ordered
-        .into_iter()
-        .map(|key| {
-            list.iter()
-                .find(|(stored_key, _)| *stored_key == key)
-                .copied()
-                .unwrap_or((key, 0))
-        })
-        .collect()
+    pairs(object).in_order()
 }
 
-pub(super) fn pairs(object: Id) -> &'static mut Vec<(Id, Id)> {
+pub(super) fn pairs(object: Id) -> &'static mut Table<(Id, Id)> {
     unsafe {
-        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Vec<(Id, Id)>;
+        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Table<(Id, Id)>;
         if (*slot).is_null() {
-            *slot = Box::into_raw(Box::new(Vec::new()));
+            *slot = Box::into_raw(Box::default());
         }
         &mut **slot
     }
 }
 
+/// Gives a dictionary its entries, whose keys all differ. They are kept already.
+pub(super) fn fill(object: Id, entries: Vec<(Id, Id)>) {
+    let table = Table::of(entries);
+    *pairs(object) = table;
+}
+
 /// Stores a `(key, value)` pair without copying the key (also used by `NSCache`).
 pub(super) fn store_pair(this: Id, value: Id, key: Id) {
-    let found = find_key(this, key);
     keep_all(&[key, value]);
-    let list = pairs(this);
-    match found.and_then(|matched| list.iter_mut().find(|(stored_key, _)| *stored_key == matched)) {
+    let place = find(pairs(this), key);
+    match place.and_then(|place| pairs(this).get_mut(place)) {
         Some(entry) => {
             // Release the replaced value and unused incoming key (the stored key stays).
             let old = std::mem::replace(&mut entry.1, value);
             let_go_all(&[old, key]);
         }
-        None => list.push((key, value)),
+        None => Table::push(pairs(this), (key, value)),
     }
+}
+
+/// Stores a pair with its own key in place of an equal one.
+fn replace_pair(this: Id, value: Id, key: Id) {
+    keep_all(&[key, value]);
+    if let Some(place) = find(pairs(this), key) {
+        let (old_key, old_value) = pairs(this).remove(place);
+        let_go_all(&[old_key, old_value]);
+    }
+    Table::push(pairs(this), (key, value));
 }
 
 pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
@@ -243,13 +243,10 @@ pub(super) extern "C" fn dictionary_init_objects_keys_count(
             return 0;
         }
     }
-    let list = pairs(this);
-    list.clear();
+    fill(this, Vec::new());
     for index in 0..count {
         let (key, value) = unsafe { (*keys.add(index), *values.add(index)) };
-        list.retain(|(stored_key, _)| !keys_equal(*stored_key, key));
-        keep_all(&[key, value]);
-        list.push((key, value));
+        replace_pair(this, value, key);
     }
     this
 }
@@ -274,12 +271,9 @@ extern "C" fn dictionary_set_subscript(this: Id, selector: Sel, value: Id, key: 
 }
 
 pub(super) extern "C" fn dictionary_remove(this: Id, _: Sel, key: Id) {
-    if let Some(found) = find_key(this, key) {
-        let list = pairs(this);
-        if let Some(at) = list.iter().position(|(stored_key, _)| *stored_key == found) {
-            let (removed_key, removed_value) = list.remove(at);
-            let_go_all(&[removed_key, removed_value]);
-        }
+    if let Some(place) = find(pairs(this), key) {
+        let (removed_key, removed_value) = pairs(this).remove(place);
+        let_go_all(&[removed_key, removed_value]);
     }
 }
 
@@ -315,40 +309,16 @@ fn dictionary_keys(object: Id) -> Vec<Id> {
         let keys = runtime::send(object, "keyEnumerator", &[]);
         return std::iter::from_fn(|| Some(runtime::send(keys, "nextObject", &[])).filter(|&key| key != 0)).collect();
     }
-    hash_order(&pairs(object).iter().map(|(key, _)| *key).collect::<Vec<_>>())
-}
-
-/// Finds a matching key without borrowing the entry list while game `-isEqual:` code executes.
-fn find_key(object: Id, key: Id) -> Option<Id> {
-    let keys: Vec<Id> = pairs(object).iter().map(|(stored_key, _)| *stored_key).collect();
-    if let Some(&same) = keys.iter().find(|&&stored_key| stored_key == key) {
-        return Some(same);
-    }
-    // Plain NSString keys compare UTF-16 units in place; custom keys fall back to `-isEqual:`.
-    let mut memo = Vec::new();
-    let mut key_text = string::plain_units(key);
-    keys.into_iter().find(
-        |&stored_key| match key_text.zip(string::plain_units_memo(stored_key, &mut memo)) {
-            Some((left, right)) => unsafe { *left == *right },
-            None => {
-                let same = keys_equal(stored_key, key);
-                key_text = string::plain_units(key);
-                same
-            }
-        },
-    )
+    pairs(object).in_order().into_iter().map(|(key, _)| key).collect()
 }
 
 /// Fills a dictionary from a nil-terminated `value, key, value, key...` variadic list.
 fn fill_objects_and_keys(object: Id, first: Id, arguments: *const u64) -> Id {
     let list = nil_terminated(first, arguments);
-    let store = pairs(object);
-    store.clear();
+    fill(object, Vec::new());
     for pair in list.chunks(2) {
         if let [value, key] = pair {
-            store.retain(|(stored_key, _)| !keys_equal(*stored_key, *key));
-            keep_all(&[*key, *value]);
-            store.push((*key, *value));
+            replace_pair(object, *value, *key);
         }
     }
     object
@@ -379,7 +349,7 @@ extern "C" fn dictionary_with_object_for_key(class: Class, _: Sel, value: Id, ke
     }
     let object = runtime::alloc_instance(class);
     keep_all(&[key, value]);
-    pairs(object).push((key, value));
+    fill(object, vec![(key, value)]);
     object
 }
 
@@ -402,14 +372,15 @@ extern "C" fn dictionary_with_dictionary(class: Class, _: Sel, other: Id) -> Id 
         return made;
     }
     let object = runtime::alloc_instance(class);
-    *pairs(object) = list;
-    pairs(object).iter().for_each(|&(key, value)| keep_all(&[key, value]));
+    list.iter().for_each(|&(key, value)| keep_all(&[key, value]));
+    fill(object, list);
     object
 }
 
 extern "C" fn dictionary_init_with_dictionary(this: Id, _: Sel, other: Id) -> Id {
-    *pairs(this) = dictionary_pairs(other);
-    pairs(this).iter().for_each(|&(key, value)| keep_all(&[key, value]));
+    let list = dictionary_pairs(other);
+    list.iter().for_each(|&(key, value)| keep_all(&[key, value]));
+    fill(this, list);
     this
 }
 
@@ -424,7 +395,7 @@ extern "C" fn dictionary_init_with_dictionary_copy(this: Id, _: Sel, other: Id, 
             keep_all(&[*key, *value]);
         }
     }
-    *pairs(this) = list;
+    fill(this, list);
     this
 }
 
@@ -546,25 +517,18 @@ extern "C" fn dictionary_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let object = runtime::alloc_instance(classes().mutable_dictionary);
     let entries = dictionary_pairs(this);
     entries.iter().for_each(|&(key, value)| keep_all(&[key, value]));
-    *pairs(object) = entries;
+    fill(object, entries);
     object
 }
 
 extern "C" fn dictionary_enumerate(this: Id, _: Sel, state: *mut [usize; 8], buffer: *mut Id, length: usize) -> usize {
-    unsafe {
-        let start = (*state)[0];
-        let keys = dictionary_keys(this);
-        let total = keys.len();
-        if start >= total {
-            return 0;
-        }
-        let count = (total - start).min(length.max(1));
-        for index in 0..count {
-            *buffer.add(index) = keys[start + index];
-        }
-        (*state)[0] = start + count;
-        (*state)[1] = buffer as usize;
-        (*state)[2] = (&(*state)[3]) as *const usize as usize;
-        count
-    }
+    let start = unsafe { (*state)[0] };
+    let most = length.max(1);
+    let keys: Vec<Id> = if our_table(this) {
+        let part = pairs(this).part_in_order(start, most);
+        part.into_iter().map(|(key, _)| key).collect()
+    } else {
+        dictionary_keys(this).into_iter().skip(start).take(most).collect()
+    };
+    hand_out(&keys, state, buffer)
 }

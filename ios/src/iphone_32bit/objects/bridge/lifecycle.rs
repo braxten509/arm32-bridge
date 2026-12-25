@@ -17,7 +17,7 @@ use guest32_image::{ClassTarget, ObjcClass32, ObjcMetadata32};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::apple::shared::counted;
-use crate::apple_objects::runtime;
+use crate::apple_objects::{reflect, runtime};
 use crate::iphone_32bit;
 
 use super::super::classes::{Lookup, Super};
@@ -102,6 +102,12 @@ pub fn install(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, metadata: &ObjcMet
         let class: Vec<&str> = class.iter().map(String::as_str).collect();
         let mirror = mirror::define_mirror_class(&name, host_super, address, &instance, &class)?;
         state.mirrors.insert(address, mirror);
+        // The types of properties a game leaves to Core Data are told by nothing else.
+        let own = state
+            .classes
+            .class(address)
+            .map(|entry| protocols::property_list(&entry.properties));
+        reflect::add_category_properties(mirror, own.unwrap_or(0));
     }
     // Game protocols: a host form each way, and the classes adopt theirs
     // (categories' too, on game and framework classes).

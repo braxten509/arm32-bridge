@@ -23,6 +23,8 @@ use super::lifecycle::{class_to_initialize, construct_pending, initialize};
 use super::proxies::Session;
 use super::{guest_cstr, lock, u32_at, Bridge, GuestSide, BLOCK_HAS_COPY_DISPOSE, BLOCK_HAS_SIGNATURE};
 
+/// After the receiver and the selector.
+const FIRST_ARGUMENT: usize = 2;
 const BLOCK_FLAGS_OFFSET: u32 = 4;
 const BLOCK_INVOKE_OFFSET: u32 = 12;
 const BLOCK_DESCRIPTOR_OFFSET: u32 = 16;
@@ -74,6 +76,11 @@ pub fn forward_host_message(
     )
 }
 
+/// Whether a method checks a value and may put a better one in its place, as `-validateName:error:` does.
+fn is_check(selector: &str) -> bool {
+    selector.starts_with("validate") && selector.ends_with(":error:")
+}
+
 /// The mirror trampoline's hook: a host message to a game object (or a guest
 /// block wrapper) converts registers and runs the guest method by its encoding.
 pub fn dispatch_from_host(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, frame: &mut HostFrame) -> Result<(), String> {
@@ -91,6 +98,7 @@ pub fn dispatch_from_host(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, frame: 
         let call = convert::prepare_guest_call_typed(
             &signature,
             &host_types,
+            None,
             frame,
             &mut Session {
                 bridge: &mut state,
@@ -172,6 +180,7 @@ pub fn dispatch_from_host(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, frame: 
                 imp: implementation,
                 signature,
                 host_types,
+                given_argument: is_check(&name).then_some(FIRST_ARGUMENT),
             };
             // A game method a fix follows (`game_fixes.rs`), sent by our frameworks:
             // looked up each time, so the fix always runs.
@@ -186,6 +195,7 @@ pub fn dispatch_from_host(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, frame: 
     let call = convert::prepare_guest_call_typed(
         &entry.signature,
         &entry.host_types,
+        entry.given_argument,
         frame,
         &mut Session {
             bridge: &mut state,

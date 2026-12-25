@@ -117,7 +117,7 @@ fn tempo_points(sequence: &SequenceState) -> Vec<(f64, f64)> {
             )
         })
         .collect();
-    points.sort_by(|left, right| left.0.partial_cmp(&right.0).unwrap_or(std::cmp::Ordering::Equal));
+    points.sort_by(|left, right| left.0.total_cmp(&right.0));
     if points.is_empty() || points[0].0 > 0.0 {
         points.insert(0, (0.0, DEFAULT_TEMPO_BPM));
     }

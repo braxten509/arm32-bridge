@@ -98,7 +98,7 @@ fn method_list(methods: &[Method32]) -> usize {
 }
 
 /// `property_list_t`: entry size 16 and count, then `{ name, attributes }`.
-fn property_list(properties: &[Property32]) -> usize {
+pub(super) fn property_list(properties: &[Property32]) -> usize {
     if properties.is_empty() {
         return 0;
     }

@@ -10,6 +10,7 @@ use super::collisions::new_key;
 use super::world::place_of;
 use super::{sound, sound_point, INSTANCE_SIZE};
 use crate::apple::graphics::geometry::Point;
+use crate::apple::graphics::sprite_kit::rigid_bodies::vectors::Turn;
 use crate::apple::graphics::sprite_kit::Vector;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -246,6 +247,8 @@ fn held_at(class: Class, (item, other): (Id, Id), anchor: Point, hold: Hold) -> 
 }
 
 extern "C" fn sliding_to_item(class: Class, _: Sel, item: Id, other: Id, anchor: Point, axis: Vector) -> Id {
+    // The direction is the screen's now, and turns with the other item from here on.
+    let axis = Turn::by(place_of(other).1).undo(axis);
     held_at(class, (item, other), anchor, Hold::Slide(axis))
 }
 

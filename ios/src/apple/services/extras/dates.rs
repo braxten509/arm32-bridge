@@ -85,6 +85,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("earlierDate:", date_earlier as usize),
             ("laterDate:", date_later as usize),
             ("isEqual:", date_is_equal as usize),
+            ("hash", date_hash as usize),
             ("isEqualToDate:", date_is_equal as usize),
             ("description", date_description as usize),
             ("descriptionWithLocale:", date_description_with_locale as usize),
@@ -186,6 +187,11 @@ extern "C" fn date_compare(this: Id, _: Sel, other: Id) -> isize {
 
 extern "C" fn date_is_equal(this: Id, _: Sel, other: Id) -> bool {
     other != 0 && date_value(this) == date_value(other)
+}
+
+/// The whole seconds, as Apple's.
+extern "C" fn date_hash(this: Id, _: Sel) -> usize {
+    date_value(this).floor() as i64 as usize
 }
 
 extern "C" fn date_earlier(this: Id, _: Sel, other: Id) -> Id {

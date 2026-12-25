@@ -152,7 +152,7 @@ Known differences:
 - [x] Sprites: a full physics engine (real outlines, tumbling, joints, fields), in `sprite_kit/rigid_bodies/`
 - [x] Tinted pictures and `maskedCorners`
 - [x] GameplayKit (`services/gameplay_kit/`) and particle layers (`CAEmitterLayer`, `layers/emitter_*.rs`)
-- [x] Everyday classes that only keep settings or that this phone lacks, as tables (`shared/described.rs`, `services/everyday/`, `services/unavailable/absent_*.rs`)
+- [x] Everyday classes that only keep settings or that this phone lacks, as tables (`shared/described/`, `services/everyday/`, `services/unavailable/absent_*.rs`)
 - [x] The graphics chip draws 2D and 3D scenes (`sprite_kit/chip.rs`, `scene_kit/chip.rs`, `metal/flat_pictures.rs`,
       `metal/solid_meshes.rs`); the processor still does when the chip cannot. `IOS_SPRITES_PAINTED=1` and
       `IOS_SCENES_PAINTED=1` force the processor, to compare (`programs/chip_sprites.m`, `programs/chip_scene.m`)
@@ -247,3 +247,21 @@ Known differences:
 - 2026-12-25: the review of surfaces and shadows is worked in. Pictures that hold numbers (roughness, bumps, ...) are
   copied to the chip as they are, so that a clear spot keeps its numbers; a struct a shader reads by a running number
   is only as large as it is, not 16 KB.
+- 2026-12-25: games' own objects are saved in real files (`core_data/saved_objects`, Apple's Core Data): models from
+  compiled files or made in code, contexts with parents and queues of their own, checks before saving, both ends of
+  relationships, conflicts and their five policies, searches, changes of many rows at once, tables that follow a
+  search, and files of an older version brought up to date. The database has an iPhone's layout, so a saved game that
+  comes from an iPhone can be read. All rows of a store are kept in memory. The methods a game only declares
+  (`@dynamic`, `@NSManaged`) are made for each class. Left out: undo, mapping models, the history of changes, syncing
+  with iCloud, and reading one-file stores (`NSBinaryStoreType`) written by an iPhone. Our version hashes differ from
+  Apple's, so files are compared by their tables instead. To ask the Mac: `saved_objects` of the check programs, and a
+  store made there to read here.
+- 2026-12-25: the review of tables, falling elements and the 110 classes is worked in. A table can be loaded again from
+  within any of its questions, a negative height stands for the usual one, long tables cost no more than short ones
+  while they scroll, screens that close by themselves do so, and what fails says why. Not taken over: friction 0.2 as
+  the first value of `UIDynamicItemBehavior` (Apple's documentation says 0) and bumps between joined items (unknown).
+- 2026-12-25: `NSDictionary`, `NSSet`, `NSCache` and `NSCountedSet` find things by hash (`core_data/collections/table.rs`),
+  and the C dictionaries and sets without functions of their own do too (`core_foundation/places.rs`). Before, each
+  look-up went through the whole list. Up to 8 entries are still looked at one by one, which is quicker. Lists, dates,
+  links and bytes that are equal have the same `-hash` now. Speed and answers: `big_tables` and `small_tables` of the
+  check programs.

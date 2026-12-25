@@ -61,6 +61,8 @@ pub struct GuestEntry {
     pub signature: Signature,
     /// Each argument's host type, in order.
     pub host_types: Vec<HostTy>,
+    /// The argument that is the place of an object the game gets and may change.
+    pub given_argument: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -13,6 +13,7 @@
 
 use super::array::{array_from, array_items};
 use super::enumerator::enumerator;
+use super::table::{find, Table};
 use super::{
     compare_with_block, keep_all, keys_equal, let_go_all, merge_sort, nil_entry, nil_terminated, out_of_range,
     printing, COLLECTION_INSTANCE_SIZE, NOT_FOUND, PAYLOAD_OFFSET,
@@ -72,6 +73,7 @@ pub(super) fn register() {
             ),
             ("isEqualToOrderedSet:", ordered_is_equal as usize),
             ("isEqual:", ordered_is_equal as usize),
+            ("hash", super::count_as_hash as usize),
             ("copyWithZone:", ordered_copy as usize),
             ("mutableCopyWithZone:", ordered_mutable_copy as usize),
             ("countByEnumeratingWithState:objects:count:", ordered_fast_enum as usize),
@@ -115,14 +117,35 @@ fn entries(object: Id) -> &'static mut Vec<Id> {
 }
 
 fn push_unique(object: Id, item: Id) {
-    if item == 0 {
-        return;
+    push_all(object, &[item]);
+}
+
+/// Adds those that aren't there yet.
+fn push_all(object: Id, items: &[Id]) {
+    let mut known = Table::of(entries(object).clone());
+    for &item in items {
+        if item != 0 && find(&known, item).is_none() {
+            counted::keep(item);
+            Table::push(&mut known, item);
+            entries(object).push(item);
+        }
     }
-    let snapshot = entries(object).clone();
-    if !snapshot.iter().any(|&existing| keys_equal(existing, item)) {
-        counted::keep(item);
-        entries(object).push(item);
+}
+
+/// Keeps only the entries for which it is `wanted` that `others` has them too.
+fn keep_by(object: Id, others: Vec<Id>, wanted: bool) {
+    let mut known = Table::default();
+    for item in others {
+        if item != 0 && find(&known, item).is_none() {
+            Table::push(&mut known, item);
+        }
     }
+    let list = entries(object).clone();
+    let (kept, removed): (Vec<Id>, Vec<Id>) = list
+        .into_iter()
+        .partition(|&item| find(&known, item).is_some() == wanted);
+    *entries(object) = kept;
+    let_go_all(&removed);
 }
 
 fn other_items(other: Id) -> Vec<Id> {
@@ -175,9 +198,7 @@ extern "C" fn ordered_with_array(class: Class, selector: Sel, array: Id) -> Id {
 }
 
 extern "C" fn ordered_init_array(this: Id, _: Sel, array: Id) -> Id {
-    for item in array_items(array) {
-        push_unique(this, item);
-    }
+    push_all(this, &array_items(array));
     this
 }
 
@@ -187,9 +208,7 @@ extern "C" fn ordered_with_set(class: Class, selector: Sel, set: Id) -> Id {
 
 extern "C" fn ordered_init_set(this: Id, _: Sel, set: Id) -> Id {
     if set != 0 {
-        for item in array_items(runtime::send(set, "allObjects", &[])) {
-            push_unique(this, item);
-        }
+        push_all(this, &array_items(runtime::send(set, "allObjects", &[])));
     }
     this
 }
@@ -199,9 +218,7 @@ extern "C" fn ordered_with_ordered(class: Class, selector: Sel, other: Id) -> Id
 }
 
 extern "C" fn ordered_init_ordered(this: Id, _: Sel, other: Id) -> Id {
-    for item in other_items(other) {
-        push_unique(this, item);
-    }
+    push_all(this, &other_items(other));
     this
 }
 
@@ -212,17 +229,13 @@ extern "C" fn ordered_with_objects_count(class: Class, selector: Sel, list: *con
 #[no_mangle]
 extern "C" fn ios_ordered_set_with_objects_impl(class: Class, _: Sel, first: Id, arguments: *const u64) -> Id {
     let object = runtime::alloc_instance(class);
-    for item in nil_terminated(first, arguments) {
-        push_unique(object, item);
-    }
+    push_all(object, &nil_terminated(first, arguments));
     object
 }
 
 extern "C" fn ordered_init_objects_count(this: Id, _: Sel, list: *const Id, count: usize) -> Id {
     if !list.is_null() {
-        for index in 0..count {
-            push_unique(this, unsafe { *list.add(index) });
-        }
+        push_all(this, unsafe { std::slice::from_raw_parts(list, count) });
     }
     this
 }
@@ -251,11 +264,13 @@ extern "C" fn ordered_last(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn ordered_index_of(this: Id, _: Sel, item: Id) -> usize {
-    entries(this)
-        .clone()
-        .into_iter()
-        .position(|existing| keys_equal(existing, item))
-        .unwrap_or(NOT_FOUND)
+    // Mostly it is the very same object, and no other one is equal to it.
+    let place = entries(this).iter().position(|&existing| existing == item);
+    let by_asking = || {
+        let list = entries(this).clone();
+        list.into_iter().position(|existing| keys_equal(existing, item))
+    };
+    place.or_else(by_asking).unwrap_or(NOT_FOUND)
 }
 
 extern "C" fn ordered_contains(this: Id, selector: Sel, item: Id) -> bool {
@@ -381,9 +396,7 @@ extern "C" fn ordered_add(this: Id, _: Sel, item: Id) {
 }
 
 extern "C" fn ordered_add_array(this: Id, _: Sel, array: Id) {
-    for item in array_items(array) {
-        push_unique(this, item);
-    }
+    push_all(this, &array_items(array));
 }
 
 extern "C" fn ordered_insert(this: Id, _: Sel, item: Id, index: usize) {
@@ -402,11 +415,8 @@ extern "C" fn ordered_insert(this: Id, _: Sel, item: Id, index: usize) {
 }
 
 extern "C" fn ordered_remove(this: Id, _: Sel, item: Id) {
-    let position = entries(this)
-        .clone()
-        .into_iter()
-        .position(|existing| keys_equal(existing, item));
-    if let Some(index) = position {
+    let index = ordered_index_of(this, 0, item);
+    if index != NOT_FOUND {
         let removed = entries(this).remove(index);
         let_go_all(&[removed]);
     }
@@ -456,39 +466,15 @@ extern "C" fn ordered_set_at(this: Id, selector: Sel, item: Id, index: usize) {
 }
 
 extern "C" fn ordered_union_ordered(this: Id, _: Sel, other: Id) {
-    for item in other_items(other) {
-        push_unique(this, item);
-    }
+    push_all(this, &other_items(other));
 }
 
 extern "C" fn ordered_minus_ordered(this: Id, _: Sel, other: Id) {
-    let drop_list = other_items(other);
-    let mut kept = Vec::new();
-    let mut removed = Vec::new();
-    for item in entries(this).clone() {
-        if drop_list.iter().any(|&candidate| keys_equal(item, candidate)) {
-            removed.push(item);
-        } else {
-            kept.push(item);
-        }
-    }
-    *entries(this) = kept;
-    let_go_all(&removed);
+    keep_by(this, other_items(other), false);
 }
 
 extern "C" fn ordered_intersect_ordered(this: Id, _: Sel, other: Id) {
-    let keep_list = other_items(other);
-    let mut kept = Vec::new();
-    let mut removed = Vec::new();
-    for item in entries(this).clone() {
-        if keep_list.iter().any(|&candidate| keys_equal(item, candidate)) {
-            kept.push(item);
-        } else {
-            removed.push(item);
-        }
-    }
-    *entries(this) = kept;
-    let_go_all(&removed);
+    keep_by(this, other_items(other), true);
 }
 
 extern "C" fn ordered_union_set(this: Id, selector: Sel, other: Id) {

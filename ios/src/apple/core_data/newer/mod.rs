@@ -13,6 +13,7 @@ mod key_values;
 mod pipes;
 mod settings;
 mod streams;
+pub(crate) mod transformers;
 mod values;
 
 pub fn register() {
@@ -23,6 +24,7 @@ pub fn register() {
     differences::register();
     durations::register();
     pipes::register();
+    transformers::register();
     coders::register();
     streams::register();
 }

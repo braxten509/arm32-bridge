@@ -1,0 +1,266 @@
+//! Everything Core Data keeps track of: names of objects, the objects, contexts, stores and models.
+//!
+//! Used by every other part of `super`. Uses `shared::counted` and `apple_objects::runtime`.
+//!
+//! One lock guards it all. No message is ever sent while it is held, as a game's own code could come back here.
+//!
+//! Every saved or new object has a `Key`, a number that stays the same for good. An `NSManagedObjectID` stands
+//! for one; saving a new object gives it another, lasting `NSManagedObjectID`, but the same `Key`.
+//!
+//! Main parts, in order: values (`Cell`, `Kept`, `Row`), names (`Identity`), objects (`Held`), contexts,
+//! stores, coordinators, and the table of all of them.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use super::in_order::InOrder;
+use super::shapes::{Model, Shape};
+use super::sqlite_file::Database;
+use crate::apple::core_data::plist;
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime::Id;
+
+/// A saved or new object's number; 0 is none.
+pub(super) type Key = u32;
+
+/// One value of an object.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Cell {
+    Nothing,
+    Whole(i64),
+    Real(f64),
+    Text(Arc<str>),
+    Bytes(Arc<[u8]>),
+    /// As the game gave it or gets it.
+    Object(Arc<Kept>),
+    One(Key),
+    Many(Arc<Vec<Key>>),
+}
+
+/// An Objective-C object that is held as long as a value names it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Kept(pub(super) Id);
+
+impl Kept {
+    pub(super) fn cell(object: Id) -> Cell {
+        if object == 0 {
+            return Cell::Nothing;
+        }
+        counted::keep(object);
+        Cell::Object(Arc::new(Kept(object)))
+    }
+}
+
+thread_local! {
+    /// Objects no value names any more. They are let go once the lock is free: their end may run a game's code.
+    static LET_GO: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = LET_GO.try_with(|list| list.borrow_mut().push(self.0));
+    }
+}
+
+/// A saved object's values, one for each field of its entity.
+#[derive(Clone, Debug)]
+pub(super) struct Row {
+    /// Its entity's place in the model.
+    pub(super) shape: usize,
+    /// How often it was saved, to notice when somebody else did.
+    pub(super) version: i64,
+    pub(super) cells: Vec<Cell>,
+}
+
+/// What an `NSManagedObjectID` stands for.
+pub(super) struct Identity {
+    /// The `NSManagedObjectID`; 0 until somebody asks.
+    pub(super) object: Id,
+    pub(super) entity: Id,
+    /// 0 while the object was never saved.
+    pub(super) store: Id,
+    pub(super) root: usize,
+    pub(super) number: i64,
+}
+
+/// A managed object.
+pub(super) struct Held {
+    pub(super) key: Key,
+    pub(super) model: Arc<Model>,
+    pub(super) shape: usize,
+    /// 0: in none.
+    pub(super) context: Id,
+    /// Whether the values are there; if not, they are read when first asked for.
+    pub(super) full: bool,
+    pub(super) values: Vec<Cell>,
+    /// The values as last read or saved.
+    pub(super) saved: Option<Arc<Row>>,
+    pub(super) inserted: bool,
+    pub(super) deleted: bool,
+    /// The fields changed since.
+    pub(super) changed: BTreeSet<usize>,
+}
+
+impl Held {
+    pub(super) fn shape(&self) -> &Shape {
+        &self.model.shapes[self.shape]
+    }
+
+    pub(super) fn touched(&self) -> bool {
+        self.inserted || self.deleted || !self.changed.is_empty()
+    }
+}
+
+/// What a context has yet to announce.
+#[derive(Default, Clone)]
+pub(super) struct News {
+    pub(super) inserted: InOrder,
+    pub(super) updated: InOrder,
+    pub(super) deleted: InOrder,
+    pub(super) refreshed: InOrder,
+}
+
+#[derive(Default)]
+pub(super) struct Context {
+    pub(super) coordinator: Id,
+    pub(super) parent: Id,
+    /// The objects it knows, all of them held.
+    pub(super) registered: HashMap<Key, Id>,
+    /// The new, changed and deleted ones, in the order that happened.
+    pub(super) touched: InOrder,
+    /// The queue its work runs on; 0 is the main one.
+    pub(super) queue: usize,
+    /// `NSManagedObjectContextConcurrencyType`.
+    pub(super) manner: usize,
+    pub(super) news: News,
+    /// Whether telling the news is already on its way.
+    pub(super) telling: bool,
+}
+
+/// `NSPersistentStore` types.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum StoreKind {
+    Database,
+    /// One file that is read and written whole.
+    Whole,
+    Memory,
+}
+
+/// Where a row lies: its topmost entity and its number.
+pub(super) type Place = (usize, i64);
+
+pub(super) struct Store {
+    pub(super) type_name: String,
+    pub(super) path: String,
+    pub(super) uuid: String,
+    pub(super) metadata: Vec<(String, plist::Value)>,
+    pub(super) model: Arc<Model>,
+    pub(super) rows: BTreeMap<Place, (Key, Arc<Row>)>,
+    /// The highest number given out, by topmost entity.
+    pub(super) highest: HashMap<usize, i64>,
+    pub(super) read_only: bool,
+    /// The entities it is for, by their place in the model; none: all.
+    pub(super) only: Option<HashSet<usize>>,
+    /// Its file was saved through another opening of it, and has to be read again.
+    pub(super) is_behind: bool,
+    /// Locked for as long as a save takes, before this table is.
+    pub(super) writer: Arc<Mutex<Writer>>,
+}
+
+/// Where a store's rows go besides memory.
+pub(super) enum Writer {
+    Database(Database),
+    /// The file is written anew each time.
+    Whole,
+    Nowhere,
+}
+
+#[derive(Default)]
+pub(super) struct Coordinator {
+    pub(super) model: Id,
+    pub(super) stores: Vec<Id>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    /// By `Key`, less one.
+    pub(super) identities: Vec<Identity>,
+    pub(super) keys: HashMap<Id, Key>,
+    pub(super) objects: HashMap<Id, Held>,
+    pub(super) contexts: HashMap<Id, Context>,
+    pub(super) stores: HashMap<Id, Store>,
+    pub(super) coordinators: HashMap<Id, Coordinator>,
+    pub(super) models: HashMap<Id, (Arc<Model>, usize)>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// The guard of the table.
+pub(super) struct Locked(MutexGuard<'static, Option<State>>);
+
+impl std::ops::Deref for Locked {
+    type Target = State;
+    fn deref(&self) -> &State {
+        self.0.as_ref().expect("made when locked")
+    }
+}
+
+impl std::ops::DerefMut for Locked {
+    fn deref_mut(&mut self) -> &mut State {
+        self.0.as_mut().expect("made when locked")
+    }
+}
+
+/// The table, locked. Never send a message while holding it.
+pub(super) fn state() -> Locked {
+    let gone = LET_GO.with(|list| std::mem::take(&mut *list.borrow_mut()));
+    for object in gone {
+        counted::release(object);
+    }
+    let mut guard = STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get_or_insert_with(State::default);
+    Locked(guard)
+}
+
+impl State {
+    pub(super) fn identity(&self, key: Key) -> &Identity {
+        &self.identities[key as usize - 1]
+    }
+
+    pub(super) fn identity_mut(&mut self, key: Key) -> &mut Identity {
+        &mut self.identities[key as usize - 1]
+    }
+
+    pub(super) fn new_key(&mut self, identity: Identity) -> Key {
+        self.identities.push(identity);
+        self.identities.len() as Key
+    }
+
+    pub(super) fn context(&mut self, context: Id) -> &mut Context {
+        self.contexts.entry(context).or_default()
+    }
+
+    /// The saved values of an object, straight from its store.
+    pub(super) fn stored_row(&self, key: Key) -> Option<Arc<Row>> {
+        let identity = self.identity(key);
+        let store = self.stores.get(&identity.store)?;
+        let (_, row) = store.rows.get(&(identity.root, identity.number))?;
+        Some(row.clone())
+    }
+
+    /// The objects a context has changes for that `wanted` picks.
+    pub(super) fn touched(&self, context: Id, wanted: impl Fn(&Held) -> bool) -> Vec<Id> {
+        let Some(context) = self.contexts.get(&context) else {
+            return Vec::new();
+        };
+        let picked = context.touched.iter().copied();
+        picked
+            .filter(|object| {
+                self.objects
+                    .get(object)
+                    .is_some_and(|held| held.touched() && wanted(held))
+            })
+            .collect()
+    }
+}

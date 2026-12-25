@@ -10,11 +10,11 @@
 //! Main parts, in order: `Changes` and where a row ends up (`Changes::after`), `register` with the methods, making
 //! the changes (`make`), and `scroll_to`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
-use super::sections::{cells_on_show, covered_above, place_of};
-use super::{flag, frame_of, get_id, lay_out, parts_of, path_of, put_aside, rows_of, tell};
+use super::sections::{cells_on_show, covered_above, inset_of, place_of};
+use super::{end_showing, flag, frame_of, lay_out, parts_of, path_of, rows_of, set_rows};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::geometry::Point;
@@ -32,6 +32,8 @@ const AT_TOP: isize = 1;
 const IN_MIDDLE: isize = 2;
 /// `NSNotFound`, which ends the walk through a set of numbers.
 const NOT_FOUND: usize = isize::MAX as usize;
+/// The same in a 32-bit game's own set.
+const SMALL_NOT_FOUND: usize = i32::MAX as usize;
 
 type Place = (usize, usize);
 
@@ -53,10 +55,10 @@ struct Changes {
 
 /// Where the thing at `place` is once those in `gone` left and those in `new` came.
 fn shifted(place: usize, gone: &[usize], new: &[usize]) -> usize {
-    let mut at = place - gone.iter().filter(|&&other| other < place).count().min(place);
-    let mut new = new.to_vec();
-    new.sort_unstable();
-    for other in new {
+    // Naming a row twice changes nothing.
+    let once = |places: &[usize]| places.iter().copied().collect::<BTreeSet<usize>>();
+    let mut at = place - once(gone).range(..place).count();
+    for other in once(new) {
         if other <= at {
             at += 1;
         }
@@ -119,6 +121,11 @@ fn with_gathered<Answer>(work: impl FnOnce(&mut HashMap<Id, Changes>) -> Answer)
     work(gathered.get_or_insert_with(HashMap::new))
 }
 
+/// Forgets the changes of a table that is no more.
+pub(super) fn forget_table(table: Id) {
+    with_gathered(|gathered| gathered.remove(&table));
+}
+
 pub(super) fn register() {
     methods(
         runtime::class_named("UITableView"),
@@ -152,7 +159,7 @@ extern "C" fn begin(this: Id, _: Sel) {
 extern "C" fn end(this: Id, _: Sel) {
     let done = with_gathered(|gathered| {
         let changes = gathered.get_mut(&this)?;
-        changes.open -= 1;
+        changes.open = changes.open.saturating_sub(1);
         (changes.open == 0).then(|| gathered.remove(&this)).flatten()
     });
     if let Some(changes) = done {
@@ -172,7 +179,8 @@ fn gather(table: Id, animation: isize, add: impl FnOnce(&mut Changes)) {
 }
 
 fn places_in(paths: Id) -> Vec<Place> {
-    collections::array_items(paths).into_iter().map(parts_of).collect()
+    let paths = collections::array_items(paths).into_iter();
+    paths.filter(|&path| path != 0).map(parts_of).collect()
 }
 
 fn numbers_in(set: Id) -> Vec<usize> {
@@ -181,8 +189,9 @@ fn numbers_in(set: Id) -> Vec<usize> {
         None => runtime::send(set, "firstIndex", &[]),
         Some(number) => runtime::send(set, "indexGreaterThanIndex:", &[number]),
     };
-    let known = |number: usize| (number != NOT_FOUND).then_some(number);
-    std::iter::successors(known(next(None)), |&number| known(next(Some(number)))).collect()
+    let known = |number: usize| (number != NOT_FOUND && number != SMALL_NOT_FOUND).then_some(number);
+    let after = |&last: &usize| known(next(Some(last))).filter(|&number| number > last);
+    std::iter::successors(known(next(None)), after).collect()
 }
 
 extern "C" fn insert_rows(this: Id, _: Sel, paths: Id, animation: isize) {
@@ -201,6 +210,9 @@ extern "C" fn reload_rows(this: Id, _: Sel, paths: Id, animation: isize) {
 }
 
 extern "C" fn move_row(this: Id, _: Sel, from: Id, to: Id) {
+    if from == 0 || to == 0 {
+        return;
+    }
     let places = (parts_of(from), parts_of(to));
     gather(this, 0, |changes| changes.moved_rows.push(places));
 }
@@ -232,21 +244,19 @@ fn make(table: Id, changes: &Changes) {
         runtime::send(table, "setNeedsLayout", &[]);
         return;
     }
-    let delegate = get_id(table, "delegate");
     let mut kept = Vec::new();
+    let mut staying = Vec::new();
+    let mut leaving = Vec::new();
     let mut from = HashMap::new();
     for (cell, path, frame) in cells_on_show(table) {
         let place = parts_of(path);
         match changes.after(place) {
             Some(after) if !changes.is_read_again(place) => {
                 kept.push((cell, after));
+                staying.push((cell, path));
                 from.insert(cell, middle(frame));
             }
-            _ => {
-                put_aside(table, cell);
-                let name = "tableView:didEndDisplayingCell:forRowAtIndexPath:";
-                tell(delegate, name, &[table, cell, path]);
-            }
+            _ => leaving.push((cell, path)),
         }
     }
     let selected: Vec<Place> = controls::selected(table).into_iter().map(parts_of).collect();
@@ -255,6 +265,12 @@ fn make(table: Id, changes: &Changes) {
         if let Some((section, row)) = changes.after(place).filter(|_| !changes.is_read_again(place)) {
             controls::select_path(table, path_of(section, row));
         }
+    }
+    set_rows(table, staying);
+    end_showing(table, &leaving);
+    if flag(table, "needsReload", false) {
+        // The game asked for all rows anew meanwhile.
+        return;
     }
     lay_out(table, &kept);
     if changes.at_once || !may_animate() {
@@ -288,7 +304,9 @@ pub(super) fn scroll_to(table: Id, path: Id, position: isize, animated: bool) {
     let state = frame_of(table).size.height;
     let covered = covered_above(table, path);
     let now = controls::content_offset_of(table);
-    let (top, bottom) = (row.origin.y - covered, row.origin.y + row.size.height - state);
+    let inset = inset_of(table);
+    let top = row.origin.y - covered - inset.top;
+    let bottom = row.origin.y + row.size.height - state + inset.bottom;
     let y = match position {
         AT_TOP => top,
         IN_MIDDLE => (top + bottom) / 2.0,

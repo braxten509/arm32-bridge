@@ -48,6 +48,7 @@ pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
             ("objectsForKeys:notFoundMarker:", dictionary_objects_for_keys as usize),
             ("isEqualToDictionary:", dictionary_is_equal as usize),
             ("isEqual:", dictionary_is_equal as usize),
+            ("hash", super::count_as_hash as usize),
             ("allKeysForObject:", dictionary_keys_for_object as usize),
             ("initWithContentsOfFile:", init_with_contents_of_file as usize),
             ("initWithContentsOfURL:", dictionary_init_with_contents_of_url as usize),

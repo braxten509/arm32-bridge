@@ -17,7 +17,7 @@
 //! Main parts, in order: `list_text`, `dictionary_text`, `quoted` and `escaped`, and how one entry
 //! is written.
 
-use super::{array_items, dictionary_pairs, is_array, is_dictionary, is_number};
+use super::{array_items, comparison, dictionary_pairs, is_array, is_dictionary, is_number, merge_sort};
 use crate::apple::core_data::{data, string};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -58,8 +58,9 @@ pub(crate) fn sorted_pairs(dictionary: Id) -> Vec<(Id, Id)> {
     let mut pairs = dictionary_pairs(dictionary);
     let all = |kind: fn(Id) -> bool| pairs.iter().all(|&(key, _)| kind(key));
     if all(string::is_string) || all(is_number) {
-        let order = |first: Id, second: Id| (runtime::send(first, "compare:", &[second]) as isize).cmp(&0);
-        pairs.sort_by(|first, second| order(first.0, second.0));
+        pairs = merge_sort(pairs, &mut |first, second| {
+            comparison(runtime::send(first.0, "compare:", &[second.0]))
+        });
     }
     pairs
 }

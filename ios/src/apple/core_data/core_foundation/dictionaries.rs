@@ -5,7 +5,7 @@
 //! bridge (`is_raw_dictionary_keys`, `is_raw_dictionary_values`) so raw pointer/integer
 //! dictionaries never crash by treating non-object keys or values as Objective-C objects.
 //!
-//! Uses `super::callbacks`, `crate::apple::core_data::collections`, `crate::apple::shared::counted`,
+//! Uses `super::{callbacks, places}`, `crate::apple::core_data::collections`, `crate::apple::shared::counted`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: `CustomDictionaryState`, `register`, public dispatch/query helpers,
@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::callbacks::{is_standard_five_callbacks, is_standard_six_callbacks, FiveFieldCallBacks, SixFieldCallBacks};
+use super::places::Places;
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
@@ -26,7 +27,7 @@ struct CustomDictionaryState {
     value_callbacks: FiveFieldCallBacks,
     raw_keys: bool,
     raw_values: bool,
-    entries: Vec<(usize, usize)>,
+    entries: Places<(usize, usize)>,
 }
 
 fn custom_dictionaries() -> &'static Mutex<HashMap<Id, CustomDictionaryState>> {
@@ -83,23 +84,29 @@ pub(super) fn custom_count(dictionary: Id) -> Option<isize> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&dictionary)
-        .map(|state| state.entries.len() as isize)
+        .map(|state| state.entries.all().len() as isize)
+}
+
+/// Where `key` is in a dictionary that uses custom callbacks, and those callbacks.
+fn custom_place(dictionary: Id, key: usize) -> Option<(Option<usize>, SixFieldCallBacks, FiveFieldCallBacks)> {
+    let (search, key_callbacks, value_callbacks) = {
+        let table = custom_dictionaries()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = table.get(&dictionary)?;
+        (state.entries.search(key), state.key_callbacks, state.value_callbacks)
+    };
+    Some((search.place(key), key_callbacks, value_callbacks))
 }
 
 /// Looks up `key` if `dictionary` uses custom callbacks, returning `Some(Some(value))` when found.
 pub(super) fn custom_get(dictionary: Id, key: usize) -> Option<Option<usize>> {
-    let state = custom_dictionaries()
+    let (place, ..) = custom_place(dictionary, key)?;
+    let table = custom_dictionaries()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&dictionary)
-        .cloned()?;
-    Some(
-        state
-            .entries
-            .iter()
-            .find(|&&(stored_key, _)| keys_equal_with(&state.key_callbacks, stored_key, key))
-            .map(|&(_, value)| value),
-    )
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entries = table.get(&dictionary)?.entries.all();
+    Some(place.and_then(|place| entries.get(place)).map(|&(_, value)| value))
 }
 
 /// Returns all `(key, value)` pairs if `dictionary` uses custom callbacks.
@@ -108,14 +115,7 @@ pub(super) fn custom_pairs(dictionary: Id) -> Option<Vec<(usize, usize)>> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&dictionary)
-        .map(|state| state.entries.clone())
-}
-
-fn keys_equal_with(callbacks: &SixFieldCallBacks, first: usize, second: usize) -> bool {
-    match callbacks.equal {
-        Some(equal) => equal(first, second),
-        None => first == second,
-    }
+        .map(|state| state.entries.all().to_vec())
 }
 
 fn values_equal_with(callbacks: &FiveFieldCallBacks, first: usize, second: usize) -> bool {
@@ -184,20 +184,18 @@ fn create_dictionary(
         runtime::class_named("NSDictionary")
     };
     let object = runtime::alloc_instance(class);
-    let mut entries: Vec<(usize, usize)> = Vec::with_capacity(keys.len());
+    let mut entries: Places<(usize, usize)> = Places::new(key_table.equal);
     for (&raw_key, &raw_value) in keys.iter().zip(values.iter()) {
-        if let Some(position) = entries
-            .iter()
-            .position(|&(existing_key, _)| keys_equal_with(&key_table, existing_key, raw_key))
-        {
-            let retained_value = value_table.retain.map_or(raw_value, |retain| retain(0, raw_value));
-            let old_value = std::mem::replace(&mut entries[position].1, retained_value);
+        let retained_value = value_table.retain.map_or(raw_value, |retain| retain(0, raw_value));
+        if let Some(position) = entries.search(raw_key).place(raw_key) {
+            let stored_key = entries.all()[position].0;
+            let old = entries.replace(position, (stored_key, retained_value));
+            let old_value = old.map_or(0, |(_, value)| value);
             if let Some(release) = value_table.release {
                 release(0, old_value);
             }
         } else {
             let retained_key = key_table.retain.map_or(raw_key, |retain| retain(0, raw_key));
-            let retained_value = value_table.retain.map_or(raw_value, |retain| retain(0, raw_value));
             entries.push((retained_key, retained_value));
         }
     }
@@ -257,8 +255,8 @@ extern "C" fn cf_dictionary_create_copy(_allocator: usize, dictionary: Id) -> Id
         .get(&dictionary)
         .cloned();
     if let Some(state) = custom {
-        let keys: Vec<usize> = state.entries.iter().map(|&(key, _)| key).collect();
-        let values: Vec<usize> = state.entries.iter().map(|&(_, value)| value).collect();
+        let keys: Vec<usize> = state.entries.all().iter().map(|&(key, _)| key).collect();
+        let values: Vec<usize> = state.entries.all().iter().map(|&(_, value)| value).collect();
         return create_dictionary(&keys, &values, &state.key_callbacks, &state.value_callbacks, false);
     }
     collections::dictionary_from(&collections::dictionary_pairs(dictionary))
@@ -274,8 +272,8 @@ extern "C" fn cf_dictionary_create_mutable_copy(_allocator: usize, _capacity: is
         .get(&dictionary)
         .cloned();
     if let Some(state) = custom {
-        let keys: Vec<usize> = state.entries.iter().map(|&(key, _)| key).collect();
-        let values: Vec<usize> = state.entries.iter().map(|&(_, value)| value).collect();
+        let keys: Vec<usize> = state.entries.all().iter().map(|&(key, _)| key).collect();
+        let values: Vec<usize> = state.entries.all().iter().map(|&(_, value)| value).collect();
         return create_dictionary(&keys, &values, &state.key_callbacks, &state.value_callbacks, true);
     }
     let base = collections::dictionary_from(&collections::dictionary_pairs(dictionary));
@@ -330,6 +328,7 @@ extern "C" fn cf_dictionary_get_count_of_value(dictionary: Id, value: usize) -> 
     if let Some(state) = custom {
         return state
             .entries
+            .all()
             .iter()
             .filter(|&&(_, entry_value)| values_equal_with(&state.value_callbacks, entry_value, value))
             .count() as isize;
@@ -353,15 +352,11 @@ extern "C" fn cf_dictionary_get_value_if_present(dictionary: Id, key: usize, out
         }
         return false;
     }
-    for (stored_key, stored_value) in collections::dictionary_pairs(dictionary) {
-        if standard_values_equal(stored_key, key) {
-            if !out_value.is_null() {
-                unsafe { *out_value = stored_value };
-            }
-            return true;
-        }
+    let value = collections::dictionary_get(dictionary, key);
+    if value != 0 && !out_value.is_null() {
+        unsafe { *out_value = value };
     }
-    false
+    value != 0
 }
 
 extern "C" fn cf_dictionary_remove_all_values(dictionary: Id) {
@@ -372,13 +367,9 @@ extern "C" fn cf_dictionary_remove_all_values(dictionary: Id) {
         let mut table = custom_dictionaries()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        table.get_mut(&dictionary).map(|state| {
-            (
-                state.key_callbacks,
-                state.value_callbacks,
-                std::mem::take(&mut state.entries),
-            )
-        })
+        table
+            .get_mut(&dictionary)
+            .map(|state| (state.key_callbacks, state.value_callbacks, state.entries.take_all()))
     };
     if let Some((key_callbacks, value_callbacks, entries)) = removed {
         for (key, value) in entries {
@@ -398,36 +389,19 @@ extern "C" fn cf_dictionary_remove_value(dictionary: Id, key: usize) {
     if dictionary == 0 {
         return;
     }
-    let snapshot = custom_dictionaries()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&dictionary)
-        .cloned();
-    if let Some(state) = snapshot {
-        let index = state
-            .entries
-            .iter()
-            .position(|&(stored_key, _)| keys_equal_with(&state.key_callbacks, stored_key, key));
-        if let Some(position) = index {
-            let removed = {
-                let mut table = custom_dictionaries()
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                table.get_mut(&dictionary).and_then(|entry| {
-                    if position < entry.entries.len() {
-                        Some(entry.entries.remove(position))
-                    } else {
-                        None
-                    }
-                })
-            };
-            if let Some((old_key, old_value)) = removed {
-                if let Some(release) = state.key_callbacks.release {
-                    release(0, old_key);
-                }
-                if let Some(release) = state.value_callbacks.release {
-                    release(0, old_value);
-                }
+    if let Some((place, key_callbacks, value_callbacks)) = custom_place(dictionary, key) {
+        let removed = place.and_then(|place| {
+            let mut table = custom_dictionaries()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            table.get_mut(&dictionary)?.entries.remove(place)
+        });
+        if let Some((old_key, old_value)) = removed {
+            if let Some(release) = key_callbacks.release {
+                release(0, old_key);
+            }
+            if let Some(release) = value_callbacks.release {
+                release(0, old_value);
             }
         }
         return;
@@ -448,39 +422,27 @@ extern "C" fn cf_dictionary_set_value(dictionary: Id, key: usize, value: usize) 
     if dictionary == 0 {
         return;
     }
-    let snapshot = custom_dictionaries()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&dictionary)
-        .cloned();
-    if let Some(state) = snapshot {
-        let position = state
-            .entries
-            .iter()
-            .position(|&(stored_key, _)| keys_equal_with(&state.key_callbacks, stored_key, key));
-        let retained_value = state.value_callbacks.retain.map_or(value, |retain| retain(0, value));
-        let old_value = if let Some(index) = position {
+    if let Some((place, key_callbacks, value_callbacks)) = custom_place(dictionary, key) {
+        let retained_value = value_callbacks.retain.map_or(value, |retain| retain(0, value));
+        let new_key = || key_callbacks.retain.map_or(key, |retain| retain(0, key));
+        let retained_key = if place.is_none() { new_key() } else { 0 };
+        let replaced = {
             let mut table = custom_dictionaries()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            table
-                .get_mut(&dictionary)
-                .filter(|entry| index < entry.entries.len())
-                .map(|entry| std::mem::replace(&mut entry.entries[index].1, retained_value))
-        } else {
-            let retained_key = state.key_callbacks.retain.map_or(key, |retain| retain(0, key));
-            let mut table = custom_dictionaries()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = table.get_mut(&dictionary) {
-                entry.entries.push((retained_key, retained_value));
-            }
-            None
+            table.get_mut(&dictionary).and_then(|state| match place {
+                Some(place) => {
+                    let &(stored_key, _) = state.entries.all().get(place)?;
+                    state.entries.replace(place, (stored_key, retained_value))
+                }
+                None => {
+                    state.entries.push((retained_key, retained_value));
+                    None
+                }
+            })
         };
-        if let Some(replaced) = old_value {
-            if let Some(release) = state.value_callbacks.release {
-                release(0, replaced);
-            }
+        if let Some(((_, old_value), release)) = replaced.zip(value_callbacks.release) {
+            release(0, old_value);
         }
         return;
     }

@@ -4,7 +4,9 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and the tables.
 
-use crate::apple::shared::described::Answer::{Close, EmptyList, Fill, Itself, Nothing, Shared, Tell, Whole};
+use crate::apple::shared::described::Answer::{
+    Close, EmptyList, Fails, Fill, Itself, Nothing, Part, Shared, Tell, Whole,
+};
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak, Whole as Number};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, BARE};
@@ -30,7 +32,7 @@ const CALLS: &[Described] = &[
         name: "CXCallController",
         of_object: &[
             ("initWithQueue:", Itself),
-            ("callObserver", Nothing),
+            ("callObserver", Part("CXCallObserver")),
             ("requestTransaction:completion:", Tell(1, &[NO_CALLS])),
             ("requestTransactionWithAction:completion:", Tell(1, &[NO_CALLS])),
             ("requestTransactionWithActions:completion:", Tell(1, &[NO_CALLS])),
@@ -111,7 +113,10 @@ const CALLS: &[Described] = &[
     // Without a wallet no file is a pass.
     Described {
         name: "PKPass",
-        of_object: &[("initWithData:error:", Nothing)],
+        of_object: &[(
+            "initWithData:error:",
+            Fails(1, "PKPassKitErrorDomain", 1, "The pass cannot be read."),
+        )],
         ..BARE
     },
     Described {

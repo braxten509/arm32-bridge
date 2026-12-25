@@ -87,6 +87,7 @@ pub(super) fn register() {
             ("URLByStandardizingPath", url_standardizing_path as usize),
             ("URLByResolvingSymlinksInPath", url_resolving_symlinks as usize),
             ("isEqual:", url_is_equal as usize),
+            ("hash", url_hash as usize),
         ],
     );
     super::url_extras::register(url_class);
@@ -400,6 +401,11 @@ extern "C" fn url_deleting_extension(this: Id, _: Sel) -> Id {
 
 extern "C" fn url_standardized(this: Id, _: Sel) -> Id {
     link(&Pieces::of(&own_text(this)).standardized(), base_of(this))
+}
+
+extern "C" fn url_hash(this: Id, _: Sel) -> usize {
+    let units: Vec<u16> = own_text(this).encode_utf16().collect();
+    string::cf_hash_units(&units) as usize
 }
 
 extern "C" fn url_is_equal(this: Id, _: Sel, other: Id) -> bool {

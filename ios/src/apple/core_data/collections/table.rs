@@ -1,0 +1,299 @@
+//! The storage behind `NSDictionary`, `NSCache` and `NSSet`: entries that are found by their hash.
+//!
+//! Used by `super::{dictionary, enumerator, ordered_set}` and `crate::apple::services::extras::sets`. Uses
+//! `super::hash_order` for hashes and the order of Apple's own tables, `core_data::string` and
+//! `apple_objects::runtime`.
+//!
+//! A small table is searched from its start, as that is quickest and asks nobody for a hash. A bigger one gets
+//! buckets: a list of places in `entries`, where an entry stands at or soon after the bucket its hash names.
+//! Only changes write to it, so several threads may look things up at once.
+//!
+//! A game's own `-hash` or `-isEqual:` may run while a table is searched, and may even change that table. So the
+//! functions that search take a pointer, and look at the table anew after each such call.
+//!
+//! Main parts, in order: `Entry`, `Table` with its changes and `in_order`, and `find`.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use super::hash_order::{entry_hash, order_of};
+use super::keys_equal;
+use crate::apple::core_data::string;
+use crate::apple_objects::runtime::Id;
+
+/// Up to this many entries a table has no buckets.
+const FEW: usize = 8;
+const EMPTY: u32 = u32::MAX;
+/// Spreads hashes that are close together, such as addresses, over all buckets.
+const SPREAD: u32 = 0x9E37_79B1;
+
+/// What a table holds: a key alone, or a key and its value.
+pub(crate) trait Entry: Copy {
+    fn key(&self) -> Id;
+}
+
+impl Entry for Id {
+    fn key(&self) -> Id {
+        *self
+    }
+}
+
+impl Entry for (Id, Id) {
+    fn key(&self) -> Id {
+        self.0
+    }
+}
+
+pub(crate) struct Table<E> {
+    entries: Vec<E>,
+    /// Each entry's hash; empty while there are no buckets.
+    marks: Vec<u32>,
+    /// A power of two of them, at least half of them empty; none in a small table.
+    buckets: Vec<u32>,
+    /// The entries' places in the order games see them, once somebody asked.
+    order: Mutex<Option<Arc<Vec<usize>>>>,
+}
+
+impl<E> Default for Table<E> {
+    fn default() -> Self {
+        Table {
+            entries: Vec::new(),
+            marks: Vec::new(),
+            buckets: Vec::new(),
+            order: Mutex::new(None),
+        }
+    }
+}
+
+impl<E: Clone> Clone for Table<E> {
+    fn clone(&self) -> Self {
+        Table {
+            entries: self.entries.clone(),
+            marks: self.marks.clone(),
+            buckets: self.buckets.clone(),
+            order: Mutex::new(self.known_order()),
+        }
+    }
+}
+
+impl<E> std::ops::Deref for Table<E> {
+    type Target = [E];
+    fn deref(&self) -> &[E] {
+        &self.entries
+    }
+}
+
+impl<E> Table<E> {
+    fn known_order(&self) -> Option<Arc<Vec<usize>>> {
+        self.order.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn forget_order(&mut self) {
+        *self.order.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn home(&self, mark: u32) -> usize {
+        mark.wrapping_mul(SPREAD) as usize >> (u32::BITS - self.buckets.len().trailing_zeros())
+    }
+
+    fn after(&self, bucket: usize) -> usize {
+        (bucket + 1) & self.buckets.len().wrapping_sub(1)
+    }
+
+    /// Notes where an entry is in the first free bucket for it.
+    fn note(&mut self, place: usize) {
+        let mut bucket = self.home(self.marks[place]);
+        while self.buckets[bucket] != EMPTY {
+            bucket = self.after(bucket);
+        }
+        self.buckets[bucket] = place as u32;
+    }
+
+    fn make_buckets(&mut self) {
+        let many = (self.entries.len() * 2).next_power_of_two() * 2;
+        self.buckets.clear();
+        self.buckets.resize(many, EMPTY);
+        (0..self.entries.len()).for_each(|place| self.note(place));
+    }
+
+    fn bucket_of(&self, place: usize) -> usize {
+        let mut bucket = self.home(self.marks[place]);
+        while self.buckets[bucket] != place as u32 {
+            bucket = self.after(bucket);
+        }
+        bucket
+    }
+
+    /// Takes out the entry at a place. In a big table the last entry takes that place.
+    pub(crate) fn remove(&mut self, place: usize) -> E {
+        self.forget_order();
+        if self.buckets.is_empty() {
+            return self.entries.remove(place);
+        }
+        let mut free = self.bucket_of(place);
+        self.buckets[free] = EMPTY;
+        // Whatever stands further along than it should because of this one moves up.
+        let mut next = self.after(free);
+        while self.buckets[next] != EMPTY {
+            let home = self.home(self.marks[self.buckets[next] as usize]);
+            let around = self.buckets.len() - 1;
+            if (next.wrapping_sub(home) & around) >= (next.wrapping_sub(free) & around) {
+                self.buckets[free] = std::mem::replace(&mut self.buckets[next], EMPTY);
+                free = next;
+            }
+            next = self.after(next);
+        }
+        let last = self.entries.len() - 1;
+        if place != last {
+            let bucket = self.bucket_of(last);
+            self.buckets[bucket] = place as u32;
+        }
+        self.marks.swap_remove(place);
+        self.entries.swap_remove(place)
+    }
+
+    /// An entry, to change what is not its key.
+    pub(crate) fn get_mut(&mut self, place: usize) -> Option<&mut E> {
+        self.entries.get_mut(place)
+    }
+}
+
+impl<E: Entry> Table<E> {
+    /// A table of entries with keys that all differ.
+    pub(crate) fn of(entries: Vec<E>) -> Self {
+        let mut table = Table {
+            entries,
+            ..Self::default()
+        };
+        if table.entries.len() > FEW {
+            table.marks = table.entries.iter().map(|entry| entry_hash(entry.key())).collect();
+            table.make_buckets();
+        }
+        table
+    }
+
+    /// Adds an entry whose key isn't there yet.
+    pub(crate) fn push(table: *mut Self, entry: E) {
+        // A game's `-hash` may run here, so this comes before the table is touched.
+        let marks: Vec<u32> = match (seen(table).buckets.is_empty(), seen(table).len()) {
+            (true, count) if count < FEW => Vec::new(),
+            (true, _) => {
+                let keys: Vec<Id> = seen(table).iter().map(Entry::key).collect();
+                keys.into_iter().chain([entry.key()]).map(entry_hash).collect()
+            }
+            (false, _) => vec![entry_hash(entry.key())],
+        };
+        // SAFETY: as in `seen`; nothing else runs from here on.
+        let table = unsafe { &mut *table };
+        table.forget_order();
+        table.entries.push(entry);
+        if marks.is_empty() {
+            return;
+        }
+        table.marks.extend(marks);
+        if table.marks.len() != table.entries.len() {
+            // That `-hash` changed this very table.
+            *table = Self::of(std::mem::take(&mut table.entries));
+        } else if table.entries.len() * 2 > table.buckets.len() {
+            table.make_buckets();
+        } else {
+            table.note(table.entries.len() - 1);
+        }
+    }
+
+    /// All entries, in the order Apple's tables give them out.
+    pub(crate) fn in_order(&self) -> Vec<E> {
+        if self.entries.len() < 2 {
+            return self.entries.clone();
+        }
+        if self.buckets.is_empty() {
+            let entries = self.entries.clone();
+            let marks: Vec<u32> = entries.iter().map(|entry| entry_hash(entry.key())).collect();
+            return order_of(&marks).into_iter().map(|place| entries[place]).collect();
+        }
+        self.order().iter().map(|&place| self.entries[place]).collect()
+    }
+
+    /// Some of those entries, from the one at `start` on.
+    pub(crate) fn part_in_order(&self, start: usize, most: usize) -> Vec<E> {
+        if self.buckets.is_empty() {
+            return self.in_order().into_iter().skip(start).take(most).collect();
+        }
+        let order = self.order();
+        let places = order.iter().skip(start).take(most);
+        places.map(|&place| self.entries[place]).collect()
+    }
+
+    /// The order of a table with buckets.
+    fn order(&self) -> Arc<Vec<usize>> {
+        self.known_order().unwrap_or_else(|| {
+            let order = Arc::new(order_of(&self.marks));
+            *self.order.lock().unwrap_or_else(PoisonError::into_inner) = Some(order.clone());
+            order
+        })
+    }
+}
+
+/// Where the entry with a key is.
+pub(crate) fn find<E: Entry>(table: *const Table<E>, key: Id) -> Option<usize> {
+    if seen(table).buckets.is_empty() {
+        find_among_few(table, key)
+    } else {
+        find_by_hash(table, key)
+    }
+}
+
+/// The table as it is now. Never kept while a message is sent, as that may change the table.
+fn seen<'all, E>(table: *const Table<E>) -> &'all Table<E> {
+    // SAFETY: the pointer is to a collection's own table, which lives as long as the collection.
+    unsafe { &*table }
+}
+
+fn find_among_few<E: Entry>(table: *const Table<E>, key: Id) -> Option<usize> {
+    if let Some(place) = seen(table).iter().position(|entry| entry.key() == key) {
+        return Some(place);
+    }
+    // Plain texts are compared in place; anything else is asked.
+    let mut memo = Vec::new();
+    let mut key_text = string::plain_units(key);
+    let mut place = 0;
+    while let Some(stored) = seen(table).get(place).map(Entry::key) {
+        let same = match key_text.zip(string::plain_units_memo(stored, &mut memo)) {
+            // SAFETY: both texts belong to objects that are alive, and nothing runs in between.
+            Some((left, right)) => unsafe { *left == *right },
+            None => {
+                let same = keys_equal(stored, key);
+                key_text = string::plain_units(key);
+                same
+            }
+        };
+        if same {
+            return Some(place);
+        }
+        place += 1;
+    }
+    None
+}
+
+fn find_by_hash<E: Entry>(table: *const Table<E>, key: Id) -> Option<usize> {
+    let mark = entry_hash(key);
+    if seen(table).buckets.is_empty() {
+        return find_among_few(table, key);
+    }
+    let mut bucket = seen(table).home(mark);
+    // No more steps than there are buckets, should the table change on the way.
+    for _ in 0..seen(table).buckets.len() {
+        let place = match seen(table).buckets.get(bucket) {
+            None | Some(&EMPTY) => return None,
+            Some(&place) => place as usize,
+        };
+        if seen(table).marks.get(place) == Some(&mark) {
+            let stored = seen(table).get(place).map_or(0, Entry::key);
+            let is_there = || seen(table).get(place).is_some_and(|entry| entry.key() == stored);
+            if keys_equal(stored, key) && is_there() {
+                return Some(place);
+            }
+        }
+        bucket = seen(table).after(bucket);
+    }
+    None
+}

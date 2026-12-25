@@ -1,20 +1,26 @@
 //! Recording, filming, cutting and writing films, as tables: what this phone's bridge doesn't do.
 //!
-//! Used by `super::register`. Uses `crate::apple::shared::{described, object}` and
-//! `crate::apple_objects::runtime`.
+//! Used by `super::register`. Uses `crate::apple::core_data`, `crate::apple::services::extras`,
+//! `crate::apple::shared::{counted, described, object}` and `crate::apple_objects::runtime`.
 //!
 //! Each answers as an iPhone does where the player refused the microphone or a file can't be used: it says no
 //! at once, so that a game goes on without it.
 //!
 //! Main parts, in order: `register`, the tables (recording, filming, cutting, music by notes), and the answers
-//! that aren't whole numbers.
+//! that aren't whole numbers or are told later.
 
-use crate::apple::shared::described::Answer::{EmptyList, Fill, Itself, Make, Nothing, Real, Sent, Tell, Whole};
+use crate::apple::core_data::{collections, run_loop};
+use crate::apple::services::extras;
+use crate::apple::shared::counted;
+use crate::apple::shared::described::Answer::{
+    self, EmptyList, Fill, Itself, Make, Nothing, Real, Tell, Trouble, Whole,
+};
 use crate::apple::shared::described::Kind::{Copied, Flag, Single, Strong, Weak, Whole as Number};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach;
 
 const NO: isize = 0;
 /// `AVAssetExportSessionStatusFailed` and `AVAssetWriterStatusFailed`.
@@ -22,6 +28,17 @@ const EXPORT_FAILED: isize = 4;
 const WRITER_FAILED: isize = 3;
 /// How quiet a microphone is that hears nothing, in decibels.
 const SILENCE: f32 = -160.0;
+/// Why a film can't be cut or written; `AVErrorUnknown` is its number.
+const DOMAIN: &str = "AVFoundationErrorDomain";
+const CANNOT: isize = -11800;
+const CANNOT_TEXT: &str = "The operation could not be completed";
+const WHY: Answer = Trouble(DOMAIN, CANNOT, CANNOT_TEXT);
+
+/// Fails with that error, which goes to the argument of this place.
+const fn cannot(place: usize) -> Answer {
+    Answer::Fails(place, DOMAIN, CANNOT, CANNOT_TEXT)
+}
+
 const NO_CAMERA: Told = Failure(
     "AVFoundationErrorDomain",
     -11852,
@@ -42,6 +59,25 @@ pub(super) fn register() {
     class_methods(
         runtime::class_named("AVAssetWriter"),
         &[("assetWriterWithURL:fileType:error:", no_writer as usize)],
+    );
+    methods(
+        runtime::class_named("AVCapturePhotoOutput"),
+        &[("capturePhotoWithSettings:delegate:", no_photo as usize)],
+    );
+    methods(
+        runtime::class_named("AVCaptureMovieFileOutput"),
+        &[("startRecordingToOutputFileURL:recordingDelegate:", no_film as usize)],
+    );
+    methods(
+        runtime::class_named("AVAssetImageGenerator"),
+        &[(
+            "generateCGImagesAsynchronouslyForTimes:completionHandler:",
+            no_images as usize,
+        )],
+    );
+    methods(
+        runtime::class_named("AVMutableComposition"),
+        &[("addMutableTrackWithMediaType:preferredTrackID:", new_track as usize)],
     );
     methods(
         runtime::class_named("AVAssetWriter"),
@@ -109,11 +145,7 @@ const FILMING: &[Described] = &[
     Described {
         name: "AVCaptureMovieFileOutput",
         parent: "AVCaptureOutput",
-        of_object: &[
-            ("isRecording", Whole(NO)),
-            ("startRecordingToOutputFileURL:recordingDelegate:", Nothing),
-            ("stopRecording", Nothing),
-        ],
+        of_object: &[("isRecording", Whole(NO)), ("stopRecording", Nothing)],
         ..BARE
     },
     Described {
@@ -138,7 +170,6 @@ const FILMING: &[Described] = &[
             ("livePhotoCaptureEnabled", Flag(false)),
         ],
         of_object: &[
-            ("capturePhotoWithSettings:delegate:", Nothing),
             ("availablePhotoCodecTypes", EmptyList),
             ("supportedFlashModes", EmptyList),
         ],
@@ -159,8 +190,7 @@ const CUTTING: &[Described] = &[
         of_class: &[("assetImageGeneratorWithAsset:", Make(&["asset"]))],
         of_object: &[
             ("initWithAsset:", Fill(&["asset"])),
-            ("copyCGImageAtTime:actualTime:error:", Nothing),
-            ("generateCGImagesAsynchronouslyForTimes:completionHandler:", Nothing),
+            ("copyCGImageAtTime:actualTime:error:", cannot(2)),
             ("cancelAllCGImageGeneration", Nothing),
             ("setRequestedTimeToleranceBefore:", Nothing),
             ("setRequestedTimeToleranceAfter:", Nothing),
@@ -214,6 +244,7 @@ const CUTTING: &[Described] = &[
         properties: &[("shouldOptimizeForNetworkUse", Flag(false)), ("metadata", Copied)],
         of_object: &[
             ("status", Whole(WRITER_FAILED)),
+            ("error", WHY),
             ("inputs", EmptyList),
             ("canAddInput:", Whole(NO)),
             ("addInput:", Nothing),
@@ -250,6 +281,8 @@ const CUTTING: &[Described] = &[
         of_object: &[
             ("initWithAsset:presetName:", Fill(&["asset", "presetName"])),
             ("status", Whole(EXPORT_FAILED)),
+            ("error", WHY),
+            ("progress", Answer::Single(0.0)),
             ("supportedFileTypes", EmptyList),
             ("exportAsynchronouslyWithCompletionHandler:", Tell(0, &[])),
             ("cancelExport", Nothing),
@@ -262,7 +295,7 @@ const CUTTING: &[Described] = &[
         parent: "AVAssetTrack",
         properties: &[("mediaType", Copied)],
         of_object: &[
-            ("insertTimeRange:ofTrack:atTime:error:", Whole(NO)),
+            ("insertTimeRange:ofTrack:atTime:error:", cannot(3)),
             ("insertEmptyTimeRange:", Nothing),
             ("removeTimeRange:", Nothing),
             ("scaleTimeRange:toDuration:", Nothing),
@@ -280,13 +313,9 @@ const CUTTING: &[Described] = &[
         name: "AVMutableComposition",
         parent: "AVComposition",
         of_object: &[
-            (
-                "addMutableTrackWithMediaType:preferredTrackID:",
-                Sent("AVMutableCompositionTrack", "new"),
-            ),
             ("mutableTrackCompatibleWithTrack:", Nothing),
             ("removeTrack:", Nothing),
-            ("insertTimeRange:ofAsset:atTime:error:", Whole(NO)),
+            ("insertTimeRange:ofAsset:atTime:error:", cannot(3)),
             ("insertEmptyTimeRange:", Nothing),
             ("removeTimeRange:", Nothing),
         ],
@@ -411,10 +440,10 @@ const NOTES: &[Described] = &[
         ],
         of_object: &[
             ("initWithAudioEngine:", Itself),
-            ("loadFromURL:options:error:", Whole(NO)),
-            ("loadFromData:options:error:", Whole(NO)),
+            ("loadFromURL:options:error:", cannot(2)),
+            ("loadFromData:options:error:", cannot(2)),
             ("prepareToPlay", Nothing),
-            ("startAndReturnError:", Whole(NO)),
+            ("startAndReturnError:", cannot(0)),
             ("stop", Nothing),
             ("isPlaying", Whole(NO)),
             ("tracks", EmptyList),
@@ -430,12 +459,97 @@ extern "C" fn silence(_this: Id, _: Sel, _channel: usize) -> f32 {
 /// Without a writer the error tells why.
 extern "C" fn no_writer(_this: Id, _: Sel, _place: Id, _kind: Id, error: *mut Id) -> Id {
     if !error.is_null() {
-        let text = "Cannot Create File";
-        let problem = crate::apple::services::extras::error("AVFoundationErrorDomain", CANNOT_CREATE, text);
-        unsafe { *error = crate::apple::shared::counted::autorelease(problem) };
+        unsafe { *error = counted::autorelease(extras::error(DOMAIN, CANNOT, "Cannot Create File")) };
     }
     0
 }
 
-/// `AVErrorUnknown`.
-const CANNOT_CREATE: isize = -11800;
+/// Tells `listener` later that something about `output` failed, with each message it knows.
+fn tell_failure(output: Id, listener: Id, messages: &'static [&'static str], middle: Vec<Id>, denied: bool) {
+    if listener == 0 {
+        return;
+    }
+    let held: Vec<Id> = [output, listener].into_iter().chain(middle.iter().copied()).collect();
+    held.iter().for_each(|&object| counted::keep(object));
+    let work = move || {
+        let error = if denied {
+            extras::error(DOMAIN, -11852, "This app is not authorized to use the camera.")
+        } else {
+            extras::error(DOMAIN, CANNOT, CANNOT_TEXT)
+        };
+        for message in messages {
+            if runtime::responds(listener, message) {
+                let arguments: Vec<usize> = [output].into_iter().chain(middle).chain([error]).collect();
+                runtime::send(listener, message, &arguments);
+                break;
+            }
+        }
+        counted::release(error);
+        held.into_iter().for_each(counted::release);
+    };
+    run_loop::post(run_loop::Work::Native(Box::new(work)));
+}
+
+extern "C" fn no_photo(this: Id, _: Sel, _settings: Id, delegate: Id) {
+    let messages = &["captureOutput:didFinishProcessingPhoto:error:"];
+    tell_failure(this, delegate, messages, vec![0], true);
+    let messages = &["captureOutput:didFinishCaptureForResolvedSettings:error:"];
+    tell_failure(this, delegate, messages, vec![0], true);
+}
+
+extern "C" fn no_film(this: Id, _: Sel, place: Id, delegate: Id) {
+    let messages = &["captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:"];
+    let none = counted::autorelease(collections::array_from(&[]));
+    tell_failure(this, delegate, messages, vec![place, none], true);
+}
+
+/// `CMTime`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Time {
+    value: i64,
+    scale: i32,
+    flags: u32,
+    epoch: i64,
+}
+
+/// `AVAssetImageGeneratorFailed`.
+const IMAGE_FAILED: isize = 1;
+
+/// Tells for each time that there is no picture of it.
+extern "C" fn no_images(_this: Id, _: Sel, times: Id, block: usize) {
+    if block == 0 {
+        return;
+    }
+    let selector = runtime::sel("CMTimeValue");
+    let moments = collections::array_items(times).into_iter().filter_map(|value| {
+        let found = runtime::imp_for(value, selector)?;
+        // SAFETY: the method takes nothing and answers a `CMTime`.
+        let ask: extern "C" fn(Id, Sel) -> Time = unsafe { std::mem::transmute(found) };
+        Some(ask(value, selector))
+    });
+    let moments: Vec<Time> = moments.collect();
+    let block = mach::block_copy(block as *mut mach::BlockHeader) as usize;
+    let work = move || {
+        for time in moments {
+            let error = extras::error(DOMAIN, CANNOT, CANNOT_TEXT);
+            // SAFETY: a block starts with this header, and this one takes a time, a picture, the time the
+            // picture is really of, how it went and an error. Such large values are passed by address.
+            let header = block as *const mach::BlockHeader;
+            let tell: extern "C" fn(usize, Time, Id, Time, isize, Id) =
+                unsafe { std::mem::transmute((*header).invoke) };
+            tell(block, time, 0, time, IMAGE_FAILED, error);
+            counted::release(error);
+        }
+        mach::block_release(block as *mut mach::BlockHeader);
+    };
+    run_loop::post(run_loop::Work::Native(Box::new(work)));
+}
+
+/// An empty track of a film that is put together.
+extern "C" fn new_track(_this: Id, _: Sel, kind: Id, _wanted_number: i32) -> Id {
+    let class = runtime::class_named("AVMutableCompositionTrack");
+    let track = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
+    runtime::send(track, "setMediaType:", &[kind]);
+    counted::autorelease(track)
+}

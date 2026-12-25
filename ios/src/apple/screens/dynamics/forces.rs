@@ -17,12 +17,37 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 const AT_ONCE: isize = 1;
 const USUAL_DAMPING: f64 = 0.5;
 
+/// Which way something pulls or pushes, and how hard. The direction stays known while the strength is 0.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Arrow {
+    angle: f64,
+    strength: f64,
+}
+
+/// What gravity does first: down, with a strength of 1.
+pub(super) const DOWN: Arrow = Arrow {
+    angle: std::f64::consts::FRAC_PI_2,
+    strength: 1.0,
+};
+
+impl Arrow {
+    pub(super) fn vector(self) -> Vector {
+        // Straight down and up are to be just that.
+        let clean = |part: f64| if part.abs() < 1e-15 { 0.0 } else { part };
+        let (y, x) = self.angle.sin_cos();
+        Vector {
+            x: clean(x) * self.strength,
+            y: clean(y) * self.strength,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Push {
     pub(super) at_once: bool,
     /// It pushes, or will once: a push at once is spent afterwards.
     pub(super) is_spent: bool,
-    pub(super) way: Vector,
+    pub(super) way: Arrow,
     /// Where it pushes the items that aren't pushed in the middle.
     pub(super) offsets: Vec<(Id, Point)>,
 }
@@ -92,7 +117,7 @@ pub(super) fn register() {
 
 // ----- Which way, and how hard -----
 
-fn arrow_of(kind: &mut Kind) -> Option<&mut Vector> {
+fn arrow_of(kind: &mut Kind) -> Option<&mut Arrow> {
     match kind {
         Kind::Gravity(way) => Some(way),
         Kind::Push(push) => Some(&mut push.way),
@@ -100,51 +125,57 @@ fn arrow_of(kind: &mut Kind) -> Option<&mut Vector> {
     }
 }
 
-extern "C" fn arrow(this: Id, _: Sel) -> Vector {
+fn arrow_in(this: Id) -> Arrow {
     read(this, |state| {
-        arrow_of(&mut state.kind).map_or(Vector::default(), |way| *way)
+        arrow_of(&mut state.kind).map_or(Arrow::default(), |arrow| *arrow)
     })
 }
 
-extern "C" fn set_arrow(this: Id, _: Sel, value: Vector) {
+fn change_arrow(this: Id, action: impl FnOnce(&mut Arrow)) {
     change(this, |state| {
-        if let Some(way) = arrow_of(&mut state.kind) {
-            *way = Vector {
-                x: sound(value.x),
-                y: sound(value.y),
-            };
+        if let Some(arrow) = arrow_of(&mut state.kind) {
+            action(arrow);
         }
     });
 }
 
-extern "C" fn angle(this: Id, selector: Sel) -> f64 {
-    let way = arrow(this, selector);
-    way.y.atan2(way.x)
+extern "C" fn arrow(this: Id, _: Sel) -> Vector {
+    arrow_in(this).vector()
 }
 
-extern "C" fn magnitude(this: Id, selector: Sel) -> f64 {
-    let way = arrow(this, selector);
-    way.x.hypot(way.y)
+extern "C" fn set_arrow(this: Id, _: Sel, value: Vector) {
+    let (x, y) = (sound(value.x), sound(value.y));
+    change_arrow(this, |arrow| {
+        arrow.strength = x.hypot(y);
+        if arrow.strength > 0.0 {
+            arrow.angle = y.atan2(x);
+        }
+    });
 }
 
-extern "C" fn set_angle_and_magnitude(this: Id, selector: Sel, angle: f64, magnitude: f64) {
-    let (y, x) = angle.sin_cos();
-    set_arrow(
-        this,
-        selector,
-        Vector {
-            x: x * magnitude,
-            y: y * magnitude,
-        },
-    );
+extern "C" fn angle(this: Id, _: Sel) -> f64 {
+    arrow_in(this).angle
 }
 
-extern "C" fn set_angle(this: Id, selector: Sel, value: f64) {
-    set_angle_and_magnitude(this, selector, value, magnitude(this, selector));
+extern "C" fn magnitude(this: Id, _: Sel) -> f64 {
+    arrow_in(this).strength
 }
 
-extern "C" fn set_magnitude(this: Id, selector: Sel, value: f64) {
-    set_angle_and_magnitude(this, selector, angle(this, selector), value);
+extern "C" fn set_angle_and_magnitude(this: Id, _: Sel, angle: f64, magnitude: f64) {
+    change_arrow(this, |arrow| {
+        *arrow = Arrow {
+            angle: sound(angle),
+            strength: sound(magnitude),
+        }
+    });
+}
+
+extern "C" fn set_angle(this: Id, _: Sel, value: f64) {
+    change_arrow(this, |arrow| arrow.angle = sound(value));
+}
+
+extern "C" fn set_magnitude(this: Id, _: Sel, value: f64) {
+    change_arrow(this, |arrow| arrow.strength = sound(value));
 }
 
 // ----- Pushes -----

@@ -111,6 +111,7 @@ pub(super) fn register() {
             ("frameLength", signature_frame_length as usize),
             ("isOneway", signature_is_oneway as usize),
             ("isEqual:", signature_is_equal as usize),
+            ("hash", signature_hash as usize),
             ("copyWithZone:", signature_copy as usize),
         ],
     );
@@ -307,6 +308,10 @@ extern "C" fn signature_is_equal(this: Id, _: Sel, other: Id) -> bool {
             .eq(second.parts.iter().map(|part| &part.0)),
         _ => false,
     }
+}
+
+extern "C" fn signature_hash(this: Id, _: Sel) -> usize {
+    signature(this).map_or(0, |known| known.parts.len())
 }
 
 extern "C" fn signature_copy(this: Id, _: Sel, _zone: usize) -> Id {

@@ -341,6 +341,7 @@ addParticleSystem:withTransform:	v@:@{SCNMatrix4=ffffffffffffffff}
 addPassesViewControllerDidFinish:	v@:@
 addPayment:	v@:@
 addPeriodicTimeObserverForInterval:queue:usingBlock:	@@:{CMTime=qiIq}@@?
+addPersistentStoreWithDescription:completionHandler:	v@:@@?
 addPersistentStoreWithType:configuration:URL:options:error:	@@:@@@@^@
 addPlayersToMatch:	v@:@
 addPlayersToMatch:matchRequest:completionHandler:	v@:@@@?
@@ -894,6 +895,8 @@ baseUnitValueFromValue:	d@:d
 baseWritingDirection	i@:
 baseWritingDirectionForPosition:inDirection:	i@:@i
 baselineAdjustment	i@:
+batchInsertRequestWithEntityName:objects:	@@:@@
+batchUpdateRequestWithEntityName:	@@:@
 battery	@@:
 batteryLevel	f@:	float-result
 batteryState	i@:
@@ -1787,6 +1790,7 @@ currentNotificationCenter	@@:
 currentPage	i@:
 currentPageIndicatorTintColor	@@:
 currentParticipant	@@:
+currentPersistentHistoryTokenFromStores:	@@:@
 currentPlaybackRate	f@:	float-result
 currentPlaybackTime	d@:
 currentPoint	{CGPoint=ff}@:
@@ -1984,6 +1988,7 @@ defaultDataStore	@@:
 defaultDate	@@:
 defaultDecimalNumberHandler	@@:
 defaultDeviceWithMediaType:	@@:@
+defaultDirectoryURL	@@:
 defaultFormat	@@:
 defaultFormatterBehavior	I@:
 defaultInvitationMessage	@@:
@@ -2077,6 +2082,7 @@ destinationOfSymbolicLinkAtPath:error:	@@:@^@
 destinationURL	@@:
 destinationViewController	@@:
 destinationViewControllerIdentifier	@@:
+destroyPersistentStoreAtURL:withType:options:error:	c@:@@@^@
 destructiveButtonIndex	i@:
 detachNewThreadSelector:toTarget:withObject:	v@::@@
 detachNewThreadWithBlock:	v@:@?
@@ -2566,7 +2572,9 @@ excludedActivityTypes	@@:
 executableArchitectures	@@:
 executablePath	@@:
 executableURL	@@:
+execute:	@@:^@
 executeFetchRequest:error:	@@:@^@
+executeRequest:error:	@@:@^@
 executeRequest:withContext:error:	@@:@@^@
 executed	@@:
 executionBlocks	@@:
@@ -3484,6 +3492,7 @@ initWithContentsOfURL:options:	@@:@@
 initWithContentsOfURL:options:error:	@@:@I^@
 initWithContentsOfURL:soundBankURL:error:	@@:@@^@
 initWithContentsOfURL:usedEncoding:error:	@@:@^I^@
+initWithContext:	@@:@
 initWithControlPoint1:controlPoint2:	@@:{CGPoint=ff}{CGPoint=ff}
 initWithControlPoints::::	@@:ffff	float
 initWithCoordinate:	@@:{CLLocationCoordinate2D=dd}
@@ -3532,6 +3541,7 @@ initWithEventType:parameters:relativeTime:duration:	@@:@@dd
 initWithEvents:parameterCurves:error:	@@:@@^@
 initWithEvents:parameters:error:	@@:@@^@
 initWithExpressionType:	@@:I
+initWithFetchRequest:completionBlock:	@@:@@?
 initWithFetchRequest:managedObjectContext:sectionNameKeyPath:cacheName:	@@:@@@@
 initWithFileAtPath:	@@:@
 initWithFileDescriptor:	@@:i
@@ -3632,6 +3642,7 @@ initWithName:actionHandler:	@@:@@?
 initWithName:bundle:	@@:@@
 initWithName:data:	@@:@@
 initWithName:float:	@@:@f	float
+initWithName:managedObjectModel:	@@:@@
 initWithName:matrixFloat2x2:	@@:@{CLLocationCoordinate2D=dd}
 initWithName:object:userInfo:	@@:@@@
 initWithName:reason:userInfo:	@@:@@@
@@ -3654,6 +3665,7 @@ initWithOAuthToken:tokenSecret:	@@:@@
 initWithObject:	@@:@
 initWithObjectID:	@@:@
 initWithObjectID:withValues:version:	@@:@@Q
+initWithObjectIDs:	@@:@
 initWithObjects:	@@:@	nil-list
 initWithObjects:count:	@@:^@I	in-array
 initWithObjects:forKeys:	@@:@@
@@ -4595,6 +4607,7 @@ loadMatchWithID:withCompletionHandler:	v@:@@?
 loadMatchesWithCompletionHandler:	v@:@?
 loadMetadata:	c@:^@
 loadNibNamed:owner:options:	@@:@@@
+loadPersistentStoresWithCompletionHandler:	v@:@?
 loadPhotoForSize:withCompletionHandler:	v@:i@?
 loadPlayersForIdentifiers:withCompletionHandler:	v@:@@?
 loadProductWithParameters:completionBlock:	v@:@@?
@@ -4920,6 +4933,7 @@ menuByReplacingChildren:	@@:@
 menuFrame	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 menuItems	@@:
 mergeChangesFromContextDidSaveNotification:	v@:@
+mergeChangesFromRemoteContextSave:intoContexts:	v@:@@
 mergePolicy	@@:
 mergeType	I@:
 mergedModelFromBundles:	@@:@
@@ -4931,6 +4945,7 @@ metadata	@@:
 metadataForFormat:	@@:@
 metadataForPersistentStore:	@@:@
 metadataForPersistentStoreOfType:URL:error:	@@:@@^@
+metadataForPersistentStoreOfType:URL:options:error:	@@:@@@^@
 metadataForPersistentStoreWithURL:error:	@@:@^@
 metadataItem	@@:
 metadataItemsFromArray:filteredAndSortedAccordingToPreferredLanguages:	@@:@@
@@ -5142,6 +5157,7 @@ networkPort	I@:
 networkProtocolName	@@:
 networkServiceType	I@:
 new	@@:
+newBackgroundContext	@@:
 newCacheNodeForManagedObject:	@@:@
 newObjectIDForEntity:referenceObject:	@@:@@
 newPersonViewController:didCompleteWithNewPerson:	v@:@^v
@@ -5307,6 +5323,7 @@ objectForKey:	@@:@
 objectForKeyedSubscript:	@@:@
 objectID	@@:
 objectIDForEntity:referenceObject:	@@:@@
+objectIDsForRelationshipNamed:	@@:@
 objectIsForcedForKey:	c@:@
 objectIsForcedForKey:inDomain:	c@:@@
 objectRegisteredForID:	@@:@
@@ -5622,6 +5639,7 @@ performActivityWithOptions:reason:usingBlock:	v@:Q@@?
 performAsCurrentTraitCollection:	v@:@?
 performAsynchronousFileAccessUsingBlock:	v@:@?
 performAutoFillAssistedRequests	v@:
+performBackgroundTask:	v@:@?
 performBatchUpdates:completion:	v@:@?@?
 performBlock:	v@:@?
 performBlock:waitUntilDone:	v@:@?c
@@ -5677,6 +5695,8 @@ permissions	i@:
 persistedSnapshot	@@:
 persistence	I@:
 persistence	d@:	class:GKNoiseSource
+persistentContainerWithName:	@@:@
+persistentContainerWithName:managedObjectModel:	@@:@@
 persistentDomainForName:	@@:@
 persistentDomainNames	@@:
 persistentID	Q@:
@@ -5684,6 +5704,7 @@ persistentIDPropertyForGroupingType:	@@:i
 persistentIdentifier	@@:
 persistentStore	@@:
 persistentStoreCoordinator	@@:
+persistentStoreDescriptionWithURL:	@@:@
 persistentStoreForURL:	@@:@
 persistentStoreName	@@:
 persistentStoreOptions	@@:
@@ -6078,6 +6099,7 @@ propertyListFromData:mutabilityOption:format:errorDescription:	@@:@I^I^@
 propertyListFromStringsFileFormat	@@:
 propertyListWithData:options:format:error:	@@:@I^I^@
 propertyListWithStream:options:format:error:	@@:@I^I^@
+propertyName	@@:
 proposedCredential	@@:
 protectionSpace	@@:
 protocol	i@:
@@ -6261,6 +6283,7 @@ referrerURL	@@:
 reflective	@@:
 reflectivity	f@:
 refresh	c@:
+refreshAllObjects	v@:
 refreshControl	@@:
 refreshCurrentPreviewItem	v@:
 refreshObject:mergeChanges:	v@:@c
@@ -6542,6 +6565,7 @@ replaceObjectsInRange:withObjectsFromArray:	v@:{_NSRange=II}@
 replaceObjectsInRange:withObjectsFromArray:range:	v@:{_NSRange=II}@{_NSRange=II}
 replaceOccurrencesOfString:withString:options:range:	I@:@@I{_NSRange=II}
 replacePassWithPass:	c@:@
+replacePersistentStoreAtURL:destinationOptions:withPersistentStoreFromURL:sourceOptions:storeType:error:	c@:@@@@@^@
 replacePointerAtIndex:withPointer:	v@:I^v
 replaceRange:withText:	v@:@@
 replaceSublayer:with:	v@:@@
@@ -6646,7 +6670,9 @@ resizingMode	i@:
 resolve	v@:
 resolveClassMethod:	c@::
 resolveConflicts:error:	c@:@^@
+resolveConstraintConflicts:error:	c@:@^@
 resolveInstanceMethod:	c@::
+resolveOptimisticLockingVersionConflicts:error:	c@:@^@
 resolveReferenceNode	v@:
 resolveWithTimeout:	v@:d
 resolvedColorWithTraitCollection:	@@:@
@@ -8260,6 +8286,7 @@ setOpacity:	v@:f	class:SCNNode
 setOpacity:atTime:	v@:f{CMTime=qiIq}	float
 setOpacityRampFromStartOpacity:toEndOpacity:timeRange:	v@:ff{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}	float
 setOpaque:	v@:c
+setOption:forKey:	v@:@@
 setOptional:	v@:c
 setOrdered:	v@:c
 setOrientation:	v@:i
@@ -8487,6 +8514,7 @@ setQuantity:	v@:i
 setQuarter:	v@:i
 setQuarterSymbols:	v@:@
 setQuery:	v@:@
+setQueryGenerationFromToken:error:	c@:@^@
 setQueryItems:	v@:@
 setQueryReserve:	v@:i
 setQueuePriority:	v@:i
@@ -9050,6 +9078,7 @@ setValue:forHTTPHeaderField:	v@:@@
 setValue:forKey:	v@:@@
 setValue:forKeyPath:	v@:@@
 setValue:forPasteboardType:	v@:@@
+setValue:forPragmaNamed:	v@:@@
 setValue:forProperty:	v@:@@
 setValue:forUndefinedKey:	v@:@@
 setValueChangedHandler:	v@:@?
@@ -9441,6 +9470,7 @@ spriteNodeWithImageNamed:normalMapped:	@@:@c
 spriteNodeWithTexture:	@@:@
 spriteNodeWithTexture:normalMap:	@@:@@
 spriteNodeWithTexture:size:	@@:@{CGSize=ff}
+sqlitePragmas	@@:
 stackSize	I@:
 stalenessInterval	d@:
 standaloneMonthSymbols	@@:
@@ -10181,6 +10211,7 @@ unionOrderedSet:	v@:@
 unionSet:	v@:@
 uniqueID	@@:
 uniqueIdentifier	@@:
+uniquenessConstraints	@@:
 unit	@@:
 unit	I@:	class:SKProductSubscriptionPeriod
 unknownPersonViewController:didResolveToPerson:	v@:@^v
@@ -10405,6 +10436,7 @@ version	@@:	class:SKAdImpression
 versionForClassName:	i@:@
 versionHash	@@:
 versionHashModifier	@@:
+versionHashesForManagedObjectModelAtURL:error:	@@:@^@
 versionIdentifiers	@@:
 versionOfItemAtURL:forPersistentIdentifier:	@@:@@
 vertexAtIndex:	d@:I
@@ -10454,6 +10486,7 @@ videoScaleAndCropFactor	f@:
 videoSettings	@@:
 videoTracks	@@:
 view	@@:
+viewContext	@@:
 viewController	@@:
 viewControllerForUnwindSegueAction:fromViewController:withSender:	@@::@@
 viewControllerWithRestorationIdentifierPath:coder:	@@:@@

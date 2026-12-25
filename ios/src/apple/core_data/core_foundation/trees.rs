@@ -13,6 +13,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use crate::apple::core_data::collections;
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::loader::symbols::Registry;
@@ -387,7 +388,9 @@ extern "C" fn cf_tree_sort_children(
     if children.len() < 2 {
         return;
     }
-    children.sort_by(|&first, &second| compare_raw(comparator(first, second, context)));
+    children = collections::merge_sort(children, &mut |first, second| {
+        compare_raw(comparator(first, second, context))
+    });
     if let Some(state) = trees()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

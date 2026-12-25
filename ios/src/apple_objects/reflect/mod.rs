@@ -28,7 +28,7 @@ use super::runtime::{cstr, lock, Class, ClassObject, Imp, MethodObject, Sel};
 pub(crate) use classes::is_made_at_runtime;
 pub(crate) use image_names::look_up_class;
 pub(crate) use instances::dispose as dispose_object;
-pub(crate) use metadata::{add_category_properties, get_instance_variable};
+pub(crate) use metadata::{add_category_properties, get_instance_variable, property_attributes};
 pub use metadata::{attribute_string, parse_attributes, MethodDescription};
 pub(crate) use system_code::system_code_at;
 

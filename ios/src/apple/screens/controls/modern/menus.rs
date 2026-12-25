@@ -12,9 +12,9 @@
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::Range;
 use crate::apple::graphics::geometry::{Point, Rect};
-use crate::apple::shared::described::Answer::{Close, EmptyList, Fill, Itself, Make, Nothing, Shared, Whole};
+use crate::apple::shared::counted;
+use crate::apple::shared::described::Answer::{EmptyList, Fill, Itself, Leave, Make, Nothing, Shared, Whole};
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Text, Weak, Whole as Number};
-use crate::apple::shared::described::Told::Whole as Says;
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set};
@@ -320,7 +320,7 @@ const PICKERS: &[Described] = &[
             ("initWithURLs:inMode:", Fill(&["", "documentPickerMode"])),
             ("initForExportingURLs:", Itself),
             ("initForExportingURLs:asCopy:", Itself),
-            (SHOWN, Close("delegate", "documentPickerWasCancelled:", Says(0))),
+            (SHOWN, Leave("delegate", &[], &["documentPickerWasCancelled:"])),
         ],
         ..BARE
     },
@@ -332,7 +332,7 @@ const PICKERS: &[Described] = &[
             ("initWithDocumentTypes:inMode:", Itself),
             ("initWithURL:inMode:", Itself),
             ("addOptionWithTitle:image:order:handler:", Nothing),
-            (SHOWN, Close("delegate", "documentMenuWasCancelled:", Says(0))),
+            (SHOWN, Leave("delegate", &[], &["documentMenuWasCancelled:"])),
         ],
         ..BARE
     },
@@ -385,7 +385,7 @@ const PICKERS: &[Described] = &[
             ("selectedColor", Strong),
             ("supportsAlpha", Flag(true)),
         ],
-        of_object: &[(SHOWN, Close("delegate", "colorPickerViewControllerDidFinish:", Says(0)))],
+        of_object: &[(SHOWN, Leave("delegate", &[], &["colorPickerViewControllerDidFinish:"]))],
         ..BARE
     },
     Described {
@@ -418,7 +418,7 @@ const PICKERS: &[Described] = &[
         ],
         of_object: &[
             ("initWithConfiguration:", Fill(&["configuration"])),
-            (SHOWN, Close("delegate", "fontPickerViewControllerDidCancel:", Says(0))),
+            (SHOWN, Leave("delegate", &[], &["fontPickerViewControllerDidCancel:"])),
         ],
         ..BARE
     },
@@ -442,7 +442,14 @@ const PICKERS: &[Described] = &[
             ("reloadData", Nothing),
             ("refreshCurrentPreviewItem", Nothing),
             ("currentPreviewItem", Nothing),
-            (SHOWN, Close("delegate", "previewControllerWillDismiss:", Says(0))),
+            (
+                SHOWN,
+                Leave(
+                    "delegate",
+                    &["previewControllerWillDismiss:"],
+                    &["previewControllerDidDismiss:"],
+                ),
+            ),
         ],
     },
 ];
@@ -565,11 +572,11 @@ extern "C" fn language_now(class: Class, _: Sel) -> Id {
     if let Some(&first) = collections::array_items(known).first() {
         runtime::send(made, "setPrimaryLanguage:", &[first]);
     }
-    made
+    counted::autorelease(made)
 }
 
 extern "C" fn languages(class: Class, selector: Sel) -> Id {
-    collections::array_from(&[language_now(class, selector)])
+    collections::array_autoreleased(&[language_now(class, selector)])
 }
 
 extern "C" fn has_learned(_class: Class, _: Sel, _word: Id) -> bool {

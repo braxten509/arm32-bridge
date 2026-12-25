@@ -13,17 +13,31 @@ use std::sync::Mutex;
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::define_property;
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 const INSTANCE_SIZE: usize = 8;
+/// What stands in for a target while its next message is caught.
+const CATCHER: &str = "GamebridgeUndoCatcher";
 
 /// One thing to do. The target is not held; the object handed to it is.
 enum Step {
-    Message { target: Id, selector: Sel, object: Id },
-    Block { target: Id, block: usize },
+    Message {
+        target: Id,
+        selector: Sel,
+        object: Id,
+    },
+    Block {
+        target: Id,
+        block: usize,
+    },
+    /// Any message, as `prepareWithInvocationTarget:` caught it.
+    Caught {
+        target: Id,
+        message: Id,
+    },
 }
 
 #[derive(Default)]
@@ -57,6 +71,7 @@ impl Drop for Step {
         match *self {
             Step::Message { object, .. } => counted::release(object),
             Step::Block { block, .. } => block_release(block as *mut BlockHeader),
+            Step::Caught { message, .. } => counted::release(message),
         }
     }
 }
@@ -85,7 +100,7 @@ impl Manager {
 impl Step {
     fn target(&self) -> Id {
         match *self {
-            Step::Message { target, .. } | Step::Block { target, .. } => target,
+            Step::Message { target, .. } | Step::Block { target, .. } | Step::Caught { target, .. } => target,
         }
     }
 
@@ -105,6 +120,9 @@ impl Step {
                     unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
                 invoke(block, target);
             }
+            Step::Caught { target, message } => {
+                runtime::send(message, "invokeWithTarget:", &[target]);
+            }
         }
     }
 }
@@ -121,6 +139,7 @@ pub(super) fn register() {
         &[
             ("registerUndoWithTarget:selector:object:", record_message as usize),
             ("registerUndoWithTarget:handler:", record_block as usize),
+            ("prepareWithInvocationTarget:", prepare as usize),
             ("beginUndoGrouping", begin as usize),
             ("endUndoGrouping", end as usize),
             ("undo", undo as usize),
@@ -146,6 +165,14 @@ pub(super) fn register() {
             ("groupsByEvent", by_event as usize),
             ("setGroupsByEvent:", set_by_event as usize),
             ("setRunLoopModes:", stubs::ignore_object as usize),
+        ],
+    );
+    let catcher = define_class(CATCHER, "NSProxy", INSTANCE_SIZE);
+    methods(
+        catcher,
+        &[
+            ("methodSignatureForSelector:", caught_signature as usize),
+            ("forwardInvocation:", catch as usize),
         ],
     );
     runtime::on_object_finished(|object| {
@@ -212,6 +239,37 @@ extern "C" fn record_block(this: Id, _: Sel, target: Id, block: usize) {
     }
     let block = block_copy(block as *mut BlockHeader) as usize;
     record(this, Step::Block { target, block });
+}
+
+/// Answers in place of `target`: what it is told next is recorded instead of done.
+extern "C" fn prepare(this: Id, _: Sel, target: Id) -> Id {
+    if target == 0 {
+        return 0;
+    }
+    let catcher = match property_get(this, "undoCatcher") {
+        Some(catcher) => catcher as Id,
+        None => {
+            let made = runtime::alloc_instance(runtime::class_named(CATCHER));
+            property_set(made, "undoManager", this as u64);
+            property_set(this, "undoCatcher", made as u64);
+            made
+        }
+    };
+    property_set(catcher, "undoTarget", target as u64);
+    catcher
+}
+
+extern "C" fn caught_signature(this: Id, _: Sel, selector: Sel) -> Id {
+    let target = property_get(this, "undoTarget").unwrap_or(0) as Id;
+    runtime::send(target, "methodSignatureForSelector:", &[selector])
+}
+
+extern "C" fn catch(this: Id, _: Sel, message: Id) {
+    let kept = |key| property_get(this, key).unwrap_or(0) as Id;
+    let (manager, target) = (kept("undoManager"), kept("undoTarget"));
+    runtime::send(message, "retainArguments", &[]);
+    counted::keep(message);
+    record(manager, Step::Caught { target, message });
 }
 
 extern "C" fn begin(this: Id, _: Sel) {

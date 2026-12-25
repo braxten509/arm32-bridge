@@ -16,7 +16,7 @@ use super::behaviors::{self, Behavior, Kind};
 use super::world::{gather, Other, Thing, Touch};
 use super::{ask, INSTANCE_SIZE};
 use crate::apple::core_data::{collections, run_loop};
-use crate::apple::graphics::geometry::{Point, Rect, Transform};
+use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY};
 use crate::apple::graphics::layers;
 use crate::apple::graphics::sprite_kit::rigid_bodies::solver::Memory;
 use crate::apple::graphics::sprite_kit::Vector;
@@ -47,6 +47,8 @@ struct Animator {
     running: bool,
     /// The clock will strike.
     ticking: bool,
+    /// Something changed since the last frame began.
+    woken: bool,
     last: Option<f64>,
     elapsed: f64,
 }
@@ -84,6 +86,8 @@ pub(super) fn register() {
         ],
     );
     stored_settings(class, &[("delegate", Setting::Weak)]);
+    // Counted, so that the clock can tell when nobody has the animator any more.
+    counted::count_class(class);
     runtime::on_object_finished(forget);
 }
 
@@ -97,6 +101,9 @@ fn forget(object: Id) {
             // Another item could get the same address.
             animator.things.retain(|thing| thing.item != object);
             animator.moved.retain(|&item| item != object);
+            if animator.layout == object {
+                animator.layout = 0;
+            }
         }
         all.remove(&object)
     };
@@ -107,8 +114,8 @@ fn forget(object: Id) {
         }
         counted::release(behavior);
     }
+    // The layout was never held.
     counted::release(gone.reference);
-    counted::release(gone.layout);
 }
 
 /// How fast an item moves and spins, in points and turns a second.
@@ -132,6 +139,7 @@ pub(super) fn wake(animator: Id) {
             return;
         };
         state.things.iter_mut().for_each(Thing::wake);
+        state.woken = true;
         if state.behaviors.is_empty() {
             return;
         }
@@ -161,7 +169,8 @@ fn next_strike(animator: Id) {
     counted::keep(animator);
     let strike = move || {
         // Nobody else holds it: the game let it go, and with it everything stops.
-        if counted::count(animator) != Some(1) {
+        let holders = counted::count(animator).or_else(|| counted::game_count(animator));
+        if holders != Some(1) {
             go_on(animator);
         }
         counted::release(animator);
@@ -222,6 +231,16 @@ fn go_on(animator: Id) {
         true => ask::<Rect>(reference_view(animator, 0), "bounds"),
         false => None,
     };
+    // What the game hears about stays until it was told, even when it lets go of it meanwhile.
+    let mut held: Vec<Id> = Vec::new();
+    for (behavior, state) in &everything {
+        held.push(*behavior);
+        held.extend(&state.items);
+        if let Kind::Collision(collision) = &state.kind {
+            held.extend(collision.walls.iter().map(|wall| wall.name));
+        }
+    }
+    held.iter().for_each(|&object| counted::keep(object));
     let now = run_loop::media_time();
     let (things, touching, before, layout, rests) = with(animator, |state| {
         let frame = match state.last.replace(now) {
@@ -234,12 +253,13 @@ fn go_on(animator: Id) {
         let awake: Vec<bool> = state.things.iter().map(Thing::is_awake).collect();
         world.put_back(&mut state.things);
         state.elapsed += frame;
+        state.woken = false;
         // Those that came to rest in this very frame moved before.
         let shown: Vec<Thing> = state
             .things
             .iter()
             .zip(awake)
-            .filter(|(_, awake)| *awake)
+            .filter(|(thing, awake)| *awake || thing.is_awake())
             .map(|(thing, _)| thing.clone())
             .collect();
         let rests = !state.things.iter().any(Thing::is_awake);
@@ -252,13 +272,16 @@ fn go_on(animator: Id) {
         )
     });
     show(&things, layout);
-    for (behavior, _) in &everything {
-        behaviors::act(*behavior);
+    for &(behavior, _) in &everything {
+        if behaviors::read(behavior, |state| state.animator) == animator {
+            behaviors::act(behavior);
+        }
     }
-    tell_touches(&everything, &before, &touching);
+    tell_touches(animator, &before, &touching);
     // The game may have changed something in the meantime, or taken everything away.
     let (pauses, goes_on) = with(animator, |state| {
-        let still = state.behaviors.is_empty() || rests && !state.things.iter().any(Thing::is_awake);
+        let changed = state.woken || state.things.iter().any(Thing::is_awake);
+        let still = state.behaviors.is_empty() || rests && !changed;
         let pauses = still && std::mem::replace(&mut state.running, false);
         state.ticking = state.running;
         (pauses, state.running)
@@ -266,6 +289,7 @@ fn go_on(animator: Id) {
     if goes_on {
         next_strike(animator);
     }
+    held.into_iter().for_each(counted::release);
     if pauses {
         tell(animator, "dynamicAnimatorDidPause:");
     }
@@ -284,9 +308,10 @@ fn show(things: &[Thing], layout: Id) {
 }
 
 /// Tells the collision behaviors' delegates what began and what ended to touch.
-fn tell_touches(everything: &[(Id, Behavior)], before: &[Touch], now: &[Touch]) {
+fn tell_touches(animator: Id, before: &[Touch], now: &[Touch]) {
     // Things may have gone since: only what a behavior still has is told.
     let is_there = |touch: &Touch| {
+        let everything = everything_of(animator);
         let state = everything.iter().find(|(id, _)| *id == touch.behavior);
         state.is_some_and(|(_, behavior)| {
             let Kind::Collision(collision) = &behavior.kind else {
@@ -346,8 +371,17 @@ fn listener(behavior: Id, message: &str) -> Option<(Id, usize)> {
 
 // ----- Methods -----
 
-extern "C" fn init_with_view(this: Id, _: Sel, view: Id) -> Id {
+/// Begins an animator, and counts who holds it unless the game's own class does.
+fn begin(this: Id) -> Id {
     let this = runtime::send(this, "init", &[]);
+    if this != 0 && counted::game_count(this).is_none() {
+        counted::track(this, runtime::object_finished);
+    }
+    this
+}
+
+extern "C" fn init_with_view(this: Id, _: Sel, view: Id) -> Id {
+    let this = begin(this);
     if this != 0 {
         counted::keep(view);
         let old = with(this, |state| std::mem::replace(&mut state.reference, view));
@@ -357,7 +391,7 @@ extern "C" fn init_with_view(this: Id, _: Sel, view: Id) -> Id {
 }
 
 extern "C" fn init_with_layout(this: Id, _: Sel, layout: Id) -> Id {
-    let this = runtime::send(this, "init", &[]);
+    let this = begin(this);
     if this != 0 {
         // The layout holds its animator, so it isn't held back.
         with(this, |state| state.layout = layout);
@@ -436,14 +470,28 @@ fn items_of(animator: Id) -> Vec<Id> {
     items
 }
 
+/// Where an item is: its frame, or what its middle and size make when it has none.
+fn frame_of(item: Id) -> Option<Rect> {
+    ask::<Rect>(item, "frame").or_else(|| {
+        let middle = ask::<Point>(item, "center")?;
+        let size = ask::<Rect>(item, "bounds")?.size;
+        let turned = ask::<Transform>(item, "transform").unwrap_or(IDENTITY);
+        let width = (size.width * turned.a).abs() + (size.height * turned.c).abs();
+        let height = (size.width * turned.b).abs() + (size.height * turned.d).abs();
+        let left = middle.x - width / 2.0;
+        Some(Rect::new(left, middle.y - height / 2.0, width, height))
+    })
+}
+
 extern "C" fn items_in(this: Id, _: Sel, wanted: Rect) -> Id {
+    let wanted = wanted.standard();
     let (right, bottom) = (
         wanted.origin.x + wanted.size.width,
         wanted.origin.y + wanted.size.height,
     );
     let mut found = items_of(this);
     found.retain(|&item| {
-        ask::<Rect>(item, "frame").is_some_and(|frame| {
+        frame_of(item).is_some_and(|frame| {
             frame.origin.x < right
                 && frame.origin.y < bottom
                 && wanted.origin.x < frame.origin.x + frame.size.width

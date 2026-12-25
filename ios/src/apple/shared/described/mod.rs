@@ -7,12 +7,18 @@
 //! One set of C functions serves all of them. Each finds out what to do from the class that owns the
 //! method and the method's name.
 //!
+//! `screens` has what only screens, views and layers need.
+//!
 //! Main parts, in order: the tables' types (`Described`, `Kind`, `Answer`, `Told`), `describe`, `extend`, the
 //! lookup, getters and setters, answers, and makers.
+
+mod screens;
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::{Mutex, RwLock};
+
+use screens::{leave, start_shown};
 
 use super::counted;
 use super::object::{capitalized, class_methods, define_class, methods};
@@ -90,6 +96,16 @@ pub enum Answer {
     Make(&'static [&'static str]),
     /// The same for an object already made, as `init…` gets it.
     Fill(&'static [&'static str]),
+    /// What is kept under another property's name, set or read.
+    Same(&'static str),
+    /// A C `float`.
+    Single(f32),
+    /// An error of this domain and number, for those that ask why something failed.
+    Trouble(&'static str, isize, &'static str),
+    /// Fails: puts such an error where the argument of this place (0 is the first) points to, and answers no.
+    Fails(usize, &'static str, isize, &'static str),
+    /// Like `Close` for a screen that also goes away by itself, with what it tells before and after.
+    Leave(&'static str, &'static [&'static str], &'static [&'static str]),
     /// Tells the object kept as this property a message, with itself and this: how a screen that can't
     /// be shown is closed at once.
     Close(&'static str, &'static str, Told),
@@ -234,12 +250,12 @@ pub fn encoding(class: Class, selector: Sel) -> Option<(String, bool)> {
     }
     let letter = match answer {
         Answer::Nothing | Answer::Whole(_) => "i",
-        Answer::Real(_) => "f",
+        Answer::Real(_) | Answer::Single(_) => "f",
         Answer::NoPlace => "{CGRect={CGPoint=ff}{CGSize=ff}}",
-        Answer::Set(..) | Answer::Close(..) => "v",
+        Answer::Set(..) | Answer::Close(..) | Answer::Leave(..) => "v",
         _ => "@",
     };
-    Some((format!("{letter}@:"), false))
+    Some((format!("{letter}@:"), matches!(answer, Answer::Single(_))))
 }
 
 /// What the class itself or the nearest one it builds on has under `selector`.
@@ -293,6 +309,8 @@ impl Answer {
     fn function(self) -> usize {
         match self {
             Answer::Real(_) => answer_real as usize,
+            Answer::Single(_) => answer_single as usize,
+            Answer::Fails(..) => fail as usize,
             Answer::Make(_) | Answer::Fill(_) => make as usize,
             Answer::Tell(..) => tell as usize,
             Answer::NoPlace => no_place as usize,
@@ -493,6 +511,12 @@ extern "C" fn answer(this: Id, selector: Sel) -> usize {
             property_set(this, key, number as u64);
             0
         }
+        Some(Answer::Same(key)) => property_get(this, key).unwrap_or(0) as usize,
+        Some(Answer::Trouble(domain, code, text)) => counted::autorelease(extras::error(domain, code, text)),
+        Some(Answer::Leave(key, before, after)) => {
+            leave(this, key, before, after);
+            0
+        }
         Some(Answer::Close(key, message, told)) => {
             let listener = property_get(this, key).unwrap_or(0) as Id;
             if listener != 0 && runtime::responds(listener, message) {
@@ -503,6 +527,35 @@ extern "C" fn answer(this: Id, selector: Sel) -> usize {
             0
         }
         _ => 0,
+    }
+}
+
+/// Answers no, and why at the argument that points to an error.
+extern "C" fn fail(
+    this: Id,
+    selector: Sel,
+    first: usize,
+    second: usize,
+    third: usize,
+    fourth: usize,
+    fifth: usize,
+    sixth: usize,
+) -> usize {
+    let words: [usize; WORDS] = [first, second, third, fourth, fifth, sixth];
+    if let Some(Answer::Fails(place, domain, code, text)) = answer_of(this, selector) {
+        let error = words[place.min(WORDS - 1)] as *mut Id;
+        if !error.is_null() {
+            // SAFETY: the method's last argument is where its caller wants the error.
+            unsafe { *error = counted::autorelease(extras::error(domain, code, text)) };
+        }
+    }
+    0
+}
+
+extern "C" fn answer_single(this: Id, selector: Sel) -> f32 {
+    match answer_of(this, selector) {
+        Some(Answer::Single(number)) => number,
+        _ => 0.0,
     }
 }
 
@@ -628,6 +681,7 @@ extern "C" fn make(
         Answer::Fill(names) => (this, names),
         _ => return 0,
     };
+    start_shown(object);
     let mut words = [one, two, three, four, five, six].into_iter();
     let mut reals = [first, second, third, fourth].into_iter();
     let known = all_properties(object);

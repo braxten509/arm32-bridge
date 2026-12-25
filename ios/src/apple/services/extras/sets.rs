@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use crate::apple::core_data::collections::table::{find, Table};
 use crate::apple::core_data::collections::{self, make_with_initializer};
 use crate::apple::core_data::{predicate, string};
 use crate::apple::shared::counted;
@@ -26,7 +27,7 @@ const INITIALIZER: &str = "initWithObjects:count:";
 const FAST_ENUMERATION_WORDS: usize = 8;
 
 /// Per-element multiplicities for `NSCountedSet` instances keyed by `(set_id, stored_item_id)`.
-static COUNTED_SET_COUNTS: Mutex<Option<HashMap<Id, Vec<(Id, usize)>>>> = Mutex::new(None);
+static COUNTED_SET_COUNTS: Mutex<Option<HashMap<Id, HashMap<Id, usize>>>> = Mutex::new(None);
 
 /// Creates a new `NSSet` containing the unique non-nil objects in `list`.
 pub fn set_from(list: &[Id]) -> Id {
@@ -72,6 +73,7 @@ pub(super) fn register() {
             ("initWithSet:copyItems:", set_init_with_set_copy as usize),
             ("isEqualToSet:", set_is_equal as usize),
             ("isEqual:", set_is_equal as usize),
+            ("hash", collections::count_as_hash as usize),
             ("intersectsSet:", set_intersects as usize),
             ("isSubsetOfSet:", set_is_subset as usize),
             ("setByAddingObject:", set_adding as usize),
@@ -128,13 +130,13 @@ pub(super) fn register() {
     );
 }
 
-// ----- NSSet / NSMutableSet: { isa, *mut Vec<Id> } (equal items kept once) -----
+// ----- NSSet / NSMutableSet: { isa, *mut Table<Id> } (equal items kept once) -----
 
-pub(super) fn items(object: Id) -> &'static mut Vec<Id> {
+pub(super) fn items(object: Id) -> &'static mut Table<Id> {
     unsafe {
-        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Vec<Id>;
+        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Table<Id>;
         if (*slot).is_null() {
-            *slot = Box::into_raw(Box::new(Vec::new()));
+            *slot = Box::into_raw(Box::default());
         }
         &mut **slot
     }
@@ -142,9 +144,9 @@ pub(super) fn items(object: Id) -> &'static mut Vec<Id> {
 
 /// A set's members for reading. A class with storage of its own (Swift hands its sets over as
 /// such) is asked for them through `-objectEnumerator`, one of the methods it must have.
-fn members(set: Id) -> Cow<'static, [Id]> {
+fn members(set: Id) -> Cow<'static, Table<Id>> {
     if set == 0 {
-        return Cow::Borrowed(&[]);
+        return Cow::Owned(Table::default());
     }
     static ENUMERATOR: OnceLock<Sel> = OnceLock::new();
     let selector = *ENUMERATOR.get_or_init(|| runtime::sel("objectEnumerator"));
@@ -153,31 +155,41 @@ fn members(set: Id) -> Cow<'static, [Id]> {
     }
     let enumerator = runtime::send(set, "objectEnumerator", &[]);
     let next = || Some(runtime::send(enumerator, "nextObject", &[])).filter(|&item| item != 0);
-    Cow::Owned(std::iter::from_fn(next).collect())
+    Cow::Owned(Table::of(std::iter::from_fn(next).collect()))
 }
 
-fn same(first: Id, second: Id) -> bool {
-    first == second || (first != 0 && second != 0 && runtime::send(first, "isEqual:", &[second]) & 0xFF != 0)
+/// Whether a set has an item equal to this one.
+fn has(members: &Table<Id>, item: Id) -> bool {
+    item != 0 && find(members, item).is_some()
 }
 
 fn add(set: Id, item: Id) {
-    if item != 0 && !items(set).iter().any(|&entry| same(entry, item)) {
+    if item != 0 && find(items(set), item).is_none() {
         // Kept, as Apple's set retains (shared/counted.rs; never let go).
         counted::keep(item);
-        items(set).push(item);
+        Table::push(items(set), item);
+    }
+}
+
+fn remove(set: Id, item: Id) {
+    let place = Some(item)
+        .filter(|&item| item != 0)
+        .and_then(|item| find(items(set), item));
+    if let Some(place) = place {
+        let removed = items(set).remove(place);
+        counted::let_go_from_collection(removed);
     }
 }
 
 /// Removes matching members and releases the 32-bit game objects and blocks among them.
 fn remove_where(set: Id, gone: impl Fn(Id) -> bool) {
-    let mut removed = Vec::new();
-    items(set).retain(|&entry| {
-        let out = gone(entry);
-        if out {
-            removed.push(entry);
-        }
-        !out
-    });
+    // A game's code may run in `gone`, so the set is only touched once all is decided.
+    let (removed, kept): (Vec<Id>, Vec<Id>) = items(set).to_vec().into_iter().partition(|&entry| gone(entry));
+    if removed.is_empty() {
+        return;
+    }
+    let kept = Table::of(kept);
+    *items(set) = kept;
     removed.iter().for_each(|&entry| counted::let_go_from_collection(entry));
 }
 
@@ -293,23 +305,23 @@ extern "C" fn set_count(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn set_contains(this: Id, _: Sel, item: Id) -> bool {
-    members(this).iter().any(|&entry| same(entry, item))
+    has(&members(this), item)
 }
 
 extern "C" fn set_member(this: Id, _: Sel, item: Id) -> Id {
-    members(this)
-        .iter()
-        .copied()
-        .find(|&entry| same(entry, item))
-        .unwrap_or(0)
+    let members = members(this);
+    let place = Some(item)
+        .filter(|&item| item != 0)
+        .and_then(|item| find(&*members, item));
+    place.and_then(|place| members.get(place).copied()).unwrap_or(0)
 }
 
 extern "C" fn set_any(this: Id, _: Sel) -> Id {
-    collections::hash_order(&members(this)).first().copied().unwrap_or(0)
+    members(this).part_in_order(0, 1).first().copied().unwrap_or(0)
 }
 
 extern "C" fn set_all(this: Id, _: Sel) -> Id {
-    collections::array_from(&collections::hash_order(&members(this)))
+    collections::array_from(&members(this).in_order())
 }
 
 extern "C" fn set_add(this: Id, _: Sel, item: Id) {
@@ -317,7 +329,7 @@ extern "C" fn set_add(this: Id, _: Sel, item: Id) {
 }
 
 extern "C" fn set_remove(this: Id, _: Sel, item: Id) {
-    remove_where(this, |entry| same(entry, item));
+    remove(this, item);
 }
 
 extern "C" fn set_remove_all(this: Id, _: Sel) {
@@ -325,7 +337,7 @@ extern "C" fn set_remove_all(this: Id, _: Sel) {
 }
 
 extern "C" fn set_enumerator(this: Id, _: Sel) -> Id {
-    collections::enumerator(collections::hash_order(items(this)))
+    collections::enumerator(items(this).in_order())
 }
 
 /// An immutable set's copy is the set itself, as Apple's is.
@@ -351,7 +363,9 @@ extern "C" fn set_enumerate(
     buffer: *mut Id,
     length: usize,
 ) -> usize {
-    collections::fast_enumerate_slice(&collections::hash_order(&members(this)), state, buffer, length)
+    let start = unsafe { (*state)[0] };
+    let part = members(this).part_in_order(start, length.max(1));
+    collections::hand_out(&part, state, buffer)
 }
 
 extern "C" fn set_init_with_array(this: Id, _: Sel, array: Id) -> Id {
@@ -379,29 +393,25 @@ extern "C" fn set_add_from_array(this: Id, _: Sel, array: Id) {
 }
 
 extern "C" fn set_union(this: Id, _: Sel, other: Id) {
-    for item in members(other).into_owned() {
+    for item in members(other).to_vec() {
         add(this, item);
     }
 }
 
 extern "C" fn set_minus(this: Id, _: Sel, other: Id) {
     // A copy: `other` may be this very set.
-    let remove = members(other).into_owned();
-    remove_where(this, |entry| remove.iter().any(|&other_item| same(entry, other_item)));
+    let others = members(other).into_owned();
+    remove_where(this, |entry| has(&others, entry));
 }
 
 extern "C" fn set_intersects(this: Id, _: Sel, other: Id) -> bool {
     let others = members(other);
-    members(this)
-        .iter()
-        .any(|&entry| others.iter().any(|&other_item| same(entry, other_item)))
+    members(this).iter().any(|&entry| has(&others, entry))
 }
 
 extern "C" fn set_is_subset(this: Id, _: Sel, other: Id) -> bool {
     let others = members(other);
-    members(this)
-        .iter()
-        .all(|&entry| others.iter().any(|&other_item| same(entry, other_item)))
+    members(this).iter().all(|&entry| has(&others, entry))
 }
 
 extern "C" fn set_adding(this: Id, _: Sel, item: Id) -> Id {
@@ -430,12 +440,8 @@ extern "C" fn set_adding_array(this: Id, _: Sel, array: Id) -> Id {
 }
 
 extern "C" fn set_intersect(this: Id, _: Sel, other: Id) {
-    let keep = if other == 0 {
-        Vec::new()
-    } else {
-        collections::array_items(runtime::send(other, "allObjects", &[]))
-    };
-    remove_where(this, |entry| !keep.iter().any(|&kept| same(entry, kept)));
+    let kept = members(other).into_owned();
+    remove_where(this, |entry| !has(&kept, entry));
 }
 
 /// The members a test block (object, &stop) -> BOOL picks, as a new set.
@@ -444,7 +450,7 @@ extern "C" fn set_objects_passing(this: Id, _: Sel, block: usize) -> Id {
     let invoke: extern "C" fn(usize, Id, *mut u8) -> u8 = unsafe { std::mem::transmute((*header).invoke) };
     let result = set_empty(runtime::class_named("NSSet"), 0);
     let mut stop = 0u8;
-    for item in members(this).into_owned() {
+    for item in members(this).in_order() {
         if invoke(block, item, &mut stop) != 0 {
             add(result, item);
         }
@@ -459,7 +465,7 @@ extern "C" fn set_enumerate_block(this: Id, _: Sel, block: usize) {
     let header = block as *const BlockHeader;
     let invoke: extern "C" fn(usize, Id, *mut u8) = unsafe { std::mem::transmute((*header).invoke) };
     let mut stop = 0u8;
-    for item in members(this).into_owned() {
+    for item in members(this).in_order() {
         invoke(block, item, &mut stop);
         if stop != 0 {
             break;
@@ -520,29 +526,26 @@ extern "C" fn set_is_equal(this: Id, _: Sel, other: Id) -> bool {
         return false;
     }
     let left = members(this);
-    let right = collections::array_items(runtime::send(other, "allObjects", &[]));
-    left.len() == right.len()
-        && left
-            .iter()
-            .all(|&entry| right.iter().any(|&other_item| same(entry, other_item)))
+    let right = members(other);
+    left.len() == right.len() && left.iter().all(|&entry| has(&right, entry))
 }
 
 extern "C" fn set_make_perform(this: Id, _: Sel, selector: Sel) {
     let name = runtime::lock().sel_name(selector);
-    for item in collections::hash_order(&members(this)) {
+    for item in members(this).in_order() {
         runtime::send(item, &name, &[]);
     }
 }
 
 extern "C" fn set_make_perform_with(this: Id, _: Sel, selector: Sel, argument: Id) {
     let name = runtime::lock().sel_name(selector);
-    for item in collections::hash_order(&members(this)) {
+    for item in members(this).in_order() {
         runtime::send(item, &name, &[argument]);
     }
 }
 
 extern "C" fn set_description(this: Id, _: Sel) -> Id {
-    let members = collections::hash_order(&members(this));
+    let members = members(this).in_order();
     string::make(&collections::printing::list_text(&members, "{(", ")}", 0))
 }
 
@@ -600,11 +603,7 @@ extern "C" fn counted_set_count_for(this: Id, _: Sel, item: Id) -> usize {
     if item == 0 {
         return 0;
     }
-    let stored = items(this)
-        .clone()
-        .into_iter()
-        .find(|&entry| same(entry, item))
-        .unwrap_or(0);
+    let stored = set_member(this, 0, item);
     if stored == 0 {
         return 0;
     }
@@ -613,7 +612,7 @@ extern "C" fn counted_set_count_for(this: Id, _: Sel, item: Id) -> usize {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .and_then(|map| map.get(&this))
-        .and_then(|list| list.iter().find(|&&(key, _)| key == stored).map(|&(_, count)| count))
+        .and_then(|counts| counts.get(&stored).copied())
         .unwrap_or(1)
 }
 
@@ -621,22 +620,19 @@ extern "C" fn counted_set_add(this: Id, _: Sel, item: Id) {
     if item == 0 {
         return;
     }
-    let existing = items(this).clone().into_iter().find(|&entry| same(entry, item));
-    let key = match existing {
-        Some(stored) => stored,
-        None => {
-            counted::keep(item);
-            items(this).push(item);
-            item
-        }
-    };
+    let stored = set_member(this, 0, item);
+    if stored == 0 {
+        add(this, item);
+    }
     let mut guard = COUNTED_SET_COUNTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let list = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
-    match list.iter_mut().find(|(stored, _)| *stored == key) {
-        Some((_, count)) => *count += 1,
-        None => list.push((key, if existing.is_some() { 2 } else { 1 })),
+    let counts = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
+    // One that came in another way is there once.
+    if stored == 0 {
+        counts.insert(item, 1);
+    } else {
+        *counts.entry(stored).or_insert(1) += 1;
     }
 }
 
@@ -644,28 +640,28 @@ extern "C" fn counted_set_remove(this: Id, _: Sel, item: Id) {
     if item == 0 {
         return;
     }
-    let Some(stored) = items(this).clone().into_iter().find(|&entry| same(entry, item)) else {
+    let stored = set_member(this, 0, item);
+    if stored == 0 {
         return;
-    };
+    }
     let drop_member = {
         let mut guard = COUNTED_SET_COUNTS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let list = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
-        if let Some(position) = list.iter().position(|&(key, _)| key == stored) {
-            if list[position].1 > 1 {
-                list[position].1 -= 1;
+        let counts = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
+        match counts.get_mut(&stored) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
                 false
-            } else {
-                list.remove(position);
+            }
+            _ => {
+                counts.remove(&stored);
                 true
             }
-        } else {
-            true
         }
     };
     if drop_member {
-        remove_where(this, |entry| entry == stored);
+        remove(this, stored);
     }
 }
 

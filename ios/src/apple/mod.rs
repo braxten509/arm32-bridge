@@ -88,7 +88,6 @@ pub fn register(registry: &mut Registry) {
     core_data::locks::register(registry);
     core_data::crypto::register(registry);
     core_data::json::register(registry);
-    core_data::managed_objects::register();
     services::system::register(registry);
     screens::touch::register(registry);
     screens::gestures::register();
@@ -127,6 +126,7 @@ pub fn register(registry: &mut Registry) {
     shared::sdk_constants::register(registry);
     immutable_copies();
     core_data::newer::register();
+    core_data::saved_objects::register(registry);
     services::newer::register();
     screens::controls::modern::register();
     shared::object::register_kind_questions();

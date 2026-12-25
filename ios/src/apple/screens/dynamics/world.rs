@@ -64,6 +64,8 @@ pub(super) struct Thing {
     calm_for: f64,
     leaned_on: Vec<usize>,
     was_moved: bool,
+    /// Whether it was ever turned since the animator met it.
+    has_turned: bool,
 }
 
 impl Thing {
@@ -83,6 +85,7 @@ impl Thing {
             calm_for: 0.0,
             leaned_on: Vec::new(),
             was_moved: false,
+            has_turned: false,
         }
     }
 
@@ -110,12 +113,12 @@ impl Thing {
         Point { x: at.x, y: at.y }
     }
 
-    /// Its transform now; `None` while it hasn't turned.
+    /// Its transform now; `None` when it never turned.
     pub(super) fn turned(&self) -> Option<Transform> {
         let by = self.angle - self.first_angle;
         let (sine, cosine) = by.sin_cos();
         let first = self.first;
-        (by != 0.0).then_some(Transform {
+        self.has_turned.then_some(Transform {
             a: first.a * cosine - first.b * sine,
             b: first.a * sine + first.b * cosine,
             c: first.c * cosine - first.d * sine,
@@ -169,7 +172,9 @@ fn shape_of(item: Id) -> BodyShape {
             return solid_of(drawing::path_points(runtime::send(path, "CGPath", &[])));
         }
     }
-    let smaller = |side: f64| (side.abs() - 2.0 * SKIN * PIXELS_PER_METER).max(side.abs() / 2.0);
+    // Circles have no skin: their edge is where they end.
+    let is_round = kind == BOUNDS_ELLIPSE && is_circle(size);
+    let smaller = |side: f64| if is_round { side.abs() } else { without_skin(side) };
     let slim = Size {
         width: smaller(size.width),
         height: smaller(size.height),
@@ -180,12 +185,20 @@ fn shape_of(item: Id) -> BodyShape {
     }
 }
 
+fn is_circle(size: Size) -> bool {
+    (size.width - size.height).abs() < 1.0
+}
+
+fn without_skin(side: f64) -> f64 {
+    (side.abs() - 2.0 * SKIN * PIXELS_PER_METER).max(side.abs() / 2.0)
+}
+
 fn outline(kind: usize, size: Size) -> BodyShape {
     let middle = Point { x: 0.0, y: 0.0 };
     if kind != BOUNDS_ELLIPSE {
         return BodyShape::rectangle(size, middle);
     }
-    if (size.width - size.height).abs() < 1.0 {
+    if is_circle(size) {
         return BodyShape::circle(size.width / 2.0, middle);
     }
     let corners = (0..ELLIPSE_CORNERS).map(|index| {
@@ -306,7 +319,7 @@ pub(super) fn gather(things: &[Thing], behaviors: &[(Id, Behavior)], around: Opt
         match &behavior.kind {
             Kind::Plain | Kind::Traits(_) => {}
             Kind::Gravity(way) => {
-                let pull = *way * (GRAVITY / PIXELS_PER_METER);
+                let pull = way.vector() * (GRAVITY / PIXELS_PER_METER);
                 for member in members {
                     let body = &mut world.bodies[member];
                     if body.inverse_mass > 0.0 {
@@ -334,17 +347,19 @@ pub(super) fn gather(things: &[Thing], behaviors: &[(Id, Behavior)], around: Opt
 }
 
 impl World {
-    /// Gives each item its weight and the like; the last behavior that says something of it wins.
+    /// Gives each item its weight and the like; of behaviors that say the same thing the last wins.
     fn weigh(&mut self, things: &[Thing], behaviors: &[(Id, Behavior)], known: &dyn Fn(&Behavior) -> Vec<usize>) {
-        let mut found: Vec<Traits> = vec![USUAL; things.len()];
+        let mut found: Vec<Option<Traits>> = vec![None; things.len()];
         for (_, behavior) in behaviors {
             if let Kind::Traits(traits) = &behavior.kind {
                 for member in known(behavior) {
-                    found[member] = traits.clone();
+                    found[member].get_or_insert_with(Traits::default).take_over(traits);
                 }
             }
         }
+        let usual = USUAL;
         for ((thing, traits), body) in things.iter().zip(&found).zip(&mut self.bodies) {
+            let traits = traits.as_ref().unwrap_or(&usual);
             let square_points = thing.shape.weight.area * PIXELS_PER_METER * PIXELS_PER_METER;
             let mass = square_points * traits.density / SQUARE_AREA;
             let inertia = thing.shape.weight.inertia(mass, false);
@@ -386,7 +401,7 @@ impl World {
 
     fn push(&mut self, id: Id, push: &Push, members: &[usize]) {
         // The way's length, in metres a second for a square of 100 points.
-        let strength = push.way * (PUSH / PIXELS_PER_METER);
+        let strength = push.way.vector() * (PUSH / PIXELS_PER_METER);
         for &member in members {
             let body = &mut self.bodies[member];
             let offset = push
@@ -466,8 +481,7 @@ impl World {
                     return;
                 }
                 JointKind::Slider {
-                    // The direction is the screen's; the joint has it as the other item is turned.
-                    axis: self.bodies[other].place.turn.undo(axis * (1.0 / long)),
+                    axis: axis * (1.0 / long),
                     limits: limits.map(|(least, most)| (as_metres(least), as_metres(most))),
                 }
             }
@@ -536,10 +550,12 @@ impl World {
 
     /// Pulls what snaps towards its point, like a spring, and turns it upright.
     fn pull_snaps(&mut self) {
+        for (member, _) in &self.snaps {
+            let body = &mut self.bodies[*member];
+            (body.pull, body.twist) = self.pulls[*member];
+        }
         for (member, snap) in &self.snaps {
             let body = &mut self.bodies[*member];
-            let (pull, twist) = self.pulls[*member];
-            (body.pull, body.twist) = (pull, twist);
             if body.resting {
                 continue;
             }
@@ -613,6 +629,7 @@ impl World {
         for (thing, body) in things.iter_mut().zip(self.bodies) {
             thing.middle = body.place.origin;
             thing.angle = body.angle;
+            thing.has_turned |= body.angle != thing.first_angle;
             thing.velocity = body.velocity;
             thing.spin = body.spin;
             thing.resting = body.resting || !body.moves;

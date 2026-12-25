@@ -327,12 +327,53 @@ fn free_boxed<T>(this: Id) {
     }
 }
 
-fn find_map_key(this: Id, key: Id) -> Option<Id> {
-    let key_options = map_state(this).key_options;
-    compact_map(this)
-        .into_iter()
-        .find(|(stored_key, _)| same_by_options(key_options, stored_key.value, key))
-        .map(|(stored_key, _)| stored_key.value)
+/// Whether only the very same pointer counts as the same entry.
+fn goes_by_pointer(options: usize) -> bool {
+    !matches!(options & PERSONALITY_MASK, PERSONALITY_OBJECT | PERSONALITY_TEXT)
+}
+
+/// Where a key is in a map table. Mostly it is the very same object, which is found without asking any.
+fn map_place(this: Id, key: Id) -> Option<usize> {
+    let state = map_state(this);
+    let place = state.pairs.iter().position(|(stored_key, _)| *stored_key.slot == key);
+    if let Some(place) = place {
+        let (stored_key, value) = &state.pairs[place];
+        if stored_key.is_alive() && value.is_alive() {
+            return Some(place);
+        }
+        // Its value has gone, so there is no such entry any more.
+        let gone = state.pairs.remove(place);
+        drop(gone);
+    }
+    let options = state.key_options;
+    if goes_by_pointer(options) {
+        return None;
+    }
+    let alive = compact_map(this);
+    let found = alive
+        .iter()
+        .find(|(stored_key, _)| same_by_options(options, stored_key.value, key))?;
+    let pairs = &map_state(this).pairs;
+    pairs
+        .iter()
+        .position(|(stored_key, _)| *stored_key.slot == found.0.value)
+}
+
+/// Where an item is in a hash table, looked for in the same way.
+fn hash_place(this: Id, item: Id) -> Option<usize> {
+    let state = hash_state(this);
+    let place = state.items.iter().position(|entry| *entry.slot == item);
+    if place.is_some_and(|place| state.items[place].is_alive()) {
+        return place;
+    }
+    let options = state.options;
+    if goes_by_pointer(options) {
+        return None;
+    }
+    let alive = compact_hash(this);
+    let found = alive.iter().find(|held| same_by_options(options, held.value, item))?;
+    let items = &hash_state(this).items;
+    items.iter().position(|entry| *entry.slot == found.value)
 }
 
 extern "C" fn hash_dealloc(this: Id, _: Sel) {
@@ -359,34 +400,18 @@ extern "C" fn hash_member(this: Id, _: Sel, item: Id) -> Id {
     if item == 0 {
         return 0;
     }
-    let options = hash_state(this).options;
-    compact_hash(this)
-        .into_iter()
-        .find(|existing| same_by_options(options, existing.value, item))
-        .map_or(0, HeldItem::into_return)
+    let place = hash_place(this, item);
+    let held = place.and_then(|place| hash_state(this).items.get(place)?.load());
+    held.map_or(0, HeldItem::into_return)
 }
 
 extern "C" fn hash_contains(this: Id, _: Sel, item: Id) -> bool {
-    if item == 0 {
-        return false;
-    }
-    let options = hash_state(this).options;
-    compact_hash(this)
-        .iter()
-        .any(|existing| same_by_options(options, existing.value, item))
+    item != 0 && hash_place(this, item).is_some()
 }
 
 extern "C" fn hash_add(this: Id, _: Sel, item: Id) {
-    if item == 0 {
-        return;
-    }
-    let options = hash_state(this).options;
-    let alive = compact_hash(this);
-    if !alive
-        .iter()
-        .any(|existing| same_by_options(options, existing.value, item))
-    {
-        drop(alive);
+    if item != 0 && hash_place(this, item).is_none() {
+        let options = hash_state(this).options;
         hash_state(this).items.push(Entry::new(options, item));
     }
 }
@@ -395,17 +420,10 @@ extern "C" fn hash_remove(this: Id, _: Sel, item: Id) {
     if item == 0 {
         return;
     }
-    let options = hash_state(this).options;
-    let alive = compact_hash(this);
-    let matched = alive
-        .iter()
-        .find(|existing| same_by_options(options, existing.value, item))
-        .map(|existing| existing.value);
-    drop(alive);
-    if let Some(target) = matched {
-        if let Some(index) = hash_state(this).items.iter().position(|entry| *entry.slot == target) {
-            hash_state(this).items.remove(index);
-        }
+    if let Some(place) = hash_place(this, item) {
+        // Let go only once the table is done, as its end may run a game's code.
+        let removed = hash_state(this).items.remove(place);
+        drop(removed);
     }
 }
 
@@ -556,11 +574,9 @@ extern "C" fn map_object_for_key(this: Id, _: Sel, key: Id) -> Id {
     if key == 0 {
         return 0;
     }
-    let key_options = map_state(this).key_options;
-    compact_map(this)
-        .into_iter()
-        .find(|(stored_key, _)| same_by_options(key_options, stored_key.value, key))
-        .map_or(0, |(_, value)| value.into_return())
+    let place = map_place(this, key);
+    let held = place.and_then(|place| map_state(this).pairs.get(place)?.1.load());
+    held.map_or(0, HeldItem::into_return)
 }
 
 extern "C" fn map_set_object(this: Id, _: Sel, value: Id, key: Id) {
@@ -575,17 +591,12 @@ extern "C" fn map_set_object(this: Id, _: Sel, value: Id, key: Id) {
         let state = map_state(this);
         (state.key_options, state.value_options)
     };
-    let matched_key = find_map_key(this, key);
+    let place = map_place(this, key);
     let replacement = Entry::new(value_options, value);
-    if let Some(target_key) = matched_key {
-        if let Some(index) = map_state(this)
-            .pairs
-            .iter()
-            .position(|(entry_key, _)| *entry_key.slot == target_key)
-        {
-            map_state(this).pairs[index].1 = replacement;
-            return;
-        }
+    if let Some(pair) = place.and_then(|place| map_state(this).pairs.get_mut(place)) {
+        let old = std::mem::replace(&mut pair.1, replacement);
+        drop(old);
+        return;
     }
     map_state(this).pairs.push((Entry::new(key_options, key), replacement));
 }
@@ -594,14 +605,9 @@ extern "C" fn map_remove_key(this: Id, _: Sel, key: Id) {
     if key == 0 {
         return;
     }
-    if let Some(target_key) = find_map_key(this, key) {
-        if let Some(index) = map_state(this)
-            .pairs
-            .iter()
-            .position(|(entry_key, _)| *entry_key.slot == target_key)
-        {
-            map_state(this).pairs.remove(index);
-        }
+    if let Some(place) = map_place(this, key) {
+        let removed = map_state(this).pairs.remove(place);
+        drop(removed);
     }
 }
 
@@ -665,18 +671,22 @@ pub fn fast_enumerate_slice(
     buffer: *mut Id,
     length: usize,
 ) -> usize {
+    let start = unsafe { (*state)[0] };
+    let rest = list.get(start..).unwrap_or_default();
+    hand_out(&rest[..rest.len().min(length.max(1))], state, buffer)
+}
+
+/// Hands exactly these to a `for ... in` loop; there must be room for them in `buffer`.
+pub fn hand_out(part: &[Id], state: *mut [usize; FAST_ENUMERATION_WORDS], buffer: *mut Id) -> usize {
     unsafe {
-        let start = (*state)[0];
-        if start >= list.len() {
-            return 0;
+        for (index, &item) in part.iter().enumerate() {
+            *buffer.add(index) = item;
         }
-        let count = (list.len() - start).min(length.max(1));
-        for index in 0..count {
-            *buffer.add(index) = list[start + index];
+        if !part.is_empty() {
+            (*state)[0] += part.len();
+            (*state)[1] = buffer as usize;
+            (*state)[2] = (&(*state)[3]) as *const usize as usize;
         }
-        (*state)[0] = start + count;
-        (*state)[1] = buffer as usize;
-        (*state)[2] = (&(*state)[3]) as *const usize as usize;
-        count
     }
+    part.len()
 }

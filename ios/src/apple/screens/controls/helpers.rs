@@ -4,18 +4,21 @@
 //! views}`, `graphics::pictures`, and `services::{game_center, store_kit, unavailable}`.
 //!
 //! Uses `core_data::{run_loop, string}`, `graphics::{drawing, geometry}`, `screens::views`,
-//! `shared::{object, properties}`, `apple_objects::runtime`, and `apple_system::mach`.
+//! `shared::{counted, object, properties}`, `apple_objects::runtime`, and `apple_system::mach`.
 //!
 //! Main parts, in order: logging constants, `Insets` and property macros, public logging and
 //! delegate/block dispatch helpers, and internal view/property/selector helpers.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use crate::apple::core_data::run_loop::{post, Work};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::make_color;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::views::{screen_points, view_state};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::define_class;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -263,8 +266,15 @@ pub(super) fn set_frame(view: Id, frame: Rect) {
 }
 
 /// Creates a `UIColor` from RGBA components.
+///
+/// Each color is made once and kept, since rows and headings ask for theirs whenever they are laid out.
 pub(crate) fn colored(rgba: [f64; 4]) -> Id {
-    make_color(rgba)
+    static MADE: Mutex<Option<HashMap<[u64; 4], Id>>> = Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *made
+        .get_or_insert_with(HashMap::new)
+        .entry(rgba.map(f64::to_bits))
+        .or_insert_with(|| counted::retain(make_color(rgba)))
 }
 
 /// Defines a `UIView` subclass with standard view instance size.

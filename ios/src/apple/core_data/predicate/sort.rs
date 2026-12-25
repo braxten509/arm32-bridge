@@ -8,15 +8,17 @@
 //! Main parts, in order: `SortDescriptor` state struct, public `sorted_by`, `register`, state and
 //! comparison helpers, `NSSortDescriptor` Objective-C methods, and collection sort methods.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
-use super::evaluate::{compare_values, key_path_value};
+use super::evaluate::compare_values;
 use super::{classes, return_self, PAYLOAD_OFFSET};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::apple_system::mach::{block_copy, BlockHeader};
+use crate::apple_system::mach::block_copy;
 
 struct SortDescriptor {
     key: Id,
@@ -25,17 +27,32 @@ struct SortDescriptor {
     comparator: usize,
 }
 
-/// Stably sorts `list` according to an `NSArray` of `NSSortDescriptor` objects.
-pub fn sorted_by(mut list: Vec<Id>, descriptors: Id) -> Vec<Id> {
+/// Stably sorts `list` according to an `NSArray` of `NSSortDescriptor` objects. Each object is asked for a value
+/// once at most.
+pub fn sorted_by(list: Vec<Id>, descriptors: Id) -> Vec<Id> {
     let descriptors = collections::array_items(descriptors);
-    list.sort_by(|&left, &right| {
-        descriptors
-            .iter()
-            .map(|&descriptor| compare_by(descriptor, left, right))
-            .find(|ordering| *ordering != Ordering::Equal)
-            .unwrap_or(Ordering::Equal)
+    let values: Vec<RefCell<HashMap<usize, Id>>> = descriptors.iter().map(|_| RefCell::default()).collect();
+    let value = |which: usize, key: Id, place: usize| {
+        let known = values[which].borrow().get(&place).copied();
+        known.unwrap_or_else(|| {
+            let value = key_value(list[place], key);
+            values[which].borrow_mut().insert(place, value);
+            value
+        })
+    };
+    let places = collections::merge_sort((0..list.len()).collect(), &mut |left, right| {
+        for (which, &descriptor) in descriptors.iter().enumerate() {
+            let order = match sort_of(descriptor).filter(|_| !has_own_order(descriptor)) {
+                Some(state) => order_values(state, value(which, state.key, left), value(which, state.key, right)),
+                None => compare_by(descriptor, list[left], list[right]),
+            };
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        Ordering::Equal
     });
-    list
+    places.into_iter().map(|place| list[place]).collect()
 }
 
 /// Registers `NSSortDescriptor` methods and collection sorting selectors on arrays and sets.
@@ -102,32 +119,36 @@ fn set_sort(object: Id, key: Id, ascending: u8, selector: Sel, comparator: usize
     object
 }
 
-/// Orders two objects by one descriptor's key path, comparator block, selector, or `-compare:`.
-fn compare_by(descriptor: Id, left: Id, right: Id) -> Ordering {
-    let Some(state) = sort_of(descriptor) else {
-        return (runtime::send(descriptor, "compareObject:toObject:", &[left, right]) as isize).cmp(&0);
-    };
-    let (x, y) = if state.key == 0 {
-        (left, right)
+/// Whether a game's own kind of descriptor compares objects itself.
+fn has_own_order(descriptor: Id) -> bool {
+    runtime::imp_for(descriptor, runtime::sel("compareObject:toObject:")) != Some(sort_compare as usize)
+}
+
+/// What an object is sorted by.
+fn key_value(object: Id, key: Id) -> Id {
+    if key == 0 || object == 0 {
+        object
     } else {
-        (
-            key_path_value(left, &string::get(state.key)),
-            key_path_value(right, &string::get(state.key)),
-        )
-    };
+        runtime::send(object, "valueForKeyPath:", &[key])
+    }
+}
+
+/// Orders two objects by one descriptor.
+fn compare_by(descriptor: Id, left: Id, right: Id) -> Ordering {
+    match sort_of(descriptor).filter(|_| !has_own_order(descriptor)) {
+        Some(state) => order_values(state, key_value(left, state.key), key_value(right, state.key)),
+        None => collections::comparison(runtime::send(descriptor, "compareObject:toObject:", &[left, right])),
+    }
+}
+
+/// Orders two values by a descriptor's comparator block, selector, or `-compare:`.
+fn order_values(state: &SortDescriptor, x: Id, y: Id) -> Ordering {
     let order = match (x, y) {
         (0, 0) => Ordering::Equal,
         (0, _) => Ordering::Less,
         (_, 0) => Ordering::Greater,
-        _ if state.comparator != 0 => {
-            let header = state.comparator as *const BlockHeader;
-            let invoke: extern "C" fn(usize, Id, Id) -> isize = unsafe { std::mem::transmute((*header).invoke) };
-            invoke(state.comparator, x, y).cmp(&0)
-        }
-        _ if state.selector != 0 => {
-            let name = lock().sel_name(state.selector);
-            (runtime::send(x, &name, &[y]) as isize).cmp(&0)
-        }
+        _ if state.comparator != 0 => collections::compare_with_block(x, y, state.comparator),
+        _ if state.selector != 0 => collections::compare_with_selector(x, y, state.selector),
         _ => compare_values(x, y, 0).unwrap_or(Ordering::Equal),
     };
     if state.ascending {
@@ -205,7 +226,10 @@ extern "C" fn sort_reversed(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn sort_compare(this: Id, _selector: Sel, left: Id, right: Id) -> isize {
-    match compare_by(this, left, right) {
+    let order = sort_of(this).map_or(Ordering::Equal, |state| {
+        order_values(state, key_value(left, state.key), key_value(right, state.key))
+    });
+    match order {
         Ordering::Less => -1,
         Ordering::Equal => 0,
         Ordering::Greater => 1,

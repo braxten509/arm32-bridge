@@ -8,6 +8,7 @@
 //! Main parts, in order: `Target`, public `message_stub` and `framework_row`, internal
 //! `is_exception_class` and `host_signature`, and `Bridge` resolution/query methods.
 
+use crate::apple::core_data::saved_objects;
 use crate::apple::shared::described;
 use crate::apple_objects::runtime;
 
@@ -71,10 +72,15 @@ pub(super) fn is_exception_class(name: &str) -> bool {
 /// the game's own method of the same name (an override has the same types).
 pub(super) fn host_signature(
     bridge: &Bridge,
-    class: &str,
-    meta: bool,
+    receiver: runtime::Id,
+    (class, meta): (&str, bool),
     selector: &str,
 ) -> Result<(Signature, HostCallOptions), String> {
+    // A field of a saved object may have the name of any method, and belongs to the game's own class.
+    let own_class = runtime::lock().class_of(receiver);
+    if let Some((types, real_float)) = saved_objects::encoding(own_class, runtime::sel(selector)) {
+        return Ok((Signature::parse_method(&types)?, options_for(real_float)));
+    }
     if let Some(entry) = framework_row(class, selector) {
         if entry.unsupported {
             return Err(format!(
@@ -97,12 +103,7 @@ pub(super) fn host_signature(
         return Ok((Signature::parse_method(types)?, HostCallOptions::default()));
     }
     if let Some((types, real_float)) = described_types(class, meta, selector) {
-        let options = HostCallOptions {
-            real_float,
-            real_float_result: real_float,
-            ..HostCallOptions::default()
-        };
-        return Ok((Signature::parse_method(&types)?, options));
+        return Ok((Signature::parse_method(&types)?, options_for(real_float)));
     }
     Err(format!(
         "{MISSING_METHOD}{}[{class} {selector}]: no type encoding for this framework selector (add it to framework_selectors.tsv)",
@@ -110,10 +111,19 @@ pub(super) fn host_signature(
     ))
 }
 
+fn options_for(real_float: bool) -> HostCallOptions {
+    HostCallOptions {
+        real_float,
+        real_float_result: real_float,
+        ..HostCallOptions::default()
+    }
+}
+
 /// The types of a method that one of `apple::shared::described`'s tables made.
 fn described_types(class: &str, meta: bool, selector: &str) -> Option<(String, bool)> {
     let class = runtime::existing_class(class, meta)?;
-    described::encoding(class, runtime::sel(selector))
+    let selector = runtime::sel(selector);
+    described::encoding(class, selector)
 }
 
 impl Bridge {

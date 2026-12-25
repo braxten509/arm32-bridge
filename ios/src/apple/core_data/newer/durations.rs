@@ -53,6 +53,11 @@ const UNITS: [Unit; 7] = [
     unit((64, "minute"), 60, "m", ["min", "min"], "minute"),
     unit((128, "second"), 1, "s", ["sec", "sec"], "second"),
 ];
+/// Where weeks are in `UNITS`, and the other number for them, `NSCalendarUnitWeekOfYear`.
+const WEEK: usize = 2;
+const WEEK_OF_YEAR: usize = 8192;
+/// So many seconds are told at the most, about 30,000 years.
+const MOST_SECONDS: f64 = 1e12;
 /// Where the units of a clock begin in `UNITS`.
 const CLOCK: usize = 4;
 
@@ -147,7 +152,8 @@ fn parts_of(seconds: i64, manner: &Manner) -> Vec<(usize, i64)> {
     let mut allowed: Vec<usize> = (0..UNITS.len())
         .filter(|&place| match manner.allowed {
             // Weeks are only told when a game asks for them.
-            0 => place >= usual && place != 2,
+            0 => place >= usual && place != WEEK,
+            allowed if place == WEEK => allowed & (UNITS[WEEK].bit | WEEK_OF_YEAR) != 0,
             allowed => allowed & UNITS[place].bit != 0,
         })
         .collect();
@@ -173,6 +179,8 @@ fn parts_of(seconds: i64, manner: &Manner) -> Vec<(usize, i64)> {
             let size = UNITS[last].seconds;
             left = (left + size / 2) / size * size;
             allowed.truncate(first + manner.most);
+            // Units before the first that counts would take the place of others.
+            allowed.drain(..first);
         }
     }
     let mut parts = Vec::with_capacity(allowed.len());
@@ -214,15 +222,16 @@ fn without_zeros(mut parts: Vec<(usize, i64)>, manner: &Manner) -> Vec<(usize, i
 }
 
 fn spelled(number: i64) -> String {
-    let made = runtime::send(runtime::class_named("NSNumberFormatter"), "new", &[]);
-    runtime::send(made, "setNumberStyle:", &[NUMBERS_AS_WORDS]);
     let value = runtime::send(
         runtime::class_named("NSNumber"),
         "numberWithLongLong:",
         &[number as usize],
     );
-    let words = runtime::send(made, "stringFromNumber:", &[value]);
-    counted::release(made);
+    let words = runtime::send(
+        runtime::class_named("NSNumberFormatter"),
+        "localizedStringFromNumber:numberStyle:",
+        &[value, NUMBERS_AS_WORDS],
+    );
     match words {
         0 => number.to_string(),
         words => string::get(words),
@@ -230,7 +239,7 @@ fn spelled(number: i64) -> String {
 }
 
 fn written(seconds: f64, manner: &Manner) -> String {
-    let parts = without_zeros(parts_of(seconds.abs() as i64, manner), manner);
+    let parts = without_zeros(parts_of(seconds.abs().min(MOST_SECONDS) as i64, manner), manner);
     let mut text = String::from(manner.before);
     if seconds <= -1.0 {
         text.push('-');
@@ -301,12 +310,14 @@ extern "C" fn from_dates(this: Id, _: Sel, from: Id, to: Id) -> Id {
 }
 
 fn seconds_in(components: Id) -> f64 {
-    let told = |unit: &Unit| match runtime::send(components, unit.part, &[]) as isize {
-        // `NSDateComponentUndefined`.
-        isize::MAX => 0,
-        number => number as i64 * unit.seconds,
+    // `NSDateComponentUndefined`, of either kind of game.
+    let known = |number: isize| (number != isize::MAX && number != i32::MAX as isize).then_some(number as f64);
+    let ask = |part: &str| known(runtime::send(components, part, &[]) as isize);
+    let told = |unit: &Unit| {
+        let other = || (unit.part == "weekOfMonth").then(|| ask("weekOfYear")).flatten();
+        ask(unit.part).or_else(other).unwrap_or(0.0) * unit.seconds as f64
     };
-    UNITS.iter().map(told).sum::<i64>() as f64
+    UNITS.iter().map(told).sum()
 }
 
 extern "C" fn from_components(this: Id, _: Sel, components: Id) -> Id {

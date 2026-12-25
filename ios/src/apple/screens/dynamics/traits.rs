@@ -28,6 +28,51 @@ pub(super) struct Traits {
     pub(super) turns: bool,
     /// What the game added since the last frame.
     added: Added,
+    /// What the game set, in the order of `Said`.
+    said: [bool; 8],
+}
+
+/// The settings of a behavior, to know which of them the game made.
+#[derive(Clone, Copy)]
+enum Said {
+    Elasticity,
+    Friction,
+    Density,
+    Resistance,
+    AngularResistance,
+    Charge,
+    Anchored,
+    Turns,
+}
+
+impl Traits {
+    /// Takes over what the game set in `other`, as when several behaviors have the same item.
+    pub(super) fn take_over(&mut self, other: &Traits) {
+        let said = |what: Said| other.said[what as usize];
+        let numbers = [
+            (Said::Elasticity, &mut self.elasticity, other.elasticity),
+            (Said::Friction, &mut self.friction, other.friction),
+            (Said::Density, &mut self.density, other.density),
+            (Said::Resistance, &mut self.resistance, other.resistance),
+            (
+                Said::AngularResistance,
+                &mut self.angular_resistance,
+                other.angular_resistance,
+            ),
+            (Said::Charge, &mut self.charge, other.charge),
+        ];
+        for (what, own, theirs) in numbers {
+            if said(what) {
+                *own = theirs;
+            }
+        }
+        if said(Said::Anchored) {
+            self.is_anchored = other.is_anchored;
+        }
+        if said(Said::Turns) {
+            self.turns = other.turns;
+        }
+    }
 }
 
 /// The first values of a behavior the game makes, as Apple's documentation has them.
@@ -43,6 +88,7 @@ impl Default for Traits {
             is_anchored: false,
             turns: true,
             added: Vec::new(),
+            said: [false; 8],
         }
     }
 }
@@ -58,6 +104,7 @@ pub(super) const USUAL: Traits = Traits {
     is_anchored: false,
     turns: true,
     added: Vec::new(),
+    said: [false; 8],
 };
 
 /// The speeds a behavior's items got since the last frame; they are given only once.
@@ -81,35 +128,47 @@ fn change_traits(this: Id, action: impl FnOnce(&mut Traits)) {
 }
 
 macro_rules! trait_number {
-    ($get:ident, $set:ident, $field:ident, $least:expr) => {
+    ($get:ident, $set:ident, $field:ident, $said:ident, $least:expr) => {
         extern "C" fn $get(this: Id, _: Sel) -> f64 {
             traits_of(this, |traits| traits.$field)
         }
         extern "C" fn $set(this: Id, _: Sel, value: f64) {
-            change_traits(this, |traits| traits.$field = sound(value).max($least));
+            change_traits(this, |traits| {
+                traits.$field = sound(value).max($least);
+                traits.said[Said::$said as usize] = true;
+            });
         }
     };
 }
 
 macro_rules! trait_flag {
-    ($get:ident, $set:ident, $field:ident) => {
+    ($get:ident, $set:ident, $field:ident, $said:ident) => {
         extern "C" fn $get(this: Id, _: Sel) -> bool {
             traits_of(this, |traits| traits.$field)
         }
         extern "C" fn $set(this: Id, _: Sel, value: u8) {
-            change_traits(this, |traits| traits.$field = value != 0);
+            change_traits(this, |traits| {
+                traits.$field = value != 0;
+                traits.said[Said::$said as usize] = true;
+            });
         }
     };
 }
 
-trait_number!(elasticity, set_elasticity, elasticity, 0.0);
-trait_number!(friction, set_friction, friction, 0.0);
-trait_number!(density, set_density, density, 0.0);
-trait_number!(resistance, set_resistance, resistance, 0.0);
-trait_number!(angular_resistance, set_angular_resistance, angular_resistance, 0.0);
-trait_number!(charge, set_charge, charge, f64::MIN);
-trait_flag!(is_anchored, set_anchored, is_anchored);
-trait_flag!(turns, set_turns, turns);
+trait_number!(elasticity, set_elasticity, elasticity, Elasticity, 0.0);
+trait_number!(friction, set_friction, friction, Friction, 0.0);
+trait_number!(density, set_density, density, Density, 0.0);
+trait_number!(resistance, set_resistance, resistance, Resistance, 0.0);
+trait_number!(
+    angular_resistance,
+    set_angular_resistance,
+    angular_resistance,
+    AngularResistance,
+    0.0
+);
+trait_number!(charge, set_charge, charge, Charge, f64::MIN);
+trait_flag!(is_anchored, set_anchored, is_anchored, Anchored);
+trait_flag!(turns, set_turns, turns, Turns);
 
 pub(super) fn register() {
     let class = define_class("UIDynamicItemBehavior", "UIDynamicBehavior", INSTANCE_SIZE);

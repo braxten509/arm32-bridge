@@ -3,7 +3,7 @@
 //! Used by `super::register` at startup and by the 32-bit bridge (`is_raw_set`) to distinguish
 //! raw pointer/integer sets from standard `CFType` object sets.
 //!
-//! Uses `super::callbacks`, `crate::apple::core_data::collections`,
+//! Uses `super::{callbacks, places}`, `crate::apple::core_data::collections`,
 //! `crate::apple::shared::{object, type_ids}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`.
 //!
@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::callbacks::{is_standard_six_callbacks, SixFieldCallBacks};
+use super::places::Places;
 use crate::apple::core_data::collections;
 use crate::apple::shared::{object, type_ids};
 use crate::apple_objects::runtime::{self, Id};
@@ -25,7 +26,7 @@ const CONTAINER_INSTANCE_SIZE: usize = 8;
 struct CustomSetState {
     callbacks: SixFieldCallBacks,
     raw_values: bool,
-    entries: Vec<usize>,
+    entries: Places<usize>,
 }
 
 static SET_TYPE_ID: OnceLock<usize> = OnceLock::new();
@@ -85,11 +86,14 @@ fn empty_six() -> SixFieldCallBacks {
     }
 }
 
-fn equal_with(callbacks: &SixFieldCallBacks, first: usize, second: usize) -> bool {
-    match callbacks.equal {
-        Some(equal) => equal(first, second),
-        None => first == second,
-    }
+/// Where `value` is in a set that uses custom callbacks, and those callbacks.
+fn custom_place(set: Id, value: usize) -> Option<(Option<usize>, SixFieldCallBacks)> {
+    let (search, callbacks) = {
+        let table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = table.get(&set)?;
+        (state.entries.search(value), state.callbacks)
+    };
+    Some((search.place(value), callbacks))
 }
 
 fn create_set(values: &[usize], callbacks: *const SixFieldCallBacks, mutable: bool) -> Id {
@@ -107,9 +111,9 @@ fn create_set(values: &[usize], callbacks: *const SixFieldCallBacks, mutable: bo
     } else {
         unsafe { *callbacks }
     };
-    let mut entries = Vec::new();
+    let mut entries = Places::new(table.equal);
     for &value in values {
-        if !entries.iter().any(|&stored| equal_with(&table, stored, value)) {
+        if entries.search(value).place(value).is_none() {
             entries.push(table.retain.map_or(value, |retain| retain(0, value)));
         }
     }
@@ -173,7 +177,7 @@ extern "C" fn cf_set_create_copy(_allocator: usize, set: Id) -> Id {
         .get(&set)
         .cloned();
     if let Some(state) = custom {
-        return create_set(&state.entries, &state.callbacks, false);
+        return create_set(state.entries.all(), &state.callbacks, false);
     }
     runtime::send(set, "copyWithZone:", &[0])
 }
@@ -188,7 +192,7 @@ extern "C" fn cf_set_create_mutable_copy(_allocator: usize, _capacity: isize, se
         .get(&set)
         .cloned();
     if let Some(state) = custom {
-        return create_set(&state.entries, &state.callbacks, true);
+        return create_set(state.entries.all(), &state.callbacks, true);
     }
     runtime::send(set, "mutableCopyWithZone:", &[0])
 }
@@ -197,21 +201,12 @@ extern "C" fn cf_set_add_value(set: Id, value: usize) {
     if set == 0 {
         return;
     }
-    let custom = custom_sets()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&set)
-        .cloned();
-    if let Some(state) = custom {
-        if !state
-            .entries
-            .iter()
-            .any(|&stored| equal_with(&state.callbacks, stored, value))
-        {
-            let retained = state.callbacks.retain.map_or(value, |retain| retain(0, value));
+    if let Some((place, callbacks)) = custom_place(set, value) {
+        if place.is_none() {
+            let retained = callbacks.retain.map_or(value, |retain| retain(0, value));
             let mut table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = table.get_mut(&set) {
-                entry.entries.push(retained);
+            if let Some(state) = table.get_mut(&set) {
+                state.entries.push(retained);
             }
         }
         return;
@@ -232,7 +227,7 @@ extern "C" fn cf_set_apply_function(set: Id, applier: Option<extern "C" fn(usize
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&set)
-        .map(|state| state.entries.clone())
+        .map(|state| state.entries.all().to_vec())
         .unwrap_or_else(|| standard_set_items(set));
     for item in items {
         applier(item, context);
@@ -251,7 +246,7 @@ extern "C" fn cf_set_get_count(set: Id) -> isize {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&set)
-        .map(|state| state.entries.len() as isize)
+        .map(|state| state.entries.all().len() as isize)
     {
         return count;
     }
@@ -275,23 +270,15 @@ extern "C" fn cf_set_get_value_if_present(set: Id, candidate: usize, out_value: 
     if set == 0 {
         return false;
     }
-    let custom = custom_sets()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&set)
-        .cloned();
-    if let Some(state) = custom {
-        if let Some(&stored) = state
-            .entries
-            .iter()
-            .find(|&&stored| equal_with(&state.callbacks, stored, candidate))
-        {
-            if !out_value.is_null() {
-                unsafe { *out_value = stored };
-            }
-            return true;
+    if let Some((place, _)) = custom_place(set, candidate) {
+        let stored = place.and_then(|place| {
+            let table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            table.get(&set)?.entries.all().get(place).copied()
+        });
+        if let Some(stored) = stored.filter(|_| !out_value.is_null()) {
+            unsafe { *out_value = stored };
         }
-        return false;
+        return stored.is_some();
     }
     let member = runtime::send(set, "member:", &[candidate]);
     if member != 0 {
@@ -312,7 +299,7 @@ extern "C" fn cf_set_get_values(set: Id, values: *mut usize) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&set)
-        .map(|state| state.entries.clone())
+        .map(|state| state.entries.all().to_vec())
         .unwrap_or_else(|| standard_set_items(set));
     for (index, item) in items.into_iter().enumerate() {
         unsafe { *values.add(index) = item };
@@ -327,7 +314,7 @@ extern "C" fn cf_set_remove_all_values(set: Id) {
         let mut table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         table
             .get_mut(&set)
-            .map(|state| (state.callbacks, std::mem::take(&mut state.entries)))
+            .map(|state| (state.callbacks, state.entries.take_all()))
     };
     if let Some((callbacks, entries)) = removed {
         if let Some(release) = callbacks.release {
@@ -344,27 +331,13 @@ extern "C" fn cf_set_remove_value(set: Id, value: usize) {
     if set == 0 {
         return;
     }
-    let custom = custom_sets()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&set)
-        .cloned();
-    if let Some(state) = custom {
-        if let Some(position) = state
-            .entries
-            .iter()
-            .position(|&stored| equal_with(&state.callbacks, stored, value))
-        {
-            let removed = {
-                let mut table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                table
-                    .get_mut(&set)
-                    .filter(|entry| position < entry.entries.len())
-                    .map(|entry| entry.entries.remove(position))
-            };
-            if let (Some(stored), Some(release)) = (removed, state.callbacks.release) {
-                release(0, stored);
-            }
+    if let Some((place, callbacks)) = custom_place(set, value) {
+        let removed = place.and_then(|place| {
+            let mut table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            table.get_mut(&set)?.entries.remove(place)
+        });
+        if let (Some(stored), Some(release)) = (removed, callbacks.release) {
+            release(0, stored);
         }
         return;
     }
@@ -377,26 +350,16 @@ extern "C" fn cf_set_replace_value(set: Id, value: usize) {
     if set == 0 {
         return;
     }
-    let custom = custom_sets()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&set)
-        .cloned();
-    if let Some(state) = custom {
-        if let Some(position) = state
-            .entries
-            .iter()
-            .position(|&stored| equal_with(&state.callbacks, stored, value))
-        {
-            let retained = state.callbacks.retain.map_or(value, |retain| retain(0, value));
+    if let Some((place, callbacks)) = custom_place(set, value) {
+        if let Some(place) = place {
+            let retained = callbacks.retain.map_or(value, |retain| retain(0, value));
             let old = {
                 let mut table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 table
                     .get_mut(&set)
-                    .filter(|entry| position < entry.entries.len())
-                    .map(|entry| std::mem::replace(&mut entry.entries[position], retained))
+                    .and_then(|state| state.entries.replace(place, retained))
             };
-            if let (Some(old_value), Some(release)) = (old, state.callbacks.release) {
+            if let (Some(old_value), Some(release)) = (old, callbacks.release) {
                 release(0, old_value);
             }
         }

@@ -162,7 +162,7 @@ fn register_table_extras() {
     );
 }
 
-define_property!(controller_editing, controller_set_editing, "editing", bool, false);
+define_property!(controller_editing, keep_controller_editing, "editing", bool, false);
 define_property!(
     controller_defines_context,
     controller_set_defines_context,
@@ -269,6 +269,11 @@ extern "C" fn controller_end_appearance(this: Id, _: Sel) {
     }
 }
 
+extern "C" fn controller_set_editing(this: Id, _: Sel, editing: u8) {
+    let _ = keep_controller_editing;
+    runtime::send(this, "setEditing:animated:", &[usize::from(editing != 0), 0]);
+}
+
 extern "C" fn controller_set_editing_animated(this: Id, _: Sel, editing: u8, animated: u8) {
     property_set(this, "editing", u64::from(editing != 0));
     let button = get_id(this, "editButtonItem");
@@ -297,6 +302,9 @@ extern "C" fn controller_edit_button(this: Id, _: Sel) -> Id {
         &[EDIT_ITEM, this, runtime::sel("gamebridgeToggleEditing")],
     );
     property_set_object(this, "editButtonItem", item);
+    if property_get(this, "editing").unwrap_or(0) != 0 {
+        runtime::send(item, "setTitle:", &[string::make("Done")]);
+    }
     item
 }
 

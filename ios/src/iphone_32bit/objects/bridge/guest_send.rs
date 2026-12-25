@@ -363,7 +363,7 @@ fn send_unobserved(
                 state = lock(bridge);
             }
             let mark = wrapper_mark();
-            let (signature, options) = host_signature(&state, &class, meta, &name)?;
+            let (signature, options) = host_signature(&state, host_receiver, (&class, meta), &name)?;
             // A plain message (no block to move, no bytes to copy, not a
             // dealloc or super call): remembered for `call_remembered_host`.
             let plain = !via_super

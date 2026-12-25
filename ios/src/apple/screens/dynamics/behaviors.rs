@@ -12,11 +12,10 @@ use std::sync::{Mutex, MutexGuard};
 use super::animator;
 use super::attachments::Attachment;
 use super::collisions::Collision;
-use super::forces::{Push, Snap};
+use super::forces::{Arrow, Push, Snap, DOWN};
 use super::traits::Traits;
 use super::INSTANCE_SIZE;
 use crate::apple::core_data::collections;
-use crate::apple::graphics::sprite_kit::Vector;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::{counted, handler_blocks};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -28,7 +27,7 @@ pub(super) enum Kind {
     #[default]
     Plain,
     /// Pulls them this way; a length of 1 is 1000 points a second faster every second.
-    Gravity(Vector),
+    Gravity(Arrow),
     Push(Push),
     Snap(Snap),
     Collision(Collision),
@@ -55,7 +54,7 @@ fn table() -> MutexGuard<'static, Table> {
 /// The first state of a behavior the game made: its class says what it does.
 fn first_state(behavior: Id) -> Behavior {
     let kinds: [(&str, fn() -> Kind); 6] = [
-        ("UIGravityBehavior", || Kind::Gravity(Vector { x: 0.0, y: 1.0 })),
+        ("UIGravityBehavior", || Kind::Gravity(DOWN)),
         ("UIPushBehavior", || Kind::Push(Push::default())),
         ("UISnapBehavior", || Kind::Snap(Snap::default())),
         ("UICollisionBehavior", || Kind::Collision(Collision::default())),

@@ -24,6 +24,7 @@ const SHORT_DESCRIPTION_VERSION: isize = 13;
 const WHOLE_DESCRIPTION_LIMIT: usize = 24;
 const DESCRIBED_AT_START: usize = 16;
 const DESCRIBED_AT_END: usize = 8;
+const HASHED_BYTES: usize = 80;
 const WRITE_OPTION_ATOMIC: usize = 1;
 const WRITE_OPTION_WITHOUT_OVERWRITING: usize = 2;
 
@@ -82,6 +83,7 @@ pub(super) fn register_methods(data_class: Class, mutable_data_class: Class) {
             ("copyWithZone:", data_copy as usize),
             ("mutableCopyWithZone:", data_mutable_copy as usize),
             ("isEqual:", data_is_equal as usize),
+            ("hash", data_hash as usize),
             ("isEqualToData:", data_is_equal as usize),
             (
                 "initWithContentsOfFile:options:error:",
@@ -367,6 +369,17 @@ extern "C" fn data_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn data_is_equal(this: Id, _: Sel, other: Id) -> bool {
     is_data(other) && bytes(this) == bytes(other)
+}
+
+/// Of the first 80 bytes, as Apple's, with the hash object files use for names.
+extern "C" fn data_hash(this: Id, _: Sel) -> usize {
+    let bytes = bytes(this);
+    let hash = bytes.iter().take(HASHED_BYTES).fold(0u32, |hash, &byte| {
+        let next = (hash << 4).wrapping_add(byte.into());
+        let top = next & 0xF000_0000;
+        (next ^ (top >> 24)) & !top
+    });
+    hash as usize
 }
 
 extern "C" fn data_append_bytes(this: Id, _: Sel, raw_bytes: *const u8, length: usize) {

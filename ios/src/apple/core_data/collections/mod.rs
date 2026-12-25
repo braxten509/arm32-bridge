@@ -28,6 +28,7 @@ mod pointer_array;
 mod pointer_tables;
 pub(crate) mod printing;
 mod subclasses;
+pub(crate) mod table;
 mod value;
 
 #[cfg(test)]
@@ -57,14 +58,13 @@ pub use array::{
 };
 pub use dictionary::{dictionary_from, dictionary_get, dictionary_pairs, is_dictionary};
 pub use enumerator::enumerator;
-pub(crate) use hash_order::hash_order;
 pub use index_set::{index_set, Ranges};
 pub(crate) use number::general_text;
 pub use number::{
     decimal_number, decimal_object, decimal_of, is_number, number, number_as_f64, number_as_i64, number_bool,
     number_float, number_int, number_is_bool, number_is_float, store_decimal,
 };
-pub use pointer_tables::fast_enumerate_slice;
+pub use pointer_tables::{fast_enumerate_slice, hand_out};
 pub(crate) use subclasses::make_with_initializer;
 pub use value::{
     value_struct, value_with, value_with_bytes, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE,
@@ -182,6 +182,11 @@ pub(super) fn count_of(object: Id) -> usize {
     runtime::send(object, "count", &[])
 }
 
+/// Lists that are equal are as long as each other, and that is all Apple's have for a hash.
+pub(crate) extern "C" fn count_as_hash(this: Id, _: Sel) -> usize {
+    count_of(this)
+}
+
 pub(super) fn keys_equal(first: Id, second: Id) -> bool {
     first == second || (first != 0 && second != 0 && runtime::send(first, "isEqual:", &[second]) & 0xFF != 0)
 }
@@ -229,7 +234,7 @@ pub(super) fn nil_terminated(first: Id, arguments: *const u64) -> Vec<Id> {
 /// Stable merge sort matching `CFSortIndexes`: finishes even if `order` is not a total order.
 ///
 /// Always calls `order(left, right)` with `left` from the earlier run, matching Apple's merge.
-pub(super) fn merge_sort<T: Copy>(list: Vec<T>, order: &mut dyn FnMut(T, T) -> Ordering) -> Vec<T> {
+pub(crate) fn merge_sort<T: Copy>(list: Vec<T>, order: &mut dyn FnMut(T, T) -> Ordering) -> Vec<T> {
     if list.len() < 2 {
         return list;
     }
@@ -253,7 +258,7 @@ pub(super) fn merge_sort<T: Copy>(list: Vec<T>, order: &mut dyn FnMut(T, T) -> O
 }
 
 /// Converts a raw `NSComparisonResult` (32-bit zero-extended or 64-bit sign-extended) to `Ordering`.
-pub(super) fn comparison(result: usize) -> Ordering {
+pub(crate) fn comparison(result: usize) -> Ordering {
     let value = result as i64;
     let signed = if value >> 32 == 0 {
         value as u32 as i32 as i64
@@ -263,12 +268,12 @@ pub(super) fn comparison(result: usize) -> Ordering {
     signed.cmp(&0)
 }
 
-pub(super) fn compare_with_selector(first: Id, second: Id, selector: Sel) -> Ordering {
+pub(crate) fn compare_with_selector(first: Id, second: Id, selector: Sel) -> Ordering {
     let name = lock().sel_name(selector);
     comparison(runtime::send(first, &name, &[second]))
 }
 
-pub(super) fn compare_with_block(first: Id, second: Id, block: usize) -> Ordering {
+pub(crate) fn compare_with_block(first: Id, second: Id, block: usize) -> Ordering {
     let header = block as *const BlockHeader;
     let invoke: extern "C" fn(usize, Id, Id) -> usize = unsafe { std::mem::transmute((*header).invoke) };
     comparison(invoke(block, first, second))
@@ -289,7 +294,7 @@ pub(super) extern "C" fn init_with_contents_of_file(this: Id, _: Sel, path: Id) 
         return 0;
     }
     if is_dict {
-        *dictionary::pairs(this) = dictionary_pairs(loaded);
+        dictionary::fill(this, dictionary_pairs(loaded));
     } else {
         *array::items(this) = array_items(loaded);
     }

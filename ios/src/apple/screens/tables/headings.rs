@@ -100,7 +100,9 @@ pub(super) fn titled(title: Id) -> Id {
 }
 
 /// Gives a heading the look of its table, before the game hears that it will be shown.
-pub(super) fn dress(view: Id, title: Id, grouped: bool, edge: Edge) {
+///
+/// A heading the game made itself (`is_ours` is false) keeps the letters and colors the game gave it.
+pub(super) fn dress(view: Id, title: Id, grouped: bool, edge: Edge, is_ours: bool) {
     if !is_heading(view) {
         return;
     }
@@ -114,25 +116,26 @@ pub(super) fn dress(view: Id, title: Id, grouped: bool, edge: Edge) {
     ) {
         runtime::send(view, "setBackgroundColor:", &[controls::color_of(bar)]);
     }
+    runtime::send(view, "setNeedsLayout", &[]);
     if title == 0 && get_id(view, "textLabel") == 0 {
         return;
     }
     let label = runtime::send(view, "textLabel", &[]);
-    if title != 0 {
+    if title != 0 && (is_ours || get_id(label, "text") == 0) {
         runtime::send(label, "setText:", &[title]);
     }
     let text = get_id(label, "text");
-    if text != 0 && look.in_capitals {
+    if text != 0 && look.in_capitals && edge == Edge::Header {
         let capitals = string::get(text).to_uppercase();
         runtime::send(label, "setText:", &[string::make(&capitals)]);
     }
-    runtime::send(
-        label,
-        "setFont:",
-        &[controls::system_font(if look.is_bold { BOLD } else { 0 }, look.size)],
-    );
-    runtime::send(label, "setTextColor:", &[controls::color_of(look.color)]);
-    runtime::send(view, "setNeedsLayout", &[]);
+    if is_ours || get_id(label, "font") == 0 {
+        let traits = if look.is_bold { BOLD } else { 0 };
+        runtime::send(label, "setFont:", &[controls::system_font(traits, look.size)]);
+    }
+    if is_ours || get_id(label, "textColor") == 0 {
+        runtime::send(label, "setTextColor:", &[controls::color_of(look.color)]);
+    }
 }
 
 extern "C" fn init_with_name(this: Id, _: Sel, identifier: Id) -> Id {
@@ -187,6 +190,8 @@ extern "C" fn lay_out(this: Id, _: Sel) {
     set_frame(label, place);
     let detail = get_id(this, "detailTextLabel");
     if detail != 0 {
-        set_frame(detail, Rect::new(look.left, size.height, width, line));
+        // Below the title, as far as there is room.
+        let top = (place.origin.y + place.size.height).min(size.height - line).max(0.0);
+        set_frame(detail, Rect::new(look.left, top, width, line));
     }
 }

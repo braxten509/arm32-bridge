@@ -13,8 +13,8 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use super::{
-    ask_f64, ensure_rows, frame_of, from_nib, get_id, headings, parts_of, places_of, put_aside_as, rows_of, set_frame,
-    string, take_waiting, tell,
+    ask_f64, ensure_rows, frame_of, from_nib, get_id, headings, is_turn, parts_of, place_at, places_between,
+    put_aside_as, rows_of, set_frame, string, take_waiting, tell,
 };
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect};
@@ -111,12 +111,53 @@ impl Section {
 /// Each table's sections, top to bottom.
 static SECTIONS: Mutex<Option<HashMap<Id, Vec<Section>>>> = Mutex::new(None);
 
-fn sections_of(table: Id) -> Vec<Section> {
+/// The sections with something between two heights or with a heading on show, each with its number.
+fn sections_near(table: Id, top: f64, bottom: f64) -> Vec<(usize, Section)> {
     let known = SECTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    known
-        .as_ref()
-        .and_then(|known| known.get(&table).cloned())
-        .unwrap_or_default()
+    let Some(sections) = known.as_ref().and_then(|known| known.get(&table)) else {
+        return Vec::new();
+    };
+    let is_near = |section: &Section| {
+        let is_here = section.end() >= top && section.header.top <= bottom;
+        is_here || section.header.on_show || section.footer.on_show
+    };
+    let numbered = sections.iter().enumerate();
+    numbered
+        .filter(|(_, section)| is_near(section))
+        .map(|(index, section)| (index, section.clone()))
+        .collect()
+}
+
+/// One section, and how many there are.
+fn section_at(table: Id, index: usize) -> (Option<Section>, usize) {
+    let known = SECTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let sections = known.as_ref().and_then(|known| known.get(&table));
+    sections.map_or((None, 0), |sections| (sections.get(index).cloned(), sections.len()))
+}
+
+/// How many sections a loaded table has.
+pub(super) fn count(table: Id) -> usize {
+    section_at(table, 0).1
+}
+
+/// How many rows a section of a loaded table has.
+pub(super) fn rows_in(table: Id, section: usize) -> usize {
+    section_at(table, section).0.map_or(0, |section| section.rows.len())
+}
+
+/// The views these sections hold.
+pub(super) fn held_by(sections: &[Section]) -> Vec<Id> {
+    let views = sections
+        .iter()
+        .flat_map(|section| [section.header.view, section.footer.view]);
+    views.filter(|&view| view != 0).collect()
+}
+
+/// Forgets a table that is no more, and hands over what was held for it.
+pub(super) fn forget_table(table: Id) -> Vec<Id> {
+    let mut known = SECTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let sections = known.as_mut().and_then(|known| known.remove(&table));
+    held_by(&sections.unwrap_or_default())
 }
 
 pub(super) fn keep(table: Id, sections: Vec<Section>) {
@@ -159,9 +200,12 @@ impl Band {
             band.height = height;
             return band;
         }
-        band.view = view_of(table, section, edge);
-        band.asked = true;
-        let has_heading = band.view != 0 || title_of(table, section, edge) != 0;
+        // A title tells enough; the view is made once it is needed.
+        let has_heading = title_of(table, section, edge) != 0 || {
+            band.view = view_of(table, section, edge);
+            band.asked = true;
+            band.view != 0
+        };
         let usual = property_get(table, words.usual_height)
             .map(f64::from_bits)
             .filter(|&height| height >= 0.0);
@@ -178,17 +222,27 @@ impl Band {
 
 // ----- on show -----
 
-/// Shows the headings within the table's bounds and lets go of the others. `raised` brings them before new cells.
-pub(super) fn show(table: Id, raised: bool) {
-    let state = view_state(table);
-    let (top, bottom) = (state.bounds_origin.y, state.bounds_origin.y + state.frame.size.height);
-    let inset = match property_get(table, "contentInset") {
+/// The room a table keeps at its edges, as under bars.
+pub(super) fn inset_of(table: Id) -> Insets {
+    match property_get(table, "contentInset") {
+        // SAFETY: the property holds a pointer to insets that are kept.
         Some(pointer) => unsafe { *(pointer as *const Insets) },
         None => Insets::default(),
-    };
+    }
+}
+
+/// Shows the headings within the table's bounds and lets go of the others. `raised` brings them before new cells.
+/// Stops when the game has the table laid out again meanwhile, which ends the `turn`.
+pub(super) fn show(table: Id, raised: bool, turn: u64) {
+    let state = view_state(table);
+    let (top, bottom) = (state.bounds_origin.y, state.bounds_origin.y + state.frame.size.height);
+    let inset = inset_of(table);
     let floats = !is_grouped(table);
-    for (index, section) in sections_of(table).into_iter().enumerate() {
+    for (index, section) in sections_near(table, top, bottom) {
         for (edge, band) in [(Edge::Header, section.header), (Edge::Footer, section.footer)] {
+            if !is_turn(table, turn) {
+                return;
+            }
             let place = match edge {
                 _ if !floats => band.top,
                 Edge::Header => (top + inset.top).min(section.end() - band.height).max(band.top),
@@ -197,24 +251,45 @@ pub(super) fn show(table: Id, raised: bool) {
                     .min(band.top),
             };
             if band.height > 0.0 && place + band.height > top && place < bottom {
-                appear(table, index, edge, band, (place, raised));
+                appear(table, index, edge, band, &Showing { place, raised, turn });
             } else if band.on_show {
                 change(table, index, edge, |band| {
                     (band.view, band.asked, band.on_show) = (0, false, false)
                 });
-                put_away(table, index, edge, band.view);
+                put_away(table, index, edge, band);
             }
         }
     }
 }
 
-fn appear(table: Id, index: usize, edge: Edge, band: Band, (place, raised): (f64, bool)) {
+/// Where a heading is to be shown, whether before the cells, and in which turn of work.
+struct Showing {
+    place: f64,
+    raised: bool,
+    turn: u64,
+}
+
+fn appear(table: Id, index: usize, edge: Edge, band: Band, showing: &Showing) {
+    let is_over = |view: Id| {
+        let is_over = !is_turn(table, showing.turn);
+        if is_over && !band.asked {
+            counted::autorelease(view);
+        }
+        is_over
+    };
     let mut view = band.view;
     if !band.asked {
         view = view_of(table, index, edge);
     }
+    if is_over(view) {
+        return;
+    }
+    let is_ours = view == 0;
     if view == 0 && !band.on_show {
         let title = title_of(table, index, edge);
+        if is_over(0) {
+            return;
+        }
         if title == 0 {
             change(table, index, edge, |band| band.asked = true);
             return;
@@ -224,7 +299,7 @@ fn appear(table: Id, index: usize, edge: Edge, band: Band, (place, raised): (f64
     if view == 0 {
         return;
     }
-    let frame = Rect::new(0.0, place, frame_of(table).size.width, band.height);
+    let frame = Rect::new(0.0, showing.place, frame_of(table).size.width, band.height);
     if frame_of(view) != frame {
         set_frame(view, frame);
     }
@@ -232,22 +307,32 @@ fn appear(table: Id, index: usize, edge: Edge, band: Band, (place, raised): (f64
         change(table, index, edge, |band| {
             (band.view, band.asked, band.on_show) = (view, true, true)
         });
-        headings::dress(view, title_of(table, index, edge), is_grouped(table), edge);
-        tell(get_id(table, "delegate"), edge.words().will_show, &[table, view, index]);
+        let title = title_of(table, index, edge);
+        if !is_turn(table, showing.turn) {
+            return;
+        }
+        headings::dress(view, title, is_grouped(table), edge, is_ours);
         runtime::send(table, "addSubview:", &[view]);
-    } else if raised {
+        tell(get_id(table, "delegate"), edge.words().will_show, &[table, view, index]);
+    } else if showing.raised {
         runtime::send(table, "bringSubviewToFront:", &[view]);
     }
 }
 
 /// Lets go of a view that was held here; it waits to be used again when the game gave it a name.
-fn put_away(table: Id, index: usize, edge: Edge, view: Id) {
-    if view == 0 {
+fn put_away(table: Id, index: usize, edge: Edge, band: Band) {
+    if band.view == 0 {
         return;
     }
-    put_aside_as(table, view, WAITING);
-    tell(get_id(table, "delegate"), edge.words().ended, &[table, view, index]);
-    counted::autorelease(view);
+    put_aside_as(table, band.view, WAITING);
+    if band.on_show {
+        tell(
+            get_id(table, "delegate"),
+            edge.words().ended,
+            &[table, band.view, index],
+        );
+    }
+    counted::autorelease(band.view);
 }
 
 /// Takes all headings away, before the table is laid out anew.
@@ -257,7 +342,7 @@ pub(super) fn forget(table: Id) {
     drop(known);
     for (index, section) in sections.unwrap_or_default().into_iter().enumerate() {
         for (edge, band) in [(Edge::Header, section.header), (Edge::Footer, section.footer)] {
-            put_away(table, index, edge, band.view);
+            put_away(table, index, edge, band);
         }
     }
 }
@@ -289,7 +374,7 @@ pub(super) fn register() {
 }
 
 extern "C" fn register_heading_nib(this: Id, _: Sel, nib: Id, identifier: Id) {
-    if identifier != 0 && nib != 0 {
+    if identifier != 0 {
         super::register_nib(this, &format!("{WAITING}{}", string::get(identifier)), nib, 0);
     }
 }
@@ -312,17 +397,16 @@ extern "C" fn dequeue_heading(this: Id, _: Sel, identifier: Id) -> Id {
         return 0;
     };
     let empty = runtime::send(class, "alloc", &[]);
-    if runtime::responds(empty, "initWithReuseIdentifier:") {
+    counted::autorelease(if runtime::responds(empty, "initWithReuseIdentifier:") {
         runtime::send(empty, "initWithReuseIdentifier:", &[identifier])
     } else {
         runtime::send(empty, "init", &[])
-    }
+    })
 }
 
 fn heading_on_show(table: Id, section: usize, edge: Edge) -> Id {
     ensure_rows(table);
-    let mut sections = sections_of(table);
-    let band = sections.get_mut(section).map(|section| *section.band(edge));
+    let band = section_at(table, section).0.map(|mut section| *section.band(edge));
     match band {
         Some(band) if band.on_show && headings::is_heading(band.view) => band.view,
         _ => 0,
@@ -341,8 +425,9 @@ extern "C" fn footer_view(this: Id, _: Sel, section: usize) -> Id {
 fn rect_in(table: Id, section: usize, pick: fn(&Section) -> (f64, f64)) -> Rect {
     ensure_rows(table);
     let width = frame_of(table).size.width;
-    sections_of(table)
-        .get(section)
+    let known = section_at(table, section).0;
+    known
+        .as_ref()
         .map(pick)
         .map_or(Rect::default(), |(top, end)| Rect::new(0.0, top, width, end - top))
 }
@@ -368,9 +453,8 @@ pub(super) fn place_of(table: Id, path: Id) -> Option<Rect> {
     }
     ensure_rows(table);
     let (section, row) = parts_of(path);
-    let rows = sections_of(table).get(section)?.rows.clone();
-    let places = places_of(table);
-    let &(_, top, height) = places.get(rows)?.get(row)?;
+    let rows = section_at(table, section).0?.rows;
+    let (_, top, height) = place_at(table, rows.clone().nth(row)?)?;
     Some(Rect::new(0.0, top, frame_of(table).size.width, height))
 }
 
@@ -380,8 +464,8 @@ pub(super) fn covered_above(table: Id, path: Id) -> f64 {
         return 0.0;
     }
     let (section, _) = parts_of(path);
-    sections_of(table)
-        .get(section)
+    section_at(table, section)
+        .0
         .map_or(0.0, |section| section.header.height)
 }
 
@@ -392,7 +476,9 @@ extern "C" fn row_rect(this: Id, _: Sel, path: Id) -> Rect {
 extern "C" fn path_at(this: Id, _: Sel, point: Point) -> Id {
     ensure_rows(this);
     let within = point.x >= 0.0 && point.x < frame_of(this).size.width;
-    let mut rows = places_of(this).into_iter().filter(|_| within);
+    let mut rows = places_between(this, point.y, point.y + 1.0)
+        .into_iter()
+        .filter(|_| within);
     rows.find(|&(_, top, height)| point.y >= top && point.y < top + height)
         .map_or(0, |(path, _, _)| path)
 }
@@ -401,12 +487,12 @@ extern "C" fn paths_in(this: Id, _: Sel, wanted: Rect) -> Id {
     ensure_rows(this);
     let within = wanted.origin.x < frame_of(this).size.width && wanted.origin.x + wanted.size.width > 0.0;
     let end = wanted.origin.y + wanted.size.height;
-    let paths: Vec<Id> = places_of(this)
+    let paths: Vec<Id> = places_between(this, wanted.origin.y, end)
         .into_iter()
-        .filter(|&(_, top, height)| within && top < end && top + height > wanted.origin.y)
+        .filter(|_| within)
         .map(|(path, _, _)| path)
         .collect();
-    collections::array_from(&paths)
+    collections::array_autoreleased(&paths)
 }
 
 /// The cells on show with where they lie.

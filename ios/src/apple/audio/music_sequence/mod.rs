@@ -97,11 +97,8 @@ impl TrackState {
     }
 
     pub(super) fn sort_events(&mut self) {
-        self.events.sort_by(|left, right| {
-            left.timestamp
-                .partial_cmp(&right.timestamp)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        self.events
+            .sort_by(|left, right| left.timestamp.total_cmp(&right.timestamp));
     }
 
     pub(super) fn computed_length(&self) -> f64 {

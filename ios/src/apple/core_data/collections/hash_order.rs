@@ -1,12 +1,11 @@
 //! Apple `CFBasicHash` bucket-order simulation for dictionary and set enumeration.
 //!
-//! Used by `super::dictionary`, `super::enumerator`, and `crate::apple::services::extras::sets`
-//! (through `pub(crate) fn hash_order`) so keys enumerate in the same bucket order as iOS.
+//! Used by `super::table` so keys enumerate in the same bucket order as iOS.
 //!
 //! Uses `super::number::{cf_number_hash, is_number}`, `crate::apple::core_data::string`, and
 //! `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: Apple's `HASH_TABLE_SIZES` growth table, `hash_order`, and `entry_hash`.
+//! Main parts, in order: Apple's `HASH_TABLE_SIZES` growth table, `order_of`, and `entry_hash`.
 
 use super::number::{cf_number_hash, is_number};
 use crate::apple::core_data::string;
@@ -59,37 +58,31 @@ const HASH_TABLE_SIZES: &[(usize, usize)] = &[
     (292272755, 472907251),
 ];
 
-/// Orders `keys` into Apple's `CFBasicHash` linear-probing bucket enumeration sequence.
+/// The places of entries with these hashes, in the order Apple's `CFBasicHash` gives them out.
 ///
-/// Each key lands at `entry_hash(key) % buckets_used` and probes forward by 1 on collision,
+/// Each entry lands at `mark % buckets_used` and probes forward by 1 on collision,
 /// matching `CFDictionary` (`0x2001`) and `CFSet` (`0x2000`), then walks buckets from index 0.
 ///
 /// Bucket count is derived from the current entry count, so tables that shrank or used an explicit
 /// initial capacity hint may differ from a long-lived table on device.
-pub(crate) fn hash_order(keys: &[Id]) -> Vec<Id> {
-    let Some(&(_, buckets_used)) = HASH_TABLE_SIZES.iter().find(|&&(most, _)| most >= keys.len()) else {
-        return keys.to_vec();
+pub(super) fn order_of(marks: &[u32]) -> Vec<usize> {
+    let Some(&(_, buckets_used)) = HASH_TABLE_SIZES.iter().find(|&&(most, _)| most >= marks.len()) else {
+        return (0..marks.len()).collect();
     };
-    if buckets_used == 0 {
-        return keys.to_vec();
-    }
     let mut buckets = vec![usize::MAX; buckets_used];
-    for (index, &key) in keys.iter().enumerate() {
-        let mut bucket = entry_hash(key) as usize % buckets_used;
+    for (index, &mark) in marks.iter().enumerate() {
+        let mut bucket = mark as usize % buckets_used;
         while buckets[bucket] != usize::MAX {
             bucket = (bucket + 1) % buckets_used;
         }
         buckets[bucket] = index;
     }
+    buckets.retain(|&index| index != usize::MAX);
     buckets
-        .into_iter()
-        .filter(|&index| index != usize::MAX)
-        .map(|index| keys[index])
-        .collect()
 }
 
 /// Computes the `CFHash` value for a key (`CFString`, `CFNumber`, or `-hash`).
-fn entry_hash(key: Id) -> u32 {
+pub(super) fn entry_hash(key: Id) -> u32 {
     if string::is_string(key) {
         string::cf_hash(key)
     } else if is_number(key) {

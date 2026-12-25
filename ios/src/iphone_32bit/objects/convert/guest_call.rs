@@ -38,7 +38,8 @@ struct GuestOut {
 }
 
 impl GuestOut {
-    fn new(pointee: &Ty, host: usize, boundary: &mut dyn Boundary) -> Result<GuestOut, String> {
+    /// `is_given`: the caller put a value there for the game to read.
+    fn new(pointee: &Ty, host: usize, is_given: bool, boundary: &mut dyn Boundary) -> Result<GuestOut, String> {
         let host_type = host_ty_nested(pointee)?;
         let size = if matches!(pointee, Ty::Int { .. }) {
             8
@@ -48,7 +49,7 @@ impl GuestOut {
         let before = unsafe { std::slice::from_raw_parts(host as *const u8, size) }.to_vec();
         let mut guest = vec![0u8; pointee.guest_size() as usize];
         // Object out-slots start nil because host callers often pass uninitialized locals.
-        if !pointee.is_object() && to_guest(pointee, &host_type, &before, &mut guest, boundary).is_err() {
+        if (is_given || !pointee.is_object()) && to_guest(pointee, &host_type, &before, &mut guest, boundary).is_err() {
             guest.fill(0);
         }
         let temporary = boundary.alloc(guest.len() as u32);
@@ -104,13 +105,15 @@ pub fn prepare_guest_call(
         .iter()
         .map(|argument_type| host_ty(argument_type, false))
         .collect::<Result<Vec<_>, _>>()?;
-    prepare_guest_call_typed(signature, &host_types, frame, boundary)
+    prepare_guest_call_typed(signature, &host_types, None, frame, boundary)
 }
 
-/// Converts a host call in `frame` into guest words using precomputed `host_types`.
+/// Converts a host call in `frame` into guest words using precomputed `host_types`. `given_argument` is the place
+/// of an object the game gets and may change.
 pub fn prepare_guest_call_typed(
     signature: &Signature,
     host_types: &[HostTy],
+    given_argument: Option<usize>,
     frame: &HostFrame,
     boundary: &mut dyn Boundary,
 ) -> Result<PreparedGuestCall, String> {
@@ -128,7 +131,7 @@ pub fn prepare_guest_call_typed(
         if let Ty::Pointer(pointee) = argument_type {
             let host_pointer = host_u64(&host) as usize;
             if host_pointer != 0 && boundary.guest_address(host_pointer).is_none() && typed_pointee(pointee) {
-                let out = GuestOut::new(pointee, host_pointer, boundary)?;
+                let out = GuestOut::new(pointee, host_pointer, given_argument == Some(index), boundary)?;
                 words[offset as usize] = out.temporary;
                 out_parameters.push(out);
                 continue;

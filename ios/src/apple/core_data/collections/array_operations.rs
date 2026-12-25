@@ -41,6 +41,7 @@ pub(super) fn register_methods(array: Class, mutable_array: Class) {
             ("indexOfObjectIdenticalTo:", array_index_identical as usize),
             ("isEqualToArray:", array_is_equal as usize),
             ("isEqual:", array_is_equal as usize),
+            ("hash", super::count_as_hash as usize),
             ("makeObjectsPerformSelector:", array_make_perform as usize),
             (
                 "makeObjectsPerformSelector:withObject:",

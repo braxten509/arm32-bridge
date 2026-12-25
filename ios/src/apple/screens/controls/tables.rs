@@ -3,8 +3,8 @@
 //! Used by `screens::tables` (`registered_class`, `selected`, `same_path`, `select_path`,
 //! `deselect_path`, `clear_selection`), sibling `collections`, and table tests.
 //!
-//! Uses `super::{control, helpers, labels, scroll}`, `core_data::collections`,
-//! `graphics::geometry`, `screens::views`, `shared::{object, properties, stubs}`, and
+//! Uses `super::{control, helpers, labels, scroll}`, `core_data::collections`, `graphics::geometry`,
+//! `screens::{tables, views}`, `shared::{counted, object, properties}`, and
 //! `apple_objects::runtime`.
 //!
 //! Main parts, in order: default dimensions and tables, crate-internal reuse/selection queries,
@@ -22,10 +22,11 @@ use super::labels;
 use super::scroll::scroll_init_with_frame;
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::screens::tables;
 use crate::apple::screens::views::{built_for_ios6, screen_points, view_state};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
-use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_ROW_HEIGHT: f64 = 44.0;
@@ -96,36 +97,56 @@ pub(crate) fn same_path(first: Id, second: Id) -> bool {
 
 /// Selects `path` on `view`, honoring `allowsMultipleSelection` and clearing on nil.
 pub(crate) fn select_path(view: Id, path: Id) {
+    add_path(view, path, get_flag(view, "allowsMultipleSelection", false));
+}
+
+/// Selects `path` on `view`, next to the others when there may be `many`.
+pub(crate) fn add_path(view: Id, path: Id, many: bool) {
     let mut list = selected(view);
-    select_in(
-        &mut list,
-        path,
-        get_flag(view, "allowsMultipleSelection", false),
-        &same_path,
-    );
-    SELECTED
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .insert(view, list);
+    select_in(&mut list, path, many, &same_path);
+    keep_selected(view, list);
+}
+
+/// Holds the selected paths of `view`, and lets go of those held before.
+fn keep_selected(view: Id, list: Vec<Id>) {
+    for &path in &list {
+        counted::retain(path);
+    }
+    let old = {
+        let mut selected = SELECTED.lock().unwrap();
+        let selected = selected.get_or_insert_with(HashMap::new);
+        if list.is_empty() {
+            selected.remove(&view)
+        } else {
+            selected.insert(view, list)
+        }
+    };
+    for path in old.unwrap_or_default() {
+        counted::autorelease(path);
+    }
+}
+
+/// Lets go of what is kept for a view that is no more.
+fn forget(view: Id) {
+    if let Some(table) = REGISTERED.lock().unwrap().as_mut() {
+        table.retain(|key, _| key.0 != view);
+    }
+    let old = SELECTED.lock().unwrap().as_mut().and_then(|table| table.remove(&view));
+    for path in old.unwrap_or_default() {
+        counted::release(path);
+    }
 }
 
 /// Removes `path` from `view`'s selected index paths.
 pub(crate) fn deselect_path(view: Id, path: Id) {
     let mut list = selected(view);
     deselect_in(&mut list, path, &same_path);
-    SELECTED
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .insert(view, list);
+    keep_selected(view, list);
 }
 
 /// Clears all selected rows or items for `view` (called on `-reloadData`).
 pub(crate) fn clear_selection(view: Id) {
-    if let Some(table) = SELECTED.lock().unwrap().as_mut() {
-        table.remove(&view);
-    }
+    keep_selected(view, Vec::new());
 }
 
 /// Registers `UITableView`, `UITableViewController`, and `UITableViewCell`.
@@ -208,10 +229,11 @@ pub(super) fn register() {
             ("setIndentationLevel:", cell_set_indentation as usize),
             ("isSelected", control::selected_getter()),
             ("isHighlighted", labels::highlighted_getter()),
-            ("prepareForReuse", stubs::return_nothing as usize),
+            ("prepareForReuse", cell_prepare as usize),
         ],
     );
     let _ = cell_set_reuse_identifier_unused;
+    runtime::on_object_finished(forget);
 }
 
 /// Associates a reuse key on `view` with `class` for dequeuing cells or supplementary views.
@@ -286,8 +308,8 @@ pub(super) fn clears_selection_methods() -> [(&'static str, usize); 2] {
 
 define_property!(table_style, table_set_style_unused, "style", isize, 0);
 define_property!(table_data_source, table_set_data_source, "dataSource", assign, 0);
-define_property!(table_header, table_set_header, "tableHeaderView", id, 0);
-define_property!(table_footer, table_set_footer, "tableFooterView", id, 0);
+define_property!(table_header, keep_header, "tableHeaderView", id, 0);
+define_property!(table_footer, keep_footer, "tableFooterView", id, 0);
 define_property!(
     table_row_height,
     table_set_row_height,
@@ -364,7 +386,7 @@ define_property!(cell_background_view, keep_background_view, "backgroundView", i
 define_property!(controller_refresh, controller_set_refresh, "refreshControl", id, 0);
 define_property!(
     cell_selected_background_view,
-    cell_set_selected_background_view,
+    keep_selected_background_view,
     "selectedBackgroundView",
     id,
     0
@@ -384,7 +406,12 @@ pub(crate) fn heading_parts() -> [(&'static str, usize); 5] {
 
 /// Takes the view that was behind the content away when another one comes.
 fn leave_background(this: Id, next: Id) {
-    let old = get_id(this, "backgroundView");
+    leave_part(this, "backgroundView", next);
+}
+
+/// Takes the view kept under `key` away when another one comes.
+fn leave_part(this: Id, key: &'static str, next: Id) {
+    let old = get_id(this, key);
     if old != 0 && old != next && view_state(old).superview == this {
         runtime::send(old, "removeFromSuperview", &[]);
     }
@@ -407,6 +434,34 @@ extern "C" fn cell_set_background_view(this: Id, selector: Sel, view: Id) {
     runtime::send(this, "insertSubview:atIndex:", &[view, 0]);
 }
 
+extern "C" fn cell_set_selected_background_view(this: Id, selector: Sel, view: Id) {
+    leave_part(this, "selectedBackgroundView", view);
+    keep_selected_background_view(this, selector, view);
+    runtime::send(this, "setNeedsLayout", &[]);
+}
+
+/// Has a cell forget how its last row looked.
+extern "C" fn cell_prepare(this: Id, _: Sel) {
+    for key in ["highlighted", "deleteOpen", "tapping", "swiping"] {
+        if get_flag(this, key, false) {
+            property_set(this, key, 0);
+            runtime::send(this, "setNeedsLayout", &[]);
+        }
+    }
+}
+
+extern "C" fn table_set_header(this: Id, selector: Sel, view: Id) {
+    leave_part(this, "tableHeaderView", view);
+    keep_header(this, selector, view);
+    tables::lay_out_again(this);
+}
+
+extern "C" fn table_set_footer(this: Id, selector: Sel, view: Id) {
+    leave_part(this, "tableFooterView", view);
+    keep_footer(this, selector, view);
+    tables::lay_out_again(this);
+}
+
 /// The table itself puts it behind its rows, wherever it is scrolled to.
 extern "C" fn table_set_background_view(this: Id, selector: Sel, view: Id) {
     leave_background(this, view);
@@ -415,6 +470,18 @@ extern "C" fn table_set_background_view(this: Id, selector: Sel, view: Id) {
 }
 
 extern "C" fn table_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
+    let style = property_get(this, "style").unwrap_or(0) as isize;
+    let selector = runtime::sel("initWithFrame:style:");
+    let Some(implementation) = runtime::imp_for(this, selector) else {
+        return start_table(this, frame);
+    };
+    // SAFETY: the method takes a rectangle and a style and answers the table.
+    let method: extern "C" fn(Id, Sel, Rect, isize) -> Id = unsafe { std::mem::transmute(implementation) };
+    method(this, selector, frame, style)
+}
+
+/// Makes the table without asking a game's class, whose own ways to begin may each call the other one.
+fn start_table(this: Id, frame: Rect) -> Id {
     let this = scroll_init_with_frame(this, 0, frame);
     let color = match (property_get(this, "style").unwrap_or(0), built_for_ios6()) {
         (0, _) => WHITE,
@@ -427,7 +494,7 @@ extern "C" fn table_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
 
 extern "C" fn table_init_with_style(this: Id, _: Sel, frame: Rect, style: isize) -> Id {
     property_set(this, "style", style as u64);
-    call_rect(this, "initWithFrame:", frame)
+    start_table(this, frame)
 }
 
 extern "C" fn table_register_class(this: Id, _: Sel, class: Class, identifier: Id) {
@@ -435,6 +502,9 @@ extern "C" fn table_register_class(this: Id, _: Sel, class: Class, identifier: I
 }
 
 extern "C" fn table_number_of_sections(this: Id, _: Sel) -> isize {
+    if let Some(count) = tables::known_sections(this) {
+        return count as isize;
+    }
     let source = get_id(this, "dataSource");
     tell(source, "numberOfSectionsInTableView:", &[this])
         .map(|count| count as isize)
@@ -442,6 +512,12 @@ extern "C" fn table_number_of_sections(this: Id, _: Sel) -> isize {
 }
 
 extern "C" fn table_rows_in_section(this: Id, _: Sel, section: isize) -> isize {
+    if section < 0 {
+        return 0;
+    }
+    if let Some(count) = tables::known_rows(this, section as usize) {
+        return count as isize;
+    }
     let source = get_id(this, "dataSource");
     tell(source, "tableView:numberOfRowsInSection:", &[this, section as usize])
         .map(|count| count as isize)
@@ -458,7 +534,7 @@ extern "C" fn table_selected_rows(this: Id, _: Sel) -> Id {
     if list.is_empty() {
         0
     } else {
-        collections::array_from(&list)
+        collections::array_autoreleased(&list)
     }
 }
 

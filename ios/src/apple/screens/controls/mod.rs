@@ -114,7 +114,7 @@ pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
 pub(crate) use scroll_motion::frame_delay;
 pub(crate) use spinners::spinner_show;
 pub(crate) use tables::{
-    clear_selection, deselect_path, heading_parts, registered_class, same_path, select_path, selected,
+    add_path, clear_selection, deselect_path, heading_parts, registered_class, same_path, select_path, selected,
 };
 pub(super) use wheel_picker::pieces as picker_pieces;
 

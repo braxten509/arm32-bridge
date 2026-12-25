@@ -8,20 +8,25 @@
 //! Main parts, in order: `register`, the tables (cloud, people, maps, games and shop), and the
 //! methods that need more than a table: the values of a cloud record and the pictures of a song.
 
+use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{Close, EmptyList, Fill, Itself, Make, Nothing, Tell, Whole};
+use crate::apple::shared::described::Answer::{
+    Close, EmptyList, Fails, Fill, Itself, Make, Nothing, Same, Tell, Whole,
+};
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Text, Weak, Whole as Number};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, BARE};
-use crate::apple::shared::object::methods;
+use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
-use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach;
 
 const NO: isize = 0;
 const NIL: Told = Told::Whole(0);
 const SHOWN: &str = "gamebridgeAnswerShown";
+/// What `GKErrorCommunicationsFailure`, number 3, says.
+const NO_MATCH: &str = "The requested operation could not be completed due to an error communicating with the server.";
 const NO_MAP: Told = Failure("MKErrorDomain", 2, "The server failed to handle a request");
 
 pub(super) fn register() {
@@ -31,15 +36,21 @@ pub(super) fn register() {
     methods(
         runtime::class_named("CKRecord"),
         &[
+            ("initWithRecordType:", new_record as usize),
+            ("initWithRecordType:zoneID:", new_record_in as usize),
             ("objectForKey:", value_for as usize),
             ("objectForKeyedSubscript:", value_for as usize),
-            ("valueForKey:", value_for as usize),
+            ("valueForKey:", any_value_for as usize),
             ("setObject:forKey:", set_value as usize),
             ("setObject:forKeyedSubscript:", set_value as usize),
             ("setValue:forKey:", set_value as usize),
             ("allKeys", all_keys as usize),
             ("changedKeys", all_keys as usize),
         ],
+    );
+    class_methods(
+        runtime::class_named("CKRecordZone"),
+        &[("defaultRecordZone", usual_zone as usize)],
     );
     methods(
         runtime::class_named("MPMediaItemArtwork"),
@@ -67,7 +78,6 @@ const CLOUD: &[Described] = &[
     Described {
         name: "CKRecordZone",
         properties: &[("zoneID", Copied)],
-        of_class: &[("defaultRecordZone", Make(&[]))],
         of_object: &[("initWithZoneID:", Fill(&["zoneID"]))],
         ..BARE
     },
@@ -80,11 +90,7 @@ const CLOUD: &[Described] = &[
             ("modificationDate", Copied),
             ("recordChangeTag", Copied),
         ],
-        of_object: &[
-            ("initWithRecordType:", Fill(&["recordType"])),
-            ("initWithRecordType:recordID:", Fill(&["recordType", "recordID"])),
-            ("initWithRecordType:zoneID:", Fill(&["recordType"])),
-        ],
+        of_object: &[("initWithRecordType:recordID:", Fill(&["recordType", "recordID"]))],
         ..BARE
     },
     Described {
@@ -270,7 +276,6 @@ const MAPS: &[Described] = &[
         properties: &[
             ("identifier", Copied),
             ("proximityUUID", Copied),
-            ("UUID", Copied),
             ("major", Copied),
             ("minor", Copied),
             ("notifyEntryStateOnDisplay", Flag(false)),
@@ -280,7 +285,9 @@ const MAPS: &[Described] = &[
                 "initWithProximityUUID:identifier:",
                 Fill(&["proximityUUID", "identifier"]),
             ),
-            ("initWithUUID:identifier:", Fill(&["UUID", "identifier"])),
+            ("initWithUUID:identifier:", Fill(&["proximityUUID", "identifier"])),
+            // Two names for the same thing.
+            ("UUID", Same("proximityUUID")),
         ],
         ..BARE
     },
@@ -415,8 +422,14 @@ const GAMES: &[Described] = &[
             ("players", EmptyList),
             ("playerIDs", EmptyList),
             ("expectedPlayerCount", Whole(NO)),
-            ("sendData:toPlayers:dataMode:error:", Whole(NO)),
-            ("sendDataToAllPlayers:withDataMode:error:", Whole(NO)),
+            (
+                "sendData:toPlayers:dataMode:error:",
+                Fails(3, "GKErrorDomain", 3, NO_MATCH),
+            ),
+            (
+                "sendDataToAllPlayers:withDataMode:error:",
+                Fails(2, "GKErrorDomain", 3, NO_MATCH),
+            ),
             ("voiceChatWithName:", Nothing),
             ("disconnect", Nothing),
             ("chooseBestHostingPlayerWithCompletionHandler:", Tell(0, &[NIL])),
@@ -478,6 +491,53 @@ fn values_of(record: Id) -> Id {
             counted::release(made);
             made
         }
+    }
+}
+
+/// A new object of `class`, begun by `message`.
+fn made(class: &str, message: &str, arguments: &[usize]) -> Id {
+    let new = runtime::send(runtime::class_named(class), "alloc", &[]);
+    counted::autorelease(runtime::send(new, message, arguments))
+}
+
+extern "C" fn usual_zone(_class: Class, _: Sel) -> Id {
+    let name = made("CKRecordZoneID", "init", &[]);
+    made("CKRecordZone", "initWithZoneID:", &[name])
+}
+
+extern "C" fn new_record(this: Id, selector: Sel, kind: Id) -> Id {
+    new_record_in(this, selector, kind, 0)
+}
+
+/// A record without a name of its own gets one nobody else has.
+extern "C" fn new_record_in(this: Id, _: Sel, kind: Id, zone: Id) -> Id {
+    let number = runtime::send(runtime::class_named("NSUUID"), "UUID", &[]);
+    let text = runtime::send(number, "UUIDString", &[]);
+    let zone = if zone == 0 {
+        made("CKRecordZoneID", "init", &[])
+    } else {
+        zone
+    };
+    let name = made("CKRecordID", "initWithRecordName:zoneID:", &[text, zone]);
+    runtime::send(this, "initWithRecordType:recordID:", &[kind, name])
+}
+
+/// The parts every record has go by their names here too.
+extern "C" fn any_value_for(this: Id, selector: Sel, key: Id) -> Id {
+    const PARTS: [&str; 5] = [
+        "recordType",
+        "recordID",
+        "creationDate",
+        "modificationDate",
+        "recordChangeTag",
+    ];
+    if key == 0 {
+        return 0;
+    }
+    let text = string::get(key);
+    match PARTS.iter().find(|part| **part == text) {
+        Some(part) => runtime::send(this, part, &[]),
+        None => value_for(this, selector, key),
     }
 }
 
@@ -544,7 +604,11 @@ extern "C" fn artwork_image(this: Id, _: Sel, size: Size) -> Id {
     if asks == 0 {
         return property_get(this, "image").unwrap_or(0) as Id;
     }
+    // The game may let go of the picture from within the block.
+    let asks = mach::block_copy(asks as *mut mach::BlockHeader) as usize;
     let block = asks as *const mach::BlockHeader;
     let ask: extern "C" fn(usize, Size) -> Id = unsafe { std::mem::transmute((*block).invoke) };
-    ask(asks, size)
+    let image = ask(asks, size);
+    mach::block_release(asks as *mut mach::BlockHeader);
+    image
 }

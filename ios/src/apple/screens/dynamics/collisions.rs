@@ -151,7 +151,15 @@ extern "C" fn add_path(this: Id, selector: Sel, name: Id, path: Id) {
     let shape = edges_of(runtime::send(path, "CGPath", &[]), false);
     // The game may change its path later without moving the wall.
     let path = runtime::send(path, "copy", &[]);
-    counted::keep(name);
+    // The game may change its name for the wall later too.
+    let name = match name {
+        0 => 0,
+        name if runtime::responds(name, "copyWithZone:") => runtime::send(name, "copy", &[]),
+        name => {
+            counted::keep(name);
+            name
+        }
+    };
     remove_wall(this, selector, name);
     let wall = Wall {
         key: new_key(),

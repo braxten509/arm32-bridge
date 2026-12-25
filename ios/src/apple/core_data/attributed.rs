@@ -79,6 +79,7 @@ pub fn register(registry: &mut Registry) {
             ("copyWithZone:", copy_with_zone as usize),
             ("mutableCopyWithZone:", mutable_copy_with_zone as usize),
             ("isEqual:", is_equal as usize),
+            ("hash", hash as usize),
             ("isEqualToAttributedString:", is_equal as usize),
             ("description", description as usize),
         ],
@@ -323,6 +324,10 @@ extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
             .iter()
             .zip(right.iter())
             .all(|(first, second)| first.length == second.length && pairs_equal(&first.attributes, &second.attributes))
+}
+
+extern "C" fn hash(this: Id, _: Sel) -> usize {
+    text(this).len()
 }
 
 extern "C" fn description(this: Id, _: Sel) -> Id {

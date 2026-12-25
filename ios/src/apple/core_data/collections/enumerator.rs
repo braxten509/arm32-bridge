@@ -4,7 +4,7 @@
 //! `reverseObjectEnumerator`, and `keyEnumerator`, and exported via `super::enumerator` for
 //! callers constructing custom enumerators (such as `NSSet`).
 //!
-//! Uses `super::{array, dictionary, hash_order}`, `crate::apple::shared::object`, and
+//! Uses `super::{array, dictionary}`, `crate::apple::shared::object`, and
 //! `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: class static, public `enumerator`, sibling `register`, `NSEnumerator`
@@ -14,7 +14,6 @@ use std::sync::OnceLock;
 
 use super::array::{array_from, array_items};
 use super::dictionary::{dictionary_pairs, pairs};
-use super::hash_order::hash_order;
 use super::{COLLECTION_INSTANCE_SIZE, PAYLOAD_OFFSET};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::self_counted;
@@ -108,7 +107,7 @@ extern "C" fn array_reverse_enumerator(this: Id, _: Sel) -> Id {
 
 /// Enumerates keys directly from our own storage (subclasses with custom storage override it).
 extern "C" fn dictionary_key_enumerator(this: Id, _: Sel) -> Id {
-    enumerator(hash_order(&pairs(this).iter().map(|(key, _)| *key).collect::<Vec<_>>()))
+    enumerator(pairs(this).in_order().into_iter().map(|(key, _)| key).collect())
 }
 
 extern "C" fn dictionary_object_enumerator(this: Id, _: Sel) -> Id {

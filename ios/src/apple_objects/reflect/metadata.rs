@@ -293,6 +293,14 @@ fn property_records(list: usize) -> Vec<usize> {
         .collect()
 }
 
+/// What a class says about a property it declares, such as `T@"NSString",C,D,N`.
+pub(crate) fn property_attributes(class: Class, name: &str) -> Option<String> {
+    match find_property(class, name) {
+        0 => None,
+        property => Some(unsafe { cstr(read::<usize>(property + POINTER_BYTES)) }),
+    }
+}
+
 extern "C" fn get_property(class: Class, name: *const libc::c_char) -> usize {
     if class == 0 || name.is_null() {
         return 0;

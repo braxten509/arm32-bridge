@@ -11,6 +11,7 @@ use super::{flag, frame_of, get_id, new_view, rows_of, set_frame, string, tell};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls;
+use crate::apple::screens::views::view_state;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -88,7 +89,7 @@ define_property!(
 );
 define_property!(
     editing_accessory_view,
-    set_editing_accessory_view,
+    keep_editing_accessory_view,
     "editingAccessoryView",
     id,
     0
@@ -96,12 +97,24 @@ define_property!(
 define_property!(indents, set_indents, "shouldIndentWhileEditing", bool, true);
 define_property!(reorders, set_reorders, "showsReorderControl", bool, false);
 
+extern "C" fn set_editing_accessory_view(this: Id, selector: Sel, view: Id) {
+    let old = get_id(this, "editingAccessoryView");
+    if old != 0 && old != view && view_state(old).superview == this {
+        runtime::send(old, "removeFromSuperview", &[]);
+    }
+    keep_editing_accessory_view(this, selector, view);
+    runtime::send(this, "setNeedsLayout", &[]);
+}
+
 extern "C" fn table_edit(this: Id, _: Sel, editing: u8) {
     runtime::send(this, "setEditing:animated:", &[usize::from(editing), 0]);
 }
 
 extern "C" fn table_edit_animated(this: Id, _: Sel, editing: u8, _animated: u8) {
     if flag(this, "editing", false) == (editing != 0) {
+        if editing == 0 {
+            close_delete_buttons(this);
+        }
         return;
     }
     property_set(this, "editing", u64::from(editing != 0));
@@ -242,7 +255,12 @@ pub(super) fn open_delete_button(cell: Id, by_swipe: bool) {
     if by_swipe && (flag(table, "editing", false) || style_of(table, path) != STYLE_DELETE) {
         return;
     }
+    let was_open = flag(cell, "deleteOpen", false);
     close_delete_buttons(table);
+    if was_open {
+        // The round button closes what it opened.
+        return;
+    }
     set_cell_open(cell, 0, 1);
     if by_swipe {
         let name = "tableView:willBeginEditingRowAtIndexPath:";
