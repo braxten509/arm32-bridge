@@ -76,6 +76,10 @@ pub(super) fn register() {
         cache,
         &[
             ("initWithMemoryCapacity:diskCapacity:diskPath:", url_cache_init as usize),
+            (
+                "initWithMemoryCapacity:diskCapacity:directoryURL:",
+                url_cache_init as usize,
+            ),
             ("memoryCapacity", url_cache_memory as usize),
             ("diskCapacity", url_cache_disk as usize),
             ("setMemoryCapacity:", url_cache_set_memory as usize),

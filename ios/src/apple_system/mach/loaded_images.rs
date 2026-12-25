@@ -49,6 +49,7 @@ pub(super) fn register(registry: &mut Registry) {
         "_dyld_register_func_for_remove_image",
         dyld_register_remove_image as usize,
     );
+    registry.function("_dyld_is_objc_constant", dyld_is_constant_object as usize);
     registry.function("_NSGetMachExecuteHeader", get_execute_header as usize);
     registry.function("getsectbynamefromheader", get_section_record as usize);
     registry.function("getsectbynamefromheader_64", get_section_record as usize);
@@ -61,6 +62,11 @@ pub(super) fn register(registry: &mut Registry) {
 
 extern "C" fn dyld_image_count() -> u32 {
     images::image_count() as u32
+}
+
+/// Whether an object is one of the constants in Apple's own library file. We have no such file.
+extern "C" fn dyld_is_constant_object(_kind: u32, _object: usize) -> bool {
+    false
 }
 
 extern "C" fn dyld_get_image_header(index: u32) -> usize {

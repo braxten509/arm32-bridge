@@ -233,6 +233,7 @@ ios/iphone_32bit_reader/**
 ios/cxxrt/**
 ios/guest32-cxx/**
 ios/libcxx64/**
+ios/swift_libraries/**
 # Android phone app and launcher
 android/settings.gradle.kts
 android/build.gradle.kts

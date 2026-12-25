@@ -1,0 +1,207 @@
+# Apple's units of measure, as an iPhone answers for each public one of NSUnit.h.
+#
+# Columns: class, class property, symbol, how many base units one is, what is added to that
+# (or "divided": the number divided by an amount gives the base amount), and "base" if it is the base unit.
+NSUnitAcceleration	metersPerSecondSquared	m/s²	1.0	0.0	base
+NSUnitAcceleration	gravity	g	9.81	0.0
+NSUnitAngle	degrees	°	1.0	0.0	base
+NSUnitAngle	arcMinutes	ʹ	0.016667	0.0
+NSUnitAngle	arcSeconds	ʺ	0.00027778	0.0
+NSUnitAngle	radians	rad	57.29577951308232	0.0
+NSUnitAngle	gradians	grad	0.9	0.0
+NSUnitAngle	revolutions	rev	360.0	0.0
+NSUnitArea	squareMegameters	Mm²	1000000000000.0	0.0
+NSUnitArea	squareKilometers	km²	1000000.0	0.0
+NSUnitArea	squareMeters	m²	1.0	0.0	base
+NSUnitArea	squareCentimeters	cm²	0.0001	0.0
+NSUnitArea	squareMillimeters	mm²	1e-06	0.0
+NSUnitArea	squareMicrometers	µm²	1e-12	0.0
+NSUnitArea	squareNanometers	nm²	1e-18	0.0
+NSUnitArea	squareInches	in²	0.00064516	0.0
+NSUnitArea	squareFeet	ft²	0.09290304	0.0
+NSUnitArea	squareYards	yd²	0.83612736	0.0
+NSUnitArea	squareMiles	mi²	2589988.110336	0.0
+NSUnitArea	acres	ac	4046.8564224	0.0
+NSUnitArea	ares	a	100.0	0.0
+NSUnitArea	hectares	ha	10000.0	0.0
+NSUnitConcentrationMass	gramsPerLiter	g/L	1.0	0.0	base
+NSUnitConcentrationMass	milligramsPerDeciliter	mg/dL	0.01	0.0
+NSUnitDispersion	partsPerMillion	ppm	1.0	0.0	base
+NSUnitDuration	hours	hr	3600.0	0.0
+NSUnitDuration	minutes	min	60.0	0.0
+NSUnitDuration	seconds	s	1.0	0.0	base
+NSUnitDuration	milliseconds	ms	0.001	0.0
+NSUnitDuration	microseconds	µs	1e-06	0.0
+NSUnitDuration	nanoseconds	ns	1e-09	0.0
+NSUnitDuration	picoseconds	ps	1e-12	0.0
+NSUnitElectricCharge	coulombs	C	1.0	0.0	base
+NSUnitElectricCharge	megaampereHours	MAh	3600000000.0	0.0
+NSUnitElectricCharge	kiloampereHours	kAh	3600000.0	0.0
+NSUnitElectricCharge	ampereHours	Ah	3600.0	0.0
+NSUnitElectricCharge	milliampereHours	mAh	3.6	0.0
+NSUnitElectricCharge	microampereHours	µAh	0.0036	0.0
+NSUnitElectricCurrent	megaamperes	MA	1000000.0	0.0
+NSUnitElectricCurrent	kiloamperes	kA	1000.0	0.0
+NSUnitElectricCurrent	amperes	A	1.0	0.0	base
+NSUnitElectricCurrent	milliamperes	mA	0.001	0.0
+NSUnitElectricCurrent	microamperes	µA	1e-06	0.0
+NSUnitElectricPotentialDifference	megavolts	MV	1000000.0	0.0
+NSUnitElectricPotentialDifference	kilovolts	kV	1000.0	0.0
+NSUnitElectricPotentialDifference	volts	V	1.0	0.0	base
+NSUnitElectricPotentialDifference	millivolts	mV	0.001	0.0
+NSUnitElectricPotentialDifference	microvolts	µV	1e-06	0.0
+NSUnitElectricResistance	megaohms	MΩ	1000000.0	0.0
+NSUnitElectricResistance	kiloohms	kΩ	1000.0	0.0
+NSUnitElectricResistance	ohms	Ω	1.0	0.0	base
+NSUnitElectricResistance	milliohms	mΩ	0.001	0.0
+NSUnitElectricResistance	microohms	µΩ	1e-06	0.0
+NSUnitEnergy	kilojoules	kJ	1000.0	0.0
+NSUnitEnergy	joules	J	1.0	0.0	base
+NSUnitEnergy	kilocalories	kCal	4184.0	0.0
+NSUnitEnergy	calories	cal	4.184	0.0
+NSUnitEnergy	kilowattHours	kWh	3600000.0	0.0
+NSUnitFrequency	terahertz	THz	1000000000000.0	0.0
+NSUnitFrequency	gigahertz	GHz	1000000000.0	0.0
+NSUnitFrequency	megahertz	MHz	1000000.0	0.0
+NSUnitFrequency	kilohertz	kHz	1000.0	0.0
+NSUnitFrequency	hertz	Hz	1.0	0.0	base
+NSUnitFrequency	millihertz	mHz	0.001	0.0
+NSUnitFrequency	microhertz	µHz	1e-06	0.0
+NSUnitFrequency	nanohertz	nHz	1e-09	0.0
+NSUnitFrequency	framesPerSecond	fps	1.0	0.0
+NSUnitFuelEfficiency	litersPer100Kilometers	L/100km	1.0	0.0	base
+NSUnitFuelEfficiency	milesPerImperialGallon	mpg	282.481	divided
+NSUnitFuelEfficiency	milesPerGallon	mpg	235.215	divided
+NSUnitInformationStorage	bytes	B	1.0	0.0	base
+NSUnitInformationStorage	bits	bit	0.125	0.0
+NSUnitInformationStorage	nibbles	nibble	0.5	0.0
+NSUnitInformationStorage	yottabytes	YB	1e+24	0.0
+NSUnitInformationStorage	zettabytes	ZB	1e+21	0.0
+NSUnitInformationStorage	exabytes	EB	1e+18	0.0
+NSUnitInformationStorage	petabytes	PB	1000000000000000.0	0.0
+NSUnitInformationStorage	terabytes	TB	1000000000000.0	0.0
+NSUnitInformationStorage	gigabytes	GB	1000000000.0	0.0
+NSUnitInformationStorage	megabytes	MB	1000000.0	0.0
+NSUnitInformationStorage	kilobytes	kB	1000.0	0.0
+NSUnitInformationStorage	yottabits	Yb	1.25e+23	0.0
+NSUnitInformationStorage	zettabits	Zb	1.25e+20	0.0
+NSUnitInformationStorage	exabits	Eb	1.25e+17	0.0
+NSUnitInformationStorage	petabits	Pb	125000000000000.0	0.0
+NSUnitInformationStorage	terabits	Tb	125000000000.0	0.0
+NSUnitInformationStorage	gigabits	Gb	125000000.0	0.0
+NSUnitInformationStorage	megabits	Mb	125000.0	0.0
+NSUnitInformationStorage	kilobits	kb	125.0	0.0
+NSUnitInformationStorage	yobibytes	YiB	1.2089258196146292e+24	0.0
+NSUnitInformationStorage	zebibytes	ZiB	1.1805916207174113e+21	0.0
+NSUnitInformationStorage	exbibytes	EiB	1.152921504606847e+18	0.0
+NSUnitInformationStorage	pebibytes	PiB	1125899906842624.0	0.0
+NSUnitInformationStorage	tebibytes	TiB	1099511627776.0	0.0
+NSUnitInformationStorage	gibibytes	GiB	1073741824.0	0.0
+NSUnitInformationStorage	mebibytes	MiB	1048576.0	0.0
+NSUnitInformationStorage	kibibytes	KiB	1024.0	0.0
+NSUnitInformationStorage	yobibits	Yib	1.5111572745182865e+23	0.0
+NSUnitInformationStorage	zebibits	Zib	1.4757395258967641e+20	0.0
+NSUnitInformationStorage	exbibits	Eib	1.4411518807585587e+17	0.0
+NSUnitInformationStorage	pebibits	Pib	140737488355328.0	0.0
+NSUnitInformationStorage	tebibits	Tib	137438953472.0	0.0
+NSUnitInformationStorage	gibibits	Gib	134217728.0	0.0
+NSUnitInformationStorage	mebibits	Mib	131072.0	0.0
+NSUnitInformationStorage	kibibits	Kib	128.0	0.0
+NSUnitLength	megameters	Mm	1000000.0	0.0
+NSUnitLength	kilometers	km	1000.0	0.0
+NSUnitLength	hectometers	hm	100.0	0.0
+NSUnitLength	decameters	dam	10.0	0.0
+NSUnitLength	meters	m	1.0	0.0	base
+NSUnitLength	decimeters	dm	0.1	0.0
+NSUnitLength	centimeters	cm	0.01	0.0
+NSUnitLength	millimeters	mm	0.001	0.0
+NSUnitLength	micrometers	µm	1e-06	0.0
+NSUnitLength	nanometers	nm	1e-09	0.0
+NSUnitLength	picometers	pm	1e-12	0.0
+NSUnitLength	inches	in	0.0254	0.0
+NSUnitLength	feet	ft	0.3048	0.0
+NSUnitLength	yards	yd	0.9144	0.0
+NSUnitLength	miles	mi	1609.344	0.0
+NSUnitLength	scandinavianMiles	smi	10000.0	0.0
+NSUnitLength	lightyears	ly	9460730472580800.0	0.0
+NSUnitLength	nauticalMiles	NM	1852.0	0.0
+NSUnitLength	fathoms	ftm	1.8288	0.0
+NSUnitLength	furlongs	fur	201.168	0.0
+NSUnitLength	astronomicalUnits	ua	149597870700.0	0.0
+NSUnitLength	parsecs	pc	3.085677581491367e+16	0.0
+NSUnitIlluminance	lux	lx	1.0	0.0	base
+NSUnitMass	kilograms	kg	1.0	0.0	base
+NSUnitMass	grams	g	0.001	0.0
+NSUnitMass	decigrams	dg	0.0001	0.0
+NSUnitMass	centigrams	cg	1e-05	0.0
+NSUnitMass	milligrams	mg	1e-06	0.0
+NSUnitMass	micrograms	µg	1e-09	0.0
+NSUnitMass	nanograms	ng	1e-12	0.0
+NSUnitMass	picograms	pg	1e-15	0.0
+NSUnitMass	ounces	oz	0.0283495	0.0
+NSUnitMass	poundsMass	lb	0.453592	0.0
+NSUnitMass	stones	st	6.35029	0.0
+NSUnitMass	metricTons	t	1000.0	0.0
+NSUnitMass	shortTons	ton	907.185	0.0
+NSUnitMass	carats	ct	0.0002	0.0
+NSUnitMass	ouncesTroy	oz t	0.03110348	0.0
+NSUnitMass	slugs	slug	14.5939	0.0
+NSUnitPower	terawatts	TW	1000000000000.0	0.0
+NSUnitPower	gigawatts	GW	1000000000.0	0.0
+NSUnitPower	megawatts	MW	1000000.0	0.0
+NSUnitPower	kilowatts	kW	1000.0	0.0
+NSUnitPower	watts	W	1.0	0.0	base
+NSUnitPower	milliwatts	mW	0.001	0.0
+NSUnitPower	microwatts	µW	1e-06	0.0
+NSUnitPower	nanowatts	nW	1e-09	0.0
+NSUnitPower	picowatts	pW	1e-12	0.0
+NSUnitPower	femtowatts	fW	1e-15	0.0
+NSUnitPower	horsepower	hp	745.7	0.0
+NSUnitPressure	newtonsPerMetersSquared	N/m²	1.0	0.0	base
+NSUnitPressure	gigapascals	GPa	1000000000.0	0.0
+NSUnitPressure	megapascals	MPa	1000000.0	0.0
+NSUnitPressure	kilopascals	kPa	1000.0	0.0
+NSUnitPressure	hectopascals	hPa	100.0	0.0
+NSUnitPressure	inchesOfMercury	inHg	3386.39	0.0
+NSUnitPressure	bars	bar	100000.0	0.0
+NSUnitPressure	millibars	mbar	100.0	0.0
+NSUnitPressure	millimetersOfMercury	mmHg	133.322	0.0
+NSUnitPressure	poundsForcePerSquareInch	psi	6894.76	0.0
+NSUnitSpeed	metersPerSecond	m/s	1.0	0.0	base
+NSUnitSpeed	kilometersPerHour	km/h	0.277778	0.0
+NSUnitSpeed	milesPerHour	mph	0.44704	0.0
+NSUnitSpeed	knots	kn	0.514444	0.0
+NSUnitTemperature	kelvin	K	1.0	0.0	base
+NSUnitTemperature	celsius	°C	1.0	273.15
+NSUnitTemperature	fahrenheit	°F	0.55555555555556	255.37222222222428
+NSUnitVolume	megaliters	ML	1000000.0	0.0
+NSUnitVolume	kiloliters	kL	1000.0	0.0
+NSUnitVolume	liters	L	1.0	0.0	base
+NSUnitVolume	deciliters	dL	0.1	0.0
+NSUnitVolume	centiliters	cL	0.01	0.0
+NSUnitVolume	milliliters	mL	0.001	0.0
+NSUnitVolume	cubicKilometers	km³	1000000000000.0	0.0
+NSUnitVolume	cubicMeters	m³	1000.0	0.0
+NSUnitVolume	cubicDecimeters	dm³	1.0	0.0
+NSUnitVolume	cubicCentimeters	cm³	0.001	0.0
+NSUnitVolume	cubicMillimeters	mm³	1e-06	0.0
+NSUnitVolume	cubicInches	in³	0.0163871	0.0
+NSUnitVolume	cubicFeet	ft³	28.3168	0.0
+NSUnitVolume	cubicYards	yd³	764.555	0.0
+NSUnitVolume	cubicMiles	mi³	4168000000000.0	0.0
+NSUnitVolume	acreFeet	af	1233000.0	0.0
+NSUnitVolume	bushels	bsh	35.2391	0.0
+NSUnitVolume	teaspoons	tsp	0.00492892	0.0
+NSUnitVolume	tablespoons	tbsp	0.0147868	0.0
+NSUnitVolume	fluidOunces	fl oz	0.0295735	0.0
+NSUnitVolume	cups	cup	0.24	0.0
+NSUnitVolume	pints	pt	0.473176	0.0
+NSUnitVolume	quarts	qt	0.946353	0.0
+NSUnitVolume	gallons	gal	3.78541	0.0
+NSUnitVolume	imperialTeaspoons	tsp	0.00591939	0.0
+NSUnitVolume	imperialTablespoons	tbsp	0.0177582	0.0
+NSUnitVolume	imperialFluidOunces	fl oz	0.0284131	0.0
+NSUnitVolume	imperialPints	pt	0.568261	0.0
+NSUnitVolume	imperialQuarts	qt	1.13652	0.0
+NSUnitVolume	imperialGallons	gal	4.54609	0.0
+NSUnitVolume	metricCups	metric cup	0.25	0.0

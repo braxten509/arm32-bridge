@@ -7,6 +7,7 @@
 //! Main parts, in order: Mach constants, `register`, clock and deadline helpers, virtual memory
 //! stand-ins, and private Mach host and task query implementations.
 
+use super::host::host_nanoseconds;
 use super::memory_mapping::safe_read_overwrite;
 use crate::apple_system::{io, near};
 use crate::loader::symbols::{leak, Registry};
@@ -33,6 +34,10 @@ const MACH_HOST_SELF_PORT: u32 = 0x203;
 pub(super) const NDR_RECORD_BYTES: [u8; 8] = [0, 0, 0, 0, 1, 0, 0, 0];
 const WALL_TIME_MINIMUM_NANOSECONDS: i64 = 1;
 const WALL_TIME_FLOOR_RAW: u64 = (-2i64) as u64;
+/// The top bit of a dispatch time that is not a `mach_absolute_time` one.
+const NOT_ABSOLUTE_TIME: u64 = 1 << 63;
+/// The bit next to it, set too in a wall-clock time.
+const WALL_TIME: u64 = 1 << 62;
 
 /// Registers Mach clock, host, task, and basic virtual memory symbols.
 pub(super) fn register(registry: &mut Registry) {
@@ -76,16 +81,34 @@ pub(crate) fn wall_nanos() -> u64 {
 /// A dispatch time as a monotonic deadline (`None` means forever).
 ///
 /// Apple's times are 0 (now), `~0` (forever), a `mach_absolute_time` value, or a wall-clock time
-/// from `dispatch_walltime` stored negated.
+/// from `dispatch_walltime` stored negated. One with only its top bit set goes on counting while
+/// the device sleeps (Swift's `Task.sleep`).
 pub(crate) fn deadline_nanos(when: u64) -> Option<u64> {
     match when {
         0 => Some(now_nanos()),
         u64::MAX => None,
+        _ if is_continuous(when) => {
+            let left = (when & !NOT_ABSOLUTE_TIME).saturating_sub(host_nanoseconds(libc::CLOCK_BOOTTIME));
+            Some(now_nanos().saturating_add(left))
+        }
         _ if (when as i64) < 0 => {
             let wall = (when as i64).wrapping_neg() as u64;
             Some(now_nanos().saturating_add(wall.saturating_sub(wall_nanos())))
         }
         _ => Some(when),
+    }
+}
+
+/// Whether a dispatch time counts from the device's start, with the time it slept.
+pub(super) fn is_continuous(when: u64) -> bool {
+    when & (NOT_ABSOLUTE_TIME | WALL_TIME) == NOT_ABSOLUTE_TIME
+}
+
+/// A continuous time moved by `delta`: "forever" past the clock's end, its first moment before its start.
+pub(super) fn later_continuous(when: u64, delta: i64) -> u64 {
+    match i128::from(when & !NOT_ABSOLUTE_TIME) + i128::from(delta) {
+        time if time >= i128::from(WALL_TIME) => u64::MAX,
+        time => NOT_ABSOLUTE_TIME | time.max(1) as u64,
     }
 }
 

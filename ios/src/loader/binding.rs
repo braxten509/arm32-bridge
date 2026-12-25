@@ -168,6 +168,10 @@ fn resolve(
                 library = Some(path.as_str());
                 None
             }
+            Some(Dependency::Layered(path, number)) => {
+                library = Some(path.as_str());
+                find_export(images, *number, name).map(|found| found.address)
+            }
             Some(Dependency::Missing(path)) => {
                 if bind.weak_import {
                     report
@@ -253,6 +257,8 @@ fn from_dependency(
             address,
             thread_local: false,
         }),
+        Dependency::Layered(path, number) => find_in(images, *number, name, visited)
+            .or_else(|| from_dependency(images, &Dependency::System(path.clone()), name, visited)),
         Dependency::Missing(_) => None,
     }
 }

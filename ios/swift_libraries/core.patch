@@ -1,0 +1,39 @@
+diff --git a/include/swift/Threading/Impl/Darwin.h b/include/swift/Threading/Impl/Darwin.h
+index ac0f8ba..6566f53 100644
+--- a/include/swift/Threading/Impl/Darwin.h
++++ b/include/swift/Threading/Impl/Darwin.h
+@@ -231,7 +231,7 @@ inline void once_impl(once_t &predicate, void (*fn)(void *), void *context) {
+ // On Darwin, we want to use the reserved keys
+ #define SWIFT_THREADING_USE_RESERVED_TLS_KEYS 1
+ 
+-#if !(SWIFT_THREADING_IS_COMPATIBILITY_LIBRARY && (__ARM_ARCH_7K__ || __ARM64_ARCH_8_32__)) && __has_include(<pthread/tsd_private.h>)
++#if 0 && !(SWIFT_THREADING_IS_COMPATIBILITY_LIBRARY && (__ARM_ARCH_7K__ || __ARM64_ARCH_8_32__)) && __has_include(<pthread/tsd_private.h>)
+ } // namespace threading_impl
+ } // namespace swift
+ 
+diff --git a/stdlib/public/Concurrency/DispatchGlobalExecutor.cpp b/stdlib/public/Concurrency/DispatchGlobalExecutor.cpp
+index 3dd4982..ccde80e 100644
+--- a/stdlib/public/Concurrency/DispatchGlobalExecutor.cpp
++++ b/stdlib/public/Concurrency/DispatchGlobalExecutor.cpp
+@@ -215,7 +215,7 @@ static void _swift_run_job_leeway(struct __swift_job_source *jobSource) {
+   __swift_run_job(job);
+ }
+ 
+-#if defined(__i386__) || defined(__x86_64__) || !defined(__APPLE__)
++#if 1 // Game Bridge's clock counts nanoseconds, as x86's.
+ #define TIME_UNIT_USES_NANOSECONDS 1
+ #else
+ #define TIME_UNIT_USES_NANOSECONDS 0
+diff --git a/stdlib/public/SwiftShims/swift/shims/ThreadLocalStorage.h b/stdlib/public/SwiftShims/swift/shims/ThreadLocalStorage.h
+index 8ce94c5..0560b16 100644
+--- a/stdlib/public/SwiftShims/swift/shims/ThreadLocalStorage.h
++++ b/stdlib/public/SwiftShims/swift/shims/ThreadLocalStorage.h
+@@ -33,7 +33,7 @@ void * _Nullable _swift_getExclusivityTLS(void);
+ SWIFT_RUNTIME_STDLIB_INTERNAL
+ void _swift_setExclusivityTLS(void * _Nullable newValue);
+ 
+-#elif defined(TARGET_OS_MAC) && TARGET_OS_MAC && !TARGET_OS_SIMULATOR && __arm64__
++#elif 0 && defined(TARGET_OS_MAC) && TARGET_OS_MAC && !TARGET_OS_SIMULATOR && __arm64__
+ 
+ // Use a fast path on Darwin ARM64, where we have a dedicated TLS key and fast
+ // access to read/write it. Note: for historical reasons, TARGET_OS_MAC includes

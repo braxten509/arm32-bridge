@@ -205,7 +205,15 @@ extern "C" fn cf_string_pad(text: Id, pad_string: Id, target_length: isize, inde
     set_mutable_units(text, &units);
 }
 
-extern "C" fn cf_string_transform(text: Id, range_pointer: *mut CFRange, transform: Id, reverse: bool) -> bool {
+/// Words in the names of changes that exist but are not made here: the text stays as it is.
+const KNOWN_KINDS: [&str; 8] = ["Latin", "ASCII", "Cyrillic", "Greek", "Any", "Han", "Publishing", "NF"];
+
+pub(in crate::apple::core_data) extern "C" fn cf_string_transform(
+    text: Id,
+    range_pointer: *mut CFRange,
+    transform: Id,
+    reverse: bool,
+) -> bool {
     if text == 0 || transform == 0 {
         return false;
     }
@@ -221,8 +229,12 @@ extern "C" fn cf_string_transform(text: Id, range_pointer: *mut CFRange, transfo
     };
     let (start, end) = clamp_range(units.len(), range);
     let slice = String::from_utf16_lossy(&units[start..end]);
-    let transform_name = string::get(transform);
-    let transformed = if transform_name.contains("StripCombiningMarks") || transform_name.contains("StripDiacritics") {
+    // Apple's own names and the "Hiragana-Katakana" kind mean the same.
+    let transform_name = string::get(transform).replace('-', "");
+    let transformed = if transform_name.contains("StripCombiningMarks")
+        || transform_name.contains("StripDiacritics")
+        || transform_name.contains("[:Mn:] Remove")
+    {
         let stripped = string::casing::folded(&units[start..end], string::compare::DIACRITIC_INSENSITIVE);
         String::from_utf16_lossy(&stripped)
     } else if transform_name.contains("FullwidthHalfwidth") {
@@ -257,7 +269,7 @@ extern "C" fn cf_string_transform(text: Id, range_pointer: *mut CFRange, transfo
                 }
             })
             .collect::<String>()
-    } else if transform_name.contains("ToXMLHex") {
+    } else if transform_name.contains("ToXMLHex") || transform_name == "AnyHex/XML" {
         slice
             .chars()
             .map(|character| {
@@ -268,8 +280,15 @@ extern "C" fn cf_string_transform(text: Id, range_pointer: *mut CFRange, transfo
                 }
             })
             .collect::<String>()
-    } else {
+    } else if transform_name == if reverse { "AnyLower" } else { "AnyUpper" } {
+        slice.to_uppercase()
+    } else if transform_name == if reverse { "AnyUpper" } else { "AnyLower" } {
+        slice.to_lowercase()
+    } else if transform_name.contains("StringTransform") || KNOWN_KINDS.iter().any(|kind| transform_name.contains(kind))
+    {
         slice
+    } else {
+        return false;
     };
     let replacement: Vec<u16> = transformed.encode_utf16().collect();
     let new_length = replacement.len() as isize;

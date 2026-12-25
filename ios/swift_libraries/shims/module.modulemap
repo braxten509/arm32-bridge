@@ -1,0 +1,7 @@
+// Names our two headers for Swift; `build_layers.sh` adds this to Swift's own list.
+module MathsShims {
+  header "maths_shims.h"
+}
+module DrawingShims {
+  header "drawing_shims.h"
+}

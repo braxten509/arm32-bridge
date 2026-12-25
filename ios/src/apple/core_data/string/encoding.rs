@@ -11,6 +11,7 @@
 //! `register_methods`, byte-encoding helpers, and Objective-C byte/file methods.
 
 use std::ffi::CString;
+use std::sync::Mutex;
 
 use super::{casing, compare, get, make_in, other_storage, set, string_class_for, text, units};
 use crate::apple::core_data::files::{encoding_error, file_error, give, save, Doing};
@@ -123,6 +124,7 @@ pub(super) fn register_methods(string: Class) {
             ),
             ("initWithCString:encoding:", init_with_cstring as usize),
             ("UTF8String", utf8_string as usize),
+            ("_fastCStringContents:", plain_text as usize),
             (
                 "initWithContentsOfFile:usedEncoding:error:",
                 init_with_contents_used as usize,
@@ -362,6 +364,9 @@ extern "C" fn utf8_string(this: Id, selector: Sel) -> usize {
     if !other_storage::keeps_our_text(this) {
         return cstring_using(this, selector, NS_UTF8);
     }
+    // Two threads may ask one string for its bytes for the first time at once.
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _making = MAKING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     unsafe {
         let storage = text(this);
         if (*storage).utf8.is_none() {
@@ -369,6 +374,16 @@ extern "C" fn utf8_string(this: Id, selector: Sel) -> usize {
             (*storage).utf8 = Some(CString::new(value).unwrap());
         }
         (*storage).utf8.as_ref().unwrap().as_ptr() as usize
+    }
+}
+
+/// The bytes of a string of plain ASCII, or null: how Swift reads one without copying it.
+extern "C" fn plain_text(this: Id, selector: Sel, _with_end: bool) -> usize {
+    let plain = other_storage::keeps_our_text(this) && units(this).iter().all(|unit| (1..0x80).contains(unit));
+    if plain {
+        utf8_string(this, selector)
+    } else {
+        0
     }
 }
 

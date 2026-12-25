@@ -8,6 +8,7 @@
 //! `NSCompoundPredicate` Objective-C methods, and `NSExpression` Objective-C methods.
 
 use super::evaluate::value_of;
+use super::format::{expression_with_arguments, expression_with_array};
 use super::{
     expression_of, fill_predicate, make_expression, make_predicate, predicate_of, return_self, Expression, Predicate,
     AGGREGATE_TYPE, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE, CONSTANT_TYPE, CONTAINS,
@@ -77,6 +78,8 @@ pub(super) fn register(
             ("expressionForKeyPath:", expression_for_key_path as usize),
             ("expressionForEvaluatedObject", expression_for_evaluated as usize),
             ("expressionForVariable:", expression_for_variable as usize),
+            ("expressionWithFormat:arguments:", expression_with_arguments as usize),
+            ("expressionWithFormat:argumentArray:", expression_with_array as usize),
         ],
     );
     methods(

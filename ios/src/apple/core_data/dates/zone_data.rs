@@ -164,6 +164,19 @@ fn file_of(name: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// The release of the rules, like `2024a`: Android writes it after "tzdata", Linux after "# version ".
+pub(crate) fn version() -> String {
+    let named = match android_file() {
+        Some(file) => file
+            .get("tzdata".len()..ANDROID_INDEX_AT)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
+        None => std::fs::read_to_string(LINUX_LIST)
+            .ok()
+            .and_then(|list| Some(list.lines().next()?.strip_prefix("# version ")?.to_string())),
+    };
+    named.unwrap_or_default().trim_end_matches('\0').to_string()
+}
+
 fn android_file() -> Option<&'static [u8]> {
     static FILE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     FILE.get_or_init(|| ANDROID_FILES.iter().find_map(|path| std::fs::read(path).ok()))

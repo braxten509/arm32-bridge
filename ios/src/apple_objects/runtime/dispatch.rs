@@ -14,7 +14,7 @@ use std::sync::Condvar;
 
 use super::super::forward;
 use super::diagnostics::{message_trace, missing_method, trace_message};
-use super::{lock, sel, Class, Id, Imp, Init, Sel};
+use super::{lock, sel, swift_classes, Class, Id, Imp, Init, Sel};
 
 const FOUND_CACHE_SIZE: usize = 64;
 const FOUND_CACHE_MASK: usize = FOUND_CACHE_SIZE - 1;
@@ -24,9 +24,8 @@ const MAX_WORD_ARGUMENTS: usize = 6;
 
 static INIT_DONE: Condvar = Condvar::new();
 
-/// Grows whenever a method is added: the only change that makes a method
-/// found earlier the wrong one (a class's chain never changes, and an
-/// initialized class stays initialized).
+/// Grows whenever a method is added or a class gets another parent: the only changes that make
+/// a method found earlier the wrong one (an initialized class stays initialized).
 pub(super) static METHODS_CHANGED: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
@@ -175,6 +174,9 @@ pub fn imp_for(receiver: Id, selector: Sel) -> Option<Imp> {
     let (cached_class, cached_selector, implementation, changes) = FOUND.with(|cache| cache[slot].get());
     if cached_class == class && cached_selector == selector && changes == METHODS_CHANGED.load(Ordering::Acquire) {
         return Some(implementation);
+    }
+    if !lock().classes.contains_key(&class) {
+        swift_classes::realize_at_first_message(receiver);
     }
     let (isa, is_class) = {
         let mut runtime = lock();
@@ -385,6 +387,9 @@ fn class_for_message(receiver: Id, selector: Sel, caller: usize) -> (Class, bool
         let record = runtime.classes.get(&isa);
         (isa, record.map(|entry| entry.meta).unwrap_or(false), record.is_some())
     };
+    if !known && swift_classes::realize_at_first_message(receiver) {
+        return class_for_message(receiver, selector, caller);
+    }
     if !known {
         let name = lock().sel_name(selector);
         crate::log!("STOP: message {name} sent to {receiver:#x}, which is not an object we know (isa {isa:#x})");

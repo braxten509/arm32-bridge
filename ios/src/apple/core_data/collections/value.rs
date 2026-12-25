@@ -127,6 +127,7 @@ pub(super) fn register_methods(value_class: Class) {
             ("pointerValue", value_pointer as usize),
             ("nonretainedObjectValue", value_pointer as usize),
             ("getValue:", value_get as usize),
+            ("getValue:size:", value_get_sized as usize),
             ("initWithBytes:objCType:", value_init_with_bytes_type as usize),
             ("objCType", value_objc_type as usize),
             ("CGPointValue", value_point as usize),
@@ -369,6 +370,28 @@ fn narrow_host_value_for_guest(kind: &str, bytes: &[u8]) -> Option<Vec<u8>> {
         return Some(word.to_le_bytes().to_vec());
     }
     None
+}
+
+/// Copies the value out if `size` is its size; raises an exception otherwise, as Apple does.
+extern "C" fn value_get_sized(this: Id, selector: Sel, out: *mut usize, size: usize) {
+    // A 32-bit game's values are narrowed on their way out.
+    if system::guest_memory_at(out as usize).is_none() {
+        let kind = unsafe { runtime::cstr(runtime::send(this, "objCType", &[])) };
+        let held = match (boxed(this), kind.as_str()) {
+            (Some(held), _) => held.bytes.len(),
+            (None, "c" | "B") => 1,
+            (None, "s") => 2,
+            (None, "i" | "f") => 4,
+            _ => size_of::<usize>(),
+        };
+        if size != held {
+            let reason =
+                format!("Cannot get value with size {size}. The type encoded as {kind} is expected to be {held} bytes");
+            super::raise_named("NSInvalidArgumentException", reason);
+            return;
+        }
+    }
+    value_get(this, selector, out);
 }
 
 /// Copies the boxed value out to `out`: narrows 64-bit host structs for 32-bit guest destinations.

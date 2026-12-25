@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Builds Swift 5.2's open layers over Apple's frameworks for the iPhone, each into its own library.
+#
+# Called by build.sh, which built the core first; errors stay in build/layers/errors.
+#
+#   build_layers.sh CACHE [LAYER...]    all layers, or only these
+# No -u: the old bash of a Mac takes an empty list for an unset one.
+set -eo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+CACHE=$1
+shift
+SOURCE=$CACHE/layers/stdlib/public
+CORE=$CACHE/core
+OUT=$CACHE/build/layers
+SDK=$(xcrun -sdk iphoneos --show-sdk-path)
+TARGET=arm64-apple-ios13.0
+# Each comes after the ones it is built on.
+ORDER=(Darwin ObjectiveC CoreFoundation Dispatch CoreGraphics Foundation simd os QuartzCore
+    CoreAudio CoreMedia Metal CoreImage UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
+    AVFoundation CoreLocation CoreData GameplayKit MapKit MediaPlayer Photos ARKit)
+
+# The C headers the layers include: Swift's own, less the parts Xcode's compiler already has.
+prepare_shims() {
+    cp "$SOURCE"/SwiftShims/*.h "$HERE"/shims/*.h "$OUT/shims/"
+    awk '/^module (SwiftShims|SwiftOverlayShims|_SwiftOSOverlayShims|_SwiftXPCOverlayShims) /{skip=1}
+        !skip{print} /^}/{skip=0}' "$SOURCE/SwiftShims/module.modulemap" |
+        cat - "$HERE/shims/module.modulemap" >"$OUT/shims/module.modulemap"
+}
+
+# Today's kit keeps part of Darwin's Swift code in three modules that did not exist then;
+# empty ones stand in for them.
+prepare_darwin_parts() {
+    local number name
+    for number in 1 2 3; do
+        name=_DarwinFoundation$number
+        {
+            echo "@_exported import $name"
+            sed -n "s/^  explicit module \([A-Za-z0-9_]*\).*/@_exported import $name.\1/p" \
+                "$SDK/usr/include/DarwinFoundation$number.modulemap" | grep -v Availability || true
+        } >"$OUT/work/$name.swift"
+        xcrun swiftc -target "$TARGET" -sdk "$SDK" -parse-as-library -suppress-warnings \
+            -module-name "$name" -import-underlying-module -I "$OUT/modules" -enable-library-evolution \
+            -emit-module -emit-module-path "$OUT/modules/$name.swiftmodule" "$OUT/work/$name.swift"
+    done
+}
+
+# Fills SWIFT_FILES with a layer's sources; `.gyb` ones are templates that Swift's tool fills in.
+collect_swift() {
+    local layer=$1 folder=$2 work=$3 file made
+    local templates=("$folder"/*.swift.gyb)
+    # Today's compiler looks for CGFloat in CoreFoundation.
+    [ "$layer" = CoreFoundation ] && templates+=("$SOURCE/Darwin/CoreGraphics/CGFloat.swift.gyb")
+    SWIFT_FILES=()
+    for file in "${templates[@]}"; do
+        case $layer/$(basename "$file") in Darwin/Glibc* | CoreGraphics/CGFloat*) continue ;; esac
+        made=$work/$(basename "$file" .gyb)
+        python3 "$CORE/utils/gyb.py" --line-directive "" -DCMAKE_SIZEOF_VOID_P=8 -o "$made" "$file"
+        SWIFT_FILES+=("$made")
+    done
+    for file in "$folder"/*.swift; do
+        [ "$(basename "$file")" = msvcrt.swift ] || SWIFT_FILES+=("$file")
+    done
+}
+
+# Fills OBJECTS with a layer's compiled C and Objective-C files.
+compile_others() {
+    local layer=$1 folder=$2 work=$3 file
+    OBJECTS=()
+    for file in "$folder"/*.{mm,m,c}; do
+        local standard=()
+        [[ $file = *.mm ]] && standard=(-std=gnu++20)
+        xcrun clang "${standard[@]}" -target "$TARGET" -isysroot "$SDK" -O2 -w -fno-objc-arc \
+            -DSWIFT_OBJC_INTEROP=1 -DSWIFT_TARGET_LIBRARY_NAME="swift$layer" -I "$folder" \
+            -I "$CORE/include" -I "$CORE/stdlib/include" -I "$CORE/stdlib/public/SwiftShims" \
+            -I "$CACHE/build/core/include" -I "$OUT/shims" -c "$file" -o "$work/$(basename "$file").o"
+        OBJECTS+=("$work/$(basename "$file").o")
+    done
+}
+
+# Fills LINKS with the layers this one needs, by its own list. Every other name is found when
+# the library is loaded, as Game Bridge has no list of Apple's libraries to link with.
+collect_links() {
+    local layer=$1 folder=$2 needed
+    LINKS=(-lswiftCore)
+    for needed in $(sed -n 's/^ *SWIFT_MODULE_DEPENDS\(_IOS\)\{0,1\} \([^#]*\).*/\2/p' "$folder/CMakeLists.txt" |
+        tr ' ' '\n' | sort -u); do
+        [ "$needed" != "$layer" ] && [ -e "$OUT/libraries/libswift$needed.dylib" ] || continue
+        case $layer/$needed in
+            # Programs look for CGFloat in CoreGraphics, where it used to be.
+            CoreGraphics/CoreFoundation) LINKS+=(-Xlinker "-reexport-lswift$needed") ;;
+            *) LINKS+=(-Xlinker "-needed-lswift$needed") ;;
+        esac
+    done
+}
+
+build_layer() {
+    local layer=$1 folder=$SOURCE/Darwin/$1 work=$OUT/work/$1
+    [ "$layer" = Darwin ] && folder=$SOURCE/Platform
+    rm -rf "$work"
+    mkdir -p "$work"
+    collect_swift "$layer" "$folder" "$work"
+    compile_others "$layer" "$folder" "$work"
+    collect_links "$layer" "$folder"
+    xcrun swiftc -target "$TARGET" -sdk "$SDK" -O -wmo -swift-version 5 -enable-library-evolution \
+        -module-name "$layer" -import-underlying-module -parse-as-library -suppress-warnings \
+        -I "$OUT/modules" -Xcc -isystem -Xcc "$OUT/shims" -module-link-name "swift$layer" \
+        -Xfrontend -disable-availability-checking -Xfrontend -disable-all-autolinking \
+        -Xfrontend -disable-objc-attr-requires-foundation-module \
+        -emit-module -emit-module-path "$OUT/modules/$layer.swiftmodule" \
+        -c -o "$work/$layer.o" "${SWIFT_FILES[@]}"
+    xcrun clang -target "$TARGET" -isysroot "$SDK" -dynamiclib -w -L "$CACHE/build/core/Core" -L "$OUT/libraries" \
+        "${LINKS[@]}" -lobjc -lc++ -Wl,-install_name,"/usr/lib/swift/libswift$layer.dylib" \
+        -Wl,-undefined,dynamic_lookup -Wl,-not_for_dyld_shared_cache \
+        -o "$OUT/libraries/libswift$layer.dylib" "$work/$layer.o" "${OBJECTS[@]}"
+}
+
+shopt -s nullglob
+mkdir -p "$OUT"/{modules,libraries,errors,work,shims}
+prepare_shims
+[ -e "$OUT/modules/_DarwinFoundation3.swiftmodule" ] || prepare_darwin_parts
+[ $# -gt 0 ] || set -- "${ORDER[@]}"
+for layer in "$@"; do
+    echo "layer $layer" >&2
+    # In the background, as `set -e` is ignored inside an `if`.
+    (build_layer "$layer") 2>"$OUT/errors/$layer.txt" &
+    if ! wait $!; then
+        grep 'error:' "$OUT/errors/$layer.txt" >&2 || tail -5 "$OUT/errors/$layer.txt" >&2
+        exit 1
+    fi
+done

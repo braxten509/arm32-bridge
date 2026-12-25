@@ -21,6 +21,7 @@ mod dictionary_operations;
 mod enumerator;
 mod hash_order;
 mod index_set;
+mod index_set_ranges;
 mod number;
 mod ordered_set;
 mod pointer_array;
@@ -114,6 +115,7 @@ pub fn register(_registry: &mut Registry) {
     value::register_methods(value_class);
     number::register_methods(number_class);
     index_set::register();
+    index_set_ranges::register();
     enumerator::register(array_class, dictionary_class);
     array::register_methods(array_class, mutable_array_class);
     array_operations::register_methods(array_class, mutable_array_class);

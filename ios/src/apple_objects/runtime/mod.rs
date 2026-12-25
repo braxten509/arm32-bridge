@@ -9,6 +9,7 @@
 //! `Runtime` tables, `Runtime` class/selector/method operations, lock and subclass helpers,
 //! class lookup/placeholders, object-finished listeners, and instance allocation.
 
+mod class_protocols;
 mod diagnostics;
 mod dispatch;
 mod loading;

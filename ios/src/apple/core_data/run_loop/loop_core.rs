@@ -22,7 +22,7 @@ use super::{
     is_common_mode, mode_name, runtime_send_f64, thread, timer, waiting, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE,
     STATE_OFFSET, TRACKING_MODE,
 };
-use crate::apple::core_data::{changes, string};
+use crate::apple::core_data::{changes, collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -234,6 +234,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("currentMode", run_loop_current_mode as usize),
             ("run", run_loop_run as usize),
             ("getCFRunLoop", run_loop_get_cf as usize),
+            ("performBlock:", run_loop_perform_block as usize),
+            ("performInModes:block:", run_loop_perform_in_modes as usize),
         ],
     );
     registry.function("CFRunLoopGetCurrent", cf_run_loop_get_current as usize);
@@ -651,6 +653,26 @@ extern "C" fn run_loop_run(this: Id, _: Sel) {
 
 extern "C" fn run_loop_get_cf(this: Id, _: Sel) -> Id {
     this
+}
+
+extern "C" fn run_loop_perform_block(this: Id, _: Sel, block: usize) {
+    let modes = collections::array_from(&[string::make(DEFAULT_MODE)]);
+    run_loop_perform_in_modes(this, 0, modes, block);
+}
+
+/// Queues a block that waits until the loop runs in one of `modes`.
+extern "C" fn run_loop_perform_in_modes(this: Id, _: Sel, modes: Id, block: usize) {
+    if block == 0 {
+        return;
+    }
+    // A block operation keeps the block and gives the loop an object it can send a message to.
+    let operation = runtime::send(
+        runtime::class_named("NSBlockOperation"),
+        "blockOperationWithBlock:",
+        &[block],
+    );
+    let modes = collections::array_items(modes).into_iter().map(mode_name).collect();
+    post_to_object(this, message(operation, runtime::sel("start"), 0, None, Some(modes)));
 }
 
 extern "C" fn cf_run_loop_get_current() -> Id {

@@ -188,7 +188,7 @@ extern "C" fn clock_nanoseconds(clock: u32) -> u64 {
     }
 }
 
-fn host_nanoseconds(clock: libc::clockid_t) -> u64 {
+pub(super) fn host_nanoseconds(clock: libc::clockid_t) -> u64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(clock, &mut time) };
     time.tv_sec as u64 * NANOSECONDS_PER_SECOND + time.tv_nsec as u64

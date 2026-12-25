@@ -11,6 +11,7 @@
 
 use std::sync::OnceLock;
 
+use super::error_providers;
 use super::error_texts::{words_for, words_for_file, FileDetails, Words};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
@@ -60,9 +61,13 @@ pub(super) fn register() {
             ("localizedDescription", error_localized_description as usize),
             ("localizedFailureReason", error_failure_reason as usize),
             ("localizedRecoverySuggestion", error_recovery_suggestion as usize),
+            ("localizedRecoveryOptions", error_recovery_options as usize),
+            ("recoveryAttempter", error_recovery_attempter as usize),
+            ("helpAnchor", error_help_anchor as usize),
             ("description", error_description as usize),
         ],
     );
+    error_providers::register(error_class);
 }
 
 // ----- NSError: { isa, domain, code, userInfo } -----
@@ -116,9 +121,12 @@ fn code_of(error: Id) -> isize {
     runtime::send(error, "code", &[]) as isize
 }
 
-/// A userInfo string (the reason, the suggestion), nil when the error has none.
+/// An entry of userInfo (the reason, the suggestion), else its domain's provider's, else nil.
 fn info_text(error: Id, key: &str) -> Id {
-    collections::dictionary_get(runtime::send(error, "userInfo", &[]), string::make(key))
+    match collections::dictionary_get(runtime::send(error, "userInfo", &[]), string::make(key)) {
+        0 => error_providers::provided(error, &domain_of(error), key),
+        own => own,
+    }
 }
 
 /// Apple's words for an error that carries none of its own.
@@ -169,6 +177,7 @@ extern "C" fn error_description(this: Id, _: Sel) -> Id {
     let described = |object: Id| string::get(runtime::send(object, "description", &[]));
     let (domain, code) = (domain_of(this), code_of(this));
     let given = [
+        "NSDescription",
         "NSLocalizedDescription",
         "NSLocalizedFailureReason",
         "NSDebugDescription",
@@ -179,6 +188,15 @@ extern "C" fn error_description(this: Id, _: Sel) -> Id {
     let text = match given {
         Some(text) => described(text),
         None => words_of(this).quoted.unwrap_or_else(|| "(null)".into()),
+    };
+    // An error with words for logs of its own adds what a programmer should know after them.
+    let details = match info_text(this, "NSDescription") {
+        0 => 0,
+        _ => info_text(this, "NSDebugDescription"),
+    };
+    let details = match details {
+        0 => String::new(),
+        details => format!(" ({})", described(details)),
     };
     let entries: Vec<String> = collections::dictionary_pairs(runtime::send(this, "userInfo", &[]))
         .into_iter()
@@ -196,7 +214,7 @@ extern "C" fn error_description(this: Id, _: Sel) -> Id {
     } else {
         format!(" UserInfo={{{}}}", entries.join(", "))
     };
-    string::make(&format!("Error Domain={domain} Code={code} \"{text}\"{info}"))
+    string::make(&format!("Error Domain={domain} Code={code} \"{text}\"{details}{info}"))
 }
 
 extern "C" fn error_failure_reason(this: Id, _: Sel) -> Id {
@@ -208,4 +226,16 @@ extern "C" fn error_failure_reason(this: Id, _: Sel) -> Id {
 
 extern "C" fn error_recovery_suggestion(this: Id, _: Sel) -> Id {
     info_text(this, "NSLocalizedRecoverySuggestion")
+}
+
+extern "C" fn error_recovery_options(this: Id, _: Sel) -> Id {
+    info_text(this, "NSLocalizedRecoveryOptions")
+}
+
+extern "C" fn error_recovery_attempter(this: Id, _: Sel) -> Id {
+    info_text(this, "NSRecoveryAttempter")
+}
+
+extern "C" fn error_help_anchor(this: Id, _: Sel) -> Id {
+    info_text(this, "NSHelpAnchor")
 }

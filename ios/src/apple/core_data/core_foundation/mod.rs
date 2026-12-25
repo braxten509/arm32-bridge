@@ -45,7 +45,7 @@ mod socket_registry;
 pub(crate) mod sockets;
 mod string_encodings;
 mod string_tokenizer;
-mod string_transforms;
+pub(super) mod string_transforms;
 mod strings;
 mod strings_extras;
 mod strings_search;

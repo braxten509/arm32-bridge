@@ -90,12 +90,13 @@ pub(super) fn register() {
         ],
     );
     super::url_extras::register(url_class);
+    super::url_file_links::register(url_class);
 }
 
 // ----- NSURL: { isa, text, base } -----
 
 /// A link from text that already is one, relative to `base` unless that is 0.
-fn link(text: &str, base: Id) -> Id {
+pub(super) fn link(text: &str, base: Id) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSURL"));
     unsafe { *((object + PAYLOAD_OFFSET) as *mut Id) = string::make(text) };
     // A whole link has no use for a base.
@@ -136,7 +137,7 @@ pub(super) fn file_url(path: &str, directory: Option<bool>) -> Id {
 }
 
 /// The text the link was made with, which may be relative to its base.
-fn own_text(object: Id) -> String {
+pub(super) fn own_text(object: Id) -> String {
     string::get(unsafe { *((object + PAYLOAD_OFFSET) as *const Id) })
 }
 

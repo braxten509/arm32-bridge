@@ -1,0 +1,48 @@
+# Swift's open libraries for iPhone games
+
+Games for iOS 12.2 and later expect Swift's library on the phone, at `/usr/lib/swift`, instead of
+bringing it. Apple's own copy may not be shipped, but Swift is open source, so this folder builds
+the same libraries from the pinned public sources.
+
+| Library | Source |
+|---|---|
+| `libswiftCore`, `libswiftSwiftOnoneSupport`, `libswift_Concurrency` (`async`, actors) | Swift 6.4.4 |
+| `libswift_StringProcessing`, `libswift_RegexParser`, `libswiftRegexBuilder`, `libswiftSynchronization`, `libswiftObservation` | Swift 6.4.4 |
+| the 27 layers over Apple's frameworks, such as `libswiftFoundation` and `libswiftUIKit` | Swift 5.2.5, the last release that has them |
+
+| File | What |
+|---|---|
+| `build.sh` | builds everything on a Mac with Xcode, into `~/.cache/gamebridge/swift-libraries` |
+| `fetch.sh` | gets the pinned sources and build tools, and applies the two patches |
+| `build_layers.sh` | builds the layers |
+| `core.patch`, `layers.patch` | our small changes |
+| `shims/` | C functions the changed layers call |
+| `license.txt` | Swift's licence: Apache 2.0 with the runtime library exception |
+
+## Using it
+
+1. On a Mac with Xcode, run `./build.sh`. It needs the network the first time.
+2. On another computer, copy the resulting folder to the same place there.
+3. Build Game Bridge. `ios/build/swift_libraries.rs` packs the folder into it, for Linux and Android.
+
+Without the folder, Game Bridge still builds, with a warning, and these games can't start. No built
+library goes into Git. `IOS_SWIFT_LIBRARIES=folder` uses another folder, for a build and for a run.
+
+## What we change
+
+- `core.patch`: a thread's own values are asked for by function, because Android keeps something else
+  where an iPhone has them. Timers count nanoseconds, because Game Bridge's clock does.
+- `layers.patch`: Xcode's compiler now looks for `CGFloat` in CoreFoundation, so it is built there and
+  still answers to its old name, also in the CoreGraphics layer. The drawing calls Xcode's kit no
+  longer gives come from `shims/`.
+- The layers are linked with every Apple name left open. Game Bridge finds those when it loads them.
+
+The loader (`ios/src/loader/swift_libraries.rs`) goes by the folders an app names, as an iPhone does:
+an app that looks in `/usr/lib/swift` first gets ours, even if it brings a copy for older iPhones.
+The async library is always ours: only that one knows our clock. Games built for iOS 16 and later look for
+the layers inside Apple's frameworks (`Foundation.framework/Foundation`); the loader looks in ours then.
+
+## Not here
+
+SwiftUI and Combine are closed. The layers are as they were in Swift 5.2, so newer Swift-only calls
+of Apple's frameworks are missing, such as Foundation's `FormatStyle`.

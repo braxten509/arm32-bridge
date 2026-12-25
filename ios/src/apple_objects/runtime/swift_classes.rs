@@ -2,18 +2,23 @@
 //!
 //! Used by `apple_objects::swift_bridge` (for `_objc_realizeClassFromSwift`), re-exported from
 //! `super`. Uses `super` runtime tables and `super::loading` metadata readers (`method_list`,
-//! `protocol_list`, `slide_ivars`, `begins_with_swift_count`, `record_image_class`).
+//! `protocol_list`, `slide_ivars`, `begins_with_swift_count`, `record_image_class`) and
+//! `crate::loader::images`.
 //!
-//! Main parts, in order: Mach-O class metadata constants, public `realize_swift_class`, and the
-//! recursive realization and stub-merging helpers.
+//! Main parts, in order: Mach-O class metadata constants, public `realize_swift_class`,
+//! classes found at their first message, the recursive realization and stub-merging helpers, and
+//! moving a class under another parent.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::loading::{begins_with_swift_count, method_list, protocol_list, record_image_class, slide_ivars};
 use super::{cstr, lock, read, Class, ClassObject, ClassRec, Imp, Init, Runtime, Sel};
+use crate::loader::images;
 
 const MAX_SUPERCLASS_DEPTH: usize = 256;
 const CLASS_DATA_MASK: usize = !7;
+/// The flag (in the first word of a class's fixed part) that says it is a metaclass.
+const CLASS_RO_META: u32 = 1;
 const CLASS_RO_INSTANCE_START_OFFSET: usize = 4;
 const CLASS_RO_INSTANCE_SIZE_OFFSET: usize = 8;
 const CLASS_RO_NAME_OFFSET: usize = 24;
@@ -33,6 +38,30 @@ pub fn realize_swift_class(class: Class, previously: Class) -> Class {
         crate::log!("_objc_realizeClassFromSwift: {error}");
     }
     class
+}
+
+/// Registers the class behind `receiver` (a class, or an object of one) at its first message.
+///
+/// Swift's compiler makes some classes that no list of a file names, such as the ready-made
+/// copies of a generic class. Says whether there was such a class.
+pub(super) fn realize_at_first_message(receiver: usize) -> bool {
+    let in_some_file = |address: usize| {
+        let last = address.saturating_add(size_of::<ClassObject>() - 1);
+        address.is_multiple_of(align_of::<usize>())
+            && images::image_containing(address).is_some_and(|file| last < file.end)
+    };
+    let mut runtime = lock();
+    let isa = runtime.class_of(receiver);
+    if runtime.classes.contains_key(&isa) || !in_some_file(isa) {
+        return false;
+    }
+    let read_only = unsafe { (*(isa as *const ClassObject)).data } & CLASS_DATA_MASK;
+    if !in_some_file(read_only) {
+        return false;
+    }
+    let is_meta = unsafe { read::<u32>(read_only) } & CLASS_RO_META != 0;
+    let class = if is_meta { receiver } else { isa };
+    in_some_file(class) && realize_swift_inner(&mut runtime, class, 0, 0).is_ok() && runtime.classes.contains_key(&isa)
 }
 
 fn realize_swift_inner(runtime: &mut Runtime, class: Class, previously: Class, depth: usize) -> Result<(), String> {
@@ -259,4 +288,51 @@ fn insert_new_class(
     runtime.note_counting(class);
     runtime.invalidate_caches(class, meta);
     record_image_class(class);
+}
+
+impl Runtime {
+    /// How many classes are above this one.
+    fn depth_of(&self, class: Class) -> usize {
+        std::iter::successors(Some(class), |at| {
+            self.classes
+                .get(at)
+                .map(|record| record.superclass)
+                .filter(|&parent| parent != 0)
+        })
+        .count()
+    }
+
+    /// Moves `class` and its metaclass under `parent`; gives the parent it had.
+    pub(in crate::apple_objects) fn set_parent(&mut self, class: Class, parent: Class) -> Class {
+        let Some(meta) = self.classes.get(&class).map(|record| record.partner) else {
+            return 0;
+        };
+        if self.is_subclass(parent, class) {
+            crate::log!("a class can't be put under itself; its parent stays");
+            return self.classes.get(&class).map_or(0, |record| record.superclass);
+        }
+        let parent_meta = self.classes.get(&parent).map_or(0, |record| record.partner);
+        let mut before = 0;
+        for (moved, under) in [(meta, parent_meta), (class, parent)] {
+            if let Some(record) = self.classes.get_mut(&moved) {
+                before = std::mem::replace(&mut record.superclass, under);
+                unsafe { (*(moved as *mut ClassObject)).superclass = under };
+            }
+        }
+        self.invalidate_caches(class, meta);
+        // The classes below it have new ancestors too: nearest first, since each asks its parent.
+        self.chain_done.clear();
+        self.resolutions_refused.clear();
+        let mut below: Vec<(usize, Class)> = self
+            .classes
+            .keys()
+            .filter(|&&other| self.is_subclass(other, class))
+            .map(|&other| (self.depth_of(other), other))
+            .collect();
+        below.sort_unstable();
+        for (_, other) in below {
+            self.note_counting(other);
+        }
+        before
+    }
 }

@@ -19,7 +19,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
 /// `NSEnumerationReverse`.
-const ENUMERATION_REVERSE: usize = 2;
+pub(super) const ENUMERATION_REVERSE: usize = 2;
 
 /// Disjoint, non-adjacent half-open intervals `[start, end)`, matching Apple's `NSIndexSet`.
 #[derive(Clone, Default, PartialEq)]
@@ -91,7 +91,7 @@ impl Ranges {
         }
     }
 
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.0
             .iter()
             .fold(0usize, |total, (start, end)| total.saturating_add(end - start))
@@ -327,7 +327,8 @@ extern "C" fn index_set_description(this: Id, _: Sel) -> Id {
         })
         .collect();
     string::make(&format!(
-        "<NSIndexSet>[number of indexes: {} (in {} ranges), indexes: ({})]",
+        "<{}: {this:#x}>[number of indexes: {} (in {} ranges), indexes: ({})]",
+        string::describe_class_of(this),
         set.count(),
         parts.len(),
         parts.join(" ")

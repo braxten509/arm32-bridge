@@ -157,7 +157,7 @@ pub fn open(name: &str, caller: usize, only_loaded: bool) -> Result<Option<Opene
         };
         let path = match library_search::search(name, &asker) {
             Place::System(path) => return Ok(Some(Opened::System(path))),
-            Place::App(path) if program.is_some() => path,
+            Place::Library(path) if program.is_some() => path,
             _ if only_loaded => return Ok(None),
             _ => return Err(format!("tried: '{name}' (no such file)")),
         };
@@ -230,6 +230,7 @@ fn link(
         if strengthened > 0 {
             crate::log!("{strengthened} store-only memory barriers made full barriers");
         }
+        super::swift_addresses::widen(file);
     }
     let mut report = LoadReport::default();
     super::binding::bind(&all, &new, &mut report);

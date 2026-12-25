@@ -10,6 +10,8 @@
 
 mod calendar;
 mod calendar_math;
+mod calendar_queries;
+mod calendar_search;
 mod component_math;
 mod components;
 mod date_formatter;
@@ -55,6 +57,7 @@ pub fn register(_registry: &mut Registry) {
     define_class("NSFormatter", "NSObject", FORMATTER_BASE_SIZE);
     calendar::register();
     components::register();
+    calendar_queries::register();
     date_formatter::register();
     date_interval::register();
     iso8601_formatter::register();

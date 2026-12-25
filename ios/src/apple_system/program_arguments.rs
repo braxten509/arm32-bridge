@@ -4,7 +4,7 @@
 //! `super::extra`, which keeps the variables, and by `super::register`. Uses
 //! `crate::loader::{symbols, varargs}`.
 //!
-//! Main parts, in order: the three cells, `set`, `set_environment` and the lists `main` receives, `register`,
+//! Main parts, in order: the four cells, `set`, `set_environment` and the lists `main` receives, `register`,
 //! and the `_NSGetArgc` / `_NSGetArgv` / `_NSGetEnviron` entry points.
 
 use std::collections::HashMap;
@@ -20,10 +20,14 @@ static COUNT: AtomicI32 = AtomicI32::new(0);
 static ARGUMENTS: AtomicPtr<*mut libc::c_char> = AtomicPtr::new(std::ptr::null_mut());
 /// The `environ` cell: a list of texts ending in null.
 static ENVIRONMENT: AtomicPtr<*mut libc::c_char> = AtomicPtr::new(std::ptr::null_mut());
+/// The `__progname` cell: the last part of the program's path.
+static PROGRAM_NAME: AtomicPtr<libc::c_char> = AtomicPtr::new(c"".as_ptr().cast_mut());
 
 /// Sets the environment, and the arguments of a program started from `program`, its only argument.
 pub fn set(program: &str) {
     let path = CString::new(program).unwrap_or_default().into_raw();
+    let name = program.rsplit('/').next().unwrap_or_default();
+    PROGRAM_NAME.store(CString::new(name).unwrap_or_default().into_raw(), Ordering::SeqCst);
     let list = leak([path, std::ptr::null_mut()]) as *mut *mut libc::c_char;
     ARGUMENTS.store(list, Ordering::SeqCst);
     COUNT.store(1, Ordering::SeqCst);
@@ -68,6 +72,7 @@ pub(super) fn register(registry: &mut Registry) {
         }
     }
     registry.data("environ", ENVIRONMENT.as_ptr() as usize);
+    registry.data("__progname", PROGRAM_NAME.as_ptr() as usize);
     registry.function("_NSGetArgc", ns_get_argc as usize);
     registry.function("_NSGetArgv", ns_get_argv as usize);
     registry.function("_NSGetEnviron", ns_get_environ as usize);

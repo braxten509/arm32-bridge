@@ -13,7 +13,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::loader::Loaded;
 
-use super::{compiled_methods, cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel};
+use super::{
+    class_protocols, compiled_methods, cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel,
+};
 
 const DATA_SEGMENTS: &[&str] = &["__DATA", "__DATA_CONST", "__DATA_DIRTY"];
 const POINTER_BYTES: usize = 8;
@@ -253,6 +255,9 @@ pub fn conforms(class: Class, protocol: usize) -> bool {
             if protocol_matches(adopted, &target, 0) {
                 return true;
             }
+        }
+        if !record.meta && class_protocols::built_in_follows(&record.name, &target) {
+            return true;
         }
         current = record.superclass;
     }
@@ -530,6 +535,10 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
             },
         );
         runtime.note_counting(class);
+        // Swift names some of its classes only when somebody asks.
+        if name.is_empty() {
+            return Ok(());
+        }
         let taken = runtime
             .by_name
             .get(&name)

@@ -99,11 +99,20 @@ are both read and written or buffers picked while the shader runs; indirect comm
 copying one happens when it is asked for, not when the pass runs; a scene drawn into a pass keeps its own depth and
 blending; compressed 3D textures need a chip that has them.
 
-### 6. Apple's built-in Swift code
+### 6. Apple's built-in Swift code: done
 
-- [ ] Build the open-source Swift library for iPhone programs (plan step 8)
-- [ ] Use it when a game brings no copy of its own
-- [ ] Compare with Apple, review, commit
+- [x] Build the open-source Swift libraries for iPhone programs (`ios/swift_libraries/README.md`: 35 of them, built on the
+      Mac into `~/.cache/gamebridge/swift-libraries`, packed into Game Bridge by `ios/build/swift_libraries.rs`)
+- [x] Use one where an iPhone would use its own (`ios/src/loader/swift_libraries.rs`)
+- [x] The Foundation calls those libraries make (calendar searches, units, scanners, error details, link details and more)
+- [x] Compare with Apple: all 297 answers of four Swift programs match (`programs/swift_*.swift` in the oracle folder)
+- [x] Review, full check, commit
+
+Known differences: SwiftUI and Combine are closed and missing; Swift-only calls Apple's frameworks gained after Swift 5.2 are
+missing (`FormatStyle`, `Locale.Currency`; Swift's open `swift-foundation` could give some); a game's own copy of the async
+library is replaced by ours, because our clock counts nanoseconds; text transforms that change letters between alphabets
+leave the text as it is; a change to a watched list or set is told as a whole new list; `NSOrderedCollectionDifference`
+and `NSURLSessionWebSocketMessage` are missing.
 
 ### 7. Compare the rest with Apple
 
@@ -118,3 +127,5 @@ blending; compressed 3D textures need a chip that has them.
   review's points were settled with Apple's answers (`layout_review.txt`).
 - 2026-12-24: controllers and vibration done and reviewed, also for 32-bit games; not yet tried on the phone.
 - 2026-12-24: harder Metal graphics done and reviewed (17 points, all settled). A few colors differ from Apple by one shade.
+- 2026-12-24: Swift's open libraries done and reviewed. Its 20 points were settled with Apple's answers
+  (`review_answers_two.txt`): about half were already as Apple does it, the rest are fixed.

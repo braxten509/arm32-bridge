@@ -38,6 +38,7 @@ struct Progress {
 /// Registers the function forms of the queue calls and `dispatch_main`.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("dispatch_async_f", send_function as usize);
+    registry.function("dispatch_async_swift_job", send_swift_job as usize);
     registry.function("dispatch_sync_f", wait_for_function as usize);
     registry.function("dispatch_async_and_wait_f", wait_for_function as usize);
     registry.function("dispatch_barrier_async_f", send_barrier_function as usize);
@@ -86,6 +87,25 @@ pub(crate) fn closure_block(work: Box<dyn FnOnce() + Send>) -> usize {
 
 pub(super) extern "C" fn send_function(queue: usize, context: usize, function: usize) {
     queues::send_copied(queue, function_block(context, function));
+}
+
+/// Sends a job of Swift's async library, which carries its own code; the class of service is
+/// that of the queue.
+extern "C" fn send_swift_job(queue: usize, job: usize, _quality: u32) {
+    send_function(queue, job, run_swift_job as usize);
+}
+
+/// Calls the code a job's own type names, as `libdispatch` does with its own objects.
+extern "C" fn run_swift_job(job: usize) {
+    /// The start of the record that says what a job is (`DispatchClassMetadata` in Swift's ABI).
+    #[repr(C)]
+    struct JobType {
+        kind: usize,
+        table_kind: usize,
+        invoke: extern "C" fn(job: usize, context: usize, flags: u32),
+    }
+    let kind = unsafe { &**(job as *const *const JobType) };
+    (kind.invoke)(job, 0, 0);
 }
 
 extern "C" fn wait_for_function(queue: usize, context: usize, function: usize) {

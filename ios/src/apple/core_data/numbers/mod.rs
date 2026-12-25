@@ -16,6 +16,7 @@ mod formatting;
 mod locale;
 mod measurement;
 mod parsing;
+mod unit_table;
 mod units;
 
 #[cfg(test)]

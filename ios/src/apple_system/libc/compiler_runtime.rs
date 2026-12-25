@@ -6,7 +6,7 @@
 //! zero must not stop the program: compiled C gets an unchecked answer, not a trap.
 //!
 //! Main parts, in order: the lock for large atomics, `register`, 128-bit division and
-//! conversion, `__powidf2`, and `__atomic_load`.
+//! conversion, the stack check, `__powidf2`, and `__atomic_load`.
 
 use crate::loader::symbols::Registry;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -20,6 +20,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("__divti3", divide_signed as usize);
     registry.function("__udivti3", divide_unsigned as usize);
     registry.function("__umodti3", modulo_unsigned as usize);
+    registry.function("__modti3", modulo_signed as usize);
+    registry.function("__chkstk_darwin", check_stack as usize);
     registry.function("__floattidf", double_from_signed as usize);
     registry.function("__powidf2", power_of_double as usize);
     registry.function("__atomic_load", atomic_load as usize);
@@ -39,6 +41,21 @@ extern "C" fn divide_unsigned(dividend: u128, divisor: u128) -> u128 {
 
 extern "C" fn modulo_unsigned(dividend: u128, divisor: u128) -> u128 {
     dividend.checked_rem(divisor).unwrap_or(dividend)
+}
+
+extern "C" fn modulo_signed(dividend: i128, divisor: i128) -> i128 {
+    if divisor == 0 {
+        dividend
+    } else {
+        dividend.wrapping_rem(divisor)
+    }
+}
+
+/// Called before a function takes a lot of stack, with every register still in use. The
+/// host grows the stack by itself, so nothing is touched.
+#[unsafe(naked)]
+unsafe extern "C" fn check_stack() {
+    std::arch::naked_asm!("ret");
 }
 
 extern "C" fn double_from_signed(value: i128) -> f64 {

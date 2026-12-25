@@ -157,3 +157,7 @@ option) any later version. See [LICENSE](LICENSE).
 The bridge and the converter are built with [Unicorn](https://www.unicorn-engine.org/) (GPL version 2, patched
 copy in `vendor/unicorn-engine-sys`, changes listed in its ARM32-BRIDGE.md), so those programs as built are
 shared under GPL version 2.
+
+For newer iPhone games, a build can carry Swift's open libraries ([Apache 2.0 with Swift's runtime
+exception](ios/swift_libraries/license.txt), changes listed in [their README](ios/swift_libraries/README.md)). They are
+separate programs that you build yourself; none are in this repository.

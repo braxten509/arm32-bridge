@@ -14,9 +14,14 @@ use std::sync::Mutex;
 
 use super::character_set::{base_class, make_set, set};
 use super::sets::{member_at, Builtin, Set};
+use crate::apple::core_data::numbers::decimal::NsDecimal;
 use crate::apple::core_data::{numbers, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+
+extern "C" {
+    fn ldexp(value: f64, exponent: i32) -> f64;
+}
 
 const SCANNER_INSTANCE_SIZE: usize = 16;
 const PAYLOAD_OFFSET: usize = 8;
@@ -106,6 +111,76 @@ impl Scanner {
 
     /// Scans a signed decimal floating-point number with optional fraction and exponent.
     pub fn scan_double(&mut self) -> Option<f64> {
+        self.scan_number()?.parse().ok()
+    }
+
+    /// Scans the same kind of number, keeping every digit it is written with.
+    pub fn scan_decimal(&mut self) -> Option<NsDecimal> {
+        let start = self.location;
+        if let Some(text) = self.scan_number() {
+            let value = NsDecimal::parse(&text, ".");
+            if value.is_invalid() {
+                self.location = start;
+                return None;
+            }
+            return Some(value);
+        }
+        // Apple reads a lone sign or point as zero.
+        let mut at = self.skipped();
+        let first = at;
+        at += usize::from(matches!(self.units.get(at), Some(&unit) if unit == b'-' as u16 || unit == b'+' as u16));
+        at += usize::from(self.units.get(at) == Some(&self.decimal));
+        self.location = if at > first { at } else { start };
+        (at > first).then(NsDecimal::default)
+    }
+
+    /// Scans a hexadecimal number with an optional fraction and power of two, like `0x1.8p3`; the `0x` must be there.
+    pub fn scan_hex_double(&mut self) -> Option<f64> {
+        let mut at = self.skipped();
+        let letter =
+            |at: usize, wanted: u8| matches!(self.units.get(at), Some(&unit) if unit | 0x20 == u16::from(wanted));
+        let sign =
+            |at: usize| matches!(self.units.get(at), Some(&unit) if unit == u16::from(b'-') || unit == u16::from(b'+'));
+        let negative = self.units.get(at) == Some(&u16::from(b'-'));
+        at += usize::from(sign(at));
+        if self.units.get(at) != Some(&u16::from(b'0')) || !letter(at + 1, b'x') {
+            return None;
+        }
+        at += 2;
+        let digit = |unit: &u16| char::from_u32(u32::from(*unit)).and_then(|one| one.to_digit(HEX_RADIX));
+        let whole_end = self.digits(at, HEX_RADIX);
+        if whole_end == at {
+            return None;
+        }
+        let mut value = 0.0;
+        for unit in &self.units[at..whole_end] {
+            value = value * f64::from(HEX_RADIX) + f64::from(digit(unit)?);
+        }
+        let mut end = whole_end;
+        if self.units.get(whole_end) == Some(&u16::from(b'.')) {
+            end = self.digits(whole_end + 1, HEX_RADIX);
+            let mut place = 1.0;
+            for unit in &self.units[whole_end + 1..end] {
+                place /= f64::from(HEX_RADIX);
+                value += place * f64::from(digit(unit)?);
+            }
+        }
+        if letter(end, b'p') {
+            let from = end + 1 + usize::from(sign(end + 1));
+            let power_end = self.digits(from, DECIMAL_RADIX);
+            if power_end > from {
+                let text = String::from_utf16_lossy(&self.units[end + 1..power_end]);
+                let farthest = if text.starts_with('-') { i32::MIN } else { i32::MAX };
+                value = unsafe { ldexp(value, text.parse().unwrap_or(farthest)) };
+                end = power_end;
+            }
+        }
+        self.location = end;
+        Some(if negative { -value } else { value })
+    }
+
+    /// The text of the decimal number at the current position, with "." before its fraction.
+    fn scan_number(&mut self) -> Option<String> {
         let start = self.skipped();
         let mut at = start;
         let mut text = String::new();
@@ -147,9 +222,8 @@ impl Scanner {
                 at = end;
             }
         }
-        let value = text.parse::<f64>().ok()?;
         self.location = at;
-        Some(value)
+        Some(text)
     }
 
     /// Scans `wanted` at the current position (honouring `case_sensitive`).
@@ -261,6 +335,9 @@ pub(super) fn register() {
             ("scanHexLongLong:", scanner_scan_hex_long_long as usize),
             ("scanFloat:", scanner_scan_float as usize),
             ("scanDouble:", scanner_scan_double as usize),
+            ("scanDecimal:", scanner_scan_decimal as usize),
+            ("scanHexFloat:", scanner_scan_hex_float as usize),
+            ("scanHexDouble:", scanner_scan_hex_double as usize),
             ("scanString:intoString:", scanner_scan_string as usize),
             ("scanUpToString:intoString:", scanner_scan_up_to_string as usize),
             ("scanCharactersFromSet:intoString:", scanner_scan_characters as usize),
@@ -426,6 +503,24 @@ extern "C" fn scanner_scan_float(this: Id, _: Sel, result: *mut f32) -> bool {
 
 extern "C" fn scanner_scan_double(this: Id, _: Sel, result: *mut f64) -> bool {
     scanner(this).scan_double().map(|value| store(result, value)).is_some()
+}
+
+extern "C" fn scanner_scan_decimal(this: Id, _: Sel, result: *mut NsDecimal) -> bool {
+    scanner(this).scan_decimal().map(|value| store(result, value)).is_some()
+}
+
+extern "C" fn scanner_scan_hex_float(this: Id, _: Sel, result: *mut f32) -> bool {
+    scanner(this)
+        .scan_hex_double()
+        .map(|value| store(result, value as f32))
+        .is_some()
+}
+
+extern "C" fn scanner_scan_hex_double(this: Id, _: Sel, result: *mut f64) -> bool {
+    scanner(this)
+        .scan_hex_double()
+        .map(|value| store(result, value))
+        .is_some()
 }
 
 fn give_text(result: *mut Id, text: Option<String>) -> bool {

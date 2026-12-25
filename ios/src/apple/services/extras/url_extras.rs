@@ -165,7 +165,7 @@ extern "C" fn url_set_resource_value(this: Id, _: Sel, value: Id, key: Id, _erro
     true
 }
 
-extern "C" fn url_check_reachable(this: Id, _: Sel, error_out: *mut Id) -> bool {
+pub(super) extern "C" fn url_check_reachable(this: Id, _: Sel, error_out: *mut Id) -> bool {
     let reachable = url_is_file(this, 0) && Path::new(&string::get(url_path(this, 0))).exists();
     if !reachable {
         missing_error(error_out, &format!("resource not reachable: {}", url_text(this)));
@@ -188,7 +188,7 @@ extern "C" fn url_get_resource_value(this: Id, _: Sel, value_out: *mut Id, key: 
     true
 }
 
-extern "C" fn url_resource_values(this: Id, _: Sel, keys: Id, error_out: *mut Id) -> Id {
+pub(super) extern "C" fn url_resource_values(this: Id, _: Sel, keys: Id, error_out: *mut Id) -> Id {
     if url_is_file(this, 0) && !Path::new(&string::get(url_path(this, 0))).exists() {
         missing_error(error_out, "missing file for resourceValuesForKeys:");
         return 0;
@@ -200,6 +200,27 @@ extern "C" fn url_resource_values(this: Id, _: Sel, keys: Id, error_out: *mut Id
         }
     }
     collections::dictionary_from(&pairs)
+}
+
+/// Remembers a value only for this run, without touching the file.
+pub(super) extern "C" fn url_set_value(this: Id, selector: Sel, value: Id, key: Id) {
+    url_set_resource_value(this, selector, value, key, std::ptr::null_mut());
+}
+
+pub(super) extern "C" fn forget_value(this: Id, selector: Sel, key: Id) {
+    url_set_value(this, selector, 0, key);
+}
+
+/// Forgets every value remembered for this link.
+pub(super) extern "C" fn forget_values(this: Id, _: Sel) {
+    let link = url_text(this);
+    let forgotten: Vec<Id> = {
+        let mut guard = RESOURCE_VALUES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(table) = guard.as_mut() else { return };
+        let keys: Vec<_> = table.keys().filter(|(text, _)| *text == link).cloned().collect();
+        keys.iter().filter_map(|key| table.remove(key)).collect()
+    };
+    forgotten.into_iter().for_each(counted::release);
 }
 
 extern "C" fn url_set_resource_values(this: Id, _: Sel, values: Id, error_out: *mut Id) -> bool {

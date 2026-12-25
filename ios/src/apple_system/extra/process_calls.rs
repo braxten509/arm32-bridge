@@ -1,6 +1,6 @@
 //! Apple process, clock, descriptor duplication, priority, and BSD `syscall` entry points.
 //!
-//! Used by `extra::register` to provide `_exit`, `clock_gettime`, `dup`, `nice`, and `syscall`
+//! Used by `extra::register` to provide `_exit`, `clock_gettime`, `clock_getres`, `dup`, `nice`, and `syscall`
 //! with Darwin clock identifiers, nice-value tracking, and Darwin ARM64 variadic syscall dispatch.
 //!
 //! Uses `crate::apple_system::{file_calls, host_errno, io, libc, net, priority,
@@ -8,7 +8,7 @@
 //! `libc`.
 //!
 //! Main parts, in order: Darwin syscall number constants, unsupported-syscall log state and
-//! the syscall return pair, `register`, the five C entry points, and the private pipe, entropy
+//! the syscall return pair, `register`, the six C entry points, and the private pipe, entropy
 //! and logging helpers.
 
 use std::collections::HashSet;
@@ -68,10 +68,11 @@ struct SyscallAnswer {
 
 crate::apple_system::libc::variadic!(ios_syscall, 1, ios_syscall_impl);
 
-/// Registers `_exit`, `clock_gettime`, `dup`, `nice`, and `syscall`.
+/// Registers `_exit`, `clock_gettime`, `clock_getres`, `dup`, `nice`, and `syscall`.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("_exit", ios_immediate_exit as usize);
     registry.function("clock_gettime", ios_clock_gettime as usize);
+    registry.function("clock_getres", ios_clock_resolution as usize);
     registry.function("dup", ios_dup as usize);
     registry.function("nice", ios_nice as usize);
     registry.function("syscall", ios_syscall as usize);
@@ -93,6 +94,15 @@ extern "C" fn ios_clock_gettime(clock_identifier: i32, timestamp: *mut libc::tim
         return -1;
     };
     unsafe { libc::clock_gettime(host_clock, timestamp) }
+}
+
+/// How fine a Darwin clock counts.
+extern "C" fn ios_clock_resolution(clock_identifier: i32, resolution: *mut libc::timespec) -> i32 {
+    let Some(host_clock) = mach::host_clock(clock_identifier as u32) else {
+        super::set_errno(libc::EINVAL);
+        return -1;
+    };
+    unsafe { libc::clock_getres(host_clock, resolution) }
 }
 
 /// Duplicates `old_descriptor`, preserving errno on failure and offline-socket tracking on success.

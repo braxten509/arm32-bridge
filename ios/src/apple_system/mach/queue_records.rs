@@ -29,6 +29,8 @@ const PRIORITY_DEFAULT: i64 = 0;
 const PRIORITY_LOW: i64 = -2;
 const PRIORITY_BACKGROUND: i64 = -32768;
 const DISPATCH_QUEUE_OVERCOMMIT: u64 = 2;
+/// Swift's async jobs ask for queues that keep to one thread a core; ours all do.
+const DISPATCH_QUEUE_COOPERATIVE: u64 = 4;
 /// `DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM` and the last known frequency (`NEVER`).
 const AUTORELEASE_WORK_ITEM: u64 = 1;
 const AUTORELEASE_NEVER: u64 = 2;
@@ -121,7 +123,7 @@ pub(crate) extern "C" fn dispatch_get_global_queue(priority: i64, flags: u64) ->
     let Some(index) = GLOBAL_CLASSES.iter().position(|&(known, _)| known == class) else {
         return 0;
     };
-    if flags & !DISPATCH_QUEUE_OVERCOMMIT != 0 {
+    if flags & !(DISPATCH_QUEUE_OVERCOMMIT | DISPATCH_QUEUE_COOPERATIVE) != 0 {
         return 0;
     }
     global_queues()[index * 2 + usize::from(flags & DISPATCH_QUEUE_OVERCOMMIT != 0)]

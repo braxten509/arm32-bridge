@@ -3,7 +3,7 @@
 //! Invoked by Cargo when building the `gamebridge-ios` crate. Uses `build/method_types.rs` and
 //! `build/source_scan.rs` for type encodings, `cc` and LLVM tools for the 64-bit C++ runtime in `ios/cxxrt/`,
 //! `build/cxx_newer.rs` for the 64-bit libc++ (`ios/libcxx64/`), joined into the same object, and
-//! `ios/guest32-cxx/build.sh` for the 32-bit C++ runtime.
+//! `ios/guest32-cxx/build.sh` for the 32-bit C++ runtime. `build/swift_libraries.rs` packs Swift's libraries.
 //!
 //! Every 64-bit C++ runtime object is joined into one and localized so nothing collides with the host C++
 //! library or unwinder. Only `gamebridge_cxxrt_exports` (built from `ios/cxxrt/exports.txt`, produced by
@@ -22,6 +22,8 @@ mod guest_libraries;
 mod method_types;
 #[path = "build/source_scan.rs"]
 mod source_scan;
+#[path = "build/swift_libraries.rs"]
+mod swift_libraries;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,6 +67,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     method_types::generate();
     println!("cargo:rerun-if-changed=cxxrt");
+    swift_libraries::build();
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64") {
         return;
     }

@@ -1,11 +1,11 @@
 //! Finding the file a library name stands for, by dyld's rules.
 //!
 //! Used by `super::mapping` (names in load commands) and `super::load` (names given to
-//! `dlopen`). Uses only `std`.
+//! `dlopen`). Uses `super::swift_libraries`.
 //!
 //! "@executable_path", "@loader_path" and "@rpath" are replaced, and each candidate is
 //! looked for inside the app folder. Names of Apple's own libraries are never files here:
-//! their functions come from the symbol registry.
+//! their functions come from the symbol registry. Swift's are, where we built them ourselves.
 //!
 //! Main parts, in order: Apple library names, `Place` and `Asker`, `search`, `expand`,
 //! `is_apple_library`.
@@ -44,8 +44,9 @@ const USR_LIB_NAMES: &[&str] = &[
 /// Where a library name leads.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Place {
-    /// A file inside the app (its full, real path).
-    App(String),
+    /// A file to load: one inside the app (its full, real path), or our own build of one of
+    /// Swift's libraries (its path on an iPhone).
+    Library(String),
     /// One of Apple's libraries (the path it is known by).
     System(String),
     Nowhere,
@@ -79,9 +80,17 @@ pub(super) fn search(name: &str, asker: &Asker) -> Place {
     } else {
         vec![expand(name, asker.executable_path, asker.loader_path)]
     };
+    if let Some(path) = super::swift_libraries::replacement(name) {
+        return Place::Library(path);
+    }
     let app = std::fs::canonicalize(asker.app_folder).unwrap_or_else(|_| asker.app_folder.into());
     let mut apple = None;
     for candidate in candidates {
+        // In the order of the folders, as on an iPhone: a program made with Swift 5 looks at the
+        // phone's own libraries before those it brings for older phones.
+        if super::swift_libraries::have(&candidate) {
+            return Place::Library(candidate);
+        }
         if is_apple_library(&candidate) {
             apple.get_or_insert(candidate);
             continue;
@@ -91,13 +100,10 @@ pub(super) fn search(name: &str, asker: &Asker) -> Place {
         };
         // iOS only runs code signed with the app, so only files inside it.
         if real.is_file() && real.starts_with(&app) {
-            return Place::App(real.to_string_lossy().into_owned());
+            return Place::Library(real.to_string_lossy().into_owned());
         }
     }
-    match apple {
-        Some(path) => Place::System(path),
-        None => Place::Nowhere,
-    }
+    apple.map_or(Place::Nowhere, Place::System)
 }
 
 /// Replaces a leading "@executable_path" or "@loader_path" with that file's folder.

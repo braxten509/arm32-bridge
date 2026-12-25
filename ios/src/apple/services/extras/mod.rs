@@ -10,11 +10,13 @@
 //! `register`, and Objective-C class/selector name C functions.
 
 mod dates;
+mod error_providers;
 mod error_texts;
 mod errors;
 mod sets;
 mod url_components;
 mod url_extras;
+mod url_file_links;
 mod url_grammar;
 mod url_text;
 mod urls;

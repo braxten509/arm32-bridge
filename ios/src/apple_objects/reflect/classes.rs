@@ -34,6 +34,7 @@ static OWNED_PAIRS: Mutex<Option<HashMap<Class, Class>>> = Mutex::new(None);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("class_getSuperclass", get_superclass as usize);
+    registry.function("class_setSuperclass", set_superclass as usize);
     registry.function("class_getInstanceSize", get_instance_size as usize);
     registry.function("object_setClass", object_set_class as usize);
     registry.function("class_isMetaClass", is_meta_class as usize);
@@ -62,6 +63,15 @@ pub(super) extern "C" fn get_superclass(class: Class) -> Class {
         Some(record) => record.superclass,
         None => unsafe { (*(class as *const ClassObject)).superclass },
     }
+}
+
+/// Moves a class (and its metaclass) under another parent and gives the parent it had. Swift's
+/// library uses it to put its own text and list classes under Foundation's.
+extern "C" fn set_superclass(class: Class, parent: Class) -> Class {
+    if class == 0 || parent == 0 {
+        return 0;
+    }
+    lock().set_parent(class, parent)
 }
 
 /// The bytes an instance takes, rounded up to whole 8-byte words as Apple

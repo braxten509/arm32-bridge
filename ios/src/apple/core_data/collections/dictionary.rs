@@ -142,6 +142,7 @@ pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
             ("objectForKeyedSubscript:", dictionary_subscript as usize),
             ("valueForKey:", dictionary_value_for_key as usize),
             ("getObjects:andKeys:", dictionary_get_objects_and_keys as usize),
+            ("getObjects:andKeys:count:", dictionary_get_some as usize),
             ("count", dictionary_count as usize),
             ("allKeys", dictionary_all_keys as usize),
             ("allValues", dictionary_all_values as usize),
@@ -523,8 +524,13 @@ extern "C" fn dictionary_copy(this: Id, _: Sel, _zone: usize) -> Id {
 }
 
 /// Copies values and keys into caller buffers in matching hash-table order.
-extern "C" fn dictionary_get_objects_and_keys(this: Id, _: Sel, values: *mut Id, keys: *mut Id) {
-    for (index, (key, value)) in dictionary_pairs(this).into_iter().enumerate() {
+extern "C" fn dictionary_get_objects_and_keys(this: Id, selector: Sel, values: *mut Id, keys: *mut Id) {
+    dictionary_get_some(this, selector, values, keys, usize::MAX);
+}
+
+/// Writes at most `count` values and keys; either list may be left out.
+extern "C" fn dictionary_get_some(this: Id, _: Sel, values: *mut Id, keys: *mut Id, count: usize) {
+    for (index, (key, value)) in dictionary_pairs(this).into_iter().take(count).enumerate() {
         unsafe {
             if !values.is_null() {
                 *values.add(index) = value;

@@ -11,6 +11,7 @@
 //! helpers, line/paragraph and composed-character range functions, and enumeration.
 
 use super::{compare, make_units, operations, units, Range};
+use crate::apple::core_data::core_foundation::string_transforms::cf_string_transform;
 use crate::apple::core_data::text_rules::{self, Order};
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -56,6 +57,8 @@ pub(super) fn register_methods(string: Class) {
                 "localizedStandardContainsString:",
                 localized_standard_contains_string as usize,
             ),
+            ("localizedStandardRangeOfString:", localized_standard_range as usize),
+            ("stringByApplyingTransform:reverse:", applying_transform as usize),
             ("rangeOfString:options:range:locale:", range_of_string_locale as usize),
             ("commonPrefixWithString:options:", common_prefix as usize),
             ("lineRangeForRange:", line_range as usize),
@@ -138,6 +141,27 @@ extern "C" fn localized_case_insensitive_contains_string(this: Id, _: Sel, other
 
 extern "C" fn localized_standard_contains_string(this: Id, _: Sel, other: Id) -> bool {
     operations::contains(this, other, compare::CASE_INSENSITIVE | compare::DIACRITIC_INSENSITIVE)
+}
+
+extern "C" fn localized_standard_range(this: Id, selector: Sel, other: Id) -> Range {
+    let whole = Range {
+        location: 0,
+        length: units(this).len(),
+    };
+    let options = compare::CASE_INSENSITIVE | compare::DIACRITIC_INSENSITIVE;
+    range_of_string_locale(this, selector, other, options, whole, 0)
+}
+
+/// A changed copy, or nil when the change is one this phone does not know.
+extern "C" fn applying_transform(this: Id, _: Sel, transform: Id, reverse: u8) -> Id {
+    let copy = runtime::send(this, "mutableCopy", &[]);
+    let known = cf_string_transform(copy, std::ptr::null_mut(), transform, reverse != 0);
+    let copy = runtime::send(copy, "autorelease", &[]);
+    if known {
+        copy
+    } else {
+        0
+    }
 }
 
 extern "C" fn range_of_string_locale(this: Id, _: Sel, other: Id, options: usize, range: Range, _locale: Id) -> Range {

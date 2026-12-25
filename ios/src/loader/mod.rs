@@ -8,10 +8,12 @@
 //! `macho_checks`, `byte_reader`, `opcode_fixups`, `chained_fixups`, `export_trie`,
 //! `report`, `crash`).
 //!
-//! Then the ARM64 loader (`load`, `linked_sdk`, `images`, `library_search`, `mapping`,
-//! `binding`, `system_symbols`, `start_up`, `program_loader_image`, `thread_variables`, `address_names`), runtime glue
-//! (`symbols`, `trap`, `run`, `output`, `varargs`, `cxx`, `cxx_newer`), and Android bridge
-//! helpers (`android`, `android_controllers`, `java_text`).
+//! Then the ARM64 loader (`load`, `linked_sdk`, `images`, `library_search`, `swift_libraries`,
+//! `swift_addresses`, `mapping`, `binding`, `system_symbols`, `start_up`, `program_loader_image`,
+//! `thread_variables`, `address_names`).
+//!
+//! Last the runtime glue (`symbols`, `trap`, `run`, `output`, `varargs`, `cxx`, `cxx_newer`), and
+//! Android bridge helpers (`android`, `android_controllers`, `java_text`).
 
 mod byte_reader;
 mod chained_fixups;
@@ -50,6 +52,12 @@ pub(crate) mod program_loader_image;
 pub mod run;
 #[cfg(target_arch = "aarch64")]
 pub mod start_up;
+#[cfg(target_arch = "aarch64")]
+mod swift_addresses;
+#[cfg(target_arch = "aarch64")]
+mod swift_libraries;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use swift_libraries::layer_over;
 #[cfg(target_arch = "aarch64")]
 pub mod symbols;
 #[cfg(target_arch = "aarch64")]

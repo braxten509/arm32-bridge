@@ -390,6 +390,15 @@ pub(super) extern "C" fn did_change_value_for_key(this: Id, _: Sel, key: Id) {
     did_change(this, &crate::apple::core_data::string::get(key));
 }
 
+/// Part of a list is about to change; watchers hear of it as a new list, not as which items moved.
+pub(super) extern "C" fn will_change_values_at(this: Id, selector: Sel, _kind: usize, _indexes: Id, key: Id) {
+    will_change_value_for_key(this, selector, key);
+}
+
+pub(super) extern "C" fn did_change_values_at(this: Id, selector: Sel, _kind: usize, _indexes: Id, key: Id) {
+    did_change_value_for_key(this, selector, key);
+}
+
 pub(super) extern "C" fn automatically_notifies(_class: Class, _: Sel, _key: Id) -> bool {
     true
 }

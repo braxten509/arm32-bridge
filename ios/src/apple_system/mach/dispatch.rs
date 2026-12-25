@@ -8,7 +8,7 @@
 //! types, `register`, public/super dispatch helpers, and private `dispatch_once` and timer loops.
 
 use super::blocks::{block_copy, call_block, BlockHeader};
-use super::kernel::{deadline_nanos, now_nanos, wall_time};
+use super::kernel::{deadline_nanos, is_continuous, later_continuous, now_nanos, wall_time};
 use super::queues::{next_order, send_copied};
 use crate::apple::shared::counted;
 use crate::loader::symbols::{leak, Registry};
@@ -211,12 +211,19 @@ pub(super) extern "C" fn dispatch_time(when: u64, delta: i64) -> u64 {
     if when == !0 {
         return !0;
     }
+    if is_continuous(when) {
+        return later_continuous(when, delta);
+    }
     if (when as i64) < 0 {
         // A wall-clock time (negated nanoseconds since 1970).
         return wall_time((when as i64).wrapping_neg() as u64, delta);
     }
     let base = if when == 0 { now_nanos() } else { when };
-    (base as i64 + delta) as u64
+    // Past the end of the clock is "forever"; before its start is its first moment.
+    match i128::from(base) + i128::from(delta) {
+        time if time > i128::from(i64::MAX) => !0,
+        time => time.max(1) as u64,
+    }
 }
 
 #[cfg(test)]

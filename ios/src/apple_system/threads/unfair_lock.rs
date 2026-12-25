@@ -1,9 +1,11 @@
-//! Apple's `os_unfair_lock`: one 32-bit word that is zero when free, else its owner's thread number.
+//! Apple's `os_unfair_lock` and the recursive one built on it.
+//!
+//! The lock is one 32-bit word: zero when free, else its owner's thread number.
 //!
 //! Used by `super::register`. Uses `crate::apple_system::suspend` for Linux futex waits and wakes,
 //! `crate::loader::report` to stop the game where iOS would crash it, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: the waiters bit, `register`, the lock, try-lock, unlock and owner-check
+//! Main parts, in order: the waiters bit, `register`, the recursive lock, the lock, try-lock, unlock and owner-check
 //! entry points, and the owner-number helper.
 
 use crate::apple_system::{host_errno, suspend};
@@ -19,6 +21,49 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("os_unfair_lock_trylock", try_lock as usize);
     registry.function("os_unfair_lock_unlock", unlock as usize);
     registry.function("os_unfair_lock_assert_owner", assert_owner as usize);
+    registry.function("os_unfair_recursive_lock_lock_with_options", lock_again as usize);
+    registry.function("os_unfair_recursive_lock_trylock", try_lock_again as usize);
+    registry.function("os_unfair_recursive_lock_unlock", unlock_once as usize);
+    registry.function("os_unfair_recursive_lock_owned", is_held as usize);
+}
+
+/// `os_unfair_recursive_lock`: the thread that holds it may lock it again.
+#[repr(C)]
+struct RecursiveLock {
+    lock: AtomicU32,
+    /// How often its owner locked it beyond the first time; only the owner reads or writes it.
+    count: AtomicU32,
+}
+
+extern "C" fn is_held(recursive: *const RecursiveLock) -> bool {
+    unsafe { &*recursive }.lock.load(Ordering::Relaxed) & !HAS_WAITERS == own_number()
+}
+
+/// The options only say how to wait, which the system here decides.
+extern "C" fn lock_again(recursive: *const RecursiveLock, _options: u32) {
+    if !try_lock_again(recursive) {
+        lock(unsafe { &(*recursive).lock });
+    }
+}
+
+extern "C" fn try_lock_again(recursive: *const RecursiveLock) -> bool {
+    if is_held(recursive) {
+        unsafe { &*recursive }.count.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
+    try_lock(unsafe { &(*recursive).lock })
+}
+
+extern "C" fn unlock_once(recursive: *const RecursiveLock) {
+    if is_held(recursive) {
+        let count = unsafe { &(*recursive).count };
+        let more = count.load(Ordering::Relaxed);
+        if more > 0 {
+            count.store(more - 1, Ordering::Relaxed);
+            return;
+        }
+    }
+    unlock(unsafe { &(*recursive).lock });
 }
 
 extern "C" fn lock(word: *const AtomicU32) {

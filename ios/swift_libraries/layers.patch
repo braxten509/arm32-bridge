@@ -1,0 +1,343 @@
+diff --git a/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb b/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb
+index 0671d3c..1cb0c10 100644
+--- a/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb
++++ b/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb
+@@ -19,10 +19,12 @@ word_bits = int(CMAKE_SIZEOF_VOID_P) * 8
+ 
+ }%
+ 
+-@_exported import CoreGraphics
++@_exported import CoreFoundation
+ import Darwin
++@_implementationOnly import MathsShims
+ 
+ @frozen
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public struct CGFloat {
+ #if arch(i386) || arch(arm)
+   /// The native type used to store the CGFloat, which is Float on
+@@ -350,11 +352,13 @@ extension CGFloat {
+ }
+ 
+ @available(*, unavailable, renamed: "CGFloat.leastNormalMagnitude")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public var CGFLOAT_MIN: CGFloat {
+   fatalError("unavailable")
+ }
+ 
+ @available(*, unavailable, renamed: "CGFloat.greatestFiniteMagnitude")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public var CGFLOAT_MAX: CGFloat {
+   fatalError("unavailable")
+ }
+@@ -405,6 +409,7 @@ extension CGFloat : Hashable {
+ 
+ % for dst_ty in all_integer_types(word_bits):
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension ${dst_ty.stdlib_name} {
+   @_transparent
+   public init(_ value: CGFloat) {
+@@ -415,6 +420,7 @@ extension ${dst_ty.stdlib_name} {
+ % end
+ 
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension Double {
+   @_transparent
+   public init(_ value: CGFloat) {
+@@ -422,6 +428,7 @@ extension Double {
+   }
+ }
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension Float {
+   @_transparent
+   public init(_ value: CGFloat) {
+@@ -499,12 +506,14 @@ extension CGFloat : Strideable {
+ 
+ @_transparent
+ @available(*, unavailable, message: "Use truncatingRemainder instead")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func %(lhs: CGFloat, rhs: CGFloat) -> CGFloat {
+   fatalError("% is not available.")
+ }
+ 
+ @_transparent
+ @available(*, unavailable, message: "Use formTruncatingRemainder instead")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func %=(lhs: inout CGFloat, rhs: CGFloat) {
+   fatalError("%= is not available.")
+ }
+@@ -529,61 +538,78 @@ BinaryFunctions = [
+ }%
+ 
+ %for ufunc in UnaryFunctions:
++%  by_name = ufunc in ('cos', 'sin', 'exp', 'exp2', 'log', 'log10', 'log2', 'nearbyint', 'rint')
++%  if not by_name:
+ @_transparent
++%  end
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func ${ufunc}(_ x: CGFloat) -> CGFloat {
+-  return CGFloat(${ufunc}(x.native))
++  let answer: CGFloat.NativeType = ${'maths_' if by_name else 'Darwin.'}${ufunc}(x.native)
++  return CGFloat(answer)
+ }
+ 
+ %end
+ 
+ %for bfunc in BinaryFunctions:
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func ${bfunc}(_ lhs: CGFloat, _ rhs: CGFloat) -> CGFloat {
+-  return CGFloat(${bfunc}(lhs.native, rhs.native))
++  let answer: CGFloat.NativeType = Darwin.${bfunc}(lhs.native, rhs.native)
++  return CGFloat(answer)
+ }
+ 
+ %end
+ 
+ @_transparent
+ @available(*, unavailable, message: "use the floatingPointClass property.")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func fpclassify(_ x: CGFloat) -> Int {
+   fatalError("unavailable")
+ }
+ 
+ @available(*, unavailable, message: "use the isNormal property.")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func isnormal(_ value: CGFloat) -> Bool { return value.isNormal }
+ 
+ @available(*, unavailable, message: "use the isFinite property.")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func isfinite(_ value: CGFloat) -> Bool { return value.isFinite }
+ 
+ @available(*, unavailable, message: "use the isInfinite property.")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func isinf(_ value: CGFloat) -> Bool { return value.isInfinite }
+ 
+ @available(*, unavailable, message: "use the isNaN property.")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func isnan(_ value: CGFloat) -> Bool { return value.isNaN }
+ 
+ @available(*, unavailable, message: "use the sign property.")
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func signbit(_ value: CGFloat) -> Int { return value.sign.rawValue }
+ 
+ @available(swift, deprecated: 4.2, renamed: "scalbn")
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func ldexp(_ x: CGFloat, _ n: Int) -> CGFloat {
+   return CGFloat(ldexp(x.native, n))
+ }
+ 
+ @available(swift, deprecated: 4.2, message: "use the exponent property.")
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func ilogb(_ x: CGFloat) -> Int {
+   return Int(x.exponent)
+ }
+ 
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func lgamma(_ x: CGFloat) -> (CGFloat, Int) {
+   let (value, sign) = lgamma(x.native)
+   return (CGFloat(value), sign)
+ }
+ 
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func remquo(_ x: CGFloat, _ y: CGFloat) -> (CGFloat, Int) {
+   let (rem, quo) = remquo(x.native, y.native)
+   return (CGFloat(rem), quo)
+@@ -592,36 +618,43 @@ public func remquo(_ x: CGFloat, _ y: CGFloat) -> (CGFloat, Int) {
+ @available(swift, deprecated: 4.2, message:
+            "use CGFloat(nan: CGFloat.RawSignificand) instead.")
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func nan(_ tag: String) -> CGFloat {
+   return CGFloat(nan(tag) as CGFloat.NativeType)
+ }
+ 
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func j0(_ x: CGFloat) -> CGFloat {
+   return CGFloat(j0(Double(x.native)))
+ }
+ 
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func j1(_ x: CGFloat) -> CGFloat {
+   return CGFloat(j1(Double(x.native)))
+ }
+ 
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func jn(_ n: Int, _ x: CGFloat) -> CGFloat {
+   return CGFloat(jn(n, Double(x.native)))
+ }
+ 
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func y0(_ x: CGFloat) -> CGFloat {
+   return CGFloat(y0(Double(x.native)))
+ }
+ 
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func y1(_ x: CGFloat) -> CGFloat {
+   return CGFloat(y1(Double(x.native)))
+ }
+ 
+ @_transparent
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ public func yn(_ n: Int, _ x: CGFloat) -> CGFloat {
+   return CGFloat(yn(n, Double(x.native)))
+ }
+diff --git a/stdlib/public/Darwin/CoreGraphics/CoreGraphics.swift b/stdlib/public/Darwin/CoreGraphics/CoreGraphics.swift
+index 7578aa0..875bb81 100644
+--- a/stdlib/public/Darwin/CoreGraphics/CoreGraphics.swift
++++ b/stdlib/public/Darwin/CoreGraphics/CoreGraphics.swift
+@@ -12,6 +12,7 @@
+ 
+ @_exported import CoreGraphics
+ import Darwin
++@_implementationOnly import DrawingShims
+ 
+ //===----------------------------------------------------------------------===//
+ // CGAffineTransform
+@@ -20,7 +21,7 @@ import Darwin
+ extension CGAffineTransform: Equatable {
+   public static func ==(lhs: CGAffineTransform,
+                         rhs: CGAffineTransform) -> Bool {
+-    return lhs.__equalTo(rhs)
++    return drawing_transforms_equal(lhs, rhs)
+   }
+ }
+ 
+@@ -243,14 +244,14 @@ public extension CGPoint {
+     self.init(x: CGFloat(x), y: CGFloat(y))
+   }
+ 
+-  @_transparent // @fragile
++
+   init(x: Double, y: Double) {
+     self.init(x: CGFloat(x), y: CGFloat(y))
+   }
+   
+   init?(dictionaryRepresentation dict: CFDictionary) {
+     var point = CGPoint()
+-    if CGPoint.__setFromDictionaryRepresentation(dict, &point) {
++    if drawing_point_from(dict, &point) {
+       self = point
+     } else {
+       return nil
+@@ -310,14 +311,14 @@ public extension CGSize {
+     self.init(width: CGFloat(width), height: CGFloat(height))
+   }
+ 
+-  @_transparent // @fragile
++
+   init(width: Double, height: Double) {
+     self.init(width: CGFloat(width), height: CGFloat(height))
+   }
+ 
+   init?(dictionaryRepresentation dict: CFDictionary) {
+     var size = CGSize()
+-    if CGSize.__setFromDictionaryRepresentation(dict, &size) {
++    if drawing_size_from(dict, &size) {
+       self = size
+     } else {
+       return nil
+@@ -432,7 +433,7 @@ public extension CGRect {
+               size: CGSize(width: width, height: height))
+   }
+ 
+-  @_transparent // @fragile
++
+   init(x: Int, y: Int, width: Int, height: Int) {
+     self.init(origin: CGPoint(x: x, y: y),
+               size: CGSize(width: width, height: height))
+@@ -440,29 +441,23 @@ public extension CGRect {
+ 
+   init?(dictionaryRepresentation dict: CFDictionary) {
+     var rect = CGRect()
+-    if CGRect.__setFromDictionaryRepresentation(dict, &rect) {
++    if drawing_rect_from(dict, &rect) {
+       self = rect
+     } else {
+       return nil
+     }
+   }
+ 
+-  @_transparent // @fragile
++
+   func divided(atDistance: CGFloat, from fromEdge: CGRectEdge)
+     -> (slice: CGRect, remainder: CGRect)
+   {
+     var slice = CGRect.zero
+     var remainder = CGRect.zero
+-    self.__divided(slice: &slice, remainder: &remainder, atDistance: atDistance,
+-           from: fromEdge)
++    drawing_divide(self, &slice, &remainder, atDistance, fromEdge)
+     return (slice, remainder)
+   }
+ 
+-  @available(*, unavailable, renamed: "minX")
+-  var x: CGFloat { return minX }
+-
+-  @available(*, unavailable, renamed: "minY")
+-  var y: CGFloat { return minY }
+ }
+ 
+ extension CGRect : CustomReflectable {
+@@ -490,9 +485,9 @@ extension CGRect : CustomDebugStringConvertible {
+ }
+ 
+ extension CGRect : Equatable {
+-  @_transparent // @fragile
++
+   public static func == (lhs: CGRect, rhs: CGRect) -> Bool {
+-    return lhs.equalTo(rhs)
++    return drawing_rects_equal(lhs, rhs)
+   }
+ }
+ 
+diff --git a/stdlib/public/Darwin/Foundation/String.swift b/stdlib/public/Darwin/Foundation/String.swift
+index df50b1a..bdffc6a 100644
+--- a/stdlib/public/Darwin/Foundation/String.swift
++++ b/stdlib/public/Darwin/Foundation/String.swift
+@@ -20,9 +20,13 @@
+ // Conversion from NSString to Swift's native representation
+ //
+ 
++// `String.init(_cocoaString:)`, which today's compiler shows only to Foundation itself.
++@_silgen_name("$sSS12_cocoaStringSSyXl_tcfC")
++func _stringFromCocoa(_ cocoaString: __owned AnyObject) -> String
++
+ extension String {
+   public init(_ cocoaString: NSString) {
+-    self = String(_cocoaString: cocoaString)
++    self = _stringFromCocoa(cocoaString)
+   }
+ }
+ 
+diff --git a/stdlib/public/Platform/Platform.swift b/stdlib/public/Platform/Platform.swift
+index f5e54c7..9921b80 100644
+--- a/stdlib/public/Platform/Platform.swift
++++ b/stdlib/public/Platform/Platform.swift
+@@ -409,10 +409,13 @@ public func sem_open(
+ // Misc.
+ //===----------------------------------------------------------------------===//
+ 
++@_silgen_name("_NSGetEnviron")
++func _NSGetEnviron() -> UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>>
++
+ // Some platforms don't have `extern char** environ` imported from C.
+ #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(FreeBSD) || os(PS4)
+ public var environ: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?> {
+-  return _swift_stdlib_getEnviron()
++  return _NSGetEnviron().pointee
+ }
+ #elseif os(Linux)
+ public var environ: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?> {

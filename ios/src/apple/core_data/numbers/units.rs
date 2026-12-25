@@ -1,51 +1,32 @@
 //! Foundation's units of measure and their converters.
 //!
-//! `NSUnit`, `NSDimension`, `NSUnitConverter`, `NSUnitConverterLinear`, and `NSUnitDuration`.
+//! `NSUnit`, `NSDimension`, `NSUnitConverter` and `NSUnitConverterLinear`.
 //!
-//! Used by `super::register` and `super::measurement`. Uses `crate::apple::core_data::string`,
+//! Used by `super::register`, `super::measurement` and `super::unit_table`. Uses `crate::apple::core_data::string`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: the duration table, `register`, calls that pass doubles (shared with
-//! `super::measurement`), `NSUnit` and `NSDimension`, the converters, and `NSUnitDuration`.
+//! Main parts, in order: `register`, calls that pass doubles (shared with
+//! `super::measurement`), `NSUnit` and `NSDimension`, and the converters.
 
-use std::sync::OnceLock;
-
+use super::unit_table;
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const INSTANCE_SIZE: usize = 8;
+pub(super) const INSTANCE_SIZE: usize = 8;
 pub(super) const BOOL_MASK: usize = 0xFF;
 const SYMBOL: &str = "unitSymbol";
 const CONVERTER: &str = "unitConverter";
 const COEFFICIENT: &str = "unitCoefficient";
 const CONSTANT: &str = "unitConstant";
 
-/// Every `NSUnitDuration`: its symbol and how many seconds one is.
-const DURATIONS: [(&str, f64); 7] = [
-    ("hr", 3600.0),
-    ("min", 60.0),
-    ("sec", 1.0),
-    ("ms", 1e-3),
-    ("µs", 1e-6),
-    ("ns", 1e-9),
-    ("ps", 1e-12),
-];
-const HOURS: usize = 0;
-const MINUTES: usize = 1;
-const SECONDS: usize = 2;
-const MILLISECONDS: usize = 3;
-const MICROSECONDS: usize = 4;
-const NANOSECONDS: usize = 5;
-const PICOSECONDS: usize = 6;
-
 /// Registers the unit and converter classes.
 pub(super) fn register() {
     register_units();
     register_converters();
-    register_durations();
+    unit_table::register();
 }
 
 /// Sends a message answering a `double`, with no other argument.
@@ -197,7 +178,7 @@ extern "C" fn no_base_unit(_: Class, _: Sel) -> Id {
     0
 }
 
-extern "C" fn init_with_converter(this: Id, selector: Sel, text: Id, converter: Id) -> Id {
+pub(super) extern "C" fn init_with_converter(this: Id, selector: Sel, text: Id, converter: Id) -> Id {
     init_with_symbol(this, selector, text);
     property_set_object(this, CONVERTER, converter);
     this
@@ -263,7 +244,7 @@ extern "C" fn unchanged(_: Id, _: Sel, value: f64) -> f64 {
     value
 }
 
-extern "C" fn init_linear(this: Id, _: Sel, coefficient: f64, constant: f64) -> Id {
+pub(super) extern "C" fn init_linear(this: Id, _: Sel, coefficient: f64, constant: f64) -> Id {
     property_set(this, COEFFICIENT, coefficient.to_bits());
     property_set(this, CONSTANT, constant.to_bits());
     this
@@ -308,50 +289,3 @@ extern "C" fn linear_decode(this: Id, selector: Sel, coder: Id) -> Id {
     let coefficient = decode_double(coder, "NS.coefficient");
     init_linear(this, selector, coefficient, decode_double(coder, "NS.constant"))
 }
-
-// ----- NSUnitDuration -----
-
-fn register_durations() {
-    let duration = define_class("NSUnitDuration", "NSDimension", INSTANCE_SIZE);
-    class_methods(
-        duration,
-        &[
-            ("baseUnit", seconds as usize),
-            ("hours", hours as usize),
-            ("minutes", minutes as usize),
-            ("seconds", seconds as usize),
-            ("milliseconds", milliseconds as usize),
-            ("microseconds", microseconds as usize),
-            ("nanoseconds", nanoseconds as usize),
-            ("picoseconds", picoseconds as usize),
-        ],
-    );
-}
-
-/// The shared unit of `DURATIONS[index]`, made on first use.
-fn duration_unit(index: usize) -> Id {
-    static UNITS: [OnceLock<Id>; DURATIONS.len()] = [const { OnceLock::new() }; DURATIONS.len()];
-    *UNITS[index].get_or_init(|| {
-        let (symbol, seconds) = DURATIONS[index];
-        let converter = runtime::alloc_instance(runtime::class_named("NSUnitConverterLinear"));
-        init_linear(converter, 0, seconds, 0.0);
-        let unit = runtime::alloc_instance(runtime::class_named("NSUnitDuration"));
-        init_with_converter(unit, 0, string::make(symbol), converter)
-    })
-}
-
-macro_rules! duration {
-    ($name:ident, $index:expr) => {
-        extern "C" fn $name(_: Class, _: Sel) -> Id {
-            duration_unit($index)
-        }
-    };
-}
-
-duration!(hours, HOURS);
-duration!(minutes, MINUTES);
-duration!(seconds, SECONDS);
-duration!(milliseconds, MILLISECONDS);
-duration!(microseconds, MICROSECONDS);
-duration!(nanoseconds, NANOSECONDS);
-duration!(picoseconds, PICOSECONDS);

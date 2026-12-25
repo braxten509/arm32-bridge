@@ -6,13 +6,17 @@
 //! Main parts, in order: `Mapper` (follows load commands, each file once), mapping one
 //! file, `protect` (final memory access) and export lists for files without one.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use super::export_trie::{Export, WEAK_DEFINITION};
 use super::images::{Dependency, Loaded};
 use super::library_search::{self, Asker, Place};
 use super::macho::{Image, LibraryKind, FILE_TYPE_EXECUTABLE};
+use super::swift_libraries;
 
+/// How every name made by Swift 5 and later starts in a program.
+const SWIFT_NAME_START: &str = "_$s";
 /// Symbol-table bits: a name seen outside the file, one hidden again, a weak definition.
 const SYMBOL_EXTERNAL: u8 = 0x01;
 const SYMBOL_PRIVATE_EXTERNAL: u8 = 0x10;
@@ -59,19 +63,47 @@ impl Mapper<'_> {
             .cloned()
             .zip(file.image.library_kinds.iter().copied())
             .collect();
+        let asked_for_swift: HashSet<i64> = file
+            .image
+            .binds
+            .iter()
+            .filter(|bind| bind.symbol.starts_with(SWIFT_NAME_START))
+            .map(|bind| bind.library_ordinal)
+            .collect();
         let loader_path = file.path.clone();
         let index = self.mapped.len();
         self.mapped.push(file);
         let mut dependencies = Vec::with_capacity(libraries.len());
-        for (name, kind) in libraries {
-            dependencies.push(self.need(&name, kind, &loader_path, &search_folders)?);
+        for (index, (name, kind)) in libraries.into_iter().enumerate() {
+            let needed = self.need(&name, kind, &loader_path, &search_folders)?;
+            dependencies.push(match needed {
+                Dependency::System(path) if asked_for_swift.contains(&(index as i64 + 1)) => {
+                    self.layered(path, &loader_path, &search_folders)?
+                }
+                needed => needed,
+            });
         }
         self.mapped[index].dependencies = dependencies;
         Ok(number)
     }
 
+    /// One of Apple's libraries that is asked for Swift names: with our layer over it, if there is one.
+    fn layered(&mut self, path: String, loader_path: &str, folders: &[String]) -> Result<Dependency, String> {
+        let Some(layer) = swift_libraries::layer_over(&path) else {
+            return Ok(Dependency::System(path));
+        };
+        Ok(match self.need(&layer, LibraryKind::Normal, loader_path, folders)? {
+            Dependency::Image(number) => Dependency::Layered(path, number),
+            _ => Dependency::System(path),
+        })
+    }
+
     /// The number of a mapped or loaded file with this path or install name.
+    ///
+    /// Where one of Swift's libraries is already loaded from the app, it also stands for the
+    /// phone's: two copies would not know each other's types.
     pub(super) fn find(&self, path: &str, install_name: &str) -> Option<usize> {
+        let swift = swift_libraries::swift_name(path);
         self.loaded
             .iter()
             .copied()
@@ -81,6 +113,7 @@ impl Mapper<'_> {
                     || (file.number == 0
                         && std::fs::canonicalize(&file.path).is_ok_and(|real| real.as_os_str() == path))
                     || file.image.install_name.as_deref() == Some(install_name)
+                    || swift.is_some_and(|name| file.path.rsplit('/').next() == Some(name))
             })
             .map(|file| file.number)
     }
@@ -100,7 +133,8 @@ impl Mapper<'_> {
         search_folders: &[String],
     ) -> Result<Dependency, String> {
         // Apple's libraries are named by where they are on the phone.
-        if name.starts_with("/usr/lib/") || name.starts_with("/System/") {
+        let apples = name.starts_with("/usr/lib/") || name.starts_with("/System/");
+        if apples && !swift_libraries::have(name) {
             return Ok(Dependency::System(name.to_string()));
         }
         if let Some(number) = self.find(name, name) {
@@ -115,7 +149,7 @@ impl Mapper<'_> {
         let problem = match library_search::search(name, &asker) {
             Place::System(path) => return Ok(Dependency::System(path)),
             Place::Nowhere => format!("Library not loaded: {name}, referenced from {loader_path}"),
-            Place::App(path) => {
+            Place::Library(path) => {
                 if let Some(number) = self.find(&path, name) {
                     return Ok(Dependency::Image(number));
                 }
@@ -175,7 +209,7 @@ pub(super) fn unmap(loaded: &Loaded) {
 
 /// Reads a file and copies its segments into new memory, not yet fixed up.
 fn map_file(path: &str, app_folder: &str) -> Result<Loaded, String> {
-    let file = std::fs::read(path).map_err(|error| format!("can't read {path}: {error}"))?;
+    let file = swift_libraries::read(path).map_err(|error| format!("can't read {path}: {error}"))?;
     let mut image = Image::parse(&file).map_err(|error| error.to_string())?;
     if image.encrypted {
         return Err("this program is still encrypted by the App Store".into());

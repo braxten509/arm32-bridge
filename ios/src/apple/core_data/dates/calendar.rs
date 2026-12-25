@@ -215,7 +215,7 @@ extern "C" fn calendar_set_min_days(this: Id, _: Sel, value: isize) {
     calendar(this).min_days = (value as i64).clamp(1, 7);
 }
 
-extern "C" fn calendar_copy(this: Id, _: Sel, _zone: usize) -> Id {
+pub(super) extern "C" fn calendar_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let source = calendar(this);
     let copy = make_calendar(runtime::class_named("NSCalendar"), &source.identifier);
     let destination = calendar(copy);
@@ -226,7 +226,7 @@ extern "C" fn calendar_copy(this: Id, _: Sel, _zone: usize) -> Id {
     copy
 }
 
-fn wall_in(this: Id, date: Id) -> f64 {
+pub(super) fn wall_in(this: Id, date: Id) -> f64 {
     unix_to_wall(calendar(this).zone, date_seconds(date) + SINCE_1970)
 }
 
@@ -234,7 +234,7 @@ fn date_from_wall(this: Id, wall: f64) -> Id {
     extras::date(wall_to_unix(calendar(this).zone, wall) - SINCE_1970)
 }
 
-extern "C" fn calendar_components_from_date(this: Id, _: Sel, units: u64, date: Id) -> Id {
+pub(super) extern "C" fn calendar_components_from_date(this: Id, _: Sel, units: u64, date: Id) -> Id {
     if date == 0 {
         return 0;
     }

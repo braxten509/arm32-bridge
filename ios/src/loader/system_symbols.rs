@@ -27,11 +27,18 @@ const ZLIB_NAMES: &[&str] = &[
     "get_crc_table",
 ];
 
+/// How the names begin that Swift's compiler asks for only so that a library is loaded.
+const LAYER_MARK: &str = "__swift_FORCE_LOAD_$_";
+
 /// The address of a linker name ("_malloc") that one of Apple's libraries offers, if we
 /// have it. `library` is the library it is wanted from.
 pub fn find(name: &str, library: Option<&str>) -> Option<(usize, Kind)> {
     if let Some(found) = symbols::lookup(name) {
         return Some(found);
+    }
+    if name.starts_with(LAYER_MARK) {
+        static NOTHING: [u64; 1] = [0];
+        return Some((NOTHING.as_ptr() as usize, Kind::Data));
     }
     let plain = name.strip_prefix('_').unwrap_or(name);
     if let Some(address) = name

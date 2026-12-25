@@ -107,7 +107,7 @@ fn open_loaded() {
             of_file(file);
         }
         apple.extend(file.dependencies.iter().filter_map(|dependency| match dependency {
-            Dependency::System(path) if path.starts_with(APPLE_FRAMEWORKS) => {
+            Dependency::System(path) | Dependency::Layered(path, _) if path.starts_with(APPLE_FRAMEWORKS) => {
                 let end = path.find(".framework/")? + ".framework".len();
                 Some(path[..end].to_string())
             }

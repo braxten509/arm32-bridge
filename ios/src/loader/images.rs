@@ -55,6 +55,8 @@ pub enum Dependency {
     Image(usize),
     /// One of Apple's libraries: its names come from the symbol registry.
     System(String),
+    /// The same, with our build of Swift's layer over it (a loaded file, by number) asked first.
+    Layered(String, usize),
     /// Not in the app.
     Missing(String),
 }
@@ -68,7 +70,7 @@ impl Loaded {
             .zip(&self.image.library_kinds)
             .filter(move |(_, kind)| (**kind == LibraryKind::Upward) == upward)
             .filter_map(|(dependency, _)| match dependency {
-                Dependency::Image(number) => Some(*number),
+                Dependency::Image(number) | Dependency::Layered(_, number) => Some(*number),
                 _ => None,
             })
     }

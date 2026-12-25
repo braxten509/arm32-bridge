@@ -540,6 +540,28 @@ extern "C" fn ios_predicate_with_format_impl(
     from_format(&string::get(format), variadic_arguments)
 }
 
+fn parse_expression(format: Id, arguments: FormatArguments<'_>) -> Id {
+    let mut parser = Parser {
+        characters: string::get(format).chars().collect(),
+        index: 0,
+        arguments,
+        next_argument: 0,
+    };
+    parser.expression().unwrap_or_else(|error| {
+        crate::log!("NSExpression: can't read the format: {error}; nil");
+        0
+    })
+}
+
+/// `+expressionWithFormat:arguments:`, whose list of arguments is one of 8-byte slots.
+pub(super) extern "C" fn expression_with_arguments(_: Class, _: Sel, format: Id, arguments: *const u64) -> Id {
+    parse_expression(format, FormatArguments::Slots(arguments))
+}
+
+pub(super) extern "C" fn expression_with_array(_: Class, _: Sel, format: Id, list: Id) -> Id {
+    parse_expression(format, FormatArguments::List(&collections::array_items(list)))
+}
+
 /// `+predicateWithFormat:arguments:` (arm64 `va_list` points directly at the 8-byte slots).
 extern "C" fn predicate_with_format_arguments(
     _class: Class,

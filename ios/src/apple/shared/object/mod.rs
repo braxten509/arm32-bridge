@@ -63,7 +63,7 @@ pub fn define(_: &mut Registry) -> Class {
             ("hash", hash as usize),
             ("isEqual:", is_equal as usize),
             ("description", description as usize),
-            ("debugDescription", description as usize),
+            ("debugDescription", debug_description as usize),
             ("copy", copy as usize),
             ("setValuesForKeysWithDictionary:", set_values_for_keys as usize),
             ("mutableCopy", mutable_copy as usize),
@@ -82,6 +82,22 @@ pub fn define(_: &mut Registry) -> Class {
             ),
             ("willChangeValueForKey:", observing::will_change_value_for_key as usize),
             ("didChangeValueForKey:", observing::did_change_value_for_key as usize),
+            (
+                "willChangeValueForKey:withSetMutation:usingObjects:",
+                observing::will_change_value_for_key as usize,
+            ),
+            (
+                "didChangeValueForKey:withSetMutation:usingObjects:",
+                observing::did_change_value_for_key as usize,
+            ),
+            (
+                "willChange:valuesAtIndexes:forKey:",
+                observing::will_change_values_at as usize,
+            ),
+            (
+                "didChange:valuesAtIndexes:forKey:",
+                observing::did_change_values_at as usize,
+            ),
             ("valueForKey:", coding::value_for_key as usize),
             ("setValue:forKey:", coding::set_value_for_key as usize),
             ("valueForKeyPath:", coding::value_for_key_path as usize),
@@ -156,7 +172,7 @@ pub fn define_proxy() -> Class {
             ("hash", hash as usize),
             ("isEqual:", is_equal as usize),
             ("description", description as usize),
-            ("debugDescription", description as usize),
+            ("debugDescription", debug_description as usize),
             ("isProxy", answer_yes as usize),
             ("performSelector:", perform as usize),
             ("performSelector:withObject:", perform_with as usize),
@@ -409,6 +425,11 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
         state.class_name(class)
     };
     crate::apple::core_data::string::make(&format!("<{name}: {this:#x}>"))
+}
+
+/// Answers with the object's own `description`, whichever class wrote that.
+extern "C" fn debug_description(this: Id, _: Sel) -> Id {
+    runtime::send(this, "description", &[])
 }
 
 extern "C" fn class_description(this: Class, _: Sel) -> Id {

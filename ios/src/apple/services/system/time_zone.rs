@@ -12,14 +12,14 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::apple::core_data::dates::zone_data::{self, Period, ZoneData};
 use crate::apple::core_data::dates::{call_f64, zone_names};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::stubs;
+use crate::apple::shared::{counted, stubs};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const INSTANCE_SIZE: usize = 16;
@@ -149,6 +149,8 @@ pub(super) fn register() {
             ("timeZoneWithName:data:", zone_with_name_and_data as usize),
             ("timeZoneWithAbbreviation:", zone_with_letters as usize),
             ("abbreviationDictionary", letters_dictionary as usize),
+            ("setAbbreviationDictionary:", set_letters_dictionary as usize),
+            ("timeZoneDataVersion", data_version as usize),
             ("knownTimeZoneNames", known_names as usize),
         ],
     );
@@ -492,8 +494,18 @@ extern "C" fn zone_with_name_and_data(class: Class, selector: Sel, name: Id, _da
 /// Finds a zone by letters like `PDT`, or by an offset like `GMT+3`; full names give nil.
 extern "C" fn zone_with_letters(_: Class, _: Sel, letters: Id) -> Id {
     let letters = string::get(letters);
-    if let Some((_, name)) = ZONES_BY_LETTERS.iter().find(|(known, _)| *known == letters) {
-        return find(name);
+    match own_letters_kept() {
+        0 => {
+            if let Some((_, name)) = ZONES_BY_LETTERS.iter().find(|(known, _)| *known == letters) {
+                return find(name);
+            }
+        }
+        own => {
+            let name = collections::dictionary_get(own, string::make(&letters));
+            if name != 0 {
+                return find(&string::get(name));
+            }
+        }
     }
     if offset_of_name(&letters).is_some() {
         return find(&letters);
@@ -501,7 +513,42 @@ extern "C" fn zone_with_letters(_: Class, _: Sel, letters: Id) -> Id {
     0
 }
 
+/// The letters the game set in place of the usual ones, or 0.
+fn own_letters() -> MutexGuard<'static, Id> {
+    static OWN: Mutex<Id> = Mutex::new(0);
+    OWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The same, kept alive for the caller, with nothing locked while it is used.
+fn own_letters_kept() -> Id {
+    let own = own_letters();
+    match *own {
+        0 => 0,
+        letters => counted::autorelease(counted::retain(letters)),
+    }
+}
+
+extern "C" fn set_letters_dictionary(_: Class, _: Sel, letters: Id) {
+    let copy = match letters {
+        0 => 0,
+        letters => runtime::send(letters, "copy", &[]),
+    };
+    let previous = std::mem::replace(&mut *own_letters(), copy);
+    if previous != 0 {
+        counted::release(previous);
+    }
+}
+
+/// The release of the world's time zone rules in use.
+extern "C" fn data_version(_: Class, _: Sel) -> Id {
+    string::make(&zone_data::version())
+}
+
 extern "C" fn letters_dictionary(_: Class, _: Sel) -> Id {
+    let own = own_letters_kept();
+    if own != 0 {
+        return own;
+    }
     let pairs: Vec<(Id, Id)> = ZONES_BY_LETTERS
         .iter()
         .map(|&(letters, name)| (string::make(letters), string::make(name)))

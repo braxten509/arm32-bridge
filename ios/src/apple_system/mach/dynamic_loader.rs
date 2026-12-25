@@ -156,7 +156,8 @@ extern "C" fn gamebridge_dlsym_from(handle: usize, name: *const libc::c_char, ca
         _ => match target(handle & !FIRST_ONLY_BIT) {
             Some(Target::File(file)) if handle & FIRST_ONLY_BIT != 0 => export_of(&files, file.number, &linker_name),
             Some(Target::File(file)) => search_with_dependencies(&files, file.number, &linker_name),
-            Some(Target::System(library)) => system_address(&linker_name, &library.path),
+            Some(Target::System(library)) => system_address(&linker_name, &library.path)
+                .or_else(|| address_in_layer(&files, &linker_name, &library.path)),
             None => return fail(format!("dlsym({handle:#x}, {name}): invalid handle")),
         },
     };
@@ -309,6 +310,13 @@ fn symbol_text(address: usize, name: &str) -> usize {
 }
 
 /// What file `number` itself offers (a thread-local variable: this thread's copy).
+/// A Swift name asked of one of Apple's libraries: it is in our layer over that one, if loaded.
+fn address_in_layer(files: &[&'static Loaded], name: &str, library: &str) -> Option<usize> {
+    let layer = crate::loader::layer_over(library)?;
+    let number = files.iter().find(|file| file.path == layer)?.number;
+    export_of(files, number, name)
+}
+
 fn export_of(files: &[&'static Loaded], number: usize, name: &str) -> Option<usize> {
     crate::loader::find_export(files, number, name).map(|(address, thread_local)| {
         if thread_local {
@@ -352,6 +360,10 @@ fn search_with_dependencies(files: &[&'static Loaded], number: usize, name: &str
             match dependency {
                 &Dependency::Image(next) => waiting.push_back(next),
                 Dependency::System(path) => libraries.push(path.as_str()),
+                Dependency::Layered(path, layer) => {
+                    libraries.push(path.as_str());
+                    waiting.push_back(*layer);
+                }
                 Dependency::Missing(_) => {}
             }
         }
