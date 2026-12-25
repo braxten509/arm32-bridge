@@ -61,6 +61,9 @@ const UNWINDER_COMPILE_FLAGS: &[&str] = &[
     "-w",
 ];
 const EXPORT_TABLE_COMPILE_FLAGS: &[&str] = &["-c", "-O1", "-fPIC", "-fvisibility=hidden"];
+/// The memory functions the C++ runtime uses. Each is pointed at the game's own heap
+/// (`gamebridge_heap_<name>`, apple_system/heap.rs), so `new` and `malloc` give the same kind of memory.
+const HEAP_FUNCTIONS: &[&str] = &["malloc", "calloc", "realloc", "free", "posix_memalign"];
 const JOIN_LINKER_SCRIPT: &str = "SECTIONS {\n  .text.gamebridge_cxxrt : {\n    HIDDEN(gamebridge_cxxrt_text_start = .);\n    *(.text .text.*)\n    HIDDEN(gamebridge_cxxrt_text_end = .);\n  }\n  .data.rel.ro.gamebridge_cxx_constructors : {\n    HIDDEN(gamebridge_cxx_constructors_start = .);\n    KEEP(*(SORT_BY_NAME(gamebridge_cxx_constructors.*)))\n    HIDDEN(gamebridge_cxx_constructors_end = .);\n  }\n}\n";
 
 fn main() {
@@ -207,7 +210,11 @@ fn main() {
     command.arg("-o").arg(&joined_object).arg(&first_joined);
     run(command, "merging the C++ runtime's code");
     let mut command = Command::new(tools_folder.join("llvm-objcopy"));
-    command.arg("--localize-hidden").arg(&joined_object);
+    command.arg("--localize-hidden");
+    for name in HEAP_FUNCTIONS {
+        command.arg(format!("--redefine-sym={name}=gamebridge_heap_{name}"));
+    }
+    command.arg(&joined_object);
     run(command, "making the C++ runtime's names local");
     let archive_path = output_folder.join("libgamebridge_cxxrt.a");
     let _ = std::fs::remove_file(&archive_path);

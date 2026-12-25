@@ -4,6 +4,9 @@
 //! Uses `super::near` for contiguous 16 KiB pages, `dlmalloc` for small allocations,
 //! host `libc` as overflow fallback, and `crate::loader::symbols::Registry`.
 //!
+//! The C++ runtime of `ios/cxxrt` takes its memory here too: `ios/build.rs` points it at the
+//! exported `gamebridge_heap_*` names, so a game's `new` gives near memory like its `malloc`.
+//!
 //! Every handed-out block is marked in a lazy 32 MiB bitmap per 4 GiB region (one bit per
 //! 16 bytes), so `malloc_size` returns 0 safely for foreign or interior pointers (as Unity
 //! expects when probing its own pools).
@@ -221,6 +224,7 @@ fn near_size(pointer: *const libc::c_void) -> usize {
     (head & !7) - if head & 3 == 0 { 16 } else { 8 }
 }
 
+#[export_name = "gamebridge_heap_malloc"]
 pub extern "C" fn malloc(size: usize) -> *mut libc::c_void {
     let mut block = near_alloc(size);
     if block.is_null() {
@@ -230,6 +234,7 @@ pub extern "C" fn malloc(size: usize) -> *mut libc::c_void {
     block
 }
 
+#[export_name = "gamebridge_heap_calloc"]
 pub extern "C" fn calloc(count: usize, size: usize) -> *mut libc::c_void {
     let Some(total) = count.checked_mul(size) else {
         return std::ptr::null_mut();
@@ -247,6 +252,7 @@ pub extern "C" fn calloc(count: usize, size: usize) -> *mut libc::c_void {
 }
 
 /// Like Apple, a size of 0 still gives a (smallest) block back.
+#[export_name = "gamebridge_heap_realloc"]
 pub extern "C" fn realloc(pointer: *mut libc::c_void, size: usize) -> *mut libc::c_void {
     if pointer.is_null() {
         return malloc(size);
@@ -303,6 +309,7 @@ extern "C" fn reallocf(pointer: *mut libc::c_void, size: usize) -> *mut libc::c_
 
 /// Frees a block from the game's malloc (or the system's); use this, not
 /// libc::free, for memory the game hands over.
+#[export_name = "gamebridge_heap_free"]
 pub extern "C" fn free(pointer: *mut libc::c_void) {
     if pointer.is_null() {
         return;
@@ -315,6 +322,7 @@ pub extern "C" fn free(pointer: *mut libc::c_void) {
     }
 }
 
+#[export_name = "gamebridge_heap_posix_memalign"]
 extern "C" fn posix_memalign(out: *mut *mut libc::c_void, alignment: usize, size: usize) -> i32 {
     if !alignment.is_power_of_two() || alignment < std::mem::size_of::<usize>() {
         return libc::EINVAL;

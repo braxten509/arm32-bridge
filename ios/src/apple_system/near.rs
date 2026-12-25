@@ -15,6 +15,7 @@
 //! Main parts, in order: reservation constants, `Area` and signal-masking `Quiet` guard, `map_low`,
 //! public `contains`/`map`/`unmap`/`claim`/`first_used_part` entry points, free-run `join`, and unit tests.
 
+use arm32_bridge::engine::virtual_memory::MAP_FIXED_NOREPLACE;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -60,22 +61,28 @@ fn area() -> Option<&'static Area> {
 /// Maps `length` fresh bytes at a low address, or wherever the system likes when it has no low place left.
 pub fn map_low(length: usize, protection: i32, extra_flags: i32) -> Option<usize> {
     static NEXT: AtomicUsize = AtomicUsize::new(LOWEST);
-    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | extra_flags;
-    let map_at = |hint: usize| {
-        let raw = unsafe { libc::mmap(hint as *mut _, length, protection, flags, -1, 0) };
+    let map_at = |address: usize, place_flag: i32| {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | extra_flags | place_flag;
+        let raw = unsafe { libc::mmap(address as *mut _, length, protection, flags, -1, 0) };
         (raw != libc::MAP_FAILED).then_some(raw as usize)
     };
+    let taken = length.checked_next_multiple_of(LOW_STEP)?;
     for _ in 0..LOW_TRIES {
-        let taken = length.checked_next_multiple_of(LOW_STEP)?;
-        let hint = NEXT.fetch_add(taken, Ordering::Relaxed);
-        // The hint is only a wish: a taken place gives another one, often a high one.
-        let address = map_at(hint)?;
-        if address.checked_add(length)? <= LOW_END {
-            return Some(address);
+        let place = NEXT.fetch_add(taken, Ordering::Relaxed);
+        if place.saturating_add(taken) > LOW_END {
+            NEXT.store(LOWEST, Ordering::Relaxed);
+            continue;
         }
-        unsafe { libc::munmap(address as *mut _, length) };
+        // Fails when something is there already. A system too old to know the flag gives another place.
+        match map_at(place, MAP_FIXED_NOREPLACE as i32) {
+            Some(address) if address == place => return Some(address),
+            Some(elsewhere) => unsafe {
+                libc::munmap(elsewhere as *mut _, length);
+            },
+            None => {}
+        }
     }
-    map_at(0)
+    map_at(0, 0)
 }
 
 /// Makes the pages at `address` inaccessible and empty again.
