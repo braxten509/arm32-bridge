@@ -3,7 +3,7 @@
 //! Used by `super::renderer` during 3D rasterization to hold RGBA8 + depth buffers, evaluate
 //! ambient/directional/omni/spot lights with fog and texture sampling, and blend pixels.
 //!
-//! Uses `super::camera_light`, `super::material`, `super::math`, and
+//! Uses `super::camera_light`, `super::material`, `super::math`, `super::mirrors`, `super::surface_pictures`, and
 //! `crate::apple::graphics::drawing`.
 //!
 //! Main parts, in order: epsilon constant, `FogSettings` and `FrameBuffer`, public shading and
@@ -17,6 +17,8 @@ use super::material::{
     BLEND_SUBTRACT, LIGHTING_MODEL_CONSTANT, LIGHTING_MODEL_LAMBERT, LIGHTING_MODEL_PHYSICALLY_BASED,
 };
 use super::math::{vector3_dot, vector3_length, vector3_normalize, vector3_scale, vector3_sub, ScnVector3};
+use super::mirrors::{seen_in, Polish};
+use super::surface_pictures::Spot;
 use crate::apple::graphics::drawing::{Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple_objects::runtime::Id;
 
@@ -128,16 +130,17 @@ pub fn fill_background(framebuffer: &mut FrameBuffer, background_property: Id, f
 pub fn shade_fragment(
     world_position: ScnVector3,
     normal: ScnVector3,
-    texcoord: [f32; 2],
+    spots: [f32; 4],
     vertex_color: [f32; 4],
     material: &ResolvedMaterial,
+    spot: &Spot,
     node_opacity: f32,
     eye: ScnVector3,
     lights: &[ResolvedLight],
     fog: &FogSettings,
 ) -> [f32; 4] {
     let sampled = match &material.diffuse_texture {
-        Some(texture) => texture.sample(texcoord[0], texcoord[1]),
+        Some(texture) => texture.sample_on(spots),
         None => [1.0, 1.0, 1.0, 1.0],
     };
     let albedo = [
@@ -145,17 +148,20 @@ pub fn shade_fragment(
         material.diffuse_color[1] * sampled[1] * vertex_color[1],
         material.diffuse_color[2] * sampled[2] * vertex_color[2],
     ];
-    let alpha = (material.diffuse_color[3] * sampled[3] * vertex_color[3] * material.transparency * node_opacity)
-        .clamp(0.0, 1.0);
+    // How solid a part without a picture makes it is in the color already.
+    let solidity = spot.solidity / material.surface.solidity.max(f32::MIN_POSITIVE);
+    let alpha =
+        (material.diffuse_color[3] * sampled[3] * vertex_color[3] * material.transparency * node_opacity * solidity)
+            .clamp(0.0, 1.0);
     let mut rgb = if material.lighting_model == LIGHTING_MODEL_CONSTANT {
-        [
-            albedo[0] + material.emission_color[0],
-            albedo[1] + material.emission_color[1],
-            albedo[2] + material.emission_color[2],
-        ]
+        let glow = glow_of(material, spot, albedo);
+        [albedo[0] + glow[0], albedo[1] + glow[1], albedo[2] + glow[2]]
     } else {
-        evaluate_lit_rgb(world_position, normal, albedo, sampled, material, eye, lights)
+        evaluate_lit_rgb(world_position, normal, albedo, sampled, (material, spot), eye, lights)
     };
+    for (channel_value, share) in rgb.iter_mut().zip(spot.multiply) {
+        *channel_value *= share;
+    }
     if fog.end_distance > fog.start_distance {
         let distance = vector3_length(vector3_sub(eye, world_position));
         let linear = ((distance - fog.start_distance) / (fog.end_distance - fog.start_distance)).clamp(0.0, 1.0);
@@ -230,45 +236,77 @@ pub fn blend_pixel(framebuffer: &mut FrameBuffer, pixel_index: usize, color: [f3
     framebuffer.color[offset + 3] = float_to_byte(blended[3]);
 }
 
+fn glow_of(material: &ResolvedMaterial, spot: &Spot, albedo: [f32; 3]) -> [f32; 3] {
+    let [red, green, blue] = spot.emission;
+    if material.surface.glow_is_tinted {
+        [red * albedo[0], green * albedo[1], blue * albedo[2]]
+    } else {
+        spot.emission
+    }
+}
+
 fn evaluate_lit_rgb(
     world_position: ScnVector3,
     normal: ScnVector3,
     albedo: [f32; 3],
     sampled: [f32; 4],
-    material: &ResolvedMaterial,
+    (material, spot): (&ResolvedMaterial, &Spot),
     eye: ScnVector3,
     lights: &[ResolvedLight],
 ) -> [f32; 3] {
     let view_vector = vector3_normalize(vector3_sub(eye, world_position));
-    let mut accum = material.emission_color;
+    let mut accum = glow_of(material, spot, albedo);
     let is_pbr = material.lighting_model == LIGHTING_MODEL_PHYSICALLY_BASED;
+    let mirror = material.surface.mirror.as_ref();
+    if let Some(mirror) = mirror {
+        let polish = Polish {
+            is_metallic: is_pbr,
+            metalness: spot.metalness,
+            roughness: spot.roughness,
+            color: albedo,
+        };
+        let seen = seen_in(mirror, normal, view_vector, &polish);
+        let reaches = if is_pbr { spot.occlusion } else { 1.0 };
+        accum = [0, 1, 2].map(|channel| accum[channel] + seen[channel] * reaches);
+    }
+    // Metal scatters no light of its own color. Without a picture of what is around it keeps that color all the
+    // same, or it would be all black.
+    let scattered = if is_pbr && mirror.is_some() {
+        1.0 - spot.metalness
+    } else {
+        1.0
+    };
     let use_specular = material.lighting_model != LIGHTING_MODEL_LAMBERT;
     let spec_exponent = if is_pbr {
-        ((1.0 - material.roughness).clamp(0.05, 1.0).powi(2) * 128.0).max(4.0)
+        ((1.0 - spot.roughness).clamp(0.05, 1.0).powi(2) * 128.0).max(4.0)
     } else {
         (material.shininess * 32.0).max(2.0)
     };
     let specular_tint = if is_pbr {
         [
-            0.04 * (1.0 - material.metalness) + albedo[0] * material.metalness,
-            0.04 * (1.0 - material.metalness) + albedo[1] * material.metalness,
-            0.04 * (1.0 - material.metalness) + albedo[2] * material.metalness,
+            0.04 * (1.0 - spot.metalness) + albedo[0] * spot.metalness,
+            0.04 * (1.0 - spot.metalness) + albedo[1] * spot.metalness,
+            0.04 * (1.0 - spot.metalness) + albedo[2] * spot.metalness,
         ]
     } else {
-        material.specular_color
+        spot.specular
     };
     for light in lights {
         if light.kind == LIGHT_TYPE_AMBIENT {
             for channel in 0..3 {
-                accum[channel] +=
-                    material.ambient_color[channel] * sampled[channel] * light.color[channel] * light.intensity;
+                accum[channel] += material.ambient_color[channel]
+                    * sampled[channel]
+                    * light.color[channel]
+                    * light.intensity
+                    * spot.occlusion
+                    * scattered;
             }
             continue;
         }
         if light.kind == LIGHT_SURROUNDINGS {
             for channel in 0..3 {
                 accum[channel] += if is_pbr {
-                    albedo[channel] * light.color[channel]
+                    albedo[channel] * light.color[channel] * spot.occlusion * scattered
                 } else {
                     0.0
                 };
@@ -295,7 +333,7 @@ fn evaluate_lit_rgb(
         };
         let factor = light.intensity * attenuation;
         for channel in 0..3 {
-            let diffuse_part = albedo[channel] * diffuse_dot;
+            let diffuse_part = albedo[channel] * diffuse_dot * scattered;
             let specular_part = specular_tint[channel] * spec_term;
             accum[channel] += (diffuse_part + specular_part) * light.color[channel] * factor;
         }

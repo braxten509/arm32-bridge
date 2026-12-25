@@ -14,7 +14,8 @@ pub(super) struct ClipVertex {
     pub(super) clip: [f32; 4],
     pub(super) world_position: ScnVector3,
     pub(super) world_normal: ScnVector3,
-    pub(super) texcoord: [f32; 2],
+    /// Its spots in pictures: across and down of the first set, then of the second.
+    pub(super) spots: [f32; 4],
     pub(super) vertex_color: [f32; 4],
 }
 
@@ -37,10 +38,7 @@ fn lerp_vertex(first: ClipVertex, second: ClipVertex, fraction: f32) -> ClipVert
             y: mix(first.world_normal.y, second.world_normal.y),
             z: mix(first.world_normal.z, second.world_normal.z),
         },
-        texcoord: [
-            mix(first.texcoord[0], second.texcoord[0]),
-            mix(first.texcoord[1], second.texcoord[1]),
-        ],
+        spots: [0, 1, 2, 3].map(|part| mix(first.spots[part], second.spots[part])),
         vertex_color: [
             mix(first.vertex_color[0], second.vertex_color[0]),
             mix(first.vertex_color[1], second.vertex_color[1]),

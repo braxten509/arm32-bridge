@@ -41,6 +41,8 @@ pub struct SampledTexture {
     pub smooth: bool,
     /// Whether smaller copies are used from afar.
     pub shrinks: bool,
+    /// Whether it lies as the mesh's second set of spots says.
+    pub on_second: bool,
 }
 
 /// Whether something shows through a picture, by its address, while that picture lives.
@@ -77,7 +79,23 @@ impl SampledTexture {
             transform: MATRIX4_IDENTITY,
             smooth: true,
             shrinks: false,
+            on_second: false,
         }
+    }
+
+    /// The one of a corner's two spots that counts for this picture.
+    pub(super) fn spot_in(&self, [across, down, second_across, second_down]: [f32; 4]) -> [f32; 2] {
+        if self.on_second {
+            [second_across, second_down]
+        } else {
+            [across, down]
+        }
+    }
+
+    /// Samples the texture where a corner's spots of both sets say.
+    pub(super) fn sample_on(&self, spots: [f32; 4]) -> [f32; 4] {
+        let [across, down] = self.spot_in(spots);
+        self.sample(across, down)
     }
 
     /// Samples the texture at UV `(horizontal, vertical)` with bilinear interpolation.

@@ -123,7 +123,8 @@ pub struct HitTestState {
     pub local_normal: ScnVector3,
     pub world_normal: ScnVector3,
     pub model_transform: ScnMatrix4,
-    pub texture_coordinates: [f32; 2],
+    /// By the first and then by the second set of the mesh.
+    pub texture_coordinates: [f32; 4],
 }
 
 /// Registers `SCNPhysicsShape`, `SCNPhysicsBody`, `SCNPhysicsContact`, and `SCNHitTestResult`.
@@ -555,10 +556,14 @@ extern "C" fn hit_world_normal(this: Id, _: Sel) -> ScnVector3 {
 extern "C" fn hit_model_transform(this: Id, _: Sel) -> ScnMatrix4 {
     hit_snapshot(this).model_transform
 }
-extern "C" fn hit_texture_coordinates(this: Id, _: Sel, _channel: isize) -> Point {
-    let coords = hit_snapshot(this).texture_coordinates;
-    Point {
-        x: coords[0] as f64,
-        y: coords[1] as f64,
+extern "C" fn hit_texture_coordinates(this: Id, _: Sel, channel: isize) -> Point {
+    let [across, down, second_across, second_down] = hit_snapshot(this).texture_coordinates.map(f64::from);
+    if channel == 1 {
+        Point {
+            x: second_across,
+            y: second_down,
+        }
+    } else {
+        Point { x: across, y: down }
     }
 }

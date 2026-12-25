@@ -219,3 +219,9 @@ Known differences:
   rows of `framework_selectors.tsv` were made from the shapes of our own functions; `CGFloat` and `double`, which look
   alike there, were told apart by name and by hand. A new class needs rows there too, or 32-bit games can't use it.
   Our first own 32-bit programs check it (`programs32/` beside the other check programs: `run32.sh kits props`).
+- 2026-12-25: every part of a 3D surface can be a picture now (`scene_kit/surface_pictures.rs`): glow, shine, metal,
+  roughness, dark corners, tint, clearness and bumps. Before, a picture for the glow made the whole surface white.
+  `scene_kit/mirrors.rs` lets metal and `reflective` surfaces show the surroundings. A mesh
+  with two sets of spots drew its color picture by the second one; both are known now. Left out: a third set,
+  `displacement`, and square pictures for `reflective`. To ask the Mac: `surfaces` of the check programs, above all how
+  strong bumps and rough mirrors look.

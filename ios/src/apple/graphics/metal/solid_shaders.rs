@@ -2,14 +2,14 @@
 //!
 //! Used by `super::solid_meshes`. Uses nothing.
 //!
-//! Main parts, in order: `MOST_LIGHTS` and `SHADERS`.
+//! Main parts, in order: `MOST_LIGHTS`, `SHADERS`, and `layered_shaders` with the shaders it adds to them.
 //!
 //! `scene_kit::chip` writes the numbers of `Frame` and `Look` in the order given here.
 
 /// How many lights `Frame` has room for.
 pub(crate) const MOST_LIGHTS: usize = 16;
 
-pub(super) const SHADERS: &str = "
+const SHADERS: &str = "
 #include <metal_stdlib>
 using namespace metal;
 struct Light {
@@ -30,16 +30,39 @@ struct Look {
     float4x4 turn;
     float4x4 spots;
     float4 diffuse;
-    float4 ambient;
-    float4 specular;
-    float4 emission;
+    float4 ambient;   // then how much light from all around gets there
+    float4 specular;  // then how rough it is
+    float4 emission;  // then whether the picture lies by the second set of spots
+    float4 multiply;
     float4 shine;     // exponent, whether it shines, whether metal tints it, how metallic
-    float4 way;       // 0 lit, 1 its own color, 2 plain; strength; whether colors stay unmultiplied
+    float4 way;       // 0 lit, 1 its own color, 2 plain; strength; whether colors stay unmultiplied, and
+                      // whether the glow is tinted
+};
+// Eight pictures in the order of `scene_kit::surface_pictures::Part`, with three lines each: how its spots
+// lie across and whether it is there (2 for the second set of spots), how they lie down and whether its number is reversed, and its shares.
+// Last, the picture of what is around: whether it is there, how strong, its rim, and how often it is halved.
+struct Layers {
+    float4 lines[25];
+};
+// What a surface is like at one spot.
+struct Surface {
+    float3 specular;
+    float3 emission;
+    float3 multiply;
+    float3 normal;
+    float metal;
+    float exponent;
+    float around;
+    float solid;
+    float rough;
+    float3 mirrored;
+    float mirror;     // 0 for none, otherwise 1
+    float rim;
 };
 struct Corner {
     float3 place [[attribute(0)]];
     float3 normal [[attribute(1)]];
-    float2 spot [[attribute(2)]];
+    float4 spots [[attribute(2)]]; // of the first and of the second set
     float4 color [[attribute(3)]];
 };
 struct Point {
@@ -48,6 +71,7 @@ struct Point {
     float3 world;
     float3 normal;
     float2 spot;
+    float4 raw_spots;
     float4 color;
 };
 vertex Point solid_corner(Corner corner [[stage_in]], constant Look& look [[buffer(2)]]) {
@@ -59,28 +83,57 @@ vertex Point solid_corner(Corner corner [[stage_in]], constant Look& look [[buff
     made.world = (look.to_world * place).xyz;
     float3 turned = (look.turn * float4(corner.normal, 0.0)).xyz;
     made.normal = turned / max(length(turned), 0.000001);
-    made.spot = (look.spots * float4(corner.spot, 0.0, 1.0)).xy;
+    made.spot = (look.spots * float4(look.emission.w > 0.5 ? corner.spots.zw : corner.spots.xy, 0.0, 1.0)).xy;
+    made.raw_spots = corner.spots;
     made.color = corner.color;
     return made;
 }
-static float3 lit(float3 world, float3 normal, float3 color, float3 found, constant Frame& frame, constant Look& look) {
-    float3 total = look.emission.rgb;
+static Surface surface_of(Point point, bool from_front, constant Look& look) {
+    Surface surface;
+    surface.specular = look.specular.rgb;
+    surface.emission = look.emission.rgb;
+    surface.multiply = look.multiply.rgb;
+    float3 normal = point.normal / max(length(point.normal), 0.000001);
+    surface.normal = from_front ? normal : -normal;
+    surface.metal = look.shine.w;
+    surface.exponent = look.shine.x;
+    surface.around = look.ambient.w;
+    surface.solid = 1.0;
+    surface.rough = look.specular.w;
+    surface.mirrored = float3(0.0);
+    surface.mirror = 0.0;
+    surface.rim = 0.0;
+    return surface;
+}
+static float3 lit(float3 world, float3 color, float3 found, constant Frame& frame, constant Look& look, Surface surface) {
+    float3 normal = surface.normal;
+    float3 total = look.way.w > 0.5 ? surface.emission * color : surface.emission;
     float3 to_eye = frame.eye.xyz - world;
     to_eye = to_eye / max(length(to_eye), 0.000001);
-    float3 tint = look.specular.rgb;
+    float3 tint = surface.specular;
     if (look.shine.z > 0.5) {
-        tint = mix(float3(0.04), color, look.shine.w);
+        tint = mix(float3(0.04), color, surface.metal);
     }
+    if (surface.mirror > 0.5) {
+        float rim = clamp(1.0 - dot(normal, to_eye), 0.0, 1.0);
+        if (look.shine.z > 0.5) {
+            float3 most = max(float3(1.0 - surface.rough), tint);
+            total += surface.mirrored * (tint + (most - tint) * pow(max(rim, 0.000001), 5.0)) * surface.around;
+        } else {
+            total += surface.mirrored * (surface.rim > 0.0 ? pow(max(rim, 0.000001), surface.rim) : 1.0);
+        }
+    }
+    float scattered = surface.mirror > 0.5 && look.shine.z > 0.5 ? 1.0 - surface.metal : 1.0;
     int count = int(frame.eye.w);
     for (int index = 0; index < count; index++) {
         Light light = frame.lights[index];
         float kind = light.color.w;
         if (kind < 0.5) {
-            total += look.ambient.rgb * found * light.color.rgb;
+            total += look.ambient.rgb * found * light.color.rgb * surface.around * scattered;
             continue;
         }
         if (kind > 4.5) {
-            total += look.shine.z > 0.5 ? color * light.color.rgb : float3(0.0);
+            total += look.shine.z > 0.5 ? color * light.color.rgb * surface.around * scattered : float3(0.0);
             continue;
         }
         float3 towards = -light.direction.xyz;
@@ -114,24 +167,24 @@ static float3 lit(float3 world, float3 normal, float3 color, float3 found, const
         if (look.shine.y > 0.5) {
             float3 middle = towards + to_eye;
             middle = middle / max(length(middle), 0.000001);
-            glint = pow(max(dot(normal, middle), 0.000001), look.shine.x);
+            glint = pow(max(dot(normal, middle), 0.000001), surface.exponent);
         }
-        total += (color * facing + tint * glint) * light.color.rgb * strength;
+        total += (color * facing * scattered + tint * glint) * light.color.rgb * strength;
     }
     return total;
 }
-static float4 color_of(Point point, bool from_front, float4 found, constant Frame& frame, constant Look& look) {
+static float4 color_of(Point point, float4 found, constant Frame& frame, constant Look& look, Surface surface) {
     if (found.a > 0.0) {
         found.rgb /= found.a;
     }
     float3 color = look.diffuse.rgb * found.rgb * point.color.rgb;
-    float alpha = clamp(look.diffuse.a * found.a * point.color.a * look.way.y, 0.0, 1.0);
+    float alpha = clamp(look.diffuse.a * found.a * point.color.a * look.way.y * surface.solid, 0.0, 1.0);
     if (look.way.x < 0.5) {
-        float3 normal = point.normal / max(length(point.normal), 0.000001);
-        color = lit(point.world, from_front ? normal : -normal, color, found.rgb, frame, look);
+        color = lit(point.world, color, found.rgb, frame, look, surface);
     } else if (look.way.x < 1.5) {
-        color += look.emission.rgb;
+        color += look.way.w > 0.5 ? surface.emission * color : surface.emission;
     }
+    color *= surface.multiply;
     if (look.way.x < 1.5 && frame.fog.y > frame.fog.x) {
         float share = clamp((length(frame.eye.xyz - point.world) - frame.fog.x) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
         color = mix(color, frame.fog_color.rgb, pow(share, max(frame.fog.z, 0.01)));
@@ -142,15 +195,113 @@ static float4 color_of(Point point, bool from_front, float4 found, constant Fram
 fragment float4 solid_color(Point point [[stage_in]], bool from_front [[front_facing]],
                             constant Frame& frame [[buffer(1)]], constant Look& look [[buffer(2)]],
                             texture2d<float> picture [[texture(0)]], sampler reading [[sampler(0)]]) {
-    return color_of(point, from_front, picture.sample(reading, point.spot), frame, look);
+    return color_of(point, picture.sample(reading, point.spot), frame, look, surface_of(point, from_front, look));
 }
 fragment float4 holed_color(Point point [[stage_in]], bool from_front [[front_facing]],
                             constant Frame& frame [[buffer(1)]], constant Look& look [[buffer(2)]],
                             texture2d<float> picture [[texture(0)]], sampler reading [[sampler(0)]]) {
-    float4 color = color_of(point, from_front, picture.sample(reading, point.spot), frame, look);
+    float4 color = color_of(point, picture.sample(reading, point.spot), frame, look, surface_of(point, from_front, look));
     if (color.a <= 0.001) {
         discard_fragment();
     }
+    return color;
+}
+";
+
+/// The shaders of surfaces with pictures for their parts, one of which leaves out what can't be seen.
+pub(super) fn layered_shaders() -> String {
+    let whole = LAYERED.replace("HOLES", "").replace("NAME", "layered_color");
+    let holed = LAYERED
+        .replace("HOLES", "if (color.a <= 0.001) { discard_fragment(); }")
+        .replace("NAME", "layered_holed_color");
+    format!("{SHADERS}{LAYER_HELPERS}{whole}{holed}")
+}
+
+const LAYER_HELPERS: &str = "
+static float2 spot_on(constant Layers& layers, int part, float4 raw_spots) {
+    float3 from = float3(layers.lines[part * 3].w > 1.5 ? raw_spots.zw : raw_spots.xy, 1.0);
+    return float2(dot(layers.lines[part * 3].xyz, from), dot(layers.lines[part * 3 + 1].xyz, from));
+}
+static bool is_there(constant Layers& layers, int part) {
+    return layers.lines[part * 3].w > 0.5;
+}
+static float4 straight(float4 found) {
+    return found.a > 0.0 ? float4(found.rgb / found.a, found.a) : found;
+}
+static float number_of(constant Layers& layers, int part, float4 found) {
+    float sum = dot(straight(found), layers.lines[part * 3 + 2]);
+    return layers.lines[part * 3 + 1].w > 0.5 ? 1.0 - sum : sum;
+}
+static float3 flat_side(float3 side, float3 normal) {
+    float3 flat_part = side - normal * dot(side, normal);
+    return flat_part / max(length(flat_part), 0.000001);
+}
+";
+
+const LAYERED: &str = "
+fragment float4 NAME(Point point [[stage_in]], bool from_front [[front_facing]],
+                     constant Frame& frame [[buffer(1)]], constant Look& look [[buffer(2)]],
+                     constant Layers& layers [[buffer(3)]],
+                     texture2d<float> picture [[texture(0)]], sampler reading [[sampler(0)]],
+                     texture2d<float> multiplied [[texture(1)]], sampler multiplied_reading [[sampler(1)]],
+                     texture2d<float> clear [[texture(2)]], sampler clear_reading [[sampler(2)]],
+                     texture2d<float> shiny [[texture(3)]], sampler shiny_reading [[sampler(3)]],
+                     texture2d<float> glowing [[texture(4)]], sampler glowing_reading [[sampler(4)]],
+                     texture2d<float> metal [[texture(5)]], sampler metal_reading [[sampler(5)]],
+                     texture2d<float> rough [[texture(6)]], sampler rough_reading [[sampler(6)]],
+                     texture2d<float> corners [[texture(7)]], sampler corners_reading [[sampler(7)]],
+                     texture2d<float> bumps [[texture(8)]], sampler bumps_reading [[sampler(8)]],
+                     texture2d<float> around [[texture(9)]], sampler around_reading [[sampler(9)]]) {
+    Surface surface = surface_of(point, from_front, look);
+    float4 raw_spots = point.raw_spots;
+    // Read outside of any condition, since how small a picture is seen is found from the spots nearby.
+    float4 multiplied_here = multiplied.sample(multiplied_reading, spot_on(layers, 0, raw_spots));
+    float4 clear_here = clear.sample(clear_reading, spot_on(layers, 1, raw_spots));
+    float4 shiny_here = shiny.sample(shiny_reading, spot_on(layers, 2, raw_spots));
+    float4 glowing_here = glowing.sample(glowing_reading, spot_on(layers, 3, raw_spots));
+    float4 metal_here = metal.sample(metal_reading, spot_on(layers, 4, raw_spots));
+    float4 rough_here = rough.sample(rough_reading, spot_on(layers, 5, raw_spots));
+    float4 corners_here = corners.sample(corners_reading, spot_on(layers, 6, raw_spots));
+    float2 bumps_spot = spot_on(layers, 7, raw_spots);
+    float4 bumps_here = bumps.sample(bumps_reading, bumps_spot);
+    float3 world_right = dfdx(point.world);
+    float3 world_down = dfdy(point.world);
+    float2 spot_right = dfdx(bumps_spot);
+    float2 spot_down = dfdy(bumps_spot);
+    if (is_there(layers, 0)) { surface.multiply *= straight(multiplied_here).rgb; }
+    if (is_there(layers, 1)) { surface.solid = number_of(layers, 1, clear_here); }
+    if (is_there(layers, 2)) { surface.specular *= straight(shiny_here).rgb; }
+    if (is_there(layers, 3)) { surface.emission *= straight(glowing_here).rgb; }
+    if (is_there(layers, 4)) { surface.metal *= number_of(layers, 4, metal_here); }
+    if (is_there(layers, 5) && look.shine.z > 0.5) {
+        surface.rough = clamp(look.specular.w * number_of(layers, 5, rough_here), 0.05, 1.0);
+        float rest = clamp(1.0 - surface.rough, 0.05, 1.0);
+        surface.exponent = max(rest * rest * 128.0, 4.0);
+    }
+    if (is_there(layers, 6)) { surface.around *= number_of(layers, 6, corners_here); }
+    if (is_there(layers, 7)) {
+        float3 normal = surface.normal;
+        float3 across_down = cross(world_down, normal);
+        float3 across_right = cross(normal, world_right);
+        float turned = dot(world_right, across_down) < 0.0 ? -1.0 : 1.0;
+        float3 side = (across_down * spot_right.x + across_right * spot_down.x) * turned;
+        float3 below = (across_down * spot_right.y + across_right * spot_down.y) * turned;
+        float3 lean = straight(bumps_here).rgb * 2.0 - 1.0;
+        float height = layers.lines[23].x;
+        float3 leaned = flat_side(side, normal) * (lean.x * height) - flat_side(below, normal) * (lean.y * height) + normal * lean.z;
+        surface.normal = leaned / max(length(leaned), 0.000001);
+    }
+    if (layers.lines[24].x > 0.5) {
+        float3 from_eye = point.world - frame.eye.xyz;
+        float3 away = reflect(from_eye / max(length(from_eye), 0.000001), surface.normal);
+        float2 seen = float2(atan2(away.z, away.x) / 6.2831853, 0.5 - asin(clamp(away.y, -1.0, 1.0)) / 3.14159265);
+        float halvings = look.shine.z > 0.5 ? surface.rough * layers.lines[24].w : 0.0;
+        surface.mirrored = around.sample(around_reading, seen, level(halvings)).rgb * layers.lines[24].y;
+        surface.mirror = 1.0;
+        surface.rim = layers.lines[24].z;
+    }
+    float4 color = color_of(point, picture.sample(reading, point.spot), frame, look, surface);
+    HOLES
     return color;
 }
 ";

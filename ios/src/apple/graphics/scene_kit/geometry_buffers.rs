@@ -83,10 +83,21 @@ pub struct DecodedMesh {
     pub positions: Vec<ScnVector3>,
     pub normals: Vec<ScnVector3>,
     pub texcoords: Vec<[f32; 2]>,
+    /// The second set of spots in pictures; empty when there is only one.
+    pub second_texcoords: Vec<[f32; 2]>,
     pub colors: Vec<[f32; 4]>,
     pub element_triangles: Vec<Vec<[usize; 3]>>,
     pub element_lines: Vec<Vec<[usize; 2]>>,
     pub element_points: Vec<Vec<usize>>,
+}
+
+impl DecodedMesh {
+    /// A corner's spots in pictures of the first and then of the second set, which is the first when missing.
+    pub(super) fn spots(&self, corner: usize) -> [f32; 4] {
+        let first = self.texcoords.get(corner).copied().unwrap_or_default();
+        let second = self.second_texcoords.get(corner).copied().unwrap_or(first);
+        [first[0], first[1], second[0], second[1]]
+    }
 }
 
 /// Registers `SCNGeometrySource`, `SCNGeometryElement`, and all semantic string constants.
@@ -255,7 +266,12 @@ pub fn decode_sources_and_elements(sources: &[Id], elements: &[Id]) -> DecodedMe
                     .collect();
             }
             SEMANTIC_TEXCOORD | "Texcoord" => {
-                mesh.texcoords = vectors.into_iter().map(|entry| [entry[0], entry[1]]).collect();
+                let spots = vectors.into_iter().map(|entry| [entry[0], entry[1]]).collect();
+                if mesh.texcoords.is_empty() {
+                    mesh.texcoords = spots;
+                } else if mesh.second_texcoords.is_empty() {
+                    mesh.second_texcoords = spots;
+                }
             }
             SEMANTIC_COLOR | "Color" => {
                 mesh.colors = vectors;

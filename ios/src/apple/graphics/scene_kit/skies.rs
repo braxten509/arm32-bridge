@@ -1,6 +1,6 @@
 //! Skies: backgrounds that lie all around a scene and turn with the camera, and the light they give.
 //!
-//! Used by `super::renderer` for both ways of drawing, and by `super::saved_shapes` for skies of scene files. Uses
+//! Used by `super::renderer` for both ways of drawing, by `super::mirrors`, and by `super::saved_shapes` for skies of scene files. Uses
 //! `super::{contents, geometry_buffers, material, renderer, texture}`.
 //!
 //! Apple's page of `SCNMaterialProperty.contents` names the forms: six square pictures (+X, -X, +Y, -Y, +Z, -Z), a
@@ -66,6 +66,42 @@ fn pictures_of(property: Id) -> Option<(Form, Vec<Arc<Bitmap>>)> {
         _ => return None,
     };
     Some((form, vec![picture]))
+}
+
+/// Surroundings in a form that tells the color in every direction.
+pub(super) enum SixSides {
+    /// One picture around a ball.
+    Round(Arc<Bitmap>),
+    /// A picture for each side of a cube.
+    Apart(Box<[SampledTexture; 6]>),
+}
+
+/// The surroundings in a material's part; `None` for a color or a flat picture.
+pub(super) fn six_sides(property: Id) -> Option<SixSides> {
+    let (form, pictures) = pictures_of(property)?;
+    let first = pictures.first()?.clone();
+    let sixth = |side: usize, scale_at: usize, start_at: usize| {
+        let mut transform = MATRIX4_IDENTITY;
+        transform.values[scale_at] = 1.0 / 6.0;
+        transform.values[start_at] = side as f32 / 6.0;
+        SampledTexture {
+            transform,
+            ..SampledTexture::new(first.clone())
+        }
+    };
+    Some(match form {
+        Form::Ball => SixSides::Round(first),
+        Form::Six => SixSides::Apart(
+            pictures
+                .into_iter()
+                .map(SampledTexture::new)
+                .collect::<Vec<_>>()
+                .try_into()
+                .ok()?,
+        ),
+        Form::Across(_) => SixSides::Apart(Box::new([0, 1, 2, 3, 4, 5].map(|side| sixth(side, 0, 12)))),
+        Form::Down(_) => SixSides::Apart(Box::new([0, 1, 2, 3, 4, 5].map(|side| sixth(side, 5, 13)))),
+    })
 }
 
 /// The sky a scene's background is; `None` for a color or a flat picture.
@@ -207,7 +243,7 @@ pub(super) fn surrounding_light(property: Id) -> Option<[f32; 3]> {
     }))
 }
 
-fn middle_color(picture: &Arc<Bitmap>) -> [f32; 3] {
+pub(super) fn middle_color(picture: &Arc<Bitmap>) -> [f32; 3] {
     /// Places looked at along each side.
     const PLACES: usize = 16;
     static KNOWN: Mutex<Option<MiddleColors>> = Mutex::new(None);

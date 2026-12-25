@@ -117,7 +117,7 @@ pub(super) extern "C" fn world_ray_test(this: Id, _: Sel, origin: ScnVector3, ta
             local_normal: vector3_normalize(matrix4_transform_direction(matrix4_transpose(world), normal)),
             world_normal: normal,
             model_transform: world,
-            texture_coordinates: [0.0, 0.0],
+            texture_coordinates: [0.0; 4],
         });
         hits.push((strike.part, result));
     }

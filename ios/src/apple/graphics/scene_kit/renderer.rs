@@ -29,6 +29,7 @@ use super::math::{
     matrix4_transform_vector4, matrix4_transpose, vector3_dot, vector3_normalize, vector3_sub, ScnMatrix4, ScnVector3,
     MATRIX4_IDENTITY,
 };
+use super::mirrors::mirror_of;
 use super::node::{node_world_matrix, state_effective_matrix, with_node};
 use super::node_hierarchy::walk_subtree;
 use super::particle_squares::{Cloud, View};
@@ -36,6 +37,7 @@ use super::particles::clouds;
 use super::scene_queries::resolve_camera_matrices;
 use super::shading::{blend_pixel, fill_background, shade_fragment, FogSettings, FrameBuffer};
 use super::skies::{sky_around, surrounding_light, Sky};
+use super::surface_pictures::{bumped, sides_of, spot_of, SurfacePicture};
 use super::texture::SampledTexture;
 use crate::apple::graphics::drawing::Bitmap;
 use crate::apple_objects::runtime::Id;
@@ -136,6 +138,11 @@ pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) 
     if draws.iter().any(takes_surroundings) {
         // First, since the chip leaves out the last ones of very many.
         lights.splice(0..0, surrounding_light(options.surroundings).map(light_all_around));
+        let around = mirror_of(options.surroundings, 0);
+        let materials = draws.iter_mut().flat_map(|item| item.materials.iter_mut());
+        for material in materials.filter(|material| material.lighting_model == LIGHTING_MODEL_PHYSICALLY_BASED) {
+            material.surface.mirror = around.clone();
+        }
     }
     draws.sort_by(|first, second| {
         first
@@ -246,6 +253,7 @@ fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Ve
                     resolved.transparency < 0.999
                         || resolved.diffuse_color[3] < 0.999
                         || mixes
+                        || resolved.surface.pictures.iter().any(SurfacePicture::shows_through)
                         || texture.is_some_and(SampledTexture::shows_through)
                 });
             let (mesh, elsewhere) = mesh_now(node, state.geometry, world_matrix, eye);
@@ -327,7 +335,7 @@ fn render_draw_item(
             ),
             world_position: matrix4_transform_point(item.world_matrix, local_position),
             world_normal: vector3_normalize(matrix4_transform_direction(item.normal_matrix, local_normal)),
-            texcoord: mesh.texcoords.get(index).copied().unwrap_or([0.0, 0.0]),
+            spots: mesh.spots(index),
             vertex_color: mesh.colors.get(index).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]),
         });
     }
@@ -361,7 +369,7 @@ fn render_draw_item(
                     framebuffer,
                     transformed[first_index],
                     transformed[second_index],
-                    material.diffuse_color,
+                    material.plain_color(),
                     item.opacity,
                 );
             }
@@ -371,7 +379,7 @@ fn render_draw_item(
                 draw_point_vertex(
                     framebuffer,
                     transformed[vertex_index],
-                    material.diffuse_color,
+                    material.plain_color(),
                     item.opacity,
                 );
             }
@@ -396,9 +404,9 @@ fn rasterize_clipped_triangle(
     for fan in 1..(clipped.len() - 1) {
         let sub = [clipped[0], clipped[fan], clipped[fan + 1]];
         if material.wireframe {
-            draw_line_segment(framebuffer, sub[0], sub[1], material.diffuse_color, node_opacity);
-            draw_line_segment(framebuffer, sub[1], sub[2], material.diffuse_color, node_opacity);
-            draw_line_segment(framebuffer, sub[2], sub[0], material.diffuse_color, node_opacity);
+            draw_line_segment(framebuffer, sub[0], sub[1], material.plain_color(), node_opacity);
+            draw_line_segment(framebuffer, sub[1], sub[2], material.plain_color(), node_opacity);
+            draw_line_segment(framebuffer, sub[2], sub[0], material.plain_color(), node_opacity);
         } else {
             rasterize_triangle(framebuffer, sub, material, item, eye, lights, fog);
         }
@@ -455,6 +463,11 @@ fn rasterize_triangle(
     if min_x > max_x || min_y > max_y {
         return;
     }
+    let ways = sides_of(
+        material,
+        vertices.map(|vertex| vertex.world_position),
+        vertices.map(|vertex| vertex.spots),
+    );
     let inv_area = 1.0 / signed_area;
     let normal_flip = if front_facing { 1.0 } else { -1.0 };
 
@@ -519,14 +532,11 @@ fn rasterize_triangle(
                 y: normal_raw.y * normal_flip,
                 z: normal_raw.z * normal_flip,
             });
-            let texcoord = [
-                vertices[0].texcoord[0] * weights[0]
-                    + vertices[1].texcoord[0] * weights[1]
-                    + vertices[2].texcoord[0] * weights[2],
-                vertices[0].texcoord[1] * weights[0]
-                    + vertices[1].texcoord[1] * weights[1]
-                    + vertices[2].texcoord[1] * weights[2],
-            ];
+            let spots = [0, 1, 2, 3].map(|part| {
+                vertices[0].spots[part] * weights[0]
+                    + vertices[1].spots[part] * weights[1]
+                    + vertices[2].spots[part] * weights[2]
+            });
             let vertex_color = [0, 1, 2, 3].map(|channel| {
                 vertices[0].vertex_color[channel] * weights[0]
                     + vertices[1].vertex_color[channel] * weights[1]
@@ -534,10 +544,11 @@ fn rasterize_triangle(
             });
             let shaded = shade_fragment(
                 world_position,
-                normal,
-                texcoord,
+                bumped(material, normal, spots, ways),
+                spots,
                 vertex_color,
                 material,
+                &spot_of(material, spots),
                 node_opacity,
                 eye,
                 lights,

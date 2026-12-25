@@ -4,7 +4,7 @@
 //! `super::shading`. Resolves colors, numbers and pictures (`super::contents`) into RGBA colors or bilinearly
 //! sampled textures.
 //!
-//! Uses `super::contents`, `super::math`, `super::programs`, `super::texture`, `crate::apple::core_data::{collections, string}`,
+//! Uses `super::contents`, `super::math`, `super::programs`, `super::surface_pictures`, `super::texture`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::graphics::drawing`, `crate::apple::shared::{counted, object, properties}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use super::contents::picture_in;
 use super::math::{ScnMatrix4, MATRIX4_IDENTITY};
 use super::programs;
+use super::surface_pictures::{surface_of, Part, Surface};
 use super::texture::{SampledTexture, WRAP_CLAMP};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing;
@@ -91,12 +92,10 @@ pub struct ResolvedMaterial {
     pub diffuse_color: [f32; 4],
     pub diffuse_texture: Option<SampledTexture>,
     pub ambient_color: [f32; 3],
-    pub specular_color: [f32; 3],
-    pub emission_color: [f32; 3],
+    /// Everything else a surface is made of.
+    pub surface: Surface,
     pub shininess: f32,
     pub transparency: f32,
-    pub metalness: f32,
-    pub roughness: f32,
     pub lighting_model: String,
     pub double_sided: bool,
     pub cull_mode: isize,
@@ -112,12 +111,9 @@ impl Default for ResolvedMaterial {
             diffuse_color: [1.0, 1.0, 1.0, 1.0],
             diffuse_texture: None,
             ambient_color: [1.0, 1.0, 1.0],
-            specular_color: [0.0, 0.0, 0.0],
-            emission_color: [0.0, 0.0, 0.0],
+            surface: Surface::default(),
             shininess: 1.0,
             transparency: 1.0,
-            metalness: 0.0,
-            roughness: 0.5,
             lighting_model: LIGHTING_MODEL_BLINN.to_string(),
             double_sided: false,
             cull_mode: CULL_BACK,
@@ -126,6 +122,15 @@ impl Default for ResolvedMaterial {
             reads_depth: true,
             wireframe: false,
         }
+    }
+}
+
+impl ResolvedMaterial {
+    /// The color of lines and dots, which no light falls on.
+    pub(super) fn plain_color(&self) -> [f32; 4] {
+        let ([red, green, blue, alpha], [more_red, more_green, more_blue]) =
+            (self.diffuse_color, self.surface.multiply);
+        [red * more_red, green * more_green, blue * more_blue, alpha]
     }
 }
 
@@ -171,6 +176,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("setWrapT:", prop_set_wrap_vertical as usize),
             ("mappingChannel", prop_mapping_channel as usize),
             ("setMappingChannel:", prop_set_mapping_channel as usize),
+            ("textureComponents", prop_components as usize),
+            ("setTextureComponents:", prop_set_components as usize),
         ],
     );
 
@@ -269,6 +276,7 @@ pub fn resolve_property_contents(property: Id, default_color: [f32; 4]) -> ([f32
             transform: prop_contents_transform(property, 0),
             smooth: prop_mag_filter(property, 0) != FILTER_NEAREST,
             shrinks: prop_mip_filter(property, 0) != FILTER_NONE,
+            on_second: prop_mapping_channel(property, 0) == 1,
             ..SampledTexture::new(bitmap)
         };
         return ([intensity, intensity, intensity, 1.0], Some(texture));
@@ -292,48 +300,17 @@ pub fn resolve_material(material: Id) -> ResolvedMaterial {
     }
     let diffuse_prop = property_get(material, "scnMatDiffuse").unwrap_or(0) as Id;
     let (mut diffuse_color, diffuse_texture) = resolve_property_contents(diffuse_prop, [1.0, 1.0, 1.0, 1.0]);
-    // Pictures in these two are not drawn, only colors.
-    let color_in = |key| match property_get(material, key).unwrap_or(0) as Id {
-        0 => None,
-        property => match resolve_property_contents(property, [1.0; 4]) {
-            (color, None) => Some(color),
-            _ => None,
-        },
-    };
-    if let Some(color) = color_in("scnMatMultiply") {
-        for (part, share) in diffuse_color.iter_mut().zip(color).take(3) {
-            *part *= share;
-        }
-    }
-    // `SCNTransparencyModeAOne`: how solid the color is says how solid the surface is.
-    let by_alpha = runtime::send(material, "transparencyMode", &[]) == 0;
-    if let Some(color) = color_in("scnMatTransparent").filter(|_| by_alpha) {
-        diffuse_color[3] *= color[3];
-    }
+    let surface = surface_of(material);
+    diffuse_color[3] *= surface.solidity;
     let ambient_prop = property_get(material, "scnMatAmbient").unwrap_or(0) as Id;
     let own_ambient = runtime::send(material, "locksAmbientWithDiffuse", &[]) & 0xFF == 0;
-    let ambient_color = if own_ambient && ambient_prop != 0 {
+    // A picture of the corners replaces the ambient part.
+    let ambient_color = if own_ambient && ambient_prop != 0 && !surface.has(Part::Occlusion) {
         let (rgba, _) = resolve_property_contents(ambient_prop, [1.0, 1.0, 1.0, 1.0]);
         [rgba[0], rgba[1], rgba[2]]
     } else {
         [diffuse_color[0], diffuse_color[1], diffuse_color[2]]
     };
-    let (spec_rgba, _) = resolve_property_contents(
-        property_get(material, "scnMatSpecular").unwrap_or(0) as Id,
-        [0.0, 0.0, 0.0, 1.0],
-    );
-    let (emit_rgba, _) = resolve_property_contents(
-        property_get(material, "scnMatEmission").unwrap_or(0) as Id,
-        [0.0, 0.0, 0.0, 1.0],
-    );
-    let (metal_rgba, _) = resolve_property_contents(
-        property_get(material, "scnMatMetalness").unwrap_or(0) as Id,
-        [0.0, 0.0, 0.0, 1.0],
-    );
-    let (rough_rgba, _) = resolve_property_contents(
-        property_get(material, "scnMatRoughness").unwrap_or(0) as Id,
-        [0.5, 0.5, 0.5, 1.0],
-    );
     let model_object = property_get(material, "scnMatLightingModel").unwrap_or(0) as Id;
     let lighting_model = if model_object != 0 {
         string::get(model_object)
@@ -344,12 +321,9 @@ pub fn resolve_material(material: Id) -> ResolvedMaterial {
         diffuse_color,
         diffuse_texture,
         ambient_color,
-        specular_color: [spec_rgba[0], spec_rgba[1], spec_rgba[2]],
-        emission_color: [emit_rgba[0], emit_rgba[1], emit_rgba[2]],
+        surface,
         shininess: (material_shininess(material, 0) as f32).max(0.01),
         transparency: (material_transparency(material, 0) as f32).clamp(0.0, 1.0),
-        metalness: metal_rgba[0].clamp(0.0, 1.0),
-        roughness: rough_rgba[0].clamp(0.05, 1.0),
         lighting_model,
         double_sided: material_double_sided(material, 0),
         cull_mode: material_cull_mode(material, 0),
@@ -402,6 +376,7 @@ define_property!(
     isize,
     0
 );
+define_property!(prop_components, prop_set_components, "scnPropComponents", isize, 15);
 
 extern "C" fn material_property_with_contents(class: Class, _: Sel, contents: Id) -> Id {
     let created = runtime::alloc_instance(class);
@@ -619,6 +594,7 @@ fn copy_property_slot(from: Id, to: Id) {
         "scnPropWrapS",
         "scnPropWrapT",
         "scnPropMappingChannel",
+        "scnPropComponents",
     ] {
         if let Some(raw) = property_get(from, key) {
             property_set(to, key, raw);

@@ -1,7 +1,7 @@
 //! Has the graphics chip draw a 3D scene.
 //!
 //! Used by `super::{scene_passes, scene_view}`. Uses `super::{camera_light, geometry_buffers, material,
-//! math, node, renderer, shading, texture}` and `crate::apple::graphics::metal`.
+//! math, node, renderer, shading, surface_pictures, texture}` and `crate::apple::graphics::metal`.
 //!
 //! Main parts, in order: `is_allowed` and `draw_scene`, the numbers of a frame and of a look for the shaders,
 //! materials, and the meshes kept on the chip.
@@ -25,9 +25,10 @@ use super::math::{
 use super::node::{box_corners, expand_bounds};
 use super::renderer::{scene_items, DrawItem, RenderOptions, SceneItems};
 use super::shading::FogSettings;
+use super::surface_pictures::{Part, SurfacePicture, PARTS};
 use super::texture::{SampledTexture, WRAP_MIRROR, WRAP_REPEAT};
 use crate::apple::graphics::metal::{
-    self, ChipPicture, Covering, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing, Targets, Unseen,
+    self, ChipPicture, Covering, Layers, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing, Targets, Unseen,
     CORNER_NUMBERS, MOST_LIGHTS,
 };
 
@@ -36,6 +37,9 @@ const OLD_MESHES_CHECK: usize = 120;
 /// A surface no stronger than this is not drawn at all.
 const UNSEEN: f32 = 0.001;
 const LIGHT_NUMBERS: usize = 16;
+/// How many numbers the shaders have for each picture of a surface's parts.
+const LAYER_NUMBERS: usize = 12;
+const MIRROR_NUMBERS: usize = 4;
 /// `MTLSamplerAddressModeClampToEdge`, `Repeat` and `MirrorRepeat`.
 const BEYOND_CLAMP: usize = 0;
 const BEYOND_REPEAT: usize = 2;
@@ -137,26 +141,78 @@ fn look_numbers(standing: &Standing, material: &ResolvedMaterial, way: f32, stre
         .diffuse_texture
         .as_ref()
         .map_or(MATRIX4_IDENTITY, |texture| texture.transform);
-    let mut numbers = Vec::with_capacity(4 * 16 + 6 * 4);
+    let mut numbers = Vec::with_capacity(4 * 16 + 7 * 4);
     for matrix in [&standing.to_target, &standing.to_world, &standing.turn, &spots] {
         numbers.extend(matrix.values);
     }
     let is_metallic = material.lighting_model == LIGHTING_MODEL_PHYSICALLY_BASED;
+    let surface = &material.surface;
     let exponent = if is_metallic {
-        ((1.0 - material.roughness).clamp(0.05, 1.0).powi(2) * 128.0).max(4.0)
+        ((1.0 - surface.roughness).clamp(0.05, 1.0).powi(2) * 128.0).max(4.0)
     } else {
         (material.shininess * 32.0).max(2.0)
     };
     let shines = material.lighting_model != LIGHTING_MODEL_LAMBERT;
     numbers.extend(material.diffuse_color);
-    for [red, green, blue] in [material.ambient_color, material.specular_color, material.emission_color] {
-        numbers.extend([red, green, blue, 1.0]);
-    }
     let yes_or_no = |answer: bool| f32::from(u8::from(answer));
-    numbers.extend([exponent, yes_or_no(shines), yes_or_no(is_metallic), material.metalness]);
+    let is_on_second = material
+        .diffuse_texture
+        .as_ref()
+        .is_some_and(|texture| texture.on_second);
+    let colors = [
+        (material.ambient_color, surface.occlusion),
+        (surface.specular, surface.roughness),
+        (surface.emission, yes_or_no(is_on_second)),
+        (surface.multiply, 0.0),
+    ];
+    for ([red, green, blue], number) in colors {
+        numbers.extend([red, green, blue, number]);
+    }
+    numbers.extend([exponent, yes_or_no(shines), yes_or_no(is_metallic), surface.metalness]);
     let unmultiplied = way != WAY_PLAIN && material.blend_mode == BLEND_MULTIPLY;
-    numbers.extend([way, strength, yes_or_no(unmultiplied), 0.0]);
+    numbers.extend([
+        way,
+        strength,
+        yes_or_no(unmultiplied),
+        yes_or_no(surface.glow_is_tinted),
+    ]);
     numbers
+}
+
+/// The pictures of a surface's parts for the chip, `None` when it has none.
+fn layers_of(material: &ResolvedMaterial) -> Option<Layers> {
+    let pictures = &material.surface.pictures;
+    let mirror = material.surface.mirror.as_ref();
+    if pictures.is_empty() && mirror.is_none() {
+        return None;
+    }
+    let mut layers = Layers {
+        numbers: vec![0.0; PARTS * LAYER_NUMBERS + MIRROR_NUMBERS],
+        coverings: vec![None; PARTS + 1],
+    };
+    for picture in pictures {
+        let Some(covering) = covering_of(&picture.texture) else {
+            continue;
+        };
+        let place = picture.part as usize;
+        let turn = picture.texture.transform.values;
+        let shares = match picture.part {
+            Part::Bumps => [picture.height, 0.0, 0.0, 0.0],
+            _ => picture.shares,
+        };
+        let set = if picture.texture.on_second { 2.0 } else { 1.0 };
+        let across = [turn[0], turn[4], turn[12], set];
+        let down = [turn[1], turn[5], turn[13], f32::from(u8::from(picture.reversed))];
+        let numbers = [across, down, shares].concat();
+        layers.numbers[place * LAYER_NUMBERS..][..LAYER_NUMBERS].copy_from_slice(&numbers);
+        layers.coverings[place] = Some(covering);
+    }
+    if let Some((mirror, covering)) = mirror.and_then(|mirror| Some((mirror, covering_of(&mirror.texture)?))) {
+        let numbers = [1.0, mirror.strength, mirror.rim, mirror.halvings()];
+        layers.numbers[PARTS * LAYER_NUMBERS..].copy_from_slice(&numbers);
+        layers.coverings[PARTS] = Some(covering);
+    }
+    Some(layers)
 }
 
 // ----- What is drawn -----
@@ -177,6 +233,8 @@ fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
                     1.0,
                     (x + 1.0) / 2.0,
                     (1.0 - y) / 2.0,
+                    0.0,
+                    0.0,
                     1.0,
                     1.0,
                     1.0,
@@ -201,6 +259,7 @@ fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
         part: 0..6,
         look: look_numbers(&standing, &material, WAY_PLAIN, 1.0),
         covering: Some(covering_of(picture)?),
+        layers: None,
         mixing: SolidMixing::Replace,
         reads_depth: false,
         writes_depth: false,
@@ -253,8 +312,10 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidD
                 look: look_numbers(&standing, material, way, strength),
                 // As on the processor, what can't be seen at all hides nothing behind it.
                 has_holes: strength * material.diffuse_color[3] <= UNSEEN
-                    || covering.as_ref().is_some_and(|covering| !covering.picture.is_solid()),
+                    || covering.as_ref().is_some_and(|covering| !covering.picture.is_solid())
+                    || material.surface.pictures.iter().any(SurfacePicture::shows_through),
                 covering,
+                layers: if is_surface { layers_of(material) } else { None },
                 mixing: if is_surface {
                     mixing_of(material.blend_mode)
                 } else {
@@ -377,7 +438,7 @@ fn copy_mesh(mesh: &DecodedMesh, wired: bool) -> Option<ChipMesh> {
         let upward = ScnVector3 { x: 0.0, y: 1.0, z: 0.0 };
         let normal = mesh.normals.get(index).copied().unwrap_or(upward);
         corners.extend([place.x, place.y, place.z, normal.x, normal.y, normal.z]);
-        corners.extend(mesh.texcoords.get(index).copied().unwrap_or([0.0; 2]));
+        corners.extend(mesh.spots(index));
         corners.extend(mesh.colors.get(index).copied().unwrap_or([1.0; 4]));
     }
     let count = mesh

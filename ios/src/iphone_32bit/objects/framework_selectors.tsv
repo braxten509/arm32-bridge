@@ -6030,6 +6030,7 @@ radius	f@:	float-result,class:GKAgent
 radius	f@:	float-result,class:GKCircleObstacle
 radius	f@:	float-result,class:GKPath
 radius	f@:	class:SCNGeometry
+radius	f@:	float-result,class:GKSphereObstacle
 raise	v@:
 raise:format:	v@:@@	format
 raise:format:arguments:	v@:@@*	va-list
@@ -8356,6 +8357,7 @@ setRadius:	v@:f	float,class:GKAgent
 setRadius:	v@:f	float,class:GKCircleObstacle
 setRadius:	v@:f	float,class:GKPath
 setRadius:	v@:f	class:SCNGeometry
+setRadius:	v@:f	float,class:GKSphereObstacle
 setRandomSource:	v@:@
 setRange:	v@:{_NSRange=II}
 setRasterizationScale:	v@:f

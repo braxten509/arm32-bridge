@@ -73,7 +73,7 @@ pub(crate) use flat_pictures::{draw_passes, Filling, FlatPass, FlatPiece, FlatSh
 pub(crate) use picture_passes::{begin_pass, draw_chip_picture, draw_picture, end_pass};
 pub(crate) use render_encoder::pass_size;
 pub(crate) use solid_meshes::{
-    draw_solid, Covering, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing, Unseen, CORNER_NUMBERS,
+    draw_solid, Covering, Layers, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing, Unseen, CORNER_NUMBERS,
 };
 pub(crate) use solid_shaders::MOST_LIGHTS;
 pub(crate) use textures::{create_texture_with_spec, read_texture_region, upload_texture_region};

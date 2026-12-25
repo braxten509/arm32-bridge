@@ -150,7 +150,8 @@ struct Met {
     normal: ScnVector3,
     part: usize,
     face: usize,
-    picture_place: [f32; 2],
+    /// Its spots in pictures, by the first and by the second set.
+    picture_place: [f32; 4],
 }
 
 /// A node's hits, each with its distance from the line's start.
@@ -219,16 +220,16 @@ fn met_mesh(mesh: &DecodedMesh, from: ScnVector3, along: ScnVector3, front_only:
                 continue;
             };
             let [first, middle, last] = places;
-            let on_picture = corners.map(|corner| mesh.texcoords.get(corner).copied().unwrap_or_default());
+            let on_picture = corners.map(|corner| mesh.spots(corner));
             let weights = [1.0 - second - third, second, third];
-            let mixed = |axis: usize| (0..3).map(|corner| on_picture[corner][axis] * weights[corner]).sum();
+            let mixed = |part: usize| (0..3).map(|corner| on_picture[corner][part] * weights[corner]).sum();
             met.push(Met {
                 share,
                 // Of sides made one long first, since the triangles of a small model are tiny.
                 normal: vector3_cross(side(middle, first), side(last, first)),
                 part,
                 face,
-                picture_place: [mixed(0), mixed(1)],
+                picture_place: [0, 1, 2, 3].map(mixed),
             });
         }
     }
@@ -264,7 +265,7 @@ fn met_box(from: ScnVector3, along: ScnVector3, low: ScnVector3, high: ScnVector
         normal,
         part: 0,
         face: 0,
-        picture_place: [0.0; 2],
+        picture_place: [0.0; 4],
     })
 }
 
