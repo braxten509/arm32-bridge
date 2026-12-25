@@ -198,6 +198,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         Confirmation.appVisible = false
+        Updates.installSoon(applicationContext)
         super.onStop()
     }
 
@@ -205,6 +206,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (installsAtStart == null) installsAtStart = packageManager.canRequestPackageInstalls()
         Backups.syncAutoBackup(this)
+        Updates.start(applicationContext)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(

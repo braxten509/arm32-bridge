@@ -84,6 +84,7 @@ flowchart LR
         app_scan["Games.scan + games.json"]
         app_conv["Converter + Signing + Installer"]
         app_bak["Backups + AutoBackupJob"]
+        app_upd["Updates + UpdateJob"]
         app_off["OfflineBridge + OfflineVaultArchive"]
     end
 
@@ -505,6 +506,8 @@ erDiagram
 | Data Store / Entity | Storage | Exact Location | Format | Created / Updated By | Read / Used By | Commit Safety / Cleanup |
 |---|---|---|---|---|---|---|
 | `backups` prefs | Prefs | `shared_prefs/backups.xml` | Android XML (`folder`, `folder_name`, `last*`, `auto_*`) | `Backups.setFolder`, `setAutoEnabled`, `setAutoDays`, `backUp`, `backUpAutomatic` | `Backups.folder`, `syncAutoBackup` (JobScheduler ID `4201`, unmetered Wi-Fi + battery not low) | Survives reboot (`setPersisted(true)`) |
+| `updates` prefs | Prefs | `shared_prefs/updates.xml` | Android XML (`enabled`, `ready_version`, `tried_version`, `refused_version`) | `Updates` | `Updates.start`, `UpdateJob` (JobScheduler IDs `4202` daily check, `4203` install) | `ready_version` goes once that version is installed |
+| Downloaded app update | Disk (private) | `filesDir/updates/<version>.apk` (`.part` while downloading) | APK, checked against the release's SHA-256 | `Updates.check` | `Updates.installNow`, `installUnattended` | Deleted on the first start after the update |
 | Local hash cache | Disk (private) | `filesDir/backup-fingerprints.txt` | Text lines: `<size> <mtime> <sha256> <path>` | `Fingerprints.learn` + `save` (atomic `.part` rename in `finally`) | `Backups.fingerprint`, `bundleFingerprint` (skipped when `fresh=true`, e.g. iOS saves) | Prunes paths that no longer exist on save |
 | Per-game manifest (`info.txt`) | Disk (SAF) | `<tree>/Game Bridge/<pkg>/info.txt` and `ios/<name>/info.txt` | `key=value` header + `file=` + `hash=` lines | `BackupWriter.writeInfo` (deleted *before* modifying files, written *last*) | `BackupFolder.list`, `BackupWriter`, `BackupRestore` | Missing `info.txt` = incomplete backup, hidden from Restore |
 | Android game APK & OBB copies | Disk (SAF) | `<tree>/Game Bridge/<pkg>/{apk,obb}/*` | Raw APK and OBB files | `BackupWriter.backUpAll` (copies only when SHA-256 differs) | `BackupRestore.restore` (verifies SHA-256; raises `targetSdk` if needed) | Stale files deleted after copying new ones |

@@ -1,5 +1,5 @@
 // Installs, removes and deletes games through Android's package installer.
-// Used by Converter.kt, Conversions.kt, BackupRestore.kt and MainScreen.kt. Uses Android's PackageInstaller.
+// Used by Converter.kt, Conversions.kt, BackupRestore.kt, Updates.kt and MainScreen.kt. Uses Android's PackageInstaller.
 // Main parts: InstallResult (how it ended), install, copyGameData (OBB files), uninstall, and waitForAnswer.
 
 package dev.braxten.gamebridge
@@ -18,6 +18,7 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /** How an install ended. */
@@ -52,8 +53,40 @@ class Installer(
 ) {
     private val context = context.applicationContext
 
-    /** Installs one APK, or a bundle's pieces together. */
-    fun install(apks: List<File>): InstallResult {
+    /**
+     * Installs one APK, or a bundle's pieces together.
+     *
+     * `unattended` is for an install nobody is waiting for (Updates.kt): it is asked just before Android
+     * starts, false calls the install off, and one that Android wants confirmed is called off too.
+     */
+    fun install(
+        apks: List<File>,
+        unattended: (() -> Boolean)? = null,
+    ): InstallResult {
+        if (unattended != null) return hand(apks, unattended)
+        running.incrementAndGet()
+        try {
+            return hand(apks, null)
+        } finally {
+            running.decrementAndGet()
+        }
+    }
+
+    private fun hand(
+        apks: List<File>,
+        unattended: (() -> Boolean)?,
+    ): InstallResult =
+        try {
+            handOver(apks, unattended)
+        } catch (failure: Exception) {
+            // Android can refuse to even start one (no room, too many begun).
+            InstallResult.Failed("Android couldn't start the install: ${failure.message}")
+        }
+
+    private fun handOver(
+        apks: List<File>,
+        unattended: (() -> Boolean)?,
+    ): InstallResult {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         // Updates of games this app installed go through without asking again, but only for games
@@ -76,15 +109,19 @@ class Installer(
                     session.abandon()
                     return InstallResult.Failed("Couldn't hand the game to Android: ${failure.message}")
                 }
+                if (unattended?.invoke() == false) {
+                    session.abandon()
+                    return InstallResult.Failed("Called off: the app is in use.")
+                }
                 val answer =
                     try {
-                        waitForAnswer("install-$id") { sender -> session.commit(sender) }
+                        waitForAnswer("install-$id", ask = unattended == null) { sender -> session.commit(sender) }
                     } catch (failure: Exception) {
                         session.abandon()
                         return InstallResult.Failed("Android didn't take the game: ${failure.message}")
                     }
                 // Cancelled here, so a forgotten confirmation screen can't still install it later.
-                if (answer.status == NO_ANSWER) session.abandon()
+                if (answer.status == NO_ANSWER || answer.status == NOT_ASKED) session.abandon()
                 answer
             }
         return when {
@@ -98,6 +135,10 @@ class Installer(
 
             answer.status == NO_ANSWER -> {
                 InstallResult.Failed("Android's install screen got no answer, so the install was cancelled.")
+            }
+
+            answer.status == NOT_ASKED -> {
+                InstallResult.Failed("Android wants the install confirmed first.")
             }
 
             answer.status == PackageInstaller.STATUS_FAILURE_CONFLICT -> {
@@ -193,9 +234,14 @@ class Installer(
 
     /** Uninstalls a game; Android deletes its saved progress and game data with it. Null on success, else a plain reason. */
     fun uninstall(packageName: String): String? {
+        running.incrementAndGet()
         val answer =
-            waitForAnswer("uninstall-$packageName") { sender ->
-                context.packageManager.packageInstaller.uninstall(packageName, sender)
+            try {
+                waitForAnswer("uninstall-$packageName") { sender ->
+                    context.packageManager.packageInstaller.uninstall(packageName, sender)
+                }
+            } finally {
+                running.decrementAndGet()
             }
         return when (answer.status) {
             PackageInstaller.STATUS_SUCCESS -> {
@@ -233,23 +279,41 @@ class Installer(
         val message: String?,
     )
 
-    private companion object {
+    companion object {
         /** Not one of Android's statuses: nobody answered the confirmation in time. */
-        const val NO_ANSWER = -1000
+        private const val NO_ANSWER = -1000
+
+        /** Nor this: Android wanted a confirmation for an install that may not ask for one. */
+        private const val NOT_ASKED = -1001
+
+        private val running = AtomicInteger(0)
+
+        /** How many installs and removals the user asked for are under way. */
+        internal val underWay: Int get() = running.get()
     }
 
     /**
-     * Starts an install or removal and waits for Android's final answer. When Android first needs
-     * the user to confirm, it sends its confirmation screen, which is shown here; the answer that
-     * matters comes after. Android doesn't let an app open screens while it is in the background,
-     * so then the screen is kept in Confirmation for MainActivity to show when the user comes back.
+     * Starts an install or removal and waits for Android's final answer.
+     *
+     * When Android first needs the user to confirm, it sends its confirmation screen, which is shown
+     * here; the answer that matters comes after.
+     *
+     * Android doesn't let an app open screens while it is in the background, so then the screen is
+     * kept in Confirmation for MainActivity to show when the user comes back.
+     *
+     * With `ask` false no screen is shown, and the answer is NOT_ASKED.
      */
     private fun waitForAnswer(
         tag: String,
+        ask: Boolean = true,
         start: (IntentSender) -> Unit,
     ): Answer {
         val action = "${context.packageName}.STATUS.$tag"
         val answers = LinkedBlockingQueue<Answer>()
+        // The screen this one left for later. Only that one is taken back: another install may have left its own.
+        val left = AtomicReference<Intent?>(null)
+
+        fun takeBack() = left.getAndSet(null)?.let { Confirmation.waiting.compareAndSet(it, null) }
         val receiver =
             object : BroadcastReceiver() {
                 override fun onReceive(
@@ -257,6 +321,10 @@ class Installer(
                     intent: Intent,
                 ) {
                     val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                    if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && !ask) {
+                        answers.put(Answer(NOT_ASKED, null))
+                        return
+                    }
                     if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                         val confirm =
                             if (Build.VERSION.SDK_INT >=
@@ -276,12 +344,13 @@ class Installer(
                                     confirm,
                                 )
                             } else {
+                                left.set(confirm)
                                 Confirmation.waiting.set(confirm)
                             }
                             return
                         }
                     }
-                    Confirmation.waiting.set(null)
+                    takeBack()
                     answers.put(Answer(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)))
                 }
             }
@@ -303,7 +372,7 @@ class Installer(
             start(pending.intentSender)
             return answers.poll(30, TimeUnit.MINUTES) ?: Answer(NO_ANSWER, null)
         } finally {
-            Confirmation.waiting.set(null)
+            takeBack()
             context.unregisterReceiver(receiver)
         }
     }

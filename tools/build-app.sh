@@ -5,8 +5,11 @@
 # (apk-convert) go into the app's library folder, the licenses of everything in the app go into
 # its assets, and so does the PC's debug signing key (so phone and PC conversions replace each other). Then Gradle builds the APK. With --install it is installed over ADB.
 #
+# The owner's build looks for its updates (Updates.kt) in the private project, with a key that may only read
+# that project: UPDATES_KEY_FILE, made by the owner. Without the file the app finds no updates.
+#
 # --public is the build for other people: the PC's key is left out (the app makes its own key for games on each
-# phone, in Android's key store) and the app is signed with Game Bridge's release key (tools/release-key.sh;
+# phone, in Android's key store), updates come from the public project, and the app is signed with Game Bridge's release key (tools/release-key.sh;
 # password from KDE Wallet). It is copied to android/GameBridge-<version>.apk.
 #
 # Run by hand. It uses build-phone.sh, tools/build-iphone-launcher.sh and tools/standin/standin.c.
@@ -27,6 +30,7 @@ NDK=${NDK:-$HOME/Android/Sdk/ndk/30.0.16248370}
 BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 LIBS=$ROOT/android/app/src/main/jniLibs/arm64-v8a
 ASSETS=$ROOT/android/app/src/main/assets
+UPDATES_KEY_FILE=${UPDATES_KEY_FILE:-$HOME/.config/secrets/game-bridge-updates-key}
 mkdir -p "$LIBS" "$ASSETS"
 # From before the app had one page with every license.
 rm -f "$ASSETS/COPYING.libxml2" "$ASSETS/COPYING.swift"
@@ -64,13 +68,24 @@ python3 "$ROOT/tools/collect_licenses.py" "$ASSETS/licenses.txt"
 "$BIN/aarch64-linux-android30-clang" -O2 -shared -fPIC -Wl,--build-id=none -o "$LIBS/libstandin.so" \
     "$ROOT/tools/standin/standin.c" -llog -ldl
 if [ $PUBLIC = 1 ]; then
-    rm -f "$ASSETS/debug.keystore"
+    rm -f "$ASSETS/debug.keystore" "$ASSETS/update-source.txt"
     export GAMEBRIDGE_KEYSTORE=$HOME/dev/game-bridge-key/gamebridge-release.p12
     [ -f "$GAMEBRIDGE_KEYSTORE" ] || { echo "No release key; run tools/release-key.sh first." >&2; exit 1; }
     GAMEBRIDGE_KEY_PASSWORD=$(kwallet-query -f GameBridge -r release-key kdewallet)
     export GAMEBRIDGE_KEY_PASSWORD
 else
+    # A key left over in the shell must not sign the owner's build as the public one.
+    unset GAMEBRIDGE_KEYSTORE GAMEBRIDGE_KEY_PASSWORD
+    # The updates key only lies in the project while the app is being built.
+    trap 'rm -f "$ASSETS/update-source.txt"' EXIT
     cp "$HOME/.android/debug.keystore" "$ASSETS/debug.keystore"
+    echo "braxten509/arm32-bridge-private" >"$ASSETS/update-source.txt"
+    chmod 600 "$ASSETS/update-source.txt"
+    if [ -f "$UPDATES_KEY_FILE" ]; then
+        cat "$UPDATES_KEY_FILE" >>"$ASSETS/update-source.txt"
+    else
+        echo "note: no updates key, so this build won't find updates"
+    fi
 fi
 
 # The template of each iPhone game's own app (IphoneApps.kt).
@@ -80,6 +95,8 @@ echo "== app"
 (cd "$ROOT/android" && ./gradlew -q assembleRelease)
 APK=$ROOT/android/app/build/outputs/apk/release/app-release.apk
 if [ $PUBLIC = 1 ]; then
+    PRIVATE_FILES=$(unzip -Z1 "$APK" | grep -E 'update-source|debug\.keystore' || true)
+    [ -z "$PRIVATE_FILES" ] || { echo "The public app holds the owner's keys; it may not be shared." >&2; exit 1; }
     VERSION=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' "$ROOT/android/app/build.gradle.kts")
     cp "$APK" "$ROOT/android/GameBridge-$VERSION.apk"
     APK=$ROOT/android/GameBridge-$VERSION.apk

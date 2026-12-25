@@ -1,13 +1,13 @@
 // The licenses page: what Game Bridge is made of and the license each part is shared under.
-// Used by MainScreen.kt (the small link under the games opens it). Uses the colors in MainActivity.kt.
+// Used by MainScreen.kt (the small link under the games opens it). Uses Updates.kt's link and the colors in MainActivity.kt.
 // The text is the file licenses.txt in the app's assets, written by tools/collect_licenses.py at each build.
-// Main parts: LicensesLink (the link), LicensesPage (the full-screen list), and the reading of the file.
+// Main parts: BottomLinks (the links under the games), LicensesPage (the full-screen list), and the reading of the file.
 
 package dev.braxten.gamebridge
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,10 +40,10 @@ private const val LICENSES_FILE = "licenses.txt"
 /** Starts a line of the file that is a heading. */
 private const val HEADING = "# "
 
-/** The small link under the games. */
+/** The small links under the games: the licenses (`onClick`) and the switch for automatic updates. */
 @Composable
-internal fun MainActivity.LicensesLink(onClick: () -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+internal fun MainActivity.BottomLinks(onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
         Text(
             "Licenses",
             color = AccentText,
@@ -54,6 +54,7 @@ internal fun MainActivity.LicensesLink(onClick: () -> Unit) {
                     .clickable(onClick = onClick)
                     .padding(horizontal = 18.dp, vertical = 12.dp),
         )
+        UpdatesLink()
     }
 }
 

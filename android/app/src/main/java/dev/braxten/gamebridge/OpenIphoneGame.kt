@@ -20,6 +20,23 @@ import java.io.File
  * only when TrustedGames knows it with the same program. Anything else asks the user first.
  */
 class OpenIphoneGame : Activity() {
+    companion object {
+        /** Whether this screen is up, perhaps with its question: an update of the app would end it. */
+        @Volatile
+        internal var shown = false
+            private set
+    }
+
+    override fun onStart() {
+        super.onStart()
+        shown = true
+    }
+
+    override fun onStop() {
+        shown = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // An app made before its game moved into the Game Bridge folder still has the old folder.

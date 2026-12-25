@@ -16,8 +16,10 @@
          check Wi-Fi availability for them. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Used only when the user turns on Record mode for an iPhone game so Game Bridge can
-         capture its web requests once; the user turns Network OFF afterwards for Offline Play. -->
+    <!-- Two uses. Record mode, when the user turns it on for an iPhone game, so Game Bridge can
+         capture its web requests once; the user turns Network OFF afterwards for Offline Play. And
+         automatic updates (Updates.kt), which ask GitHub for a newer Game Bridge once a day on
+         Wi-Fi until the user turns them off. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- iPhone games that make the phone vibrate. -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -67,6 +69,11 @@
         <!-- Runs automatic backups on Wi-Fi in the background when enabled. -->
         <service
             android:name=".AutoBackupJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+        <!-- Looks for a newer Game Bridge once a day and installs it while the app is closed. -->
+        <service
+            android:name=".UpdateJob"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
     </application>

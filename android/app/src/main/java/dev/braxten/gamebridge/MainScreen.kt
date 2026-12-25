@@ -428,6 +428,8 @@ internal fun MainActivity.Screen() {
             fontSize = 13.sp,
             modifier = Modifier.padding(start = 18.dp, bottom = 14.dp),
         )
+        val update = Updates.ready
+        if (update != null && setup == null) UpdateBar(update)
         if (spares.isNotEmpty() || hidden.isNotEmpty()) {
             HomeTabSwitch(spares.size, hidden.size, currentTab) { MainActivity.activeTab = it }
         }
@@ -464,12 +466,12 @@ internal fun MainActivity.Screen() {
                 Message(
                     "No games or game bundles on this phone. Download a game's APK, XAPK, APKM, APKS or IPA file, then tap ↻.",
                 )
-                LicensesLink { readingLicenses = true }
+                BottomLinks { readingLicenses = true }
             }
 
             visibleGames.isNullOrEmpty() -> {
                 Message("All found games are hidden. Open Hidden above to bring one back.")
-                LicensesLink { readingLicenses = true }
+                BottomLinks { readingLicenses = true }
             }
 
             else -> {
@@ -507,7 +509,7 @@ internal fun MainActivity.Screen() {
                             launchInstalledGame(game)?.let { problem = it }
                         }, onProblem = { problem = it })
                     }
-                    item(span = { GridItemSpan(maxLineSpan) }) { LicensesLink { readingLicenses = true } }
+                    item(span = { GridItemSpan(maxLineSpan) }) { BottomLinks { readingLicenses = true } }
                 }
             }
         }
