@@ -292,7 +292,7 @@ pub(super) extern "C" fn animate_delay(
 }
 
 /// Reads the view's model value for an animated key path (using its layer's 3D transform).
-fn model_value(view: Id, key: &str) -> Value {
+pub(super) fn model_value(view: Id, key: &str) -> Value {
     let layer = view_state(view).layer;
     match key {
         "opacity" => Value::Number(view_alpha(view, 0)),

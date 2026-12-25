@@ -90,8 +90,8 @@ const CLASSES: &[Described] = &[
             ("calendar", Copied),
             ("timeZone", Copied),
             ("dateTemplate", Copied),
-            ("dateStyle", Kind::Whole(0)),
-            ("timeStyle", Kind::Whole(0)),
+            ("dateStyle", Kind::Whole(1)),
+            ("timeStyle", Kind::Whole(1)),
         ],
         ..BARE
     },
@@ -188,7 +188,7 @@ fn size_text(count: i64, style: usize, words: bool) -> String {
     let size = count.unsigned_abs() as f64;
     let sign = if count < 0 { "-" } else { "" };
     if size < step {
-        let word = if count.abs() == 1 { "byte" } else { "bytes" };
+        let word = if count.unsigned_abs() == 1 { "byte" } else { "bytes" };
         return format!("{sign}{} {word}", grouped(count.unsigned_abs()));
     }
     let mut value = size / step;

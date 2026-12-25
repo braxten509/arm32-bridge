@@ -140,7 +140,11 @@ pub fn node_effective_local_matrix(node: Id) -> ScnMatrix4 {
     if node == 0 {
         return MATRIX4_IDENTITY;
     }
-    let state = node_state_snapshot(node);
+    state_effective_matrix(&node_state_snapshot(node))
+}
+
+/// The same for a node that looks like `state`.
+pub(super) fn state_effective_matrix(state: &NodeState) -> ScnMatrix4 {
     let local = state
         .custom_transform
         .unwrap_or_else(|| matrix4_compose(state.position, state.orientation, state.scale));

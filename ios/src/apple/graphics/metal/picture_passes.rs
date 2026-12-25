@@ -23,7 +23,7 @@ use super::constants::{
     BLEND_FACTOR_ONE, BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA, CULL_NONE, PIXEL_FORMAT_RGBA8_UNORM,
     PRIMITIVE_TRIANGLE_STRIP, SAMPLER_FILTER_LINEAR, TEXTURE_TYPE_TWO_DIMENSIONAL,
 };
-use super::render_encoder::{hold, push_action};
+use super::render_encoder::{hold, hold_chip_picture, push_action};
 use super::textures::{create_texture_with_spec, texture_info, upload_texture_region};
 use super::{MetalOrigin, MetalRegion, MetalScissorRect, MetalSize, MetalViewport};
 use crate::apple::graphics::drawing::Bitmap;
@@ -91,8 +91,9 @@ pub(crate) fn draw_picture(encoder: Id, picture: &Bitmap, place: Rect) {
     draw_texture(encoder, handle, place);
 }
 
-/// Like `draw_picture`, for a picture already on the chip that stays as it is until the pass has run.
+/// Like `draw_picture`, for a picture already on the chip.
 pub(crate) fn draw_chip_picture(encoder: Id, picture: &ChipPicture, place: Rect) {
+    hold_chip_picture(encoder, picture);
     draw_texture(encoder, picture.handle(), place);
 }
 

@@ -170,7 +170,12 @@ pub fn register(registry: &mut Registry) {
     let global = define_class("__NSGlobalBlock__", "NSBlock", 8);
     mach::MALLOC_BLOCK_CLASS.store(malloc, Ordering::Relaxed);
     // Blocks count their references themselves; without this ARC could never free one.
-    self_counted::note_blocks(malloc, block_retain_method as usize, block_release_method as usize);
+    let own = self_counted::OwnMethods {
+        retain: block_retain_method as usize,
+        release: block_release_method as usize,
+        retain_weakly: block_retain_weakly_method as usize,
+    };
+    self_counted::note_blocks(malloc, own);
     registry.data("_NSConcreteStackBlock", stack);
     registry.data("_NSConcreteMallocBlock", malloc);
     registry.data("_NSConcreteGlobalBlock", global);
@@ -205,6 +210,10 @@ extern "C" fn block_copy_method(this: Id, _: Sel) -> Id {
 extern "C" fn block_retain_method(this: Id, _: Sel) -> Id {
     mach::block_retain(this as *mut _);
     this
+}
+
+extern "C" fn block_retain_weakly_method(this: Id, _: Sel) -> bool {
+    mach::block_retain_weakly(this as *mut _)
 }
 
 extern "C" fn block_release_method(this: Id, _: Sel) {

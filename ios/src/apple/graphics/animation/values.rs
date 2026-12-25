@@ -62,7 +62,7 @@ pub struct Shown {
 }
 
 impl Value {
-    pub(super) fn lerp(first: Value, second: Value, fraction: f64) -> Option<Value> {
+    pub fn lerp(first: Value, second: Value, fraction: f64) -> Option<Value> {
         let mix = |start: f64, end: f64| start + (end - start) * fraction;
         Some(match (first, second) {
             (Value::Number(start), Value::Number(end)) => Value::Number(mix(start, end)),

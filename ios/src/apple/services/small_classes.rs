@@ -1,4 +1,4 @@
-//! Stand-ins for NSIndexPath, NSAssertionHandler, NSURLCredential, and CATransaction.
+//! Stand-ins for NSIndexPath, NSAssertionHandler, and CATransaction.
 //!
 //! Used by `crate::apple::register`, `crate::apple::graphics::animation` (transaction timing, delegate, and
 //! completion hooks), and `crate::apple::graphics::layers` (`actions_disabled`). Uses
@@ -7,7 +7,7 @@
 //!
 //! Main parts, in order: constants and transaction state, transaction types (`Transaction`,
 //! `Continuation`), public path/transaction functions and `register`, then private method
-//! implementations for `NSIndexPath`, `NSAssertionHandler`, `NSURLCredential`, and `CATransaction`.
+//! implementations for `NSIndexPath`, `NSAssertionHandler`, and `CATransaction`.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::apple_system::mach::{block_copy, call_block, BlockHeader};
+use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
 use crate::loader::report;
 use crate::loader::symbols::{leak, Registry};
 
@@ -24,8 +24,6 @@ const PAYLOAD_OFFSET: usize = 8;
 /// NSAssertionHandlerKey: the thread dictionary key of a thread's handler.
 const HANDLER_KEY: &str = "NSAssertionHandler";
 
-const CREDENTIAL_FIELD_COUNT: usize = 4;
-const CREDENTIAL_SESSION_PERSISTENCE: usize = 1;
 const DEFAULT_DURATION: f64 = 0.25;
 const HASH_MULTIPLIER: usize = 31;
 
@@ -205,30 +203,7 @@ pub fn register(registry: &mut Registry) {
         ],
     );
 
-    let credential_class = define_class("NSURLCredential", "NSObject", 40);
-    class_methods(
-        credential_class,
-        &[
-            (
-                "credentialWithUser:password:persistence:",
-                credential_with_user as usize,
-            ),
-            ("credentialForTrust:", credential_for_trust as usize),
-        ],
-    );
-    methods(
-        credential_class,
-        &[
-            ("initWithUser:password:persistence:", credential_init_user as usize),
-            ("initWithTrust:", credential_init_trust as usize),
-            ("user", credential_user as usize),
-            ("password", credential_password as usize),
-            ("hasPassword", credential_has_password as usize),
-            ("persistence", credential_persistence as usize),
-            ("certificates", credential_certificates as usize),
-            ("identity", credential_identity as usize),
-        ],
-    );
+    super::credentials::register();
 
     let transaction = define_class("CATransaction", "NSObject", 8);
     class_methods(
@@ -485,76 +460,6 @@ extern "C" fn ios_assert_function_impl(
     assertion_failed(string::get(function), file, line, description, varargs);
 }
 
-// ----- NSURLCredential: { isa, user, password, persistence, trust } -----
-
-fn credential(class: Class, user: Id, password: Id, persistence: usize, trust: usize) -> Id {
-    let object = runtime::alloc_instance(class);
-    credential_fill(object, user, password, persistence, trust);
-    object
-}
-
-fn credential_fill(object: Id, user: Id, password: Id, persistence: usize, trust: usize) {
-    let copy = |value: Id| {
-        if value == 0 {
-            0
-        } else {
-            runtime::send(value, "copy", &[])
-        }
-    };
-    unsafe {
-        let fields = (object + PAYLOAD_OFFSET) as *mut [usize; CREDENTIAL_FIELD_COUNT];
-        *fields = [copy(user), copy(password), persistence, trust];
-    }
-}
-
-fn field(object: Id, index: usize) -> usize {
-    unsafe { (*((object + PAYLOAD_OFFSET) as *const [usize; CREDENTIAL_FIELD_COUNT]))[index] }
-}
-
-extern "C" fn credential_with_user(class: Class, _: Sel, user: Id, password: Id, persistence: usize) -> Id {
-    credential(class, user, password, persistence, 0)
-}
-
-extern "C" fn credential_init_user(this: Id, _: Sel, user: Id, password: Id, persistence: usize) -> Id {
-    credential_fill(this, user, password, persistence, 0);
-    this
-}
-
-/// A server-trust credential: kept with the trust it was made from
-/// (persistence "for session", as Apple sets it).
-extern "C" fn credential_for_trust(class: Class, _: Sel, trust: usize) -> Id {
-    credential(class, 0, 0, CREDENTIAL_SESSION_PERSISTENCE, trust)
-}
-
-extern "C" fn credential_init_trust(this: Id, _: Sel, trust: usize) -> Id {
-    credential_fill(this, 0, 0, CREDENTIAL_SESSION_PERSISTENCE, trust);
-    this
-}
-
-extern "C" fn credential_user(this: Id, _: Sel) -> Id {
-    field(this, 0)
-}
-
-extern "C" fn credential_password(this: Id, _: Sel) -> Id {
-    field(this, 1)
-}
-
-extern "C" fn credential_has_password(this: Id, _: Sel) -> bool {
-    field(this, 1) != 0
-}
-
-extern "C" fn credential_persistence(this: Id, _: Sel) -> usize {
-    field(this, 2)
-}
-
-extern "C" fn credential_certificates(_this: Id, _: Sel) -> Id {
-    collections::array_from(&[])
-}
-
-extern "C" fn credential_identity(_this: Id, _: Sel) -> usize {
-    0
-}
-
 // ----- CATransaction -----
 // A transaction keeps its settings (nested, per thread, as on Apple) and
 // runs its completion block on the main run loop once the outermost
@@ -581,7 +486,10 @@ fn finish(transaction: Transaction) {
 
 fn post_blocks(blocks: Vec<usize>) {
     for block in blocks {
-        run_loop::post(run_loop::Work::Native(Box::new(move || unsafe { call_block(block) })));
+        run_loop::post(run_loop::Work::Native(Box::new(move || {
+            unsafe { call_block(block) };
+            block_release(block as *mut BlockHeader);
+        })));
     }
 }
 

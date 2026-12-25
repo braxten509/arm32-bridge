@@ -93,7 +93,17 @@ pub(super) fn frame_image(renderer: Id, size: Option<(f64, f64)>) -> Id {
         let (width, height, scale) = viewport_dimensions(renderer);
         (f64::from(width) * scale, f64::from(height) * scale)
     });
-    let bitmap = match chip_frame(renderer, (width, height), false) {
+    let points = match size {
+        Some((width, height)) => Size { width, height },
+        None => {
+            let (width, height, _) = viewport_dimensions(renderer);
+            Size {
+                width: f64::from(width),
+                height: f64::from(height),
+            }
+        }
+    };
+    let bitmap = match chip_frame(renderer, (width, height), points, false) {
         Some(picture) => picture.bitmap(),
         None => painted_frame(renderer, (width, height), false),
     };
@@ -103,7 +113,7 @@ pub(super) fn frame_image(renderer: Id, size: Option<(f64, f64)>) -> Id {
 /// Draws the scene as it stands, without its background, into the part `place` of a game's own pass.
 pub(super) fn frame_in_pass(renderer: Id, encoder: Id, place: Rect) {
     let size = (place.size.width, place.size.height);
-    match chip_frame(renderer, size, true) {
+    match chip_frame(renderer, size, place.size, true) {
         Some(picture) => metal::draw_chip_picture(encoder, &picture, place),
         None => metal::draw_picture(encoder, &painted_frame(renderer, size, true), place),
     }
@@ -139,11 +149,11 @@ fn present_from_chip(view: Id, layer: Id) -> bool {
     })
 }
 
-fn chip_frame(renderer: Id, (width, height): (f64, f64), clear: bool) -> Option<ChipPicture> {
+/// Draws a frame `width` by `height` pixels large, on which the 2D scene takes up `points`.
+fn chip_frame(renderer: Id, (width, height): (f64, f64), points: Size, clear: bool) -> Option<ChipPicture> {
     if !chip::is_allowed() {
         return None;
     }
-    let points = Size { width, height };
     metal::owned_picture(renderer, fit_within(width, height, MOST_PIXELS), |target, targets| {
         draw_on_chip(renderer, clear, target, targets, points)
     })

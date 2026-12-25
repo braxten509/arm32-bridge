@@ -19,8 +19,8 @@ use super::dictionary::{
 use super::number::{is_number, number_as_i64};
 use super::subclasses::{make_with_initializer, Initializer};
 use super::{
-    compare_with_block, compare_with_selector, init_with_contents_of_file, keys_equal, merge_sort, printing,
-    raise_named, write_to_file, write_to_url_error,
+    compare_with_block, compare_with_selector, init_with_contents_of_file, init_with_contents_of_url_error, keys_equal,
+    loaded_or_error, merge_sort, printing, raise_named, readable_path, write_to_file, write_to_url_error,
 };
 use crate::apple::core_data::{plist, string};
 use crate::apple::services::{extras, paths};
@@ -51,6 +51,7 @@ pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
             ("allKeysForObject:", dictionary_keys_for_object as usize),
             ("initWithContentsOfFile:", init_with_contents_of_file as usize),
             ("initWithContentsOfURL:", dictionary_init_with_contents_of_url as usize),
+            ("initWithContentsOfURL:error:", init_with_contents_of_url_error as usize),
             ("writeToFile:atomically:", write_to_file as usize),
             ("writeToURL:atomically:", dictionary_write_to_url as usize),
             ("writeToURL:error:", write_to_url_error as usize),
@@ -104,6 +105,10 @@ pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
                 dictionary_with_contents_of_file as usize,
             ),
             ("dictionaryWithContentsOfURL:", dictionary_with_contents_of_url as usize),
+            (
+                "dictionaryWithContentsOfURL:error:",
+                dictionary_with_contents_of_url_error as usize,
+            ),
             ("sharedKeySetForKeys:", dictionary_shared_key_set as usize),
         ],
     );
@@ -132,6 +137,13 @@ extern "C" fn dictionary_with_contents_of_url(class: Class, selector: Sel, url: 
         return 0;
     }
     dictionary_with_contents_of_file(class, selector, path)
+}
+
+extern "C" fn dictionary_with_contents_of_url_error(class: Class, selector: Sel, url: Id, error: *mut Id) -> Id {
+    match readable_path(url, error) {
+        0 => 0,
+        path => loaded_or_error(dictionary_with_contents_of_file(class, selector, path), error),
+    }
 }
 
 extern "C" fn dictionary_with_objects_for_keys(class: Class, selector: Sel, values: Id, keys: Id) -> Id {

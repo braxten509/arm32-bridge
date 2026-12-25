@@ -85,7 +85,7 @@ fn release_element(array: Id, value: Id) {
         }
         None => {
             if value != 0 {
-                counted::game_release(value);
+                counted::let_go_from_collection(value);
             }
         }
     }

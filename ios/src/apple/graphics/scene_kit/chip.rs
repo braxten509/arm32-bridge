@@ -16,8 +16,8 @@ use super::camera_light::{
 use super::geometry;
 use super::geometry_buffers::DecodedMesh;
 use super::material::{
-    resolve_material, resolve_property_contents, ResolvedMaterial, BLEND_ADD, BLEND_MULTIPLY, BLEND_REPLACE,
-    BLEND_SCREEN, BLEND_SUBTRACT, CULL_BACK, CULL_FRONT, LIGHTING_MODEL_CONSTANT, LIGHTING_MODEL_LAMBERT,
+    resolve_property_contents, ResolvedMaterial, BLEND_ADD, BLEND_MULTIPLY, BLEND_REPLACE, BLEND_SCREEN,
+    BLEND_SUBTRACT, CULL_BACK, CULL_FRONT, LIGHTING_MODEL_CONSTANT, LIGHTING_MODEL_LAMBERT,
     LIGHTING_MODEL_PHYSICALLY_BASED,
 };
 use super::math::{
@@ -34,6 +34,8 @@ use crate::apple::graphics::metal::{
 
 /// Frames after which the meshes nobody has any more are looked for.
 const OLD_MESHES_CHECK: usize = 120;
+/// A surface no stronger than this is not drawn at all.
+const UNSEEN: f32 = 0.001;
 const LIGHT_NUMBERS: usize = 16;
 /// `MTLSamplerAddressModeClampToEdge`, `Repeat` and `MirrorRepeat`.
 const BEYOND_CLAMP: usize = 0;
@@ -208,10 +210,7 @@ fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
 
 fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidDraw>) {
     let mesh = geometry::decoded_mesh(item.geometry);
-    let resolved: Vec<ResolvedMaterial> = match geometry::geometry_material_list(item.geometry) {
-        materials if materials.is_empty() => vec![resolve_material(0)],
-        materials => materials.into_iter().map(resolve_material).collect(),
-    };
+    let resolved = &item.materials;
     let wired = resolved.iter().any(|material| material.wireframe);
     let Some(kept) = chip_mesh(&mesh, wired) else {
         return;
@@ -250,7 +249,9 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidD
                 shape,
                 part: part.clone(),
                 look: look_numbers(&standing, material, way, strength),
-                has_holes: covering.as_ref().is_some_and(|covering| !covering.picture.is_solid()),
+                // As on the processor, what can't be seen at all hides nothing behind it.
+                has_holes: strength * material.diffuse_color[3] <= UNSEEN
+                    || covering.as_ref().is_some_and(|covering| !covering.picture.is_solid()),
                 covering,
                 mixing: if is_surface {
                     mixing_of(material.blend_mode)

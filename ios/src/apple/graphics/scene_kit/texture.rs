@@ -43,7 +43,28 @@ pub struct SampledTexture {
     pub shrinks: bool,
 }
 
+/// Whether something shows through a picture, by its address, while that picture lives.
+type SeenThrough = HashMap<usize, (Weak<Bitmap>, bool)>;
+
+static SEEN_THROUGH: Mutex<Option<SeenThrough>> = Mutex::new(None);
+
 impl SampledTexture {
+    /// Whether any part of the picture lets something behind it show through.
+    pub fn shows_through(&self) -> bool {
+        const OPAQUE: u8 = u8::MAX;
+        let mut known = SEEN_THROUGH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let known = known.get_or_insert_with(HashMap::new);
+        let address = Arc::as_ptr(&self.bitmap) as usize;
+        if let Some((_, answer)) = known.get(&address).filter(|(bitmap, _)| bitmap.strong_count() > 0) {
+            return *answer;
+        }
+        known.retain(|_, (bitmap, _)| bitmap.strong_count() > 0);
+        let pixels = self.bitmap.straight_rgba().unwrap_or_default();
+        let answer = pixels.chunks_exact(4).any(|pixel| pixel[3] != OPAQUE);
+        known.insert(address, (Arc::downgrade(&self.bitmap), answer));
+        answer
+    }
+
     /// A picture as it is, held at its edges.
     pub fn new(bitmap: Arc<Bitmap>) -> Self {
         Self {

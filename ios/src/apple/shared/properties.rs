@@ -113,6 +113,7 @@ macro_rules! define_property {
                 $crate::apple_objects::runtime::send(value, "copy", &[])
             };
             $crate::apple::shared::properties::property_set_object(this, $key, copied);
+            $crate::apple::shared::counted::release_extra_copy(copied);
         }
     };
     ($get:ident, $set:ident, $key:literal, bool, $default:expr) => {

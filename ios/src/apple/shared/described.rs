@@ -18,7 +18,7 @@ use super::counted;
 use super::object::{capitalized, class_methods, define_class, methods};
 use super::properties::{property_get, property_set, property_set_object};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::geometry::Rect;
+use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::controls::call_block_later_releasing;
 use crate::apple::services::extras;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -58,6 +58,8 @@ pub enum Kind {
     Real(f64),
     Single(f32),
     Text(&'static str),
+    /// Two floating-point numbers, such as a `UIOffset`; the second is kept under this name.
+    Pair(&'static str),
 }
 
 /// What a method does.
@@ -116,11 +118,18 @@ pub fn describe(classes: &[Described]) {
     for described in classes {
         let class = define_class(described.name, described.parent, INSTANCE_SIZE);
         add_properties(class, described.properties);
-        let list: Vec<(&str, usize)> = described
+        let mut list: Vec<(&str, usize)> = described
             .of_object
             .iter()
             .map(|(name, answer)| (*name, answer.function()))
             .collect();
+        if described
+            .of_object
+            .iter()
+            .any(|(_, answer)| matches!(answer, Answer::Part(_)))
+        {
+            list.push(("copyWithZone:", copy as usize));
+        }
         methods(class, &list);
         let list: Vec<(&str, usize)> = described
             .of_class
@@ -176,6 +185,7 @@ impl Kind {
             Kind::Whole(_) => (get_whole as usize, set_whole as usize),
             Kind::Real(_) => (get_real as usize, set_real as usize),
             Kind::Single(_) => (get_single as usize, set_single as usize),
+            Kind::Pair(_) => (get_pair as usize, set_pair as usize),
         }
     }
 }
@@ -295,6 +305,24 @@ extern "C" fn set_single(this: Id, selector: Sel, value: f32) {
     }
 }
 
+extern "C" fn get_pair(this: Id, selector: Sel) -> Point {
+    let Some((key, Kind::Pair(second))) = property(this, selector) else {
+        return Point::default();
+    };
+    let number = |key| property_get(this, key).map_or(0.0, f64::from_bits);
+    Point {
+        x: number(key),
+        y: number(second),
+    }
+}
+
+extern "C" fn set_pair(this: Id, selector: Sel, value: Point) {
+    if let Some((key, Kind::Pair(second))) = property(this, selector) {
+        property_set(this, key, value.x.to_bits());
+        property_set(this, second, value.y.to_bits());
+    }
+}
+
 /// Keeps an argument as its kind asks.
 fn keep(this: Id, key: &'static str, kind: Kind, word: u64) {
     match kind {
@@ -308,7 +336,7 @@ fn keep(this: Id, key: &'static str, kind: Kind, word: u64) {
             counted::release(copy);
         }
         Kind::Flag(_) => property_set(this, key, u64::from(word & 0xFF != 0)),
-        Kind::Weak | Kind::Whole(_) | Kind::Real(_) | Kind::Single(_) => property_set(this, key, word),
+        Kind::Weak | Kind::Whole(_) | Kind::Real(_) | Kind::Single(_) | Kind::Pair(_) => property_set(this, key, word),
     }
 }
 
@@ -319,11 +347,41 @@ extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
         if let Some(value) = property_get(this, key) {
             match kind {
                 Kind::Strong | Kind::Copied | Kind::Text(_) => property_set_object(made, key, value as Id),
+                Kind::Pair(second) => {
+                    property_set(made, key, value);
+                    property_set(made, second, property_get(this, second).unwrap_or(0));
+                }
                 _ => property_set(made, key, value),
             }
         }
     }
+    for key in part_keys(this) {
+        let part = property_get(this, key).unwrap_or(0) as Id;
+        if part != 0 {
+            let part = runtime::send(part, "copy", &[]);
+            property_set_object(made, key, part);
+            counted::release(part);
+        }
+    }
     made
+}
+
+/// Under what the parts of an object are kept that have been asked for so far.
+fn part_keys(object: Id) -> Vec<&'static str> {
+    let answers = ANSWERS.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let selectors: Vec<Sel> = {
+        let state = lock();
+        let class = state.class_of(object);
+        let is_part = |(&(owner, selector), answer): (&(Class, Sel), &Answer)| {
+            (matches!(answer, Answer::Part(_)) && state.is_subclass(class, owner)).then_some(selector)
+        };
+        answers.iter().flatten().filter_map(is_part).collect()
+    };
+    let parts = PARTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    selectors
+        .iter()
+        .filter_map(|selector| parts.as_ref()?.get(selector).copied())
+        .collect()
 }
 
 // ----- Answers -----

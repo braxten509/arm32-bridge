@@ -190,9 +190,10 @@ pub(super) fn show_also(node: Id, state: NodeState) {
 
 /// Runs `look` with these nodes looking like this.
 pub(super) fn show_while<Answer>(states: HashMap<Id, NodeState>, look: impl FnOnce() -> Answer) -> Answer {
-    SHOWN.with(|shown| *shown.borrow_mut() = states);
+    // The game's code may ask for another picture in the middle of one.
+    let before = SHOWN.with(|shown| shown.replace(states));
     let answer = look();
-    SHOWN.with(|shown| shown.borrow_mut().clear());
+    SHOWN.with(|shown| *shown.borrow_mut() = before);
     answer
 }
 
@@ -237,9 +238,12 @@ fn is_moved(node: Id) -> bool {
 }
 
 fn refresh_presentation(node: Id, stand_in: Id) {
-    let moved = moved_state(&playing(), node);
-    let mut state = moved.unwrap_or_else(|| with_node(node, Clone::clone));
-    held_nodes::hold(node, &mut state);
+    let mut state = shown(node).unwrap_or_else(|| {
+        let moved = moved_state(&playing(), node);
+        let mut state = moved.unwrap_or_else(|| with_node(node, Clone::clone));
+        held_nodes::hold(node, &mut state);
+        state
+    });
     if state.parent != 0 {
         state.parent = presentation_of(state.parent);
     }
@@ -251,6 +255,11 @@ pub(super) fn step(nodes: &[Id], seconds: f64) {
     if COUNT.load(Ordering::Relaxed) > 0 {
         step_all(nodes, seconds);
     }
+    refresh_presentations();
+}
+
+/// Has every stand-in look as its node does now.
+pub(super) fn refresh_presentations() {
     let presented = PRESENTED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

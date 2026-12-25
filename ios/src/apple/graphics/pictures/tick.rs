@@ -35,7 +35,7 @@ use super::verify::{
 };
 use super::walk::frames;
 use crate::apple::core_data::run_loop;
-use crate::apple::graphics::{animation, drawing, eagl, layers};
+use crate::apple::graphics::{animation, drawing, eagl, layers, metal};
 use crate::apple::media::media;
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
@@ -90,6 +90,7 @@ pub fn tick() {
         return;
     }
     DRAW_SOON.store(false, Ordering::Relaxed);
+    metal::show_waiting_frames();
     // The gap counts from this list's start, so lists keep the screen's
     // pace while making one takes most of a refresh.
     let started = Instant::now();

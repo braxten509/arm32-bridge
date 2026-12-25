@@ -17,8 +17,9 @@ use super::array::{array_from, array_items, items, our_list, put_back, remove_wh
 use super::array_operations::array_with_contents_of_file;
 use super::index_set::{index_set, indexes};
 use super::{
-    compare_with_block, comparison, count_of, init_with_contents_of_file, keep_all, keys_equal, let_go_all, merge_sort,
-    nil_entry, out_of_range, printing, raise_named, write_to_file, write_to_url_error, NOT_FOUND,
+    compare_with_block, comparison, count_of, init_with_contents_of_file, init_with_contents_of_url_error, keep_all,
+    keys_equal, let_go_all, loaded_or_error, merge_sort, nil_entry, out_of_range, printing, raise_named, readable_path,
+    write_to_file, write_to_url_error, NOT_FOUND,
 };
 use crate::apple::core_data::{data, string};
 use crate::apple::shared::object::{class_methods, methods};
@@ -34,7 +35,13 @@ const BINARY_SEARCH_INSERTION_INDEX: usize = 1 << 10;
 pub(super) fn register_methods(array: Class, mutable_array: Class) {
     class_methods(
         array,
-        &[("arrayWithContentsOfURL:", array_with_contents_of_url as usize)],
+        &[
+            ("arrayWithContentsOfURL:", array_with_contents_of_url as usize),
+            (
+                "arrayWithContentsOfURL:error:",
+                array_with_contents_of_url_error as usize,
+            ),
+        ],
     );
     methods(
         array,
@@ -81,6 +88,7 @@ pub(super) fn register_methods(array: Class, mutable_array: Class) {
                 array_sorted_function_hint as usize,
             ),
             ("initWithContentsOfURL:", array_init_with_contents_of_url as usize),
+            ("initWithContentsOfURL:error:", init_with_contents_of_url_error as usize),
             ("writeToURL:atomically:", array_write_to_url as usize),
             ("writeToURL:error:", write_to_url_error as usize),
             ("pathsMatchingExtensions:", array_paths_matching_extensions as usize),
@@ -407,6 +415,13 @@ extern "C" fn array_with_contents_of_url(class: Class, selector: Sel, url: Id) -
         return 0;
     }
     array_with_contents_of_file(class, selector, path)
+}
+
+extern "C" fn array_with_contents_of_url_error(class: Class, selector: Sel, url: Id, error: *mut Id) -> Id {
+    match readable_path(url, error) {
+        0 => 0,
+        path => loaded_or_error(array_with_contents_of_file(class, selector, path), error),
+    }
 }
 
 extern "C" fn array_init_with_contents_of_url(this: Id, selector: Sel, url: Id) -> Id {

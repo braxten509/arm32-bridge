@@ -16,7 +16,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::backend::{RecordedCommand, RenderAction, RenderPassSpec};
 use super::buffers::buffer_info;
-use super::commands::{append_recorded_command, hold_resource};
+use super::chip_pictures::ChipPicture;
+use super::commands::{append_recorded_command, hold_picture, hold_resource};
 use super::pass_descriptors::{pass_textures, render_pass_spec};
 use super::pipelines::{depth_stencil_state_spec, render_pipeline_handle};
 use super::{
@@ -177,6 +178,18 @@ pub(super) fn hold(this: Id, resource: Id) {
         .map(|state| state.command_buffer);
     if let Some(command_buffer) = command_buffer {
         hold_resource(command_buffer, resource);
+    }
+}
+
+/// Keeps a picture this encoder's pass shows until its command buffer has run.
+pub(super) fn hold_chip_picture(this: Id, picture: &ChipPicture) {
+    let command_buffer = render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&this)
+        .map(|state| state.command_buffer);
+    if let Some(command_buffer) = command_buffer {
+        hold_picture(command_buffer, picture);
     }
 }
 

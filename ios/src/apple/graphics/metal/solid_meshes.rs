@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::backend::{
     backend, BoundBuffer, ColorAttachmentBlend, DepthStencilSpec, RecordedCommand, RenderAction, RenderAttachmentSpec,
@@ -25,7 +25,7 @@ use super::constants::{
 };
 use super::solid_shaders::SHADERS;
 use super::MetalClearColor;
-use crate::apple::graphics::metal_shaders::compile_msl;
+use crate::apple::graphics::metal_shaders::{compile_msl, ShaderLibrary};
 
 const NUMBER_BYTES: usize = 4;
 /// How many numbers a corner's place, direction, spot in the picture and color take up.
@@ -408,8 +408,17 @@ fn blend_of(mixing: SolidMixing) -> ColorAttachmentBlend {
     }
 }
 
+/// The shaders, translated once for all ways of mixing.
+fn library() -> Result<&'static ShaderLibrary, String> {
+    static LIBRARY: OnceLock<Result<ShaderLibrary, String>> = OnceLock::new();
+    LIBRARY
+        .get_or_init(|| compile_msl(SHADERS, &[]))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 fn make_pipeline(mixing: SolidMixing, has_holes: bool) -> Result<u64, String> {
-    let library = compile_msl(SHADERS, &[])?;
+    let library = library()?;
     let function = |name: &str| {
         let known = library.functions.iter().find(|function| function.name == name);
         known.cloned().ok_or(format!("no shader {name}"))

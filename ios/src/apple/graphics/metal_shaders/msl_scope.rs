@@ -94,6 +94,16 @@ pub(crate) struct TextureUse {
 /// A part of a buffer: which buffer, its fixed start, and whether a run-time start is added.
 pub(crate) type BufferKey = (usize, u64, bool);
 
+/// What tells one translation of a function from another, for each argument.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum HandedKey {
+    Value,
+    Buffer(BufferKey),
+    Sampler(Option<SamplerChoice>),
+    /// The shader's own texture behind it.
+    Texture(String),
+}
+
 /// State shared by everything that translates one entry point.
 pub(crate) struct Translator<'p> {
     pub(crate) program: &'p MslProgram,
@@ -106,7 +116,9 @@ pub(crate) struct Translator<'p> {
     /// Translated helper functions, each after the ones it calls.
     pub(crate) helpers: String,
     /// The GLSL name of each translated function, by its number and the parts of buffers it was handed.
-    pub(crate) emitted_helpers: HashMap<(usize, Vec<Option<BufferKey>>), String>,
+    pub(crate) emitted_helpers: HashMap<(usize, Vec<HandedKey>), String>,
+    /// The shader's own texture behind each texture the function being translated is given.
+    pub(crate) texture_sources: HashMap<String, String>,
     pub(crate) helpers_in_progress: HashSet<usize>,
     /// Statements an expression needs before the line that uses it.
     pub(crate) pending: Vec<String>,
@@ -124,6 +136,7 @@ impl<'p> Translator<'p> {
             structs: Vec::new(),
             helpers: String::new(),
             emitted_helpers: HashMap::new(),
+            texture_sources: HashMap::new(),
             helpers_in_progress: HashSet::new(),
             pending: Vec::new(),
             temporaries: 0,

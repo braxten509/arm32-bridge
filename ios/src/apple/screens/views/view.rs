@@ -381,7 +381,7 @@ extern "C" fn view_init(this: Id, _selector: Sel) -> Id {
 }
 
 /// Updates bounds while keeping the view's center (layer anchor position) fixed.
-extern "C" fn view_set_bounds(this: Id, _selector: Sel, bounds: Rect) {
+pub(super) extern "C" fn view_set_bounds(this: Id, _selector: Sel, bounds: Rect) {
     will_change(this, "bounds");
     let center = view_center(this, 0);
     let anchor = layers::view_anchor(this);

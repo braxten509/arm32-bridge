@@ -64,7 +64,9 @@ use crate::apple::shared::{counted, properties, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
-pub(crate) use chip_pictures::{copy_of, copy_with_smaller, owns_window_frames, shown_frame, ChipPicture, Targets};
+pub(crate) use chip_pictures::{
+    copy_of, copy_with_smaller, owns_window_frames, show_waiting_frames, shown_frame, ChipPicture, Targets,
+};
 pub(crate) use constants::pixel_format_info;
 pub(crate) use flat_pictures::{draw_passes, Filling, FlatPass, FlatPiece, Mixing};
 pub(crate) use picture_passes::{begin_pass, draw_chip_picture, draw_picture, end_pass};

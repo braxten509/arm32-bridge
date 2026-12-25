@@ -557,7 +557,7 @@ fn texture_from_node(view: Id, node: Id, crop: Option<Rect>) -> Id {
         return 0;
     };
     let bitmap = node_bitmap(node, &shown).unwrap_or_else(|| render_node_bitmap(node, &shown));
-    make_texture_from_bitmap(bitmap, scale)
+    make_texture_from_bitmap(bitmap, shown.scale)
 }
 
 extern "C" fn view_touches_began(this: Id, _selector: Sel, touches: Id, event: Id) {

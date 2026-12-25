@@ -102,9 +102,9 @@ impl Drawing<'_> {
             return self.draw(&pieces(scene), target, (0.0, 0.0), background(scene));
         };
         let outgoing = transition.outgoing_scene;
-        let old = self.targets.take(width, height)?;
+        let old = self.targets.take_whole(width, height)?;
         self.draw(&pieces(outgoing), &old, (0.0, 0.0), background(outgoing))?;
-        let new = self.targets.take(width, height)?;
+        let new = self.targets.take_whole(width, height)?;
         self.draw(&pieces(scene), &new, (0.0, 0.0), background(scene))?;
         self.mix(transition, (&old, &new), target);
         Some(())
@@ -170,7 +170,7 @@ impl Drawing<'_> {
                 Actor::Incoming => Some(new),
                 Actor::Color(_) => None,
             };
-            let part = picture.map_or([0.0; 4], |picture| shared_part(picture, width, height, step.part));
+            let part = picture.map_or([0.0; 4], |_| step.part);
             let mut piece = flat_piece(&upright(step.rect), part, target, (0.0, 0.0));
             piece.tint[3] = step.strength as f32;
             if let Actor::Color(color) = step.actor {

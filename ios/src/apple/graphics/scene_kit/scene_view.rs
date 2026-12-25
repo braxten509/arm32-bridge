@@ -466,6 +466,10 @@ extern "C" fn renderer_dealloc(this: Id, _: Sel) {
 /// Lets go of the frames, then has the class `parent` end the object.
 fn end_object(this: Id, parent: &str) {
     metal::forget_view(this);
+    let overlay = overlay_scene(this, 0);
+    if overlay != 0 {
+        sprite_kit::change_overlay(this, overlay, 0);
+    }
     let selector = runtime::sel("dealloc");
     let parent = runtime::class_named(parent);
     // Looked up first: the runtime lock must be let go before the parent's code takes it again.

@@ -5,7 +5,7 @@
 //! Uses `super::{file_manager, file_manager_extras}` for errors and file addresses, and
 //! `crate::apple::core_data::foundation` for where each folder is.
 //!
-//! Main parts, in order: `register`, the two lookups, and the folder for a file's next version.
+//! Main parts, in order: `register`, the lookups, and the folder for a file's next version.
 
 use std::fs;
 
@@ -28,6 +28,7 @@ pub(super) fn register(manager: Class) {
                 "URLForDirectory:inDomain:appropriateForURL:create:error:",
                 url_for_directory as usize,
             ),
+            ("temporaryDirectory", temporary_directory as usize),
         ],
     );
 }
@@ -60,6 +61,10 @@ extern "C" fn url_for_directory(
         return 0;
     }
     file_url(&path)
+}
+
+extern "C" fn temporary_directory(_this: Id, _: Sel) -> Id {
+    file_url(&format!("{}/tmp", foundation::home()))
 }
 
 /// Apple makes the folder whether or not the caller asked it to.

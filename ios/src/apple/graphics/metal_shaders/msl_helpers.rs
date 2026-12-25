@@ -5,15 +5,17 @@
 //! Main parts, in order: `Translator::helper_call`, `Translator::emit_helper`, and `BufferPart`.
 //!
 //! GLSL ES has no pointers. A function that is handed (part of) a buffer is translated once for each buffer it is
-//! handed, and reads that buffer itself: a copy of a large struct for every call makes shaders huge.
+//! handed, and reads that buffer itself: a copy of a large struct for every call makes shaders huge. The same goes
+//! for textures and samplers, as OpenGL keeps a sampler with its texture.
 
 use std::fmt::Write as _;
 
 use super::glsl_memory::Offset;
 use super::glsl_shapes::{identifier, Shape, TextureShape};
-use super::msl_scope::{convert, BufferKey, Term, Translator};
+use super::msl_scope::{convert, BufferKey, HandedKey, Term, Translator};
 use super::msl_statements::{ReturnStyle, Writer};
 use super::msl_types::{AddressSpace, MslExpression, MslParameter};
+use super::SamplerChoice;
 
 impl Translator<'_> {
     /// Calls a function of the source, translating it first if this is its first use.
@@ -30,17 +32,26 @@ impl Translator<'_> {
             // Pick the overload whose value parameters have the argument shapes.
             let mut shapes = Vec::new();
             for argument in arguments {
-                let term = self.expression(argument)?;
+                // Only to look at it: what it does is written down when the call itself is.
+                let pending = self.pending.clone();
+                let term = self.expression(argument);
                 shapes.push(match term {
-                    Term::Place { shape, .. } | Term::Pointer { element: shape, .. } => Some(shape.glsl()),
-                    other => self.read(other).ok().map(|(_, shape)| shape.glsl()),
+                    Ok(Term::Place {
+                        shape: Shape::Array(element, _),
+                        ..
+                    }) => Some(element.glsl()),
+                    Ok(Term::Place { shape, .. } | Term::Pointer { element: shape, .. }) => Some(shape.glsl()),
+                    Ok(other) => self.read(other).ok().map(|(_, shape)| shape.glsl()),
+                    // A list in braces has no shape of its own.
+                    Err(_) => None,
                 });
+                self.pending = pending;
             }
             for (index, candidate) in std::iter::once((chosen, function)).chain(overloads) {
                 let mut exact = true;
                 for (parameter, shape) in candidate.parameters.iter().zip(&shapes) {
                     let declared = self.resolve(&parameter.parameter_type).ok().map(|item| item.glsl());
-                    exact &= declared == *shape;
+                    exact &= shape.is_none() || declared.is_none() || declared == *shape;
                 }
                 if exact {
                     (chosen, function) = (index, candidate);
@@ -49,20 +60,27 @@ impl Translator<'_> {
             }
         }
 
-        // The function looks at the textures it is given with the sampler it is given.
-        let handed_sampler = arguments.iter().find_map(|argument| self.sampler_named(argument));
+        // The function looks at each texture it is given with the sampler that follows it, or the last one.
+        let samplers: Vec<(usize, SamplerChoice)> = arguments
+            .iter()
+            .enumerate()
+            .filter_map(|(place, argument)| Some((place, self.sampler_named(argument)?)))
+            .collect();
         let mut passed = Vec::new();
-        let mut handed = vec![None; arguments.len()];
+        let mut handed = vec![Handed::Value; arguments.len()];
         for (position, (argument, parameter)) in arguments.iter().zip(&function.parameters).enumerate() {
             let declared = self.unaliased(&parameter.parameter_type);
             if declared.name.ends_with("sampler") {
+                handed[position] = Handed::Sampler(self.sampler_named(argument));
                 continue;
             }
             if TextureShape::parse(&declared.name, &declared.template_arguments).is_some() {
                 let Term::Texture { name, .. } = self.expression(argument)? else {
                     return Err(format!("'{}' needs a texture", parameter.name));
                 };
-                self.note_sampler(&name, handed_sampler);
+                let following = samplers.iter().find(|(place, _)| *place > position);
+                self.note_sampler(&name, following.or(samplers.last()).map(|(_, sampler)| *sampler));
+                handed[position] = Handed::Texture(self.texture_source(&name));
                 passed.push(name);
                 continue;
             }
@@ -89,7 +107,7 @@ impl Translator<'_> {
             let term = self.expression(argument)?;
             if let Some(part) = part_of_buffer(parameter, declared.is_pointer, &term, &shape) {
                 passed.extend(part.offset.dynamic.as_ref().map(|start| format!("int({start})")));
-                handed[position] = Some(part);
+                handed[position] = Handed::Buffer(part);
             } else {
                 let (text, given) = self.read(term)?;
                 passed.push(convert(text, &given, &shape)?);
@@ -107,7 +125,7 @@ impl Translator<'_> {
     /// Translates function `index` after everything it calls, once for each part of a buffer it is `handed`.
     ///
     /// Returns its GLSL name and the shape of its result.
-    fn emit_helper(&mut self, index: usize, handed: &[Option<BufferPart>]) -> Result<(String, Option<Shape>), String> {
+    fn emit_helper(&mut self, index: usize, handed: &[Handed]) -> Result<(String, Option<Shape>), String> {
         let program = self.program;
         let function = &program.functions[index];
         let returns = if function.return_type.name == "void" {
@@ -115,8 +133,7 @@ impl Translator<'_> {
         } else {
             Some(self.resolve(&function.return_type)?)
         };
-        let read_from = handed.iter().map(|part| part.as_ref().map(BufferPart::key)).collect();
-        let key = (index, read_from);
+        let key = (index, handed.iter().map(Handed::key).collect());
         if let Some(name) = self.emitted_helpers.get(&key) {
             return Ok((name.clone(), returns));
         }
@@ -131,14 +148,22 @@ impl Translator<'_> {
         let outer = self.scopes.split_off(1);
         let pending = std::mem::take(&mut self.pending);
         self.scopes.push(Default::default());
+        let sources = std::mem::take(&mut self.texture_sources);
         let mut signature = Vec::new();
-        for (parameter, part) in function.parameters.iter().zip(handed) {
+        for (parameter, given) in function.parameters.iter().zip(handed) {
             let declared = self.unaliased(&parameter.parameter_type);
             let glsl_name = identifier(&parameter.name);
             if declared.name.ends_with("sampler") {
-                self.declare(&parameter.name, Term::Sampler(None));
+                let choice = match given {
+                    Handed::Sampler(choice) => *choice,
+                    _ => None,
+                };
+                self.declare(&parameter.name, Term::Sampler(choice));
             } else if let Some(texture) = TextureShape::parse(&declared.name, &declared.template_arguments) {
                 signature.push(texture.parameter(&glsl_name));
+                if let Handed::Texture(source) = given {
+                    self.texture_sources.insert(glsl_name.clone(), source.clone());
+                }
                 self.declare(
                     &parameter.name,
                     Term::Texture {
@@ -146,7 +171,7 @@ impl Translator<'_> {
                         texture,
                     },
                 );
-            } else if let Some(part) = part {
+            } else if let Handed::Buffer(part) = given {
                 let mut offset = part.offset.clone();
                 if offset.dynamic.is_some() {
                     let start = format!("{glsl_name}_start");
@@ -184,10 +209,19 @@ impl Translator<'_> {
         self.scopes.truncate(1);
         self.scopes.extend(outer);
         self.pending = pending;
+        self.texture_sources = sources;
 
         let result = returns.as_ref().map(Shape::glsl).unwrap_or_else(|| "void".to_string());
         let mut name = identifier(&function.name);
-        if handed.iter().any(Option::is_some) {
+        // The same name again, with other textures, samplers or buffers, or as an overload.
+        let is_taken = program
+            .functions
+            .iter()
+            .filter(|other| other.name == function.name)
+            .count()
+            > 1
+            || self.emitted_helpers.keys().any(|(known, _)| *known == index);
+        if is_taken || handed.iter().any(|given| matches!(given, Handed::Buffer(_))) {
             name = format!("{name}_of{}", self.emitted_helpers.len());
         }
         let _ = writeln!(
@@ -204,6 +238,28 @@ impl Translator<'_> {
 
 /// Most helper functions that may be nested in one another.
 const MAX_CALL_DEPTH: usize = 32;
+
+/// What a function is given that is written into its translation.
+#[derive(Clone)]
+enum Handed {
+    /// An ordinary argument.
+    Value,
+    Buffer(BufferPart),
+    Sampler(Option<SamplerChoice>),
+    /// The shader's own texture behind it.
+    Texture(String),
+}
+
+impl Handed {
+    fn key(&self) -> HandedKey {
+        match self {
+            Handed::Value => HandedKey::Value,
+            Handed::Buffer(part) => HandedKey::Buffer(part.key()),
+            Handed::Sampler(choice) => HandedKey::Sampler(*choice),
+            Handed::Texture(source) => HandedKey::Texture(source.clone()),
+        }
+    }
+}
 
 /// The part of a buffer that a function is given to look at in place, where a copy could be a whole array.
 #[derive(Clone)]

@@ -93,6 +93,25 @@ pub fn block_retain(block: *mut BlockHeader) {
     }
 }
 
+/// Adds a reference for a weak one; false once the block's last strong reference is gone.
+pub fn block_retain_weakly(block: *mut BlockHeader) -> bool {
+    // SAFETY: the caller keeps the block's memory from being freed (`counted::load_weak_retained`).
+    let word = unsafe {
+        if (*block).flags & BLOCK_NEEDS_FREE == 0 {
+            return true;
+        }
+        flags_word(std::ptr::addr_of_mut!((*block).flags))
+    };
+    let before = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        match current & BLOCK_REFCOUNT_MASK {
+            0 => None,
+            BLOCK_REFCOUNT_MASK => Some(current),
+            _ => Some(current + BLOCK_REFCOUNT_STEP),
+        }
+    });
+    before.is_ok()
+}
+
 /// `_Block_release`: disposes and frees a heap block when its last reference drops.
 pub extern "C" fn block_release(block: *mut BlockHeader) {
     if block.is_null() {
@@ -103,6 +122,7 @@ pub extern "C" fn block_release(block: *mut BlockHeader) {
         if flags & BLOCK_NEEDS_FREE == 0 || !count_release(std::ptr::addr_of_mut!((*block).flags)) {
             return;
         }
+        crate::apple::shared::counted::forget_weak_block(block as usize);
         if flags & BLOCK_HAS_COPY_DISPOSE != 0 {
             let dispose: extern "C" fn(*mut BlockHeader) = std::mem::transmute((*(*block).descriptor)[3]);
             dispose(block);

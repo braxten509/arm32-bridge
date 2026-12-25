@@ -13,6 +13,7 @@ use std::sync::RwLock;
 
 use rustc_hash::FxHashMap;
 
+use super::counted;
 use super::object::methods;
 use super::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -173,4 +174,5 @@ extern "C" fn set_copied(this: Id, selector: Sel, value: Id) {
         runtime::send(value, "copy", &[])
     };
     property_set_object(this, key(selector), copy);
+    counted::release_extra_copy(copy);
 }

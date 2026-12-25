@@ -26,7 +26,10 @@ const BARS: &[Described] = &[
         properties: &[
             ("titleTextAttributes", Copied),
             ("backgroundImage", Strong),
-            ("backgroundImagePositionAdjustment", Kind::Real(0.0)),
+            (
+                "backgroundImagePositionAdjustment",
+                Kind::Pair("backgroundImageVerticalAdjustment"),
+            ),
         ],
         ..BARE
     },

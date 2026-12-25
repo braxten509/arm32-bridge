@@ -44,6 +44,7 @@ use std::sync::OnceLock;
 
 use crate::apple::core_data::files::{file_error, give, save, Doing};
 use crate::apple::core_data::{exception, plist, string};
+use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::define_class;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -149,9 +150,9 @@ pub(super) fn keep_all(list: &[Id]) {
     list.iter().for_each(|&object| counted::keep(object));
 }
 
-/// Releases 32-bit game objects removed from a collection while leaving pictures retained.
+/// Releases the 32-bit game objects and blocks removed from a collection; pictures stay retained.
 pub(super) fn let_go_all(list: &[Id]) {
-    list.iter().for_each(|&object| counted::game_release(object));
+    list.iter().for_each(|&object| counted::let_go_from_collection(object));
 }
 
 /// Checks whether a collection keeps its entries in our storage by inspecting its primitive method.
@@ -293,6 +294,41 @@ pub(super) extern "C" fn init_with_contents_of_file(this: Id, _: Sel, path: Id) 
         *array::items(this) = array_items(loaded);
     }
     this
+}
+
+/// The path of a file `url` leads to, or 0 with the reason in `error` when nothing can be read there.
+pub(super) fn readable_path(url: Id, error: *mut Id) -> Id {
+    let path = if url != 0 && runtime::send(url, "isFileURL", &[]) & 0xFF != 0 {
+        runtime::send(url, "path", &[])
+    } else {
+        0
+    };
+    let path_text = string::get(path);
+    let problem = match std::fs::File::open(paths::host_path_string(&path_text)) {
+        Ok(_) if path != 0 => return path,
+        Ok(_) => std::io::ErrorKind::NotFound.into(),
+        Err(problem) => problem,
+    };
+    give(error, file_error(Doing::Reading, &path_text, &problem));
+    0
+}
+
+/// Says that a file holds something else than a list or map, unless `loaded` is one.
+pub(super) fn loaded_or_error(loaded: Id, error: *mut Id) -> Id {
+    if loaded == 0 {
+        const READ_CORRUPT: isize = 3840;
+        let text = "The data couldn’t be read because it isn’t in the correct format.";
+        give(error, extras::error("NSCocoaErrorDomain", READ_CORRUPT, text));
+    }
+    loaded
+}
+
+/// `initWithContentsOfURL:error:` of lists and maps.
+pub(super) extern "C" fn init_with_contents_of_url_error(this: Id, selector: Sel, url: Id, error: *mut Id) -> Id {
+    match readable_path(url, error) {
+        0 => 0,
+        path => loaded_or_error(init_with_contents_of_file(this, selector, path), error),
+    }
 }
 
 pub(super) extern "C" fn write_to_file(this: Id, _: Sel, path: Id, _atomically: u8) -> bool {

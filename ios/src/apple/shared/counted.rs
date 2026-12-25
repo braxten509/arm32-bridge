@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 
 use crate::apple::shared::{properties, self_counted};
@@ -85,6 +85,8 @@ static DEALLOC_HOOK: Mutex<Option<(DeallocHook, DeallocReady)>> = Mutex::new(Non
 static WEAK: Mutex<Option<HashMap<Id, Vec<usize>>>> = Mutex::new(None);
 /// Objects whose destruction by hand has begun and whose memory is not yet reused.
 static ENDING: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
+/// Whether a block was ever referred to weakly, so that freeing one rarely needs a lock.
+static WEAK_BLOCKS: AtomicBool = AtomicBool::new(false);
 /// How many marks `ENDING` holds, so that nearly every check needs no lock.
 static ENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -199,6 +201,24 @@ pub fn keep(object: Id) {
     retain(object);
     if let Some(hook) = KEEP_HOOK.get() {
         hook(object);
+    }
+}
+
+/// Gives up what `copy` handed over, once a holder has kept the copy itself.
+///
+/// Only for blocks: the copy of anything else may be the same object, with nothing handed over.
+pub fn release_extra_copy(copy: Id) {
+    if self_counted::is_block(copy) {
+        release(copy);
+    }
+}
+
+/// Gives up what a collection kept: a 32-bit game's object or a block. Anything else stays.
+pub fn let_go_from_collection(object: Id) {
+    if self_counted::is_block(object) {
+        release(object);
+    } else {
+        game_release(object);
     }
 }
 
@@ -456,11 +476,21 @@ pub fn store_weak(location: *mut Id, object: Id) -> Id {
                 None => {}
             }
         } else if is_plausible_object(object) {
+            if self_counted::is_block(object) {
+                WEAK_BLOCKS.store(true, Ordering::Release);
+            }
             // Never counted, but `object_dispose` can still end it.
             table.entry(object).or_default().push(location as usize);
         }
     }
     object
+}
+
+/// A block's last strong reference is gone: weak ones read nil before its memory is freed.
+pub fn forget_weak_block(block: Id) {
+    if WEAK_BLOCKS.load(Ordering::Acquire) {
+        clear_weak(block);
+    }
 }
 
 /// Implements `objc_loadWeakRetained`: returns the retained object (+1), or nil once freed.
@@ -495,7 +525,7 @@ pub fn load_weak_retained(location: *const Id) -> Id {
         }
         return object;
     }
-    // Swift's own answer takes no locks.
+    // Swift's own answer takes no locks, and neither does a block's.
     if let Some(alive) = self_counted::retain_weakly(object) {
         return if alive { object } else { 0 };
     }

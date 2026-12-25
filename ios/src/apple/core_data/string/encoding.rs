@@ -252,7 +252,7 @@ extern "C" fn string_with_cstring(class: Class, selector: Sel, bytes: usize, enc
 }
 
 /// Reads the text of a whole file, detecting UTF-16 or UTF-8 by BOM and falling back from UTF-8 to Latin-1.
-fn detected_text(bytes: &[u8]) -> Option<(Vec<u16>, usize)> {
+pub(super) fn detected_text(bytes: &[u8]) -> Option<(Vec<u16>, usize)> {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         return Some((decode(&bytes[2..], NS_UTF16_LE)?, NS_UTF16));
     }

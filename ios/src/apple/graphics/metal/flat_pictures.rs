@@ -22,7 +22,7 @@ use super::constants::{
     STEP_FUNCTION_PER_INSTANCE, STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL,
 };
 use super::MetalClearColor;
-use crate::apple::graphics::metal_shaders::compile_msl;
+use crate::apple::graphics::metal_shaders::{compile_msl, ShaderLibrary};
 
 const CORNERS: usize = 4;
 /// `MTLLoadActionLoad`: the target keeps what it shows.
@@ -147,6 +147,8 @@ pub(crate) struct FlatPass {
     background: Option<[f64; 4]>,
     numbers: Vec<f32>,
     runs: Vec<Run>,
+    /// Keeps the pictures of the runs until they are drawn.
+    used: Vec<ChipPicture>,
 }
 
 impl FlatPass {
@@ -157,6 +159,7 @@ impl FlatPass {
             background: Some(background),
             numbers: Vec::new(),
             runs: Vec::new(),
+            used: Vec::new(),
         }
     }
 
@@ -166,12 +169,21 @@ impl FlatPass {
     }
 
     pub(crate) fn add(&mut self, piece: &FlatPiece, picture: Option<&ChipPicture>, smooth: bool, mixing: Mixing) {
+        self.hold(picture);
         self.push(piece, picture.map_or(0, ChipPicture::handle), 0, smooth, mixing);
     }
 
     /// Draws `picture` where `mask`, a picture of the same size, is opaque.
     pub(crate) fn add_masked(&mut self, piece: &FlatPiece, picture: &ChipPicture, mask: &ChipPicture) {
+        self.hold(Some(picture));
+        self.hold(Some(mask));
         self.push(piece, picture.handle(), mask.handle(), true, Mixing::ThroughMask);
+    }
+
+    fn hold(&mut self, picture: Option<&ChipPicture>) {
+        let last = self.used.last().map_or(0, ChipPicture::handle);
+        self.used
+            .extend(picture.filter(|picture| picture.handle() != last).cloned());
     }
 
     fn push(&mut self, piece: &FlatPiece, picture: u64, mask: u64, smooth: bool, mixing: Mixing) {
@@ -215,6 +227,9 @@ pub(crate) fn draw_passes(passes: &[FlatPass]) -> bool {
     }
     let length = bytes.len().max(PIECE_BYTES);
     let buffer = backend().create_buffer(length, (!bytes.is_empty()).then_some(bytes.as_slice()));
+    if buffer == 0 {
+        return false;
+    }
     let mut offset = 0;
     let commands: Vec<RecordedCommand> = passes
         .iter()
@@ -368,8 +383,17 @@ fn blend_of(mixing: Mixing) -> ColorAttachmentBlend {
     }
 }
 
+/// The shaders, translated once for all ways of mixing.
+fn library() -> Result<&'static ShaderLibrary, String> {
+    static LIBRARY: OnceLock<Result<ShaderLibrary, String>> = OnceLock::new();
+    LIBRARY
+        .get_or_init(|| compile_msl(SHADERS, &[]))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 fn make_pipeline(mixing: Mixing) -> Result<u64, String> {
-    let library = compile_msl(SHADERS, &[])?;
+    let library = library()?;
     let function = |name: &str| {
         let known = library.functions.iter().find(|function| function.name == name);
         known.cloned().ok_or(format!("no shader {name}"))

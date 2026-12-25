@@ -132,9 +132,10 @@ pub fn note_class(class: Class, superclass: Class, own: OwnMethods) {
 }
 
 /// Names the class of blocks on the heap and what counts their references.
-pub fn note_blocks(class: Class, retain: usize, release: usize) {
-    BLOCKS.retain.store(retain, Ordering::Relaxed);
-    BLOCKS.release.store(release, Ordering::Relaxed);
+pub fn note_blocks(class: Class, own: OwnMethods) {
+    BLOCKS.retain.store(own.retain, Ordering::Relaxed);
+    BLOCKS.release.store(own.release, Ordering::Relaxed);
+    BLOCKS.retain_weakly.store(own.retain_weakly, Ordering::Relaxed);
     BLOCKS.class.store(class, Ordering::Release);
 }
 
@@ -174,12 +175,6 @@ pub fn keep_for_pool(object: Id) {
     if retain(object) {
         super::counted::autorelease(object);
     }
-}
-
-/// Whether any class counts for itself, so that other games skip what only those need.
-#[inline]
-pub fn any() -> bool {
-    ANY.load(Ordering::Relaxed)
 }
 
 /// Calls the object's own `-release`; false if its class has none.

@@ -195,3 +195,4 @@ Known differences:
   in a window. A shader with a dot size in its input was refused. And a shader function that is handed a buffer got a
   copy of all of it, which made shaders huge; it now reads the buffer itself (`metal_shaders/msl_helpers.rs`).
   Constraints are written from Apple's documentation and wait for the Mac (`scene_holds`, `chip_over`, `video_queue`).
+- 2026-12-25: the review of the drawing on the graphics chip is worked in (blocks held weakly, copies let go, pictures held until they are drawn, waiting frames). New: `UIViewPropertyAnimator`, reading lists and tables from web addresses with their errors, `temporaryDirectory`. A list of 5,000 well-known calls (`programs/known_calls.m` of the check programs) found 774 absent ones; filling them is the next step, sliders and spinners first (they were never drawn).

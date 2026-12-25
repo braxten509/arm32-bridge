@@ -46,9 +46,15 @@ impl Translator<'_> {
         }
     }
 
+    /// The shader's own texture that goes by `name` in the function being translated.
+    pub(crate) fn texture_source(&self, name: &str) -> String {
+        self.texture_sources.get(name).map_or(name, String::as_str).to_string()
+    }
+
     /// Remembers which sampler a declared texture is looked at with.
     pub(crate) fn note_sampler(&mut self, texture: &str, sampler: Option<SamplerChoice>) {
-        let entry = self.textures.iter_mut().find(|item| item.name == texture);
+        let own = self.texture_source(texture);
+        let entry = self.textures.iter_mut().find(|item| item.name == own);
         if let (Some(entry), Some(_)) = (entry, sampler) {
             entry.sampler = sampler;
         }

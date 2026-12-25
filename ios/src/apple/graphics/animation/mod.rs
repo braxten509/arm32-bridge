@@ -11,6 +11,7 @@
 //! delegate callbacks (`animationDidStart:` / `animationDidStop:finished:`) and presentation values
 //! read by `pictures` on every frame.
 //!
+//! `steered` shows view animations that a game moves by hand;
 //! `spring` holds `CASpringAnimation` and its damped spring curve.
 //!
 //! Main parts, in order: submodule declarations, public and crate-internal re-exports, default
@@ -24,6 +25,7 @@ mod program;
 mod query;
 mod running;
 mod spring;
+mod steered;
 mod timing;
 mod values;
 
@@ -52,6 +54,7 @@ pub(crate) use running::lead_changed;
 pub(crate) use running::tick_at;
 pub use running::{add, animate_view_change, commit, reschedule, tick, uncommitted, when_stopped, ViewTiming};
 pub use spring::Spring;
+pub use steered::{steer, stop_steering};
 pub use timing::{State, Timing};
 pub use values::{boxed_value, read_value, Animated, Shown, Value};
 

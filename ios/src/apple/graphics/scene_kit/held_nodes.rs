@@ -21,7 +21,7 @@ use super::math::{
     vector3_normalize, vector3_scale, vector3_sub, ScnMatrix4, ScnVector3, ScnVector4, MATRIX4_IDENTITY,
 };
 use super::node::{node_world_matrix, with_node, NodeState};
-use super::node_animations::{animated_states, show_also, show_while};
+use super::node_animations::{animated_states, refresh_presentations, show_also, show_while};
 use super::node_hierarchy::collect_subtree_nodes;
 use super::scene_queries::find_first_camera_node;
 use crate::apple::core_data::collections;
@@ -33,6 +33,7 @@ const NODE_CONSTRAINTS: &str = "scnNodeConstraints";
 const SHORTEST: f32 = 1e-6;
 /// How often a chain of joints is gone through for one frame, and how near its end must come.
 const REACH_ROUNDS: usize = 12;
+const MOST_JOINTS: usize = 256;
 const NEAR_ENOUGH: f32 = 1e-4;
 /// Frames a second `damping` is meant for.
 const DAMPED_FRAMES: f64 = 60.0;
@@ -179,10 +180,11 @@ pub(super) fn step(root: Id, point_of_view: Id, seconds: f64) {
             (!rules.is_empty()).then_some((node, rules))
         })
         .collect();
-    let before: HashMap<Id, Held> = match held().as_mut() {
+    // The table stays as it is meanwhile, for a constraint's own block to look at.
+    let before: HashMap<Id, Held> = match held().as_ref() {
         Some(table) => nodes
             .iter()
-            .filter_map(|node| Some((*node, table.remove(node)?)))
+            .filter_map(|node| Some((*node, *table.get(node)?)))
             .collect(),
         None => HashMap::new(),
     };
@@ -203,10 +205,31 @@ pub(super) fn step(root: Id, point_of_view: Id, seconds: f64) {
             }
         });
     }
-    let mut held = held();
-    let table = held.get_or_insert_with(HashMap::new);
-    table.extend(after);
-    COUNT.store(table.len(), Ordering::Relaxed);
+    {
+        let mut held = held();
+        let table = held.get_or_insert_with(HashMap::new);
+        for node in before.keys() {
+            table.remove(node);
+        }
+        table.extend(after);
+        COUNT.store(table.len(), Ordering::Relaxed);
+    }
+    refresh_presentations();
+}
+
+/// Which parts of its node a rule changes: its place, its turn and its size.
+fn parts_of(rule: &Rule) -> [bool; 3] {
+    match rule {
+        Rule::LookAt { .. } | Rule::Billboard { .. } => [false, true, false],
+        Rule::Distance { .. } | Rule::Accelerate { .. } => [true, false, false],
+        Rule::Replicate { turn, place, size, .. } => [place.is_some(), turn.is_some(), size.is_some()],
+        Rule::Block { changes, .. } => match changes {
+            Changes::Transform => [true; 3],
+            Changes::Position => [true, false, false],
+            Changes::Orientation => [false, true, false],
+        },
+        Rule::Reach { .. } => [false; 3],
+    }
 }
 
 fn hold_node(
@@ -224,14 +247,18 @@ fn hold_node(
     // An eased node keeps heading for its own place, not for where it got to.
     let goes_on =
         |constraint: &Constraint| constraint.incremental && !matches!(constraint.rule, Rule::Accelerate { .. });
-    if let Some(last) = last.filter(|_| rules.iter().all(|(_, constraint)| goes_on(constraint))) {
-        if last.own.place == own.place {
+    let part_goes_on = |part: usize| {
+        let changing = |constraint: &&(Id, Constraint)| parts_of(&constraint.1.rule)[part];
+        rules.iter().filter(changing).all(|(_, constraint)| goes_on(constraint))
+    };
+    if let Some(last) = last {
+        if part_goes_on(0) && last.own.place == own.place {
             pose.place = last.shown.place;
         }
-        if last.own.turn == own.turn {
+        if part_goes_on(1) && last.own.turn == own.turn {
             pose.turn = last.shown.turn;
         }
-        if last.own.size == own.size {
+        if part_goes_on(2) && last.own.size == own.size {
             pose.size = last.shown.size;
         }
     }
@@ -443,7 +470,8 @@ fn face_camera(camera: ScnVector4, free_axes: usize) -> ScnVector4 {
         turn = quaternion_multiply(turn, around(RIGHT, -to_camera.y.atan2(flat)));
     }
     if free_axes & FREE_Z != 0 {
-        let right = quaternion_rotate(camera, RIGHT);
+        // Seen from the turn made so far.
+        let right = quaternion_rotate(quaternion_multiply(quaternion_inverse(turn), camera), RIGHT);
         turn = quaternion_multiply(turn, around(BACKWARD, right.y.atan2(right.x)));
     }
     turn
@@ -524,7 +552,7 @@ fn reach(
 ) {
     let mut joints = Vec::new();
     let mut joint = with_node(node, |state| state.parent);
-    while joint != 0 {
+    while joint != 0 && joints.len() < MOST_JOINTS {
         joints.push((joint, Pose::of(&with_node(joint, NodeState::clone))));
         if joint == root {
             break;
@@ -561,19 +589,22 @@ fn reach(
     }
     for (joint, start) in joints {
         let solved = Pose::of(&with_node(joint, NodeState::clone));
+        // A joint may be held by constraints of its own as well.
+        let known = after.get(&joint).copied();
+        let own = known.map_or(start, |known| known.own);
         let from = before
             .get(&joint)
-            .filter(|last| last.own == start)
+            .filter(|last| last.own == own)
             .map_or(start, |last| last.shown);
         let pose = from.towards(&solved, influence);
         show(joint, &pose);
         after.insert(
             joint,
             Held {
-                own: start,
+                own,
                 shown: pose,
                 world_place: place_of(joint),
-                velocity: ScnVector3::default(),
+                velocity: known.map_or_else(ScnVector3::default, |known| known.velocity),
             },
         );
     }

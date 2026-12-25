@@ -166,6 +166,9 @@ impl NodeView {
             return None;
         }
         let scale = if scale > 0.0 { scale } else { 1.0 };
+        // One too large is drawn smaller, not cut off.
+        let longest = bounds.size.width.max(bounds.size.height);
+        let scale = scale.min(MAX_RENDER_DIMENSION as f64 / longest);
         Some(Self {
             to_pixel: Transform {
                 a: scale,

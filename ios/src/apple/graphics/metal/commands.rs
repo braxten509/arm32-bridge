@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use super::backend::{backend, PresentRequest, RecordedCommand};
 use super::blit_encoder::make_blit_encoder;
 use super::buffers::{sync_buffer_from_gpu, sync_buffer_to_gpu};
+use super::chip_pictures::ChipPicture;
 use super::compute_encoder::make_compute_encoder;
 use super::constants::{
     COMMAND_BUFFER_ERROR_DOMAIN, COMMAND_STATUS_COMMITTED, COMMAND_STATUS_COMPLETED, COMMAND_STATUS_ENQUEUED,
@@ -54,6 +55,8 @@ struct CommandBufferState {
     scheduled_handlers: Vec<usize>,
     completed_handlers: Vec<usize>,
     resources: HashSet<Id>,
+    /// Pictures of this project's own that a pass shows.
+    pictures: Vec<ChipPicture>,
 }
 
 static QUEUES: OnceLock<Mutex<HashMap<Id, QueueState>>> = OnceLock::new();
@@ -159,6 +162,16 @@ pub(super) fn hold_resource(command_buffer: Id, resource: Id) {
     }
 }
 
+/// Keeps `picture` as it is until `command_buffer` has run.
+pub(super) fn hold_picture(command_buffer: Id, picture: &ChipPicture) {
+    let mut guard = command_buffers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(state) = guard.get_mut(&command_buffer) {
+        state.pictures.push(picture.clone());
+    }
+}
+
 /// Appends a completed encoder command batch and its referenced CPU-synced buffers.
 pub(super) fn append_recorded_command(
     command_buffer: Id,
@@ -238,6 +251,7 @@ fn make_command_buffer(queue: Id, retained_references: bool) -> Id {
                 scheduled_handlers: Vec::new(),
                 completed_handlers: Vec::new(),
                 resources: HashSet::new(),
+                pictures: Vec::new(),
             },
         );
     counted::track(object, free_command_buffer);
@@ -343,9 +357,10 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
             std::mem::take(&mut state.sync_in_buffers),
             std::mem::take(&mut state.sync_out_buffers),
             std::mem::take(&mut state.resources),
+            std::mem::take(&mut state.pictures),
         )
     };
-    let (commands, presents, presented_drawables, sync_in_buffers, sync_out_buffers, resources) = extracted;
+    let (commands, presents, presented_drawables, sync_in_buffers, sync_out_buffers, resources, pictures) = extracted;
 
     // A buffer the GPU writes is read back whole, so it needs the CPU's bytes first too.
     let written_only = sync_out_buffers.iter().filter(|&id| !sync_in_buffers.contains(id));
@@ -354,6 +369,7 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
     }
 
     let execution_result = backend().execute_commands(&commands, &presents);
+    drop(pictures);
 
     for buffer_id in sync_out_buffers {
         sync_buffer_from_gpu(buffer_id);

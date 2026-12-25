@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::chip_pictures::{forget_old_copies, show_in_window, stop_showing, ChipPicture, Targets};
-use crate::apple::graphics::geometry::Size;
+use crate::apple::graphics::geometry::{Size, Transform};
 use crate::apple::graphics::{drawing, layers};
 use crate::apple::screens::views;
 use crate::apple::shared::counted;
@@ -75,7 +75,7 @@ pub(crate) fn present_view(frame: &ViewFrame, draw: impl FnOnce(&ChipPicture, &m
 
 /// Has `draw` fill the next frame of something that is no view; `None` if it could not.
 ///
-/// The picture stays as it is until the owner's frame after next.
+/// The picture stays as it is for as long as somebody holds it.
 pub(crate) fn owned_picture(
     owner: Id,
     size: (usize, usize),
@@ -104,12 +104,23 @@ fn next_of_size(size: (usize, usize), kept: &mut Kept) -> Option<ChipPicture> {
             .map(|_| ChipPicture::blank(size.0, size.1))
             .collect::<Option<_>>()?;
     }
-    kept.next = (kept.next + 1) % FRAMES_IN_TURN;
+    // One that is still shown, or that a pass still has to show, stays as it is.
+    let count = kept.in_turn.len();
+    let next = (1..=count)
+        .map(|step| (kept.next + step) % count)
+        .find(|&place| kept.in_turn[place].is_free());
+    kept.next = match next {
+        Some(place) => place,
+        None => {
+            kept.in_turn.push(ChipPicture::blank(size.0, size.1)?);
+            count
+        }
+    };
     Some(kept.in_turn[kept.next].clone())
 }
 
 fn show(frame: &ViewFrame, kept: &mut Kept, picture: &ChipPicture) {
-    if !frame.see_through && fills_window(frame.layer) {
+    if !frame.see_through && views::window_of(frame.view) != 0 && fills_window(frame.layer) {
         let is_new = kept.layer_in_window != frame.layer;
         if is_new {
             stop_showing(kept.layer_in_window);
@@ -144,7 +155,9 @@ pub(crate) fn forget_view(view: Id) {
 fn fills_window(layer: Id) -> bool {
     let mut top = layer;
     loop {
-        if layers::hidden(top) || layers::opacity(top) < 1.0 || layers::looks(top).mask != 0 {
+        let looks = layers::looks(top);
+        let is_cut = looks.mask != 0 || (looks.corner_radius > 0.0 && layers::masks(top));
+        if layers::hidden(top) || layers::opacity(top) < 1.0 || is_cut {
             return false;
         }
         match layers::parent_of(top) {
@@ -153,12 +166,18 @@ fn fills_window(layer: Id) -> bool {
         }
     }
     let window = layers::bounds(top);
-    let covered = views::convert_rect(layers::to_root(layer), layers::bounds(layer));
+    let to_window = layers::to_root(layer);
+    let covered = views::convert_rect(to_window, layers::bounds(layer));
     let (wide, high, _) = views::screen_points();
     let near = |one: f64, other: f64| (one - other).abs() <= EDGE_TOLERANCE;
     let same = |size: Size, width: f64, height: f64| near(size.width, width) && near(size.height, height);
+    let Transform { a, b, c, d, .. } = to_window;
+    let is_upright = a > 0.0 && d > 0.0 && near(b, 0.0) && near(c, 0.0);
+    // A view on its side is turned as it is shown; one upside down or mirrored is not.
+    let is_on_its_side = b * c < 0.0 && near(a, 0.0) && near(d, 0.0);
     // An older game's window stays upright and is turned as a whole.
-    (same(window.size, wide, high) || same(window.size, high, wide))
+    (is_upright || is_on_its_side)
+        && (same(window.size, wide, high) || same(window.size, high, wide))
         && same(covered.size, window.size.width, window.size.height)
         && near(covered.origin.x, window.origin.x)
         && near(covered.origin.y, window.origin.y)

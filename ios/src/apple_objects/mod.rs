@@ -120,7 +120,7 @@ extern "C" fn get_property(this: Id, _: Sel, offset: isize, atomic: bool) -> Id 
         return 0;
     }
     let slot = (this as isize + offset) as *const usize;
-    if !atomic || !self_counted::any() {
+    if !atomic {
         return unsafe { *slot };
     }
     // Another thread may set the property now, and its old value would end under the caller.
@@ -132,24 +132,15 @@ extern "C" fn get_property(this: Id, _: Sel, offset: isize, atomic: bool) -> Id 
     value
 }
 
-/// Puts `value` in a property's place and gives back the old one; see `get_property`.
-fn swap_property(slot: *mut usize, value: Id) -> Id {
-    let _guard = self_counted::any().then(|| {
-        struct_lock(slot as usize)
+/// Puts `value` in a property's place and lets go of the old one; see `get_property`.
+fn swap_property(slot: *mut usize, value: Id) {
+    let old = {
+        let _guard = struct_lock(slot as usize)
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    });
-    unsafe { std::mem::replace(&mut *slot, value) }
-}
-
-/// Gives up a property's old value. A block ends with the pool instead, as another thread may
-/// just have read it (`get_property` guards only games that have classes with a count of their own).
-fn let_go(old: Id) {
-    if self_counted::is_block(old) {
-        crate::apple::shared::counted::autorelease(old);
-    } else {
-        crate::apple::shared::counted::release(old);
-    }
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        unsafe { std::mem::replace(&mut *slot, value) }
+    };
+    crate::apple::shared::counted::release(old);
 }
 
 extern "C" fn set_property(this: Id, _: Sel, offset: isize, value: Id, _atomic: bool, copy: i8) {
@@ -166,22 +157,20 @@ extern "C" fn set_property(this: Id, _: Sel, offset: isize, value: Id, _atomic: 
         crate::apple::shared::counted::retain(stored);
     }
     let slot = (this as isize + offset) as *mut usize;
-    let_go(swap_property(slot, stored));
+    swap_property(slot, stored);
 }
 
 extern "C" fn set_property_plain(this: Id, _: Sel, value: Id, offset: isize) {
     if this != 0 {
         crate::apple::shared::counted::retain(value);
-        let old = swap_property((this as isize + offset) as *mut usize, value);
-        let_go(old);
+        swap_property((this as isize + offset) as *mut usize, value);
     }
 }
 
 extern "C" fn set_property_copy(this: Id, _: Sel, value: Id, offset: isize) {
     if this != 0 {
         let copied = runtime::send(value, "copy", &[]);
-        let old = swap_property((this as isize + offset) as *mut usize, copied);
-        let_go(old);
+        swap_property((this as isize + offset) as *mut usize, copied);
     }
 }
 

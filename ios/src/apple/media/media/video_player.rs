@@ -108,6 +108,8 @@ pub fn video_ended(token: u64) {
         }
     };
     if let Some((player, item)) = finished {
+        // It really played, so the next one needs no pause before it.
+        property_set(item, "skipCount", 0);
         tell_ended(player, item);
     }
 }
@@ -503,6 +505,9 @@ extern "C" fn player_replace_item(this: Id, _selector: Sel, item: Id) {
 
 extern "C" fn player_play(this: Id, _selector: Sel) {
     let item = player_item(this, 0);
+    if item == 0 {
+        return;
+    }
     let asset = property_get(item, "asset").unwrap_or(0) as Id;
     let url = property_get(asset, "url").unwrap_or(0) as Id;
     show_video(this, item, &string::get(runtime::send(url, "path", &[])));

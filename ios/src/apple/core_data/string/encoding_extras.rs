@@ -11,12 +11,14 @@
 //! C-string accessors, and encoding capability queries.
 
 use super::encoding::{
-    can_encode, cstring_using, encode, get_cstring, init_with_contents_encoding, init_with_contents_used,
-    write_to_file_encoding, NS_ASCII, NS_ISO_LATIN1, NS_MAC_ROMAN, NS_UTF16, NS_UTF16_LE, NS_UTF32, NS_UTF32_LE,
-    NS_UTF8, NS_WINDOWS_LATIN1,
+    can_encode, cstring_using, decode, detected_text, encode, get_cstring, init_with_contents_encoding,
+    init_with_contents_used, write_to_file_encoding, NS_ASCII, NS_ISO_LATIN1, NS_MAC_ROMAN, NS_UTF16, NS_UTF16_LE,
+    NS_UTF32, NS_UTF32_LE, NS_UTF8, NS_WINDOWS_LATIN1,
 };
-use super::{make, make_in, string_class_for, units, Range};
+use super::{make, make_in, make_units, string_class_for, units, Range};
 use crate::apple::core_data::files::{file_error, give, Doing};
+use crate::apple::core_data::{collections, data};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -31,6 +33,9 @@ const AVAILABLE_ENCODINGS: [usize; 9] = [
     NS_UTF32,
     0,
 ];
+
+/// `NSStringEncodingDetectionSuggestedEncodingsKey`.
+const SUGGESTED_ENCODINGS: &str = "NSStringEncodingDetectionSuggestedEncodingsKey";
 
 /// Registers extended URL reading/writing, legacy C-string, and encoding metadata selectors.
 pub(super) fn register_methods(string: Class) {
@@ -79,6 +84,10 @@ pub(super) fn register_methods(string: Class) {
             ("localizedNameOfStringEncoding:", localized_name_of_encoding as usize),
             ("stringWithContentsOfURL:", with_contents_url as usize),
             (
+                "stringEncodingForData:encodingOptions:convertedString:usedLossyConversion:",
+                encoding_for_data as usize,
+            ),
+            (
                 "stringWithContentsOfURL:encoding:error:",
                 with_contents_url_encoding as usize,
             ),
@@ -88,6 +97,43 @@ pub(super) fn register_methods(string: Class) {
             ),
         ],
     );
+}
+
+/// Finds out how bytes are to be read as text. Of the options only the suggested encodings count.
+extern "C" fn encoding_for_data(
+    _class: Class,
+    _: Sel,
+    bytes: Id,
+    options: Id,
+    converted: *mut Id,
+    is_lossy: *mut bool,
+) -> usize {
+    let bytes = data::bytes(bytes);
+    let marked = [&[0xFF, 0xFE][..], &[0xFE, 0xFF], &[0xEF, 0xBB, 0xBF]]
+        .iter()
+        .any(|mark| bytes.starts_with(mark));
+    let suggested = match options {
+        0 => 0,
+        options => collections::dictionary_get(options, make(SUGGESTED_ENCODINGS)),
+    };
+    let suggested = if suggested == 0 || marked {
+        Vec::new()
+    } else {
+        collections::array_items(suggested)
+    };
+    let found = suggested
+        .into_iter()
+        .map(|number| collections::number_as_i64(number) as usize)
+        .find_map(|encoding| Some((decode(&bytes, encoding)?, encoding)))
+        .or_else(|| detected_text(&bytes));
+    if !is_lossy.is_null() {
+        unsafe { *is_lossy = false };
+    }
+    let (text, encoding) = found.map_or((0, 0), |(text, encoding)| {
+        (counted::autorelease(make_units(text)), encoding)
+    });
+    give(converted, text);
+    encoding
 }
 
 fn file_url_path(url: Id) -> Id {

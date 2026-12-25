@@ -13,15 +13,17 @@
 
 use super::camera_light::{resolve_light, ResolvedLight, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL};
 use super::geometry;
-use super::material::{resolve_material, ResolvedMaterial, CULL_BACK, CULL_FRONT};
+use super::material::{resolve_material, ResolvedMaterial, BLEND_ALPHA, BLEND_REPLACE, CULL_BACK, CULL_FRONT};
 use super::math::{
     matrix4_invert, matrix4_mirrors, matrix4_multiply, matrix4_transform_direction, matrix4_transform_point,
     matrix4_transform_vector4, matrix4_transpose, vector3_dot, vector3_normalize, vector3_sub, ScnMatrix4, ScnVector3,
+    MATRIX4_IDENTITY,
 };
-use super::node::node_world_matrix;
+use super::node::{node_world_matrix, state_effective_matrix, with_node};
 use super::node_hierarchy::walk_subtree;
 use super::scene_queries::resolve_camera_matrices;
 use super::shading::{blend_pixel, fill_background, shade_fragment, FogSettings, FrameBuffer};
+use super::texture::SampledTexture;
 use crate::apple::graphics::drawing::Bitmap;
 use crate::apple_objects::runtime::Id;
 
@@ -53,6 +55,8 @@ struct ClipVertex {
 /// One node's geometry and how it stands in the world.
 pub(super) struct DrawItem {
     pub(super) geometry: Id,
+    /// At least one; the parts of the mesh take turns with them.
+    pub(super) materials: Vec<ResolvedMaterial>,
     pub(super) world_matrix: ScnMatrix4,
     pub(super) normal_matrix: ScnMatrix4,
     /// Whether the transform turns the mesh inside out, which reverses its winding.
@@ -132,13 +136,21 @@ pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) 
 fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Vec<DrawItem>) {
     let mut lights = Vec::new();
     let mut draws = Vec::new();
+    let start = (
+        1.0f64,
+        if root_node == 0 {
+            MATRIX4_IDENTITY
+        } else {
+            node_world_matrix(with_node(root_node, |state| state.parent))
+        },
+    );
     // A hidden node hides its whole subtree, and opacity multiplies down the tree.
-    walk_subtree(root_node, 1.0f64, |node, state, inherited_opacity| {
+    walk_subtree(root_node, start, |_, state, (inherited_opacity, parent_matrix)| {
         let opacity = state.opacity * inherited_opacity;
         if state.hidden || opacity <= 0.001 {
             return None;
         }
-        let world_matrix = node_world_matrix(node);
+        let world_matrix = matrix4_multiply(state_effective_matrix(state), *parent_matrix);
         if state.light != 0 {
             lights.push(resolve_light(state.light, world_matrix));
         }
@@ -149,14 +161,22 @@ fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Ve
                 z: world_matrix.values[14],
             };
             let delta = vector3_sub(center, eye);
-            let materials = geometry::geometry_material_list(state.geometry);
+            let materials: Vec<ResolvedMaterial> = match geometry::geometry_material_list(state.geometry) {
+                list if list.is_empty() => vec![resolve_material(0)],
+                list => list.into_iter().map(resolve_material).collect(),
+            };
             let transparent = opacity < 0.999
-                || materials.iter().any(|&material_id| {
-                    let resolved = resolve_material(material_id);
-                    resolved.transparency < 0.999 || resolved.diffuse_color[3] < 0.999
+                || materials.iter().any(|resolved| {
+                    let mixes = !matches!(resolved.blend_mode, BLEND_ALPHA | BLEND_REPLACE);
+                    let texture = resolved.diffuse_texture.as_ref();
+                    resolved.transparency < 0.999
+                        || resolved.diffuse_color[3] < 0.999
+                        || mixes
+                        || texture.is_some_and(SampledTexture::shows_through)
                 });
             draws.push(DrawItem {
                 geometry: state.geometry,
+                materials,
                 world_matrix,
                 normal_matrix: matrix4_transpose(matrix4_invert(world_matrix)),
                 mirrored: matrix4_mirrors(world_matrix),
@@ -166,7 +186,7 @@ fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Ve
                 transparent,
             });
         }
-        Some(opacity)
+        Some((opacity, world_matrix))
     });
     (lights, draws)
 }
@@ -215,7 +235,6 @@ fn render_draw_item(
     if mesh.positions.is_empty() {
         return;
     }
-    let materials = geometry::geometry_material_list(geometry_id);
     let model_view_projection = matrix4_multiply(item.world_matrix, view_projection);
     let mut transformed = Vec::with_capacity(mesh.positions.len());
     for index in 0..mesh.positions.len() {
@@ -242,12 +261,7 @@ fn render_draw_item(
         .max(mesh.element_lines.len())
         .max(mesh.element_points.len());
     for element_index in 0..element_count {
-        let material_id = if materials.is_empty() {
-            0
-        } else {
-            materials[element_index % materials.len()]
-        };
-        let material = resolve_material(material_id);
+        let material = &item.materials[element_index % item.materials.len()];
         if let Some(triangles) = mesh.element_triangles.get(element_index) {
             for &[first_index, second_index, third_index] in triangles {
                 rasterize_clipped_triangle(
@@ -257,7 +271,7 @@ fn render_draw_item(
                         transformed[second_index],
                         transformed[third_index],
                     ],
-                    &material,
+                    material,
                     item,
                     eye,
                     lights,

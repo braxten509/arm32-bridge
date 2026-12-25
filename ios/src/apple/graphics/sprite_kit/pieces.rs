@@ -105,6 +105,7 @@ struct Item {
     z_position: f64,
     own_scale: (f64, f64),
     mask: Id,
+    depth: usize,
 }
 
 fn collect(
@@ -148,6 +149,7 @@ fn collect(
         z_position,
         own_scale,
         mask,
+        depth,
     });
     if mask == 0 {
         for child in children {
@@ -195,10 +197,18 @@ fn cropped(item: &Item, scale: f64) -> Piece {
     let children = read(&NODES, item.node, |state| state.children.clone()).unwrap_or_default();
     let mut content = Vec::new();
     for child in children {
-        collect(child, item.to_pixel, item.alpha, 0.0, false, &mut content, 0);
+        collect(
+            child,
+            item.to_pixel,
+            item.alpha,
+            0.0,
+            false,
+            &mut content,
+            item.depth + 1,
+        );
     }
     let mut mask = Vec::new();
-    collect(item.mask, item.to_pixel, 1.0, 0.0, false, &mut mask, 0);
+    collect(item.mask, item.to_pixel, 1.0, 0.0, false, &mut mask, item.depth + 1);
     Piece::Cropped {
         content: pieces_of(content, scale),
         mask: pieces_of(mask, scale),

@@ -150,6 +150,7 @@ pub(super) fn register(registry: &mut Registry) {
                 session_set_category_policy as usize,
             ),
             ("category", session_category as usize),
+            ("availableCategories", session_categories as usize),
             ("setActive:error:", yes_with_error as usize),
             ("setActive:withOptions:error:", yes_with_options_error as usize),
             ("setMode:error:", session_set_mode as usize),
@@ -180,6 +181,8 @@ pub(super) fn register(registry: &mut Registry) {
             "AVAudioSessionCategoryPlayAndRecord",
             "AVAudioSessionCategoryPlayAndRecord",
         ),
+        ("AVAudioSessionCategoryRecord", "AVAudioSessionCategoryRecord"),
+        ("AVAudioSessionCategoryMultiRoute", "AVAudioSessionCategoryMultiRoute"),
         (
             "AVAudioSessionInterruptionNotification",
             "AVAudioSessionInterruptionNotification",
@@ -481,6 +484,18 @@ extern "C" fn session_set_io_buffer(this: Id, _: Sel, duration: f64, error: usiz
         property_set(this, "preferredIOBufferDuration", duration.to_bits());
     }
     true
+}
+
+extern "C" fn session_categories(_this: Id, _: Sel) -> Id {
+    const CATEGORIES: [&str; 6] = [
+        "AVAudioSessionCategoryAmbient",
+        "AVAudioSessionCategorySoloAmbient",
+        "AVAudioSessionCategoryPlayback",
+        "AVAudioSessionCategoryRecord",
+        "AVAudioSessionCategoryPlayAndRecord",
+        "AVAudioSessionCategoryMultiRoute",
+    ];
+    collections::array_autoreleased(&CATEGORIES.map(string::make))
 }
 
 extern "C" fn session_category(this: Id, _selector: Sel) -> Id {

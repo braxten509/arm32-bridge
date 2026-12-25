@@ -1,10 +1,10 @@
 //! Pictures kept on the graphics chip: copies of bitmaps, targets to draw into, and frames for the window.
 //!
 //! Used by `super::flat_pictures` and by `crate::apple::graphics::{eagl, sprite_kit}`. Uses
-//! `super::{backend, constants}` and `crate::apple::graphics::drawing`.
+//! `super::{backend, constants}` and `crate::apple::graphics::{drawing, pictures}`.
 //!
 //! Main parts, in order: `ChipPicture`, `copy_of` and `forget_old_copies`, `Targets`, and the frames a layer
-//! shows in the window: `show_in_window`, `stop_showing`, `owns_window_frames` and `shown_frame`.
+//! shows in the window: `show_in_window`, `show_waiting_frames`, `stop_showing`, `owns_window_frames` and `shown_frame`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,6 +18,7 @@ use super::constants::{
 use super::{MetalOrigin, MetalRegion, MetalSize};
 use crate::apple::core_data::changes;
 use crate::apple::graphics::drawing::{Bitmap, Space, PREMULTIPLIED_LAST};
+use crate::apple::graphics::pictures;
 use crate::apple_objects::runtime::Id;
 
 const BYTES_PER_PIXEL: usize = 4;
@@ -101,6 +102,9 @@ impl ChipPicture {
     }
 
     fn fill(&self, bytes: &[u8], row: usize) {
+        if row < self.width() * BYTES_PER_PIXEL {
+            return;
+        }
         if bytes.len() < row * (self.height() - 1) + self.width() * BYTES_PER_PIXEL {
             return;
         }
@@ -120,6 +124,11 @@ impl ChipPicture {
             row,
             row * self.height(),
         );
+    }
+
+    /// Whether nobody else holds the picture, so that it can be drawn over.
+    pub(super) fn is_free(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
     }
 
     pub(super) fn handle(&self) -> u64 {
@@ -330,6 +339,11 @@ impl Targets {
         Some(target)
     }
 
+    /// A target of exactly this size that nothing else of this frame is drawn into.
+    pub(crate) fn take_whole(&mut self, width: usize, height: usize) -> Option<ChipPicture> {
+        self.take_exact(spec_of(width, height))
+    }
+
     /// Room for the depth of a target of exactly this size.
     pub(super) fn take_depth(&mut self, size: (usize, usize), samples: usize) -> Option<ChipPicture> {
         self.take_exact(TextureSpec {
@@ -372,31 +386,48 @@ impl Targets {
 
 // ----- Frames in the window -----
 
-/// The layers drawn straight into the window, each with its last frame.
-static IN_WINDOW: Mutex<Vec<(Id, ChipPicture)>> = Mutex::new(Vec::new());
+/// A layer drawn straight into the window.
+struct WindowLayer {
+    layer: Id,
+    /// Its last frame.
+    frame: ChipPicture,
+    /// Whether the screen did not hold the layer yet when that frame came.
+    waits: bool,
+}
+
+static IN_WINDOW: Mutex<Vec<WindowLayer>> = Mutex::new(Vec::new());
 /// How many there are, so that asking is cheap in the many games without.
 static WINDOW_LAYERS: AtomicUsize = AtomicUsize::new(0);
 
-fn in_window() -> MutexGuard<'static, Vec<(Id, ChipPicture)>> {
+fn in_window() -> MutexGuard<'static, Vec<WindowLayer>> {
     IN_WINDOW.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Shows `picture` as the frame of `layer`, which fills the window.
 pub(crate) fn show_in_window(layer: Id, picture: &ChipPicture) {
+    let waits = pictures::gl_committed(layer) == Some(false);
     let is_new = {
-        let mut frames = in_window();
-        let known = frames.iter_mut().find(|(known, _)| *known == layer);
+        let mut layers = in_window();
+        let known = layers.iter_mut().find(|known| known.layer == layer);
         let is_new = known.is_none();
         match known {
-            Some((_, frame)) => *frame = picture.clone(),
-            None => frames.push((layer, picture.clone())),
+            Some(known) => (known.frame, known.waits) = (picture.clone(), waits),
+            None => layers.push(WindowLayer {
+                layer,
+                frame: picture.clone(),
+                waits,
+            }),
         }
-        WINDOW_LAYERS.store(frames.len(), Ordering::Release);
+        WINDOW_LAYERS.store(layers.len(), Ordering::Release);
         is_new
     };
     if is_new {
         changes::changed(layer);
     }
+    present(layer, picture);
+}
+
+fn present(layer: Id, picture: &ChipPicture) {
     backend().present_texture(&PresentRequest {
         texture_handle: picture.handle(),
         width: picture.width(),
@@ -405,16 +436,33 @@ pub(crate) fn show_in_window(layer: Id, picture: &ChipPicture) {
     });
 }
 
+/// Shows the frames that came before the screen held their layers. A view that stands still sends no other.
+pub(crate) fn show_waiting_frames() {
+    if WINDOW_LAYERS.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut ready = Vec::new();
+    for known in in_window().iter_mut().filter(|known| known.waits) {
+        if pictures::gl_committed(known.layer) == Some(true) {
+            known.waits = false;
+            ready.push((known.layer, known.frame.clone()));
+        }
+    }
+    for (layer, frame) in ready {
+        present(layer, &frame);
+    }
+}
+
 /// `layer` no longer draws into the window, or is gone.
 pub(crate) fn stop_showing(layer: Id) {
     if !owns_window_frames(layer) {
         return;
     }
     let gone = {
-        let mut frames = in_window();
-        let place = frames.iter().position(|(known, _)| *known == layer);
-        let gone = place.map(|place| frames.swap_remove(place));
-        WINDOW_LAYERS.store(frames.len(), Ordering::Release);
+        let mut layers = in_window();
+        let place = layers.iter().position(|known| known.layer == layer);
+        let gone = place.map(|place| layers.swap_remove(place));
+        WINDOW_LAYERS.store(layers.len(), Ordering::Release);
         gone
     };
     if gone.is_some() {
@@ -424,7 +472,7 @@ pub(crate) fn stop_showing(layer: Id) {
 
 /// Reports whether `layer` shows its frames through `show_in_window`.
 pub(crate) fn owns_window_frames(layer: Id) -> bool {
-    WINDOW_LAYERS.load(Ordering::Acquire) != 0 && in_window().iter().any(|(known, _)| *known == layer)
+    WINDOW_LAYERS.load(Ordering::Acquire) != 0 && in_window().iter().any(|known| known.layer == layer)
 }
 
 /// The last frame `layer` showed in the window, read back from the chip.
@@ -434,7 +482,7 @@ pub(crate) fn shown_frame(layer: Id) -> Option<Bitmap> {
     }
     let picture = in_window()
         .iter()
-        .find(|(known, _)| *known == layer)
-        .map(|(_, frame)| frame.clone())?;
+        .find(|known| known.layer == layer)
+        .map(|known| known.frame.clone())?;
     Some(picture.solid_bitmap())
 }

@@ -168,7 +168,7 @@ fn add(set: Id, item: Id) {
     }
 }
 
-/// Removes matching members and releases 32-bit game objects among them.
+/// Removes matching members and releases the 32-bit game objects and blocks among them.
 fn remove_where(set: Id, gone: impl Fn(Id) -> bool) {
     let mut removed = Vec::new();
     items(set).retain(|&entry| {
@@ -178,7 +178,7 @@ fn remove_where(set: Id, gone: impl Fn(Id) -> bool) {
         }
         !out
     });
-    removed.iter().for_each(|&entry| counted::game_release(entry));
+    removed.iter().for_each(|&entry| counted::let_go_from_collection(entry));
 }
 
 /// Creates a new `NSSet` containing the same retained members as `this`.

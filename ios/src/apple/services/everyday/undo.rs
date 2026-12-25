@@ -61,6 +61,27 @@ impl Drop for Step {
     }
 }
 
+impl Manager {
+    /// The list a finished group belongs to now.
+    fn list(&mut self) -> &mut Vec<Group> {
+        if self.doing == Doing::Undo {
+            &mut self.redo
+        } else {
+            &mut self.undo
+        }
+    }
+
+    /// Adds a finished group and gives back the oldest one if there are now more than `limit` (0: any number).
+    fn add(&mut self, group: Group, limit: usize) -> Option<Group> {
+        if group.steps.is_empty() {
+            return None;
+        }
+        let list = self.list();
+        list.push(group);
+        (limit > 0 && list.len() > limit).then(|| list.remove(0))
+    }
+}
+
 impl Step {
     fn target(&self) -> Id {
         match *self {
@@ -103,7 +124,7 @@ pub(super) fn register() {
             ("beginUndoGrouping", begin as usize),
             ("endUndoGrouping", end as usize),
             ("undo", undo as usize),
-            ("undoNestedGroup", undo as usize),
+            ("undoNestedGroup", undo_nested as usize),
             ("redo", redo as usize),
             ("canUndo", can_undo as usize),
             ("canRedo", can_redo as usize),
@@ -140,9 +161,13 @@ pub(super) fn register() {
 define_property!(most, set_most, "undoLevels", isize, 0);
 define_property!(by_event, set_by_event, "undoByEvent", bool, true);
 
+fn limit(this: Id) -> usize {
+    usize::try_from(most(this, 0)).unwrap_or(0)
+}
+
 /// Puts a step where it belongs: into the open group, or as a group of its own.
 fn record(this: Id, step: Step) {
-    let limit = usize::try_from(most(this, 0)).unwrap_or(0);
+    let limit = limit(this);
     // Dropped after the lock is gone: letting go of an object can run the game's code.
     let mut dropped = Vec::new();
     with(this, |manager| {
@@ -161,18 +186,11 @@ fn record(this: Id, step: Step) {
             group.steps.push(step);
             return;
         }
-        let list = if manager.doing == Doing::Undo {
-            &mut manager.redo
-        } else {
-            &mut manager.undo
-        };
-        list.push(Group {
+        let group = Group {
             steps: vec![step],
             ..Default::default()
-        });
-        if limit > 0 && list.len() > limit {
-            dropped.push(list.remove(0));
-        }
+        };
+        dropped.extend(manager.add(group, limit));
     });
 }
 
@@ -189,6 +207,9 @@ extern "C" fn record_message(this: Id, _: Sel, target: Id, selector: Sel, object
 }
 
 extern "C" fn record_block(this: Id, _: Sel, target: Id, block: usize) {
+    if block == 0 {
+        return;
+    }
     let block = block_copy(block as *mut BlockHeader) as usize;
     record(this, Step::Block { target, block });
 }
@@ -198,58 +219,68 @@ extern "C" fn begin(this: Id, _: Sel) {
 }
 
 extern "C" fn end(this: Id, _: Sel) {
-    with(this, |manager| {
-        let Some(group) = manager.open.pop() else { return };
-        if group.steps.is_empty() {
-            return;
-        }
-        if let Some(outer) = manager.open.last_mut() {
-            outer.steps.extend(group.steps);
-        } else if manager.doing == Doing::Undo {
-            manager.redo.push(group);
-        } else {
-            manager.undo.push(group);
+    let limit = limit(this);
+    let dropped = with(this, |manager| {
+        let group = manager.open.pop()?;
+        match manager.open.last_mut() {
+            Some(outer) => {
+                outer.steps.extend(group.steps);
+                None
+            }
+            None => manager.add(group, limit),
         }
     });
+    drop(dropped);
 }
 
-/// Runs the newest group backwards; what its steps record goes to the other list, as one group.
-fn take_back(this: Id, doing: Doing) {
-    let group = with(this, |manager| {
-        // An app may ask with a group still open; it counts as ended.
-        while manager.open.len() > 1 {
-            let inner = manager.open.pop().unwrap_or_default();
-            manager.open.last_mut()?.steps.extend(inner.steps);
-        }
-        if let Some(group) = manager.open.pop().filter(|group| !group.steps.is_empty()) {
-            manager.undo.push(group);
-        }
-        let group = if doing == Doing::Undo {
-            manager.undo.pop()
-        } else {
-            manager.redo.pop()
-        }?;
+/// Runs a group backwards; what its steps record goes to the other list, as one group.
+fn run_back(this: Id, group: &Group, doing: Doing) {
+    with(this, |manager| {
         manager.doing = doing;
         manager.open.push(Group {
             name: group.name.clone(),
             ..Default::default()
         });
-        Some(group)
     });
-    let Some(group) = group else { return };
     for step in group.steps.iter().rev() {
         step.run();
     }
-    with(this, |manager| {
-        let made = manager.open.pop().filter(|made| !made.steps.is_empty());
-        let list = if doing == Doing::Undo {
-            &mut manager.redo
-        } else {
-            &mut manager.undo
-        };
-        list.extend(made);
+    let limit = limit(this);
+    let dropped = with(this, |manager| {
+        let made = manager.open.pop().and_then(|made| manager.add(made, limit));
         manager.doing = Doing::Nothing;
+        made
     });
+    drop(dropped);
+}
+
+fn take_back(this: Id, doing: Doing) {
+    // An app may ask with a group still open; it counts as ended.
+    while with(this, |manager| !manager.open.is_empty()) {
+        end(this, 0);
+    }
+    let group = with(this, |manager| {
+        if doing == Doing::Undo {
+            manager.undo.pop()
+        } else {
+            manager.redo.pop()
+        }
+    });
+    if let Some(group) = group {
+        run_back(this, &group, doing);
+    }
+}
+
+/// Takes back only the innermost group still open, or, with at most one open, the newest group.
+extern "C" fn undo_nested(this: Id, _: Sel) {
+    let inner = with(this, |manager| match manager.open.len() {
+        0 | 1 => None,
+        _ => manager.open.pop(),
+    });
+    match inner {
+        Some(inner) => run_back(this, &inner, Doing::Undo),
+        None => take_back(this, Doing::Undo),
+    }
 }
 
 extern "C" fn undo(this: Id, _: Sel) {
@@ -284,7 +315,14 @@ extern "C" fn level(this: Id, _: Sel) -> usize {
 
 extern "C" fn forget_all(this: Id, _: Sel) {
     let gone = with(this, |manager| {
-        (std::mem::take(&mut manager.undo), std::mem::take(&mut manager.redo))
+        // A group stays open, but empty.
+        let open = manager.open.iter_mut().map(|group| std::mem::take(&mut group.steps));
+        let open: Vec<_> = open.collect();
+        (
+            std::mem::take(&mut manager.undo),
+            std::mem::take(&mut manager.redo),
+            open,
+        )
     });
     drop(gone);
 }
@@ -292,16 +330,17 @@ extern "C" fn forget_all(this: Id, _: Sel) {
 extern "C" fn forget_target(this: Id, _: Sel, target: Id) {
     let gone = with(this, |manager| {
         let mut gone = Vec::new();
-        for list in [&mut manager.undo, &mut manager.redo] {
+        for list in [&mut manager.undo, &mut manager.redo, &mut manager.open] {
             for group in list.iter_mut() {
-                let (out, stay) = std::mem::take(&mut group.steps)
+                let (out, stay): (Vec<_>, _) = std::mem::take(&mut group.steps)
                     .into_iter()
                     .partition(|step| step.target() == target);
                 group.steps = stay;
                 gone.push(out);
             }
-            list.retain(|group| !group.steps.is_empty());
         }
+        manager.undo.retain(|group| !group.steps.is_empty());
+        manager.redo.retain(|group| !group.steps.is_empty());
         gone
     });
     drop(gone);
