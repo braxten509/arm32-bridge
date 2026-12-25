@@ -1,103 +1,486 @@
-//! `UISlider` value clamping, range bounds, and track/thumb tint properties.
+//! `UISlider`: a track, the part of it that is filled, and a thumb the player drags.
 //!
-//! Used by `super::register` during UIKit control setup so games can configure and read
-//! `UISlider` state without drawing or touch-dragging a slider yet.
+//! Used by `super::register`. Uses `super::{control, control_parts, helpers}`, `screens::touch`,
+//! `graphics::{animation, geometry, layers}`, `shared::{object, properties}` and `apple_objects::runtime`.
 //!
-//! Uses `super::helpers`, `shared::{object, properties}`, and `apple_objects::runtime`.
+//! Games give a slider their own pictures or say where its parts go (`trackRectForBounds:`), so those
+//! methods are asked every time the parts are placed.
 //!
-//! Main parts, in order: default value constants, `register`, property accessors, and slider
-//! value/range Objective-C methods.
+//! Main parts, in order: sizes and colors, `register`, placing the parts, where the parts are, dragging,
+//! pictures, and the value with its range.
 
-use super::helpers::view_class;
+use super::control::{
+    control_set_enabled, control_state, send_actions, state_get, state_set_kept, take_kept_state_values,
+};
+use super::control_parts::{center_of, color_or, kept_part, paint, round, shadow, slide, VALUE_CHANGED};
+use super::helpers::{get_flag, get_float, get_id, set_float, set_frame, view_class};
+use crate::apple::graphics::animation::Value;
+use crate::apple::graphics::drawing::color_rgba;
+use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::graphics::layers::send_struct;
+use crate::apple::screens::controls::tint_of;
+use crate::apple::screens::touch;
+use crate::apple::screens::views::{image_points, view_state};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{define_property, property_get, property_set};
-use crate::apple_objects::runtime::{Id, Sel};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple_objects::runtime::{self, Id, Sel};
 
-const DEFAULT_SLIDER_MIN: f32 = 0.0;
-const DEFAULT_SLIDER_MAX: f32 = 1.0;
+const DEFAULT_LOWEST: f32 = 0.0;
+const DEFAULT_HIGHEST: f32 = 1.0;
+const TRACK_HEIGHT: f64 = 4.0;
+/// The track's room at each end.
+const TRACK_MARGIN: f64 = 2.0;
+const THUMB_SIDE: f64 = 27.0;
+const HEIGHT: f64 = 31.0;
+/// Room between the pictures at the ends and the track.
+const PICTURE_GAP: f64 = 8.0;
+/// How far beside the thumb a finger may still take hold of it.
+const TOUCH_MARGIN: f64 = 12.0;
+const DISABLED_ALPHA: f64 = 0.5;
+const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+const BLUE: [f64; 4] = [0.0, 122.0 / 255.0, 1.0, 1.0];
+const TRACK_GRAY: [f64; 4] = [0.89, 0.89, 0.898, 1.0];
 
-/// Registers the `UISlider` class and its value, range, and appearance methods.
+const THUMB_PICTURE: &str = "sliderThumb";
+const LEFT_PICTURE: &str = "sliderMinimumTrack";
+const RIGHT_PICTURE: &str = "sliderMaximumTrack";
+
 pub(super) fn register() {
     let slider = view_class("UISlider", "UIControl");
     methods(
         slider,
         &[
-            ("value", slider_value as usize),
-            ("setValue:", slider_set_value as usize),
-            ("setValue:animated:", slider_set_value_animated as usize),
-            ("minimumValue", slider_minimum as usize),
-            ("setMinimumValue:", slider_set_minimum as usize),
-            ("maximumValue", slider_maximum as usize),
-            ("setMaximumValue:", slider_set_maximum as usize),
-            ("isContinuous", slider_continuous as usize),
-            ("setContinuous:", slider_set_continuous as usize),
-            ("minimumTrackTintColor", slider_minimum_tint as usize),
-            ("setMinimumTrackTintColor:", slider_set_minimum_tint as usize),
-            ("maximumTrackTintColor", slider_maximum_tint as usize),
-            ("setMaximumTrackTintColor:", slider_set_maximum_tint as usize),
-            ("thumbTintColor", slider_thumb_tint as usize),
-            ("setThumbTintColor:", slider_set_thumb_tint as usize),
+            ("value", value as usize),
+            ("setValue:", set_value as usize),
+            ("setValue:animated:", set_value_animated as usize),
+            ("minimumValue", lowest as usize),
+            ("setMinimumValue:", set_lowest as usize),
+            ("maximumValue", highest as usize),
+            ("setMaximumValue:", set_highest as usize),
+            ("isContinuous", continuous as usize),
+            ("setContinuous:", set_continuous as usize),
+            ("minimumTrackTintColor", minimum_tint as usize),
+            ("setMinimumTrackTintColor:", set_minimum_tint as usize),
+            ("maximumTrackTintColor", maximum_tint as usize),
+            ("setMaximumTrackTintColor:", set_maximum_tint as usize),
+            ("thumbTintColor", thumb_tint as usize),
+            ("setThumbTintColor:", set_thumb_tint as usize),
+        ],
+    );
+    methods(
+        slider,
+        &[
+            ("setThumbImage:forState:", set_thumb_image as usize),
+            ("setMinimumTrackImage:forState:", set_left_image as usize),
+            ("setMaximumTrackImage:forState:", set_right_image as usize),
+            ("thumbImageForState:", thumb_image as usize),
+            ("minimumTrackImageForState:", left_image as usize),
+            ("maximumTrackImageForState:", right_image as usize),
+            ("currentThumbImage", current_thumb_image as usize),
+            ("currentMinimumTrackImage", current_left_image as usize),
+            ("currentMaximumTrackImage", current_right_image as usize),
+            ("minimumValueImage", minimum_value_image as usize),
+            ("setMinimumValueImage:", set_minimum_value_image as usize),
+            ("maximumValueImage", maximum_value_image as usize),
+            ("setMaximumValueImage:", set_maximum_value_image as usize),
+            ("minimumValueImageRectForBounds:", minimum_value_place as usize),
+            ("maximumValueImageRectForBounds:", maximum_value_place as usize),
+            ("trackRectForBounds:", track_place as usize),
+            ("thumbRectForBounds:trackRect:value:", thumb_place as usize),
+            ("layoutSubviews", layout as usize),
+            ("sizeThatFits:", size_that_fits as usize),
+            ("dealloc", let_go as usize),
+            ("setEnabled:", set_enabled as usize),
+            ("setHighlighted:", set_highlighted as usize),
+            ("tintColorDidChange", layout as usize),
+            ("beginTrackingWithTouch:withEvent:", begin_tracking as usize),
+            ("continueTrackingWithTouch:withEvent:", continue_tracking as usize),
+            ("endTrackingWithTouch:withEvent:", end_tracking as usize),
         ],
     );
 }
 
-define_property!(slider_continuous, slider_set_continuous, "continuous", bool, true);
-define_property!(
-    slider_minimum_tint,
-    slider_set_minimum_tint,
-    "minimumTrackTintColor",
-    id,
-    0
-);
-define_property!(
-    slider_maximum_tint,
-    slider_set_maximum_tint,
-    "maximumTrackTintColor",
-    id,
-    0
-);
-define_property!(slider_thumb_tint, slider_set_thumb_tint, "thumbTintColor", id, 0);
+define_property!(continuous, set_continuous, "continuous", bool, true);
+define_property!(minimum_tint, store_minimum_tint, "minimumTrackTintColor", id, 0);
+define_property!(maximum_tint, store_maximum_tint, "maximumTrackTintColor", id, 0);
+define_property!(thumb_tint, store_thumb_tint, "thumbTintColor", id, 0);
 
-fn slider_get(this: Id, key: &'static str, default: f32) -> f32 {
-    property_get(this, key).map_or(default, |bits| f32::from_bits(bits as u32))
+// ----- Placing the parts -----
+
+fn bounds_of(this: Id) -> Rect {
+    let size = view_state(this).frame.size;
+    Rect::new(0.0, 0.0, size.width, size.height)
 }
 
-fn slider_put(this: Id, key: &'static str, value: f32) {
-    property_set(this, key, value.to_bits() as u64);
+/// Asks a method that a game's own slider may have replaced.
+fn ask_place(this: Id, message: &str) -> Rect {
+    let selector = runtime::sel(message);
+    let Some(found) = runtime::imp_for(this, selector) else {
+        return Rect::default();
+    };
+    let ask: extern "C" fn(Id, Sel, Rect) -> Rect = unsafe { std::mem::transmute(found) };
+    ask(this, selector, bounds_of(this))
 }
 
-extern "C" fn slider_value(this: Id, _: Sel) -> f32 {
-    slider_get(this, "sliderValue", DEFAULT_SLIDER_MIN)
+fn thumb_at(this: Id, track: Rect, value: f32) -> Rect {
+    let selector = runtime::sel("thumbRectForBounds:trackRect:value:");
+    let Some(found) = runtime::imp_for(this, selector) else {
+        return Rect::default();
+    };
+    let ask: extern "C" fn(Id, Sel, Rect, Rect, f32) -> Rect = unsafe { std::mem::transmute(found) };
+    ask(this, selector, bounds_of(this), track, value)
 }
 
-extern "C" fn slider_set_value(this: Id, _: Sel, value: f32) {
-    let (low, high) = (
-        slider_get(this, "sliderMinimum", DEFAULT_SLIDER_MIN),
-        slider_get(this, "sliderMaximum", DEFAULT_SLIDER_MAX),
+/// Puts the track, its filled part, the thumb and the end pictures where the value says.
+fn refresh(this: Id, slides: bool) {
+    let track = ask_place(this, "trackRectForBounds:");
+    let thumb = thumb_at(this, track, value(this, 0));
+    let split = (thumb.origin.x + thumb.size.width / 2.0 - track.origin.x).clamp(0.0, track.size.width.max(0.0));
+    let state = control_state(this);
+    let right = kept_part(this, "sliderRightPart", this, "UIImageView");
+    let left = kept_part(this, "sliderLeftPart", this, "UIImageView");
+    let knob = kept_part(this, "sliderKnob", this, "UIImageView");
+    let was_at = center_of(knob);
+
+    let blue = color_rgba(tint_of(this)).unwrap_or(BLUE);
+    let sides = [
+        (left, LEFT_PICTURE, "minimumTrackTintColor", blue),
+        (right, RIGHT_PICTURE, "maximumTrackTintColor", TRACK_GRAY),
+    ];
+    for (part, picture, tint, usual) in sides {
+        let image = state_get(this, picture, state);
+        // A picture's own height counts, and it is stretched over its side only.
+        let height = if image != 0 {
+            image_points(image).height
+        } else {
+            track.size.height
+        };
+        let middle = track.origin.y + track.size.height / 2.0;
+        let (from, to) = if part == left {
+            (0.0, split)
+        } else {
+            (split, track.size.width)
+        };
+        let place = Rect::new(
+            track.origin.x + from,
+            middle - height / 2.0,
+            (to - from).max(0.0),
+            height,
+        );
+        set_frame(part, place);
+        show_picture(part, image);
+        if image == 0 {
+            paint(part, color_or(this, tint, usual));
+            round(part, height / 2.0);
+        } else {
+            clear(part);
+        }
+    }
+
+    let image = state_get(this, THUMB_PICTURE, state);
+    set_frame(knob, thumb);
+    show_picture(knob, image);
+    if image == 0 {
+        paint(knob, color_or(this, "thumbTintColor", WHITE));
+        round(knob, thumb.size.height / 2.0);
+        shadow(knob, 0.25, 2.0, 2.0);
+    } else {
+        clear(knob);
+        shadow(knob, 0.0, 0.0, 0.0);
+    }
+    for (key, message, place) in [
+        (
+            "sliderLowPicture",
+            "minimumValueImage",
+            "minimumValueImageRectForBounds:",
+        ),
+        (
+            "sliderHighPicture",
+            "maximumValueImage",
+            "maximumValueImageRectForBounds:",
+        ),
+    ] {
+        let image = get_id(this, message);
+        if image != 0 || get_id(this, key) != 0 {
+            let part = kept_part(this, key, this, "UIImageView");
+            set_frame(part, ask_place(this, place));
+            show_picture(part, image);
+        }
+    }
+    let alpha = if get_flag(this, "enabled", true) {
+        1.0
+    } else {
+        DISABLED_ALPHA
+    };
+    for part in [left, right, knob] {
+        send_struct(part, "setAlpha:", alpha);
+    }
+    if slides {
+        slide(knob, "position", Value::Point(was_at));
+    }
+}
+
+fn show_picture(part: Id, image: Id) {
+    if property_get(part, "sliderShown").unwrap_or(0) as Id != image {
+        property_set(part, "sliderShown", image as u64);
+        runtime::send(part, "setImage:", &[image]);
+    }
+}
+
+fn clear(part: Id) {
+    runtime::send(part, "setBackgroundColor:", &[0]);
+    round(part, 0.0);
+}
+
+/// Places the parts again when they were placed before; otherwise the first layout does it.
+fn changed(this: Id) {
+    if get_id(this, "sliderKnob") != 0 {
+        refresh(this, false);
+    }
+}
+
+extern "C" fn layout(this: Id, _: Sel) {
+    refresh(this, false);
+}
+
+extern "C" fn size_that_fits(_: Id, _: Sel, size: Size) -> Size {
+    Size {
+        width: size.width,
+        height: HEIGHT,
+    }
+}
+
+// ----- Where the parts are -----
+
+fn picture_size(this: Id, key: &'static str) -> Size {
+    match get_id(this, key) {
+        0 => Size::default(),
+        image => image_points(image),
+    }
+}
+
+extern "C" fn track_place(this: Id, _: Sel, bounds: Rect) -> Rect {
+    let room = |key| match picture_size(this, key).width {
+        width if width > 0.0 => width + PICTURE_GAP,
+        _ => TRACK_MARGIN,
+    };
+    let (left, right) = (room("minimumValueImage"), room("maximumValueImage"));
+    Rect::new(
+        bounds.origin.x + left,
+        bounds.origin.y + (bounds.size.height - TRACK_HEIGHT) / 2.0,
+        (bounds.size.width - left - right).max(0.0),
+        TRACK_HEIGHT,
+    )
+}
+
+/// The thumb reaches the ends of the track with its edge, not its middle.
+extern "C" fn thumb_place(this: Id, _: Sel, _bounds: Rect, track: Rect, value: f32) -> Rect {
+    let size = match state_get(this, THUMB_PICTURE, control_state(this)) {
+        0 => Size {
+            width: THUMB_SIDE,
+            height: THUMB_SIDE,
+        },
+        image => image_points(image),
+    };
+    let (low, high) = (f64::from(lowest(this, 0)), f64::from(highest(this, 0)));
+    let part = if high > low {
+        ((f64::from(value) - low) / (high - low)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (from, run) = (
+        track.origin.x - TRACK_MARGIN,
+        track.size.width + TRACK_MARGIN * 2.0 - size.width,
     );
-    slider_put(this, "sliderValue", value.min(high).max(low));
+    Rect::new(
+        from + run * part,
+        track.origin.y + (track.size.height - size.height) / 2.0,
+        size.width,
+        size.height,
+    )
 }
 
-extern "C" fn slider_set_value_animated(this: Id, selector: Sel, value: f32, _animated: u8) {
-    slider_set_value(this, selector, value);
+extern "C" fn minimum_value_place(this: Id, _: Sel, bounds: Rect) -> Rect {
+    let size = picture_size(this, "minimumValueImage");
+    let top = bounds.origin.y + (bounds.size.height - size.height) / 2.0;
+    Rect::new(bounds.origin.x, top, size.width, size.height)
 }
 
-extern "C" fn slider_minimum(this: Id, _: Sel) -> f32 {
-    slider_get(this, "sliderMinimum", DEFAULT_SLIDER_MIN)
+extern "C" fn maximum_value_place(this: Id, _: Sel, bounds: Rect) -> Rect {
+    let size = picture_size(this, "maximumValueImage");
+    let top = bounds.origin.y + (bounds.size.height - size.height) / 2.0;
+    let left = bounds.origin.x + bounds.size.width - size.width;
+    Rect::new(left, top, size.width, size.height)
 }
 
-/// Updates the slider minimum and clamps the current value inside the new range.
-extern "C" fn slider_set_minimum(this: Id, selector: Sel, value: f32) {
-    slider_put(this, "sliderMinimum", value);
-    slider_set_value(this, selector, slider_value(this, selector));
+// ----- Dragging -----
+
+fn finger(this: Id, touch_object: Id) -> Point {
+    touch::location_in(touch_object, this)
 }
 
-extern "C" fn slider_maximum(this: Id, _: Sel) -> f32 {
-    slider_get(this, "sliderMaximum", DEFAULT_SLIDER_MAX)
+/// Only a finger on the thumb takes hold of the slider.
+extern "C" fn begin_tracking(this: Id, _: Sel, touch_object: Id, _event: Id) -> bool {
+    let track = ask_place(this, "trackRectForBounds:");
+    let thumb = thumb_at(this, track, value(this, 0));
+    let at = finger(this, touch_object);
+    let near = |place: f64, from: f64, long: f64| place >= from - TOUCH_MARGIN && place <= from + long + TOUCH_MARGIN;
+    if !near(at.x, thumb.origin.x, thumb.size.width) || !near(at.y, thumb.origin.y, thumb.size.height) {
+        return false;
+    }
+    set_float(this, "sliderHold", at.x - thumb.origin.x);
+    true
 }
 
-/// Updates the slider maximum and clamps the current value inside the new range.
-extern "C" fn slider_set_maximum(this: Id, selector: Sel, value: f32) {
-    slider_put(this, "sliderMaximum", value);
-    slider_set_value(this, selector, slider_value(this, selector));
+extern "C" fn continue_tracking(this: Id, _: Sel, touch_object: Id, event: Id) -> bool {
+    let track = ask_place(this, "trackRectForBounds:");
+    let (first, last) = (
+        thumb_at(this, track, lowest(this, 0)).origin.x,
+        thumb_at(this, track, highest(this, 0)).origin.x,
+    );
+    if last <= first {
+        return true;
+    }
+    let left = finger(this, touch_object).x - get_float(this, "sliderHold", 0.0);
+    let part = ((left - first) / (last - first)).clamp(0.0, 1.0);
+    let (low, high) = (f64::from(lowest(this, 0)), f64::from(highest(this, 0)));
+    let wanted = (low + (high - low) * part) as f32;
+    if wanted != value(this, 0) {
+        put_value(this, wanted);
+        refresh(this, false);
+        if continuous(this, 0) {
+            send_actions(this, VALUE_CHANGED, event);
+        }
+    }
+    true
+}
+
+extern "C" fn end_tracking(this: Id, _: Sel, _touch: Id, event: Id) {
+    if !continuous(this, 0) {
+        send_actions(this, VALUE_CHANGED, event);
+    }
+}
+
+// ----- Pictures and colors -----
+
+macro_rules! state_picture {
+    ($get:ident, $set:ident, $current:ident, $key:expr) => {
+        extern "C" fn $set(this: Id, _: Sel, image: Id, state: usize) {
+            state_set_kept(this, $key, state, image);
+            changed(this);
+        }
+        extern "C" fn $get(this: Id, _: Sel, state: usize) -> Id {
+            state_get(this, $key, state)
+        }
+        extern "C" fn $current(this: Id, _: Sel) -> Id {
+            state_get(this, $key, control_state(this))
+        }
+    };
+}
+
+state_picture!(thumb_image, set_thumb_image, current_thumb_image, THUMB_PICTURE);
+state_picture!(left_image, set_left_image, current_left_image, LEFT_PICTURE);
+state_picture!(right_image, set_right_image, current_right_image, RIGHT_PICTURE);
+
+/// Lets go of the pictures before `UIControl` takes the slider down.
+extern "C" fn let_go(this: Id, selector: Sel) {
+    for picture in take_kept_state_values(this) {
+        counted::release(picture);
+    }
+    let class = runtime::class_named("UIControl");
+    let found = runtime::lock().lookup(class, selector);
+    if let Some(found) = found {
+        let end: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(found) };
+        end(this, selector);
+    }
+}
+
+extern "C" fn minimum_value_image(this: Id, _: Sel) -> Id {
+    get_id(this, "minimumValueImage")
+}
+
+extern "C" fn set_minimum_value_image(this: Id, _: Sel, image: Id) {
+    property_set_object(this, "minimumValueImage", image);
+    changed(this);
+}
+
+extern "C" fn maximum_value_image(this: Id, _: Sel) -> Id {
+    get_id(this, "maximumValueImage")
+}
+
+extern "C" fn set_maximum_value_image(this: Id, _: Sel, image: Id) {
+    property_set_object(this, "maximumValueImage", image);
+    changed(this);
+}
+
+extern "C" fn set_minimum_tint(this: Id, selector: Sel, color: Id) {
+    store_minimum_tint(this, selector, color);
+    changed(this);
+}
+
+extern "C" fn set_maximum_tint(this: Id, selector: Sel, color: Id) {
+    store_maximum_tint(this, selector, color);
+    changed(this);
+}
+
+extern "C" fn set_thumb_tint(this: Id, selector: Sel, color: Id) {
+    store_thumb_tint(this, selector, color);
+    changed(this);
+}
+
+extern "C" fn set_enabled(this: Id, selector: Sel, enabled: u8) {
+    control_set_enabled(this, selector, enabled);
+    changed(this);
+}
+
+extern "C" fn set_highlighted(this: Id, _: Sel, highlighted: u8) {
+    property_set(this, "highlighted", u64::from(highlighted != 0));
+    changed(this);
+}
+
+// ----- The value and its range -----
+
+fn kept_number(this: Id, key: &'static str, usual: f32) -> f32 {
+    property_get(this, key).map_or(usual, |bits| f32::from_bits(bits as u32))
+}
+
+fn put_value(this: Id, value: f32) {
+    let value = value.min(highest(this, 0)).max(lowest(this, 0));
+    property_set(this, "sliderValue", u64::from(value.to_bits()));
+}
+
+extern "C" fn value(this: Id, _: Sel) -> f32 {
+    kept_number(this, "sliderValue", DEFAULT_LOWEST)
+}
+
+extern "C" fn set_value(this: Id, _: Sel, value: f32) {
+    put_value(this, value);
+    changed(this);
+}
+
+extern "C" fn set_value_animated(this: Id, _: Sel, value: f32, animated: u8) {
+    put_value(this, value);
+    if get_id(this, "sliderKnob") != 0 {
+        refresh(this, animated != 0);
+    }
+}
+
+extern "C" fn lowest(this: Id, _: Sel) -> f32 {
+    kept_number(this, "sliderMinimum", DEFAULT_LOWEST)
+}
+
+/// The value stays inside the new range.
+extern "C" fn set_lowest(this: Id, selector: Sel, number: f32) {
+    property_set(this, "sliderMinimum", u64::from(number.to_bits()));
+    set_value(this, selector, value(this, selector));
+}
+
+extern "C" fn highest(this: Id, _: Sel) -> f32 {
+    kept_number(this, "sliderMaximum", DEFAULT_HIGHEST)
+}
+
+extern "C" fn set_highest(this: Id, selector: Sel, number: f32) {
+    property_set(this, "sliderMaximum", u64::from(number.to_bits()));
+    set_value(this, selector, value(this, selector));
 }

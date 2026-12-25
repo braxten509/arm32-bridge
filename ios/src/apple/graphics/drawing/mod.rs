@@ -34,6 +34,7 @@ mod pixel_format;
 mod render;
 mod shading_layer;
 mod shapes;
+mod symbol_pictures;
 mod text;
 mod ui_image;
 
@@ -64,8 +65,8 @@ pub use context_calls::{
 pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
 pub(crate) use context_extras::context_color_component_count;
 pub use generated_images::{
-    color_picture, darker_image, dot_picture, glossy_image, glow_image, multiplied_picture, tinted_image, Gloss,
-    DOT_PIXELS,
+    color_picture, darker_image, dot_picture, drawn_at_size, glossy_image, glow_image, multiplied_picture,
+    tinted_image, Gloss, DOT_PIXELS,
 };
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, make_image, make_image_shared, set_image_release, set_image_type};
@@ -89,6 +90,7 @@ pub use shapes::{
     path_quad, path_rect, path_reversed, path_rounded_rect, path_words, provider_bytes, stroke_path_in, write_consumer,
     Outline, StrokeStyle,
 };
+pub use symbol_pictures::{is_drawn_symbol, symbol_picture, wheel_picture};
 pub(crate) use text::{
     all_available_fonts, is_bold_name, is_custom_font_registered, load_face_from_path, loaded_face_named,
     register_custom_font, system_loaded_face, unregister_custom_font, LoadedFace,

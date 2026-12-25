@@ -67,13 +67,26 @@ pub(super) fn scene_of(node: Id) -> Id {
 pub(super) fn local_transform(state: &NodeState) -> Transform {
     let cosine = state.z_rotation.cos();
     let sine = state.z_rotation.sin();
-    Transform {
+    let flat = Transform {
         a: cosine * state.x_scale,
         b: sine * state.x_scale,
         c: -sine * state.y_scale,
         d: cosine * state.y_scale,
         tx: state.position.x,
         ty: state.position.y,
+    };
+    if state.tilt == [0.0; 2] {
+        return flat;
+    }
+    // Seen straight from the front, a tilted node is narrower or lower, and leans when it has both tilts.
+    let ((sine_x, cosine_x), (sine_y, cosine_y)) = (state.tilt[0].sin_cos(), state.tilt[1].sin_cos());
+    let lean = sine_y * sine_x;
+    Transform {
+        a: cosine * cosine_y * state.x_scale,
+        b: sine * cosine_y * state.x_scale,
+        c: (cosine * lean - sine * cosine_x) * state.y_scale,
+        d: (sine * lean + cosine * cosine_x) * state.y_scale,
+        ..flat
     }
 }
 
@@ -163,6 +176,12 @@ pub(super) fn local_content_rect(node: Id) -> Rect {
             };
             return Rect::new(origin_x, origin_y, width, height);
         }
+    }
+    if let Some(rect) = super::tile_maps::read_map(node, super::tile_maps::TileMap::rect) {
+        return rect;
+    }
+    if let Some(rect) = super::video_nodes::read_movie(node, super::video_nodes::Movie::rect) {
+        return rect;
     }
     if class_is(node, "SKScene") {
         return super::scene::scene_local_rect(node);

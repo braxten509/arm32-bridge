@@ -35,6 +35,6 @@ pub(super) fn give(view: Id) {
         }
     }
     if runtime::is_kind_of(view, runtime::class_named("UIActivityIndicatorView")) {
-        super::application::spinner_show(view);
+        crate::apple::screens::controls::spinner_show(view);
     }
 }

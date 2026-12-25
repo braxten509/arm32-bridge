@@ -1,6 +1,6 @@
 //! Has the graphics chip draw a 3D scene.
 //!
-//! Used by `super::{scene_passes, scene_view}`. Uses `super::{camera_light, geometry, geometry_buffers, material,
+//! Used by `super::{scene_passes, scene_view}`. Uses `super::{camera_light, geometry_buffers, material,
 //! math, node, renderer, shading, texture}` and `crate::apple::graphics::metal`.
 //!
 //! Main parts, in order: `is_allowed` and `draw_scene`, the numbers of a frame and of a look for the shaders,
@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use super::camera_light::{
     ResolvedLight, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_OMNI, LIGHT_TYPE_SPOT,
 };
-use super::geometry;
 use super::geometry_buffers::DecodedMesh;
 use super::material::{
     resolve_property_contents, ResolvedMaterial, BLEND_ADD, BLEND_MULTIPLY, BLEND_REPLACE, BLEND_SCREEN,
@@ -209,10 +208,9 @@ fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
 }
 
 fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidDraw>) {
-    let mesh = geometry::decoded_mesh(item.geometry);
     let resolved = &item.materials;
     let wired = resolved.iter().any(|material| material.wireframe);
-    let Some(kept) = chip_mesh(&mesh, wired) else {
+    let Some(kept) = chip_mesh(&item.mesh, wired) else {
         return;
     };
     let standing = Standing {

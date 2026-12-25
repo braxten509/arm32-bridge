@@ -3,20 +3,23 @@
 //! Used by `sprite_kit::register`, `view` (stepping emitters each frame), and `render_nodes`
 //! (drawing live particles).
 //!
-//! Uses `super::{bridge, node, state, texture}`, `crate::apple::graphics::geometry`,
+//! Uses `super::{bridge, emitter_colors, keyframes, node, node_query, state, texture}`, `crate::apple::graphics::geometry`,
 //! `crate::apple::shared::object`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: particle cap constant, `step_tree_emitters`, `register`, simulation
 //! stepper, and `SKEmitterNode` Objective-C accessors.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::bridge::{color_object_or_make, read_color};
+use super::keyframes::Track;
 use super::node::ensure_node;
+use super::node_query::world_transform;
 use super::state::{EmitterState, Particle, DEFAULT_WHITE, EMITTERS, NODES};
 use super::texture::texture_size;
 use super::{Vector, OBJECT_INSTANCE_SIZE};
-use crate::apple::graphics::geometry::{Point, Size};
+use crate::apple::graphics::geometry::{self, Point, Size, Transform, IDENTITY};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{Id, Sel};
 
@@ -119,6 +122,7 @@ pub(super) fn register() {
             ("resetSimulation", emitter_reset_simulation as usize),
         ],
     );
+    super::emitter_colors::register(emitter_class);
 }
 
 fn next_emitter_unit(seed: &mut u64) -> f64 {
@@ -140,6 +144,7 @@ fn advance_emitter(emitter: Id, delta_time: f64) {
     if delta_time <= 0.0 {
         return;
     }
+    let to_target = way_to_target(emitter);
     let mut guard = EMITTERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(state) = guard.as_mut().and_then(|map| map.get_mut(&emitter)) else {
         return;
@@ -153,6 +158,11 @@ fn advance_emitter(emitter: Id, delta_time: f64) {
         particle.scale = (particle.scale + state.particle_scale_speed * delta_time).max(0.0);
         particle.alpha = (particle.alpha + state.particle_alpha_speed * delta_time).clamp(0.0, 1.0);
         particle.rotation += particle.rotation_speed * delta_time;
+        for (channel, speed) in particle.color.iter_mut().zip(state.color_speed) {
+            *channel = (*channel + speed * delta_time).clamp(0.0, 1.0);
+        }
+        particle.color_blend = (particle.color_blend + state.color_blend_speed * delta_time).clamp(0.0, 1.0);
+        follow_tracks(particle, &state.tracks);
     }
     state.particles.retain(|particle| particle.age < particle.lifetime);
 
@@ -193,31 +203,74 @@ fn advance_emitter(emitter: Id, delta_time: f64) {
                 state.particle_rotation_range,
                 &mut state.random_seed,
             );
-            state.particles.push(Particle {
+            let mut color = state.particle_color;
+            for (channel, range) in color.iter_mut().zip(state.color_range) {
+                *channel = jitter(*channel, range, &mut state.random_seed).clamp(0.0, 1.0);
+            }
+            let color_blend = jitter(
+                state.particle_color_blend_factor,
+                state.color_blend_range,
+                &mut state.random_seed,
+            );
+            // Particles of a target node move in its points from their birth on.
+            let (x, y) = geometry::apply(to_target, x, y);
+            let (across, up) = (angle.cos() * speed, angle.sin() * speed);
+            let mut particle = Particle {
                 x,
                 y,
-                velocity_x: angle.cos() * speed,
-                velocity_y: angle.sin() * speed,
+                velocity_x: across * to_target.a + up * to_target.c,
+                velocity_y: across * to_target.b + up * to_target.d,
                 age: 0.0,
                 lifetime,
                 scale,
                 rotation,
                 rotation_speed: state.particle_rotation_speed,
                 alpha,
-                color: state.particle_color,
-            });
+                color,
+                color_blend: color_blend.clamp(0.0, 1.0),
+            };
+            follow_tracks(&mut particle, &state.tracks);
+            state.particles.push(particle);
             state.emitted_count += 1;
         }
     }
 }
 
-fn with_emitter_mut(node: Id, update: impl FnOnce(&mut EmitterState)) {
+/// Gives a particle the look its emitter's sequences have for its age.
+fn follow_tracks(particle: &mut Particle, tracks: &[Option<Arc<Track>>; 4]) {
+    let part = (particle.age / particle.lifetime).clamp(0.0, 1.0);
+    let [color, blend, alpha, scale] = tracks;
+    if let Some(color) = color {
+        particle.color = color.at(part);
+    }
+    if let Some(blend) = blend {
+        particle.color_blend = blend.at(part)[0].clamp(0.0, 1.0);
+    }
+    if let Some(alpha) = alpha {
+        particle.alpha = alpha.at(part)[0].clamp(0.0, 1.0);
+    }
+    if let Some(scale) = scale {
+        particle.scale = scale.at(part)[0].max(0.0);
+    }
+}
+
+/// From an emitter's points to those of its target node.
+pub(super) fn way_to_target(emitter: Id) -> Transform {
+    let target = read_emitter(emitter, |state| state.target_node, 0);
+    if target == 0 || target == emitter {
+        return IDENTITY;
+    }
+    let from_target = geometry::invert(world_transform(target)).unwrap_or(IDENTITY);
+    geometry::concat(world_transform(emitter), from_target)
+}
+
+pub(super) fn with_emitter_mut(node: Id, update: impl FnOnce(&mut EmitterState)) {
     let mut guard = EMITTERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let state = guard.get_or_insert_with(HashMap::new).entry(node).or_default();
     update(state);
 }
 
-fn read_emitter<ResultType>(
+pub(super) fn read_emitter<ResultType>(
     node: Id,
     read: impl FnOnce(&EmitterState) -> ResultType,
     fallback: ResultType,

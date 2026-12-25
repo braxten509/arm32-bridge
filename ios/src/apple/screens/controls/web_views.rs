@@ -87,6 +87,7 @@ pub(super) fn register() {
             ("navigationDelegate", web_delegate as usize),
             ("setNavigationDelegate:", web_set_delegate as usize),
             ("loadRequest:", wk_load_request as usize),
+            ("scrollView", web_scroll_view as usize),
             ("URL", wk_current_url as usize),
             ("isLoading", stubs::return_false as usize),
             ("stopLoading", stubs::return_nothing as usize),

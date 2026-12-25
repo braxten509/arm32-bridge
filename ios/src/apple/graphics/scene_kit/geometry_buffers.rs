@@ -426,7 +426,7 @@ fn read_component_f32(bytes: &[u8], offset: usize, float_components: bool, bytes
     }
 }
 
-fn decode_source_vectors(source: &GeometrySourceState) -> Vec<[f32; 4]> {
+pub(super) fn decode_source_vectors(source: &GeometrySourceState) -> Vec<[f32; 4]> {
     let components = source.components_per_vector.clamp(1, 4) as usize;
     let width = (source.bytes_per_component.max(1) as usize).min(MAX_COMPONENT_BYTES);
     let offset_base = source.data_offset.max(0) as usize;

@@ -3,7 +3,7 @@
 //! Used by `sprite_kit::register`, which calls `register` after `node` has defined `SKNode`; games
 //! copy template sprites, emitters, and physics bodies this way.
 //!
-//! Uses `super::{node, state}`, `crate::apple::graphics::drawing`, `crate::apple::shared::object`,
+//! Uses `super::{node, state, tile_maps}`, `crate::apple::graphics::drawing`, `crate::apple::shared::object`,
 //! and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, the table copy helper, the copy method itself, and the check
@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::node::{ensure_node, node_add_child, node_set_physics_body, read_node};
+use super::sound_nodes::copy_sound;
 use super::state::{NodeState, EMITTERS, LABELS, NODES, SHAPES, SPRITES};
+use super::tile_maps::copy_map;
 use crate::apple::graphics::drawing;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -72,6 +74,8 @@ extern "C" fn node_copy_with_zone(this: Id, _selector: Sel, _zone: usize) -> Id 
         emitter.emitted_count = 0;
         emitter.emit_accumulator = 0.0;
     });
+    copy_map(this, copy);
+    copy_sound(this, copy);
     if original_body != 0 {
         let body_copy = runtime::send(original_body, "copy", &[]);
         node_set_physics_body(copy, 0, body_copy);

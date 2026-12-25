@@ -28,6 +28,7 @@ use super::node::{
 };
 use super::node_animations;
 use super::node_hierarchy::{detach_from_parent, walk_subtree};
+use super::scene_sounds;
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -320,6 +321,12 @@ fn step_kind(node: Id, running: &mut RunningAction, seconds: f64) -> Option<f64>
         ActionKind::RunBlock(block) => {
             invoke_node_block(block, node);
             Some(seconds)
+        }
+        ActionKind::PlaySound(source) => {
+            if !std::mem::replace(&mut running.started, true) && source != 0 {
+                scene_sounds::play_at(node, source);
+            }
+            advance(running, seconds)
         }
         ActionKind::Wait => advance(running, seconds),
         ActionKind::CustomBlock(block) => {

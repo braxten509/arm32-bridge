@@ -1,14 +1,15 @@
 //! Has the graphics chip draw a scene's pieces, for a view's frames and for pictures of single nodes.
 //!
-//! Used by `super::{overlay, view}`. Uses `super::{pieces, render, state, transition}` and
+//! Used by `super::{effects, overlay, view}`. Uses `super::{pieces, render, shading, state, transition}` and
 //! `crate::apple::graphics::{drawing, geometry, metal}`.
 //!
-//! Main parts, in order: `present_scene`, `draw_scene_over`, `node_bitmap`, and the passes one frame is made of.
+//! Main parts, in order: `present_scene`, `draw_scene_over`, `node_bitmap`, `pieces_bitmap`, and the passes one frame is made of.
 
 use std::sync::OnceLock;
 
-use super::pieces::{node_pieces, scene_pieces, upright, Piece, Quad, Source};
+use super::pieces::{box_of, node_pieces, scene_pieces, upright, Piece, Quad, Source};
 use super::render::{background_of, NodeView};
+use super::shading::Shade;
 use super::state::ActiveTransition;
 use super::transition::{moves, Actor};
 use super::{
@@ -21,6 +22,8 @@ use crate::apple::graphics::metal::{self, ChipPicture, Filling, FlatPass, FlatPi
 use crate::apple_objects::runtime::Id;
 
 const CLEAR: [f64; 4] = [0.0; 4];
+/// The longest side of what a shader draws at once.
+const MOST_SHADED: f64 = 4096.0;
 const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// `IOS_SPRITES_PAINTED=1` leaves all drawing to the processor, to compare the two.
@@ -63,15 +66,22 @@ pub(super) fn node_bitmap(node: Id, view: &NodeView) -> Option<Bitmap> {
     if !is_allowed() {
         return None;
     }
-    let target = ChipPicture::blank(view.width, view.height)?;
+    pieces_bitmap(&node_pieces(node, view.to_pixel, view.scale), (view.width, view.height))
+}
+
+/// `pieces`, counted from the top left of a picture of this size; `None` when the chip cannot draw them.
+pub(super) fn pieces_bitmap(pieces: &[Piece], (width, height): (usize, usize)) -> Option<Bitmap> {
+    if !is_allowed() {
+        return None;
+    }
+    let target = ChipPicture::blank(width, height)?;
     let mut targets = Targets::default();
     targets.next_frame();
     let mut drawing = Drawing {
         passes: Vec::new(),
         targets: &mut targets,
     };
-    let pieces = node_pieces(node, view.to_pixel, view.scale);
-    drawing.draw(&pieces, &target, (0.0, 0.0), CLEAR)?;
+    drawing.draw(pieces, &target, (0.0, 0.0), CLEAR)?;
     metal::draw_passes(&drawing.passes).then(|| target.bitmap())
 }
 
@@ -126,6 +136,15 @@ impl Drawing<'_> {
                 Piece::Cropped { content, mask } => {
                     self.draw_cropped(&mut pass, content, mask, target, origin)?;
                 }
+                Piece::Shaded {
+                    content,
+                    shade,
+                    strength,
+                    blend_mode,
+                } => {
+                    let look = (*strength, mixing_of(*blend_mode));
+                    self.draw_shaded(&mut pass, (content, shade), look, target, origin)?;
+                }
             }
         }
         self.passes.push(pass);
@@ -161,6 +180,32 @@ impl Drawing<'_> {
         Some(())
     }
 
+    /// Draws content into a target of its own, then that through a game's shader.
+    fn draw_shaded(
+        &mut self,
+        pass: &mut FlatPass,
+        (content, shade): (&[Piece], &Shade),
+        (strength, mixing): (f32, Mixing),
+        target: &ChipPicture,
+        origin: (f64, f64),
+    ) -> Option<()> {
+        let Some((left, top, right, bottom)) = box_of(content) else {
+            return Some(());
+        };
+        let (left, top) = (left.floor(), top.floor());
+        let wide = (right.ceil() - left).min(MOST_SHADED);
+        let high = (bottom.ceil() - top).min(MOST_SHADED);
+        if !(wide >= 1.0 && high >= 1.0) {
+            return Some(());
+        }
+        let inside = self.targets.take_whole(wide as usize, high as usize)?;
+        self.draw(content, &inside, (left, top), CLEAR)?;
+        let place = upright(Rect::new(left, top, wide, high));
+        let mut piece = flat_piece(&place, [0.0, 1.0, 1.0, 0.0], target, origin);
+        piece.tint[3] = strength;
+        add_shaded(pass, &piece, Some(&inside), (true, mixing), shade)
+    }
+
     fn mix(&mut self, transition: &ActiveTransition, (old, new): (&ChipPicture, &ChipPicture), target: &ChipPicture) {
         let (width, height) = (target.width() as f64, target.height() as f64);
         let mut pass = FlatPass::new(target, BLACK);
@@ -190,24 +235,6 @@ fn shared_part(target: &ChipPicture, wide: f64, high: f64, part: [f64; 4]) -> [f
     [part[0] * across, part[1] * down, part[2] * across, part[3] * down]
 }
 
-/// The box around everything the pieces can cover.
-fn box_of(pieces: &[Piece]) -> Option<(f64, f64, f64, f64)> {
-    pieces
-        .iter()
-        .filter_map(|piece| match piece {
-            Piece::Quad(quad) => Some(quad.pixel_box()),
-            Piece::Cropped { mask, .. } => box_of(mask),
-        })
-        .reduce(|one, other| {
-            (
-                one.0.min(other.0),
-                one.1.min(other.1),
-                one.2.max(other.2),
-                one.3.max(other.3),
-            )
-        })
-}
-
 fn add_quad(pass: &mut FlatPass, quad: &Quad, target: &ChipPicture, origin: (f64, f64)) -> Option<()> {
     let picture = match &quad.source {
         // One without colors to read is left out, as on the processor.
@@ -223,7 +250,26 @@ fn add_quad(pass: &mut FlatPass, quad: &Quad, target: &ChipPicture, origin: (f64
         Source::Plain => Filling::Plain,
         Source::Dot => Filling::Dot,
     };
-    pass.add(&piece, picture.as_ref(), !quad.nearest, mixing_of(quad.blend_mode));
+    let ways = (!quad.nearest, mixing_of(quad.blend_mode));
+    if let Some(shade) = &quad.shade {
+        return add_shaded(pass, &piece, picture.as_ref(), ways, shade);
+    }
+    pass.add(&piece, picture.as_ref(), ways.0, ways.1);
+    Some(())
+}
+
+/// Draws a piece with a game's shader, or plainly when the chip can't use that.
+fn add_shaded(
+    pass: &mut FlatPass,
+    piece: &FlatPiece,
+    picture: Option<&ChipPicture>,
+    ways: (bool, Mixing),
+    shade: &Shade,
+) -> Option<()> {
+    let pictures: Option<Vec<ChipPicture>> = shade.pictures.iter().map(metal::copy_of).collect();
+    if !pass.add_shaded(piece, picture, ways, &shade.shader, (&shade.values, &pictures?)) {
+        pass.add(piece, picture, ways.0, ways.1);
+    }
     Some(())
 }
 

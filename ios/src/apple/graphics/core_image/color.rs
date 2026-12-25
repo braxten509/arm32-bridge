@@ -49,7 +49,13 @@ pub(super) fn register() {
     register_vector();
     let ui_color = runtime::class_named("UIColor");
     class_methods(ui_color, &[("colorWithCIColor:", ui_color_with_color as usize)]);
-    methods(ui_color, &[("initWithCIColor:", ui_color_init_with_color as usize)]);
+    methods(
+        ui_color,
+        &[
+            ("initWithCIColor:", ui_color_init_with_color as usize),
+            ("CIColor", ui_color_as_color as usize),
+        ],
+    );
 }
 
 fn register_color() {
@@ -300,6 +306,10 @@ extern "C" fn color_equal(this: Id, _: Sel, other: Id) -> bool {
 
 extern "C" fn color_hash(this: Id, _: Sel) -> usize {
     hash_of(&rgba_of(this).unwrap_or_default())
+}
+
+extern "C" fn ui_color_as_color(this: Id, _: Sel) -> Id {
+    color_rgba(this).map_or(0, new_color)
 }
 
 extern "C" fn ui_color_with_color(_class: Class, _: Sel, color: Id) -> Id {

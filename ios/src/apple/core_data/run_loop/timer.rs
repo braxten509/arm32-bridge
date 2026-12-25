@@ -35,6 +35,15 @@ thread_local! {
 
 // ----- timers (NSTimer and CADisplayLink): { isa, *mut Timer } -----
 
+/// `CAFrameRateRange`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FrameRates {
+    minimum: f32,
+    maximum: f32,
+    preferred: f32,
+}
+
 /// Internal state shared by `NSTimer` and `CADisplayLink` instances.
 pub struct TimerState {
     pub fire_at: f64,
@@ -51,6 +60,8 @@ pub struct TimerState {
     pub pass_argument: bool,
     /// `CADisplayLink`: frame interval requested by the game.
     pub frames: isize,
+    /// `CADisplayLink`: the least, most and best frames a second the game asked for (0: any).
+    pub rates: FrameRates,
     /// Whether this timer is a `CADisplayLink` synchronized to the vsync grid.
     pub display_link: bool,
     /// Run-loop modes in which this timer is allowed to fire.
@@ -157,6 +168,9 @@ pub(super) fn register() {
             ("setFrameInterval:", display_link_set_frame_interval as usize),
             ("frameInterval", display_link_frame_interval as usize),
             ("setPreferredFramesPerSecond:", display_link_set_preferred_fps as usize),
+            ("preferredFramesPerSecond", display_link_preferred_fps as usize),
+            ("setPreferredFrameRateRange:", display_link_set_rates as usize),
+            ("preferredFrameRateRange", display_link_rates as usize),
             ("setPaused:", display_link_set_paused as usize),
             ("isPaused", display_link_paused as usize),
             ("timestamp", display_link_timestamp as usize),
@@ -183,6 +197,7 @@ pub(super) fn timer(object: Id) -> MutexGuard<'static, TimerState> {
             paused: false,
             pass_argument: false,
             frames: 1,
+            rates: FrameRates::default(),
             display_link: false,
             modes: Vec::new(),
             holds: false,
@@ -248,6 +263,7 @@ pub(super) fn make_timer(class: Class, interval: f64, target: Id, selector: Sel,
         paused: false,
         pass_argument: false,
         frames: 1,
+        rates: FrameRates::default(),
         display_link: false,
         modes: Vec::new(),
         holds: true,
@@ -492,6 +508,7 @@ pub(super) extern "C" fn timer_init_with_fire_date(
         paused: false,
         pass_argument: false,
         frames: 1,
+        rates: FrameRates::default(),
         display_link: false,
         modes: Vec::new(),
         holds: true,
@@ -582,9 +599,28 @@ extern "C" fn display_link_frame_interval(this: Id, _: Sel) -> isize {
 }
 
 extern "C" fn display_link_set_preferred_fps(this: Id, _: Sel, frames_per_second: isize) {
+    timer(this).rates.preferred = frames_per_second as f32;
     if frames_per_second > 0 && keep_frame_interval() {
         timer(this).interval = (1.0 / frames_per_second as f64).max(refresh_seconds());
     }
+}
+
+extern "C" fn display_link_preferred_fps(this: Id, _: Sel) -> isize {
+    timer(this).rates.preferred as isize
+}
+
+extern "C" fn display_link_set_rates(this: Id, selector: Sel, rates: FrameRates) {
+    let wanted = if rates.preferred > 0.0 {
+        rates.preferred
+    } else {
+        rates.maximum
+    };
+    display_link_set_preferred_fps(this, selector, wanted as isize);
+    timer(this).rates = rates;
+}
+
+extern "C" fn display_link_rates(this: Id, _: Sel) -> FrameRates {
+    timer(this).rates
 }
 
 extern "C" fn display_link_set_paused(this: Id, _: Sel, paused: u8) {

@@ -63,6 +63,15 @@ impl RetainedBlock {
         }
     }
 
+    /// Invokes `void (^)(void *pixels, size_t length)`.
+    pub(super) fn call_with_pixels(&self, pixels: &mut [u8]) {
+        let invoke = unsafe { (*(self.pointer as *const BlockHeader)).invoke };
+        if invoke != 0 {
+            let function: extern "C" fn(usize, *mut u8, usize) = unsafe { std::mem::transmute(invoke) };
+            function(self.pointer, pixels.as_mut_ptr(), pixels.len());
+        }
+    }
+
     /// Invokes a custom action block `void (^)(SKNode *, CGFloat)`.
     pub(super) fn call_custom_action(&self, node: Id, elapsed_time: f64) {
         let invoke = unsafe { (*(self.pointer as *const BlockHeader)).invoke };

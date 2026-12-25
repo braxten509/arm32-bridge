@@ -18,6 +18,7 @@ mod font_manager;
 mod font_metrics;
 mod font_tables;
 mod frame;
+mod letter_outlines;
 mod line;
 mod paragraph;
 mod run;
@@ -38,6 +39,7 @@ use crate::loader::symbols::Registry;
 pub(crate) use descriptor::descriptor_attributes;
 pub(crate) use font_metrics::postscript_name_to_character;
 pub(crate) use font_tables::sfnt_tables;
+pub(crate) use letter_outlines::text_outlines;
 
 /// The PostScript name and point size of a `CTFontRef` or `UIFont`.
 pub(crate) fn font_name_and_point_size(font: crate::apple_objects::runtime::Id) -> (String, f64) {

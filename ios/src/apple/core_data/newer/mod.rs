@@ -1,0 +1,24 @@
+//! What later systems than iOS 6 added to Foundation's classes, by kind.
+//!
+//! Used by `apple::register`, near the end, so that anything a class already answers stays as it is.
+//! Uses its own parts.
+//!
+//! Main parts, in order: the parts, and `register`.
+
+mod coders;
+mod differences;
+mod file_handles;
+mod key_values;
+mod settings;
+mod streams;
+mod values;
+
+pub fn register() {
+    settings::register();
+    values::register();
+    file_handles::register();
+    key_values::register();
+    differences::register();
+    coders::register();
+    streams::register();
+}

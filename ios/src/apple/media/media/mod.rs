@@ -24,6 +24,7 @@ mod media_tests;
 use crate::loader::symbols::Registry;
 
 pub use audio_session::audio_interruption;
+pub use video_output::newest_video_frame;
 pub use video_player::{
     layer_shows_video, make_callback, set_video_screen, shows_video, video_ended, video_showing, view_removed, CmTime,
     VideoScreen,

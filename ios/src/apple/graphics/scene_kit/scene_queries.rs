@@ -32,6 +32,9 @@ const DEFAULT_CAMERA_Z: f32 = 5.0;
 pub struct CameraMatrices {
     pub eye: ScnVector3,
     pub view_projection: ScnMatrix4,
+    /// The camera's own directions in the world.
+    pub right: ScnVector3,
+    pub up: ScnVector3,
 }
 
 /// Resolves the camera node for `(root_node, explicit_point_of_view)` and builds its matrices.
@@ -55,7 +58,14 @@ pub fn resolve_camera_matrices(root_node: Id, point_of_view: Id, width: f32, hei
     let view = matrix4_invert(camera_world);
     let projection = camera_projection_matrix(camera_object, aspect);
     let view_projection = matrix4_multiply(view, projection);
-    CameraMatrices { eye, view_projection }
+    let direction =
+        |x: f32, y: f32| vector3_normalize(matrix4_transform_direction(camera_world, ScnVector3 { x, y, z: 0.0 }));
+    CameraMatrices {
+        eye,
+        view_projection,
+        right: direction(1.0, 0.0),
+        up: direction(0.0, 1.0),
+    }
 }
 
 /// Projects a world-space 3D point into viewport coordinates (`x`, `y` top-down, `z` in `0..=1`).

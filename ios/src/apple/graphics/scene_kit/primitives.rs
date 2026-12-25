@@ -10,6 +10,7 @@
 //! Main parts, in order: instance-size constant, `register`, property/rebuild helpers, and
 //! Objective-C constructors and dimension accessors for all 11 primitive classes.
 
+use super::extrusions::rebuild_text;
 use super::geometry::set_procedural_mesh;
 use super::primitive_meshes::{
     build_box_mesh, build_capsule_mesh, build_floor_mesh, build_frustum_mesh, build_plane_mesh, build_pyramid_mesh,
@@ -331,11 +332,6 @@ pub(super) fn rebuild_tube(this: Id) {
     );
 }
 
-fn rebuild_text(this: Id) {
-    let depth = read_f64(this, "scnTextExtrusionDepth", 0.2).max(0.05) as f32;
-    set_procedural_mesh(this, build_box_mesh(1.0, 0.5, depth));
-}
-
 extern "C" fn box_init(this: Id, _: Sel) -> Id {
     rebuild_box(this);
     this
@@ -603,5 +599,15 @@ dimension_accessor!(
     0.2,
     rebuild_text
 );
-define_property!(text_string, text_set_string, "scnTextString", copy, 0);
-define_property!(text_font, text_set_font, "scnTextFont", id, 0);
+define_property!(text_string, keep_text_string, "scnTextString", copy, 0);
+define_property!(text_font, keep_text_font, "scnTextFont", id, 0);
+
+extern "C" fn text_set_string(this: Id, selector: Sel, words: Id) {
+    keep_text_string(this, selector, words);
+    rebuild_text(this);
+}
+
+extern "C" fn text_set_font(this: Id, selector: Sel, font: Id) {
+    keep_text_font(this, selector, font);
+    rebuild_text(this);
+}

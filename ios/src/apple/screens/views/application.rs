@@ -1,4 +1,4 @@
-//! `UIApplication` UI methods, touch-ignoring guard, `UIActivityIndicatorView`, and `UILocalNotification`.
+//! `UIApplication` UI methods, touch-ignoring guard, and `UILocalNotification`.
 //!
 //! Used by `views::mod` (`register`, `register_notifications`, and `ignoring_touches` re-export)
 //! and `screens::touch` (checking `ignoring_touches`).
@@ -9,21 +9,20 @@
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: constants and touch-ignoring state, `ignoring_touches`, registration
-//! helpers, `UIApplication` methods, and spinner/notification methods.
+//! helpers, `UIApplication` methods, and notification methods.
 
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Instant;
 
 use super::screen::current_interface;
-use super::view::view_init_with_frame;
 use super::window::{key_window, WINDOWS};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls;
 use crate::apple::services::app;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::define_property;
 use crate::apple::shared::stubs::{
     ignore_bool, ignore_double, ignore_integer, ignore_object, return_false, return_false_for_object, return_nothing,
     return_true,
@@ -35,10 +34,6 @@ use crate::loader::symbols::{leak, Registry};
 const BACKGROUND_REFRESH_AVAILABLE: isize = 2;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
-const VIEW_INSTANCE_SIZE: usize = 16;
-const SPINNER_LARGE_STYLE: isize = 0;
-const SPINNER_LARGE_SIDE: f64 = 37.0;
-const SPINNER_SMALL_SIDE: f64 = 20.0;
 const IGNORING_TIMEOUT_SECONDS: f64 = 3.0;
 const BACKGROUND_TASK_ID: usize = 1;
 const BACKGROUND_TASK_INVALID: usize = 0;
@@ -92,25 +87,8 @@ pub(super) fn register_notifications() {
     );
 }
 
-/// Registers `UIActivityIndicatorView`, `UIApplication` UI methods, and `UIBackgroundTaskInvalid`.
+/// Registers `UIApplication` UI methods, and `UIBackgroundTaskInvalid`.
 pub(super) fn register(registry: &mut Registry) {
-    let spinner = define_class("UIActivityIndicatorView", "UIView", VIEW_INSTANCE_SIZE);
-    methods(
-        spinner,
-        &[
-            ("initWithActivityIndicatorStyle:", spinner_init_with_style as usize),
-            ("startAnimating", spinner_start as usize),
-            ("stopAnimating", spinner_stop as usize),
-            ("isAnimating", spinner_animating as usize),
-            ("hidesWhenStopped", spinner_hides_when_stopped as usize),
-            ("setHidesWhenStopped:", spinner_set_hides_when_stopped as usize),
-            ("activityIndicatorViewStyle", spinner_style as usize),
-            ("setActivityIndicatorViewStyle:", spinner_set_style as usize),
-            ("color", spinner_color as usize),
-            ("setColor:", spinner_set_color as usize),
-        ],
-    );
-
     let application = runtime::class_named("UIApplication");
     methods(
         application,
@@ -310,69 +288,6 @@ extern "C" fn app_scheduled_notifications(_this: Id, _selector: Sel) -> Id {
 extern "C" fn ignore_bool_bool(_this: Id, _selector: Sel, _first: u8, _second: u8) {}
 extern "C" fn ignore_integer_bool(_this: Id, _selector: Sel, _value: isize, _flag: u8) {}
 extern "C" fn ignore_bool_integer(_this: Id, _selector: Sel, _first: u8, _second: isize) {}
-
-// A spinner (UIActivityIndicatorView): a view of the right size that keeps
-// its settings; nothing spins on screen.
-extern "C" fn spinner_init_with_style(this: Id, _selector: Sel, style: isize) -> Id {
-    let side = if style == SPINNER_LARGE_STYLE {
-        SPINNER_LARGE_SIDE
-    } else {
-        SPINNER_SMALL_SIDE
-    };
-    property_set(this, "style", style as u64);
-    view_init_with_frame(
-        this,
-        0,
-        Rect {
-            origin: Point { x: 0.0, y: 0.0 },
-            size: Size {
-                width: side,
-                height: side,
-            },
-        },
-    )
-}
-
-extern "C" fn spinner_animating(this: Id, _selector: Sel) -> bool {
-    property_get(this, "animating").is_some_and(|value| value != 0)
-}
-
-define_property!(
-    spinner_hides_when_stopped,
-    spinner_store_hides_when_stopped,
-    "hidesWhenStopped",
-    bool,
-    true
-);
-// Small and white until told otherwise.
-define_property!(spinner_style, spinner_store_style, "style", isize, 1);
-define_property!(spinner_color, spinner_set_color, "color", id, 0);
-
-extern "C" fn spinner_set_style(this: Id, selector: Sel, style: isize) {
-    spinner_store_style(this, selector, style);
-    controls::own_size_changed(this);
-}
-
-/// Hides a spinner that stands still, unless the game wants it seen.
-pub(super) fn spinner_show(this: Id) {
-    let hidden = !spinner_animating(this, 0) && spinner_hides_when_stopped(this, 0);
-    runtime::send(this, "setHidden:", &[usize::from(hidden)]);
-}
-
-extern "C" fn spinner_set_hides_when_stopped(this: Id, selector: Sel, hides: u8) {
-    spinner_store_hides_when_stopped(this, selector, hides);
-    spinner_show(this);
-}
-
-extern "C" fn spinner_start(this: Id, _selector: Sel) {
-    property_set(this, "animating", 1);
-    spinner_show(this);
-}
-
-extern "C" fn spinner_stop(this: Id, _selector: Sel) {
-    property_set(this, "animating", 0);
-    spinner_show(this);
-}
 
 // A local notification only keeps what the game sets; scheduling one does
 // nothing, so it never shows.

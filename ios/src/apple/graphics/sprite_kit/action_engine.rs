@@ -437,7 +437,8 @@ fn evaluate_timing(spec: &ActionSpec, linear: f64) -> f64 {
     }
 }
 
-fn next_unit_random() -> f64 {
+/// A number from 0 up to 1, not 1 itself.
+pub(super) fn next_unit_random() -> f64 {
     let mut state = WAIT_SEED.load(Ordering::Relaxed);
     state = state
         .wrapping_mul(6_364_136_223_846_793_005)

@@ -3,12 +3,13 @@
 //! Used by `crate::apple::graphics::sprite_kit`, whose scenes are made of such pieces. Uses
 //! `super::{backend, constants, chip_pictures}` and `crate::apple::graphics::metal_shaders`.
 //!
-//! Main parts, in order: `Mixing`, `FlatPiece`, `FlatPass`, `draw_passes`, the shaders, and the pipelines.
+//! Main parts, in order: `Mixing`, `FlatPiece`, `FlatShader`, `FlatPass`, `draw_passes`, the shaders, and the pipelines.
 //!
 //! Every piece is a square laid over the target by three vectors. All pieces of a frame lie one after the
 //! other in one buffer, and neighbors with the same picture and mixing are drawn with one call.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use super::backend::{
     backend, BoundBuffer, ColorAttachmentBlend, RecordedCommand, RenderAction, RenderAttachmentSpec, RenderPassSpec,
@@ -22,7 +23,9 @@ use super::constants::{
     STEP_FUNCTION_PER_INSTANCE, STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL,
 };
 use super::MetalClearColor;
-use crate::apple::graphics::metal_shaders::{compile_msl, ShaderLibrary};
+use crate::apple::graphics::metal_shaders::{
+    compile_msl, ResourceBinding, ResourceKind, SamplerChoice, ShaderLibrary, ShaderStage, TranslatedFunction,
+};
 
 const CORNERS: usize = 4;
 /// `MTLLoadActionLoad`: the target keeps what it shows.
@@ -95,7 +98,7 @@ fragment float4 masked_color(Corner corner [[stage_in]], texture2d<float> pictur
 ";
 
 /// How a piece's colors go together with those already there; the first seven are SpriteKit's.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Mixing {
     Over,
     Add,
@@ -132,7 +135,100 @@ pub(crate) struct FlatPiece {
     pub(crate) filling: Filling,
 }
 
+/// What a shader of a game starts with: the values every piece gives, and where it writes its color.
+const OWN_SHADER_START: &str = "#version 300 es
+precision highp float;
+precision highp int;
+in vec2 v_spot;
+in vec2 v_face;
+in vec4 v_tint;
+in vec4 v_more;
+out vec4 sprite_color;
+uniform sampler2D u_texture;
+";
+
+/// A fragment shader written by a game, in OpenGL ES text that knows the names of [`OWN_SHADER_START`].
+pub(crate) struct FlatShader {
+    function: TranslatedFunction,
+    /// The chip's programs for the ways of mixing asked for so far; `None` for one that can't be made.
+    pipelines: Mutex<HashMap<Mixing, Option<u64>>>,
+}
+
+impl FlatShader {
+    /// `values` is how many `vec4`s of `sprite_values` it reads, `textures` the names of its other pictures.
+    pub(crate) fn new(text: String, values: usize, textures: Vec<String>) -> Self {
+        let mut source = OWN_SHADER_START.to_string();
+        for name in &textures {
+            source.push_str(&format!("uniform sampler2D {name};\n"));
+        }
+        source.push_str(&format!(
+            "layout(std140) uniform SpriteValues {{ vec4 sprite_values[{values}]; }};\n{text}"
+        ));
+        let names = std::iter::once("u_texture".to_string()).chain(textures);
+        let mut bindings: Vec<ResourceBinding> = names
+            .zip(0..)
+            .map(|(name, index)| ResourceBinding {
+                name,
+                kind: ResourceKind::Texture2D,
+                metal_index: index,
+                gl_binding: index,
+                byte_size: None,
+                sampler: SamplerChoice::Slot(0),
+                compares: false,
+            })
+            .collect();
+        bindings.push(ResourceBinding {
+            name: "SpriteValues".to_string(),
+            kind: ResourceKind::Buffer,
+            metal_index: 0,
+            gl_binding: 0,
+            byte_size: Some((values * 4 * NUMBER_BYTES) as u32),
+            sampler: SamplerChoice::Unsampled,
+            compares: false,
+        });
+        FlatShader {
+            function: TranslatedFunction {
+                name: "sprite_main".to_string(),
+                stage: ShaderStage::Fragment,
+                glsl_source: source,
+                vertex_attributes: Vec::new(),
+                bindings,
+                held: Vec::new(),
+                argument_layouts: Vec::new(),
+                shared_buffers: Vec::new(),
+                outputs_depth: false,
+                corner_varyings: Vec::new(),
+                constants: Vec::new(),
+            },
+            pipelines: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn pipeline(&self, mixing: Mixing) -> Option<u64> {
+        let mut known = self.pipelines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *known.entry(mixing).or_insert_with(|| {
+            let made = pipeline_with(self.function.clone(), mixing);
+            if let Err(problem) = &made {
+                crate::log!(
+                    "SpriteKit: a game's shader cannot be used: {problem}\n{}",
+                    self.function.glsl_source
+                );
+            }
+            made.ok()
+        })
+    }
+}
+
+/// A game's shader for one run, with its values and other pictures.
+struct OwnShader {
+    pipeline: u64,
+    values: Vec<u8>,
+    pictures: Vec<u64>,
+}
+
 struct Run {
+    /// Draws one piece alone.
+    own: Option<OwnShader>,
     picture: u64,
     mask: u64,
     smooth: bool,
@@ -180,6 +276,37 @@ impl FlatPass {
         self.push(piece, picture.handle(), mask.handle(), true, Mixing::ThroughMask);
     }
 
+    /// Draws a piece with a game's own shader; `false` when that can't be used, with nothing added.
+    pub(crate) fn add_shaded(
+        &mut self,
+        piece: &FlatPiece,
+        picture: Option<&ChipPicture>,
+        (smooth, mixing): (bool, Mixing),
+        shader: &FlatShader,
+        (values, pictures): (&[[f32; 4]], &[ChipPicture]),
+    ) -> bool {
+        let Some(pipeline) = shader.pipeline(mixing) else {
+            return false;
+        };
+        // A run of its own, that neither the piece before nor the one after joins.
+        self.push(piece, 0, u64::MAX, smooth, mixing);
+        self.used.extend(picture.into_iter().chain(pictures).cloned());
+        if let Some(run) = self.runs.last_mut() {
+            run.picture = picture.map_or(0, ChipPicture::handle);
+            run.mask = 0;
+            run.own = Some(OwnShader {
+                pipeline,
+                values: values
+                    .iter()
+                    .flatten()
+                    .flat_map(|number| number.to_ne_bytes())
+                    .collect(),
+                pictures: pictures.iter().map(ChipPicture::handle).collect(),
+            });
+        }
+        true
+    }
+
     fn hold(&mut self, picture: Option<&ChipPicture>) {
         let last = self.used.last().map_or(0, ChipPicture::handle);
         self.used
@@ -197,7 +324,7 @@ impl FlatPass {
         // A piece without a picture joins any run.
         if let Some(run) = self.runs.last_mut() {
             let same_picture = picture == 0 || run.picture == 0 || (run.picture == picture && run.smooth == smooth);
-            if run.mixing == mixing && run.mask == mask && same_picture {
+            if run.own.is_none() && run.mixing == mixing && run.mask == mask && same_picture {
                 if picture != 0 {
                     (run.picture, run.smooth) = (picture, smooth);
                 }
@@ -206,6 +333,7 @@ impl FlatPass {
             }
         }
         self.runs.push(Run {
+            own: None,
             picture,
             mask,
             smooth,
@@ -270,7 +398,20 @@ fn record(pass: &FlatPass, tools: &Tools, (buffer, length): (u64, usize), offset
     };
     let mut mixing = None;
     for run in &pass.runs {
-        if mixing != Some(run.mixing) {
+        if let Some(own) = &run.own {
+            mixing = None;
+            actions.push(RenderAction::SetPipeline(own.pipeline));
+            actions.push(RenderAction::SetFragmentBuffer {
+                index: 0,
+                binding: Some(BoundBuffer::InlineBytes(own.values.clone())),
+            });
+            actions.extend(
+                own.pictures
+                    .iter()
+                    .zip(1..)
+                    .map(|(&handle, index)| picture_at(index, handle)),
+            );
+        } else if mixing != Some(run.mixing) {
             mixing = Some(run.mixing);
             actions.push(RenderAction::SetPipeline(tools.pipelines[run.mixing as usize]));
         }
@@ -392,12 +533,22 @@ fn library() -> Result<&'static ShaderLibrary, String> {
         .map_err(Clone::clone)
 }
 
+/// One of the shaders above.
+fn function(name: &str) -> Result<TranslatedFunction, String> {
+    let known = library()?.functions.iter().find(|function| function.name == name);
+    known.cloned().ok_or(format!("no shader {name}"))
+}
+
 fn make_pipeline(mixing: Mixing) -> Result<u64, String> {
-    let library = library()?;
-    let function = |name: &str| {
-        let known = library.functions.iter().find(|function| function.name == name);
-        known.cloned().ok_or(format!("no shader {name}"))
+    let color = if mixing == Mixing::ThroughMask {
+        "masked_color"
+    } else {
+        "flat_color"
     };
+    pipeline_with(function(color)?, mixing)
+}
+
+fn pipeline_with(color: TranslatedFunction, mixing: Mixing) -> Result<u64, String> {
     let mut offset = 0;
     let vertex_attributes = ATTRIBUTES
         .iter()
@@ -413,14 +564,9 @@ fn make_pipeline(mixing: Mixing) -> Result<u64, String> {
             attribute
         })
         .collect();
-    let color = if mixing == Mixing::ThroughMask {
-        "masked_color"
-    } else {
-        "flat_color"
-    };
     backend().create_render_pipeline(&RenderPipelineSpec {
         vertex_function: function("flat_corner")?,
-        fragment_function: Some(function(color)?),
+        fragment_function: Some(color),
         vertex_attributes,
         vertex_layouts: vec![VertexLayoutSpec {
             buffer_index: 0,

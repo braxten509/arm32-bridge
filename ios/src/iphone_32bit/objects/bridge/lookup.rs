@@ -8,6 +8,7 @@
 //! Main parts, in order: `Target`, public `message_stub` and `framework_row`, internal
 //! `is_exception_class` and `host_signature`, and `Bridge` resolution/query methods.
 
+use crate::apple::shared::described;
 use crate::apple_objects::runtime;
 
 use super::super::classes::Lookup;
@@ -89,10 +90,24 @@ pub(super) fn host_signature(
     if let Some(types) = bridge.classes.types_for_selector(selector) {
         return Ok((Signature::parse_method(types)?, HostCallOptions::default()));
     }
+    if let Some((types, real_float)) = described_types(class, meta, selector) {
+        let options = HostCallOptions {
+            real_float,
+            real_float_result: real_float,
+            ..HostCallOptions::default()
+        };
+        return Ok((Signature::parse_method(&types)?, options));
+    }
     Err(format!(
         "{MISSING_METHOD}{}[{class} {selector}]: no type encoding for this framework selector (add it to framework_selectors.tsv)",
         if meta { "+" } else { "-" }
     ))
+}
+
+/// The types of a method that one of `apple::shared::described`'s tables made.
+fn described_types(class: &str, meta: bool, selector: &str) -> Option<(String, bool)> {
+    let class = runtime::existing_class(class, meta)?;
+    described::encoding(class, runtime::sel(selector))
 }
 
 impl Bridge {
@@ -102,8 +117,9 @@ impl Bridge {
         let host_selector = runtime::sel(selector);
         let framework = |class: &str, meta: bool| {
             self.framework_category(class, meta, selector).is_some()
-                || runtime::existing_class(class, meta)
+                || (runtime::existing_class(class, meta)
                     .is_some_and(|host| runtime::lock().lookup(host, host_selector).is_some())
+                    && self.can_be_called(class, meta, selector))
         };
         if self.classes.class(isa).is_some() {
             return match self.classes.lookup(isa, selector) {
@@ -115,6 +131,18 @@ impl Bridge {
         self.framework_by_guest
             .get(&isa)
             .is_some_and(|(class, meta)| framework(class, *meta))
+    }
+
+    /// Whether the values of a host method are known, so that a 32-bit game can call it. A game that is told
+    /// "no" takes its way for older iPhones.
+    fn can_be_called(&self, class: &str, meta: bool, selector: &str) -> bool {
+        let known = framework_row(class, selector).is_some()
+            || self.classes.types_for_selector(selector).is_some()
+            || described_types(class, meta, selector).is_some();
+        if !known {
+            crate::log!("{class} answers {selector}, but how a 32-bit game passes its values isn't known");
+        }
+        known
     }
 
     /// Whether the game itself answers `selector` for a receiver whose isa is

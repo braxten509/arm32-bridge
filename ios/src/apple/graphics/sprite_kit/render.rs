@@ -192,6 +192,13 @@ pub(super) fn render_node_bitmap(node: Id, view: &NodeView) -> Bitmap {
     framebuffer.into_bitmap()
 }
 
+/// Paints a list of pieces on an empty picture.
+pub(super) fn paint_pieces(pieces: &[Piece], (width, height): (usize, usize)) -> Bitmap {
+    let mut output = FrameBuffer::new(width, height, [0.0; 4]);
+    output.paint_all(pieces);
+    output.into_bitmap()
+}
+
 /// Composites `outgoing` and `incoming` according to `transition`'s progress.
 pub(super) fn blend_transition(
     outgoing: FrameBuffer,
@@ -217,6 +224,7 @@ pub(super) fn blend_transition(
                 factor: 1.0,
                 nearest: false,
                 blend_mode: BLEND_MODE_ALPHA,
+                shade: None,
             },
         };
         output.paint(&quad);
@@ -230,6 +238,8 @@ impl FrameBuffer {
             match piece {
                 Piece::Quad(quad) => self.paint(quad),
                 Piece::Cropped { content, mask } => self.paint_cropped(content, mask),
+                // The processor runs no shaders.
+                Piece::Shaded { content, .. } => self.paint_all(content),
             }
         }
     }

@@ -125,6 +125,9 @@ pub fn register(registry: &mut Registry) {
     services::game_controller::register(registry);
     shared::sdk_constants::register(registry);
     immutable_copies();
+    core_data::newer::register();
+    services::newer::register();
+    screens::controls::modern::register();
     shared::object::register_kind_questions();
 }
 

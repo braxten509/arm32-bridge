@@ -24,10 +24,12 @@ use super::render::{blend_transition, render_node_bitmap, render_scene, NodeView
 use super::scene::{
     apply_tree_constraints, convert_point_from_view, convert_point_to_view, scene_state, set_scene_view,
 };
+use super::sound_nodes::step_sounds;
 use super::state::{ActiveTransition, ViewRuntimeState, NODES, VIEWS};
 use super::texture::make_texture_from_bitmap;
 use super::touches::forward_touches;
 use super::transition::transition_spec;
+use super::video_nodes::step_videos;
 use super::{SCALE_MODE_RESIZE_FILL, VIEW_INSTANCE_SIZE};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::drawing;
@@ -118,6 +120,8 @@ pub(super) fn run_scene_frame(scene: Id, current_time: f64, delta_time: f64) {
         step_tree_actions(scene, delta_time);
         step_tree_emitters(scene, delta_time);
     }
+    step_sounds(scene);
+    step_videos(scene);
     if delegate != 0 && runtime::responds(delegate, "didEvaluateActionsForScene:") {
         runtime::send(delegate, "didEvaluateActionsForScene:", &[scene]);
     } else {

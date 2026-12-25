@@ -34,10 +34,10 @@ const ORIENTATION_VERTICAL: u32 = 2;
 const CURVE_PIXELS_PER_STEP: f64 = 2.0;
 const MAX_CURVE_STEPS: f64 = 16.0;
 
-struct PathOutlineBuilder {
-    path: Id,
-    scale: f64,
-    transform: Transform,
+pub(super) struct PathOutlineBuilder {
+    pub(super) path: Id,
+    pub(super) scale: f64,
+    pub(super) transform: Transform,
 }
 
 impl PathOutlineBuilder {

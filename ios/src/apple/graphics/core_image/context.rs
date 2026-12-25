@@ -13,12 +13,18 @@ use super::raster::{to_encoded, Area};
 use super::recipe::{covering, is_empty, is_endless, Recipe};
 use super::{adopt, counted_class, gl_draw, make, payload, release_object, retain_object, Payload};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::{draw_image_in, make_image, Bitmap, Space, PREMULTIPLIED_LAST};
+use crate::apple::graphics::drawing::{
+    draw_image_in, make_image, space_create_rgb, uikit_image_from_cg, Bitmap, Space, PREMULTIPLIED_LAST,
+};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::symbols;
+use std::sync::OnceLock;
 
+/// Small enough a file without visible loss.
+const JPEG_QUALITY: f64 = 0.9;
 /// `kCIFormatARGB8`, `kCIFormatRGBA8` and `kCIFormatBGRA8`.
 const FORMAT_ARGB8: i32 = 265;
 const FORMAT_RGBA8: i32 = 264;
@@ -140,6 +146,12 @@ pub(super) fn register() {
             ),
             ("inputImageMaximumSize", largest_size as usize),
             ("outputImageMaximumSize", largest_size as usize),
+            ("workingColorSpace", working_space as usize),
+            (
+                "PNGRepresentationOfImage:format:colorSpace:options:",
+                png_of_image as usize,
+            ),
+            ("JPEGRepresentationOfImage:colorSpace:options:", jpeg_of_image as usize),
             ("clearCaches", nothing as usize),
             ("reclaimResources", nothing as usize),
         ],
@@ -249,6 +261,37 @@ extern "C" fn create_image(this: Id, _: Sel, image: Id, rect: Rect) -> Id {
 /// Every format gives an 8-bit picture; a nil color space leaves the working values as they are.
 extern "C" fn create_image_in(this: Id, _: Sel, image: Id, rect: Rect, _format: i32, space: Id) -> Id {
     image_of(this, image, rect, space != 0)
+}
+
+/// The color space filters work in, made once.
+extern "C" fn working_space(_: Id, _: Sel) -> Id {
+    static SPACE: OnceLock<Id> = OnceLock::new();
+    *SPACE.get_or_init(|| space_create_rgb())
+}
+
+/// A whole image as a `UIImage`, for `UIKit` to pack.
+fn whole_picture(this: Id, image: Id) -> Option<Id> {
+    let recipe = recipe_of(image)?;
+    let picture = image_of(this, image, recipe.extent(), true);
+    let made = uikit_image_from_cg(picture, 1.0, 0);
+    counted::release(picture);
+    Some(made)
+}
+
+extern "C" fn png_of_image(this: Id, _: Sel, image: Id, _format: i32, _space: Id, _options: Id) -> Id {
+    let Some((address, _)) = symbols::lookup("_UIImagePNGRepresentation") else {
+        return 0;
+    };
+    let packed: extern "C" fn(Id) -> Id = unsafe { std::mem::transmute(address) };
+    whole_picture(this, image).map_or(0, |picture| packed(picture))
+}
+
+extern "C" fn jpeg_of_image(this: Id, _: Sel, image: Id, _space: Id, _options: Id) -> Id {
+    let Some((address, _)) = symbols::lookup("_UIImageJPEGRepresentation") else {
+        return 0;
+    };
+    let packed: extern "C" fn(Id, f64) -> Id = unsafe { std::mem::transmute(address) };
+    whole_picture(this, image).map_or(0, |picture| packed(picture, JPEG_QUALITY))
 }
 
 /// Draws the part `from` of an image into `into` of the context's screen or `CGContext`.

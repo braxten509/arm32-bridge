@@ -1,6 +1,6 @@
 //! CoreVideo pixel buffers as Core Image reads and writes them.
 //!
-//! Used by `super::{image, context}`. Uses `media::core_video` for the buffers and `drawing`
+//! Used by `super::{image, context}` and `graphics::sprite_kit`. Uses `media::core_video` for the buffers and `drawing`
 //! for bitmap layouts. Color buffers hold premultiplied pixels; YUV is read as BT.601.
 //!
 //! Main parts, in order: `bitmap_of_buffer`, `write_buffer`, and the YUV conversion.
@@ -14,7 +14,7 @@ use crate::apple::media::core_video::{
 use crate::apple_objects::runtime::Id;
 
 /// A copy of a pixel buffer's picture, or `None` for a format that can't be read.
-pub(super) fn bitmap_of_buffer(object: Id) -> Option<Bitmap> {
+pub(crate) fn bitmap_of_buffer(object: Id) -> Option<Bitmap> {
     with_locked_pixels(object, true, |buffer| {
         let (space, bytes_per_pixel, info) = match buffer.format {
             FORMAT_BGRA => (Space::Rgb, 4, PREMULTIPLIED_FIRST | ORDER_32_LITTLE),

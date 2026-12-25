@@ -110,6 +110,28 @@ pub(super) fn fields_of(scene: Id, time: f64) -> Vec<Field> {
         .collect()
 }
 
+/// How hard the scene's fields pull at a place on a body with a mass and a charge of 1 that rests there.
+pub(super) fn pull_at(scene: Id, x: f64, y: f64) -> Vector {
+    let body = Pulled {
+        at: metres(x, y),
+        velocity: Vector::default(),
+        mass: 1.0,
+        charge: 1.0,
+        mask: u32::MAX,
+        seconds: 1.0 / 60.0,
+    };
+    let mut whole = Vector::default();
+    for field in fields_of(scene, 0.0) {
+        if let Some(pull) = field.pull(&body, Point { x, y }) {
+            if field.exclusive {
+                return pull;
+            }
+            whole += pull;
+        }
+    }
+    whole
+}
+
 fn field_of(node: Id, time: f64) -> Option<Field> {
     let kind = KINDS
         .into_iter()

@@ -199,6 +199,13 @@ extern "C" fn item_time_for_machine_time(this: Id, _: Sel, _machine_time: i64) -
     item_time(this)
 }
 
+/// The picture to show now, as a pixel buffer to let go of; `None` when it was handed out before.
+pub fn newest_video_frame(output: Id) -> Option<Id> {
+    let time = item_time(output);
+    let buffer = has_new_buffer(output, 0, time).then(|| copy_buffer(output, 0, time, std::ptr::null_mut()))?;
+    (buffer != 0).then_some(buffer)
+}
+
 extern "C" fn has_new_buffer(this: Id, _: Sel, time: CmTime) -> bool {
     if !time.is_numeric() || !ensure_output_stream(this) {
         return false;

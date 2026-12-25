@@ -218,6 +218,26 @@ fn change_joints(world: Id, change: impl FnOnce(&mut Vec<Id>)) {
     }
 }
 
+pub(super) fn scene_of(world: Id) -> Id {
+    let guard = WORLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .as_ref()
+        .and_then(|map| map.get(&world))
+        .map_or(0, |state| state.scene)
+}
+
+/// The joints of every world that hold a body.
+pub(super) fn joints_of(body: Id) -> Vec<Id> {
+    let guard = WORLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let all = guard
+        .iter()
+        .flat_map(|map| map.values())
+        .flat_map(|world| &world.joints);
+    all.copied()
+        .filter(|joint| physics_joints::joins(*joint, body))
+        .collect()
+}
+
 /// Holds the joint's bodies as they are now. The world keeps the joint until it is removed.
 extern "C" fn world_add_joint(this: Id, _selector: Sel, joint: Id) {
     if joint == 0 {

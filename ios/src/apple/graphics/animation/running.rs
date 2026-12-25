@@ -22,7 +22,7 @@ use super::spring::Spring;
 use super::timing::timing_of;
 use super::values::{boxed_value, Value};
 use super::DEFAULT_DURATION;
-use crate::apple::core_data::{changes, run_loop, string};
+use crate::apple::core_data::{changes, collections, run_loop, string};
 use crate::apple::services::small_classes;
 use crate::apple_objects::runtime::{self, Id};
 
@@ -200,6 +200,43 @@ pub fn animate_view_change(layer: Id, key: &str, from: Value, timing: ViewTiming
     if let Some(spring) = timing.spring {
         spring.set_on(animation);
     }
+    let copy = add(layer, animation, key);
+    if let Some(entry) = running().iter_mut().find(|entry| entry.animation == copy) {
+        entry.begun_on_add = Some((timing.asked, std::thread::current().id()));
+    }
+    copy
+}
+
+/// Moves a view's layer through `values` of `key`, each at its part of the whole time (`times`, 0 to 1).
+///
+/// `mode` is a `CAAnimationCalculationMode`. Returns the animation started, as `animate_view_change` does.
+pub fn animate_view_keys(layer: Id, key: &str, values: &[Value], times: &[f64], mode: &str, timing: ViewTiming) -> Id {
+    let class = runtime::class_named("CAKeyframeAnimation");
+    let animation = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
+    let key = string::make(key);
+    let list = |items: Vec<Id>| collections::array_from(&items);
+    hold(animation, "keyPath", key);
+    hold(
+        animation,
+        "values",
+        list(values.iter().map(|&value| boxed_value(value)).collect()),
+    );
+    hold(
+        animation,
+        "keyTimes",
+        list(times.iter().map(|&time| boxed_value(Value::Number(time))).collect()),
+    );
+    hold(animation, "calculationMode", string::make(mode));
+    set_number(animation, "duration", timing.duration);
+    let begin = layers::local_time(layer, timing.asked) + timing.delay;
+    set_number(animation, "beginTime", begin);
+    if timing.delay > 0.0 {
+        hold(animation, "fillMode", string::make("backwards"));
+    }
+    set_number(animation, "repeatCount", timing.repeat_count);
+    set_number(animation, "autoreverses", timing.autoreverses as u8 as f64);
+    let functions = runtime::class_named("CAMediaTimingFunction");
+    hold(animation, "timingFunction", make_curve(functions, timing.curve));
     let copy = add(layer, animation, key);
     if let Some(entry) = running().iter_mut().find(|entry| entry.animation == copy) {
         entry.begun_on_add = Some((timing.asked, std::thread::current().id()));

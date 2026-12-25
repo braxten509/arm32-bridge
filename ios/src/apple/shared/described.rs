@@ -7,7 +7,7 @@
 //! One set of C functions serves all of them. Each finds out what to do from the class that owns the
 //! method and the method's name.
 //!
-//! Main parts, in order: the tables' types (`Described`, `Kind`, `Answer`, `Told`), `describe`, the
+//! Main parts, in order: the tables' types (`Described`, `Kind`, `Answer`, `Told`), `describe`, `extend`, the
 //! lookup, getters and setters, answers, and makers.
 
 use std::collections::hash_map::Entry;
@@ -148,21 +148,120 @@ pub fn describe(classes: &[Described]) {
     }
 }
 
+/// Adds a table's methods to classes that are there already; what they answer by now stays as it is.
+pub fn extend(classes: &[Described]) {
+    for described in classes {
+        let class = runtime::class_named(described.name);
+        if class == 0 {
+            continue;
+        }
+        let mut list: Vec<(String, usize)> = Vec::new();
+        {
+            let mut known = PROPERTIES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let known = known.get_or_insert_with(HashMap::new);
+            for &(name, kind) in described.properties {
+                for (method, function) in accessors(name, kind) {
+                    known.insert((class, runtime::sel(&method)), (name, kind));
+                    list.push((method, function));
+                }
+            }
+        }
+        let meta = lock().class_of(class);
+        let mut answers = ANSWERS.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let answers = answers.get_or_insert_with(HashMap::new);
+        for (name, answer) in described.of_object {
+            answers.insert((class, runtime::sel(name)), *answer);
+            list.push((name.to_string(), answer.function()));
+        }
+        let mut of_class: Vec<(&str, usize)> = Vec::new();
+        for (name, answer) in described.of_class {
+            answers.insert((meta, runtime::sel(name)), *answer);
+            of_class.push((name, answer.function()));
+        }
+        let missing = |owner: Class, name: &str| {
+            let selector = runtime::sel(name);
+            lock().lookup(owner, selector).is_none()
+        };
+        let list: Vec<(&str, usize)> = list
+            .iter()
+            .map(|(name, function)| (name.as_str(), *function))
+            .filter(|(name, _)| missing(class, name))
+            .collect();
+        of_class.retain(|(name, _)| missing(meta, name));
+        methods(class, &list);
+        class_methods(class, &of_class);
+    }
+}
+
+/// The methods that read and set one property.
+fn accessors(name: &str, kind: Kind) -> Vec<(String, usize)> {
+    let (getter, setter) = kind.functions();
+    let mut names = vec![
+        (name.to_string(), getter),
+        (format!("set{}:", capitalized(name)), setter),
+    ];
+    if matches!(kind, Kind::Flag(_)) {
+        names.push((format!("is{}", capitalized(name)), getter));
+    }
+    names
+}
+
+/// How a 32-bit game passes and gets the values of a described method (its type encoding), and whether a
+/// number in it is a C `float`; None for methods no table here has.
+pub fn encoding(class: Class, selector: Sel) -> Option<(String, bool)> {
+    let known = PROPERTIES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, kind)) = known.as_ref().and_then(|known| nearest(known, class, selector)) {
+        let letter = match kind {
+            Kind::Strong | Kind::Copied | Kind::Weak | Kind::Text(_) => "@",
+            Kind::Flag(_) => "c",
+            Kind::Whole(_) => "i",
+            Kind::Real(_) | Kind::Single(_) => "f",
+            Kind::Pair(_) => "{CGPoint=ff}",
+        };
+        let sets = lock().sel_name(selector).ends_with(':');
+        let text = if sets {
+            format!("v@:{letter}")
+        } else {
+            format!("{letter}@:")
+        };
+        return Some((text, matches!(kind, Kind::Single(_))));
+    }
+    drop(known);
+    let known = ANSWERS.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let answer = known.as_ref().and_then(|known| nearest(known, class, selector))?;
+    if lock().sel_name(selector).contains(':') {
+        return None;
+    }
+    let letter = match answer {
+        Answer::Nothing | Answer::Whole(_) => "i",
+        Answer::Real(_) => "f",
+        Answer::NoPlace => "{CGRect={CGPoint=ff}{CGSize=ff}}",
+        Answer::Set(..) | Answer::Close(..) => "v",
+        _ => "@",
+    };
+    Some((format!("{letter}@:"), false))
+}
+
+/// What the class itself or the nearest one it builds on has under `selector`.
+fn nearest<Value: Copy>(known: &HashMap<(Class, Sel), Value>, class: Class, selector: Sel) -> Option<Value> {
+    let state = lock();
+    let mut current = class;
+    while current != 0 {
+        if let Some(value) = known.get(&(current, selector)) {
+            return Some(*value);
+        }
+        current = state.classes.get(&current)?.superclass;
+    }
+    None
+}
+
 /// Gives a class properties, with their getters and setters, and lets its objects be copied.
 pub fn add_properties(class: Class, properties: &'static [(&'static str, Kind)]) {
     let mut list: Vec<(String, usize)> = Vec::new();
     let mut known = PROPERTIES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = known.get_or_insert_with(HashMap::new);
     for &(name, kind) in properties {
-        let (getter, setter) = kind.functions();
-        let mut names = vec![
-            (name.to_string(), getter),
-            (format!("set{}:", capitalized(name)), setter),
-        ];
-        if matches!(kind, Kind::Flag(_)) {
-            names.push((format!("is{}", capitalized(name)), getter));
-        }
-        for (method, function) in names {
+        for (method, function) in accessors(name, kind) {
             known.insert((class, runtime::sel(&method)), (name, kind));
             list.push((method, function));
         }
@@ -202,22 +301,16 @@ impl Answer {
     }
 }
 
-/// The class that brought the method `selector` to `object`, a class or an object.
-fn owner(object: Id, selector: Sel) -> Option<Class> {
-    let state = lock();
-    state.owner_of(state.class_of(object), selector)
-}
-
 fn property(object: Id, selector: Sel) -> Option<(&'static str, Kind)> {
-    let owner = owner(object, selector)?;
+    let class = lock().class_of(object);
     let known = PROPERTIES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    known.as_ref()?.get(&(owner, selector)).copied()
+    nearest(known.as_ref()?, class, selector)
 }
 
 fn answer_of(object: Id, selector: Sel) -> Option<Answer> {
-    let owner = owner(object, selector)?;
+    let class = lock().class_of(object);
     let known = ANSWERS.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    known.as_ref()?.get(&(owner, selector)).copied()
+    nearest(known.as_ref()?, class, selector)
 }
 
 /// The described properties of an object, its parents' too.

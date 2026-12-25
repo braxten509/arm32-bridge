@@ -50,6 +50,12 @@ pub(super) fn texture_size(texture: Id) -> Size {
 
 /// Builds a new `SKTexture` backed by `bitmap` at `scale` pixels per point.
 pub(super) fn make_texture_from_bitmap(bitmap: Bitmap, scale: f64) -> Id {
+    let texture = runtime::alloc_instance(runtime::class_named("SKTexture"));
+    make_texture_of_class(texture, bitmap, scale)
+}
+
+/// Gives a texture that was only made room for its picture.
+pub(super) fn make_texture_of_class(texture: Id, bitmap: Bitmap, scale: f64) -> Id {
     let scale = if scale > 0.0 { scale } else { 1.0 };
     let size = Size {
         width: bitmap.width as f64 / scale,
@@ -57,7 +63,6 @@ pub(super) fn make_texture_from_bitmap(bitmap: Bitmap, scale: f64) -> Id {
     };
     let shared = Arc::new(bitmap);
     let cg_image = drawing::make_image_shared(shared.clone());
-    let texture = runtime::alloc_instance(runtime::class_named("SKTexture"));
     store_texture(
         texture,
         TextureState {
@@ -69,6 +74,20 @@ pub(super) fn make_texture_from_bitmap(bitmap: Bitmap, scale: f64) -> Id {
             uses_mipmaps: false,
         },
     )
+}
+
+/// Puts another picture of the same size into a texture.
+pub(super) fn change_texture(texture: Id, bitmap: Arc<Bitmap>) {
+    let picture = drawing::make_image_shared(bitmap.clone());
+    let old = {
+        let mut guard = TEXTURES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = guard.as_mut().and_then(|map| map.get_mut(&texture)) else {
+            return;
+        };
+        state.bitmap = Some(bitmap);
+        std::mem::replace(&mut state.cg_image, picture)
+    };
+    counted::release(old);
 }
 
 /// Creates an `SKTexture` wrapping a `UIImage`.

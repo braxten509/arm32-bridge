@@ -99,6 +99,14 @@ pub(super) fn hold_bodies(joint: Id) {
     wake_bodies(joint);
 }
 
+pub(super) fn joins(joint: Id, body: Id) -> bool {
+    read_joint(
+        joint,
+        |state| state.body_first == body || state.body_second == body,
+        false,
+    )
+}
+
 pub(super) fn wake_bodies(joint: Id) {
     let pair = read_joint(joint, |state| (state.body_first, state.body_second), (0, 0));
     for body in [pair.0, pair.1] {

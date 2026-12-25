@@ -18,6 +18,8 @@ mod pixels;
 mod raster;
 mod recipe;
 
+pub(crate) use pixels::bitmap_of_buffer;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

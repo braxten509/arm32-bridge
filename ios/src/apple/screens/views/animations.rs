@@ -117,10 +117,6 @@ pub(super) fn register_class_methods(view_class: Class) {
                 animate_delay as usize,
             ),
             (
-                "animateKeyframesWithDuration:delay:options:animations:completion:",
-                animate_delay as usize,
-            ),
-            (
                 "animateWithDuration:delay:usingSpringWithDamping:initialSpringVelocity:options:animations:completion:",
                 animate_spring as usize,
             ),
@@ -129,6 +125,7 @@ pub(super) fn register_class_methods(view_class: Class) {
             ("areAnimationsEnabled", animations_enabled as usize),
         ],
     );
+    super::keyframes::register(view_class);
 }
 
 pub(super) fn with_open_blocks<Result>(action: impl FnOnce(&mut Vec<OpenBlock>) -> Result) -> Result {
@@ -261,22 +258,41 @@ pub(super) fn animate_with(
     completion: usize,
     later: impl FnOnce(Box<dyn FnOnce() + Send>),
 ) {
+    let started = animate_blocks(timing, animations);
+    if completion != 0 {
+        when_all_stopped(started, finished_block(completion), later);
+    }
+}
+
+/// Runs `animations` inside an open animation block; returns the animations it started.
+pub(super) fn animate_blocks(timing: BlockTiming, animations: usize) -> Vec<Id> {
     open_block(timing);
     if animations != 0 {
         unsafe { mach::call_block(animations) };
     }
-    let started = close_block();
-    if completion != 0 {
-        let block = mach::block_copy(completion as *mut _) as usize;
-        let done = Box::new(move |finished: bool| {
-            let header = block as *const BlockHeader;
-            let invoke: extern "C" fn(usize, u8) = unsafe { std::mem::transmute((*header).invoke) };
-            invoke(block, finished as u8);
-            // UIViewAnimationBlockDelegate lets go of its copy when it goes.
-            mach::block_release(block as *mut _);
-        });
-        when_all_stopped(started, done, later);
-    }
+    close_block()
+}
+
+/// Closes the innermost block without starting anything: what changed in it, with the values before.
+pub(super) fn close_changes() -> Vec<(Id, &'static str, Value)> {
+    let block = with_open_blocks(|blocks| blocks.pop());
+    let changes = block.map(|block| block.changes).unwrap_or_default();
+    changes
+        .into_iter()
+        .filter(|(view, key, before)| model_value(*view, key) != *before)
+        .collect()
+}
+
+/// Copies a completion block and returns what calls it once, with whether the animations got to their end.
+pub(super) fn finished_block(completion: usize) -> Box<dyn FnOnce(bool) + Send> {
+    let block = mach::block_copy(completion as *mut _) as usize;
+    Box::new(move |finished: bool| {
+        let header = block as *const BlockHeader;
+        let invoke: extern "C" fn(usize, u8) = unsafe { std::mem::transmute((*header).invoke) };
+        invoke(block, finished as u8);
+        // UIViewAnimationBlockDelegate lets go of its copy when it goes.
+        mach::block_release(block as *mut _);
+    })
 }
 
 pub(super) extern "C" fn animate_delay(
@@ -317,7 +333,7 @@ fn shown_value(view: Id, key: &str) -> Value {
 }
 
 /// Inherits duration and curve from an enclosing animation block unless overridden by options.
-fn inherited(mut timing: BlockTiming) -> BlockTiming {
+pub(super) fn inherited(mut timing: BlockTiming) -> BlockTiming {
     if let Some(outer) = with_open_blocks(|blocks| blocks.last().map(|block| block.timing)) {
         if timing.options & OVERRIDE_INHERITED_DURATION == 0 {
             timing.duration = outer.duration;

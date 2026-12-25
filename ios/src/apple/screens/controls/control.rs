@@ -67,6 +67,22 @@ pub(crate) fn listens_for(this: Id, events: usize) -> bool {
         .is_some_and(|list| list.iter().any(|entry| entry.events & events != 0))
 }
 
+/// The messages `target` gets from `this` for one of `events`.
+pub(super) fn actions_of(this: Id, target: Id, events: usize) -> Vec<Sel> {
+    TARGETS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|table| table.get(&this))
+        .map(|list| {
+            list.iter()
+                .filter(|entry| entry.target == target && entry.events & events != 0)
+                .map(|entry| entry.action)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Sends every target/action matching `events` through `-sendAction:to:forEvent:`.
 pub(crate) fn send_actions(this: Id, events: usize, event: Id) {
     let calls: Vec<(Id, Sel)> = TARGETS
@@ -232,7 +248,7 @@ pub(super) fn take_kept_state_values(button: Id) -> Vec<Id> {
             if owner != button {
                 return true;
             }
-            if key == "image" || key == "backgroundImage" {
+            if key == "image" || key == "backgroundImage" || key.starts_with("slider") {
                 kept.push(value);
             }
             false

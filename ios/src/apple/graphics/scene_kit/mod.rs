@@ -10,16 +10,22 @@
 
 mod action_runner;
 mod actions;
+mod bending;
 mod camera_light;
 mod chip;
+mod clipping;
 mod constraints;
+mod extrusions;
+mod force_fields;
 mod frames;
 mod geometry;
 mod geometry_buffers;
 mod held_nodes;
+mod joints;
 mod material;
 pub mod math;
 mod math_symbols;
+mod newer_values;
 mod node;
 mod node_animations;
 mod node_hierarchy;
@@ -27,6 +33,9 @@ mod node_methods;
 mod node_values;
 mod node_vectors;
 mod node_world;
+mod particle_settings;
+mod particle_squares;
+mod particles;
 mod physics;
 mod physics_queries;
 mod physics_world;
@@ -39,6 +48,7 @@ mod scene;
 mod scene_animation;
 mod scene_passes;
 mod scene_queries;
+mod scene_sounds;
 mod scene_view;
 mod shading;
 mod shape_pieces;
@@ -76,6 +86,13 @@ pub fn register(registry: &mut Registry) {
     scene_view::register();
     scene_passes::register();
     scene_animation::register();
+    bending::register();
+    particles::register(registry);
+    extrusions::register();
+    joints::register();
+    force_fields::register();
+    scene_sounds::register();
+    newer_values::register();
     for class in ANIMATED_CLASSES {
         node_animations::register_methods(runtime::class_named(class));
     }

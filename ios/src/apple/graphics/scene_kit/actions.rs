@@ -14,7 +14,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::math::{vector3_scale, ScnVector3};
+use super::math::{vector3_scale, ScnVector3, ScnVector4};
+use super::quaternion::{quaternion_from_axis_angle, quaternion_to_euler};
+use super::scene_sounds;
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -49,6 +51,8 @@ pub enum ActionKind {
     Wait,
     RemoveFromParent,
     RunBlock(usize),
+    /// Plays this `SCNAudioSource`.
+    PlaySound(Id),
     CustomBlock(usize),
     Sequence(Vec<ActionDefinition>),
     Group(Vec<ActionDefinition>),
@@ -97,6 +101,10 @@ pub(super) fn register() {
             ("waitForDuration:withRange:", action_wait_range as usize),
             ("removeFromParentNode", action_remove_from_parent as usize),
             ("runBlock:", action_run_block as usize),
+            ("playAudioSource:waitForCompletion:", action_play as usize),
+            ("rotateToAxisAngle:duration:", action_rotate_to_axis as usize),
+            // Scripts written in JavaScript are not run.
+            ("javaScriptActionWithScript:duration:", action_script as usize),
             ("runBlock:queue:", action_run_block_queue as usize),
             ("customActionWithDuration:actionBlock:", action_custom as usize),
             ("sequence:", action_sequence as usize),
@@ -251,6 +259,23 @@ extern "C" fn action_wait_range(_: Class, _: Sel, duration: f64, range: f64) -> 
 }
 extern "C" fn action_remove_from_parent(_: Class, _: Sel) -> Id {
     store_action(ActionKind::RemoveFromParent, 0.0)
+}
+extern "C" fn action_play(_: Class, _: Sel, source: Id, waits: u8) -> Id {
+    counted::keep(source);
+    let length = if waits != 0 && source != 0 {
+        scene_sounds::length_of(source)
+    } else {
+        0.0
+    };
+    store_action(ActionKind::PlaySound(source), length)
+}
+extern "C" fn action_rotate_to_axis(class: Class, selector: Sel, turn: ScnVector4, duration: f64) -> Id {
+    let angles = quaternion_to_euler(quaternion_from_axis_angle(turn));
+    let [x, y, z] = [angles.x, angles.y, angles.z].map(f64::from);
+    action_rotate_to_xyz(class, selector, x, y, z, duration)
+}
+extern "C" fn action_script(_: Class, _: Sel, _script: Id, duration: f64) -> Id {
+    store_action(ActionKind::Wait, duration)
 }
 extern "C" fn action_run_block(_: Class, _: Sel, block: usize) -> Id {
     let copied = if block != 0 {

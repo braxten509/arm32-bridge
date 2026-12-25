@@ -17,11 +17,13 @@ use super::frames::{self, frame_image, overlay_scene, present_view_frame};
 use super::held_nodes;
 use super::math::ScnVector3;
 use super::node_animations::presenting;
+use super::particles;
 use super::physics_world::step_physics_world;
 use super::scene::{ensure_scene_children, scene_paused};
 use super::scene_queries::{
     node_in_frustum, project_world_point, ray_hit_test_scene, resolve_camera_matrices, unproject_screen_point,
 };
+use super::scene_sounds;
 use super::transaction::{self, run_block_later};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -246,8 +248,12 @@ pub(super) fn step_scene(renderer: Id, current_time: f64, longest: f64) {
     if running && physics_world != 0 {
         step_physics_world(physics_world, root_node, delta);
     }
+    if running {
+        particles::step(root_node, physics_world, delta);
+    }
     notify_delegate_time(delegate, "renderer:didSimulatePhysicsAtTime:", renderer, current_time);
     held_nodes::step(root_node, renderer_point_of_view(renderer, 0), delta);
+    scene_sounds::step(root_node, renderer_point_of_view(renderer, 0));
     notify_delegate_time(delegate, "renderer:didApplyConstraintsAtTime:", renderer, current_time);
     let overlay = overlay_scene(renderer, 0);
     if overlay != 0 {

@@ -20,6 +20,7 @@ use super::{post, store_unavailable_error, FAILED, PURCHASING};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::run_loop::Work;
 use crate::apple::core_data::string;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple::shared::stubs;
@@ -63,6 +64,7 @@ pub(super) fn register() {
                 restore_for_user as usize,
             ),
             ("transactions", transactions as usize),
+            ("transactionObservers", observers as usize),
             // Nothing is ever bought here, so there is nothing to download.
             ("startDownloads:", stubs::ignore_object as usize),
             ("pauseDownloads:", stubs::ignore_object as usize),
@@ -221,6 +223,11 @@ extern "C" fn default_queue(_: Class, _: Sel) -> Id {
 /// Reports payments unrestricted (`YES`), matching a device without parental blocks.
 extern "C" fn can_make_payments(_: Class, _: Sel) -> bool {
     true
+}
+
+extern "C" fn observers(this: Id, _: Sel) -> Id {
+    let list = with_queue(this, |queue_state| queue_state.observers.clone());
+    counted::autorelease(collections::array_from(&list))
 }
 
 /// Adds an observer once and schedules delivery of waiting transactions and restores.

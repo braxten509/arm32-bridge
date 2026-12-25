@@ -13,10 +13,16 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
+use super::context_calls::{
+    graphics_begin_image_context_with_options, graphics_end_image_context,
+    graphics_get_image_from_current_image_context,
+};
 use super::image_objects::{image, make_image};
 use super::picture_files::write_png_file;
 use super::pixel_format::{Bitmap, Space, PREMULTIPLIED_LAST};
 use super::ui_image::{encode_png, upright_rgba};
+use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
@@ -245,6 +251,15 @@ fn copy_with(info: &views::ImageInfo, width: usize, height: usize, data: Vec<u8>
         cg: OnceLock::from(make_image(bitmap)),
         ..Default::default()
     })
+}
+
+/// An autoreleased copy of a `UIImage`, drawn into a picture of `size` points at the screen's scale.
+pub fn drawn_at_size(picture: Id, size: Size) -> Id {
+    graphics_begin_image_context_with_options(size, false, 0.0);
+    send_struct(picture, "drawInRect:", Rect::new(0.0, 0.0, size.width, size.height));
+    let made = graphics_get_image_from_current_image_context();
+    graphics_end_image_context();
+    made
 }
 
 /// A template picture in a color: only how see-through it is counts. 0 when it can't be read.

@@ -21,6 +21,7 @@ mod first_settings;
 mod hierarchy;
 mod image;
 mod image_view;
+mod keyframes;
 mod layer;
 mod layout;
 mod named_images;
@@ -71,6 +72,7 @@ pub(crate) use device::{built_for_ios6, reported_system_version, update_orientat
 pub(crate) use hierarchy::{convert_rect, detach, window_of};
 #[cfg(test)]
 pub use image::clear_app_files;
+pub(crate) use image::image_changed;
 pub use image::{image_info, image_points, make_image, ImageInfo};
 pub use image_view::{image_view_animating_at, image_view_drawn, image_view_shown};
 pub use layout::{display_pass, layout_pass};

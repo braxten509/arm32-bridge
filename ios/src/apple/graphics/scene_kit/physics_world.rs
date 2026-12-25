@@ -15,10 +15,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use super::force_fields::{fields_among, pull_of_fields};
+use super::joints;
 use super::math::{
     matrix4_transform_point, quaternion_from_axis_angle, quaternion_multiply, vector3_add, vector3_dot, vector3_length,
     vector3_scale, vector3_sub, ScnBoundingBox, ScnVector3, ScnVector4, VECTOR3_ZERO,
 };
+use super::newer_values::{by_parts, factors};
 use super::node::{
     box_corners, expand_bounds, node_local_bounds, node_set_orientation, node_set_world_position, node_state_snapshot,
     node_world_matrix,
@@ -104,32 +107,45 @@ pub(super) fn scene_root(world: Id) -> Id {
     with_world(world, |state| state.scene_root)
 }
 
+/// What everything in this world falls with.
+pub(super) fn gravity_of(world: Id) -> ScnVector3 {
+    with_world(world, |state| state.gravity)
+}
+
 /// Advances rigid-body physics for `world` over `delta_seconds` and dispatches contact callbacks.
 pub fn step_physics_world(world: Id, root_node: Id, delta_seconds: f64) {
     if world == 0 || root_node == 0 || delta_seconds <= 0.0 {
         return;
     }
-    let (gravity, speed, delegate) = with_world_mut(world, |state| {
+    let (gravity, speed, delegate, behaviors) = with_world_mut(world, |state| {
         state.scene_root = root_node;
-        (state.gravity, state.speed, state.contact_delegate)
+        (
+            state.gravity,
+            state.speed,
+            state.contact_delegate,
+            state.behaviors.clone(),
+        )
     });
     let step = (delta_seconds * speed.max(0.0)).min(0.05) as f32;
     if step <= 0.0 {
         return;
     }
     let mut body_nodes = Vec::new();
-    for node in collect_subtree_nodes(root_node) {
+    let nodes = collect_subtree_nodes(root_node);
+    let fields = fields_among(&nodes);
+    for node in nodes {
         let body = node_state_snapshot(node).physics_body;
         if body != 0 {
             body_nodes.push((node, body));
         }
     }
-    integrate_bodies(&body_nodes, gravity, step);
+    integrate_bodies(&body_nodes, &fields, gravity, step);
+    joints::hold(&behaviors, &body_nodes, step);
     let (began, updated, ended) = solve_collisions_and_contacts(world, &body_nodes);
     dispatch_contact_delegate(world, delegate, began, updated, ended);
 }
 
-fn integrate_bodies(body_nodes: &[(Id, Id)], gravity: ScnVector3, step: f32) {
+fn integrate_bodies(body_nodes: &[(Id, Id)], fields: &[(Id, Id)], gravity: ScnVector3, step: f32) {
     for &(node, body) in body_nodes {
         let snapshot = body_snapshot(body);
         if snapshot.body_type != BODY_DYNAMIC || snapshot.mass <= 0.0 {
@@ -140,11 +156,17 @@ fn integrate_bodies(body_nodes: &[(Id, Id)], gravity: ScnVector3, step: f32) {
         if snapshot.affected_by_gravity {
             acceleration = vector3_add(acceleration, gravity);
         }
+        if !fields.is_empty() {
+            let at = matrix4_transform_point(node_world_matrix(node), VECTOR3_ZERO);
+            acceleration = vector3_add(acceleration, pull_of_fields(fields, body, &snapshot, at));
+        }
         let linear_decay = (1.0 - snapshot.damping as f32 * step).clamp(0.0, 1.0);
         let next_velocity = vector3_scale(
             vector3_add(snapshot.velocity, vector3_scale(acceleration, step)),
             linear_decay,
         );
+        let [move_parts, spin_parts] = factors(body);
+        let next_velocity = by_parts(next_velocity, move_parts);
         let world_matrix = node_world_matrix(node);
         let world_position = ScnVector3 {
             x: world_matrix.values[12],
@@ -178,6 +200,11 @@ fn integrate_bodies(body_nodes: &[(Id, Id)], gravity: ScnVector3, step: f32) {
             }
         }
         angular.w *= angular_decay;
+        [angular.x, angular.y, angular.z] = [
+            angular.x * spin_parts.x,
+            angular.y * spin_parts.y,
+            angular.z * spin_parts.z,
+        ];
         if angular.w.abs() > 1e-6 {
             let spin = quaternion_from_axis_angle(ScnVector4 {
                 x: angular.x,

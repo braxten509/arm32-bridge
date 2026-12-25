@@ -39,6 +39,7 @@ mod haptics;
 mod helpers;
 mod keyboard_and_pointer;
 mod labels;
+pub(crate) mod modern;
 mod motion_effects;
 mod navigation;
 mod newer_views;
@@ -54,6 +55,7 @@ mod segments;
 mod shadow;
 mod sharing;
 mod sliders;
+mod spinners;
 mod stack_view;
 mod steppers;
 mod switches;
@@ -104,6 +106,7 @@ pub use notifications::{app_current_notification_settings, app_register_user_not
 pub(crate) use scroll::set_test_tracking;
 pub(crate) use scroll::{scrolling, tracking};
 pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
+pub(crate) use spinners::spinner_show;
 pub(crate) use tables::{clear_selection, deselect_path, registered_class, same_path, select_path, selected};
 
 /// Registers all UIKit control, text, scrolling, navigation, table, collection, alert, and picker classes.
@@ -117,6 +120,7 @@ pub fn register(registry: &mut Registry) {
     labels::register();
     control::register();
     sliders::register();
+    spinners::register();
     buttons::register();
     text_inputs::register_text_field();
     scroll::register();

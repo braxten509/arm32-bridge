@@ -52,7 +52,9 @@ pub use query::{
 pub(crate) use running::lead_changed;
 #[cfg(test)]
 pub(crate) use running::tick_at;
-pub use running::{add, animate_view_change, commit, reschedule, tick, uncommitted, when_stopped, ViewTiming};
+pub use running::{
+    add, animate_view_change, animate_view_keys, commit, reschedule, tick, uncommitted, when_stopped, ViewTiming,
+};
 pub use spring::Spring;
 pub use steered::{steer, stop_steering};
 pub use timing::{State, Timing};

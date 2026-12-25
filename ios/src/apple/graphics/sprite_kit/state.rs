@@ -3,7 +3,7 @@
 //! Used by every sibling module in `sprite_kit` to store per-object Rust state outside the
 //! Objective-C runtime lock and clean up entries when objects deallocate.
 //!
-//! Uses `super::bridge`, `super::transition`, `crate::apple::graphics::{drawing, geometry}`,
+//! Uses `super::{bridge, keyframes, transition}`, `crate::apple::graphics::{drawing, geometry}`,
 //! `crate::apple::shared::counted`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: default constants, state structs for nodes/sprites/labels/shapes/
@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use super::bridge::RetainedBlock;
+use super::keyframes::Track;
 use super::transition::TransitionKind;
 use super::Vector;
 use crate::apple::graphics::drawing::Bitmap;
@@ -42,6 +43,8 @@ pub(super) struct NodeState {
     pub(super) position: Point,
     pub(super) z_position: f64,
     pub(super) z_rotation: f64,
+    /// Turns around the x and the y axis; only an `SKTransformNode` has them.
+    pub(super) tilt: [f64; 2],
     pub(super) x_scale: f64,
     pub(super) y_scale: f64,
     pub(super) speed: f64,
@@ -66,6 +69,7 @@ impl Default for NodeState {
             position: Point::default(),
             z_position: 0.0,
             z_rotation: 0.0,
+            tilt: [0.0; 2],
             x_scale: 1.0,
             y_scale: 1.0,
             speed: 1.0,
@@ -233,6 +237,8 @@ pub(super) struct Particle {
     pub(super) rotation_speed: f64,
     pub(super) alpha: f64,
     pub(super) color: [f64; 4],
+    /// How much of the texture's own color gives way to `color`.
+    pub(super) color_blend: f64,
 }
 
 /// State for `SKEmitterNode`.
@@ -268,6 +274,13 @@ pub(super) struct EmitterState {
     pub(super) particle_color_blend_factor: f64,
     pub(super) particle_blend_mode: isize,
     pub(super) target_node: Id,
+    /// How far each particle's color and its blend factor may lie from the usual, and how fast they change.
+    pub(super) color_range: [f64; 4],
+    pub(super) color_speed: [f64; 4],
+    pub(super) color_blend_range: f64,
+    pub(super) color_blend_speed: f64,
+    /// What color, blend factor, alpha and scale are over a particle's life, from 0 to 1.
+    pub(super) tracks: [Option<Arc<Track>>; 4],
     pub(super) particles: Vec<Particle>,
     pub(super) random_seed: u64,
 }
@@ -308,6 +321,11 @@ impl Default for EmitterState {
             particle_color_blend_factor: 0.0,
             particle_blend_mode: super::BLEND_MODE_ALPHA,
             target_node: 0,
+            color_range: [0.0; 4],
+            color_speed: [0.0; 4],
+            color_blend_range: 0.0,
+            color_blend_speed: 0.0,
+            tracks: [None, None, None, None],
             particles: Vec::new(),
             random_seed: 0x5EED_CAFE_1234_5678,
         }
@@ -513,6 +531,11 @@ pub(super) fn cleanup_object(object: Id) {
     super::constraints::cleanup_constraints(object);
     super::transition::cleanup_transitions(object);
     super::node_pictures::forget_picture(object);
+    super::effects::forget_effect(object);
+    super::shader_values::forget_numbers(object);
+    super::tile_maps::forget_map(object);
+    super::sound_nodes::forget_sound(object);
+    super::video_nodes::forget_movie(object);
     crate::apple::graphics::metal::forget_view(object);
 
     if invalidated_link != 0 {

@@ -1,9 +1,9 @@
-//! `SKAction`s that follow a path, resize, change speed or mass, push a body, or call a method.
+//! `SKAction`s that follow a path, resize, change speed or mass, push a body, steer a sound, or call a method.
 //!
 //! Used by `action` (which holds a `MoreKind` like any other kind, and reverses it) and
 //! `action_effects` (which applies one each frame).
 //!
-//! Uses `super::{action, pushes, state}`, `crate::apple::graphics::{drawing, geometry}`,
+//! Uses `super::{action, newer_calls, pushes, sound_nodes, state}`, `crate::apple::graphics::{drawing, geometry}`,
 //! `crate::apple::shared` and `crate::apple_objects::runtime`. The rules, also those for playing
 //! backwards, were read from Apple's answers.
 //!
@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use super::action::{make_action, ActionKind, ActionSpec};
 use super::bridge::RetainedObject;
+use super::newer_calls::Dial;
 use super::pushes::{change_mass, mass_of, push, turn};
+use super::sound_nodes::SoundKind;
 use super::state::{NODES, SPRITES};
 use super::Vector;
 use crate::apple::graphics::drawing;
@@ -70,6 +72,14 @@ pub(super) enum MoreKind {
     Send {
         selector: Sel,
         target: Arc<RetainedObject>,
+    },
+    /// Steers an `SKAudioNode`.
+    Sound(SoundKind),
+    /// Changes a number of a field or a body.
+    Turned {
+        dial: Dial,
+        value: f64,
+        added: bool,
     },
 }
 
@@ -169,6 +179,20 @@ impl MoreKind {
             MoreKind::Turn { by, push } => MoreKind::Turn { by: -by, push },
             MoreKind::Speed { .. } => return (ActionKind::Wait { duration_range: 0.0 }, 0.0),
             MoreKind::Send { .. } => self.clone(),
+            MoreKind::Sound(kind) => match kind.reversed() {
+                Some(back) => MoreKind::Sound(back),
+                None => return (ActionKind::Wait { duration_range: 0.0 }, duration),
+            },
+            MoreKind::Turned {
+                dial,
+                value,
+                added: true,
+            } => MoreKind::Turned {
+                dial,
+                value: -value,
+                added: true,
+            },
+            MoreKind::Turned { .. } => return (ActionKind::Wait { duration_range: 0.0 }, duration),
             MoreKind::Resize { .. } | MoreKind::ScaleToSize(_) | MoreKind::Mass { .. } => {
                 return (ActionKind::Wait { duration_range: 0.0 }, duration)
             }
@@ -225,6 +249,11 @@ impl MoreKind {
                 let name = runtime::lock().sel_name(*selector);
                 runtime::send(target.object(), &name, &[node]);
             }
+            MoreKind::Sound(kind) => kind.apply(began.value, node, progress),
+            MoreKind::Turned { dial, value, added } => {
+                let to = if *added { began.value + value } else { *value };
+                dial.write(node, part(began.value, to));
+            }
         }
     }
 
@@ -240,6 +269,12 @@ impl MoreKind {
         with_sprite_size(node, |size| began.size = *size);
         if matches!(self, MoreKind::Mass { .. }) {
             began.value = mass_of(body_of(node));
+        }
+        if let MoreKind::Sound(kind) = self {
+            began.value = kind.begin(node);
+        }
+        if let MoreKind::Turned { dial, .. } = self {
+            began.value = dial.read(node);
         }
         began
     }

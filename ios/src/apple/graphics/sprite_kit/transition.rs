@@ -210,6 +210,8 @@ pub(super) fn register() {
                 "doorsOpenHorizontalWithDuration:",
                 transition_doors_open_horizontal as usize,
             ),
+            ("doorwayWithDuration:", transition_doors_open_horizontal as usize),
+            ("transitionWithCIFilter:duration:", transition_filter as usize),
             (
                 "doorsOpenVerticalWithDuration:",
                 transition_doors_open_vertical as usize,
@@ -256,6 +258,11 @@ fn make_transition(kind: TransitionKind, duration: f64, fade_color: [f64; 4]) ->
 
 extern "C" fn transition_cross_fade(_class: Class, _selector: Sel, duration: f64) -> Id {
     make_transition(TransitionKind::CrossFade, duration, [0.0, 0.0, 0.0, 1.0])
+}
+
+/// A game's own filter between two scenes isn't drawn; they fade over instead.
+extern "C" fn transition_filter(class: Class, selector: Sel, _filter: Id, duration: f64) -> Id {
+    transition_cross_fade(class, selector, duration)
 }
 
 extern "C" fn transition_fade(_class: Class, _selector: Sel, duration: f64) -> Id {

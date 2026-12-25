@@ -4,7 +4,7 @@
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
 //! Main parts, in order: `app`, `contacts`, `credentials`, `extras`, `game_center`, `game_controller`,
-//! `gameplay_kit`, `haptics`, `network`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
+//! `gameplay_kit`, `haptics`, `network`, `newer`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
 //! `unavailable`, `uniform_types`, and `user_activity`.
 
 pub mod app;
@@ -17,6 +17,7 @@ pub mod game_controller;
 pub mod gameplay_kit;
 pub mod haptics;
 pub mod network;
+pub mod newer;
 pub mod paths;
 #[allow(clippy::module_inception)]
 pub mod services;

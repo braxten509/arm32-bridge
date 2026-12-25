@@ -1,0 +1,36 @@
+//! What later systems than iOS 6 added to UIKit's classes, by kind.
+//!
+//! Used by `apple::register`, last of all, so that anything a class already answers stays as it is.
+//! Uses its own parts, `core_data::collections` and `shared::counted`.
+//!
+//! Main parts, in order: the parts, `list`, and `register`.
+
+mod actions;
+mod control_settings;
+mod pictures;
+mod screen_settings;
+mod symbols;
+mod system_colors;
+mod text_editing;
+mod touch_details;
+mod view_details;
+
+use crate::apple::core_data::collections;
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime::Id;
+
+/// A list that goes by itself.
+fn list(items: &[Id]) -> Id {
+    counted::autorelease(collections::array_from(items))
+}
+
+pub fn register() {
+    system_colors::register();
+    touch_details::register();
+    view_details::register();
+    text_editing::register();
+    actions::register();
+    pictures::register();
+    screen_settings::register();
+    control_settings::register();
+}

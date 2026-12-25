@@ -9,10 +9,15 @@
 //! `crate::apple::graphics::drawing`.
 //!
 //! Main parts, in order: render constants, `RenderOptions`/`ClipVertex`/`DrawItem` types, public
-//! `render_scene_to_bitmap`, near-plane clipping, and triangle/line/point rasterizers.
+//! `render_scene_to_bitmap`, and triangle/line/point rasterizers.
 
+use std::sync::Arc;
+
+use super::bending::mesh_now;
 use super::camera_light::{resolve_light, ResolvedLight, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL};
+use super::clipping::{clip_near_plane, edge_covers, edge_function, project_to_screen, ClipVertex, CLIP_NEAR_EPSILON};
 use super::geometry;
+use super::geometry_buffers::DecodedMesh;
 use super::material::{resolve_material, ResolvedMaterial, BLEND_ALPHA, BLEND_REPLACE, CULL_BACK, CULL_FRONT};
 use super::math::{
     matrix4_invert, matrix4_mirrors, matrix4_multiply, matrix4_transform_direction, matrix4_transform_point,
@@ -21,6 +26,8 @@ use super::math::{
 };
 use super::node::{node_world_matrix, state_effective_matrix, with_node};
 use super::node_hierarchy::walk_subtree;
+use super::particle_squares::{Cloud, View};
+use super::particles::clouds;
 use super::scene_queries::resolve_camera_matrices;
 use super::shading::{blend_pixel, fill_background, shade_fragment, FogSettings, FrameBuffer};
 use super::texture::SampledTexture;
@@ -28,7 +35,6 @@ use crate::apple::graphics::drawing::Bitmap;
 use crate::apple_objects::runtime::Id;
 
 const MAX_RENDER_DIMENSION: usize = 1024;
-const CLIP_NEAR_EPSILON: f32 = 1e-5;
 const AREA_EPSILON: f32 = 1e-6;
 
 /// Inputs configuring one software 3D render pass.
@@ -43,18 +49,9 @@ pub struct RenderOptions {
     pub height: usize,
 }
 
-#[derive(Clone, Copy)]
-struct ClipVertex {
-    clip: [f32; 4],
-    world_position: ScnVector3,
-    world_normal: ScnVector3,
-    texcoord: [f32; 2],
-    vertex_color: [f32; 4],
-}
-
 /// One node's geometry and how it stands in the world.
 pub(super) struct DrawItem {
-    pub(super) geometry: Id,
+    pub(super) mesh: Arc<DecodedMesh>,
     /// At least one; the parts of the mesh take turns with them.
     pub(super) materials: Vec<ResolvedMaterial>,
     pub(super) world_matrix: ScnMatrix4,
@@ -108,6 +105,16 @@ pub fn render_scene_to_bitmap(options: &RenderOptions) -> Bitmap {
 pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) -> SceneItems {
     let camera = resolve_camera_matrices(options.root_node, options.point_of_view, width as f32, height as f32);
     let (mut lights, mut draws) = gather_scene_items(options.root_node, camera.eye);
+    let view = View {
+        eye: camera.eye,
+        right: camera.right,
+        up: camera.up,
+    };
+    draws.extend(
+        clouds(options.root_node, view)
+            .into_iter()
+            .map(|cloud| item_of(cloud, camera.eye)),
+    );
     if lights.is_empty() && options.auto_default_lighting {
         append_default_lights(&mut lights, camera.eye);
     }
@@ -133,6 +140,21 @@ pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) 
     }
 }
 
+fn item_of(cloud: Cloud, eye: ScnVector3) -> DrawItem {
+    let away = vector3_sub(cloud.middle, eye);
+    DrawItem {
+        mesh: cloud.mesh,
+        materials: vec![cloud.material],
+        world_matrix: MATRIX4_IDENTITY,
+        normal_matrix: MATRIX4_IDENTITY,
+        mirrored: false,
+        rendering_order: 0,
+        opacity: cloud.opacity,
+        camera_distance_sq: vector3_dot(away, away),
+        transparent: true,
+    }
+}
+
 fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Vec<DrawItem>) {
     let mut lights = Vec::new();
     let mut draws = Vec::new();
@@ -145,7 +167,7 @@ fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Ve
         },
     );
     // A hidden node hides its whole subtree, and opacity multiplies down the tree.
-    walk_subtree(root_node, start, |_, state, (inherited_opacity, parent_matrix)| {
+    walk_subtree(root_node, start, |node, state, (inherited_opacity, parent_matrix)| {
         let opacity = state.opacity * inherited_opacity;
         if state.hidden || opacity <= 0.001 {
             return None;
@@ -174,8 +196,10 @@ fn gather_scene_items(root_node: Id, eye: ScnVector3) -> (Vec<ResolvedLight>, Ve
                         || mixes
                         || texture.is_some_and(SampledTexture::shows_through)
                 });
+            let (mesh, elsewhere) = mesh_now(node, state.geometry, world_matrix, eye);
+            let world_matrix = elsewhere.unwrap_or(world_matrix);
             draws.push(DrawItem {
-                geometry: state.geometry,
+                mesh,
                 materials,
                 world_matrix,
                 normal_matrix: matrix4_transpose(matrix4_invert(world_matrix)),
@@ -230,8 +254,7 @@ fn render_draw_item(
     lights: &[ResolvedLight],
     fog: &FogSettings,
 ) {
-    let geometry_id = item.geometry;
-    let mesh = geometry::decoded_mesh(geometry_id);
+    let mesh = &item.mesh;
     if mesh.positions.is_empty() {
         return;
     }
@@ -303,60 +326,6 @@ fn render_draw_item(
     }
 }
 
-fn lerp_vertex(first: ClipVertex, second: ClipVertex, fraction: f32) -> ClipVertex {
-    let mix = |left: f32, right: f32| left + (right - left) * fraction;
-    ClipVertex {
-        clip: [
-            mix(first.clip[0], second.clip[0]),
-            mix(first.clip[1], second.clip[1]),
-            mix(first.clip[2], second.clip[2]),
-            mix(first.clip[3], second.clip[3]),
-        ],
-        world_position: ScnVector3 {
-            x: mix(first.world_position.x, second.world_position.x),
-            y: mix(first.world_position.y, second.world_position.y),
-            z: mix(first.world_position.z, second.world_position.z),
-        },
-        world_normal: ScnVector3 {
-            x: mix(first.world_normal.x, second.world_normal.x),
-            y: mix(first.world_normal.y, second.world_normal.y),
-            z: mix(first.world_normal.z, second.world_normal.z),
-        },
-        texcoord: [
-            mix(first.texcoord[0], second.texcoord[0]),
-            mix(first.texcoord[1], second.texcoord[1]),
-        ],
-        vertex_color: [
-            mix(first.vertex_color[0], second.vertex_color[0]),
-            mix(first.vertex_color[1], second.vertex_color[1]),
-            mix(first.vertex_color[2], second.vertex_color[2]),
-            mix(first.vertex_color[3], second.vertex_color[3]),
-        ],
-    }
-}
-
-fn clip_near_plane(vertices: [ClipVertex; 3]) -> Vec<ClipVertex> {
-    let mut output = Vec::with_capacity(4);
-    for edge in 0..3 {
-        let current = vertices[edge];
-        let next = vertices[(edge + 1) % 3];
-        let current_dist = current.clip[2] + current.clip[3];
-        let next_dist = next.clip[2] + next.clip[3];
-        let current_inside = current_dist >= 0.0 && current.clip[3] > CLIP_NEAR_EPSILON;
-        let next_inside = next_dist >= 0.0 && next.clip[3] > CLIP_NEAR_EPSILON;
-        if current_inside {
-            output.push(current);
-        }
-        if current_inside != next_inside {
-            let denom = current_dist - next_dist;
-            if denom.abs() > CLIP_NEAR_EPSILON {
-                output.push(lerp_vertex(current, next, (current_dist / denom).clamp(0.0, 1.0)));
-            }
-        }
-    }
-    output
-}
-
 fn rasterize_clipped_triangle(
     framebuffer: &mut FrameBuffer,
     triangle: [ClipVertex; 3],
@@ -381,43 +350,6 @@ fn rasterize_clipped_triangle(
             rasterize_triangle(framebuffer, sub, material, item, eye, lights, fog);
         }
     }
-}
-
-fn project_to_screen(vertex: ClipVertex, width: f32, height: f32) -> ([f32; 3], f32) {
-    let inv_w = 1.0 / vertex.clip[3].max(CLIP_NEAR_EPSILON);
-    (
-        [
-            (vertex.clip[0] * inv_w * 0.5 + 0.5) * width,
-            (0.5 - vertex.clip[1] * inv_w * 0.5) * height,
-            vertex.clip[2] * inv_w * 0.5 + 0.5,
-        ],
-        inv_w,
-    )
-}
-
-fn edge_function(first: [f32; 3], second: [f32; 3], point_x: f32, point_y: f32) -> f32 {
-    (point_x - first[0]) * (second[1] - first[1]) - (point_y - first[1]) * (second[0] - first[0])
-}
-
-/// Whether a point is on the inner side of one edge.
-///
-/// A point exactly on an edge belongs to the triangle that has it as a top or left edge, so that
-/// two triangles sharing the edge never both draw it. The edge is measured from the same end for
-/// both of them, which keeps rounding from opening a gap.
-fn edge_covers(from: [f32; 3], to: [f32; 3], point_x: f32, point_y: f32, clockwise: bool) -> bool {
-    let turned = (from[0], from[1]) > (to[0], to[1]);
-    let side = if turned {
-        -edge_function(to, from, point_x, point_y)
-    } else {
-        edge_function(from, to, point_x, point_y)
-    };
-    let (across, down) = (to[0] - from[0], to[1] - from[1]);
-    let (side, across, down) = if clockwise {
-        (side, across, down)
-    } else {
-        (-side, -across, -down)
-    };
-    side > 0.0 || (side == 0.0 && (down > 0.0 || (down == 0.0 && across < 0.0)))
 }
 
 fn rasterize_triangle(

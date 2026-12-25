@@ -68,6 +68,8 @@ pub(super) struct Player {
     pub(super) wake: Condvar,
     pub(super) playing: AtomicBool,
     volume: AtomicU32,
+    /// The volume being faded to and the seconds left until it is reached.
+    fade: Mutex<Option<(f32, f64)>>,
     pan: AtomicU32,
     duration: Mutex<Option<f64>>,
     worker: Once,
@@ -84,6 +86,7 @@ impl Player {
             wake: Condvar::new(),
             playing: AtomicBool::new(false),
             volume: AtomicU32::new(1f32.to_bits()),
+            fade: Mutex::new(None),
             pan: AtomicU32::new(0f32.to_bits()),
             duration: Mutex::new(None),
             worker: Once::new(),
@@ -155,6 +158,7 @@ impl Player {
             return false;
         }
         let step = queue.rate / out_rate;
+        self.fade_by(frames as f64 / out_rate);
         let (left, right) = pan_gains(
             f32::from_bits(self.pan.load(Ordering::Relaxed)),
             f32::from_bits(self.volume.load(Ordering::Relaxed)),
@@ -193,6 +197,27 @@ impl Player {
             self.wake.notify_all();
         }
         false
+    }
+
+    /// Brings the volume the given seconds closer to where it is faded to.
+    fn fade_by(&self, seconds: f64) {
+        let Ok(mut fade) = self.fade.try_lock() else { return };
+        let Some((goal, left)) = *fade else { return };
+        let volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
+        let share = if left > seconds { (seconds / left) as f32 } else { 1.0 };
+        self.volume
+            .store((volume + (goal - volume) * share).to_bits(), Ordering::Relaxed);
+        *fade = (left > seconds).then_some((goal, left - seconds));
+    }
+
+    /// Sets the volume, over some seconds of playing if there are any.
+    fn set_volume(&self, volume: f32, seconds: f64) {
+        let goal = volume.clamp(0.0, 1.0);
+        let mut fade = self.fade.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *fade = (seconds > 0.0).then_some((goal, seconds));
+        if fade.is_none() {
+            self.volume.store(goal.to_bits(), Ordering::Relaxed);
+        }
     }
 
     pub(super) fn duration(&self) -> f64 {
@@ -349,6 +374,9 @@ pub(super) fn register() {
             ("isPlaying", player_is_playing as usize),
             ("volume", player_volume as usize),
             ("setVolume:", player_set_volume as usize),
+            ("setVolume:fadeDuration:", player_fade_volume as usize),
+            ("currentDevice", stubs::return_nil as usize),
+            ("setCurrentDevice:", stubs::ignore_object as usize),
             ("pan", player_pan as usize),
             ("setPan:", player_set_pan as usize),
             ("numberOfLoops", player_loops as usize),
@@ -483,7 +511,13 @@ extern "C" fn player_is_playing(this: Id, _: Sel) -> bool {
 
 extern "C" fn player_set_volume(this: Id, _: Sel, volume: f32) {
     if let Some(player) = player_of(this) {
-        player.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        player.set_volume(volume, 0.0);
+    }
+}
+
+extern "C" fn player_fade_volume(this: Id, _: Sel, volume: f32, seconds: f64) {
+    if let Some(player) = player_of(this) {
+        player.set_volume(volume, seconds);
     }
 }
 

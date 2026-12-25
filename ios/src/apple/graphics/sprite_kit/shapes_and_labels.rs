@@ -347,7 +347,7 @@ extern "C" fn label_set_blend_mode(this: Id, _selector: Sel, mode: isize) {
     with_label_mut(this, |state| state.blend_mode = mode);
 }
 
-fn make_shape_with_path(class: Class, path: Id) -> Id {
+pub(super) fn make_shape_with_path(class: Class, path: Id) -> Id {
     let instance = runtime::send(runtime::alloc_instance(class), "init", &[]);
     with_shape_mut(instance, |state| state.path = path);
     instance

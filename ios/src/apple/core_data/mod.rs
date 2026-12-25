@@ -33,6 +33,7 @@ mod json_reader;
 pub mod keychain;
 pub mod locks;
 pub mod managed_objects;
+pub mod newer;
 pub mod numbers;
 pub mod operations;
 mod paragraph_style;
