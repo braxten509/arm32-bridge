@@ -182,12 +182,12 @@ pub(super) fn enclosing_scroll_views(view: Id) -> Vec<(Id, u8)> {
 }
 
 /// Returns a scroll view's current `contentOffset`, which equals its `bounds.origin`.
-pub(super) fn content_offset_of(view: Id) -> Point {
+pub(crate) fn content_offset_of(view: Id) -> Point {
     view_state(view).bounds_origin
 }
 
 /// Clamps `offset` between the scroll view's inset start and inset end bounds.
-pub(super) fn clamp_content_offset(view: Id, offset: Point) -> Point {
+pub(crate) fn clamp_content_offset(view: Id, offset: Point) -> Point {
     let size = view_state(view).frame.size;
     let inset: Insets = match property_get(view, "contentInset") {
         Some(pointer) => unsafe { *(pointer as *const Insets) },
@@ -208,7 +208,7 @@ pub(super) fn clamp_content_offset(view: Id, offset: Point) -> Point {
 }
 
 /// Moves a scroll view at rest back when it shows a place past the end of its content.
-fn stay_within_end(view: Id) {
+pub(crate) fn stay_within_end(view: Id) {
     let moving = |name: &str| runtime::send(view, name, &[]) & 0xFF != 0;
     if moving("isDragging") || moving("isDecelerating") {
         return;
@@ -339,6 +339,15 @@ extern "C" fn scroll_set_content_offset_animated(this: Id, _: Sel, offset: Point
     }
     if content_offset_of(this) != offset {
         scroll_motion::start_slide(this, offset, SlideEnd::Animation);
+    }
+}
+
+/// Scrolls to `offset` the way a game would ask for it.
+pub(crate) fn scroll_to_offset(view: Id, offset: Point, animated: bool) {
+    let selector = runtime::sel("setContentOffset:animated:");
+    if let Some(found) = runtime::imp_for(view, selector) {
+        let method: extern "C" fn(Id, Sel, Point, u8) = unsafe { std::mem::transmute(found) };
+        method(view, selector, offset, u8::from(animated));
     }
 }
 

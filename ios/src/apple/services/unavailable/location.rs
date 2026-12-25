@@ -93,6 +93,12 @@ pub(super) fn register(registry: &mut Registry) {
         ],
     );
 
+    let circle = define_class("CLCircularRegion", "CLRegion", 8);
+    methods(
+        circle,
+        &[("initWithCenter:radius:identifier:", region_init_circular as usize)],
+    );
+
     let location = define_class("CLLocationManager", "NSObject", 8);
     class_methods(
         location,

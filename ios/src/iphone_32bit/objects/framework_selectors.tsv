@@ -332,6 +332,7 @@ addObstacles:	v@:@
 addOperation:	v@:@
 addOperationWithBlock:	v@:@?
 addOperations:waitUntilFinished:	v@:@c
+addOptionWithTitle:image:order:handler:	v@:@@i@?
 addOutput:	v@:@
 addOverlay:	v@:@
 addOverlays:	v@:@
@@ -664,6 +665,7 @@ archiver:willReplaceObject:withObject:	v@:@@@
 archiverDidFinish:	v@:@
 archiverWillFinish:	v@:@
 areAnimationsEnabled	c@:
+areKeysAvailable:	c@:@
 areWirelessRoutesAvailable	c@:
 area	f@:
 areasOfInterest	@@:
@@ -1064,6 +1066,8 @@ cachedResponse	@@:
 cachedResponseForRequest:	@@:@
 cachedSnapshot	@@:
 calculateAccumulatedFrame	{CGRect={CGPoint=ff}{CGSize=ff}}@:
+calculateDirectionsWithCompletionHandler:	v@:@?
+calculateETAWithCompletionHandler:	v@:@?
 calculationMode	@@:
 calculationMode	i@:	class:SCNMorpher
 calendar	@@:
@@ -1196,6 +1200,7 @@ captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:	v@:@@@@
 captureOutput:didOutputMetadataObjects:fromConnection:	v@:@@@
 captureOutput:didOutputSampleBuffer:fromConnection:	v@:@^{opaqueCMSampleBuffer=}@
 captureOutput:didStartRecordingToOutputFileAtURL:fromConnections:	v@:@@@
+capturePhotoWithSettings:delegate:	v@:@@
 captureStillImageAsynchronouslyFromConnection:completionHandler:	v@:@@?
 captureStreams	v@:
 carPlaySetting	i@:
@@ -1295,6 +1300,7 @@ childNodesPassingTest:	@@:@?
 childViewControllers	@@:
 children	@@:
 chooseBestHostPlayerWithCompletionHandler:	v@:@?
+chooseBestHostingPlayerWithCompletionHandler:	v@:@?
 circle	@@:
 circleWithCenterCoordinate:radius:	@@:{CLLocationCoordinate2D=dd}d
 circleWithMapRect:	@@:{MKMapRect={MKMapPoint=dd}{MKMapSize=dd}}
@@ -1464,6 +1470,8 @@ condition	i@:
 coneWithTopRadius:bottomRadius:height:	@@:fff
 configuration	@@:
 configurationName	@@:
+configurationWithActions:	@@:@
+configurationWithIdentifier:previewProvider:actionProvider:	@@:@@?@?
 configurationWithName:sessionRole:	@@:@@
 configurations	@@:
 configurePersistentStoreCoordinatorForURL:ofType:modelConfiguration:storeOptions:error:	c@:@@@@^@
@@ -1583,6 +1591,7 @@ contentSize	{CGSize=ff}@:
 contentSizeForViewInPopover	{CGSize=ff}@:
 contentStretch	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 contentURL	@@:
+contentURLForProductID:	@@:@
 contentVersion	@@:
 contentVerticalAlignment	i@:
 contentView	@@:
@@ -1612,6 +1621,7 @@ contextWithEAGLContext:options:	@@:@@
 contextWithMTLDevice:	@@:@
 contextWithMTLDevice:options:	@@:@@
 contextWithOptions:	@@:@
+contextualActionWithStyle:title:handler:	@@:i@@?
 continueAnimationWithTimingParameters:durationFactor:	v@:@f
 continueSpeaking	c@:
 continueTrackingWithTouch:withEvent:	c@:@@
@@ -2013,6 +2023,7 @@ delete:	v@:@
 deleteBackward	v@:
 deleteCacheWithName:	v@:@
 deleteCharactersInRange:	v@:{_NSRange=II}
+deleteContentForProductID:	v@:@
 deleteCookie:	v@:@
 deleteCookie:completionHandler:	v@:@@?
 deleteDrawable	v@:
@@ -2046,6 +2057,7 @@ descriptionFunction	^?@:
 descriptionInStringsFileFormat	@@:
 descriptionWithLocale:	@@:@
 descriptionWithLocale:indent:	@@:@I
+descriptorForRequiredKeysForStyle:	@@:i
 descriptors	@@:
 deselectAnnotation:animated:	v@:@c
 deselectItemAtIndexPath:animated:	v@:@c
@@ -2230,6 +2242,8 @@ documentInteractionControllerViewForPreview:	@@:@
 documentInteractionControllerWillBeginPreview:	v@:@
 documentInteractionControllerWillPresentOpenInMenu:	v@:@
 documentInteractionControllerWillPresentOptionsMenu:	v@:@
+documentMenuWasCancelled:	v@:@
+documentPickerWasCancelled:	v@:@
 documentState	I@:
 doesNotRecognizeSelector:	v@::
 doesRelativeDateFormatting	c@:
@@ -3153,6 +3167,7 @@ heightAnchor	@@:
 helpAnchor	@@:
 hiddenPointerStyle	@@:
 hide	@@:
+hideMenuFromView:	v@:@
 hidesAccessoryWhenEditing	c@:
 hidesBackButton	c@:
 hidesBottomBarWhenPushed	c@:
@@ -3386,12 +3401,14 @@ initWithAsset:error:	@@:@^@
 initWithAsset:presetName:	@@:@@
 initWithAssetWriterInput:sourcePixelBufferAttributes:	@@:@@
 initWithAttributedString:	@@:@
+initWithAudioEngine:	@@:@
 initWithAudioResourceID:parameters:relativeTime:	@@:I@d
 initWithAudioResourceID:parameters:relativeTime:duration:	@@:I@dd
 initWithAudioSession:error:	@@:@^@
 initWithAudioTracks:audioSettings:	@@:@@
 initWithAuthenticationChallenge:sender:	@@:@@
 initWithAuthorizationRequests:	@@:@
+initWithBarButtonItems:representativeItem:	@@:@@
 initWithBarButtonSystemItem:target:action:	@@:i@:
 initWithBase64EncodedData:options:	@@:@I
 initWithBase64EncodedString:options:	@@:@I
@@ -3402,6 +3419,7 @@ initWithBool:	@@:c
 initWithBoundingQuad:minimumCellSize:	@@:{CLLocationCoordinate2D=dd}f	float
 initWithBounds:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}
 initWithBounds:format:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
+initWithBoundsSize:requestHandler:	@@:{CGSize=ff}@?
 initWithBytes:length:	@@:^vI
 initWithBytes:length:encoding:	@@:^vII
 initWithBytes:objCType:	@@:^v*
@@ -3432,6 +3450,7 @@ initWithCVPixelBuffer:options:	@@:^{__CVBuffer=}@
 initWithCalendarIdentifier:	@@:@
 initWithCapacity:	@@:I
 initWithCategory:	@@:@
+initWithCenter:radius:identifier:	@@:{CLLocationCoordinate2D=dd}d@
 initWithChainRootNode:	@@:@
 initWithChanges:	@@:@
 initWithChar:	@@:c
@@ -3463,6 +3482,7 @@ initWithContentsOfURL:error:	@@:@^@
 initWithContentsOfURL:fileTypeHint:error:	@@:@@^@
 initWithContentsOfURL:options:	@@:@@
 initWithContentsOfURL:options:error:	@@:@I^@
+initWithContentsOfURL:soundBankURL:error:	@@:@@^@
 initWithContentsOfURL:usedEncoding:error:	@@:@^I^@
 initWithControlPoint1:controlPoint2:	@@:{CGPoint=ff}{CGPoint=ff}
 initWithControlPoints::::	@@:ffff	float
@@ -3481,6 +3501,7 @@ initWithData:ofType:	@@:@@
 initWithData:options:	@@:@@
 initWithData:options:documentAttributes:error:	@@:@@^@^@
 initWithData:scale:	@@:@f
+initWithData:soundBankURL:error:	@@:@@^@
 initWithDataRepresentation:relativeToURL:	@@:@@
 initWithDayOfTheWeek:weekNumber:	@@:ii
 initWithDecimal:	@@:{NSDecimal=I[8S]}
@@ -3492,6 +3513,7 @@ initWithDictionary:	@@:@
 initWithDictionary:copyItems:	@@:@c
 initWithDictionary:error:	@@:@^@
 initWithDisplayP3Red:green:blue:alpha:	@@:ffff
+initWithDocumentTypes:inMode:	@@:@i
 initWithDomain:code:userInfo:	@@:@i@
 initWithDomain:type:name:	@@:@@@
 initWithDomain:type:name:port:	@@:@@@i
@@ -3578,6 +3600,7 @@ initWithKeyOptions:valueOptions:capacity:	@@:III
 initWithKeyPath:type:	@@:@i
 initWithKeyPointerFunctions:valuePointerFunctions:capacity:	@@:@@I
 initWithKeyframeValues:times:	@@:@@
+initWithLabel:value:	@@:@@
 initWithLatitude:longitude:	@@:dd
 initWithLayer:	@@:@
 initWithLayoutTag:	@@:I
@@ -3586,6 +3609,7 @@ initWithLeftExpression:rightExpression:customSelector:	@@:@@:
 initWithLeftExpression:rightExpression:modifier:type:options:	@@:@@III
 initWithLength:	@@:I
 initWithLocaleIdentifier:	@@:@
+initWithLocalizedName:	@@:@
 initWithLong:	@@:i
 initWithLongLong:	@@:q
 initWithMachPort:	@@:I
@@ -3604,6 +3628,7 @@ initWithMemoryCapacity:diskCapacity:directoryURL:	@@:II@
 initWithMemoryCapacity:diskCapacity:diskPath:	@@:II@
 initWithMergeType:	@@:I
 initWithName:	@@:@
+initWithName:actionHandler:	@@:@@?
 initWithName:bundle:	@@:@@
 initWithName:data:	@@:@@
 initWithName:float:	@@:@f	float
@@ -3611,6 +3636,7 @@ initWithName:matrixFloat2x2:	@@:@{CLLocationCoordinate2D=dd}
 initWithName:object:userInfo:	@@:@@@
 initWithName:reason:userInfo:	@@:@@@
 initWithName:sessionRole:	@@:@@
+initWithName:target:selector:	@@:@@:
 initWithName:texture:	@@:@@
 initWithName:value:	@@:@@
 initWithName:vectorFloat2:	@@:@d
@@ -3649,6 +3675,7 @@ initWithParameterID:value:	@@:@f	float
 initWithParameterID:value:relativeTime:	@@:@fd	float
 initWithParent:userInfo:	@@:@@
 initWithPass:	@@:@
+initWithPasses:	@@:@
 initWithPath:	@@:@
 initWithPattern:options:error:	@@:@I^@
 initWithPatternImage:	@@:@
@@ -3673,12 +3700,20 @@ initWithProperties:	@@:@
 initWithProtectionSpace:proposedCredential:previousFailureCount:failureResponse:error:sender:	@@:@@i@@@
 initWithProtocolFamily:socketType:protocol:address:	@@:iii@
 initWithProtocolFamily:socketType:protocol:socket:	@@:iiii
+initWithProximityUUID:identifier:	@@:@@
 initWithProxyHost:port:type:realm:authenticationMethod:	@@:@i@@@
+initWithQueue:	@@:@
 initWithRadius:	@@:f	float
 initWithRandomSource:lowestValue:highestValue:	@@:@ii
 initWithRandomSource:mean:deviation:	@@:@ff	float
 initWithReceiptProperties:	@@:@
 initWithReceiverBlock:	@@:@?
+initWithRecordID:action:	@@:@I
+initWithRecordType:	@@:@
+initWithRecordType:predicate:options:	@@:@@I
+initWithRecordType:predicate:subscriptionID:options:	@@:@@@I
+initWithRecordType:recordID:	@@:@@
+initWithRecordType:zoneID:	@@:@@
 initWithRed:green:blue:	@@:fff
 initWithRed:green:blue:	@@:fff	float,class:GCColor
 initWithRed:green:blue:alpha:	@@:ffff
@@ -3734,6 +3769,7 @@ initWithString:	@@:@
 initWithString:attributes:	@@:@@
 initWithString:locale:	@@:@@
 initWithString:relativeToURL:	@@:@@
+initWithStringValue:	@@:@
 initWithStyle:	@@:i
 initWithStyle:reuseIdentifier:	@@:i@
 initWithSuiteName:	@@:@
@@ -3787,6 +3823,8 @@ initWithURL:callbackURLScheme:completionHandler:	@@:@@@?
 initWithURL:configuration:	@@:@@
 initWithURL:entersReaderIfAvailable:	@@:@c
 initWithURL:fileType:error:	@@:@@^@
+initWithURL:format:error:	@@:@@^@
+initWithURL:inMode:	@@:@i
 initWithURL:options:	@@:@@
 initWithURL:options:error:	@@:@I^@
 initWithURL:parameters:requestMethod:	@@:@@i
@@ -3794,6 +3832,7 @@ initWithURL:resolvingAgainstBaseURL:	@@:@c
 initWithURL:settings:error:	@@:@@^@
 initWithURL:statusCode:HTTPVersion:headerFields:	@@:@i@@
 initWithURL:trackID:sourceTimeRange:targetTimeRange:	@@:@i{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}
+initWithURLs:inMode:	@@:@i
 initWithUTF8String:	@@:*
 initWithUUIDBytes:	@@:^C
 initWithUUIDString:	@@:@
@@ -3809,12 +3848,15 @@ initWithValues:count:	@@:^fI	in-array
 initWithVideoFileNamed:	@@:@
 initWithVideoTracks:videoSettings:	@@:@@
 initWithVideoURL:	@@:@
+initWithView:	@@:@
 initWithWhite:alpha:	@@:ff
 initWithWindowScene:	@@:@
 initWithX:	@@:f
 initWithX:Y:	@@:ff
 initWithX:Y:Z:	@@:fff
 initWithX:Y:Z:W:	@@:ffff
+initWithZoneID:	@@:@
+initWithZoneName:ownerName:	@@:@@
 initialLayoutAttributesForAppearingDecorationElementOfKind:atIndexPath:	@@:@@
 initialLayoutAttributesForAppearingItemAtIndexPath:	@@:@
 initialLayoutAttributesForAppearingSupplementaryElementOfKind:atIndexPath:	@@:@@
@@ -4125,6 +4167,7 @@ isInserted	c@:
 isInstanceOf:	c@:@
 isInterleaved	c@:
 isInterrupted	c@:
+isKeyAvailable:	c@:@
 isKeyWindow	c@:
 isKindOfClass:	c@:#
 isKindOfEntity:	c@:@
@@ -4385,6 +4428,7 @@ labelFontSize	f@:
 labelNodeWithAttributedText:	@@:@
 labelNodeWithFontNamed:	@@:@
 labelNodeWithText:	@@:@
+labeledValueWithLabel:value:	@@:@@
 lacunarity	d@:
 landscapeImagePhone	@@:
 landscapeImagePhoneInsets	{UIEdgeInsets=ffff}@:
@@ -4537,6 +4581,8 @@ loadFileURL:allowingReadAccessToURL:	@@:@@
 loadFriendPlayersWithCompletionHandler:	v@:@?
 loadFriendsWithCompletionHandler:	v@:@?
 loadFromContents:ofType:error:	c@:@@^@
+loadFromData:options:error:	c@:@i^@
+loadFromURL:options:error:	c@:@i^@
 loadHTMLString:baseURL:	v@:@@
 loadHTMLString:baseURL:	@@:@@	class:WKWebView
 loadImageWithCompletionHandler:	v@:@?
@@ -4618,12 +4664,14 @@ localizedStringForCountryCode:	@@:@
 localizedStringForCurrencyCode:	@@:@
 localizedStringForDate:relativeToDate:	@@:@@
 localizedStringForKey:value:table:	@@:@@@
+localizedStringForLabel:	@@:@
 localizedStringForLanguageCode:	@@:@
 localizedStringForLocaleIdentifier:	@@:@
 localizedStringForScriptCode:	@@:@
 localizedStringForStatusCode:	@@:i
 localizedStringForVariantCode:	@@:@
 localizedStringFromDate:dateStyle:timeStyle:	@@:@II
+localizedStringFromDateComponents:unitsStyle:	@@:@i
 localizedStringFromNumber:numberStyle:	@@:@I
 localizedStringFromPersonNameComponents:style:options:	@@:@II
 localizedStringFromTimeInterval:	@@:d
@@ -5646,7 +5694,9 @@ personViewDelegate	@@:
 phase	i@:
 phoneNumber	@@:
 phoneNumberCheckingResultWithRange:phoneNumber:	@@:{_NSRange=II}@
+phoneNumberWithStringValue:	@@:@
 phoneticRepresentation	@@:
+photoSettingsWithFormat:	@@:@
 physicalInputProfile	@@:
 physicalMemory	Q@:
 physicsBody	@@:
@@ -6053,6 +6103,7 @@ purpleColor	@@:
 purpose	@@:
 pushDirection	{CGVector=ff}@:
 pushNavigationItem:animated:	v@:@c
+pushTokenForType:	@@:@
 pushViewController:animated:	v@:@c
 pushWithDirection:duration:	@@:id
 pyramidWithWidth:height:length:	@@:fff
@@ -6503,7 +6554,10 @@ replicatorConstraintWithTarget:	@@:@
 reportAchievementWithCompletionHandler:	v@:@?
 reportAchievements:withCompletionHandler:	v@:@@?
 reportAchievements:withEligibleChallenges:withCompletionHandler:	v@:@@@?
+reportCallWithUUID:endedAtDate:reason:	v@:@@i
+reportCallWithUUID:updated:	v@:@@
 reportEndpoint	@@:
+reportNewIncomingCallWithUUID:update:completion:	v@:@@@?
 reportScoreWithCompletionHandler:	v@:@?
 reportScores:withCompletionHandler:	v@:@@?
 reportScores:withEligibleChallenges:withCompletionHandler:	v@:@@@?
@@ -6546,9 +6600,11 @@ requestPlayerItemForVideo:options:resultHandler:	i@:@@@?
 requestReview	v@:
 requestReviewInScene:	v@:@
 requestSceneSessionActivation:userActivity:options:errorHandler:	v@:@@@@?
+requestSiriAuthorization:	v@:@?
 requestStartDate	@@:
 requestThumbnailImagesAtTimes:timeOption:	v@:@i
 requestTrackingAuthorizationWithCompletionHandler:	v@:@?
+requestTransaction:completion:	v@:@@?
 requestType	I@:
 requestWhenInUseAuthorization	v@:
 requestWithIdentifier:content:trigger:	@@:@@@
@@ -6706,6 +6762,7 @@ roundsToMinuteInterval	c@:
 routeButtonImageForState:	@@:I
 routeButtonRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 row	i@:
+rowActionWithStyle:title:handler:	@@:i@@?
 rowHeight	f@:
 rowSizeForComponent:	{CGSize=ff}@:i
 ruleWithBlockPredicate:action:	@@:@?@?
@@ -6996,6 +7053,7 @@ sendAsynchronousRequest:queue:completionHandler:	v@:@@@?
 sendBeforeDate:components:from:reserved:	c@:@@@I
 sendBeforeDate:msgid:components:from:reserved:	c@:@I@@I
 sendData:toPeers:withDataMode:error:	c@:@@i^@
+sendData:toPlayers:dataMode:error:	c@:@@i^@
 sendData:toPlayers:withDataMode:error:	c@:@@i^@
 sendDataToAllPeers:withDataMode:error:	c@:@i^@
 sendDataToAllPlayers:withDataMode:error:	c@:@i^@
@@ -8382,6 +8440,7 @@ setPresentsWithGesture:	v@:c
 setPreservesDepth:	v@:c
 setPreservesSuperviewLayoutMargins:	v@:c
 setPressedChangedHandler:	v@:@?
+setPrimaryLanguage:	v@:@
 setPrimitiveValue:forKey:	v@:@@
 setPrintFormatter:	v@:@
 setPrintFormatters:	v@:@
@@ -9216,6 +9275,7 @@ showFromRect:inView:animated:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}@c
 showFromTabBar:	v@:@
 showFromToolbar:	v@:@
 showInView:	v@:@
+showMenuFromView:rect:	v@:@{CGRect={CGPoint=ff}{CGSize=ff}}
 showPreviewsSetting	i@:
 showViewController:sender:	v@:@@
 showingDeleteConfirmation	c@:
@@ -9440,6 +9500,7 @@ startVideoCapture	c@:
 startVoiceChatWithParticipantID:error:	c@:@^@
 startWirelessControllerDiscoveryWithCompletionHandler:	v@:@?
 startWithCompletionHandler:	v@:@?
+startWithQueue:completionHandler:	v@:@@?
 startWriting	c@:
 state	i@:
 state	I@:	class:UIControl
@@ -9548,12 +9609,16 @@ stringForKey:	@@:@
 stringForObjectValue:	@@:@
 stringFromByteCount:	@@:q
 stringFromByteCount:countStyle:	@@:qi
+stringFromContact:	@@:@
+stringFromContact:style:	@@:@i
 stringFromDate:	@@:@
 stringFromDate:timeZone:formatOptions:	@@:@@I
 stringFromDate:toDate:	@@:@@
+stringFromDateComponents:	@@:@
 stringFromItems:	@@:@
 stringFromNumber:	@@:@
 stringFromPersonNameComponents:	@@:@
+stringFromTimeInterval:	@@:d
 stringRepresentation	@@:
 stringValue	@@:
 stringWithCString:	@@:*
@@ -10496,6 +10561,7 @@ willMoveFromView:	v@:@
 willMoveToAnimator:	v@:@
 willMoveToParentViewController:	v@:@
 willMoveToSuperview:	v@:@
+willMoveToView:	v@:@
 willMoveToWindow:	v@:@
 willPresentActionSheet:	v@:@
 willPresentAlertView:	v@:@

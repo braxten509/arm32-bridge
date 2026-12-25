@@ -43,6 +43,11 @@ thread_local! {
 /// Tracks `+setAnimationsEnabled:` and `+performWithoutAnimation:`.
 static ANIMATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
 
+/// Whether changes may be shown moving.
+pub(crate) fn may_animate() -> bool {
+    ANIMATIONS_ENABLED.load(Ordering::Relaxed)
+}
+
 /// A block's timing and the `UIViewAnimationOptions` bitmask it was given.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct BlockTiming {

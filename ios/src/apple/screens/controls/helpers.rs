@@ -263,7 +263,7 @@ pub(super) fn set_frame(view: Id, frame: Rect) {
 }
 
 /// Creates a `UIColor` from RGBA components.
-pub(super) fn colored(rgba: [f64; 4]) -> Id {
+pub(crate) fn colored(rgba: [f64; 4]) -> Id {
     make_color(rgba)
 }
 

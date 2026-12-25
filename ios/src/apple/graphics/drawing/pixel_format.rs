@@ -247,6 +247,9 @@ impl Bitmap {
     /// Converts all rows top-to-bottom into packed straight RGBA bytes with no row padding.
     pub fn straight_rgba(&self) -> Option<Vec<u8>> {
         let layout = self.layout()?;
+        if self.width == 0 || self.height == 0 {
+            return Some(Vec::new());
+        }
         // Four-byte layouts convert via a lookup table matching `read_straight` + `to_byte`.
         if let (Some(fast), 4) = (layout.fast, layout.bytes) {
             let table = straight_table();

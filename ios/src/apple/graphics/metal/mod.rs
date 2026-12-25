@@ -66,7 +66,8 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
 pub(crate) use chip_pictures::{
-    copy_of, copy_with_smaller, owns_window_frames, show_waiting_frames, shown_frame, ChipPicture, Targets,
+    copy_of, copy_unmultiplied, copy_with_smaller, owns_window_frames, show_waiting_frames, shown_frame, ChipPicture,
+    Targets,
 };
 pub(crate) use constants::pixel_format_info;
 pub(crate) use device::system_default_device;

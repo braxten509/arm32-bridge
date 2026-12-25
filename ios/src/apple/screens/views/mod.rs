@@ -60,7 +60,7 @@ pub use crate::apple::shared::properties::{
 #[cfg(test)]
 pub(crate) use accelerometer::reset_for_tests as reset_accelerometer_for_tests;
 pub(crate) use accelerometer::{cancel_shake_for_pause, deliver_sample as deliver_accelerometer_sample};
-pub(crate) use animations::will_change;
+pub(crate) use animations::{may_animate, will_change};
 pub use application::ignoring_touches;
 pub use color::color;
 #[cfg(test)]

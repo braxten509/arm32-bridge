@@ -41,7 +41,7 @@ impl Drop for Held {
     }
 }
 
-/// A picture on the chip, colors multiplied by their alpha; it goes with its last holder.
+/// A picture on the chip, colors multiplied by their alpha unless it says otherwise; it goes with its last holder.
 #[derive(Clone)]
 pub(crate) struct ChipPicture(Arc<Held>);
 
@@ -68,19 +68,24 @@ impl ChipPicture {
 
     /// Like `of`, with ever smaller copies that keep the picture calm when it is seen from afar.
     fn with_smaller(bitmap: &Bitmap) -> Option<Self> {
-        let spec = spec_of(bitmap.width.max(1), bitmap.height.max(1));
-        let levels = spec.width.max(spec.height).ilog2() as usize + 1;
-        let made = Self::made(TextureSpec {
-            mipmap_level_count: levels,
-            ..spec
-        })?
-        .filled_with(bitmap)?;
-        if levels > 1 {
-            let texture_handle = made.handle();
+        Self::made(spec_with(bitmap, true))?.filled_with(bitmap)?.shrunk()
+    }
+
+    /// Fills in the smaller copies, when there is room for them.
+    fn shrunk(self) -> Option<Self> {
+        if self.has_smaller() {
+            let texture_handle = self.handle();
             let shrink = RecordedCommand::Blit(vec![BlitAction::GenerateMipmaps { texture_handle }]);
             backend().execute_commands(&[shrink], &[]).ok()?;
         }
-        Some(made)
+        Some(self)
+    }
+
+    /// A copy whose colors are kept as they are where the picture is clear, for pictures that hold numbers.
+    fn unmultiplied(bitmap: &Bitmap, with_smaller: bool) -> Option<Self> {
+        let made = Self::made(spec_with(bitmap, with_smaller))?;
+        made.fill(&bitmap.straight_rgba()?, bitmap.width * BYTES_PER_PIXEL);
+        made.shrunk()
     }
 
     fn filled_with(self, bitmap: &Bitmap) -> Option<Self> {
@@ -205,6 +210,16 @@ fn spec_of(width: usize, height: usize) -> TextureSpec {
     }
 }
 
+/// What a copy of `bitmap` has to be, with or without ever smaller copies.
+fn spec_with(bitmap: &Bitmap, with_smaller: bool) -> TextureSpec {
+    let spec = spec_of(bitmap.width.max(1), bitmap.height.max(1));
+    let levels = spec.width.max(spec.height).ilog2() as usize + 1;
+    TextureSpec {
+        mipmap_level_count: if with_smaller { levels } else { spec.mipmap_level_count },
+        ..spec
+    }
+}
+
 fn sampled_spec((width, height): (usize, usize), samples: usize) -> TextureSpec {
     TextureSpec {
         texture_type: if samples > 1 {
@@ -251,9 +266,16 @@ struct Copied {
     used: usize,
 }
 
+/// How a bitmap is copied.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Manner {
+    with_smaller: bool,
+    unmultiplied: bool,
+}
+
 struct Copies {
-    /// By the bitmap's address, and whether the copy has smaller ones.
-    known: Option<HashMap<(usize, bool), Copied>>,
+    /// By the bitmap's address, and how it was copied.
+    known: Option<HashMap<(usize, Manner), Copied>>,
     frame: usize,
 }
 
@@ -265,24 +287,43 @@ fn copies() -> MutexGuard<'static, Copies> {
 
 /// The chip's copy of `bitmap`, made the first time it is asked for.
 pub(crate) fn copy_of(bitmap: &Arc<Bitmap>) -> Option<ChipPicture> {
-    find_or_copy(bitmap, false)
+    let manner = Manner {
+        with_smaller: false,
+        unmultiplied: false,
+    };
+    find_or_copy(bitmap, manner)
 }
 
 /// Like `copy_of`, with ever smaller copies for pictures seen from afar.
 pub(crate) fn copy_with_smaller(bitmap: &Arc<Bitmap>) -> Option<ChipPicture> {
-    find_or_copy(bitmap, true)
+    let manner = Manner {
+        with_smaller: true,
+        unmultiplied: false,
+    };
+    find_or_copy(bitmap, manner)
 }
 
-fn find_or_copy(bitmap: &Arc<Bitmap>, with_smaller: bool) -> Option<ChipPicture> {
+/// A copy that keeps the colors of clear places, for pictures that hold numbers instead of colors.
+pub(crate) fn copy_unmultiplied(bitmap: &Arc<Bitmap>, with_smaller: bool) -> Option<ChipPicture> {
+    let manner = Manner {
+        with_smaller,
+        unmultiplied: true,
+    };
+    find_or_copy(bitmap, manner)
+}
+
+fn find_or_copy(bitmap: &Arc<Bitmap>, manner: Manner) -> Option<ChipPicture> {
     let mut copies = copies();
     let frame = copies.frame;
     let known = copies.known.get_or_insert_with(HashMap::new);
-    let key = (Arc::as_ptr(bitmap) as usize, with_smaller);
+    let key = (Arc::as_ptr(bitmap) as usize, manner);
     if let Some(copy) = known.get_mut(&key) {
         copy.used = frame;
         return Some(copy.picture.clone());
     }
-    let picture = if with_smaller {
+    let picture = if manner.unmultiplied {
+        ChipPicture::unmultiplied(bitmap, manner.with_smaller)?
+    } else if manner.with_smaller {
         ChipPicture::with_smaller(bitmap)?
     } else {
         ChipPicture::of(bitmap)?

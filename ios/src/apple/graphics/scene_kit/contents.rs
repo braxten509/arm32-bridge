@@ -28,7 +28,7 @@ pub(super) fn picture_in(contents: Id) -> Option<Arc<Bitmap>> {
     } else if is("NSURL") {
         image_of_file(&string::get(runtime::send(contents, "path", &[])))
     } else if is("SKTexture") {
-        return sprite_kit::picture_of_texture(contents).filter(|bitmap| bitmap.layout().is_some());
+        return sprite_kit::picture_of_texture(contents).filter(|bitmap| can_cover(bitmap));
     } else if is("CALayer") {
         match runtime::send(contents, "contents", &[]) {
             shown if shown != 0 && runtime::is_kind_of(shown, runtime::class_named("CGImage")) => shown,
@@ -40,7 +40,11 @@ pub(super) fn picture_in(contents: Id) -> Option<Arc<Bitmap>> {
     if image == 0 {
         return None;
     }
-    drawing::image_bitmap(image).filter(|bitmap| bitmap.layout().is_some())
+    drawing::image_bitmap(image).filter(|bitmap| can_cover(bitmap))
+}
+
+fn can_cover(bitmap: &Bitmap) -> bool {
+    bitmap.width > 0 && bitmap.height > 0 && bitmap.layout().is_some()
 }
 
 /// The images of files by their paths; 0 for those that can't be read. A material asks again for every frame.

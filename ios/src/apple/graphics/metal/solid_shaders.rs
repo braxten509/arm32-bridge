@@ -327,7 +327,7 @@ static float4 straight(float4 found) {
     return found.a > 0.0 ? float4(found.rgb / found.a, found.a) : found;
 }
 static float number_of(constant Layers& layers, int part, float4 found) {
-    float sum = dot(straight(found), layers.lines[part * 3 + 2]);
+    float sum = dot(found, layers.lines[part * 3 + 2]);
     return layers.lines[part * 3 + 1].w > 0.5 ? 1.0 - sum : sum;
 }
 static float3 flat_side(float3 side, float3 normal) {
@@ -349,49 +349,61 @@ const LAYER_INPUTS: &str = ", constant Layers& layers [[buffer(3)]],
 
 const LAYER_STEPS: &str = "
     float4 raw_spots = point.raw_spots;
-    // Read outside of any condition, since how small a picture is seen is found from the spots nearby.
-    float4 multiplied_here = multiplied.sample(multiplied_reading, spot_on(layers, 0, raw_spots));
-    float4 clear_here = clear.sample(clear_reading, spot_on(layers, 1, raw_spots));
-    float4 shiny_here = shiny.sample(shiny_reading, spot_on(layers, 2, raw_spots));
-    float4 glowing_here = glowing.sample(glowing_reading, spot_on(layers, 3, raw_spots));
-    float4 metal_here = metal.sample(metal_reading, spot_on(layers, 4, raw_spots));
-    float4 rough_here = rough.sample(rough_reading, spot_on(layers, 5, raw_spots));
-    float4 corners_here = corners.sample(corners_reading, spot_on(layers, 6, raw_spots));
-    float2 bumps_spot = spot_on(layers, 7, raw_spots);
-    float4 bumps_here = bumps.sample(bumps_reading, bumps_spot);
-    float3 world_right = dfdx(point.world);
-    float3 world_down = dfdy(point.world);
-    float2 spot_right = dfdx(bumps_spot);
-    float2 spot_down = dfdy(bumps_spot);
-    if (is_there(layers, 0)) { surface.multiply *= straight(multiplied_here).rgb; }
-    if (is_there(layers, 1)) { surface.solid = number_of(layers, 1, clear_here); }
-    if (is_there(layers, 2)) { surface.specular *= straight(shiny_here).rgb; }
-    if (is_there(layers, 3)) { surface.emission *= straight(glowing_here).rgb; }
-    if (is_there(layers, 4)) { surface.metal *= number_of(layers, 4, metal_here); }
-    if (is_there(layers, 5) && look.shine.z > 0.5) {
-        surface.rough = clamp(look.specular.w * number_of(layers, 5, rough_here), 0.05, 1.0);
-        float rest = clamp(1.0 - surface.rough, 0.05, 1.0);
-        surface.exponent = max(rest * rest * 128.0, 4.0);
+    // Whether a part has a picture is the same for all spots, so that it can be read inside the condition.
+    if (is_there(layers, 0)) {
+        surface.multiply *= multiplied.sample(multiplied_reading, spot_on(layers, 0, raw_spots)).rgb;
     }
-    if (is_there(layers, 6)) { surface.around *= number_of(layers, 6, corners_here); }
+    if (is_there(layers, 1)) {
+        surface.solid = number_of(layers, 1, clear.sample(clear_reading, spot_on(layers, 1, raw_spots)));
+    }
+    if (is_there(layers, 2)) {
+        surface.specular *= shiny.sample(shiny_reading, spot_on(layers, 2, raw_spots)).rgb;
+    }
+    if (is_there(layers, 3)) {
+        surface.emission *= glowing.sample(glowing_reading, spot_on(layers, 3, raw_spots)).rgb;
+    }
+    if (is_there(layers, 4)) {
+        surface.metal *= number_of(layers, 4, metal.sample(metal_reading, spot_on(layers, 4, raw_spots)));
+    }
+    if (is_there(layers, 5)) {
+        float rough_here = number_of(layers, 5, rough.sample(rough_reading, spot_on(layers, 5, raw_spots)));
+        if (look.shine.z > 0.5) {
+            surface.rough = clamp(look.specular.w * rough_here, 0.05, 1.0);
+            float rest = clamp(1.0 - surface.rough, 0.05, 1.0);
+            surface.exponent = max(rest * rest * 128.0, 4.0);
+        }
+    }
+    if (is_there(layers, 6)) {
+        surface.around *= number_of(layers, 6, corners.sample(corners_reading, spot_on(layers, 6, raw_spots)));
+    }
     if (is_there(layers, 7)) {
+        float2 bumps_spot = spot_on(layers, 7, raw_spots);
+        float3 lean = bumps.sample(bumps_reading, bumps_spot).rgb * 2.0 - 1.0;
+        float3 world_right = dfdx(point.world);
+        float3 world_down = dfdy(point.world);
+        float2 spot_right = dfdx(bumps_spot);
+        float2 spot_down = dfdy(bumps_spot);
         float3 normal = surface.normal;
         float3 across_down = cross(world_down, normal);
         float3 across_right = cross(normal, world_right);
         float turned = dot(world_right, across_down) < 0.0 ? -1.0 : 1.0;
         float3 side = (across_down * spot_right.x + across_right * spot_down.x) * turned;
         float3 below = (across_down * spot_right.y + across_right * spot_down.y) * turned;
-        float3 lean = straight(bumps_here).rgb * 2.0 - 1.0;
         float height = layers.lines[23].x;
         float3 leaned = flat_side(side, normal) * (lean.x * height) - flat_side(below, normal) * (lean.y * height) + normal * lean.z;
-        surface.normal = leaned / max(length(leaned), 0.000001);
+        float spread = abs(spot_right.x * spot_down.y - spot_down.x * spot_right.y);
+        // A mesh without spots on the picture stays as it is.
+        if (spread > 0.0 && length(leaned) > 0.000001) {
+            surface.normal = leaned / length(leaned);
+        }
     }
     if (layers.lines[24].x > 0.5) {
         float3 from_eye = point.world - frame.eye.xyz;
         float3 away = reflect(from_eye / max(length(from_eye), 0.000001), surface.normal);
-        float2 seen = float2(atan2(away.z, away.x) / 6.2831853, 0.5 - asin(clamp(away.y, -1.0, 1.0)) / 3.14159265);
+        float turned_to = abs(away.x) + abs(away.z) > 0.0 ? atan2(away.z, away.x) : 0.0;
+        float2 seen = float2(turned_to / 6.2831853, 0.5 - asin(clamp(away.y, -1.0, 1.0)) / 3.14159265);
         float halvings = look.shine.z > 0.5 ? surface.rough * layers.lines[24].w : 0.0;
-        surface.mirrored = around.sample(around_reading, seen, level(halvings)).rgb * layers.lines[24].y;
+        surface.mirrored = straight(around.sample(around_reading, seen, level(halvings))).rgb * layers.lines[24].y;
         surface.mirror = 1.0;
         surface.rim = layers.lines[24].z;
     }

@@ -129,7 +129,7 @@ pub(super) fn surface_of(material: Id) -> Surface {
             return color;
         };
         // Only two sets of spots are known, and a picture laid out by others would be all wrong.
-        if runtime::send(property, "mappingChannel", &[]) > 1 {
+        if runtime::send(property, "mappingChannel", &[]) as isize > 1 {
             return [first[0], first[1], first[2], 1.0];
         }
         pictures.push(SurfacePicture {
@@ -154,13 +154,14 @@ pub(super) fn surface_of(material: Id) -> Surface {
     let occlusion = color_of("scnMatAmbientOcclusion", Part::Occlusion, [1.0; 3])[0];
     color_of("scnMatNormal", Part::Bumps, [1.0; 3]);
     // Light of its own that takes on the color stands in for the glow once a game sets it.
-    let own_light = rgb(color_of("scnMatSelfIllumination", Part::Emission, [0.0; 3]));
-    let glow_is_tinted = own_light != [0.0; 3];
-    let emission = if glow_is_tinted {
-        own_light
+    let own_light = property_get(material, "scnMatSelfIllumination").unwrap_or(0) as Id;
+    let glow_is_tinted = rgb(resolve_property_contents(own_light, [0.0; 4]).0) != [0.0; 3];
+    let glow = if glow_is_tinted {
+        "scnMatSelfIllumination"
     } else {
-        rgb(color_of("scnMatEmission", Part::Emission, [0.0; 3]))
+        "scnMatEmission"
     };
+    let emission = rgb(color_of(glow, Part::Emission, [0.0; 3]));
     Surface {
         multiply,
         specular,

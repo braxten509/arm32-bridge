@@ -95,7 +95,7 @@ pub(super) fn center_of(view: Id) -> Point {
 }
 
 /// Animates `view`'s layer from `from` to what its `key` is now (`position`, `backgroundColor`).
-pub(super) fn slide(view: Id, key: &str, from: Value) {
+pub(crate) fn slide(view: Id, key: &str, from: Value) {
     let layer = runtime::send(view, "layer", &[]);
     animation::animate_view_change(
         layer,

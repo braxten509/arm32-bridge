@@ -97,20 +97,25 @@ pub use button_layout::button_press_pictures;
 pub(crate) use button_layout::{button_title_view, is_system_button_picture};
 pub(crate) use buttons::button_take_content;
 pub(crate) use control::{control_touches_ended, listens_for, send_actions};
+pub(crate) use control_parts::slide;
 pub use fonts::{font, font_name_and_size, system_font, text_size};
-pub(crate) use helpers::relayout_holding_stack;
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
+pub(crate) use helpers::{colored as color_of, relayout_holding_stack};
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
 pub(crate) use newer_views::{chosen_tint, tint_moved, tint_of};
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
 #[cfg(test)]
 pub(crate) use scroll::set_test_tracking;
-pub(crate) use scroll::{scrolling, tracking};
+pub(crate) use scroll::{
+    clamp_content_offset, content_offset_of, scroll_to_offset, scrolling, stay_within_end, tracking,
+};
 pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
 pub(crate) use scroll_motion::frame_delay;
 pub(crate) use spinners::spinner_show;
-pub(crate) use tables::{clear_selection, deselect_path, registered_class, same_path, select_path, selected};
+pub(crate) use tables::{
+    clear_selection, deselect_path, heading_parts, registered_class, same_path, select_path, selected,
+};
 pub(super) use wheel_picker::pieces as picker_pieces;
 
 /// Registers all UIKit control, text, scrolling, navigation, table, collection, alert, and picker classes.

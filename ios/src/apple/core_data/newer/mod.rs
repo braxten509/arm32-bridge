@@ -7,8 +7,10 @@
 
 mod coders;
 mod differences;
+mod durations;
 mod file_handles;
 mod key_values;
+mod pipes;
 mod settings;
 mod streams;
 mod values;
@@ -19,6 +21,8 @@ pub fn register() {
     file_handles::register();
     key_values::register();
     differences::register();
+    durations::register();
+    pipes::register();
     coders::register();
     streams::register();
 }

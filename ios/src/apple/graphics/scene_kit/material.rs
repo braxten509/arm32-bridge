@@ -253,7 +253,7 @@ pub fn resolve_property_contents(property: Id, default_color: [f32; 4]) -> ([f32
         );
     }
     if collections::is_number(contents) {
-        let value = (collections::number_as_f64(contents) as f32).clamp(0.0, 1.0) * intensity;
+        let value = held_between(collections::number_as_f64(contents), 0.0, 1.0) * intensity;
         return ([value, value, value, 1.0], None);
     }
     if runtime::is_kind_of(contents, runtime::class_named("UIColor")) {
@@ -290,7 +290,12 @@ pub(super) fn property_contents(property: Id) -> Id {
 }
 
 pub(super) fn intensity_of(property: Id) -> f32 {
-    prop_intensity(property, 0).clamp(0.0, 10.0) as f32
+    held_between(prop_intensity(property, 0), 0.0, 10.0)
+}
+
+/// `value` between two limits; what is no number at all is the lower one.
+fn held_between(value: f64, low: f32, high: f32) -> f32 {
+    (value as f32).max(low).min(high)
 }
 
 /// Resolves all material channels and render state for an `SCNMaterial` (or default white material).
@@ -323,7 +328,7 @@ pub fn resolve_material(material: Id) -> ResolvedMaterial {
         ambient_color,
         surface,
         shininess: (material_shininess(material, 0) as f32).max(0.01),
-        transparency: (material_transparency(material, 0) as f32).clamp(0.0, 1.0),
+        transparency: held_between(material_transparency(material, 0), 0.0, 1.0),
         lighting_model,
         double_sided: material_double_sided(material, 0),
         cull_mode: material_cull_mode(material, 0),
@@ -553,6 +558,7 @@ extern "C" fn material_copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
         "scnMatReadsDepth",
         "scnMatColorMask",
         "scnMatFillMode",
+        "fresnelExponent",
     ] {
         if let Some(raw) = property_get(this, key) {
             property_set(cloned, key, raw);

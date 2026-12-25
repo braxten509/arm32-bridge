@@ -235,3 +235,15 @@ Known differences:
   moved by the same physics as 2D scenes. Left out: field behaviors, regions and groups of items (iOS 9). To ask the
   Mac: `falling` of the check programs, above all how quickly something snaps and how bouncy an item is that no
   `UIDynamicItemBehavior` has.
+- 2026-12-25: tables (`screens/tables`) have headings above and below sections (the plain ones stay at the edge),
+  rows and sections that come, go and move without asking for the others again, scrolling to a row, lines, arrows,
+  checkmarks and "i" buttons, and deleting by hand (round buttons, or a swipe to the left). Left out: the index at
+  the right side, handles for moving rows, own swipe buttons (iOS 11). To ask the Mac: `tables` of the check
+  programs, above all the looks and heights of headings.
+- 2026-12-25: about 110 classes games may name and hand around (`services/newer/absent_*`, `controls/modern/menus`,
+  `core_data/newer/{durations,pipes}`): menus, pickers, spoken elements, cloud records, calls, passes, maps, recording
+  and writing films. They keep values and answer "not available"; real are `NSDateComponentsFormatter`, `NSPipe`,
+  `NSValueTransformer` and `MPMediaItemArtwork`. To ask the Mac: `more_classes` of the check programs.
+- 2026-12-25: the review of surfaces and shadows is worked in. Pictures that hold numbers (roughness, bumps, ...) are
+  copied to the chip as they are, so that a clear spot keeps its numbers; a struct a shader reads by a running number
+  is only as large as it is, not 16 KB.

@@ -15,21 +15,27 @@ use std::sync::Mutex;
 
 use super::control;
 use super::helpers::{
-    call_rect, class_is, copied, frame_of, get_flag, get_id, ignore_object_integer, new_view_named, screen_rect, tell,
+    call_rect, class_is, colored, copied, frame_of, get_flag, get_id, new_view_named, screen_rect, set_frame, tell,
     text_of, view_class, OBJECT_INSTANCE_SIZE,
 };
 use super::labels;
 use super::scroll::scroll_init_with_frame;
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect};
-use crate::apple::screens::views::screen_points;
+use crate::apple::screens::views::{built_for_ios6, screen_points, view_state};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_ROW_HEIGHT: f64 = 44.0;
+/// What lies behind the rows: plain tables, then grouped ones since iOS 7 and before.
+const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+const GROUPED_GRAY: [f64; 4] = [0.94, 0.94, 0.96, 1.0];
+const GROUPED_BLUE: [f64; 4] = [0.77, 0.8, 0.83, 1.0];
 const DEFAULT_SECTION_HEIGHT: f64 = 22.0;
+/// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
+const FLEXIBLE_SIZE: usize = 2 | 16;
 
 /// Classes registered for reuse identifiers by tables and collections.
 static REGISTERED: Mutex<Option<HashMap<(Id, String), Class>>> = Mutex::new(None);
@@ -153,38 +159,15 @@ pub(super) fn register() {
             ("backgroundView", table_background_view as usize),
             ("setBackgroundView:", table_set_background_view as usize),
             ("isEditing", table_editing as usize),
-            ("setEditing:", table_set_editing as usize),
-            ("setEditing:animated:", table_set_editing_animated as usize),
             ("registerClass:forCellReuseIdentifier:", table_register_class as usize),
-            (
-                "reloadRowsAtIndexPaths:withRowAnimation:",
-                ignore_object_integer as usize,
-            ),
-            ("reloadSections:withRowAnimation:", ignore_object_integer as usize),
-            (
-                "insertRowsAtIndexPaths:withRowAnimation:",
-                ignore_object_integer as usize,
-            ),
-            (
-                "deleteRowsAtIndexPaths:withRowAnimation:",
-                ignore_object_integer as usize,
-            ),
-            ("insertSections:withRowAnimation:", ignore_object_integer as usize),
-            ("deleteSections:withRowAnimation:", ignore_object_integer as usize),
-            ("beginUpdates", stubs::return_nothing as usize),
-            ("endUpdates", stubs::return_nothing as usize),
             ("numberOfSections", table_number_of_sections as usize),
             ("numberOfRowsInSection:", table_rows_in_section as usize),
             ("indexPathForSelectedRow", table_selected_row as usize),
             ("indexPathsForSelectedRows", table_selected_rows as usize),
-            (
-                "scrollToRowAtIndexPath:atScrollPosition:animated:",
-                table_scroll_to as usize,
-            ),
         ],
     );
     // Rows, cells, selection, and taps live in screens::tables.
-    let _ = (table_set_style_unused, table_set_data_source);
+    let _ = (table_set_style_unused, table_set_data_source, table_set_editing_unused);
 
     let table_controller = define_class("UITableViewController", "UIViewController", OBJECT_INSTANCE_SIZE);
     methods(
@@ -200,8 +183,8 @@ pub(super) fn register() {
                 "setClearsSelectionOnViewWillAppear:",
                 controller_set_clears_selection as usize,
             ),
-            ("refreshControl", stubs::return_nil as usize),
-            ("setRefreshControl:", stubs::ignore_object as usize),
+            ("refreshControl", controller_refresh as usize),
+            ("setRefreshControl:", controller_set_refresh as usize),
         ],
     );
 
@@ -215,10 +198,6 @@ pub(super) fn register() {
             ("textLabel", cell_text_label as usize),
             ("detailTextLabel", cell_detail_label as usize),
             ("imageView", cell_image_view as usize),
-            ("accessoryType", cell_accessory_type as usize),
-            ("setAccessoryType:", cell_set_accessory_type as usize),
-            ("accessoryView", cell_accessory_view as usize),
-            ("setAccessoryView:", cell_set_accessory_view as usize),
             ("selectionStyle", cell_selection_style as usize),
             ("setSelectionStyle:", cell_set_selection_style as usize),
             ("backgroundView", cell_background_view as usize),
@@ -358,14 +337,8 @@ define_property!(
     bool,
     false
 );
-define_property!(
-    table_background_view,
-    table_set_background_view,
-    "backgroundView",
-    id,
-    0
-);
-define_property!(table_editing, table_set_editing, "editing", bool, false);
+define_property!(table_background_view, keep_table_background, "backgroundView", id, 0);
+define_property!(table_editing, table_set_editing_unused, "editing", bool, false);
 define_property!(
     controller_clears_selection,
     controller_set_clears_selection,
@@ -380,8 +353,6 @@ define_property!(
     id,
     0
 );
-define_property!(cell_accessory_type, cell_set_accessory_type, "accessoryType", isize, 0);
-define_property!(cell_accessory_view, cell_set_accessory_view, "accessoryView", id, 0);
 define_property!(
     cell_selection_style,
     cell_set_selection_style,
@@ -389,7 +360,8 @@ define_property!(
     isize,
     1
 );
-define_property!(cell_background_view, cell_set_background_view, "backgroundView", id, 0);
+define_property!(cell_background_view, keep_background_view, "backgroundView", id, 0);
+define_property!(controller_refresh, controller_set_refresh, "refreshControl", id, 0);
 define_property!(
     cell_selected_background_view,
     cell_set_selected_background_view,
@@ -399,17 +371,63 @@ define_property!(
 );
 define_property!(cell_indentation, cell_set_indentation, "indentationLevel", isize, 0);
 
+/// The parts a section's heading has like a cell.
+pub(crate) fn heading_parts() -> [(&'static str, usize); 5] {
+    [
+        ("reuseIdentifier", cell_reuse_identifier as usize),
+        ("contentView", cell_content as usize),
+        ("textLabel", cell_text_label as usize),
+        ("backgroundView", cell_background_view as usize),
+        ("setBackgroundView:", cell_set_background_view as usize),
+    ]
+}
+
+/// Takes the view that was behind the content away when another one comes.
+fn leave_background(this: Id, next: Id) {
+    let old = get_id(this, "backgroundView");
+    if old != 0 && old != next && view_state(old).superview == this {
+        runtime::send(old, "removeFromSuperview", &[]);
+    }
+}
+
+extern "C" fn cell_set_background_view(this: Id, selector: Sel, view: Id) {
+    leave_background(this, view);
+    keep_background_view(this, selector, view);
+    if view == 0 {
+        return;
+    }
+    set_frame(
+        view,
+        Rect {
+            origin: Point::default(),
+            size: frame_of(this).size,
+        },
+    );
+    runtime::send(view, "setAutoresizingMask:", &[FLEXIBLE_SIZE]);
+    runtime::send(this, "insertSubview:atIndex:", &[view, 0]);
+}
+
+/// The table itself puts it behind its rows, wherever it is scrolled to.
+extern "C" fn table_set_background_view(this: Id, selector: Sel, view: Id) {
+    leave_background(this, view);
+    keep_table_background(this, selector, view);
+    runtime::send(this, "setNeedsLayout", &[]);
+}
+
 extern "C" fn table_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
-    scroll_init_with_frame(this, 0, frame)
+    let this = scroll_init_with_frame(this, 0, frame);
+    let color = match (property_get(this, "style").unwrap_or(0), built_for_ios6()) {
+        (0, _) => WHITE,
+        (_, false) => GROUPED_GRAY,
+        (_, true) => GROUPED_BLUE,
+    };
+    runtime::send(this, "setBackgroundColor:", &[colored(color)]);
+    this
 }
 
 extern "C" fn table_init_with_style(this: Id, _: Sel, frame: Rect, style: isize) -> Id {
     property_set(this, "style", style as u64);
     call_rect(this, "initWithFrame:", frame)
-}
-
-extern "C" fn table_set_editing_animated(this: Id, _: Sel, editing: u8, _animated: u8) {
-    property_set(this, "editing", (editing != 0) as u64);
 }
 
 extern "C" fn table_register_class(this: Id, _: Sel, class: Class, identifier: Id) {
@@ -443,8 +461,6 @@ extern "C" fn table_selected_rows(this: Id, _: Sel) -> Id {
         collections::array_from(&list)
     }
 }
-
-extern "C" fn table_scroll_to(_this: Id, _: Sel, _path: Id, _position: isize, _animated: u8) {}
 
 extern "C" fn table_controller_init(this: Id, _: Sel) -> Id {
     property_set(this, "tableStyle", 0);
@@ -485,7 +501,12 @@ extern "C" fn cell_init_with_style(this: Id, _: Sel, style: isize, identifier: I
     property_set(this, "cellStyle", style as u64);
     property_set(this, "reuseIdentifier", copied(identifier) as u64);
     let (w, _, _) = screen_points();
-    call_rect(this, "initWithFrame:", Rect::new(0.0, 0.0, w, DEFAULT_ROW_HEIGHT))
+    let this = call_rect(this, "initWithFrame:", Rect::new(0.0, 0.0, w, DEFAULT_ROW_HEIGHT));
+    // Before iOS 7 the table showed through its rows.
+    if this != 0 && !built_for_ios6() {
+        runtime::send(this, "setBackgroundColor:", &[colored(WHITE)]);
+    }
+    this
 }
 
 extern "C" fn cell_content(this: Id, _: Sel) -> Id {

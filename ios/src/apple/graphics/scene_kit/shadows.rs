@@ -8,6 +8,8 @@
 //!
 //! Main parts, in order: `Shadow` with `shadow_of`, `Seen`, and `Outlook` with `outlook_of`.
 
+use std::f32::consts::PI;
+
 use super::math::{
     matrix4_multiply, matrix4_orthographic, matrix4_perspective, matrix4_transform_point, matrix4_transform_vector4,
     matrix4_try_invert, vector3_dot, vector3_normalize, vector3_scale, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY,
@@ -24,6 +26,12 @@ const FEWEST_DOTS: f64 = 64.0;
 const MOST_DOTS: f64 = 4096.0;
 /// Sizes grow in this many steps for each doubling, so that shadows don't crawl while the camera turns.
 const SIZE_STEPS: f32 = 8.0;
+/// Limits for what a game may tell a lamp, so that its numbers can be reckoned with.
+const LEAST_DEPTH: f32 = 0.001;
+const LEAST_ANGLE: f32 = 0.01;
+const MOST_BLUR: f32 = 100.0;
+const MOST_BIAS: f32 = 1000.0;
+const MOST_WIDE: f32 = 1e15;
 const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// How a lamp casts shadows.
@@ -55,18 +63,26 @@ pub(super) fn shadow_of(light: Id, is_far: bool, angle: f32, to_world: ScnMatrix
     if !flag("castsShadow") {
         return None;
     }
-    let number = |name: &str, usual: f64| stored_setting(light, name).map_or(usual, f64::from_bits);
+    let number = |name: &str, usual: f64| {
+        let told = stored_setting(light, name).map(f64::from_bits);
+        told.filter(|told| told.is_finite()).unwrap_or(usual) as f32
+    };
     let color = match runtime::send(light, "shadowColor", &[]) {
         0 => BLACK,
         color => drawing::color_rgba(color).map_or(BLACK, |parts| parts.map(|part| part as f32)),
     };
-    let (near, far) = (number("zNear", 1.0) as f32, number("zFar", 100.0) as f32);
+    let (near, far) = (number("zNear", 1.0), number("zFar", 100.0));
+    let far = if far - near < LEAST_DEPTH { near + 1.0 } else { far };
+    let angle = if angle.is_nan() { LEAST_ANGLE } else { angle };
     let kind = if !is_far {
-        Kind::Spot(angle, near, far)
+        Kind::Spot(angle.clamp(LEAST_ANGLE, PI - LEAST_ANGLE), near, far)
     } else if flag("automaticallyAdjustsShadowProjection") {
-        Kind::Everything(number("maximumShadowDistance", 100.0) as f32)
+        match number("maximumShadowDistance", 100.0) {
+            distance if distance > 0.0 => Kind::Everything(distance),
+            _ => return None,
+        }
     } else {
-        Kind::Square(number("orthographicScale", 1.0) as f32, near, far)
+        Kind::Square(number("orthographicScale", 1.0).max(LEAST_DEPTH), near, far)
     };
     let side = |key: &'static str| property_get(light, key).map_or(0.0, f64::from_bits);
     let told = side("shadowMapWidth").max(side("shadowMapHeight"));
@@ -77,8 +93,8 @@ pub(super) fn shadow_of(light: Id, is_far: bool, angle: f32, to_world: ScnMatrix
     };
     Some(Shadow {
         color,
-        radius: number("shadowRadius", 3.0).max(0.0) as f32,
-        bias: number("shadowBias", 1.0).max(0.0) as f32,
+        radius: number("shadowRadius", 3.0).clamp(0.0, MOST_BLUR),
+        bias: number("shadowBias", 1.0).clamp(0.0, MOST_BIAS),
         dots,
         to_lamp: lamp_view(to_world),
         kind,
@@ -137,7 +153,7 @@ pub(super) fn outlook_of(shadow: &Shadow, seen: &[Seen], view_projection: ScnMat
         Kind::Square(half, near, far) => Some(Outlook {
             from_world: matrix4_multiply(shadow.to_lamp, matrix4_orthographic(half, 1.0, near, far)),
             dot: 2.0 * half / dots,
-            dot_depth: 2.0 * half / dots / (far - near).max(f32::MIN_POSITIVE),
+            dot_depth: 2.0 * half / dots / (far - near),
         }),
         Kind::Everything(farthest) => {
             let onto_lamp = |place: ScnVector3| matrix4_transform_point(shadow.to_lamp, place);
@@ -152,10 +168,11 @@ pub(super) fn outlook_of(shadow: &Shadow, seen: &[Seen], view_projection: ScnMat
             };
             // Lamps look towards -Z: what casts may lie nearer to the lamp than all the camera sees.
             let (nearest, farthest) = (casting.1.z.max(high.z), low.z);
-            if low.x >= high.x || low.y >= high.y || farthest >= nearest {
+            let sides = [high.x - low.x, high.y - low.y, nearest - farthest];
+            if !sides.iter().all(|&side| side > 0.0 && side < MOST_WIDE) {
                 return None;
             }
-            let size = stepped((high.x - low.x).max(high.y - low.y));
+            let size = stepped(sides[0].max(sides[1]));
             let dot = size / (dots - 1.0);
             let on_dots = |low: f32, high: f32| (((low + high - size) / 2.0) / dot).floor() * dot;
             Some(Outlook {

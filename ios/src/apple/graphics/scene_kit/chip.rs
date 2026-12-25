@@ -212,7 +212,7 @@ fn layers_of(material: &ResolvedMaterial) -> Option<Layers> {
         coverings: vec![None; PARTS + 1],
     };
     for picture in pictures {
-        let Some(covering) = covering_of(&picture.texture) else {
+        let Some(covering) = numbers_covering(&picture.texture) else {
             continue;
         };
         let place = picture.part as usize;
@@ -398,13 +398,24 @@ fn lamps_of(items: &SceneItems) -> Vec<LampView> {
         .map(|standee| Seen {
             corners: box_corners(standee.kept.bounds)
                 .map(|corner| matrix4_transform_point(standee.item.world_matrix, corner)),
-            casts: standee.item.casts_shadow,
+            casts: casting_parts(standee).next().is_some(),
         })
         .collect();
     shadows
         .into_iter()
         .map(|shadow| lamp_view(shadow, &standees, outlook_of(shadow, &seen, items.view_projection)))
         .collect()
+}
+
+/// The parts of a thing that cast shadows: triangles that are filled in and solid enough.
+fn casting_parts<'a>(standee: &'a Standee) -> impl Iterator<Item = Range<usize>> + 'a {
+    let materials = standee.item.materials.iter().cycle();
+    let parts = standee.kept.elements.iter().zip(materials);
+    let solid = parts.filter(|(element, material)| {
+        let strength = standee.item.opacity * material.transparency * material.diffuse_color[3];
+        standee.item.casts_shadow && !material.wireframe && strength > CASTS_FROM && !element.triangles.is_empty()
+    });
+    solid.map(|(element, _)| element.triangles.clone())
 }
 
 fn lamp_view(shadow: &Shadow, standees: &[Standee], outlook: Option<Outlook>) -> LampView {
@@ -419,22 +430,16 @@ fn lamp_view(shadow: &Shadow, standees: &[Standee], outlook: Option<Outlook>) ->
         };
     };
     let mut casters = Vec::new();
-    for standee in standees.iter().filter(|standee| standee.item.casts_shadow) {
+    for standee in standees {
         let to_lamp = matrix4_multiply(standee.item.world_matrix, outlook.from_world);
         if is_out_of_sight(standee.kept.bounds, to_lamp) {
             continue;
         }
-        let materials = standee.item.materials.iter().cycle();
-        for (element, material) in standee.kept.elements.iter().zip(materials) {
-            let strength = standee.item.opacity * material.transparency * material.diffuse_color[3];
-            if strength > CASTS_FROM && !element.triangles.is_empty() {
-                casters.push(Caster {
-                    mesh: standee.kept.buffers.clone(),
-                    part: element.triangles.clone(),
-                    to_lamp: to_lamp.values,
-                });
-            }
-        }
+        casters.extend(casting_parts(standee).map(|part| Caster {
+            mesh: standee.kept.buffers.clone(),
+            part,
+            to_lamp: to_lamp.values,
+        }));
     }
     let spread = shadow.radius / BLUR_STEPS;
     LampView {
@@ -452,21 +457,31 @@ fn lamp_view(shadow: &Shadow, standees: &[Standee], outlook: Option<Outlook>) ->
 }
 
 fn covering_of(texture: &SampledTexture) -> Option<Covering> {
-    let beyond = |wrap: isize| match wrap {
-        WRAP_REPEAT => BEYOND_REPEAT,
-        WRAP_MIRROR => BEYOND_MIRROR,
-        _ => BEYOND_CLAMP,
-    };
     let picture = if texture.shrinks {
         metal::copy_with_smaller(&texture.bitmap)?
     } else {
         metal::copy_of(&texture.bitmap)?
     };
-    Some(Covering {
+    Some(covering_with(picture, texture))
+}
+
+/// A picture of a part of a surface, whose colors count even where it is clear.
+fn numbers_covering(texture: &SampledTexture) -> Option<Covering> {
+    let picture = metal::copy_unmultiplied(&texture.bitmap, texture.shrinks)?;
+    Some(covering_with(picture, texture))
+}
+
+fn covering_with(picture: ChipPicture, texture: &SampledTexture) -> Covering {
+    let beyond = |wrap: isize| match wrap {
+        WRAP_REPEAT => BEYOND_REPEAT,
+        WRAP_MIRROR => BEYOND_MIRROR,
+        _ => BEYOND_CLAMP,
+    };
+    Covering {
         picture,
         smooth: texture.smooth,
         beyond: [beyond(texture.wrap_horizontal), beyond(texture.wrap_vertical)],
-    })
+    }
 }
 
 fn mixing_of(blend_mode: isize) -> SolidMixing {

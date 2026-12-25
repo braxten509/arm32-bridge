@@ -422,9 +422,11 @@ pub(super) fn attach_colors(state: &mut GlesState, pass: &RenderPassSpec) {
     while draw_buffers.len() > 1 && draw_buffers.last() == Some(&GL_NONE_ATTACHMENT) {
         draw_buffers.pop();
     }
-    if !draw_buffers.is_empty() {
-        unsafe { glDrawBuffers(draw_buffers.len() as i32, draw_buffers.as_ptr()) };
+    // A new framebuffer draws to its first slot until it is told otherwise.
+    if draw_buffers.is_empty() {
+        draw_buffers.push(GL_NONE_ATTACHMENT);
     }
+    unsafe { glDrawBuffers(draw_buffers.len() as i32, draw_buffers.as_ptr()) };
 }
 
 /// Binds the depth and stencil attachments of `pass` onto the active framebuffer.

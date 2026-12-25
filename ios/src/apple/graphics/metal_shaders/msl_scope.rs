@@ -77,6 +77,8 @@ pub(crate) struct BufferUse {
     pub(crate) writable: bool,
     pub(crate) used_bytes: u64,
     pub(crate) indexed_at_run_time: bool,
+    /// How large it is, when it is a single thing and no list.
+    pub(crate) whole: Option<u64>,
 }
 
 /// One texture argument, and how the shader samples it.

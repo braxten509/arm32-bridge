@@ -10,14 +10,16 @@
 //! Main parts, in order: `register`, generated properties, `UIViewController` handlers, and
 //! `UITableView` handlers.
 
-use super::helpers::{frame_of, get_id, new_object, tell, text_of};
+use super::helpers::{class_is, get_id, new_object, tell, text_of};
 use super::tables;
 use super::view_extras::{add_missing_methods, restoration_identifier, set_restoration_identifier};
-use crate::apple::core_data::collections;
-use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::core_data::string;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+
+/// `UIBarButtonSystemItemEdit`.
+const EDIT_ITEM: usize = 2;
 
 /// Attaches remaining missing iOS 6.1 selectors onto `UIViewController` and `UITableView`.
 pub(super) fn register() {
@@ -48,6 +50,7 @@ fn register_controller_extras() {
             ("setEditing:", controller_set_editing as usize),
             ("setEditing:animated:", controller_set_editing_animated as usize),
             ("editButtonItem", controller_edit_button as usize),
+            ("gamebridgeToggleEditing", controller_toggle_editing as usize),
             ("definesPresentationContext", controller_defines_context as usize),
             (
                 "setDefinesPresentationContext:",
@@ -151,31 +154,9 @@ fn register_table_extras() {
                 table_set_index_minimum_rows as usize,
             ),
             ("reloadSectionIndexTitles", stubs::return_nothing as usize),
-            ("moveRowAtIndexPath:toIndexPath:", table_reload_two_objects as usize),
-            ("moveSection:toSection:", table_reload_two_integers as usize),
             (
                 "registerClass:forHeaderFooterViewReuseIdentifier:",
                 table_register_header_footer_class as usize,
-            ),
-            (
-                "registerNib:forHeaderFooterViewReuseIdentifier:",
-                ignore_two_objects as usize,
-            ),
-            (
-                "dequeueReusableHeaderFooterViewWithIdentifier:",
-                table_dequeue_header_footer as usize,
-            ),
-            ("headerViewForSection:", return_nil_integer as usize),
-            ("footerViewForSection:", return_nil_integer as usize),
-            ("rectForSection:", zero_rect_for_integer as usize),
-            ("rectForHeaderInSection:", zero_rect_for_integer as usize),
-            ("rectForFooterInSection:", zero_rect_for_integer as usize),
-            ("rectForRowAtIndexPath:", table_rect_for_row as usize),
-            ("indexPathForRowAtPoint:", table_path_at_point as usize),
-            ("indexPathsForRowsInRect:", table_paths_in_rect as usize),
-            (
-                "scrollToNearestSelectedRowAtScrollPosition:animated:",
-                ignore_integer_bool as usize,
             ),
         ],
     );
@@ -288,8 +269,21 @@ extern "C" fn controller_end_appearance(this: Id, _: Sel) {
     }
 }
 
-extern "C" fn controller_set_editing_animated(this: Id, _: Sel, editing: u8, _animated: u8) {
+extern "C" fn controller_set_editing_animated(this: Id, _: Sel, editing: u8, animated: u8) {
     property_set(this, "editing", u64::from(editing != 0));
+    let button = get_id(this, "editButtonItem");
+    if button != 0 {
+        let title = string::make(if editing != 0 { "Done" } else { "Edit" });
+        runtime::send(button, "setTitle:", &[title]);
+    }
+    let view = get_id(this, "view");
+    if class_is(view, "UITableView") && class_is(this, "UITableViewController") {
+        runtime::send(
+            view,
+            "setEditing:animated:",
+            &[usize::from(editing), usize::from(animated)],
+        );
+    }
 }
 
 extern "C" fn controller_edit_button(this: Id, _: Sel) -> Id {
@@ -300,10 +294,16 @@ extern "C" fn controller_edit_button(this: Id, _: Sel) -> Id {
     let item = runtime::send(
         runtime::send(runtime::class_named("UIBarButtonItem"), "alloc", &[]),
         "initWithBarButtonSystemItem:target:action:",
-        &[2, this, 0],
+        &[EDIT_ITEM, this, runtime::sel("gamebridgeToggleEditing")],
     );
     property_set_object(this, "editButtonItem", item);
     item
+}
+
+/// The "Edit" button of a screen turns into "Done" and back.
+extern "C" fn controller_toggle_editing(this: Id, _: Sel) {
+    let editing = property_get(this, "editing").unwrap_or(0) == 0;
+    runtime::send(this, "setEditing:animated:", &[usize::from(editing), 1]);
 }
 
 extern "C" fn controller_tab_bar_item(this: Id, _: Sel) -> Id {
@@ -328,85 +328,11 @@ extern "C" fn controller_preferred_orientation(this: Id, _: Sel) -> isize {
     runtime::send(this, "interfaceOrientation", &[]) as isize
 }
 
-extern "C" fn table_reload_two_objects(this: Id, _: Sel, _first: Id, _second: Id) {
-    runtime::send(this, "reloadData", &[]);
-}
-
-extern "C" fn table_reload_two_integers(this: Id, _: Sel, _first: isize, _second: isize) {
-    runtime::send(this, "reloadData", &[]);
-}
-
 extern "C" fn table_register_header_footer_class(this: Id, _: Sel, class: Class, identifier: Id) {
     tables::register_class(this, format!("headerFooter:{}", text_of(identifier)), class);
 }
 
-extern "C" fn table_dequeue_header_footer(this: Id, _: Sel, identifier: Id) -> Id {
-    let key = format!("headerFooter:{}", text_of(identifier));
-    let Some(class) = tables::registered_class(this, &key) else {
-        return 0;
-    };
-    let allocated = runtime::send(class, "alloc", &[]);
-    if runtime::responds(allocated, "initWithReuseIdentifier:") {
-        runtime::send(allocated, "initWithReuseIdentifier:", &[identifier])
-    } else {
-        runtime::send(allocated, "init", &[])
-    }
-}
-
-extern "C" fn table_rect_for_row(this: Id, _: Sel, path: Id) -> Rect {
-    let cell = runtime::send(this, "cellForRowAtIndexPath:", &[path]);
-    if cell != 0 {
-        frame_of(cell)
-    } else {
-        Rect::default()
-    }
-}
-
-extern "C" fn table_path_at_point(this: Id, _: Sel, point: Point) -> Id {
-    for cell in collections::array_items(runtime::send(this, "visibleCells", &[])) {
-        let rect = frame_of(cell);
-        if point.x >= rect.origin.x
-            && point.y >= rect.origin.y
-            && point.x < rect.origin.x + rect.size.width
-            && point.y < rect.origin.y + rect.size.height
-        {
-            return runtime::send(this, "indexPathForCell:", &[cell]);
-        }
-    }
-    0
-}
-
-extern "C" fn table_paths_in_rect(this: Id, _: Sel, target: Rect) -> Id {
-    let mut hits = Vec::new();
-    for cell in collections::array_items(runtime::send(this, "visibleCells", &[])) {
-        let rect = frame_of(cell);
-        if rect.origin.x < target.origin.x + target.size.width
-            && rect.origin.x + rect.size.width > target.origin.x
-            && rect.origin.y < target.origin.y + target.size.height
-            && rect.origin.y + rect.size.height > target.origin.y
-        {
-            let path = runtime::send(this, "indexPathForCell:", &[cell]);
-            if path != 0 {
-                hits.push(path);
-            }
-        }
-    }
-    collections::array_from(&hits)
-}
-
-extern "C" fn return_nil_integer(_this: Id, _: Sel, _value: isize) -> Id {
-    0
-}
-
-extern "C" fn zero_rect_for_integer(_this: Id, _: Sel, _value: isize) -> Rect {
-    Rect::default()
-}
-
-extern "C" fn ignore_two_objects(_this: Id, _: Sel, _first: Id, _second: Id) {}
-
 extern "C" fn ignore_integer_double(_this: Id, _: Sel, _first: isize, _second: f64) {}
-
-extern "C" fn ignore_integer_bool(_this: Id, _: Sel, _first: isize, _second: u8) {}
 
 extern "C" fn return_false_three(_this: Id, _: Sel, _first: Id, _second: Id, _third: Id) -> bool {
     false

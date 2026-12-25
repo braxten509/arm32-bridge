@@ -99,22 +99,24 @@ pub(super) fn seen_in(mirror: &Mirror, normal: ScnVector3, to_eye: ScnVector3, p
 
 // ----- Six pictures around a ball -----
 
-/// The picture made from six sides, by the address of the first, while that one lives.
-type Rounded = HashMap<usize, (Weak<Bitmap>, Arc<Bitmap>)>;
+/// The picture made from six sides, by the addresses of all and where they lie, while they live.
+type Rounded = HashMap<([usize; 6], [u32; 4]), ([Weak<Bitmap>; 6], Arc<Bitmap>)>;
 
 fn rounded(sides: &[SampledTexture; 6]) -> Arc<Bitmap> {
     static KNOWN: Mutex<Option<Rounded>> = Mutex::new(None);
-    let address = Arc::as_ptr(&sides[0].bitmap) as usize;
+    let addresses = [0, 1, 2, 3, 4, 5].map(|side| Arc::as_ptr(&sides[side].bitmap) as usize);
+    let lies = [0, 5, 12, 13].map(|place| sides[1].transform.values[place].to_bits());
+    let key = (addresses, lies);
+    let all_live = |sources: &[Weak<Bitmap>; 6]| sources.iter().all(|source| source.strong_count() > 0);
     let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = known.get_or_insert_with(HashMap::new);
-    if let Some((source, picture)) = known.get(&address) {
-        if source.strong_count() > 0 {
-            return picture.clone();
-        }
+    if let Some((_, picture)) = known.get(&key).filter(|(sources, _)| all_live(sources)) {
+        return picture.clone();
     }
     let picture = Arc::new(painted_around(sides));
-    known.retain(|_, (source, _)| source.strong_count() > 0);
-    known.insert(address, (Arc::downgrade(&sides[0].bitmap), picture.clone()));
+    known.retain(|_, (sources, _)| all_live(sources));
+    let sources = [0, 1, 2, 3, 4, 5].map(|side| Arc::downgrade(&sides[side].bitmap));
+    known.insert(key, (sources, picture.clone()));
     picture
 }
 
@@ -122,13 +124,16 @@ fn painted_around(sides: &[SampledTexture; 6]) -> Bitmap {
     let side = sides[0].width.min(sides[0].height).max(1);
     let rows = (2 * side).next_power_of_two().clamp(2, MOST_ROWS);
     let columns = 2 * rows;
+    // Half a dot in from the edge, the next picture of a strip does not shine through.
+    let edge = 0.5 / side as f32;
+    let inside = |place: f32| place.clamp(edge, 1.0 - edge);
     let mut data = Vec::with_capacity(rows * columns * 4);
     for row in 0..rows {
         let up = (0.5 - (row as f32 + 0.5) / rows as f32) * PI;
         for column in 0..columns {
             let around = (column as f32 + 0.5) / columns as f32 * 2.0 * PI;
             let (which, across, down) = place_on_sides(around.cos() * up.cos(), up.sin(), around.sin() * up.cos());
-            let [red, green, blue, alpha] = sides[which].sample(across, down);
+            let [red, green, blue, alpha] = sides[which].sample(inside(across), inside(down));
             data.extend([red * alpha, green * alpha, blue * alpha, alpha].map(|part| (part * 255.0).round() as u8));
         }
     }

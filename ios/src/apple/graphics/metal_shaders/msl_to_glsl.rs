@@ -266,6 +266,7 @@ fn bind_buffer(translator: &mut Translator<'_>, parameter: &MslParameter, metal_
     if translator.buffers.iter().any(|item| item.metal_index == metal_index) {
         return Err(format!("buffer index {metal_index} is used twice"));
     }
+    let is_pointer = translator.unaliased(&parameter.parameter_type).is_pointer;
     translator.buffers.push(BufferUse {
         metal_index,
         words: Words {
@@ -276,8 +277,9 @@ fn bind_buffer(translator: &mut Translator<'_>, parameter: &MslParameter, metal_
         writable: compute && parameter.address_space == AddressSpace::Device && !parameter.is_const,
         used_bytes: 0,
         indexed_at_run_time: false,
+        whole: (!is_pointer).then(|| element.size()),
     });
-    let term = if translator.unaliased(&parameter.parameter_type).is_pointer {
+    let term = if is_pointer {
         Term::Pointer {
             buffer,
             offset: Offset::default(),
@@ -501,10 +503,11 @@ fn declare_resources(translator: &Translator<'_>, bindings: &mut Vec<ResourceBin
             );
             None
         } else {
-            let vectors = if buffer.indexed_at_run_time {
-                LARGEST_UNIFORM_VECTORS
-            } else {
-                buffer.used_bytes.div_ceil(VECTOR_BYTES).max(1)
+            let used = buffer.used_bytes.div_ceil(VECTOR_BYTES).max(1);
+            let vectors = match (buffer.indexed_at_run_time, buffer.whole) {
+                (false, _) => used,
+                (true, Some(whole)) => used.max(whole.div_ceil(VECTOR_BYTES)),
+                (true, None) => LARGEST_UNIFORM_VECTORS,
             };
             if vectors > LARGEST_UNIFORM_VECTORS {
                 return Err("a buffer is larger than a uniform block can be".to_string());

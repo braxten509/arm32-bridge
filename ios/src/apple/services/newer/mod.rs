@@ -5,6 +5,9 @@
 //!
 //! Main parts, in order: the parts, the tables of plain answers, and `register`.
 
+mod absent_calls;
+mod absent_media;
+mod absent_people;
 mod clipboard;
 mod games;
 mod lists;
@@ -142,4 +145,7 @@ pub fn register() {
     clipboard::register();
     lists::register();
     rarer::register();
+    absent_calls::register();
+    absent_media::register();
+    absent_people::register();
 }

@@ -8,6 +8,7 @@
 mod actions;
 mod button_looks;
 mod control_settings;
+mod menus;
 mod pictures;
 mod screen_settings;
 mod symbols;
@@ -32,6 +33,7 @@ pub fn register() {
     text_editing::register();
     actions::register();
     button_looks::register();
+    menus::register();
     pictures::register();
     screen_settings::register();
     control_settings::register();

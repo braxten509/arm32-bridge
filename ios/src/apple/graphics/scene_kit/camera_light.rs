@@ -534,6 +534,8 @@ extern "C" fn light_copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
         "scnLightSpotInner",
         "scnLightSpotOuter",
         "scnLightCategoryMask",
+        "shadowMapWidth",
+        "shadowMapHeight",
     ] {
         if let Some(raw) = property_get(this, key) {
             property_set(cloned, key, raw);
