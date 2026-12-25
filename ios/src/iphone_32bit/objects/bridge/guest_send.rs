@@ -369,7 +369,10 @@ fn send_unobserved(
             let plain = !via_super
                 && !game_dealloc
                 && !options.host_bytes
-                && !matches!(name.as_str(), "bytes" | "mutableBytes")
+                && !matches!(
+                    name.as_str(),
+                    "bytes" | "mutableBytes" | "respondsToSelector:" | "instancesRespondToSelector:"
+                )
                 && !signature.args.contains(&Ty::Block);
             if plain && matches!(kind, SendKind::Normal | SendKind::Stret) {
                 let isa = u32_at(guest, receiver);

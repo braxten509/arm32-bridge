@@ -3,10 +3,11 @@
 //! Used by `super::run` (during registration), `super::load` (to bind Mach-O imports), and
 //! every stand-in module (`apple_objects`, `apple_system`, `fw`, `cxx`). Uses `std::collections::HashMap`.
 //!
-//! Main parts, in order: `Kind`, `Registry`, global `with` / `lookup`, and permanent `leak` / `leak_cstr` /
-//! `lasting_text`.
+//! Main parts, in order: `Kind`, `Registry`, global `with` / `lookup`, and permanent `leak` / `word_names` /
+//! `leak_cstr` / `lasting_text`.
 
-use std::collections::HashMap;
+use std::any::type_name;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 const DARWIN_SYMBOL_SUFFIXES: &[&str] = &[
@@ -76,9 +77,32 @@ pub fn lookup(apple_name: &str) -> Option<(usize, Kind)> {
     })
 }
 
+/// Where the values lie that `leak` was given as one plain word: a number, or the address of something.
+static WORDS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
 /// Gives the address of a value that lives for the rest of the run.
 pub fn leak<T>(value: T) -> usize {
-    Box::into_raw(Box::new(value)) as usize
+    let address = Box::into_raw(Box::new(value)) as usize;
+    if type_name::<T>() == type_name::<usize>() {
+        let mut words = WORDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        words.get_or_insert_with(HashSet::new).insert(address);
+    }
+    address
+}
+
+/// The names of all data that is one plain word, most of them texts.
+pub fn word_names() -> Vec<String> {
+    let words = WORDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(words) = words.as_ref() else {
+        return Vec::new();
+    };
+    with(|table| {
+        let data = table
+            .entries
+            .iter()
+            .filter(|(_, (address, kind))| *kind == Kind::Data && words.contains(address));
+        data.map(|(name, _)| name.clone()).collect()
+    })
 }
 
 /// A C string that lives for the rest of the run.

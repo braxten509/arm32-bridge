@@ -40,6 +40,7 @@ mod graphics_extras;
 mod graphics_pdf;
 mod graphics_providers;
 mod network_callbacks;
+mod newer;
 mod openal;
 mod opengl;
 mod out_arguments;
@@ -431,6 +432,7 @@ pub fn register() {
     unicode::register();
     accelerate::register();
     generated::register();
+    newer::register();
 }
 
 fn with_pairs<R>(table: &Mutex<Option<Pairs>>, work: impl FnOnce(&mut Pairs) -> R) -> R {

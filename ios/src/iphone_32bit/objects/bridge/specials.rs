@@ -140,6 +140,18 @@ pub(super) fn try_special_host_send<'a>(
             r1: 0,
         }));
     }
+    // A method of ours whose values can't be passed is left out, so the answer is no.
+    if matches!(name, "respondsToSelector:" | "instancesRespondToSelector:") {
+        let owner = if name == "instancesRespondToSelector:" {
+            receiver
+        } else {
+            u32_at(guest, receiver)
+        };
+        let asked = state.selector_name(guest, get(first + 2));
+        if state.is_out_of_reach(owner, &asked) {
+            return Ok(SpecialOutcome::Handled(GuestRet { r0: 0, r1: 0 }));
+        }
+    }
     // `NSException`'s `-raise` and `+raise:format:` from game code: thrown in
     // the guest, as `objc_exception_throw` throws (the host's own raise
     // would unwind host code).

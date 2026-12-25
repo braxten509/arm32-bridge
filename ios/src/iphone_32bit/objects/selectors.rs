@@ -52,6 +52,9 @@ pub struct FrameworkSelector {
     pub not_found: bool,
     /// Optional index in `signature.args` holding the format string when it is not last (`format-at:N`).
     pub format_arg: Option<usize>,
+    /// The class takes or gives four numbers at once in one register, which 32-bit games can't be
+    /// served yet (`unsupported`): the call is left out instead of using the general row.
+    pub unsupported: bool,
 }
 
 pub struct FrameworkSelectors {
@@ -139,6 +142,7 @@ impl FrameworkSelectors {
                 host_bytes,
                 not_found,
                 format_arg,
+                unsupported: notes.contains(&"unsupported"),
             };
             if let Some(class) = notes.iter().find_map(|note| note.strip_prefix("class:")) {
                 let rows = by_class.entry(selector).or_default();
@@ -155,11 +159,13 @@ impl FrameworkSelectors {
 
     /// The row for a message to a receiver: its class's own row (`is_kind`
     /// tells whether the receiver is of a named class), else the general one.
+    /// `None` when that class's row is marked `unsupported`.
     pub fn get_for(&self, selector: &str, is_kind: impl Fn(&str) -> bool) -> Option<&FrameworkSelector> {
         self.by_class
             .get(selector)
             .and_then(|rows| rows.iter().find(|(class, _)| is_kind(class)).map(|(_, entry)| entry))
             .or_else(|| self.get(selector))
+            .filter(|entry| !entry.unsupported)
     }
 
     pub fn len(&self) -> usize {

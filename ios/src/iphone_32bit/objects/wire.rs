@@ -22,7 +22,7 @@ use crate::apple::services::system as apple_system_service;
 use crate::apple::shared::object as shared_object;
 use crate::apple_objects::runtime as host_runtime;
 use crate::iphone_32bit::{self as guest_host, apple as guest_apple, game_fixes};
-use crate::loader::symbols;
+use crate::loader::{report, symbols};
 
 use super::bridge::{
     self, dispatch_from_host, install, is_host_object, run_loads as run_guest_loads, Bridge, GuestSide, SendKind,
@@ -388,6 +388,18 @@ pub fn install_program() -> Result<(), String> {
     mirror::set_dispatch(Box::new(|frame| {
         let Some(bridge) = BRIDGE.get() else { return };
         if let Err(error) = dispatch_from_host(bridge, &Translator, frame) {
+            let _gil = runtime::hold_gil();
+            let current = CURRENT_ENGINE.with(|cell| cell.get());
+            let engine = if current.is_null() {
+                runtime::engine()
+            } else {
+                unsafe { &mut *current }
+            };
+            // The game ended itself: from a button, or a frame of its own.
+            if let Some(code) = engine.get_data().exit_code {
+                crate::log!("32-bit program called exit({code})");
+                report::finish(code);
+            }
             // Which host call into the game failed, for the log (blocks have no selector).
             let name = if bridge::wrapper_guest(frame.x[0] as usize).is_some() || frame.x[1] == 0 {
                 "a block".to_string()
@@ -396,13 +408,6 @@ pub fn install_program() -> Result<(), String> {
             };
             let error = format!("{error} (host sent {name} to {:#x})", frame.x[0]);
             crate::log!("32-bit Objective-C: {error}");
-            let _gil = runtime::hold_gil();
-            let current = CURRENT_ENGINE.with(|cell| cell.get());
-            let engine = if current.is_null() {
-                runtime::engine()
-            } else {
-                unsafe { &mut *current }
-            };
             runtime::stop_with_fault(engine, error);
         }
     }));

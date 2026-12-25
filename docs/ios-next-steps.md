@@ -214,3 +214,8 @@ Known differences:
   drive. In the try-out a ball rolls down a slope to 0.1% of the textbook speed, and a box dropped flat stays put. To
   ask the Mac: whether jointed bodies bump into each other, which way a car drives with a positive force, what a line
   test finds without a search mode, and whether double-sided surfaces can be hit from behind.
+- 2026-12-25: 32-bit games can use the newer kits. The list of messages they may send had come from Apple's iOS 6.1
+  headers alone, so SpriteKit, SceneKit, GameplayKit and drawing text with attributes were out of reach. The 3000 new
+  rows of `framework_selectors.tsv` were made from the shapes of our own functions; `CGFloat` and `double`, which look
+  alike there, were told apart by name and by hand. A new class needs rows there too, or 32-bit games can't use it.
+  Our first own 32-bit programs check it (`programs32/` beside the other check programs: `run32.sh kits props`).

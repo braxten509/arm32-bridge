@@ -553,4 +553,6 @@ macro_rules! struct_kind {
     )*};
 }
 
+pub(super) use struct_kind;
+
 struct_kind!(Point, Size, Rect, Transform, Transform3D);

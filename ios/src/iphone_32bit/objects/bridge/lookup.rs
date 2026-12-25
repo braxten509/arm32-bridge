@@ -133,6 +133,26 @@ impl Bridge {
             .is_some_and(|(class, meta)| framework(class, *meta))
     }
 
+    /// Whether objects whose isa is `isa` have `selector` from a host class, but a 32-bit game can't call it.
+    pub(super) fn is_out_of_reach(&self, isa: u32, selector: &str) -> bool {
+        let host_selector = runtime::sel(selector);
+        let is_closed = |class: &str, meta: bool| {
+            self.framework_category(class, meta, selector).is_none()
+                && runtime::existing_class(class, meta)
+                    .is_some_and(|host| runtime::lock().lookup(host, host_selector).is_some())
+                && !self.can_be_called(class, meta, selector)
+        };
+        if self.classes.class(isa).is_some() {
+            return match self.classes.lookup(isa, selector) {
+                Lookup::Framework { class, meta } => is_closed(&class, meta),
+                _ => false,
+            };
+        }
+        self.framework_by_guest
+            .get(&isa)
+            .is_some_and(|(class, meta)| is_closed(class, *meta))
+    }
+
     /// Whether the values of a host method are known, so that a 32-bit game can call it. A game that is told
     /// "no" takes its way for older iPhones.
     fn can_be_called(&self, class: &str, meta: bool, selector: &str) -> bool {
