@@ -22,7 +22,6 @@ use crate::apple::screens::controls;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_get;
-use crate::apple::shared::stubs::return_nothing;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const MAX_LAYOUT_DEPTH: usize = 256;
@@ -51,6 +50,7 @@ impl Drop for ActiveLayout {
 pub fn layout_pass() {
     if LAYOUT_PENDING.swap(false, Ordering::SeqCst) {
         for window in windows() {
+            controls::refresh(window);
             lay_out_tree(window, 0);
         }
     }
@@ -96,7 +96,7 @@ pub(super) fn register_methods(view_class: Class) {
             ("drawRect:", view_draw_rect as usize),
             ("setNeedsLayout", view_set_needs_layout as usize),
             ("layoutIfNeeded", view_layout_if_needed as usize),
-            ("layoutSubviews", return_nothing as usize),
+            ("layoutSubviews", view_layout_subviews as usize),
         ],
     );
 }
@@ -105,7 +105,12 @@ pub(super) fn mark_display_pending() {
     DISPLAY_PENDING.store(true, Ordering::SeqCst);
 }
 
-pub(super) fn set_needs_layout(view: Id) {
+/// Has the run loop lay out soon, though no view is marked yet.
+pub(in crate::apple::screens) fn layout_wanted() {
+    LAYOUT_PENDING.store(true, Ordering::SeqCst);
+}
+
+pub(in crate::apple::screens) fn set_needs_layout(view: Id) {
     if view != 0 {
         view_state_raw(view).needs_layout = true;
         LAYOUT_PENDING.store(true, Ordering::SeqCst);
@@ -130,7 +135,8 @@ pub(super) fn resized_view(view: Id, old: Size) {
         let new = view_state(view).frame.size;
         for child in view_state(view).subviews.clone() {
             let mask = property_get(child, "autoresizing").unwrap_or(0);
-            if mask != 0 {
+            // Rules place it, whatever its mask says.
+            if mask != 0 && !view_state(child).automatic.is_placed_by_rules() {
                 let frame = autoresized(view_state(child).frame, mask, old, new);
                 send_rect(child, "setFrame:", frame);
             }
@@ -143,6 +149,7 @@ pub(super) fn lay_out_tree(view: Id, depth: usize) {
     if view == 0 || depth > MAX_LAYOUT_DEPTH || view_state(view).layout_active {
         return;
     }
+    controls::refresh(view);
     // Keep the guard through child layout, since child sizing can invalidate
     // its parent. Clean parents stay inactive and still accept those changes.
     let _active = if std::mem::take(&mut view_state_raw(view).needs_layout) {
@@ -208,6 +215,7 @@ fn lay_out(view: Id) {
     if controller != 0 {
         runtime::send(controller, "viewWillLayoutSubviews", &[]);
     }
+    controls::place_children(view);
     runtime::send(view, "layoutSubviews", &[]);
     if controller != 0 {
         runtime::send(controller, "viewDidLayoutSubviews", &[]);
@@ -243,6 +251,13 @@ extern "C" fn view_set_needs_display(this: Id, _selector: Sel) {
 
 extern "C" fn view_set_needs_display_in_rect(this: Id, _selector: Sel, _rect: Rect) {
     view_set_needs_display(this, 0);
+}
+
+/// Places the views that rules place. `lay_out` did so before, for views that do not call this,
+/// but game code may have changed rules since.
+extern "C" fn view_layout_subviews(this: Id, _selector: Sel) {
+    controls::refresh(this);
+    controls::place_children(this);
 }
 
 extern "C" fn view_set_needs_layout(this: Id, _selector: Sel) {

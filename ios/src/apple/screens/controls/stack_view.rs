@@ -1,26 +1,21 @@
 //! `UIStackView`: lines its arranged views up in a row or column and sizes them.
 //!
-//! Used by `super::register`; `views::view` and `labels` ask a stack to lay out again when an
-//! arranged view hides or its text changes. Uses `super::{helpers, stack_sizes}`,
-//! `core_data::collections`, `graphics::geometry`, `screens::views`, `shared`, `loader`, and
-//! `apple_objects::runtime`.
+//! Used by `super::register`; `views::view` asks a stack to lay out again when an arranged view
+//! hides, and `super::auto_layout` turns its settings into layout rules. Uses
+//! `super::{auto_layout, helpers}`, `core_data::collections`, `graphics::geometry`,
+//! `screens::views`, `shared`, `loader`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: constants, `register`, the arranged list, sizes of the arranged views,
-//! layout, and the settings.
-//!
-//! There is no Auto Layout solver: the stack sets frames itself. A view's size comes from its
-//! intrinsic or fitting size; a plain view counts as sizeless and keeps the frame it was added with
-//! only where the distribution needs a number.
+//! Main parts, in order: constants, `register`, the arranged list, `Arrangement` (what the layout
+//! rules need to know), and the settings.
 
-use super::helpers::{call_rect, get_float, get_id, set_float, view_class, Insets};
-use super::stack_sizes::{placed, Distribution, Piece};
+use super::auto_layout::{layout_changed, margins_of, place_by_rules};
+use super::helpers::{get_float, get_id, set_float, view_class, Insets};
 use crate::apple::core_data::collections;
-use crate::apple::graphics::geometry::{Point, Rect, Size, IDENTITY};
-use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::views::{image_points, view_state};
+use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::views::view_state;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
-use crate::apple_objects::runtime::{self, lock, Id, Sel};
+use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
 const VERTICAL: isize = 1;
@@ -28,8 +23,7 @@ const ALIGN_FILL: isize = 0;
 const ALIGN_LEADING: isize = 1;
 const ALIGN_FIRST_BASELINE: isize = 2;
 const ALIGN_CENTER: isize = 3;
-/// `layoutMargins` of a new view, on every side.
-const DEFAULT_MARGIN: f64 = 8.0;
+const ALIGN_LAST_BASELINE: isize = 5;
 /// `UIStackViewSpacingUseDefault` and `UIStackViewSpacingUseSystem`.
 const SPACING_USE_DEFAULT: f64 = f32::MAX as f64;
 const SPACING_USE_SYSTEM: f64 = f32::MIN_POSITIVE as f64;
@@ -55,8 +49,6 @@ pub(super) fn register(registry: &mut Registry) {
             ("insertArrangedSubview:atIndex:", insert_arranged as usize),
             ("removeArrangedSubview:", remove_arranged as usize),
             ("willRemoveSubview:", will_remove as usize),
-            ("layoutSubviews", layout as usize),
-            ("systemLayoutSizeFittingSize:", fitting_size as usize),
             ("axis", axis as usize),
             ("setAxis:", set_axis as usize),
             ("distribution", distribution as usize),
@@ -71,10 +63,6 @@ pub(super) fn register(registry: &mut Registry) {
             ("setBaselineRelativeArrangement:", set_baseline_relative as usize),
             ("isLayoutMarginsRelativeArrangement", margins_relative as usize),
             ("setLayoutMarginsRelativeArrangement:", set_margins_relative as usize),
-            ("layoutMargins", margins as usize),
-            ("setLayoutMargins:", set_margins as usize),
-            ("directionalLayoutMargins", margins as usize),
-            ("setDirectionalLayoutMargins:", set_margins as usize),
         ],
     );
 }
@@ -90,6 +78,7 @@ fn keep_arranged(this: Id, views: &[Id]) {
 }
 
 fn relayout(this: Id) {
+    layout_changed(this);
     runtime::send(this, "setNeedsLayout", &[]);
 }
 
@@ -102,16 +91,11 @@ fn place(this: Id, view: Id, index: usize) {
     let mut views = arranged(this);
     views.retain(|&other| other != view);
     views.insert(index.min(views.len()), view);
-    if property_get(view, "stackedIn") != Some(this as u64) {
-        // The size it arrived with stands in for a plain view's size.
-        let size = view_state(view).frame.size;
-        set_float(view, "stackedWidth", size.width);
-        set_float(view, "stackedHeight", size.height);
-    }
     if view_state(view).superview != this {
         runtime::send(this, "addSubview:", &[view]);
     }
     property_set(view, "stackedIn", this as u64);
+    place_by_rules(view);
     keep_arranged(this, &views);
 }
 
@@ -149,102 +133,82 @@ extern "C" fn init_with_views(this: Id, _: Sel, list: Id) -> Id {
     this
 }
 
-/// Whether `view` only has `UIView`'s `sizeThatFits:`, so no size of its own.
-fn is_plain(view: Id) -> bool {
-    let selector = runtime::sel("sizeThatFits:");
-    let own = runtime::imp_for(view, selector);
-    let plain = runtime::class_named("UIView");
-    let base = lock().lookup(plain, selector);
-    own == base
+// ----- What the rules need to know -----
+
+/// `UIStackViewDistribution`: how a stack shares its length out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Distribution {
+    Fill,
+    FillEqually,
+    FillProportionally,
+    EqualSpacing,
+    EqualCentering,
 }
 
-fn is_stack(view: Id) -> bool {
-    let class = lock().class_of(view);
-    let stack = runtime::class_named("UIStackView");
-    lock().is_subclass(class, stack)
+/// `UIStackViewAlignment`: where the views stand across the stack.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Align {
+    Fill,
+    Near,
+    Middle,
+    Far,
+    FirstBaseline,
+    LastBaseline,
 }
 
-fn is_image_view(view: Id) -> bool {
-    let class = lock().class_of(view);
-    let images = runtime::class_named("UIImageView");
-    lock().is_subclass(class, images)
+pub(super) struct ArrangedView {
+    pub(super) id: Id,
+    pub(super) hidden: bool,
+    pub(super) gap_after: f64,
 }
 
-/// The size `view` asks for, and whether it has one of its own.
-fn natural(view: Id) -> (Size, bool) {
-    if is_stack(view) {
-        return (fitted(view), true);
-    }
-    let remembered = Size {
-        width: get_float(view, "stackedWidth", 0.0),
-        height: get_float(view, "stackedHeight", 0.0),
-    };
-    let fitting = if is_image_view(view) {
-        let image = runtime::send(view, "image", &[]);
-        (image != 0).then(|| image_points(image))
-    } else if is_plain(view) {
-        None
+/// A stack view as `super::auto_layout` sees it. Directions are 0 across and 1 down.
+pub(super) struct Arrangement {
+    pub(super) id: Id,
+    pub(super) axis: usize,
+    pub(super) distribution: Distribution,
+    pub(super) align: Align,
+    pub(super) views: Vec<ArrangedView>,
+    /// The room kept free at the start and at the end of each direction.
+    pub(super) near: [f64; 2],
+    pub(super) far: [f64; 2],
+}
+
+pub(super) fn arrangement(this: Id) -> Arrangement {
+    let vertical = axis(this, 0) == VERTICAL;
+    let edges = if margins_relative(this, 0) {
+        margins_of(this)
     } else {
-        Some(send_size(view, "sizeThatFits:"))
+        Insets::default()
     };
-    let intrinsic = intrinsic(view);
-    let has_intrinsic = intrinsic.width >= 0.0 || intrinsic.height >= 0.0;
-    let pick = |intrinsic: f64, fitting: Option<f64>, remembered: f64| {
-        if intrinsic >= 0.0 {
-            intrinsic
-        } else {
-            fitting.unwrap_or(remembered)
-        }
-    };
-    let size = Size {
-        width: pick(intrinsic.width, fitting.map(|size| size.width), remembered.width),
-        height: pick(intrinsic.height, fitting.map(|size| size.height), remembered.height),
-    };
-    (size, has_intrinsic || fitting.is_some())
-}
-
-fn intrinsic(view: Id) -> Size {
-    let selector = runtime::sel("intrinsicContentSize");
-    match runtime::imp_for(view, selector) {
-        Some(implementation) => {
-            let function: extern "C" fn(Id, Sel) -> Size = unsafe { std::mem::transmute(implementation) };
-            function(view, selector)
-        }
-        None => Size {
-            width: -1.0,
-            height: -1.0,
+    let views = arranged(this).into_iter().map(|view| ArrangedView {
+        id: view,
+        hidden: property_get(view, "hidden").unwrap_or(0) != 0,
+        gap_after: gap_after(this, view),
+    });
+    Arrangement {
+        id: this,
+        axis: usize::from(vertical),
+        distribution: match distribution(this, 0) {
+            1 => Distribution::FillEqually,
+            2 => Distribution::FillProportionally,
+            3 => Distribution::EqualSpacing,
+            4 => Distribution::EqualCentering,
+            _ => Distribution::Fill,
         },
+        align: match alignment(this, 0) {
+            ALIGN_FILL => Align::Fill,
+            ALIGN_LEADING => Align::Near,
+            ALIGN_CENTER => Align::Middle,
+            // Lines of text only stand beside each other in a row.
+            ALIGN_FIRST_BASELINE if !vertical => Align::FirstBaseline,
+            ALIGN_LAST_BASELINE if !vertical => Align::LastBaseline,
+            _ => Align::Far,
+        },
+        views: views.collect(),
+        near: [edges.left, edges.top],
+        far: [edges.right, edges.bottom],
     }
-}
-
-/// Sends a size-taking, size-returning message with no limit on the size.
-fn send_size(view: Id, name: &str) -> Size {
-    let selector = runtime::sel(name);
-    match runtime::imp_for(view, selector) {
-        Some(implementation) => {
-            let function: extern "C" fn(Id, Sel, Size) -> Size = unsafe { std::mem::transmute(implementation) };
-            function(view, selector, Size::default())
-        }
-        None => Size::default(),
-    }
-}
-
-fn priority(view: Id, name: &str, axis: isize) -> f32 {
-    let selector = runtime::sel(name);
-    match runtime::imp_for(view, selector) {
-        Some(implementation) => {
-            let function: extern "C" fn(Id, Sel, isize) -> f32 = unsafe { std::mem::transmute(implementation) };
-            function(view, selector, axis)
-        }
-        None => 0.0,
-    }
-}
-
-/// The arranged views that take room.
-fn shown(this: Id) -> Vec<Id> {
-    let mut views = arranged(this);
-    views.retain(|&view| property_get(view, "hidden").unwrap_or(0) == 0);
-    views
 }
 
 fn gap_after(this: Id, view: Id) -> f64 {
@@ -255,132 +219,7 @@ fn gap_after(this: Id, view: Id) -> f64 {
     }
 }
 
-fn used_margins(this: Id) -> Insets {
-    if margins_relative(this, 0) {
-        margins(this, 0)
-    } else {
-        Insets::default()
-    }
-}
-
-/// The size that holds every shown view at its natural size.
-fn fitted(this: Id) -> Size {
-    let vertical = axis(this, 0) == VERTICAL;
-    let views = shown(this);
-    let (mut along, mut across, mut longest) = (0.0, 0.0f64, 0.0f64);
-    for (index, &view) in views.iter().enumerate() {
-        let (size, _) = natural(view);
-        let (length, breadth) = if vertical {
-            (size.height, size.width)
-        } else {
-            (size.width, size.height)
-        };
-        along += length;
-        longest = longest.max(length);
-        across = across.max(breadth);
-        if index + 1 < views.len() {
-            along += gap_after(this, view);
-        }
-    }
-    if Distribution::from_number(distribution(this, 0)) == Distribution::FillEqually && !views.is_empty() {
-        let gaps: f64 = views[..views.len() - 1].iter().map(|&view| gap_after(this, view)).sum();
-        along = longest * views.len() as f64 + gaps;
-    }
-    let edges = used_margins(this);
-    let (width, height) = if vertical { (across, along) } else { (along, across) };
-    if views.is_empty() {
-        return Size::default();
-    }
-    Size {
-        width: width + edges.left + edges.right,
-        height: height + edges.top + edges.bottom,
-    }
-}
-
-extern "C" fn fitting_size(this: Id, _: Sel, _target: Size) -> Size {
-    fitted(this)
-}
-
-extern "C" fn layout(this: Id, _: Sel) {
-    let vertical = axis(this, 0) == VERTICAL;
-    let edges = used_margins(this);
-    let bounds = view_state(this).frame.size;
-    let area = Rect::new(
-        edges.left,
-        edges.top,
-        (bounds.width - edges.left - edges.right).max(0.0),
-        (bounds.height - edges.top - edges.bottom).max(0.0),
-    );
-    let views = shown(this);
-    let sizes: Vec<(Size, bool)> = views.iter().map(|&view| natural(view)).collect();
-    let along_axis = isize::from(vertical);
-    let pieces: Vec<Piece> = views
-        .iter()
-        .zip(&sizes)
-        .map(|(&view, &(size, sized))| Piece {
-            natural: if vertical { size.height } else { size.width },
-            sized,
-            hugging: priority(view, "contentHuggingPriorityForAxis:", along_axis),
-            compression: priority(view, "contentCompressionResistancePriorityForAxis:", along_axis),
-            gap_after: gap_after(this, view),
-        })
-        .collect();
-    let length = if vertical { area.size.height } else { area.size.width };
-    let breadth = if vertical { area.size.width } else { area.size.height };
-    let spots = placed(Distribution::from_number(distribution(this, 0)), &pieces, length);
-    let across = alignment(this, 0);
-    for ((&view, &(size, _)), &(offset, extent)) in views.iter().zip(&sizes).zip(&spots) {
-        let own = if vertical { size.width } else { size.height };
-        let (cross_offset, cross_extent) = match across {
-            ALIGN_FILL => (0.0, breadth),
-            // Baselines are taken as the top or bottom edge.
-            ALIGN_LEADING | ALIGN_FIRST_BASELINE => (0.0, own),
-            ALIGN_CENTER => ((breadth - own) / 2.0, own),
-            _ => (breadth - own, own),
-        };
-        let frame = if vertical {
-            Rect::new(
-                area.origin.x + cross_offset,
-                area.origin.y + offset,
-                cross_extent,
-                extent,
-            )
-        } else {
-            Rect::new(
-                area.origin.x + offset,
-                area.origin.y + cross_offset,
-                extent,
-                cross_extent,
-            )
-        };
-        set_placed(view, frame);
-    }
-}
-
-/// Moves a view into its place; a transformed view gets bounds and centre, as `frame` would skew it.
-fn set_placed(view: Id, frame: Rect) {
-    if view_state(view).transform == IDENTITY {
-        call_rect(view, "setFrame:", frame);
-    } else {
-        let origin = view_state(view).bounds_origin;
-        call_rect(
-            view,
-            "setBounds:",
-            Rect {
-                origin,
-                size: frame.size,
-            },
-        );
-        send_struct(
-            view,
-            "setCenter:",
-            Point {
-                x: frame.origin.x + frame.size.width / 2.0,
-                y: frame.origin.y + frame.size.height / 2.0,
-            },
-        );
-    }
-}
+// ----- Settings -----
 
 extern "C" fn axis(this: Id, _: Sel) -> isize {
     property_get(this, "stackAxis").unwrap_or(0) as isize
@@ -441,22 +280,5 @@ extern "C" fn margins_relative(this: Id, _: Sel) -> bool {
 
 extern "C" fn set_margins_relative(this: Id, _: Sel, on: u8) {
     property_set(this, "marginsRelative", u64::from(on != 0));
-    relayout(this);
-}
-
-extern "C" fn margins(this: Id, _: Sel) -> Insets {
-    Insets {
-        top: get_float(this, "marginTop", DEFAULT_MARGIN),
-        left: get_float(this, "marginLeft", DEFAULT_MARGIN),
-        bottom: get_float(this, "marginBottom", DEFAULT_MARGIN),
-        right: get_float(this, "marginRight", DEFAULT_MARGIN),
-    }
-}
-
-extern "C" fn set_margins(this: Id, _: Sel, value: Insets) {
-    set_float(this, "marginTop", value.top);
-    set_float(this, "marginLeft", value.left);
-    set_float(this, "marginBottom", value.bottom);
-    set_float(this, "marginRight", value.right);
     relayout(this);
 }

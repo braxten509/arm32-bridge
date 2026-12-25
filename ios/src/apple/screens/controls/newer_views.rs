@@ -2,15 +2,15 @@
 //!
 //! Settings that change nothing here are only remembered (`stored_settings`).
 //!
-//! Used by `super::register`. Uses `super::{helpers, layout_anchors}`,
+//! Used by `super::register`. Uses `super::{auto_layout, helpers}`,
 //! `crate::apple::core_data::string`, `crate::apple::graphics::geometry`,
 //! `crate::apple::shared::{object, properties, stored_settings, stubs}` and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register` with its lists, views, and the app.
 
+use super::auto_layout::bounds_of;
 use super::helpers::{get_id, new_view_named};
-use super::layout_anchors::bounds_of;
-use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
@@ -99,10 +99,6 @@ fn register_views() {
             ("tintColorDidChange", stubs::return_nothing as usize),
             ("drawViewHierarchyInRect:afterScreenUpdates:", draw_hierarchy as usize),
             ("snapshotViewAfterScreenUpdates:", snapshot as usize),
-            (
-                "systemLayoutSizeFittingSize:withHorizontalFittingPriority:verticalFittingPriority:",
-                fitting_size as usize,
-            ),
         ],
     );
     let nothing = stubs::return_nothing as usize;
@@ -197,10 +193,6 @@ extern "C" fn draw_hierarchy(this: Id, _: Sel, _rect: Rect, _after: u8) -> bool 
 /// A plain view of the same size: the picture of what is on the screen is not taken.
 extern "C" fn snapshot(this: Id, _: Sel, _after: u8) -> Id {
     new_view_named("UIView", bounds_of(this))
-}
-
-extern "C" fn fitting_size(this: Id, selector: Sel, target: Size, _horizontal: f32, _vertical: f32) -> Size {
-    super::view_extras::view_fitting_size(this, selector, target)
 }
 
 extern "C" fn frames_per_second(_this: Id, _: Sel) -> isize {

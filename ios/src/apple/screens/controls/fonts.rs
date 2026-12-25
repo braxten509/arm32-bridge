@@ -251,7 +251,7 @@ extern "C" fn font_leading(this: Id, selector: Sel) -> f64 {
     (font_line_height(this, selector) - (font_ascender(this, selector) - font_descender(this, selector))).max(0.0)
 }
 
-extern "C" fn font_ascender(this: Id, _: Sel) -> f64 {
+pub(super) extern "C" fn font_ascender(this: Id, _: Sel) -> f64 {
     font_size(this) * ASCENDER_RATIO
 }
 

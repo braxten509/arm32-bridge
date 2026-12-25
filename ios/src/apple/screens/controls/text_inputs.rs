@@ -9,6 +9,7 @@
 //! Main parts, in order: font default constant, `Range` struct, `register_text_field` and
 //! `register_text_view`, shared keyboard method table, and text input property handlers.
 
+use super::auto_layout::own_size_changed;
 use super::fonts::{font, SYSTEM_FONT};
 use super::helpers::{get_id, super_init_frame, view_class, Insets};
 use super::labels;
@@ -157,7 +158,7 @@ fn install_keyboard_text(class: Class) {
 }
 
 define_property!(text_delegate, text_set_delegate, "delegate", assign, 0);
-define_property!(text_placeholder, text_set_placeholder, "placeholder", id, 0);
+define_property!(text_placeholder, text_store_placeholder, "placeholder", id, 0);
 define_property!(text_keyboard_type, text_set_keyboard_type, "keyboardType", isize, 0);
 define_property!(text_return_key, text_set_return_key, "returnKeyType", isize, 0);
 define_property!(text_appearance, text_set_appearance, "keyboardAppearance", isize, 0);
@@ -192,7 +193,7 @@ define_property!(
 );
 define_property!(text_accessory, text_set_accessory, "inputAccessoryView", id, 0);
 define_property!(text_input_view, text_set_input_view, "inputView", id, 0);
-define_property!(text_border, text_set_border, "borderStyle", isize, 0);
+define_property!(text_border, text_store_border, "borderStyle", isize, 0);
 define_property!(text_clear_mode, text_set_clear_mode, "clearButtonMode", isize, 0);
 define_property!(
     text_clears_on_begin,
@@ -250,6 +251,16 @@ define_property!(
     0
 );
 
+extern "C" fn text_set_placeholder(this: Id, selector: Sel, value: Id) {
+    text_store_placeholder(this, selector, value);
+    own_size_changed(this);
+}
+
+extern "C" fn text_set_border(this: Id, selector: Sel, style: isize) {
+    text_store_border(this, selector, style);
+    own_size_changed(this);
+}
+
 extern "C" fn text_attributed_placeholder(this: Id, _: Sel) -> Id {
     get_id(this, "attributedPlaceholder")
 }
@@ -259,6 +270,7 @@ extern "C" fn text_set_attributed_placeholder(this: Id, _: Sel, value: Id) {
     if value != 0 {
         property_set_object(this, "placeholder", string::make(&attributed::text(value)));
     }
+    own_size_changed(this);
 }
 
 extern "C" fn text_attributed_text(this: Id, _: Sel) -> Id {
@@ -273,6 +285,7 @@ extern "C" fn text_set_attributed_text(this: Id, _: Sel, value: Id) {
         string::make(&attributed::text(value))
     };
     property_set_object(this, "text", plain);
+    own_size_changed(this);
 }
 
 extern "C" fn text_has_text(this: Id, _: Sel) -> bool {

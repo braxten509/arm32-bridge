@@ -6,21 +6,17 @@
 //! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::geometry`,
 //! `screens::views`, `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: intrinsic-size and layout-priority constants, `register`, shared
+//! Main parts, in order: `register`, shared
 //! `add_missing_methods` helper, generated properties, and per-class handlers.
 
-use super::helpers::{frame_of, get_flag, get_float, get_id, set_float, text_of, Insets};
+use super::helpers::{frame_of, get_float, get_id, set_float, text_of, Insets};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{image_info, view_state_mut};
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{define_property, property_set, property_set_object};
+use crate::apple::shared::properties::{define_property, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-
-const NO_INTRINSIC_METRIC: f64 = -1.0;
-const DEFAULT_HUGGING_PRIORITY: f32 = 250.0;
-const DEFAULT_COMPRESSION_PRIORITY: f32 = 750.0;
 
 /// Attaches remaining missing iOS 6.1 selectors onto view, window, image, button, and label classes.
 pub(super) fn register() {
@@ -93,40 +89,9 @@ fn register_view_extras() {
             ("alignmentRectForFrame:", identity_rect as usize),
             ("frameForAlignmentRect:", identity_rect as usize),
             ("alignmentRectInsets", zero_insets as usize),
-            ("intrinsicContentSize", view_intrinsic_size as usize),
-            ("invalidateIntrinsicContentSize", stubs::return_nothing as usize),
             ("viewForBaselineLayout", return_self as usize),
-            ("systemLayoutSizeFittingSize:", view_fitting_size as usize),
-            (
-                "translatesAutoresizingMaskIntoConstraints",
-                view_translates_mask as usize,
-            ),
-            (
-                "setTranslatesAutoresizingMaskIntoConstraints:",
-                view_set_translates_mask as usize,
-            ),
-            ("constraints", view_constraints as usize),
-            ("addConstraint:", view_add_constraint as usize),
-            ("addConstraints:", view_add_constraints as usize),
-            ("removeConstraint:", view_remove_constraint as usize),
-            ("removeConstraints:", view_remove_constraints as usize),
-            ("needsUpdateConstraints", view_needs_constraints as usize),
-            ("setNeedsUpdateConstraints", view_set_needs_constraints as usize),
-            ("updateConstraints", view_update_constraints as usize),
-            ("updateConstraintsIfNeeded", view_update_constraints_if_needed as usize),
-            ("constraintsAffectingLayoutForAxis:", empty_array_for_integer as usize),
             ("hasAmbiguousLayout", stubs::return_false as usize),
             ("exerciseAmbiguityInLayout", stubs::return_nothing as usize),
-            ("contentHuggingPriorityForAxis:", view_hugging_priority as usize),
-            ("setContentHuggingPriority:forAxis:", view_set_hugging_priority as usize),
-            (
-                "contentCompressionResistancePriorityForAxis:",
-                view_compression_priority as usize,
-            ),
-            (
-                "setContentCompressionResistancePriority:forAxis:",
-                view_set_compression_priority as usize,
-            ),
             ("gestureRecognizerShouldBegin:", return_true_for_object as usize),
             ("viewPrintFormatter", stubs::return_nil as usize),
             ("drawRect:forViewPrintFormatter:", ignore_rect_object as usize),
@@ -217,13 +182,6 @@ fn register_button_and_label_extras() {
     let _ = label_set_max_width_unused;
 }
 
-define_property!(
-    view_translates_mask,
-    view_set_translates_mask,
-    "translatesMask",
-    bool,
-    true
-);
 define_property!(view_clears_context, view_set_clears_unused, "clearsContext", bool, true);
 define_property!(image_images, image_set_images_unused, "animatedImages", id, 0);
 define_property!(image_duration, image_set_duration_unused, "animatedDuration", f64, 0.0);
@@ -286,101 +244,8 @@ extern "C" fn zero_insets(_this: Id, _: Sel) -> Insets {
     Insets::default()
 }
 
-extern "C" fn view_intrinsic_size(_this: Id, _: Sel) -> Size {
-    Size {
-        width: NO_INTRINSIC_METRIC,
-        height: NO_INTRINSIC_METRIC,
-    }
-}
-
 extern "C" fn return_self(this: Id, _: Sel) -> Id {
     this
-}
-
-pub(super) extern "C" fn view_fitting_size(this: Id, _: Sel, target: Size) -> Size {
-    let selector = runtime::sel("sizeThatFits:");
-    if let Some(imp) = runtime::imp_for(this, selector) {
-        let function: extern "C" fn(Id, Sel, Size) -> Size = unsafe { std::mem::transmute(imp) };
-        return function(this, selector, target);
-    }
-    frame_of(this).size
-}
-
-extern "C" fn view_constraints(this: Id, _: Sel) -> Id {
-    collections::array_from(&collections::array_items(get_id(this, "constraints")))
-}
-
-extern "C" fn view_add_constraint(this: Id, _: Sel, constraint: Id) {
-    if constraint == 0 {
-        return;
-    }
-    let mut items = collections::array_items(get_id(this, "constraints"));
-    if !items.contains(&constraint) {
-        items.push(constraint);
-        property_set_object(this, "constraints", collections::array_from(&items));
-    }
-}
-
-extern "C" fn view_add_constraints(this: Id, _: Sel, list: Id) {
-    for item in collections::array_items(list) {
-        view_add_constraint(this, 0, item);
-    }
-}
-
-extern "C" fn view_remove_constraint(this: Id, _: Sel, constraint: Id) {
-    let mut items = collections::array_items(get_id(this, "constraints"));
-    items.retain(|&existing| existing != constraint);
-    property_set_object(this, "constraints", collections::array_from(&items));
-}
-
-extern "C" fn view_remove_constraints(this: Id, _: Sel, list: Id) {
-    let removed = collections::array_items(list);
-    let mut items = collections::array_items(get_id(this, "constraints"));
-    items.retain(|existing| !removed.contains(existing));
-    property_set_object(this, "constraints", collections::array_from(&items));
-}
-
-extern "C" fn view_needs_constraints(this: Id, _: Sel) -> bool {
-    get_flag(this, "needsUpdateConstraints", false)
-}
-
-extern "C" fn view_set_needs_constraints(this: Id, _: Sel) {
-    property_set(this, "needsUpdateConstraints", 1);
-}
-
-extern "C" fn view_update_constraints(this: Id, _: Sel) {
-    property_set(this, "needsUpdateConstraints", 0);
-}
-
-extern "C" fn view_update_constraints_if_needed(this: Id, _: Sel) {
-    if view_needs_constraints(this, 0) {
-        runtime::send(this, "updateConstraints", &[]);
-    }
-}
-
-fn axis_key(hugging: bool, axis: isize) -> &'static str {
-    match (hugging, axis) {
-        (true, 0) => "huggingPriority.h",
-        (true, _) => "huggingPriority.v",
-        (false, 0) => "compressionPriority.h",
-        (false, _) => "compressionPriority.v",
-    }
-}
-
-extern "C" fn view_hugging_priority(this: Id, _: Sel, axis: isize) -> f32 {
-    get_float(this, axis_key(true, axis), DEFAULT_HUGGING_PRIORITY as f64) as f32
-}
-
-extern "C" fn view_set_hugging_priority(this: Id, _: Sel, priority: f32, axis: isize) {
-    set_float(this, axis_key(true, axis), priority as f64);
-}
-
-extern "C" fn view_compression_priority(this: Id, _: Sel, axis: isize) -> f32 {
-    get_float(this, axis_key(false, axis), DEFAULT_COMPRESSION_PRIORITY as f64) as f32
-}
-
-extern "C" fn view_set_compression_priority(this: Id, _: Sel, priority: f32, axis: isize) {
-    set_float(this, axis_key(false, axis), priority as f64);
 }
 
 extern "C" fn window_convert_point_from(this: Id, _: Sel, point: Point, other: Id) -> Point {
@@ -523,10 +388,6 @@ extern "C" fn button_set_shadow_offset(this: Id, _: Sel, offset: Size) {
         let function: extern "C" fn(Id, Sel, Size) = unsafe { std::mem::transmute(imp) };
         function(label, selector, offset);
     }
-}
-
-extern "C" fn empty_array_for_integer(_this: Id, _: Sel, _axis: isize) -> Id {
-    collections::array_from(&[])
 }
 
 extern "C" fn return_true_for_object(_this: Id, _: Sel, _object: Id) -> bool {

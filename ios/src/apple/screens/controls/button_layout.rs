@@ -26,7 +26,7 @@ use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
-const BUTTON_TITLE_FONT_SIZE: f64 = 15.0;
+pub(super) const BUTTON_TITLE_FONT_SIZE: f64 = 15.0;
 const BUTTON_TITLE_LINE_BREAK_MIDDLE: isize = 5;
 const BUTTON_MIN_FITTING_SIZE: f64 = 30.0;
 const DRAW_MODE_NORMAL: usize = 0;
@@ -355,7 +355,8 @@ fn inset(rect: Rect, by: Insets) -> Rect {
     )
 }
 
-fn title_shown(button: Id, state: usize) -> (String, Id) {
+/// The title a button shows in `state`, and the attributed string it comes from (or 0).
+pub(super) fn title_shown(button: Id, state: usize) -> (String, Id) {
     let attributed_title = state_get(button, "attributedTitle", state);
     if attributed_title != 0 {
         let text = attributed::text(attributed_title);

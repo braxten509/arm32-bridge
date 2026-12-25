@@ -56,14 +56,22 @@ Known differences: a newly added buffer starts at once instead of up to 512 fram
 ways are approximated, reverb is close but not the same, AAC files are written unpacked, and `AVAudioUnitSampler`,
 `AVAudioSequencer` and `manualRenderingBlock` make no sound. Files that play are decoded on the sound thread.
 
-### 3. Automatic screen layout (Auto Layout): in progress
+### 3. Automatic screen layout (Auto Layout): done
 
-The code goes to `ios/src/apple/screens/controls/auto_layout/`. Apple's answers are in `apple/layout_answers.txt`,
-`layout_more.txt`, `layout_last.txt` and `layout_file.txt` of the comparison folder.
+The code is in `ios/src/apple/screens/controls/auto_layout/`. Apple's answers are in `apple/layout_answers.txt`,
+`layout_more.txt`, `layout_last.txt`, `layout_file.txt` and `layout_review.txt` of the comparison folder.
 
-- [ ] The solver: rules, strengths, sizes that views ask for themselves
-- [ ] Layout passes, guides, safe areas, stack views, rules in nibs and storyboards
-- [ ] Compare frames with Apple, review, commit
+- [x] The solver: rules, strengths, sizes that views ask for themselves
+- [x] Layout passes, guides, safe areas, stack views, rules in nibs and storyboards
+- [x] Compare frames with Apple, review, commit
+
+Known differences:
+
+- The safe area is the whole view, as the phone app hides bars and cutouts.
+- `hasAmbiguousLayout` always says no, and Apple's private rules for its guides are not in `constraints`.
+- Text heights are whole points; a switch is 51 points wide (Apple's newest: 49), a segmented control 32 high (31).
+- Exact ties told from right to left without gaps between the views can go to another view.
+- Rules, guides and anchors are never freed, like most of this project's own objects.
 
 ### 4. Game controllers and vibration in the phone app
 
@@ -96,3 +104,5 @@ The iPhone side exists. The Android app does not pass anything through yet.
 - 2026-12-24: list written. Work before it is in `4b31c0a` (text, numbers, dates and Metal checked against Apple).
 - 2026-12-24: step 1 done.
 - 2026-12-24: packed pictures and the newer sound system done, compared and reviewed.
+- 2026-12-24: automatic layout done: 493 of 542 answers as Apple's, the rest are the known differences above. The
+  review's points were settled with Apple's answers (`layout_review.txt`).

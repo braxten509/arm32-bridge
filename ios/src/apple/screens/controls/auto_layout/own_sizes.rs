@@ -1,0 +1,377 @@
+//! The sizes views ask for themselves (`intrinsicContentSize`), and how strongly.
+//!
+//! Used by `super::{gathering, places, solve, stacks, fitting}`. Uses `super::holding`,
+//! `super::super::{button_layout, control, fonts, helpers}`, `crate::apple::graphics::geometry`,
+//! `crate::apple::screens::views`, `crate::apple::shared` and `crate::apple_objects::runtime`.
+//!
+//! Main parts, in order: `register`, asking for sizes and strengths, text with several lines, the
+//! line text stands on, and the sizes of Apple's own controls.
+
+use std::cell::RefCell;
+
+use super::super::button_layout::{title_shown, BUTTON_TITLE_FONT_SIZE};
+use super::super::control::{control_state, state_get};
+use super::super::fonts::{font, font_size, text_size, SYSTEM_FONT};
+use super::super::helpers::{class_is, get_float, get_id, set_float, text_of, Insets};
+use super::holding::{in_use, layout_changed, own_size_changed};
+use crate::apple::graphics::geometry::Size;
+use crate::apple::screens::views::image_points;
+use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple_objects::runtime::{self, Id, Sel};
+
+/// `UIViewNoIntrinsicMetric`: no size of its own in this direction.
+const NO_SIZE: f64 = -1.0;
+const NOTHING: Size = Size {
+    width: NO_SIZE,
+    height: NO_SIZE,
+};
+const HUGGING: f64 = 250.0;
+const COMPRESSION: f64 = 750.0;
+/// Controls that never stretch, and controls that only stretch in width.
+const STIFF: &[&str] = &["UISwitch", "UIStepper", "UIActivityIndicatorView"];
+const STIFF_DOWN: &[&str] = &["UISlider", "UIProgressView", "UISegmentedControl", "UIPageControl"];
+const STRENGTHS: [[&str; 2]; 2] = [
+    ["huggingPriority.h", "huggingPriority.v"],
+    ["compressionPriority.h", "compressionPriority.v"],
+];
+const MOST_WIDTH: &str = "preferredMaxLayoutWidth";
+
+thread_local! {
+    /// The views that are being asked for their size right now.
+    static ASKED: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+}
+
+const SLIDER_HEIGHT: f64 = 33.0;
+const PROGRESS_HEIGHT: f64 = 4.0;
+const SPINNER_SIDE: f64 = 20.0;
+const LARGE_SPINNER_SIDE: f64 = 37.0;
+/// `UIActivityIndicatorViewStyle` for the large ones: the old white one and the new one.
+const LARGE_SPINNERS: [isize; 2] = [0, 101];
+const BAR_HEIGHT: f64 = 44.0;
+const TAB_BAR_HEIGHT: f64 = 49.0;
+const DOT_WIDTH: f64 = 16.0;
+const DOTS_HEIGHT: f64 = 26.0;
+/// What a button without anything in it asks for, and the room above and below a title.
+const EMPTY_BUTTON: Size = Size {
+    width: 30.0,
+    height: 34.0,
+};
+const TITLE_ROOM: f64 = 12.0;
+const BUTTON_TEXT_SIZE: f64 = 17.0;
+/// `UITextBorderStyleRoundedRect`, its height, and the room beside the text of a text box.
+const ROUNDED_BORDER: u64 = 3;
+const ROUNDED_HEIGHT: f64 = 34.0;
+const ROUNDED_ROOM: f64 = 14.0;
+const TEXT_BOX_ROOM: f64 = 5.0;
+
+/// Which way a view resists: growing past its own size, or shrinking below it.
+#[derive(Clone, Copy)]
+pub(super) enum Strength {
+    Hugging,
+    Compression,
+}
+
+/// Gives views and Apple's own controls their sizes and strengths.
+pub(super) fn register() {
+    methods(
+        runtime::class_named("UIView"),
+        &[
+            ("intrinsicContentSize", no_own_size as usize),
+            ("invalidateIntrinsicContentSize", invalidate as usize),
+            ("contentHuggingPriorityForAxis:", hugging as usize),
+            ("setContentHuggingPriority:forAxis:", set_hugging as usize),
+            ("contentCompressionResistancePriorityForAxis:", compression as usize),
+            (
+                "setContentCompressionResistancePriority:forAxis:",
+                set_compression as usize,
+            ),
+        ],
+    );
+    let sizes: [(&str, extern "C" fn(Id, Sel) -> Size); 11] = [
+        ("UILabel", label_size),
+        ("UIButton", button_size),
+        ("UIImageView", picture_size),
+        ("UITextField", text_box_size),
+        ("UISlider", slider_size),
+        ("UIProgressView", progress_size),
+        ("UIActivityIndicatorView", spinner_size),
+        ("UIPageControl", dots_size),
+        ("UISearchBar", bar_size),
+        ("UIToolbar", bar_size),
+        ("UITabBar", tab_bar_size),
+    ];
+    for (class, size) in sizes {
+        methods(runtime::class_named(class), &[("intrinsicContentSize", size as usize)]);
+    }
+    methods(
+        runtime::class_named("UILabel"),
+        &[
+            (MOST_WIDTH, most_width as usize),
+            ("setPreferredMaxLayoutWidth:", set_most_width as usize),
+        ],
+    );
+}
+
+// ----- Asking -----
+
+/// `view` is listed in `ASKED` until this goes.
+struct Asked;
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        ASKED.with_borrow_mut(|asked| asked.pop());
+    }
+}
+
+/// The size `view` asks for; less than zero where it does not care.
+///
+/// To answer, a view may have its fitting size worked out, which leads here again: then its answer
+/// is left out.
+pub(super) fn own_size(view: Id) -> Size {
+    if ASKED.with_borrow(|asked| asked.contains(&view)) {
+        return NOTHING;
+    }
+    ASKED.with_borrow_mut(|asked| asked.push(view));
+    let _asked = Asked;
+    let selector = runtime::sel("intrinsicContentSize");
+    match runtime::imp_for(view, selector) {
+        Some(implementation) => {
+            let function: extern "C" fn(Id, Sel) -> Size = unsafe { std::mem::transmute(implementation) };
+            function(view, selector)
+        }
+        None => NOTHING,
+    }
+}
+
+/// How strongly `view` holds on to its own size, across (0) or down (1).
+pub(super) fn strength(view: Id, which: Strength, axis: usize) -> f64 {
+    let is_one_of = |classes: &[&str]| classes.iter().any(|class| class_is(view, class));
+    let first = || match which {
+        Strength::Compression => COMPRESSION,
+        // Just as strong as against shrinking: they keep their size.
+        Strength::Hugging if is_one_of(STIFF) || (axis == 1 && is_one_of(STIFF_DOWN)) => COMPRESSION,
+        Strength::Hugging => HUGGING,
+    };
+    property_get(view, STRENGTHS[which as usize][axis.min(1)]).map_or_else(first, f64::from_bits)
+}
+
+/// The size `view` takes when it is offered `room`.
+pub(super) fn size_that_fits(view: Id, room: Size) -> Size {
+    let selector = runtime::sel("sizeThatFits:");
+    match runtime::imp_for(view, selector) {
+        Some(implementation) => {
+            let function: extern "C" fn(Id, Sel, Size) -> Size = unsafe { std::mem::transmute(implementation) };
+            function(view, selector, room)
+        }
+        None => Size::default(),
+    }
+}
+
+// ----- Text -----
+
+/// Whether the text of `view` takes more lines when it gets less width.
+pub(super) fn wraps(view: Id) -> bool {
+    class_is(view, "UILabel") && property_get(view, "numberOfLines").is_some_and(|lines| lines != 1)
+}
+
+pub(super) fn wrapped_height(label: Id, width: f64) -> f64 {
+    size_that_fits(label, Size { width, height: 0.0 }).height
+}
+
+/// Where the text of `item` stands: a share of its height, and points more.
+///
+/// Anything without text stands on its edge: the top for its first line, the bottom for its last.
+pub(super) fn baseline(item: Id, last: bool) -> (f64, f64) {
+    let font = if class_is(item, "UIButton") {
+        title_font(item)
+    } else if class_is(item, "UILabel") || class_is(item, "UITextField") {
+        runtime::send(item, "font", &[])
+    } else {
+        return (f64::from(last), 0.0);
+    };
+    let line = one_line("Ag", font).height;
+    let above = super::super::fonts::font_ascender(font, 0);
+    match (wraps(item), last) {
+        // One line stands in the middle of its box; several fill theirs.
+        (false, _) => (0.5, above - line / 2.0),
+        (true, false) => (0.0, above),
+        (true, true) => (1.0, above - line),
+    }
+}
+
+/// The font of a button's title. Asking the button for its label would make one and lay it out.
+fn title_font(button: Id) -> Id {
+    match get_id(button, "titleLabel") {
+        0 => font(SYSTEM_FONT, BUTTON_TITLE_FONT_SIZE),
+        label => runtime::send(label, "font", &[]),
+    }
+}
+
+fn one_line(text: &str, font: Id) -> Size {
+    let size = if font == 0 { BUTTON_TEXT_SIZE } else { font_size(font) };
+    text_size(text, size, f64::INFINITY, 1)
+}
+
+// ----- Methods -----
+
+extern "C" fn no_own_size(_this: Id, _: Sel) -> Size {
+    NOTHING
+}
+
+extern "C" fn invalidate(this: Id, _: Sel) {
+    own_size_changed(this);
+}
+
+fn set_strength(view: Id, which: Strength, axis: isize, value: f32) {
+    set_float(
+        view,
+        STRENGTHS[which as usize][usize::from(axis != 0)],
+        f64::from(value),
+    );
+    if in_use() {
+        layout_changed(view);
+    }
+}
+
+/// Sets both strengths of a kind as a screen file gives them, across and down.
+pub(in crate::apple::screens) fn set_strengths(view: Id, hugging: bool, values: [f64; 2]) {
+    let which = if hugging {
+        Strength::Hugging
+    } else {
+        Strength::Compression
+    };
+    for (axis, value) in values.into_iter().enumerate() {
+        set_strength(view, which, axis as isize, value as f32);
+    }
+}
+
+extern "C" fn hugging(this: Id, _: Sel, axis: isize) -> f32 {
+    strength(this, Strength::Hugging, usize::from(axis != 0)) as f32
+}
+
+extern "C" fn set_hugging(this: Id, _: Sel, value: f32, axis: isize) {
+    set_strength(this, Strength::Hugging, axis, value);
+}
+
+extern "C" fn compression(this: Id, _: Sel, axis: isize) -> f32 {
+    strength(this, Strength::Compression, usize::from(axis != 0)) as f32
+}
+
+extern "C" fn set_compression(this: Id, _: Sel, value: f32, axis: isize) {
+    set_strength(this, Strength::Compression, axis, value);
+}
+
+extern "C" fn most_width(this: Id, _: Sel) -> f64 {
+    get_float(this, MOST_WIDTH, 0.0)
+}
+
+extern "C" fn set_most_width(this: Id, _: Sel, width: f64) {
+    property_set(this, MOST_WIDTH, width.to_bits());
+    own_size_changed(this);
+}
+
+// ----- Apple's own controls -----
+
+extern "C" fn label_size(this: Id, _: Sel) -> Size {
+    if text_of(get_id(this, "text")).is_empty() && get_id(this, "attributedText") == 0 {
+        return Size::default();
+    }
+    let width = if wraps(this) { most_width(this, 0) } else { 0.0 };
+    size_that_fits(this, Size { width, height: 0.0 })
+}
+
+extern "C" fn button_size(this: Id, _: Sel) -> Size {
+    let state = control_state(this);
+    let (title, _) = title_shown(this, state);
+    let picture = state_get(this, "image", state);
+    let text = match title.is_empty() {
+        true => Size::default(),
+        false => one_line(&title, title_font(this)),
+    };
+    let picture = if picture == 0 {
+        Size::default()
+    } else {
+        image_points(picture)
+    };
+    if title.is_empty() && picture.width == 0.0 {
+        return EMPTY_BUTTON;
+    }
+    let room = property_get(this, "contentEdgeInsets")
+        .map_or(Insets::default(), |pointer| unsafe { *(pointer as *const Insets) });
+    let above = match room == Insets::default() && !title.is_empty() {
+        true => TITLE_ROOM,
+        false => room.top + room.bottom,
+    };
+    Size {
+        width: picture.width + text.width + room.left + room.right,
+        height: picture.height.max(text.height + above),
+    }
+}
+
+extern "C" fn picture_size(this: Id, _: Sel) -> Size {
+    match runtime::send(this, "image", &[]) {
+        0 => NOTHING,
+        image => image_points(image),
+    }
+}
+
+extern "C" fn text_box_size(this: Id, _: Sel) -> Size {
+    let own = text_of(get_id(this, "text"));
+    let shown = if own.is_empty() {
+        text_of(get_id(this, "placeholder"))
+    } else {
+        own
+    };
+    let text = one_line(&shown, get_id(this, "font"));
+    let line = one_line("Ag", get_id(this, "font")).height;
+    let rounded = property_get(this, "borderStyle") == Some(ROUNDED_BORDER);
+    Size {
+        width: text.width + if rounded { ROUNDED_ROOM } else { TEXT_BOX_ROOM },
+        height: if rounded { ROUNDED_HEIGHT.max(line) } else { line.ceil() },
+    }
+}
+
+/// A control as wide as it is told, with a height of its own.
+fn only_high(height: f64) -> Size {
+    Size { width: NO_SIZE, height }
+}
+
+extern "C" fn slider_size(_this: Id, _: Sel) -> Size {
+    only_high(SLIDER_HEIGHT)
+}
+
+extern "C" fn progress_size(_this: Id, _: Sel) -> Size {
+    only_high(PROGRESS_HEIGHT)
+}
+
+extern "C" fn bar_size(_this: Id, _: Sel) -> Size {
+    only_high(BAR_HEIGHT)
+}
+
+extern "C" fn tab_bar_size(_this: Id, _: Sel) -> Size {
+    only_high(TAB_BAR_HEIGHT)
+}
+
+extern "C" fn spinner_size(this: Id, _: Sel) -> Size {
+    let style = runtime::send(this, "activityIndicatorViewStyle", &[]) as isize;
+    let side = if LARGE_SPINNERS.contains(&style) {
+        LARGE_SPINNER_SIDE
+    } else {
+        SPINNER_SIDE
+    };
+    Size {
+        width: side,
+        height: side,
+    }
+}
+
+extern "C" fn dots_size(this: Id, _: Sel) -> Size {
+    match runtime::send(this, "numberOfPages", &[]) {
+        0 => Size::default(),
+        pages => Size {
+            width: pages as f64 * DOT_WIDTH,
+            height: DOTS_HEIGHT,
+        },
+    }
+}

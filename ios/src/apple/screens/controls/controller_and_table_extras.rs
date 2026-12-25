@@ -102,7 +102,7 @@ fn register_controller_extras() {
                 "willAnimateSecondHalfOfRotationFromInterfaceOrientation:duration:",
                 ignore_integer_double as usize,
             ),
-            ("updateViewConstraints", stubs::return_nothing as usize),
+            ("updateViewConstraints", update_view_rules as usize),
             ("viewWillUnload", stubs::return_nothing as usize),
             ("viewDidUnload", stubs::return_nothing as usize),
             (
@@ -414,4 +414,10 @@ extern "C" fn return_false_three(_this: Id, _: Sel, _first: Id, _second: Id, _th
 
 extern "C" fn return_nil_three(_this: Id, _: Sel, _first: Id, _second: Id, _third: Id) -> Id {
     0
+}
+
+/// A controller passes the question for layout rules on to its view.
+extern "C" fn update_view_rules(this: Id, _: Sel) {
+    let view = runtime::send(this, "view", &[]);
+    runtime::send(view, "updateConstraints", &[]);
 }

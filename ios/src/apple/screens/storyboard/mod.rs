@@ -14,6 +14,7 @@ pub(in crate::apple::screens) mod coder;
 mod control_decoders;
 mod extra_control_decoders;
 mod launch;
+mod layout_decoders;
 mod scenes;
 mod segues;
 mod view_decoders;
@@ -50,6 +51,7 @@ pub(super) static TEST_NIB_READY: AtomicBool = AtomicBool::new(false);
 /// Registers UIKit `-initWithCoder:` handlers, `UIStoryboard`, scenes, segues, and templates.
 pub fn register(_registry: &mut Registry) {
     view_decoders::register();
+    layout_decoders::register();
     control_decoders::register();
     extra_control_decoders::register();
     scenes::register();

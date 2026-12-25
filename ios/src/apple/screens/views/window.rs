@@ -22,6 +22,7 @@ use super::screen::{main_screen, place_upright};
 use super::view::{view_set_hidden, view_state};
 use crate::apple::core_data::{changes, string};
 use crate::apple::graphics::pictures;
+use crate::apple::screens::controls;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
@@ -221,6 +222,7 @@ pub(super) fn take_out(view: Id) {
     } else {
         Vec::new()
     };
+    controls::leaving(view);
     detach(view);
     if window != 0 {
         tell_window_move(view, None);

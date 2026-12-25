@@ -1,14 +1,13 @@
-//! `UISearchBar`, `UILocalizedIndexedCollation`, `UITextRange`, and `NSLayoutConstraint`.
+//! `UISearchBar`, `UILocalizedIndexedCollation`, and `UITextRange`.
 //!
-//! Used by `super::register` during UIKit control setup to provide the search, collation, text
-//! range, and Auto Layout constraint classes referenced by iOS 6 apps.
+//! Used by `super::register` during UIKit control setup to provide the search, collation, and text
+//! range classes referenced by iOS 6 apps.
 //!
 //! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::geometry`,
 //! `shared::{counted, object, properties}`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: search and priority constants, `register`, generated properties,
-//! `UISearchBar` layout/handlers, `UILocalizedIndexedCollation`, `UITextRange`, and
-//! `NSLayoutConstraint` handlers.
+//! Main parts, in order: search constants, `register`, generated properties, `UISearchBar`
+//! layout/handlers, `UILocalizedIndexedCollation`, and `UITextRange`.
 
 use std::sync::OnceLock;
 
@@ -18,7 +17,6 @@ use super::helpers::{
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -28,17 +26,14 @@ const SEARCH_PADDING: f64 = 8.0;
 const CANCEL_WIDTH: f64 = 64.0;
 const TOUCH_UP_INSIDE: usize = 1 << 6;
 const SEARCH_BACKGROUND_RGBA: [f64; 4] = [0.79, 0.80, 0.82, 1.0];
-const DEFAULT_PRIORITY: f32 = 1000.0;
 
 static COLLATION_SINGLETON: OnceLock<Id> = OnceLock::new();
 
-/// Registers `UISearchBar`, `UILocalizedIndexedCollation`, `UITextRange`, `UITextPosition`,
-/// and `NSLayoutConstraint`.
+/// Registers `UISearchBar`, `UILocalizedIndexedCollation`, `UITextRange`, and `UITextPosition`.
 pub(super) fn register() {
     register_search_bar();
     register_collation();
     register_text_range();
-    register_layout_constraint();
 }
 
 fn register_search_bar() {
@@ -143,52 +138,6 @@ fn register_text_range() {
     );
 }
 
-fn register_layout_constraint() {
-    let constraint = define_class("NSLayoutConstraint", "NSObject", OBJECT_INSTANCE_SIZE);
-    class_methods(
-        constraint,
-        &[
-            (
-                "constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:",
-                constraint_make as usize,
-            ),
-            (
-                "constraintsWithVisualFormat:options:metrics:views:",
-                constraint_visual_format as usize,
-            ),
-            ("activateConstraints:", constraint_activate_list as usize),
-            ("deactivateConstraints:", constraint_deactivate_list as usize),
-        ],
-    );
-    methods(
-        constraint,
-        &[
-            ("priority", constraint_priority as usize),
-            ("setPriority:", constraint_set_priority as usize),
-            ("shouldBeArchived", constraint_archived as usize),
-            ("setShouldBeArchived:", constraint_set_archived as usize),
-            ("firstItem", constraint_first_item as usize),
-            ("firstAttribute", constraint_first_attribute as usize),
-            ("relation", constraint_relation as usize),
-            ("secondItem", constraint_second_item as usize),
-            ("secondAttribute", constraint_second_attribute as usize),
-            ("multiplier", constraint_multiplier as usize),
-            ("constant", constraint_constant as usize),
-            ("setConstant:", constraint_set_constant as usize),
-            ("isActive", constraint_active as usize),
-            ("setActive:", constraint_set_active as usize),
-        ],
-    );
-    let _ = (
-        constraint_set_first_item_unused,
-        constraint_set_first_attribute_unused,
-        constraint_set_relation_unused,
-        constraint_set_second_item_unused,
-        constraint_set_second_attribute_unused,
-        constraint_set_multiplier_unused,
-    );
-}
-
 define_property!(search_prompt, search_set_prompt, "prompt", copy, 0);
 define_property!(search_delegate, search_set_delegate, "delegate", assign, 0);
 define_property!(search_bar_style, search_set_bar_style, "barStyle", isize, 0);
@@ -269,57 +218,6 @@ define_property!(
     id,
     0
 );
-define_property!(
-    constraint_archived,
-    constraint_set_archived,
-    "shouldBeArchived",
-    bool,
-    false
-);
-define_property!(
-    constraint_first_item,
-    constraint_set_first_item_unused,
-    "firstItem",
-    assign,
-    0
-);
-define_property!(
-    constraint_first_attribute,
-    constraint_set_first_attribute_unused,
-    "firstAttribute",
-    isize,
-    0
-);
-define_property!(
-    constraint_relation,
-    constraint_set_relation_unused,
-    "relation",
-    isize,
-    0
-);
-define_property!(
-    constraint_second_item,
-    constraint_set_second_item_unused,
-    "secondItem",
-    assign,
-    0
-);
-define_property!(
-    constraint_second_attribute,
-    constraint_set_second_attribute_unused,
-    "secondAttribute",
-    isize,
-    0
-);
-define_property!(
-    constraint_multiplier,
-    constraint_set_multiplier_unused,
-    "multiplier",
-    f64,
-    1.0
-);
-define_property!(constraint_constant, constraint_set_constant, "constant", f64, 0.0);
-define_property!(constraint_active, constraint_set_active, "active", bool, false);
 
 fn ensure_search_field(bar: Id) -> Id {
     let existing = get_id(bar, "searchField");
@@ -505,53 +403,4 @@ extern "C" fn text_range_is_empty(this: Id, _: Sel) -> bool {
     let start = get_id(this, "start");
     let end = get_id(this, "end");
     start == end || property_get(start, "offset") == property_get(end, "offset")
-}
-
-pub(super) extern "C" fn constraint_make(
-    _: Class,
-    _: Sel,
-    first_item: Id,
-    first_attribute: isize,
-    relation: isize,
-    second_item: Id,
-    second_attribute: isize,
-    multiplier: f64,
-    constant: f64,
-) -> Id {
-    let item = new_object("NSLayoutConstraint");
-    property_set(item, "firstItem", first_item as u64);
-    property_set(item, "firstAttribute", first_attribute as u64);
-    property_set(item, "relation", relation as u64);
-    property_set(item, "secondItem", second_item as u64);
-    property_set(item, "secondAttribute", second_attribute as u64);
-    property_set(item, "multiplier", multiplier.to_bits());
-    property_set(item, "constant", constant.to_bits());
-    property_set(item, "priority", (DEFAULT_PRIORITY as f64).to_bits());
-    counted::autorelease(item)
-}
-
-extern "C" fn constraint_visual_format(_: Class, _: Sel, _format: Id, _options: usize, _metrics: Id, _views: Id) -> Id {
-    collections::array_from(&[])
-}
-
-extern "C" fn constraint_activate_list(_: Class, _: Sel, list: Id) {
-    for item in collections::array_items(list) {
-        property_set(item, "active", 1);
-    }
-}
-
-extern "C" fn constraint_deactivate_list(_: Class, _: Sel, list: Id) {
-    for item in collections::array_items(list) {
-        property_set(item, "active", 0);
-    }
-}
-
-extern "C" fn constraint_priority(this: Id, _: Sel) -> f32 {
-    property_get(this, "priority")
-        .map(|bits| f64::from_bits(bits) as f32)
-        .unwrap_or(DEFAULT_PRIORITY)
-}
-
-extern "C" fn constraint_set_priority(this: Id, _: Sel, value: f32) {
-    property_set(this, "priority", (value as f64).to_bits());
 }

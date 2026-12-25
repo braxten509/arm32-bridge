@@ -15,6 +15,7 @@ use super::view::{view_init_with_frame, view_state};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::{animation, drawing};
+use crate::apple::screens::controls;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set_object};
@@ -92,7 +93,14 @@ pub(super) fn register() {
     );
 }
 
-define_property!(image_view_image, image_view_set_image, "image", id, 0);
+define_property!(image_view_image, store_image, "image", id, 0);
+
+/// `-setImage:`: a picture of another size changes the view's own size.
+extern "C" fn image_view_set_image(this: Id, selector: Sel, image: Id) {
+    store_image(this, selector, image);
+    controls::own_size_changed(this);
+}
+
 define_property!(
     image_view_highlighted,
     image_view_set_highlighted,

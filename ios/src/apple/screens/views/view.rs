@@ -19,7 +19,7 @@ use super::transitions;
 use crate::apple::core_data::changes;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY};
 use crate::apple::graphics::layers;
-use crate::apple::screens::controls::relayout_holding_stack;
+use crate::apple::screens::controls::{geometry_changed, offset_changed, relayout_holding_stack, LayoutNotes};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::{ignore_bool, ignore_object, return_false_for_object, return_nothing};
@@ -43,6 +43,8 @@ pub struct ViewState {
     pub(super) layout_active: bool,
     /// Marked for `-drawRect:` in the next display pass (starts true for initial draw).
     pub(super) needs_display: bool,
+    /// What automatic layout knows about the view.
+    pub automatic: LayoutNotes,
 }
 
 /// Returns read-only access to `view`'s `ViewState`, initializing it lazily if needed.
@@ -149,7 +151,7 @@ pub(super) fn register() {
 }
 
 /// Returns mutable access for layout/display bookkeeping without marking visual changes.
-pub(super) fn view_state_raw(view: Id) -> &'static mut ViewState {
+pub(in crate::apple::screens) fn view_state_raw(view: Id) -> &'static mut ViewState {
     view_state_slot(view)
 }
 
@@ -244,6 +246,7 @@ pub(super) extern "C" fn view_set_frame(this: Id, _selector: Sel, frame: Rect) {
         };
     }
     let new = state.frame.size;
+    geometry_changed(this);
     if old != new {
         resized_view(this, old);
         // UIViewAnimationOptionLayoutSubviews: laid out inside the block.
@@ -279,6 +282,7 @@ pub(super) extern "C" fn view_set_center(this: Id, _selector: Sel, center: Point
         x: center.x - state.frame.size.width * anchor.x,
         y: center.y - state.frame.size.height * anchor.y,
     };
+    geometry_changed(this);
 }
 
 pub(super) extern "C" fn view_set_transform(this: Id, _selector: Sel, transform: Transform) {
@@ -310,6 +314,7 @@ fn view_state_slot(view: Id) -> &'static mut ViewState {
                 needs_layout: false,
                 layout_active: false,
                 needs_display: true,
+                automatic: LayoutNotes::default(),
             }));
             mark_display_pending();
         }
@@ -382,12 +387,17 @@ extern "C" fn view_set_bounds(this: Id, _selector: Sel, bounds: Rect) {
     let anchor = layers::view_anchor(this);
     let state = view_state_mut(this);
     let old = state.frame.size;
+    let scrolled = state.bounds_origin != bounds.origin;
     state.bounds_origin = bounds.origin;
     state.frame.size = bounds.size;
     state.frame.origin = Point {
         x: center.x - bounds.size.width * anchor.x,
         y: center.y - bounds.size.height * anchor.y,
     };
+    if scrolled {
+        offset_changed(this);
+    }
+    geometry_changed(this);
     if old != bounds.size {
         resized_view(this, old);
         if block_lays_out() {

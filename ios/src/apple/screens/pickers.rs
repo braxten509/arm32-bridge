@@ -187,6 +187,7 @@ extern "C" fn set_current_page(this: Id, selector: Sel, page: isize) {
 extern "C" fn set_pages(this: Id, selector: Sel, count: isize) {
     set_pages_raw(this, selector, count.max(0));
     set_current_page(this, selector, current_page(this, 0));
+    controls::own_size_changed(this);
 }
 
 extern "C" fn update_display(this: Id, _: Sel) {

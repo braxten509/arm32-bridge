@@ -16,6 +16,7 @@ mod alert_controller;
 mod alert_drawing;
 mod alerts;
 mod appearance_proxy;
+mod auto_layout;
 mod bar_layout;
 mod bars;
 mod button_layout;
@@ -37,7 +38,6 @@ mod fonts;
 mod haptics;
 mod helpers;
 mod labels;
-mod layout_anchors;
 mod motion_effects;
 mod navigation;
 mod newer_views;
@@ -47,13 +47,12 @@ mod popovers;
 mod scroll;
 mod scroll_drag;
 mod scroll_motion;
-mod search_and_layout;
+mod search_bar;
 mod segmented_control;
 mod segments;
 mod shadow;
 mod sharing;
 mod sliders;
-mod stack_sizes;
 mod stack_view;
 mod steppers;
 mod switches;
@@ -84,6 +83,11 @@ mod tables_and_system_tests;
 use crate::loader::symbols::Registry;
 
 pub use alerts::Buttons;
+pub(in crate::apple::screens) use auto_layout::{adopt_rules, place_by_rules, set_strengths};
+pub(crate) use auto_layout::{
+    ended, geometry_changed, joined, leaving, offset_changed, own_size_changed, place_children, refresh,
+    register_layout, LayoutNotes,
+};
 pub use button_layout::button_press_pictures;
 pub(crate) use button_layout::button_title_view;
 pub(crate) use buttons::button_take_content;
@@ -122,8 +126,7 @@ pub fn register(registry: &mut Registry) {
     tabs::register();
     page_and_split::register();
     documents::register();
-    search_and_layout::register();
-    layout_anchors::register();
+    search_bar::register();
     newer_views::register();
     web_kit_calls::register();
     appearance_proxy::register();

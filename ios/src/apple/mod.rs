@@ -53,6 +53,7 @@ pub fn register(registry: &mut Registry) {
     screens::controls::register(registry);
     screens::pickers::register();
     core_data::progress::register(registry);
+    screens::controls::register_layout();
     screens::typing::register(registry);
     screens::tables::register(registry);
     screens::nib::register(registry);

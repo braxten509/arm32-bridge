@@ -20,6 +20,7 @@ use super::window::{appeared, appearing, disappeared, disappearing, on_screen, t
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::media::media;
+use crate::apple::screens::controls;
 use crate::apple::screens::touch;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -190,6 +191,9 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
         }
         runtime::send(view, "willMoveToSuperview:", &[parent]);
     }
+    if moving {
+        controls::leaving(view);
+    }
     // The new superview holds it before the old one lets go.
     counted::retain(view);
     detach(view);
@@ -200,6 +204,9 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
     }
     view_state_mut(view).superview = parent;
     correct_controller_child_frame(parent, view, geometry);
+    if moving {
+        controls::joined(view);
+    }
     request_layout_for_change(view);
     request_layout_for_change(parent);
     if moving {
@@ -297,6 +304,7 @@ extern "C" fn view_insert_below(this: Id, _selector: Sel, view: Id, sibling: Id)
 
 /// Releases subviews when a game view's `[super dealloc]` reaches `-[UIView dealloc]`.
 extern "C" fn view_dealloc(this: Id, _selector: Sel) {
+    controls::ended(this);
     for subview in view_state(this).subviews.clone() {
         detach(subview);
     }

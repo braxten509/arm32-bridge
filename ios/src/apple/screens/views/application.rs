@@ -336,8 +336,14 @@ define_property!(
     bool,
     true
 );
-define_property!(spinner_style, spinner_set_style, "style", isize, 0);
+// Small and white until told otherwise.
+define_property!(spinner_style, spinner_store_style, "style", isize, 1);
 define_property!(spinner_color, spinner_set_color, "color", id, 0);
+
+extern "C" fn spinner_set_style(this: Id, selector: Sel, style: isize) {
+    spinner_store_style(this, selector, style);
+    controls::own_size_changed(this);
+}
 
 extern "C" fn spinner_start(this: Id, _selector: Sel) {
     property_set(this, "animating", 1);

@@ -204,6 +204,7 @@ addAnimation:forKey:	v@:@@
 addAnnotation:	v@:@
 addAnnotations:	v@:@
 addArcWithCenter:radius:startAngle:endAngle:clockwise:	v@:{CGPoint=ff}fffc
+addArrangedSubview:	v@:@
 addAsset:	c@:@
 addAssetWithRequest:	@@:@
 addAssetsGroupAlbumWithName:resultBlock:failureBlock:	v@:@@?@?
@@ -238,6 +239,7 @@ addIndexesInRange:	v@:{_NSRange=II}
 addInput:	v@:@
 addIssueWithName:date:	@@:@@
 addItems:	v@:@
+addLayoutGuide:	v@:@
 addLineToPoint:	v@:{CGPoint=ff}
 addMultiPartData:withName:type:	v@:@@@
 addMultipartData:withName:type:filename:	v@:@@@@
@@ -480,6 +482,7 @@ areAnimationsEnabled	c@:
 areasOfInterest	@@:
 arguments	@@:
 argumentsRetained	c@:
+arrangedSubviews	@@:
 array	@@:
 arrayByAddingObject:	@@:@
 arrayByAddingObjectsFromArray:	@@:@
@@ -614,6 +617,7 @@ awakeFromFetch	v@:
 awakeFromInsert	v@:
 awakeFromNib	v@:
 awakeFromSnapshotEvents:	v@:I
+axis	i@:
 backBarButtonItem	@@:
 backButtonBackgroundImageForState:barMetrics:	@@:Ii
 backButtonBackgroundVerticalPositionAdjustmentForBarMetrics:	f@:i
@@ -706,6 +710,8 @@ borderColor	^{CGColor=}@:
 borderRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 borderStyle	i@:
 borderWidth	f@:
+bottomAnchor	@@:
+bottomLayoutGuide	@@:
 bounces	c@:
 bouncesZoom	c@:
 boundingMapRect	{MKMapRect={MKMapPoint=dd}{MKMapSize=dd}}@:
@@ -872,6 +878,8 @@ center	{CLLocationCoordinate2D=dd}@:	class:CLRegion
 center	{_GLKVector3=[3f]}@:	class:GLKSkyboxEffect
 centerCoordinate	{CLLocationCoordinate2D=dd}@:
 centerOffset	{CGPoint=ff}@:
+centerXAnchor	@@:
+centerYAnchor	@@:
 central	@@:
 centralManager:didConnectPeripheral:	v@:@@
 centralManager:didDisconnectPeripheral:error:	v@:@@@
@@ -1072,6 +1080,21 @@ constant	f@:
 constantAttenuation	f@:	float-result
 constantColor	{_GLKVector4=[4f]}@:
 constantValue	@@:
+constraintEqualToAnchor:	@@:@
+constraintEqualToAnchor:constant:	@@:@f
+constraintEqualToAnchor:multiplier:	@@:@f
+constraintEqualToAnchor:multiplier:constant:	@@:@ff
+constraintEqualToConstant:	@@:f
+constraintGreaterThanOrEqualToAnchor:	@@:@
+constraintGreaterThanOrEqualToAnchor:constant:	@@:@f
+constraintGreaterThanOrEqualToAnchor:multiplier:	@@:@f
+constraintGreaterThanOrEqualToAnchor:multiplier:constant:	@@:@ff
+constraintGreaterThanOrEqualToConstant:	@@:f
+constraintLessThanOrEqualToAnchor:	@@:@
+constraintLessThanOrEqualToAnchor:constant:	@@:@f
+constraintLessThanOrEqualToAnchor:multiplier:	@@:@f
+constraintLessThanOrEqualToAnchor:multiplier:constant:	@@:@ff
+constraintLessThanOrEqualToConstant:	@@:f
 constraintWithItem:attribute:relatedBy:toItem:attribute:multiplier:constant:	@@:@ii@iff
 constraints	@@:
 constraintsAffectingLayoutForAxis:	@@:i
@@ -1585,6 +1608,7 @@ distanceFromLocation:	d@:@
 distantFuture	@@:
 distantPast	@@:
 distinguishedNames	@@:
+distribution	i@:
 dividerImageForLeftSegmentState:rightSegmentState:	@@:II
 dividerImageForLeftSegmentState:rightSegmentState:barMetrics:	@@:IIi
 documentInteractionController:canPerformAction:	c@:@:
@@ -2016,7 +2040,9 @@ finishedUnselectedImage	@@:
 fire	v@:
 fireDate	@@:
 firmwareRevision	@@:
+firstAnchor	@@:
 firstAttribute	i@:
+firstBaselineAnchor	@@:
 firstDayOfTheWeek	i@:
 firstIndex	I@:	not-found
 firstItem	@@:
@@ -2214,6 +2240,7 @@ headingAvailable	c@:
 headingFilter	d@:
 headingOrientation	i@:
 height	I@:
+heightAnchor	@@:
 helpAnchor	@@:
 hidesAccessoryWhenEditing	c@:
 hidesBackButton	c@:
@@ -2375,6 +2402,7 @@ initWithActivityIndicatorStyle:	@@:i
 initWithActivityItems:applicationActivities:	@@:@@
 initWithAdType:	@@:i
 initWithAnnotation:reuseIdentifier:	@@:@@
+initWithArrangedSubviews:	@@:@
 initWithArray:	@@:@
 initWithArray:copyItems:	@@:@c
 initWithArray:range:copyItems:	@@:@{_NSRange=II}c
@@ -2692,6 +2720,7 @@ inputStreamWithFileAtPath:	@@:@
 inputStreamWithURL:	@@:@
 inputView	@@:
 inputs	@@:
+insertArrangedSubview:atIndex:	v@:@I
 insertAttributedString:atIndex:	v@:@I
 insertDictationResult:	v@:@
 insertDictationResultPlaceholder	@@:
@@ -2801,6 +2830,7 @@ isAvailable	c@:
 isAvailableForServiceType:	c@:@
 isBannerLoaded	c@:
 isBannerViewActionInProgress	c@:
+isBaselineRelativeArrangement	c@:
 isBatteryMonitoringEnabled	c@:
 isBeingDismissed	c@:
 isBeingPresented	c@:
@@ -2903,6 +2933,7 @@ isInterrupted	c@:
 isKeyWindow	c@:
 isKindOfClass:	c@:#
 isKindOfEntity:	c@:@
+isLayoutMarginsRelativeArrangement	c@:
 isLeapMonth	c@:
 isLenient	c@:
 isLoaded	c@:
@@ -3044,6 +3075,7 @@ issueWithName:	@@:@
 issues	@@:
 issuingPlayerID	@@:
 italicSystemFontOfSize:	@@:f
+item	@@:	class:NSLayoutAnchor
 item	i@:
 item	@@:	class:UIActivityItemProvider
 itemAtURL:didMoveToURL:	v@:@@
@@ -3082,6 +3114,7 @@ landscapeImagePhoneInsets	{UIEdgeInsets=ffff}@:
 languageCode	@@:
 languageMap	@@:
 languagesForScript:	@@:@
+lastBaselineAnchor	@@:
 lastIndex	I@:	not-found
 lastModifiedDate	@@:
 lastObject	@@:
@@ -3102,7 +3135,12 @@ layoutAttributesForItemAtIndexPath:	@@:@
 layoutAttributesForSupplementaryElementOfKind:atIndexPath:	@@:@@
 layoutAttributesForSupplementaryViewOfKind:atIndexPath:	@@:@@
 layoutAttributesForSupplementaryViewOfKind:withIndexPath:	@@:@@
+layoutFrame	{CGRect={CGPoint=ff}{CGSize=ff}}@:
+layoutGuides	@@:
 layoutIfNeeded	v@:
+layoutMargins	{UIEdgeInsets=ffff}@:
+layoutMarginsDidChange	v@:
+layoutMarginsGuide	@@:
 layoutSublayers	v@:
 layoutSublayersOfLayer:	v@:@
 layoutSubviews	v@:
@@ -3111,7 +3149,9 @@ leaderboardDelegate	@@:
 leaderboardTimeScope	i@:
 leaderboardViewControllerDidFinish:	v@:@
 leading	f@:
+leadingAnchor	@@:
 learnWord:	v@:@
+leftAnchor	@@:
 leftBarButtonItem	@@:
 leftBarButtonItems	@@:
 leftCalloutAccessoryView	@@:
@@ -3123,6 +3163,7 @@ leftView	@@:
 leftViewMode	i@:
 leftViewRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 length	I@:
+length	f@:	class:UILayoutGuide
 lengthOfBytesUsingEncoding:	I@:I
 letterCharacterSet	@@:
 level	I@:
@@ -3538,6 +3579,7 @@ mutableSetValueForKeyPath:	@@:@
 mutableString	@@:
 mutableTrackCompatibleWithTrack:	@@:@
 name	@@:
+name	@@:	class:NSLayoutAnchor
 name	I@:	class:GLKEffectPropertyTexture
 name	I@:	class:GLKTextureInfo
 nativeBounds	{CGRect={CGPoint=ff}{CGSize=ff}}@:
@@ -3781,6 +3823,7 @@ overlays	@@:
 overrideOutputAudioPort:error:	c@:I^@
 overscanCompensation	i@:
 owningPortUID	@@:
+owningView	@@:
 paddingCharacter	@@:
 paddingPosition	I@:
 pageCount	i@:
@@ -4158,6 +4201,7 @@ presentedViewController	@@:
 presentingViewController	@@:
 presentsWithGesture	c@:
 preservesDepth	c@:
+preservesSuperviewLayoutMargins	c@:
 presetName	@@:
 previewController:frameForPreviewItem:inSourceView:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@@^@
 previewController:previewItemAtIndex:	@@:@i
@@ -4306,6 +4350,7 @@ readToEndOfFileInBackgroundAndNotifyForModes:	v@:@
 readValueForCharacteristic:	v@:@
 readValueForDescriptor:	v@:@
 readabilityHandler	@?@:
+readableContentGuide	@@:
 readyForDisplay	c@:
 realm	@@:
 reason	@@:
@@ -4426,6 +4471,7 @@ removeAndReturnError:	c@:^@
 removeAnimationForKey:	v@:@
 removeAnnotation:	v@:@
 removeAnnotations:	v@:@
+removeArrangedSubview:	v@:@
 removeAttribute:range:	v@:@{_NSRange=II}
 removeCachedResponseForRequest:	v@:@
 removeCalendar:commit:error:	c@:@c^@
@@ -4458,6 +4504,7 @@ removeItem:	v@:@
 removeItemAtPath:error:	c@:@^@
 removeItemAtURL:error:	c@:@^@
 removeLastObject	v@:
+removeLayoutGuide:	v@:@
 removeObject:	v@:@
 removeObject:inRange:	v@:@{_NSRange=II}
 removeObjectAtIndex:	v@:I
@@ -4630,6 +4677,7 @@ reversedOrderedSet	@@:
 reversedSortDescriptor	@@:
 reversesTitleShadowWhenHighlighted	c@:
 revertToContentsOfURL:completionHandler:	v@:@@?
+rightAnchor	@@:
 rightBarButtonItem	@@:
 rightBarButtonItems	@@:
 rightCalloutAccessoryView	@@:
@@ -4783,6 +4831,7 @@ searchResultsTitle	@@:
 searchScopes	@@:
 searchTextPositionAdjustment	{UIOffset=ff}@:
 second	i@:
+secondAnchor	@@:
 secondAttribute	i@:
 secondItem	@@:
 secondaryGroupingSize	I@:
@@ -5038,6 +5087,7 @@ setAutoresizingMask:	v@:I
 setAutoreverses:	v@:c
 setAvailability:	v@:i
 setAvailable:	v@:c
+setAxis:	v@:i
 setBackBarButtonItem:	v@:@
 setBackButtonBackgroundImage:forState:barMetrics:	v@:@Ii
 setBackButtonBackgroundVerticalPositionAdjustment:forBarMetrics:	v@:fi
@@ -5061,6 +5111,7 @@ setBarTintColor:	v@:@
 setBaseWritingDirection:	v@:i
 setBaseWritingDirection:forRange:	v@:i@
 setBaselineAdjustment:	v@:i
+setBaselineRelativeArrangement:	v@:c
 setBatteryMonitoringEnabled:	v@:c
 setBccRecipients:	v@:@
 setBeginTime:	v@:d
@@ -5257,6 +5308,7 @@ setDiskCapacity:	v@:I
 setDisplayedPerson:	v@:^v
 setDisplayedProperties:	v@:@
 setDistanceFilter:	v@:d
+setDistribution:	v@:i
 setDividerImage:forLeftSegmentState:rightSegmentState:	v@:@II
 setDividerImage:forLeftSegmentState:rightSegmentState:barMetrics:	v@:@IIi
 setDoesRelativeDateFormatting:	v@:c
@@ -5491,6 +5543,8 @@ setLandscapeImagePhone:	v@:@
 setLandscapeImagePhoneInsets:	v@:{UIEdgeInsets=ffff}
 setLanguageCode:	v@:@
 setLayerInstructions:	v@:@
+setLayoutMargins:	v@:{UIEdgeInsets=ffff}
+setLayoutMarginsRelativeArrangement:	v@:c
 setLeaderboardCategory:	v@:@
 setLeaderboardDelegate:	v@:@
 setLeaderboardTimeScope:	v@:i
@@ -5709,6 +5763,7 @@ setOutputSettings:	v@:@
 setOutputType:	v@:i
 setOutputURL:	v@:@
 setOverscanCompensation:	v@:i
+setOwningView:	v@:@
 setPMSymbol:	v@:@
 setPaddingCharacter:	v@:@
 setPaddingPosition:	v@:I
@@ -5771,6 +5826,7 @@ setPreferredTransform:	v@:{CGAffineTransform=ffffff}
 setPreferredVolume:	v@:f	float
 setPresentsWithGesture:	v@:c
 setPreservesDepth:	v@:c
+setPreservesSuperviewLayoutMargins:	v@:c
 setPrimitiveValue:forKey:	v@:@@
 setPrintFormatter:	v@:@
 setPrintFormatters:	v@:@
@@ -6002,6 +6058,7 @@ setSourceEntityName:	v@:@
 setSourceEntityVersionHash:	v@:@
 setSourceExpression:	v@:@
 setSourceType:	v@:i
+setSpacing:	v@:f
 setSpecularColor:	v@:{_GLKVector4=[4f]}
 setSpeed:	v@:f	float
 setSpellCheckingType:	v@:i
@@ -6416,6 +6473,7 @@ sourceURL	@@:
 sourceViewController	@@:
 sourceWithIdentifier:	@@:@
 sources	@@:
+spacing	f@:
 specularColor	{_GLKVector4=[4f]}@:
 speed	f@:	float-result
 speed	d@:	class:CLLocation
@@ -6630,6 +6688,7 @@ systemFontOfSize:weight:	@@:ff
 systemFontSize	f@:
 systemID	@@:
 systemLayoutSizeFittingSize:	{CGSize=ff}@:{CGSize=ff}
+systemLayoutSizeFittingSize:withHorizontalFittingPriority:verticalFittingPriority:	{CGSize=ff}@:{CGSize=ff}ff	float
 systemLocale	@@:
 systemName	@@:
 systemTimeZone	@@:
@@ -6828,8 +6887,10 @@ toggleUnderline:	v@:@
 tokenizer	@@:
 toolbar	@@:
 toolbarItems	@@:
+topAnchor	@@:
 topCapHeight	i@:
 topItem	@@:
+topLayoutGuide	@@:
 topViewController	@@:
 torchLevel	f@:	float-result
 torchMode	i@:
@@ -6856,6 +6917,7 @@ trackingID	i@:
 tracks	@@:
 tracksWithMediaCharacteristic:	@@:@
 tracksWithMediaType:	@@:@
+trailingAnchor	@@:
 transaction	@@:
 transactionDate	@@:
 transactionIdentifier	@@:
@@ -7156,6 +7218,7 @@ whitespaceAndNewlineCharacterSet	@@:
 whitespaceCharacterSet	@@:
 width	f@:
 width	I@:	class:GLKTextureInfo
+widthAnchor	@@:
 widthForSegmentAtIndex:	f@:I
 willAccessValueForKey:	v@:@
 willAnimateFirstHalfOfRotationToInterfaceOrientation:duration:	v@:id

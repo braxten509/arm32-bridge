@@ -15,6 +15,7 @@ use super::coder::{
     framework_imp, get_id, integer_for, object_for, own_send, own_send_double, own_send_size, send_with,
     super_init_with_coder, text_for,
 };
+use super::layout_decoders;
 use crate::apple::core_data::{collections, data, progress};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::controls;
@@ -103,6 +104,7 @@ extern "C" fn view_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
             runtime::send(this, "addSubview:", &[child]);
         }
     }
+    layout_decoders::decode_layout(this, coder);
     send_with(this, "setOpaque:", decode_bool(coder, "UIOpaque") as u8);
     send_with(this, "setHidden:", decode_bool(coder, "UIHidden") as u8);
     if let Some(color) = object_for(coder, "UIBackgroundColor").filter(|&color| color != 0) {

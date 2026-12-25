@@ -10,10 +10,11 @@
 //! Main parts, in order: default style constants, public `label_look` and `label_draws_plainly`,
 //! sibling registration/property helpers, shared text properties, and `UILabel` methods.
 
+use super::auto_layout::own_size_changed;
 use super::fonts::{font, font_name_and_size, font_size, text_size, SYSTEM_FONT};
 use super::helpers::{
-    class_is, copied, frame_of, get_flag, get_float, get_id, not_drawn, relayout_holding_stack, set_float,
-    super_init_frame, text_of, view_class,
+    class_is, copied, frame_of, get_flag, get_float, get_id, not_drawn, set_float, super_init_frame, text_of,
+    view_class,
 };
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::drawing::{color_rgba, draw_text_here, TextLook};
@@ -21,7 +22,6 @@ use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{send_rect, view_state, view_state_mut};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
-use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_LABEL_FONT_SIZE: f64 = 17.0;
@@ -101,7 +101,7 @@ pub(super) fn register() {
             ("initWithFrame:", label_init_with_frame as usize),
             ("font", text_font as usize),
             ("numberOfLines", text_lines as usize),
-            ("setNumberOfLines:", text_set_lines as usize),
+            ("setNumberOfLines:", label_set_lines as usize),
             ("lineBreakMode", text_line_break as usize),
             ("setLineBreakMode:", text_set_line_break as usize),
             ("shadowColor", text_shadow_color as usize),
@@ -118,7 +118,6 @@ pub(super) fn register() {
             ("setMinimumScaleFactor:", text_set_minimum_font as usize),
             ("baselineAdjustment", label_baseline as usize),
             ("setBaselineAdjustment:", label_set_baseline as usize),
-            ("setPreferredMaxLayoutWidth:", stubs::ignore_double as usize),
             ("sizeThatFits:", label_size_that_fits as usize),
             ("sizeToFit", label_size_to_fit as usize),
             ("textRectForBounds:limitedToNumberOfLines:", label_text_rect as usize),
@@ -141,7 +140,7 @@ pub(super) fn install_text_common(class: Class) {
             ("textAlignment", text_alignment as usize),
             ("setTextAlignment:", text_set_alignment as usize),
             ("attributedText", text_attributed as usize),
-            ("setAttributedText:", text_set_attributed as usize),
+            ("setAttributedText:", text_take_attributed as usize),
         ],
     );
 }
@@ -252,7 +251,7 @@ extern "C" fn text_get(this: Id, _: Sel) -> Id {
 extern "C" fn text_set(this: Id, _: Sel, text: Id) {
     property_set(this, "text", copied(text) as u64);
     runtime::send(this, "setNeedsDisplay", &[]);
-    relayout_holding_stack(this);
+    own_size_changed(this);
     if text != 0 && !class_is(this, "UILabel") && !class_is(this, "UITextField") && !class_is(this, "UITextView") {
         not_drawn(&format!(
             "{} text \"{}\"",
@@ -262,9 +261,20 @@ extern "C" fn text_set(this: Id, _: Sel, text: Id) {
     }
 }
 
+extern "C" fn label_set_lines(this: Id, selector: Sel, lines: isize) {
+    text_set_lines(this, selector, lines);
+    own_size_changed(this);
+}
+
+extern "C" fn text_take_attributed(this: Id, selector: Sel, text: Id) {
+    text_set_attributed(this, selector, text);
+    own_size_changed(this);
+}
+
 extern "C" fn text_font_set(this: Id, _: Sel, label_font: Id) {
     property_set_held(this, "font", label_font);
     runtime::send(this, "setNeedsDisplay", &[]);
+    own_size_changed(this);
 }
 
 extern "C" fn label_shadow_offset(this: Id, _: Sel) -> Size {
@@ -310,12 +320,7 @@ fn label_fitting_size(this: Id, bounds: Size) -> Size {
         f64::INFINITY
     };
     let label_font = text_font(this, 0);
-    text_size(
-        &text_of(get_id(this, "text")),
-        font_size(label_font),
-        width,
-        lines.max(0) as usize,
-    )
+    text_size(&shown_text(this), font_size(label_font), width, lines.max(0) as usize)
 }
 
 extern "C" fn label_size_that_fits(this: Id, _: Sel, size: Size) -> Size {

@@ -1,7 +1,7 @@
 //! The list of segments of a `UISegmentedControl`: titles, images, widths, and which are enabled.
 //!
 //! Used by `segmented_control`, which draws them and calls `register`, `list`, and `take_items`.
-//! Uses `super::helpers`, `core_data::string`, `graphics::geometry`, `shared::{counted, object}`,
+//! Uses `super::{auto_layout, helpers}`, `core_data::string`, `graphics::geometry`, `shared::{counted, object}`,
 //! and `apple_objects::runtime`.
 //!
 //! Main parts, in order: the `Segment` record and table, `register`, reading and changing the list,
@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use super::auto_layout::own_size_changed;
 use super::helpers::copied;
 use super::segmented_control::{refresh, selected_index, store_selected};
 use crate::apple::core_data::string;
@@ -97,14 +98,16 @@ fn made(title: Id, image: Id) -> Segment {
 }
 
 fn change<Output>(control: Id, action: impl FnOnce(&mut Vec<Segment>) -> Output) -> Output {
-    action(
+    let output = action(
         SEGMENTS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get_or_insert_with(HashMap::new)
             .entry(control)
             .or_default(),
-    )
+    );
+    own_size_changed(control);
+    output
 }
 
 /// The index UIKit uses for `index`: past the end means the last segment.

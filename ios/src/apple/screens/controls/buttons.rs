@@ -9,6 +9,7 @@
 //! Main parts, in order: glow constants, `per_state!` macro, crate-internal storyboard content
 //! helper, `register`, button state/glow/insets/dealloc handlers, and `UIButtonLabel` setters.
 
+use super::auto_layout::own_size_changed;
 use super::button_layout;
 use super::control::{
     self, control_set_enabled, control_state, set_horizontal_alignment, set_vertical_alignment, state_get, state_set,
@@ -60,6 +61,7 @@ pub(crate) fn button_take_content(this: Id, key: &str, state: usize, value: Id) 
         "backgroundImage" => state_set_kept(this, "backgroundImage", state, value),
         _ => {}
     }
+    own_size_changed(this);
 }
 
 /// Registers `UIButton`, `UIRoundedRectButton`, and `UIButtonLabel` classes and methods.
@@ -241,11 +243,13 @@ insets_property!(
 );
 
 fn lay_out_again(this: Id) {
+    own_size_changed(this);
     runtime::send(this, "setNeedsLayout", &[]);
 }
 
 /// Marks the button for layout after a content change, laying out immediately if visible.
 fn content_changed(this: Id, state: usize) {
+    own_size_changed(this);
     runtime::send(this, "setNeedsLayout", &[]);
     if state != 0 && state == control_state(this) {
         runtime::send(this, "layoutIfNeeded", &[]);
@@ -293,7 +297,7 @@ extern "C" fn button_set_highlighted(this: Id, _: Sel, value: u8) {
             }
         }
     }
-    runtime::send(this, "setNeedsLayout", &[]);
+    lay_out_again(this);
 }
 
 /// Adds or removes the centered pressed glow image view (`GLOW_TAG`).
@@ -333,12 +337,12 @@ extern "C" fn button_set_shows_touch(this: Id, _: Sel, value: u8) {
 
 extern "C" fn button_set_selected(this: Id, _: Sel, value: u8) {
     property_set(this, "selected", (value != 0) as u64);
-    runtime::send(this, "setNeedsLayout", &[]);
+    lay_out_again(this);
 }
 
 extern "C" fn button_set_enabled(this: Id, selector: Sel, value: u8) {
     control_set_enabled(this, selector, value);
-    runtime::send(this, "setNeedsLayout", &[]);
+    lay_out_again(this);
 }
 
 /// Updates horizontal alignment, syncs the title label's alignment, and requests layout.
@@ -407,7 +411,7 @@ fn label_super<Value>(this: Id, selector: Sel, value: Value) {
 fn title_attributes_changed(label: Id) {
     let button = view_state(label).superview;
     if class_is(button, "UIButton") {
-        runtime::send(button, "setNeedsLayout", &[]);
+        lay_out_again(button);
     }
 }
 

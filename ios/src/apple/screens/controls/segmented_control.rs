@@ -366,7 +366,13 @@ extern "C" fn size_that_fits(this: Id, _: Sel, _size: Size) -> Size {
 }
 
 extern "C" fn intrinsic_size(this: Id, _: Sel) -> Size {
-    natural_size(this)
+    let size = natural_size(this);
+    // Without segments it does not mind how wide it is.
+    if size.width > 0.0 {
+        size
+    } else {
+        Size { width: -1.0, ..size }
+    }
 }
 
 extern "C" fn layout(this: Id, _: Sel) {
