@@ -7,6 +7,10 @@
 //! drawers collide within half a refresh across consecutive refreshes (e.g. cross-fading screens),
 //! each frame waits half a refresh so a closely following newer frame overwrites it.
 //!
+//! A lone drawer that never waits by itself (a game loop leaning on `presentRenderbuffer:` to pace
+//! it) also draws close frames, but only close ones: its frames keep going at once, so that the
+//! swap makes it wait for the screen.
+//!
 //! Frames from background threads present immediately because no run loop swaps on their behalf.
 //!
 //! Main parts, in order: shared idle timeout constant, `FrameSlots` (swap pacing), `FrameSources`
@@ -14,6 +18,10 @@
 
 /// How long a buffer that shows nothing counts as stopped (seconds).
 const IDLE: f64 = 0.25;
+
+/// This many close frames in a row come from one drawer running freely. Two drawers taking turns
+/// leave a longer gap after each pair; one late refresh joins at most two pairs (three close gaps).
+const FREE_RUNNING_FRAMES: u32 = 4;
 
 /// Tracks a frame waiting in the window by the timestamp (in seconds) when it was drawn.
 pub struct FrameSlots {
@@ -24,6 +32,8 @@ pub struct FrameSlots {
     last_drawn: Option<f64>,
     last_met: Option<f64>,
     crowded_until: f64,
+    /// Main-thread frames in a row that each came within `hold` of the one before.
+    close_in_a_row: u32,
 }
 
 impl FrameSlots {
@@ -35,6 +45,7 @@ impl FrameSlots {
             last_drawn: None,
             last_met: None,
             crowded_until: f64::NEG_INFINITY,
+            close_in_a_row: 0,
         }
     }
 
@@ -63,6 +74,14 @@ impl FrameSlots {
                     self.crowded_until = now + IDLE;
                 }
                 self.last_met = Some(now);
+                self.close_in_a_row = self.close_in_a_row.saturating_add(1);
+                if self.close_in_a_row >= FREE_RUNNING_FRAMES {
+                    // Holding its frames would also skip the swap that paces it.
+                    self.crowded_until = f64::NEG_INFINITY;
+                    self.last_met = None;
+                }
+            } else {
+                self.close_in_a_row = 0;
             }
             self.last_drawn = Some(now);
         }
