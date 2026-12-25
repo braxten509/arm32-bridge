@@ -574,14 +574,14 @@ fn every_picture(node: &Node, out: &mut Vec<Picture>) {
     };
     let background = node.background.filter(|color| color[3] > 0.0 && !node.gl).map(|color| {
         over_bounds(if node.radius > 0.0 {
-            box_path((size.width, size.height), node.radius, color, None)
+            box_path(node, color, None)
         } else {
             color_path(color)
         })
     });
     let border = node
         .border
-        .map(|border| over_bounds(box_path((size.width, size.height), node.radius, [0.0; 4], Some(border))));
+        .map(|border| over_bounds(box_path(node, [0.0; 4], Some(border))));
     for shown in background.iter().chain(&node.pictures).chain(border.iter()) {
         for (path, _, _, _) in parts(shown) {
             if !out

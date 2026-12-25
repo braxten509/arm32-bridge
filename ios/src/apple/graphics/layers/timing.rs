@@ -58,8 +58,6 @@ pub(super) fn register(layer: Class) {
             ("repeatDuration", Setting::Number(0.0)),
             ("repeatCount", Setting::Single(0.0)),
             ("autoreverses", Setting::Flag(false)),
-            // All four; ours always rounds them all.
-            ("maskedCorners", Setting::Integer(0b1111)),
         ],
     );
 }

@@ -10,7 +10,7 @@
 //! Main parts, in order: constants, public picture-selection helpers (`image_view_drawn`,
 //! `image_view_shown`, `image_view_animating_at`), `register`, properties, and animation methods.
 
-use super::image::image_size;
+use super::image::{image_info, image_size};
 use super::view::{view_init_with_frame, view_state};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -21,19 +21,46 @@ use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
+/// `UIImageRenderingMode` numbers.
+const AUTOMATIC: i64 = 0;
+const TEMPLATE: i64 = 2;
 const IMAGE_VIEW_INSTANCE_SIZE: usize = 16;
 const DEFAULT_FRAME_RATE: f64 = 30.0;
 /// Key and key path of an image view's frame-by-frame animation on its layer.
 const IMAGE_ANIMATION: &str = "contents";
 
-/// Returns the `UIImage` drawn for `image`, darkened when the image view has a non-zero draw mode.
+/// Returns the `UIImage` drawn for `image`: a template in the view's tint color, and darkened when
+/// the image view has a non-zero draw mode.
 pub fn image_view_drawn(view: Id, image: Id) -> Id {
+    let image = match drawn_in_tint(view, image) {
+        true => tinted(view, image),
+        false => image,
+    };
     if image == 0 || image_view_draw_mode(view, 0) == 0 {
         return image;
     }
     match drawing::darker_image(image) {
         0 => image,
         darker => darker,
+    }
+}
+
+/// Whether only the picture's shape counts: it says so, or a system button's picture leaves it open.
+fn drawn_in_tint(view: Id, image: Id) -> bool {
+    match image_info(image).map(|info| info.rendering_mode) {
+        Some(TEMPLATE) => true,
+        Some(AUTOMATIC) => controls::is_system_button_picture(view),
+        _ => false,
+    }
+}
+
+fn tinted(view: Id, image: Id) -> Id {
+    let Some(color) = drawing::color_rgba(controls::tint_of(view)) else {
+        return image;
+    };
+    match drawing::tinted_image(image, color) {
+        0 => image,
+        tinted => tinted,
     }
 }
 

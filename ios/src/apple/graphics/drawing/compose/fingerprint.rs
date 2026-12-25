@@ -50,6 +50,12 @@ impl Print for bool {
     }
 }
 
+impl Print for u8 {
+    fn print(&self, hasher: &mut impl Hasher) {
+        hasher.write_u8(*self);
+    }
+}
+
 impl Print for i64 {
     fn print(&self, hasher: &mut impl Hasher) {
         hasher.write_i64(*self);
@@ -155,6 +161,7 @@ print_struct!(Group {
     bounds,
     clips,
     radius,
+    square_corners,
     masked,
     shadow,
     opacity

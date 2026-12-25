@@ -374,6 +374,7 @@ fn print_look(look: &Look, print: &mut Print) -> Result<(), String> {
         opacity,
         bounds,
         corner_radius,
+        square_corners,
         border,
         shadow,
         masks,
@@ -383,6 +384,7 @@ fn print_look(look: &Look, print: &mut Print) -> Result<(), String> {
     print.float(*opacity);
     print.rect(*bounds);
     print.float(*corner_radius);
+    print.float(f64::from(*square_corners));
     print.flag(border.is_some());
     if let Some((color, width)) = border {
         print.rgba(*color);

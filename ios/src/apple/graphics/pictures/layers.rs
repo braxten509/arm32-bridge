@@ -92,6 +92,7 @@ pub(super) fn layer_node(layer: Id, classes: &Classes, depth: usize) -> Arc<Node
 pub(super) fn dress(node: &mut Node, layer: Id, classes: &Classes, depth: usize) -> bool {
     let looks = layers::looks(layer);
     node.radius = looks.corner_radius;
+    node.square_corners = looks.square_corners;
     node.border = looks.border;
     node.shadow = looks.shadow.map(|(color, radius, offset, path)| Shadow {
         color,

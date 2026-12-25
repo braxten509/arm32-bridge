@@ -1,14 +1,14 @@
-//! Procedural UIKit helper images: solid colors, page dots, button glow, gloss, and darkened copies.
+//! Procedural UIKit helper images: solid colors, page dots, button glow, gloss, darkened and tinted copies.
 //!
 //! Used by `super` (`apple::graphics::drawing`), `pictures`, `controls`, `pickers`, and `uikit`
 //! to synthesize cached single-pixel color swatches, page-control dots, highlight glows, iOS 6
-//! glossy chrome buttons/alerts, and pressed-button darkened copies.
+//! glossy chrome buttons/alerts, pressed-button darkened copies, and template pictures in a color.
 //!
 //! Uses `super::image_objects`, `super::picture_files`, `super::pixel_format`, `super::ui_image`,
 //! `crate::apple::shared::counted`, `crate::apple_objects::runtime::Id`, and `crate::apple::screens::views`.
 //!
-//! Main parts, in order: dot-size constant and darkened-image cache, `Gloss` style struct,
-//! public image generators, `forget_darker` cleanup hook, and `dot_pixels` rasterizer.
+//! Main parts, in order: dot-size constant and the caches of copies, `Gloss` style struct,
+//! public image generators, `forget_copies` cleanup hook, and `dot_pixels` rasterizer.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -26,6 +26,13 @@ pub const DOT_PIXELS: usize = 28;
 
 /// Darkened copies generated for highlighted buttons, keyed by original `UIImage` id.
 static DARKER: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
+
+/// A picture's copies, each with its color as bytes.
+type Tints = Vec<([u8; 4], Id)>;
+/// Template pictures in the colors they were shown in, by original `UIImage` id.
+static TINTED: Mutex<Option<HashMap<Id, Tints>>> = Mutex::new(None);
+/// How many colors of one picture are kept, for one whose color keeps changing.
+const TINTS_KEPT: usize = 16;
 
 /// Styling parameters for an iOS 6 glossy rounded box (alerts, action sheets, and buttons).
 ///
@@ -206,6 +213,17 @@ pub fn darker_image(picture: Id) -> Id {
             [shade(pixel[0]), shade(pixel[1]), shade(pixel[2]), pixel[3]]
         })
         .collect();
+    let made = copy_with(info, width, height, data);
+    DARKER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(picture, made);
+    made
+}
+
+/// A picture like `info`'s with other pixels (premultiplied), the right way up.
+fn copy_with(info: &views::ImageInfo, width: usize, height: usize, data: Vec<u8>) -> Id {
     let bitmap = Bitmap {
         width,
         height,
@@ -215,24 +233,65 @@ pub fn darker_image(picture: Id) -> Id {
         space: Space::Rgb,
         data,
     };
-    let copy = views::ImageInfo {
+    views::make_image(views::ImageInfo {
         pixels: (width as u32, height as u32),
         scale: info.scale,
         caps: info.caps,
+        tile: info.tile,
+        aligned: info.aligned,
         cg: OnceLock::from(make_image(bitmap)),
         ..Default::default()
-    };
-    let made = views::make_image(copy);
-    DARKER
+    })
+}
+
+/// A template picture in a color: only how see-through it is counts. 0 when it can't be read.
+///
+/// The last few colors of each picture are kept.
+pub fn tinted_image(picture: Id, rgba: [f64; 4]) -> Id {
+    let tint = rgba.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let known = TINTED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(Default::default)
-        .insert(picture, made);
+        .as_ref()
+        .and_then(|made| made.get(&picture))
+        .and_then(|made| made.iter().find(|(color, _)| *color == tint))
+        .map(|(_, image)| *image);
+    if let Some(known) = known {
+        return known;
+    }
+    let (Some(info), Some((width, height, pixels, _))) = (views::image_info(picture), upright_rgba(picture)) else {
+        return 0;
+    };
+    let data: Vec<u8> = pixels
+        .chunks(4)
+        .flat_map(|pixel| {
+            let alpha = u32::from(pixel[3]) * u32::from(tint[3]) / 255;
+            let part = |channel: u8| (u32::from(channel) * alpha / 255) as u8;
+            [part(tint[0]), part(tint[1]), part(tint[2]), alpha as u8]
+        })
+        .collect();
+    let made = copy_with(info, width, height, data);
+    let mut table = TINTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let kept = table.get_or_insert_with(Default::default).entry(picture).or_default();
+    kept.push((tint, made));
+    let oldest = (kept.len() > TINTS_KEPT).then(|| kept.remove(0).1);
+    drop(table);
+    if let Some(oldest) = oldest {
+        counted::release(oldest);
+    }
     made
 }
 
-/// Releases any cached darkened copy associated with a `UIImage` being deallocated.
-pub(super) fn forget_darker(picture: Id) {
+/// Releases the darkened and tinted copies of a `UIImage` being deallocated.
+pub(super) fn forget_copies(picture: Id) {
+    let tinted = TINTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|made| made.remove(&picture));
+    for (_, copy) in tinted.into_iter().flatten() {
+        counted::release(copy);
+    }
     let darker = DARKER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

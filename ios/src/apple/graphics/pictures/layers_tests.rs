@@ -12,12 +12,12 @@ use super::cache::Classes;
 use super::layers::{gravity_rect, layer_content};
 use super::resolve::{box_path, color_path, drawn_file, CG_IMAGE_PREFIX};
 use super::snapshot::snapshot;
-use super::test_support::{at, new_layer, new_view, rect, send_struct, setup, window};
+use super::test_support::{at, new_layer, new_view, rect, send_struct, setup, view, window};
 use super::types::{Shadow, END_MARK, GROUP_MARK};
 use super::walk::flatten;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{self, Bitmap, Space, ALPHA_LAST};
-use crate::apple::graphics::geometry::{Point, Size, Transform, IDENTITY, IDENTITY_3D};
+use crate::apple::graphics::geometry::{Point, Rect, Size, Transform, IDENTITY, IDENTITY_3D};
 use crate::apple::graphics::layers as ca_layers;
 use crate::apple_objects::runtime::{self, Id};
 
@@ -242,17 +242,18 @@ fn layers_draw_in_core_animation_order() {
             }
         })
         .collect();
-    let size = (100.0, 50.0);
+    let mut rounded = view(Rect::new(0.0, 0.0, 100.0, 50.0), None, Vec::new());
+    rounded.radius = 8.0;
     assert_eq!(
         kinds,
         [
             GROUP_MARK.to_string(),
-            box_path(size, 8.0, red, None),
+            box_path(&rounded, red, None),
             color_path(yellow),
             color_path(blue),
             CG_IMAGE_PREFIX.into(),
             color_path(white),
-            box_path(size, 8.0, [0.0; 4], Some((green, 2.0))),
+            box_path(&rounded, [0.0; 4], Some((green, 2.0))),
             END_MARK.into(),
         ]
     );

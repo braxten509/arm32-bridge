@@ -40,6 +40,7 @@ fn turned_clip_that_cuts_nothing_draws_no_group() {
         bounds: Rect::new(0.0, 0.0, 100.0, 50.0),
         clips: true,
         radius: 0.0,
+        square_corners: 0,
         masked: false,
         shadow: None,
         opacity: 1.0,
@@ -78,7 +79,7 @@ fn turned_clip_that_cuts_nothing_draws_no_group() {
 /// it again for every step of the move.
 #[test]
 fn moved_shadow_is_drawn_once() {
-    let file = box_picture((40.0, 30.0), 0.0, [1.0, 0.0, 0.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
+    let file = box_picture((40.0, 30.0), (0.0, 0), [1.0, 0.0, 0.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
     let shown = |shift_x: f64, shift_y: f64| {
         let place = Transform {
             tx: 100.0 + shift_x,
@@ -97,6 +98,7 @@ fn moved_shadow_is_drawn_once() {
             bounds: Rect::new(0.0, 0.0, 40.0, 30.0),
             clips: false,
             radius: 0.0,
+            square_corners: 0,
             masked: false,
             shadow: Some(shadow),
             opacity: 1.0,
@@ -134,7 +136,7 @@ fn moved_shadow_is_drawn_once() {
 /// fades any picture, instead of being drawn again for each strength.
 #[test]
 fn pulsing_shadow_is_drawn_once() {
-    let file = box_picture((40.0, 30.0), 0.0, [0.0, 0.0, 1.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
+    let file = box_picture((40.0, 30.0), (0.0, 0), [0.0, 0.0, 1.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
     let shown = |strength: f64| {
         let place = Transform {
             tx: 100.0,
@@ -153,6 +155,7 @@ fn pulsing_shadow_is_drawn_once() {
             bounds: Rect::new(0.0, 0.0, 40.0, 30.0),
             clips: false,
             radius: 0.0,
+            square_corners: 0,
             masked: false,
             shadow: Some(shadow),
             opacity: 1.0,
@@ -189,7 +192,7 @@ fn pulsing_shadow_is_drawn_once() {
 /// shadow cast from a set path doesn't fade with the picture.
 #[test]
 fn fading_shadowed_picture_draws_its_shadow_once() {
-    let file = box_picture((40.0, 30.0), 0.0, [0.0, 0.0, 1.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
+    let file = box_picture((40.0, 30.0), (0.0, 0), [0.0, 0.0, 1.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
     let place = Transform {
         tx: 100.0,
         ty: 100.0,
@@ -208,6 +211,7 @@ fn fading_shadowed_picture_draws_its_shadow_once() {
             bounds: Rect::new(0.0, 0.0, 40.0, 30.0),
             clips: false,
             radius: 0.0,
+            square_corners: 0,
             masked: false,
             shadow: Some(shadow),
             opacity: 1.0,
@@ -248,6 +252,7 @@ fn fading_shadowed_picture_draws_its_shadow_once() {
         bounds: Rect::new(0.0, 0.0, 40.0, 30.0),
         clips: false,
         radius: 0.0,
+        square_corners: 0,
         masked: false,
         shadow: Some(Shadow {
             color: [0.0, 0.0, 0.0, 1.0],
@@ -310,6 +315,7 @@ fn group_keys_are_short_and_tell_groups_apart() {
         bounds: Rect::new(0.0, 0.0, 40.0, 30.0),
         clips: false,
         radius: 0.0,
+        square_corners: 0,
         masked: false,
         shadow: Some(shadow),
         opacity: 1.0,
@@ -474,7 +480,7 @@ fn drawn_pictures_have_at_most_so_many_pixels() {
     let big = (3000.0, 3000.0);
     let red = [1.0, 0.0, 0.0, 1.0];
     let files = [
-        box_picture(big, 10.0, red, ([0.0; 4], 0.0), 1.0),
+        box_picture(big, (10.0, 0), red, ([0.0; 4], 0.0), 1.0),
         gradient_picture(
             big,
             Point { x: 0.0, y: 0.0 },

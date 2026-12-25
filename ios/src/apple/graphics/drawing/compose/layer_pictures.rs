@@ -19,11 +19,11 @@ use super::cache::{canvas_at, capped, drawable, made, pixels, save};
 const GRADIENT_EXTEND_BOTH: u32 = 3;
 
 /// A layer's background or border: a box of `size` points, its corners
-/// rounded by `radius`, filled with `fill`; the border (colour, width) lies
+/// rounded by `radius` (but for the `square` ones), filled with `fill`; the border (colour, width) lies
 /// inside its edge, following the corners (Core Animation's way).
 pub fn box_picture(
     size: (f64, f64),
-    radius: f64,
+    (radius, square): (f64, u8),
     fill: [f64; 4],
     border: ([f64; 4], f64),
     scale: f64,
@@ -32,30 +32,33 @@ pub fn box_picture(
         return None;
     }
     let scale = capped(scale, size.0, size.1);
-    made(format!("box {size:?} {radius} {fill:?} {border:?} {scale}"), || {
-        let mut canvas = canvas_at(Point::default(), pixels(size.0, scale), pixels(size.1, scale), scale)?;
-        let to_device = canvas.to_device();
-        let bounds = Rect::new(0.0, 0.0, size.0, size.1);
-        if fill[3] > 0.0 {
-            let mut outline = shapes::Outline::default();
-            outline.rounded_rect(bounds, radius, &to_device);
-            canvas.state.fill = fill;
-            canvas.fill_outline(&outline, false);
-        }
-        let (color, width) = border;
-        if width > 0.0 && color[3] > 0.0 {
-            // Between the bounds and the bounds made smaller by the width.
-            let mut outline = shapes::Outline::default();
-            outline.rounded_rect(bounds, radius, &to_device);
-            let inner = Rect::new(width, width, size.0 - 2.0 * width, size.1 - 2.0 * width);
-            if inner.size.width > 0.0 && inner.size.height > 0.0 {
-                outline.rounded_rect(inner, (radius - width).max(0.0), &to_device);
+    made(
+        format!("box {size:?} {radius} {square} {fill:?} {border:?} {scale}"),
+        || {
+            let mut canvas = canvas_at(Point::default(), pixels(size.0, scale), pixels(size.1, scale), scale)?;
+            let to_device = canvas.to_device();
+            let bounds = Rect::new(0.0, 0.0, size.0, size.1);
+            if fill[3] > 0.0 {
+                let mut outline = shapes::Outline::default();
+                outline.partly_rounded_rect(bounds, radius, square, &to_device);
+                canvas.state.fill = fill;
+                canvas.fill_outline(&outline, false);
             }
-            canvas.state.fill = color;
-            canvas.fill_outline(&outline, true);
-        }
-        save(&mut canvas, "a layer's background or border")
-    })
+            let (color, width) = border;
+            if width > 0.0 && color[3] > 0.0 {
+                // Between the bounds and the bounds made smaller by the width.
+                let mut outline = shapes::Outline::default();
+                outline.partly_rounded_rect(bounds, radius, square, &to_device);
+                let inner = Rect::new(width, width, size.0 - 2.0 * width, size.1 - 2.0 * width);
+                if inner.size.width > 0.0 && inner.size.height > 0.0 {
+                    outline.partly_rounded_rect(inner, (radius - width).max(0.0), square, &to_device);
+                }
+                canvas.state.fill = color;
+                canvas.fill_outline(&outline, true);
+            }
+            save(&mut canvas, "a layer's background or border")
+        },
+    )
 }
 
 /// A gradient layer's colours over `size` points, from `start` to `end` (unit

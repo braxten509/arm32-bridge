@@ -10,6 +10,7 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::graphics::layers::{BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT};
 
 use super::super::standard;
 
@@ -270,51 +271,50 @@ impl Outline {
         radius: f64,
         map: &dyn Fn((f64, f64)) -> (f64, f64),
     ) {
+        self.partly_rounded_rect(rect, radius, 0, map);
+    }
+
+    /// The same, with the corners in `square` (`layers::TOP_LEFT` and so on) left as they are.
+    pub(in crate::apple::graphics::drawing) fn partly_rounded_rect(
+        &mut self,
+        rect: Rect,
+        radius: f64,
+        square: u8,
+        map: &dyn Fn((f64, f64)) -> (f64, f64),
+    ) {
         let rect = standard(rect);
-        let corner_radius = radius.max(0.0).min(rect.size.width / 2.0).min(rect.size.height / 2.0);
-        let (x0, y0, x1, y1) = (
-            rect.origin.x,
-            rect.origin.y,
-            rect.origin.x + rect.size.width,
-            rect.origin.y + rect.size.height,
-        );
-        self.move_to(map((x0 + corner_radius, y0)));
-        self.line_to(map((x1 - corner_radius, y0)));
-        self.arc(
-            (x1 - corner_radius, y0 + corner_radius),
-            corner_radius,
-            -FRAC_PI_2,
-            0.0,
-            false,
-            map,
-        );
-        self.line_to(map((x1, y1 - corner_radius)));
-        self.arc(
-            (x1 - corner_radius, y1 - corner_radius),
-            corner_radius,
-            0.0,
-            FRAC_PI_2,
-            false,
-            map,
-        );
-        self.line_to(map((x0 + corner_radius, y1)));
-        self.arc(
-            (x0 + corner_radius, y1 - corner_radius),
-            corner_radius,
-            FRAC_PI_2,
-            2.0 * FRAC_PI_2,
-            false,
-            map,
-        );
-        self.line_to(map((x0, y0 + corner_radius)));
-        self.arc(
-            (x0 + corner_radius, y0 + corner_radius),
-            corner_radius,
-            2.0 * FRAC_PI_2,
-            3.0 * FRAC_PI_2,
-            false,
-            map,
-        );
+        let radius = radius.max(0.0).min(rect.size.width / 2.0).min(rect.size.height / 2.0);
+        let (left, top) = (rect.origin.x, rect.origin.y);
+        let (right, bottom) = (left + rect.size.width, top + rect.size.height);
+        // Clockwise from the top edge: each corner, its way inward across and down, and the quarter
+        // turn its arc starts at.
+        let corners = [
+            (TOP_RIGHT, (right, top), (-1.0, 1.0), -1.0),
+            (BOTTOM_RIGHT, (right, bottom), (-1.0, -1.0), 0.0),
+            (BOTTOM_LEFT, (left, bottom), (1.0, -1.0), 1.0),
+            (TOP_LEFT, (left, top), (1.0, 1.0), 2.0),
+        ];
+        let first = if square & TOP_LEFT == 0 { left + radius } else { left };
+        self.move_to(map((first, top)));
+        for (corner, (x, y), (across, down), quarter) in corners {
+            if square & corner != 0 {
+                self.line_to(map((x, y)));
+                continue;
+            }
+            let center = (x + across * radius, y + down * radius);
+            self.line_to(map(match corner {
+                TOP_RIGHT | BOTTOM_LEFT => (center.0, y),
+                _ => (x, center.1),
+            }));
+            self.arc(
+                center,
+                radius,
+                quarter * FRAC_PI_2,
+                (quarter + 1.0) * FRAC_PI_2,
+                false,
+                map,
+            );
+        }
         self.close();
     }
 

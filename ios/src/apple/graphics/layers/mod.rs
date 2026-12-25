@@ -29,7 +29,7 @@ use crate::apple_objects::runtime;
 
 pub use appearance::{
     background, contents, contents_are_flipped, contents_gravity, contents_scale, double_sided, hidden, looks,
-    mask_owner, masks, opacity, path_holders, rasterizes, Looks,
+    mask_owner, masks, opacity, path_holders, rasterizes, Looks, BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT,
 };
 pub use geometry::{
     affine_of, affine_to_3d, bounds, frame, position, to_parent, to_root, transform, view_transform_set,

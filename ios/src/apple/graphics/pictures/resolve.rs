@@ -16,13 +16,13 @@ use super::cache::Classes;
 use super::snapshot::snapshot;
 use super::transitions::{dissolving, transition_side};
 use super::types::{
-    mark_picture, Picture, Shown, END_MARK, GROUP_MARK, MASK_MARK, TRANSITION_END_MARK, TRANSITION_MARK,
+    mark_picture, Node, Picture, Shown, END_MARK, GROUP_MARK, MASK_MARK, TRANSITION_END_MARK, TRANSITION_MARK,
     TRANSITION_TO_MARK,
 };
 #[cfg(test)]
 use super::walk::flatten;
 use crate::apple::graphics::drawing::{self, StrokeStyle, TextLook};
-use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views;
 #[cfg(test)]
 use crate::apple_objects::runtime::Id;
@@ -155,12 +155,16 @@ pub(super) fn color_path(rgba: [f64; 4]) -> String {
 }
 
 /// The path standing for a box of `size` points with corners rounded by
-/// `radius`: filled with `fill`, and a border of a colour and width inside its edge.
-pub(super) fn box_path(size: (f64, f64), radius: f64, fill: [f64; 4], border: Option<([f64; 4], f64)>) -> String {
+/// `radius`, but for the `square` ones: filled with `fill`, and a border of a colour and width inside its edge.
+pub(super) fn box_path(node: &Node, fill: [f64; 4], border: Option<([f64; 4], f64)>) -> String {
+    let Size {
+        width: across,
+        height: down,
+    } = node.frame.size;
     let ([red, green, blue, alpha], width) = border.unwrap_or(([0.0; 4], 0.0));
     format!(
-        "{BOX_PREFIX}{},{},{radius},{},{},{},{},{red},{green},{blue},{alpha},{width}",
-        size.0, size.1, fill[0], fill[1], fill[2], fill[3]
+        "{BOX_PREFIX}{across},{down},{},{},{},{},{},{red},{green},{blue},{alpha},{width},{}",
+        node.radius, fill[0], fill[1], fill[2], fill[3], node.square_corners
     )
 }
 
@@ -172,10 +176,10 @@ pub(super) fn drawn_file(path: &str, scale: f64) -> Option<Option<String>> {
         return Some(usize::from_str_radix(id, 16).ok().and_then(drawing::cg_picture));
     }
     if let Some(rest) = path.strip_prefix(BOX_PREFIX) {
-        return Some(numbers(rest).filter(|values| values.len() == 12).and_then(|values| {
+        return Some(numbers(rest).filter(|values| values.len() == 13).and_then(|values| {
             drawing::box_picture(
                 (values[0], values[1]),
-                values[2],
+                (values[2], values[12] as u8),
                 rgba(&values[3..7]),
                 (rgba(&values[7..11]), values[11]),
                 scale,

@@ -5,7 +5,7 @@
 //!
 //! Uses `super::{buttons, control, fonts, helpers, labels}`, `core_data::{attributed, string}`,
 //! `graphics::{drawing, geometry, layers}`, `screens::views`, `shared::{counted, properties}`,
-//! and `apple_objects::runtime`.
+//! `apple_objects::runtime`, and `loader::linked_sdk`.
 //!
 //! Main parts, in order: layout constants, public `button_press_pictures`, crate-internal
 //! `button_title_view`, sibling layout/sizing methods, and internal part-placement helpers.
@@ -25,6 +25,7 @@ use crate::apple::screens::views::{image_points, send_rect, view_frame, view_sta
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
+use crate::loader::linked_sdk::built_with_sdk_at_least;
 
 pub(super) const BUTTON_TITLE_FONT_SIZE: f64 = 15.0;
 const BUTTON_TITLE_LINE_BREAK_MIDDLE: isize = 5;
@@ -39,6 +40,10 @@ const STATE_HIGHLIGHTED: usize = 1;
 const STATE_DISABLED: usize = 2;
 const STATE_SELECTED: usize = 4;
 const STATE_SELECTED_AND_HIGHLIGHTED: usize = 5;
+/// `UIButtonTypeSystem`.
+const SYSTEM_BUTTON: isize = 1;
+/// The SDK whose system buttons draw their pictures as templates.
+const TEMPLATES_SDK: u32 = 7;
 const SYSTEM_BLUE_RGBA: [f64; 4] = [0.0, 122.0 / 255.0, 1.0, 1.0];
 
 /// Returns pictures a press of `button` would display that are not currently displayed.
@@ -295,6 +300,15 @@ fn button_picture_view(this: Id) -> Id {
         (glow, _) => runtime::send(this, "insertSubview:aboveSubview:", &[view, glow]),
     };
     view
+}
+
+/// Whether `view` shows the picture of a system button, which iOS 7 and later draw as a template.
+pub(crate) fn is_system_button_picture(view: Id) -> bool {
+    let button = view_state(view).superview;
+    button != 0
+        && get_id(button, "buttonType") as isize == SYSTEM_BUTTON
+        && get_id(button, "imageView") == view
+        && built_with_sdk_at_least(TEMPLATES_SDK)
 }
 
 /// Chooses the `UIImageView` draw mode (0 normal, 1 dimmed, 2 darkened) for a button part.

@@ -103,7 +103,7 @@ pub(super) fn composite(
     };
     if group.clips {
         let mut outline = shapes::Outline::default();
-        outline.rounded_rect(group.bounds, group.radius, &layer);
+        outline.partly_rounded_rect(group.bounds, group.radius, group.square_corners, &layer);
         keep(&from_top(outline.cover(false, width, height), width, height));
     }
     if group.masked {

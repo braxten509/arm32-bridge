@@ -80,7 +80,7 @@ pub(super) fn draw_layer(context: Id, layer: Id, depth: usize) {
     }
     // A layer that masks to its bounds clips its own contents as well as its sublayers.
     if look.masks {
-        clip_to_round_rect_in(context, bounds, look.corner_radius);
+        clip_to_corners_in(context, &look);
     }
     draw_own(context, layer, &look);
     let after = gather_after(layer, bounds);
@@ -103,7 +103,7 @@ pub(super) fn draw_layer(context: Id, layer: Id, depth: usize) {
         if let Some(mut canvas_guard) = canvas("-[CALayer renderInContext:]", context) {
             let to_device = canvas_guard.to_device();
             let mut outline = shapes::Outline::default();
-            outline.rounded_rect(bounds, look.corner_radius, &to_device);
+            outline.partly_rounded_rect(bounds, look.corner_radius, look.square_corners, &to_device);
             let inner = Rect::new(
                 bounds.origin.x + width,
                 bounds.origin.y + width,
@@ -111,7 +111,8 @@ pub(super) fn draw_layer(context: Id, layer: Id, depth: usize) {
                 bounds.size.height - 2.0 * width,
             );
             if inner.size.width > 0.0 && inner.size.height > 0.0 {
-                outline.rounded_rect(inner, (look.corner_radius - width).max(0.0), &to_device);
+                let radius = (look.corner_radius - width).max(0.0);
+                outline.partly_rounded_rect(inner, radius, look.square_corners, &to_device);
             }
             let saved = canvas_guard.state.fill;
             canvas_guard.state.fill = color;
@@ -125,11 +126,11 @@ pub(super) fn draw_layer(context: Id, layer: Id, depth: usize) {
     context_restore_gstate(context);
 }
 
-fn clip_to_round_rect_in(context: Id, rect: Rect, radius: f64) {
+fn clip_to_corners_in(context: Id, look: &Look) {
     if let Some(mut canvas_guard) = canvas("-[CALayer renderInContext:]", context) {
         let mut outline = shapes::Outline::default();
         let to_device = canvas_guard.to_device();
-        outline.rounded_rect(rect, radius, &to_device);
+        outline.partly_rounded_rect(look.bounds, look.corner_radius, look.square_corners, &to_device);
         canvas_guard.clip_to(&outline, false);
     }
 }
@@ -143,7 +144,7 @@ fn draw_own(context: Id, layer: Id, look: &Look) {
             canvas_guard.state.fill = color;
             if radius > 0.0 {
                 let mut outline = shapes::Outline::default();
-                outline.rounded_rect(bounds, radius, &canvas_guard.to_device());
+                outline.partly_rounded_rect(bounds, radius, look.square_corners, &canvas_guard.to_device());
                 canvas_guard.fill_outline(&outline, false);
             } else {
                 canvas_guard.fill_rect(bounds);

@@ -8,6 +8,7 @@
 //! region calculation, and rounded-bounds containment checking.
 
 use crate::apple::graphics::geometry::{self, Point, Rect, Transform};
+use crate::apple::graphics::layers;
 use crate::apple::graphics::pictures::{meet, screen_box, Group, Picture, TRANSITION_MARK};
 
 use super::super::render;
@@ -234,6 +235,10 @@ pub(super) fn inside_bounds(group: &Group, picture: &Picture) -> bool {
         group.radius.min(bounds.size.width / 2.0),
         group.radius.min(bounds.size.height / 2.0),
     );
+    let (middle_x, middle_y) = (
+        bounds.origin.x + bounds.size.width / 2.0,
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
     let inside = |(x, y): (f64, f64)| {
         let (left, top) = (bounds.origin.x - BOUNDS_SLACK, bounds.origin.y - BOUNDS_SLACK);
         let (right, bottom) = (
@@ -244,6 +249,15 @@ pub(super) fn inside_bounds(group: &Group, picture: &Picture) -> bool {
             return false;
         }
         // Inside a rounded corner's square: within its ellipse.
+        let corner = match (x < middle_x, y < middle_y) {
+            (true, true) => layers::TOP_LEFT,
+            (false, true) => layers::TOP_RIGHT,
+            (true, false) => layers::BOTTOM_LEFT,
+            (false, false) => layers::BOTTOM_RIGHT,
+        };
+        if group.square_corners & corner != 0 {
+            return true;
+        }
         let center_x = if x < bounds.origin.x + radius_x {
             bounds.origin.x + radius_x
         } else if x > bounds.origin.x + bounds.size.width - radius_x {

@@ -30,6 +30,7 @@ pub(super) struct Look {
     pub(super) opacity: f64,
     pub(super) bounds: Rect,
     pub(super) corner_radius: f64,
+    pub(super) square_corners: u8,
     /// Straight RGBA border color and width.
     pub(super) border: Option<([f64; 4], f64)>,
     /// Shadow color (with opacity in alpha), blur radius, and offset (no `shadowPath`).
@@ -91,6 +92,7 @@ pub(super) fn gather(layer: Id) -> Option<Look> {
     // The mask is not drawn: Apple's renderInContext: skips it as well.
     let layers::Looks {
         corner_radius,
+        square_corners,
         border,
         shadow,
         mask: _,
@@ -100,6 +102,7 @@ pub(super) fn gather(layer: Id) -> Option<Look> {
         opacity,
         bounds: layers::bounds(layer),
         corner_radius,
+        square_corners,
         border,
         shadow: shadow.map(|(color, radius, offset, _)| (color, radius, offset)),
         masks: layers::masks(layer),

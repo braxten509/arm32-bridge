@@ -23,6 +23,12 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_SHADOW_RADIUS: f64 = 3.0;
 const DEFAULT_SHADOW_OFFSET_Y: f64 = -3.0;
+/// `kCALayerMinXMinYCorner` and the other corners, as seen on iOS, where y goes down.
+pub const TOP_LEFT: u8 = 1;
+pub const TOP_RIGHT: u8 = 2;
+pub const BOTTOM_LEFT: u8 = 4;
+pub const BOTTOM_RIGHT: u8 = 8;
+const ALL_CORNERS: u8 = TOP_LEFT | TOP_RIGHT | BOTTOM_LEFT | BOTTOM_RIGHT;
 const OPAQUE_BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// Maps each `CGPath` to the layers holding it (shape paths and shadow paths) so in-place edits mark them dirty.
@@ -35,6 +41,8 @@ static MASK_OWNERS: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Looks {
     pub corner_radius: f64,
+    /// The corners that stay square (`CACornerMask`'s bits, see `TOP_LEFT`).
+    pub square_corners: u8,
     /// Colour (straight RGBA) and width, when visible.
     pub border: Option<([f64; 4], f64)>,
     /// Colour (with `shadowOpacity` baked into alpha), blur radius, offset, and `shadowPath` (`0` for none).
@@ -165,8 +173,13 @@ pub fn looks(layer: Id) -> Looks {
                 layer_shadow_path(layer, 0),
             )
         });
+    let square_corners = !(layer_masked_corners(layer, 0) as u8) & ALL_CORNERS;
     Looks {
-        corner_radius: layer_corner_radius(layer, 0).max(0.0),
+        corner_radius: match square_corners {
+            ALL_CORNERS => 0.0,
+            _ => layer_corner_radius(layer, 0).max(0.0),
+        },
+        square_corners,
         border,
         shadow,
         mask: layer_mask(layer, 0),
@@ -188,6 +201,8 @@ pub(super) fn register(layer: Class) {
             ("setMasksToBounds:", layer_set_masks as usize),
             ("cornerRadius", layer_corner_radius as usize),
             ("setCornerRadius:", layer_set_corner_radius as usize),
+            ("maskedCorners", layer_masked_corners as usize),
+            ("setMaskedCorners:", layer_set_masked_corners as usize),
             ("borderWidth", layer_border_width as usize),
             ("setBorderWidth:", layer_set_border_width as usize),
             ("borderColor", layer_border_color as usize),
@@ -317,6 +332,13 @@ extern "C" fn layer_set_masks(this: Id, _: Sel, value: u8) {
 }
 
 define_property!(layer_corner_radius, layer_set_corner_radius, "cornerRadius", f64, 0.0);
+define_property!(
+    layer_masked_corners,
+    layer_set_masked_corners,
+    "maskedCorners",
+    isize,
+    ALL_CORNERS as isize
+);
 define_property!(layer_border_width, layer_set_border_width, "borderWidth", f64, 0.0);
 define_property!(layer_border_color, layer_set_border_color, "borderColor", id, 0);
 define_property!(

@@ -17,7 +17,7 @@ use crate::apple::core_data::run_loop;
 use crate::apple::graphics::animation;
 use crate::apple::graphics::drawing::TextLook;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, Transform3D, IDENTITY, IDENTITY_3D};
-use crate::apple::graphics::layers;
+use crate::apple::graphics::layers::{self, BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT};
 use crate::apple_objects::runtime::Id;
 
 /// Starts a group of pictures drawn together (see `Group`).
@@ -105,7 +105,8 @@ impl Picture {
     }
 }
 
-/// A rounded rectangle in screen points: its corners' radii across and down.
+/// A rounded rectangle in screen points: its corners' radii across and down. Where a corner stays
+/// square, the rectangle goes on past the edge the picture is clipped to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Corner {
     pub rect: Rect,
@@ -113,6 +114,30 @@ pub struct Corner {
 }
 
 impl Corner {
+    /// Whether one longer rounded rectangle can leave these corners square: those along one side,
+    /// or all but one.
+    pub(super) fn can_leave_square(square: u8) -> bool {
+        const DIAGONALS: [u8; 2] = [TOP_LEFT | BOTTOM_RIGHT, TOP_RIGHT | BOTTOM_LEFT];
+        square.count_ones() != 1 && !DIAGONALS.contains(&square)
+    }
+
+    /// A layer's rounded `bounds` on screen, where `place` (without a turn) puts them. It is made
+    /// longer past a side with both corners `square`, to round what the bounds don't show.
+    pub(super) fn of_layer(bounds: Rect, radius: f64, square: u8, place: Transform) -> Corner {
+        let radius = radius.min(bounds.size.width / 2.0).min(bounds.size.height / 2.0);
+        let mut longer = bounds;
+        let past = |corners: u8| if square & corners == corners { radius } else { 0.0 };
+        let (left, top) = (past(TOP_LEFT | BOTTOM_LEFT), past(TOP_LEFT | TOP_RIGHT));
+        longer.origin.x -= left;
+        longer.origin.y -= top;
+        longer.size.width += left + past(TOP_RIGHT | BOTTOM_RIGHT);
+        longer.size.height += top + past(BOTTOM_LEFT | BOTTOM_RIGHT);
+        Corner {
+            rect: screen_box(place, longer),
+            radius: (radius * place.a.abs(), radius * place.d.abs()),
+        }
+    }
+
     /// Reports whether screen point `(x, y)` lies inside the rounded rectangle.
     pub fn contains(&self, x: f64, y: f64) -> bool {
         let rect = self.rect;
@@ -152,6 +177,8 @@ pub struct Group {
     /// What shows is cut to the bounds, their corners rounded by `radius` (`masksToBounds`).
     pub clips: bool,
     pub radius: f64,
+    /// The corners left square (`layers::TOP_LEFT` and so on).
+    pub square_corners: u8,
     /// Its mask layer's pictures come after a `MASK_MARK`: where they are clear, it is too.
     pub masked: bool,
     pub shadow: Option<Shadow>,
@@ -237,6 +264,8 @@ pub struct Node {
     /// Its layer's corner radius: the background and border are rounded, and
     /// so is the clip when it clips.
     pub radius: f64,
+    /// The corners its radius leaves square (`layers::TOP_LEFT` and so on).
+    pub square_corners: u8,
     /// Its layer's border (straight colour, width), drawn over everything inside.
     pub border: Option<([f64; 4], f64)>,
     /// Its layer's shadow (the colour's alpha not yet times the opacity).

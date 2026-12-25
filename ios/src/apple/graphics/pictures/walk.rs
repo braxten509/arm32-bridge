@@ -408,7 +408,8 @@ fn walk_node(
         && node.mask.is_none()
         && node.shadow.is_none()
         && corner.is_none()
-        && !faded;
+        && !faded
+        && Corner::can_leave_square(node.square_corners);
     // IOS_PHONE_ANIM=1: turned, clipping to plain bounds only, cut on the phone (`CUT_MARK`).
     let cut = node.clips
         && turned
@@ -429,6 +430,7 @@ fn walk_node(
             bounds: visible,
             clips: node.clips,
             radius: node.radius,
+            square_corners: node.square_corners,
             masked: node.mask.is_some(),
             shadow: node.shadow.clone().map(|shadow| Shadow {
                 color: [
@@ -477,10 +479,7 @@ fn walk_node(
         clip
     };
     let corner = if rounded {
-        Some(Corner {
-            rect: screen_box(flat, visible),
-            radius: (node.radius * flat.a.abs(), node.radius * flat.d.abs()),
-        })
+        Some(Corner::of_layer(visible, node.radius, node.square_corners, flat))
     } else {
         corner
     };
@@ -500,14 +499,14 @@ fn walk_node(
     // The background colour first, under what the view shows (the GL picture covers a GL view's).
     let background = pose.background.filter(|color| color[3] > 0.0 && !node.gl).map(|color| {
         if node.radius > 0.0 {
-            over_bounds(box_path((size.width, size.height), node.radius, color, None))
+            over_bounds(box_path(node, color, None))
         } else {
             over_bounds(color_path(color))
         }
     });
     let border = node
         .border
-        .map(|border| over_bounds(box_path((size.width, size.height), node.radius, [0.0; 4], Some(border))));
+        .map(|border| over_bounds(box_path(node, [0.0; 4], Some(border))));
     let draw = |shown: &Shown, out: &mut Vec<Picture>| {
         for (path, rect, picture_size, cut) in parts(shown) {
             if rect.size.width > 0.0 && rect.size.height > 0.0 {

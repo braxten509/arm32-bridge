@@ -10,7 +10,9 @@
 
 use super::auto_layout::bounds_of;
 use super::helpers::{get_id, new_view_named};
+use crate::apple::core_data::changes;
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::views::view_state;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
@@ -165,7 +167,7 @@ extern "C" fn tint(this: Id, _: Sel) -> Id {
     tint_of(this)
 }
 
-fn tint_of(view: Id) -> Id {
+pub(crate) fn tint_of(view: Id) -> Id {
     let own = get_id(view, TINT);
     if own != 0 {
         return own;
@@ -181,7 +183,18 @@ fn tint_of(view: Id) -> Id {
 
 extern "C" fn set_tint(this: Id, _: Sel, color: Id) {
     property_set_object(this, TINT, color);
-    runtime::send(this, "tintColorDidChange", &[]);
+    tint_changed(this);
+}
+
+/// Tells a view and those in it that have no tint color of their own.
+fn tint_changed(view: Id) {
+    changes::changed(view);
+    runtime::send(view, "tintColorDidChange", &[]);
+    for inside in view_state(view).subviews.clone() {
+        if get_id(inside, TINT) == 0 {
+            tint_changed(inside);
+        }
+    }
 }
 
 extern "C" fn draw_hierarchy(this: Id, _: Sel, _rect: Rect, _after: u8) -> bool {

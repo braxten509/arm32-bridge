@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::generated_images::forget_darker;
+use super::generated_images::forget_copies;
 use super::image_decode::decode;
 use super::image_objects::{make_image, set_image_type};
 use super::ui_image::{encode_png, upright_rgba};
@@ -107,7 +107,7 @@ pub fn ui_image_clean_up(picture: Id) {
     for file in info.part_files.get_or_init(Vec::new).iter().flatten() {
         remove_picture_file(file);
     }
-    forget_darker(picture);
+    forget_copies(picture);
 }
 
 /// Returns a `UIImage`'s `CGImage`, lazily decoding file bytes on first request.

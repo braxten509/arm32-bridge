@@ -90,7 +90,7 @@ pub(crate) use auto_layout::{
     register_layout, LayoutNotes,
 };
 pub use button_layout::button_press_pictures;
-pub(crate) use button_layout::button_title_view;
+pub(crate) use button_layout::{button_title_view, is_system_button_picture};
 pub(crate) use buttons::button_take_content;
 pub(crate) use control::{control_touches_ended, listens_for, send_actions};
 pub use fonts::{font, font_name_and_size, system_font, text_size};
@@ -98,6 +98,7 @@ pub(crate) use helpers::relayout_holding_stack;
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
+pub(crate) use newer_views::tint_of;
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
 #[cfg(test)]
 pub(crate) use scroll::set_test_tracking;
