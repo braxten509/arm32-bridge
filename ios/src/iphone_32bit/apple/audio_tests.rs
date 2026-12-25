@@ -90,7 +90,8 @@ fn render_call_is_silent_while_the_guest_lock_is_kept() {
     });
     holding.recv().unwrap();
     let out = sound::render_input(unit, 0, 64);
-    over.send(()).unwrap();
+    // A render that waited has let the keeper give up already.
+    let _ = over.send(());
     keeper.join().unwrap();
     assert!(
         out.iter().all(|&sample| sample == 0.0),

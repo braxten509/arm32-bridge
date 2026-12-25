@@ -1,7 +1,7 @@
 //! Unit tests for snapshot node caching, dirty invalidation, label look caching, and file holding.
 //!
 //! Run under `cargo test` for `crate::apple::graphics::pictures`. Uses `super::{cache, schedule,
-//! test_support, tick, types, verify, walk}`, `crate::apple::core_data::{changes, collections,
+//! test_support, tick, types, verify, walk}`, `crate::apple::core_data::{collections,
 //! run_loop, string}`, `crate::apple::graphics::{drawing, geometry, layers}`,
 //! `crate::apple_objects::runtime`, and `crate::apple::screens::views`.
 //!
@@ -20,7 +20,7 @@ use super::tick::first_frame;
 use super::types::Sampling;
 use super::verify::{commit_needed, mark_committed};
 use super::walk::flatten;
-use crate::apple::core_data::{changes, collections, run_loop, string};
+use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::graphics::{drawing, layers};
 use crate::apple::screens::views::{self, ImageInfo};
@@ -61,10 +61,10 @@ fn no_change_commits_nothing_and_view_changes_do() {
 fn picture_file_finishing_in_background_marks_change() {
     setup();
     let image = white_picture(4, 4);
-    let before = changes::generation();
     drawing::picture_file(image);
-    // Hangs here if the background picture file marks no change.
-    drawing::PICTURE_WRITTEN.wait_until(|| drawing::picture_file(image).is_some() && changes::generation() != before);
+    drawing::PICTURE_WRITTEN.wait_until(|| drawing::writing_here() == 0);
+    assert!(drawing::picture_file(image).is_some(), "the picture file is written");
+    assert_eq!(drawing::marked_here(), 1, "the background picture file marks a change");
 }
 
 /// An image view given a new picture made in memory: while its file is

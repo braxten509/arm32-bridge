@@ -46,12 +46,22 @@ pub static PICTURE_WRITTEN: crate::apple::shared::test_gate::Gate = crate::apple
 thread_local! {
     /// How many of the writers started by this thread are still at work.
     static WRITING_HERE: Arc<AtomicUsize> = Arc::default();
+    /// How many of them marked a change on their own thread.
+    static MARKED_HERE: Arc<AtomicUsize> = Arc::default();
 }
 
 /// Returns how many picture writers started by the calling thread have not finished.
 #[cfg(test)]
 pub fn writing_here() -> usize {
     WRITING_HERE.with(|writing| writing.load(Ordering::SeqCst))
+}
+
+/// Returns how many picture writers started by the calling thread marked a change.
+///
+/// Counted as each finishes, from its own thread's marks, so no other thread's marks count.
+#[cfg(test)]
+pub fn marked_here() -> usize {
+    MARKED_HERE.with(|marked| marked.load(Ordering::SeqCst))
 }
 
 /// Increments the live-scene pin count for each path so `remove_picture_file` defers deletion.
@@ -345,10 +355,16 @@ fn spawn_writer(write: impl FnOnce() + Send + 'static) {
         writing.fetch_add(1, Ordering::SeqCst);
         writing.clone()
     });
+    #[cfg(test)]
+    let marked = MARKED_HERE.with(Arc::clone);
     std::thread::spawn(move || {
         write();
         #[cfg(test)]
         {
+            // A new thread: every mark it holds is the writer's own.
+            if changes::commit_generation() != 0 {
+                marked.fetch_add(1, Ordering::SeqCst);
+            }
             writing.fetch_sub(1, Ordering::SeqCst);
             PICTURE_WRITTEN.open();
         }

@@ -195,6 +195,11 @@ fn url_connection_and_session_record_then_replay_offline_without_server() {
     let temporary_root = std::env::temp_dir().join(format!("gb-ios-web-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temporary_root);
     std::fs::create_dir_all(&temporary_root).unwrap();
+    // The download goes into the app's home, which needs a game folder: one another test chose,
+    // or else the temporary folder.
+    if crate::loader::try_app_folder().is_none() {
+        crate::loader::set_guest32_app("", &std::env::temp_dir().to_string_lossy());
+    }
     let _ = gamebridge_offline::init_global(EngineOptions {
         files_folder: temporary_root.clone(),
         library_folder: None,

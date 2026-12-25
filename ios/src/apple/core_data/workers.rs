@@ -169,13 +169,19 @@ mod tests {
     fn the_caller_takes_up_the_work_of_slow_cores() {
         let mut items: Vec<u32> = (0..64).collect();
         let mine = AtomicUsize::new(0);
-        let most_done = Gate::new();
+        let (taken, most_done) = (Gate::new(), Gate::new());
+        let slow_cores = cores().min(8) - 1;
         split(&mut items, 8, &|part| {
             if IN_POOL.with(|flag| flag.get()) {
                 // A slow core: it holds its piece until the caller has done more than half.
+                taken.open();
                 most_done.wait();
-            } else if mine.fetch_add(part.len(), Ordering::Relaxed) + part.len() > 32 {
-                most_done.open();
+            } else {
+                // Every slow core has its piece before the caller goes on to the next.
+                taken.wait_for_opens(slow_cores);
+                if mine.fetch_add(part.len(), Ordering::Relaxed) + part.len() > 32 {
+                    most_done.open();
+                }
             }
             part.iter_mut().for_each(|x| *x += 1);
         });
