@@ -115,22 +115,25 @@ impl Piece {
                 Weight {
                     area,
                     middle: *center,
-                    turning: area * (radius * radius / 2.0 + dot(*center, *center)),
+                    turning: area * radius * radius / 2.0,
                 }
             }
             Piece::Polygon { corners } => {
-                // The sum of triangles from (0, 0) to each side.
+                // The sum of triangles from the first corner to each side: from far away it would be inexact.
                 let mut sum = Weight::default();
                 let mut first_moment = Vector::default();
+                let base = corners.first().copied().unwrap_or_default();
                 for (index, &start) in corners.iter().enumerate() {
-                    let end = corners[(index + 1) % corners.len()];
+                    let (start, end) = (start - base, corners[(index + 1) % corners.len()] - base);
                     let twice = cross(start, end);
                     sum.area += twice / 2.0;
                     first_moment += (start + end) * (twice / 6.0);
                     sum.turning += twice * (dot(start, start) + dot(start, end) + dot(end, end)) / 12.0;
                 }
                 if sum.area > 0.0 {
-                    sum.middle = first_moment * (1.0 / sum.area);
+                    let middle = first_moment * (1.0 / sum.area);
+                    sum.turning -= sum.area * dot(middle, middle);
+                    sum.middle = middle + base;
                 }
                 sum
             }
@@ -244,8 +247,8 @@ pub fn sides(corners: &[Vector]) -> impl Iterator<Item = (Vector, Vector)> + '_ 
         .map(|(index, &start)| (start, corners[(index + 1) % corners.len()]))
 }
 
-/// A shape's area, its middle, and how hard it is to turn about its node's (0, 0) for each unit of
-/// mass in a square metre.
+/// A shape's area, its middle, and how hard it is to turn about that middle for each unit of mass in a
+/// square metre.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Weight {
     pub area: f64,
@@ -256,14 +259,13 @@ pub struct Weight {
 impl Weight {
     pub fn of(pieces: &[Piece]) -> Weight {
         let mut sum = Weight::default();
-        let mut first_moment = Vector::default();
-        for piece in pieces.iter().map(Piece::weight) {
-            sum.area += piece.area;
-            sum.turning += piece.turning;
-            first_moment += piece.middle * piece.area;
-        }
-        if sum.area > 0.0 {
-            sum.middle = first_moment * (1.0 / sum.area);
+        for piece in pieces.iter().map(Piece::weight).filter(|piece| piece.area > 0.0) {
+            // Each part turns about its own middle, and that goes around the common one.
+            let area = sum.area + piece.area;
+            let apart = piece.middle - sum.middle;
+            sum.turning += piece.turning + dot(apart, apart) * sum.area * piece.area / area;
+            sum.middle += apart * (piece.area / area);
+            sum.area = area;
         }
         sum
     }
@@ -274,10 +276,10 @@ impl Weight {
         if self.area <= 0.0 {
             return 0.0;
         }
-        let about_origin = mass * self.turning / self.area;
+        let about_middle = mass * self.turning / self.area;
         match pinned {
-            true => about_origin,
-            false => about_origin - mass * dot(self.middle, self.middle),
+            true => about_middle + mass * dot(self.middle, self.middle),
+            false => about_middle,
         }
     }
 }

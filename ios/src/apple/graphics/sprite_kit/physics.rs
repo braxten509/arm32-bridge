@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use super::bridge::attach_protocols;
 use super::physics_shapes::BodyShape;
-use super::state::ALL_MASK_BITS;
+use super::state::{ACTIVE_CONTACT_TRACKER, ALL_MASK_BITS};
 use super::{physics_shapes, pushes, Vector, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::Point;
@@ -133,7 +133,29 @@ pub(super) fn body_node_of(body: Id) -> Id {
 /// Removes `object` from the physics body table on deallocation.
 pub(super) fn cleanup_physics(object: Id) {
     if let Some(map) = BODIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
-        map.remove(&object);
+        if map.remove(&object).is_none() {
+            return;
+        }
+        for state in map.values_mut() {
+            state.contacted_bodies.retain(|&other| other != object);
+        }
+    }
+    // Nobody hears any more that it stopped touching something.
+    if let Some(worlds) = ACTIVE_CONTACT_TRACKER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        for pairs in worlds.values_mut() {
+            pairs.retain(|&(first, second)| first != object && second != object);
+        }
+    }
+}
+
+/// Takes over a number the game gave, unless it is none: one of those would spread through the world.
+fn change(kept: &mut f64, value: f64) {
+    if value.is_finite() {
+        *kept = value;
     }
 }
 
@@ -282,7 +304,7 @@ extern "C" fn body_friction(this: Id, _selector: Sel) -> f64 {
 }
 
 extern "C" fn body_set_friction(this: Id, _selector: Sel, value: f64) {
-    with_body_mut(this, |state| state.friction = value.clamp(0.0, 1.0));
+    with_body_mut(this, |state| change(&mut state.friction, value.clamp(0.0, 1.0)));
 }
 
 extern "C" fn body_charge(this: Id, _selector: Sel) -> f64 {
@@ -290,7 +312,7 @@ extern "C" fn body_charge(this: Id, _selector: Sel) -> f64 {
 }
 
 extern "C" fn body_set_charge(this: Id, _selector: Sel, value: f64) {
-    with_body_mut(this, |state| state.charge = value);
+    with_body_mut(this, |state| change(&mut state.charge, value));
 }
 
 extern "C" fn body_restitution(this: Id, _selector: Sel) -> f64 {
@@ -298,7 +320,7 @@ extern "C" fn body_restitution(this: Id, _selector: Sel) -> f64 {
 }
 
 extern "C" fn body_set_restitution(this: Id, _selector: Sel, value: f64) {
-    with_body_mut(this, |state| state.restitution = value.clamp(0.0, 1.0));
+    with_body_mut(this, |state| change(&mut state.restitution, value.clamp(0.0, 1.0)));
 }
 
 extern "C" fn body_linear_damping(this: Id, _selector: Sel) -> f64 {
@@ -306,7 +328,7 @@ extern "C" fn body_linear_damping(this: Id, _selector: Sel) -> f64 {
 }
 
 extern "C" fn body_set_linear_damping(this: Id, _selector: Sel, value: f64) {
-    with_body_mut(this, |state| state.linear_damping = value.clamp(0.0, 1.0));
+    with_body_mut(this, |state| change(&mut state.linear_damping, value.clamp(0.0, 1.0)));
 }
 
 extern "C" fn body_angular_damping(this: Id, _selector: Sel) -> f64 {
@@ -314,7 +336,7 @@ extern "C" fn body_angular_damping(this: Id, _selector: Sel) -> f64 {
 }
 
 extern "C" fn body_set_angular_damping(this: Id, _selector: Sel, value: f64) {
-    with_body_mut(this, |state| state.angular_damping = value.clamp(0.0, 1.0));
+    with_body_mut(this, |state| change(&mut state.angular_damping, value.clamp(0.0, 1.0)));
 }
 
 extern "C" fn body_density(this: Id, _selector: Sel) -> f64 {
@@ -323,7 +345,7 @@ extern "C" fn body_density(this: Id, _selector: Sel) -> f64 {
 
 extern "C" fn body_set_density(this: Id, _selector: Sel, value: f64) {
     with_body_mut(this, |state| {
-        state.density = value.max(0.0);
+        change(&mut state.density, value.max(0.0));
         if !state.is_edge {
             state.mass = state.area * state.density;
         }
@@ -340,7 +362,8 @@ extern "C" fn body_velocity(this: Id, _selector: Sel) -> Vector {
 
 extern "C" fn body_set_velocity(this: Id, _selector: Sel, velocity: Vector) {
     with_body_mut(this, |state| {
-        state.velocity = velocity;
+        change(&mut state.velocity.x, velocity.x);
+        change(&mut state.velocity.y, velocity.y);
         state.wake();
     });
 }
@@ -351,7 +374,7 @@ extern "C" fn body_angular_velocity(this: Id, _selector: Sel) -> f64 {
 
 extern "C" fn body_set_angular_velocity(this: Id, _selector: Sel, value: f64) {
     with_body_mut(this, |state| {
-        state.angular_velocity = value;
+        change(&mut state.angular_velocity, value);
         state.wake();
     });
 }

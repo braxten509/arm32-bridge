@@ -28,8 +28,8 @@ pub fn may_skip(body: &Body, by: Vector) -> bool {
     length(by) > thinnest / 4.0
 }
 
-/// How much of a move by `by` and a turn by `turned` the body can make before it touches `other`,
-/// which stays: 1 for all of it.
+/// How much of a move by `by` (as seen from `other`) and a turn by `turned` the body can make before it
+/// touches `other`: 1 for all of it.
 pub fn free_share(body: &Body, by: Vector, turned: f64, other: &Body) -> f64 {
     let mut free = 1.0f64;
     for (index, piece) in body.pieces.iter().enumerate() {
@@ -42,7 +42,9 @@ pub fn free_share(body: &Body, by: Vector, turned: f64, other: &Body) -> f64 {
         let swept = start.with(end).wider(turned.abs() * reach);
         for (number, solid) in other.pieces.iter().enumerate() {
             if swept.meets(&other.extents[number]) {
-                let target = (piece.radius() + solid.radius() - SLOP).max(SLOP);
+                // A little into each other, but for tiny ones no more than half of what they have.
+                let both = piece.radius() + solid.radius();
+                let target = (both - SLOP).max(both / 2.0);
                 free = free.min(share_until(
                     body,
                     piece,
@@ -78,7 +80,7 @@ fn share_until(body: &Body, piece: &Piece, by: Vector, turned: (f64, f64), solid
         };
         let now: Vec<Vector> = corners.iter().map(|&corner| place.apply(corner)).collect();
         let (apart, way) = gap(&now, solid);
-        if apart <= target + SLOP / 4.0 {
+        if apart <= target + (SLOP / 4.0).min(target / 4.0) {
             // Touching from the start is for the pushes to settle.
             return if tries == 0 { 1.0 } else { share };
         }

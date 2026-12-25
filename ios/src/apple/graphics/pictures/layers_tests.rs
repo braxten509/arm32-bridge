@@ -248,12 +248,12 @@ fn layers_draw_in_core_animation_order() {
         kinds,
         [
             GROUP_MARK.to_string(),
-            box_path(&rounded, red, None),
+            box_path(&rounded, rounded.frame.size, red, None),
             color_path(yellow),
             color_path(blue),
             CG_IMAGE_PREFIX.into(),
             color_path(white),
-            box_path(&rounded, [0.0; 4], Some((green, 2.0))),
+            box_path(&rounded, rounded.frame.size, [0.0; 4], Some((green, 2.0))),
             END_MARK.into(),
         ]
     );

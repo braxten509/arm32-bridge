@@ -499,14 +499,14 @@ fn walk_node(
     // The background colour first, under what the view shows (the GL picture covers a GL view's).
     let background = pose.background.filter(|color| color[3] > 0.0 && !node.gl).map(|color| {
         if node.radius > 0.0 {
-            over_bounds(box_path(node, color, None))
+            over_bounds(box_path(node, size, color, None))
         } else {
             over_bounds(color_path(color))
         }
     });
     let border = node
         .border
-        .map(|border| over_bounds(box_path(node, [0.0; 4], Some(border))));
+        .map(|border| over_bounds(box_path(node, size, [0.0; 4], Some(border))));
     let draw = |shown: &Shown, out: &mut Vec<Picture>| {
         for (path, rect, picture_size, cut) in parts(shown) {
             if rect.size.width > 0.0 && rect.size.height > 0.0 {

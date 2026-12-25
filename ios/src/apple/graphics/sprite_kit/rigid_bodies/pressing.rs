@@ -122,7 +122,7 @@ impl Contact {
         for point in &mut self.points {
             let most = self.friction * point.pushes.into;
             let sliding = dot(speed(bodies, self.pair, point), along);
-            let wanted = (point.pushes.along - sliding * point.mass_along).clamp(-most, most);
+            let wanted = (point.pushes.along - sliding * point.mass_along).max(-most).min(most);
             let added = wanted - point.pushes.along;
             point.pushes.along = wanted;
             self.weights.push(bodies, self.pair, point.arms, along * added);

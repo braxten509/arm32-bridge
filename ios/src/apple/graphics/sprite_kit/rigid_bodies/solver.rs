@@ -5,7 +5,7 @@
 //! Main parts, in order: `Touching`, `Memory` (kept between steps), `step`, finding pairs, waking and
 //! resting bodies that hang together, and moving.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::bodies::{Body, Weights};
 use super::contacts::{is_swapped, touch, Placed};
@@ -48,18 +48,62 @@ pub struct Memory {
     pub joints: HashMap<usize, Held>,
     /// How long the world has gone on, in seconds.
     pub time: f64,
+    /// Set while everything rests: nothing can change until this does.
+    calm: Option<Calm>,
+}
+
+/// A world at rest: what it consists of, and what touches in it.
+struct Calm {
+    bodies: Vec<(usize, u32, u32, u32)>,
+    joints: Vec<usize>,
+    touching: Vec<Touching>,
+}
+
+impl Calm {
+    fn of(bodies: &[Body], joints: &[Joint], touching: Vec<Touching>) -> Calm {
+        Calm {
+            bodies: bodies
+                .iter()
+                .map(|body| (body.key, body.masks.category, body.masks.collides, body.masks.hears))
+                .collect(),
+            joints: joints.iter().map(|joint| joint.key).collect(),
+            touching,
+        }
+    }
+
+    /// Whether these are still the same bodies and joints.
+    fn is_of(&self, bodies: &[Body], joints: &[Joint]) -> bool {
+        self.bodies.len() == bodies.len()
+            && self.joints.len() == joints.len()
+            && self.joints.iter().zip(joints).all(|(key, joint)| *key == joint.key)
+            && self
+                .bodies
+                .iter()
+                .zip(bodies)
+                .all(|(known, body)| *known == (body.key, body.masks.category, body.masks.collides, body.masks.hears))
+    }
 }
 
 /// Moves the world on by `step` seconds.
 pub fn step(bodies: &mut [Body], joints: &mut [Joint], memory: &mut Memory, step: f64) -> Vec<Touching> {
+    for joint in joints.iter_mut() {
+        joint.held = memory.joints.get(&joint.key).copied().unwrap_or_default();
+        joint.forget_unused();
+    }
+    let still = bodies.iter().all(|body| !body.is_awake() && !body.was_moved);
+    if let Some(calm) = memory.calm.as_ref().filter(|calm| still && calm.is_of(bodies, joints)) {
+        return calm.touching.clone();
+    }
+    memory.calm = None;
     for body in bodies.iter_mut() {
         body.spread();
     }
-    let joined: Vec<(usize, usize)> = joints.iter().map(|joint| joint.pair).collect();
+    let ordered = |(one, other): (usize, usize)| (one.min(other), one.max(other));
+    let joined: HashSet<(usize, usize)> = joints.iter().map(|joint| ordered(joint.pair)).collect();
     let mut touching = Vec::new();
     let mut pressing = Vec::new();
     for pair in near_pairs(bodies) {
-        if !joined.contains(&pair) && !joined.contains(&(pair.1, pair.0)) {
+        if !joined.contains(&ordered(pair)) {
             find_touches(bodies, pair, &mut touching, &mut pressing);
         }
     }
@@ -80,7 +124,6 @@ pub fn step(bodies: &mut [Body], joints: &mut [Joint], memory: &mut Memory, step
         .filter(|joint| bodies[joint.pair.0].is_awake() || bodies[joint.pair.1].is_awake())
         .collect();
     for joint in &mut moving {
-        joint.held = memory.joints.get(&joint.key).copied().unwrap_or_default();
         joint.start(bodies);
     }
     for contact in &contacts {
@@ -95,7 +138,7 @@ pub fn step(bodies: &mut [Body], joints: &mut [Joint], memory: &mut Memory, step
         }
     }
     remember(bodies, &contacts, &moving, memory, &mut touching);
-    move_all(bodies, step);
+    move_all(bodies, &joined, step);
     for _ in 0..PLACE_ROUNDS {
         for contact in &contacts {
             contact.solve_places(bodies);
@@ -105,6 +148,11 @@ pub fn step(bodies: &mut [Body], joints: &mut [Joint], memory: &mut Memory, step
         }
     }
     rest(bodies, &touching, joints, step);
+    let kept: HashSet<usize> = joints.iter().map(|joint| joint.key).collect();
+    memory.joints.retain(|key, _| kept.contains(key));
+    if bodies.iter().all(|body| !body.is_awake()) {
+        memory.calm = Some(Calm::of(bodies, joints, touching.clone()));
+    }
     touching
 }
 
@@ -247,6 +295,9 @@ fn wake(bodies: &mut [Body], touching: &[Touching], joints: &[Joint]) {
     for joint in joints {
         nudged[joint.pair.0] |= bodies[joint.pair.1].was_moved;
         nudged[joint.pair.1] |= bodies[joint.pair.0].was_moved;
+        // What it hangs from counts like what it lies on.
+        now[joint.pair.0].push(bodies[joint.pair.1].key);
+        now[joint.pair.1].push(bodies[joint.pair.0].key);
     }
     for (index, body) in bodies.iter_mut().enumerate() {
         let lost = body.touched.iter().any(|key| !now[index].contains(key));
@@ -296,11 +347,13 @@ fn remember(
     touching: &mut [Touching],
 ) {
     // Resting pairs keep theirs.
-    memory.pushes.retain(|key, _| {
-        bodies
-            .iter()
-            .any(|body| body.resting && (body.key == key.0 || body.key == key.1))
-    });
+    let live: HashMap<usize, bool> = bodies.iter().map(|body| (body.key, body.resting)).collect();
+    memory
+        .pushes
+        .retain(|key, _| match (live.get(&key.0), live.get(&key.1)) {
+            (Some(first), Some(second)) => *first || *second,
+            _ => false,
+        });
     let mut strengths: HashMap<(usize, usize), f64> = HashMap::new();
     for contact in contacts {
         let (first, second) = contact.pair;
@@ -322,38 +375,45 @@ fn remember(
 }
 
 /// Moves the awake bodies by their speeds, fast ones only until they meet something fixed.
-fn move_all(bodies: &mut [Body], step: f64) {
-    for index in 0..bodies.len() {
-        if !bodies[index].is_awake() {
+fn move_all(bodies: &mut [Body], joined: &HashSet<(usize, usize)>, step: f64) {
+    for body in bodies.iter_mut().filter(|body| body.is_awake()) {
+        let fast = length(body.velocity * step);
+        if fast > MOST_MOVED {
+            body.velocity = direction(body.velocity).0 * (MOST_MOVED / step);
+        }
+        if (body.spin * step).abs() > MOST_TURNED {
+            body.spin = MOST_TURNED * body.spin.signum() / step;
+        }
+    }
+    // All ways are looked at from where the step starts, before anything moves.
+    let way = |body: &Body| match body.is_awake() {
+        true => body.velocity * step,
+        false => Vector::default(),
+    };
+    let mut free = vec![1.0f64; bodies.len()];
+    for (index, body) in bodies.iter().enumerate() {
+        let by = way(body);
+        if !body.is_awake() || !may_skip(body, by) {
             continue;
         }
-        let body = &bodies[index];
-        let (mut by, mut turned) = (body.velocity * step, body.spin * step);
-        let (mut velocity, mut spin) = (body.velocity, body.spin);
-        if length(by) > MOST_MOVED {
-            by = direction(by).0 * MOST_MOVED;
-            velocity = by * (1.0 / step);
-        }
-        if turned.abs() > MOST_TURNED {
-            turned = MOST_TURNED * turned.signum();
-            spin = turned / step;
-        }
-        let mut free = 1.0f64;
-        if may_skip(body, by) {
-            let swept = body.extent.wider(length(by) + SKIN);
-            for other in bodies.iter() {
-                let stops = body.masks.collides & other.masks.category != 0
-                    && (!other.moves || body.precise)
-                    && other.key != body.key;
-                if stops && swept.meets(&other.extent) {
-                    free = free.min(free_share(body, by, turned, other));
+        for (number, other) in bodies.iter().enumerate() {
+            let stops = number != index
+                && body.masks.collides & other.masks.category != 0
+                && (!other.moves || body.precise)
+                && !joined.contains(&(index.min(number), index.max(number)));
+            let by = by - way(other);
+            if stops && body.extent.wider(length(by) + SKIN).meets(&other.extent) {
+                let share = free_share(body, by, body.spin * step, other);
+                free[index] = free[index].min(share);
+                if other.is_awake() {
+                    free[number] = free[number].min(share);
                 }
             }
         }
-        let body = &mut bodies[index];
-        (body.velocity, body.spin) = (velocity, spin);
-        body.middle += by * free;
-        body.angle += turned * free;
+    }
+    for (body, free) in bodies.iter_mut().zip(free).filter(|(body, _)| body.is_awake()) {
+        body.middle += body.velocity * (step * free);
+        body.angle += body.spin * (step * free);
         body.settle();
     }
 }

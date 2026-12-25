@@ -19,6 +19,7 @@ use crate::apple::graphics::geometry::Point;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::heap;
 
 /// Stored state for an `SKPhysicsWorld`.
 #[derive(Clone)]
@@ -69,12 +70,26 @@ pub(super) fn create_world(scene: Id) -> Id {
 /// Allocates a populated `SKPhysicsContact` instance for delegate notifications.
 pub(super) fn make_contact(state: PhysicsContactState) -> Id {
     let contact = runtime::alloc_instance(runtime::class_named("SKPhysicsContact"));
+    counted::track(contact, end_contact);
     CONTACTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(contact, state);
     contact
+}
+
+/// Ends a contact nobody holds any more: games get one for every touch.
+fn end_contact(contact: Id) {
+    if let Some(map) = CONTACTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        map.remove(&contact);
+    }
+    runtime::object_finished(contact);
+    heap::free(contact as *mut libc::c_void);
 }
 
 /// Removes `object` from world, contact, and joint tables on deallocation.
@@ -127,6 +142,7 @@ pub(super) fn register() {
     );
 
     let contact_class = define_class("SKPhysicsContact", "NSObject", OBJECT_INSTANCE_SIZE);
+    counted::count_class(contact_class);
     methods(
         contact_class,
         &[

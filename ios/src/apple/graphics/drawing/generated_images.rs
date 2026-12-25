@@ -31,8 +31,11 @@ static DARKER: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
 type Tints = Vec<([u8; 4], Id)>;
 /// Template pictures in the colors they were shown in, by original `UIImage` id.
 static TINTED: Mutex<Option<HashMap<Id, Tints>>> = Mutex::new(None);
-/// How many colors of one picture are kept, for one whose color keeps changing.
-const TINTS_KEPT: usize = 16;
+/// How many colors of one picture are kept, for one whose color keeps changing. A small picture keeps more
+/// than are on a screen at once, since one dropped while it is shown would vanish.
+const TINTS_KEPT: std::ops::RangeInclusive<usize> = 16..=256;
+/// The bytes the copies of one picture may take when there are more than the fewest.
+const TINTED_BYTES: usize = 8 << 20;
 
 /// Styling parameters for an iOS 6 glossy rounded box (alerts, action sheets, and buttons).
 ///
@@ -252,10 +255,15 @@ pub fn tinted_image(picture: Id, rgba: [f64; 4]) -> Id {
     let known = TINTED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|made| made.get(&picture))
-        .and_then(|made| made.iter().find(|(color, _)| *color == tint))
-        .map(|(_, image)| *image);
+        .as_mut()
+        .and_then(|made| made.get_mut(&picture))
+        .and_then(|made| {
+            // The one used last goes to the end, furthest from being dropped.
+            let place = made.iter().position(|(color, _)| *color == tint)?;
+            let found = made.remove(place);
+            made.push(found);
+            Some(found.1)
+        });
     if let Some(known) = known {
         return known;
     }
@@ -270,11 +278,12 @@ pub fn tinted_image(picture: Id, rgba: [f64; 4]) -> Id {
             [part(tint[0]), part(tint[1]), part(tint[2]), alpha as u8]
         })
         .collect();
+    let most = (TINTED_BYTES / data.len().max(1)).clamp(*TINTS_KEPT.start(), *TINTS_KEPT.end());
     let made = copy_with(info, width, height, data);
     let mut table = TINTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let kept = table.get_or_insert_with(Default::default).entry(picture).or_default();
     kept.push((tint, made));
-    let oldest = (kept.len() > TINTS_KEPT).then(|| kept.remove(0).1);
+    let oldest = (kept.len() > most).then(|| kept.remove(0).1);
     drop(table);
     if let Some(oldest) = oldest {
         counted::release(oldest);

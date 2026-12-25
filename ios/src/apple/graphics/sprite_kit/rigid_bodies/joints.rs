@@ -129,6 +129,22 @@ impl Joint {
         (way, (arms.0 + self.between(bodies, arms), arms.1))
     }
 
+    /// Drops the pushes of parts that were turned off since the last step: nothing would undo them.
+    pub fn forget_unused(&mut self) {
+        match self.kind {
+            Kind::Pin { limits, strength, .. } => {
+                if strength <= 0.0 {
+                    self.held.twist = 0.0;
+                }
+                if limits.is_none() {
+                    self.held.limit = 0.0;
+                }
+            }
+            Kind::Slider { limits: None, .. } => self.held.limit = 0.0,
+            _ => {}
+        }
+    }
+
     /// Starts with the pushes of the last step.
     pub fn start(&self, bodies: &mut [Body]) {
         let (arms, weights) = (self.arms(bodies), self.weights(bodies));
@@ -162,7 +178,9 @@ impl Joint {
             } => {
                 if strength > 0.0 {
                     let most = strength * step;
-                    let wanted = (self.held.twist - (self.turning(bodies) - speed) * turn_mass).clamp(-most, most);
+                    let wanted = (self.held.twist - (self.turning(bodies) - speed) * turn_mass)
+                        .max(-most)
+                        .min(most);
                     weights.twist(bodies, self.pair, wanted - self.held.twist);
                     self.held.twist = wanted;
                 }
@@ -185,6 +203,11 @@ impl Joint {
                 damping,
             } => {
                 let (way, long) = direction(self.between(bodies, arms));
+                if long == 0.0 {
+                    // No direction to push in: a push now would show up later in some other one.
+                    self.held.limit = 0.0;
+                    return;
+                }
                 let give = weights.give(arms, way);
                 let speed = dot(self.parting(bodies, arms), way);
                 // A soft push: gives way by `soft`, and heads back by `bias`.
@@ -193,8 +216,11 @@ impl Joint {
                     let around = 2.0 * std::f64::consts::PI * frequency;
                     let mass = one_over(give);
                     let (slowing, stiffness) = (2.0 * mass * damping * around, mass * around * around);
-                    soft = one_over(step * (slowing + step * stiffness));
-                    bias = (long - length) * step * stiffness * soft;
+                    // One too stiff to count with is a rod.
+                    if stiffness.is_finite() && slowing.is_finite() {
+                        soft = one_over(step * (slowing + step * stiffness));
+                        bias = (long - length) * step * stiffness * soft;
+                    }
                 }
                 let added = -one_over(give + soft) * (speed + bias + soft * self.held.limit);
                 self.held.limit += added;
@@ -202,6 +228,10 @@ impl Joint {
             }
             Kind::Rope { longest } => {
                 let (way, long) = direction(self.between(bodies, arms));
+                if long == 0.0 {
+                    self.held.limit = 0.0;
+                    return;
+                }
                 // Not yet tight: it may still get there within this step.
                 let slack = (longest - long).max(0.0) / step;
                 let speed = dot(self.parting(bodies, arms), way) - slack;

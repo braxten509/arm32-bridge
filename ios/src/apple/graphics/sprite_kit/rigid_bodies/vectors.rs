@@ -75,13 +75,13 @@ pub fn right_of(arrow: Vector) -> Vector {
 }
 
 pub fn length(arrow: Vector) -> f64 {
-    dot(arrow, arrow).sqrt()
+    arrow.x.hypot(arrow.y)
 }
 
 /// The direction of `a` and its length; no direction when it has none.
 pub fn direction(arrow: Vector) -> (Vector, f64) {
     let length = length(arrow);
-    if length < LEAST_LENGTH {
+    if length < LEAST_LENGTH || !length.is_finite() {
         return (Vector::default(), 0.0);
     }
     (arrow * (1.0 / length), length)

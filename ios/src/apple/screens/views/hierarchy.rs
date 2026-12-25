@@ -196,6 +196,7 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
     }
     // The new superview holds it before the old one lets go.
     counted::retain(view);
+    let tint = controls::chosen_tint(view);
     detach(view);
     let list = &mut view_state_mut(parent).subviews;
     match index {
@@ -206,6 +207,7 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
     correct_controller_child_frame(parent, view, geometry);
     if moving {
         controls::joined(view);
+        controls::tint_moved(view, tint);
     }
     request_layout_for_change(view);
     request_layout_for_change(parent);
@@ -315,7 +317,12 @@ extern "C" fn view_dealloc(this: Id, _selector: Sel) {
 }
 
 extern "C" fn view_remove_from_superview(this: Id, _selector: Sel) {
+    let tint = controls::chosen_tint(this);
+    // Held meanwhile: its superview may have been the last to hold it.
+    counted::retain(this);
     take_out(this);
+    controls::tint_moved(this, tint);
+    counted::release(this);
     media::view_removed(this);
 }
 

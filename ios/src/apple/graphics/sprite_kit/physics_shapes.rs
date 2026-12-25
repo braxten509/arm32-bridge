@@ -47,6 +47,9 @@ impl BodyShape {
     /// A box of `size` points around `center`.
     pub(super) fn rectangle(size: Size, center: Point) -> BodyShape {
         let half = metres(size.width.abs() / 2.0, size.height.abs() / 2.0);
+        if half.x == 0.0 || half.y == 0.0 {
+            return BodyShape::of(Vec::new());
+        }
         let middle = metres(center.x, center.y);
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
             .map(|(x, y)| middle + vector(half.x * x, half.y * y))
@@ -57,7 +60,7 @@ impl BodyShape {
     pub(super) fn circle(radius: f64, center: Point) -> BodyShape {
         BodyShape::of(vec![Piece::Circle {
             center: metres(center.x, center.y),
-            radius: radius.abs() / PIXELS_PER_METER,
+            radius: metres(radius.abs(), 0.0).x,
         }])
     }
 
@@ -68,8 +71,12 @@ impl BodyShape {
             let apart = *later - *earlier;
             apart.x.abs().max(apart.y.abs()) < NEAR
         });
-        let closed = corners.len() > 3 && corners.first() == corners.last();
         let last = corners.len().saturating_sub(1);
+        // A loop ends exactly where it began, also when its last corners were near each other.
+        let closed = corners.len() > 3 && points.first() == points.last();
+        if closed {
+            corners[last] = corners[0];
+        }
         let pieces = (0..last)
             .map(|index| Piece::Edge {
                 from: corners[index],
@@ -124,8 +131,9 @@ impl BodyShape {
     }
 }
 
-/// Points as metres.
+/// A place in points as metres. What isn't a number would spread through the whole world, so it is 0.
 pub(super) fn metres(x: f64, y: f64) -> Vector {
+    let [x, y] = [x, y].map(|number| if number.is_finite() { number } else { 0.0 });
     vector(x / PIXELS_PER_METER, y / PIXELS_PER_METER)
 }
 
@@ -266,7 +274,7 @@ extern "C" fn body_texture_threshold_size(
 
 fn solid_parts(texture: Id, threshold: f64, size: Size) -> Option<Vec<Piece>> {
     let state = texture_state(texture)?;
-    let bitmap = state.bitmap?;
+    let bitmap = state.bitmap.filter(|bitmap| bitmap.width > 0 && bitmap.height > 0)?;
     let part = state.texture_rect;
     // The part of the picture that is the texture's, in pixels from the top left.
     let (left, across) = (

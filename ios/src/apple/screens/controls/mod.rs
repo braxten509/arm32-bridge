@@ -98,7 +98,7 @@ pub(crate) use helpers::relayout_holding_stack;
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
-pub(crate) use newer_views::tint_of;
+pub(crate) use newer_views::{chosen_tint, tint_moved, tint_of};
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
 #[cfg(test)]
 pub(crate) use scroll::set_test_tracking;

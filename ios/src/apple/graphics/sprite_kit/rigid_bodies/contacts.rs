@@ -218,7 +218,8 @@ fn circle_on_edge(first: Placed, second: Placed, (before, after): Neighbors) -> 
     } else {
         None
     };
-    if let Some(corner) = corner {
+    // Right on the corner there is no direction to it: the edge's own side does.
+    if let Some(corner) = corner.filter(|&corner| corner != middle) {
         near(corner).then_some(())?;
         return single(
             Against::Middles,
@@ -331,7 +332,7 @@ fn clipped(against: Against, reference: Placed, index: usize, other: Placed, rea
     let points = [(facing_start, from, 0), (facing_end, to, 1)]
         .into_iter()
         .map(|(end, along, number)| {
-            let held = along.clamp(low, high);
+            let held = along.max(low).min(high);
             if held == along {
                 return (end, number);
             }

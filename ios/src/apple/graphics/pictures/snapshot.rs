@@ -266,6 +266,7 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
                 if let Some((at, mode)) = animated_image {
                     let image =
                         views::image_view_animating_at(view, time).unwrap_or_else(|| views::image_view_shown(view));
+                    let image = views::image_view_drawn(view, image);
                     if let (Some(shown), Some(slot)) = (image_shown(image, mode, bounds), mine.get_mut(at)) {
                         *slot = shown;
                     }

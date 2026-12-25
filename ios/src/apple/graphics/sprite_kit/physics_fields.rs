@@ -19,7 +19,7 @@ use super::constraints::region_holds;
 use super::node::ensure_node;
 use super::node_query::world_transform;
 use super::physics_shapes::metres;
-use super::rigid_bodies::vectors::{direction, dot, vector};
+use super::rigid_bodies::vectors::{direction, dot, vector, Turn};
 use super::state::NODES;
 use super::{Vector, OBJECT_INSTANCE_SIZE};
 use crate::apple::graphics::geometry::{self, Point};
@@ -84,6 +84,8 @@ pub(super) struct Pulled {
     pub(super) mass: f64,
     pub(super) charge: f64,
     pub(super) mask: u32,
+    /// How long the pull will last: the length of the frame.
+    pub(super) seconds: f64,
 }
 
 /// The fields of the scene that are turned on. `time` moves the changing ones.
@@ -146,20 +148,30 @@ impl Field {
             region_holds(self.region, Point { x, y }).then_some(())?;
         }
         let (out, far) = direction(body.at - self.origin);
-        let weaker = (far.max(self.least_radius) / self.least_radius).powf(-self.falloff);
+        let weaker = far.max(self.least_radius).powf(-self.falloff);
         let strength = self.strength * if self.falloff == 0.0 { 1.0 } else { weaker };
+        // What slows a body must not turn it around in a long frame: the part of the difference that is
+        // gone after the frame, for each of its seconds.
+        let easing = |rate: f64| match rate * body.seconds {
+            small if small.abs() < 1e-9 => rate,
+            whole => (1.0 - (-whole).exp()) / body.seconds,
+        };
         let lighter = if body.mass > 0.0 { 1.0 / body.mass } else { 0.0 };
         Some(match self.kind {
-            Kind::Drag => body.velocity * -strength,
+            Kind::Drag => body.velocity * -easing(strength),
             Kind::Vortex => vector(-out.y, out.x) * strength,
             Kind::RadialGravity => out * -strength,
             Kind::LinearGravity => self.way * strength,
-            Kind::Velocity => (self.way * strength - body.velocity) * FOLLOWING,
+            Kind::Velocity => (self.way * strength - body.velocity) * easing(FOLLOWING),
             Kind::Noise => self.swirl(body.at) * strength,
             Kind::Turbulence => self.swirl(body.at) * (strength * dot(body.velocity, body.velocity).sqrt()),
             Kind::Spring => out * (-strength * far),
             Kind::Electric => out * (strength * body.charge * lighter),
-            Kind::Magnetic => vector(body.velocity.y, -body.velocity.x) * (strength * body.charge * lighter),
+            Kind::Magnetic => {
+                // It only turns the way the body goes, and never makes it faster.
+                let turn = Turn::by(-strength * body.charge * lighter * body.seconds);
+                (turn.apply(body.velocity) - body.velocity) * (1.0 / body.seconds)
+            }
         })
     }
 

@@ -102,12 +102,17 @@ pub(super) fn hold_bodies(joint: Id) {
 pub(super) fn wake_bodies(joint: Id) {
     let pair = read_joint(joint, |state| (state.body_first, state.body_second), (0, 0));
     for body in [pair.0, pair.1] {
-        with_body_mut(body, |state| state.resting = false);
+        with_body_mut(body, |state| state.wake());
     }
 }
 
 /// The joints whose bodies are both in the scene, for the physics.
 pub(super) fn joints_between(joints: &[Id], bodies: &[Body]) -> Vec<Joint> {
+    let places: HashMap<Id, usize> = bodies
+        .iter()
+        .enumerate()
+        .map(|(place, body)| (body.key, place))
+        .collect();
     joints
         .iter()
         .filter_map(|&joint| {
@@ -115,7 +120,7 @@ pub(super) fn joints_between(joints: &[Id], bodies: &[Body]) -> Vec<Joint> {
                 hold_bodies(joint);
             }
             let state = read_joint(joint, |state| Some(state.clone()), None)?;
-            let place = |body: Id| bodies.iter().position(|other| other.key == body);
+            let place = |body: Id| places.get(&body).copied();
             let pair = (place(state.body_first)?, place(state.body_second)?);
             let hold = state.hold.filter(|_| pair.0 != pair.1)?;
             let limits = |scale: f64| {

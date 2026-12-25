@@ -84,7 +84,10 @@ pub fn convex_parts(outline: &[Vector]) -> Vec<Vec<Vector>> {
     } else {
         let rest: Vec<Vector> = left.iter().map(|&index| outline[index]).collect();
         let mut made: Vec<Vec<Vector>> = parts.iter().map(|part| points_of(outline, part)).collect();
-        made.push(around(&rest));
+        let hull = around(&rest);
+        if hull.len() >= 3 && doubled_area(&hull) > 0.0 {
+            made.push(hull);
+        }
         return made;
     }
     parts.iter().map(|part| points_of(outline, part)).collect()

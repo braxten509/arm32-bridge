@@ -23,7 +23,8 @@ use super::rigid_bodies::solver::{step, Memory, Touching};
 use super::rigid_bodies::vectors::{cross, length, vector, Place, Turn};
 use super::state::{ACTIVE_CONTACT_TRACKER, NODES};
 use super::Vector;
-use crate::apple::graphics::geometry::{self, Point, IDENTITY};
+use crate::apple::graphics::geometry::{self, Point, Transform, IDENTITY};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 /// The longest frame that physics follows; a longer one slows it down.
@@ -51,7 +52,7 @@ pub(super) fn forget_world(world: Id) {
 
 /// Moves `world` on by `delta_time` seconds and tells its delegate what began and ended to touch.
 pub(super) fn step_world(world: Id, delta_time: f64) {
-    if world == 0 || delta_time <= 0.0 {
+    if world == 0 || delta_time.is_nan() || delta_time <= 0.0 {
         return;
     }
     let Some((scene, gravity, speed, contact_delegate, joints)) = WORLDS
@@ -72,7 +73,7 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
         return;
     };
     let whole = (delta_time * speed).clamp(0.0, MAX_FRAME_SECONDS);
-    if whole <= 0.0 || scene == 0 {
+    if whole.is_nan() || whole <= 0.0 || scene == 0 {
         return;
     }
     let steps = (whole * STEPS_PER_SECOND).round().max(1.0);
@@ -85,7 +86,7 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
         .unwrap_or_default();
 
     let nodes = nodes_with_bodies(scene);
-    let mut bodies = bodies_of(&nodes, gravity, &fields_of(scene, memory.time));
+    let mut bodies = bodies_of(&nodes, gravity, &fields_of(scene, memory.time), whole);
     memory.time += whole;
     if gravity != old_gravity {
         bodies.iter_mut().for_each(Body::wake);
@@ -128,7 +129,7 @@ pub(super) fn nodes_with_bodies(scene: Id) -> Vec<(Id, Id)> {
 /// Where a node is in its scene, in metres, and its angle.
 pub(super) fn place_of(node: Id) -> (Place, f64) {
     let transform = world_transform(node);
-    let angle = transform.b.atan2(transform.a);
+    let angle = angle_of(node, transform);
     let place = Place {
         turn: Turn::by(angle),
         origin: metres(transform.tx, transform.ty),
@@ -136,7 +137,23 @@ pub(super) fn place_of(node: Id) -> (Place, f64) {
     (place, angle)
 }
 
-fn bodies_of(nodes: &[(Id, Id)], gravity: Vector, fields: &[Field]) -> Vec<Body> {
+/// How far a node is turned in its scene. One mirrored left to right isn't turned by that.
+fn angle_of(node: Id, transform: Transform) -> f64 {
+    let guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut mirrored = false;
+    let mut current = node;
+    while let Some(state) = guard.as_ref().and_then(|map| map.get(&current)) {
+        mirrored ^= state.x_scale < 0.0;
+        current = state.parent;
+    }
+    if mirrored {
+        (-transform.b).atan2(-transform.a)
+    } else {
+        transform.b.atan2(transform.a)
+    }
+}
+
+fn bodies_of(nodes: &[(Id, Id)], gravity: Vector, fields: &[Field], seconds: f64) -> Vec<Body> {
     let mut found = Vec::with_capacity(nodes.len());
     for &(node, key) in nodes {
         let (place, angle) = place_of(node);
@@ -144,7 +161,12 @@ fn bodies_of(nodes: &[(Id, Id)], gravity: Vector, fields: &[Field]) -> Vec<Body>
         if let Some(state) = guard.as_mut().and_then(|map| map.get_mut(&key)) {
             let mut body = body_of(key, state, place, angle, gravity);
             if body.inverse_mass > 0.0 {
-                feel_fields(&mut body, state, fields);
+                let gravity = if state.affected_by_gravity {
+                    gravity
+                } else {
+                    Vector::default()
+                };
+                feel_fields(&mut body, state, fields, gravity, seconds);
             }
             found.push(body);
         }
@@ -179,7 +201,7 @@ fn body_of(key: Id, state: &mut PhysicsBodyState, place: Place, angle: f64, grav
         0.0
     };
     let was_moved = state.last_place.is_some_and(|(last, last_angle)| {
-        length(place.origin - last) > MOVED || (angle - last_angle).sin().abs() > MOVED
+        length(place.origin - last) > MOVED || ((angle - last_angle) / 2.0).sin().abs() > MOVED
     });
     let pull = if free {
         force * inverse_mass + gravity
@@ -197,8 +219,17 @@ fn body_of(key: Id, state: &mut PhysicsBodyState, place: Place, angle: f64, grav
         own_middle,
         middle: place.apply(own_middle),
         angle,
-        velocity: state.velocity * (1.0 / PIXELS_PER_METER),
-        spin: state.angular_velocity,
+        // What nothing can push doesn't move either.
+        velocity: if inverse_mass > 0.0 {
+            state.velocity * (1.0 / PIXELS_PER_METER)
+        } else {
+            Vector::default()
+        },
+        spin: if inverse_inertia > 0.0 {
+            state.angular_velocity
+        } else {
+            0.0
+        },
         moves,
         inverse_mass,
         inverse_inertia,
@@ -220,8 +251,9 @@ fn body_of(key: Id, state: &mut PhysicsBodyState, place: Place, angle: f64, grav
     }
 }
 
-/// Adds what the fields do to a body; an exclusive one does it alone, without gravity.
-fn feel_fields(body: &mut Body, state: &PhysicsBodyState, fields: &[Field]) {
+/// Adds what the fields do to a body in a frame; an exclusive one does it alone, without gravity.
+fn feel_fields(body: &mut Body, state: &PhysicsBodyState, fields: &[Field], gravity: Vector, seconds: f64) {
+    let forced = body.pull - gravity;
     let at = body.middle * PIXELS_PER_METER;
     let pulled = Pulled {
         at: body.middle,
@@ -229,14 +261,17 @@ fn feel_fields(body: &mut Body, state: &PhysicsBodyState, fields: &[Field]) {
         mass: state.mass,
         charge: state.charge,
         mask: state.field_bit_mask,
+        seconds,
     };
     for field in fields {
         let Some(pull) = field.pull(&pulled, Point { x: at.x, y: at.y }) else {
             continue;
         };
-        body.wake();
+        if pull != Vector::default() {
+            body.wake();
+        }
         if field.exclusive {
-            body.pull = pull;
+            body.pull = pull + forced;
             return;
         }
         body.pull += pull;
@@ -285,7 +320,14 @@ fn write_back(nodes: &[(Id, Id)], bodies: &[Body], touched_by: &HashMap<Id, Vec<
     let node_of: HashMap<Id, Id> = nodes.iter().map(|&(node, body)| (body, node)).collect();
     for body in bodies {
         let node = node_of.get(&body.key).copied().unwrap_or(0);
-        if body.is_awake() {
+        // One that came to rest in this very frame moved before.
+        let rested = BODIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|map| map.get(&body.key))
+            .is_some_and(|state| state.resting);
+        if body.is_awake() || body.moves && !rested {
             move_node(node, body);
         }
         let (place, angle) = place_of(node);
@@ -314,11 +356,9 @@ fn move_node(node: Id, body: &Body) {
         .as_ref()
         .and_then(|map| map.get(&node))
         .map_or(0, |state| state.parent);
-    let to_parent = match parent {
-        0 => IDENTITY,
-        parent => geometry::invert(world_transform(parent)).unwrap_or(IDENTITY),
-    };
-    let before = world_transform(node);
+    let above = world_transform(parent);
+    let to_parent = geometry::invert(above).unwrap_or(IDENTITY);
+    let before = angle_of(node, world_transform(node));
     let at = body.place.origin * PIXELS_PER_METER;
     let (x, y) = geometry::apply(to_parent, at.x, at.y);
     let mut guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -330,7 +370,9 @@ fn move_node(node: Id, body: &Body) {
     }
     // Adding the change keeps parent rotation and mirrored scales out of the node.
     // A body that turned gives an angle within half a turn either way, as Apple's does.
-    let turned = body.angle - before.b.atan2(before.a);
+    // In a mirrored parent it turns the other way round.
+    let mirrored = above.a * above.d - above.b * above.c < 0.0;
+    let turned = (body.angle - before) * if mirrored { -1.0 } else { 1.0 };
     if body.inverse_inertia > 0.0 && turned != 0.0 {
         let angle = state.z_rotation + turned;
         state.z_rotation = angle - TAU * (angle / TAU).round();
@@ -355,10 +397,14 @@ fn dispatch_contacts(world: Id, contact_delegate: Id, touches: &HashMap<Pair, Ph
     if contact_delegate == 0 {
         return;
     }
+    // The game may take a body away in one of these calls: it lives on until the last.
+    let told: Vec<Id> = began.iter().chain(&ended).flat_map(|pair| [pair.0, pair.1]).collect();
+    told.iter().for_each(|&body| counted::keep(body));
     if runtime::responds(contact_delegate, "didBeginContact:") {
         for pair in began {
             let contact = make_contact(touches[&pair]);
             runtime::send(contact_delegate, "didBeginContact:", &[contact]);
+            counted::release(contact);
         }
     }
     if runtime::responds(contact_delegate, "didEndContact:") {
@@ -371,6 +417,8 @@ fn dispatch_contacts(world: Id, contact_delegate: Id, touches: &HashMap<Pair, Ph
                 collision_impulse: 0.0,
             });
             runtime::send(contact_delegate, "didEndContact:", &[contact]);
+            counted::release(contact);
         }
     }
+    told.into_iter().for_each(counted::release);
 }

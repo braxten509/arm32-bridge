@@ -181,7 +181,30 @@ pub(crate) fn tint_of(view: Id) -> Id {
     }
 }
 
+/// The nearest tint color somebody chose for a view or one it is in; 0 for none.
+pub(crate) fn chosen_tint(view: Id) -> Id {
+    let mut current = view;
+    while current != 0 {
+        let own = get_id(current, TINT);
+        if own != 0 {
+            return own;
+        }
+        current = view_state(current).superview;
+    }
+    0
+}
+
+/// Tells a view that came from where `before` was the chosen tint, if another one holds here.
+pub(crate) fn tint_moved(view: Id, before: Id) {
+    if chosen_tint(view) != before {
+        tint_changed(view);
+    }
+}
+
 extern "C" fn set_tint(this: Id, _: Sel, color: Id) {
+    if get_id(this, TINT) == color {
+        return;
+    }
     property_set_object(this, TINT, color);
     tint_changed(this);
 }

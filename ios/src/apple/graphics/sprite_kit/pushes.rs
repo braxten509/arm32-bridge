@@ -60,6 +60,9 @@ fn twist_at(body: Id, by: Vector, at: Option<Point>) -> f64 {
 
 /// Changes a body's speed at once.
 pub(super) fn push(body: Id, by: Vector, at: Option<Point>) {
+    if !(by.x.is_finite() && by.y.is_finite()) {
+        return;
+    }
     let twist = twist_at(body, by, at);
     with_body_mut(body, |state| {
         if state.dynamic && !state.pinned && state.mass > 0.0 {
@@ -67,12 +70,19 @@ pub(super) fn push(body: Id, by: Vector, at: Option<Point>) {
             state.velocity.y += by.y / state.mass;
             state.wake();
         }
-        state.angular_velocity += state.spin_from(twist);
+        let spin = state.spin_from(twist);
+        if spin != 0.0 {
+            state.angular_velocity += spin;
+            state.wake();
+        }
     });
 }
 
 /// Changes a body's spin at once.
 pub(super) fn turn(body: Id, by: f64) {
+    if !by.is_finite() {
+        return;
+    }
     with_body_mut(body, |state| {
         if state.dynamic && !state.is_edge && state.allows_rotation {
             state.angular_velocity += state.spin_from(by);
@@ -87,6 +97,9 @@ pub(super) fn mass_of(body: Id) -> f64 {
 
 /// Sets the mass, and with it how dense the body is.
 pub(super) fn change_mass(body: Id, mass: f64) {
+    if !mass.is_finite() {
+        return;
+    }
     with_body_mut(body, |state| {
         state.mass = mass.max(LEAST_MASS);
         if state.area > 0.0 {
@@ -124,6 +137,9 @@ extern "C" fn body_set_mass(this: Id, _: Sel, mass: f64) {
 
 /// Forces add up until the next step of the world uses them.
 fn add_force(body: Id, force: Vector, twist: f64) {
+    if !(force.x.is_finite() && force.y.is_finite() && twist.is_finite()) {
+        return;
+    }
     with_body_mut(body, |state| {
         state.force.x += force.x;
         state.force.y += force.y;

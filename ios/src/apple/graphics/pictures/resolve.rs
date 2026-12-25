@@ -156,11 +156,11 @@ pub(super) fn color_path(rgba: [f64; 4]) -> String {
 
 /// The path standing for a box of `size` points with corners rounded by
 /// `radius`, but for the `square` ones: filled with `fill`, and a border of a colour and width inside its edge.
-pub(super) fn box_path(node: &Node, fill: [f64; 4], border: Option<([f64; 4], f64)>) -> String {
+pub(super) fn box_path(node: &Node, size: Size, fill: [f64; 4], border: Option<([f64; 4], f64)>) -> String {
     let Size {
         width: across,
         height: down,
-    } = node.frame.size;
+    } = size;
     let ([red, green, blue, alpha], width) = border.unwrap_or(([0.0; 4], 0.0));
     format!(
         "{BOX_PREFIX}{across},{down},{},{},{},{},{},{red},{green},{blue},{alpha},{width},{}",
