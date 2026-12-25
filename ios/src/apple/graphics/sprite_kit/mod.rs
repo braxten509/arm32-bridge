@@ -40,7 +40,7 @@ mod pushes;
 mod render;
 mod renderer;
 mod reversed_actions;
-mod rigid_bodies;
+pub(crate) mod rigid_bodies;
 mod saved_actions;
 mod saved_files;
 mod saved_nodes;
@@ -62,6 +62,8 @@ mod video_nodes;
 mod view;
 
 pub(crate) use overlay::{change_overlay, draw_overlay, step_overlay, touch_overlay};
+pub(crate) use physics::PIXELS_PER_METER;
+pub(crate) use physics_shapes::{edges_of, metres, solid_of, BodyShape};
 pub(crate) use saved_files::{open_scene, scene_file};
 pub(crate) use texture::picture_of_texture;
 

@@ -231,3 +231,7 @@ Known differences:
   Mac: `shadows` of the check programs, for how soft the edges are.
 - 2026-12-25: the review of the 32-bit rows is worked in: blocks a game reads back, lists of indexes of any length
   (before, only the first one crossed over), 30 calls whose values differ from class to class.
+- 2026-12-25: screen elements fall, bump, hang, snap and are pushed (`screens/dynamics`, Apple's `UIDynamicAnimator`),
+  moved by the same physics as 2D scenes. Left out: field behaviors, regions and groups of items (iOS 9). To ask the
+  Mac: `falling` of the check programs, above all how quickly something snaps and how bouncy an item is that no
+  `UIDynamicItemBehavior` has.

@@ -108,6 +108,7 @@ pub use notifications::{app_current_notification_settings, app_register_user_not
 pub(crate) use scroll::set_test_tracking;
 pub(crate) use scroll::{scrolling, tracking};
 pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
+pub(crate) use scroll_motion::frame_delay;
 pub(crate) use spinners::spinner_show;
 pub(crate) use tables::{clear_selection, deselect_path, registered_class, same_path, select_path, selected};
 pub(super) use wheel_picker::pieces as picker_pieces;

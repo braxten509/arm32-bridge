@@ -26,7 +26,7 @@ const DEFAULT_RESTITUTION: f64 = 0.2;
 const DEFAULT_DAMPING: f64 = 0.1;
 const DEFAULT_DENSITY: f64 = 1.0;
 /// Points in one of the metres that physics counts in.
-pub(super) const PIXELS_PER_METER: f64 = 150.0;
+pub(crate) const PIXELS_PER_METER: f64 = 150.0;
 
 /// Complete physical state stored for an `SKPhysicsBody`.
 #[derive(Clone)]

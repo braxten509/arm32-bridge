@@ -52,6 +52,7 @@ pub fn register(registry: &mut Registry) {
     graphics::animation::register(registry);
     screens::controls::register(registry);
     screens::pickers::register();
+    screens::dynamics::register(registry);
     core_data::progress::register(registry);
     screens::controls::register_layout();
     screens::typing::register(registry);

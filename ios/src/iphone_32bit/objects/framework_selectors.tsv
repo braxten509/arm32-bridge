@@ -200,6 +200,7 @@ achievementDelegate	@@:
 achievementViewControllerDidFinish:	v@:@
 acquireFunction	^?@:
 action	:@:
+action	@?@:	class:UIDynamicBehavior
 actionAtItemEnd	i@:
 actionForKey:	@@:@
 actionForLayer:forKey:	@@:@@
@@ -220,6 +221,7 @@ actions	@@:
 actionsForTarget:forControlEvent:	@@:@I
 activateConstraints:	v@:@
 activationState	i@:
+active	c@:
 activeInputModes	@@:
 activeProcessorCount	I@:
 activityButton	@@:
@@ -244,6 +246,7 @@ adType	@@:	class:SKAdImpression
 addAction:	v@:@
 addAction:forControlEvents:	v@:@I
 addAlarm:	v@:@
+addAngularVelocity:forItem:	v@:f@
 addAnimation:forKey:	v@:@@
 addAnimationPlayer:forKey:	v@:@@
 addAnimations:	v@:@?
@@ -262,12 +265,15 @@ addAudioPlayer:	v@:@
 addBarrierBlock:	v@:@?
 addBehavior:	v@:@
 addBoundaryTimeObserverForTimes:queue:usingBlock:	@@:@@@?
+addBoundaryWithIdentifier:forPath:	v@:@@
+addBoundaryWithIdentifier:fromPoint:toPoint:	v@:@{CGPoint=ff}{CGPoint=ff}
 addButtonWithTitle:	i@:@
 addCacheNodes:	v@:@
 addCharactersInRange:	v@:{_NSRange=II}
 addCharactersInString:	v@:@
 addChild:	v@:@
 addChild:withPendingUnitCount:	v@:@q
+addChildBehavior:	v@:@
 addChildNode:	v@:@
 addChildViewController:	v@:@
 addClientToSegments:replaceExisting:	v@:@c
@@ -298,6 +304,7 @@ addIndexesInRange:	v@:{_NSRange=II}
 addInput:	v@:@
 addInteraction:	v@:@
 addIssueWithName:date:	@@:@@
+addItem:	v@:@
 addItems:	v@:@
 addJoint:	v@:@
 addKeyframeValue:time:	v@:@f
@@ -305,6 +312,7 @@ addKeyframeWithRelativeStartTime:relativeDuration:animations:	v@:dd@?
 addLayoutGuide:	v@:@
 addLayoutManager:	v@:@
 addLineToPoint:	v@:{CGPoint=ff}
+addLinearVelocity:forItem:	v@:{CGPoint=ff}@
 addMotionEffect:	v@:@
 addMultiPartData:withName:type:	v@:@@@
 addMultipartData:withName:type:	v@:@@@
@@ -513,11 +521,15 @@ anchorA	{SCNVector3=fff}@:
 anchorB	{SCNVector3=fff}@:
 anchorPoint	{CGPoint=ff}@:
 anchorPointZ	f@:
+anchored	c@:
 andPredicateWithSubpredicates:	@@:@
+angle	f@:
 angularDamping	f@:
+angularResistance	f@:
 angularVelocity	f@:
 angularVelocity	{SCNVector4=ffff}@:	class:SCNPhysicsBody
 angularVelocityFactor	{SCNVector3=fff}@:
+angularVelocityForItem:	f@:@
 animateKeyframesWithDuration:delay:options:animations:completion:	v@:ddI@?@?
 animateWithDuration:animations:	v@:d@?
 animateWithDuration:animations:completion:	v@:d@?@?
@@ -705,8 +717,10 @@ associatedMediaSelectionOptionInMediaSelectionGroup:	@@:@
 atlasNamed:	@@:@
 atlasWithDictionary:	@@:@
 attachNode:	v@:@
+attachedBehaviorType	i@:
 attachedNodes	@@:
 attachmentBoundsForTextContainer:proposedLineFragment:glyphPosition:characterIndex:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@{CGRect={CGPoint=ff}{CGSize=ff}}{CGPoint=ff}I
+attachmentRange	{UIFloatRange=ff}@:
 attachmentWithIdentifier:URL:options:error:	@@:@@@^@
 attachments	@@:
 attemptRecoveryFromError:optionIndex:	c@:@I
@@ -919,6 +933,7 @@ behaviorWithGoal:weight:	@@:@f	float
 behaviorWithGoals:	@@:@
 behaviorWithGoals:andWeights:	@@:@@
 behaviorWithWeightedGoals:	@@:@
+behaviors	@@:
 bestMoveForActivePlayer	@@:
 bestMoveForPlayer:	@@:@
 bestPaperForPageSize:withPapersFromArray:	@@:{CGSize=ff}@
@@ -987,6 +1002,8 @@ bottomRadius	f@:
 bounce	f@:
 bounces	c@:
 bouncesZoom	c@:
+boundaryIdentifiers	@@:
+boundaryWithIdentifier:	@@:@
 boundingBox	{SCNBoundingBox={SCNVector3=fff}{SCNVector3=fff}}@:
 boundingMapRect	{MKMapRect={MKMapPoint=dd}{MKMapSize=dd}}@:
 boundingRectWithSize:options:attributes:context:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGSize=ff}I@@
@@ -1270,6 +1287,7 @@ charge	f@:
 checkPromisedItemIsReachableAndReturnError:	c@:^@
 checkResourceIsReachableAndReturnError:	c@:^@
 checkingTypes	Q@:
+childBehaviors	@@:
 childNodeWithName:	@@:@
 childNodeWithName:recursively:	@@:@c
 childNodes	@@:
@@ -1348,7 +1366,9 @@ collectionViewLayout	@@:
 collectionWithItems:	@@:@
 collections	@@:
 collisionBitMask	I@:
+collisionDelegate	@@:
 collisionImpulse	f@:
+collisionMode	I@:
 color	@@:
 color	{_GLKVector4=[4f]}@:	class:GLKEffectPropertyFog
 color	^{CGColor=}@:	class:CAEmitterCell
@@ -2007,6 +2027,7 @@ deleteSections:withRowAnimation:	v@:@i
 deletedObjects	@@:
 deliveryMode	i@:
 density	f@:	float-result
+density	f@:	class:UIDynamicItemBehavior
 density	f@:	class:SKPhysicsBody
 denyCallID:	v@:i
 denyConnectionFromPeer:	v@:@
@@ -2294,6 +2315,7 @@ duration	{CMTime=qiIq}@:	class:AVMetadataItem
 duration	{CMTime=qiIq}@:	class:AVMetadataObject
 duration	{CMTime=qiIq}@:	class:AVPlayerItem
 durationWatched	d@:
+dynamicAnimator	@@:
 dynamicBody	@@:
 earlierDate:	@@:@
 edgeAntialiasingMask	I@:
@@ -2314,6 +2336,8 @@ effectForBlurEffect:	@@:@
 effectForBlurEffect:style:	@@:@i
 effectWithStyle:	@@:i
 effectiveUserInterfaceLayoutDirection	i@:
+elapsedTime	d@:
+elasticity	f@:
 electricField	@@:
 elements	@@:
 elementsAtPoint:	@@:d	class:GKQuadtree
@@ -2774,6 +2798,7 @@ firstObjectCommonWithArray:	@@:@
 firstOtherButtonIndex	i@:
 firstRectForRange:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@
 firstWeekday	I@:
+fixedAttachmentWithItem:attachedToItem:attachmentAnchor:	@@:@@{CGPoint=ff}
 fixedCoordinateSpace	@@:
 flashMode	i@:
 flashScrollIndicators	v@:
@@ -2857,6 +2882,7 @@ framePosition	q@:
 framesDisplayed	i@:
 framesPerSecond	i@:
 frequency	i@:
+frequency	f@:	class:UIAttachmentBehavior
 frequency	d@:	class:GKNoiseSource
 frequency	f@:	class:SKPhysicsJointSpring
 frequency	f@:	float-result,class:AVAudioUnitEQFilterParameters
@@ -3015,6 +3041,7 @@ graphWithObstacles:bufferRadius:nodeClass:	@@:@f#	float
 gravity	{CMAcceleration=ddd}@:
 gravity	{CGVector=ff}@:	class:SKPhysicsWorld
 gravity	{SCNVector3=fff}@:	class:SCNPhysicsWorld
+gravityDirection	{CGVector=ff}@:
 grayButtonConfiguration	@@:
 grayColor	@@:
 green	f@:
@@ -3535,7 +3562,14 @@ initWithInteger:	@@:i
 initWithInterfaceOrientations:	@@:I
 initWithInvite:	@@:@
 initWithInvocation:	@@:@
+initWithItem:attachedToAnchor:	@@:@{CGPoint=ff}
+initWithItem:attachedToItem:	@@:@@
+initWithItem:offsetFromCenter:attachedToAnchor:	@@:@{UIOffset=ff}{CGPoint=ff}
+initWithItem:offsetFromCenter:attachedToItem:offsetFromCenter:	@@:@{UIOffset=ff}@{UIOffset=ff}
+initWithItem:point:attachedToAnchor:	@@:@{CGPoint=ff}{CGPoint=ff}
+initWithItem:snapToPoint:	@@:@{CGPoint=ff}
 initWithItems:	@@:@
+initWithItems:mode:	@@:@i
 initWithItems:timeRange:	@@:@{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}
 initWithKey:ascending:	@@:@c
 initWithKey:ascending:comparator:	@@:@c@?
@@ -3650,6 +3684,7 @@ initWithRed:green:blue:	@@:fff	float,class:GCColor
 initWithRed:green:blue:alpha:	@@:ffff
 initWithRed:green:blue:alpha:colorSpace:	@@:ffff^{CGColorSpace=}
 initWithRed:green:blue:colorSpace:	@@:fff^{CGColorSpace=}
+initWithReferenceView:	@@:@
 initWithRelativeTime:value:	@@:df	float
 initWithRenderBlock:	@@:@?
 initWithRequest:	@@:@
@@ -3938,6 +3973,7 @@ isAffectedByGravity	c@:
 isAirPlayVideoActive	c@:
 isAllDay	c@:
 isAnalog	c@:
+isAnchored	c@:
 isAnimating	c@:
 isAnimationForKeyPaused:	c@:@
 isAntialiased	c@:
@@ -4300,6 +4336,7 @@ itemSize	{CGSize=ff}@:
 itemTimeForHostTime:	{CMTime=qiIq}@:d
 itemTimeForMachAbsoluteTime:	{CMTime=qiIq}@:q
 items	@@:
+itemsInRect:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}
 javaScriptActionWithScript:duration:	@@:@d
 javaScriptCanOpenWindowsAutomatically	c@:
 javaScriptEnabled	c@:
@@ -4375,6 +4412,7 @@ layerWithLayer:	@@:@
 layerWithSession:	@@:@
 layerWithSessionWithNoConnection:	@@:@
 layoutAttributesClass	#@:
+layoutAttributesForCellAtIndexPath:	@@:@
 layoutAttributesForCellWithIndexPath:	@@:@
 layoutAttributesForDecorationViewOfKind:atIndexPath:	@@:@@
 layoutAttributesForDecorationViewOfKind:withIndexPath:	@@:@@
@@ -4423,6 +4461,7 @@ leftViewMode	i@:
 leftViewRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 legibilityWeight	i@:
 length	I@:
+length	f@:	class:UIAttachmentBehavior
 length	q@:	class:AVAudioFile
 length	f@:	class:UILayoutGuide
 length	f@:	class:SCNGeometry
@@ -4449,6 +4488,7 @@ lightingBitMask	I@:
 lightingEnvironment	@@:
 lightingModelName	@@:
 lightingType	i@:
+limitAttachmentWithItem:offsetFromCenter:attachedToItem:offsetFromCenter:	@@:@{UIOffset=ff}@{UIOffset=ff}
 limitDateForMode:	@@:@
 lineBreakMode	i@:
 lineCap	@@:
@@ -4472,6 +4512,7 @@ lineWidth	f@:
 linearAttenuation	f@:	float-result
 linearDamping	f@:
 linearGravityField	@@:
+linearVelocityForItem:	{CGPoint=ff}@:@
 linguisticTagsInRange:scheme:options:orthography:tokenRanges:	@@:{_NSRange=II}@I@^@
 linkCheckingResultWithRange:URL:	@@:{_NSRange=II}@
 linkItemAtPath:toPath:error:	c@:@@^@
@@ -4654,6 +4695,7 @@ magnetometerData	@@:
 magnetometerUpdateInterval	d@:
 magnificationFilter	@@:
 magnificationFilter	i@:	class:SCNMaterialProperty
+magnitude	f@:
 mailComposeController:didFinishWithResult:error:	v@:@i@
 mailComposeDelegate	@@:
 main	v@:
@@ -4918,6 +4960,7 @@ modalPresentationStyle	i@:
 modalTransitionStyle	i@:
 modalViewController	@@:
 mode	@@:
+mode	i@:	class:UIPushBehavior
 mode	i@:	class:GLKEffectPropertyFog
 mode	i@:	class:RPPreviewViewController
 model	@@:
@@ -5619,6 +5662,7 @@ pickerView:rowHeightForComponent:	f@:@i
 pickerView:titleForRow:forComponent:	@@:@ii
 pickerView:viewForRow:forComponent:reusingView:	@@:@ii@
 pickerView:widthForComponent:	f@:@i
+pinAttachmentWithItem:attachedToItem:attachmentAnchor:	@@:@@{CGPoint=ff}
 pinColor	I@:
 pinchGestureRecognizer	@@:
 pinned	c@:
@@ -6007,6 +6051,7 @@ punctuationCharacterSet	@@:
 purchaser	@@:
 purpleColor	@@:
 purpose	@@:
+pushDirection	{CGVector=ff}@:
 pushNavigationItem:animated:	v@:@c
 pushViewController:animated:	v@:@c
 pushWithDirection:duration:	@@:id
@@ -6160,6 +6205,7 @@ referenceNodeWithFileNamed:	@@:@
 referenceNodeWithURL:	@@:@
 referenceObjectForObjectID:	@@:@
 referenceRestrictions	I@:
+referenceView	@@:
 referrerURL	@@:
 reflective	@@:
 reflectivity	f@:
@@ -6254,6 +6300,7 @@ removeAllAnimations	v@:
 removeAllAnimationsWithBlendOutDuration:	v@:f
 removeAllAudioPlayers	v@:
 removeAllBehaviors	v@:
+removeAllBoundaries	v@:
 removeAllCachedResourceValues	v@:
 removeAllCachedResponses	v@:
 removeAllChildren	v@:
@@ -6284,11 +6331,13 @@ removeArrangedSubview:	v@:@
 removeAttribute:range:	v@:@{_NSRange=II}
 removeAudioPlayer:	v@:@
 removeBehavior:	v@:@
+removeBoundaryWithIdentifier:	v@:@
 removeCachedResourceValueForKey:	v@:@
 removeCachedResponseForRequest:	v@:@
 removeCalendar:commit:error:	c@:@c^@
 removeCharactersInRange:	v@:{_NSRange=II}
 removeCharactersInString:	v@:@
+removeChildBehavior:	v@:@
 removeChildrenInArray:	v@:@
 removeComponent:	v@:@
 removeComponentForClass:	v@:#
@@ -6528,6 +6577,7 @@ resetWithCompletionHandler:	v@:@?
 resignCurrent	v@:
 resignFirstResponder	c@:
 resignKeyWindow	v@:
+resistance	f@:
 resizableImageWithCapInsets:	@@:{UIEdgeInsets=ffff}
 resizableImageWithCapInsets:resizingMode:	@@:{UIEdgeInsets=ffff}i
 resizableSnapshotViewFromRect:afterScreenUpdates:withCapInsets:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}c{UIEdgeInsets=ffff}
@@ -6677,6 +6727,7 @@ runDrawingActions:completionActions:error:	c@:@?@?^@
 runLoopModes	@@:
 runMode:beforeDate:	c@:@@
 runUntilDate:	v@:@
+running	c@:
 runningPropertyAnimatorWithDuration:delay:options:animations:completion:	@@:ddI@?@?
 runtimeCollectionClassName	@@:
 safeAreaInsets	{UIEdgeInsets=ffff}@:
@@ -7011,6 +7062,7 @@ setAccountType:	v@:@
 setAchievementDelegate:	v@:@
 setAcquireFunction:	v@:^?
 setAction:	v@::
+setAction:	v@:@?	class:UIDynamicBehavior
 setActionAtItemEnd:	v@:i
 setActionIsDiscardable:	v@:c
 setActionName:	v@:@
@@ -7106,7 +7158,11 @@ setAnchorA:	v@:{SCNVector3=fff}
 setAnchorB:	v@:{SCNVector3=fff}
 setAnchorPoint:	v@:{CGPoint=ff}
 setAnchorPointZ:	v@:f
+setAnchored:	v@:c
+setAngle:	v@:f
+setAngle:magnitude:	v@:ff
 setAngularDamping:	v@:f
+setAngularResistance:	v@:f
 setAngularVelocity:	v@:f
 setAngularVelocity:	v@:{SCNVector4=ffff}	class:SCNPhysicsBody
 setAngularVelocityFactor:	v@:{SCNVector3=fff}
@@ -7153,6 +7209,7 @@ setArrowDirection:	v@:I	class:UIPopoverBackgroundView
 setArrowOffset:	v@:f
 setAssetsFilter:	v@:@
 setAsynchronous:	v@:c
+setAttachmentRange:	v@:{UIFloatRange=ff}
 setAttachments:	v@:@
 setAttenuationEndDistance:	v@:f
 setAttenuationFalloffExponent:	v@:f
@@ -7316,6 +7373,8 @@ setCollectionViewLayout:	v@:@
 setCollectionViewLayout:animated:	v@:@c
 setCollectionViewLayout:animated:completion:	v@:@c@?
 setCollisionBitMask:	v@:I
+setCollisionDelegate:	v@:@
+setCollisionMode:	v@:I
 setColor:	v@:@
 setColor:	v@:{_GLKVector4=[4f]}	class:GLKEffectPropertyFog
 setColor:	v@:^{CGColor=}	class:CAEmitterCell
@@ -7458,6 +7517,7 @@ setDelegateQueue:	v@:@
 setDeleteRule:	v@:I
 setDeliveryMode:	v@:i
 setDensity:	v@:f	float
+setDensity:	v@:f	class:UIDynamicItemBehavior
 setDensity:	v@:f	class:SKPhysicsBody
 setDepth:	v@:I
 setDescriptionFunction:	v@:^?
@@ -7522,6 +7582,7 @@ setEditing:animated:	v@:cc
 setEditingAccessoryType:	v@:i
 setEditingAccessoryView:	v@:@
 setEffect:	v@:@
+setElasticity:	v@:f
 setElementFullscreenEnabled:	v@:c
 setEligibleForHandoff:	v@:c
 setEligibleForPrediction:	v@:c
@@ -7673,6 +7734,7 @@ setFrameLength:	v@:I
 setFramePosition:	v@:q
 setFraudulentWebsiteWarningEnabled:	v@:c
 setFrequency:	v@:d
+setFrequency:	v@:f	class:UIAttachmentBehavior
 setFrequency:	v@:f	class:SKPhysicsJointSpring
 setFrequency:	v@:f	float,class:AVAudioUnitEQFilterParameters
 setFriction:	v@:f
@@ -7695,6 +7757,7 @@ setGlowWidth:	v@:f
 setGradientColors:	v@:@
 setGravity:	v@:{CGVector=ff}	class:SKPhysicsWorld
 setGravity:	v@:{SCNVector3=fff}	class:SCNPhysicsWorld
+setGravityDirection:	v@:{CGVector=ff}
 setGreenRange:	v@:f	float
 setGreenSpeed:	v@:f	float
 setGregorianStartDate:	v@:@
@@ -7854,6 +7917,7 @@ setLeftItemsSupplementBackButton:	v@:c
 setLeftView:	v@:@
 setLeftViewMode:	v@:i
 setLength:	v@:I
+setLength:	v@:f	class:UIAttachmentBehavior
 setLength:	v@:f	class:SCNGeometry
 setLenient:	v@:c
 setLevel:	v@:f	float
@@ -7914,6 +7978,7 @@ setMagicCookie:	v@:@
 setMagnetometerUpdateInterval:	v@:d
 setMagnificationFilter:	v@:@
 setMagnificationFilter:	v@:i	class:SCNMaterialProperty
+setMagnitude:	v@:f
 setMailComposeDelegate:	v@:@
 setMainDocumentURL:	v@:@
 setManagedObjectClassName:	v@:@
@@ -8356,6 +8421,7 @@ setProximityMonitoringEnabled:	v@:c
 setProximitySensingEnabled:	v@:c
 setPurgeableState:	I@:I
 setPurpose:	v@:@
+setPushDirection:	v@:{CGVector=ff}
 setQuadraticAttenuation:	v@:f	float
 setQualityOfService:	v@:i
 setQuantity:	v@:i
@@ -8433,6 +8499,7 @@ setRequiredContentSizeIdentifiers:	v@:@
 setRequiredUserInfoKeys:	v@:@
 setRequiresLinearPlayback:	v@:c
 setResetHandler:	v@:@?
+setResistance:	v@:f
 setResizeMode:	v@:i
 setResolved:	v@:c
 setResourceOptions:	v@:I
@@ -8643,6 +8710,7 @@ setSize:	v@:{CGSize=ff}
 setSizeFunction:	v@:^?
 setSkinner:	v@:@
 setSmoothness:	v@:f	float
+setSnapPoint:	v@:{CGPoint=ff}
 setSnapshotWidth:	v@:@
 setSortDescriptors:	v@:@
 setSound:	v@:@
@@ -8751,6 +8819,7 @@ setTarget:	v@:i	class:GLKEffectPropertyTexture
 setTargetContentIdentifier:	v@:@
 setTargetNode:	v@:@
 setTargetOffset:	v@:{SCNVector3=fff}
+setTargetOffsetFromCenter:forItem:	v@:{UIOffset=ff}@
 setTargetPosition:	v@:{SCNVector3=fff}
 setTargetRect:inView:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 setTemperature:	v@:f
@@ -8844,6 +8913,8 @@ setTransform:atTime:	v@:{CGAffineTransform=ffffff}{CMTime=qiIq}
 setTransformRampFromStartTransform:toEndTransform:timeRange:	v@:{CGAffineTransform=ffffff}{CGAffineTransform=ffffff}{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}
 setTransient:	v@:c
 setTranslatesAutoresizingMaskIntoConstraints:	v@:c
+setTranslatesReferenceBoundsIntoBoundary:	v@:c
+setTranslatesReferenceBoundsIntoBoundaryWithInsets:	v@:{UIEdgeInsets=ffff}
 setTranslation:inView:	v@:{CGPoint=ff}@
 setTranslucent:	v@:c
 setTransparency:	v@:f
@@ -9208,9 +9279,12 @@ skipToPreviousItem	v@:
 sleepForTimeInterval:	v@:d
 sleepUntilDate:	v@:@
 sliderConstraint	@@:
+slidingAttachmentWithItem:attachedToItem:attachmentAnchor:axisOfTranslation:	@@:@@{CGPoint=ff}{CGVector=ff}
+slidingAttachmentWithItem:attachmentAnchor:axisOfTranslation:	@@:@{CGPoint=ff}{CGVector=ff}
 smallSystemFontSize	f@:
 smallestEncoding	I@:
 smoothness	f@:	float-result
+snapPoint	{CGPoint=ff}@:
 snapshot	@@:
 snapshotAtTime:withSize:antialiasingMode:	@@:d{CGSize=ff}I
 snapshotViewAfterScreenUpdates:	@@:c
@@ -9669,6 +9743,7 @@ targetContentOffsetForProposedContentOffset:withScrollingVelocity:	{CGPoint=ff}@
 targetForAction:withSender:	@@::@
 targetNode	@@:
 targetOffset	{SCNVector3=fff}@:
+targetOffsetFromCenterForItem:	{UIOffset=ff}@:@
 targetPosition	{SCNVector3=fff}@:
 targetTimestamp	d@:
 taskIdentifier	I@:
@@ -9968,6 +10043,7 @@ transitionStyle	i@:
 transitionWithCIFilter:duration:	@@:@d
 transitionWithView:duration:options:animations:completion:	v@:@dI@?@?
 translatesAutoresizingMaskIntoConstraints	c@:
+translatesReferenceBoundsIntoBoundary	c@:
 translationInView:	{CGPoint=ff}@:@
 transparency	f@:
 transparent	@@:
@@ -10086,6 +10162,7 @@ updateConversionValue:	v@:i
 updateCurrentPageDisplay	v@:
 updateFocusIfNeeded	v@:
 updateInterval	d@:
+updateItemUsingCurrentState:	v@:@
 updateMeters	v@:
 updatePostbackConversionValue:coarseValue:completionHandler:	v@:i@@?
 updatePostbackConversionValue:coarseValue:lockWindow:completionHandler:	v@:i@c@?
@@ -10416,6 +10493,7 @@ willChangeValueForKey:	v@:@
 willChangeValueForKey:withSetMutation:usingObjects:	v@:@I@
 willExitWithNextState:	v@:@
 willMoveFromView:	v@:@
+willMoveToAnimator:	v@:@
 willMoveToParentViewController:	v@:@
 willMoveToSuperview:	v@:@
 willMoveToWindow:	v@:@

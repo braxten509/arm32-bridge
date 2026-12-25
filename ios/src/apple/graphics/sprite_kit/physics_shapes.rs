@@ -1,7 +1,7 @@
 //! The shapes of `SKPhysicsBody`: `BodyShape` and the class methods that make bodies.
 //!
 //! Used by `super::physics` (bodies hold a shape), `physics_engine`, `physics_queries` and
-//! `pushes`. Uses `super::{physics, rigid_bodies, texture}`, `crate::apple::core_data::collections`,
+//! `pushes`, and by `apple::screens::dynamics`. Uses `super::{physics, rigid_bodies, texture}`, `crate::apple::core_data::collections`,
 //! `crate::apple::graphics::{drawing, geometry}` and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `BodyShape`, `register`, circles and boxes, shapes from paths, edges,
@@ -31,9 +31,9 @@ const LEAST_CELLS: f64 = 4.0;
 
 /// What a body looks like to the physics, in metres from its node.
 #[derive(Clone)]
-pub(super) struct BodyShape {
-    pub(super) pieces: Arc<Vec<Piece>>,
-    pub(super) weight: Weight,
+pub(crate) struct BodyShape {
+    pub(crate) pieces: Arc<Vec<Piece>>,
+    pub(crate) weight: Weight,
 }
 
 impl BodyShape {
@@ -45,7 +45,7 @@ impl BodyShape {
     }
 
     /// A box of `size` points around `center`.
-    pub(super) fn rectangle(size: Size, center: Point) -> BodyShape {
+    pub(crate) fn rectangle(size: Size, center: Point) -> BodyShape {
         let half = metres(size.width.abs() / 2.0, size.height.abs() / 2.0);
         if half.x == 0.0 || half.y == 0.0 {
             return BodyShape::of(Vec::new());
@@ -57,7 +57,7 @@ impl BodyShape {
         BodyShape::of(vec![Piece::Polygon { corners }])
     }
 
-    pub(super) fn circle(radius: f64, center: Point) -> BodyShape {
+    pub(crate) fn circle(radius: f64, center: Point) -> BodyShape {
         BodyShape::of(vec![Piece::Circle {
             center: metres(center.x, center.y),
             radius: metres(radius.abs(), 0.0).x,
@@ -65,7 +65,7 @@ impl BodyShape {
     }
 
     /// Edges from each point to the next, in a loop when the last is the first again.
-    fn chain(points: &[Point]) -> BodyShape {
+    pub(crate) fn chain(points: &[Point]) -> BodyShape {
         let mut corners: Vec<Vector> = points.iter().map(|point| metres(point.x, point.y)).collect();
         corners.dedup_by(|later, earlier| {
             let apart = *later - *earlier;
@@ -132,7 +132,7 @@ impl BodyShape {
 }
 
 /// A place in points as metres. What isn't a number would spread through the whole world, so it is 0.
-pub(super) fn metres(x: f64, y: f64) -> Vector {
+pub(crate) fn metres(x: f64, y: f64) -> Vector {
     let [x, y] = [x, y].map(|number| if number.is_finite() { number } else { 0.0 });
     vector(x / PIXELS_PER_METER, y / PIXELS_PER_METER)
 }
@@ -188,8 +188,8 @@ fn figures_of(path: Id) -> Vec<Vec<Point>> {
 }
 
 /// Apple asks for a convex shape; one that isn't is made of convex pieces here.
-pub(super) extern "C" fn polygon_body(_class: Class, _selector: Sel, path: Id) -> Id {
-    let pieces = figures_of(path)
+pub(crate) fn solid_of(figures: Vec<Vec<Point>>) -> BodyShape {
+    let pieces = figures
         .into_iter()
         .flat_map(|figure| {
             let corners: Vec<Vector> = figure.iter().map(|point| metres(point.x, point.y)).collect();
@@ -197,7 +197,11 @@ pub(super) extern "C" fn polygon_body(_class: Class, _selector: Sel, path: Id) -
         })
         .map(|corners| Piece::Polygon { corners })
         .collect();
-    make_body(BodyShape::of(pieces), false)
+    BodyShape::of(pieces)
+}
+
+pub(super) extern "C" fn polygon_body(_class: Class, _selector: Sel, path: Id) -> Id {
+    make_body(solid_of(figures_of(path)), false)
 }
 
 extern "C" fn body_edge_segment(_class: Class, _selector: Sel, start: Point, end: Point) -> Id {
@@ -225,7 +229,8 @@ extern "C" fn body_edge_chain_path(_class: Class, _selector: Sel, path: Id) -> I
     make_body(edges_of(path, false), true)
 }
 
-fn edges_of(path: Id, closed: bool) -> BodyShape {
+/// The lines of a path as walls.
+pub(crate) fn edges_of(path: Id, closed: bool) -> BodyShape {
     let pieces = figures_of(path)
         .into_iter()
         .flat_map(|mut figure| {

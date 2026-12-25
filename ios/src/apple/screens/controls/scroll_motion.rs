@@ -289,7 +289,7 @@ fn slide_tick(view: Id) {
 }
 
 /// Returns the delay until the next display refresh grid tick (or 1/60 s before vsync is known).
-pub(super) fn frame_delay() -> f64 {
+pub(crate) fn frame_delay() -> f64 {
     let now = run_loop::media_time();
     match vsync::grid() {
         (origin, step) if step > 0.0 => vsync::next_on_grid(origin, step, now) - now,
