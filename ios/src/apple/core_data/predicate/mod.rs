@@ -7,13 +7,15 @@
 //! Uses `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`.
 //!
-//! Main parts, in order: job submodules (`accessors`, `evaluate`, `format`, `sort`), companion
+//! Main parts, in order: job submodules (`accessors`, `evaluate`, `format`,
+//! `functions`, `sort`), companion
 //! tests, public re-exports, operator/type constants, AST storage types, `register`, and shared
 //! instance allocation helpers.
 
 mod accessors;
 mod evaluate;
 mod format;
+mod functions;
 mod sort;
 
 #[cfg(test)]
@@ -65,7 +67,12 @@ pub(super) const EVALUATED_OBJECT_TYPE: usize = 1;
 pub(super) const VARIABLE_TYPE: usize = 2;
 pub(super) const KEY_PATH_TYPE: usize = 3;
 pub(super) const FUNCTION_TYPE: usize = 4;
+pub(super) const UNION_TYPE: usize = 5;
+pub(super) const INTERSECTION_TYPE: usize = 6;
+pub(super) const DIFFERENCE_TYPE: usize = 7;
+pub(super) const SUBQUERY_TYPE: usize = 13;
 pub(super) const AGGREGATE_TYPE: usize = 14;
+pub(super) const BLOCK_TYPE: usize = 19;
 
 /// Instance size (`isa` plus boxed Rust payload pointer) shared by predicate/expression/sort classes.
 const OBJECT_INSTANCE_SIZE: usize = 16;
@@ -103,6 +110,35 @@ pub(super) enum Expression {
         left: Id,
         right: Id,
     },
+    /// One of Apple's named functions, like `sum:`.
+    Function {
+        name: &'static str,
+        arguments: Vec<Id>,
+    },
+    /// A copied block that works the value out.
+    Block {
+        block: usize,
+        arguments: Vec<Id>,
+    },
+    Sets {
+        mix: SetMix,
+        left: Id,
+        right: Id,
+    },
+    /// The members of a list that pass a predicate, each known to it as `variable`.
+    Subquery {
+        collection: Id,
+        variable: String,
+        predicate: Id,
+    },
+}
+
+/// How two lists become one set.
+#[derive(Clone, Copy)]
+pub(super) enum SetMix {
+    Union,
+    Intersection,
+    Difference,
 }
 
 pub(super) struct Classes {
@@ -132,6 +168,7 @@ pub fn register(_registry: &mut Registry) {
     format::register(predicate);
     evaluate::register(predicate);
     accessors::register(predicate, comparison, compound, expression);
+    functions::register(expression);
     sort::register(sort_class);
 }
 
@@ -171,8 +208,16 @@ pub(super) fn make_expression(value: Expression) -> Id {
     let object = runtime::alloc_instance(classes().expression);
     match &value {
         Expression::Constant(item) => counted::keep(*item),
-        Expression::Aggregate(list) => list.iter().for_each(|&item| counted::keep(item)),
-        Expression::Arithmetic { left, right, .. } => [left, right].iter().for_each(|&&item| counted::keep(item)),
+        Expression::Aggregate(list)
+        | Expression::Function { arguments: list, .. }
+        | Expression::Block { arguments: list, .. } => list.iter().for_each(|&item| counted::keep(item)),
+        Expression::Arithmetic { left, right, .. }
+        | Expression::Sets { left, right, .. }
+        | Expression::Subquery {
+            collection: left,
+            predicate: right,
+            ..
+        } => [left, right].iter().for_each(|&&item| counted::keep(item)),
         _ => {}
     }
     unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut Expression) = Box::into_raw(Box::new(value)) };

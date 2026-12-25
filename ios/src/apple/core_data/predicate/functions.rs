@@ -1,0 +1,342 @@
+//! `NSExpression` functions, blocks, set mixes and subqueries.
+//!
+//! Used by `super::register`, `super::evaluate` (working an expression out) and `super::accessors`
+//! (an expression's text and type). Uses `super::evaluate` for values and predicates,
+//! `crate::apple::core_data::collections` and `crate::apple::services::extras`.
+//!
+//! Main parts, in order: `register`, the constructors, `worked_out`, number and list functions, and
+//! the property getters.
+
+use super::evaluate::{arithmetic, compare_values, evaluate, members, value_of};
+use super::{expression_of, make_expression, Expression, SetMix};
+use crate::apple::core_data::{collections, string};
+use crate::apple::services::extras;
+use crate::apple::shared::object::{class_methods, methods};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, BlockHeader};
+
+/// The functions Apple names, besides those on two numbers in `TWO_NUMBERS`.
+const OTHER_FUNCTIONS: [&str; 22] = [
+    "sum:",
+    "count:",
+    "min:",
+    "max:",
+    "average:",
+    "median:",
+    "mode:",
+    "stddev:",
+    "modulus:by:",
+    "sqrt:",
+    "log:",
+    "ln:",
+    "exp:",
+    "ceiling:",
+    "floor:",
+    "trunc:",
+    "abs:",
+    "now",
+    "uppercase:",
+    "lowercase:",
+    "onesComplement:",
+    "noindex:",
+];
+/// Functions that are the same as a sign between two numbers.
+const TWO_NUMBERS: [(&str, &str); 5] = [
+    ("add:to:", "+"),
+    ("from:subtract:", "-"),
+    ("multiply:by:", "*"),
+    ("divide:by:", "/"),
+    ("raise:toPower:", "**"),
+];
+
+/// Registers the constructors and getters on `NSExpression`.
+pub(super) fn register(class: Class) {
+    class_methods(
+        class,
+        &[
+            ("expressionForAggregate:", for_aggregate as usize),
+            ("expressionForFunction:arguments:", for_function as usize),
+            ("expressionForBlock:arguments:", for_block as usize),
+            ("expressionForUnionSet:with:", for_union as usize),
+            ("expressionForIntersectSet:with:", for_intersection as usize),
+            ("expressionForMinusSet:with:", for_difference as usize),
+            (
+                "expressionForSubquery:usingIteratorVariable:predicate:",
+                for_subquery as usize,
+            ),
+        ],
+    );
+    methods(
+        class,
+        &[
+            ("function", function_name as usize),
+            ("arguments", function_arguments as usize),
+            ("collection", inner_collection as usize),
+            ("predicate", inner_predicate as usize),
+            ("leftExpression", first_side as usize),
+            ("rightExpression", second_side as usize),
+        ],
+    );
+}
+
+extern "C" fn for_aggregate(_: Class, _: Sel, list: Id) -> Id {
+    make_expression(Expression::Aggregate(members(list).unwrap_or_default()))
+}
+
+extern "C" fn for_function(_: Class, _: Sel, name: Id, arguments: Id) -> Id {
+    let name = string::get(name);
+    let list = members(arguments).unwrap_or_default();
+    if let Some((_, symbol)) = TWO_NUMBERS.iter().find(|(known, _)| *known == name) {
+        if let [left, right] = list[..] {
+            return make_expression(Expression::Arithmetic { symbol, left, right });
+        }
+    }
+    match OTHER_FUNCTIONS.iter().find(|known| **known == name) {
+        Some(name) if list.len() == name.matches(':').count() => {
+            make_expression(Expression::Function { name, arguments: list })
+        }
+        _ => {
+            let reason = format!("Unable to parse function name '{name}' into supported selector ({name})");
+            collections::raise_named("NSInvalidArgumentException", reason);
+            0
+        }
+    }
+}
+
+extern "C" fn for_block(_: Class, _: Sel, block: usize, arguments: Id) -> Id {
+    make_expression(Expression::Block {
+        block: block_copy(block as *mut BlockHeader) as usize,
+        arguments: members(arguments).unwrap_or_default(),
+    })
+}
+
+fn mixed(mix: SetMix, left: Id, right: Id) -> Id {
+    make_expression(Expression::Sets { mix, left, right })
+}
+
+extern "C" fn for_union(_: Class, _: Sel, left: Id, right: Id) -> Id {
+    mixed(SetMix::Union, left, right)
+}
+
+extern "C" fn for_intersection(_: Class, _: Sel, left: Id, right: Id) -> Id {
+    mixed(SetMix::Intersection, left, right)
+}
+
+extern "C" fn for_difference(_: Class, _: Sel, left: Id, right: Id) -> Id {
+    mixed(SetMix::Difference, left, right)
+}
+
+extern "C" fn for_subquery(_: Class, _: Sel, collection: Id, variable: Id, predicate: Id) -> Id {
+    make_expression(Expression::Subquery {
+        collection,
+        variable: string::get(variable),
+        predicate,
+    })
+}
+
+/// The value of one of the kinds of expression this file makes, or nil for any other.
+pub(super) fn worked_out(expression: &Expression, object: Id, variables: Id) -> Id {
+    let value = |item: Id| value_of(item, object, variables);
+    match expression {
+        Expression::Function { name, arguments } => {
+            let values: Vec<Id> = arguments.iter().map(|&item| value(item)).collect();
+            call_function(name, &values)
+        }
+        Expression::Block { block, arguments } => {
+            let header = *block as *const BlockHeader;
+            let invoke: extern "C" fn(usize, Id, Id, Id) -> Id = unsafe { std::mem::transmute((*header).invoke) };
+            invoke(*block, object, collections::array_from(arguments), variables)
+        }
+        Expression::Sets { mix, left, right } => {
+            let (Some(first), Some(second)) = (members(value(*left)), members(value(*right))) else {
+                return 0;
+            };
+            mix_sets(*mix, first, second)
+        }
+        Expression::Subquery {
+            collection,
+            variable,
+            predicate,
+        } => {
+            let Some(list) = members(value(*collection)) else {
+                return 0;
+            };
+            let mut known = if variables == 0 {
+                Vec::new()
+            } else {
+                collections::dictionary_pairs(variables)
+            };
+            known.retain(|(name, _)| string::get(*name) != *variable);
+            let passes = |&item: &Id| {
+                let mut pairs = known.clone();
+                pairs.push((string::make(variable), item));
+                evaluate(*predicate, object, collections::dictionary_from(&pairs))
+            };
+            collections::array_from(&list.into_iter().filter(passes).collect::<Vec<_>>())
+        }
+        _ => 0,
+    }
+}
+
+fn mix_sets(mix: SetMix, mut first: Vec<Id>, second: Vec<Id>) -> Id {
+    let has = |list: &[Id], item: Id| {
+        list.iter()
+            .any(|&other| other == item || runtime::send(other, "isEqual:", &[item]) & 0xFF != 0)
+    };
+    match mix {
+        SetMix::Union => first.extend(second),
+        SetMix::Intersection => first.retain(|&item| has(&second, item)),
+        SetMix::Difference => first.retain(|&item| !has(&second, item)),
+    }
+    extras::set_from(&first)
+}
+
+fn call_function(name: &str, values: &[Id]) -> Id {
+    match (name, values) {
+        ("now", _) => runtime::send(runtime::class_named("NSDate"), "date", &[]),
+        ("noindex:", &[value]) => value,
+        ("uppercase:" | "lowercase:", &[text]) if string::is_string(text) => {
+            let selector = if name == "uppercase:" {
+                "uppercaseString"
+            } else {
+                "lowercaseString"
+            };
+            runtime::send(text, selector, &[])
+        }
+        ("onesComplement:", &[value]) if collections::is_number(value) => {
+            collections::number_int(!collections::number_as_i64(value))
+        }
+        ("abs:", &[value]) if collections::is_number(value) && !collections::number_is_float(value) => {
+            collections::number_int(collections::number_as_i64(value).wrapping_abs())
+        }
+        ("modulus:by:", &[left, right]) if collections::is_number(left) && collections::is_number(right) => {
+            match collections::number_as_i64(left).checked_rem(collections::number_as_i64(right)) {
+                Some(rest) => collections::number_int(rest),
+                None => 0,
+            }
+        }
+        (_, &[list]) if members(list).is_some() => of_list(name, &members(list).unwrap_or_default()),
+        (_, &[value]) if collections::is_number(value) => {
+            of_number(name, collections::number_as_f64(value)).map_or(0, collections::number_float)
+        }
+        _ => 0,
+    }
+}
+
+fn of_number(name: &str, value: f64) -> Option<f64> {
+    Some(match name {
+        "sqrt:" => value.sqrt(),
+        "log:" => value.log10(),
+        "ln:" => value.ln(),
+        "exp:" => value.exp(),
+        "ceiling:" => value.ceil(),
+        "floor:" => value.floor(),
+        "trunc:" => value.trunc(),
+        "abs:" => value.abs(),
+        _ => return None,
+    })
+}
+
+fn of_list(name: &str, list: &[Id]) -> Id {
+    if name == "count:" {
+        return collections::number_int(list.len() as i64);
+    }
+    let mut sorted = list.to_vec();
+    sorted.sort_by(|&left, &right| compare_values(left, right, 0).unwrap_or(std::cmp::Ordering::Equal));
+    match name {
+        "min:" => return sorted.first().copied().unwrap_or(0),
+        "max:" => return sorted.last().copied().unwrap_or(0),
+        "mode:" => return most_common(&sorted),
+        _ => {}
+    }
+    let mut numbers = sorted.iter().copied().filter(|&item| collections::is_number(item));
+    if name == "sum:" {
+        let first = collections::number_int(0);
+        return numbers.fold(first, |total, item| arithmetic("+", total, item));
+    }
+    let numbers: Vec<f64> = numbers.by_ref().map(collections::number_as_f64).collect();
+    if numbers.is_empty() {
+        return 0;
+    }
+    let average = numbers.iter().sum::<f64>() / numbers.len() as f64;
+    let middle = numbers.len() / 2;
+    collections::number_float(match name {
+        "average:" => average,
+        "median:" if numbers.len() % 2 == 1 => numbers[middle],
+        "median:" => f64::midpoint(numbers[middle - 1], numbers[middle]),
+        "stddev:" => {
+            let spread: f64 = numbers.iter().map(|number| (number - average).powi(2)).sum();
+            (spread / numbers.len() as f64).sqrt()
+        }
+        _ => return 0,
+    })
+}
+
+/// The values that turn up most in a sorted list, as a list.
+fn most_common(sorted: &[Id]) -> Id {
+    let runs: Vec<&[Id]> = sorted
+        .chunk_by(|&left, &right| compare_values(left, right, 0) == Some(std::cmp::Ordering::Equal))
+        .collect();
+    let longest = runs.iter().map(|run| run.len()).max().unwrap_or(0);
+    let common: Vec<Id> = runs
+        .iter()
+        .filter(|run| run.len() == longest)
+        .map(|run| run[0])
+        .collect();
+    collections::array_from(&common)
+}
+
+/// The function's name in Apple's words, also for a sign between two numbers.
+pub(super) fn name_of(expression: &Expression) -> Option<&'static str> {
+    match expression {
+        Expression::Function { name, .. } => Some(name),
+        Expression::Arithmetic { symbol, .. } => TWO_NUMBERS
+            .iter()
+            .find(|(_, sign)| sign == symbol)
+            .map(|(name, _)| *name),
+        _ => None,
+    }
+}
+
+extern "C" fn function_name(this: Id, _: Sel) -> Id {
+    expression_of(this).and_then(name_of).map_or(0, string::make)
+}
+
+extern "C" fn function_arguments(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Function { arguments, .. } | Expression::Block { arguments, .. }) => {
+            collections::array_from(arguments)
+        }
+        Some(Expression::Arithmetic { left, right, .. }) => collections::array_from(&[*left, *right]),
+        _ => 0,
+    }
+}
+
+extern "C" fn inner_collection(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Aggregate(list)) => collections::array_from(list),
+        Some(Expression::Subquery { collection, .. }) => *collection,
+        _ => 0,
+    }
+}
+
+extern "C" fn inner_predicate(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Subquery { predicate, .. }) => *predicate,
+        _ => 0,
+    }
+}
+
+extern "C" fn first_side(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Sets { left, .. }) => *left,
+        _ => 0,
+    }
+}
+
+extern "C" fn second_side(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Sets { right, .. }) => *right,
+        _ => 0,
+    }
+}

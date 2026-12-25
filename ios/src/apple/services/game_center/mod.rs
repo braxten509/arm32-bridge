@@ -137,6 +137,11 @@ pub(super) extern "C" fn class_report_error_only(_: Class, _: Sel, _items: Id, h
     answer_later(handler, [offline_error(), 0, 0]);
 }
 
+/// Like `class_report_error_only`, for reports that also name the challenges they count for.
+pub(super) extern "C" fn class_two_lists_error_only(_: Class, _: Sel, _items: Id, _challenges: Id, handler: usize) {
+    answer_later(handler, [offline_error(), 0, 0]);
+}
+
 /// Completion handler for `+loadCategoriesWithCompletionHandler:` (`(nil, nil, error)`).
 pub(super) extern "C" fn class_two_nothings_then_error(_: Class, _: Sel, handler: usize) {
     answer_later(handler, [0, 0, offline_error()]);

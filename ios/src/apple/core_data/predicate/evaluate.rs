@@ -10,6 +10,7 @@
 
 use std::cmp::Ordering;
 
+use super::functions::worked_out;
 use super::{
     expression_of, predicate_of, Expression, Predicate, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE,
     CONTAINS, DIACRITIC_INSENSITIVE, DIRECT, ENDS_WITH, EQUAL, GREATER, GREATER_OR_EQUAL, IN, LESS, LESS_OR_EQUAL,
@@ -106,12 +107,13 @@ pub(super) fn value_of(expression_id: Id, object: Id, variables: Id) -> Id {
             }
             arithmetic(symbol, left, right)
         }
+        Some(made) => worked_out(made, object, variables),
         None => 0,
     }
 }
 
 /// Whole numbers stay whole, except when raised to a power or when the answer doesn't fit.
-fn arithmetic(symbol: &str, left: Id, right: Id) -> Id {
+pub(super) fn arithmetic(symbol: &str, left: Id, right: Id) -> Id {
     if !collections::number_is_float(left) && !collections::number_is_float(right) {
         let (first, second) = (collections::number_as_i64(left), collections::number_as_i64(right));
         let whole = match symbol {
@@ -140,7 +142,7 @@ fn null_singleton() -> Id {
 }
 
 /// Extracts member elements of an array, set, or dictionary's values.
-fn members(value: Id) -> Option<Vec<Id>> {
+pub(super) fn members(value: Id) -> Option<Vec<Id>> {
     if value == 0 {
         return None;
     }
@@ -269,7 +271,7 @@ fn call_test(block: usize, object: Id, variables: Id) -> bool {
     test(block, object, variables) != 0
 }
 
-fn evaluate(predicate_id: Id, object: Id, variables: Id) -> bool {
+pub(super) fn evaluate(predicate_id: Id, object: Id, variables: Id) -> bool {
     match predicate_of(predicate_id) {
         Some(Predicate::Value(value)) => *value,
         Some(Predicate::Block(block)) => call_test(*block, object, variables),

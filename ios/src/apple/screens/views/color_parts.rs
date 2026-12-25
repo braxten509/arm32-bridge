@@ -9,6 +9,7 @@
 use super::color::{channels, color};
 use crate::apple::core_data::collections::general_text;
 use crate::apple::core_data::string;
+use crate::apple::graphics::drawing::straight_pixels;
 use crate::apple::graphics::layers::is_kind;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -22,6 +23,7 @@ pub(super) fn register(class: Class) {
             ("colorWithDisplayP3Red:green:blue:alpha:", with_wide_display as usize),
             ("colorWithCGColor:", with_core_color as usize),
             ("colorWithDynamicProvider:", with_provider as usize),
+            ("colorWithPatternImage:", with_pattern_image as usize),
         ],
     );
     methods(
@@ -32,6 +34,7 @@ pub(super) fn register(class: Class) {
             ("initWithHue:saturation:brightness:alpha:", init_with_hue as usize),
             ("initWithDisplayP3Red:green:blue:alpha:", init_with_red as usize),
             ("initWithCGColor:", init_with_core_color as usize),
+            ("initWithPatternImage:", init_with_pattern_image as usize),
             ("colorWithAlphaComponent:", with_alpha as usize),
             ("resolvedColorWithTraitCollection:", resolved as usize),
             ("getRed:green:blue:alpha:", get_red as usize),
@@ -106,6 +109,39 @@ extern "C" fn init_with_core_color(this: Id, _: Sel, core: Id) -> Id {
         0 => 0,
         _ => fill(this, *channels(core)),
     }
+}
+
+/// A color that tiles a picture. A color here is one flat color, so it is the picture's average.
+extern "C" fn init_with_pattern_image(this: Id, _: Sel, image: Id) -> Id {
+    let picture = if image == 0 {
+        0
+    } else {
+        runtime::send(image, "CGImage", &[])
+    };
+    let pixels = straight_pixels(picture).unwrap_or_default();
+    fill(this, average_color(&pixels))
+}
+
+extern "C" fn with_pattern_image(class: Class, selector: Sel, image: Id) -> Id {
+    init_with_pattern_image(runtime::alloc_instance(class), selector, image)
+}
+
+/// The average of straight RGBA `pixels`, where see-through pixels count for less.
+fn average_color(pixels: &[u8]) -> [f64; 4] {
+    let full = f64::from(u8::MAX);
+    let (mut sums, mut opacity) = ([0.0; 3], 0.0);
+    for pixel in pixels.chunks_exact(4) {
+        let alpha = f64::from(pixel[3]) / full;
+        for (sum, &channel) in sums.iter_mut().zip(pixel) {
+            *sum += f64::from(channel) / full * alpha;
+        }
+        opacity += alpha;
+    }
+    if opacity == 0.0 {
+        return [0.0; 4];
+    }
+    let [red, green, blue] = sums.map(|sum| sum / opacity);
+    [red, green, blue, opacity / (pixels.len() / 4) as f64]
 }
 
 /// Asked once, for the traits in force now; the look never changes while a game runs.

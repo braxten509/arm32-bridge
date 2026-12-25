@@ -11,9 +11,10 @@ use super::evaluate::value_of;
 use super::format::{expression_with_arguments, expression_with_array};
 use super::{
     expression_of, fill_predicate, make_expression, make_predicate, predicate_of, return_self, Expression, Predicate,
-    AGGREGATE_TYPE, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE, CONSTANT_TYPE, CONTAINS,
-    DIACRITIC_INSENSITIVE, ENDS_WITH, EQUAL, EVALUATED_OBJECT_TYPE, FUNCTION_TYPE, GREATER, GREATER_OR_EQUAL, IN,
-    KEY_PATH_TYPE, LESS, LESS_OR_EQUAL, LIKE, MATCHES, NOT, NOT_EQUAL, OR, VARIABLE_TYPE,
+    SetMix, AGGREGATE_TYPE, ALL, AND, ANY, BEGINS_WITH, BETWEEN, BLOCK_TYPE, CASE_INSENSITIVE, CONSTANT_TYPE, CONTAINS,
+    DIACRITIC_INSENSITIVE, DIFFERENCE_TYPE, ENDS_WITH, EQUAL, EVALUATED_OBJECT_TYPE, FUNCTION_TYPE, GREATER,
+    GREATER_OR_EQUAL, IN, INTERSECTION_TYPE, KEY_PATH_TYPE, LESS, LESS_OR_EQUAL, LIKE, MATCHES, NOT, NOT_EQUAL, OR,
+    SUBQUERY_TYPE, UNION_TYPE, VARIABLE_TYPE,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
@@ -174,15 +175,34 @@ fn expression_text(expression_id: Id) -> String {
         Some(Expression::Arithmetic { symbol, left, right }) => {
             format!("{} {symbol} {}", side_text(*left), side_text(*right))
         }
-        Some(Expression::Aggregate(list)) => format!(
-            "{{{}}}",
-            list.iter()
-                .map(|&item| expression_text(item))
-                .collect::<Vec<_>>()
-                .join(", ")
+        Some(Expression::Aggregate(list)) => format!("{{{}}}", texts(list)),
+        Some(Expression::Function { name, arguments }) if arguments.is_empty() => format!("{name}()"),
+        Some(Expression::Function { name, arguments }) => format!("{name}({})", texts(arguments)),
+        Some(Expression::Block { block, arguments }) => format!("BLOCK({block:#x}, {})", texts(arguments)),
+        Some(Expression::Sets { mix, left, right }) => {
+            let word = match mix {
+                SetMix::Union => "UNION",
+                SetMix::Intersection => "INTERSECT",
+                SetMix::Difference => "MINUS",
+            };
+            format!("{} {word} {}", side_text(*left), side_text(*right))
+        }
+        Some(Expression::Subquery {
+            collection,
+            variable,
+            predicate,
+        }) => format!(
+            "SUBQUERY({}, ${variable}, {})",
+            expression_text(*collection),
+            predicate_text(*predicate)
         ),
         None => string::describe(expression_id),
     }
+}
+
+fn texts(list: &[Id]) -> String {
+    let texts: Vec<String> = list.iter().map(|&item| expression_text(item)).collect();
+    texts.join(", ")
 }
 
 /// One side of a calculation: a calculation inside another always gets brackets.
@@ -320,7 +340,14 @@ extern "C" fn expression_type(this: Id, _selector: Sel) -> usize {
         Some(Expression::Variable(_)) => VARIABLE_TYPE,
         Some(Expression::KeyPath(_)) => KEY_PATH_TYPE,
         Some(Expression::Aggregate(_)) => AGGREGATE_TYPE,
-        Some(Expression::Arithmetic { .. }) => FUNCTION_TYPE,
+        Some(Expression::Arithmetic { .. } | Expression::Function { .. }) => FUNCTION_TYPE,
+        Some(Expression::Block { .. }) => BLOCK_TYPE,
+        Some(Expression::Subquery { .. }) => SUBQUERY_TYPE,
+        Some(Expression::Sets { mix, .. }) => match mix {
+            SetMix::Union => UNION_TYPE,
+            SetMix::Intersection => INTERSECTION_TYPE,
+            SetMix::Difference => DIFFERENCE_TYPE,
+        },
     }
 }
 
@@ -346,8 +373,8 @@ extern "C" fn expression_variable(this: Id, _selector: Sel) -> Id {
     }
 }
 
-extern "C" fn expression_value(this: Id, _selector: Sel, object: Id, _context: Id) -> Id {
-    value_of(this, object, 0)
+extern "C" fn expression_value(this: Id, _selector: Sel, object: Id, context: Id) -> Id {
+    value_of(this, object, context)
 }
 
 extern "C" fn expression_for_constant(_class: Class, _selector: Sel, value: Id) -> Id {

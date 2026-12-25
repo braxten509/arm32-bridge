@@ -42,7 +42,7 @@ mod value_tests;
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
-use crate::apple::core_data::files::save;
+use crate::apple::core_data::files::{file_error, give, save, Doing};
 use crate::apple::core_data::{exception, plist, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::define_class;
@@ -75,6 +75,8 @@ pub(super) const COLLECTION_INSTANCE_SIZE: usize = 16;
 pub(super) const VALUE_INSTANCE_SIZE: usize = 24;
 /// An `NSDecimalNumber`: the value words and its 20-byte `NSDecimal`.
 const DECIMAL_INSTANCE_SIZE: usize = 48;
+/// `NSPropertyListWriteInvalidError`: something in the list cannot be saved in a property list.
+const PLIST_WRITE_INVALID: usize = 3851;
 pub(super) const PAYLOAD_OFFSET: usize = 8;
 pub(super) const SECOND_WORD_OFFSET: usize = 16;
 
@@ -294,11 +296,33 @@ pub(super) extern "C" fn init_with_contents_of_file(this: Id, _: Sel, path: Id) 
 }
 
 pub(super) extern "C" fn write_to_file(this: Id, _: Sel, path: Id, _atomically: u8) -> bool {
-    match plist::from_object(this) {
-        Some(value) => {
-            let xml = plist::to_xml(&value);
-            save(&string::get(path), xml.as_ref(), true, std::ptr::null_mut())
+    save_as_plist(this, path, std::ptr::null_mut())
+}
+
+/// `writeToURL:error:` of lists and maps: like `writeToFile:atomically:`, and says what went wrong.
+pub(super) extern "C" fn write_to_url_error(this: Id, _: Sel, url: Id, error: *mut Id) -> bool {
+    let path = if url != 0 && runtime::send(url, "isFileURL", &[]) & 0xFF != 0 {
+        runtime::send(url, "path", &[])
+    } else {
+        0
+    };
+    if path == 0 {
+        let problem = std::io::Error::from_raw_os_error(libc::EINVAL);
+        give(error, file_error(Doing::Saving, "", &problem));
+        return false;
+    }
+    save_as_plist(this, path, error)
+}
+
+fn save_as_plist(object: Id, path: Id, error: *mut Id) -> bool {
+    match plist::from_object(object) {
+        Some(value) => save(&string::get(path), plist::to_xml(&value).as_ref(), true, error),
+        None => {
+            let domain = string::make("NSCocoaErrorDomain");
+            let make = "errorWithDomain:code:userInfo:";
+            let class = runtime::class_named("NSError");
+            give(error, runtime::send(class, make, &[domain, PLIST_WRITE_INVALID, 0]));
+            false
         }
-        None => false,
     }
 }

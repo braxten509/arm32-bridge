@@ -20,6 +20,9 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
+const URL_TYPE: &str = "public.url";
+const IMAGE_TYPES: [&str; 4] = ["public.png", "public.jpeg", "public.tiff", "com.compuserve.gif"];
+
 static BOARDS: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
 
 /// Registers the `UIPasteboard` class and its methods.
@@ -42,6 +45,12 @@ pub(super) fn register() {
             ("setItems:", pasteboard_set_items as usize),
             ("string", pasteboard_string as usize),
             ("setString:", pasteboard_set_string as usize),
+            ("URL", pasteboard_url as usize),
+            ("setURL:", pasteboard_set_url as usize),
+            ("hasStrings", pasteboard_has_strings as usize),
+            ("hasURLs", pasteboard_has_urls as usize),
+            ("hasImages", pasteboard_has_images as usize),
+            ("hasColors", pasteboard_has_colors as usize),
             ("dataForPasteboardType:", pasteboard_data_for_type as usize),
             ("valueForPasteboardType:", pasteboard_data_for_type as usize),
             ("setData:forPasteboardType:", pasteboard_set_data as usize),
@@ -152,6 +161,30 @@ extern "C" fn pasteboard_set_string(this: Id, _: Sel, text: Id) {
             single("public.utf8-plain-text", runtime::send(text, "copy", &[]))
         },
     );
+}
+
+extern "C" fn pasteboard_url(this: Id, _: Sel) -> Id {
+    first_value(this, Some(URL_TYPE))
+}
+
+extern "C" fn pasteboard_set_url(this: Id, _: Sel, url: Id) {
+    set_items(this, if url == 0 { 0 } else { single(URL_TYPE, url) });
+}
+
+extern "C" fn pasteboard_has_strings(this: Id, selector: Sel) -> bool {
+    pasteboard_string(this, selector) != 0
+}
+
+extern "C" fn pasteboard_has_urls(this: Id, selector: Sel) -> bool {
+    pasteboard_url(this, selector) != 0
+}
+
+extern "C" fn pasteboard_has_images(this: Id, _: Sel) -> bool {
+    IMAGE_TYPES.iter().any(|kind| first_value(this, Some(kind)) != 0)
+}
+
+extern "C" fn pasteboard_has_colors(this: Id, _: Sel) -> bool {
+    first_value(this, Some("com.apple.uikit.color")) != 0
 }
 
 extern "C" fn pasteboard_data_for_type(this: Id, _: Sel, kind: Id) -> Id {

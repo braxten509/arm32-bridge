@@ -25,7 +25,8 @@ use crate::apple::services::app;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs::{
-    ignore_bool, ignore_double, ignore_integer, ignore_object, return_false_for_object, return_nothing, return_true,
+    ignore_bool, ignore_double, ignore_integer, ignore_object, return_false, return_false_for_object, return_nothing,
+    return_true,
 };
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
@@ -167,6 +168,8 @@ pub(super) fn register(registry: &mut Registry) {
             ),
             ("registerForRemoteNotifications", return_nothing as usize),
             ("unregisterForRemoteNotifications", return_nothing as usize),
+            ("isRegisteredForRemoteNotifications", return_false as usize),
+            ("enabledRemoteNotificationTypes", no_notification_types as usize),
             ("openURL:", app_open_url as usize),
             ("openURL:options:completionHandler:", app_open_url_with_options as usize),
             ("canOpenURL:", return_false_for_object as usize),
@@ -230,6 +233,11 @@ define_property!(
 );
 
 /// `-setStatusBarStyle:animated:`: as `setStatusBarStyle:` (no status bar to animate).
+/// `UIRemoteNotificationTypeNone`: messages from a server never reach a game here.
+extern "C" fn no_notification_types(_: Id, _: Sel) -> usize {
+    0
+}
+
 extern "C" fn app_set_status_bar_style_animated(this: Id, selector: Sel, style: isize, _animated: bool) {
     app_set_status_bar_style(this, selector, style);
 }

@@ -12,8 +12,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::{
     answer_later, class_error_only, class_nothing_then_error, class_one_object_then_signed_out,
-    class_report_error_only, class_two_nothings_then_error, error_only, ignore_u64, nothing_then_error, offline_error,
-    release_block,
+    class_report_error_only, class_two_lists_error_only, class_two_nothings_then_error, error_only, ignore_u64,
+    nothing_then_error, offline_error, release_block,
 };
 use crate::apple::graphics::drawing::{make_image, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::shared::counted;
@@ -113,6 +113,10 @@ pub(super) fn register() {
                 "reportAchievements:withCompletionHandler:",
                 class_report_error_only as usize,
             ),
+            (
+                "reportAchievements:withEligibleChallenges:withCompletionHandler:",
+                class_two_lists_error_only as usize,
+            ),
         ],
     );
     methods(
@@ -149,13 +153,20 @@ pub(super) fn register() {
                 "placeholderCompletedAchievementImage",
                 placeholder_achievement_image as usize,
             ),
+            ("incompleteAchievementImage", placeholder_achievement_image as usize),
         ],
     );
 
     let score = define_class("GKScore", "NSObject", 8);
     class_methods(
         score,
-        &[("reportScores:withCompletionHandler:", class_report_error_only as usize)],
+        &[
+            ("reportScores:withCompletionHandler:", class_report_error_only as usize),
+            (
+                "reportScores:withEligibleChallenges:withCompletionHandler:",
+                class_two_lists_error_only as usize,
+            ),
+        ],
     );
     methods(
         score,

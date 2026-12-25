@@ -18,7 +18,7 @@ use super::array_operations::array_with_contents_of_file;
 use super::index_set::{index_set, indexes};
 use super::{
     compare_with_block, comparison, count_of, init_with_contents_of_file, keep_all, keys_equal, let_go_all, merge_sort,
-    nil_entry, out_of_range, printing, raise_named, write_to_file, NOT_FOUND,
+    nil_entry, out_of_range, printing, raise_named, write_to_file, write_to_url_error, NOT_FOUND,
 };
 use crate::apple::core_data::{data, string};
 use crate::apple::shared::object::{class_methods, methods};
@@ -82,6 +82,7 @@ pub(super) fn register_methods(array: Class, mutable_array: Class) {
             ),
             ("initWithContentsOfURL:", array_init_with_contents_of_url as usize),
             ("writeToURL:atomically:", array_write_to_url as usize),
+            ("writeToURL:error:", write_to_url_error as usize),
             ("pathsMatchingExtensions:", array_paths_matching_extensions as usize),
             ("descriptionWithLocale:", array_description_locale as usize),
             ("descriptionWithLocale:indent:", array_description_indent as usize),

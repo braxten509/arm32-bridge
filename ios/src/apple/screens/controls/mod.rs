@@ -37,6 +37,7 @@ mod font_metrics;
 mod fonts;
 mod haptics;
 mod helpers;
+mod keyboard_and_pointer;
 mod labels;
 mod motion_effects;
 mod navigation;
@@ -150,4 +151,5 @@ pub fn register(registry: &mut Registry) {
     alert_controller::register();
     data_asset::register();
     focus_and_attribution::register();
+    keyboard_and_pointer::register();
 }

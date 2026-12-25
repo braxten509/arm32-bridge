@@ -93,6 +93,7 @@ pub fn register() {
             ("setLineDash:count:phase:", bezier_set_dash as usize),
             ("getLineDash:count:phase:", bezier_get_dash as usize),
             ("copyWithZone:", bezier_copy as usize),
+            ("bezierPathByReversingPath", bezier_reversed as usize),
         ],
     );
     methods(
@@ -388,6 +389,13 @@ extern "C" fn bezier_get_dash(this: Id, _: Sel, pattern: *mut f64, count: *mut i
             *phase = start;
         }
     }
+}
+
+/// A copy with the same pen settings whose figures are drawn the other way around.
+extern "C" fn bezier_reversed(this: Id, selector: Sel) -> Id {
+    let copy = bezier_copy(this, selector, 0);
+    property_set(copy, "cgPath", drawing::path_reversed(path_of(this)) as u64);
+    copy
 }
 
 extern "C" fn bezier_copy(this: Id, _: Sel, _zone: usize) -> Id {

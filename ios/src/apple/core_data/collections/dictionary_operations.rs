@@ -20,7 +20,7 @@ use super::number::{is_number, number_as_i64};
 use super::subclasses::{make_with_initializer, Initializer};
 use super::{
     compare_with_block, compare_with_selector, init_with_contents_of_file, keys_equal, merge_sort, printing,
-    raise_named, write_to_file,
+    raise_named, write_to_file, write_to_url_error,
 };
 use crate::apple::core_data::{plist, string};
 use crate::apple::services::{extras, paths};
@@ -53,6 +53,7 @@ pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
             ("initWithContentsOfURL:", dictionary_init_with_contents_of_url as usize),
             ("writeToFile:atomically:", write_to_file as usize),
             ("writeToURL:atomically:", dictionary_write_to_url as usize),
+            ("writeToURL:error:", write_to_url_error as usize),
             ("initWithObjects:forKeys:", dictionary_init_objects_for_keys as usize),
             (
                 "keysSortedByValueUsingSelector:",

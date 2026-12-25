@@ -32,6 +32,8 @@ const NANOSECONDS_PER_MICROSECOND: u32 = 1_000;
 const NANOSECONDS_PER_SECOND_FLOAT: f64 = 1e9;
 const APPLE_CANCEL_DISABLE: i32 = 0;
 const APPLE_CANCEL_ENABLE: i32 = 1;
+const APPLE_CANCEL_ASYNCHRONOUS: i32 = 0;
+const APPLE_CANCEL_DEFERRED: i32 = 2;
 
 std::arch::global_asm!(
     // Calls pthread_exit from code with no unwind tables so glibc stops unwinding here
@@ -55,6 +57,8 @@ struct CancelSlot {
     blocked_in: AtomicUsize,
     /// `pthread_setcancelstate`: whether deferred cancellation is enabled.
     enabled: AtomicBool,
+    /// `pthread_setcanceltype`: whether the thread asked to be cancelled anywhere, not only in a wait.
+    asynchronous: AtomicBool,
     /// Set when our wake signal interrupted this thread while blocked in a system call.
     woken: AtomicBool,
     /// The real-time wake signal this thread has already unblocked (`0` means none yet).
@@ -85,6 +89,7 @@ thread_local! {
         let slot: &'static CancelSlot = Box::leak(Box::new(CancelSlot {
             blocked_in: AtomicUsize::new(BLOCKED_IN_NONE),
             enabled: AtomicBool::new(true),
+            asynchronous: AtomicBool::new(false),
             woken: AtomicBool::new(false),
             unblocked: AtomicI32::new(0),
         }));
@@ -216,6 +221,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("fsync", ios_fsync as usize);
     registry.function("pthread_cancel", ios_pthread_cancel as usize);
     registry.function("pthread_setcancelstate", ios_pthread_setcancelstate as usize);
+    registry.function("pthread_setcanceltype", ios_pthread_setcanceltype as usize);
     registry.function("pthread_testcancel", ios_pthread_testcancel as usize);
     registry.function("usleep", ios_usleep as usize);
     registry.function("nanosleep", ios_nanosleep as usize);
@@ -359,6 +365,28 @@ extern "C" fn ios_pthread_setcancelstate(state: i32, old: *mut i32) -> i32 {
     };
     if !old.is_null() {
         unsafe { *old = before as i32 };
+    }
+    0
+}
+
+/// Apple cancellation types: `PTHREAD_CANCEL_DEFERRED` is `2` and `PTHREAD_CANCEL_ASYNCHRONOUS` is `0`.
+///
+/// The type is remembered and read back; a cancel still takes effect at the next cancellation point.
+extern "C" fn ios_pthread_setcanceltype(kind: i32, old: *mut i32) -> i32 {
+    if kind != APPLE_CANCEL_ASYNCHRONOUS && kind != APPLE_CANCEL_DEFERRED {
+        return libc::EINVAL;
+    }
+    let was_asynchronous = current_slot().is_some_and(|slot| {
+        slot.asynchronous
+            .swap(kind == APPLE_CANCEL_ASYNCHRONOUS, Ordering::SeqCst)
+    });
+    if !old.is_null() {
+        let before = if was_asynchronous {
+            APPLE_CANCEL_ASYNCHRONOUS
+        } else {
+            APPLE_CANCEL_DEFERRED
+        };
+        unsafe { *old = before };
     }
     0
 }
