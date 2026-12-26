@@ -22,7 +22,7 @@ use super::present_es1::present_es1;
 use super::present_es3::present_es3;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::frame_slots::{FrameSlots, FrameSources};
-use crate::apple::graphics::{layers, opengl, pictures};
+use crate::apple::graphics::{frame_power, layers, opengl, pictures};
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::loader::report;
@@ -324,8 +324,10 @@ fn frame_wait<ResultValue>(action: impl FnOnce(&mut FrameSlots) -> ResultValue) 
     action(slots.get_or_insert_with(|| FrameSlots::new(run_loop::refresh_seconds())))
 }
 
-/// Logs the inter-frame gap when it exceeds `SLOW_FRAME_MS` and returns the total slow-frame count.
+/// Logs the inter-frame gap when it exceeds `SLOW_FRAME_MS` and returns the total slow-frame count;
+/// `frame_power` hears of the frame too.
 fn note_frame_gap(frame: usize) -> usize {
+    frame_power::frame_shown();
     let now = std::time::Instant::now();
     let previous = LAST_FRAME_AT.lock().unwrap().replace(now);
     if let Some(previous) = previous {
