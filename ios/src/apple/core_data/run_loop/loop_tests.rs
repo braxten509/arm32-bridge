@@ -5,12 +5,14 @@
 //! `crate::apple_system::mach::test_blocks`, and `crate::loader::{run, symbols}`.
 //!
 //! Main parts, in order: display-link refresh/interval and delayed work tests, followed by
-//! main-queue turn isolation, unwind recovery, and autorelease pool commit-order tests.
+//! main-queue turn isolation, unwind recovery, autorelease pool commit-order tests, and stopping a loop.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
-use super::loop_core::{post_after, run_loop_until, take_due, Later, Loop, Work, ALREADY_OVER, AT_COMMIT};
+use super::loop_core::{
+    post_after, run_loop_until, run_turns, take_due, End, Later, Loop, Work, ALREADY_OVER, AT_COMMIT,
+};
 use super::test_turns::{as_main, run_main_loop_briefly};
 use super::timer::{link_interval, refresh_hz};
 use super::DEFAULT_MODE;
@@ -20,6 +22,11 @@ use crate::apple_system::mach::test_blocks::running;
 use crate::loader::{run, symbols};
 
 static MAIN_QUEUE_RAN: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+fn ready() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+}
 
 fn record_main_queue(label: &'static str) {
     MAIN_QUEUE_RAN.lock().unwrap().push(label);
@@ -68,8 +75,7 @@ fn work_posted_for_later_waits_for_its_time() {
 /// A timer created with plain `alloc`/`init` answers like an invalidated timer.
 #[test]
 fn plain_alloc_init_timer_can_be_invalidated() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(run::setup);
+    ready();
     let class = runtime::class_named("NSTimer");
     let timer = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     runtime::send(timer, "invalidate", &[]);
@@ -148,4 +154,24 @@ fn turn_autoreleased_object_lives_through_commit() {
         "the pool let go before the commit"
     );
     assert_eq!(counted::count(object), None, "the pool let go after it");
+}
+
+/// A run without an end time goes on round after round, until the loop is told to stop.
+#[test]
+fn running_the_loop_goes_on_until_it_is_stopped() {
+    static ROUNDS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    static STOPPED_LOOP: Loop = Loop::new();
+    ready();
+    let last = || {
+        ROUNDS.lock().unwrap().push(2);
+        STOPPED_LOOP.stopped.store(true, Ordering::SeqCst);
+    };
+    let first = move || {
+        ROUNDS.lock().unwrap().push(1);
+        STOPPED_LOOP.push(Work::Native(Box::new(last)));
+    };
+    STOPPED_LOOP.push(Work::Native(Box::new(first)));
+    let end = run_turns(&STOPPED_LOOP, None, false, DEFAULT_MODE, None);
+    assert!(matches!(end, End::Stopped));
+    assert_eq!(*ROUNDS.lock().unwrap(), [1, 2], "both rounds ran before the loop ended");
 }

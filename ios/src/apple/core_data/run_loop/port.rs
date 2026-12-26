@@ -1,7 +1,7 @@
 //! Foundation `NSPort` and `NSMachPort`, and adding them to an `NSRunLoop`.
 //!
 //! Used by `super::register`. Games mostly add a port to a run loop to keep a thread's loop
-//! alive; our run loops already stay for their whole time limit, so a port only records itself.
+//! alive, so a loop only counts its ports.
 //!
 //! Uses `crate::apple::core_data::string`, `crate::apple::shared::{counted, object, properties}`,
 //! and `crate::apple_objects::runtime`.
@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
+use super::loop_core::loop_of;
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -152,10 +153,15 @@ extern "C" fn same_port(this: Id, _: Sel, _zone: usize) -> Id {
 }
 
 /// A run loop keeps the ports added to it.
-extern "C" fn run_loop_add_port(_: Id, _: Sel, port: Id, _mode: Id) {
+extern "C" fn run_loop_add_port(this: Id, _: Sel, port: Id, _mode: Id) {
+    loop_of(this).ports.fetch_add(1, Ordering::Relaxed);
     counted::keep(port);
 }
 
-extern "C" fn run_loop_remove_port(_: Id, _: Sel, port: Id, _mode: Id) {
+extern "C" fn run_loop_remove_port(this: Id, _: Sel, port: Id, _mode: Id) {
+    let fewer = |count: usize| count.checked_sub(1);
+    let _ = loop_of(this)
+        .ports
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, fewer);
     counted::release(port);
 }

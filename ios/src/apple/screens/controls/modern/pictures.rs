@@ -5,12 +5,12 @@
 //!
 //! Main parts, in order: the table, `register`, symbols, colored and small copies.
 
-use super::symbols;
+use super::{saved_pictures, symbols};
 use crate::apple::graphics::drawing::{color_rgba, drawn_at_size, tinted_image};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::views::{image_changed, image_points};
-use crate::apple::shared::described::Answer::{Nothing, Real, Sent};
+use crate::apple::shared::described::Answer::{Nothing, Sent};
 use crate::apple::shared::described::Kind::Strong;
 use crate::apple::shared::described::{extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
@@ -20,17 +20,12 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Mirrored orientations come four after the plain ones (`UIImageOrientationUpMirrored`).
 const MIRRORED: i64 = 4;
-const TEMPLATE: i64 = 2;
 
 const IMAGE: &[Described] = &[Described {
     name: "UIImage",
     properties: &[("imageAsset", Strong)],
     of_object: &[
         ("traitCollection", Sent("UITraitCollection", "currentTraitCollection")),
-        ("imageFlippedForRightToLeftLayoutDirection", Nothing),
-        ("flipsForRightToLeftLayoutDirection", Nothing),
-        ("baselineOffsetFromBottom", Real(0.0)),
-        ("hasBaseline", Nothing),
         ("isHighDynamicRange", Nothing),
     ],
     ..BARE
@@ -52,7 +47,6 @@ pub(super) fn register() {
     methods(
         class,
         &[
-            ("imageFlippedForRightToLeftLayoutDirection", itself as usize),
             ("isSymbolImage", is_symbol as usize),
             ("configuration", configuration as usize),
             ("symbolConfiguration", configuration as usize),
@@ -70,6 +64,7 @@ pub(super) fn register() {
         ],
     );
     extend(IMAGE);
+    saved_pictures::register(class);
 }
 
 extern "C" fn itself(this: Id, _: Sel) -> Id {
@@ -132,13 +127,12 @@ extern "C" fn with_tint_in_mode(this: Id, _: Sel, color: Id, mode: i64) -> Id {
     if tinted == 0 {
         return itself(this, 0);
     }
-    image_changed(tinted, |info| {
-        info.rendering_mode = if mode == TEMPLATE { TEMPLATE } else { mode };
-    })
+    let made = image_changed(tinted, |info| info.rendering_mode = mode);
+    saved_pictures::keep_marks(this, made)
 }
 
 extern "C" fn mirrored(this: Id, _: Sel) -> Id {
-    image_changed(this, |info| {
+    saved_pictures::copy(this, |info| {
         info.orientation = if info.orientation >= MIRRORED {
             info.orientation - MIRRORED
         } else {

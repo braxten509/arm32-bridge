@@ -9,6 +9,7 @@
 //! companion unit tests (`files_tests`), and `register`.
 
 mod file_errors;
+pub(crate) mod file_facts;
 mod file_handle;
 mod file_manager;
 mod file_manager_extras;
@@ -27,7 +28,8 @@ mod streams_tests;
 
 pub(crate) use file_errors::save_atomically;
 pub(super) use file_errors::save_with_options;
-pub(in crate::apple::core_data) use file_errors::{encoding_error, file_error, give, save, Doing};
+pub(in crate::apple::core_data) use file_errors::{encoding_error, save};
+pub(crate) use file_errors::{file_error, give, Doing};
 
 use crate::loader::symbols::Registry;
 

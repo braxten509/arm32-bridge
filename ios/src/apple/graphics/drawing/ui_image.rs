@@ -156,11 +156,13 @@ pub(in crate::apple::graphics) fn draw_shown(canvas_mut: &mut Canvas, shown: &Sh
             };
             let map = |sample_x: f64, sample_y: f64| orient(orientation, sample_x, 1.0 - sample_y);
             let target = Rect::new(dest_x, dest_y, dest_w, dest_h);
-            if tile && (i == 1 || j == 1) {
+            // A middle of one pixel looks the same stretched.
+            let (repeats_across, repeats_down) = (tile && i == 1 && w > 1, tile && j == 1 && h > 1);
+            if repeats_across || repeats_down {
                 // Tile at the slice's native point size starting from its top-left corner.
                 let (tile_w, tile_h) = (
-                    if i == 1 { w as f64 / scale } else { dest_w },
-                    if j == 1 { h as f64 / scale } else { dest_h },
+                    if repeats_across { w as f64 / scale } else { dest_w },
+                    if repeats_down { h as f64 / scale } else { dest_h },
                 );
                 let saved = canvas_mut.state.clip.clone();
                 let mut outline = shapes::Outline::default();
@@ -442,7 +444,7 @@ pub(crate) extern "C" fn ui_image_png_representation(picture: Id) -> Id {
     }
 }
 
-pub(super) extern "C" fn ui_image_jpeg_representation(picture: Id, quality: f64) -> Id {
+pub(crate) extern "C" fn ui_image_jpeg_representation(picture: Id, quality: f64) -> Id {
     let Some((width, height, rgba, _)) = upright_rgba(picture) else {
         return 0;
     };

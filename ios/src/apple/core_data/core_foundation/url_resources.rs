@@ -4,21 +4,19 @@
 //! plist-encoded bookmark data creation/resolution, legacy `CFURLAccess` read/write/delete
 //! helpers, and directory/volume `CFURLEnumerator` iteration.
 //!
-//! Uses `super::urls`, `crate::apple::core_data::{collections, data, plist, string}`,
+//! Uses `super::urls`, `crate::apple::core_data::{collections, data, files, string}`,
 //! `crate::apple::services::extras`, `crate::apple::shared::{counted, object, type_ids}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: enumerator/error constants and state tables, `register`, filesystem
-//! resource property helpers, `CFURL` resource/bookmark calls, `CFURLAccess*`, and
+//! Main parts, in order: enumerator/error constants and state tables, `register`, `CFURL` resource/bookmark calls, `CFURLAccess*`, and
 //! `CFURLEnumerator*` C entry points.
 
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
 
-use super::urls::{file_path_of, make_file_url};
+use super::urls::file_path_of;
+use crate::apple::core_data::files::{self, file_facts};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
@@ -28,8 +26,6 @@ use crate::loader::symbols::Registry;
 const URL_UNKNOWN_ERROR: i32 = -10;
 const URL_RESOURCE_ACCESS_VIOLATION: i32 = -13;
 const POSIX_ENOENT: isize = 2;
-const SECONDS_BETWEEN_1970_AND_2001: f64 = 978_307_200.0;
-const MODE_BITS_MASK: u32 = 0o7777;
 
 fn resource_cache() -> &'static Mutex<HashMap<Id, HashMap<String, Id>>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, HashMap<String, Id>>>> = OnceLock::new();
@@ -98,97 +94,9 @@ pub(super) fn set_not_found_error(error_out: *mut Id, path: &str) {
     }
 }
 
-fn system_time_to_absolute(time: std::time::SystemTime) -> f64 {
-    let since_1970 = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |duration| duration.as_secs_f64());
-    since_1970 - SECONDS_BETWEEN_1970_AND_2001
-}
-
+/// The fact, which the caller owns.
 pub(super) fn compute_resource_property(path: &str, key: &str) -> Option<Id> {
-    let logical_path = Path::new(path);
-    let host_path = paths::host_path_string(path);
-    let file_path = Path::new(&host_path);
-    let metadata = std::fs::symlink_metadata(file_path).ok()?;
-    let value = match key {
-        "NSURLNameKey" | "NSURLLocalizedNameKey" => logical_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(string::make)?,
-        "_NSURLPathKey" => string::make(path),
-        "NSURLIsDirectoryKey" => collections::number_bool(metadata.is_dir()),
-        "NSURLIsRegularFileKey" => collections::number_bool(metadata.is_file()),
-        "NSURLIsSymbolicLinkKey" => collections::number_bool(metadata.file_type().is_symlink()),
-        "NSURLIsHiddenKey" => {
-            let hidden = logical_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with('.'));
-            collections::number_bool(hidden)
-        }
-        "NSURLIsReadableKey" => collections::number_bool(metadata.mode() & 0o444 != 0),
-        "NSURLIsWritableKey" => collections::number_bool(metadata.mode() & 0o222 != 0),
-        "NSURLIsExecutableKey" => collections::number_bool(metadata.mode() & 0o111 != 0),
-        "NSURLFileSizeKey" | "NSURLTotalFileSizeKey" | "kCFURLFileLength" => {
-            collections::number_int(metadata.len() as i64)
-        }
-        "NSURLFileAllocatedSizeKey" | "NSURLTotalFileAllocatedSizeKey" => {
-            collections::number_int((metadata.blocks() * 512) as i64)
-        }
-        "NSURLDirectoryEntryCountKey" => {
-            let inside = std::fs::read_dir(logical_path).ok()?.count();
-            collections::number_int(inside as i64)
-        }
-        "NSURLLinkCountKey" => collections::number_int(metadata.nlink() as i64),
-        "NSURLParentDirectoryURLKey" => logical_path
-            .parent()
-            .and_then(|parent| parent.to_str())
-            .map(|parent| make_file_url(parent, true))?,
-        "NSURLContentModificationDateKey" | "NSURLAttributeModificationDateKey" | "kCFURLFileLastModificationTime" => {
-            let modified = metadata.modified().ok()?;
-            extras::date(system_time_to_absolute(modified))
-        }
-        "NSURLCreationDateKey" => {
-            let created = metadata.created().or_else(|_| metadata.modified()).ok()?;
-            extras::date(system_time_to_absolute(created))
-        }
-        "NSURLContentAccessDateKey" => {
-            let accessed = metadata.accessed().or_else(|_| metadata.modified()).ok()?;
-            extras::date(system_time_to_absolute(accessed))
-        }
-        "NSURLFileResourceTypeKey" => {
-            let kind = if metadata.is_dir() {
-                "NSURLFileResourceTypeDirectory"
-            } else if metadata.file_type().is_symlink() {
-                "NSURLFileResourceTypeSymbolicLink"
-            } else if metadata.is_file() {
-                "NSURLFileResourceTypeRegular"
-            } else {
-                "NSURLFileResourceTypeUnknown"
-            };
-            string::make(kind)
-        }
-        "kCFURLFileExists" => collections::number_bool(true),
-        "kCFURLFilePOSIXMode" => collections::number_int((metadata.mode() & MODE_BITS_MASK) as i64),
-        "kCFURLFileOwnerID" => collections::number_int(metadata.uid() as i64),
-        "NSURLIsExcludedFromBackupKey" | "NSURLIsAliasFileKey" | "NSURLIsPackageKey" | "NSURLIsVolumeKey" => {
-            collections::number_bool(false)
-        }
-        "kCFURLFileDirectoryContents" if metadata.is_dir() => {
-            let entries: Vec<Id> = std::fs::read_dir(file_path)
-                .ok()?
-                .filter_map(|entry| {
-                    let entry = entry.ok()?;
-                    let entry_path = entry.path().to_str()?.to_string();
-                    let is_directory = entry.file_type().ok().is_some_and(|kind| kind.is_dir());
-                    Some(make_file_url(&entry_path, is_directory))
-                })
-                .collect();
-            collections::array_from(&entries)
-        }
-        _ => return None,
-    };
-    Some(value)
+    file_facts::fact(path, key).map(counted::retain)
 }
 
 extern "C" fn cf_url_clear_resource_property_cache(url: Id) {
@@ -285,12 +193,23 @@ extern "C" fn cf_url_resource_is_reachable(url: Id, error_out: *mut Id) -> bool 
     }
 }
 
-extern "C" fn cf_url_set_resource_property_for_key(url: Id, key: Id, value: Id, _error_out: *mut Id) -> bool {
+extern "C" fn cf_url_set_resource_property_for_key(url: Id, key: Id, value: Id, error_out: *mut Id) -> bool {
     if url == 0 || key == 0 {
         return false;
     }
-    cf_url_set_temporary_resource_property_for_key(url, key, value);
-    true
+    let Some(path) = file_path_of(url) else {
+        return true;
+    };
+    match file_facts::change(&path, &string::get(key), value) {
+        Ok(()) => {
+            cf_url_clear_resource_property_cache_for_key(url, key);
+            true
+        }
+        Err(problem) => {
+            files::give(error_out, files::file_error(files::Doing::Saving, &path, &problem));
+            false
+        }
+    }
 }
 
 extern "C" fn cf_url_set_resource_properties_for_keys(url: Id, keyed_values: Id, error_out: *mut Id) -> bool {

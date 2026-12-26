@@ -127,22 +127,24 @@ fn color_style(name: &str, color: Color) -> String {
 fn paragraph_style(paragraph: Option<&Paragraph>, first: Option<&Look>, is_empty: bool) -> String {
     let usual = Paragraph::default();
     let paragraph = paragraph.unwrap_or(&usual);
+    // The list itself sets its items in.
+    let (first_indent, indent) = match paragraph.lists.is_empty() {
+        true => (paragraph.first_indent, paragraph.indent),
+        false => (0.0, 0.0),
+    };
     let mut style = format!(
         "margin: {:.1}px {:.1}px {:.1}px {:.1}px",
         paragraph.before,
         (-paragraph.tail).max(0.0),
         paragraph.after,
-        paragraph.indent
+        indent
     );
     let mut add = |part: String| {
         style.push_str("; ");
         style.push_str(&part);
     };
-    if paragraph.first_indent != paragraph.indent {
-        add(format!(
-            "text-indent: {:.1}px",
-            paragraph.first_indent - paragraph.indent
-        ));
+    if first_indent != indent {
+        add(format!("text-indent: {:.1}px", first_indent - indent));
     }
     match paragraph.alignment {
         1 => add("text-align: center".to_string()),

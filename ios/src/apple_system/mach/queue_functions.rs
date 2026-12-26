@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Block flags: on the heap (freed with its last reference), holding one reference.
-const HEAP_BLOCK_FLAGS: i32 = (1 << 24) | 2;
+pub(crate) const HEAP_BLOCK_FLAGS: i32 = (1 << 24) | 2;
 /// Most threads one `dispatch_apply` spreads over.
 const MAXIMUM_APPLY_THREADS: usize = 8;
 
@@ -97,10 +97,11 @@ extern "C" fn send_swift_job(queue: usize, job: usize, _quality: u32) {
 
 /// Calls the code a job's own type names, as `libdispatch` does with its own objects.
 extern "C" fn run_swift_job(job: usize) {
-    /// The start of the record that says what a job is (`DispatchClassMetadata` in Swift's ABI).
+    /// The start of the record that says what a job is (`DispatchClassMetadata` in Swift's ABI): it is
+    /// laid out like an Objective-C class, whose five words come first.
     #[repr(C)]
     struct JobType {
-        kind: usize,
+        class: [usize; 5],
         table_kind: usize,
         invoke: extern "C" fn(job: usize, context: usize, flags: u32),
     }

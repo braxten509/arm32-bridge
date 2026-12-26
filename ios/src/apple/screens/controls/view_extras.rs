@@ -12,7 +12,7 @@
 use super::helpers::{frame_of, get_float, get_id, set_float, text_of, Insets};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::screens::views::{image_info, view_state_mut};
+use crate::apple::screens::views::{image_changed, image_info, view_state_mut};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_set_object};
 use crate::apple::shared::stubs;
@@ -310,9 +310,11 @@ extern "C" fn image_animated_list(_: Class, _: Sel, list: Id, duration: f64) -> 
     let Some(&first) = items.first() else {
         return 0;
     };
-    property_set_object(first, "animatedImages", collections::array_from(&items));
-    set_float(first, "animatedDuration", duration);
-    first
+    // A picture of its own, as the first frame may be in use by itself.
+    let made = image_changed(first, |_| {});
+    property_set_object(made, "animatedImages", collections::array_autoreleased(&items));
+    set_float(made, "animatedDuration", duration);
+    made
 }
 
 extern "C" fn image_animated_resizable(class: Class, _: Sel, name: Id, _insets: Insets, duration: f64) -> Id {

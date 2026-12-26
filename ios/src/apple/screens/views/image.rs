@@ -290,7 +290,7 @@ extern "C" fn image_init_with_contents_of_file(_this: Id, _selector: Sel, path: 
 }
 
 extern "C" fn image_resizable(this: Id, _selector: Sel, top: f64, left: f64, bottom: f64, right: f64) -> Id {
-    image_with_caps(this, [top, left, bottom, right], false)
+    image_with_caps(this, [top, left, bottom, right], true)
 }
 
 extern "C" fn image_resizable_mode(

@@ -57,6 +57,10 @@ pub(super) const PART_MARK: &str = "\u{1}part:";
 
 /// Most copies of a tiling part one way; more are drawn stretched instead.
 const MOST_TILES: f64 = 64.0;
+/// Most pieces of one picture; one with more is drawn stretched too.
+const MOST_PIECES: usize = 400;
+/// Tiling parts no longer than this look the same stretched.
+const PLAIN_LENGTH: f64 = 1.0;
 
 /// Expands a stretchable or tiled picture into its drawn pieces.
 ///
@@ -92,7 +96,7 @@ pub(super) fn parts(shown: &Shown) -> Vec<(String, Rect, (f64, f64), Option<Rect
             (source - first - last).max(0.0),
         );
         let mut pieces = vec![(0, start, shown_first, first, (start, shown_first))];
-        let copies = if middle_source > 0.0 {
+        let copies = if middle_source > PLAIN_LENGTH {
             (middle_length / middle_source).ceil()
         } else {
             0.0
@@ -127,8 +131,16 @@ pub(super) fn parts(shown: &Shown) -> Vec<(String, Rect, (f64, f64), Option<Rect
         pieces
     }
     let rect = shown.rect;
-    let columns = side(rect.origin.x, rect.size.width, shown.size.0, left, right, shown.tile);
-    let rows = side(rect.origin.y, rect.size.height, shown.size.1, top, bottom, shown.tile);
+    let sides = |tile: bool| {
+        (
+            side(rect.origin.x, rect.size.width, shown.size.0, left, right, tile),
+            side(rect.origin.y, rect.size.height, shown.size.1, top, bottom, tile),
+        )
+    };
+    let (mut columns, mut rows) = sides(shown.tile);
+    if columns.len() * rows.len() > MOST_PIECES {
+        (columns, rows) = sides(false);
+    }
     let mut out = Vec::new();
     for &(row, y, height, source_height, (area_y, area_height)) in &rows {
         for &(column, x, width, source_width, (area_x, area_width)) in &columns {

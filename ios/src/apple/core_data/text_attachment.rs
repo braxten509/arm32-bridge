@@ -12,7 +12,7 @@ use crate::apple::core_data::{file_wrapper, string};
 use crate::apple::graphics::drawing::ui_image_png_representation;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::views::image_points;
-use crate::apple::services::uniform_types;
+use crate::apple::services::file_kinds;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
@@ -127,7 +127,7 @@ extern "C" fn file_type(this: Id, _: Sel) -> Id {
     let name = if name == 0 { String::new() } else { string::get(name) };
     let kind = name
         .rsplit_once('.')
-        .and_then(|(_, ending)| uniform_types::type_of_ending(ending));
+        .and_then(|(_, ending)| file_kinds::kind_of_ending(ending));
     kind.map_or(0, string::hand_out)
 }
 
@@ -146,7 +146,7 @@ extern "C" fn file_wrapper(this: Id, _: Sel) -> Id {
     let (contents, ending) = match (stored(this, "attachmentContents"), image(this, 0)) {
         (0, 0) => return 0,
         (0, picture) => (ui_image_png_representation(picture), "png"),
-        (contents, _) => (contents, uniform_types::ending_of_type(&kind).unwrap_or("")),
+        (contents, _) => (contents, file_kinds::ending_of_kind(&kind).unwrap_or("")),
     };
     let name = match ending {
         "" => "Attachment".to_string(),

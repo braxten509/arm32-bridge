@@ -193,6 +193,8 @@ pub(super) fn encode_object(coder: Id, object: Id) -> u64 {
         Some(Value::String(string::get(object)))
     } else if collections::is_number(object) && !is_kind(object, "NSDecimalNumber") {
         Some(plist::number_value(object))
+    } else if data::is_data(object) && !is_kind(object, "NSMutableData") {
+        Some(Value::Data(data::bytes(object)))
     } else {
         None
     };
@@ -230,12 +232,10 @@ pub(super) fn encode_object(coder: Id, object: Id) -> u64 {
             chain(&["NSMutableString", "NSString", "NSObject"]),
         ))
     } else if data::is_data(object) {
-        let names: &[&str] = if is_kind(object, "NSMutableData") {
-            &["NSMutableData", "NSData", "NSObject"]
-        } else {
-            &["NSData", "NSObject"]
-        };
-        Some((vec![("NS.data".into(), Value::Data(data::bytes(object)))], chain(names)))
+        Some((
+            vec![("NS.data".into(), Value::Data(data::bytes(object)))],
+            chain(&["NSMutableData", "NSData", "NSObject"]),
+        ))
     } else if is_kind(object, "NSDate") {
         Some((
             vec![("NS.time".into(), Value::Real(extras::date_value(object)))],

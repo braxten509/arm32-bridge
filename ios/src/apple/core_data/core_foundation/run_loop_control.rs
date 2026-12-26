@@ -15,7 +15,6 @@ use std::sync::{Mutex, OnceLock};
 use super::run_loop_observers::note_added;
 use super::run_loop_sources::{cf_run_loop_source_signal, next_timer_fire_date_for, schedule_timer_wakeup, sources};
 use crate::apple::core_data::{collections, run_loop, string};
-use crate::apple::services::extras;
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::mach::{block_copy, BlockHeader};
@@ -23,7 +22,6 @@ use crate::loader::symbols::Registry;
 
 const DEFAULT_MODE_NAME: &str = "kCFRunLoopDefaultMode";
 const COMMON_MODES_NAME: &str = "kCFRunLoopCommonModes";
-const RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
 
 #[derive(Default)]
 pub(super) struct RunLoopExtras {
@@ -31,7 +29,6 @@ pub(super) struct RunLoopExtras {
     pub(super) observers: HashMap<String, Vec<Id>>,
     sources: HashMap<String, Vec<Id>>,
     timers: HashMap<String, Vec<Id>>,
-    stopped: bool,
 }
 
 static RUN_LOOP_TYPE_ID: OnceLock<usize> = OnceLock::new();
@@ -39,6 +36,13 @@ static RUN_LOOP_TYPE_ID: OnceLock<usize> = OnceLock::new();
 pub(super) fn loop_extras() -> &'static Mutex<HashMap<Id, RunLoopExtras>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, RunLoopExtras>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Whether a loop has sources of its own, in any mode.
+pub(in crate::apple::core_data) fn has_sources(run_loop: Id) -> bool {
+    let table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let extras = table.get(&run_loop);
+    extras.is_some_and(|extras| extras.sources.values().any(|list| !list.is_empty()))
 }
 
 /// Registers `CFRunLoop*` control calls and `CFRunLoopObserver*` C functions.
@@ -67,8 +71,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFRunLoopRemoveObserver", cf_run_loop_remove_observer as usize);
     registry.function("CFRunLoopRemoveSource", cf_run_loop_remove_source as usize);
     registry.function("CFRunLoopRemoveTimer", cf_run_loop_remove_timer as usize);
-    registry.function("CFRunLoopRun", cf_run_loop_run as usize);
-    registry.function("CFRunLoopStop", cf_run_loop_stop as usize);
     registry.function("CFRunLoopWakeUp", cf_run_loop_wake_up as usize);
 }
 
@@ -336,36 +338,6 @@ extern "C" fn cf_run_loop_perform_block(run_loop_id: Id, _mode: Id, block: usize
     }
     let copied = block_copy(block as *mut BlockHeader) as usize;
     run_loop::post_to_object(run_loop_id, run_loop::Work::Block(copied));
-}
-
-extern "C" fn cf_run_loop_run() {
-    let current = runtime::send(runtime::class_named("NSRunLoop"), "currentRunLoop", &[]);
-    if let Some(entry) = loop_extras()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&current)
-    {
-        entry.stopped = false;
-    }
-    let deadline = extras::date(extras::now_since_2001() + RUN_LOOP_SLICE_SECONDS);
-    runtime::send(
-        current,
-        "runMode:beforeDate:",
-        &[string::make(DEFAULT_MODE_NAME), deadline],
-    );
-}
-
-extern "C" fn cf_run_loop_stop(run_loop_id: Id) {
-    if run_loop_id == 0 {
-        return;
-    }
-    loop_extras()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .entry(run_loop_id)
-        .or_default()
-        .stopped = true;
-    run_loop::wake_main();
 }
 
 extern "C" fn cf_run_loop_wake_up(run_loop_id: Id) {

@@ -10,16 +10,13 @@
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Close, EmptyList, Fill, Nothing, Real as Number, Shared};
-use crate::apple::shared::described::Answer::{Sent, Tell, Whole as Says};
+use crate::apple::shared::described::Answer::{Sent, Whole as Says};
 use crate::apple::shared::described::Kind::{Copied, Flag, Pair, Real, Strong, Weak, Whole};
-use crate::apple::shared::described::Told::{Failure, Whole as Hears};
+use crate::apple::shared::described::Told::Whole as Hears;
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
-
-/// `NSItemProviderItemUnavailableError`.
-const NOT_THERE: isize = -1000;
 
 const CLASSES: &[Described] = &[
     // Passwords for web sites are never kept, so there are none to hand out.
@@ -122,32 +119,6 @@ const CLASSES: &[Described] = &[
         ],
         ..BARE
     },
-    Described {
-        name: "NSItemProvider",
-        properties: &[("suggestedName", Copied), ("item", Strong), ("fileURL", Strong)],
-        of_object: &[
-            ("initWithObject:", Fill(&["item"])),
-            ("initWithContentsOfURL:", Fill(&["fileURL"])),
-            ("initWithItem:typeIdentifier:", Fill(&["item"])),
-            ("registeredTypeIdentifiers", EmptyList),
-            ("canLoadObjectOfClass:", Says(0)),
-            ("hasItemConformingToTypeIdentifier:", Says(0)),
-            ("loadObjectOfClass:completionHandler:", Tell(1, &[Hears(0), NO_ITEM])),
-            (
-                "loadDataRepresentationForTypeIdentifier:completionHandler:",
-                Tell(1, &[Hears(0), NO_ITEM]),
-            ),
-            (
-                "loadFileRepresentationForTypeIdentifier:completionHandler:",
-                Tell(1, &[Hears(0), NO_ITEM]),
-            ),
-            (
-                "loadItemForTypeIdentifier:options:completionHandler:",
-                Tell(2, &[Hears(0), NO_ITEM]),
-            ),
-        ],
-        ..BARE
-    },
     // Layers that would keep their depth or draw in tiles: they are drawn as plain layers.
     Described {
         name: "CATransformLayer",
@@ -222,9 +193,6 @@ const CLASSES: &[Described] = &[
         ..BARE
     },
 ];
-
-const NO_ITEM: crate::apple::shared::described::Told =
-    Failure("NSItemProviderErrorDomain", NOT_THERE, "The item isn't available.");
 
 pub(super) fn register() {
     describe(CLASSES);

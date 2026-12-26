@@ -1,14 +1,14 @@
 //! Loads addresses that need no server: files on this phone, and `data:` addresses that hold their own content.
 //!
 //! Used by `super::url_protocol`, `super::connection`, and `super::transport`.
-//! Uses `crate::apple::services::{extras, uniform_types}` and `crate::apple::core_data`.
+//! Uses `crate::apple::services::{extras, file_kinds}` and `crate::apple::core_data`.
 //!
 //! Main parts, in order: what was read, reading a file, reading a `data:` address, and the answer as Apple's objects.
 
 use super::escape::plain_bytes;
 use super::transport::extract_url_string;
 use crate::apple::core_data::{plist, string};
-use crate::apple::services::{extras, uniform_types};
+use crate::apple::services::{extras, file_kinds};
 use crate::apple_objects::runtime::{self, Id};
 use std::path::Path;
 
@@ -43,7 +43,7 @@ fn read_file(path: &str) -> Result<Content, isize> {
         _ => NOT_FOUND,
     })?;
     let ending = path.extension().map(|ending| ending.to_string_lossy().into_owned());
-    let kind = ending.and_then(|ending| uniform_types::mime_type_of_ending(&ending));
+    let kind = ending.and_then(|ending| file_kinds::mime_name_of_ending(&ending));
     Ok(Content {
         bytes,
         kind: kind.unwrap_or(UNKNOWN_KIND).to_string(),

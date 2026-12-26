@@ -84,6 +84,9 @@ pub(super) fn register(registry: &mut Registry) {
         &[
             ("init", ns_file_security_init as usize),
             ("copyWithZone:", ns_file_security_copy as usize),
+            ("isEqual:", ns_file_security_equals as usize),
+            ("hash", ns_file_security_hash as usize),
+            ("description", ns_file_security_description as usize),
             ("encodeWithCoder:", ns_file_security_encode as usize),
             ("initWithCoder:", ns_file_security_decode as usize),
         ],
@@ -533,6 +536,20 @@ extern "C" fn cf_file_security_set_acl(security: Id, acl: usize) -> bool {
     }
 }
 
+/// The security of a file with this owner, group and mode; the pool frees it.
+pub(crate) fn security_of(owner: u32, group: u32, mode: u16) -> Id {
+    let security = cf_file_security_create(0);
+    cf_file_security_set_owner(security, owner);
+    cf_file_security_set_group(security, group);
+    cf_file_security_set_mode(security, mode);
+    counted::autorelease(security)
+}
+
+/// The mode a security object holds, if it holds one.
+pub(crate) fn mode_of(security: Id) -> Option<u16> {
+    security_state(security)?.mode
+}
+
 /// `NSFileSecurity` is the same object as `CFFileSecurity`; these are its Objective-C methods.
 extern "C" fn ns_file_security_init(this: Id, _: Sel) -> Id {
     file_securities()
@@ -549,6 +566,45 @@ extern "C" fn ns_file_security_copy(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn supports_secure_coding(_: Class, _: Sel) -> bool {
     true
+}
+
+extern "C" fn ns_file_security_equals(this: Id, _: Sel, other: Id) -> bool {
+    match (security_state(this), security_state(other)) {
+        (Some(one), Some(two)) => {
+            let same = |one: Option<Id>, two: Option<Id>| match (one, two) {
+                (Some(one), Some(two)) => runtime::send(one, "isEqual:", &[two]) & 0xFF != 0,
+                (one, two) => one == two,
+            };
+            (one.owner, one.group, one.mode) == (two.owner, two.group, two.mode)
+                && one.access_control_list == two.access_control_list
+                && same(one.owner_uuid, two.owner_uuid)
+                && same(one.group_uuid, two.group_uuid)
+        }
+        _ => false,
+    }
+}
+
+extern "C" fn ns_file_security_hash(this: Id, _: Sel) -> usize {
+    let state = security_state(this).unwrap_or_default();
+    let [owner, group] = [state.owner, state.group].map(|number| number.unwrap_or(0) as usize);
+    owner ^ (group << 16) ^ (usize::from(state.mode.unwrap_or(0)) << 32)
+}
+
+extern "C" fn ns_file_security_description(this: Id, _: Sel) -> Id {
+    let state = security_state(this).unwrap_or_default();
+    let number = |value: Option<u32>| value.map_or("(null)".to_string(), |value| value.to_string());
+    let object = |value: Option<Id>| value.map_or("(null)".to_string(), string::describe);
+    let list = state.access_control_list.map(|list| format!("{list:#x}"));
+    string::hand_out(&format!(
+        "<FileSecurity {this:#x}> [{this:#x}] {{FILESEC_OWNER = {}, FILESEC_GROUP = {}, FILESEC_MODE = {}, \
+         FILESEC_UUID = {}, FILESEC_GRPUUID = {}, FILESEC_ACL = {}}}",
+        number(state.owner),
+        number(state.group),
+        number(state.mode.map(u32::from)),
+        object(state.owner_uuid),
+        object(state.group_uuid),
+        list.as_deref().unwrap_or("(null)"),
+    ))
 }
 
 fn security_state(security: Id) -> Option<FileSecurityState> {

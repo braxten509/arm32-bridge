@@ -122,11 +122,10 @@ pub fn register(registry: &mut Registry) {
     media::photos::register(registry);
     media::photo_manager::register(registry);
     core_data::data::deallocators::register(registry);
-    services::uniform_types::register(registry);
-    services::uniform_type_facts::register(registry);
-    services::file_types::register(registry);
+    services::file_kinds::register(registry);
     services::refused_functions::register(registry);
     services::user_activity::register(registry);
+    services::item_providers::register(registry);
     services::everyday::register();
     services::haptics::register(registry);
     services::game_controller::register(registry);

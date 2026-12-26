@@ -3,9 +3,9 @@
 //! Used by `fw::register`, `loader::android`, and Apple frameworks needing app state, device
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: `app`, `contacts`, `contact_access`, `credentials`, `extras`, `game_center`, `game_controller`,
-//! `gameplay_kit`, `haptics`, `map_math`, `network`, `newer`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
-//! `unavailable`, `uniform_type_facts`, `uniform_types`, and `user_activity`.
+//! Main parts, in order: `app`, `contacts`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
+//! `gameplay_kit`, `haptics`, `item_providers`, `map_math`, `network`, `newer`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
+//! `unavailable`, and `user_activity`.
 
 pub mod app;
 pub(crate) mod background_tasks;
@@ -15,11 +15,12 @@ pub mod contacts;
 mod credentials;
 pub mod everyday;
 pub mod extras;
-pub mod file_types;
+pub mod file_kinds;
 pub mod game_center;
 pub mod game_controller;
 pub mod gameplay_kit;
 pub mod haptics;
+pub mod item_providers;
 pub mod map_math;
 pub mod network;
 pub mod newer;
@@ -33,6 +34,4 @@ pub mod small_classes;
 pub mod store_kit;
 pub mod system;
 pub mod unavailable;
-pub mod uniform_type_facts;
-pub mod uniform_types;
 pub mod user_activity;

@@ -13,14 +13,14 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::clock::now;
 use super::{
-    is_common_mode, mode_name, runtime_send_f64, thread, timer, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE,
-    STATE_OFFSET, TRACKING_MODE,
+    is_common_mode, mode_name, running, thread, timer, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE, STATE_OFFSET,
+    TRACKING_MODE,
 };
 use crate::apple::core_data::core_foundation::{tell_observers, Activity};
 use crate::apple::core_data::{changes, collections, string};
@@ -32,9 +32,6 @@ use crate::loader::symbols::{self, Registry};
 use crate::loader::translator_link::waiting;
 
 const MAX_IDLE_WAIT_SECONDS: f64 = 0.25;
-const MAX_DEADLINE_SECONDS: f64 = 1e9;
-const CF_RUN_LOOP_RUN_TIMED_OUT: i32 = 3;
-const CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
 /// An end time already past: a run loop given it does one turn and returns.
 #[cfg(test)]
 pub(super) const ALREADY_OVER: f64 = 0.0;
@@ -118,6 +115,10 @@ pub struct Loop {
     ran: AtomicBool,
     /// Set once its thread exits so subsequent work is discarded immediately.
     ended: AtomicBool,
+    /// Set by `CFRunLoopStop` to end the innermost run.
+    pub(super) stopped: AtomicBool,
+    /// How many ports the game added; messages to them wake the loop.
+    pub(super) ports: AtomicUsize,
     /// Currently active run-loop mode (`None` when idle outside a run).
     pub(super) mode: Mutex<Option<String>>,
     /// Test-only flag letting a private loop exercise main-loop scroll-tracking mode switching.
@@ -134,6 +135,8 @@ impl Loop {
             wake: Condvar::new(),
             ran: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            ports: AtomicUsize::new(0),
             mode: Mutex::new(None),
             #[cfg(test)]
             test_main: AtomicBool::new(false),
@@ -162,6 +165,13 @@ impl Loop {
     /// Reports whether posted work will run (true for the main loop or any loop run at least once).
     pub fn runs(&self) -> bool {
         std::ptr::eq(self, &MAIN_LOOP) || self.ran.load(Ordering::Relaxed)
+    }
+
+    /// Whether no work, timer or port is left.
+    pub(super) fn is_idle(&self) -> bool {
+        self.queue.lock().unwrap().is_empty()
+            && self.timers.lock().unwrap().is_empty()
+            && self.ports.load(Ordering::Relaxed) == 0
     }
 
     pub(super) fn notify(&self) {
@@ -249,10 +259,7 @@ pub(super) fn register(registry: &mut Registry) {
         run_loop,
         &[
             ("addTimer:forMode:", run_loop_add_timer as usize),
-            ("runUntilDate:", run_loop_run_until as usize),
-            ("runMode:beforeDate:", run_loop_run_mode as usize),
             ("currentMode", run_loop_current_mode as usize),
-            ("run", run_loop_run as usize),
             ("getCFRunLoop", run_loop_get_cf as usize),
             ("performBlock:", run_loop_perform_block as usize),
             ("performInModes:block:", run_loop_perform_in_modes as usize),
@@ -260,7 +267,7 @@ pub(super) fn register(registry: &mut Registry) {
     );
     registry.function("CFRunLoopGetCurrent", cf_run_loop_get_current as usize);
     registry.function("CFRunLoopGetMain", cf_run_loop_get_main as usize);
-    registry.function("CFRunLoopRunInMode", cf_run_loop_run_in_mode as usize);
+    running::register(run_loop, registry);
 }
 
 /// Returns the main loop plus every thread run loop created so far.
@@ -346,8 +353,39 @@ pub(super) fn current_loop() -> &'static Loop {
     loop_of(current_run_loop())
 }
 
-/// Runs `run_loop`'s queued work and due timers in `mode` until `until` (or one handled round).
+/// How a run of a loop came to its end.
+pub(super) enum End {
+    /// Its time was over, or its loop had nothing left; `handled` says whether it did anything.
+    TimedOut { handled: bool },
+    /// `CFRunLoopStop` ended it.
+    Stopped,
+    /// It did one round of work and was asked for no more.
+    Handled,
+}
+
+/// The same as `run_turns`, going on where `CFRunLoopStop` only ends one of Apple's inner runs.
 pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: bool, mode: &str) -> bool {
+    loop {
+        match run_turns(run_loop, until, once, mode, None) {
+            End::TimedOut { handled } => return handled,
+            End::Handled => return true,
+            End::Stopped if once => return true,
+            End::Stopped => {}
+        }
+    }
+}
+
+/// Runs `run_loop`'s queued work and due timers in `mode` until `until`, a stop, or one handled round (`once`).
+///
+/// With `leaves_empty`, the loop's own object, it also ends when nothing is left to wait for.
+pub(super) fn run_turns(
+    run_loop: &'static Loop,
+    until: Option<f64>,
+    once: bool,
+    mode: &str,
+    leaves_empty: Option<Id>,
+) -> End {
+    run_loop.stopped.store(false, Ordering::SeqCst);
     run_loop.ran.store(true, Ordering::Relaxed);
     /// Restores the enclosing run-loop mode when a nested run finishes or unwinds.
     struct Running(&'static Loop, Option<String>);
@@ -433,7 +471,7 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
                 main_work(main, counted::dealloc_pending);
             }
             tell(turn_mode, Activity::Exit);
-            return true;
+            return End::Handled;
         }
         let pictures = std::ptr::eq(run_loop, &MAIN_LOOP) && crate::apple::graphics::pictures::active();
         if main && !pictures {
@@ -455,8 +493,16 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
         if let Some(end) = until {
             if current >= end {
                 tell(turn_mode, Activity::Exit);
-                return handled;
+                return End::TimedOut { handled };
             }
+        }
+        if run_loop.stopped.swap(false, Ordering::SeqCst) {
+            tell(turn_mode, Activity::Exit);
+            return End::Stopped;
+        }
+        if leaves_empty.is_some_and(|object| running::is_empty(run_loop, object)) {
+            tell(turn_mode, Activity::Exit);
+            return End::TimedOut { handled };
         }
         let mut wait_until = next_timer.unwrap_or(current + MAX_IDLE_WAIT_SECONDS);
         let marks = changes::elsewhere();
@@ -474,6 +520,7 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
         let guard = run_loop.queue.lock().unwrap();
         let marked = pictures && changes::elsewhere() != marks;
         if !marked
+            && !run_loop.stopped.load(Ordering::SeqCst)
             && !guard
                 .iter()
                 .any(|(number, work)| runs_now(*number, work, turn_mode, u64::MAX))
@@ -501,16 +548,6 @@ pub(super) extern "C" fn run_loop_current_mode(this: Id, _: Sel) -> Id {
 
 pub(super) extern "C" fn run_loop_add_timer(this: Id, _: Sel, timer_object: Id, mode: Id) {
     timer::schedule(timer_object, loop_of(this), &mode_name(mode));
-}
-
-/// `CFRunLoopRunInMode(mode, seconds, returnAfterSourceHandled)`.
-pub(super) extern "C" fn cf_run_loop_run_in_mode(mode: Id, seconds: f64, return_after: u8) -> i32 {
-    let until = now() + seconds.clamp(0.0, MAX_DEADLINE_SECONDS);
-    if run_loop_until(current_loop(), Some(until), return_after != 0, &mode_name(mode)) && return_after != 0 {
-        CF_RUN_LOOP_RUN_HANDLED_SOURCE
-    } else {
-        CF_RUN_LOOP_RUN_TIMED_OUT
-    }
 }
 
 fn runs_in(work: &Work, mode: &str) -> bool {
@@ -637,35 +674,12 @@ fn mode_object(name: &str) -> Id {
     object
 }
 
-fn date_deadline(date: Id) -> f64 {
-    let seconds = if date == 0 {
-        0.0
-    } else {
-        runtime_send_f64(date, "timeIntervalSinceNow")
-    };
-    now() + seconds.clamp(0.0, MAX_DEADLINE_SECONDS)
-}
-
 extern "C" fn run_loop_current(_: Class, _: Sel) -> Id {
     current_run_loop()
 }
 
 extern "C" fn run_loop_main(_: Class, _: Sel) -> Id {
     main_run_loop()
-}
-
-extern "C" fn run_loop_run_until(this: Id, _: Sel, date: Id) {
-    run_loop_until(loop_of(this), Some(date_deadline(date)), false, DEFAULT_MODE);
-}
-
-/// `-runMode:beforeDate:` handles at most one round of work before `date`.
-extern "C" fn run_loop_run_mode(this: Id, _: Sel, mode: Id, date: Id) -> bool {
-    run_loop_until(loop_of(this), Some(date_deadline(date)), true, &mode_name(mode));
-    true
-}
-
-extern "C" fn run_loop_run(this: Id, _: Sel) {
-    run_loop_until(loop_of(this), None, false, DEFAULT_MODE);
 }
 
 extern "C" fn run_loop_get_cf(this: Id, _: Sel) -> Id {

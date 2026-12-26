@@ -15,6 +15,7 @@
 //!
 //! For tests only: how they wait for another thread (`test_gate`).
 
+pub(crate) mod answer_blocks;
 pub mod bridge_hooks;
 pub mod counted;
 #[cfg(test)]

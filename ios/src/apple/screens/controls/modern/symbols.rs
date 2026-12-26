@@ -5,14 +5,17 @@
 //!
 //! Main parts, in order: `named`, `with_configuration`, and `is_symbol`.
 
+use super::saved_pictures::BASELINE;
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::{is_drawn_symbol, symbol_picture};
 use crate::apple::shared::counted;
-use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
 
 /// The size a symbol has when nothing says another.
 const USUAL_POINTS: f64 = 17.0;
+/// How far above a symbol's bottom the line lies that letters stand on, for each point of size.
+const BASELINE_PART: f64 = 0.196;
 /// How thick lines are for `UIImageSymbolWeight` 1 to 9, regular being the fourth.
 const WEIGHTS: [f64; 9] = [0.4, 0.55, 0.75, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0];
 /// `UIImageSymbolScale` small, medium and large.
@@ -35,6 +38,7 @@ pub(super) fn named(name: Id, configuration: Id) -> Id {
     if picture != 0 {
         property_set_object(picture, "symbolName", name);
         property_set_object(picture, "symbolConfiguration", configuration);
+        property_set(picture, BASELINE, (points * BASELINE_PART).to_bits());
     }
     picture
 }

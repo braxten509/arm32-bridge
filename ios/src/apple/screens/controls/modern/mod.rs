@@ -10,6 +10,7 @@ pub(super) mod button_looks;
 mod control_settings;
 mod menus;
 mod pictures;
+mod saved_pictures;
 mod screen_settings;
 mod symbols;
 mod system_colors;

@@ -1,0 +1,398 @@
+# Every kind of file an iPhone (simulator) knows by itself, as its own calls answer.
+# Of kinds that share an ending or MIME name, the one the phone prefers comes first.
+# Columns: identifier, constant, direct parents, endings, MIME names, words, address. Lists are split by '|'.
+com.adobe.encapsulated-postscript		com.adobe.postscript	eps		Encapsulated PostScript®
+com.adobe.fdf		public.data	fdf		Adobe Acrobat Forms Document (FDF)
+com.adobe.flash.video		public.movie	flv|f4v|f4p|f4a|f4b	video/x-flv	Flash video
+com.adobe.illustrator.ai-image		public.image	ai		Adobe Illustrator document
+com.adobe.pdf	UTTypePDF	public.data|public.composite-content	pdf	application/pdf	PDF document
+com.adobe.photoshop-image		public.image	psd	image/vnd.adobe.photoshop|image/photoshop|image/x-photoshop|image/psd|application/photoshop	Adobe Photoshop document
+com.adobe.photoshop-large-image		public.image	psb		Adobe Photoshop large document
+com.adobe.postscript		public.data|public.composite-content	ps	application/postscript	PostScript®
+com.adobe.postscript-font		public.font			PostScript® font
+com.adobe.postscript-pfa-font		com.adobe.postscript-font	pfa		PostScript® Type 1 outline font
+com.adobe.postscript-pfb-font		com.adobe.postscript-font	pfb		PostScript® Type 1 outline font
+com.adobe.raw-image	UTTypeDNG	public.camera-raw-image	dng	image/x-adobe-dng	Adobe raw image
+com.adobe.xfdf		public.data|public.composite-content	xfdf		Adobe Acrobat Forms Document (XFDF)
+com.allume.stuffit-archive		public.data|public.archive			StuffIt archive family
+com.apple.alias-file	UTTypeAliasFile	public.data|com.apple.resolvable			alias
+com.apple.applescript.script	UTTypeOSAScript	public.data|public.script	scpt		AppleScript
+com.apple.applescript.script-bundle	UTTypeOSAScriptBundle	com.apple.bundle|com.apple.package	scptd		Script bundle
+com.apple.applescript.text	UTTypeAppleScript	public.script	applescript		AppleScript text
+com.apple.applesingle-archive		public.data|public.archive	as		AppleSingle archive
+com.apple.application	UTTypeApplication	public.executable			application
+com.apple.application-and-system-extension	UTTypeApplicationExtension	com.apple.xpc-service	appex		Application and System Extension
+com.apple.application-bundle	UTTypeApplicationBundle	com.apple.application|com.apple.localizable-name-bundle|com.apple.package	app		application
+com.apple.application-file		com.apple.application|public.data	app		application
+com.apple.archive	UTTypeAppleArchive	public.data|public.archive	aar|yaa		Apple Archive
+com.apple.arobject	UTTypeARReferenceObject	public.data	arobject		AR Reference Object
+com.apple.property-list	UTTypePropertyList	public.data	plist		property list
+com.apple.xml-property-list	UTTypeXMLPropertyList	public.xml|com.apple.property-list	plist		XML property list
+com.apple.binary-property-list	UTTypeBinaryPropertyList	com.apple.property-list	plist		binary property list
+com.apple.ascii-property-list		public.text|com.apple.property-list	plist		ASCII property list
+com.apple.binhex-archive		public.data|public.archive	hqx	application/mac-binhex40|application/mac-binhex|application/binhex	BinHex archive
+com.apple.bookmark	UTTypeURLBookmarkData	public.data|com.apple.resolvable			bookmark
+com.apple.bundle	UTTypeBundle	public.directory			bundle
+com.apple.colorsync-profile		public.data	icc|icm|pf		ColorSync profile
+com.apple.coreaudio-format		public.audio	caf		Apple CoreAudio format
+com.apple.coreml.mlpackage		com.apple.package	mlpackage		Core ML Machine Learning Model Package
+com.apple.coreml.model		public.data	mlmodel|mlkitmodel		Core ML Machine Learning Model
+com.apple.crashreport		public.utf8-plain-text|public.log	crash		Crash Report
+com.apple.file-internet-location		com.apple.internet-location	fileloc		file internet location
+com.apple.flat-rtfd	UTTypeFlatRTFD	public.data|public.composite-content			rich text with attachments (RTFD) data
+com.apple.framework	UTTypeFramework	com.apple.bundle	framework		framework
+com.apple.garageband.project		com.apple.package|public.audiovisual-content	band|gbproj		GarageBand Project	http://www.apple.com/ilife/garageband/
+com.apple.generic-bundle		com.apple.bundle|com.apple.package	bundle		bundle
+com.apple.generic-internet-location		com.apple.internet-location	inetloc		internet location
+com.apple.hangreport		public.utf8-plain-text|public.log	hang		Hang Report
+com.apple.haptics.ahap	UTTypeAHAP	public.haptics-content|public.json	ahap		Apple Haptics Audio Pattern
+com.apple.ical.ics		public.text|public.item|public.calendar-event	ics	text/calendar	ICS File
+com.apple.ical.vcs		public.text|public.item|public.calendar-event	vcs|vcal	text/x-vcalendar	VCS File
+com.apple.icns	UTTypeICNS	public.image	icns		Apple icon image
+com.apple.installer-distribution-package		com.apple.bundle|com.apple.package	dist|distz		Installer distribution
+com.apple.installer-package-archive		public.data|public.archive	pkg|mpkg		Installer package archive
+com.apple.installer-meta-package		com.apple.bundle|com.apple.package	mpkg		Installer package
+com.apple.installer-package		com.apple.bundle|com.apple.package	pkg		Installer package
+com.apple.internet-location	UTTypeInternetLocation	public.stored-url|public.data			internet location
+com.apple.iwork.keynote.key		com.apple.package|public.presentation|com.apple.keynote.key	key		Keynote document	http://www.apple.com/iwork/keynote/
+com.apple.iwork.keynote.kth		com.apple.package|public.presentation|com.apple.keynote.kth	kth		Keynote theme	http://www.apple.com/iwork/keynote/
+com.apple.iwork.keynote.sffkey		public.data|public.presentation	key	application/x-iwork-keynote-sffkey	Keynote document	http://www.apple.com/iwork/keynote/
+com.apple.iwork.keynote.sffkth		public.data|public.presentation	kth	application/x-iwork-keynote-sffkth	Keynote theme	http://www.apple.com/iwork/keynote/
+com.apple.iwork.numbers.numbers		com.apple.package|public.composite-content|public.spreadsheet	numbers		Numbers document	http://www.apple.com/iwork/numbers/
+com.apple.iwork.numbers.sffnumbers		public.data|public.composite-content|public.spreadsheet	numbers	application/x-iwork-numbers-sffnumbers	Numbers document	http://www.apple.com/iwork/numbers/
+com.apple.iwork.pages.pages		com.apple.package|public.composite-content	pages		Pages document	http://www.apple.com/iwork/pages/
+com.apple.iwork.pages.sffpages		public.data|public.composite-content	pages	application/x-iwork-pages-sffpages	Pages document	http://www.apple.com/iwork/pages/
+com.apple.kernel-extension		com.apple.bundle|com.apple.package	kext		Kernel Extension
+com.apple.keynote.key		com.apple.package|public.presentation			Keynote document
+com.apple.keynote.kth		com.apple.package|public.presentation			Keynote theme
+com.apple.linkpresentation.metadata	UTTypeLinkPresentationMetadata	public.data			Link Presentation URL Metadata
+com.apple.live-photo	UTTypeLivePhoto				Live Photo
+com.apple.private.live-photo-bundle		com.apple.live-photo|com.apple.bundle|com.apple.package	pvt		Live Photo
+com.apple.live-photo-bundle		com.apple.package	pvt		Live Photo bundle
+com.apple.localizable-name-bundle		com.apple.bundle			bundle
+com.apple.localized-pdf-bundle		com.apple.localizable-name-bundle|com.apple.package|public.composite-content	lpdf		localized PDF
+com.apple.log		public.plain-text|public.log	log		text
+com.apple.m4a-audio		public.mpeg-4-audio	m4a	audio/x-m4a	Apple MPEG-4 audio
+com.apple.m4v-video		public.mpeg-4	m4v	video/x-m4v	Apple MPEG-4 movie
+com.apple.macbinary-archive		public.data|public.archive	bin	application/macbinary|application/x-macbinary	MacBinary archive
+com.apple.mach-o-binary		public.unix-executable			Mach-O binary
+com.apple.mach-o-dylib		com.apple.mach-o-binary	dylib		Mach-O dynamic library
+com.apple.macpaint-image		public.image	pntg		MacPaint image
+com.apple.metadata-importer	UTTypeSpotlightImporter	com.apple.plugin	mdimporter		Spotlight importer
+com.apple.mobileconfig		public.xml	mobileconfig|mobile	application/x-apple-aspen-config	Mobile configuration
+com.apple.mobileprovision		public.data	mobileprovision	application/x-apple-aspen-mobileprovision	mobile provision
+com.apple.mount-point	UTTypeMountPoint	public.item|com.apple.resolvable			mount point
+com.apple.mpeg-4-ringtone		public.mpeg-4-audio	m4r	audio/x-m4r	Ringtone
+com.apple.package	UTTypePackage	public.directory			Package
+com.apple.photos.apple-adjustment-envelope		com.apple.property-list|public.data	aae		AAE Sidecar
+com.apple.pict		public.image	pict|pct|pic	image/pict|image/x-pict|image/x-macpict	QuickDraw picture
+com.apple.pkpass		com.apple.bundle|com.apple.package	pkpass	application/vnd.apple.pkpass	Pass
+com.apple.pkpass-data		public.data	pkpass		Pass
+com.apple.pkpasses-data		public.data	pkpasses	application/vnd.apple.pkpasses	Passes
+com.apple.plugin	UTTypePluginBundle	com.apple.bundle|com.apple.package	plugin		plug-in
+com.compuserve.gif	UTTypeGIF	public.image	gif	image/gif	GIF image
+com.apple.private.auto-loop-gif			gif		Live Photo Loop GIF
+com.apple.private.photos.drag-n-drop.live-photo-bundle			pvt		Live Photo bundle for Drag-n-Drop
+com.apple.private.photos.live-wallpaper			pvt		Live Wallpaper
+com.apple.quicktime-movie	UTTypeQuickTimeMovie	public.movie	mov|qt	video/quicktime	QuickTime movie
+com.apple.private.photos.mail-movie-export		com.apple.quicktime-movie	mov		Photo Picker Mail Movie Export
+com.apple.protected-mpeg-4-audio	UTTypeAppleProtectedMPEG4Audio	public.audio	m4p		protected MPEG-4 audio
+com.apple.protected-mpeg-4-audio-b		com.apple.protected-mpeg-4-audio	m4b		protected MPEG-4 audio
+com.apple.protected-mpeg-4-video	UTTypeAppleProtectedMPEG4Video	com.apple.m4v-video			protected MPEG-4 movie
+com.apple.quicklook-generator	UTTypeQuickLookGenerator	com.apple.plugin	qlgenerator		QuickLook preview generator
+com.apple.quicktime-image		public.image	qtif|qti	image/x-quicktime	QuickTime image
+com.apple.reality	UTTypeRealityFile	public.data	reality	model/vnd.reality	Reality File
+com.apple.resolvable	UTTypeResolvable				resolvable
+com.apple.rez-source		public.source-code	r		Rez source code
+com.apple.rtfd	UTTypeRTFD	com.apple.package|public.composite-content	rtfd		rich text with attachments (RTFD)
+com.apple.safari.download		public.data	download		Safari download
+com.apple.scenekit.scene	UTTypeSceneKitScene	public.data|public.3d-content	scn|scnz		SceneKit serialized format
+com.apple.service-application		com.apple.application-bundle	service		application
+com.apple.shortcut		public.data|public.content	shortcut		Shortcut
+com.apple.shortcuts.workflow-file		com.apple.property-list|public.content	wflow		Shortcut
+com.apple.spinreport		public.utf8-plain-text|public.log	spin		Spin Report
+com.apple.symbol-export		public.source-code	exp		symbol export list
+com.apple.systempreference.prefpane	UTTypeSystemPreferencesPane	com.apple.package|com.apple.bundle	prefpane		System Preference pane
+com.apple.truetype-datafork-suitcase-font		public.truetype-font	dfont		TrueType® datafork font
+com.apple.web-internet-location		com.apple.internet-location	webloc		web internet location
+com.apple.webarchive	UTTypeWebArchive	public.data|public.composite-content	webarchive	application/x-webarchive	web archive
+com.apple.xar-archive		public.data|public.archive	xar		XAR Archive
+com.apple.xip-archive		com.apple.xar-archive	xip		XIP Secure Archive
+com.apple.xpc-service	UTTypeXPCService	com.apple.bundle|com.apple.package	xpc		XPC Service
+com.audible.aa-audio		public.audio			Audible.com Audio
+com.audible.aa-audiobook		com.audible.aa-audio	aa	audio/audible|audio/x-pn-audibleaudio|audio/x-audible	Audible.com Audiobook
+com.audible.aax-audiobook		com.audible.aa-audio	aax	audio/vnd.audible.aax	Audible.com Audiobook
+com.canon.cr2-raw-image		public.camera-raw-image	cr2	image/x-canon-cr2	Canon CR2 raw image
+com.canon.cr3-raw-image		public.camera-raw-image	cr3	image/x-canon-cr3	Canon CR3 raw image
+com.canon.crw-raw-image		public.camera-raw-image	crw	image/x-canon-crw	Canon CRW raw image
+public.tiff	UTTypeTIFF	public.image	tiff|tif	image/tiff	TIFF image
+com.canon.tif-raw-image		public.camera-raw-image	tif	image/x-canon-tif	Canon TIF raw image
+com.epson.raw-image		public.camera-raw-image	erf	image/x-epson-erf	Epson raw image
+com.fuji.raw-image		public.camera-raw-image	raf	image/x-fuji-raf	Fuji raw image
+com.hasselblad.3fr-raw-image		public.camera-raw-image	3fr	image/x-hasselblad-3fr	Hasselblad 3FR raw image
+com.hasselblad.fff-raw-image		public.camera-raw-image	fff	image/x-hasselblad-fff	Hasselblad FFF raw image
+com.ilm.openexr-image	UTTypeEXR	public.image	exr		OpenEXR image
+com.kodak.flashpix-image		public.image	fpx	image/fpx|application/vnd.fpx	FlashPix image
+com.kodak.raw-image		public.camera-raw-image	dcr	image/x-kodak-dcr	Kodak raw image
+com.konicaminolta.raw-image		public.camera-raw-image	mrw	image/x-minolta-mrw	Minolta raw image
+com.leafamerica.raw-image		public.camera-raw-image	mos	image/x-leaf-mos	Leaf raw image
+com.panasonic.raw-image		public.camera-raw-image	raw	image/x-panasonic-raw	Panasonic raw image
+com.leica.raw-image		public.camera-raw-image	raw	image/x-leica-raw	Leica raw image
+com.leica.rwl-raw-image		public.camera-raw-image	rwl	image/x-leica-rwl	Leica raw image
+com.microsoft.advanced-stream-redirector		public.audiovisual-content|public.xml	asx	video/x-ms-asx	Advanced Stream Redirector
+com.microsoft.advanced-systems-format		public.audiovisual-content	asf	video/x-ms-asf	Microsoft Advanced Systems Format
+com.microsoft.bmp	UTTypeBMP	public.image	bmp|dib	image/bmp	Windows BMP image
+com.microsoft.cab		public.data|public.archive	cab		Microsoft Cabinet archive	https://docs.microsoft.com/en-us/windows/win32/msi/cabinet-files
+com.microsoft.excel.sheet.binary.macroenabled		public.zip-archive|public.composite-content|public.spreadsheet|public.executable	xlsb	application/vnd.ms-excel.sheet.binary.macroenabled.12	Microsoft Excel 2007 spreadsheet (macros enabled)
+com.microsoft.excel.xla		public.data	xla		Microsoft Excel add-in
+com.microsoft.excel.xls		public.data|public.composite-content|public.spreadsheet	xls	application/vnd.ms-excel|application/msexcel	Microsoft Excel 97-2004 worksheet
+com.microsoft.excel.xlt		public.data|public.spreadsheet	xlt	application/vnd.ms-excel|application/msexcel	Microsoft Excel 97-2004 template
+com.microsoft.excel.xlw		public.data|public.spreadsheet	xlw	application/vnd.ms-excel|application/msexcel	Microsoft Excel 97-2004 workspace
+com.microsoft.ico	UTTypeICO	public.image	ico	image/vnd.microsoft.icon	Windows icon image
+com.microsoft.internet-shortcut	UTTypeInternetShortcut	public.stored-url|public.data	url		Windows Internet shortcut
+com.microsoft.powerpoint.ppt		public.data|public.presentation	ppt	application/vnd.ms-powerpoint|application/mspowerpoint	Microsoft PowerPoint 97-2004 presentation
+com.microsoft.powerpoint.pot		public.data|public.presentation	pot	application/vnd.ms-powerpoint|application/mspowerpoint	Microsoft PowerPoint 97-2004 template
+com.microsoft.powerpoint.pps		public.data|public.presentation	pps	application/vnd.ms-powerpoint|application/mspowerpoint	Microsoft PowerPoint 97-2004 slide show
+com.microsoft.waveform-audio	UTTypeWAV	public.audio	wav|wave|bwf	audio/vnd.wave|audio/wav|audio/wave|audio/x-wav	Waveform audio
+com.microsoft.windows-executable	UTTypeEXE	public.data|public.executable	exe	application/x-msdownload	Microsoft Windows application
+com.microsoft.windows-dynamic-link-library		public.data|public.executable	dll	application/x-msdownload	Microsoft dynamic link library
+com.microsoft.windows-media-wax		public.audio|com.microsoft.advanced-stream-redirector	wax	video/x-ms-wax	Windows media audio
+com.microsoft.windows-media-wm		public.movie|com.microsoft.advanced-systems-format	wm	video/x-ms-wm	Windows media
+com.microsoft.windows-media-wma		public.audio|com.microsoft.advanced-systems-format	wma	video/x-ms-wma	Windows media audio
+com.microsoft.windows-media-wmp		public.movie|com.microsoft.advanced-systems-format	wmp	video/x-ms-wmp	Windows media
+com.microsoft.windows-media-wmv		public.movie|com.microsoft.advanced-systems-format	wmv	video/x-ms-wmv	Windows media
+com.microsoft.windows-media-wmx		public.movie|com.microsoft.advanced-stream-redirector	wmx	video/x-ms-wmx	Windows media
+com.microsoft.windows-media-wvx		public.movie|com.microsoft.advanced-stream-redirector	wvx	video/x-ms-wvx	Windows media
+com.microsoft.word.doc		public.data|public.composite-content	doc	application/msword	Microsoft Word 97-2004 document
+com.microsoft.word.dot		public.data|public.composite-content	dot	application/msword	Microsoft Word 97-2004 template
+public.xml	UTTypeXML	public.text	xml	application/xml|text/xml	XML text
+com.microsoft.word.wordml		public.xml|public.composite-content	xml		Microsoft Word 2003 XML document
+com.netscape.javascript-source	UTTypeJavaScript	public.script|public.executable	js|jscript|javascript|mjs	text/javascript	JavaScript
+com.nikon.nrw-raw-image		public.camera-raw-image	nrw	image/x-nikon-nrw	Nikon NRW raw image
+com.nikon.raw-image		public.camera-raw-image	nef	image/x-nikon-nef	Nikon raw image
+com.olympus.raw-image		public.camera-raw-image	orf|ori	image/x-olympus-orf	Olympus raw image
+com.olympus.sr-raw-image		com.olympus.raw-image	orf	image/x-olympus-sr	Olympus SR raw image
+com.olympus.or-raw-image		com.olympus.raw-image	orf	image/x-olympus-or	Olympus OR raw image
+com.panasonic.rw2-raw-image		public.camera-raw-image	rw2	image/x-panasonic-rw2	Panasonic raw 2 image
+com.pentax.raw-image		public.camera-raw-image	pef	image/x-pentax-pef	Pentax raw image
+com.phaseone.raw-image		public.camera-raw-image	iiq	image/x-phaseone-iiq	Phase One raw image
+com.pixar.universal-scene-description	UTTypeUSD	public.3d-content|public.data	usd|usdc		Universal Scene Description	http://openusd.org
+com.pixar.universal-scene-description-mobile	UTTypeUSDZ	com.pixar.universal-scene-description	usdz	model/vnd.usdz+zip	Universal Scene Description Package	http://openusd.org
+com.pixar.universal-scene-description-utf8		com.pixar.universal-scene-description|public.utf8-plain-text	usda		Universal Scene Description	http://openusd.org
+com.pkware.zip-archive		public.data|public.archive			PKZip archive
+com.real.realaudio		public.audio	ram|ra	audio/vnd.rn-realaudio|audio/x-pn-realaudio|audio/x-realaudio	RealMedia Audio
+com.real.realmedia		public.movie	rm	application/vnd.rn-realmedia	RealMedia
+com.real.realmedia-vbr		public.movie	rmvb	application/vnd.rn-realmedia-vbr	RealMedia Variable Bitrate
+com.rsa.pkcs-12	UTTypePKCS12	public.data	p12|pfx	application/x-pkcs12	personal information exchange (PKCS#12)
+com.samsung.raw-image		public.camera-raw-image	srw	image/x-samsung-srw	Samsung raw image
+com.scenarist.closed-caption		public.text	scc		Scenarist Closed Caption
+com.sgi.sgi-image		public.image	sgi	image/sgi	Silicon Graphics image
+com.sony.arw-raw-image		public.camera-raw-image	arw	image/x-sony-arw	Sony ARW raw image
+com.sony.raw-image		public.camera-raw-image	srf	image/x-sony-srf	Sony raw image
+com.sony.sr2-raw-image		public.camera-raw-image	sr2	image/x-sony-sr2	Sony SR2 raw image
+com.soundblaster.soundfont		public.audio	sf2		SoundFont audio
+com.stuffit.archive.sit		com.allume.stuffit-archive	sit|sea	application/x-stuffit|application/x-sit	StuffIt archive
+com.stuffit.archive.sitx		com.allume.stuffit-archive	sitx	application/x-stuffitx|application/x-sitx	StuffIt X archive
+com.sun.java-archive		public.zip-archive|public.executable	jar	application/java-archive	Java archive
+com.sun.java-class		public.data|public.executable	class		Java class
+com.sun.java-source		public.source-code	java|jav		Java source code
+com.sun.java-web-start		public.xml	jnlp	application/x-java-jnlp-file|application/jnlp	Java web start
+com.sun.web-application-archive		com.sun.java-archive	war		web application archive
+com.truevision.tga-image		public.image	tga	image/targa|image/tga|application/tga	TGA image
+net.daringfireball.markdown	UTTypeMarkdown	public.plain-text	md	text/x-markdown	Markdown content
+org.3gpp.adaptive-multi-rate-audio		public.audio	amr	audio/amr	Adaptive Multi-rate audio
+org.7-zip.7-zip-archive		public.data|public.archive	7z	application/x-7z-compressed	7-Zip archive	https://www.7-zip.org/7z.html
+org.gnu.gnu-tar-archive		public.data|public.archive	gtar	application/x-gtar	GNU tar archive
+org.gnu.gnu-zip-archive	UTTypeGZIP	public.data|public.archive	gz|gzip	application/x-gzip|application/gzip	GZip archive
+org.gnu.gnu-zip-tar-archive		org.gnu.gnu-zip-archive	tgz		gzip tar archive
+org.idpf.epub-container	UTTypeEPUB	public.data|public.composite-content	epub	application/epub+zip	EPUB publication
+org.khronos.collada.digital-asset-exchange		public.xml|public.audiovisual-content|public.3d-content	dae		Digital Asset Exchange (DAE)
+org.nema.dicom		public.image	dcm|dicom	application/dicom	DICOM	http://dicom.nema.org
+org.oasis-open.opendocument		public.data			OpenDocument
+org.oasis-open.opendocument.chart		org.oasis-open.opendocument|public.composite-content	odc	application/vnd.oasis.opendocument.chart	OpenDocument chart
+public.opentype-collection-font		public.opentype-font	otc		PostScript® OpenType® collection font
+org.oasis-open.opendocument.chart-template		org.oasis-open.opendocument|public.composite-content	otc	application/vnd.oasis.opendocument.chart-template	OpenDocument chart template
+org.oasis-open.opendocument.database		public.data|public.content|public.database	odb	application/vnd.oasis.opendocument.database	OpenDocument database
+org.oasis-open.opendocument.formula		org.oasis-open.opendocument|public.content	odf	application/vnd.oasis.opendocument.formula	OpenDocument formula
+public.opentype-font		public.font	otf	font/otf	PostScript® OpenType® font
+org.oasis-open.opendocument.formula-template		org.oasis-open.opendocument|public.content	otf	application/vnd.oasis.opendocument.formula-template	OpenDocument formula template
+org.oasis-open.opendocument.graphics		org.oasis-open.opendocument|public.composite-content	odg	application/vnd.oasis.opendocument.graphics	OpenDocument graphics
+org.oasis-open.opendocument.graphics-template		org.oasis-open.opendocument|public.composite-content	otg	application/vnd.oasis.opendocument.graphics-template	OpenDocument graphics template
+org.oasis-open.opendocument.image		org.oasis-open.opendocument|public.image	odi	application/vnd.oasis.opendocument.image	OpenDocument image
+org.oasis-open.opendocument.image-template		org.oasis-open.opendocument|public.image	oti	application/vnd.oasis.opendocument.image-template	OpenDocument image template
+org.oasis-open.opendocument.presentation		org.oasis-open.opendocument|public.composite-content|public.presentation	odp	application/vnd.oasis.opendocument.presentation	OpenDocument presentation
+org.oasis-open.opendocument.presentation-template		org.oasis-open.opendocument|public.composite-content|public.presentation	otp	application/vnd.oasis.opendocument.presentation-template	OpenDocument presentation template
+org.oasis-open.opendocument.spreadsheet		org.oasis-open.opendocument|public.composite-content|public.spreadsheet	ods	application/vnd.oasis.opendocument.spreadsheet	OpenDocument spreadsheet
+org.oasis-open.opendocument.spreadsheet-template		org.oasis-open.opendocument|public.composite-content|public.spreadsheet	ots	application/vnd.oasis.opendocument.spreadsheet-template	OpenDocument spreadsheet template
+org.oasis-open.opendocument.text		org.oasis-open.opendocument|public.composite-content	odt	application/vnd.oasis.opendocument.text	OpenDocument text
+org.oasis-open.opendocument.text-master		org.oasis-open.opendocument|public.composite-content	odm	application/vnd.oasis.opendocument.text-master	OpenDocument text master
+org.oasis-open.opendocument.text-template		org.oasis-open.opendocument|public.composite-content	ott	application/vnd.oasis.opendocument.text-template	OpenDocument text template
+org.oasis-open.opendocument.text-web		org.oasis-open.opendocument|public.composite-content	oth	application/vnd.oasis.opendocument.text-web	OpenDocument HTML template
+public.midi-audio	UTTypeMIDI	public.audio	midi|mid|smf|kar	audio/midi|audio/x-midi	MIDI audio
+org.openoffice.formula		public.data|public.content	sxm|smf	application/vnd.sun.xml.math|application/vnd.stardivision.math	OpenOffice.org 1.0 Formula
+org.openoffice.graphics		public.data|public.content	sxd|sda	application/vnd.sun.xml.draw|application/vnd.stardivision.draw	OpenOffice.org 1.0 Drawing
+org.openoffice.graphics-template		public.data|public.content	std	application/vnd.sun.xml.draw.template	OpenOffice.org 1.0 Drawing Template
+org.openoffice.presentation		public.data|public.content|public.presentation	sxi|sdd|sdp	application/vnd.sun.xml.impress|application/vnd.stardivision.impress|application/vnd.stardivision.impress-packed	OpenOffice.org 1.0 Presentation
+org.openoffice.presentation-template		public.data|public.content|public.presentation	sti	application/vnd.sun.xml.impress.template	OpenOffice.org 1.0 Presentation Template
+org.openoffice.spreadsheet		public.data|public.spreadsheet	sxc|sdc	application/vnd.sun.xml.calc|application/vnd.stardivision.calc	OpenOffice.org 1.0 Spreadsheet
+org.openoffice.spreadsheet-template		public.data|public.spreadsheet	stc	application/vnd.sun.xml.calc.template	OpenOffice.org 1.0 Spreadsheet Template
+org.openoffice.text		public.data|public.content	sxw|sdw	application/vnd.sun.xml.writer|application/vnd.stardivision.writer	OpenOffice.org 1.0 Text
+org.openoffice.text-master		public.data|public.content	sxg	application/vnd.sun.xml.writer.global	OpenOffice.org 1.0 Master
+org.openoffice.text-template		public.data|public.content	stw	application/vnd.sun.xml.writer.template	OpenOffice.org 1.0 Text Template
+org.openxmlformats.openxml		public.data			Office Open XML
+org.openxmlformats.presentationml.presentation		org.openxmlformats.openxml|public.presentation	pptx	application/vnd.openxmlformats-officedocument.presentationml.presentation	Office Open XML presentation
+org.openxmlformats.presentationml.presentation.macroenabled		org.openxmlformats.openxml|public.presentation|public.executable	pptm	application/vnd.ms-powerpoint.presentation.macroenabled.12	Office Open XML presentation (macros enabled)
+org.openxmlformats.presentationml.slideshow		org.openxmlformats.openxml|public.presentation	ppsx	application/vnd.openxmlformats-officedocument.presentationml.slideshow	Office Open XML slide show
+org.openxmlformats.presentationml.slideshow.macroenabled		org.openxmlformats.openxml|public.presentation|public.executable	ppsm	application/vnd.ms-powerpoint.slideshow.macroenabled.12	Office Open XML slide show (macros enabled)
+org.openxmlformats.presentationml.template		org.openxmlformats.openxml|public.presentation	potx	application/vnd.openxmlformats-officedocument.presentationml.template	Office Open XML presentation template
+org.openxmlformats.presentationml.template.macroenabled		org.openxmlformats.openxml|public.presentation|public.executable	potm	application/vnd.ms-powerpoint.template.macroenabled.12	Office Open XML presentation template (macros enabled)
+org.openxmlformats.spreadsheetml.sheet		org.openxmlformats.openxml|public.composite-content|public.spreadsheet	xlsx	application/vnd.openxmlformats-officedocument.spreadsheetml.sheet	Office Open XML spreadsheet
+org.openxmlformats.spreadsheetml.sheet.macroenabled		org.openxmlformats.openxml|public.composite-content|public.spreadsheet|public.executable	xlsm	application/vnd.ms-excel.sheet.macroenabled.12	Office Open XML spreadsheet (macros enabled)
+org.openxmlformats.spreadsheetml.template		org.openxmlformats.openxml|public.composite-content|public.spreadsheet	xltx	application/vnd.openxmlformats-officedocument.spreadsheetml.template	Office Open XML spreadsheet template
+org.openxmlformats.spreadsheetml.template.macroenabled		org.openxmlformats.openxml|public.composite-content|public.spreadsheet|public.executable	xltm	application/vnd.ms-excel.template.macroenabled.12	Office Open XML spreadsheet template (macros enabled)
+org.openxmlformats.wordprocessingml.document		org.openxmlformats.openxml|public.composite-content	docx	application/vnd.openxmlformats-officedocument.wordprocessingml.document	Office Open XML word processing document
+org.openxmlformats.wordprocessingml.document.macroenabled		org.openxmlformats.openxml|public.composite-content|public.executable	docm	application/vnd.ms-word.document.macroenabled.12	Office Open XML word processing document (macros enabled)
+org.openxmlformats.wordprocessingml.template		org.openxmlformats.openxml|public.composite-content	dotx	application/vnd.openxmlformats-officedocument.wordprocessingml.template	Office Open XML word processing template
+org.openxmlformats.wordprocessingml.template.macroenabled		org.openxmlformats.openxml|public.composite-content|public.executable	dotm	application/vnd.ms-word.template.macroenabled.12	Office Open XML word processing template (macros enabled)
+org.smpte.mxf		public.movie	mxf	application/mxf	Material eXchange Format
+org.tukaani.tar-xz-archive		public.data|public.archive	txz		xz compressed tar archive	https://tukaani.org/xz/format.html
+org.tukaani.xz-archive		public.data|public.archive	xz	application/x-xz	xz compressed archive	https://tukaani.org/xz/format.html
+org.w3.webvtt		public.text	vtt	text/vtt	WebVTT Format
+org.webmproject.webm		public.movie	webm	video/webm|audio/webm	WebM Media	https://www.webmproject.org/docs/container/
+org.webmproject.webp	UTTypeWebP	public.image	webp	image/webp	WebP Image	https://developers.google.com/speed/webp
+org.xiph.flac		public.audio	flac	audio/flac	FLAC audio
+public.3d-content	UTType3DContent	public.content			3D Content
+public.3gpp		public.movie	3gp|3gpp|sdv	video/3gpp|audio/3gpp	3GPP movie
+public.3gpp2		public.movie	3g2|3gp2	video/3gpp2|audio/3gpp2	3GPP2 movie
+public.aac-audio		public.audio	aac|adts	audio/aac|audio/x-aac	AAC audio
+public.ac3-audio		public.audio	ac3	audio/ac3	AC-3 audio
+public.ada-source		public.source-code	ada|adb|ads		Ada source code
+public.aifc-audio		public.audio	aifc		AIFF-C audio
+public.aiff-audio	UTTypeAIFF	public.aifc-audio	aiff|aif	audio/aiff|audio/x-aiff	AIFF audio
+public.alembic		public.3d-content|public.data	abc		Alembic 3D Scene
+public.archive	UTTypeArchive				file archive
+public.assembly-source	UTTypeAssemblyLanguageSource	public.source-code	s		assembly source code
+public.au-audio		public.audio	au|snd	audio/basic	AU audio
+public.audio	UTTypeAudio	public.audiovisual-content			Audio
+public.audiovisual-content	UTTypeAudiovisualContent	public.data|public.content			Audiovisual Content
+public.avci		public.heif-standard	avci	image/avci	HEIF Image
+public.avcs		public.heif-standard	avcs	image/avcs	HEIF Image Sequence
+public.avi	UTTypeAVI	public.movie	avi|vfw	video/avi|video/msvideo|video/x-msvideo	AVI movie
+public.avif		public.heif-standard	avif	image/avif	AV1 Image File Format
+public.bash-script		public.shell-script	bash		Bourne-Again Shell script
+public.bookmark	UTTypeBookmark				Bookmark
+public.bzip2-archive	UTTypeBZ2	public.data|public.archive	bz2|bz	application/x-bzip2|application/x-bzip|application/bzip2|application/bzip|application/x-bz2	Bzip2 archive
+public.c-header	UTTypeCHeader	public.source-code	h		C header code
+public.c-plus-plus-header	UTTypeCPlusPlusHeader	public.source-code	hh|hp|hpp|hxx|h++|ipp		C++ header code
+public.c-plus-plus-source	UTTypeCPlusPlusSource	public.source-code	cp|cpp|c++|cc|cxx		C++ source code
+public.c-source	UTTypeCSource	public.source-code	c		C source code
+public.calendar-event	UTTypeCalendarEvent				calendar event
+public.camera-raw-image	UTTypeRAWImage	public.image			camera raw image
+public.comma-separated-values-text	UTTypeCommaSeparatedText	public.plain-text|public.delimited-values-text	csv	text/csv|text/comma-separated-values	comma-separated values	http://www.ietf.org/rfc/rfc4180.txt
+public.composite-content	UTTypeCompositeContent	public.content			content
+public.contact	UTTypeContact				contact information
+public.content	UTTypeContent				content
+public.cpio-archive		public.data|public.archive	cpio|pax		CPIO archive
+public.csh-script		public.shell-script	csh		C Shell script
+public.css	UTTypeCSS	public.text	css	text/css	CSS
+public.data	UTTypeData	public.item			data
+public.database	UTTypeDatabase				database
+public.delimited-values-text	UTTypeDelimitedText	public.text			delimited text values
+public.directory	UTTypeDirectory	public.item			directory
+public.disk-image	UTTypeDiskImage	public.archive			disk image
+public.downloadable-sound		public.audio	dls	audio/dls	downloadable sound
+public.dv-movie		public.movie	dv|dif	video/x-dv	DV movie
+public.email-message	UTTypeEmailMessage	public.message			email message
+public.enhanced-ac3-audio		public.audio	eac3|ec3	audio/eac3	Enhanced AC-3 audio
+public.executable	UTTypeExecutable				executable
+public.file-url	UTTypeFileURL	public.url			file URL
+public.flc-animation		public.movie	flc|fli|cel	video/flc	FLC animation
+public.folder	UTTypeFolder	public.directory			folder
+public.font	UTTypeFont	public.data			font
+public.fortran-90-source		public.fortran-source	f90		Fortran source code
+public.fortran-95-source		public.fortran-source	f95		Fortran source code
+public.fortran-source		public.source-code	f|for		Fortran source code
+public.geojson	UTTypeGeoJSON	public.json	geojson	application/geo+json	GeoJSON
+public.geometry-definition-format		public.3d-content|public.text	obj	model/obj	Geometry Definition File Format
+public.haptics-content					Haptics content
+public.heic	UTTypeHEIC	public.heif-standard	heic	image/heic	HEIF Image
+public.heics	UTTypeHEICS	public.heif-standard	heics	image/heic-sequence	HEIF Image Sequence
+public.heif	UTTypeHEIF	public.heif-standard	heif|hif	image/heif	HEIF Image
+public.heif-standard		public.image			HEIF Image
+public.heifs		public.heif-standard	heifs	image/heif-sequence	HEIF Image Sequence
+public.html	UTTypeHTML	public.text	html|htm|shtml|shtm	text/html	HTML text
+public.image	UTTypeImage	public.data|public.content			image
+public.item	UTTypeItem				item
+public.jpeg	UTTypeJPEG	public.image	jpeg|jpg|jpe	image/jpeg|image/jpg	JPEG image
+public.jpeg-2000		public.image	jp2|jpf|jpx|j2k|j2c	image/jp2	JPEG 2000 image
+public.jpeg-xl	UTTypeJPEGXL	public.image	jxl	image/jxl	JPEG XL	https://jpeg.org/jpegxl/
+public.json	UTTypeJSON	public.text	json	application/json	JSON
+public.ksh-script		public.shell-script	ksh		Korn Shell script
+public.log	UTTypeLog	public.item			Log file
+public.m3u-playlist	UTTypeM3UPlaylist	public.plain-text|public.playlist	m3u|m3u8	audio/mpegurl|application/vnd.apple.mpegurl|audio/x-mpegurl	M3U Playlist	http://www.schworak.com/programming/music/playlist_m3u.asp
+public.make-source	UTTypeMakefile	public.script	make|mak|gmk|mk		Makefile
+public.message	UTTypeMessage				message
+public.movie	UTTypeMovie	public.audiovisual-content			movie
+public.mp2		public.audio	mp2		MP2 audio
+public.mp3	UTTypeMP3	public.audio	mp3|mpga	audio/mpeg|audio/mpeg3|audio/mpg|audio/mp3|audio/x-mpeg|audio/x-mpeg3|audio/x-mpg|audio/x-mp3	MP3 audio
+public.mpeg-4	UTTypeMPEG4Movie	public.movie	mp4|mpg4	video/mp4|video/mp4v-es	MPEG-4 movie
+public.mpeg-4-audio	UTTypeMPEG4Audio	public.audio	mp4|mpg4	audio/mp4|audio/mp4a-latm	MPEG-4 audio
+public.mp4a-latm		public.audio		audio/mp4a-latm	Low-overhead MPEG-4 Audio Transport Multiplex
+public.mp4a-loas		public.audio	loas|latm		Low Overhead MPEG-4 Audio Stream
+public.mpeg	UTTypeMPEG	public.movie	mpg|mpeg|mpe|m75|m15	video/mpeg|video/mpg|video/x-mpeg|video/x-mpg	MPEG movie
+public.mpeg-2-transport-stream	UTTypeMPEG2TransportStream	public.movie	ts		MPEG-2 Transport Stream
+public.mpeg-2-video	UTTypeMPEG2Video	public.video	m2v	video/mpeg2|video/mpeg2-video	MPEG-2 video
+public.ndjson		public.text	ndjson	application/x-ndjson	NDJSON	http://ndjson.org
+public.object-code		public.data|public.executable	o		object code
+public.objective-c-plus-plus-source	UTTypeObjectiveCPlusPlusSource	public.source-code	mm		Objective-C++ source code
+public.objective-c-source	UTTypeObjectiveCSource	public.source-code	m		Objective-C source code
+public.pascal-source		public.source-code	pas		Pascal source code
+public.patch-file		public.plain-text	patch|diff		Patch File
+public.perl-script	UTTypePerlScript	public.shell-script	pl|pm	text/x-perl-script	Perl script
+public.php-script	UTTypePHPScript	public.shell-script	php|php3|php4|ph3|ph4|phtml	text/php|text/x-php-script|application/php	PHP script
+public.plain-text	UTTypePlainText	public.text	txt|text	text/plain	text
+public.playlist	UTTypePlaylist				playlist
+public.pls-playlist		public.text|public.playlist	pls	audio/x-scpls	PLS Playlist
+public.png	UTTypePNG	public.image	png	image/png	PNG image
+public.polygon-file-format		public.3d-content|public.data	ply		Polygon File Format
+public.presentation	UTTypePresentation	public.composite-content			presentation
+public.python-bytecode		public.data|public.executable	pyc		Python Bytecode
+public.python-script	UTTypePythonScript	public.shell-script	py	text/x-python-script	Python script
+public.rss		public.xml	rss	application/rss+xml	RSS web feed
+public.rtf	UTTypeRTF	public.text	rtf	text/rtf	rich text (RTF)
+public.ruby-script	UTTypeRubyScript	public.shell-script	rb|rbw	text/x-ruby-script	Ruby script
+public.script	UTTypeScript	public.source-code			script
+public.shell-script	UTTypeShellScript	public.script	sh		shell script
+public.source-code	UTTypeSourceCode	public.plain-text			source code
+public.spreadsheet	UTTypeSpreadsheet	public.content			Spreadsheet
+public.standard-tesselated-geometry-format		public.3d-content|public.data	stl		Standard Tesselated Geometry File Format
+public.stored-url
+public.svg-image	UTTypeSVG	public.image|public.xml	svg|svgz	image/svg+xml	SVG image
+public.swift-source	UTTypeSwiftSource	public.source-code	swift		Swift Source Code
+public.symlink	UTTypeSymbolicLink	public.item|com.apple.resolvable			symbolic link
+public.tab-separated-values-text	UTTypeTabSeparatedText	public.plain-text|public.delimited-values-text	tsv	text/tab-separated-values	tab-separated values
+public.tar-archive	UTTypeTarArchive	org.gnu.gnu-tar-archive	tar	application/x-tar|application/tar	tar archive
+public.tar-bzip2-archive		public.bzip2-archive	tbz2|tbz		Bzip2 compressed tar archive
+public.text	UTTypeText	public.data|public.content			text
+public.to-do-item	UTTypeToDoItem				to-do item
+public.truetype-collection-font		public.truetype-font	ttc		TrueType® collection font
+public.truetype-font		public.font			TrueType® font
+public.truetype-ttf-font		public.truetype-font	ttf	font/ttf	TrueType® OpenType® font
+public.unix-executable	UTTypeUnixExecutable	public.data|public.executable			Unix executable
+public.url	UTTypeURL	public.data			URL
+public.utf16-external-plain-text	UTTypeUTF16ExternalPlainText	public.plain-text			text
+public.utf16-plain-text	UTTypeUTF16PlainText	public.plain-text		text/plain;charset=utf-16|text/plain;charset="utf-16"	text
+public.utf8-plain-text	UTTypeUTF8PlainText	public.plain-text		text/plain;charset=utf-8|text/plain;charset="utf-8"	text
+public.utf8-tab-separated-values-text	UTTypeUTF8TabSeparatedText	public.tab-separated-values-text|public.utf8-plain-text			tab-separated values
+public.uuencoded-archive		public.data|public.archive	uu	text/x-uuencode	UUEncoded archive
+public.vcard	UTTypeVCard	public.text|public.contact	vcf|vcard	text/vcard|text/directory|text/x-vcard	electronic business card	https://tools.ietf.org/html/rfc6350
+public.video	UTTypeVideo	public.movie			video
+public.volume	UTTypeVolume	public.folder			volume
+public.x509-certificate	UTTypeX509Certificate	public.data	cer|der|crt|pem	application/x-x509-ca-cert	certificate (X.509)
+public.xbitmap-image		public.image	xbm	image/x-xbitmap	X bitmap image
+public.xfd		public.xml	xfd		XML Form (XFD)
+public.xhtml		public.xml	xhtml|xhtm|xht	application/xhtml+xml	XHTML
+public.yaml	UTTypeYAML	public.text	yml|yaml	application/x-yaml	YAML
+public.z-archive		public.data|public.archive	z	application/x-compress	Z archive
+public.zip-archive	UTTypeZIP	com.pkware.zip-archive	zip	application/zip|application/x-zip-compressed	Zip archive
+public.zsh-script		public.shell-script	zsh		Z Shell script

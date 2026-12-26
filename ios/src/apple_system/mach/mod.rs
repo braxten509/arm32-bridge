@@ -65,7 +65,7 @@ pub(crate) use host::{host_clock, host_nanoseconds, MachTimespec};
 pub(crate) use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};
 pub(crate) use object_classes::ObjectKind;
 pub(crate) use queue_context::is_in_turn_of;
-pub(crate) use queue_functions::{closure_block, function_block, object_function_block};
+pub(crate) use queue_functions::{closure_block, function_block, object_function_block, HEAP_BLOCK_FLAGS};
 pub(crate) use queue_records::{
     activate as activate_queue, dispatch_get_global_queue, resume as resume_game_queue, suspend as suspend_game_queue,
 };
