@@ -1650,12 +1650,14 @@ controllerWithExtendedGamepad	@@:
 controllerWithMicroGamepad	@@:
 controllers	@@:
 convertCoordinate:toPointToView:	{CGPoint=ff}@:{CLLocationCoordinate2D=dd}@
+convertPoint:fromCoordinateSpace:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromLayer:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromNode:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromScene:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromView:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromWindow:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:toCoordinateFromView:	{CLLocationCoordinate2D=dd}@:{CGPoint=ff}@
+convertPoint:toCoordinateSpace:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:toLayer:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:toNode:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:toScene:	{CGPoint=ff}@:{CGPoint=ff}@
@@ -1665,9 +1667,11 @@ convertPointFromView:	{CGPoint=ff}@:{CGPoint=ff}
 convertPointToView:	{CGPoint=ff}@:{CGPoint=ff}
 convertPosition:fromNode:	{SCNVector3=fff}@:{SCNVector3=fff}@
 convertPosition:toNode:	{SCNVector3=fff}@:{SCNVector3=fff}@
+convertRect:fromCoordinateSpace:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:fromLayer:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:fromView:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:fromWindow:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
+convertRect:toCoordinateSpace:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:toLayer:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:toRegionFromView:	{MKCoordinateRegion={CLLocationCoordinate2D=dd}{MKCoordinateSpan=dd}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:toView:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
@@ -1824,6 +1828,7 @@ customActionWithDuration:actionBlock:	@@:d@?
 customProductPageIdentifier	@@:
 customSelector	:@:
 customSpacingAfterView:	f@:@
+customUserAgent	@@:
 customView	@@:
 customizableViewControllers	@@:
 cut:	v@:@
@@ -7566,6 +7571,7 @@ setCurrentTraitCollection:	v@:@
 setCurrentlyReadingIssue:	v@:@
 setCustomProductPageIdentifier:	v@:@
 setCustomSpacing:afterView:	v@:f@
+setCustomUserAgent:	v@:@
 setCustomView:	v@:@
 setCustomizableViewControllers:	v@:@
 setCyclical:	v@:c

@@ -38,8 +38,8 @@ pub use diagnostics::{missing_methods, note_missing_method};
 pub(crate) use dispatch::{ensure_initialized, find_method};
 pub use dispatch::{imp_for, ios_objc_msgSend, ios_objc_msgSendSuper, ios_objc_msgSendSuper2, responds, send};
 pub use loading::{
-    add_protocols, conforms, game_method_names, image_classes, load_images, protocol_matches, protocol_named,
-    read_class_pair, register_protocol, run_load_methods,
+    add_protocols, conforms, conforms_itself, game_method_names, image_classes, load_images, protocol_matches,
+    protocol_named, read_class_pair, register_protocol, run_load_methods,
 };
 pub use members::{construct_members, destruct_members};
 pub(crate) use method_lists::compiled_methods;

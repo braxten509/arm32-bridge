@@ -1,6 +1,6 @@
 //! `NSURLSession` settings that are only remembered, uploads, and questions about its tasks.
 //!
-//! Used by `super::register`. Uses `super::session` (making tasks and listing them), `super::request`
+//! Used by `super::register`. Uses `super::{session, session_delivery}` (making tasks and listing them), `super::request`
 //! through its methods, `crate::apple::core_data::{collections, run_loop}`,
 //! `crate::apple::shared::{object, properties, stored_settings}`, `crate::apple_objects::runtime`
 //! and `crate::apple_system::mach` blocks.
@@ -8,7 +8,8 @@
 //! Main parts, in order: `register` with the three lists of settings, `fill_configuration`,
 //! uploads and resumed downloads, and the methods that hand tasks to a block.
 
-use super::session::{create_task_of, open_tasks, TaskKind};
+use super::session::create_task_of;
+use super::session_delivery::{open_tasks, TaskKind};
 use crate::apple::core_data::{collections, run_loop};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_set_object;

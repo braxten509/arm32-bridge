@@ -519,6 +519,13 @@ impl<'a> Parser<'a> {
         if let Some(value) = initializer.as_ref().and_then(|value| self.constant_value(value)) {
             self.constants.insert(name.clone(), value);
         }
+        if let Some(MslExpression::InitializerList(items)) = &initializer {
+            for (place, item) in items.iter().enumerate() {
+                if let Some(value) = self.constant_value(item) {
+                    self.constants.insert(format!("{name}[{place}]"), value);
+                }
+            }
+        }
         program.globals.push(MslGlobal {
             value_type: item_type,
             name,

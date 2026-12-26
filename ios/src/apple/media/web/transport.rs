@@ -120,13 +120,10 @@ fn body_from_stream(stream: Id) -> Vec<u8> {
 
 /// Builds an `NSHTTPURLResponse` and uncompressed body bytes matching iOS automatic gzip decoding.
 pub(crate) fn build_ns_http_response(url_object: Id, response: &Response) -> (Id, Vec<u8>) {
-    let body = response.materialized_body();
+    let body = response.unpacked_body();
     let mut pairs = Vec::new();
     for (name, value) in &response.headers {
-        if name.eq_ignore_ascii_case("Content-Encoding")
-            || name.eq_ignore_ascii_case("Transfer-Encoding")
-            || name.eq_ignore_ascii_case("Content-Length")
-        {
+        if name.eq_ignore_ascii_case("Transfer-Encoding") || name.eq_ignore_ascii_case("Content-Length") {
             continue;
         }
         pairs.push((string::make(name), string::make(value)));
@@ -186,7 +183,7 @@ pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
     if response.status >= 400 {
         return None;
     }
-    Some(response.materialized_body())
+    Some(response.unpacked_body())
 }
 
 #[cfg(target_os = "android")]
@@ -196,43 +193,43 @@ fn perform_live(request: &Request) -> Option<Response> {
 
 #[cfg(not(target_os = "android"))]
 fn perform_live(request: &Request) -> Option<Response> {
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-    use std::time::Duration;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
 
-    if !request.scheme.eq_ignore_ascii_case("http") {
-        return None;
+    // `curl` knows secure connections; `--raw` keeps the answer as the server sent it.
+    let mut command = Command::new("curl");
+    command.args([
+        "--silent",
+        "--globoff",
+        "--include",
+        "--raw",
+        "--http1.1",
+        "--max-time",
+        "20",
+    ]);
+    if request.method == "HEAD" {
+        command.arg("--head");
+    } else {
+        command.args(["--request", &request.method]);
     }
-    let mut stream = TcpStream::connect((request.host.as_str(), request.port as u16)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let mut wire = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
-        request.method, request.uri, request.host
-    );
     for (name, value) in &request.headers {
-        if name.eq_ignore_ascii_case("Host")
-            || name.eq_ignore_ascii_case("Connection")
-            || name.eq_ignore_ascii_case("Content-Length")
-        {
-            continue;
+        if !name.eq_ignore_ascii_case("Host") && !name.eq_ignore_ascii_case("Content-Length") {
+            command.args(["--header", &format!("{name}: {value}")]);
         }
-        wire.push_str(name);
-        wire.push_str(": ");
-        wire.push_str(value);
-        wire.push_str("\r\n");
     }
     if !request.body.is_empty() {
-        wire.push_str(&format!("Content-Length: {}\r\n", request.body.len()));
+        // Without this, curl first asks big requests may come, and the answer has two heads.
+        command.args(["--header", "Expect:", "--data-binary", "@-"]);
     }
-    wire.push_str("\r\n");
-    stream.write_all(wire.as_bytes()).ok()?;
-    if !request.body.is_empty() {
-        stream.write_all(&request.body).ok()?;
-    }
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).ok()?;
-    parse_host_http_response(&raw)
+    command.arg("--");
+    command.arg(format!(
+        "{}://{}:{}{}",
+        request.scheme, request.host, request.port, request.uri
+    ));
+    let mut curl = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+    curl.stdin.take()?.write_all(&request.body).ok()?;
+    let output = curl.wait_with_output().ok()?;
+    parse_host_http_response(&output.stdout)
 }
 
 #[cfg(not(target_os = "android"))]

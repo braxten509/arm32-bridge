@@ -299,10 +299,11 @@ fn url_connection_and_session_record_then_replay_offline_without_server() {
         "defaultSessionConfiguration",
         &[],
     );
+    let main_queue = runtime::send(runtime::class_named("NSOperationQueue"), "mainQueue", &[]);
     let session = runtime::send(
         runtime::class_named("NSURLSession"),
         "sessionWithConfiguration:delegate:delegateQueue:",
-        &[configuration, delegate, 0],
+        &[configuration, delegate, main_queue],
     );
     let data_task = runtime::send(session, "dataTaskWithURL:", &[url_one]);
     runtime::send(data_task, "resume", &[]);

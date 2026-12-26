@@ -369,49 +369,31 @@ pub(super) fn class_add_protocol(context: &Ctx, words: Words) -> Result<u64, Str
     ok(u32::from(added))
 }
 
-/// Implements `class_conformsToProtocol(class, protocol) -> BOOL`.
+/// Implements `class_conformsToProtocol(class, protocol) -> BOOL`: what the class itself says,
+/// not its parents.
 pub(super) fn class_conforms_to_protocol(context: &Ctx, words: Words) -> Result<u64, String> {
-    let (mut class, protocol) = (words(0), words(1));
+    let (class, protocol) = (words(0), words(1));
     if class == 0 || protocol == 0 {
         return ok(0);
     }
     let target = context.cstr(context.word(protocol + PROTOCOL_NAME_OFFSET));
-    for _ in 0..MAX_SUPERCLASS_DEPTH {
-        let found = {
-            let bridge = context.lock();
-            bridge
-                .classes
-                .class(class)
-                .map(|entry| (entry.protocols.clone(), entry.superclass.clone(), entry.meta))
-        };
-        let Some((protocols, next, is_meta)) = found else {
+    let own_protocols = {
+        let bridge = context.lock();
+        bridge.classes.class(class).map(|entry| entry.protocols.clone())
+    };
+    let follows = match own_protocols {
+        Some(protocols) => protocols
+            .into_iter()
+            .any(|adopted| guest_protocol_matches(context, adopted, &target, 0)),
+        None => {
             let read_only = context.word(class + CLASS_DATA_OFFSET) & super::reflection::CLASS_DATA_MASK;
             let meta = read_only != 0 && context.word(read_only) & CLASS_RO_META_FLAG != 0;
             let host_class = Bridge::host_class_named(&class_name(context, class), meta);
             let host_protocol = runtime::protocol_named(&target);
-            return ok(u32::from(
-                host_class != 0 && host_protocol != 0 && runtime::conforms(host_class, host_protocol),
-            ));
-        };
-        if protocols
-            .into_iter()
-            .any(|adopted| guest_protocol_matches(context, adopted, &target, 0))
-        {
-            return ok(1);
+            host_class != 0 && runtime::conforms_itself(host_class, host_protocol)
         }
-        match next {
-            Super::Game(parent) => class = parent,
-            Super::Framework(name) => {
-                let host_class = Bridge::host_class_named(&name, is_meta);
-                let host_protocol = runtime::protocol_named(&target);
-                return ok(u32::from(
-                    host_class != 0 && host_protocol != 0 && runtime::conforms(host_class, host_protocol),
-                ));
-            }
-            Super::None => break,
-        }
-    }
-    ok(0)
+    };
+    ok(u32::from(follows))
 }
 
 fn resolve_parent_info(context: &Ctx, parent: u32) -> (Super, Super, u32) {

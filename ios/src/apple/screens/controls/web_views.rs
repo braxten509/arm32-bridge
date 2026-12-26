@@ -9,6 +9,7 @@
 //! Main parts, in order: navigation/error constants, `register`, property accessors, and
 //! `UIWebView` load/scroll-view methods.
 
+use super::browser_names;
 use super::helpers::{frame_of, get_id, later, new_view_named, set_frame, super_init_frame, tell, text_of, view_class};
 use crate::apple::core_data::{data, string};
 use crate::apple::graphics::geometry::{Point, Rect};
@@ -38,10 +39,7 @@ pub(super) fn register() {
             ("loadRequest:", web_load_request as usize),
             ("loadHTMLString:baseURL:", web_load_html as usize),
             ("loadData:MIMEType:textEncodingName:baseURL:", web_load_data as usize),
-            (
-                "stringByEvaluatingJavaScriptFromString:",
-                empty_string_with_object as usize,
-            ),
+            ("stringByEvaluatingJavaScriptFromString:", run_script as usize),
             ("scalesPageToFit", web_scales as usize),
             ("setScalesPageToFit:", web_set_scales as usize),
             ("scrollView", web_scroll_view as usize),
@@ -291,7 +289,7 @@ extern "C" fn web_load_request(this: Id, _: Sel, request: Id) {
     }
     if gamebridge_offline::is_global_active() && (address.starts_with("http://") || address.starts_with("https://")) {
         if let Some((_, response)) = crate::apple::media::web::fetch_request_object(request) {
-            let body = String::from_utf8_lossy(&response.materialized_body()).into_owned();
+            let body = String::from_utf8_lossy(&response.unpacked_body()).into_owned();
             show_local_html(this, request, body);
             return;
         }
@@ -370,6 +368,6 @@ extern "C" fn web_scroll_view(this: Id, _: Sel) -> Id {
     view
 }
 
-extern "C" fn empty_string_with_object(_this: Id, _: Sel, _value: Id) -> Id {
-    string::make("")
+extern "C" fn run_script(this: Id, _: Sel, script: Id) -> Id {
+    browser_names::script_answer(this, script).unwrap_or_else(|| string::make(""))
 }

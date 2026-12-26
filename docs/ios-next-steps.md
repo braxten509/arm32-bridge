@@ -313,3 +313,16 @@ Known differences:
   classes (`counted::count_class`); a class needs no methods of its own for that.
 - 2026-12-25: `UIApplicationMain` puts a pool around the launch, so what a game lets go of while it starts really goes.
   A game window that ends leaves the list of windows and hands on the key window (`views/window.rs`, `window_ended`).
+- 2026-12-25: code that reads a thread's keys straight from `TPIDRRO_EL0` (Unity 2021 and newer do) works: every such read
+  in a loaded file jumps to a stub that gives our own per-thread table (`loader/thread_storage_reads.rs`,
+  `threads/storage_table.rs`). Linux keeps that register 0, and it can't be set from a program.
+- 2026-12-25: `NSBundle` knows a current iPhone's frameworks for programs built with the iOS 7 kit or later
+  (`foundation/bundle_frameworks.rs`): Unity opens Metal's before it picks how to draw.
+- 2026-12-25: `class_conformsToProtocol` looks only at the class itself, as Apple's does; its parents are asked by
+  `+conformsToProtocol:` (Firebase walks the parents and never ended).
+- 2026-12-25: `NSURLSession` tells a game how a request goes on the session's `delegateQueue`, never on the main thread
+  unless asked (`web/session_delivery.rs`): response, data, end; a stopped task ends with -999; a closed session says so.
+  Each task tells one thing at a time. Not done: a 32-bit game isn't asked after the response, since it can't call a block of ours.
+- 2026-12-25: gzip answers are unpacked before a game sees them (`Response::unpacked_body`); `WKWebView` knows its
+  browser name (`controls/browser_names.rs`).
+- 2026-12-25: Arrow Quest needs its server: it plays only with Offline Play on "Record" (which goes online).

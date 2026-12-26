@@ -16,6 +16,7 @@ mod application;
 mod color;
 mod color_parts;
 mod controller;
+mod coordinate_spaces;
 mod device;
 mod first_settings;
 mod hierarchy;
@@ -111,4 +112,5 @@ pub fn register(registry: &mut Registry) {
     traits::register();
     named_images::register();
     scenes::register(registry);
+    coordinate_spaces::register();
 }

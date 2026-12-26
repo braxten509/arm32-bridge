@@ -19,6 +19,7 @@ mod plain_atomics;
 mod reader_writer_locks;
 mod settings;
 mod specific_data;
+pub(crate) mod storage_table;
 mod unfair_lock;
 
 #[cfg(test)]

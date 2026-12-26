@@ -30,6 +30,8 @@ pub(crate) enum MslAttribute {
     FrontFacing,
     VertexId,
     InstanceId,
+    BaseVertex,
+    BaseInstance,
     StageIn,
     Flat,
     Attribute(u32),
@@ -201,6 +203,11 @@ pub(crate) enum MslExpression {
         expression: Box<MslExpression>,
     },
     InitializerList(Vec<MslExpression>),
+    /// `.field = value` inside a braced list.
+    NamedInitializer {
+        field: String,
+        value: Box<MslExpression>,
+    },
     /// `as_type<T>(x)`: the same bits seen as another type.
     Bitcast {
         target_type: MslType,
