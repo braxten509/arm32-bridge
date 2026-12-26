@@ -21,6 +21,7 @@ pub mod haptics;
 pub mod map_math;
 pub mod network;
 pub mod newer;
+pub mod older_calls;
 pub mod paths;
 #[allow(clippy::module_inception)]
 pub mod services;

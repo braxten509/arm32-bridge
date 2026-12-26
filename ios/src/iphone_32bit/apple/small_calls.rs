@@ -10,7 +10,7 @@ use arm32_bridge::handler;
 
 use super::{host_functions, object_to_guest, register_all, Byte, Handle, Long, Obj, Ptr, Word, F32, F64, I32, U32};
 use crate::apple::core_data::string;
-use crate::apple::graphics::glkit_math::{Matrix3, Matrix4, Vector3, Vector4};
+use crate::apple::graphics::glkit::math::{Matrix3, Matrix4, Vector3, Vector4};
 
 /// Registers the functions.
 pub fn register() {

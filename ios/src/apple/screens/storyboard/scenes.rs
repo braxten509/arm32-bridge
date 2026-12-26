@@ -45,6 +45,11 @@ pub extern "C" fn controller_set_modal_transition_style(this: Id, _: Sel, style:
     property_set(this, "modalTransitionStyle", style as u64);
 }
 
+/// Whether a controller's view comes from a nib or storyboard.
+pub fn has_interface_file(controller: Id) -> bool {
+    !get_text(controller, "nibName").is_empty() || implicit_nib_for(controller).is_some()
+}
+
 /// `-[UIViewController loadView]`: loads the view from a storyboard/controller nib or makes a plain view.
 ///
 /// When `nibName` is empty (such as after `-init` or `-initWithNibName:nil bundle:`), probes the

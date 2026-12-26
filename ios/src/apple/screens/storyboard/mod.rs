@@ -38,7 +38,7 @@ use crate::loader::symbols::Registry;
 pub use launch::{load_main_interface, load_main_interface_from, main_storyboard_name, show_main_window};
 pub use scenes::{
     controller_init_with_nib, controller_load_view, controller_modal_transition_style,
-    controller_set_modal_transition_style,
+    controller_set_modal_transition_style, has_interface_file,
 };
 
 /// Stand-in `UINib` class name registered by storyboard unit tests.

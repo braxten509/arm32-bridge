@@ -2,11 +2,10 @@
 //!
 //! Used by `runtime::dispatch`, `loader::report` (via `missing_methods`), and the 32-bit
 //! bridge (`note_missing_method`, `message_trace_on`, `traced_message_text`). Uses
-//! `super::{lock, runtime}` and `crate::loader::{describe_address, report, trap}`.
+//! `super::{lock, missing_answers, runtime}` and `crate::loader::{describe_address, report, trap}`.
 //!
 //! Main parts, in order: tracing and lock-retry constants, public missing-method counters,
-//! crate-internal message-trace switches, internal missing-method/trace helpers, and the
-//! zero-return stand-in handler.
+//! crate-internal message-trace switches, and internal missing-method/trace helpers.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock, TryLockError};
@@ -15,7 +14,7 @@ use std::time::Duration;
 use arm32_bridge::engine::missing_list;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{lock, runtime, Class, Imp, Sel};
+use super::{lock, missing_answers, runtime, Class, Imp, Sel};
 
 const MISSING_LOCK_RETRIES: usize = 100;
 const MISSING_LOCK_WAIT_MILLIS: u64 = 2;
@@ -97,7 +96,8 @@ pub(super) fn missing_method(class: Class, receiver_is_class: bool, selector: Se
         if first {
             crate::log!("missing method {text} (called from {place}), returning 0");
         }
-        return missing_method_returns_zero as usize;
+        let name = lock().sel_name(selector);
+        return missing_answers::stand_in(&name);
     }
     crate::log!("STOP: missing method {text} (called from {place})");
     crate::log!("  call chain:{}", crate::loader::report::call_chain());
@@ -155,8 +155,4 @@ pub(super) fn trace_message(pattern: &regex::Regex, isa: Class, is_class: bool, 
         return;
     }
     crate::log!("message {text} from {}", crate::loader::describe_address(caller));
-}
-
-extern "C" fn missing_method_returns_zero() -> usize {
-    0
 }

@@ -871,6 +871,7 @@ backgroundImageForState:style:barMetrics:	@@:Iii
 backgroundImageForToolbarPosition:barMetrics:	@@:ii
 backgroundRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}
 backgroundRefreshStatus	i@:
+backgroundSessionConfiguration:	@@:@
 backgroundSessionConfigurationWithIdentifier:	@@:@
 backgroundTimeRemaining	d@:
 backgroundVerticalPositionAdjustmentForBarMetrics:	f@:i
@@ -1707,6 +1708,7 @@ copyCGImageAtTime:actualTime:error:	^{CGImage=}@:{CMTime=qiIq}^{CMTime=qiIq}^@
 copyItemAtPath:toPath:error:	c@:@@^@
 copyItemAtURL:toURL:error:	c@:@@^@
 copyNextSampleBuffer	^{opaqueCMSampleBuffer=}@:
+copyPath:toPath:handler:	c@:@@@
 copyPixelBufferForItemTime:itemTimeForDisplay:	^{__CVBuffer=}@:{CMTime=qiIq}^{CMTime=qiIq}
 copyWithZone:	@@:^{_NSZone=}
 cornerCurve	@@:
@@ -2787,6 +2789,7 @@ filterWithName:	@@:@
 filterWithName:keysAndValues:	@@:@@	nil-list
 filterWithName:withInputParameters:	@@:@@
 filteredArrayUsingPredicate:	@@:@
+filteredOrderedSetUsingPredicate:	@@:@
 filteredSetUsingPredicate:	@@:@
 filteringMode	i@:
 filters	@@:
@@ -3034,6 +3037,7 @@ getRelationship:ofDirectoryAtURL:toItemAtURL:error:	c@:^i@@^@
 getResourceValue:forKey:error:	c@:^@@^@
 getReturnValue:	v@:^v
 getStreamsToHostNamed:port:inputStream:outputStream:	v@:@i^@^@
+getStreamsToHostWithName:port:inputStream:outputStream:	v@:@i^@^@
 getTasksWithCompletionHandler:	v@:@?
 getTransformRampForTime:startTransform:endTransform:timeRange:	c@:{CMTime=qiIq}^{CGAffineTransform=ffffff}^{CGAffineTransform=ffffff}^{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}
 getUUIDBytes:	v@:^C
@@ -3591,6 +3595,8 @@ initWithHostTime:	@@:Q
 initWithHostTime:sampleTime:atRate:	@@:Qqd
 initWithHue:saturation:brightness:alpha:	@@:ffff
 initWithIdentifier:	@@:@
+initWithIdentifier:forPlayer:	@@:@@
+initWithIdentifier:player:	@@:@@
 initWithIdentifier:source:destination:	@@:@@@
 initWithIdentity:certificates:persistence:	@@:^{__SecIdentity=}@I
 initWithImage:	@@:@
@@ -3630,6 +3636,8 @@ initWithLatitude:longitude:	@@:dd
 initWithLayer:	@@:@
 initWithLayoutTag:	@@:I
 initWithLeaderboardIdentifier:	@@:@
+initWithLeaderboardIdentifier:forPlayer:	@@:@@
+initWithLeaderboardIdentifier:player:	@@:@@
 initWithLeftExpression:rightExpression:customSelector:	@@:@@:
 initWithLeftExpression:rightExpression:modifier:type:options:	@@:@@III
 initWithLength:	@@:I
@@ -3713,6 +3721,7 @@ initWithPlaceholderItem:	@@:@
 initWithPlacemark:	@@:@
 initWithPlayerIDs:	@@:@
 initWithPlayerItem:	@@:@
+initWithPlayers:	@@:@
 initWithPoint:	@@:d	class:GKGraphNode2D
 initWithPointerFunctions:	@@:@
 initWithPointerFunctions:capacity:	@@:@I
@@ -3831,6 +3840,7 @@ initWithTimeRange:	@@:{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}
 initWithTitle:	@@:@
 initWithTitle:action:	@@:@:
 initWithTitle:delegate:cancelButtonTitle:destructiveButtonTitle:otherButtonTitles:	@@:@@@@@	nil-list
+initWithTitle:image:selectedImage:	@@:@@@
 initWithTitle:image:tag:	@@:@@i
 initWithTitle:message:delegate:cancelButtonTitle:otherButtonTitles:	@@:@@@@@	nil-list
 initWithTitle:style:target:action:	@@:@i@:
@@ -3876,6 +3886,7 @@ initWithVideoFileNamed:	@@:@
 initWithVideoTracks:videoSettings:	@@:@@
 initWithVideoURL:	@@:@
 initWithView:	@@:@
+initWithViewportSize:	@@:{CGSize=ff}
 initWithWhite:alpha:	@@:ff
 initWithWindowScene:	@@:@
 initWithX:	@@:f
@@ -5085,6 +5096,7 @@ moveItemAtIndexPath:toIndexPath:	v@:@@
 moveItemAtPath:toPath:error:	c@:@@^@
 moveItemAtURL:toURL:error:	c@:@@^@
 moveObjectsAtIndexes:toIndex:	v@:@I
+movePath:toPath:handler:	c@:@@@
 moveRowAtIndexPath:toIndexPath:	v@:@@
 moveSection:toSection:	v@:ii
 moveTo:duration:	@@:{CGPoint=ff}d
@@ -5228,6 +5240,7 @@ nodeWithFileNamed:securelyWithClasses:andError:	@@:@@^@
 nodeWithGeometry:	@@:@
 nodeWithGridPosition:	@@:d
 nodeWithPoint:	@@:d	class:GKGraphNode2D
+nodeWithViewportSize:	@@:{CGSize=ff}
 nodes	@@:
 nodesAtPoint:	@@:{CGPoint=ff}
 nodesForObstacle:	@@:@
@@ -5824,6 +5837,8 @@ pointSize	f@:
 pointSourceInHeadMode	i@:
 pointerArrayWithOptions:	@@:I
 pointerArrayWithPointerFunctions:	@@:@
+pointerArrayWithStrongObjects	@@:
+pointerArrayWithWeakObjects	@@:
 pointerAtIndex:	^v@:I
 pointerFunctions	@@:
 pointerFunctionsWithOptions:	@@:I
@@ -5998,6 +6013,8 @@ presentPopoverFromBarButtonItem:permittedArrowDirections:animated:	v@:@Ic
 presentPopoverFromRect:inView:permittedArrowDirections:animated:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}@Ic
 presentPreviewAnimated:	c@:c
 presentRenderbuffer:	c@:I
+presentRenderbuffer:afterMinimumDuration:	c@:Id
+presentRenderbuffer:atTime:	c@:Id
 presentScene:	v@:@
 presentScene:transition:	v@:@@
 presentScene:withTransition:incomingPointOfView:completionHandler:	v@:@@@@?
@@ -6457,6 +6474,7 @@ removeElement:boundingRectMin:boundingRectMax:	v@:@dd
 removeElement:withNode:	c@:@@
 removeEvent:span:commit:error:	c@:@ic^@
 removeEvent:span:error:	c@:@i^@
+removeFileAtPath:handler:	c@:@@
 removeFilePresenter:	v@:@
 removeFileWrapper:	v@:@
 removeFilterPredicate:	v@:@
@@ -9178,6 +9196,7 @@ setViewControllers:	v@:@
 setViewControllers:animated:	v@:@c
 setViewControllers:direction:animated:completion:	v@:@ic@?
 setViewState:	v@:i
+setViewportSize:	v@:{CGSize=ff}
 setVisibleMapRect:	v@:{MKMapRect={MKMapPoint=dd}{MKMapSize=dd}}
 setVisibleMapRect:animated:	v@:{MKMapRect={MKMapPoint=dd}{MKMapSize=dd}}c
 setVisibleMapRect:edgePadding:animated:	v@:{MKMapRect={MKMapPoint=dd}{MKMapSize=dd}}{UIEdgeInsets=ffff}c
@@ -10565,6 +10584,7 @@ viewWillDisappear:	v@:c
 viewWillLayoutSubviews	v@:
 viewWillUnload	v@:
 viewWithTag:	@@:i
+viewportSize	{CGSize=ff}@:
 visibleCells	@@:
 visibleMapRect	{MKMapRect={MKMapPoint=dd}{MKMapSize=dd}}@:
 visibleRect	{CGRect={CGPoint=ff}{CGSize=ff}}@:

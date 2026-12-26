@@ -3,7 +3,7 @@
 //! Used by `super::register` to expose `SCNVector3Zero`, `SCNVector4Zero`, `SCNMatrix4Identity`,
 //! `SCNMatrix4*` / `SCNVector*` C functions, and `NSValue(SCNExtensions)` Objective-C methods.
 //!
-//! Uses `super::math`, `crate::apple::core_data::collections`, `crate::apple::graphics::glkit_math`,
+//! Uses `super::math`, `crate::apple::core_data::collections`, `crate::apple::graphics::glkit::math`,
 //! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: `register`, exported C comparison/transform/GLKit functions, and `NSValue`
@@ -15,7 +15,7 @@ use super::math::{
     VECTOR4_ZERO,
 };
 use crate::apple::core_data::collections::{value_struct, value_with_bytes};
-use crate::apple::graphics::glkit_math::{Matrix4 as GlkMatrix4, Vector3 as GlkVector3, Vector4 as GlkVector4};
+use crate::apple::graphics::glkit::math::{Matrix4 as GlkMatrix4, Vector3 as GlkVector3, Vector4 as GlkVector4};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};

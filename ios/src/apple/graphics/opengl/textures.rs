@@ -250,6 +250,19 @@ pub(super) extern "C" fn tex_parameter_float_vector(target: Enum, name: Enum, va
     }
 }
 
+/// Uploads a compressed level the same way for the layer's own loaders.
+pub(crate) fn upload_compressed(
+    target: Enum,
+    level: i32,
+    format: Enum,
+    width: i32,
+    height: i32,
+    count: i32,
+    data: *const u8,
+) {
+    compressed_tex_image_two_dimensional(target, level, format, width, height, 0, count, data);
+}
+
 /// Runs `upload` from tightly packed host memory, restoring the game's unpack state afterward.
 fn upload_plain(unpack: &Unpack, upload: impl FnOnce()) {
     if eagl::current_is_es1() {

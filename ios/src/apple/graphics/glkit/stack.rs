@@ -1,13 +1,13 @@
 //! GLKit's matrix stack, the quaternion functions that are not inlined, and the matrix texts.
 //!
-//! Used by `super::glkit::register`. Uses `super::glkit_math` types and inverses,
+//! Used by `super::register`. Uses `super::math` types and inverses,
 //! `crate::apple::shared::{held, type_ids}`, and `crate::apple::core_data`.
 //!
 //! Main parts, in order: `register`, the stack's functions, quaternions, and texts.
 
 use std::sync::{Mutex, MutexGuard};
 
-use super::glkit_math::{
+use super::math::{
     matrix3_invert, matrix3_invert_and_transpose, matrix4_invert, matrix4_invert_and_transpose, Matrix3, Matrix4,
     Vector3, Vector4, IDENTITY_3, IDENTITY_4,
 };
@@ -108,7 +108,7 @@ fn apply(stack: Id, matrix: Matrix4) {
 }
 
 /// `first * second`, columns first.
-fn multiply(first: &Matrix4, second: &Matrix4) -> Matrix4 {
+pub(super) fn multiply(first: &Matrix4, second: &Matrix4) -> Matrix4 {
     let mut values = [0.0f32; 16];
     for (index, value) in values.iter_mut().enumerate() {
         let (column, row) = (index / 4, index % 4);

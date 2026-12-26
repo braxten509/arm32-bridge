@@ -1,7 +1,7 @@
 //! Reading the type signature an Objective-C block carries in its descriptor.
 //!
 //! Used by `super::block_bridge` to know how each JavaScript argument is converted and passed,
-//! and what a block returns. Clang writes class names into these signatures, as in
+//! and what a block returns, and by `apple_objects::runtime::missing_answers` to give a block an error. Clang writes class names into these signatures, as in
 //! `v24@?0@"NSString"8@"JSValue"16`, which decide what object a block receives.
 //!
 //! Uses `crate::apple_system::mach`.
@@ -20,7 +20,7 @@ const SIGNATURE_WORD_AFTER_HELPERS: usize = 4;
 
 /// The class a block parameter is declared as.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) enum ObjectClass {
+pub(crate) enum ObjectClass {
     Any,
     JavaScriptValue,
     String,
@@ -34,7 +34,7 @@ pub(super) enum ObjectClass {
 
 /// How one parameter or return value is passed.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) enum ValueKind {
+pub(crate) enum ValueKind {
     Void,
     Object(ObjectClass),
     /// A signed integer of this many bits.
@@ -50,13 +50,13 @@ pub(super) enum ValueKind {
     Range,
 }
 
-pub(super) struct BlockSignature {
-    pub(super) return_kind: ValueKind,
-    pub(super) parameters: Vec<ValueKind>,
+pub(crate) struct BlockSignature {
+    pub(crate) return_kind: ValueKind,
+    pub(crate) parameters: Vec<ValueKind>,
 }
 
 /// The signature of the block at `block`, if its compiler wrote one.
-pub(super) unsafe fn read_block_signature(block: usize) -> Option<BlockSignature> {
+pub(crate) unsafe fn read_block_signature(block: usize) -> Option<BlockSignature> {
     let header = &*(block as *const BlockHeader);
     if header.flags & BLOCK_HAS_SIGNATURE == 0 || header.descriptor.is_null() {
         return None;

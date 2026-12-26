@@ -85,6 +85,11 @@ impl Layout {
         self.slots[..self.bytes].contains(&Slot::Alpha)
     }
 
+    /// Whether the stored colors are multiplied by alpha.
+    pub fn is_multiplied(&self) -> bool {
+        self.premultiplied
+    }
+
     /// Reads the pixel as stored (red, green, blue, alpha in `0..=1`, premultiplied or straight).
     pub(super) fn unpack(&self, pixel: &[u8]) -> [f32; 4] {
         match self.fast {

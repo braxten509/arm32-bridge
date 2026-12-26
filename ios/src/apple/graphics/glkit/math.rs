@@ -1,6 +1,6 @@
 //! `GLKit` column-major matrix, quaternion, and projection math types and C symbols.
 //!
-//! Used by `super::glkit` to register `GLKMatrix4Identity`, `GLKMatrix3Identity`, matrix inversion,
+//! Used by `super` to register `GLKMatrix4Identity`, `GLKMatrix3Identity`, matrix inversion,
 //! quaternion spherical linear interpolation, and window-to-world projection entry points.
 //!
 //! Uses `crate::loader::symbols::{leak, Registry}`.

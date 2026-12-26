@@ -11,7 +11,7 @@
 //! typed arrays, and Objective-C wrappers, followed by `register`.
 
 mod block_bridge;
-mod block_signature;
+pub(crate) mod block_signature;
 mod class_callbacks;
 mod class_exotic;
 mod classes;

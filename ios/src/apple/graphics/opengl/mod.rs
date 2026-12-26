@@ -59,6 +59,7 @@ pub use library::{
     glViewport, gles1_library, gles_library, required, Enum,
 };
 pub use shaders::{check_errors, move_global_initializers};
+pub(crate) use textures::upload_compressed;
 
 /// Registers translated OpenGL ES functions, Apple/OES/EXT aliases, and ES 1 extension entry points.
 pub fn register(registry: &mut Registry) {

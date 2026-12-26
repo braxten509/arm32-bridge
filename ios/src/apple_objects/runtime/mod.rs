@@ -16,6 +16,7 @@ mod dispatch;
 mod loading;
 mod members;
 mod method_lists;
+mod missing_answers;
 mod swift_classes;
 
 #[cfg(test)]

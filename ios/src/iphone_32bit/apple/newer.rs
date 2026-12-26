@@ -13,7 +13,7 @@ use super::{
     handle_to_guest, host_fn, host_functions, no_host_function, object_constant, object_to_host, struct_constant, Bool,
     GuestStruct, Long, Obj, ObjOut, Param, Ptr, Return, Word, F32, I32, U32,
 };
-use crate::apple::graphics::glkit_math::{Matrix3, Matrix4, Vector3, Vector4};
+use crate::apple::graphics::glkit::math::{Matrix3, Matrix4, Vector3, Vector4};
 use crate::apple::graphics::scene_kit::math::{ScnMatrix4, ScnVector3, ScnVector4};
 use crate::apple_objects::runtime;
 use crate::iphone_32bit::data_words;

@@ -18,8 +18,8 @@ use super::view::{
     send_rect, view_bounds, view_content_mode, view_content_scale, view_hidden, view_layer, view_state, view_state_raw,
 };
 use super::window::drawn_windows;
-use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::graphics::{drawing, glkit};
 use crate::apple::screens::controls;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -76,7 +76,8 @@ pub(crate) fn display_tree(view: Id) {
     if view_hidden(view, 0) {
         return;
     }
-    if std::mem::replace(&mut view_state_raw(view).needs_display, false) && draws_itself(view) {
+    let marked = std::mem::replace(&mut view_state_raw(view).needs_display, false);
+    if marked && !glkit::display_instead(view) && draws_itself(view) {
         draw_view(view);
     }
     for child in view_state(view).subviews.clone() {

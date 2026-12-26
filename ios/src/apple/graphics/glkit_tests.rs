@@ -5,7 +5,7 @@
 //! and matrix/projection math; plus regressions for `UICollectionView` scrolling, `UIDocument` close
 //! errors, and `NSStream` cleared explicit delegates.
 //!
-//! Uses `super::{geometry, glkit_math, opengl::shaders}`, `crate::apple::core_data::string`,
+//! Uses `super::{geometry, glkit::math, opengl::shaders}`, `crate::apple::core_data::string`,
 //! `crate::apple::shared::{counted, object, properties}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::run`.
 
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 
 use super::geometry::{Point, Rect, Size};
-use super::glkit_math::{math_project, math_unproject, matrix4_invert, Matrix3, Matrix4, Vector3, IDENTITY_4};
+use super::glkit::math::{math_project, math_unproject, matrix4_invert, Matrix3, Matrix4, Vector3, IDENTITY_4};
 use super::opengl::move_global_initializers;
 use crate::apple::core_data::string;
 use crate::apple::screens::views::view_state;

@@ -127,6 +127,7 @@ pub fn register(registry: &mut Registry) {
     services::haptics::register(registry);
     services::game_controller::register(registry);
     shared::sdk_constants::register(registry);
+    services::older_calls::register();
     immutable_copies();
     core_data::newer::register();
     core_data::saved_objects::register(registry);
