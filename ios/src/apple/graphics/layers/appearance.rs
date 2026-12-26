@@ -134,7 +134,7 @@ extern "C" fn layer_corner_curve(this: Id, selector: Sel) -> Id {
 define_property!(kept_fill_mode, layer_set_fill_mode, "layerFillMode", copy, 0);
 define_property!(kept_corner_curve, layer_set_corner_curve, "layerCornerCurve", copy, 0);
 
-/// Returns the layer's `contentsScale` (default `1.0`).
+/// Returns the layer's `contentsScale`.
 pub fn contents_scale(layer: Id) -> f64 {
     layer_contents_scale(layer, 0)
 }

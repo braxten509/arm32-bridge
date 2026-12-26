@@ -87,7 +87,7 @@ pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, sdk_of_app, window_turn};
 pub(crate) use traits::wanted as wanted_traits;
 pub(in crate::apple::screens) use view::view_state_raw;
-pub(crate) use view::{send_rect, view_frame};
+pub(crate) use view::{content_scale, send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};
 #[cfg(test)]
 pub(crate) use window::count_as_shown;

@@ -4,7 +4,7 @@
 //! render/compute pipeline handles and depth-stencil test specifications.
 //!
 //! Uses `super::{backend, constants, libraries, define_metal_class, define_u32_property,
-//! define_usize_property, ensure_child_object, write_error}`, `crate::apple::core_data::{collections, string}`,
+//! define_usize_property, descriptor_parts, write_error}`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: pipeline state tables, `register`, sibling builders and handle lookups,
@@ -15,12 +15,13 @@ use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, ComputePipelineSpec, DepthStencilSpec, RenderPipelineSpec, StencilOpSpec};
 use super::constants::{COMPARE_ALWAYS, LIBRARY_ERROR_DOMAIN, STENCIL_KEEP};
+use super::descriptor_parts::{allow_copies, ensure_child_object, set_copy};
 use super::libraries::function_translated;
-use super::{define_metal_class, define_u32_property, define_usize_property, ensure_child_object, write_error};
+use super::{define_metal_class, define_u32_property, define_usize_property, write_error};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{define_property, property_get, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
@@ -145,6 +146,7 @@ fn register_depth_stencil_descriptors() {
             ("setLabel:", prop_set_descriptor_label as usize),
         ],
     );
+    allow_copies(&["MTLStencilDescriptor", "MTLDepthStencilDescriptor"]);
 }
 
 fn depth_stencil_spec(descriptor: Id) -> DepthStencilSpec {
@@ -407,11 +409,11 @@ extern "C" fn prop_front_stencil(this: Id, _: Sel) -> Id {
     ensure_child_object(this, "frontFaceStencil", "MTLStencilDescriptor")
 }
 extern "C" fn prop_set_front_stencil(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "frontFaceStencil", value);
+    set_copy(this, "frontFaceStencil", value);
 }
 extern "C" fn prop_back_stencil(this: Id, _: Sel) -> Id {
     ensure_child_object(this, "backFaceStencil", "MTLStencilDescriptor")
 }
 extern "C" fn prop_set_back_stencil(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "backFaceStencil", value);
+    set_copy(this, "backFaceStencil", value);
 }

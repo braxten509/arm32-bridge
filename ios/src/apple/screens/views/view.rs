@@ -14,7 +14,7 @@
 
 use super::animations::{self, block_lays_out, will_change};
 use super::hierarchy;
-use super::layout::{self, draws_itself, lay_out_tree, mark_display_pending, resized_view};
+use super::layout::{self, has_screen_scale, lay_out_tree, mark_display_pending, resized_view};
 use super::screen::screen_points;
 use super::transitions;
 use crate::apple::core_data::changes;
@@ -173,11 +173,15 @@ pub(super) fn send_transform(view: Id, name: &str, transform: Transform) {
     }
 }
 
+/// Makes the view's layer, with the screen's scale where Apple's views start with it.
 pub(super) fn make_layer_for(view: Id) {
     let class = lock().class_of(view);
     let layer_class = runtime::send(class, "layerClass", &[]);
     let layer = runtime::send(runtime::send(layer_class, "alloc", &[]), "init", &[]);
     property_set(layer, "delegate", view as u64);
+    if has_screen_scale(view) {
+        property_set(layer, "contentsScale", screen_points().2.to_bits());
+    }
     view_state_mut(view).layer = layer;
 }
 
@@ -357,13 +361,14 @@ extern "C" fn view_set_content_mode(this: Id, _selector: Sel, value: isize) {
     property_set(this, "contentMode", value as u64);
 }
 
-/// The view's scale is its layer's: the screen's for a view that draws itself, else 1 until it is set.
+/// The view's scale is its layer's.
 pub(super) extern "C" fn view_content_scale(this: Id, _selector: Sel) -> f64 {
-    match property_get(view_state(this).layer, "contentsScale") {
-        Some(value) => f64::from_bits(value),
-        None if draws_itself(this) => screen_points().2,
-        None => 1.0,
-    }
+    property_get(view_layer(this, 0), "contentsScale").map_or(1.0, f64::from_bits)
+}
+
+/// The view's `contentScaleFactor`: how many pixels one of its points is.
+pub(crate) fn content_scale(view: Id) -> f64 {
+    view_content_scale(view, 0)
 }
 
 extern "C" fn view_set_content_scale(this: Id, selector: Sel, value: f64) {

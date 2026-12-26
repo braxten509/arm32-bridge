@@ -90,6 +90,17 @@ pub(crate) fn draws_itself(view: Id) -> bool {
         && !controls::label_draws_plainly(view)
 }
 
+/// The ready-made game views, which are as sharp as the screen from the start.
+const GAME_VIEWS: [&str; 4] = ["MTKView", "GLKView", "SKView", "SCNView"];
+
+/// Reports whether `view` starts with the screen's scale: it draws itself, or is a ready-made game view.
+pub(crate) fn has_screen_scale(view: Id) -> bool {
+    draws_itself(view)
+        || GAME_VIEWS
+            .iter()
+            .any(|name| runtime::is_kind_of(view, runtime::class_named(name)))
+}
+
 /// Registers layout and display Objective-C methods on `UIView`.
 pub(super) fn register_methods(view_class: Class) {
     methods(

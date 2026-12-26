@@ -272,6 +272,21 @@ pub fn property_set_object(object: Id, key: &'static str, value: Id) {
     crate::apple::core_data::changes::changed(object);
 }
 
+/// All of an object's properties: key, value, and whether the value is an object held by it.
+pub fn stored_properties(object: Id) -> Vec<(&'static str, u64, bool)> {
+    let properties = PROPERTIES.lock().unwrap();
+    let Some(table) = properties.as_ref() else {
+        return Vec::new();
+    };
+    let keys = table.keys.get(&Owner::of(object)).into_iter().flatten();
+    keys.filter(|&&key| key != CONTENT_STAMP_KEY)
+        .filter_map(|&key| {
+            let &(value, held) = table.values.get(&(Owner::of(object), key))?;
+            Some((key, value, held))
+        })
+        .collect()
+}
+
 /// Removes every property of an object that has ended, releasing the references held.
 ///
 /// A new object at the same address then starts with none.

@@ -27,7 +27,7 @@ use super::textures::{create_texture_with_spec, texture_info};
 use super::MetalClearColor;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::screens::views::{self, screen_points, view_state};
+use crate::apple::screens::views::{self, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -49,6 +49,7 @@ pub(super) fn register() {
             ("initWithFrame:", view_init_with_frame as usize),
             ("setFrame:", view_set_frame as usize),
             ("setBounds:", view_set_bounds as usize),
+            ("setContentScaleFactor:", view_set_content_scale as usize),
             ("didMoveToWindow", view_did_move_to_window as usize),
             ("setNeedsDisplay", view_set_needs_display as usize),
             ("setNeedsDisplayInRect:", view_set_needs_display_in_rect as usize),
@@ -167,8 +168,22 @@ fn call_super_set_rect(this: Id, name: &str, rect: Rect) {
     function(this, selector, rect);
 }
 
+fn call_super_set_scale(this: Id, scale: f64) {
+    let selector = runtime::sel("setContentScaleFactor:");
+    let parent = runtime::class_named("UIView");
+    let implementation = runtime::lock().lookup(parent, selector).expect("UIView method");
+    let function: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(implementation) };
+    function(this, selector, scale);
+}
+
+/// A new scale changes the size of the pictures at once.
+extern "C" fn view_set_content_scale(this: Id, _: Sel, scale: f64) {
+    call_super_set_scale(this, scale);
+    sync_auto_drawable_size(this);
+}
+
 fn scaled_drawable_size(this: Id) -> Size {
-    let (_, _, scale) = screen_points();
+    let scale = views::content_scale(this);
     let frame = view_state(this).frame;
     Size {
         width: (frame.size.width * scale).round(),
@@ -598,8 +613,13 @@ extern "C" fn view_drawable_size(this: Id, _: Sel) -> Size {
     }
 }
 
+/// The view's scale follows a size the app chose, so later layouts keep that size.
 extern "C" fn view_set_drawable_size(this: Id, _: Sel, size: Size) {
     let old_size = view_drawable_size(this, 0);
+    let wide = view_state(this).frame.size.width;
+    if wide > 0.0 && size.width > 0.0 {
+        call_super_set_scale(this, size.width / wide);
+    }
     store_drawable_size(this, size);
     if old_size != size {
         notify_drawable_size_changed(this, size);

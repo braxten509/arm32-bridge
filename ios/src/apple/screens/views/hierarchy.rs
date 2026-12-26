@@ -12,9 +12,9 @@
 //! Objective-C methods, and coordinate-conversion Objective-C methods.
 
 use super::controller::linked_controller_view;
-use super::layout::request_layout_for_change;
+use super::layout::{has_screen_scale, request_layout_for_change};
 use super::responder::resign_if_first_responder;
-use super::screen::{current_geometry, Geometry};
+use super::screen::{current_geometry, screen_points, Geometry};
 use super::view::{send_rect, view_frame, view_state, view_state_mut};
 use super::window::{appeared, appearing, disappeared, disappearing, on_screen, take_out};
 use crate::apple::core_data::collections;
@@ -24,7 +24,7 @@ use crate::apple::screens::controls;
 use crate::apple::screens::touch;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::property_get;
+use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
 const MAX_HIERARCHY_DEPTH: usize = 256;
@@ -112,7 +112,13 @@ pub(super) fn register_methods(view_class: Class) {
 }
 
 /// Notifies `view` and its subtree of a window move (`Some(window)` for will, `None` for did).
+///
+/// A view that draws itself gets the screen's scale with every window, whatever it had before.
 pub(super) fn tell_window_move(view: Id, window: Option<Id>) {
+    let layer = view_state(view).layer;
+    if window.is_some_and(|window| window != 0) && layer != 0 && has_screen_scale(view) {
+        property_set(layer, "contentsScale", screen_points().2.to_bits());
+    }
     match window {
         Some(window) => runtime::send(view, "willMoveToWindow:", &[window]),
         None => runtime::send(view, "didMoveToWindow", &[]),

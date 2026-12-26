@@ -3,106 +3,42 @@
 //! Used by `super::{device, pass_descriptors}` to configure vertex attribute layouts and
 //! per-attachment blend states on `MTLRenderPipelineDescriptor` and `MTLComputePipelineDescriptor`.
 //!
-//! Uses `super::{backend, constants, libraries, alloc_tracked, define_metal_class,
-//! define_usize_property}`,
+//! Uses `super::{backend, constants, descriptor_parts, libraries}`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: shared indexed-array helpers, `render_pipeline_spec`, `register`,
+//! Main parts, in order: `register`, `render_pipeline_spec`, the classes' method tables,
 //! vertex/pipeline handlers, and descriptor property accessors.
-
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 
 use super::backend::{ColorAttachmentBlend, RenderPipelineSpec, VertexAttributeSpec, VertexLayoutSpec};
 use super::constants::{
     BLEND_FACTOR_ONE, BLEND_FACTOR_ZERO, BLEND_OPERATION_ADD, COLOR_WRITE_MASK_ALL, STEP_FUNCTION_PER_VERTEX,
+};
+use super::descriptor_parts::{
+    allow_copies, array_object_at_indexed_subscript, array_set_object_at_indexed_subscript, array_slot_existing,
+    ensure_child_array, ensure_child_object, set_copy,
 };
 use super::libraries::function_translated;
 use super::{alloc_tracked, define_metal_class, define_usize_property};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
-use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_objects::runtime::{Class, Id, Sel};
 
 const MAX_VERTEX_SLOTS: usize = 31;
 pub(super) const MAX_COLOR_ATTACHMENTS: usize = 8;
-
-static INDEXED_ARRAYS: OnceLock<Mutex<HashMap<Id, (&'static str, Vec<Id>)>>> = OnceLock::new();
-
-fn indexed_arrays() -> &'static Mutex<HashMap<Id, (&'static str, Vec<Id>)>> {
-    INDEXED_ARRAYS.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 /// Registers vertex and render/compute pipeline descriptor classes.
 pub(super) fn register() {
     register_vertex_descriptors();
     register_pipeline_descriptors();
-}
-
-/// Lazily creates and attaches a fixed-size descriptor array to `owner` under `key`.
-pub(super) fn ensure_child_array(
-    owner: Id,
-    key: &'static str,
-    array_class: &str,
-    element_class: &'static str,
-    capacity: usize,
-) -> Id {
-    if let Some(existing) = property_get(owner, key) {
-        if existing != 0 {
-            return existing as Id;
-        }
-    }
-    let array = runtime::alloc_instance(runtime::class_named(array_class));
-    indexed_arrays()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(array, (element_class, vec![0; capacity]));
-    counted::track(array, free_indexed_array);
-    property_set_object(owner, key, array);
-    counted::release(array);
-    array
-}
-
-/// Returns the already-allocated element at `index` inside a descriptor array, or `0`.
-pub(super) fn array_slot_existing(array: Id, index: usize) -> Id {
-    indexed_arrays()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&array)
-        .and_then(|(_, items)| items.get(index).copied())
-        .unwrap_or(0)
-}
-
-/// Shared `-objectAtIndexedSubscript:` handler for all Metal descriptor array classes.
-pub(super) extern "C" fn array_object_at_indexed_subscript(this: Id, _selector: Sel, index: usize) -> Id {
-    let mut guard = indexed_arrays().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some((element_class, items)) = guard.get_mut(&this) else {
-        return 0;
-    };
-    if index >= items.len() {
-        return 0;
-    }
-    if items[index] == 0 {
-        items[index] = alloc_tracked(element_class);
-    }
-    items[index]
-}
-
-/// Shared `-setObject:atIndexedSubscript:` handler for all Metal descriptor array classes.
-pub(super) extern "C" fn array_set_object_at_indexed_subscript(this: Id, _selector: Sel, object: Id, index: usize) {
-    let old = {
-        let mut guard = indexed_arrays().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some((_, items)) = guard.get_mut(&this) else { return };
-        if index >= items.len() {
-            return;
-        }
-        let replaced = items[index];
-        items[index] = if object != 0 { counted::retain(object) } else { 0 };
-        replaced
-    };
-    if old != 0 {
-        counted::release(old);
-    }
+    allow_copies(&[
+        "MTLVertexBufferLayoutDescriptor",
+        "MTLVertexAttributeDescriptor",
+        "MTLVertexDescriptor",
+        "MTLRenderPipelineColorAttachmentDescriptor",
+        "MTLRenderPipelineDescriptor",
+        "MTLComputePipelineDescriptor",
+    ]);
 }
 
 /// Extracts a backend `RenderPipelineSpec` from an `MTLRenderPipelineDescriptor`.
@@ -173,21 +109,6 @@ pub(super) fn render_pipeline_spec(descriptor: Id) -> Result<RenderPipelineSpec,
         alpha_to_coverage: property_get(descriptor, "alphaToCoverageEnabled").unwrap_or(0) != 0,
         rasterization_enabled: property_get(descriptor, "rasterizationEnabled").unwrap_or(1) != 0,
     })
-}
-
-fn free_indexed_array(array: Id) {
-    // The lock must be free while items end: ending one releases whatever it holds.
-    let removed = indexed_arrays()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&array);
-    if let Some((_, items)) = removed {
-        for item in items {
-            if item != 0 {
-                counted::release(item);
-            }
-        }
-    }
 }
 
 fn extract_vertex_descriptor(descriptor: Id) -> (Vec<VertexAttributeSpec>, Vec<VertexLayoutSpec>) {
@@ -422,6 +343,13 @@ extern "C" fn render_pipeline_colors(this: Id, _: Sel) -> Id {
         MAX_COLOR_ATTACHMENTS,
     )
 }
+/// Never nil: engines fill in the one a new descriptor has.
+extern "C" fn prop_vertex_descriptor(this: Id, _: Sel) -> Id {
+    ensure_child_object(this, "vertexDescriptor", "MTLVertexDescriptor")
+}
+extern "C" fn prop_set_vertex_descriptor(this: Id, _: Sel, value: Id) {
+    set_copy(this, "vertexDescriptor", value);
+}
 extern "C" fn render_pipeline_reset(this: Id, _: Sel) {
     property_set_object(this, "vertexFunction", 0);
     property_set_object(this, "fragmentFunction", 0);
@@ -499,13 +427,6 @@ define_property!(
     id,
     0
 );
-define_property!(
-    prop_vertex_descriptor,
-    prop_set_vertex_descriptor,
-    "vertexDescriptor",
-    id,
-    0
-);
 define_usize_property!(
     prop_depth_format,
     prop_set_depth_format,
@@ -562,4 +483,4 @@ define_property!(
     bool,
     false
 );
-define_usize_property!(prop_max_threads, prop_set_max_threads, "maxTotalThreads", 256);
+define_usize_property!(prop_max_threads, prop_set_max_threads, "maxTotalThreads", 0);

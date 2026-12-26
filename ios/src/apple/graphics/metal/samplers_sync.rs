@@ -17,6 +17,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, SamplerSpec};
 use super::buffers::{buffer_info, make_buffer_with_length};
+use super::constants::STORAGE_MODE_PRIVATE;
+use super::descriptor_parts::allow_copies;
 use super::textures::{make_texture_from_descriptor, texture_info};
 use super::{alloc_tracked, argument_encoders, define_metal_class, define_usize_property};
 use crate::apple::core_data::string;
@@ -126,6 +128,7 @@ pub(super) fn register() {
             ("setCpuCacheMode:", heap_desc_set_cpu_cache_mode as usize),
         ],
     );
+    allow_copies(&["MTLHeapDescriptor"]);
 
     let heap = define_metal_class("MTLHeap", "NSObject", &["MTLHeap"]);
     methods(
@@ -239,7 +242,7 @@ pub(super) fn make_shared_event(device: Id) -> Id {
 
 pub(super) fn make_heap(device: Id, descriptor: Id) -> Id {
     let size = property_get(descriptor, "size").unwrap_or(0) as usize;
-    let storage_mode = property_get(descriptor, "storageMode").unwrap_or(0) as usize;
+    let storage_mode = property_get(descriptor, "storageMode").map_or(STORAGE_MODE_PRIVATE, |mode| mode as usize);
     let cpu_cache_mode = property_get(descriptor, "cpuCacheMode").unwrap_or(0) as usize;
     let object = runtime::alloc_instance(runtime::class_named("MTLHeap"));
     heaps().lock().unwrap().insert(
@@ -384,7 +387,12 @@ extern "C" fn sampler_state_label(this: Id, _: Sel) -> Id {
 
 define_property!(property_label, property_set_label, "label", copy, 0);
 define_usize_property!(heap_desc_size, heap_desc_set_size, "size", 0);
-define_usize_property!(heap_desc_storage_mode, heap_desc_set_storage_mode, "storageMode", 0);
+define_usize_property!(
+    heap_desc_storage_mode,
+    heap_desc_set_storage_mode,
+    "storageMode",
+    STORAGE_MODE_PRIVATE
+);
 define_usize_property!(
     heap_desc_cpu_cache_mode,
     heap_desc_set_cpu_cache_mode,

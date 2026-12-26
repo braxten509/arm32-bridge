@@ -3,26 +3,28 @@
 //! Used by `super::{metal_view, mod, render_encoder}` to configure render target textures, load
 //! and store actions, resolve targets, and clear colors, depth, and stencil values.
 //!
-//! Uses `super::{backend, constants, pipeline_descriptors, textures, alloc_tracked,
-//! define_metal_class, ensure_child_object, define_u32_property, define_usize_property, MetalClearColor}`, `crate::apple::shared::{counted,
+//! Uses `super::{backend, constants, descriptor_parts, pipeline_descriptors, textures}` and Metal's
+//! class and property helpers of `super`, `crate::apple::shared::{counted,
 //! object, properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, `render_pass_spec`, attachment readers, and Objective-C
 //! property and factory handlers.
 
 use super::backend::{RenderAttachmentSpec, RenderPassSpec};
-use super::constants::{LOAD_ACTION_DONT_CARE, STORE_ACTION_DONT_CARE, TEXTURE_TYPE_THREE_DIMENSIONAL};
-use super::pipeline_descriptors::{
-    array_object_at_indexed_subscript, array_set_object_at_indexed_subscript, array_slot_existing, ensure_child_array,
-    MAX_COLOR_ATTACHMENTS,
+use super::constants::{
+    LOAD_ACTION_CLEAR, LOAD_ACTION_DONT_CARE, STORE_ACTION_DONT_CARE, STORE_ACTION_STORE,
+    TEXTURE_TYPE_THREE_DIMENSIONAL,
 };
+use super::descriptor_parts::{
+    allow_copies, array_object_at_indexed_subscript, array_set_object_at_indexed_subscript, array_slot_existing,
+    ensure_child_array, ensure_child_object, set_copy,
+};
+use super::pipeline_descriptors::MAX_COLOR_ATTACHMENTS;
 use super::textures::texture_info;
-use super::{
-    alloc_tracked, define_metal_class, define_u32_property, define_usize_property, ensure_child_object, MetalClearColor,
-};
+use super::{alloc_tracked, define_metal_class, define_u32_property, define_usize_property, MetalClearColor};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 
 /// Registers `MTLRenderPassDescriptor` and its attachment descriptor classes.
@@ -62,6 +64,7 @@ pub(super) fn register() {
     methods(
         color,
         &[
+            ("storeAction", prop_kept_store_action as usize),
             ("clearColor", attachment_clear_color as usize),
             ("setClearColor:", attachment_set_clear_color as usize),
         ],
@@ -87,6 +90,7 @@ pub(super) fn register() {
     methods(
         depth,
         &[
+            ("loadAction", prop_cleared_load_action as usize),
             ("clearDepth", prop_clear_depth as usize),
             ("setClearDepth:", prop_set_clear_depth as usize),
             ("depthResolveFilter", prop_resolve_filter as usize),
@@ -102,6 +106,7 @@ pub(super) fn register() {
     methods(
         stencil,
         &[
+            ("loadAction", prop_cleared_load_action as usize),
             ("clearStencil", prop_clear_stencil as usize),
             ("setClearStencil:", prop_set_clear_stencil as usize),
             ("stencilResolveFilter", prop_resolve_filter as usize),
@@ -129,6 +134,7 @@ pub(super) fn register() {
             ("setVisibilityResultBuffer:", prop_set_visibility_buffer as usize),
         ],
     );
+    allow_copies(&["MTLRenderPassAttachmentDescriptor", "MTLRenderPassDescriptor"]);
 }
 
 /// Extracts a backend `RenderPassSpec` from an `MTLRenderPassDescriptor`.
@@ -149,7 +155,7 @@ pub(super) fn render_pass_spec(descriptor: Id) -> RenderPassSpec {
 
     for slot in 0..MAX_COLOR_ATTACHMENTS {
         let item = array_slot_existing(colors_array, slot);
-        let parsed = read_render_attachment(item);
+        let parsed = read_render_attachment(item, LOAD_ACTION_DONT_CARE, STORE_ACTION_STORE);
         if let Some(attachment) = &parsed {
             if width == 0 {
                 width = (attachment.texture_spec.width >> attachment.level).max(1);
@@ -162,7 +168,7 @@ pub(super) fn render_pass_spec(descriptor: Id) -> RenderPassSpec {
     }
 
     let depth_object = property_get(descriptor, "depthAttachment").unwrap_or(0) as Id;
-    let depth_attachment = read_render_attachment(depth_object);
+    let depth_attachment = read_render_attachment(depth_object, LOAD_ACTION_CLEAR, STORE_ACTION_DONT_CARE);
     if let Some(attachment) = &depth_attachment {
         if width == 0 {
             width = (attachment.texture_spec.width >> attachment.level).max(1);
@@ -172,7 +178,7 @@ pub(super) fn render_pass_spec(descriptor: Id) -> RenderPassSpec {
         }
     }
     let stencil_object = property_get(descriptor, "stencilAttachment").unwrap_or(0) as Id;
-    let stencil_attachment = read_render_attachment(stencil_object);
+    let stencil_attachment = read_render_attachment(stencil_object, LOAD_ACTION_CLEAR, STORE_ACTION_DONT_CARE);
 
     RenderPassSpec {
         color_attachments,
@@ -204,7 +210,8 @@ pub(super) fn pass_textures(descriptor: Id) -> Vec<Id> {
         .collect()
 }
 
-fn read_render_attachment(attachment: Id) -> Option<RenderAttachmentSpec> {
+/// Reads one attachment; `load` and `store` stand in for the actions the game did not set.
+fn read_render_attachment(attachment: Id, load: usize, store: usize) -> Option<RenderAttachmentSpec> {
     if attachment == 0 {
         return None;
     }
@@ -228,8 +235,8 @@ fn read_render_attachment(attachment: Id) -> Option<RenderAttachmentSpec> {
         resolve_handle,
         resolve_level: property_get(attachment, "resolveLevel").unwrap_or(0) as usize,
         resolve_slice: property_get(attachment, "resolveSlice").unwrap_or(0) as usize,
-        load_action: property_get(attachment, "loadAction").unwrap_or(LOAD_ACTION_DONT_CARE as u64) as usize,
-        store_action: property_get(attachment, "storeAction").unwrap_or(STORE_ACTION_DONT_CARE as u64) as usize,
+        load_action: property_get(attachment, "loadAction").map_or(load, |action| action as usize),
+        store_action: property_get(attachment, "storeAction").map_or(store, |action| action as usize),
         clear_color: read_clear_color(attachment),
         clear_depth: property_get(attachment, "clearDepth")
             .map(f64::from_bits)
@@ -282,11 +289,11 @@ extern "C" fn attachment_set_clear_color(this: Id, _: Sel, color: MetalClearColo
 }
 
 extern "C" fn prop_set_depth_attachment(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "depthAttachment", value);
+    set_copy(this, "depthAttachment", value);
 }
 
 extern "C" fn prop_set_stencil_attachment(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "stencilAttachment", value);
+    set_copy(this, "stencilAttachment", value);
 }
 
 define_property!(prop_texture, prop_set_texture, "texture", id, 0);
@@ -314,6 +321,14 @@ define_usize_property!(
     "storeAction",
     STORE_ACTION_DONT_CARE
 );
+/// Depth and stencil start out cleared unless the game says otherwise.
+extern "C" fn prop_cleared_load_action(this: Id, _: Sel) -> usize {
+    property_get(this, "loadAction").map_or(LOAD_ACTION_CLEAR, |action| action as usize)
+}
+/// Colors are kept after the pass unless the game says otherwise.
+extern "C" fn prop_kept_store_action(this: Id, _: Sel) -> usize {
+    property_get(this, "storeAction").map_or(STORE_ACTION_STORE, |action| action as usize)
+}
 define_property!(prop_clear_depth, prop_set_clear_depth, "clearDepth", f64, 1.0);
 define_u32_property!(prop_clear_stencil, prop_set_clear_stencil, "clearStencil", 0);
 define_usize_property!(prop_resolve_filter, prop_set_resolve_filter, "resolveFilter", 0);

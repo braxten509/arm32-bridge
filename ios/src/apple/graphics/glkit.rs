@@ -18,7 +18,7 @@ use super::glkit_texture::{upload_bitmap_texture, write_loader_error};
 use super::{drawing, glkit_stack};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Rect;
-use crate::apple::screens::views::{screen_points, view_state};
+use crate::apple::screens::views::{content_scale, screen_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -302,12 +302,12 @@ extern "C" fn glk_view_init_context(this: Id, _: Sel, frame: Rect, context: Id) 
 }
 
 extern "C" fn glk_drawable_width(this: Id, _: Sel) -> isize {
-    let (_, _, scale) = screen_points();
+    let scale = content_scale(this);
     (view_state(this).frame.size.width * scale).round() as isize
 }
 
 extern "C" fn glk_drawable_height(this: Id, _: Sel) -> isize {
-    let (_, _, scale) = screen_points();
+    let scale = content_scale(this);
     (view_state(this).frame.size.height * scale).round() as isize
 }
 

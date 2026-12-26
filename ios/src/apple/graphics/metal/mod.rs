@@ -19,6 +19,7 @@ mod chip_pictures;
 mod commands;
 mod compute_encoder;
 mod constants;
+mod descriptor_parts;
 mod device;
 mod device_answers;
 mod draws_from_buffers;
@@ -305,19 +306,6 @@ pub(super) fn alloc_tracked(class_name: &str) -> Id {
     let object = runtime::alloc_instance(runtime::class_named(class_name));
     counted::track(object, |_| {});
     object
-}
-
-/// Returns the object `owner` holds under `key`, creating a default `class_name` on first use.
-pub(super) fn ensure_child_object(owner: Id, key: &'static str, class_name: &str) -> Id {
-    if let Some(existing) = properties::property_get(owner, key) {
-        if existing != 0 {
-            return existing as Id;
-        }
-    }
-    let created = alloc_tracked(class_name);
-    properties::property_set_object(owner, key, created);
-    counted::release(created);
-    created
 }
 
 /// Starts reference counting for objects the game builds with `[[Class alloc] init]`.

@@ -3,7 +3,7 @@
 //! Used by `super::{device, pipeline_descriptors, pipelines}` to compile `.metallib` archives and
 //! MSL source strings via `crate::apple::graphics::metal_shaders` and look up translated functions.
 //!
-//! Uses `super::{constants, function_constants, alloc_tracked, define_metal_class,
+//! Uses `super::{constants, descriptor_parts, function_constants, alloc_tracked, define_metal_class,
 //! define_usize_property, write_error}`,
 //! `crate::apple::core_data::{collections, string}`, `crate::apple::graphics::metal_shaders`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
@@ -16,6 +16,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::argument_encoders::make_encoder;
 use super::constants::{FUNCTION_TYPE_FRAGMENT, FUNCTION_TYPE_KERNEL, FUNCTION_TYPE_VERTEX, LIBRARY_ERROR_DOMAIN};
+use super::descriptor_parts::allow_copies;
 use super::function_constants::{constants_dictionary, given_values};
 use super::{alloc_tracked, define_metal_class, define_usize_property, write_error};
 use crate::apple::core_data::{collections, string};
@@ -125,6 +126,7 @@ pub(super) fn register() {
             ("setMathFloatingPointFunctions:", options_set_math_functions as usize),
         ],
     );
+    allow_copies(&["MTLCompileOptions"]);
 }
 
 /// Extracts `(name, value)` preprocessor macro defines from an `MTLCompileOptions` object.
