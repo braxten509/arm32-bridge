@@ -46,3 +46,51 @@ fn method_added_after_lookup_is_used() {
     lock().add_method(class, spin, SECOND);
     assert_eq!(imp_for(object, spin), Some(SECOND));
 }
+
+/// A late change reaches existing descendants and survives reading the Method first.
+#[test]
+fn arc_uses_swizzled_methods_on_existing_subclasses() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::apple_objects::{arc_autorelease, arc_release, arc_retain, reflect};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn retain(object: usize, _: usize) -> usize {
+        CALLS.fetch_or(1, Ordering::Relaxed);
+        object
+    }
+    extern "C" fn release(_: usize, _: usize) {
+        CALLS.fetch_or(2, Ordering::Relaxed);
+    }
+    extern "C" fn autorelease(object: usize, _: usize) -> usize {
+        CALLS.fetch_or(4, Ordering::Relaxed);
+        object
+    }
+    extern "C" fn previous(object: usize, _: usize) -> usize {
+        object
+    }
+
+    let (parent, child) = {
+        let mut state = lock();
+        let parent = state.define_class("ArcSwizzleParent", 0, TEST_INSTANCE_SIZE);
+        let child = state.define_class("ArcSwizzleChild", parent, TEST_INSTANCE_SIZE);
+        (parent, child)
+    };
+    let object = alloc_instance(child);
+    let retain_selector = super::sel("retain");
+    let release_selector = super::sel("release");
+    let autorelease_selector = super::sel("autorelease");
+    assert!(reflect::add_method(parent, retain_selector, previous as usize, 0));
+    assert!(reflect::add_method(parent, release_selector, release as usize, 0));
+    reflect::replace_method(parent, autorelease_selector, autorelease as usize, 0);
+    let method = reflect::get_instance_method(child, retain_selector);
+    assert_eq!(
+        reflect::method_set_implementation(method, retain as usize),
+        previous as usize
+    );
+
+    arc_retain(object);
+    arc_release(object);
+    arc_autorelease(object);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 7);
+}

@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use super::hierarchy::window_of;
 use super::view::view_state;
 use super::window::key_window;
+use crate::apple::screens::typing;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_get;
@@ -84,20 +85,37 @@ pub(crate) fn pass_touch(this: Id, name: &'static str, touches: Id, event: Id) {
     }
 }
 
-/// Clears `view` from its enclosing window's first-responder weak slot if it currently holds focus.
-pub(super) fn resign_if_first_responder(view: Id) {
-    let window = responder_window(view);
-    if window == 0 || view == 0 {
-        return;
-    }
+/// Ends focus inside a subtree before it leaves its window.
+pub(super) fn resign_if_first_responder(view: Id, window: Id) {
     let slot = first_responder_slot(window);
     let current = counted::load_weak_retained(slot);
-    if current == view {
-        counted::store_weak(slot, 0);
+    if current == 0 {
+        return;
     }
-    if current != 0 {
-        counted::release(current);
+    let mut child = if class_is(current, "UIViewController") {
+        property_get(current, "view").unwrap_or(0) as Id
+    } else if class_is(current, "UIView") {
+        current
+    } else {
+        0
+    };
+    for _ in 0..MAX_FORWARDING_DEPTH {
+        if child == 0 {
+            break;
+        }
+        if child == view {
+            typing::resign_for_removal(current);
+            clear_focus(current, window);
+            break;
+        }
+        child = view_state(child).superview;
     }
+    counted::release(current);
+}
+
+/// The caller owns a retained reference to the responder until it finishes using it.
+pub(crate) fn retained_first_responder(window: Id) -> Id {
+    counted::load_weak_retained(first_responder_slot(window))
 }
 
 /// Returns the weak-loaded retained first responder for `sender`'s window (or key window), if any.
@@ -166,7 +184,7 @@ fn first_responder_slot(window: Id) -> *mut Id {
     address as *mut Id
 }
 
-fn responder_window(object: Id) -> Id {
+pub(crate) fn responder_window(object: Id) -> Id {
     if object == 0 {
         return 0;
     }
@@ -237,45 +255,64 @@ fn active_motion_responder(window: Id) -> (Id, bool) {
     (current, false)
 }
 
+/// Ends the old responder's focus before assigning the window slot.
+pub(crate) fn take_focus(this: Id, window: Id) -> bool {
+    let slot = first_responder_slot(window);
+    let old = counted::load_weak_retained(slot);
+    if old == this {
+        counted::release(old);
+        return true;
+    }
+    let resigned = old == 0 || runtime::send(old, "resignFirstResponder", &[]) & 0xFF != 0;
+    let current = counted::load_weak_retained(slot);
+    // A delegate can change focus or move the new responder during resignation.
+    let available = (current == 0 || current == old || current == this) && responder_window(this) == window;
+    if resigned && available {
+        counted::store_weak(slot, this);
+    }
+    counted::release(current);
+    counted::release(old);
+    resigned && available
+}
+
+pub(crate) fn clear_focus(this: Id, window: Id) -> bool {
+    let slot = first_responder_slot(window);
+    let current = counted::load_weak_retained(slot);
+    if current == this {
+        counted::store_weak(slot, 0);
+    }
+    counted::release(current);
+    current == this
+}
+
+pub(crate) fn has_focus(this: Id) -> bool {
+    if this == 0 {
+        return false;
+    }
+    let current = retained_first_responder(responder_window(this));
+    counted::release(current);
+    current == this
+}
+
 extern "C" fn responder_become_first(this: Id, _selector: Sel) -> bool {
     let window = responder_window(this);
-    if window != 0 && this != 0 {
-        counted::store_weak(first_responder_slot(window), this);
+    if typing::accepts_keyboard(this) {
+        return typing::take_keyboard_focus(this, window);
     }
-    true
+    take_focus(this, window)
 }
 
 extern "C" fn responder_resign_first(this: Id, _selector: Sel) -> bool {
     let window = responder_window(this);
-    if window != 0 {
-        let slot = first_responder_slot(window);
-        let current = counted::load_weak_retained(slot);
-        if current == this {
-            counted::store_weak(slot, 0);
-        }
-        if current != 0 {
-            counted::release(current);
-        }
+    if clear_focus(this, window) && typing::accepts_keyboard(this) {
+        typing::keyboard_focus_ended(window);
     }
     true
 }
 
 extern "C" fn responder_is_first(this: Id, _selector: Sel) -> bool {
-    if this == 0 {
-        return false;
-    }
-    let window = responder_window(this);
-    if window == 0 {
-        return false;
-    }
-    let current = counted::load_weak_retained(first_responder_slot(window));
-    let matches = current == this;
-    if current != 0 {
-        counted::release(current);
-    }
-    matches
+    has_focus(this)
 }
-
 extern "C" fn responder_next_responder(this: Id, _selector: Sel) -> Id {
     next_responder(this)
 }

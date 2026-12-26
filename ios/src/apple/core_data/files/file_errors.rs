@@ -7,7 +7,10 @@
 //! Main parts, in order: Apple's error numbers, `Doing` (what was tried), `file_error`,
 //! `encoding_error`, `give` (hands an error to the game), and `save` (writes a whole file).
 
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::apple::core_data::{collections, string};
 use crate::apple_objects::runtime::{self, Id};
@@ -143,13 +146,18 @@ pub fn give(place: *mut Id, error: Id) {
 ///
 /// `safely` keeps the old file until the new one is complete.
 pub fn save(path: &str, bytes: &[u8], safely: bool, error: *mut Id) -> bool {
+    save_with_options(path, bytes, safely, false, error)
+}
+
+pub(crate) fn save_with_options(path: &str, bytes: &[u8], safely: bool, exclusive: bool, error: *mut Id) -> bool {
     let result = if safely {
-        let temporary = format!("{path}.part");
-        std::fs::write(&temporary, bytes)
-            .and_then(|_| std::fs::rename(&temporary, path))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&temporary);
-            })
+        stage_write(Path::new(path), bytes, exclusive, |_| Ok(()))
+    } else if exclusive {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(bytes))
     } else {
         std::fs::write(path, bytes)
     };
@@ -165,5 +173,45 @@ pub fn save(path: &str, bytes: &[u8], safely: bool, error: *mut Id) -> bool {
             give(error, file_error(doing, path, &problem));
             false
         }
+    }
+}
+
+/// Writes a whole file: the old one stays until the new one is complete.
+pub(crate) fn save_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage_write(path, bytes, false, |_| Ok(()))
+}
+
+pub(super) fn stage_write(
+    path: &Path,
+    bytes: &[u8],
+    exclusive: bool,
+    prepare: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    loop {
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".gamebridge-write-{}-{sequence}", std::process::id()));
+        if temporary == path {
+            continue;
+        }
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        // Not forced onto the disk: that can take a frame or more, and only a dead battery could tell.
+        let result = file.write_all(bytes).and_then(|()| prepare(&temporary));
+        drop(file);
+        let publish = || {
+            if exclusive {
+                super::replacing::rename_with_flags(&temporary, path, super::replacing::KEEP_WHAT_IS_THERE)
+            } else {
+                fs::rename(&temporary, path)
+            }
+        };
+        return result.and_then(|()| publish()).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        });
     }
 }

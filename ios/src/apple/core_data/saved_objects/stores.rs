@@ -10,7 +10,6 @@
 //! and `note_metadata`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::database::{self, Fit, Loaded};
@@ -367,17 +366,7 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
 
 /// Writes a file beside the old one and puts it in its place at once, so that there is always a whole one.
 fn put_in_place(path: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let aside = format!("{path}.new");
-    let write = || {
-        let mut file = std::fs::File::create(&aside)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&aside, path)
-    };
-    write().inspect_err(|_| {
-        // What is left of it is of no use; if it can't be removed either, the next save writes over it.
-        let _ = std::fs::remove_file(&aside);
-    })
+    super::super::files::save_atomically(std::path::Path::new(path), bytes)
 }
 
 /// Changes what a store says about itself, in its file too.

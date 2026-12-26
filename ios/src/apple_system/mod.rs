@@ -15,6 +15,7 @@ mod free_runs;
 pub mod groups;
 pub mod heap;
 pub mod io;
+pub(crate) mod kernel_queue;
 pub mod libc;
 pub mod logging;
 pub mod mach;
@@ -44,6 +45,7 @@ pub fn register(registry: &mut Registry) {
     libc::register(registry);
     heap::register(registry);
     io::register(registry);
+    kernel_queue::register(registry);
     system_information::register(registry);
     file_systems::register(registry);
     threads::register(registry);

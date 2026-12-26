@@ -35,6 +35,7 @@ pub mod locks;
 pub mod newer;
 pub mod numbers;
 pub mod operations;
+pub(crate) mod packed_integers;
 mod paragraph_style;
 pub mod plist;
 pub mod predicate;

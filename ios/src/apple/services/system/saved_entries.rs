@@ -108,7 +108,9 @@ impl Saved {
     pub(crate) fn real(&self, key: &str, usual: f64) -> f64 {
         match self.value(key) {
             Some(Value::String(text)) => text.trim().parse().unwrap_or(usual),
-            Some(value @ (Value::Integer(_) | Value::Real(_) | Value::Bool(_))) => entry_real(Some(value)),
+            Some(value @ (Value::Integer(_) | Value::Unsigned(_) | Value::Real(_) | Value::Bool(_))) => {
+                entry_real(Some(value))
+            }
             _ => usual,
         }
     }
@@ -116,6 +118,7 @@ impl Saved {
     pub(crate) fn whole(&self, key: &str, usual: i64) -> i64 {
         match self.value(key) {
             Some(Value::Integer(number)) => number,
+            Some(Value::Unsigned(number)) => number as i64,
             _ => self.real(key, usual as f64) as i64,
         }
     }
@@ -220,6 +223,7 @@ impl Saved {
     pub(crate) fn object_or_number(&self, key: &str) -> Id {
         match self.entry(key) {
             Some(Value::Integer(number)) => collections::number_int(number),
+            Some(Value::Unsigned(number)) => collections::number_unsigned(number),
             Some(Value::Real(number)) => collections::number_float(number),
             Some(Value::Bool(flag)) => collections::number_bool(flag),
             entry => entry_object(self.coder, entry),
@@ -279,7 +283,7 @@ impl SavedObject {
     }
 
     pub(crate) fn whole(&self) -> i64 {
-        self.real() as i64
+        super::unarchiver::entry_integer(followed(self.coder, self.entry.clone()))
     }
 
     pub(crate) fn bytes(&self) -> Option<Vec<u8>> {

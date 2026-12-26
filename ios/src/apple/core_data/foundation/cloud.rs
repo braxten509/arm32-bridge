@@ -273,6 +273,7 @@ extern "C" fn store_data_for_key(_this: Id, _: Sel, key: Id) -> Id {
 extern "C" fn store_long_long_for_key(_this: Id, _: Sel, key: Id) -> i64 {
     match store_get(key) {
         Some(plist::Value::Integer(number)) => number,
+        Some(plist::Value::Unsigned(number)) => number as i64,
         Some(plist::Value::Real(real)) => real as i64,
         Some(plist::Value::Bool(flag)) => i64::from(flag),
         Some(plist::Value::String(text)) => text.trim().parse::<i64>().unwrap_or(0),
@@ -284,6 +285,7 @@ extern "C" fn store_double_for_key(_this: Id, _: Sel, key: Id) -> f64 {
     match store_get(key) {
         Some(plist::Value::Real(real)) => real,
         Some(plist::Value::Integer(number)) => number as f64,
+        Some(plist::Value::Unsigned(number)) => number as f64,
         Some(plist::Value::Bool(flag)) => f64::from(u8::from(flag)),
         Some(plist::Value::String(text)) => text.trim().parse::<f64>().unwrap_or(0.0),
         _ => 0.0,
@@ -294,6 +296,7 @@ extern "C" fn store_bool_for_key(_this: Id, _: Sel, key: Id) -> bool {
     match store_get(key) {
         Some(plist::Value::Bool(flag)) => flag,
         Some(plist::Value::Integer(number)) => number != 0,
+        Some(plist::Value::Unsigned(number)) => number != 0,
         Some(plist::Value::Real(real)) => real != 0.0,
         Some(plist::Value::String(text)) => matches!(text.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
         _ => false,
@@ -329,7 +332,6 @@ extern "C" fn store_synchronize(_this: Id, _: Sel) -> bool {
         return true;
     };
     static WRITE_LOCK: Mutex<()> = Mutex::new(());
-    static WRITE_SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let _write_guard = WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let entries: Vec<(String, plist::Value)> = STORE_VALUES
         .lock()
@@ -343,18 +345,8 @@ extern "C" fn store_synchronize(_this: Id, _: Sel) -> bool {
     if std::fs::create_dir_all(parent).is_err() {
         return false;
     }
-    let sequence = WRITE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let staged = parent.join(format!(".gamebridge-icloud-tmp-{}-{sequence}", std::process::id()));
     let bytes = plist::to_binary(&plist::Value::Dict(entries));
-    if std::fs::write(&staged, bytes).is_err() {
-        let _ = std::fs::remove_file(&staged);
-        return false;
-    }
-    if std::fs::rename(&staged, &path).is_err() {
-        let _ = std::fs::remove_file(&staged);
-        return false;
-    }
-    true
+    super::super::files::save_atomically(&path, &bytes).is_ok()
 }
 
 extern "C" fn version_current(class: Class, _: Sel, url: Id) -> Id {

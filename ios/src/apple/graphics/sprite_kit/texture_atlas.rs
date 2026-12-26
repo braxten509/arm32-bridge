@@ -18,8 +18,8 @@ use std::sync::Mutex;
 use super::bridge::{attach_protocols, class_is};
 use super::state::{TextureAtlasState, ATLASES};
 use super::texture::{
-    build_from_ui_image, load_texture_from_file, make_texture_from_bitmap, placeholder_texture, schedule_completion,
-    sub_texture_from, texture_size, texture_state, texture_with_image_named,
+    build_from_ui_image, load_texture_from_file, make_texture_from_bitmap, placeholder_texture, sub_texture_from,
+    texture_size, texture_state, texture_with_image_named,
 };
 use super::OBJECT_INSTANCE_SIZE;
 use crate::apple::core_data::{collections, plist, string};
@@ -27,6 +27,7 @@ use crate::apple::graphics::asset_packs;
 use crate::apple::graphics::drawing::{Bitmap, Space, ALPHA_LAST};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::views::screen_points;
+use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::app_folder;
@@ -439,9 +440,9 @@ extern "C" fn atlas_texture_names(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn atlas_preload_list(_class: Class, _selector: Sel, _atlases: Id, completion: usize) {
-    schedule_completion(completion);
+    done_blocks::tell(completion, &[]);
 }
 
 extern "C" fn atlas_preload_single(_this: Id, _selector: Sel, completion: usize) {
-    schedule_completion(completion);
+    done_blocks::tell(completion, &[]);
 }

@@ -9,7 +9,7 @@
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
 use crate::apple::shared::described::Answer::{
-    Close, EmptyList, Fill, Itself, Make, Nothing, Set, Shared, SharedOf, Tell, Text, Whole,
+    Close, EmptyList, Fill, Itself, Make, Nothing, Set, Shared, SharedOf, Tell, TellElsewhere, Text, Whole,
 };
 use crate::apple::shared::described::Kind::{Copied, Flag, Single, Strong, Weak};
 use crate::apple::shared::described::Told::{self, Failure};
@@ -172,18 +172,27 @@ const CLOUD: &[Described] = &[
     Described {
         name: "CKDatabase",
         of_object: &[
-            ("fetchRecordWithID:completionHandler:", Tell(1, &[NIL, NOT_SIGNED_IN])),
-            ("saveRecord:completionHandler:", Tell(1, &[NIL, NOT_SIGNED_IN])),
-            ("deleteRecordWithID:completionHandler:", Tell(1, &[NIL, NOT_SIGNED_IN])),
+            (
+                "fetchRecordWithID:completionHandler:",
+                TellElsewhere(1, &[NIL, NOT_SIGNED_IN]),
+            ),
+            ("saveRecord:completionHandler:", TellElsewhere(1, &[NIL, NOT_SIGNED_IN])),
+            (
+                "deleteRecordWithID:completionHandler:",
+                TellElsewhere(1, &[NIL, NOT_SIGNED_IN]),
+            ),
             (
                 "performQuery:inZoneWithID:completionHandler:",
-                Tell(2, &[NIL, NOT_SIGNED_IN]),
+                TellElsewhere(2, &[NIL, NOT_SIGNED_IN]),
             ),
             (
                 "fetchAllSubscriptionsWithCompletionHandler:",
-                Tell(0, &[NIL, NOT_SIGNED_IN]),
+                TellElsewhere(0, &[NIL, NOT_SIGNED_IN]),
             ),
-            ("saveSubscription:completionHandler:", Tell(1, &[NIL, NOT_SIGNED_IN])),
+            (
+                "saveSubscription:completionHandler:",
+                TellElsewhere(1, &[NIL, NOT_SIGNED_IN]),
+            ),
             ("addOperation:", Nothing),
         ],
         ..BARE
@@ -197,17 +206,20 @@ const CLOUD: &[Described] = &[
         ],
         of_object: &[
             // No account.
-            ("accountStatusWithCompletionHandler:", Tell(0, &[Told::Whole(3), NIL])),
+            (
+                "accountStatusWithCompletionHandler:",
+                TellElsewhere(0, &[Told::Whole(3), NIL]),
+            ),
             ("privateCloudDatabase", SharedOf("CKDatabase")),
             ("publicCloudDatabase", SharedOf("CKDatabase")),
             ("sharedCloudDatabase", SharedOf("CKDatabase")),
             (
                 "fetchUserRecordIDWithCompletionHandler:",
-                Tell(0, &[NIL, NOT_SIGNED_IN]),
+                TellElsewhere(0, &[NIL, NOT_SIGNED_IN]),
             ),
             (
                 "requestApplicationPermission:completionHandler:",
-                Tell(1, &[Told::Whole(DENIED), NOT_SIGNED_IN]),
+                TellElsewhere(1, &[Told::Whole(DENIED), NOT_SIGNED_IN]),
             ),
             ("addOperation:", Nothing),
         ],
@@ -273,16 +285,19 @@ const SEARCH: &[Described] = &[
         properties: &[("indexDelegate", Weak)],
         of_class: &[("defaultSearchableIndex", Shared), ("isIndexingAvailable", Whole(NO))],
         of_object: &[
-            ("indexSearchableItems:completionHandler:", Tell(1, &[NIL])),
+            ("indexSearchableItems:completionHandler:", TellElsewhere(1, &[NIL])),
             (
                 "deleteSearchableItemsWithIdentifiers:completionHandler:",
-                Tell(1, &[NIL]),
+                TellElsewhere(1, &[NIL]),
             ),
             (
                 "deleteSearchableItemsWithDomainIdentifiers:completionHandler:",
-                Tell(1, &[NIL]),
+                TellElsewhere(1, &[NIL]),
             ),
-            ("deleteAllSearchableItemsWithCompletionHandler:", Tell(0, &[NIL])),
+            (
+                "deleteAllSearchableItemsWithCompletionHandler:",
+                TellElsewhere(0, &[NIL]),
+            ),
         ],
         ..BARE
     },
@@ -295,12 +310,15 @@ const SEARCH: &[Described] = &[
             ("groupIdentifier", Copied),
         ],
         of_class: &[
-            ("deleteAllInteractionsWithCompletion:", Tell(0, &[NIL])),
-            ("deleteInteractionsWithIdentifiers:completion:", Tell(1, &[NIL])),
+            ("deleteAllInteractionsWithCompletion:", TellElsewhere(0, &[NIL])),
+            (
+                "deleteInteractionsWithIdentifiers:completion:",
+                TellElsewhere(1, &[NIL]),
+            ),
         ],
         of_object: &[
             ("initWithIntent:response:", Fill(&["intent", "intentResponse"])),
-            ("donateInteractionWithCompletion:", Tell(0, &[NIL])),
+            ("donateInteractionWithCompletion:", TellElsewhere(0, &[NIL])),
         ],
         ..BARE
     },
@@ -349,7 +367,7 @@ const SEARCH: &[Described] = &[
         properties: &[("delegate", Weak)],
         of_class: &[
             ("authorizationStatus", Whole(1)),
-            ("requestAuthorization:", Tell(0, &[Told::Whole(1)])),
+            ("requestAuthorization:", TellElsewhere(0, &[Told::Whole(1)])),
         ],
         of_object: &[
             ("isAvailable", Whole(NO)),

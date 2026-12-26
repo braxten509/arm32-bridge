@@ -118,7 +118,7 @@ pub(super) fn queue_of(session: Id) -> Id {
 pub(super) type Work = Box<dyn FnOnce() + Send>;
 
 /// Runs `work` later on the session's queue, after everything already waiting there.
-fn on_queue(session: Id, work: impl FnOnce() + Send + 'static) {
+pub(super) fn on_queue(session: Id, work: impl FnOnce() + Send + 'static) {
     fn run(raw: usize) {
         let work = unsafe { Box::from_raw(raw as *mut Work) };
         work();

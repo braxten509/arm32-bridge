@@ -18,6 +18,7 @@ use super::backend::{RecordedCommand, RenderAction, RenderAttachmentSpec, Render
 use super::buffers::buffer_info;
 use super::chip_pictures::ChipPicture;
 use super::commands::{append_recorded_command, hold_picture, hold_resource};
+use super::gles_visibility::VisibilityTarget;
 use super::pass_descriptors::{pass_textures, render_pass_spec};
 use super::pipelines::{depth_stencil_state_spec, render_pipeline_handle};
 use super::{
@@ -27,7 +28,14 @@ use super::{
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id, Sel};
+
+/// `MTLDepthClipModeClamp`.
+const DEPTH_CLIP_MODE_CLAMP: usize = 1;
+/// `MTLVisibilityResultMode…`: no questions, or a number of pixels as the answer (1 is yes or no).
+const VISIBILITY_MODE_DISABLED: usize = 0;
+const VISIBILITY_MODE_COUNTING: usize = 2;
 
 struct RenderEncoderState {
     device: Id,
@@ -35,6 +43,9 @@ struct RenderEncoderState {
     pass: RenderPassSpec,
     actions: Vec<RenderAction>,
     sync_in_buffers: Vec<Id>,
+    /// The buffer for answers about what can be seen, and whether any were asked for.
+    visibility_buffer: Id,
+    asked_visibility: bool,
     ended: bool,
     label: String,
 }
@@ -67,7 +78,7 @@ pub(super) fn register() {
             ("setCullMode:", encoder_set_cull_mode as usize),
             ("setFrontFacingWinding:", encoder_set_front_facing as usize),
             ("setDepthBias:slopeScale:clamp:", encoder_set_depth_bias as usize),
-            ("setDepthClipMode:", encoder_noop_usize as usize),
+            ("setDepthClipMode:", encoder_set_depth_clip as usize),
             ("setTriangleFillMode:", encoder_noop_usize as usize),
             ("setBlendColorRed:green:blue:alpha:", encoder_set_blend_color as usize),
             ("setStencilReferenceValue:", encoder_set_stencil_ref as usize),
@@ -75,7 +86,10 @@ pub(super) fn register() {
                 "setStencilFrontReferenceValue:backReferenceValue:",
                 encoder_set_stencil_front_back_ref as usize,
             ),
-            ("setVisibilityResultMode:offset:", encoder_noop_two_usize as usize),
+            (
+                "setVisibilityResultMode:offset:",
+                encoder_set_visibility as usize,
+            ),
             (
                 "drawPrimitives:vertexStart:vertexCount:",
                 encoder_draw_primitives as usize,
@@ -123,6 +137,7 @@ pub(super) fn register() {
 /// Allocates an autoreleased `MTLRenderCommandEncoder` bound to `command_buffer`.
 pub(super) fn make_render_encoder(device: Id, command_buffer: Id, descriptor: Id) -> Id {
     let pass = render_pass_spec(descriptor);
+    let visibility_buffer = property_get(descriptor, "visibilityResultBuffer").unwrap_or(0) as Id;
     let object = runtime::alloc_instance(runtime::class_named("MTLRenderCommandEncoder"));
     render_encoders()
         .lock()
@@ -135,6 +150,8 @@ pub(super) fn make_render_encoder(device: Id, command_buffer: Id, descriptor: Id
                 pass,
                 actions: Vec::new(),
                 sync_in_buffers: Vec::new(),
+                visibility_buffer,
+                asked_visibility: false,
                 ended: false,
                 label: String::new(),
             },
@@ -143,6 +160,7 @@ pub(super) fn make_render_encoder(device: Id, command_buffer: Id, descriptor: Id
     for texture in pass_textures(descriptor) {
         hold_resource(command_buffer, texture);
     }
+    hold_resource(command_buffer, visibility_buffer);
     counted::autorelease(object)
 }
 
@@ -474,9 +492,10 @@ extern "C" fn encoder_end_encoding(this: Id, _: Sel) {
             std::mem::take(&mut state.pass),
             std::mem::take(&mut state.actions),
             std::mem::take(&mut state.sync_in_buffers),
+            state.asked_visibility.then_some(state.visibility_buffer),
         )
     };
-    let (command_buffer, pass, actions, sync_in) = finished;
+    let (command_buffer, pass, actions, sync_in, answers) = finished;
     append_recorded_command(
         command_buffer,
         RecordedCommand::RenderPass {
@@ -484,8 +503,32 @@ extern "C" fn encoder_end_encoding(this: Id, _: Sel) {
             actions,
         },
         sync_in,
-        Vec::new(),
+        answers.into_iter().collect(),
     );
+}
+
+extern "C" fn encoder_set_depth_clip(this: Id, _: Sel, mode: usize) {
+    push_action(this, RenderAction::SetDepthClamp(mode == DEPTH_CLIP_MODE_CLAMP));
+}
+
+extern "C" fn encoder_set_visibility(this: Id, _: Sel, mode: usize, offset: usize) {
+    let buffer = {
+        let mut guard = render_encoders()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = guard.get_mut(&this) else { return };
+        state.asked_visibility |= mode != VISIBILITY_MODE_DISABLED && state.visibility_buffer != 0;
+        state.visibility_buffer
+    };
+    let target = (mode != VISIBILITY_MODE_DISABLED)
+        .then(|| buffer_info(buffer))
+        .flatten()
+        .map(|(buffer, _)| VisibilityTarget {
+            buffer,
+            offset,
+            counting: mode == VISIBILITY_MODE_COUNTING,
+        });
+    push_action(this, RenderAction::SetVisibility(target));
 }
 
 extern "C" fn encoder_noop(_this: Id, _: Sel) {}

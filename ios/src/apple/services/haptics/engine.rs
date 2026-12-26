@@ -23,11 +23,11 @@ use super::{
 };
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::string;
-use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods, register_empty_protocol};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::{done_blocks, handler_blocks};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+use crate::apple_system::mach::BlockHeader;
 
 const KEY_MUTED_HAPTICS: &str = "chMutedForHaptics";
 const KEY_AUDIO_ONLY: &str = "chPlaysAudioOnly";
@@ -213,16 +213,7 @@ fn fire_finished_handler_if_set(engine: Id) {
 }
 
 fn invoke_error_completion_async(completion: usize, error: Id) {
-    if completion == 0 {
-        return;
-    }
-    let copied = block_copy(completion as *mut BlockHeader) as usize;
-    run_loop::post(Work::Native(Box::new(move || {
-        let header = copied as *const BlockHeader;
-        let invoke: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*header).invoke) };
-        invoke(copied, error);
-        block_release(copied as *mut BlockHeader);
-    })));
+    done_blocks::tell(completion, &[error]);
 }
 
 define_property!(

@@ -7,6 +7,7 @@
 //! Main parts, in order: Darwin layout and flag constants, public `STAT_SIZE`/`write_stat` and
 //! flag-conversion helpers, `register`, and private `stat`/`statfs`/`statvfs` writers.
 
+use crate::apple_system::file_calls::{make_pipe, make_pipe_inside};
 use arm32_bridge::android::system_calls::HostFile;
 use arm32_bridge::engine::apple_error_numbers::darwin_errno;
 use arm32_bridge::engine::runtime::{self, mem, shared, ArgSource, Ret, Uc};
@@ -165,6 +166,23 @@ pub(super) fn register() {
                 uc,
                 unsafe { libc::open(host_cstring(path), host_open_flags(flags), mode) } as i64,
             )
+        })
+        .unwrap(),
+    );
+    function(
+        "mkfifo",
+        handler!(|uc, args| {
+            let (path, mode) = (args.u32(), args.u32());
+            checked(uc, unsafe { make_pipe(host_cstring(path), mode) } as i64)
+        })
+        .unwrap(),
+    );
+    function(
+        "mkfifoat",
+        handler!(|uc, args| {
+            let (directory, path, mode) = (args.i32(), args.u32(), args.u32());
+            checked(uc, unsafe { make_pipe_inside(directory, host_cstring(path), mode) }
+                as i64)
         })
         .unwrap(),
     );

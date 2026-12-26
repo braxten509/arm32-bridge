@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::super::views::key_window;
 use super::geometry::point_in_view;
+use super::samples::{current_history, History};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::Point;
 use crate::apple::services::extras;
@@ -83,12 +84,12 @@ impl Snapshot {
 }
 
 /// Delayed touch delivery message paired with the touch/event snapshot from when it happened.
-#[derive(Clone, Copy)]
 pub(super) struct Message {
     pub(super) selector: &'static str,
     pub(super) changed: Id,
     pub(super) event: Id,
     pub(super) state: Snapshot,
+    pub(super) history: Option<History>,
 }
 
 impl Message {
@@ -101,6 +102,7 @@ impl Message {
             changed,
             event,
             state,
+            history: current_history(),
         }
     }
 }
@@ -195,7 +197,9 @@ pub(super) fn point_of(object: Id, x_key: &'static str, y_key: &'static str) -> 
 pub(super) fn tap_count(timestamp: f64, location: Point) -> usize {
     match *LAST_TAP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) {
         Some((when, place, count))
-            if timestamp - when <= TAP_GAP && (location.x - place.x).hypot(location.y - place.y) <= TAP_DISTANCE =>
+            if timestamp >= when
+                && timestamp - when <= TAP_GAP
+                && (location.x - place.x).hypot(location.y - place.y) <= TAP_DISTANCE =>
         {
             count + 1
         }

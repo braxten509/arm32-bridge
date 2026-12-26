@@ -101,7 +101,7 @@ extern "C" fn release_method(this: Id, _: Sel) {
 }
 
 extern "C" fn autorelease_method(this: Id, _: Sel) -> Id {
-    counted::autorelease(this)
+    counted::root_autorelease(this)
 }
 
 extern "C" fn retain_count_method(this: Id, _: Sel) -> usize {

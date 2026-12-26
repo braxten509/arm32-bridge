@@ -14,6 +14,7 @@ mod file_manager;
 mod file_manager_extras;
 mod locale;
 mod locale_properties;
+mod replacing;
 mod standard_folders;
 mod stream_events;
 mod streams;
@@ -23,6 +24,8 @@ mod files_tests;
 #[cfg(test)]
 mod streams_tests;
 
+pub(crate) use file_errors::save_atomically;
+pub(super) use file_errors::save_with_options;
 pub(in crate::apple::core_data) use file_errors::{encoding_error, file_error, give, save, Doing};
 
 use crate::loader::symbols::Registry;

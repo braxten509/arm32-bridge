@@ -55,13 +55,24 @@ pub fn random_uuid_bytes() -> [u8; UUID_BYTES] {
 /// Registers `NSUUID` methods and `CFUUID` C functions.
 pub(super) fn register(registry: &mut Registry) {
     let uuid = define_class("NSUUID", "NSObject", 24);
-    class_methods(uuid, &[("UUID", uuid_new as usize)]);
+    class_methods(
+        uuid,
+        &[
+            ("UUID", uuid_new as usize),
+            (
+                "supportsSecureCoding",
+                crate::apple::shared::stubs::return_true as usize,
+            ),
+        ],
+    );
     methods(
         uuid,
         &[
             ("init", uuid_init as usize),
             ("initWithUUIDString:", uuid_init_with_string as usize),
             ("initWithUUIDBytes:", uuid_init_with_bytes as usize),
+            ("encodeWithCoder:", uuid_encode as usize),
+            ("initWithCoder:", uuid_decode as usize),
             ("UUIDString", uuid_string as usize),
             ("getUUIDBytes:", uuid_get_bytes as usize),
             ("description", uuid_string as usize),
@@ -71,6 +82,27 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFUUIDCreateString", cf_uuid_create_string as usize);
     registry.function("CFUUIDCreateFromString", cf_uuid_create_from_string as usize);
     registry.function("CFUUIDGetUUIDBytes", cf_uuid_get_bytes as usize);
+}
+
+extern "C" fn uuid_encode(this: Id, _: Sel, coder: Id) {
+    runtime::send(
+        coder,
+        "encodeBytes:length:forKey:",
+        &[this + PAYLOAD_OFFSET, UUID_BYTES, string::make("NS.uuidbytes")],
+    );
+}
+
+extern "C" fn uuid_decode(this: Id, selector: Sel, coder: Id) -> Id {
+    let mut length = 0usize;
+    let bytes = runtime::send(
+        coder,
+        "decodeBytesForKey:returnedLength:",
+        &[string::make("NS.uuidbytes"), (&mut length as *mut usize) as usize],
+    );
+    if length != UUID_BYTES || bytes == 0 {
+        return 0;
+    }
+    uuid_init_with_bytes(this, selector, bytes as *const [u8; UUID_BYTES])
 }
 
 // ----- NSUUID: { isa, [u8; 16] } -----

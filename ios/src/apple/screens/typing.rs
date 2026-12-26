@@ -11,18 +11,32 @@
 //! points, private keyboard-slide and Objective-C responder handlers, and inline tests.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+#[cfg(test)]
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::controls;
-use super::views::screen_points;
-use crate::apple::core_data::{collections, foundation, run_loop, string};
-use crate::apple::graphics::geometry::{Point, Rect};
+use super::views::{clear_focus, has_focus, responder_window, retained_first_responder, take_focus};
+use crate::apple::shared::counted;
+
+#[path = "typing_editing.rs"]
+mod editing;
+#[path = "typing_keyboard.rs"]
+mod keyboard;
+
+use crate::apple::core_data::{foundation, run_loop, string};
+use crate::apple::graphics::geometry::Point;
+#[cfg(test)]
+use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::symbols::Registry;
+pub(crate) use editing::{register_text_editing, selection, store_selection};
+#[cfg(test)]
+pub(crate) use keyboard::keyboard_settled;
+pub(super) use keyboard::shown_frame;
+pub use keyboard::{keyboard_reaches, set_keyboard_screen};
 
 /// Placeholder text is light grey (`UITextField`'s default colour).
 pub const PLACEHOLDER: [f64; 4] = [0.7, 0.7, 0.7, 1.0];
@@ -40,12 +54,6 @@ pub const NOTIFICATIONS: [&str; 6] = [
 /// Serializes tests that change the key window, edit text, or deliver touches against shared UIKit state.
 #[cfg(test)]
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-/// How long the keyboard takes to slide in or out (UIKit's 0.25 s).
-const KEYBOARD_ANIMATION: f64 = 0.25;
-const PORTRAIT_KEYBOARD_HEIGHT: f64 = 216.0;
-const LANDSCAPE_KEYBOARD_HEIGHT: f64 = 162.0;
-const KEYBOARD_ANIMATION_CURVE: i64 = 7;
 
 // `UIControlEvents` flags for text field editing.
 const EDITING_DID_BEGIN: usize = 1 << 16;
@@ -79,23 +87,12 @@ const VIEW: Kind = Kind {
     ended: "UITextViewTextDidEndEditingNotification",
 };
 
-static FIRST_RESPONDER: AtomicUsize = AtomicUsize::new(0);
-/// The text input whose whole text is selected (`selectAll:`), so the next key replaces it; `0` for none.
-static ALL_SELECTED: AtomicUsize = AtomicUsize::new(0);
-/// The phone app's keyboard callback: shown (`true`) while something is edited.
-static KEYBOARD: OnceLock<fn(bool)> = OnceLock::new();
-/// Whether the keyboard is up, as reported via `UIKeyboard` notifications.
-static KEYBOARD_UP: AtomicBool = AtomicBool::new(false);
-/// Sequence numbers for keyboard slide transitions and the latest completed slide.
-static KEYBOARD_SLIDE: AtomicUsize = AtomicUsize::new(0);
-static KEYBOARD_SLID: AtomicUsize = AtomicUsize::new(0);
-
-/// The phone keyboard's real height in points and whether that was in portrait; `None` until it first shows.
-static KEYBOARD_HEIGHT: Mutex<Option<(bool, f64)>> = Mutex::new(None);
-
 thread_local! {
-    /// Set while one text input takes over from another so the keyboard stays up.
+    // This chooses a window for the host keyboard. The responder itself lives in that window's slot.
+    static INPUT_WINDOW: Cell<Option<Id>> = const { Cell::new(None) };
     static TAKING_OVER: Cell<bool> = const { Cell::new(false) };
+    static REMOVING: Cell<Id> = const { Cell::new(0) };
+    static ASKING_TO_END: Cell<Id> = const { Cell::new(0) };
 }
 
 /// Delegate selectors and notification names for one kind of text input (`UITextField` or `UITextView`).
@@ -112,92 +109,54 @@ struct Kind {
     ended: &'static str,
 }
 
-/// Installs the Android host callback used to show or hide the on-screen keyboard.
-pub fn set_keyboard_screen(show: fn(bool)) {
-    let _ = KEYBOARD.set(show);
+/// Uses the window's weak responder slot while keeping the recipient alive through callouts.
+fn with_keyboard_responder<T>(use_responder: impl FnOnce(Id) -> T) -> T {
+    let object = INPUT_WINDOW.with(Cell::get).map_or(0, retained_first_responder);
+    let result = use_responder(object);
+    counted::release(object);
+    result
 }
 
-/// Takes the real top edge of the phone's keyboard (points from the screen's top) and tells the game when it moved.
-///
-/// UIKit does the same when its keyboard changes size: it posts the show notifications again with the new frame.
-pub fn keyboard_reaches(top: f64) {
-    let (wide, high, _) = screen_points();
-    let height = high - top;
-    if height < 1.0 {
-        return;
-    }
-    let before = keyboard_frame(true);
-    *KEYBOARD_HEIGHT.lock().unwrap() = Some((wide < high, height));
-    if KEYBOARD_UP.load(Ordering::SeqCst) && (before.size.height - height).abs() > 0.5 {
-        slide_keyboard(true, before);
-    }
-}
-
-/// Marks the active keyboard slide transition as settled immediately for tests.
 #[cfg(test)]
-pub(crate) fn keyboard_settled() {
-    slide_done(KEYBOARD_SLIDE.load(Ordering::SeqCst));
-}
-
-/// Returns the object currently being edited (`0` when nothing is first responder).
-pub fn first_responder() -> Id {
-    FIRST_RESPONDER.load(Ordering::Relaxed) as Id
-}
-
-/// Selects the whole text of the input being edited: the next key typed replaces it.
-pub fn select_all(object: Id) {
-    if object != 0 && object == first_responder() && !text_of(object).is_empty() {
-        ALL_SELECTED.store(object, Ordering::Relaxed);
-    }
-}
-
-/// Types characters into the current first responder through its delegate.
-///
-/// Each character is validated through the delegate, which may refuse it; `\u{8}` deletes the
-/// previous character and `\n` in a `UITextField` triggers the return key.
-pub fn type_text(text: &str) {
-    for letter in text.chars() {
-        let object = first_responder();
-        let Some(kind) = kind_of(object) else { return };
-        if letter == '\n' && kind.field {
-            press_return(object);
-            continue;
-        }
-        let old = text_of(object);
-        let end = old.encode_utf16().count();
-        let all = ALL_SELECTED.swap(0, Ordering::Relaxed) == object;
-        let (location, length, insert) = match letter {
-            '\u{8}' if all => (0, end, String::new()),
-            _ if all => (0, end, letter.to_string()),
-            '\u{8}' => match old.chars().last() {
-                Some(last) => (end - last.len_utf16(), last.len_utf16(), String::new()),
-                None => continue,
-            },
-            _ => (end, 0, letter.to_string()),
-        };
-        if !ask(
-            object,
-            kind.should_change,
-            &[object, location, length, string::make(&insert)],
-        ) {
-            continue;
-        }
-        let kept: Vec<u16> = old.encode_utf16().take(location).collect();
-        let updated = String::from_utf16_lossy(&kept) + &insert;
-        property_set(object, "text", string::make(&updated) as u64);
-        if let Some(did_change) = kind.did_change {
-            tell(object, did_change, &[object]);
-        }
-        if kind.field {
-            controls::send_actions(object, EDITING_CHANGED, 0);
-        }
-        notify(kind.changed, object);
-    }
+pub(crate) fn first_responder() -> Id {
+    with_keyboard_responder(|object| object)
 }
 
 /// Delivers UTF-16 text from the phone keyboard into the current first responder.
 pub fn type_java_text(units: &[u16]) {
     type_text(&String::from_utf16_lossy(units));
+}
+
+/// Sends one committed string or one key action to the keyboard's responder.
+pub fn type_text(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    with_keyboard_responder(|object| {
+        if !accepts_keyboard(object) {
+            return;
+        }
+        if text == "\u{8}" {
+            runtime::send(object, "deleteBackward", &[]);
+        } else if text == "\n" && kind_of(object).is_some_and(|kind| kind.field) {
+            press_return(object);
+        } else {
+            let replacement = string::make(text);
+            runtime::send(object, "insertText:", &[replacement]);
+            counted::release(replacement);
+        }
+    });
+}
+
+/// An IME deletion counts UTF-16 units or code points, depending on the Android entry point.
+pub fn delete_java_text(before: usize, after: usize, by_code_point: bool) {
+    with_keyboard_responder(|object| {
+        if kind_of(object).is_some() {
+            editing::delete_surrounding(object, before, after, by_code_point);
+        } else if before != 0 && accepts_keyboard(object) {
+            runtime::send(object, "deleteBackward", &[]);
+        }
+    });
 }
 
 /// Schedules scripted PC typing from `IOS_TYPE="seconds:text;seconds:text"`.
@@ -223,7 +182,16 @@ pub fn schedule_test_typing() {
                 std::thread::sleep(Duration::from_secs_f64(wait));
             }
             crate::log!("test typing {text:?}");
-            run_loop::post(run_loop::Work::Native(Box::new(move || type_text(&text))));
+            run_loop::post(run_loop::Work::Native(Box::new(move || {
+                let mut start = 0;
+                for (index, key) in text.char_indices().filter(|&(_, key)| matches!(key, '\u{8}' | '\n')) {
+                    type_text(&text[start..index]);
+                    let end = index + key.len_utf8();
+                    type_text(&text[index..end]);
+                    start = end;
+                }
+                type_text(&text[start..]);
+            })));
         }
     });
 }
@@ -246,130 +214,6 @@ pub fn register(_: &mut Registry) {
     );
 }
 
-/// Shows or hides the phone keyboard once the change of first responder has settled.
-fn keyboard_follows() {
-    if let Some(&show) = KEYBOARD.get() {
-        controls::later(move || show(first_responder() != 0));
-    }
-}
-
-/// Computes the keyboard frame on screen: as tall as the phone's own keyboard, once that has shown this way up.
-fn keyboard_frame(up: bool) -> Rect {
-    let (wide, high, _) = screen_points();
-    let portrait = wide < high;
-    let height = match *KEYBOARD_HEIGHT.lock().unwrap() {
-        Some((measured_portrait, height)) if measured_portrait == portrait => height,
-        _ if portrait => PORTRAIT_KEYBOARD_HEIGHT,
-        _ => LANDSCAPE_KEYBOARD_HEIGHT,
-    };
-    Rect::new(0.0, if up { high - height } else { high }, wide, height)
-}
-
-/// Builds the `userInfo` dictionary for `UIKeyboard` notifications of a move from `begin` to `end`.
-fn keyboard_info(begin: Rect, end: Rect) -> Id {
-    let rect_value = |rect: Rect| {
-        let class = runtime::class_named("NSValue");
-        let selector = runtime::sel("valueWithCGRect:");
-        match runtime::imp_for(class as Id, selector) {
-            Some(implementation) => unsafe {
-                std::mem::transmute::<usize, extern "C" fn(Id, Sel, Rect) -> Id>(implementation)(
-                    class as Id,
-                    selector,
-                    rect,
-                )
-            },
-            None => 0,
-        }
-    };
-    let point_value = |rect: Rect| {
-        let class = runtime::class_named("NSValue");
-        let selector = runtime::sel("valueWithCGPoint:");
-        let center = Point {
-            x: rect.origin.x + rect.size.width / 2.0,
-            y: rect.origin.y + rect.size.height / 2.0,
-        };
-        match runtime::imp_for(class as Id, selector) {
-            Some(implementation) => unsafe {
-                std::mem::transmute::<usize, extern "C" fn(Id, Sel, Point) -> Id>(implementation)(
-                    class as Id,
-                    selector,
-                    center,
-                )
-            },
-            None => 0,
-        }
-    };
-    let entries = [
-        ("UIKeyboardFrameBeginUserInfoKey", rect_value(begin)),
-        ("UIKeyboardFrameEndUserInfoKey", rect_value(end)),
-        (
-            "UIKeyboardBoundsUserInfoKey",
-            rect_value(Rect::new(0.0, 0.0, end.size.width, end.size.height)),
-        ),
-        ("UIKeyboardCenterBeginUserInfoKey", point_value(begin)),
-        ("UIKeyboardCenterEndUserInfoKey", point_value(end)),
-        (
-            "UIKeyboardAnimationDurationUserInfoKey",
-            collections::number_float(KEYBOARD_ANIMATION),
-        ),
-        (
-            "UIKeyboardAnimationCurveUserInfoKey",
-            collections::number_int(KEYBOARD_ANIMATION_CURVE),
-        ),
-    ];
-    let pairs: Vec<(Id, Id)> = entries
-        .iter()
-        .filter(|(_, value)| *value != 0)
-        .map(|&(key, value)| (string::make(key), value))
-        .collect();
-    collections::dictionary_from(&pairs)
-}
-
-/// Posts `UIKeyboardWillShow`/`WillHide` now and schedules `DidShow`/`DidHide` after the slide.
-fn keyboard_moves(up: bool) {
-    if KEYBOARD_UP.swap(up, Ordering::SeqCst) == up {
-        // Another text input took over.
-        controls::box_above_keyboard(first_responder(), keyboard_frame(true).size.height);
-        return;
-    }
-    slide_keyboard(up, keyboard_frame(!up));
-}
-
-/// Posts the notifications of a slide from `begin` to where the keyboard now belongs, shown or hidden.
-fn slide_keyboard(up: bool, begin: Rect) {
-    let will = if up {
-        "UIKeyboardWillShowNotification"
-    } else {
-        "UIKeyboardWillHideNotification"
-    };
-    let slide = KEYBOARD_SLIDE.fetch_add(1, Ordering::SeqCst) + 1;
-    let info = keyboard_info(begin, keyboard_frame(up));
-    foundation::post("UIKeyboardWillChangeFrameNotification", 0, info);
-    foundation::post(will, 0, info);
-    if up {
-        controls::box_above_keyboard(first_responder(), keyboard_frame(true).size.height);
-    } else {
-        controls::box_back();
-    }
-    run_loop::post_after(KEYBOARD_ANIMATION, Box::new(move || slide_done(slide)));
-}
-
-/// Posts `UIKeyboardDidShow`/`DidHide` once for the latest keyboard slide.
-fn slide_done(slide: usize) {
-    if slide != KEYBOARD_SLIDE.load(Ordering::SeqCst) || KEYBOARD_SLID.swap(slide, Ordering::SeqCst) == slide {
-        return;
-    }
-    let up = KEYBOARD_UP.load(Ordering::SeqCst);
-    let did = if up {
-        "UIKeyboardDidShowNotification"
-    } else {
-        "UIKeyboardDidHideNotification"
-    };
-    let info = keyboard_info(keyboard_frame(!up), keyboard_frame(up));
-    foundation::post("UIKeyboardDidChangeFrameNotification", 0, info);
-    foundation::post(did, 0, info);
-}
-
 fn is_instance(object: Id, name: &str) -> bool {
     let class = runtime::class_named(name);
     object != 0 && class != 0 && {
@@ -390,13 +234,6 @@ fn kind_of(object: Id) -> Option<&'static Kind> {
 
 fn flag(object: Id, key: &'static str, default: bool) -> bool {
     property_get(object, key).map_or(default, |value| value != 0)
-}
-
-fn text_of(object: Id) -> String {
-    match property_get(object, "text").unwrap_or(0) as Id {
-        0 => String::new(),
-        text => string::get(text),
-    }
 }
 
 /// Sends a boolean delegate query, returning `true` when no delegate implements the selector.
@@ -424,68 +261,116 @@ fn editable(object: Id, kind: &Kind) -> bool {
     }
 }
 
+pub(super) fn accepts_keyboard(object: Id) -> bool {
+    object != 0 && runtime::responds(object, "insertText:") && runtime::responds(object, "deleteBackward")
+}
+
+/// Keeps a visible keyboard in place while focus moves between text inputs.
+pub(super) fn take_keyboard_focus(object: Id, window: Id) -> bool {
+    let before = TAKING_OVER.with(|taking| taking.replace(true));
+    let focused = take_focus(object, window);
+    TAKING_OVER.with(|taking| taking.set(before));
+    if focused {
+        INPUT_WINDOW.with(|input| input.set(Some(window)));
+        keyboard::show(object, window);
+    } else if !before && with_keyboard_responder(|current| current == 0) {
+        keyboard_focus_ended(window);
+    }
+    focused
+}
+
+pub(super) fn keyboard_focus_ended(window: Id) {
+    if TAKING_OVER.with(Cell::get) {
+        return;
+    }
+    if INPUT_WINDOW.with(Cell::get) == Some(window) {
+        INPUT_WINDOW.with(|input| input.set(None));
+        keyboard::hide(window);
+    }
+}
+
+/// Removal always ends editing, even if a delegate or responder override objects.
+pub(super) fn resign_for_removal(object: Id) {
+    let before = REMOVING.with(|removing| removing.replace(object));
+    runtime::send(object, "resignFirstResponder", &[]);
+    if kind_of(object).is_some() {
+        resign_first_responder(object, 0);
+    } else if has_focus(object) && accepts_keyboard(object) {
+        keyboard_focus_ended(responder_window(object));
+    }
+    REMOVING.with(|removing| removing.set(before));
+}
+
 extern "C" fn become_first_responder(this: Id, _: Sel) -> bool {
     let Some(kind) = kind_of(this) else { return false };
-    if first_responder() == this {
-        return true;
+    let window = responder_window(this);
+    if has_focus(this) {
+        return take_keyboard_focus(this, window);
     }
     if !editable(this, kind) || !ask(this, kind.should_begin, &[this]) {
         return false;
     }
-    let old = first_responder();
-    if old != 0 {
-        // Keep the keyboard up while one text input takes over from another.
-        TAKING_OVER.with(|taking_over| taking_over.set(true));
-        let resigned = runtime::send(old, "resignFirstResponder", &[]) & 0xFF != 0;
-        TAKING_OVER.with(|taking_over| taking_over.set(false));
-        if !resigned {
-            return false;
-        }
+    if responder_window(this) != window || !take_keyboard_focus(this, window) {
+        return false;
     }
-    FIRST_RESPONDER.store(this, Ordering::Relaxed);
-    ALL_SELECTED.store(0, Ordering::Relaxed);
+    if !has_focus(this) {
+        return false;
+    }
     if kind.field && flag(this, "clearsOnBeginEditing", false) {
-        property_set(this, "text", string::make("") as u64);
+        editing::put_text(this, "");
     }
-    crate::log!(
-        "{} {this:#x} is being edited (keyboard up)",
-        string::describe_class_of(this)
-    );
-    keyboard_follows();
     runtime::send(this, "setNeedsLayout", &[]);
     tell(this, kind.did_begin, &[this]);
     if kind.field {
         controls::send_actions(this, EDITING_DID_BEGIN, 0);
     }
     notify(kind.began, this);
-    keyboard_moves(true);
     true
 }
 
 extern "C" fn resign_first_responder(this: Id, _: Sel) -> bool {
     let Some(kind) = kind_of(this) else { return true };
-    if first_responder() != this {
+    if !has_focus(this) {
         return true;
     }
-    if !ask(this, kind.should_end, &[this]) {
+    let window = responder_window(this);
+    let forced = REMOVING.with(Cell::get) == this;
+    let asking = ASKING_TO_END.with(|asking| asking.replace(this));
+    let allowed = if asking == this {
+        forced
+    } else {
+        ask(this, kind.should_end, &[this]) || forced
+    };
+    ASKING_TO_END.with(|state| state.set(asking));
+    if !allowed {
         return false;
     }
-    FIRST_RESPONDER.store(0, Ordering::Relaxed);
-    keyboard_follows();
+    if !clear_focus(this, window) {
+        return true;
+    }
+    keyboard_focus_ended(window);
     runtime::send(this, "setNeedsLayout", &[]);
-    tell(this, kind.did_end, &[this]);
     if kind.field {
+        let delegate = property_get(this, "delegate").unwrap_or(0) as Id;
+        if runtime::responds(delegate, "textFieldDidEndEditing:reason:") {
+            runtime::send(delegate, "textFieldDidEndEditing:reason:", &[this, 0]);
+        } else {
+            tell(this, kind.did_end, &[this]);
+        }
         controls::send_actions(this, EDITING_DID_END, 0);
+    } else {
+        tell(this, kind.did_end, &[this]);
     }
     notify(kind.ended, this);
-    if !TAKING_OVER.with(Cell::get) {
-        keyboard_moves(false);
-    }
     true
 }
 
+pub(super) fn is_editing(this: Id) -> bool {
+    has_focus(this)
+}
+
 extern "C" fn is_first_responder(this: Id, _: Sel) -> bool {
-    first_responder() == this
+    has_focus(this)
 }
 
 extern "C" fn can_become_first_responder(this: Id, _: Sel) -> bool {
@@ -520,7 +405,7 @@ fn clear(field: Id) {
     if !ask(field, "textFieldShouldClear:", &[field]) {
         return;
     }
-    property_set(field, "text", string::make("") as u64);
+    editing::put_text(field, "");
     controls::send_actions(field, EDITING_CHANGED, 0);
     notify(FIELD.changed, field);
 }
@@ -623,18 +508,10 @@ mod tests {
         assert_eq!(first_responder(), field);
         assert!(runtime::send(field, "isFirstResponder", &[]) & 0xFF != 0);
         assert_eq!(heard(), ["textFieldShouldBeginEditing:", "textFieldDidBeginEditing:"]);
-        type_text("abx");
+        type_text("ab");
+        type_text("x");
         assert_eq!(text(), "ab", "x refused by the delegate");
-        assert_eq!(
-            heard(),
-            [
-                "change 0,0 \"a\"",
-                "changed",
-                "change 1,0 \"b\"",
-                "changed",
-                "change 2,0 \"x\""
-            ]
-        );
+        assert_eq!(heard(), ["change 0,0 \"ab\"", "changed", "change 2,0 \"x\""]);
         type_text("\u{8}");
         assert_eq!(text(), "a");
         assert_eq!(heard(), ["change 1,1 \"\"", "changed"]);
@@ -652,11 +529,38 @@ mod tests {
         assert!(java_text::type_through_jni("\u{8}"));
         assert_eq!(text(), "a");
         assert_eq!(heard(), ["change 1,2 \"\"", "changed"]);
+        type_text("bc");
+        heard();
+        let start = runtime::send(field, "beginningOfDocument", &[]);
+        let middle = runtime::send(field, "positionFromPosition:offset:", &[start, 1]);
+        let end = runtime::send(field, "positionFromPosition:offset:", &[start, 2]);
+        let range = runtime::send(field, "textRangeFromPosition:toPosition:", &[middle, end]);
+        runtime::send(field, "setSelectedTextRange:", &[range]);
+        let family = "👩‍👩‍👧‍👦";
+        type_text(family);
+        assert_eq!(text(), format!("a{family}c"));
+        assert_eq!(heard(), [format!("change 1,1 \"{family}\""), "changed".into()]);
+        type_text("\u{8}");
+        assert_eq!(text(), "ac");
+        assert_eq!(heard(), ["change 1,11 \"\"", "changed"]);
+        runtime::send(field, "setText:", &[string::make("a")]);
         runtime::send(field, "setSecureTextEntry:", &[1]);
         assert_eq!(shown().unwrap().0, "•", "a password shows dots");
 
-        assert!(runtime::send(field, "resignFirstResponder", &[]) & 0xFF != 0);
-        assert_eq!(heard(), ["textFieldDidEndEditing:"]);
+        extern "C" fn refuse_end(this: Id, selector: Sel, field: Id) -> bool {
+            note(this, selector, field);
+            false
+        }
+        methods(delegate_class, &[("textFieldShouldEndEditing:", refuse_end as usize)]);
+        let holder = new_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
+        runtime::send(window, "addSubview:", &[holder]);
+        runtime::send(holder, "addSubview:", &[field]);
+        assert_eq!(first_responder(), field);
+        assert_eq!(runtime::send(holder, "becomeFirstResponder", &[]) & 0xff, 0);
+        assert_eq!(heard(), ["textFieldShouldEndEditing:"]);
+        assert_eq!(first_responder(), field);
+        runtime::send(holder, "removeFromSuperview", &[]);
+        assert_eq!(heard(), ["textFieldShouldEndEditing:", "textFieldDidEndEditing:"]);
         assert_eq!(first_responder(), 0);
         type_text("z");
         assert_eq!(text(), "a", "nothing is being edited");

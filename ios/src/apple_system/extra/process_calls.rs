@@ -142,7 +142,7 @@ extern "C" fn ios_clock_resolution(clock_identifier: i32, resolution: *mut libc:
 
 /// Duplicates `old_descriptor`, preserving errno on failure and offline-socket tracking on success.
 extern "C" fn ios_dup(old_descriptor: i32) -> i32 {
-    let result = unsafe { libc::dup(old_descriptor) };
+    let result = crate::apple_system::kernel_queue::duplicate(old_descriptor, || unsafe { libc::dup(old_descriptor) });
     if result >= 0 {
         socket_http::duplicate_offline_socket(old_descriptor, result);
     }

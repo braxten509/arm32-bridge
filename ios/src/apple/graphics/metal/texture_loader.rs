@@ -21,8 +21,8 @@ use super::textures::{create_texture_with_spec, upload_texture_region};
 use super::{write_error, MetalOrigin, MetalRegion, MetalSize};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::{self, Bitmap, Space, ALPHA_MASK, PREMULTIPLIED_FIRST, PREMULTIPLIED_LAST};
-use crate::apple::graphics::glkit::deliver_texture_async;
 use crate::apple::shared::counted;
+use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::define_property;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -363,9 +363,9 @@ extern "C" fn from_urls(this: Id, _: Sel, urls: Id, options: Id, error: *mut Id)
     collections::array_from(&made)
 }
 
-/// Hands `made` and the error to the game's block, once this turn of the main thread is over.
+/// Hands `made` and the error to the game's block, on another thread.
 fn hand_over(made: Id, error: Id, handler: usize) {
-    deliver_texture_async(made, error, handler);
+    done_blocks::tell(handler, &[made, error]);
     if made != 0 {
         counted::release(made);
     }

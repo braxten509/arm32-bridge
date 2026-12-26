@@ -283,13 +283,41 @@ impl NsDecimal {
 
     /// The value as an `i64`, only when that is exact.
     pub fn whole(&self) -> Option<i64> {
+        i64::try_from(self.whole_wide()?).ok()
+    }
+
+    pub(crate) fn whole_wide(&self) -> Option<i128> {
         if self.is_invalid() || self.exponent() < 0 {
             return None;
         }
         let scale = 10i128.checked_pow(self.exponent() as u32)?;
         let magnitude = i128::try_from(self.mantissa()).ok()?.checked_mul(scale)?;
-        let signed = if self.is_negative() { -magnitude } else { magnitude };
-        i64::try_from(signed).ok()
+        Some(if self.is_negative() { -magnitude } else { magnitude })
+    }
+
+    /// The length, flags and words used by the keyed decimal archive.
+    pub(super) fn archive_parts(self) -> (i32, usize, bool, bool, [u16; WORDS]) {
+        (
+            self.exponent(),
+            self.length(),
+            self.bits & NEGATIVE_BIT != 0,
+            self.bits & COMPACT_BIT != 0,
+            self.mantissa,
+        )
+    }
+
+    pub(super) fn from_archive(
+        exponent: i8,
+        length: usize,
+        negative: bool,
+        compact: bool,
+        mantissa: [u16; WORDS],
+    ) -> Self {
+        let bits = exponent as u8 as u32
+            | (length as u32) << LENGTH_SHIFT
+            | if negative { NEGATIVE_BIT } else { 0 }
+            | if compact { COMPACT_BIT } else { 0 };
+        Self { bits, mantissa }
     }
 
     /// Reads the number at the start of `text` (after spaces); not-a-number when none starts it.

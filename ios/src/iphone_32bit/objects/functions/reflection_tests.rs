@@ -21,8 +21,13 @@ extern "C" fn alloc_host(class: Class, _: Sel) -> Id {
     runtime::alloc_instance(class)
 }
 
-extern "C" fn plain_root_bounds(_: Id, _: Sel) -> geometry::Rect {
-    geometry::Rect::new(1.0, 2.0, 3.0, 4.0)
+extern "C" fn plain_root_bounds(_: Id, selector: Sel) -> geometry::Rect {
+    let y = if selector == runtime::sel("alternateBounds") {
+        5.0
+    } else {
+        2.0
+    };
+    geometry::Rect::new(1.0, y, 3.0, 4.0)
 }
 
 /// Verifies `class_getInstanceMethod` on framework classes reports each class's own type row.
@@ -144,6 +149,23 @@ fn method_for_selector_gives_the_game_own_function() {
     .unwrap();
     let floats: Vec<f32> = (0..4).map(|i| f32::from_bits(guest.u32_at(result + 4 * i))).collect();
     assert_eq!(floats, [1.0, 2.0, 3.0, 4.0]);
+
+    // A saved struct-return IMP keeps its code after the method is replaced,
+    // and still receives the caller's selector on an object of a subclass.
+    let bounds = selector("bounds");
+    let method = call("class_getInstanceMethod", &[class, bounds]);
+    let before = call("class_getMethodImplementation_stret", &[class, bounds]);
+    assert_eq!(call("method_getImplementation", &[method]), before);
+    assert_eq!(call("method_setImplementation", &[method, 0x3101]), before);
+    assert_eq!(call("class_getMethodImplementation_stret", &[class, bounds]), 0x3101);
+    call_function(
+        &context,
+        &guest.function_at(before).unwrap(),
+        &make_words(vec![result, object, selector("alternateBounds")]),
+    )
+    .unwrap();
+    let floats: Vec<f32> = (0..4).map(|i| f32::from_bits(guest.u32_at(result + 4 * i))).collect();
+    assert_eq!(floats, [1.0, 5.0, 3.0, 4.0]);
 }
 
 /// Verifies `class_copyPropertyList` returns category properties before class properties.

@@ -40,6 +40,7 @@
 
 pub mod apple;
 pub mod crypto;
+mod event_queue;
 pub mod game_fixes;
 pub mod locale;
 pub mod mach;

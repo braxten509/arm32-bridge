@@ -355,7 +355,7 @@ extern "C" fn invocation_arguments_retained(this: Id, _: Sel) -> bool {
     invocation(this).map(|state| state.retained).unwrap_or(false)
 }
 
-extern "C" fn invocation_invoke(this: Id, _: Sel) {
+extern "C-unwind" fn invocation_invoke(this: Id, _: Sel) {
     let Some(state) = invocation(this) else { return };
     let result_type = state.types.parts[0].1.clone();
     let mut result = vec![0u8; result_type.size.max(MIN_RESULT_BYTES)];
@@ -398,7 +398,7 @@ extern "C" fn invocation_invoke(this: Id, _: Sel) {
     }
 }
 
-extern "C" fn invocation_invoke_with_target(this: Id, selector: Sel, target: Id) {
+extern "C-unwind" fn invocation_invoke_with_target(this: Id, selector: Sel, target: Id) {
     invocation_set_target(this, selector, target);
     invocation_invoke(this, selector);
 }

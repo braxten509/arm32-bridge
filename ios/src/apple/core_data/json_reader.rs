@@ -227,6 +227,9 @@ impl Reader<'_> {
             if let Ok(whole) = text.parse::<i64>() {
                 return Ok(collections::number_int(whole));
             }
+            if let Ok(whole) = text.parse::<u64>() {
+                return Ok(collections::number_unsigned(whole));
+            }
             // Whole numbers too big for 64 bits keep all their digits.
             let decimal = runtime::class_named("NSDecimalNumber");
             return Ok(runtime::send(

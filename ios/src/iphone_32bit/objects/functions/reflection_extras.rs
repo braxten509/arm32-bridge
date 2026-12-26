@@ -16,8 +16,7 @@ use std::collections::HashSet;
 use crate::apple_objects::{reflect, runtime};
 use crate::iphone_32bit::main_image;
 
-use super::super::bridge::{framework_row, message_stub, Bridge};
-use super::super::classes::Lookup;
+use super::super::bridge::Bridge;
 use super::super::mirror;
 use super::reflection::{
     cache_method_entry, class_named, framework_instance_size, ivar_entry, method_owner, update_cached_method_imp,
@@ -179,16 +178,19 @@ pub(super) fn replace_method(context: &Ctx, words: Words) -> Result<u64, String>
             };
             mirror::add_mirror_method(host, &name);
         }
-        drop(bridge);
         update_cached_method_imp(context, class, &name, implementation);
         return ok(old.unwrap_or(0));
     }
     let (framework_name, is_meta) = framework_class_info(context, class);
+    let old_native = bridge
+        .reflected_method(context.g, class, &name)
+        .filter(|(owner, _, _)| *owner == class)
+        .map(|(_, implementation, _)| implementation);
     let old = bridge
         .classes
-        .replace_framework_method(&framework_name, is_meta, &name, implementation, &types);
+        .replace_framework_method(&framework_name, is_meta, &name, implementation, &types)
+        .or(old_native);
     mirror::add_mirror_method(Bridge::host_class_named(&framework_name, is_meta), &name);
-    drop(bridge);
     update_cached_method_imp(context, class, &name, implementation);
     ok(old.unwrap_or(0))
 }
@@ -199,21 +201,7 @@ pub(super) fn method_implementation(context: &Ctx, words: Words) -> Result<u64, 
     if class == 0 || selector == 0 {
         return ok(0);
     }
-    let mut bridge = context.lock();
-    let name = bridge.selector_name(context.g, selector);
-    let found = if bridge.classes.class(class).is_some() {
-        match bridge.classes.lookup(class, &name) {
-            Lookup::Guest(entry) => Some(entry.imp),
-            Lookup::Framework { class: owner, .. } => {
-                framework_row(&owner, &name).map(|row| message_stub(context.g, Some(row.encoding)))
-            }
-            Lookup::Missing => None,
-        }
-    } else {
-        let (owner, _) = bridge.class_display(class);
-        framework_row(&owner, &name).map(|row| message_stub(context.g, Some(row.encoding)))
-    };
-    ok(found.unwrap_or(0))
+    super::reflection::with_reflected_method(context, class, selector, |_, _, (_, implementation, _)| implementation)
 }
 
 /// Implements `method_setImplementation(method, imp) -> IMP`.
@@ -222,7 +210,7 @@ pub(super) fn set_method_implementation(context: &Ctx, words: Words) -> Result<u
     if method_entry == 0 || new_imp == 0 {
         return ok(0);
     }
-    ok(apply_method_imp(context, method_entry, new_imp))
+    ok(apply_method_imp(context, &mut context.lock(), method_entry, new_imp))
 }
 
 /// Implements `method_exchangeImplementations(method1, method2)`.
@@ -231,10 +219,11 @@ pub(super) fn exchange_method_implementations(context: &Ctx, words: Words) -> Re
     if first == 0 || second == 0 || first == second {
         return ok(0);
     }
+    let mut bridge = context.lock();
     let first_imp = context.word(first + METHOD_IMP_OFFSET);
     let second_imp = context.word(second + METHOD_IMP_OFFSET);
-    apply_method_imp(context, first, second_imp);
-    apply_method_imp(context, second, first_imp);
+    apply_method_imp(context, &mut bridge, first, second_imp);
+    apply_method_imp(context, &mut bridge, second, first_imp);
     ok(0)
 }
 
@@ -408,14 +397,13 @@ fn framework_class_info(context: &Ctx, class: u32) -> (String, bool) {
     )
 }
 
-fn apply_method_imp(context: &Ctx, method_entry: u32, new_imp: u32) -> u32 {
+fn apply_method_imp(context: &Ctx, bridge: &mut Bridge, method_entry: u32, new_imp: u32) -> u32 {
     let old_imp = context.word(method_entry + METHOD_IMP_OFFSET);
     context.set_word(method_entry + METHOD_IMP_OFFSET, new_imp);
     let Some((class, name)) = method_owner(context, method_entry) else {
         return old_imp;
     };
     let types = context.cstr(context.word(method_entry + METHOD_TYPES_OFFSET));
-    let mut bridge = context.lock();
     if let Some((meta, partner)) = bridge.classes.class(class).map(|entry| (entry.meta, entry.partner)) {
         bridge.classes.replace_or_add_method(class, &name, new_imp, &types);
         if let Some(mirror_class) = bridge.mirror_of(if meta { partner } else { class }) {

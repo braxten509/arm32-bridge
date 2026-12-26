@@ -9,24 +9,28 @@
 //!
 //! The safe area is the whole view: the phone app hides bars and cutouts.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::super::helpers::{class_is, get_float, get_id, set_float, Insets};
 use super::holding::{self, layout_changed};
 use crate::apple::core_data::collections;
-use crate::apple::graphics::geometry::Rect;
-use crate::apple::screens::views::view_state;
+use crate::apple::graphics::geometry::{invert, Rect};
+use crate::apple::screens::{touch, typing, views};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
+use views::view_state;
 
 const INSTANCE_SIZE: usize = 8;
 /// `layoutMargins` of a new view, on every side.
 const DEFAULT_MARGIN: f64 = 8.0;
 const KIND: &str = "guideKind";
 /// The guides every view has, made when they are asked for.
-const OWN_GUIDES: [&str; 5] = [
+const OWN_GUIDES: [&str; 6] = [
     "safeAreaLayoutGuide",
+    "keyboardLayoutGuide",
     "layoutMarginsGuide",
     "readableContentGuide",
     "contentLayoutGuide",
@@ -34,6 +38,7 @@ const OWN_GUIDES: [&str; 5] = [
 ];
 /// Where the rules put a guide: the numbers found, then the frame on whole pixels.
 const NUMBERS: [&str; 4] = ["guideLeft", "guideTop", "guideWide", "guideHigh"];
+static KEYBOARD_GUIDES_USED: AtomicBool = AtomicBool::new(false);
 const FRAME: [&str; 4] = ["guideFrame.x", "guideFrame.y", "guideFrame.w", "guideFrame.h"];
 
 /// What a guide follows.
@@ -48,9 +53,10 @@ pub(super) enum GuideKind {
     Bottom,
     ScrollContent,
     ScrollFrame,
+    Keyboard,
 }
 
-const KINDS: [GuideKind; 7] = [
+const KINDS: [GuideKind; 8] = [
     GuideKind::Own,
     GuideKind::Whole,
     GuideKind::Margins,
@@ -58,6 +64,7 @@ const KINDS: [GuideKind; 7] = [
     GuideKind::Bottom,
     GuideKind::ScrollContent,
     GuideKind::ScrollFrame,
+    GuideKind::Keyboard,
 ];
 
 /// Defines `UILayoutGuide` and gives views and controllers their guides and margins.
@@ -72,11 +79,14 @@ pub(super) fn register() {
             ("length", no_length as usize),
         ],
     );
+    define_class("UITrackingLayoutGuide", "UILayoutGuide", INSTANCE_SIZE);
+    define_class("UIKeyboardLayoutGuide", "UITrackingLayoutGuide", INSTANCE_SIZE);
     let view = runtime::class_named("UIView");
     methods(
         view,
         &[
             ("safeAreaLayoutGuide", safe_area_guide as usize),
+            ("keyboardLayoutGuide", keyboard_guide as usize),
             ("layoutMarginsGuide", margins_guide as usize),
             ("readableContentGuide", readable_guide as usize),
             ("addLayoutGuide:", add_guide as usize),
@@ -130,7 +140,12 @@ fn guide_of(owner: Id, view: Id, key: &'static str, kind: GuideKind) -> Id {
         }
         return guide as Id;
     }
-    let guide = runtime::alloc_instance(runtime::class_named("UILayoutGuide"));
+    let class = if kind == GuideKind::Keyboard {
+        "UIKeyboardLayoutGuide"
+    } else {
+        "UILayoutGuide"
+    };
+    let guide = runtime::alloc_instance(runtime::class_named(class));
     adopt_guide(owner, view, key, guide, kind);
     guide
 }
@@ -144,6 +159,45 @@ fn adopt_guide(owner: Id, view: Id, key: &'static str, guide: Id, kind: GuideKin
 
 extern "C" fn safe_area_guide(this: Id, _: Sel) -> Id {
     guide_of(this, this, "safeAreaLayoutGuide", GuideKind::Whole)
+}
+
+extern "C" fn keyboard_guide(this: Id, _: Sel) -> Id {
+    KEYBOARD_GUIDES_USED.store(true, Ordering::Relaxed);
+    guide_of(this, this, "keyboardLayoutGuide", GuideKind::Keyboard)
+}
+
+/// Constraints can reference the keyboard guide from any visible window.
+pub(in crate::apple::screens) fn keyboard_layout_changed(window: Id) {
+    if KEYBOARD_GUIDES_USED.load(Ordering::Relaxed) {
+        for root in std::iter::once(window)
+            .chain(views::drawn_windows())
+            .filter(|&root| root != 0)
+        {
+            layout_changed(root);
+        }
+    }
+}
+
+pub(super) fn keyboard_overlap(view: Id, bounds: Rect) -> Rect {
+    if views::window_of(view) != 0 {
+        if let Some(back) = typing::shown_frame().and_then(|frame| {
+            invert(touch::view_to_screen(view)).map(|transform| views::convert_rect(transform, frame))
+        }) {
+            let x = bounds.origin.x.max(back.origin.x);
+            let y = bounds.origin.y.max(back.origin.y);
+            let right = (bounds.origin.x + bounds.size.width).min(back.origin.x + back.size.width);
+            let bottom = (bounds.origin.y + bounds.size.height).min(back.origin.y + back.size.height);
+            if right > x && bottom > y {
+                return Rect::new(x, y, right - x, bottom - y);
+            }
+        }
+    }
+    Rect::new(
+        bounds.origin.x,
+        bounds.origin.y + bounds.size.height,
+        bounds.size.width,
+        0.0,
+    )
 }
 
 extern "C" fn margins_guide(this: Id, _: Sel) -> Id {
@@ -219,6 +273,7 @@ extern "C" fn guide_frame(this: Id, _: Sel) -> Rect {
             Rect::new(x, y, width, height)
         }
         GuideKind::Whole | GuideKind::ScrollFrame => bounds,
+        GuideKind::Keyboard => keyboard_overlap(view, bounds),
         GuideKind::Margins => {
             let edges = margins_of(view);
             Rect::new(

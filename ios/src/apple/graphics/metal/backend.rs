@@ -20,6 +20,7 @@ use super::constants::{
 use super::draws_from_buffers::{CountsPlace, IndexList};
 use super::gles_backend::GlesBackend;
 use super::gles_views::ViewPlace;
+use super::gles_visibility::VisibilityTarget;
 use super::{MetalClearColor, MetalOrigin, MetalRegion, MetalScissorRect, MetalSize, MetalViewport};
 use crate::apple::graphics::metal_shaders::TranslatedFunction;
 use crate::apple_objects::runtime::Id;
@@ -299,6 +300,10 @@ pub(super) enum RenderAction {
         slope_scale: f32,
         clamp: f32,
     },
+    /// Pixels nearer or farther than the range are drawn at its ends instead of cut off.
+    SetDepthClamp(bool),
+    /// Asks whether the draws that follow can be seen, or stops asking.
+    SetVisibility(Option<VisibilityTarget>),
     SetBlendColor([f32; 4]),
     SetStencilReference {
         front: u32,

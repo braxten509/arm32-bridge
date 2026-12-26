@@ -160,6 +160,11 @@ system! {
     glCullFace(mode: Enum);
     glFrontFace(mode: Enum);
     glPolygonOffset(factor: f32, units: f32);
+    glGenQueries(count: i32, out: *mut u32);
+    glDeleteQueries(count: i32, queries: *const u32);
+    glBeginQuery(target: Enum, query: u32);
+    glEndQuery(target: Enum);
+    glGetQueryObjectuiv(query: u32, name: Enum, out: *mut u32);
 }
 
 /// Returns the GLES 3 texture target enum for an `MTLTextureType`.

@@ -382,7 +382,7 @@ pub fn functions() -> &'static [(&'static str, ObjcFn)] {
             )
         }),
         ("method_getImplementation", |context, words| {
-            ok(context.word(words(0) + 8))
+            ok(if words(0) == 0 { 0 } else { context.word(words(0) + 8) })
         }),
         ("method_setImplementation", reflection_extras::set_method_implementation),
         (
@@ -474,6 +474,9 @@ pub fn call_function(context: &Ctx, name: &str, words: Words) -> Result<u64, Str
     let table = TABLE.get_or_init(|| functions().iter().copied().collect());
     if let Some(handler) = table.get(name) {
         return handler(context, words);
+    }
+    if let Some(result) = super::bridge::call_bound_method(context.bridge, context.g, name, words) {
+        return result;
     }
     let &(_, encoding, varargs) = HOST_FUNCTIONS
         .iter()

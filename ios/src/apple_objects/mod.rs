@@ -22,9 +22,9 @@ mod swift_runtime;
 mod forward_tests;
 
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
-use crate::apple::shared::self_counted;
+use crate::apple::shared::{counted, self_counted};
 use crate::loader::symbols::{leak, Registry};
 use runtime::{lock, Id, Sel};
 
@@ -34,6 +34,8 @@ const PROPERTY_COPY_MUTABLE: i8 = 2;
 const ASSOCIATION_ASSIGN: usize = 0;
 /// The bits both "copy" policies have (3 and 0x303); the "retain" ones are 1 and 0x301.
 const ASSOCIATION_COPY: usize = 3;
+/// The atomic retain and copy policies also retain and autorelease on read.
+const ASSOCIATION_ATOMIC_GET: usize = 0x300;
 
 /// Like Apple's runtime: atomic struct properties are guarded by one of a
 /// few locks picked by the property's address.
@@ -42,11 +44,26 @@ static STRUCT_LOCKS: [Mutex<()>; STRUCT_LOCK_COUNT] = [const { Mutex::new(()) };
 static SYNC: Mutex<Option<SyncState>> = Mutex::new(None);
 static SYNC_WAIT: Condvar = Condvar::new();
 
-/// Associated objects: the value and whether it was retained (its policy is not ASSIGN).
+/// Associated objects, grouped by owner.
 static ASSOCIATED: Mutex<Option<HashMap<Id, Associations>>> = Mutex::new(None);
 
 /// One object's associated values by their keys.
-type Associations = HashMap<usize, (Id, bool)>;
+type Associations = HashMap<usize, Association>;
+
+enum Association {
+    Assigned(Id),
+    Retained(Id),
+    Atomic(Arc<AtomicAssociation>),
+}
+
+/// Owns the table's retain until any reader has taken its own retain.
+struct AtomicAssociation(Id);
+
+impl Drop for AtomicAssociation {
+    fn drop(&mut self) {
+        counted::release(self.0);
+    }
+}
 
 struct SyncState {
     owners: HashMap<usize, (u64, usize)>,
@@ -287,35 +304,56 @@ extern "C" fn terminate() -> ! {
     crate::loader::report::finish(1);
 }
 
-extern "C" fn get_associated(object: Id, key: usize) -> Id {
-    ASSOCIATED
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|table| table.get(&object)?.get(&key).map(|&(value, _)| value))
-        .unwrap_or(0)
+extern "C-unwind" fn get_associated(object: Id, key: usize) -> Id {
+    let pinned = {
+        let table = ASSOCIATED.lock().unwrap();
+        match table.as_ref().and_then(|table| table.get(&object)?.get(&key)) {
+            None => return 0,
+            Some(Association::Assigned(value) | Association::Retained(value)) => return *value,
+            Some(Association::Atomic(value)) => Arc::clone(value),
+        }
+    };
+    // Custom reference counting can send messages, including to this table.
+    let value = pinned.0;
+    counted::retain(value);
+    drop(pinned);
+    counted::autorelease(value)
 }
 
-extern "C" fn set_associated(object: Id, key: usize, value: Id, policy: usize) {
-    // OBJC_ASSOCIATION_ASSIGN (0) holds without a retain; every other policy
-    // holds a reference, the "copy" ones to a copy (a block may still be on the stack).
-    let (value, retained) = match policy {
-        _ if value == 0 => (0, false),
-        ASSOCIATION_ASSIGN => (value, false),
-        _ if policy & ASSOCIATION_COPY == ASSOCIATION_COPY => (runtime::send(value, "copy", &[]), true),
-        _ => (crate::apple::shared::counted::retain(value), true),
+extern "C-unwind" fn set_associated(object: Id, key: usize, value: Id, policy: usize) {
+    let entry = match policy {
+        _ if value == 0 => None,
+        ASSOCIATION_ASSIGN => Some(Association::Assigned(value)),
+        _ => {
+            let value = if policy & ASSOCIATION_COPY == ASSOCIATION_COPY {
+                runtime::send(value, "copy", &[])
+            } else {
+                counted::retain(value)
+            };
+            if value == 0 {
+                None
+            } else if policy & ASSOCIATION_ATOMIC_GET == ASSOCIATION_ATOMIC_GET {
+                Some(Association::Atomic(Arc::new(AtomicAssociation(value))))
+            } else {
+                Some(Association::Retained(value))
+            }
+        }
     };
     let old = {
         let mut guard = ASSOCIATED.lock().unwrap();
         let table = guard.get_or_insert_with(HashMap::new);
-        if value == 0 {
-            table.get_mut(&object).and_then(|own| own.remove(&key))
-        } else {
-            table.entry(object).or_default().insert(key, (value, retained))
+        match entry {
+            Some(entry) => table.entry(object).or_default().insert(key, entry),
+            None => table.get_mut(&object).and_then(|own| own.remove(&key)),
         }
     };
-    if let Some((old_value, true)) = old {
-        crate::apple::shared::counted::release_for_game(old_value);
+    match old {
+        Some(Association::Retained(old_value)) => counted::release_for_game(old_value),
+        Some(Association::Atomic(old_value)) => {
+            drop(old_value);
+            counted::end_now();
+        }
+        _ => {}
     }
 }
 
@@ -327,9 +365,9 @@ pub(crate) fn remove_associated(object: Id) {
         .as_mut()
         .and_then(|table| table.remove(&object));
     // Outside the lock: releasing may run clean-up that associates or removes.
-    for (value, retained) in own.into_iter().flatten().map(|(_, entry)| entry) {
-        if retained {
-            crate::apple::shared::counted::release(value);
+    for entry in own.into_iter().flatten().map(|(_, entry)| entry) {
+        if let Association::Retained(value) = entry {
+            counted::release(value);
         }
     }
 }
@@ -371,19 +409,19 @@ extern "C" fn arc_same(object: Id) -> Id {
     object
 }
 
-extern "C" fn arc_retain(object: Id) -> Id {
+extern "C-unwind" fn arc_retain(object: Id) -> Id {
     crate::apple::shared::counted::retain(object)
 }
 
-extern "C" fn arc_release(object: Id) {
+extern "C-unwind" fn arc_release(object: Id) {
     crate::apple::shared::counted::release_for_game(object)
 }
 
-extern "C" fn arc_autorelease(object: Id) -> Id {
+extern "C-unwind" fn arc_autorelease(object: Id) -> Id {
     crate::apple::shared::counted::autorelease(object)
 }
 
-extern "C" fn arc_retain_autorelease(object: Id) -> Id {
+extern "C-unwind" fn arc_retain_autorelease(object: Id) -> Id {
     crate::apple::shared::counted::autorelease(crate::apple::shared::counted::retain(object))
 }
 
@@ -403,7 +441,7 @@ extern "C" fn arc_init_weak(location: *mut Id, object: Id) -> Id {
     crate::apple::shared::counted::store_weak(location, object)
 }
 
-extern "C" fn arc_store_strong(location: *mut Id, object: Id) {
+extern "C-unwind" fn arc_store_strong(location: *mut Id, object: Id) {
     if !location.is_null() {
         crate::apple::shared::counted::retain(object);
         let old = unsafe { std::mem::replace(&mut *location, object) };

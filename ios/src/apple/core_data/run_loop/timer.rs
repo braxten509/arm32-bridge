@@ -64,12 +64,32 @@ pub struct TimerState {
     pub rates: FrameRates,
     /// Whether this timer is a `CADisplayLink` synchronized to the vsync grid.
     pub display_link: bool,
+    display_timing: DisplayTiming,
     /// Run-loop modes in which this timer is allowed to fire.
     pub modes: Vec<String>,
     /// Whether target and user info are still retained (released once in [`let_go`]).
     pub holds: bool,
     /// Set while the callback is executing so nested run-loop turns do not re-enter it.
     pub firing: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct DisplayTiming {
+    timestamp: f64,
+    target: f64,
+    duration: f64,
+}
+
+impl DisplayTiming {
+    fn on_grid(origin: f64, step: f64, current: f64, interval: f64) -> Self {
+        use crate::apple::graphics::vsync::{last_on_grid, next_on_grid};
+
+        Self {
+            timestamp: last_on_grid(origin, step, current),
+            target: next_on_grid(origin, step, current + (interval - step).max(0.0)),
+            duration: step,
+        }
+    }
 }
 
 /// Heap-allocated mutex wrapper stored inside an `NSTimer` or `CADisplayLink` object.
@@ -199,6 +219,7 @@ pub(super) fn timer(object: Id) -> MutexGuard<'static, TimerState> {
             frames: 1,
             rates: FrameRates::default(),
             display_link: false,
+            display_timing: DisplayTiming::default(),
             modes: Vec::new(),
             holds: false,
             firing: false,
@@ -265,6 +286,7 @@ pub(super) fn make_timer(class: Class, interval: f64, target: Id, selector: Sel,
         frames: 1,
         rates: FrameRates::default(),
         display_link: false,
+        display_timing: DisplayTiming::default(),
         modes: Vec::new(),
         holds: true,
         firing: false,
@@ -322,16 +344,11 @@ pub(super) fn fire_due_timers(run_loop: &'static Loop, mode: &str) -> (usize, Op
             }
             let was_due = state.fire_at;
             if state.repeats {
+                state.firing = true;
                 if state.display_link {
                     let (origin, step) = crate::apple::graphics::vsync::grid();
-                    state.fire_at = crate::apple::graphics::vsync::next_on_grid(
-                        origin,
-                        step,
-                        current + (state.interval - step).max(0.0),
-                    );
-                } else {
-                    // Repeating timers compute their next firing date after the callback returns.
-                    state.firing = true;
+                    state.display_timing = DisplayTiming::on_grid(origin, step, current, state.interval);
+                    state.fire_at = state.display_timing.target;
                 }
             } else {
                 state.valid = false;
@@ -349,7 +366,7 @@ pub(super) fn fire_due_timers(run_loop: &'static Loop, mode: &str) -> (usize, Op
             let mut state = timer(object);
             if state.firing {
                 state.firing = false;
-                if state.fire_at <= was_due {
+                if !state.display_link && state.fire_at <= was_due {
                     let current = now();
                     state.fire_at = if current < was_due {
                         was_due
@@ -510,6 +527,7 @@ pub(super) extern "C" fn timer_init_with_fire_date(
         frames: 1,
         rates: FrameRates::default(),
         display_link: false,
+        display_timing: DisplayTiming::default(),
         modes: Vec::new(),
         holds: true,
         firing: false,
@@ -631,17 +649,16 @@ extern "C" fn display_link_paused(this: Id, _: Sel) -> bool {
     timer(this).paused
 }
 
-/// Timestamp of the last screen refresh on the vsync grid.
-extern "C" fn display_link_timestamp(_this: Id, _: Sel) -> f64 {
-    let (origin, step) = crate::apple::graphics::vsync::grid();
-    crate::apple::graphics::vsync::last_on_grid(origin, step, now())
+/// Timestamp of the refresh that delivered the latest callback.
+extern "C" fn display_link_timestamp(this: Id, _: Sel) -> f64 {
+    timer(this).display_timing.timestamp
 }
 
-/// Timestamp of the next screen refresh when the frame drawn now will present.
-extern "C" fn display_link_target_timestamp(this: Id, selector: Sel) -> f64 {
-    display_link_timestamp(this, selector) + crate::apple::graphics::vsync::grid().1
+/// The next refresh this link is scheduled to use.
+extern "C" fn display_link_target_timestamp(this: Id, _: Sel) -> f64 {
+    timer(this).display_timing.target
 }
 
-extern "C" fn display_link_duration(_this: Id, _: Sel) -> f64 {
-    crate::apple::graphics::vsync::grid().1
+extern "C" fn display_link_duration(this: Id, _: Sel) -> f64 {
+    timer(this).display_timing.duration
 }

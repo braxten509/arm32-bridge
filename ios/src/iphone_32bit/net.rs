@@ -16,8 +16,9 @@ use arm32_bridge::engine::runtime::{self, mem, ArgSource, Ret, Uc};
 use arm32_bridge::handler;
 
 use super::system::{apple_status_flags, host_open_flags};
-use super::{data_address, function};
+use super::{data_address, event_queue, function};
 use crate::apple_system::file_control;
+use crate::apple_system::kernel_queue;
 use crate::apple_system::net::{self, AddressEntry, Hints};
 
 const APPLE_SOL_SOCKET: i32 = 0xFFFF;
@@ -29,6 +30,7 @@ const FCNTL_GET_FD: i32 = 1;
 const FCNTL_SET_FD: i32 = 2;
 const FCNTL_GET_FLAGS: i32 = 3;
 const FCNTL_SET_FLAGS: i32 = 4;
+const FCNTL_DUP_FD_CLOEXEC: i32 = 67;
 
 /// Apple 32-bit `struct addrinfo` size: flags, family, socktype, protocol, addrlen, canonname, addr, next.
 const ADDRINFO_SIZE: u32 = 32;
@@ -49,6 +51,7 @@ pub fn register() {
     sockets();
     socket_options();
     control();
+    event_queue::register();
     names();
 }
 
@@ -61,16 +64,16 @@ pub(crate) fn timeval(value: u32) -> [u8; 16] {
 }
 
 /// Converts a guest pointer to a host pointer (preserving null).
-fn host_pointer(guest: u32) -> *mut u8 {
+pub(super) fn host_pointer(guest: u32) -> *mut u8 {
     mem().host_or_null(guest)
 }
 
-fn host_errno() -> i32 {
+pub(super) fn host_errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
 /// Returns `result` and records the translated Darwin errno when `result` is negative.
-fn finish(uc: &Uc, result: i64, error: i32) -> Ret {
+pub(super) fn finish(uc: &Uc, result: i64, error: i32) -> Ret {
     if result < 0 {
         mem().write_u32(uc.get_data().errno_slot, darwin_errno(error) as u32);
     }
@@ -78,7 +81,7 @@ fn finish(uc: &Uc, result: i64, error: i32) -> Ret {
 }
 
 /// Runs a potentially blocking syscall with the guest lock released, then translates errno.
-fn blocking(uc: &Uc, work: impl FnOnce() -> i64) -> Ret {
+pub(super) fn blocking(uc: &Uc, work: impl FnOnce() -> i64) -> Ret {
     let (result, error) = runtime::without_gil(|| {
         let result = work();
         (result, host_errno())
@@ -275,8 +278,19 @@ fn control() {
                 false => argument as usize,
             };
             match command {
-                FCNTL_GET_FD | FCNTL_SET_FD | FCNTL_DUP_FD => {
+                FCNTL_GET_FD | FCNTL_SET_FD => {
                     let result = unsafe { libc::fcntl(descriptor, command, argument as i32) };
+                    finish(uc, result as i64, host_errno())
+                }
+                FCNTL_DUP_FD | FCNTL_DUP_FD_CLOEXEC => {
+                    let command = if command == FCNTL_DUP_FD {
+                        libc::F_DUPFD
+                    } else {
+                        libc::F_DUPFD_CLOEXEC
+                    };
+                    let result = kernel_queue::duplicate(descriptor, || unsafe {
+                        libc::fcntl(descriptor, command, argument as i32)
+                    });
                     finish(uc, result as i64, host_errno())
                 }
                 FCNTL_GET_FLAGS => {

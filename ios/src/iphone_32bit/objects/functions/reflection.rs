@@ -8,8 +8,8 @@
 //! Main parts, in order: 32-bit ABI layout constants, class/superclass lookups, ivar and
 //! property table accessors, method and protocol queries, and private cache/traversal helpers.
 
-use super::super::bridge::{framework_row, message_stub, Bridge};
-use super::super::classes::{Lookup, Super};
+use super::super::bridge::Bridge;
+use super::super::classes::Super;
 use super::super::mirror;
 use super::{ok, Ctx, Words};
 use crate::apple::core_data::string;
@@ -253,44 +253,33 @@ pub(super) fn method(context: &Ctx, class: u32, selector: u32) -> Result<u64, St
     if class == 0 || selector == 0 {
         return ok(0);
     }
+    with_reflected_method(
+        context,
+        class,
+        selector,
+        |bridge, name, (owner, implementation, types)| {
+            cache_method_entry(context, bridge, owner, name, implementation, &types)
+        },
+    )
+}
+
+/// Resolves a method miss without holding the bridge lock across the game callback.
+pub(super) fn with_reflected_method(
+    context: &Ctx,
+    class: u32,
+    selector: u32,
+    use_method: impl FnOnce(&mut Bridge, &str, (u32, u32, String)) -> u32,
+) -> Result<u64, String> {
     let mut bridge = context.lock();
     let name = bridge.selector_name(context.g, selector);
-    let found = if bridge.classes.class(class).is_some() {
-        enum Resolved {
-            Guest(u32, u32, String),
-            Framework(String, bool, String),
-        }
-        let resolved = match bridge.classes.lookup_with_owner(class, &name) {
-            (declaring, Lookup::Guest(entry)) => Some(Resolved::Guest(declaring, entry.imp, entry.types.clone())),
-            (_, Lookup::Framework { class: owner, meta }) => {
-                framework_row(&owner, &name).map(|row| Resolved::Framework(owner, meta, row.encoding.to_string()))
-            }
-            (_, Lookup::Missing) => None,
-        };
-        resolved.map(|item| match item {
-            Resolved::Guest(declaring, imp, types) => (declaring, imp, types),
-            Resolved::Framework(owner, meta, types) => {
-                let (instance_class, meta_class) = bridge.framework_class(context.g, &owner);
-                let owner_class = if meta { meta_class } else { instance_class };
-                (owner_class, message_stub(context.g, Some(&types)), types)
-            }
-        })
-    } else {
-        // Framework class: look up its class-specific row first, matching normal dispatch.
-        let (owner, _) = bridge.class_display(class);
-        framework_row(&owner, &name).map(|row| {
-            (
-                class,
-                message_stub(context.g, Some(row.encoding)),
-                row.encoding.to_string(),
-            )
-        })
-    };
-    let Some((owner_class, implementation, types)) = found else {
-        return ok(0);
-    };
-    let entry = cache_method_entry(context, &mut bridge, owner_class, &name, implementation, &types);
-    ok(entry)
+    let mut found = bridge.reflected_method(context.g, class, &name);
+    if found.is_none() {
+        drop(bridge);
+        super::super::forward::resolve_method(context, class, selector, &name)?;
+        bridge = context.lock();
+        found = bridge.reflected_method(context.g, class, &name);
+    }
+    ok(found.map_or(0, |method| use_method(&mut bridge, &name, method)))
 }
 
 /// Allocates or updates a cached 32-bit `method_t` record for `(class, name)`.

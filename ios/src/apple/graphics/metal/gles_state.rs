@@ -33,6 +33,7 @@ use crate::apple::graphics::opengl::{self, Enum};
 
 pub(super) const GL_FRONT: Enum = 0x0404;
 pub(super) const GL_BACK: Enum = 0x0405;
+const GL_DEPTH_CLAMP: Enum = 0x864F;
 const GL_FIRST_CLIP_PLANE: Enum = 0x3000;
 const GL_COLOR: Enum = 0x1800;
 const GL_DEPTH: Enum = 0x1801;
@@ -68,6 +69,8 @@ pub(super) struct DrawAbilities {
     pub(super) base_vertex: Option<DrawBaseVertex>,
     /// Copies pixels of any format from texture to texture.
     pub(super) copy_image: Option<CopyImage>,
+    /// Whether pixels outside the depth range are clamped, on a chip that can.
+    depth_clamp: Option<std::cell::Cell<bool>>,
     /// How many of a vertex shader's own clipping planes are switched on.
     clip_planes: std::cell::Cell<u32>,
 }
@@ -135,7 +138,21 @@ impl DrawAbilities {
             limited_bias,
             base_vertex: base_vertex.map(|address| unsafe { std::mem::transmute::<usize, DrawBaseVertex>(address) }),
             copy_image: copy_image.map(|address| unsafe { std::mem::transmute::<usize, CopyImage>(address) }),
+            depth_clamp: opengl::system_has_extension("GL_EXT_depth_clamp").then(Default::default),
             clip_planes: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Metal's `MTLDepthClipModeClamp`, which shadow maps use for what is behind their near side.
+    pub(super) fn clamp_depth(&self, wanted: bool) {
+        let Some(now) = &self.depth_clamp else { return };
+        if now.replace(wanted) != wanted {
+            unsafe {
+                match wanted {
+                    true => opengl::glEnable(GL_DEPTH_CLAMP),
+                    false => opengl::glDisable(GL_DEPTH_CLAMP),
+                }
+            }
         }
     }
 

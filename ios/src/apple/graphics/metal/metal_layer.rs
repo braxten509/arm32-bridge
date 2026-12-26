@@ -21,6 +21,7 @@ use super::constants::{
     PIXEL_FORMAT_BGRA8_UNORM, TEXTURE_TYPE_TWO_DIMENSIONAL, TEXTURE_USAGE_RENDER_TARGET, TEXTURE_USAGE_SHADER_READ,
 };
 use super::device::system_default_device;
+use super::handlers;
 use super::textures::{create_texture_with_spec, texture_info};
 use super::{define_metal_class, define_usize_property};
 use crate::apple::core_data::run_loop;
@@ -129,9 +130,9 @@ pub(super) fn drawable_present_request(drawable: Id) -> Option<PresentRequest> {
     })
 }
 
-/// Marks `drawable` as presented and invokes its `addPresentedHandler:` blocks outside locks.
+/// Marks `drawable` as presented and has its `addPresentedHandler:` blocks called.
 pub(super) fn drawable_mark_presented(drawable: Id) {
-    let handlers = {
+    let blocks = {
         let mut guard = drawables().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(state) = guard.get_mut(&drawable) else {
             return;
@@ -140,9 +141,7 @@ pub(super) fn drawable_mark_presented(drawable: Id) {
         state.presented_time = run_loop::media_time();
         std::mem::take(&mut state.presented_handlers)
     };
-    for block in handlers {
-        invoke_drawable_block(block, drawable);
-    }
+    handlers::call_later(drawable, blocks, Vec::new());
 }
 
 pub(super) fn sync_layer_device(layer: Id, device: Id) {
@@ -175,16 +174,6 @@ pub(super) fn next_drawable_for_layer(layer: Id) -> Id {
 
 pub(super) fn texture_for_drawable(drawable: Id) -> Id {
     drawable_texture(drawable, 0)
-}
-
-fn invoke_drawable_block(block: usize, drawable: Id) {
-    if block == 0 {
-        return;
-    }
-    let invoke = unsafe { (*(block as *const BlockHeader)).invoke };
-    let function: extern "C" fn(usize, Id) = unsafe { std::mem::transmute(invoke) };
-    function(block, drawable);
-    block_release(block as *mut BlockHeader);
 }
 
 define_property!(layer_device, layer_set_device, "metalDevice", id, 0);
@@ -424,6 +413,6 @@ extern "C" fn drawable_add_presented_handler(this: Id, _: Sel, handler: usize) {
         }
     };
     if already_presented {
-        invoke_drawable_block(copied, this);
+        handlers::call_later(this, vec![copied], Vec::new());
     }
 }

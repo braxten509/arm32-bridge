@@ -126,7 +126,14 @@ class IosGameActivity :
                 animationLead = { nativeAnimationLead(it) }
             }
         root.addView(pictures)
-        keyboard = KeyboardInput(this) { if (started) nativeType(it) }
+        keyboard =
+            KeyboardInput(
+                context = this,
+                typed = { if (started) nativeType(it) },
+                deleted = { before, after, byCodePoint ->
+                    if (started) nativeDeleteText(before, after, byCodePoint)
+                },
+            )
         root.addView(keyboard, FrameLayout.LayoutParams(1, 1))
         keyboard.follow(root) { top -> if (started) nativeKeyboardTop(top, root.width, root.height) }
         sensors =
@@ -440,26 +447,7 @@ class IosGameActivity :
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!started) return true
-        val phase =
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> 0
-                MotionEvent.ACTION_MOVE -> 1
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 3
-                else -> 4
-            }
-        if (phase == 1) {
-            for (i in 0 until event.pointerCount) {
-                nativeTouch(event.getPointerId(i), 1, event.getX(i), event.getY(i))
-            }
-        } else if (phase == 4) {
-            for (i in 0 until event.pointerCount) {
-                nativeTouch(event.getPointerId(i), 4, event.getX(i), event.getY(i))
-            }
-        } else {
-            val i = event.actionIndex
-            nativeTouch(event.getPointerId(i), phase, event.getX(i), event.getY(i))
-        }
+        if (started) forwardIosTouches(event, ::nativeTouch)
         return true
     }
 
@@ -599,6 +587,8 @@ class IosGameActivity :
         phase: Int,
         x: Float,
         y: Float,
+        time: Long,
+        history: DoubleArray?,
     )
 
     private external fun nativeControllerJoined(
@@ -620,6 +610,12 @@ class IosGameActivity :
     private external fun nativeSetVibrates(vibrates: Boolean)
 
     private external fun nativeType(text: String)
+
+    private external fun nativeDeleteText(
+        before: Int,
+        after: Int,
+        byCodePoint: Boolean,
+    )
 
     private external fun nativeKeyboardTop(
         top: Int,

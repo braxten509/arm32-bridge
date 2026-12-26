@@ -7,7 +7,7 @@
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{EmptyList, Tell, Whole as Number};
+use crate::apple::shared::described::Answer::{EmptyList, TellElsewhere, Whole as Number};
 use crate::apple::shared::described::Told::Whole as Says;
 use crate::apple::shared::described::{extend, Described, BARE};
 use crate::apple::shared::object::methods;
@@ -33,7 +33,7 @@ const SESSION: &[Described] = &[Described {
     of_object: &[
         ("availableInputs", EmptyList),
         ("recordPermission", Number(DENIED)),
-        ("requestRecordPermission:", Tell(0, &[Says(0)])),
+        ("requestRecordPermission:", TellElsewhere(0, &[Says(0)])),
         ("promptStyle", Number(NORMAL_PROMPTS)),
         ("maximumOutputNumberOfChannels", Number(2)),
         ("maximumInputNumberOfChannels", Number(0)),

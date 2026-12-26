@@ -12,7 +12,7 @@ use super::contacts::{
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
-use crate::apple::shared::described::{tell_block, Told};
+use crate::apple::shared::described::{tell_block_elsewhere, Told};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::{leak, Registry};
 
@@ -133,10 +133,10 @@ fn denied() -> Id {
     extras::error(ERROR_DOMAIN, NOT_PERMITTED, NOT_PERMITTED_TEXT)
 }
 
-/// Told on the main thread, a moment later.
+/// Told on another thread.
 extern "C" fn ask_access(_book: Id, block: usize) {
     let refusal = Told::Failure(ERROR_DOMAIN, NOT_PERMITTED, NOT_PERMITTED_TEXT);
-    tell_block(block, &[Told::Whole(0), refusal]);
+    tell_block_elsewhere(block, &[Told::Whole(0), refusal]);
 }
 
 extern "C" fn create_with_options(_options: Id, error: *mut Id) -> Id {

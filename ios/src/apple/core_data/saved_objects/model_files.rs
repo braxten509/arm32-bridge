@@ -194,6 +194,7 @@ impl Archive<'_> {
             Value::String(text) if text == "$null" => return 0,
             Value::String(text) => return text_object(text),
             Value::Integer(number) => return collections::number_int(*number),
+            Value::Unsigned(number) => return collections::number_unsigned(*number),
             Value::Real(number) => return collections::number_float(*number),
             Value::Bool(flag) => return collections::number_bool(*flag),
             Value::Data(bytes) => return counted::autorelease(data::make(bytes)),

@@ -397,7 +397,17 @@ extern "C" fn defaults_bool(this: Id, _: Sel, key: Id) -> bool {
 }
 
 extern "C" fn defaults_integer(this: Id, _: Sel, key: Id) -> isize {
-    number_of(defaults_get(this, key)) as isize
+    let value = defaults_get(this, key);
+    if collections::is_number(value) {
+        return collections::number_as_i64(value) as isize;
+    }
+    if string::is_string(value) {
+        return string::get(value)
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| number_of(value) as isize);
+    }
+    0
 }
 
 extern "C" fn defaults_float(this: Id, _: Sel, key: Id) -> f32 {
@@ -427,7 +437,9 @@ extern "C" fn defaults_set_url(this: Id, _: Sel, url: Id, key: Id) {
             &[url],
         )
     };
-    defaults_set(this, key, stored);
+    if stored != 0 {
+        defaults_set(this, key, stored);
+    }
 }
 
 extern "C" fn defaults_set_bool(this: Id, _: Sel, value: u8, key: Id) {
@@ -460,16 +472,13 @@ extern "C" fn defaults_register(this: Id, _: Sel, values: Id) {
 fn write_plist_atomic(values: Id, path: &str) -> bool {
     match plist::from_object(values) {
         Some(value) => {
-            let temporary = format!("{path}.part");
-            std::fs::write(&temporary, plist::to_xml(&value))
-                .and_then(|_| std::fs::rename(&temporary, path))
-                .is_ok()
+            super::super::files::save_atomically(std::path::Path::new(path), &plist::to_binary(&value)).is_ok()
         }
         None => false,
     }
 }
 
-/// Atomically writes the preferences XML plist via a `.part` file, retrying later on failure.
+/// Writes preferences atomically and preserves fractional dates using a binary property list.
 extern "C" fn defaults_synchronize(this: Id, _: Sel) -> bool {
     locked_defaults(|| {
         if let Some(suite) = suite_name_for(this) {

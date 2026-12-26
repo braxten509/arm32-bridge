@@ -29,6 +29,7 @@ mod threads_tests;
 
 use crate::loader::symbols::Registry;
 
+pub(crate) use cancellation::leave_this_thread;
 pub use cancellation::{blocking, cancel_point, cancel_waiting, ios_fsync, ios_read, ios_write, waiting};
 pub(crate) use lifecycle::main_stack;
 pub use lifecycle::note_this_thread;

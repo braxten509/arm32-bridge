@@ -1,4 +1,4 @@
-//! `MTLSamplerDescriptor`, `MTLSamplerState`, `MTLHeap`, `MTLFence`, `MTLEvent`, and `MTLSharedEvent`.
+//! `MTLSamplerDescriptor`, `MTLSamplerState`, `MTLHeap` and `MTLFence`.
 //!
 //! Used by `super::{compute_encoder, device, mod, render_encoder}` to configure GPU sampler
 //! objects, sub-allocate buffers and textures from heaps, and provide Metal synchronization types.
@@ -6,10 +6,10 @@
 //! Uses `super::{backend, buffers, textures, alloc_tracked, define_metal_class,
 //! define_usize_property}`,
 //! `crate::apple::core_data::string`, `crate::apple::shared::{counted, object, properties}`,
-//! `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
+//! `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: state tables, `register`, sibling factories (`make_sampler`, `sampler_handle`,
-//! `make_fence`, `make_event`, `make_shared_event`, `make_heap`), sampler handlers, and heap/sync
+//! `make_fence`, `make_heap`), sampler handlers, and heap/sync
 //! Objective-C handlers.
 
 use std::collections::HashMap;
@@ -26,7 +26,6 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 struct SamplerState {
     device: Id,
@@ -49,7 +48,6 @@ struct HeapState {
 static SAMPLER_DESCRIPTORS: OnceLock<Mutex<HashMap<Id, SamplerSpec>>> = OnceLock::new();
 static SAMPLERS: OnceLock<Mutex<HashMap<Id, SamplerState>>> = OnceLock::new();
 static HEAPS: OnceLock<Mutex<HashMap<Id, HeapState>>> = OnceLock::new();
-static SHARED_EVENT_VALUES: OnceLock<Mutex<HashMap<Id, u64>>> = OnceLock::new();
 
 fn sampler_descriptors() -> &'static Mutex<HashMap<Id, SamplerSpec>> {
     SAMPLER_DESCRIPTORS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -61,10 +59,6 @@ fn samplers() -> &'static Mutex<HashMap<Id, SamplerState>> {
 
 fn heaps() -> &'static Mutex<HashMap<Id, HeapState>> {
     HEAPS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn shared_event_values() -> &'static Mutex<HashMap<Id, u64>> {
-    SHARED_EVENT_VALUES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Registers sampler, heap, fence, and event Metal Objective-C classes.
@@ -157,26 +151,6 @@ pub(super) fn register() {
             ("setLabel:", property_set_label as usize),
         ],
     );
-
-    let event = define_metal_class("MTLEvent", "NSObject", &["MTLEvent"]);
-    methods(
-        event,
-        &[
-            ("device", property_device as usize),
-            ("label", property_label as usize),
-            ("setLabel:", property_set_label as usize),
-        ],
-    );
-
-    let shared_event = define_metal_class("MTLSharedEvent", "MTLEvent", &["MTLSharedEvent"]);
-    methods(
-        shared_event,
-        &[
-            ("signaledValue", shared_event_value as usize),
-            ("setSignaledValue:", shared_event_set_value as usize),
-            ("notifyListener:atValue:block:", shared_event_notify as usize),
-        ],
-    );
 }
 
 /// Creates a new `+1` `MTLSamplerState` from an `MTLSamplerDescriptor`.
@@ -221,22 +195,6 @@ pub(super) fn sampler_handle(object: Id) -> u64 {
 pub(super) fn make_fence(device: Id) -> Id {
     let object = alloc_tracked("MTLFence");
     property_set(object, "device", device as u64);
-    object
-}
-
-pub(super) fn make_event(device: Id) -> Id {
-    let object = alloc_tracked("MTLEvent");
-    property_set(object, "device", device as u64);
-    object
-}
-
-pub(super) fn make_shared_event(device: Id) -> Id {
-    let object = runtime::alloc_instance(runtime::class_named("MTLSharedEvent"));
-    property_set(object, "device", device as u64);
-    shared_event_values().lock().unwrap().insert(object, 0);
-    counted::track(object, |dead| {
-        shared_event_values().lock().unwrap().remove(&dead);
-    });
     object
 }
 
@@ -511,22 +469,4 @@ extern "C" fn heap_new_texture(this: Id, _: Sel, descriptor: Id) -> Id {
     let texture = make_texture_from_descriptor(device, descriptor);
     remember_made(this, texture);
     texture
-}
-
-extern "C" fn shared_event_value(this: Id, _: Sel) -> u64 {
-    shared_event_values().lock().unwrap().get(&this).copied().unwrap_or(0)
-}
-extern "C" fn shared_event_set_value(this: Id, _: Sel, value: u64) {
-    shared_event_values().lock().unwrap().insert(this, value);
-}
-extern "C" fn shared_event_notify(this: Id, _: Sel, _listener: Id, value: u64, block: usize) {
-    if block != 0 {
-        let copied = block_copy(block as *mut BlockHeader) as usize;
-        if copied != 0 {
-            let invoke = unsafe { (*(copied as *const BlockHeader)).invoke };
-            let function: extern "C" fn(usize, Id, u64) = unsafe { std::mem::transmute(invoke) };
-            function(copied, this, value);
-            block_release(copied as *mut BlockHeader);
-        }
-    }
 }

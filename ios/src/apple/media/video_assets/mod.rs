@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_extras`, `compositions`,
 //! `game_fed`, `reader`, `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared
-//! error/media constants, `register`, and `call_later`.
+//! error/media constants, and `register`.
 
 mod audio_mix;
 mod camera;
@@ -20,9 +20,7 @@ mod video_reader;
 #[cfg(test)]
 mod video_assets_tests;
 
-use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols::{leak, Registry};
 
 pub(super) use game_fed::{gather_then, is_ready};
@@ -65,18 +63,4 @@ pub fn register(registry: &mut Registry) {
     ] {
         registry.data(name, leak(string::make(value)));
     }
-}
-
-/// Copies an Objective-C block and invokes `invoke_with(invoke_address, block)` later on the main loop.
-pub(super) fn call_later(block: usize, invoke_with: fn(usize, usize)) {
-    if block == 0 {
-        return;
-    }
-    let copied = block_copy(block as *mut BlockHeader) as usize;
-    run_loop::post(run_loop::Work::Native(Box::new(move || {
-        let invoke = unsafe { (*(copied as *const BlockHeader)).invoke };
-        invoke_with(invoke, copied);
-        // The copy goes once the handler has run.
-        block_release(copied as *mut BlockHeader);
-    })));
 }

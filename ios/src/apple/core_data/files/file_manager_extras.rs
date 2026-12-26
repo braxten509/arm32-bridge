@@ -12,6 +12,7 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -303,56 +304,16 @@ extern "C" fn replace_item_url(
         return false;
     }
     let (original_path, replacement_path) = (Path::new(&original), Path::new(&replacement));
-    if let Err(problem) = fs::symlink_metadata(replacement_path) {
-        return answered(Err(problem), Doing::Moving(&original), &replacement, error);
-    }
-    let keep_named = options & (1 << 1) != 0;
-    let backup_path = stage_backup_path(original_path, backup_name, keep_named);
-    if let Some((ref staged, _)) = backup_path {
-        let same = staged == replacement_path
-            || fs::canonicalize(staged)
-                .ok()
-                .zip(fs::canonicalize(replacement_path).ok())
-                .is_some_and(|(left, right)| left == right);
-        if same {
-            set_error(error, "replaceItemAtURL: backup path collides with replacement".into());
-            return false;
-        }
-        if let Err(io_error) = fs::rename(original_path, staged) {
-            return answered(Err(io_error), Doing::Saving, &original, error);
-        }
-    }
-    if let Err(io_error) = fs::rename(replacement_path, original_path) {
-        if let Some((staged, _)) = backup_path {
-            let _ = fs::rename(staged, original_path);
-        }
-        return answered(Err(io_error), Doing::Moving(&original), &replacement, error);
-    }
-    if let Some((staged, false)) = backup_path {
-        let _ = fs::remove_dir_all(&staged).or_else(|_| fs::remove_file(&staged));
+    let backup = string::get(backup_name);
+    let keep_backup = options & (1 << 1) != 0;
+    let result = super::replacing::replace_file(original_path, replacement_path, &backup, keep_backup);
+    if !answered(result, Doing::Moving(&original), &replacement, error) {
+        return false;
     }
     if !resulting_url.is_null() {
         unsafe { *resulting_url = original_url };
     }
     true
-}
-
-fn stage_backup_path(original: &Path, backup_name: Id, keep_named: bool) -> Option<(std::path::PathBuf, bool)> {
-    let metadata = fs::symlink_metadata(original).ok()?;
-    let parent = original.parent()?;
-    if backup_name != 0 {
-        let name = string::get(backup_name);
-        return (!name.is_empty()).then(|| (parent.join(name), keep_named));
-    }
-    if metadata.is_dir() {
-        static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-        let id = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Some((
-            parent.join(format!(".gamebridge-replace-{}-{id}", std::process::id())),
-            false,
-        ));
-    }
-    None
 }
 
 extern "C" fn create_symlink_url(_this: Id, _: Sel, link_url: Id, destination_url: Id, error: *mut Id) -> bool {
@@ -446,21 +407,28 @@ extern "C" fn contents_equal(_this: Id, _: Sel, first: Id, second: Id) -> bool {
 
 extern "C" fn set_attributes(_this: Id, _: Sel, attributes: Id, path: Id, error: *mut Id) -> bool {
     let target = path_of(path);
+    answered(
+        apply_attributes(attributes, Path::new(&target)),
+        Doing::Saving,
+        &target,
+        error,
+    )
+}
+
+pub(super) fn apply_attributes(attributes: Id, target: &Path) -> std::io::Result<()> {
     if attributes == 0 {
-        return true;
+        return Ok(());
     }
     let permissions = collections::dictionary_named(attributes, "NSFilePosixPermissions");
     if permissions != 0 {
         let mode = collections::number_as_i64(permissions) as u32 & 0o7777;
-        if let Err(io_error) = fs::set_permissions(&target, fs::Permissions::from_mode(mode)) {
-            return answered(Err(io_error), Doing::Saving, &target, error);
-        }
+        fs::set_permissions(target, fs::Permissions::from_mode(mode))?;
     }
     let modified = collections::dictionary_named(attributes, "NSFileModificationDate");
     if modified != 0 {
         let unix_seconds = extras::date_value(modified) + APPLE_EPOCH_OFFSET_SECONDS;
         let whole = unix_seconds.floor() as libc::time_t;
-        let micros = ((unix_seconds - whole as f64) * 1_000_000.0).round() as libc::suseconds_t;
+        let micros = ((unix_seconds - whole as f64) * 1_000_000.0) as libc::suseconds_t;
         let times = [
             libc::timeval {
                 tv_sec: whole,
@@ -471,13 +439,12 @@ extern "C" fn set_attributes(_this: Id, _: Sel, attributes: Id, path: Id, error:
                 tv_usec: micros,
             },
         ];
-        if let Ok(cstring) = CString::new(target.as_str()) {
-            if unsafe { libc::utimes(cstring.as_ptr(), times.as_ptr()) } != 0 {
-                return answered(Err(std::io::Error::last_os_error()), Doing::Saving, &target, error);
-            }
+        let cstring = CString::new(target.as_os_str().as_bytes())?;
+        if unsafe { libc::utimes(cstring.as_ptr(), times.as_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
         }
     }
-    true
+    Ok(())
 }
 
 extern "C" fn change_file_attributes(this: Id, selector: Sel, attributes: Id, path: Id) -> bool {

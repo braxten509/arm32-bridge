@@ -11,13 +11,14 @@
 use super::super::core_video::{self, CmTime, CmTimeRange};
 use super::super::video_toolbox::Mp4VideoTrack;
 use super::audio_mix::volume_at;
-use super::{call_later, game_fed, AUDIO, VIDEO};
+use super::{game_fed, AUDIO, VIDEO};
 use crate::apple::audio::audio_file::{self, Asbd};
 use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{self, Size, Transform};
 use crate::apple::shared::counted;
+use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
@@ -438,21 +439,15 @@ extern "C" fn asset_natural_size(this: Id, _selector: Sel) -> Size {
 
 /// Loads asset tracks and invokes `handler` later on the main thread.
 extern "C" fn asset_load_values(this: Id, _selector: Sel, _keys: Id, handler: usize) {
-    fn tell(handler: usize) {
-        call_later(handler, |invoke, block| {
-            let invoke_block: extern "C" fn(usize) = unsafe { std::mem::transmute(invoke) };
-            invoke_block(block);
-        });
-    }
     if !game_fed::is_game_fed(this) {
         asset_tracks(this);
-        return tell(handler);
+        return done_blocks::tell(handler, &[]);
     }
     // The game may take a while to hand over its film, and may need this thread for it.
     let handler = block_copy(handler as *mut BlockHeader) as usize;
     game_fed::gather_then(this, move || {
         asset_tracks(this);
-        tell(handler);
+        done_blocks::tell(handler, &[]);
         block_release(handler as *mut BlockHeader);
     });
 }

@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{loop_core, perform, register, perform_tests}`. Uses `super::{loop_core,
 //! runtime_send_f64}`, `crate::apple::core_data::{collections, string}`,
-//! `crate::apple::shared::{counted, object, properties, stubs}`, `crate::apple_objects::runtime`,
+//! `crate::apple::shared::{counted, object, properties}`, `crate::apple_objects::runtime`,
 //! and `crate::apple_system::threads`.
 //!
 //! Main parts, in order: thread stack/sleep constants and thread-local slot, `register`,
@@ -16,7 +16,7 @@ use super::loop_core::{end_thread_loop, is_main_thread};
 use super::{runtime_send_f64, STATE_OFFSET};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::{counted, properties, stubs};
+use crate::apple::shared::{counted, properties};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
 use crate::apple_system::threads;
@@ -36,6 +36,8 @@ pub(super) static THREAD_FINISHED: crate::apple::shared::test_gate::Gate = crate
 
 thread_local! {
     pub(super) static CURRENT_THREAD: Cell<Id> = const { Cell::new(0) };
+    /// What a started thread keeps until it ends: its target, its argument and its block.
+    static KEPT: Cell<(Id, Id, usize)> = const { Cell::new((0, 0, 0)) };
 }
 
 /// Registers the `NSThread` class and its class/instance methods.
@@ -56,7 +58,7 @@ pub(super) fn register() {
             ("isMultiThreaded", thread_is_multithreaded as usize),
             ("callStackReturnAddresses", thread_call_stack as usize),
             ("callStackSymbols", thread_call_stack as usize),
-            ("exit", stubs::return_nothing as usize),
+            ("exit", thread_exit as usize),
         ],
     );
     methods(
@@ -103,19 +105,48 @@ pub(super) fn spawn(thread: Id, target: Id, selector: Sel, argument: Id, why: &s
             threads::note_this_thread();
             CURRENT_THREAD.with(|cell| cell.set(thread));
             properties::property_set(thread, "executing", 1);
+            KEPT.set((target, argument, 0));
             runtime::send(target, &name, &[argument]);
-            counted::release(argument);
-            counted::release(target);
-            end_thread_loop(thread);
-            properties::property_set(thread, "executing", 0);
-            properties::property_set(thread, "finished", 1);
-            #[cfg(test)]
-            THREAD_FINISHED.open();
-            counted::release(thread);
-            // Final safe point for any deallocations queued while this thread ran.
-            counted::dealloc_pending();
+            end_started_thread(thread);
         })
         .expect("can't start a thread");
+}
+
+/// Lets go of what a started thread kept, once its work is over.
+fn end_started_thread(thread: Id) {
+    // What the work left in no pool of its own goes first, as on Apple.
+    counted::pool_drain(0);
+    let will_exit = string::make("NSThreadWillExitNotification");
+    let center = runtime::send(runtime::class_named("NSNotificationCenter"), "defaultCenter", &[]);
+    runtime::send(center, "postNotificationName:object:", &[will_exit, thread]);
+    let (target, argument, block) = KEPT.take();
+    [argument, target]
+        .into_iter()
+        .filter(|&object| object != 0)
+        .for_each(counted::release);
+    if block != 0 {
+        block_release(block as *mut BlockHeader);
+    }
+    end_thread_loop(thread);
+    properties::property_set(thread, "executing", 0);
+    properties::property_set(thread, "finished", 1);
+    #[cfg(test)]
+    THREAD_FINISHED.open();
+    counted::release(thread);
+    // Final safe point for any deallocations queued while this thread ran.
+    counted::dealloc_pending();
+}
+
+/// `+[NSThread exit]`: nothing after it runs. The main thread goes on, since the phone needs it.
+extern "C" fn thread_exit(_: Class, _: Sel) {
+    if is_main_thread() {
+        return crate::log!("NSThread: the game asked to end its main thread; it goes on");
+    }
+    let thread = CURRENT_THREAD.get();
+    if thread != 0 && properties::property_get(thread, "executing").unwrap_or(0) != 0 {
+        end_started_thread(thread);
+    }
+    threads::leave_this_thread();
 }
 
 pub(super) extern "C" fn thread_current(_: Class, _: Sel) -> Id {
@@ -180,15 +211,9 @@ fn spawn_block(thread: Id, copied_block: usize, why: &str) {
             threads::note_this_thread();
             CURRENT_THREAD.with(|cell| cell.set(thread));
             properties::property_set(thread, "executing", 1);
+            KEPT.set((0, 0, copied_block));
             unsafe { call_block(copied_block) };
-            block_release(copied_block as *mut BlockHeader);
-            end_thread_loop(thread);
-            properties::property_set(thread, "executing", 0);
-            properties::property_set(thread, "finished", 1);
-            #[cfg(test)]
-            THREAD_FINISHED.open();
-            counted::release(thread);
-            counted::dealloc_pending();
+            end_started_thread(thread);
         })
         .expect("can't start a thread");
 }

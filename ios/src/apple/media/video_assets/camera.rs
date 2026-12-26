@@ -3,7 +3,7 @@
 //! Used by `super::register` to report denied access and zero capture devices, matching an iPhone
 //! where camera permission was denied.
 //!
-//! Uses `super::{call_later, ERROR_DOMAIN, ERROR_NOT_AUTHORIZED}`, `super::super::core_video`,
+//! Uses `super::{ERROR_DOMAIN, ERROR_NOT_AUTHORIZED}`, `super::super::core_video`,
 //! `crate::apple::services::extras`, `crate::apple::shared::{object, properties, stubs}`,
 //! `crate::apple_objects::runtime`, `crate::fw::{collections, string}`, and `crate::loader::symbols`.
 //!
@@ -11,10 +11,11 @@
 //! session handlers, and video-data-output handlers.
 
 use super::super::core_video;
-use super::{call_later, ERROR_DOMAIN, ERROR_NOT_AUTHORIZED};
+use super::{ERROR_DOMAIN, ERROR_NOT_AUTHORIZED};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
+use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::{ignore_bool, return_false, return_false_for_object, return_nothing};
@@ -122,16 +123,13 @@ extern "C" fn authorization_status(_class: Class, _selector: Sel, _media: Id) ->
     AUTHORIZATION_DENIED
 }
 
-/// Denies camera or microphone access asynchronously on the main thread, matching iOS.
+/// Denies camera or microphone access on another thread, matching iOS.
 extern "C" fn request_access(_class: Class, _selector: Sel, media: Id, handler: usize) {
     crate::log!(
         "AVCaptureDevice: {} access asked for; answered no (no camera or microphone here)",
         string::get(media)
     );
-    call_later(handler, |invoke, block| {
-        let invoke_block: extern "C" fn(usize, bool) = unsafe { std::mem::transmute(invoke) };
-        invoke_block(block, false);
-    });
+    done_blocks::tell(handler, &[]);
 }
 
 extern "C" fn device_input(_class: Class, _selector: Sel, _device: Id, error: *mut Id) -> Id {

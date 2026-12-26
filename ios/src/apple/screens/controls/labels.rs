@@ -254,7 +254,7 @@ extern "C" fn text_get(this: Id, _: Sel) -> Id {
     get_id(this, "text")
 }
 
-extern "C" fn text_set(this: Id, _: Sel, text: Id) {
+pub(super) extern "C" fn text_set(this: Id, _: Sel, text: Id) {
     property_set(this, "text", copied(text) as u64);
     runtime::send(this, "setNeedsDisplay", &[]);
     own_size_changed(this);

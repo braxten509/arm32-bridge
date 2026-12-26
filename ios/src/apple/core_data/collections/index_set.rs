@@ -145,6 +145,10 @@ pub(super) fn register() {
         index_set_class,
         &[
             ("indexSet", index_set_empty as usize),
+            (
+                "supportsSecureCoding",
+                crate::apple::shared::stubs::return_true as usize,
+            ),
             ("indexSetWithIndex:", index_set_with_index as usize),
             ("indexSetWithIndexesInRange:", index_set_with_range as usize),
         ],
@@ -153,6 +157,8 @@ pub(super) fn register() {
         index_set_class,
         &[
             ("init", index_set_init as usize),
+            ("encodeWithCoder:", index_set_encode as usize),
+            ("initWithCoder:", index_set_decode as usize),
             ("initWithIndex:", index_set_init_with_index as usize),
             ("initWithIndexesInRange:", index_set_init_with_range as usize),
             ("initWithIndexSet:", index_set_init_with_set as usize),
@@ -187,6 +193,48 @@ pub(super) fn register() {
             ("removeAllIndexes", index_set_remove_all as usize),
         ],
     );
+}
+
+extern "C" fn index_set_encode(this: Id, _: Sel, coder: Id) {
+    let ranges = index_set(this);
+    let count = ranges.0.len();
+    let number = |key, value| {
+        runtime::send(coder, "encodeInteger:forKey:", &[value, string::make(key)]);
+    };
+    number("NSRangeCount", count);
+    if count == 1 {
+        if let Some((start, end)) = ranges.ranges().next() {
+            number("NSLocation", start);
+            number("NSLength", end - start);
+        }
+    } else if count > 1 {
+        super::super::packed_integers::encode(
+            coder,
+            "NSRangeData",
+            ranges.ranges().flat_map(|(start, end)| [start, end - start]),
+        );
+    }
+}
+
+extern "C" fn index_set_decode(this: Id, _: Sel, coder: Id) -> Id {
+    let number = |key| runtime::send(coder, "decodeIntegerForKey:", &[string::make(key)]);
+    let values = match number("NSRangeCount") {
+        0 => Vec::new(),
+        1 => vec![number("NSLocation"), number("NSLength")],
+        count => match super::super::packed_integers::decode(coder, "NSRangeData") {
+            Some(values) if values.len() % 2 == 0 && values.len() / 2 == count => values,
+            _ => return 0,
+        },
+    };
+    let mut ranges = Ranges::default();
+    for pair in values.chunks_exact(2) {
+        let Some(end) = pair[0].checked_add(pair[1]) else {
+            return 0;
+        };
+        ranges.add(pair[0], end);
+    }
+    *indexes(this) = ranges;
+    this
 }
 
 /// Converts an `NSRange` into half-open `[start, end)` with saturating end.

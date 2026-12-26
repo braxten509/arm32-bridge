@@ -1,7 +1,7 @@
 //! `GLKTextureLoader` and `GLKTextureInfo`: pictures and PowerVR files made into OpenGL textures.
 //!
 //! Used by `super::register`, `super::effect_parts` (whose texture parts keep a name and target the same
-//! way) and `crate::apple::graphics::metal::texture_loader` (`deliver_texture_async`). Uses `super::upload`,
+//! way). Uses `super::upload`,
 //! `crate::apple::graphics::drawing` and `crate::apple_system::mach`.
 //!
 //! Main parts, in order: `register`, the texture's facts, the options, loading one picture, cube
@@ -442,11 +442,6 @@ extern "C" fn cube_url_later(this: Id, _: Sel, url: Id, options: Id, queue: usiz
 
 extern "C" fn cube_files_later(this: Id, _: Sel, paths: Id, options: Id, queue: usize, handler: usize) {
     load_later(this, cube_from_files, paths, options, queue, handler);
-}
-
-/// Hands a texture and an error to a game's block on the main thread, after this turn.
-pub(crate) fn deliver_texture_async(info: Id, error: Id, handler: usize) {
-    deliver_on(0, info, error, handler);
 }
 
 fn deliver_on(queue: usize, info: Id, error: Id, handler: usize) {

@@ -33,6 +33,7 @@ use super::gles_symbols::{
     GL_ELEMENT_ARRAY_BUFFER, GL_UNIFORM_BUFFER,
 };
 use super::gles_views::{refresh, written};
+use super::gles_visibility::write_answers;
 use crate::apple::graphics::metal_shaders::ShaderStage;
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -106,13 +107,16 @@ pub(super) fn execute_render_pass(state: &mut GlesState, pass: &RenderPassSpec, 
         apply_render_action(state, &mut bindings, action);
     }
 
+    state.visibility.end();
     state.draw_abilities.use_clip_planes(0);
+    state.draw_abilities.clamp_depth(false);
     resolve_attachments(state, pass);
     unsafe {
         opengl::glBindVertexArray(0);
         opengl::glUseProgram(0);
         opengl::glBindFramebuffer(opengl::FRAMEBUFFER, 0);
     }
+    write_answers(state);
     for target in changed {
         written(state, target);
     }
@@ -239,6 +243,8 @@ fn apply_render_action(state: &mut GlesState, bindings: &mut PassBindings, actio
             slope_scale,
             clamp,
         } => state.draw_abilities.set_depth_bias(*bias, *slope_scale, *clamp),
+        RenderAction::SetDepthClamp(wanted) => state.draw_abilities.clamp_depth(*wanted),
+        RenderAction::SetVisibility(target) => state.visibility.begin(*target),
         RenderAction::SetBlendColor(color) => unsafe {
             glBlendColor(color[0], color[1], color[2], color[3]);
         },

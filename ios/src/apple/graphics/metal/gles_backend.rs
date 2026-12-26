@@ -32,6 +32,7 @@ use super::gles_symbols::{
 };
 use super::gles_textures::{allocate_gl_texture, describe_texture, upload_texture_with_current_context};
 use super::gles_views::{add_mirror, add_shared, make_view, refresh, written, ViewPlace, Views};
+use super::gles_visibility::Visibility;
 use super::{gles_blit, gles_compute, gles_draw, gles_present, MetalRegion};
 use crate::apple::graphics::eagl::{
     self, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetCurrentContext,
@@ -130,6 +131,7 @@ pub(super) struct GlesState {
     pub turned_draws: TurnedDraws,
     pub held_copies: HeldCopies,
     pub views: Views,
+    pub visibility: Visibility,
     pub scratch_ubos: Vec<u32>,
     pub scratch_vbos: Vec<u32>,
     pub present_program: u32,
@@ -184,6 +186,7 @@ impl GlesState {
             turned_draws: TurnedDraws::default(),
             held_copies: HeldCopies::default(),
             views: Views::default(),
+            visibility: Visibility::default(),
             scratch_ubos: Vec::new(),
             scratch_vbos: Vec::new(),
             present_program: 0,

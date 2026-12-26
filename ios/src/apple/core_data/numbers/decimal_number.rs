@@ -102,6 +102,8 @@ pub(super) fn register() {
     methods(
         number,
         &[
+            ("encodeWithCoder:", decimal_encode as usize),
+            ("initWithCoder:", decimal_decode as usize),
             ("initWithMantissa:exponent:isNegative:", init_with_mantissa as usize),
             ("initWithDecimal:", init_with_decimal as usize),
             ("initWithString:", init_with_string as usize),
@@ -125,6 +127,54 @@ pub(super) fn register() {
             ("decimalNumberByRoundingAccordingToBehavior:", rounding as usize),
         ],
     );
+}
+
+extern "C" fn decimal_encode(this: Id, _: Sel, coder: Id) {
+    let (exponent, length, negative, compact, words) = collections::decimal_of(this).archive_parts();
+    for (key, value) in [("NS.exponent", exponent as usize), ("NS.length", length), ("NS.bo", 2)] {
+        runtime::send(coder, "encodeInt32:forKey:", &[value, string::make(key)]);
+    }
+    for (key, value) in [("NS.negative", negative), ("NS.compact", compact)] {
+        runtime::send(coder, "encodeBool:forKey:", &[usize::from(value), string::make(key)]);
+    }
+    let bytes: Vec<_> = words.into_iter().flat_map(u16::to_be_bytes).collect();
+    runtime::send(
+        coder,
+        "encodeObject:forKey:",
+        &[super::super::data::make(&bytes), string::make("NS.mantissa")],
+    );
+}
+
+extern "C" fn decimal_decode(this: Id, _: Sel, coder: Id) -> Id {
+    let integer = |key| runtime::send(coder, "decodeInt32ForKey:", &[string::make(key)]) as i32;
+    let flag = |key| runtime::send(coder, "decodeBoolForKey:", &[string::make(key)]) & 0xff != 0;
+    let mantissa = runtime::send(
+        coder,
+        "decodeObjectOfClass:forKey:",
+        &[runtime::class_named("NSData"), string::make("NS.mantissa")],
+    );
+    let bytes = super::super::data::bytes(mantissa);
+    let length = integer("NS.length") as usize;
+    let Ok(exponent) = i8::try_from(integer("NS.exponent")) else {
+        return 0;
+    };
+    let mut words = [0; 8];
+    if bytes.len() != words.len() * 2 || length > words.len() {
+        return 0;
+    }
+    let little = integer("NS.bo") == 1;
+    for (word, pair) in words.iter_mut().zip(bytes.chunks_exact(2)) {
+        let pair = [pair[0], pair[1]];
+        *word = if little {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        };
+    }
+    collections::store_decimal(
+        this,
+        NsDecimal::from_archive(exponent, length, flag("NS.negative"), flag("NS.compact"), words),
+    )
 }
 
 fn value_of(number: Id) -> NsDecimal {

@@ -11,6 +11,7 @@
 
 mod ad_services;
 mod class_protocols;
+mod counting;
 mod diagnostics;
 mod dispatch;
 mod loading;
@@ -135,6 +136,8 @@ pub struct Runtime {
     method_owner: HashMap<usize, (Class, Sel)>,
     /// The type strings of methods that categories added or replaced.
     category_types: HashMap<(Class, Sel), usize>,
+    /// Game-installed reference counting on runtime or framework classes.
+    counting_overrides: HashSet<(Class, Sel)>,
 }
 
 /// Apple's method_t { SEL name; const char *types; IMP imp; }: the Method
@@ -196,7 +199,19 @@ impl Runtime {
         // A class that gains a method may now answer selectors whose resolver
         // said no: forget its refusals with its methods (Apple clears the
         // class's method cache, refusals included).
-        self.resolutions_refused.retain(|&(owner, _)| owner != class);
+        if ["resolveInstanceMethod:", "resolveClassMethod:"]
+            .iter()
+            .any(|name| self.selector(name) == Some(selector))
+        {
+            // Every class below it may be answered by the new resolver too.
+            let refused = std::mem::take(&mut self.resolutions_refused);
+            self.resolutions_refused = refused
+                .into_iter()
+                .filter(|&(owner, _)| !self.is_subclass(owner, class) && !self.is_subclass(self.class_of(owner), class))
+                .collect();
+        } else {
+            self.resolutions_refused.retain(|&(owner, _)| owner != class);
+        }
     }
 
     /// Whether `class`'s resolver already said no for `selector` and added nothing.
@@ -253,7 +268,7 @@ impl Runtime {
     pub fn set_method_imp(&mut self, method: usize, implementation: Imp) -> Imp {
         let old = unsafe { (*(method as *const MethodObject)).imp };
         match self.method_owner.get(&method).copied() {
-            Some((class, selector)) => self.add_method(class, selector, implementation),
+            Some((class, selector)) => self.add_game_method(class, selector, implementation),
             None => unsafe { (*(method as *mut MethodObject)).imp = implementation },
         }
         old
@@ -292,26 +307,6 @@ impl Runtime {
         self.protocols.values().copied().collect()
     }
 
-    /// Tells `counted` how a class counts references, once it and its parent are recorded.
-    pub(super) fn note_counting(&mut self, class: Class) {
-        let [retain, release, retain_weakly] = ["retain", "release", "retainWeakReference"].map(|name| self.sel(name));
-        self_counted::note_selectors(retain, release, retain_weakly);
-        let Some(record) = self.classes.get(&class) else {
-            return;
-        };
-        let own = |selector: Sel| match record.from_game {
-            true => record.methods.get(&selector).copied().unwrap_or(0),
-            false => 0,
-        };
-        let methods = self_counted::OwnMethods {
-            retain: own(retain),
-            release: own(release),
-            retain_weakly: own(retain_weakly),
-        };
-        self_counted::note_class(class, record.superclass, methods);
-        game_objects::note_class(class, record.superclass, record.from_game, record.meta);
-    }
-
     /// Clears message dispatch and subclass caches after a class's tables change at run time.
     pub(super) fn invalidate_caches(&mut self, class: Class, meta: Class) {
         self.cache.clear();
@@ -337,7 +332,11 @@ impl Runtime {
         }
         let meta = record.partner;
         self.classes.remove(&meta);
-        self_counted::note_class(class, 0, self_counted::OwnMethods::default());
+        for disposed in [class, meta] {
+            self_counted::note_class(disposed, 0, self_counted::OwnMethods::default());
+        }
+        self.counting_overrides
+            .retain(|&(owner, _)| owner != class && owner != meta);
         self.method_objects
             .retain(|&(owner, _), _| owner != class && owner != meta);
         self.method_owner
@@ -516,6 +515,7 @@ impl Runtime {
             },
         );
         self.note_counting(class);
+        self.note_counting(meta);
     }
 
     pub fn class_of(&self, object: Id) -> Class {

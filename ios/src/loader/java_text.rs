@@ -39,18 +39,38 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeType(
     })));
 }
 
-/// nativeKeyboardTop(top, width, height): the top edge of the phone's open keyboard in pixels of the game's window.
+/// Delivers a single Android IME deletion request.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDeleteText(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    before: jint,
+    after: jint,
+    by_code_point: jboolean,
+) {
+    if before > 0 || after > 0 {
+        crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+            crate::apple::screens::typing::delete_java_text(
+                before.max(0) as usize,
+                after.max(0) as usize,
+                by_code_point != 0,
+            );
+        })));
+    }
+}
+
+/// Reports the keyboard's top edge in window pixels, with a negative value when it hides.
 #[no_mangle]
 pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeKeyboardTop(
-    _env: *mut JNIEnv,
-    _this: jobject,
+    _environment: *mut JNIEnv,
+    _activity: jobject,
     top: jint,
     width: jint,
     height: jint,
 ) {
     crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
-        let edge = crate::apple::screens::touch::window_to_points(0.0, top as f64, width, height);
-        crate::apple::screens::typing::keyboard_reaches(edge.y)
+        let edge = (top >= 0).then(|| crate::apple::screens::touch::window_to_points(0.0, top as f64, width, height).y);
+        crate::apple::screens::typing::keyboard_reaches(edge);
     })));
 }
 

@@ -24,8 +24,12 @@ macro_rules! keeping_registers {
             ".p2align 2",
             concat!(".globl ", $entry),
             concat!($entry, ":"),
+            ".cfi_startproc",
             "sub sp, sp, #656",
+            ".cfi_def_cfa_offset 656",
             "stp x29, x30, [sp]",
+            ".cfi_offset x29, -656",
+            ".cfi_offset x30, -648",
             "mov x29, sp",
             "stp x0, x1, [sp, #16]",
             "stp x2, x3, [sp, #32]",
@@ -80,7 +84,11 @@ macro_rules! keeping_registers {
             "ldp x0, x1, [sp, #16]",
             "ldp x29, x30, [sp]",
             "add sp, sp, #656",
+            ".cfi_def_cfa_offset 0",
+            ".cfi_restore x29",
+            ".cfi_restore x30",
             "ret",
+            ".cfi_endproc",
         );
     };
 }
@@ -155,11 +163,11 @@ register_entry_points! {
 }
 
 #[no_mangle]
-extern "C" fn ios_register_objc_retain(object: Id) -> Id {
+extern "C-unwind" fn ios_register_objc_retain(object: Id) -> Id {
     counted::retain(object)
 }
 
 #[no_mangle]
-extern "C" fn ios_register_objc_release(object: Id) {
+extern "C-unwind" fn ios_register_objc_release(object: Id) {
     counted::release_for_game(object);
 }

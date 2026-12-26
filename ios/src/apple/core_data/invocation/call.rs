@@ -33,9 +33,15 @@ std::arch::global_asm!(
     ".globl ios_invoke_call",
     ".p2align 2",
     "ios_invoke_call:",
+    ".cfi_startproc",
     "stp x29, x30, [sp, #-32]!",
+    ".cfi_def_cfa_offset 32",
+    ".cfi_offset x29, -32",
+    ".cfi_offset x30, -24",
     "mov x29, sp",
+    ".cfi_def_cfa_register x29",
     "str x19, [sp, #16]",
+    ".cfi_offset x19, -16",
     "mov x19, x0",
     "ldr x9, [x19, #152]",
     "sub sp, sp, x9",
@@ -65,11 +71,16 @@ std::arch::global_asm!(
     "stp d2, d3, [x19, #192]",
     "mov sp, x29",
     "ldr x19, [sp, #16]",
+    ".cfi_restore x19",
     "ldp x29, x30, [sp], #32",
+    ".cfi_def_cfa sp, 0",
+    ".cfi_restore x29",
+    ".cfi_restore x30",
     "ret",
+    ".cfi_endproc",
 );
 
-extern "C" {
+extern "C-unwind" {
     fn ios_invoke_call(frame: *mut Frame);
 }
 

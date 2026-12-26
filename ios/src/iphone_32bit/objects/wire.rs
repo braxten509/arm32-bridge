@@ -100,6 +100,11 @@ impl GuestSide for Translator {
         runtime::stub_for(name)
     }
 
+    fn bound_method_address(&self, name: &str) -> u32 {
+        guest_host::function(name, objc_handler);
+        self.function_address(name)
+    }
+
     /// Runs a guest method, turning any escaping guest exception into a host raise.
     ///
     /// A game exception escaping the call stops at `exceptions::Barrier` and

@@ -20,9 +20,9 @@ use std::sync::{Mutex, RwLock};
 
 use screens::{leave, start_shown};
 
-use super::counted;
 use super::object::{capitalized, class_methods, define_class, methods};
 use super::properties::{property_get, property_set, property_set_object};
+use super::{counted, done_blocks};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::controls::call_block_later_releasing;
@@ -92,6 +92,8 @@ pub enum Answer {
     Set(&'static str, isize),
     /// Calls the block given as the argument of this place (0 is the first) later, on the main thread.
     Tell(usize, &'static [Told]),
+    /// The same on another thread, where Apple never uses the main one.
+    TellElsewhere(usize, &'static [Told]),
     /// A new object with its arguments kept as these properties, in order (`""`: not kept).
     Make(&'static [&'static str]),
     /// The same for an object already made, as `init…` gets it.
@@ -312,7 +314,7 @@ impl Answer {
             Answer::Single(_) => answer_single as usize,
             Answer::Fails(..) => fail as usize,
             Answer::Make(_) | Answer::Fill(_) => make as usize,
-            Answer::Tell(..) => tell as usize,
+            Answer::Tell(..) | Answer::TellElsewhere(..) => tell as usize,
             Answer::NoPlace => no_place as usize,
             _ => answer as usize,
         }
@@ -636,14 +638,30 @@ extern "C" fn tell(
     sixth: usize,
 ) -> usize {
     let words: [usize; WORDS] = [first, second, third, fourth, fifth, sixth];
-    if let Some(Answer::Tell(place, told)) = answer_of(this, selector) {
-        tell_block(words[place.min(WORDS - 1)], told);
+    match answer_of(this, selector) {
+        Some(Answer::Tell(place, told)) => tell_block(words[place.min(WORDS - 1)], told),
+        Some(Answer::TellElsewhere(place, told)) => {
+            tell_block_elsewhere(words[place.min(WORDS - 1)], told);
+        }
+        _ => {}
     }
     0
 }
 
 /// Calls `block` later, on the main thread, with up to three arguments.
 pub fn tell_block(block: usize, told: &[Told]) {
+    let (arguments, made) = arguments(told);
+    call_block_later_releasing(block, arguments, made);
+}
+
+/// Calls `block` on another thread, with up to three arguments.
+pub fn tell_block_elsewhere(block: usize, told: &[Told]) {
+    let (arguments, made) = arguments(told);
+    done_blocks::tell_words(block, arguments, made);
+}
+
+/// Up to three arguments for a block, and those among them that are new objects.
+fn arguments(told: &[Told]) -> ([usize; 3], Vec<Id>) {
     let mut arguments = [0; 3];
     let mut made = Vec::new();
     for (place, told) in arguments.iter_mut().zip(told) {
@@ -651,7 +669,7 @@ pub fn tell_block(block: usize, told: &[Told]) {
         *place = told;
         made.extend((object != 0).then_some(object));
     }
-    call_block_later_releasing(block, arguments, made);
+    (arguments, made)
 }
 
 // ----- Makers -----

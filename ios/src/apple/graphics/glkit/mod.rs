@@ -1,7 +1,7 @@
 //! Apple's `GLKit`: game views, textures from files, ready-made effects, and matrix math.
 //!
 //! Registered by `crate::apple::register` after `eagl`, `opengl` and the screens. `view::display_instead`
-//! is used by `crate::apple::screens::views`, `deliver_texture_async` by MetalKit's loader, and `math`
+//! is used by `crate::apple::screens::views`, and `math`
 //! by SceneKit and the 32-bit layer. Uses `crate::apple::{graphics, screens, shared}`.
 //!
 //! Main parts, in order: `view`, `controller`, `textures` with `upload`, the effects (`effect`,
@@ -22,7 +22,6 @@ mod view;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
-pub(crate) use textures::deliver_texture_async;
 pub(crate) use view::display_instead;
 
 /// Registers GLKit's classes and its math functions.

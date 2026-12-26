@@ -27,6 +27,7 @@ use super::constants::{
 use super::metal_layer::{drawable_mark_presented, drawable_present_request};
 use super::render_encoder::make_render_encoder;
 use super::{define_metal_class, make_error};
+use super::{events, handlers};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -55,6 +56,8 @@ struct CommandBufferState {
     scheduled_handlers: Vec<usize>,
     completed_handlers: Vec<usize>,
     resources: HashSet<Id>,
+    /// Events to raise once the commands have run, each held until then.
+    signals: Vec<(Id, u64)>,
     /// Pictures of this project's own that a pass shows.
     pictures: Vec<ChipPicture>,
 }
@@ -126,7 +129,7 @@ pub(super) fn register() {
             ("setLabel:", command_buffer_set_label as usize),
             ("pushDebugGroup:", command_buffer_noop_id as usize),
             ("popDebugGroup", command_buffer_noop as usize),
-            ("encodeSignalEvent:value:", command_buffer_noop_event as usize),
+            ("encodeSignalEvent:value:", command_buffer_signal_event as usize),
             ("encodeWaitForEvent:value:", command_buffer_noop_event as usize),
         ],
     );
@@ -214,7 +217,13 @@ fn free_command_buffer(object: Id) {
         for block in state.scheduled_handlers.into_iter().chain(state.completed_handlers) {
             block_release(block as *mut BlockHeader);
         }
-        for object in state.presented_drawables.into_iter().chain(state.resources) {
+        let events = state.signals.into_iter().map(|(event, _)| event);
+        for object in state
+            .presented_drawables
+            .into_iter()
+            .chain(state.resources)
+            .chain(events)
+        {
             counted::release(object);
         }
         if state.error != 0 {
@@ -251,21 +260,12 @@ fn make_command_buffer(queue: Id, retained_references: bool) -> Id {
                 scheduled_handlers: Vec::new(),
                 completed_handlers: Vec::new(),
                 resources: HashSet::new(),
+                signals: Vec::new(),
                 pictures: Vec::new(),
             },
         );
     counted::track(object, free_command_buffer);
     counted::autorelease(object)
-}
-
-fn invoke_command_buffer_block(block: usize, command_buffer: Id) {
-    if block == 0 {
-        return;
-    }
-    let invoke = unsafe { (*(block as *const BlockHeader)).invoke };
-    let function: extern "C" fn(usize, Id) = unsafe { std::mem::transmute(invoke) };
-    function(block, command_buffer);
-    block_release(block as *mut BlockHeader);
 }
 
 extern "C" fn queue_command_buffer(this: Id, _selector: Sel) -> Id {
@@ -358,9 +358,11 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
             std::mem::take(&mut state.sync_out_buffers),
             std::mem::take(&mut state.resources),
             std::mem::take(&mut state.pictures),
+            std::mem::take(&mut state.signals),
         )
     };
-    let (commands, presents, presented_drawables, sync_in_buffers, sync_out_buffers, resources, pictures) = extracted;
+    let (commands, presents, presented_drawables, sync_in_buffers, sync_out_buffers, resources, pictures, signals) =
+        extracted;
 
     // A buffer the GPU writes is read back whole, so it needs the CPU's bytes first too.
     let written_only = sync_out_buffers.iter().filter(|&id| !sync_in_buffers.contains(id));
@@ -404,16 +406,13 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
         )
     };
 
-    // Invoke all scheduled and completed handlers outside every lock.
-    for block in scheduled {
-        invoke_command_buffer_block(block, this);
+    for (event, value) in signals {
+        events::signal(event, value);
+        counted::release(event);
     }
-    for block in completed {
-        invoke_command_buffer_block(block, this);
-    }
-    for object in presented_drawables.into_iter().chain(resources) {
-        counted::release(object);
-    }
+    presented_drawables.into_iter().for_each(counted::release);
+    let handlers = scheduled.into_iter().chain(completed).collect();
+    handlers::call_later(this, handlers, resources.into_iter().collect());
 }
 
 extern "C" fn command_buffer_present_drawable(this: Id, _selector: Sel, drawable: Id) {
@@ -437,8 +436,9 @@ extern "C" fn command_buffer_present_drawable_after_duration(this: Id, _selector
     command_buffer_present_drawable(this, 0, drawable);
 }
 
-extern "C" fn command_buffer_wait(_this: Id, _selector: Sel) {
-    // Commands execute synchronously during `commit`, so scheduled and completed states are already final.
+/// The commands themselves are over when `commit` returns; only the game's blocks may still be running.
+extern "C" fn command_buffer_wait(this: Id, _selector: Sel) {
+    handlers::wait(this);
 }
 
 extern "C" fn command_buffer_add_scheduled_handler(this: Id, _selector: Sel, handler: usize) {
@@ -465,7 +465,7 @@ extern "C" fn command_buffer_add_scheduled_handler(this: Id, _selector: Sel, han
         }
     };
     if already_done {
-        invoke_command_buffer_block(copied, this);
+        handlers::call_later(this, vec![copied], Vec::new());
     }
 }
 
@@ -493,7 +493,7 @@ extern "C" fn command_buffer_add_completed_handler(this: Id, _selector: Sel, han
         }
     };
     if already_done {
-        invoke_command_buffer_block(copied, this);
+        handlers::call_later(this, vec![copied], Vec::new());
     }
 }
 
@@ -566,3 +566,18 @@ extern "C" fn command_buffer_set_label(this: Id, _selector: Sel, label: Id) {
 extern "C" fn command_buffer_noop(_this: Id, _selector: Sel) {}
 extern "C" fn command_buffer_noop_id(_this: Id, _selector: Sel, _argument: Id) {}
 extern "C" fn command_buffer_noop_event(_this: Id, _selector: Sel, _event: Id, _value: u64) {}
+
+extern "C" fn command_buffer_signal_event(this: Id, _selector: Sel, event: Id, value: u64) {
+    if event == 0 {
+        return;
+    }
+    let mut guard = command_buffers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(state) = guard
+        .get_mut(&this)
+        .filter(|state| state.status < COMMAND_STATUS_COMMITTED)
+    {
+        state.signals.push((counted::retain(event), value));
+    }
+}

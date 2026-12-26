@@ -345,7 +345,7 @@ extern "C" fn release(this: Id, _: Sel) {
 }
 
 extern "C" fn autorelease(this: Id, _: Sel) -> Id {
-    super::counted::autorelease(this)
+    super::counted::root_autorelease(this)
 }
 
 extern "C" fn dealloc(this: Id, _: Sel) {
@@ -380,22 +380,22 @@ extern "C" fn is_subclass_of(this: Class, _: Sel, class: Class) -> bool {
     lock().is_subclass(this, class)
 }
 
-extern "C" fn responds_to(this: Id, _: Sel, selector: Sel) -> bool {
+extern "C-unwind" fn responds_to(this: Id, _: Sel, selector: Sel) -> bool {
     let class = lock().class_of(this);
-    lock().lookup(class, selector).is_some()
+    crate::apple_objects::forward::resolve_method(class, selector)
 }
 
-extern "C" fn instances_respond_to(this: Class, _: Sel, selector: Sel) -> bool {
-    lock().lookup(this, selector).is_some()
+extern "C-unwind" fn instances_respond_to(this: Class, _: Sel, selector: Sel) -> bool {
+    crate::apple_objects::forward::resolve_method(this, selector)
 }
 
 /// The code the object runs for `selector`; for a class, that of its class method.
-extern "C" fn method_for_selector(this: Id, _: Sel, selector: Sel) -> usize {
+extern "C-unwind" fn method_for_selector(this: Id, _: Sel, selector: Sel) -> usize {
     let class = lock().class_of(this);
     get_method_implementation(class, selector)
 }
 
-extern "C" fn instance_method_for_selector(this: Class, _: Sel, selector: Sel) -> usize {
+extern "C-unwind" fn instance_method_for_selector(this: Class, _: Sel, selector: Sel) -> usize {
     get_method_implementation(this, selector)
 }
 
@@ -457,18 +457,18 @@ extern "C" fn mutable_copy(this: Id, _: Sel) -> Id {
     runtime::send(this, "mutableCopyWithZone:", &[0])
 }
 
-extern "C" fn perform(this: Id, _: Sel, selector: Sel) -> Id {
+extern "C-unwind" fn perform(this: Id, _: Sel, selector: Sel) -> Id {
     // Goes through `runtime::send` so observed setters announce changes.
     let name = lock().sel_name(selector);
     runtime::send(this, &name, &[])
 }
 
-extern "C" fn perform_with(this: Id, _: Sel, selector: Sel, object: Id) -> Id {
+extern "C-unwind" fn perform_with(this: Id, _: Sel, selector: Sel, object: Id) -> Id {
     let name = lock().sel_name(selector);
     runtime::send(this, &name, &[object])
 }
 
-extern "C" fn perform_with_with(this: Id, _: Sel, selector: Sel, first_object: Id, second_object: Id) -> Id {
+extern "C-unwind" fn perform_with_with(this: Id, _: Sel, selector: Sel, first_object: Id, second_object: Id) -> Id {
     let name = lock().sel_name(selector);
     runtime::send(this, &name, &[first_object, second_object])
 }
@@ -489,7 +489,7 @@ extern "C" fn class_answer_yes(_class: Class, _: Sel) -> bool {
     true
 }
 
-extern "C" fn resolve_nothing(_class: Class, _: Sel, _selector: Sel) -> bool {
+pub(crate) extern "C" fn resolve_nothing(_class: Class, _: Sel, _selector: Sel) -> bool {
     false
 }
 

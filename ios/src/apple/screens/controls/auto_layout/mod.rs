@@ -28,7 +28,7 @@ mod tableau;
 
 use rustc_hash::FxHashSet;
 
-pub(in crate::apple::screens) use guides::{bounds_of, margins_of};
+pub(in crate::apple::screens) use guides::{bounds_of, keyboard_layout_changed, margins_of};
 pub(in crate::apple::screens) use holding::{adopt_rules, layout_changed, place_by_rules};
 pub(crate) use holding::{ended, geometry_changed, joined, leaving, offset_changed, own_size_changed};
 pub(in crate::apple::screens) use own_sizes::set_strengths;

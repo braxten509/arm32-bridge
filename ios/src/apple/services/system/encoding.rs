@@ -93,7 +93,14 @@ pub(super) fn read_value(coder: Id, code: &str, at: usize, guest: Option<GuestMe
             Some(b'I') => Value::Integer(std::ptr::read_unaligned(at as *const u32) as i64),
             Some(b'l') if guest.is_some() => Value::Integer(std::ptr::read_unaligned(at as *const i32) as i64),
             Some(b'L') if guest.is_some() => Value::Integer(std::ptr::read_unaligned(at as *const u32) as i64),
-            Some(b'q' | b'Q' | b'l' | b'L') => Value::Integer(std::ptr::read_unaligned(at as *const i64)),
+            Some(b'q' | b'l') => Value::Integer(std::ptr::read_unaligned(at as *const i64)),
+            Some(b'Q' | b'L') => {
+                let value = std::ptr::read_unaligned(at as *const u64);
+                match i64::try_from(value) {
+                    Ok(value) => Value::Integer(value),
+                    Err(_) => Value::Unsigned(value),
+                }
+            }
             Some(b'f') => Value::Real(std::ptr::read_unaligned(at as *const f32) as f64),
             Some(b'd') => Value::Real(std::ptr::read_unaligned(at as *const f64)),
             Some(b'@') => {

@@ -36,12 +36,14 @@ impl Slot {
     }
 }
 
-/// A class's methods for its count, as `note_class` is given them.
+/// A class's own methods. A zero implementation uses our default;
+/// an absent one inherits the superclass's choice.
 #[derive(Clone, Copy, Default)]
 pub struct OwnMethods {
-    pub retain: usize,
-    pub release: usize,
-    pub retain_weakly: usize,
+    pub retain: Option<usize>,
+    pub release: Option<usize>,
+    pub retain_weakly: Option<usize>,
+    pub autorelease: Option<usize>,
 }
 
 static CLASSES: [Slot; SLOTS] = [const {
@@ -61,8 +63,14 @@ static BLOCKS: Slot = Slot {
     release: AtomicUsize::new(0),
     retain_weakly: AtomicUsize::new(0),
 };
+/// Separate from the reference-counting slots to keep retain and release lookups unchanged.
+static AUTORELEASE_METHODS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static BLOCK_AUTORELEASE: AtomicUsize = AtomicUsize::new(0);
+static BLOCK_DEFAULTS: std::sync::OnceLock<OwnMethods> = std::sync::OnceLock::new();
+
 static RETAIN: AtomicUsize = AtomicUsize::new(0);
 static RELEASE: AtomicUsize = AtomicUsize::new(0);
+static AUTORELEASE: AtomicUsize = AtomicUsize::new(0);
 static RETAIN_WEAKLY: AtomicUsize = AtomicUsize::new(0);
 
 /// The table's slot for `class`, or the empty one where it would go.
@@ -92,7 +100,7 @@ fn own_slot(object: Id) -> Option<&'static Slot> {
     if !super::counted::is_plausible_object(object) {
         return None;
     }
-    let class = unsafe { *(object as *const usize) };
+    let class = unsafe { (*(object as *const AtomicUsize)).load(Ordering::Relaxed) };
     if class != 0 && class == BLOCKS.class.load(Ordering::Acquire) {
         return Some(&BLOCKS);
     }
@@ -106,37 +114,70 @@ fn own_slot(object: Id) -> Option<&'static Slot> {
 ///
 /// The caller holds the runtime's lock, so only one thread writes at a time.
 pub fn note_class(class: Class, superclass: Class, own: OwnMethods) {
-    let parent = listed(superclass).filter(|slot| slot.counts());
+    let for_block = class == BLOCKS.class.load(Ordering::Relaxed);
+    let parent = if superclass != 0 && superclass == BLOCKS.class.load(Ordering::Relaxed) {
+        Some(&BLOCKS)
+    } else {
+        listed(superclass)
+    };
     // One already listed is written again: its memory may now hold another class.
-    if parent.is_none() && own.retain == 0 && own.release == 0 && listed(class).is_none() {
+    let keep = |own: Option<usize>, field: fn(&Slot) -> &AtomicUsize| {
+        own.unwrap_or_else(|| parent.map_or(0, |slot| field(slot).load(Ordering::Relaxed)))
+    };
+    let methods = OwnMethods {
+        retain: Some(keep(own.retain, |slot| &slot.retain)),
+        release: Some(keep(own.release, |slot| &slot.release)),
+        retain_weakly: Some(keep(own.retain_weakly, |slot| &slot.retain_weakly)),
+        autorelease: Some(keep(own.autorelease, autorelease_method)),
+    };
+    if for_block {
+        let defaults = BLOCK_DEFAULTS.get().copied().unwrap_or_default();
+        let fallback = |method: Option<usize>, default| method.filter(|&code| code != 0).or(default);
+        write_methods(
+            &BLOCKS,
+            OwnMethods {
+                retain: fallback(methods.retain, defaults.retain),
+                release: fallback(methods.release, defaults.release),
+                retain_weakly: fallback(methods.retain_weakly, defaults.retain_weakly),
+                autorelease: methods.autorelease,
+            },
+        );
+        return;
+    }
+    if [
+        methods.retain,
+        methods.release,
+        methods.retain_weakly,
+        methods.autorelease,
+    ]
+    .into_iter()
+    .all(|method| method == Some(0))
+        && listed(class).is_none()
+    {
         return;
     }
     let Some(slot) = slot_of(class) else {
         crate::log!("too many classes count their own references; {class:#x} is left out");
         return;
     };
-    let inherited = |own: usize, field: fn(&Slot) -> &AtomicUsize| match own {
-        0 => parent.map_or(0, |slot| field(slot).load(Ordering::Relaxed)),
-        own => own,
-    };
-    slot.retain
-        .store(inherited(own.retain, |slot| &slot.retain), Ordering::Relaxed);
-    slot.release
-        .store(inherited(own.release, |slot| &slot.release), Ordering::Relaxed);
-    slot.retain_weakly.store(
-        inherited(own.retain_weakly, |slot| &slot.retain_weakly),
-        Ordering::Relaxed,
-    );
+    write_methods(slot, methods);
     slot.class.store(class, Ordering::Release);
     ANY.store(true, Ordering::Release);
 }
 
 /// Names the class of blocks on the heap and what counts their references.
 pub fn note_blocks(class: Class, own: OwnMethods) {
-    BLOCKS.retain.store(own.retain, Ordering::Relaxed);
-    BLOCKS.release.store(own.release, Ordering::Relaxed);
-    BLOCKS.retain_weakly.store(own.retain_weakly, Ordering::Relaxed);
+    let _ = BLOCK_DEFAULTS.set(own);
+    write_methods(&BLOCKS, own);
     BLOCKS.class.store(class, Ordering::Release);
+}
+
+fn write_methods(slot: &Slot, methods: OwnMethods) {
+    slot.retain.store(methods.retain.unwrap_or(0), Ordering::Relaxed);
+    slot.release.store(methods.release.unwrap_or(0), Ordering::Relaxed);
+    slot.retain_weakly
+        .store(methods.retain_weakly.unwrap_or(0), Ordering::Relaxed);
+    autorelease_method(slot).store(methods.autorelease.unwrap_or(0), Ordering::Relaxed);
 }
 
 /// Whether this is a block on the heap.
@@ -145,7 +186,8 @@ pub fn is_block(object: Id) -> bool {
 }
 
 /// Remembers the selectors the methods are called with.
-pub fn note_selectors(retain: Sel, release: Sel, retain_weakly: Sel) {
+pub fn note_selectors(retain: Sel, release: Sel, retain_weakly: Sel, autorelease: Sel) {
+    AUTORELEASE.store(autorelease, Ordering::Relaxed);
     RETAIN.store(retain, Ordering::Relaxed);
     RELEASE.store(release, Ordering::Relaxed);
     RETAIN_WEAKLY.store(retain_weakly, Ordering::Relaxed);
@@ -157,17 +199,17 @@ pub fn counts_itself(object: Id) -> bool {
     own_slot(object).is_some_and(Slot::counts)
 }
 
-/// Calls the object's own `-retain`; false if its class has none.
+/// Calls the object's own `-retain`, if its class has one.
 #[inline]
-pub fn retain(object: Id) -> bool {
-    call(object, |slot| &slot.retain, &RETAIN).is_some()
+pub fn retain(object: Id) -> Option<Id> {
+    call(object, |slot| &slot.retain, &RETAIN)
 }
 
 /// Keeps an object for good where our code stores it plainly.
 ///
 /// Our own objects live forever (or are counted by their owner), but the game's would end under us.
 pub fn hold(object: Id) -> Id {
-    if !retain(object) {
+    if retain(object).is_none() {
         super::counted::game_retain(object);
     }
     object
@@ -183,7 +225,37 @@ pub fn keep_for_pool(object: Id) {
 /// Calls the object's own `-release`; false if its class has none.
 #[inline]
 pub fn release(object: Id) -> bool {
-    call(object, |slot| &slot.release, &RELEASE).is_some()
+    let Some(slot) = own_slot(object) else { return false };
+    let implementation = slot.release.load(Ordering::Relaxed);
+    if implementation == 0 {
+        return false;
+    }
+    let implementation: extern "C-unwind" fn(Id, Sel) = unsafe { std::mem::transmute(implementation) };
+    implementation(object, RELEASE.load(Ordering::Relaxed));
+    true
+}
+
+/// Calls custom autorelease, or reports whether the default pool needs the object.
+#[inline]
+pub fn autorelease(object: Id) -> Result<Id, bool> {
+    let Some(slot) = own_slot(object) else {
+        return Err(false);
+    };
+    let implementation = autorelease_method(slot).load(Ordering::Relaxed);
+    if implementation == 0 {
+        return Err(slot.counts());
+    }
+    let implementation: extern "C-unwind" fn(Id, Sel) -> Id = unsafe { std::mem::transmute(implementation) };
+    Ok(implementation(object, AUTORELEASE.load(Ordering::Relaxed)))
+}
+
+fn autorelease_method(slot: &Slot) -> &AtomicUsize {
+    if std::ptr::eq(slot, &BLOCKS) {
+        &BLOCK_AUTORELEASE
+    } else {
+        let offset = std::ptr::from_ref(slot).addr() - CLASSES.as_ptr().addr();
+        &AUTORELEASE_METHODS[offset / size_of::<Slot>()]
+    }
 }
 
 /// Asks the object for one more reference on behalf of a weak one.
@@ -199,6 +271,6 @@ fn call(object: Id, method: fn(&Slot) -> &AtomicUsize, selector: &AtomicUsize) -
     if implementation == 0 {
         return None;
     }
-    let implementation: extern "C" fn(Id, Sel) -> usize = unsafe { std::mem::transmute(implementation) };
+    let implementation: extern "C-unwind" fn(Id, Sel) -> usize = unsafe { std::mem::transmute(implementation) };
     Some(implementation(object, selector.load(Ordering::Relaxed)))
 }

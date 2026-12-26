@@ -5,7 +5,7 @@
 //! `apple_system`, and `loader`.
 //!
 //! Main parts, in order: 32-bit bridge hooks (`bridge_hooks`), reference counting (`counted`),
-//! simple classes written as tables (`described`), the counts of the game's own objects
+//! simple classes written as tables (`described`), blocks called on another thread (`done_blocks`), the counts of the game's own objects
 //! (`game_objects`), copied handler blocks (`handler_blocks`) and the
 //! `NSObject` root (`object`).
 //!
@@ -20,6 +20,7 @@ pub mod counted;
 #[cfg(test)]
 mod counted_tests;
 pub mod described;
+pub mod done_blocks;
 pub mod game_objects;
 pub mod handler_blocks;
 pub mod held;

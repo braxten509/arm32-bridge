@@ -9,14 +9,13 @@ use super::symbols;
 use crate::apple::graphics::drawing::{color_rgba, drawn_at_size, tinted_image};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::controls::helpers::{call_block_later, call_block_later_releasing};
 use crate::apple::screens::views::{image_changed, image_points};
-use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Nothing, Real, Sent};
 use crate::apple::shared::described::Kind::Strong;
 use crate::apple::shared::described::{extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::property_get;
+use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Mirrored orientations come four after the plain ones (`UIImageOrientationUpMirrored`).
@@ -149,8 +148,7 @@ extern "C" fn mirrored(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn prepare(this: Id, _: Sel, completion: usize) {
-    counted::retain(this);
-    call_block_later_releasing(completion, [this, 0, 0], vec![this]);
+    done_blocks::tell(completion, &[this]);
 }
 
 /// The whole picture inside `size`, keeping its shape.
@@ -168,11 +166,5 @@ extern "C" fn small_copy(this: Id, _: Sel, size: Size) -> Id {
 }
 
 extern "C" fn prepare_small_copy(this: Id, _: Sel, size: Size, completion: usize) {
-    match small_copy(this, 0, size) {
-        0 => call_block_later(completion, [0; 3]),
-        made => {
-            counted::retain(made);
-            call_block_later_releasing(completion, [made, 0, 0], vec![made]);
-        }
-    }
+    done_blocks::tell(completion, &[small_copy(this, 0, size)]);
 }

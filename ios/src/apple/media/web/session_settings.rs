@@ -1,21 +1,22 @@
 //! `NSURLSession` settings that are only remembered, uploads, and questions about its tasks.
 //!
 //! Used by `super::register`. Uses `super::{session, session_delivery}` (making tasks and listing them), `super::request`
-//! through its methods, `crate::apple::core_data::{collections, run_loop}`,
+//! through its methods, `crate::apple::core_data::{collections}`,
 //! `crate::apple::shared::{object, properties, stored_settings}`, `crate::apple_objects::runtime`
-//! and `crate::apple_system::mach` blocks.
+//! .
 //!
 //! Main parts, in order: `register` with the three lists of settings, `fill_configuration`,
 //! uploads and resumed downloads, and the methods that hand tasks to a block.
 
 use super::session::create_task_of;
-use super::session_delivery::{open_tasks, TaskKind};
-use crate::apple::core_data::{collections, run_loop};
+use super::session_delivery::{on_queue, open_tasks, with_task, TaskKind};
+use crate::apple::core_data::collections;
+use crate::apple::shared::counted;
+use crate::apple::shared::done_blocks::DoneBlock;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_set_object;
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 const UPLOAD_TASK: &str = "NSURLSessionUploadTask";
 
@@ -150,25 +151,18 @@ extern "C" fn resume_download_handler(this: Id, _: Sel, _data: Id, handler: usiz
 }
 
 extern "C" fn cancel_without_resume_data(this: Id, _: Sel, handler: usize) {
+    let session = with_task(this, |record| record.session).unwrap_or(0);
     runtime::send(this, "cancel", &[]);
-    call_later(handler, vec![0]);
+    call_later(session, handler, &[0]);
 }
 
 // ----- Handing tasks to a block -----
 
-/// Calls `block` with `arguments` from the run loop, never before this method returns.
-fn call_later(block: usize, arguments: Vec<Id>) {
-    if block == 0 {
-        return;
+/// Calls a game's block later, with up to three objects, on the session's own queue.
+fn call_later(session: Id, block: usize, objects: &[Id]) {
+    if let Some(done) = DoneBlock::new(block, objects) {
+        on_queue(session, move || done.call());
     }
-    let copy = block_copy(block as *mut BlockHeader) as usize;
-    run_loop::post(run_loop::Work::Native(Box::new(move || {
-        let header = copy as *const BlockHeader;
-        let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
-        let argument = |index: usize| arguments.get(index).copied().unwrap_or(0);
-        invoke(copy, argument(0), argument(1), argument(2));
-        block_release(copy as *mut BlockHeader);
-    })));
 }
 
 extern "C" fn tasks_by_kind(this: Id, _: Sel, block: usize) {
@@ -180,16 +174,20 @@ extern "C" fn tasks_by_kind(this: Id, _: Sel, block: usize) {
             .copied()
             .filter(|&task| lock().class_of(task) == class)
             .collect();
-        collections::array_from(&list)
+        counted::autorelease(collections::array_from(&list))
     };
     let lists = ["NSURLSessionDataTask", UPLOAD_TASK, "NSURLSessionDownloadTask"].map(of_class);
-    call_later(block, lists.to_vec());
+    call_later(this, block, &lists);
 }
 
 extern "C" fn all_tasks(this: Id, _: Sel, block: usize) {
-    call_later(block, vec![collections::array_from(&open_tasks(this))]);
+    call_later(
+        this,
+        block,
+        &[counted::autorelease(collections::array_from(&open_tasks(this)))],
+    );
 }
 
-extern "C" fn nothing_left_to_do(_this: Id, _: Sel, block: usize) {
-    call_later(block, Vec::new());
+extern "C" fn nothing_left_to_do(this: Id, _: Sel, block: usize) {
+    call_later(this, block, &[]);
 }

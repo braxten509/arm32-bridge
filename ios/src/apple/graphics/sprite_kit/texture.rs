@@ -3,28 +3,29 @@
 //! Used by `sprite_kit::register`, `texture_atlas`, `sprites`, `emitters`, `render_nodes`, and
 //! `view` to load bundle images, wrap `UIImage`/`CGImage` or raw RGBA buffers, and slice textures.
 //!
-//! Uses `super::{bridge, state}`, `crate::apple::core_data::{data, run_loop, string}`,
+//! Uses `super::{bridge, state}`, `crate::apple::core_data::{data, string}`,
 //! `crate::apple::graphics::{drawing, geometry}`, `crate::apple::screens::views`,
 //! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::app_folder`.
 //!
 //! Main parts, in order: shared texture helpers (`texture_state`, `texture_size`,
 //! `make_texture_from_bitmap`, `build_from_ui_image`, `load_texture_from_file`,
-//! `sub_texture_from`, `schedule_completion`), `register`, and Objective-C methods.
+//! `sub_texture_from`), `register`, and Objective-C methods.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::bridge::{attach_protocols, RetainedBlock};
+use super::bridge::attach_protocols;
 use super::state::{TextureState, FULL_UNIT_RECT, TEXTURES};
 use super::texture_atlas::texture_in_any_atlas;
 use super::{bounded, FILTERING_LINEAR, OBJECT_INSTANCE_SIZE};
-use crate::apple::core_data::{data, run_loop, string};
+use crate::apple::core_data::{data, string};
 use crate::apple::graphics::drawing::{self, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::views;
 use crate::apple::shared::counted;
+use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::app_folder;
@@ -188,15 +189,6 @@ pub(super) fn sub_texture_from(unit_rect: Rect, parent_texture: Id) -> Id {
             uses_mipmaps: parent.uses_mipmaps,
         },
     )
-}
-
-/// Schedules a preload completion block on the main run loop.
-pub(super) fn schedule_completion(completion: usize) {
-    if let Some(block) = RetainedBlock::capture(completion) {
-        run_loop::post(run_loop::Work::Native(Box::new(move || {
-            block.call_void();
-        })));
-    }
 }
 
 /// Builds a 1x1 magenta fallback texture when an atlas entry is missing.
@@ -386,11 +378,11 @@ extern "C" fn texture_with_rect_in_texture(_class: Class, _selector: Sel, rect: 
 }
 
 extern "C" fn texture_preload_list(_class: Class, _selector: Sel, _textures: Id, completion: usize) {
-    schedule_completion(completion);
+    done_blocks::tell(completion, &[]);
 }
 
 extern "C" fn texture_preload_single(_this: Id, _selector: Sel, completion: usize) {
-    schedule_completion(completion);
+    done_blocks::tell(completion, &[]);
 }
 
 extern "C" fn texture_get_size(this: Id, _selector: Sel) -> Size {

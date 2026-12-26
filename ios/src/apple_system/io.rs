@@ -260,20 +260,27 @@ unsafe fn lock_opened(descriptor: i32, flags: i32) -> bool {
 }
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn ios_fcntl_impl(fd: i32, command: i32, va: *const u64) -> i32 {
-    let arg = *va;
+pub(crate) unsafe extern "C" fn ios_fcntl_impl(descriptor: i32, command: i32, arguments: *const u64) -> i32 {
+    let argument = *arguments;
     match command {
-        libc::F_GETFD | libc::F_SETFD | libc::F_DUPFD => libc::fcntl(fd, command, arg as i32),
+        libc::F_GETFD | libc::F_SETFD => libc::fcntl(descriptor, command, argument as i32),
+        libc::F_DUPFD => {
+            super::kernel_queue::duplicate(descriptor, || libc::fcntl(descriptor, command, argument as i32))
+        }
+        // Darwin F_DUPFD_CLOEXEC.
+        67 => super::kernel_queue::duplicate(descriptor, || {
+            libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, argument as i32)
+        }),
         libc::F_GETFL => {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
+            let flags = libc::fcntl(descriptor, libc::F_GETFL);
             if flags < 0 {
                 flags
             } else {
                 apple_status_flags(flags)
             }
         }
-        libc::F_SETFL => libc::fcntl(fd, libc::F_SETFL, open_flags(arg as i32 & !3)),
-        _ => super::file_control::control(fd, command, arg as usize).unwrap_or_else(|| {
+        libc::F_SETFL => libc::fcntl(descriptor, libc::F_SETFL, open_flags(argument as i32 & !3)),
+        _ => super::file_control::control(descriptor, command, argument as usize).unwrap_or_else(|| {
             crate::log!("fcntl command {command} not translated, refusing");
             *super::host_errno() = libc::EINVAL;
             -1
@@ -406,9 +413,18 @@ extern "C" fn ios_rename(from: *const libc::c_char, to: *const libc::c_char) -> 
 }
 
 pub(crate) extern "C" fn ios_fopen(path: *const libc::c_char, mode: *const libc::c_char) -> *mut libc::FILE {
+    if path.is_null() || mode.is_null() {
+        crate::apple_system::set_host_errno(libc::EINVAL);
+        return std::ptr::null_mut();
+    }
     unsafe {
         let path = crate::apple::services::paths::host_path_c(path);
-        libc::fopen(path.as_ptr(), mode)
+        let stream = libc::fopen(path.as_ptr(), mode);
+        // Darwin starts at the end even when the append stream can read.
+        if !stream.is_null() && *mode as u8 == b'a' {
+            libc::fseeko(stream, 0, libc::SEEK_END);
+        }
+        stream
     }
 }
 
@@ -425,7 +441,7 @@ extern "C" fn ios_mkstemp(template: *mut libc::c_char) -> i32 {
 
 pub(crate) extern "C" fn ios_close(descriptor: i32) -> i32 {
     gamebridge_offline::socket_http::close_offline_socket(descriptor);
-    unsafe { libc::close(descriptor) }
+    super::kernel_queue::close(descriptor)
 }
 
 pub fn register(registry: &mut Registry) {

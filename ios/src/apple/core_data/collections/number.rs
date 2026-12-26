@@ -55,6 +55,20 @@ pub fn number_int(value: i64) -> Id {
     number(KIND_INT, value as u64)
 }
 
+/// Boxes an unsigned 64-bit value without narrowing it through a signed integer.
+pub fn number_unsigned(value: u64) -> Id {
+    typed_number(KIND_INT, unsigned_code(value), value)
+}
+
+/// Returns the unsigned representation used for integers past `i64::MAX`.
+pub fn number_unsigned_value(object: Id) -> Option<u64> {
+    if raw_kind(object) == KIND_DECIMAL {
+        let value = u64::try_from(decimal_of(object).whole_wide()?).ok()?;
+        return (value > i64::MAX as u64).then_some(value);
+    }
+    (number_code(object) == b'Q').then(|| number_parts(object).1)
+}
+
 /// The one boolean `NSNumber` for yes, or the one for no: `kCFBooleanTrue` and `kCFBooleanFalse`.
 ///
 /// Games compare a number with these two by address to tell a boolean from a 1 or a 0.
@@ -139,26 +153,32 @@ pub fn number_as_i64(object: Id) -> i64 {
     }
 }
 
-/// Computes Apple's `__CFNumberHash` (CoreFoundation 6.1) for an `NSNumber`.
-///
-/// 8-, 16-, and 32-bit signed integers hash as `abs(value) * 0x9E3779B1`; 64-bit and floating-point
-/// numbers convert to `f64`, round, and combine `(whole % (2^32 - 1)) * 0x9E3779B1 + fraction`.
+/// Hashes equivalent integer, boolean and floating-point values alike.
 pub(super) fn cf_number_hash(object: Id) -> u32 {
-    match number_code(object) {
-        // `kCFNumberSInt8`/`16`/`32Type` take the integer path; 64-bit and floats take the double path.
-        b'c' | b'i' | b's' => {
-            let value = number_as_i64(object) as i32;
-            let sign = value >> 31;
-            (value.wrapping_add(sign) ^ sign).wrapping_mul(CF_NUMBER_HASH_FACTOR) as u32
-        }
-        _ => {
-            let value = number_as_f64(object).abs();
-            let rounded = (value + 0.5).floor();
-            let fraction = ((value - rounded) * CF_NUMBER_HASH_MODULUS) as i64 as i32;
-            let whole = (rounded % CF_NUMBER_HASH_MODULUS) as i64 as i32;
-            whole.wrapping_mul(CF_NUMBER_HASH_FACTOR).wrapping_add(fraction) as u32
-        }
+    let whole_hash =
+        |magnitude: u128| ((magnitude % u32::MAX as u128) as u32).wrapping_mul(CF_NUMBER_HASH_FACTOR as u32);
+    if let Some(integer) = exact_integer(object) {
+        return whole_hash(integer.unsigned_abs());
     }
+    let value = number_as_f64(object).abs();
+    if value.fract() == 0.0 && value < u128::MAX as f64 {
+        return whole_hash(value as u128);
+    }
+    let rounded = (value + 0.5).floor();
+    let fraction = ((value - rounded) * CF_NUMBER_HASH_MODULUS) as i64 as i32;
+    let whole = (rounded % CF_NUMBER_HASH_MODULUS) as i64 as i32;
+    whole.wrapping_mul(CF_NUMBER_HASH_FACTOR).wrapping_add(fraction) as u32
+}
+
+fn exact_integer(object: Id) -> Option<i128> {
+    if raw_kind(object) == KIND_DECIMAL {
+        return decimal_of(object).whole_wide();
+    }
+    let (kind, bits) = number_parts(object);
+    (kind != KIND_FLOAT).then(|| match number_code(object) {
+        b'Q' => bits as i128,
+        _ => bits as i64 as i128,
+    })
 }
 
 pub(super) fn register_methods(number_class: Class) {
@@ -331,7 +351,7 @@ extern "C" fn number_with_double(_: Class, _: Sel, value: f64) -> Id {
 }
 
 extern "C" fn number_with_unsigned_long(_: Class, _: Sel, value: u64) -> Id {
-    typed_number(KIND_INT, unsigned_code(value), value)
+    number_unsigned(value)
 }
 
 fn store_number(this: Id, kind: usize, code: u8, bits: u64) -> Id {
@@ -439,7 +459,7 @@ extern "C" fn number_is_equal(this: Id, _: Sel, other: Id) -> bool {
     if either_decimal(this, other) {
         return decimal_of(this).compare(&decimal_of(other)).is_eq();
     }
-    number_as_f64(this) == number_as_f64(other)
+    number_order(this, other) == Some(Ordering::Equal)
 }
 
 extern "C" fn number_hash(this: Id, _: Sel) -> usize {
@@ -448,6 +468,9 @@ extern "C" fn number_hash(this: Id, _: Sel) -> usize {
 
 /// Orders two numbers. As on Apple, "not a number" stands between the negative numbers and zero.
 extern "C" fn number_compare(this: Id, _: Sel, other: Id) -> isize {
+    if !is_number(other) {
+        return Ordering::Greater as isize;
+    }
     if either_decimal(this, other) {
         return decimal_of(this).compare(&decimal_of(other)) as isize;
     }
@@ -463,9 +486,33 @@ extern "C" fn number_compare(this: Id, _: Sel, other: Id) -> isize {
         (true, true) => Ordering::Equal,
         (true, false) => below_nothing(second).reverse(),
         (false, true) => below_nothing(first),
-        (false, false) => first.partial_cmp(&second).unwrap_or(Ordering::Equal),
+        (false, false) => number_order(this, other).unwrap_or(Ordering::Equal),
     };
     order as isize
+}
+
+/// Compare with the truncated double first so a rounded integer cannot compare equal.
+fn number_order(first: Id, second: Id) -> Option<Ordering> {
+    let mixed = |integer: i128, real: f64| {
+        if real.is_nan() {
+            return None;
+        }
+        Some(integer.cmp(&(real as i128)).then_with(|| {
+            if real.fract() > 0.0 {
+                Ordering::Less
+            } else if real.fract() < 0.0 {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        }))
+    };
+    match (exact_integer(first), exact_integer(second)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        (Some(a), None) => mixed(a, number_as_f64(second)),
+        (None, Some(b)) => mixed(b, number_as_f64(first)).map(Ordering::reverse),
+        (None, None) => number_as_f64(first).partial_cmp(&number_as_f64(second)),
+    }
 }
 
 /// Writes a number as Apple's `-stringValue` does: unsigned text past `i64::MAX`, floats shortened.

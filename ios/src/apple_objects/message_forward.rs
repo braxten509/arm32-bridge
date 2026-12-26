@@ -16,7 +16,11 @@ std::arch::global_asm!(
     ".globl ios_objc_message_forward",
     ".p2align 2",
     "ios_objc_message_forward:",
+    ".cfi_startproc",
     "stp x29, x30, [sp, #-224]!",
+    ".cfi_def_cfa_offset 224",
+    ".cfi_offset x29, -224",
+    ".cfi_offset x30, -216",
     "mov x29, sp",
     "stp x0, x1, [sp, #16]",
     "stp x2, x3, [sp, #32]",
@@ -41,8 +45,12 @@ std::arch::global_asm!(
     "ldp x2, x3, [sp, #32]",
     "ldp x0, x1, [sp, #16]",
     "ldp x29, x30, [sp], #224",
+    ".cfi_def_cfa_offset 0",
+    ".cfi_restore x29",
+    ".cfi_restore x30",
     // Stack and return address are the caller's again: the next step runs as if called directly.
     "br x16",
+    ".cfi_endproc",
 );
 
 extern "C" {
@@ -63,7 +71,7 @@ pub(crate) fn address() -> usize {
 /// Picks where a forwarded message goes on: the same message to another receiver, or the
 /// invocation steps (which end in `-doesNotRecognizeSelector:`).
 #[no_mangle]
-extern "C" fn ios_objc_forward_target(saved_receiver: *mut Id, selector: Sel) -> usize {
+extern "C-unwind" fn ios_objc_forward_target(saved_receiver: *mut Id, selector: Sel) -> usize {
     let receiver = unsafe { *saved_receiver };
     if runtime::responds(receiver, "forwardingTargetForSelector:") {
         let target = runtime::send(receiver, "forwardingTargetForSelector:", &[selector]);

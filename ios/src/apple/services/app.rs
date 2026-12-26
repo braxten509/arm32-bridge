@@ -172,9 +172,10 @@ pub fn register(registry: &mut Registry) {
     mach::MALLOC_BLOCK_CLASS.store(malloc, Ordering::Relaxed);
     // Blocks count their references themselves; without this ARC could never free one.
     let own = self_counted::OwnMethods {
-        retain: block_retain_method as usize,
-        release: block_release_method as usize,
-        retain_weakly: block_retain_weakly_method as usize,
+        retain: Some(block_retain_method as usize),
+        release: Some(block_release_method as usize),
+        retain_weakly: Some(block_retain_weakly_method as usize),
+        autorelease: None,
     };
     self_counted::note_blocks(malloc, own);
     registry.data("_NSConcreteStackBlock", stack);

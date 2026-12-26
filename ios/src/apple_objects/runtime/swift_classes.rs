@@ -251,6 +251,7 @@ fn update_existing_class(
         runtime.by_name.insert(name, class);
     }
     runtime.note_counting(class);
+    runtime.note_counting(meta);
     runtime.invalidate_caches(class, meta);
 }
 
@@ -333,22 +334,12 @@ fn insert_new_class(
         }
     }
     runtime.note_counting(class);
+    runtime.note_counting(meta);
     runtime.invalidate_caches(class, meta);
     record_image_class(class);
 }
 
 impl Runtime {
-    /// How many classes are above this one.
-    fn depth_of(&self, class: Class) -> usize {
-        std::iter::successors(Some(class), |at| {
-            self.classes
-                .get(at)
-                .map(|record| record.superclass)
-                .filter(|&parent| parent != 0)
-        })
-        .count()
-    }
-
     /// Moves `class` and its metaclass under `parent`; gives the parent it had.
     pub(in crate::apple_objects) fn set_parent(&mut self, class: Class, parent: Class) -> Class {
         let Some(meta) = self.classes.get(&class).map(|record| record.partner) else {
@@ -370,16 +361,8 @@ impl Runtime {
         // The classes below it have new ancestors too: nearest first, since each asks its parent.
         self.chain_done.clear();
         self.resolutions_refused.clear();
-        let mut below: Vec<(usize, Class)> = self
-            .classes
-            .keys()
-            .filter(|&&other| self.is_subclass(other, class))
-            .map(|&other| (self.depth_of(other), other))
-            .collect();
-        below.sort_unstable();
-        for (_, other) in below {
-            self.note_counting(other);
-        }
+        self.refresh_counting(class);
+        self.refresh_counting(meta);
         before
     }
 }

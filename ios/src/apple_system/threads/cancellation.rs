@@ -51,6 +51,11 @@ extern "C" {
     fn ios_cancel_exit(exit: usize, value: usize) -> !;
 }
 
+/// Ends the thread that calls this, from however deep inside a game's calls.
+pub(crate) fn leave_this_thread() -> ! {
+    unsafe { ios_cancel_exit(libc::pthread_exit as usize, 0) }
+}
+
 /// Per-thread cancellation state shared with any thread that cancels this one.
 struct CancelSlot {
     /// Current wait target: `0` none, `1` blocking system call, or a `pthread_cond_t` address.

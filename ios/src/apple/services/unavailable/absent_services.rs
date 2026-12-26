@@ -8,7 +8,9 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
-use crate::apple::shared::described::Answer::{Close, EmptyList, Fill, Itself, Make, Nothing, Shared, Tell, Whole};
+use crate::apple::shared::described::Answer::{
+    Close, EmptyList, Fill, Itself, Make, Nothing, Shared, Tell, TellElsewhere, Whole,
+};
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
@@ -41,14 +43,14 @@ const PHOTOS: &[Described] = &[
             ("sharedPhotoLibrary", Shared),
             ("authorizationStatus", Whole(DENIED)),
             ("authorizationStatusForAccessLevel:", Whole(DENIED)),
-            ("requestAuthorization:", Tell(0, &[Told::Whole(DENIED)])),
+            ("requestAuthorization:", TellElsewhere(0, &[Told::Whole(DENIED)])),
             (
                 "requestAuthorizationForAccessLevel:handler:",
-                Tell(1, &[Told::Whole(DENIED)]),
+                TellElsewhere(1, &[Told::Whole(DENIED)]),
             ),
         ],
         of_object: &[
-            ("performChanges:completionHandler:", Tell(1, &[NIL, NO_PHOTOS])),
+            ("performChanges:completionHandler:", TellElsewhere(1, &[NIL, NO_PHOTOS])),
             ("performChangesAndWait:error:", Whole(NO)),
             ("registerChangeObserver:", Nothing),
             ("unregisterChangeObserver:", Nothing),
@@ -169,7 +171,7 @@ const PEOPLE: &[Described] = &[
         of_object: &[
             (
                 "requestAccessForEntityType:completionHandler:",
-                Tell(1, &[NIL, NO_CONTACTS]),
+                TellElsewhere(1, &[NIL, NO_CONTACTS]),
             ),
             ("unifiedContactsMatchingPredicate:keysToFetch:error:", Nothing),
             ("unifiedContactWithIdentifier:keysToFetch:error:", Nothing),
@@ -212,15 +214,21 @@ const PEOPLE: &[Described] = &[
         name: "EKEventStore",
         of_class: &[("authorizationStatusForEntityType:", Whole(DENIED))],
         of_object: &[
-            ("requestAccessToEntityType:completion:", Tell(1, &[NIL, NO_CALENDAR])),
-            ("requestFullAccessToEventsWithCompletion:", Tell(0, &[NIL, NO_CALENDAR])),
+            (
+                "requestAccessToEntityType:completion:",
+                TellElsewhere(1, &[NIL, NO_CALENDAR]),
+            ),
+            (
+                "requestFullAccessToEventsWithCompletion:",
+                TellElsewhere(0, &[NIL, NO_CALENDAR]),
+            ),
             (
                 "requestWriteOnlyAccessToEventsWithCompletion:",
-                Tell(0, &[NIL, NO_CALENDAR]),
+                TellElsewhere(0, &[NIL, NO_CALENDAR]),
             ),
             (
                 "requestFullAccessToRemindersWithCompletion:",
-                Tell(0, &[NIL, NO_CALENDAR]),
+                TellElsewhere(0, &[NIL, NO_CALENDAR]),
             ),
             ("defaultCalendarForNewEvents", Nothing),
             ("calendarsForEntityType:", EmptyList),
@@ -275,10 +283,10 @@ const HEALTH: &[Described] = &[
             ("authorizationStatusForType:", Whole(1)),
             (
                 "requestAuthorizationToShareTypes:readTypes:completion:",
-                Tell(2, &[NIL, NO_HEALTH]),
+                TellElsewhere(2, &[NIL, NO_HEALTH]),
             ),
-            ("saveObject:withCompletion:", Tell(1, &[NIL, NO_HEALTH])),
-            ("saveObjects:withCompletion:", Tell(1, &[NIL, NO_HEALTH])),
+            ("saveObject:withCompletion:", TellElsewhere(1, &[NIL, NO_HEALTH])),
+            ("saveObjects:withCompletion:", TellElsewhere(1, &[NIL, NO_HEALTH])),
             ("executeQuery:", Nothing),
             ("stopQuery:", Nothing),
         ],
@@ -300,8 +308,14 @@ const HEALTH: &[Described] = &[
                 "queryPedometerDataFromDate:toDate:withHandler:",
                 Tell(2, &[NIL, NO_MOTION]),
             ),
-            ("startPedometerUpdatesFromDate:withHandler:", Tell(1, &[NIL, NO_MOTION])),
-            ("startPedometerEventUpdatesWithHandler:", Tell(0, &[NIL, NO_MOTION])),
+            (
+                "startPedometerUpdatesFromDate:withHandler:",
+                TellElsewhere(1, &[NIL, NO_MOTION]),
+            ),
+            (
+                "startPedometerEventUpdatesWithHandler:",
+                TellElsewhere(0, &[NIL, NO_MOTION]),
+            ),
             ("stopPedometerUpdates", Nothing),
             ("stopPedometerEventUpdates", Nothing),
         ],

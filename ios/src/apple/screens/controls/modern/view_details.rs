@@ -47,7 +47,6 @@ pub(super) fn register() {
             ("interactions", interactions as usize),
             ("addInteraction:", add_interaction as usize),
             ("removeInteraction:", remove_interaction as usize),
-            ("keyboardLayoutGuide", keyboard_guide as usize),
             ("viewForFirstBaselineLayout", itself as usize),
             ("viewForLastBaselineLayout", itself as usize),
             (
@@ -214,11 +213,6 @@ extern "C" fn remove_interaction(this: Id, _: Sel, interaction: Id) {
         runtime::send(interaction, "didMoveToView:", &[0]);
     }
     counted::release(interaction);
-}
-
-/// While no keyboard covers the view, its guide is where the safe area ends.
-extern "C" fn keyboard_guide(this: Id, _: Sel) -> Id {
-    runtime::send(this, "safeAreaLayoutGuide", &[])
 }
 
 /// A window onto a snapshot of the whole view.

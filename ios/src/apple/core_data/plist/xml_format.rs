@@ -93,12 +93,18 @@ impl<'a> Xml<'a> {
             } else {
                 self.text_until_close("string")?
             }),
-            "integer" => Value::Integer(self.text_until_close("integer")?.trim().parse().ok()?),
+            "integer" => {
+                let text = self.text_until_close("integer")?;
+                match text.trim().parse() {
+                    Ok(signed) => Value::Integer(signed),
+                    Err(_) => Value::Unsigned(text.trim().parse().ok()?),
+                }
+            }
             "real" => Value::Real(self.text_until_close("real")?.trim().parse().ok()?),
             "true" => Value::Bool(true),
             "false" => Value::Bool(false),
             "data" => Value::Data(base64_decode(&self.text_until_close("data")?)),
-            "date" => Value::Date(date_seconds(&self.text_until_close("date")?).unwrap_or(0.0)),
+            "date" => Value::Date(date_seconds(&self.text_until_close("date")?)?),
             _ => return None,
         })
     }
@@ -143,6 +149,7 @@ pub fn to_xml(value: &Value) -> String {
             }
             Value::String(text) => output.push_str(&format!("{pad}<string>{}</string>\n", escape(text))),
             Value::Integer(number) => output.push_str(&format!("{pad}<integer>{number}</integer>\n")),
+            Value::Unsigned(number) => output.push_str(&format!("{pad}<integer>{number}</integer>\n")),
             Value::Real(float_value) => output.push_str(&format!("{pad}<real>{float_value}</real>\n")),
             Value::Bool(true) => output.push_str(&format!("{pad}<true/>\n")),
             Value::Bool(false) => output.push_str(&format!("{pad}<false/>\n")),
@@ -241,8 +248,6 @@ fn date_seconds(text: &str) -> Option<f64> {
         time_parts.next().unwrap_or(Ok(0.0)).ok()?,
     );
     let days = days_from_civil(year, month, day);
-    Some(
-        (days * SECONDS_PER_DAY) as f64 + hour * SECONDS_PER_HOUR as f64 + minute * SECONDS_PER_MINUTE as f64 + second
-            - SECONDS_BETWEEN_1970_AND_2001 as f64,
-    )
+    let seconds_since_epoch = (days * SECONDS_PER_DAY - SECONDS_BETWEEN_1970_AND_2001) as f64;
+    Some(seconds_since_epoch + hour * SECONDS_PER_HOUR as f64 + minute * SECONDS_PER_MINUTE as f64 + second)
 }

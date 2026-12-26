@@ -48,7 +48,7 @@ pub(super) fn register(registry: &mut Registry) {
         "task_policy_set": succeed, "task_policy_get": fail, "thread_create_running": fail, "thread_terminate": fail,
         "thread_policy_get": fail, "thread_switch": give_way, "swtch_pri": give_way, "swtch": give_way,
         "getcontext": not_supported, "setcontext": not_supported, "makecontext": not_supported,
-        "swapcontext": not_supported, "kqueue": not_supported, "kevent": not_supported, "kevent64": not_supported,
+        "swapcontext": not_supported,
         "backtrace_from_fp": succeed, "backtrace_symbols_fd": succeed,
     );
     registry.data("bootstrap_port", leak(0u32));
@@ -66,7 +66,7 @@ extern "C" fn no_service() -> i32 {
     NO_SERVICE
 }
 
-/// Calls whose users all have another way: `kqueue` (then `poll`), and the old thread contexts.
+/// Refuses unsupported calls such as the old thread context routines.
 extern "C" fn not_supported() -> i32 {
     set_host_errno(libc::ENOTSUP);
     -1

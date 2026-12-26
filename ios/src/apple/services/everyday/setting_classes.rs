@@ -7,7 +7,9 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
-use crate::apple::shared::described::Answer::{Fill, Itself, Make, NoPlace, Nothing, Part, Sent, Shared, Tell, Whole};
+use crate::apple::shared::described::Answer::{
+    Fill, Itself, Make, NoPlace, Nothing, Part, Sent, Shared, Tell, TellElsewhere, Whole,
+};
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak};
 use crate::apple::shared::described::{describe, Described, Kind, Told, BARE};
 
@@ -377,10 +379,13 @@ const DOWNLOADS: &[Described] = &[
             ("initWithTags:", Fill(&["tags"])),
             ("initWithTags:bundle:", Fill(&["tags"])),
             ("bundle", Sent("NSBundle", "mainBundle")),
-            ("beginAccessingResourcesWithCompletionHandler:", Tell(0, &[NIL])),
+            (
+                "beginAccessingResourcesWithCompletionHandler:",
+                TellElsewhere(0, &[NIL]),
+            ),
             (
                 "conditionallyBeginAccessingResourcesWithCompletionHandler:",
-                Tell(0, &[Told::Whole(YES)]),
+                TellElsewhere(0, &[Told::Whole(YES)]),
             ),
             ("endAccessingResources", Nothing),
             ("progress", Part("NSProgress")),

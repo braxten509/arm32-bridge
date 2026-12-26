@@ -108,9 +108,8 @@ extern "C" fn recognizers(this: Id, _: Sel) -> Id {
     list(&found)
 }
 
-/// Every movement is delivered as it comes, so none are gathered.
-extern "C" fn coalesced(_: Id, _: Sel, touch: Id) -> Id {
-    list(&[touch])
+extern "C" fn coalesced(event: Id, _: Sel, touch: Id) -> Id {
+    crate::apple::screens::touch::coalesced_touches(event, touch)
 }
 
 extern "C" fn predicted(_: Id, _: Sel, _touch: Id) -> Id {

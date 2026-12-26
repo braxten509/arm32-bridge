@@ -22,19 +22,19 @@ use super::buffers::{
 };
 use super::commands::make_command_queue;
 use super::constants::{pixel_format_info, LIBRARY_ERROR_DOMAIN};
+use super::events::{event_of_handle, make_event, make_shared_event};
 use super::indirect_commands::make_command_list;
 use super::libraries::{compile_library_from_bytes, compile_library_from_source, compile_options_defines};
 use super::pipeline_descriptors::render_pipeline_spec;
 use super::pipelines::{make_compute_pipeline_state, make_depth_stencil_state, make_render_pipeline_state};
-use super::samplers_sync::{make_event, make_fence, make_heap, make_sampler, make_shared_event};
+use super::samplers_sync::{make_fence, make_heap, make_sampler};
 use super::texture_descriptor::texture_descriptor_spec;
 use super::textures::make_texture_from_descriptor;
 use super::{alloc_tracked, define_metal_class, write_error, MetalSize, MetalSizeAndAlign};
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
+use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::apple_system::phone_models;
 use crate::loader::symbols::Registry;
 
@@ -153,6 +153,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("newArgumentEncoderWithArguments:", device_new_argument_encoder as usize),
             ("newEvent", device_new_event as usize),
             ("newSharedEvent", device_new_shared_event as usize),
+            ("newSharedEventWithHandle:", device_event_of_handle as usize),
             ("newHeapWithDescriptor:", device_new_heap as usize),
             (
                 "heapBufferSizeAndAlignWithLength:options:",
@@ -381,7 +382,7 @@ extern "C" fn device_new_library_source(this: Id, _selector: Sel, source: Id, op
 extern "C" fn device_new_library_source_async(this: Id, _selector: Sel, source: Id, options: Id, completion: usize) {
     let mut error_object = 0;
     let library = device_new_library_source(this, 0, source, options, &mut error_object);
-    invoke_two_object_block(completion, library, error_object);
+    done_blocks::tell(completion, &[library, error_object]);
     if library != 0 {
         counted::release(library);
     }
@@ -459,7 +460,7 @@ fn write_reflection(out_reflection: *mut Id, class_name: &str, pipeline: Id) {
 extern "C" fn device_new_render_pipeline_async(this: Id, _selector: Sel, descriptor: Id, completion: usize) {
     let mut error_object = 0;
     let pipeline = device_new_render_pipeline(this, 0, descriptor, &mut error_object);
-    invoke_two_object_block(completion, pipeline, error_object);
+    done_blocks::tell(completion, &[pipeline, error_object]);
     if pipeline != 0 {
         counted::release(pipeline);
     }
@@ -476,7 +477,7 @@ extern "C" fn device_new_render_pipeline_options_async(
     let pipeline = device_new_render_pipeline(this, 0, descriptor, &mut error_object);
     let mut reflection = 0;
     write_reflection(&mut reflection, "MTLRenderPipelineReflection", pipeline);
-    invoke_three_object_block(completion, pipeline, reflection, error_object);
+    done_blocks::tell(completion, &[pipeline, reflection, error_object]);
     if pipeline != 0 {
         counted::release(pipeline);
     }
@@ -502,7 +503,7 @@ extern "C" fn device_new_compute_pipeline_function_reflection(
 extern "C" fn device_new_compute_pipeline_function_async(this: Id, _selector: Sel, function: Id, completion: usize) {
     let mut error_object = 0;
     let pipeline = make_compute_pipeline_state(this, function, &mut error_object);
-    invoke_two_object_block(completion, pipeline, error_object);
+    done_blocks::tell(completion, &[pipeline, error_object]);
     if pipeline != 0 {
         counted::release(pipeline);
     }
@@ -537,7 +538,7 @@ extern "C" fn device_new_compute_pipeline_descriptor_async(
     let mut error_object = 0;
     let pipeline =
         device_new_compute_pipeline_descriptor(this, 0, descriptor, options, &mut reflection, &mut error_object);
-    invoke_three_object_block(completion, pipeline, reflection, error_object);
+    done_blocks::tell(completion, &[pipeline, reflection, error_object]);
     if pipeline != 0 {
         counted::release(pipeline);
     }
@@ -557,6 +558,10 @@ extern "C" fn device_new_event(this: Id, _selector: Sel) -> Id {
 
 extern "C" fn device_new_shared_event(this: Id, _selector: Sel) -> Id {
     make_shared_event(this)
+}
+
+extern "C" fn device_event_of_handle(_this: Id, _selector: Sel, handle: Id) -> Id {
+    event_of_handle(handle)
 }
 
 extern "C" fn device_new_heap(this: Id, _selector: Sel, descriptor: Id) -> Id {
@@ -591,31 +596,5 @@ extern "C" fn device_heap_texture_size_align(_this: Id, _selector: Sel, descript
     MetalSizeAndAlign {
         size: aligned,
         align: HEAP_ALIGNMENT_BYTES,
-    }
-}
-
-fn invoke_two_object_block(block: usize, first: Id, second: Id) {
-    if block == 0 {
-        return;
-    }
-    let copied = block_copy(block as *mut BlockHeader) as usize;
-    if copied != 0 {
-        let invoke = unsafe { (*(copied as *const BlockHeader)).invoke };
-        let function: extern "C" fn(usize, Id, Id) = unsafe { std::mem::transmute(invoke) };
-        function(copied, first, second);
-        block_release(copied as *mut BlockHeader);
-    }
-}
-
-fn invoke_three_object_block(block: usize, first: Id, second: Id, third: Id) {
-    if block == 0 {
-        return;
-    }
-    let copied = block_copy(block as *mut BlockHeader) as usize;
-    if copied != 0 {
-        let invoke = unsafe { (*(copied as *const BlockHeader)).invoke };
-        let function: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute(invoke) };
-        function(copied, first, second, third);
-        block_release(copied as *mut BlockHeader);
     }
 }

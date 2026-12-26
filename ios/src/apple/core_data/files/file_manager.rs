@@ -214,16 +214,12 @@ extern "C" fn move_item(_this: Id, _selector: Sel, from: Id, to: Id, error: *mut
     answered(result, Doing::Moving(&destination), &source, error)
 }
 
-/// Apple never moves over another item, but lets one be moved onto itself.
+/// The destination check and move are one operation, even with concurrent writers.
 fn moved(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let from = std::fs::symlink_metadata(source)?;
-    if let Ok(there) = std::fs::symlink_metadata(destination) {
-        if (there.dev(), there.ino()) != (from.dev(), from.ino()) {
-            return Err(io::Error::from_raw_os_error(libc::EEXIST));
-        }
+    if source == destination {
+        return std::fs::symlink_metadata(source).map(|_| ());
     }
-    std::fs::rename(source, destination)
+    super::replacing::rename_with_flags(source, destination, super::replacing::KEEP_WHAT_IS_THERE)
 }
 
 extern "C" fn copy_item(_this: Id, _selector: Sel, from: Id, to: Id, error: *mut Id) -> bool {
@@ -289,8 +285,12 @@ extern "C" fn attributes_of_file_system(_this: Id, _selector: Sel, path: Id, _er
     ])
 }
 
-extern "C" fn create_file(_this: Id, _selector: Sel, path: Id, contents: Id, _attributes: Id) -> bool {
-    std::fs::write(path_of(path), data::bytes(contents)).is_ok()
+extern "C" fn create_file(_this: Id, _selector: Sel, path: Id, contents: Id, attributes: Id) -> bool {
+    let target = path_of(path);
+    super::file_errors::stage_write(Path::new(&target), &data::bytes(contents), false, |temporary| {
+        super::file_manager_extras::apply_attributes(attributes, temporary)
+    })
+    .is_ok()
 }
 
 extern "C" fn contents_at_path(_this: Id, _selector: Sel, path: Id) -> Id {
