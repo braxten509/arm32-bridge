@@ -1,6 +1,6 @@
 //! MP4/MOV and audio-file track inspection, `AVAsset`, `AVAssetTrack`, and `AVPlayerItemTrack`.
 //!
-//! Used by `super::{audio_mix, mod, reader, video_assets_tests}`. Uses `super::audio_mix`,
+//! Used by `super::{audio_mix, mod, reader, video_assets_tests}`. Uses `super::{audio_mix, game_fed}`,
 //! `super::super::core_video`, `crate::apple::audio::{audio_file, sound}`,
 //! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`, and
 //! `crate::fw::{collections, geometry, string}`.
@@ -11,7 +11,7 @@
 use super::super::core_video::{self, CmTime, CmTimeRange};
 use super::super::video_toolbox::Mp4VideoTrack;
 use super::audio_mix::volume_at;
-use super::{call_later, AUDIO, VIDEO};
+use super::{call_later, game_fed, AUDIO, VIDEO};
 use crate::apple::audio::audio_file::{self, Asbd};
 use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
@@ -23,6 +23,9 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs::return_true;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::{
+    block_copy, block_release, closure_block, dispatch_get_global_queue, send_copied, BlockHeader,
+};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;
@@ -289,10 +292,14 @@ pub(super) fn track_of(track: Id) -> Option<(Id, TrackInfo)> {
         .cloned()
 }
 
-pub(super) fn asset_path(asset: Id) -> Option<String> {
+/// The file an asset plays: its own, or the one with the bytes the game hands over for it.
+pub(in crate::apple::media) fn asset_path(asset: Id) -> Option<String> {
     let url = property_get(asset, "url").unwrap_or(0) as Id;
-    if url == 0 || runtime::send(url, "isFileURL", &[]) & BOOL_BYTE_MASK == 0 {
+    if url == 0 {
         return None;
+    }
+    if runtime::send(url, "isFileURL", &[]) & BOOL_BYTE_MASK == 0 {
+        return game_fed::film_file(asset);
     }
     Some(string::get(runtime::send(url, "path", &[])))
 }
@@ -429,13 +436,26 @@ extern "C" fn asset_natural_size(this: Id, _selector: Sel) -> Size {
         })
 }
 
-/// Loads asset tracks immediately and invokes `handler` later on the main thread.
+/// Loads asset tracks and invokes `handler` later on the main thread.
 extern "C" fn asset_load_values(this: Id, _selector: Sel, _keys: Id, handler: usize) {
-    asset_tracks(this);
-    call_later(handler, |invoke, block| {
-        let invoke_block: extern "C" fn(usize) = unsafe { std::mem::transmute(invoke) };
-        invoke_block(block);
-    });
+    fn tell(handler: usize) {
+        call_later(handler, |invoke, block| {
+            let invoke_block: extern "C" fn(usize) = unsafe { std::mem::transmute(invoke) };
+            invoke_block(block);
+        });
+    }
+    if !game_fed::is_game_fed(this) {
+        asset_tracks(this);
+        return tell(handler);
+    }
+    // The game may take a while to hand over its film, and may need this thread for it.
+    let handler = block_copy(handler as *mut BlockHeader) as usize;
+    let work = closure_block(Box::new(move || {
+        asset_tracks(this);
+        tell(handler);
+        block_release(handler as *mut BlockHeader);
+    }));
+    send_copied(dispatch_get_global_queue(0, 0), work);
 }
 
 /// Returns `AVKeyValueStatusLoaded` (`2`).

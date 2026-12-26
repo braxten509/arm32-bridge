@@ -341,5 +341,11 @@ Known differences:
   (`controls/alert_drawing.rs`, `keep_on_screen`); before, the last buttons were out of reach.
 - 2026-12-26: `SecItem…` calls take every `kSecUse…` key as an option, not as a part of the item. Before, a much used
   storage library never found its own items again, so a stored value could not be changed.
-- 2026-12-26: Shadow Fight 2 plays (story, training room), Shadow Fight 3 gets to its fighter screen, both on "Record".
+- 2026-12-26: Shadow Fight 2 plays (story, training room), Shadow Fight 3 gets through its fighter screen, name and intro film, both on "Record".
   Shadow Fight 4 runs, but its server turns version 1.8.20 away.
+- 2026-12-26: a film whose bytes the game hands over itself (`AVAssetResourceLoader`, Unity's films inside its data files)
+  is asked for once, kept in the game's `tmp/.gamebridge-films` and opened like any other (`video_assets/game_fed.rs`).
+- 2026-12-26: "Object has not been locked by this thread" from many threads at once, then a standstill, is a fault of the PC
+  runs only: Unity's list of free locks needs the phone chip's own exclusive writes (`ldaxr`/`stlxr`), which the PC's
+  stand-in (qemu) only compares by value. A small program with the same list breaks there too, and never on one core:
+  run such a game with `taskset -c 9`.

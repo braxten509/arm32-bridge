@@ -65,5 +65,9 @@ fn show_film(composition: Id, film: Id, error: *mut Id) -> bool {
         return false;
     }
     property_set_held(composition, "url", wanted);
+    // A film the game hands over itself comes from the same place.
+    if let Some(loader) = property_get(film, "resourceLoader") {
+        property_set_held(composition, "resourceLoader", loader as Id);
+    }
     true
 }

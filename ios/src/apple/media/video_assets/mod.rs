@@ -5,13 +5,14 @@
 //! H.264/HEVC video tracks decode for real while camera capture reports iOS-standard unavailability.
 //!
 //! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_extras`, `compositions`,
-//! `reader`, `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared error/media
-//! constants, `register`, and `call_later`.
+//! `game_fed`, `reader`, `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared
+//! error/media constants, `register`, and `call_later`.
 
 mod audio_mix;
 mod camera;
 mod capture_extras;
 pub(crate) mod compositions;
+mod game_fed;
 mod reader;
 mod tracks;
 mod video_reader;
@@ -24,6 +25,7 @@ use crate::apple::core_data::string;
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols::{leak, Registry};
 
+pub(super) use tracks::asset_path;
 pub use tracks::{file_tracks, mp4_tracks, TrackInfo};
 
 pub(super) const VIDEO: &str = "vide";
@@ -37,6 +39,7 @@ pub(super) const ERROR_NOT_AUTHORIZED: isize = -11852;
 /// Registers AVFoundation track, audio-mix, asset-reader, and camera classes and constants.
 pub fn register(registry: &mut Registry) {
     tracks::register();
+    game_fed::register();
     audio_mix::register();
     reader::register();
     camera::register(registry);
