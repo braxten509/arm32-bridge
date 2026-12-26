@@ -501,7 +501,7 @@ extern "C" fn zone_with_letters(_: Class, _: Sel, letters: Id) -> Id {
             }
         }
         own => {
-            let name = collections::dictionary_get(own, string::make(&letters));
+            let name = collections::dictionary_named(own, &letters);
             if name != 0 {
                 return find(&string::get(name));
             }

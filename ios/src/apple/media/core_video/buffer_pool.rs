@@ -9,7 +9,7 @@ use super::block_memory::{BorrowedMemory, MemoryRelease};
 use super::pixel_buffer::{
     make_buffer, pixel_buffer_create, with_buffer, PixelBuffer, RETURN_INVALID_ARGUMENT, RETURN_SUCCESS,
 };
-use crate::apple::core_data::{collections, string};
+use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::shared::held::Kind;
 use crate::apple::shared::{counted, type_ids};
@@ -108,7 +108,7 @@ fn number_of(attributes: Id, name: &str) -> i64 {
     if attributes == 0 {
         return 0;
     }
-    let found = collections::dictionary_get(attributes, string::make(name));
+    let found = collections::dictionary_named(attributes, name);
     let single = if found != 0 && !collections::is_number(found) {
         collections::array_items(found).first().copied().unwrap_or(0)
     } else {

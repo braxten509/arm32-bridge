@@ -605,7 +605,7 @@ mod tests {
                 ("r_Attributes".into(), collections::number_bool(true)),
             ],
         );
-        let found = collections::dictionary_get(attributes, string::make("v_PersistentRef"));
+        let found = collections::dictionary_named(attributes, "v_PersistentRef");
         assert_eq!(data::bytes(found), data::bytes(reference));
 
         // Distinct labels or distinct row numbers produce distinct persistent references.
@@ -630,7 +630,7 @@ mod tests {
         assert_ne!(persistent_bytes(&numbered(1)), persistent_bytes(&numbered(2)));
         let attributes = result_for(&numbered(1), &[("r_Attributes".into(), collections::number_bool(true))]);
         assert_eq!(
-            collections::dictionary_get(attributes, string::make(ROW_KEY)),
+            collections::dictionary_named(attributes, ROW_KEY),
             0,
             "the row number is ours, not an attribute"
         );
@@ -648,7 +648,7 @@ mod tests {
         );
         assert!(collections::is_dictionary(both));
         assert_eq!(
-            data::bytes(collections::dictionary_get(both, string::make("v_PersistentRef"))),
+            data::bytes(collections::dictionary_named(both, "v_PersistentRef")),
             data::bytes(reference)
         );
     }

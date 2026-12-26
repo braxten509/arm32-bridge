@@ -33,7 +33,7 @@ pub(super) fn separator_of(locale: Id) -> String {
     let found = if locale == 0 {
         0
     } else if collections::is_dictionary(locale) {
-        match collections::dictionary_get(locale, string::make("NSDecimalSeparator")) {
+        match collections::dictionary_named(locale, "NSDecimalSeparator") {
             0 => collections::dictionary_get(locale, key()),
             value => value,
         }

@@ -17,6 +17,7 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const BLOCK_BUFFER_PARAM_ERROR: i32 = -12760;
@@ -68,9 +69,26 @@ pub(crate) struct Part {
     pub(crate) extensions: Id,
     /// Memory blocks a game handed to a `CMBlockBuffer`; the first is its bytes while `data` is empty.
     pub(crate) borrowed: Vec<BorrowedMemory>,
+    /// Whether a game was given the address of the bytes, and the bytes that had to move since then.
+    pub(crate) shown: AtomicBool,
+    pub(crate) moved: Vec<Arc<Vec<u8>>>,
 }
 
 impl Part {
+    /// The buffer's bytes for a game that keeps their address.
+    pub(crate) fn shown_bytes(&self) -> &[u8] {
+        self.shown.store(true, Ordering::Relaxed);
+        self.bytes()
+    }
+
+    /// Puts other bytes in place of `data`. Those a game has the address of stay until the buffer dies.
+    pub(crate) fn replace_data(&mut self, data: Vec<u8>) {
+        let old = std::mem::replace(&mut self.data, Arc::new(data));
+        if std::mem::take(self.shown.get_mut()) && !old.is_empty() {
+            self.moved.push(old);
+        }
+    }
+
     /// The buffer's bytes, wherever they are kept.
     pub(crate) fn bytes(&self) -> &[u8] {
         match self.borrowed.first() {
@@ -146,6 +164,8 @@ pub(crate) fn make_block_part(data: Vec<u8>) -> Id {
                 video: None,
                 extensions: 0,
                 borrowed: Vec::new(),
+                shown: AtomicBool::new(false),
+                moved: Vec::new(),
             },
         );
     object
@@ -173,6 +193,8 @@ pub(crate) fn make_video_description_part(video: VideoDescription, extensions: I
                 video: Some(video),
                 extensions,
                 borrowed: Vec::new(),
+                shown: AtomicBool::new(false),
+                moved: Vec::new(),
             },
         );
     object
@@ -200,6 +222,8 @@ pub(super) fn make_audio_description_part(format: Asbd, extensions: Id) -> Id {
                 video: None,
                 extensions,
                 borrowed: Vec::new(),
+                shown: AtomicBool::new(false),
+                moved: Vec::new(),
             },
         );
     object
@@ -393,6 +417,8 @@ fn part(sample: Id, slot: fn(&mut Sample) -> &mut Id, class: &str) -> Id {
                 video: None,
                 extensions: 0,
                 borrowed: Vec::new(),
+                shown: AtomicBool::new(false),
+                moved: Vec::new(),
             },
         );
     with_sample(sample, |entry| *slot(entry) = object);
@@ -478,7 +504,7 @@ extern "C" fn block_data_pointer(
     pointer: *mut usize,
 ) -> i32 {
     with_part(block, |entry| {
-        let bytes = entry.bytes();
+        let bytes = entry.shown_bytes();
         if offset > bytes.len() {
             return BLOCK_BUFFER_BAD_OFFSET;
         }

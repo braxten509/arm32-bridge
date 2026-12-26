@@ -101,7 +101,8 @@ impl PixelBuffer {
         Some(buffer)
     }
 
-    /// A buffer over a game's `memory`, whose planes start at and have rows of the given bytes.
+    /// A buffer over a game's `memory`, whose planes start at and have rows of the given bytes. When there can be
+    /// none, the memory stays the game's, as measured: its release function isn't called.
     pub(super) fn over(
         format: u32,
         width: usize,
@@ -109,20 +110,13 @@ impl PixelBuffer {
         memory: BorrowedMemory,
         places: &[(usize, usize)],
     ) -> Result<PixelBuffer, i32> {
-        if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
-            return Err(RETURN_INVALID_SIZE);
-        }
-        let mut planes = layout(format, width, height).ok_or(RETURN_INVALID_PIXEL_FORMAT)?;
-        if planes.len() != places.len() {
-            return Err(RETURN_INVALID_ARGUMENT);
-        }
-        for (plane, &(offset, stride)) in planes.iter_mut().zip(places) {
-            (plane.offset, plane.stride) = (offset, stride);
-            let needed = plane.width * plane.bytes_per_pixel;
-            if stride < needed || offset + stride * plane.height > memory.bytes().len() {
-                return Err(RETURN_INVALID_ARGUMENT);
+        let planes = match lent_planes(format, (width, height), memory.bytes().len(), places) {
+            Ok(planes) => planes,
+            Err(status) => {
+                memory.leave();
+                return Err(status);
             }
-        }
+        };
         Ok(PixelBuffer {
             width,
             height,
@@ -157,6 +151,30 @@ impl PixelBuffer {
         }
         unsafe { std::slice::from_raw_parts(self.memory.as_ptr() as *const u8, self.memory.len() * MEMORY_ALIGNMENT) }
     }
+}
+
+/// The planes of a game's own memory of `length` bytes, or why there can be none.
+fn lent_planes(
+    format: u32,
+    (width, height): (usize, usize),
+    length: usize,
+    places: &[(usize, usize)],
+) -> Result<Vec<Plane>, i32> {
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(RETURN_INVALID_SIZE);
+    }
+    let mut planes = layout(format, width, height).ok_or(RETURN_INVALID_PIXEL_FORMAT)?;
+    if planes.len() != places.len() {
+        return Err(RETURN_INVALID_ARGUMENT);
+    }
+    for (plane, &(offset, stride)) in planes.iter_mut().zip(places) {
+        (plane.offset, plane.stride) = (offset, stride);
+        let needed = plane.width * plane.bytes_per_pixel;
+        if stride < needed || offset + stride * plane.height > length {
+            return Err(RETURN_INVALID_ARGUMENT);
+        }
+    }
+    Ok(planes)
 }
 
 /// Computes the 64-byte row-aligned plane layout for `width` x `height` in `format`.

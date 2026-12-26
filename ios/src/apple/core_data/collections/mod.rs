@@ -57,7 +57,9 @@ pub use array::{
     array_autoreleased, array_from, array_from_raw, array_from_unretained, array_items, is_array, is_raw_array,
     mark_raw_array, replace_array_items_unretained, set_array_items,
 };
-pub use dictionary::{dictionary_from, dictionary_get, dictionary_of_first, dictionary_pairs, is_dictionary};
+pub use dictionary::{
+    dictionary_from, dictionary_get, dictionary_named, dictionary_of_first, dictionary_pairs, is_dictionary,
+};
 pub use enumerator::enumerator;
 pub use index_set::{index_set, Ranges};
 pub(crate) use number::general_text;

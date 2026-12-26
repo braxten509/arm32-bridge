@@ -56,6 +56,8 @@ struct Client {
     /// Events on their way.
     sent: usize,
     error: Option<(&'static str, isize)>,
+    /// Events a thread waits for at the stream's socket.
+    awaited: usize,
 }
 
 static CLIENTS: Mutex<Option<HashMap<Id, Client>>> = Mutex::new(None);
@@ -147,11 +149,25 @@ extern "C" fn set_queue(stream: Id, queue: usize) {
     if stream == 0 {
         return;
     }
-    with(stream, |client| {
-        client.places.retain(|place| matches!(place, Place::Loop(_)));
+    counted::retain(queue);
+    let old = with(stream, |client| {
+        let old = std::mem::take(&mut client.places);
+        let (loops, queues) = old.into_iter().partition(|place| matches!(place, Place::Loop(_)));
+        client.places = loops;
+        queues
     });
     if queue != 0 {
         add_place(stream, Place::Queue(queue));
+    }
+    release_queues(old);
+}
+
+/// Gives up the queues among `places`, which were kept while a client had them.
+fn release_queues(places: Vec<Place>) {
+    for place in places {
+        if let Place::Queue(queue) = place {
+            counted::release(queue);
+        }
     }
 }
 
@@ -207,6 +223,7 @@ pub fn forget(stream: Id) {
     let gone = clients().as_mut().and_then(|all| all.remove(&stream));
     if let Some(client) = gone {
         let_go(client.context);
+        release_queues(client.places);
     }
 }
 
@@ -267,7 +284,7 @@ fn deliver(stream: Id, event: usize) {
 // ----- Sockets -----
 
 /// Waits on a thread of its own until `descriptor` has something to read (or room to write), then tells
-/// `event`; `still_open` ends the wait when the stream closes.
+/// `event`; `still_open` ends the wait when the stream closes. One thread per stream and event is enough.
 pub(super) fn tell_when_ready(stream: Id, descriptor: i32, event: usize, still_open: fn(Id) -> bool) {
     if !is_heard(stream) {
         return;
@@ -277,8 +294,17 @@ pub(super) fn tell_when_ready(stream: Id, descriptor: i32, event: usize, still_o
     } else {
         libc::POLLOUT
     };
+    let is_awaited = with(stream, |client| {
+        let was = client.awaited & event != 0;
+        client.awaited |= event;
+        was
+    });
+    if is_awaited {
+        return;
+    }
     counted::keep(stream);
-    std::thread::spawn(move || {
+    let end = move || with(stream, |client| client.awaited &= !event);
+    let waiter = std::thread::Builder::new().spawn(move || {
         let mut wanted = libc::pollfd {
             fd: descriptor,
             events: kind,
@@ -292,9 +318,16 @@ pub(super) fn tell_when_ready(stream: Id, descriptor: i32, event: usize, still_o
             let peeked = (&raw mut byte).cast();
             let ended = kind == libc::POLLIN
                 && unsafe { libc::recv(descriptor, peeked, 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) } == 0;
+            // Before telling: the client may read at once, and then waits anew.
+            end();
             tell(stream, if ended { EVENT_END_ENCOUNTERED } else { event });
-            break;
+            return counted::release(stream);
         }
+        end();
         counted::release(stream);
     });
+    if waiter.is_err() {
+        end();
+        counted::release(stream);
+    }
 }

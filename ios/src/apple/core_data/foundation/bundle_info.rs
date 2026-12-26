@@ -112,7 +112,7 @@ pub(super) extern "C" fn bundle_identifier_method(this: Id, _: Sel) -> Id {
     if is_main_bundle(this) {
         return string::make(&bundle_identifier());
     }
-    collections::dictionary_get(info_for_bundle(this), string::make("CFBundleIdentifier"))
+    collections::dictionary_named(info_for_bundle(this), "CFBundleIdentifier")
 }
 
 /// `-[NSBundle infoDictionary]`, also used for `localizedInfoDictionary`.

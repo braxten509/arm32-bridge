@@ -194,7 +194,7 @@ fn wished_look(owner: Id) -> (Id, Id) {
     if attributes == 0 {
         return (0, 0);
     }
-    let found = |key: &str| collections::dictionary_get(attributes, string::make(key));
+    let found = |key: &str| collections::dictionary_named(attributes, key);
     (found("NSFont"), found("NSColor"))
 }
 

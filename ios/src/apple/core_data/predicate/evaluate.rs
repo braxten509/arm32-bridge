@@ -93,7 +93,7 @@ pub(super) fn value_of(expression_id: Id, object: Id, variables: Id) -> Id {
         Some(Expression::Constant(value)) => *value,
         Some(Expression::Evaluated) => object,
         Some(Expression::KeyPath(path)) => key_path_value(object, path),
-        Some(Expression::Variable(name)) => collections::dictionary_get(variables, string::make(name)),
+        Some(Expression::Variable(name)) => collections::dictionary_named(variables, name),
         Some(Expression::Aggregate(list)) => collections::array_from(
             &list
                 .iter()

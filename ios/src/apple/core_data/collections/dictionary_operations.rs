@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 
 use super::array::{array_from, array_items};
 use super::dictionary::{
-    dictionary_get, dictionary_init_objects_keys_count, dictionary_pairs, is_dictionary, INITIALIZER,
+    dictionary_get, dictionary_init_objects_keys_count, dictionary_named, dictionary_pairs, is_dictionary, INITIALIZER,
 };
 use super::number::{is_number, number_as_i64};
 use super::subclasses::{make_with_initializer, Initializer};
@@ -327,7 +327,7 @@ extern "C" fn dictionary_with_shared_key_set(class: Class, _: Sel, _key_set: Id)
 }
 
 fn attribute_object(this: Id, key: &str) -> Id {
-    dictionary_get(this, string::make(key))
+    dictionary_named(this, key)
 }
 
 fn attribute_i64(this: Id, key: &str) -> i64 {

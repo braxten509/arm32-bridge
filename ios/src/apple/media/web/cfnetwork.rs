@@ -12,7 +12,7 @@
 //! `CFHTTPStream` constructors/setters, and core `CFReadStream*` C entry points.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{Request, Response};
@@ -63,6 +63,8 @@ struct ReadStreamState {
     properties: HashMap<String, Id>,
 }
 
+/// Woken when an answer has come or a stream was closed; goes with the lock of `read_streams`.
+static ANSWERED: Condvar = Condvar::new();
 static READ_STREAM_CLASS: OnceLock<Class> = OnceLock::new();
 static READ_STREAM_TYPE_ID: OnceLock<usize> = OnceLock::new();
 
@@ -205,6 +207,9 @@ extern "C" fn cf_http_stream_set_proxy(http_stream: Id, proxy_host: Id, proxy_po
         (string::make("HTTPPort"), collections::number_int(proxy_port as i64)),
     ];
     let dictionary = collections::dictionary_from(&pairs);
+    for part in [pairs[0].0, pairs[1].0, pairs[1].1] {
+        release_if_nonzero(part);
+    }
     store_read_property(http_stream, "kCFStreamPropertyHTTPProxy".to_string(), dictionary);
     release_if_nonzero(dictionary);
 }
@@ -263,17 +268,28 @@ pub(super) extern "C" fn cf_read_stream_open(stream: Id) -> bool {
         }
         stream_clients::tell(stream, EVENT_OPEN_COMPLETED);
         retain_if_nonzero(stream);
-        std::thread::spawn(move || {
-            if fetch(stream, request_message, body_stream) {
-                tell_what_is_next(stream);
-            } else {
-                stream_clients::fail(stream, "kCFErrorDomainCFNetwork", NOT_CONNECTED);
-            }
+        let work = move || {
+            answer(stream, request_message, body_stream);
             release_if_nonzero(stream);
-        });
+        };
+        if std::thread::Builder::new().spawn(work).is_err() {
+            work();
+        }
         return true;
     }
-    fetch(stream, request_message, body_stream)
+    stream_clients::tell(stream, EVENT_OPEN_COMPLETED);
+    answer(stream, request_message, body_stream);
+    // Also when the request failed, as measured: reading then says so.
+    true
+}
+
+/// Runs the request and tells how it went.
+fn answer(stream: Id, request_message: Id, body_stream: Id) {
+    if fetch(stream, request_message, body_stream) {
+        tell_what_is_next(stream);
+    } else {
+        stream_clients::fail(stream, "kCFErrorDomainCFNetwork", NOT_CONNECTED);
+    }
 }
 
 /// Tells the client that there is more to read, or that there never will be.
@@ -310,6 +326,7 @@ fn fetch(stream: Id, request_message: Id, body_stream: Id) -> bool {
             return false;
         };
         (state.opened, state.is_waiting) = (true, false);
+        ANSWERED.notify_all();
         match response_object {
             Some((response_id, body)) => {
                 let old = state.response_message;
@@ -365,6 +382,13 @@ pub(super) extern "C" fn cf_read_stream_read(stream: Id, buffer: *mut u8, max_le
         return runtime::send(stream, "read:maxLength:", &[buffer as usize, max_length as usize]) as isize;
     }
     let mut table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
+    // As on Apple's system, reading waits for the answer.
+    while table
+        .get(&stream)
+        .is_some_and(|state| state.is_waiting && !state.closed)
+    {
+        table = ANSWERED.wait(table).unwrap_or_else(|poison| poison.into_inner());
+    }
     let Some(state) = table.get_mut(&stream) else {
         return -1;
     };
@@ -397,6 +421,7 @@ pub(super) extern "C" fn cf_read_stream_close(stream: Id) {
     if let Some(state) = table.get_mut(&stream) {
         // One that failed stays failed.
         state.closed = !state.failed;
+        ANSWERED.notify_all();
     }
 }
 

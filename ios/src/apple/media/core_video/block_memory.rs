@@ -58,6 +58,11 @@ impl BorrowedMemory {
         }
     }
 
+    /// Leaves the block with the caller, who isn't told.
+    pub(crate) fn leave(mut self) {
+        self.release = MemoryRelease::Custom { free: 0, context: 0 };
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts((self.address + self.offset) as *const u8, self.length) }
     }

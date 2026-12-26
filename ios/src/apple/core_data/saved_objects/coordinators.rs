@@ -500,10 +500,12 @@ extern "C" fn url_of_store(_: Id, _: Sel, store: Id) -> Id {
 
 extern "C" fn set_url_of_store(_: Id, _: Sel, store: Id, url: Id) -> bool {
     runtime::send(store, "setURL:", &[url]);
+    // Asked for before anything is locked, as it runs methods.
+    let path = path_of(url);
     // A database stays open where it is; one that is written whole goes to the new place.
     if let Some(held) = state().stores.get_mut(&store) {
         if held.type_name != "SQLite" {
-            held.path = path_of(url);
+            held.path = path;
         }
     }
     true

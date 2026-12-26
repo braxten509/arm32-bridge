@@ -267,6 +267,10 @@ fn below(item: &Item, alpha: f64, scenery: &Scenery) -> Vec<Piece> {
     for child in children {
         collect(child, item.to_pixel, alpha, 0.0, false, &mut content, item.depth + 1);
     }
+    if let Some(lights) = scenery.lights.with_those_in(&content) {
+        let scale = scenery.scale;
+        return pieces_of(content, &Scenery { scale, lights });
+    }
     pieces_of(content, scenery)
 }
 

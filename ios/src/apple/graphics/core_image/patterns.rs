@@ -116,7 +116,7 @@ impl Effect for Pattern {
                 }
                 Pattern::RoundBox { around, radius, .. } => {
                     let half = (around.size.width / 2.0, around.size.height / 2.0);
-                    let radius = radius.clamp(0.0, half.0.min(half.1));
+                    let radius = radius.max(0.0).min(half.0.min(half.1).max(0.0));
                     let past = |place: f64, start: f64, half: f64| (place - start - half).abs() - half + radius;
                     let (across, up) = (past(x, around.origin.x, half.0), past(y, around.origin.y, half.1));
                     let far = across.max(0.0).hypot(up.max(0.0)) + across.max(up).min(0.0) - radius;

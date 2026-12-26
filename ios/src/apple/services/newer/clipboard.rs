@@ -50,7 +50,7 @@ fn values(board: Id, kinds: &[&str]) -> Vec<Id> {
     let value = |item: Id| {
         kinds
             .iter()
-            .map(|kind| collections::dictionary_get(item, string::make(kind)))
+            .map(|kind| collections::dictionary_named(item, kind))
             .find(|value| *value != 0)
     };
     items(board).into_iter().filter_map(value).collect()

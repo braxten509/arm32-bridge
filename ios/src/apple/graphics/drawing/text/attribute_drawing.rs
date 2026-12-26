@@ -55,7 +55,7 @@ impl Style {
     fn of_attributes(attributes: Id) -> Style {
         Style::from(|name| match attributes {
             0 => 0,
-            _ => collections::dictionary_get(attributes, string::make(name)),
+            _ => collections::dictionary_named(attributes, name),
         })
     }
 

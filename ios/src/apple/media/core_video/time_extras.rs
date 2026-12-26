@@ -12,6 +12,7 @@ use super::time::{
     TIME_POSITIVE_INFINITY, TIME_ROUNDED, TIME_VALID,
 };
 use crate::apple::core_data::{collections, string};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
 
@@ -215,13 +216,24 @@ extern "C" fn time_as_dictionary(time: CmTime, _allocator: usize) -> Id {
         ("epoch", time.epoch),
         ("flags", i64::from(time.flags)),
     ];
-    collections::dictionary_from(&parts.map(|(name, number)| (string::make(name), collections::number_int(number))))
+    dictionary_of(parts.map(|(name, number)| (name, collections::number_int(number))))
+}
+
+/// A dictionary of values that are given up to it.
+fn dictionary_of<const COUNT: usize>(parts: [(&str, Id); COUNT]) -> Id {
+    let pairs = parts.map(|(name, value)| (string::make(name), value));
+    let dictionary = collections::dictionary_from(&pairs);
+    for (name, value) in pairs {
+        counted::release(name);
+        counted::release(value);
+    }
+    dictionary
 }
 
 extern "C" fn range_as_dictionary(range: CmTimeRange, allocator: usize) -> Id {
-    collections::dictionary_from(&[
-        (string::make("start"), time_as_dictionary(range.start, allocator)),
-        (string::make("duration"), time_as_dictionary(range.duration, allocator)),
+    dictionary_of([
+        ("start", time_as_dictionary(range.start, allocator)),
+        ("duration", time_as_dictionary(range.duration, allocator)),
     ])
 }
 
@@ -229,7 +241,7 @@ extern "C" fn range_from_dictionary(dictionary: Id) -> CmTimeRange {
     if dictionary == 0 || !collections::is_dictionary(dictionary) {
         return CmTimeRange::default();
     }
-    let part = |name: &str| time_from_dictionary(collections::dictionary_get(dictionary, string::make(name)));
+    let part = |name: &str| time_from_dictionary(collections::dictionary_named(dictionary, name));
     CmTimeRange {
         start: part("start"),
         duration: part("duration"),

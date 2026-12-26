@@ -431,7 +431,7 @@ fn sound_places(sample: Id) -> Option<(Id, Asbd, Vec<AudioBuffer>)> {
     let block = sample_data_buffer(sample);
     let description = sample_format_description(sample);
     let format = with_part_ref(description, |part| part.format.clone()).flatten()?;
-    let (start, length) = with_part_ref(block, |part| (part.bytes().as_ptr() as usize, part.bytes().len()))?;
+    let (start, length) = with_part_ref(block, |part| (part.shown_bytes().as_ptr() as usize, part.bytes().len()))?;
     let apart = format.flags & FLAG_NOT_INTERLEAVED != 0;
     let count = if apart { format.channels.max(1) as usize } else { 1 };
     let each = length / count;
@@ -532,7 +532,7 @@ unsafe extern "C" fn block_access(block: Id, offset: usize, length: usize, _spar
         return BLOCK_BAD_POINTER;
     }
     with_part_ref(block, |part| {
-        match part.bytes().get(offset..offset.saturating_add(length)) {
+        match part.shown_bytes().get(offset..offset.saturating_add(length)) {
             Some(bytes) => {
                 *out = bytes.as_ptr() as usize;
                 0
@@ -599,7 +599,7 @@ extern "C" fn block_append(block: Id, source: Id, offset: usize, length: usize, 
     with_part_mut(block, |part| {
         let mut gathered = part.bytes().to_vec();
         gathered.extend_from_slice(&bytes);
-        part.data = std::sync::Arc::new(gathered);
+        part.replace_data(gathered);
         0
     })
     .unwrap_or(BLOCK_BAD_POINTER)

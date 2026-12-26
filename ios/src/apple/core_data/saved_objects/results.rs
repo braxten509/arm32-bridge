@@ -130,12 +130,14 @@ fn search(controller: Id) -> Result<Vec<Section>, Id> {
     Ok(sections)
 }
 
-/// Keeps what was found, with its objects held: the context may let go of them.
-fn remember(controller: Id, sections: Vec<Section>) {
+/// Keeps what was found, with its objects held: the context may let go of them. Gives back what was known before,
+/// for the caller to let go of.
+#[must_use]
+fn remember(controller: Id, sections: Vec<Section>) -> Vec<Section> {
     let objects = sections.iter().flat_map(|section| &section.objects);
     objects.for_each(|&object| counted::keep(object));
     let old = known().get_or_insert_with(HashMap::new).insert(controller, sections);
-    old.into_iter().flatten().for_each(|section| let_go(&section));
+    old.unwrap_or_default()
 }
 
 fn let_go(section: &Section) {
@@ -309,7 +311,7 @@ fn tell_delegate(controller: Id, delegate: Id, old: &[Section], new: Vec<Section
         }
     };
     tell("controllerWillChangeContent:", &[controller]);
-    remember(controller, new.clone());
+    let gone = remember(controller, new.clone());
     let named = |sections: &[Section], name: &str| sections.iter().any(|section| section.name == name);
     let about_section = "controller:didChangeSection:atIndex:forChangeType:";
     for (index, section) in old
@@ -335,6 +337,8 @@ fn tell_delegate(controller: Id, delegate: Id, old: &[Section], new: Vec<Section
         );
     }
     tell("controllerDidChangeContent:", &[controller]);
+    // Only now: the delegate was told of objects that nobody else may hold.
+    gone.iter().for_each(let_go);
 }
 
 // ----- Methods -----
@@ -376,7 +380,7 @@ extern "C" fn init(this: Id, _: Sel, request: Id, context: Id, path: Id, cache: 
 extern "C" fn perform(this: Id, _: Sel, error: *mut Id) -> bool {
     match search(this) {
         Ok(sections) => {
-            remember(this, sections);
+            remember(this, sections).iter().for_each(let_go);
             true
         }
         Err(problem) => {

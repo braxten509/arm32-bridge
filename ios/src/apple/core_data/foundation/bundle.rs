@@ -46,7 +46,7 @@ static BUNDLES: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
 /// Returns `CFBundleIdentifier` from the app's `Info.plist`, or `"unknown.app"` if missing.
 pub fn bundle_identifier() -> String {
     let info = info_dictionary_object();
-    let value = collections::dictionary_get(info, string::make("CFBundleIdentifier"));
+    let value = collections::dictionary_named(info, "CFBundleIdentifier");
     if value == 0 {
         "unknown.app".into()
     } else {
@@ -476,7 +476,7 @@ extern "C" fn cf_bundle_copy_bundle_url(bundle: Id) -> Id {
 /// or without the key a file with the folder's name. Also whether the key named it.
 pub(super) fn program_file(this: Id) -> (String, bool) {
     let folder = bundle_path_of(this);
-    let name = collections::dictionary_get(info_for_bundle(this), string::make("CFBundleExecutable"));
+    let name = collections::dictionary_named(info_for_bundle(this), "CFBundleExecutable");
     let (name, named) = if name != 0 {
         (string::get(name), true)
     } else {

@@ -7,6 +7,7 @@
 //! counts, names, and `NSMapTable`/`NSHashTable` as C functions.
 
 use crate::apple::core_data::{collections, string};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::heap;
 use crate::apple_system::mach::APPLE_PAGE_SIZE;
@@ -49,7 +50,7 @@ pub(super) fn register(registry: &mut Registry) {
         ("NSAllMapTableValues", map_values as usize),
         ("NSCountMapTable", table_count as usize),
         ("NSResetMapTable", table_reset as usize),
-        ("NSFreeMapTable", table_reset as usize),
+        ("NSFreeMapTable", table_free as usize),
         ("NSHashGet", hash_get as usize),
         ("NSHashInsert", hash_insert as usize),
         ("NSHashInsertKnownAbsent", hash_insert as usize),
@@ -58,7 +59,7 @@ pub(super) fn register(registry: &mut Registry) {
         ("NSAllHashTableObjects", hash_objects as usize),
         ("NSCountHashTable", table_count as usize),
         ("NSResetHashTable", table_reset as usize),
-        ("NSFreeHashTable", table_reset as usize),
+        ("NSFreeHashTable", table_free as usize),
     ] {
         registry.function(name, function);
     }
@@ -203,6 +204,11 @@ extern "C" fn table_count(table: Id) -> usize {
 
 extern "C" fn table_reset(table: Id) {
     runtime::send(table, "removeAllObjects", &[]);
+}
+
+/// Gives the table up. As measured, one that somebody else holds too keeps what is in it.
+extern "C" fn table_free(table: Id) {
+    counted::release(table);
 }
 
 extern "C" fn hash_get(table: Id, object: Id) -> Id {

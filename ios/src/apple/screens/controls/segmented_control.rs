@@ -116,7 +116,7 @@ fn title_look(this: Id, chosen: bool) -> (Id, [f64; 4]) {
         if attributes == 0 {
             0
         } else {
-            collections::dictionary_get(attributes, crate::apple::core_data::string::make(name))
+            collections::dictionary_named(attributes, name)
         }
     };
     let title_font = match entry("NSFont") {

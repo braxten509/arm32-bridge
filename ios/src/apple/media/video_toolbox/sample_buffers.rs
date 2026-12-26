@@ -302,7 +302,7 @@ extern "C" fn block_buffer_append_memory(
                 Some(memory) => gathered.extend_from_slice(memory.bytes()),
                 None => gathered.resize(total, 0),
             }
-            part.data = Arc::new(gathered);
+            part.replace_data(gathered);
         }
         // Kept until the buffer dies, when each goes back to its owner. A refused block stays
         // outside, so it is returned with no lock held.

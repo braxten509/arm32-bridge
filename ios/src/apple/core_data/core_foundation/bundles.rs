@@ -369,8 +369,8 @@ extern "C" fn cf_bundle_get_package_info_in_directory(
         return false;
     };
     let info = info_dict_for_directory(&path);
-    let type_value = collections::dictionary_get(info, string::make("CFBundlePackageType"));
-    let creator_value = collections::dictionary_get(info, string::make("CFBundleSignature"));
+    let type_value = collections::dictionary_named(info, "CFBundlePackageType");
+    let creator_value = collections::dictionary_named(info, "CFBundleSignature");
     unsafe {
         if !package_type.is_null() {
             *package_type = if type_value != 0 {

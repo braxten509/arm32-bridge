@@ -248,7 +248,7 @@ fn is_bypassed_host(host: &str, proxy_settings: Id) -> bool {
     if dictionary_int(proxy_settings, "ExcludeSimpleHostnames").unwrap_or(0) != 0 && !host.contains('.') {
         return true;
     }
-    let exceptions = collections::dictionary_get(proxy_settings, string::make("ExceptionsList"));
+    let exceptions = collections::dictionary_named(proxy_settings, "ExceptionsList");
     if exceptions == 0 || !collections::is_array(exceptions) {
         return false;
     }
@@ -273,7 +273,7 @@ fn is_bypassed_host(host: &str, proxy_settings: Id) -> bool {
 }
 
 fn dictionary_string(dictionary: Id, key: &str) -> Option<String> {
-    let value = collections::dictionary_get(dictionary, string::make(key));
+    let value = collections::dictionary_named(dictionary, key);
     if value == 0 {
         return None;
     }
@@ -286,7 +286,7 @@ fn dictionary_string(dictionary: Id, key: &str) -> Option<String> {
 }
 
 fn dictionary_int(dictionary: Id, key: &str) -> Option<i64> {
-    let value = collections::dictionary_get(dictionary, string::make(key));
+    let value = collections::dictionary_named(dictionary, key);
     if value == 0 {
         return None;
     }

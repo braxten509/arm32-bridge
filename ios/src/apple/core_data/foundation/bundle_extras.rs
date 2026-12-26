@@ -194,7 +194,7 @@ extern "C" fn class_named(this: Id, selector: Sel, name: Id) -> Class {
 
 extern "C" fn development_localization(this: Id, _: Sel) -> Id {
     let info = info_for_bundle(this);
-    let value = collections::dictionary_get(info, string::make("CFBundleDevelopmentRegion"));
+    let value = collections::dictionary_named(info, "CFBundleDevelopmentRegion");
     if value != 0 && !string::get(value).is_empty() {
         value
     } else {

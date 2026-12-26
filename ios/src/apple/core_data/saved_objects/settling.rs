@@ -152,8 +152,13 @@ impl<'all> Hand<'all> {
 
     /// The place of a relationship's other end in the object at that end.
     fn way_back(&mut self, other: Key, inverse: Option<&String>) -> Option<usize> {
-        let at = self.place_of(other)?;
-        self.model.shapes[self.going[at].shape].place(inverse?)
+        self.field_of(other, inverse?)
+    }
+
+    /// The place of a field in an object of whatever kind.
+    fn field_of(&mut self, key: Key, name: &str) -> Option<usize> {
+        let at = self.place_of(key)?;
+        self.model.shapes[self.going[at].shape].place(name)
     }
 
     /// Has everything that names `from` name `to` instead, or nothing. With `with_single` also the one object that
@@ -164,7 +169,7 @@ impl<'all> Hand<'all> {
         };
         let model = self.model;
         let cells = self.going[at].cells.clone().unwrap_or_default();
-        for (place, (field, cell)) in model.shapes[self.going[at].shape].fields.iter().zip(cells).enumerate() {
+        for (field, cell) in model.shapes[self.going[at].shape].fields.iter().zip(cells) {
             let Some(link) = field.link() else {
                 continue;
             };
@@ -178,7 +183,8 @@ impl<'all> Hand<'all> {
                 if let Some(back) = self.way_back(other, link.inverse.as_ref()) {
                     self.change(other, back, |cell| replaced(cell, from, heir));
                 }
-                if let Some(heir) = heir {
+                // The heir may be of another kind, with its fields in other places.
+                if let Some((heir, place)) = heir.and_then(|heir| Some((heir, self.field_of(heir, &field.name)?))) {
                     self.change(heir, place, |cell| added(cell, other, link.many));
                 }
             }
@@ -193,7 +199,7 @@ impl<'all> Hand<'all> {
         }
     }
 
-    /// Gives `to` all the values of `from`, and what is linked to it.
+    /// Gives `to` all the values of `from` it has fields for, and what is linked to it.
     pub(super) fn pass_on_everything(&mut self, from: Key, to: Key) {
         let (Some(source), Some(target)) = (self.place_of(from), self.place_of(to)) else {
             return;
@@ -201,10 +207,14 @@ impl<'all> Hand<'all> {
         let model = self.model;
         let values = self.going[source].cells.clone().unwrap_or_default();
         let before = self.going[target].cells.clone().unwrap_or_default();
+        let source = &model.shapes[self.going[source].shape];
         let fields = model.shapes[self.going[target].shape].fields.iter().enumerate();
-        for (((place, field), value), before) in fields.zip(values).zip(before) {
+        for ((place, field), before) in fields.zip(before) {
+            let Some(value) = source.place(&field.name).and_then(|place| values.get(place)) else {
+                continue;
+            };
             match &field.sort {
-                Sort::Attribute { .. } => self.change(to, place, |_| value),
+                Sort::Attribute { .. } => self.change(to, place, |_| value.clone()),
                 Sort::Link(link) if !link.many => {
                     if let Cell::One(other) = before {
                         if let Some(back) = self.way_back(other, link.inverse.as_ref()) {

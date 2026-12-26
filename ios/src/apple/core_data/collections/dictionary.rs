@@ -67,6 +67,14 @@ pub fn dictionary_get(object: Id, key: Id) -> Id {
     stored_value(object, key)
 }
 
+/// Looks up a key given as text, for which a string is made and given up again.
+pub fn dictionary_named(object: Id, name: &str) -> Id {
+    let key = string::make(name);
+    let value = dictionary_get(object, key);
+    counted::release(key);
+    value
+}
+
 /// Looks up `key` in our own storage, without a message.
 fn stored_value(object: Id, key: Id) -> Id {
     if object == 0 {

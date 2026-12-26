@@ -291,3 +291,6 @@ Known differences:
 - 2026-12-25: file and web streams of the C layer tell their listener what happens (`core_foundation/stream_clients.rs`),
   which older download libraries wait for. Real connections to other computers through them are not made; they answer
   "network unreachable". Map distances (`services/map_math.rs`) are as Apple's, and an address book is empty.
+- 2026-12-25: the last two reviews (drawing; everything else) are worked in: 21 of 23 points, the other two were refuted by
+  Apple's simulator (`review_answers_four`, `review_answers_five`, `lights_inside` of the check programs). Look up a
+  dictionary by a name with `collections::dictionary_named`, which leaves no string behind.

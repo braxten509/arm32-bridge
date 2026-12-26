@@ -427,7 +427,7 @@ fn cleanup_key(object: Id) {
 }
 
 fn attribute_string(dictionary: Id, key: &str) -> Option<String> {
-    let value = collections::dictionary_get(dictionary, string::make(key));
+    let value = collections::dictionary_named(dictionary, key);
     if value != 0 && string::is_string(value) {
         Some(string::get(value))
     } else {

@@ -253,15 +253,13 @@ impl Running {
         let room = MOST_PARTICLES - trail.particles.len().min(MOST_PARTICLES);
         let count = (trail.due as usize).min(room);
         trail.due -= trail.due.floor();
+        let nursery = Nursery::new(&quiet, MATRIX4_IDENTITY);
         for number in 0..count {
             // Evenly among them, wherever the count of the last step ended.
             let from = &self.particles[(trail.births + number) % self.particles.len()];
             let at = matrix4_transform_point(place, from.at);
-            let nursery = Nursery::new(&quiet, matrix4_make_translation(at.x, at.y, at.z));
             let mut born = nursery.bear(&quiet);
-            if quiet.local {
-                born.at = vector3_add(born.at, at);
-            }
+            born.at = vector3_add(born.at, at);
             trail.particles.push(born);
         }
         trail.births = (trail.births + count) % self.particles.len().max(1);
@@ -276,7 +274,7 @@ impl Running {
         }
         let at_once = settings.emission.0 <= 0.0;
         if !at_once {
-            let left = (self.round.0 - self.time).clamp(0.0, seconds);
+            let left = (self.round.0 - self.time).min(seconds).max(0.0);
             self.due += varied(settings.rate).max(0.0) * left;
         }
         self.time += seconds;

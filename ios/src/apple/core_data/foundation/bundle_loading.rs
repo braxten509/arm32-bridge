@@ -202,7 +202,7 @@ pub(crate) fn symbol_address(bundle: Id, name: &str) -> usize {
 
 /// The class `NSPrincipalClass` names, else the first one in the bundle's own file.
 pub(crate) fn principal_class(bundle: Id) -> Class {
-    let value = collections::dictionary_get(info_for_bundle(bundle), string::make("NSPrincipalClass"));
+    let value = collections::dictionary_named(info_for_bundle(bundle), "NSPrincipalClass");
     if value != 0 {
         return runtime::class_named(&string::get(value));
     }

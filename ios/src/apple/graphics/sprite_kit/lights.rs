@@ -178,6 +178,7 @@ pub(super) fn read_saved(light: Id, saved: &Saved) {
 
 // ----- The lights of a scene -----
 
+#[derive(Clone)]
 pub(super) struct Light {
     /// In pixels, from the top left.
     at: Point,
@@ -229,6 +230,20 @@ pub(super) fn lights_of(items: &[Item], size: (f64, f64)) -> Lights {
 // ----- Lit sprites -----
 
 impl Lights {
+    /// These lights and those among `items`, what a crop or effect node holds: as measured, a light in there lights
+    /// what is in there with it. `None` when there are no more.
+    pub(super) fn with_those_in(&self, items: &[Item]) -> Option<Lights> {
+        if self.size == (0.0, 0.0) {
+            return None;
+        }
+        let mut lights = lights_of(items, self.size);
+        if lights.all.is_empty() {
+            return None;
+        }
+        lights.all.extend(self.all.iter().cloned());
+        Some(lights)
+    }
+
     fn among(&self, mask: u32) -> impl Iterator<Item = &Light> {
         self.all.iter().filter(move |light| light.category & mask != 0)
     }

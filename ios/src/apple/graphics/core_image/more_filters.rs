@@ -24,6 +24,8 @@ const LARGEST: f64 = 500.0;
 const MOTION_SIGMA: f64 = 1.05;
 /// How much of the way to the center a zoom blur looks per unit of its amount.
 const ZOOM_SHARE: f64 = 0.02;
+/// A picture made smaller than this would need far too many pixels to be read for each one.
+const LEAST_SCALE: f64 = 1.0e-3;
 
 fn made(effect: impl Effect + 'static) -> Option<Arc<Recipe>> {
     Some(Arc::new(Recipe::Made(Box::new(effect))))
@@ -167,7 +169,7 @@ pub(super) fn build_more(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>>
         "CILanczosScaleTransform" | "CIBicubicScaleTransform" => {
             let scale = number("inputScale");
             let scale = (scale * number("inputAspectRatio"), scale);
-            if !(scale.0 > 0.0 && scale.1 > 0.0) {
+            if !(scale.0 >= LEAST_SCALE && scale.1 >= LEAST_SCALE) {
                 return None;
             }
             made(Resized { input, scale })

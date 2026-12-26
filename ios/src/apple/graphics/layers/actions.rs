@@ -116,11 +116,11 @@ fn action_for(layer: Id, key: &'static str) -> Option<Action> {
         if style == 0 || !collections::is_dictionary(style) {
             break;
         }
-        let found = in_dictionary(collections::dictionary_get(style, string::make("actions")));
+        let found = in_dictionary(collections::dictionary_named(style, "actions"));
         if found != 0 {
             return non_null(found).map(Action::Object);
         }
-        style = collections::dictionary_get(style, string::make("style"));
+        style = collections::dictionary_named(style, "style");
     }
     let class = lock().class_of(layer);
     let found = runtime::send(class, "defaultActionForKey:", &[name]);

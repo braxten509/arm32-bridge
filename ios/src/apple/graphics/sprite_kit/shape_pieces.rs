@@ -58,6 +58,10 @@ fn change_inside(quad: &mut Quad, shape: &ShapeState, item: &Item, shader: Id) {
     }
 }
 
+/// The shortest copy of a texture along a line, in points, and the most copies along one.
+const LEAST_COPY: f64 = 0.5;
+const MOST_COPIES: f64 = 4096.0;
+
 /// What a line is colored with.
 enum LineLook {
     Shader(Shade),
@@ -78,7 +82,8 @@ fn add_line(pieces: &mut Vec<Piece>, shape: &ShapeState, item: &Item, shader: Id
         LineLook::Shader(shade)
     } else if let Some(texture) = texture_state(shape.stroke_texture).filter(|texture| texture.bitmap.is_some()) {
         let natural = shape.line_width * texture.size.width / texture.size.height.max(f64::MIN_POSITIVE);
-        let copies = (length / natural).floor().max(1.0);
+        // A texture that is hardly wide at all would need no end of copies.
+        let copies = (length / natural.max(LEAST_COPY)).floor().clamp(1.0, MOST_COPIES);
         LineLook::Texture(texture, length / copies)
     } else {
         return false;

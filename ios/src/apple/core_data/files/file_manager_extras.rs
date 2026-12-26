@@ -449,14 +449,14 @@ extern "C" fn set_attributes(_this: Id, _: Sel, attributes: Id, path: Id, error:
     if attributes == 0 {
         return true;
     }
-    let permissions = collections::dictionary_get(attributes, string::make("NSFilePosixPermissions"));
+    let permissions = collections::dictionary_named(attributes, "NSFilePosixPermissions");
     if permissions != 0 {
         let mode = collections::number_as_i64(permissions) as u32 & 0o7777;
         if let Err(io_error) = fs::set_permissions(&target, fs::Permissions::from_mode(mode)) {
             return answered(Err(io_error), Doing::Saving, &target, error);
         }
     }
-    let modified = collections::dictionary_get(attributes, string::make("NSFileModificationDate"));
+    let modified = collections::dictionary_named(attributes, "NSFileModificationDate");
     if modified != 0 {
         let unix_seconds = extras::date_value(modified) + APPLE_EPOCH_OFFSET_SECONDS;
         let whole = unix_seconds.floor() as libc::time_t;

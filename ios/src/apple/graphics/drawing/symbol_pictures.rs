@@ -8,6 +8,9 @@
 //!
 //! Main parts, in order: finding the drawing for a name (`super::symbol_shapes`), drawing it, and the wheel.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use super::context_calls::{
     graphics_begin_image_context_with_options, graphics_end_image_context,
     graphics_get_image_from_current_image_context,
@@ -30,6 +33,11 @@ pub const SIDE_PER_POINT: f64 = 1.2;
 /// A line's width in a square of side 1, at the usual weight.
 const LINE: f64 = 0.09;
 const ROUND: i32 = 1;
+/// How many drawn symbols are kept at most.
+const MOST_KEPT: usize = 256;
+
+/// What tells drawn symbols apart: the name, then side, weight and screen scale.
+type Look = (String, [u64; 3]);
 
 /// What is around a drawing: `xmark.circle`, `plus.square.fill`.
 #[derive(Clone, Copy, PartialEq)]
@@ -86,8 +94,31 @@ pub fn is_drawn_symbol(name: &str) -> bool {
 }
 
 /// An autoreleased template picture for a symbol beside letters of `points` size, `weight` times the usual thickness.
+///
+/// Each is drawn once, and every caller gets an image of its own with those pixels.
 pub fn symbol_picture(name: &str, points: f64, weight: f64) -> Id {
+    static DRAWN: Mutex<Option<HashMap<Look, Id>>> = Mutex::new(None);
     let side = (points * SIDE_PER_POINT * 8.0).round().clamp(8.0, 8192.0) / 8.0;
+    let look = (
+        name.to_string(),
+        [side, weight, views::screen_points().2].map(f64::to_bits),
+    );
+    let drawn = || DRAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = drawn().as_ref().and_then(|all| all.get(&look).copied());
+    let picture = known.unwrap_or_else(|| {
+        let picture = drawn_symbol(name, side, weight);
+        let mut all = drawn();
+        let all = all.get_or_insert_with(HashMap::new);
+        // One that isn't kept is just drawn again the next time.
+        if picture != 0 && all.len() < MOST_KEPT {
+            all.entry(look).or_insert_with(|| counted::retain(picture));
+        }
+        picture
+    });
+    views::image_changed(picture, |info| info.rendering_mode = TEMPLATE)
+}
+
+fn drawn_symbol(name: &str, side: f64, weight: f64) -> Id {
     let symbol = symbol(name).unwrap_or(Symbol {
         marks: &[],
         around: Around::Circle,
@@ -103,7 +134,7 @@ pub fn symbol_picture(name: &str, points: f64, weight: f64) -> Id {
     draw(context, &symbol, side, weight);
     let picture = graphics_get_image_from_current_image_context();
     graphics_end_image_context();
-    views::image_changed(picture, |info| info.rendering_mode = TEMPLATE)
+    picture
 }
 
 fn draw(context: Id, symbol: &Symbol, side: f64, weight: f64) {

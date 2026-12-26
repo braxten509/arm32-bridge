@@ -298,9 +298,9 @@ extern "C" fn cf_http_message_apply_credential_dictionary(
     if dictionary == 0 || !collections::is_dictionary(dictionary) {
         return fail_http_error(error, AUTH_ERROR_BAD_USERNAME);
     }
-    let username_value = collections::dictionary_get(dictionary, string::make("kCFHTTPAuthenticationUsername"));
-    let password_value = collections::dictionary_get(dictionary, string::make("kCFHTTPAuthenticationPassword"));
-    let domain_value = collections::dictionary_get(dictionary, string::make("kCFHTTPAuthenticationAccountDomain"));
+    let username_value = collections::dictionary_named(dictionary, "kCFHTTPAuthenticationUsername");
+    let password_value = collections::dictionary_named(dictionary, "kCFHTTPAuthenticationPassword");
+    let domain_value = collections::dictionary_named(dictionary, "kCFHTTPAuthenticationAccountDomain");
     if username_value == 0 {
         return fail_http_error(error, AUTH_ERROR_BAD_USERNAME);
     }

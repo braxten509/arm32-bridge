@@ -538,7 +538,7 @@ extern "C" fn locale_identifier_from_components(_class: Class, _selector: Sel, d
         return 0;
     }
     let read = |key: &str| -> Option<String> {
-        let value = collections::dictionary_get(dictionary, string::make(key));
+        let value = collections::dictionary_named(dictionary, key);
         (value != 0).then(|| string::get(value)).filter(|text| !text.is_empty())
     };
     let mut parts = Vec::new();

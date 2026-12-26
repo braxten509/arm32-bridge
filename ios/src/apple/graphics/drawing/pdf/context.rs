@@ -310,7 +310,7 @@ fn aux_string(dictionary: Id, key: &str) -> Option<String> {
     if dictionary == 0 || !collections::is_dictionary(dictionary) {
         return None;
     }
-    let value = collections::dictionary_get(dictionary, string::make(key));
+    let value = collections::dictionary_named(dictionary, key);
     if value != 0 && string::is_string(value) {
         Some(string::get(value))
     } else {
@@ -322,7 +322,7 @@ fn page_info_media_box(dictionary: Id) -> Option<Rect> {
     if dictionary == 0 || !collections::is_dictionary(dictionary) {
         return None;
     }
-    let value = collections::dictionary_get(dictionary, string::make(KEY_PDF_MEDIA_BOX));
+    let value = collections::dictionary_named(dictionary, KEY_PDF_MEDIA_BOX);
     if value != 0 && data::is_data(value) {
         let bytes = data::bytes(value);
         if bytes.len() >= RECT_DATA_BYTES {

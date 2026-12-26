@@ -256,9 +256,9 @@ extern "C" fn cf_locale_create_identifier_from_components(_allocator: usize, dic
     if dictionary == 0 {
         return string::make("");
     }
-    let language = collections::dictionary_get(dictionary, string::make("kCFLocaleLanguageCodeKey"));
-    let script = collections::dictionary_get(dictionary, string::make("kCFLocaleScriptCodeKey"));
-    let country = collections::dictionary_get(dictionary, string::make("kCFLocaleCountryCodeKey"));
+    let language = collections::dictionary_named(dictionary, "kCFLocaleLanguageCodeKey");
+    let script = collections::dictionary_named(dictionary, "kCFLocaleScriptCodeKey");
+    let country = collections::dictionary_named(dictionary, "kCFLocaleCountryCodeKey");
     let mut parts = Vec::new();
     if language != 0 {
         parts.push(string::get(language));

@@ -123,7 +123,7 @@ fn code_of(error: Id) -> isize {
 
 /// An entry of userInfo (the reason, the suggestion), else its domain's provider's, else nil.
 fn info_text(error: Id, key: &str) -> Id {
-    match collections::dictionary_get(runtime::send(error, "userInfo", &[]), string::make(key)) {
+    match collections::dictionary_named(runtime::send(error, "userInfo", &[]), key) {
         0 => error_providers::provided(error, &domain_of(error), key),
         own => own,
     }

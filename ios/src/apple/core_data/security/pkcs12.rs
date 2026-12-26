@@ -96,7 +96,7 @@ extern "C" fn sec_pkcs12_import(pkcs12_data: Id, options: Id, items_out: *mut Id
         return PARAM_ERROR;
     }
     let passphrase = if options != 0 && collections::is_dictionary(options) {
-        let value = collections::dictionary_get(options, string::make("passphrase"));
+        let value = collections::dictionary_named(options, "passphrase");
         if value != 0 && string::is_string(value) {
             Some(string::get(value))
         } else {

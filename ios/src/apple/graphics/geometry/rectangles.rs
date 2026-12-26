@@ -10,7 +10,7 @@
 
 use super::{Point, Rect, Size};
 use crate::apple::core_data::collections::{
-    dictionary_from, dictionary_get, is_dictionary, is_number, number_as_f64, number_float,
+    dictionary_from, dictionary_named, is_dictionary, is_number, number_as_f64, number_float,
 };
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
@@ -357,7 +357,7 @@ extern "C" fn rect_intersects_rect(first: Rect, second: Rect) -> bool {
 }
 
 fn dictionary_number(dictionary: Id, key: &str) -> Option<f64> {
-    Some(dictionary_get(dictionary, string::make(key)))
+    Some(dictionary_named(dictionary, key))
         .filter(|&entry| is_number(entry))
         .map(number_as_f64)
 }

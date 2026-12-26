@@ -289,7 +289,7 @@ pub(super) extern "C" fn storage_from_drawable(this: Id, _: Sel, target: Enum, l
         return false;
     }
     let properties = runtime::send(layer, "drawableProperties", &[]);
-    let color = collections::dictionary_get(properties, string::make("EAGLDrawablePropertyColorFormat"));
+    let color = collections::dictionary_named(properties, "EAGLDrawablePropertyColorFormat");
     let format = if color != 0
         && matches!(
             string::get(color).as_str(),

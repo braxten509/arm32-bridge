@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::effect::{held, luma_of, mixed, painted, Effect};
 use super::raster::{Area, Raster};
-use super::recipe::{area_within, covering, endless, grown, intersection, is_empty, is_endless, union, Recipe};
+use super::recipe::{area_within, covering, grown, intersection, is_empty, is_endless, union, Recipe};
 use crate::apple::graphics::geometry::Rect;
 
 /// One picture turning into another; `share(x, y)` of the second shows.
@@ -101,17 +101,44 @@ fn side_of(weights: &[f32]) -> usize {
 
 /// The largest or smallest of each part along rows, then along columns.
 fn extreme(source: &Raster, area: Area, reach: i64, pick: fn(f32, f32) -> f32) -> Option<Raster> {
-    let across = |from: &Raster, area: Area, (right, up): (i64, i64)| -> Option<Raster> {
-        painted(area, endless(), |x, y| {
-            (-reach..=reach).fold(from.get(x, y), |best, step| {
-                let other = from.get(x + step * right, y + step * up);
-                std::array::from_fn(|i| pick(best[i], other[i]))
-            })
-        })
-    };
+    let reach = reach.max(0);
     let tall = Area::from_edges(area.x, area.y - reach, area.right(), area.top() + reach);
-    let rows = across(source, tall, (1, 0))?;
-    across(&rows, area, (0, 1))
+    let mut rows = Raster::new(tall)?;
+    for y in tall.y..tall.top() {
+        let line = (tall.x - reach..tall.right() + reach)
+            .map(|x| source.get(x, y))
+            .collect();
+        let start = (y - tall.y) as usize * tall.width;
+        rows.pixels[start..start + tall.width].copy_from_slice(&best_near(line, reach as usize, pick));
+    }
+    let mut out = Raster::new(area)?;
+    for (column, x) in (area.x..area.right()).enumerate() {
+        let line = (area.y - reach..area.top() + reach).map(|y| rows.get(x, y)).collect();
+        for (row, pixel) in best_near(line, reach as usize, pick).into_iter().enumerate() {
+            out.pixels[row * area.width + column] = pixel;
+        }
+    }
+    Some(out)
+}
+
+/// The best within `reach` of each pixel of a line that is `reach` longer at both ends. It takes the same time for any
+/// reach: the line is cut into stretches as long as what is looked at, and that is always the end of one stretch and
+/// the beginning of the next.
+fn best_near(line: Vec<[f32; 4]>, reach: usize, pick: fn(f32, f32) -> f32) -> Vec<[f32; 4]> {
+    let better = |one: [f32; 4], other: [f32; 4]| std::array::from_fn(|part| pick(one[part], other[part]));
+    let span = 2 * reach + 1;
+    let (mut from_start, mut to_end) = (line.clone(), line);
+    for at in (1..from_start.len()).filter(|at| at % span != 0) {
+        from_start[at] = better(from_start[at - 1], from_start[at]);
+    }
+    for at in (1..to_end.len()).rev().filter(|at| at % span != 0) {
+        to_end[at - 1] = better(to_end[at - 1], to_end[at]);
+    }
+    to_end
+        .iter()
+        .zip(from_start.iter().skip(2 * reach))
+        .map(|(&one, &other)| better(one, other))
+        .collect()
 }
 
 impl Effect for Neighbors {

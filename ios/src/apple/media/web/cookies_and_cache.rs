@@ -97,7 +97,7 @@ fn cookie_property(this: Id, key: &str) -> Id {
     if map == 0 {
         0
     } else {
-        collections::dictionary_get(map, string::make(key))
+        collections::dictionary_named(map, key)
     }
 }
 
@@ -273,15 +273,15 @@ extern "C" fn cookie_init_properties(this: Id, _: Sel, properties: Id) -> Id {
         counted::release(this);
         return 0;
     }
-    let name = collections::dictionary_get(properties, string::make("Name"));
-    let value = collections::dictionary_get(properties, string::make("Value"));
+    let name = collections::dictionary_named(properties, "Name");
+    let value = collections::dictionary_named(properties, "Value");
     if name == 0 || value == 0 {
         counted::release(this);
         return 0;
     }
     let copied = runtime::send(properties, "mutableCopy", &[]);
-    if collections::dictionary_get(copied, string::make("Domain")) == 0 {
-        let origin = collections::dictionary_get(copied, string::make("OriginURL"));
+    if collections::dictionary_named(copied, "Domain") == 0 {
+        let origin = collections::dictionary_named(copied, "OriginURL");
         if origin != 0 {
             let host = if runtime::responds(origin, "host") {
                 runtime::send(origin, "host", &[])
@@ -298,7 +298,7 @@ extern "C" fn cookie_init_properties(this: Id, _: Sel, properties: Id) -> Id {
             }
         }
     }
-    if collections::dictionary_get(copied, string::make("Path")) == 0 {
+    if collections::dictionary_named(copied, "Path") == 0 {
         runtime::send(copied, "setObject:forKey:", &[string::make("/"), string::make("Path")]);
     }
     property_set_object(this, "properties", copied);
