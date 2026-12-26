@@ -9,7 +9,7 @@
 //! `objc_allocWithZone`), autorelease, destruction (`objc_destructInstance`,
 //! `object_dispose`), and object queries (`object_getClassName`, `object_isClass`).
 
-use crate::apple::shared::{counted, object as shared_object};
+use crate::apple::shared::{counted, game_objects, object as shared_object};
 use crate::apple_system::heap;
 use crate::loader::symbols::{leak, Registry};
 
@@ -60,7 +60,7 @@ extern "C" fn root_autorelease(object: Id) -> Id {
 ///
 /// In Apple's order: C++ and ARC instance variables, then associated objects, then what
 /// refers to it (observers on it, weak references, its reference count).
-extern "C" fn destruct_instance(object: Id) -> Id {
+pub(crate) extern "C" fn destruct_instance(object: Id) -> Id {
     if object == 0 {
         return 0;
     }
@@ -87,6 +87,7 @@ pub(crate) extern "C" fn dispose(object: Id) -> Id {
     destruct_instance(object);
     // The address is free for new objects from here on.
     counted::forget_ending(object);
+    game_objects::end_object(object);
     heap::free(object as *mut libc::c_void);
     0
 }

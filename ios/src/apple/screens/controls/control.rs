@@ -23,6 +23,7 @@ use crate::apple::screens::typing;
 use crate::apple::screens::views::{first_responder_for, next_responder, pass_touch};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
@@ -341,6 +342,7 @@ define_property!(
 );
 
 extern "C" fn control_add_target(this: Id, _: Sel, target: Id, action: Sel, events: usize) {
+    note_named(target);
     let mut targets = TARGETS.lock().unwrap();
     targets_add(
         targets.get_or_insert_with(HashMap::new).entry(this).or_default(),

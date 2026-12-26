@@ -170,6 +170,9 @@ pub(crate) fn take_from_view(finger: i32) {
 
 /// Delivers one finger change inside `window` through hit-testing, scrolling, gestures, and views.
 pub(crate) fn deliver_in(window: Id, finger: i32, phase: Phase, point: Point) {
+    // A new finger stops every scroll that coasts, so another test's must not run meanwhile.
+    #[cfg(test)]
+    let _turn = run_loop::main_turn();
     if window == 0 {
         return;
     }

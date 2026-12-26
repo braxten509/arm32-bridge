@@ -7,6 +7,7 @@
 //! Main parts, in order: block flag constants, `BlockHeader` and `MALLOC_BLOCK_CLASS`, public
 //! block copy/release/invoke functions, `register`, and private reference-count and byref helpers.
 
+use crate::apple::shared::counted;
 use crate::loader::symbols::Registry;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
@@ -50,7 +51,7 @@ struct Byref {
 /// Registers the four Apple block runtime entry points.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("_Block_copy", block_copy as usize);
-    registry.function("_Block_release", block_release as usize);
+    registry.function("_Block_release", block_release_for_game as usize);
     registry.function("_Block_object_assign", block_object_assign as usize);
     registry.function("_Block_object_dispose", block_object_dispose as usize);
 }
@@ -112,8 +113,20 @@ pub fn block_retain_weakly(block: *mut BlockHeader) -> bool {
     before.is_ok()
 }
 
-/// `_Block_release`: disposes and frees a heap block when its last reference drops.
+/// Gives up one reference to a block, for our own code: what it held ends at the next safe point.
 pub extern "C" fn block_release(block: *mut BlockHeader) {
+    let _waiting = counted::hold_back();
+    block_drop(block);
+}
+
+/// `_Block_release`, called by the game: what the block held is over on return.
+extern "C" fn block_release_for_game(block: *mut BlockHeader) {
+    block_drop(block);
+    counted::end_now();
+}
+
+/// Disposes and frees a heap block when its last reference drops.
+pub fn block_drop(block: *mut BlockHeader) {
     if block.is_null() {
         return;
     }
@@ -122,7 +135,7 @@ pub extern "C" fn block_release(block: *mut BlockHeader) {
         if flags & BLOCK_NEEDS_FREE == 0 || !count_release(std::ptr::addr_of_mut!((*block).flags)) {
             return;
         }
-        crate::apple::shared::counted::forget_weak_block(block as usize);
+        counted::forget_weak_block(block as usize);
         if flags & BLOCK_HAS_COPY_DISPOSE != 0 {
             let dispose: extern "C" fn(*mut BlockHeader) = std::mem::transmute((*(*block).descriptor)[3]);
             dispose(block);
@@ -201,7 +214,7 @@ extern "C" fn block_object_assign(destination: *mut usize, object: usize, flags:
                 *destination = byref_copy(object as *mut Byref) as usize
             }
             // A captured object: copying the block retains it (counted objects only).
-            BLOCK_FIELD_IS_OBJECT => *destination = crate::apple::shared::counted::retain(object),
+            BLOCK_FIELD_IS_OBJECT => *destination = counted::retain(object),
             // Also BLOCK_BYREF_CALLER (0x80: 131, 135): a __block variable's own value, assigned as it is.
             _ => *destination = object,
         }
@@ -210,10 +223,12 @@ extern "C" fn block_object_assign(destination: *mut usize, object: usize, flags:
 
 extern "C" fn block_object_dispose(object: usize, flags: i32) {
     match flags & BLOCK_FIELD_MASK {
-        BLOCK_FIELD_IS_OBJECT => crate::apple::shared::counted::release(object),
+        BLOCK_FIELD_IS_OBJECT => counted::release(object),
         BLOCK_FIELD_IS_BLOCK => block_release(object as *mut BlockHeader),
         BLOCK_FIELD_IS_BYREF | BLOCK_FIELD_IS_WEAK_BYREF => unsafe { byref_release(object as *mut Byref) },
         // BLOCK_BYREF_CALLER: a __block variable's own value, never held.
         _ => {}
     }
+    // Game code calls this at the end of a scope too, not only while a block goes.
+    counted::end_now();
 }

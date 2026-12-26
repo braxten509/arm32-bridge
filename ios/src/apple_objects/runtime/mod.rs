@@ -29,7 +29,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 // times more there.
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::apple::shared::self_counted;
+use crate::apple::shared::{game_objects, self_counted};
 use crate::apple_system::heap;
 use crate::loader::symbols::{leak, leak_cstr};
 
@@ -306,6 +306,7 @@ impl Runtime {
             retain_weakly: own(retain_weakly),
         };
         self_counted::note_class(class, record.superclass, methods);
+        game_objects::note_class(class, record.superclass, record.from_game, record.meta);
     }
 
     /// Clears message dispatch and subclass caches after a class's tables change at run time.
@@ -703,8 +704,7 @@ pub fn allocate_instance(class: Class, extra: usize) -> Id {
         return 0;
     }
     unsafe { *(object as *mut usize) = class };
-    // The address may be one an object destroyed by hand had.
-    crate::apple::shared::counted::forget_ending(object);
+    game_objects::begin_object(object, class);
     // As on Apple, every allocation runs the constructors of the C++ instance variables.
     if constructs && !construct_members(class, object) {
         heap::free(object as *mut libc::c_void);

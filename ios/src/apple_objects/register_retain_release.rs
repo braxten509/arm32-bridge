@@ -161,5 +161,5 @@ extern "C" fn ios_register_objc_retain(object: Id) -> Id {
 
 #[no_mangle]
 extern "C" fn ios_register_objc_release(object: Id) {
-    counted::release(object);
+    counted::release_for_game(object);
 }

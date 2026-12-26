@@ -14,6 +14,7 @@ use super::call::call;
 use super::encoding::{bare_type, Layout, Signature, Type};
 use super::signature::signature;
 use super::{INSTANCE_SIZE, STATE_OFFSET};
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::forward;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -265,6 +266,7 @@ extern "C" fn invocation_target(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn invocation_set_target(this: Id, _: Sel, target: Id) {
+    note_named(target);
     let Some(state) = invocation(this) else { return };
     let word = if is_armv7(state) {
         guest_invocations().map_or(0, |guest| guest.object_to_guest(target) as usize)

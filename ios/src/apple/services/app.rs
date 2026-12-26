@@ -28,6 +28,7 @@ use crate::apple::screens::typing;
 use crate::apple::screens::views;
 use crate::apple::shared::bridge_hooks;
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::self_counted;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -190,6 +191,7 @@ extern "C" fn delegate(_this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn set_delegate(_this: Id, _: Sel, value: Id) {
+    note_named(value);
     DELEGATE.store(value, Ordering::Relaxed);
 }
 

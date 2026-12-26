@@ -13,14 +13,18 @@
 //! counting and ending (with the marks for objects being destroyed), 32-bit game-object
 //! counting, weak references, autorelease pools, and private helpers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use crate::apple::shared::game_objects::{self, Release};
+pub use crate::apple::shared::game_objects::{count_game_class, game_count, watch_game_object};
 use crate::apple::shared::{properties, self_counted};
 use crate::apple_objects::runtime::Id;
-use crate::apple_system::mach::{block_release, BlockHeader};
+use crate::apple_system::heap;
+use crate::apple_system::mach::{block_drop, BlockHeader};
 
 /// Slot count (a power of two) for host classes whose instances use real reference counting.
 const COUNTED_CLASS_SLOTS: usize = 4096;
@@ -32,18 +36,10 @@ const ADDRESS_TAG_MASK: usize = 0x00ff_ffff_ffff_ffff;
 const MINIMUM_OBJECT_ADDRESS: usize = 0x1000;
 /// Bit width of the ARM64 top-byte-ignore tag so bit 55 (user vs kernel space) aligns with the sign bit.
 const TOP_BYTE_TAG_BITS: u32 = 8;
-/// Open-addressing slot count for mirror classes belonging to a 32-bit game.
-const GAME_CLASS_SLOTS: usize = 16384;
 /// Shift removing the 8-byte alignment zeros before hashing a class pointer.
 const CLASS_ALIGNMENT_SHIFT: usize = 3;
 /// Golden-ratio multiplier for Fibonacci hashing of class pointers.
 const CLASS_HASH_MULTIPLIER: usize = 0x9E37_79B9_7F4A_7C15;
-/// Number of independent lock shards for 32-bit game object reference counts.
-const GAME_SHARDS: usize = 64;
-/// Primary pointer shift used when picking a game-object count shard.
-const SHARD_PRIMARY_SHIFT: usize = 4;
-/// Secondary pointer shift mixed in when picking a game-object count shard.
-const SHARD_SECONDARY_SHIFT: usize = 12;
 /// Always log the first N game-object deallocations, then sample every interval.
 const INITIAL_DEALLOC_LOG_LIMIT: usize = 200;
 const DEALLOC_LOG_INTERVAL: usize = 1000;
@@ -59,11 +55,8 @@ const LINK_REGISTER_OFFSET: usize = 8;
 struct Entry {
     count: usize,
     clean_up: fn(Id),
-}
-
-struct GameEntry {
-    count: usize,
-    noted: bool,
+    /// Whether the object's memory goes back to the heap with its last holder.
+    frees: bool,
 }
 
 /// Callback that delivers `-dealloc` to a 32-bit game object on the bridge.
@@ -76,9 +69,6 @@ static LIVE: Mutex<Option<HashMap<Id, Entry>>> = Mutex::new(None);
 static CLASSES: [AtomicUsize; COUNTED_CLASS_SLOTS] = [const { AtomicUsize::new(0) }; COUNTED_CLASS_SLOTS];
 /// Called by `keep` for every kept object (see `set_keep_hook`).
 static KEEP_HOOK: OnceLock<fn(Id)> = OnceLock::new();
-/// Open-addressing table of 32-bit game mirror class pointers, filled once per class.
-static GAME_CLASSES: [AtomicUsize; GAME_CLASS_SLOTS] = [const { AtomicUsize::new(0) }; GAME_CLASS_SLOTS];
-static GAME: [Mutex<Option<HashMap<Id, GameEntry>>>; GAME_SHARDS] = [const { Mutex::new(None) }; GAME_SHARDS];
 /// Bridge `-dealloc` callback and readiness check (see `set_dealloc_hook`).
 static DEALLOC_HOOK: Mutex<Option<(DeallocHook, DeallocReady)>> = Mutex::new(None);
 /// Weak-reference slot addresses registered for each counted host object.
@@ -93,6 +83,8 @@ static ENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     /// This thread's game objects whose count reached zero, oldest first.
     static TO_DEALLOC: RefCell<VecDeque<Id>> = const { RefCell::new(VecDeque::new()) };
+    /// How many of our own releases this thread is inside. Endings wait meanwhile.
+    static HOLDING_BACK: Cell<usize> = const { Cell::new(0) };
     /// Per-thread autorelease pool stack (objects and `BLOCK_MARK`-tagged blocks).
     static POOL: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
     /// Open `NSAutoreleasePool` objects on this thread with each pool's start mark.
@@ -106,12 +98,28 @@ pub fn count_class(class: usize) {
 
 /// Lists a new object of a counted class with one reference; `clean_up` runs when the last goes.
 pub fn track(object: Id, clean_up: fn(Id)) {
+    add_entry(object, clean_up, false);
+}
+
+/// Like `track`, for an object whose memory is freed too once the last reference goes.
+///
+/// `clean_up` must leave the memory alone: it goes last, when nothing is known of the object any more.
+pub fn track_and_free(object: Id, clean_up: fn(Id)) {
+    add_entry(object, clean_up, true);
+}
+
+fn add_entry(object: Id, clean_up: fn(Id), frees: bool) {
     if object == 0 {
         return;
     }
-    live()
-        .get_or_insert_with(HashMap::new)
-        .insert(object, Entry { count: 1, clean_up });
+    live().get_or_insert_with(HashMap::new).insert(
+        object,
+        Entry {
+            count: 1,
+            clean_up,
+            frees,
+        },
+    );
 }
 
 /// Reports whether `object` belongs to a counted class and is still live.
@@ -131,10 +139,7 @@ pub fn is_known_live(object: Id) -> bool {
     {
         return true;
     }
-    game(object)
-        .as_ref()
-        .and_then(|entries| entries.get(&object))
-        .is_some_and(|entry| entry.count > 0)
+    game_count(object).is_some_and(|holders| holders > 0)
 }
 
 /// Atomically retains `object` if it is tracked in `LIVE` or `GAME` and its count is above zero.
@@ -152,14 +157,7 @@ pub fn try_retain_live(object: Id) -> Option<bool> {
         entry.count += 1;
         return Some(true);
     }
-    if let Some(entry) = game(object).as_mut().and_then(|entries| entries.get_mut(&object)) {
-        if entry.count == 0 {
-            return Some(false);
-        }
-        entry.count += 1;
-        return Some(true);
-    }
-    None
+    game_objects::add_holder_if_held(object)
 }
 
 /// Returns the current reference count of a tracked host object, if still live.
@@ -232,10 +230,53 @@ pub fn let_go_from_collection(object: Id) {
     }
 }
 
-/// Gives up one reference to any object (see `retain`).
+/// Gives up one reference to any object (see `retain`), for our own code.
+///
+/// Whatever ends through this waits for the next safe point: the caller may be holding a lock.
 pub fn release(object: Id) {
+    let _waiting = hold_back();
+    let_go(object);
+}
+
+fn let_go(object: Id) {
     if !self_counted::release(object) {
         root_release(object);
+    }
+}
+
+/// While this lives, the game's objects this thread lets go of only wait for their `-dealloc`.
+///
+/// Letting go of a block or of a Swift object runs the game's own code, which lets go of more in turn.
+///
+/// It belongs to the thread it was made on.
+pub struct HoldingBack(PhantomData<*const ()>);
+
+/// Makes endings on this thread wait until the answer is dropped.
+#[inline]
+pub fn hold_back() -> HoldingBack {
+    HOLDING_BACK.with(|depth| depth.set(depth.get() + 1));
+    HoldingBack(PhantomData)
+}
+
+impl Drop for HoldingBack {
+    fn drop(&mut self) {
+        HOLDING_BACK.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+/// Gives up one reference for the game's own code, which on an iPhone finds the object gone on
+/// return if it was the last. Our code uses `release`: it may be holding a lock.
+#[inline]
+pub fn release_for_game(object: Id) {
+    let_go(object);
+    end_now();
+}
+
+/// Ends what this thread let go of, if this is a 64-bit game. Called as its code gets control back.
+#[inline]
+pub fn end_now() {
+    if game_objects::counts_from_birth() {
+        dealloc_pending();
     }
 }
 
@@ -259,7 +300,12 @@ pub fn root_release(object: Id) {
     };
     // Outside the lock: cleaning up may release what the object held.
     if let Some(entry) = gone {
+        let frees = entry.frees;
         finish(object, Some(entry));
+        if frees {
+            crate::apple_objects::runtime::object_finished(object);
+            heap::free(object as *mut libc::c_void);
+        }
     }
 }
 
@@ -301,33 +347,12 @@ pub fn set_dealloc_hook(hook: DeallocHook, ready: DeallocReady) {
     *DEALLOC_HOOK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((hook, ready));
 }
 
-/// Registers `class` (a host mirror of a 32-bit game class) for game-object reference counting.
-pub fn count_game_class(class: usize) {
-    if add_class(&GAME_CLASSES, class) {
-        return;
-    }
-    static FULL: Once = Once::new();
-    FULL.call_once(|| crate::log!("counted: more than {GAME_CLASS_SLOTS} game classes; the rest are not counted"));
-}
-
-/// Lists a new 32-bit game object (its host mirror) with one initial reference from `alloc`.
-pub fn watch_game_object(object: Id) {
-    if object == 0 {
-        return;
-    }
-    game(object)
-        .get_or_insert_with(HashMap::new)
-        .insert(object, GameEntry { count: 1, noted: false });
-}
-
 /// Removes a 32-bit game object after the game's own `-dealloc` has freed it.
 pub fn forget_game_object(object: Id) {
     // Lock weak slots before the game-object shard (matching `load_weak_retained` lock order)
     // so a concurrent weak load never observes a missing entry for a still-populated weak slot.
     let mut weak_guard = weak();
-    if let Some(entries) = game(object).as_mut() {
-        entries.remove(&object);
-    }
+    game_objects::end_object(object);
     if let Some(slots) = weak_guard.as_mut().and_then(|table| table.remove(&object)) {
         for slot in slots {
             let pointer = slot as *mut Id;
@@ -340,67 +365,30 @@ pub fn forget_game_object(object: Id) {
     }
 }
 
-/// Returns the current reference count of a tracked 32-bit game object.
-pub fn game_count(object: Id) -> Option<usize> {
-    game(object)
-        .as_ref()
-        .and_then(|entries| entries.get(&object))
-        .map(|entry| entry.count)
-}
-
-/// Implements `-[NSObject retain]` for a tracked 32-bit game object.
+/// Implements `-[NSObject retain]` for one of the game's counted objects.
 pub fn game_retain(object: Id) {
-    if !game_class_of(object) {
-        return;
-    }
-    let count = game(object)
-        .as_mut()
-        .and_then(|entries| entries.get_mut(&object))
-        .map(|entry| {
-            entry.count += 1;
-            entry.count
-        });
-    if let Some(count) = count {
+    if let Some(count) = game_objects::add_holder(object) {
         count_trace(object, "retain", count);
     }
 }
 
-/// Implements `-[NSObject release]` for a tracked 32-bit game object; queues `-dealloc` at zero.
+/// Implements `-[NSObject release]` for one of the game's counted objects; queues `-dealloc` at zero.
 pub fn game_release(object: Id) {
-    if !game_class_of(object) {
-        return;
-    }
-    let reached_zero = match game(object).as_mut().and_then(|entries| entries.get_mut(&object)) {
-        Some(entry) if entry.count > 0 => {
-            entry.count -= 1;
-            Some((
-                entry.count == 0 && !std::mem::replace(&mut entry.noted, true),
-                entry.count,
-            ))
+    match game_objects::take_holder(object) {
+        Release::NotCounted => {}
+        Release::Left(count) => count_trace(object, "release", count),
+        Release::Ended => {
+            count_trace(object, "release", 0);
+            TO_DEALLOC.with(|queue| queue.borrow_mut().push_back(object));
         }
-        _ => None,
-    };
-    let should_queue = match reached_zero {
-        Some((zero, count)) => {
-            count_trace(object, "release", count);
-            zero
-        }
-        None => false,
-    };
-    if should_queue {
-        TO_DEALLOC.with(|queue| queue.borrow_mut().push_back(object));
     }
 }
 
 /// Implements `-[NSObject autorelease]` for a tracked 32-bit game object.
 pub fn game_autorelease(object: Id) {
-    if game_class_of(object)
-        && game(object)
-            .as_ref()
-            .is_some_and(|entries| entries.contains_key(&object))
-    {
+    if let Some(count) = game_count(object) {
         POOL.with(|pool| pool.borrow_mut().push(object));
-        count_trace(object, "autorelease", game_count(object).unwrap_or(0));
+        count_trace(object, "autorelease", count);
     }
 }
 
@@ -414,7 +402,7 @@ pub fn game_autorelease(object: Id) {
 pub fn dealloc_pending() {
     static LOGGED: AtomicUsize = AtomicUsize::new(0);
     // Nothing waiting on nearly every call (one runs after each host message).
-    if TO_DEALLOC.with(|queue| queue.borrow().is_empty()) {
+    if TO_DEALLOC.with(|queue| queue.borrow().is_empty()) || HOLDING_BACK.with(Cell::get) > 0 {
         return;
     }
     let hook = DEALLOC_HOOK
@@ -425,15 +413,7 @@ pub fn dealloc_pending() {
         return;
     }
     while let Some(object) = TO_DEALLOC.with(|queue| queue.borrow_mut().pop_front()) {
-        let zero = match game(object).as_mut().and_then(|entries| entries.get_mut(&object)) {
-            Some(entry) if entry.count == 0 => true,
-            Some(entry) => {
-                entry.noted = false;
-                false
-            }
-            None => false,
-        };
-        if !zero {
+        if !game_objects::still_ended(object) {
             continue;
         }
         let total = LOGGED.fetch_add(1, Ordering::Relaxed) + 1;
@@ -458,7 +438,11 @@ pub fn store_weak(location: *mut Id, object: Id) -> Id {
         return object;
     }
     let mut guard = weak();
-    let object = if is_ending(object) { 0 } else { object };
+    let object = if is_ending(object) || game_objects::is_remainder(object) {
+        0
+    } else {
+        object
+    };
     let old = unsafe { std::mem::replace(&mut *location, object) };
     if old != 0 || object != 0 {
         let table = guard.get_or_insert_with(HashMap::new);
@@ -476,15 +460,9 @@ pub fn store_weak(location: *mut Id, object: Id) -> Id {
                 unsafe { *location = 0 };
                 return 0;
             }
-        } else if game_class_of(object) {
-            match game_count(object) {
-                Some(0) => {
-                    unsafe { *location = 0 };
-                    return 0;
-                }
-                Some(_) => table.entry(object).or_default().push(location as usize),
-                None => {}
-            }
+        } else if game_count(object) == Some(0) {
+            unsafe { *location = 0 };
+            return 0;
         } else if is_plausible_object(object) {
             if self_counted::is_block(object) {
                 WEAK_BLOCKS.store(true, Ordering::Release);
@@ -525,15 +503,8 @@ pub fn load_weak_retained(location: *const Id) -> Id {
         entry.count += 1;
         return object;
     }
-    if game_class_of(object) {
-        let mut shard = game(object);
-        if let Some(entry) = shard.as_mut().and_then(|entries| entries.get_mut(&object)) {
-            if entry.count == 0 {
-                return 0;
-            }
-            entry.count += 1;
-        }
-        return object;
+    if let Some(held) = game_objects::add_holder_if_held(object) {
+        return if held { object } else { 0 };
     }
     // Swift's own answer takes no locks, and neither does a block's.
     if let Some(alive) = self_counted::retain_weakly(object) {
@@ -598,8 +569,8 @@ pub fn pool_drain(mark: usize) {
             }
         });
         match next {
-            Some(block) if block & BLOCK_MARK != 0 => block_release((block & !BLOCK_MARK) as *mut BlockHeader),
-            Some(object) => release(object),
+            Some(block) if block & BLOCK_MARK != 0 => block_drop((block & !BLOCK_MARK) as *mut BlockHeader),
+            Some(object) => let_go(object),
             None => break,
         }
     }
@@ -655,12 +626,6 @@ fn counted_class(object: Id) -> bool {
     is_plausible_object(object) && has_class(&CLASSES, unsafe { *(object as *const usize) })
 }
 
-/// Checks without locking whether `object` is an instance of a registered 32-bit game class.
-#[inline]
-fn game_class_of(object: Id) -> bool {
-    is_plausible_object(object) && has_class(&GAME_CLASSES, unsafe { *(object as *const usize) })
-}
-
 /// Where to begin looking for `class` in an open-addressing table of `slots` (a power of two).
 #[inline]
 fn class_slot(class: usize, slots: usize) -> usize {
@@ -668,7 +633,7 @@ fn class_slot(class: usize, slots: usize) -> usize {
 }
 
 /// Adds `class` to a table that is only ever filled. Gives whether it is in there now.
-fn add_class(table: &[AtomicUsize], class: usize) -> bool {
+pub(super) fn add_class(table: &[AtomicUsize], class: usize) -> bool {
     let mut slot = class_slot(class, table.len());
     for _ in 0..table.len() {
         match table[slot].compare_exchange(0, class, Ordering::AcqRel, Ordering::Acquire) {
@@ -682,7 +647,7 @@ fn add_class(table: &[AtomicUsize], class: usize) -> bool {
 
 /// Asked for nearly every reference counted anywhere, so it ends at the first free slot.
 #[inline]
-fn has_class(table: &[AtomicUsize], class: usize) -> bool {
+pub(super) fn has_class(table: &[AtomicUsize], class: usize) -> bool {
     let mut slot = class_slot(class, table.len());
     for _ in 0..table.len() {
         match table[slot].load(Ordering::Relaxed) {
@@ -692,11 +657,6 @@ fn has_class(table: &[AtomicUsize], class: usize) -> bool {
         }
     }
     false
-}
-
-fn game(object: Id) -> MutexGuard<'static, Option<HashMap<Id, GameEntry>>> {
-    let shard = ((object >> SHARD_PRIMARY_SHIFT) ^ (object >> SHARD_SECONDARY_SHIFT)) % GAME_SHARDS;
-    GAME[shard].lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Logs count changes for matching game classes when `IOS_TRACE_COUNTS=<regex>` is set.
@@ -759,10 +719,11 @@ fn weak() -> MutexGuard<'static, Option<HashMap<Id, Vec<usize>>>> {
     WEAK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// What every host object's end shares: weak references go nil, its clean-up runs (if it
-/// was counted), and its stored properties are dropped.
+/// What every host object's end shares: weak references go nil, what the game attached to it is let
+/// go, its clean-up runs (if it was counted), and its stored properties are dropped.
 fn finish(object: Id, entry: Option<Entry>) {
     clear_weak(object);
+    crate::apple_objects::remove_associated(object);
     if let Some(entry) = entry {
         (entry.clean_up)(object);
     }

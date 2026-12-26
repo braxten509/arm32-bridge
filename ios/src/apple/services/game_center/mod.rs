@@ -26,7 +26,7 @@ use crate::apple::core_data::string;
 use crate::apple::media::media;
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::apple_system::mach;
-use crate::loader::symbols::{self, leak, Registry};
+use crate::loader::symbols::{leak, Registry};
 
 pub use player::ask_authenticate_handler_again;
 
@@ -106,15 +106,9 @@ pub(super) fn answer_later(handler: usize, arguments: [Id; 3]) {
     post(Work::Block(block));
 }
 
-/// Calls `_Block_release` by its exported symbol name when `block` is non-zero.
+/// Gives up one reference to `block` if there is one.
 pub(super) fn release_block(block: usize) {
-    if block == 0 {
-        return;
-    }
-    if let Some((address, _)) = symbols::lookup("__Block_release") {
-        let release: extern "C" fn(usize) = unsafe { std::mem::transmute(address) };
-        release(block);
-    }
+    mach::block_release(block as *mut mach::BlockHeader);
 }
 
 /// Completion handler receiving only an offline error.

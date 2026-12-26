@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
@@ -223,6 +224,7 @@ fn record(this: Id, step: Step) {
 
 extern "C" fn record_message(this: Id, _: Sel, target: Id, selector: Sel, object: Id) {
     counted::keep(object);
+    note_named(target);
     record(
         this,
         Step::Message {
@@ -234,6 +236,7 @@ extern "C" fn record_message(this: Id, _: Sel, target: Id, selector: Sel, object
 }
 
 extern "C" fn record_block(this: Id, _: Sel, target: Id, block: usize) {
+    note_named(target);
     if block == 0 {
         return;
     }

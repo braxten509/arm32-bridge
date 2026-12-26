@@ -362,7 +362,7 @@ extern "C" fn item_init_system(this: Id, _: Sel, system: isize, target: Id, acti
 }
 
 extern "C" fn item_init_custom(this: Id, _: Sel, view: Id) -> Id {
-    property_set(this, "customView", view as u64);
+    property_set_held(this, "customView", view);
     property_set(this, "enabled", 1);
     this
 }
@@ -412,7 +412,7 @@ extern "C" fn nav_item_set_hides_back_animated(this: Id, _: Sel, hides: u8, _ani
 }
 
 extern "C" fn nav_item_set_title_view(this: Id, _: Sel, view: Id) {
-    property_set(this, "titleView", view as u64);
+    property_set_held(this, "titleView", view);
     refresh_owning_bar(this);
 }
 

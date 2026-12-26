@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use crate::apple::shared::game_objects::note_named;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
 use super::{capitalized, exception_named};
@@ -335,6 +336,7 @@ pub(super) fn has_observers(object: Id, key: &str) -> bool {
 }
 
 pub(super) extern "C" fn add_key_observer(this: Id, _: Sel, observer: Id, path: Id, options: usize, context: usize) {
+    note_named(observer);
     let path = crate::apple::core_data::string::get(path);
     let chain = chain_of(this, &path);
     let extra = dependents_of(&chain, &path);

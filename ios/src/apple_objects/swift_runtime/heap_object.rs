@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::apple::shared::counted;
+use crate::apple::shared::{counted, game_objects};
 use crate::loader::symbols::Registry;
 
 use super::side_table::{
@@ -377,6 +377,7 @@ pub(super) extern "C" fn dealloc_class_instance(
         dealloc_object(object, allocated_size, allocated_align_mask);
     } else {
         counted::forget_ending(object as usize);
+        game_objects::end_object(object as usize);
         guest_deallocate(object as *mut u8);
     }
 }
@@ -394,7 +395,7 @@ extern "C" fn dealloc_partial_class_instance(
         set_deallocating(object);
         dealloc_class_instance(object, allocated_size, allocated_align_mask);
     } else {
-        counted::release(object as usize);
+        counted::release_for_game(object as usize);
     }
 }
 
@@ -442,7 +443,7 @@ extern "C" fn release_multiple(object: *mut HeapObject, count: u32) -> *mut Heap
         native_release(address as *mut HeapObject, count);
     } else {
         for _ in 0..count {
-            counted::release(address);
+            counted::release_for_game(address);
         }
     }
     object
@@ -494,7 +495,7 @@ extern "C" fn bridge_object_release_multiple(object: usize, count: u32) {
     }
     if object & BRIDGE_OBJECT_OBJC_BIT != 0 || !is_native_swift_object(raw_pointer) {
         for _ in 0..count {
-            counted::release(raw_pointer);
+            counted::release_for_game(raw_pointer);
         }
     } else {
         native_release(raw_pointer as *mut HeapObject, count);

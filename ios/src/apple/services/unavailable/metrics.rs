@@ -14,6 +14,7 @@ use std::ffi::CString;
 use std::sync::{Mutex, OnceLock};
 
 use crate::apple::core_data::{collections, string};
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols;
@@ -75,6 +76,7 @@ extern "C" fn add_subscriber(_this: Id, _: Sel, subscriber: Id) {
     if subscriber == 0 {
         return;
     }
+    note_named(subscriber);
     let mut list = SUBSCRIBERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if !list.contains(&subscriber) {
         list.push(subscriber);
@@ -82,6 +84,7 @@ extern "C" fn add_subscriber(_this: Id, _: Sel, subscriber: Id) {
 }
 
 extern "C" fn remove_subscriber(_this: Id, _: Sel, subscriber: Id) {
+    note_named(subscriber);
     let mut list = SUBSCRIBERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     list.retain(|&existing| existing != subscriber);
 }

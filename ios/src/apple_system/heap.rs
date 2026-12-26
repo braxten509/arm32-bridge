@@ -20,7 +20,7 @@ mod zones;
 use super::near;
 use crate::loader::symbols::Registry;
 use dlmalloc::Dlmalloc;
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// Every malloc block starts on 16 bytes, on Apple and here.
@@ -30,6 +30,7 @@ const REGION_BITS: u32 = 32;
 const ADDRESS_BITS: u32 = 48;
 const REGIONS: usize = 1 << (ADDRESS_BITS - REGION_BITS);
 const WORDS_PER_REGION: usize = 1 << (REGION_BITS - QUANTUM_BITS - 6);
+const NUMBERS_PER_REGION: usize = 1 << (REGION_BITS - QUANTUM_BITS);
 
 static MAPS: [AtomicPtr<AtomicU64>; REGIONS] = [const { AtomicPtr::new(std::ptr::null_mut()) }; REGIONS];
 
@@ -41,10 +42,17 @@ fn place(pointer: usize) -> (usize, usize, u64) {
 
 fn region(index: usize) -> *mut AtomicU64 {
     let map = MAPS[index].load(Ordering::Acquire);
-    if !map.is_null() {
-        return map;
+    if map.is_null() {
+        lazy_table(&MAPS[index], WORDS_PER_REGION)
+    } else {
+        map
     }
-    let size = WORDS_PER_REGION * 8;
+}
+
+/// Puts a zeroed table of `count` entries in an empty `slot`; null when there is no room.
+/// Its pages take memory once they are written.
+fn lazy_table<Entry>(slot: &AtomicPtr<Entry>, count: usize) -> *mut Entry {
+    let size = count * std::mem::size_of::<Entry>();
     let fresh = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -58,18 +66,36 @@ fn region(index: usize) -> *mut AtomicU64 {
     if fresh == libc::MAP_FAILED {
         return std::ptr::null_mut();
     }
-    match MAPS[index].compare_exchange(
-        std::ptr::null_mut(),
-        fresh as *mut AtomicU64,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    ) {
-        Ok(_) => fresh as *mut AtomicU64,
+    let fresh = fresh as *mut Entry;
+    match slot.compare_exchange(std::ptr::null_mut(), fresh, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => fresh,
         Err(winner) => {
-            unsafe { libc::munmap(fresh, size) };
+            unsafe { libc::munmap(fresh as *mut libc::c_void, size) };
             winner
         }
     }
+}
+
+/// The numbers kept beside the bitmap: one 16-bit word per 16 bytes, for the objects that lie there.
+static NUMBERS: [AtomicPtr<AtomicU16>; REGIONS] = [const { AtomicPtr::new(std::ptr::null_mut()) }; REGIONS];
+
+/// The number kept for the object at `address` (see `crate::apple::shared::game_objects`).
+///
+/// None where no object ever had one, unless `make` asks for the room; it takes real memory only
+/// where numbers are written.
+#[inline]
+pub fn object_number(address: usize, make: bool) -> Option<&'static AtomicU16> {
+    if address & ((1 << QUANTUM_BITS) - 1) != 0 {
+        return None;
+    }
+    let address = address & ((1 << ADDRESS_BITS) - 1);
+    let index = address >> REGION_BITS;
+    let mut numbers = NUMBERS[index].load(Ordering::Acquire);
+    if numbers.is_null() && make {
+        numbers = lazy_table(&NUMBERS[index], NUMBERS_PER_REGION);
+    }
+    let place = (address & ((1 << REGION_BITS) - 1)) >> QUANTUM_BITS;
+    (!numbers.is_null()).then(|| unsafe { &*numbers.add(place) })
 }
 
 fn mark(pointer: *mut libc::c_void) {

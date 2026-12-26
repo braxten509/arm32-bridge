@@ -342,6 +342,7 @@ extern "C" fn retain(this: Id, _: Sel) -> Id {
 
 extern "C" fn release(this: Id, _: Sel) {
     super::counted::game_release(this);
+    super::counted::end_now();
 }
 
 extern "C" fn autorelease(this: Id, _: Sel) -> Id {
@@ -353,8 +354,8 @@ extern "C" fn dealloc(this: Id, _: Sel) {
     let _ = this;
 }
 
-extern "C" fn retain_count(_this: Id, _: Sel) -> usize {
-    DEFAULT_RETAIN_COUNT
+extern "C" fn retain_count(this: Id, _: Sel) -> usize {
+    super::counted::game_count(this).unwrap_or(DEFAULT_RETAIN_COUNT)
 }
 
 extern "C" fn class_of_instance(this: Id, _: Sel) -> Class {

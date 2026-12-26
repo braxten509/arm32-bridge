@@ -440,6 +440,7 @@ fn run_job(work: Job, on_main_queue: bool) {
         Some(turn) => turn.finish(),
         None => block_release(work.block as *mut BlockHeader),
     }
+    counted::end_now();
 }
 
 fn serial_queue(queue: usize) -> Option<&'static SerialQueue> {

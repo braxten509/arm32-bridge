@@ -17,6 +17,7 @@ use super::sound_nodes::copy_sound;
 use super::state::{NodeState, EMITTERS, LABELS, NODES, SHAPES, SPRITES};
 use super::tile_maps::copy_map;
 use crate::apple::graphics::drawing;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -84,6 +85,8 @@ extern "C" fn node_copy_with_zone(this: Id, _selector: Sel, _zone: usize) -> Id 
         let child_copy = runtime::send(child, "copy", &[]);
         if child_copy != 0 {
             node_add_child(copy, 0, child_copy);
+            // The copy's parent holds it now.
+            counted::release(child_copy);
         }
     }
     copy

@@ -21,6 +21,7 @@ use super::service_text_records;
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -195,6 +196,7 @@ extern "C" fn delegate(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn set_delegate(this: Id, _: Sel, delegate: Id) {
+    note_named(delegate);
     with(this, |service| service.delegate = delegate);
 }
 
