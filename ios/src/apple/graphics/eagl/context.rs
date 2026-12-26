@@ -25,7 +25,7 @@ use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 const MIN_API_VERSION: usize = 1;
 const MAX_API_VERSION: usize = 3;
@@ -144,6 +144,12 @@ pub(super) fn state_of(context: Id) -> &'static Mutex<State> {
     made
 }
 
+/// Held while a context joins or leaves a sharegroup, so that none joins through one being destroyed.
+fn lock_groups() -> MutexGuard<'static, ()> {
+    static GROUPS: Mutex<()> = Mutex::new(());
+    GROUPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub(super) extern "C" fn init_with_api_sharegroup(this: Id, _: Sel, api: usize, sharegroup: Id) -> Id {
     if !(MIN_API_VERSION..=MAX_API_VERSION).contains(&api) {
         crate::log!("graphics: OpenGL ES {api} asked for; only 1, 2 and 3 are offered");
@@ -161,6 +167,11 @@ pub(super) extern "C" fn init_with_api_sharegroup(this: Id, _: Sel, api: usize, 
     } else {
         egl.config
     };
+    let group = match sharegroup {
+        0 => runtime::send(runtime::class_named("EAGLSharegroup"), "new", &[]),
+        given => counted::retain(given),
+    };
+    let members = lock_groups();
     let peer = match sharegroup {
         0 => 0,
         group => property_get(group, GROUP_CONTEXT).unwrap_or(0) as Id,
@@ -175,13 +186,11 @@ pub(super) extern "C" fn init_with_api_sharegroup(this: Id, _: Sel, api: usize, 
         crate::log!("graphics: OpenGL ES {api} context not made (error {:#x})", unsafe {
             eglGetError()
         });
+        drop(members);
+        counted::release(group);
         return 0;
     }
     property_set(this, "api", api as u64);
-    let group = match sharegroup {
-        0 => runtime::send(runtime::class_named("EAGLSharegroup"), "new", &[]),
-        given => counted::retain(given),
-    };
     if peer == 0 {
         property_set(group, GROUP_CONTEXT, this as u64);
     }
@@ -193,6 +202,7 @@ pub(super) extern "C" fn init_with_api_sharegroup(this: Id, _: Sel, api: usize, 
         state.share_with = counted::retain(peer);
         state.group = group;
     }
+    drop(members);
     counted::track(this, free_context);
     if let Some(observer) = CONTEXT_CREATED.get() {
         observer(context, share);
@@ -375,6 +385,7 @@ fn set_current_record(context: Id, es1: bool) {
 
 /// Destroys the EGL context and private pbuffer when the `EAGLContext`'s final reference drops.
 fn free_context(this: Id) {
+    let members = lock_groups();
     let (context, pbuffer, share_with, group, drawable) = {
         let mut state = state_of(this).lock().unwrap();
         (
@@ -405,6 +416,7 @@ fn free_context(this: Id) {
     if group != 0 && property_get(group, GROUP_CONTEXT) == Some(this as u64) {
         property_set(group, GROUP_CONTEXT, 0);
     }
+    drop(members);
     counted::release(group);
     counted::release(share_with);
     counted::release(drawable);

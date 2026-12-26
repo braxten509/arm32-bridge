@@ -80,6 +80,8 @@ const VIEW: Kind = Kind {
 };
 
 static FIRST_RESPONDER: AtomicUsize = AtomicUsize::new(0);
+/// The text input whose whole text is selected (`selectAll:`), so the next key replaces it; `0` for none.
+static ALL_SELECTED: AtomicUsize = AtomicUsize::new(0);
 /// The phone app's keyboard callback: shown (`true`) while something is edited.
 static KEYBOARD: OnceLock<fn(bool)> = OnceLock::new();
 /// Whether the keyboard is up, as reported via `UIKeyboard` notifications.
@@ -142,6 +144,13 @@ pub fn first_responder() -> Id {
     FIRST_RESPONDER.load(Ordering::Relaxed) as Id
 }
 
+/// Selects the whole text of the input being edited: the next key typed replaces it.
+pub fn select_all(object: Id) {
+    if object != 0 && object == first_responder() && !text_of(object).is_empty() {
+        ALL_SELECTED.store(object, Ordering::Relaxed);
+    }
+}
+
 /// Types characters into the current first responder through its delegate.
 ///
 /// Each character is validated through the delegate, which may refuse it; `\u{8}` deletes the
@@ -156,7 +165,10 @@ pub fn type_text(text: &str) {
         }
         let old = text_of(object);
         let end = old.encode_utf16().count();
+        let all = ALL_SELECTED.swap(0, Ordering::Relaxed) == object;
         let (location, length, insert) = match letter {
+            '\u{8}' if all => (0, end, String::new()),
+            _ if all => (0, end, letter.to_string()),
             '\u{8}' => match old.chars().last() {
                 Some(last) => (end - last.len_utf16(), last.len_utf16(), String::new()),
                 None => continue,
@@ -316,6 +328,8 @@ fn keyboard_info(begin: Rect, end: Rect) -> Id {
 /// Posts `UIKeyboardWillShow`/`WillHide` now and schedules `DidShow`/`DidHide` after the slide.
 fn keyboard_moves(up: bool) {
     if KEYBOARD_UP.swap(up, Ordering::SeqCst) == up {
+        // Another text input took over.
+        controls::box_above_keyboard(first_responder(), keyboard_frame(true).size.height);
         return;
     }
     slide_keyboard(up, keyboard_frame(!up));
@@ -332,6 +346,11 @@ fn slide_keyboard(up: bool, begin: Rect) {
     let info = keyboard_info(begin, keyboard_frame(up));
     foundation::post("UIKeyboardWillChangeFrameNotification", 0, info);
     foundation::post(will, 0, info);
+    if up {
+        controls::box_above_keyboard(first_responder(), keyboard_frame(true).size.height);
+    } else {
+        controls::box_back();
+    }
     run_loop::post_after(KEYBOARD_ANIMATION, Box::new(move || slide_done(slide)));
 }
 
@@ -424,6 +443,7 @@ extern "C" fn become_first_responder(this: Id, _: Sel) -> bool {
         }
     }
     FIRST_RESPONDER.store(this, Ordering::Relaxed);
+    ALL_SELECTED.store(0, Ordering::Relaxed);
     if kind.field && flag(this, "clearsOnBeginEditing", false) {
         property_set(this, "text", string::make("") as u64);
     }

@@ -32,7 +32,7 @@ struct Slot {
     /// The thread this slot is for while it is suspended (0: free).
     tid: AtomicI32,
     count: AtomicU32,
-    /// 1 while the thread sits in the handler with its registers saved.
+    /// `STOPPED` while the thread sits in the handler with its registers saved.
     stopped: AtomicU32,
     /// Set to 1 to let the thread go.
     go: AtomicU32,
@@ -46,6 +46,11 @@ struct Slot {
     fault_address: AtomicU64,
     syndrome: AtomicU32,
 }
+
+/// What `Slot::stopped` says: not stopped yet, stopped, or that nobody waits for the stop any more.
+const RUNNING: u32 = 0;
+const STOPPED: u32 = 1;
+const GIVEN_UP: u32 = 2;
 
 const SLOTS: usize = 512;
 static TABLE: [Slot; SLOTS] = [const {
@@ -70,13 +75,27 @@ fn find(tid: i32) -> Option<&'static Slot> {
     TABLE.iter().find(|slot| slot.tid.load(Ordering::Acquire) == tid)
 }
 
+/// A slot no thread has, or one left behind by a thread that never stopped and has ended since.
+fn free_slot() -> Option<&'static Slot> {
+    find(0).or_else(|| {
+        TABLE
+            .iter()
+            .find(|slot| slot.count.load(Ordering::Acquire) == 0 && !alive(slot.tid.load(Ordering::Acquire)))
+    })
+}
+
 /// The signal Mach thread_suspend stops threads with; other pickers skip it.
 pub(crate) fn suspend_signal() -> i32 {
     libc::SIGRTMIN() + 9
 }
 
 pub(super) fn wake(word: &AtomicU32) {
-    unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), FUTEX_WAKE_PRIVATE, i32::MAX) };
+    wake_some(word, i32::MAX);
+}
+
+/// Wakes at most `threads` of those that sleep on `word`.
+pub(super) fn wake_some(word: &AtomicU32, threads: i32) {
+    unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), FUTEX_WAKE_PRIVATE, threads) };
 }
 
 pub(super) fn wait_while(word: &AtomicU32, value: u32, timeout: Option<&libc::timespec>) {
@@ -128,7 +147,14 @@ extern "C" fn on_suspend(_signal: i32, _info: *mut libc::siginfo_t, context: *mu
         );
         slot.fault_address.store(registers.fault_address, Ordering::Relaxed);
         slot.syndrome.store(registers.syndrome, Ordering::Relaxed);
-        slot.stopped.store(1, Ordering::Release);
+        let answered = slot
+            .stopped
+            .compare_exchange(RUNNING, STOPPED, Ordering::AcqRel, Ordering::Acquire);
+        if answered.is_err() {
+            // Too late: the thread that asked has gone on without this one.
+            unsafe { *super::host_errno() = errno };
+            return;
+        }
         wake(&slot.stopped);
         while slot.go.load(Ordering::Acquire) == 0 {
             wait_while(&slot.go, 0, None);
@@ -139,7 +165,7 @@ extern "C" fn on_suspend(_signal: i32, _info: *mut libc::siginfo_t, context: *mu
         if slot.neon_changed.swap(0, Ordering::AcqRel) != 0 {
             unsafe { apply_neon_registers(slot, context as *mut libc::ucontext_t) };
         }
-        slot.stopped.store(0, Ordering::Release);
+        slot.stopped.store(RUNNING, Ordering::Release);
         wake(&slot.stopped);
     }
     unsafe { *super::host_errno() = errno };
@@ -165,12 +191,11 @@ pub(crate) extern "C" fn thread_suspend(port: u32) -> i32 {
     let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let slot = match find(tid) {
         Some(slot) => slot,
-        None => match TABLE.iter().find(|slot| {
-            slot.tid
-                .compare_exchange(0, tid, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-        }) {
-            Some(slot) => slot,
+        None => match free_slot() {
+            Some(slot) => {
+                slot.tid.store(tid, Ordering::Release);
+                slot
+            }
             None => return KERN_RESOURCE_SHORTAGE,
         },
     };
@@ -178,9 +203,9 @@ pub(crate) extern "C" fn thread_suspend(port: u32) -> i32 {
         return KERN_SUCCESS;
     }
     slot.go.store(0, Ordering::Release);
-    slot.stopped.store(0, Ordering::Release);
     slot.changed.store(0, Ordering::Release);
     slot.neon_changed.store(0, Ordering::Release);
+    slot.stopped.store(RUNNING, Ordering::Release);
     if tid == unsafe { libc::gettid() } {
         // Suspending itself: the handler runs right away and waits for a resume.
         drop(guard);
@@ -188,9 +213,16 @@ pub(crate) extern "C" fn thread_suspend(port: u32) -> i32 {
         return KERN_SUCCESS;
     }
     let sent = unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, suspend_signal()) } == 0;
-    if !sent || !wait_for_thread(&slot.stopped, 0, tid, STOP_POLLS) {
+    let stopped = sent && wait_for_thread(&slot.stopped, RUNNING, tid, STOP_POLLS);
+    // A thread that stops only now either still counts or finds `GIVEN_UP` and goes on. Its slot stays
+    // its own, so that it never meets another thread's stop.
+    let gave_up = || {
+        slot.stopped
+            .compare_exchange(RUNNING, GIVEN_UP, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    };
+    if !stopped && gave_up() {
         slot.count.store(0, Ordering::Release);
-        slot.tid.store(0, Ordering::Release);
         return KERN_INVALID_ARGUMENT;
     }
     KERN_SUCCESS
@@ -207,7 +239,7 @@ pub(crate) extern "C" fn thread_resume(port: u32) -> i32 {
     }
     slot.go.store(1, Ordering::Release);
     wake(&slot.go);
-    wait_for_thread(&slot.stopped, 1, tid, usize::MAX);
+    wait_for_thread(&slot.stopped, STOPPED, tid, usize::MAX);
     slot.tid.store(0, Ordering::Release);
     KERN_SUCCESS
 }
@@ -308,7 +340,7 @@ pub(crate) extern "C" fn thread_get_state(port: u32, flavor: i32, state: *mut u3
     if tid == unsafe { libc::gettid() } {
         return capture_self_state(flavor, state, needed, count);
     }
-    let suspended = find(tid).is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == 1);
+    let suspended = find(tid).is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == STOPPED);
     if !suspended && thread_suspend(port) != KERN_SUCCESS {
         return KERN_INVALID_ARGUMENT;
     }
@@ -355,7 +387,7 @@ pub(crate) extern "C" fn thread_set_state(port: u32, flavor: i32, state: *const 
     if count < needed {
         return KERN_INVALID_ARGUMENT;
     }
-    let suspended = find(tid).is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == 1);
+    let suspended = find(tid).is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == STOPPED);
     if !suspended && thread_suspend(port) != KERN_SUCCESS {
         return KERN_INVALID_ARGUMENT;
     }
@@ -412,7 +444,8 @@ mod tests {
     /// Whether the thread is parked in the suspend handler, `count` suspends deep.
     fn parked(port: u32, count: u32) -> bool {
         let slot = super::find(port as i32);
-        super::suspend_count(port as i32) == count && slot.is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == 1)
+        super::suspend_count(port as i32) == count
+            && slot.is_some_and(|slot| slot.stopped.load(Ordering::Acquire) == super::STOPPED)
     }
 
     fn function(name: &str) -> usize {

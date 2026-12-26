@@ -199,7 +199,12 @@ pub fn unmap(address: usize, length: usize) -> bool {
 /// (`vm_remap`). Without `overwrite` the whole range must be free.
 pub fn claim(address: usize, length: usize, overwrite: bool) -> bool {
     let Some(area) = area() else { return false };
-    let Some(end) = address.checked_add(length).filter(|&end| end <= area.start + SIZE) else {
+    // Whole iPhone pages, as `unmap` gives back.
+    let address = address & !(area.page - 1);
+    let end = address
+        .checked_add(length)
+        .and_then(|end| end.checked_next_multiple_of(area.page));
+    let Some(end) = end.filter(|&end| end <= area.start + SIZE) else {
         return false;
     };
     let (_quiet, mut free) = lock_free(area);

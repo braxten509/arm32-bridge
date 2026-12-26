@@ -2,7 +2,7 @@
 //!
 //! Used by `super::register`, and by `super::source_monitors` for the timer thread. Uses
 //! `super::sources` for source state and delivery, `super::mach` for queues, channels and deadlines,
-//! and `crate::loader::symbols` for registration.
+//! `super::near::Quiet` to hold signals back, `super::suspend` to sleep without a lock, and `crate::loader::symbols` for registration.
 //!
 //! Each timer source has a sleeper thread that counts late firings together; the sources module
 //! hands them to the event handler without overlap.
@@ -15,18 +15,20 @@ use super::mach;
 #[cfg(test)]
 use super::mach::BlockHeader;
 use super::mach::MachTimespec;
+use super::near::Quiet;
 use super::sources::{self, Kind, Source, SourceState};
 #[cfg(test)]
 use super::sources::{
     dispatch_source_cancel, dispatch_source_create, dispatch_source_get_data, dispatch_source_set_cancel_handler,
     dispatch_source_set_event_handler, dispatch_source_testcancel,
 };
+use super::suspend::{wait_while, wake_some};
 #[cfg(test)]
 use crate::loader::symbols::leak;
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const KERN_SUCCESS: i32 = 0;
@@ -152,16 +154,75 @@ extern "C" fn dispatch_walltime(when: *const libc::timespec, delta: i64) -> u64 
 
 // ----- Mach semaphores (semaphore_t is a port number) -----
 
+/// Works without locks: a thread that `thread_suspend` stops while it waits, or just as it wakes, must
+/// not keep the semaphore from the thread that stopped it (.NET's memory cleaner uses semaphores itself).
 struct Semaphore {
-    count: Mutex<(i64, bool)>,
-    /// How many threads wait; changed only while `count` is locked.
-    waiting: AtomicI64,
-    wake: Condvar,
+    /// The count in the high half, how many threads wait in the low half.
+    state: AtomicU64,
+    ended: AtomicBool,
+    /// Moves on with every signal; waiting threads sleep on it.
+    turn: AtomicU32,
+}
+
+const ONE_COUNT: u64 = 1 << 32;
+
+fn waiting_of(state: u64) -> u64 {
+    state % ONE_COUNT
+}
+
+fn count_of(state: u64) -> u64 {
+    state / ONE_COUNT
+}
+
+impl Semaphore {
+    /// Changes the state after a signal and wakes `threads` of those that wait.
+    fn signal(&self, change: impl Fn(u64) -> u64, threads: i32) {
+        let _ = self
+            .state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| Some(change(state)));
+        self.turn.fetch_add(1, Ordering::SeqCst);
+        wake_some(&self.turn, threads);
+    }
+
+    /// Waits for a signal, until `deadline` if there is one.
+    fn wait(&self, deadline: Option<Instant>) -> i32 {
+        self.state.fetch_add(1, Ordering::SeqCst);
+        loop {
+            let turn = self.turn.load(Ordering::SeqCst);
+            if self.ended.load(Ordering::SeqCst) {
+                return self.leave(KERN_TERMINATED);
+            }
+            let take = |state| (count_of(state) > 0).then(|| state - ONE_COUNT - 1);
+            if self
+                .state
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, take)
+                .is_ok()
+            {
+                return KERN_SUCCESS;
+            }
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return self.leave(KERN_OPERATION_TIMED_OUT);
+            }
+            let left = left.map(|left| libc::timespec {
+                tv_sec: left.as_secs() as _,
+                tv_nsec: left.subsec_nanos() as _,
+            });
+            wait_while(&self.turn, turn, left.as_ref());
+        }
+    }
+
+    fn leave(&self, answer: i32) -> i32 {
+        self.state.fetch_sub(1, Ordering::SeqCst);
+        answer
+    }
 }
 
 static SEMAPHORES: Mutex<Option<(u32, HashMap<u32, Arc<Semaphore>>)>> = Mutex::new(None);
 
+/// A thread stopped by `thread_suspend` must not hold the table: the stop's signal waits until it is free.
 fn semaphore(port: u32) -> Option<Arc<Semaphore>> {
+    let _quiet = Quiet::new();
     SEMAPHORES
         .lock()
         .unwrap()
@@ -173,6 +234,7 @@ extern "C" fn semaphore_create(_task: u32, out: *mut u32, _policy: i32, value: i
     if out.is_null() || value < 0 {
         return KERN_INVALID_ARGUMENT;
     }
+    let _quiet = Quiet::new();
     let mut table = SEMAPHORES.lock().unwrap();
     let (next, table) = table.get_or_insert_with(|| (0x1_0003, HashMap::new()));
     let port = *next;
@@ -180,9 +242,9 @@ extern "C" fn semaphore_create(_task: u32, out: *mut u32, _policy: i32, value: i
     table.insert(
         port,
         Arc::new(Semaphore {
-            count: Mutex::new((i64::from(value), false)),
-            waiting: AtomicI64::new(0),
-            wake: Condvar::new(),
+            state: AtomicU64::new(value as u64 * ONE_COUNT),
+            ended: AtomicBool::new(false),
+            turn: AtomicU32::new(0),
         }),
     );
     unsafe { *out = port };
@@ -191,6 +253,7 @@ extern "C" fn semaphore_create(_task: u32, out: *mut u32, _policy: i32, value: i
 
 /// Destroying wakes every waiter with KERN_TERMINATED, as on Apple.
 extern "C" fn semaphore_destroy(_task: u32, port: u32) -> i32 {
+    let _quiet = Quiet::new();
     let removed = SEMAPHORES
         .lock()
         .unwrap()
@@ -199,8 +262,8 @@ extern "C" fn semaphore_destroy(_task: u32, port: u32) -> i32 {
     let Some(semaphore) = removed else {
         return KERN_INVALID_ARGUMENT;
     };
-    semaphore.count.lock().unwrap().1 = true;
-    semaphore.wake.notify_all();
+    semaphore.ended.store(true, Ordering::SeqCst);
+    semaphore.signal(|state| state, i32::MAX);
     KERN_SUCCESS
 }
 
@@ -208,8 +271,7 @@ extern "C" fn semaphore_signal(port: u32) -> i32 {
     let Some(semaphore) = semaphore(port) else {
         return KERN_INVALID_ARGUMENT;
     };
-    semaphore.count.lock().unwrap().0 += 1;
-    semaphore.wake.notify_one();
+    semaphore.signal(|state| state + ONE_COUNT, 1);
     KERN_SUCCESS
 }
 
@@ -218,10 +280,8 @@ extern "C" fn semaphore_signal_all(port: u32) -> i32 {
     let Some(semaphore) = semaphore(port) else {
         return KERN_INVALID_ARGUMENT;
     };
-    let mut count = semaphore.count.lock().unwrap();
-    count.0 = count.0.max(semaphore.waiting.load(Ordering::SeqCst));
-    drop(count);
-    semaphore.wake.notify_all();
+    let one_each = |state| count_of(state).max(waiting_of(state)) * ONE_COUNT + waiting_of(state);
+    semaphore.signal(one_each, i32::MAX);
     KERN_SUCCESS
 }
 
@@ -236,42 +296,16 @@ extern "C" fn semaphore_timedwait(port: u32, span: MachTimespec) -> i32 {
     if nanoseconds >= NANOSECONDS_PER_SECOND {
         return KERN_INVALID_VALUE;
     }
-    let deadline = Instant::now() + Duration::new(u64::from(span.seconds), nanoseconds);
-    let mut count = semaphore.count.lock().unwrap();
-    semaphore.waiting.fetch_add(1, Ordering::SeqCst);
-    while count.0 <= 0 && !count.1 {
-        let Some(left) = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())
-        else {
-            semaphore.waiting.fetch_sub(1, Ordering::SeqCst);
-            return KERN_OPERATION_TIMED_OUT;
-        };
-        count = semaphore.wake.wait_timeout(count, left).unwrap().0;
-    }
-    semaphore.waiting.fetch_sub(1, Ordering::SeqCst);
-    if count.1 {
-        return KERN_TERMINATED;
-    }
-    count.0 -= 1;
-    KERN_SUCCESS
+    semaphore.wait(Some(
+        Instant::now() + Duration::new(u64::from(span.seconds), nanoseconds),
+    ))
 }
 
 extern "C" fn semaphore_wait(port: u32) -> i32 {
-    let Some(semaphore) = semaphore(port) else {
-        return KERN_INVALID_ARGUMENT;
-    };
-    let mut count = semaphore.count.lock().unwrap();
-    semaphore.waiting.fetch_add(1, Ordering::SeqCst);
-    while count.0 <= 0 && !count.1 {
-        count = semaphore.wake.wait(count).unwrap();
+    match semaphore(port) {
+        Some(semaphore) => semaphore.wait(None),
+        None => KERN_INVALID_ARGUMENT,
     }
-    semaphore.waiting.fetch_sub(1, Ordering::SeqCst);
-    if count.1 {
-        return KERN_TERMINATED;
-    }
-    count.0 -= 1;
-    KERN_SUCCESS
 }
 
 pub fn register(registry: &mut Registry) {
@@ -294,7 +328,7 @@ mod tests {
     use super::*;
     use crate::apple::shared::test_gate::Gate;
     use crate::apple_system::mach::test_blocks::running;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     /// The timer's interval in the test below.
     const EVERY: u64 = 5_000_000;

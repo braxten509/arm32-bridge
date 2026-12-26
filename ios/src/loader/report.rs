@@ -300,6 +300,8 @@ fn engine_line(text: &str) {
 }
 
 fn write_line(text: &str) {
+    // A thread stopped by `thread_suspend` must not hold the log's locks: the others would wait for it.
+    let _quiet = crate::apple_system::near::Quiet::new();
     let _guard = OUTPUT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let thread_id = unsafe { libc::gettid() };
     let _ = writeln!(std::io::stderr(), "[ios {thread_id}] {text}");

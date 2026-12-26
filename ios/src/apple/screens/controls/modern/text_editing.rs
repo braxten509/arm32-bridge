@@ -23,7 +23,7 @@ pub(super) fn register() {
                 ("insertText:", insert_text as usize),
                 ("deleteBackward", delete_backward as usize),
                 ("hasText", has_text as usize),
-                ("selectAll:", nothing_for_sender as usize),
+                ("selectAll:", select_all as usize),
                 ("select:", nothing_for_sender as usize),
                 ("markedTextRange", nothing as usize),
                 ("textInRange:", text_in_range as usize),
@@ -58,6 +58,10 @@ extern "C" fn nothing(_: Id, _: Sel) -> Id {
 }
 
 extern "C" fn nothing_for_sender(_: Id, _: Sel, _sender: Id) {}
+
+extern "C" fn select_all(this: Id, _: Sel, _sender: Id) {
+    typing::select_all(this);
+}
 
 fn text_of(this: Id) -> String {
     match runtime::send(this, "text", &[]) {

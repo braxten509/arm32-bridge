@@ -306,11 +306,24 @@ extern "C" fn button_tapped(this: Id, _: Sel, button: Id) {
 
 extern "C" fn text_changed(_this: Id, _: Sel, _field: Id) {}
 
-/// Return in a text field chooses the preferred action, if it is enabled.
+/// Return in a text field chooses the preferred action, or the only one besides cancel, if it is enabled.
 extern "C" fn return_pressed(this: Id, _: Sel, _field: Id) {
-    let preferred = preferred_action(get_id(this, "alertOwner"), 0);
-    if preferred != 0 && runtime::send(preferred, "isEnabled", &[]) & 0xFF != 0 {
-        choose(this, preferred);
+    let action = match preferred_action(get_id(this, "alertOwner"), 0) {
+        0 => {
+            let order = collections::array_items(get_id(this, "alertOrder"));
+            let enabled = |index: usize| {
+                order
+                    .get(index)
+                    .is_some_and(|&action| runtime::send(action, "isEnabled", &[]) & 0xFF != 0)
+            };
+            let buttons = with_buttons(this, |buttons| buttons.clone());
+            let index = buttons.pressed_by_return(enabled);
+            index.and_then(|index| order.get(index).copied()).unwrap_or(0)
+        }
+        preferred => preferred,
+    };
+    if action != 0 && runtime::send(action, "isEnabled", &[]) & 0xFF != 0 {
+        choose(this, action);
     }
 }
 

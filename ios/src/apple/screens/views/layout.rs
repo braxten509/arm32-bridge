@@ -14,7 +14,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::screen::screen_points;
-use super::view::{send_rect, view_bounds, view_content_mode, view_hidden, view_layer, view_state, view_state_raw};
+use super::view::{
+    send_rect, view_bounds, view_content_mode, view_content_scale, view_hidden, view_layer, view_state, view_state_raw,
+};
 use super::window::drawn_windows;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Rect, Size};
@@ -248,7 +250,7 @@ fn draw_view(view: Id) {
         runtime::send(layer, "setContents:", &[0]);
         return;
     }
-    let scale = screen_points().2;
+    let scale = view_content_scale(view, 0);
     let picture = drawing::draw_picture(bounds.size, scale, bounds.origin, || {
         send_rect(view, "drawRect:", bounds)
     });

@@ -12,6 +12,9 @@
 //! handler delivery, and the signal number translations.
 
 use crate::apple_system::host_errno;
+use crate::apple_system::mach::register_state::{
+    read_context_registers, write_general_to_context, write_neon_to_context, GENERAL_REGISTER_COUNT, NEON_WORD_COUNT,
+};
 use crate::loader::report;
 use crate::loader::symbols::Registry;
 use std::cell::Cell;
@@ -68,8 +71,9 @@ const UCONTEXT_WORDS: usize = 7;
 const MACHINE_CONTEXT_WORDS: usize = 102;
 /// Where the registers start in the `mcontext`, after the exception state.
 const MACHINE_REGISTERS_WORD: usize = 2;
-/// `x0` to `x30`, the stack pointer, the program counter and the flags.
-const REGISTER_COUNT: usize = 34;
+/// `v0` to `v31`, right after `x0` to `x30`, the stack pointer, the program counter and the flags.
+const MACHINE_VECTORS_WORD: usize = MACHINE_REGISTERS_WORD + GENERAL_REGISTER_COUNT;
+const MACHINE_VECTOR_STATUS_WORD: usize = MACHINE_VECTORS_WORD + NEON_WORD_COUNT;
 
 /// Linux's `SEGV_ACCERR`: there is memory, but it may not be used this way.
 const LINUX_SEGV_ACCESS_ERROR: i32 = 2;
@@ -349,9 +353,10 @@ pub(crate) fn handler_of(signal: i32) -> usize {
 
 fn remember(signal: i32, new: AppleAction) {
     let index = signal as usize;
-    HANDLERS[index].store(new.handler, Ordering::SeqCst);
     MASKS[index].store(new.mask, Ordering::SeqCst);
     FLAGS[index].store(new.flags, Ordering::SeqCst);
+    // Last: a signal that comes now must not meet the new handler with the old flags.
+    HANDLERS[index].store(new.handler, Ordering::SeqCst);
 }
 
 /// Records the game's action and gives the system the matching one.
@@ -458,26 +463,26 @@ pub(crate) fn hand_fault_to_game(host: i32, details: *const libc::siginfo_t, con
 unsafe fn call_with_context(handler: usize, information: [u64; 4], host: *mut libc::ucontext_t) {
     let mut details = [0u64; SIGINFO_WORDS];
     details[..information.len()].copy_from_slice(&information);
-    let registers = &mut (*host).uc_mcontext;
     let mut machine = MachineContext([0; MACHINE_CONTEXT_WORDS]);
     machine.0[0] = information[3];
-    let values = registers
-        .regs
-        .iter_mut()
-        .chain([&mut registers.sp, &mut registers.pc, &mut registers.pstate]);
-    let mut pairs: [(*mut u64, usize); REGISTER_COUNT] = [(std::ptr::null_mut(), 0); REGISTER_COUNT];
-    for (index, value) in values.enumerate() {
-        machine.0[MACHINE_REGISTERS_WORD + index] = *value;
-        pairs[index] = (value, MACHINE_REGISTERS_WORD + index);
-    }
+    let registers = read_context_registers(host);
+    machine.0[MACHINE_REGISTERS_WORD..][..GENERAL_REGISTER_COUNT].copy_from_slice(&registers.general);
+    machine.0[MACHINE_VECTORS_WORD..][..NEON_WORD_COUNT].copy_from_slice(&registers.neon_words);
+    // `fpsr` and `fpcr` share a word.
+    machine.0[MACHINE_VECTOR_STATUS_WORD] = u64::from(registers.fpsr) | (u64::from(registers.fpcr) << 32);
     let mut context = [0u64; UCONTEXT_WORDS];
     context[5] = std::mem::size_of::<MachineContext>() as u64;
     context[6] = machine.0.as_mut_ptr() as u64;
     let handler: extern "C" fn(i32, *const u64, *mut u64) = std::mem::transmute(handler);
     handler(information[0] as i32, details.as_ptr(), context.as_mut_ptr());
-    for (value, word) in pairs {
-        value.write(std::ptr::read_volatile(&machine.0[word]));
-    }
+    let machine = std::ptr::read_volatile(&machine.0);
+    let mut general = [0u64; GENERAL_REGISTER_COUNT];
+    general.copy_from_slice(&machine[MACHINE_REGISTERS_WORD..][..GENERAL_REGISTER_COUNT]);
+    write_general_to_context(&general, host);
+    let mut vectors = [0u64; NEON_WORD_COUNT];
+    vectors.copy_from_slice(&machine[MACHINE_VECTORS_WORD..][..NEON_WORD_COUNT]);
+    let status = machine[MACHINE_VECTOR_STATUS_WORD];
+    write_neon_to_context(&vectors, status as u32, (status >> 32) as u32, host);
 }
 
 pub(super) const fn bit(signal: i32) -> u32 {

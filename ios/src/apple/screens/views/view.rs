@@ -358,7 +358,7 @@ extern "C" fn view_set_content_mode(this: Id, _selector: Sel, value: isize) {
 }
 
 /// The view's scale is its layer's: the screen's for a view that draws itself, else 1 until it is set.
-extern "C" fn view_content_scale(this: Id, _selector: Sel) -> f64 {
+pub(super) extern "C" fn view_content_scale(this: Id, _selector: Sel) -> f64 {
     match property_get(view_state(this).layer, "contentsScale") {
         Some(value) => f64::from_bits(value),
         None if draws_itself(this) => screen_points().2,

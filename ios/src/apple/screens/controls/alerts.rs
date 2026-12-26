@@ -58,9 +58,7 @@ impl Buttons {
             buttons.cancel = 0;
             buttons.titles.push(cancel);
         }
-        for title in others {
-            buttons.add(title);
-        }
+        buttons.add_first(others);
         buttons
     }
 
@@ -71,9 +69,7 @@ impl Buttons {
             buttons.destructive = 0;
             buttons.titles.push(destructive);
         }
-        for title in others {
-            buttons.add(title);
-        }
+        buttons.add_first(others);
         if let Some(cancel) = cancel {
             buttons.cancel = buttons.titles.len() as isize;
             buttons.titles.push(cancel);
@@ -81,20 +77,31 @@ impl Buttons {
         buttons
     }
 
-    /// Appends `title` and returns its button index while refreshing `first_other`.
+    /// Adds the "other" buttons an alert is made with. As on Apple, only these have a first one.
+    fn add_first(&mut self, others: Vec<String>) {
+        if !others.is_empty() {
+            self.first_other = self.titles.len() as isize;
+        }
+        self.titles.extend(others);
+    }
+
+    /// Appends `title` and returns its button index.
     pub fn add(&mut self, title: String) -> isize {
         let index = self.titles.len() as isize;
         self.titles.push(title);
-        self.find_first_other();
         index
     }
 
-    /// Recomputes `first_other` as the first index that is neither `cancel` nor `destructive`.
-    fn find_first_other(&mut self) {
-        let (cancel, destructive) = (self.cancel, self.destructive);
-        self.first_other = (0..self.titles.len() as isize)
-            .find(|&i| i != cancel && i != destructive)
-            .unwrap_or(-1);
+    /// The button Return presses, as on Apple: the only one besides cancel, or none if there are more.
+    /// The cancel button is pressed when no other can be.
+    pub(super) fn pressed_by_return(&self, enabled: impl Fn(usize) -> bool) -> Option<usize> {
+        let cancel = usize::try_from(self.cancel).ok();
+        let mut others = (0..self.titles.len()).filter(|&index| Some(index) != cancel && enabled(index));
+        match (others.next(), others.next()) {
+            (None, _) => cancel,
+            (only, None) => only,
+            _ => None,
+        }
     }
 }
 
@@ -329,10 +336,7 @@ extern "C" fn alert_cancel_index(this: Id, _: Sel) -> isize {
 }
 
 extern "C" fn alert_set_cancel_index(this: Id, _: Sel, index: isize) {
-    with_buttons(this, |buttons| {
-        buttons.cancel = index;
-        buttons.find_first_other();
-    });
+    with_buttons(this, |buttons| buttons.cancel = index);
 }
 
 extern "C" fn alert_first_other_index(this: Id, _: Sel) -> isize {
@@ -344,10 +348,7 @@ extern "C" fn sheet_destructive_index(this: Id, _: Sel) -> isize {
 }
 
 extern "C" fn sheet_set_destructive_index(this: Id, _: Sel, index: isize) {
-    with_buttons(this, |buttons| {
-        buttons.destructive = index;
-        buttons.find_first_other();
-    });
+    with_buttons(this, |buttons| buttons.destructive = index);
 }
 
 /// Configures `UIAlertView` input text fields for secure (1), plain (2), or login/password (3) style.
@@ -444,14 +445,18 @@ extern "C" fn alert_text_changed(this: Id, _: Sel, _field: Id) {
     alert_update_first_other(this);
 }
 
-/// Activates the first other button when Return is pressed in an alert text field, if enabled.
+/// Return in an alert's text field presses the button `Buttons::pressed_by_return` names.
 extern "C" fn alert_return(this: Id, selector: Sel, _field: Id) {
-    let first = with_buttons(this, |buttons| buttons.first_other);
     let shown = collections::array_items(get_id(this, "shownButtons"));
-    if let Some(&button) = shown.get(first.max(0) as usize).filter(|_| first >= 0) {
-        if runtime::send(button, "isEnabled", &[]) & 0xFF != 0 {
-            alert_button_tapped(this, selector, button);
-        }
+    let enabled = |index: usize| {
+        shown
+            .get(index)
+            .is_some_and(|&button| runtime::send(button, "isEnabled", &[]) & 0xFF != 0)
+    };
+    let buttons = with_buttons(this, |buttons| buttons.clone());
+    let pressed = buttons.pressed_by_return(enabled);
+    if let Some(&button) = pressed.and_then(|index| shown.get(index)) {
+        alert_button_tapped(this, selector, button);
     }
 }
 

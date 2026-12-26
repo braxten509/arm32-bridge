@@ -14,7 +14,7 @@
 use std::sync::{Mutex, Once};
 
 use super::alert_drawing::set_ios6_look;
-use super::alerts::{alert_dismissed, alert_presented, Buttons};
+use super::alerts::{alert_dismissed, alert_presented, with_buttons, Buttons};
 use super::helpers::{class_is, frame_of, get_id, new_object, new_view_named, text_of};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::{color_rgba, image_cg, straight_pixels};
@@ -33,7 +33,7 @@ fn alert_and_sheet_button_indices_follow_uikit() {
     assert_eq!((alert.cancel, alert.first_other, alert.destructive), (0, 1, -1));
     let mut plain = Buttons::alert(None, vec![]);
     assert_eq!(plain.add("Only".into()), 0);
-    assert_eq!((plain.cancel, plain.first_other), (-1, 0));
+    assert_eq!((plain.cancel, plain.first_other), (-1, -1));
     let sheet = Buttons::sheet(
         Some("Delete".into()),
         Some("Cancel".into()),
@@ -146,9 +146,10 @@ fn alerts_are_drawn_and_answer_their_buttons() {
     let alert = new_view_named("UIAlertView", Rect::default());
     runtime::send(alert, "setTitle:", &[string::make("Enter your character's name")]);
     runtime::send(alert, "setDelegate:", &[delegate]);
-    runtime::send(alert, "addButtonWithTitle:", &[string::make("Cancel")]);
-    runtime::send(alert, "addButtonWithTitle:", &[string::make("CREATE")]);
-    runtime::send(alert, "setCancelButtonIndex:", &[0]);
+    // Only a button the alert is made with waits for its delegate.
+    with_buttons(alert, |buttons| {
+        *buttons = Buttons::alert(Some("Cancel".into()), vec!["CREATE".into()]);
+    });
     runtime::send(alert, "setAlertViewStyle:", &[2]);
     runtime::send(alert, "show", &[]);
     let host = view_state(alert).superview;
