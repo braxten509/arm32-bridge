@@ -26,6 +26,7 @@ pub mod newer;
 pub mod older_calls;
 pub mod paths;
 pub(crate) mod reachability;
+pub mod refused_functions;
 #[allow(clippy::module_inception)]
 pub mod services;
 pub mod small_classes;

@@ -301,6 +301,21 @@ extern "C" fn semaphore_timedwait(port: u32, span: MachTimespec) -> i32 {
     ))
 }
 
+/// Signals one semaphore, then waits for another.
+extern "C" fn semaphore_wait_signal(waited: u32, signalled: u32) -> i32 {
+    match semaphore_signal(signalled) {
+        KERN_SUCCESS => semaphore_wait(waited),
+        error => error,
+    }
+}
+
+extern "C" fn semaphore_timedwait_signal(waited: u32, signalled: u32, span: MachTimespec) -> i32 {
+    match semaphore_signal(signalled) {
+        KERN_SUCCESS => semaphore_timedwait(waited, span),
+        error => error,
+    }
+}
+
 extern "C" fn semaphore_wait(port: u32) -> i32 {
     match semaphore(port) {
         Some(semaphore) => semaphore.wait(None),
@@ -321,6 +336,8 @@ pub fn register(registry: &mut Registry) {
     registry.function("semaphore_signal_all", semaphore_signal_all as usize);
     registry.function("semaphore_wait", semaphore_wait as usize);
     registry.function("semaphore_timedwait", semaphore_timedwait as usize);
+    registry.function("semaphore_wait_signal", semaphore_wait_signal as usize);
+    registry.function("semaphore_timedwait_signal", semaphore_timedwait_signal as usize);
 }
 
 #[cfg(test)]

@@ -349,7 +349,7 @@ pub extern "C" fn free(pointer: *mut libc::c_void) {
 }
 
 #[export_name = "gamebridge_heap_posix_memalign"]
-extern "C" fn posix_memalign(out: *mut *mut libc::c_void, alignment: usize, size: usize) -> i32 {
+pub(crate) extern "C" fn posix_memalign(out: *mut *mut libc::c_void, alignment: usize, size: usize) -> i32 {
     if !alignment.is_power_of_two() || alignment < std::mem::size_of::<usize>() {
         return libc::EINVAL;
     }

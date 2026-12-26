@@ -82,6 +82,11 @@ pub(super) fn register(registry: &mut Registry) {
         "AudioServicesRemoveSystemSoundCompletion",
         remove_system_sound_completion as usize,
     );
+    registry.function("AudioServicesStopSystemSound", stop_system_sound as usize);
+    registry.function(
+        "AudioServicesPlaySystemSoundWithVibration",
+        play_with_vibration as usize,
+    );
     registry.function("AudioServicesGetPropertyInfo", get_property_info as usize);
     registry.function("AudioServicesGetProperty", get_property as usize);
     registry.function("AudioServicesSetProperty", set_property as usize);
@@ -253,6 +258,25 @@ extern "C" fn dispose_system_sound(id: u32) -> i32 {
     } else {
         SYSTEM_SOUND_UNSPECIFIED_ERROR
     }
+}
+
+/// Stops a sound that is being heard; a vibration here is too short to stop.
+extern "C" fn stop_system_sound(id: u32) {
+    let mut sounding = SOUNDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let stopped = if sounding.as_ref().is_some_and(|(playing, _)| *playing == id) {
+        sounding.take()
+    } else {
+        None
+    };
+    drop(sounding);
+    if let Some((_, player)) = stopped {
+        retire(&player);
+    }
+}
+
+/// `AudioServicesPlaySystemSoundWithVibration(sound, reserved, pattern)`: the pattern becomes one buzz.
+extern "C" fn play_with_vibration(id: u32, _reserved: usize, _pattern: usize) {
+    play_alert_sound(id);
 }
 
 /// Makes the phone felt for the built-in IDs that only vibrate.

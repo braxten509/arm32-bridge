@@ -21,12 +21,13 @@ use super::gles_backend::GlesTexture;
 use super::gles_symbols::{
     glCompressedTexSubImage2D, glCompressedTexSubImage3D, glDeleteTextures, glFramebufferTextureLayer, glTexStorage2D,
     glTexStorage3D, glTexSubImage3D, texture_target_for, GL_CHANNEL_SOURCES, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST,
-    GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_MAG_FILTER,
-    GL_TEXTURE_MAX_LEVEL, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_SWIZZLE_RED,
+    GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_ARRAY, GL_TEXTURE_CUBE_MAP_POSITIVE_X,
+    GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MAX_LEVEL, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_SWIZZLE_RED,
     GL_TEXTURE_THREE_DIMENSIONAL, GL_TEXTURE_TWO_DIMENSIONAL_ARRAY, GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL,
     GL_TEXTURE_WRAP_VERTICAL,
 };
 use super::gles_values::half_from_float;
+use super::gles_views;
 use super::MetalRegion;
 use crate::apple::graphics::opengl::{self, Enum};
 use crate::apple::graphics::pvrtc;
@@ -76,8 +77,8 @@ pub(super) fn allocate_gl_texture(spec: &TextureSpec, version: (i32, i32)) -> (u
         opengl::glGenTextures(1, &mut gl_name);
         opengl::glBindTexture(target, gl_name);
         match target {
-            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => {
-                let layers = spec.array_length.max(1) as i32;
+            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY | GL_TEXTURE_CUBE_MAP_ARRAY => {
+                let layers = gles_views::layers(spec, target) as i32;
                 glTexStorage3D(target, levels, stored, width, height, layers);
             }
             GL_TEXTURE_THREE_DIMENSIONAL => {
@@ -127,7 +128,10 @@ pub(super) fn set_first_look(gl_name: u32, target: Enum, spec: &TextureSpec) {
         opengl::glTexParameteri(target, GL_TEXTURE_MAG_FILTER, filter);
         opengl::glTexParameteri(target, GL_TEXTURE_WRAP_HORIZONTAL, GL_CLAMP_TO_EDGE);
         opengl::glTexParameteri(target, GL_TEXTURE_WRAP_VERTICAL, GL_CLAMP_TO_EDGE);
-        if matches!(target, GL_TEXTURE_THREE_DIMENSIONAL | GL_TEXTURE_CUBE_MAP) {
+        if matches!(
+            target,
+            GL_TEXTURE_THREE_DIMENSIONAL | GL_TEXTURE_CUBE_MAP | GL_TEXTURE_CUBE_MAP_ARRAY
+        ) {
             opengl::glTexParameteri(target, GL_TEXTURE_WRAP_DEPTH, GL_CLAMP_TO_EDGE);
         }
         opengl::glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
@@ -255,7 +259,7 @@ pub(super) fn upload_texture_with_current_context(
         let decoded = pvrtc::decode(bytes, width as u32, height as u32, two_bits);
         if let Some(decoded) = decoded.filter(|_| target != GL_TEXTURE_THREE_DIMENSIONAL) {
             unsafe {
-                if target == GL_TEXTURE_TWO_DIMENSIONAL_ARRAY {
+                if matches!(target, GL_TEXTURE_TWO_DIMENSIONAL_ARRAY | GL_TEXTURE_CUBE_MAP_ARRAY) {
                     glTexSubImage3D(
                         target,
                         level as i32,
@@ -304,7 +308,7 @@ pub(super) fn upload_texture_with_current_context(
             blocks[..length].copy_from_slice(&given[..length]);
         }
         let layer = match target {
-            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => Some(slice),
+            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY | GL_TEXTURE_CUBE_MAP_ARRAY => Some(slice),
             GL_TEXTURE_THREE_DIMENSIONAL => Some(region.origin.z),
             _ => None,
         };
@@ -376,7 +380,7 @@ pub(super) fn upload_texture_with_current_context(
 
     unsafe {
         match target {
-            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => {
+            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY | GL_TEXTURE_CUBE_MAP_ARRAY => {
                 glTexSubImage3D(
                     target,
                     level as i32,
@@ -435,7 +439,7 @@ pub(super) fn attach_texture_raw(
 ) {
     unsafe {
         match texture_target {
-            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY | GL_TEXTURE_THREE_DIMENSIONAL => {
+            GL_TEXTURE_TWO_DIMENSIONAL_ARRAY | GL_TEXTURE_CUBE_MAP_ARRAY | GL_TEXTURE_THREE_DIMENSIONAL => {
                 glFramebufferTextureLayer(fbo_target, attachment_point, gl_name, level as i32, slice as i32);
             }
             GL_TEXTURE_CUBE_MAP => {

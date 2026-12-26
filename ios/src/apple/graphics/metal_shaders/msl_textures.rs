@@ -103,17 +103,14 @@ impl Translator<'_> {
             coordinate = texture.coordinate_from_pixels(&coordinate, name);
         }
         let mut next = 2;
-        let mut coordinate_lanes = lanes;
-        if texture.kind == ResourceKind::Texture2DArray {
+        if texture.has_slices() {
             let slice = self.argument(arguments, next, &float)?;
-            coordinate_lanes += 1;
-            coordinate = format!("vec{coordinate_lanes}({coordinate}, {slice})");
+            coordinate = texture.with_slice(&coordinate, &slice);
             next += 1;
         }
         if compare {
             let reference = self.argument(arguments, next, &float)?;
-            coordinate_lanes += 1;
-            coordinate = format!("vec{coordinate_lanes}({coordinate}, {reference})");
+            coordinate = texture.with_reference(&coordinate, &reference);
             next += 1;
         }
 
@@ -193,9 +190,9 @@ impl Translator<'_> {
         let float = Shape::Scalar(Scalar::Float);
         let mut coordinate = self.argument(arguments, 1, &Shape::of(Scalar::Float, lanes))?;
         let mut next = 2;
-        if texture.kind == ResourceKind::Texture2DArray {
+        if texture.has_slices() {
             let slice = self.argument(arguments, next, &float)?;
-            coordinate = format!("vec3({coordinate}, {slice})");
+            coordinate = texture.with_slice(&coordinate, &slice);
             next += 1;
         }
         let mut parts = vec![name.to_string(), coordinate];
@@ -270,7 +267,7 @@ impl Translator<'_> {
         arguments: &[MslExpression],
         first: usize,
     ) -> Result<(String, usize), String> {
-        if texture.kind == ResourceKind::TextureCube {
+        if matches!(texture.kind, ResourceKind::TextureCube | ResourceKind::TextureCubeArray) {
             return Err("reading or writing cube texture pixels is not supported".to_string());
         }
         let lanes = texture.coordinate_lanes();

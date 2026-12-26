@@ -22,6 +22,7 @@ pub(super) const TEXTURE_TYPE_TWO_DIMENSIONAL: usize = 2;
 pub(super) const TEXTURE_TYPE_TWO_DIMENSIONAL_ARRAY: usize = 3;
 pub(super) const TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE: usize = 4;
 pub(super) const TEXTURE_TYPE_CUBE: usize = 5;
+pub(super) const TEXTURE_TYPE_CUBE_ARRAY: usize = 6;
 pub(super) const TEXTURE_TYPE_THREE_DIMENSIONAL: usize = 7;
 
 // `MTLPixelFormat`

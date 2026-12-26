@@ -133,9 +133,9 @@ fn lookup(emitter: &mut Emitter<'_>, name: &str, arguments: &[usize]) -> Result<
     if matches!(sampler, SamplerChoice::Fixed(bits) if bits & FIXED_SAMPLER_COUNTS_PIXELS != 0) {
         coordinate = texture.coordinate_from_pixels(&coordinate, &uniform);
     }
-    if texture.kind == ResourceKind::Texture2DArray {
+    if texture.has_slices() {
         let slice = emitter.value(argument(next)?)?;
-        coordinate = format!("vec3({coordinate}, float({slice}))");
+        coordinate = texture.with_slice(&coordinate, &format!("float({slice})"));
         next += 1;
     }
     let mut reference = None;
@@ -179,12 +179,7 @@ pub(crate) fn sample(
 ) -> Result<(), String> {
     let mut look = lookup(emitter, name, arguments)?;
     if let Some(reference) = look.reference.take() {
-        let lanes = if look.texture.kind == ResourceKind::Texture2D {
-            3
-        } else {
-            4
-        };
-        look.coordinate = format!("vec{lanes}({}, {reference})", look.coordinate);
+        look.coordinate = look.texture.with_reference(&look.coordinate, &reference);
         let flat = look.texture.kind == ResourceKind::Texture2D;
         let level = sampling_level(emitter, arguments, look.next)?;
         let (uniform, coordinate) = (&look.uniform, &look.coordinate);

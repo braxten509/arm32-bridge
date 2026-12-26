@@ -39,6 +39,8 @@ libc = "0.2.190"
 # Pure-Rust LZFSE and LZVN, the packing inside `Assets.car` picture packs.
 lzfse_rust = "0.2.1"
 miniz_oxide = "0.8"
+# bzip2 in Rust; Android has no public one.
+libbz2-rs-sys = "0.2.8"
 libsqlite3-sys = { version = "0.38.2", features = ["bundled"] }
 regex = "1.13.1"
 # Apple's text patterns (NSRegularExpression): look-around and back references, which `regex` lacks.

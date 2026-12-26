@@ -1,7 +1,8 @@
 //! Missing-function trap stubs that report calls to unimplemented Apple imports.
 //!
 //! Used by `super::load` (to bind unknown functions), `super::report` (to list missing hits),
-//! and `ios/src/main.rs` (`KEEP_GOING`). Uses ARM64 assembly trampolines and `super::{load, report}`.
+//! and `ios/src/main.rs` (`KEEP_GOING`). Uses ARM64 assembly trampolines and
+//! `super::{load, missing_answers, report}`.
 //!
 //! Main parts, in order: `KEEP_GOING` flag, missing-call table, ARM64 trap entry, `hits` query,
 //! and `StubPage` executable code generator.
@@ -12,7 +13,11 @@ use std::sync::Mutex;
 
 use arm32_bridge::engine::missing_list;
 
+use super::missing_answers;
+
 const STUB_WORDS: usize = 6;
+/// How a call of the C library says it failed; `errno` tells why.
+const NOT_IMPLEMENTED: i64 = -1;
 
 pub static KEEP_GOING: AtomicBool = AtomicBool::new(false);
 
@@ -22,7 +27,8 @@ static MISSING: Mutex<Missing> = Mutex::new(Missing {
 });
 
 struct Missing {
-    names: Vec<String>,
+    /// Each missing function and what it answers.
+    names: Vec<(String, i64)>,
     hits: BTreeMap<String, u64>,
 }
 
@@ -42,6 +48,12 @@ std::arch::global_asm!(
     "mov x0, x16",
     "mov x1, x30",
     "bl ios_missing_called",
+    // The game may expect a number with a fraction, a rectangle or two words: all zero.
+    "mov x1, xzr",
+    "movi v0.2d, #0",
+    "movi v1.2d, #0",
+    "movi v2.2d, #0",
+    "movi v3.2d, #0",
     "ldp x29, x30, [sp], #16",
     "ret",
 );
@@ -99,7 +111,7 @@ impl StubPage {
         assert!(self.used < self.capacity, "too many missing functions");
         let index = {
             let mut missing = MISSING.lock().unwrap();
-            missing.names.push(name.to_string());
+            missing.names.push((name.to_string(), missing_answers::answer_of(name)));
             missing.names.len() - 1
         };
         assert!(index < 1 << 32);
@@ -131,19 +143,26 @@ impl StubPage {
 
 #[no_mangle]
 extern "C" fn ios_missing_called(index: usize, return_address: usize) -> usize {
-    let name = {
+    let (name, answer) = {
         let mut missing = MISSING.lock().unwrap();
-        let name = missing.names.get(index).cloned().unwrap_or_else(|| format!("#{index}"));
+        let (name, answer) = missing
+            .names
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| (format!("#{index}"), 0));
         *missing.hits.entry(name.clone()).or_default() += 1;
-        name
+        (name, answer)
     };
     let place = super::load::describe_address(return_address);
     missing_list::called("function", &name, || place.clone());
     if KEEP_GOING.load(Ordering::Relaxed) {
         if first_hit(&name) {
-            crate::log!("missing function {name} (called from {place}), returning 0");
+            crate::log!("missing function {name} (called from {place}), returning {answer}");
         }
-        return 0;
+        if answer == NOT_IMPLEMENTED {
+            crate::apple_system::set_host_errno(libc::ENOSYS);
+        }
+        return answer as usize;
     }
     crate::log!("STOP: missing function {name} (called from {place})");
     super::report::finish(1);

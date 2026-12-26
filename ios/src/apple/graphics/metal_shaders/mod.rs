@@ -95,6 +95,7 @@ pub enum ResourceKind {
     TextureCube,
     Texture3D,
     Texture2DArray,
+    TextureCubeArray,
     /// Several samples for each pixel, which a shader reads one by one.
     Texture2DSamples,
     Sampler,

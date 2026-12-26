@@ -216,14 +216,16 @@ extern "C" fn ios_sysconf(name: i32) -> i64 {
     unsafe { libc::sysconf(host) }
 }
 
+/// The game's program file's own name.
+pub(crate) fn program_name() -> String {
+    try_loaded()
+        .map(|loaded| loaded.path.rsplit('/').next().unwrap_or("game").to_string())
+        .unwrap_or_else(|| "game".into())
+}
+
 extern "C" fn ios_getprogname() -> usize {
     static NAME: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *NAME.get_or_init(|| {
-        let name = try_loaded()
-            .map(|loaded| loaded.path.rsplit('/').next().unwrap_or("game").to_string())
-            .unwrap_or_else(|| "game".into());
-        leak_cstr(&name)
-    })
+    *NAME.get_or_init(|| leak_cstr(&program_name()))
 }
 
 extern "C" fn ios_ns_get_executable_path(buffer: *mut libc::c_char, size: *mut u32) -> i32 {

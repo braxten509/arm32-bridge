@@ -29,10 +29,13 @@ mod bsd_text;
 mod characters;
 mod checked_buffers;
 mod compiler_runtime;
+mod complex_numbers;
 mod dates;
 mod digits;
+mod error_exits;
 mod error_messages;
 mod format;
+mod large_atomics;
 mod lz4_blocks;
 mod maths;
 mod maths_more;
@@ -42,6 +45,7 @@ pub(crate) mod random_numbers;
 pub(crate) mod regular_expressions;
 mod runes;
 mod scanning;
+mod second_names;
 mod standard_io;
 mod static_guards;
 mod streams;
@@ -49,6 +53,7 @@ mod text_conversion;
 mod text_functions;
 mod time_zones;
 mod unique_identifiers;
+mod vector_maths;
 mod vector_matrices;
 mod wide_streams;
 mod wide_text;
@@ -258,12 +263,17 @@ pub fn register(registry: &mut Registry) {
     regular_expressions::register(registry);
     availability::register(registry);
     packing::register(registry);
+    complex_numbers::register(registry);
+    vector_maths::register(registry);
+    large_atomics::register(registry);
+    error_exits::register(registry);
 }
 
 /// Second names of functions; called when every other C function is registered.
 pub(super) fn register_other_names(registry: &mut Registry) {
     maths_more::register_long_double_names(registry);
     numbers_and_lists::register_other_names(registry);
+    second_names::register(registry);
 }
 
 extern "C" fn sincosf_stret(x: f32) -> SinCos {

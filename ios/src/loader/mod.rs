@@ -22,6 +22,7 @@ pub mod crash;
 pub mod export_trie;
 pub mod macho;
 mod macho_checks;
+mod missing_answers;
 mod opcode_fixups;
 pub mod pretend_video;
 pub mod report;

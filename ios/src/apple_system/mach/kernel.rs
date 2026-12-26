@@ -70,6 +70,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("vm_read_overwrite", safe_read_overwrite as usize);
     registry.function("thread_policy_set", thread_policy_set as usize);
     registry.data("mach_task_self_", leak(MACH_TASK_SELF_PORT));
+    registry.function("mach_task_self", own_task as usize);
+    registry.function("mach_task_is_self", is_own_task as usize);
     registry.data("vm_page_size", leak(APPLE_PAGE_SIZE));
     registry.data("vm_kernel_page_size", leak(APPLE_PAGE_SIZE));
     registry.data("vm_page_mask", leak(APPLE_PAGE_SIZE - 1));
@@ -171,6 +173,15 @@ pub(crate) extern "C" fn vm_allocate(_task: u32, address: *mut usize, size: usiz
     }
     *asked = start;
     KERN_SUCCESS
+}
+
+/// `mach_task_self` as a function; games read the variable `mach_task_self_`.
+extern "C" fn own_task() -> u32 {
+    MACH_TASK_SELF_PORT
+}
+
+extern "C" fn is_own_task(task: u32) -> i32 {
+    i32::from(task == MACH_TASK_SELF_PORT)
 }
 
 pub(super) extern "C" fn mach_host_self() -> u32 {

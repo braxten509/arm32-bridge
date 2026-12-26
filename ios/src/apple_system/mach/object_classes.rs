@@ -32,6 +32,7 @@ pub(crate) enum ObjectKind {
     Source,
     Data,
     Channel,
+    WorkGroup,
 }
 
 thread_local! {
@@ -62,6 +63,7 @@ pub(crate) fn class_of_kind(kind: ObjectKind) -> Class {
         ObjectKind::Source => "OS_dispatch_source",
         ObjectKind::Data => "OS_dispatch_data",
         ObjectKind::Channel => "OS_dispatch_io",
+        ObjectKind::WorkGroup => "OS_os_workgroup",
     };
     let existing = runtime::class_named(name);
     if existing != 0 || runtime::class_named("NSObject") == 0 {
@@ -109,7 +111,8 @@ fn define_classes() {
     define_class("OS_dispatch_queue_attr", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
     let source = define_class("OS_dispatch_source", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
     let channel = define_class("OS_dispatch_io", "OS_dispatch_object", PLAIN_INSTANCE_SIZE);
-    for class in [serial, concurrent, source, channel] {
+    let work_group = define_class("OS_os_workgroup", "OS_object", PLAIN_INSTANCE_SIZE);
+    for class in [serial, concurrent, source, channel, work_group] {
         counted::count_class(class);
     }
     // On 64-bit iPhones dispatch data is an NSData, so it can be handed to any NSData reader.

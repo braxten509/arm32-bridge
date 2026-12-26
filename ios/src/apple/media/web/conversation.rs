@@ -17,6 +17,7 @@ use super::session_transfer::Failure;
 use crate::apple::core_data::{string, system_version};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
+use crate::apple_system::system_information;
 
 /// Apple gives up after this many answers that point elsewhere.
 const MOST_REDIRECTS: usize = 20;
@@ -126,14 +127,21 @@ fn game_and_system() -> String {
     ];
     let bundle = runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[]);
     let fact = |key: &str| {
-        let value = runtime::send(bundle, "objectForInfoDictionaryKey:", &[string::make(key)]);
+        let value = runtime::send(
+            bundle,
+            "objectForInfoDictionaryKey:",
+            &[counted::autorelease(string::make(key))],
+        );
         if value == 0 {
             String::new()
         } else {
             string::get(value)
         }
     };
-    let name: String = fact("CFBundleName")
+    let program = system_information::program_name();
+    let name: String = Some(fact("CFBundleName"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(program)
         .bytes()
         .map(|byte| match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' => char::from(byte).to_string(),

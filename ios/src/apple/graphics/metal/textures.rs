@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, channels_within, Channels, TextureSpec, OWN_CHANNELS};
-use super::constants::{pixel_format_info, TEXTURE_TYPE_CUBE};
+use super::constants::{pixel_format_info, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_CUBE_ARRAY};
 use super::gles_views::ViewPlace;
 use super::texture_descriptor::texture_descriptor_spec;
 use super::{argument_encoders, define_metal_class, MetalRange, MetalRegion};
@@ -484,13 +484,13 @@ extern "C" fn texture_channels(this: Id, _: Sel) -> u32 {
     u32::from_le_bytes(channels)
 }
 
+fn is_of_cubes(texture_type: usize) -> bool {
+    matches!(texture_type, TEXTURE_TYPE_CUBE | TEXTURE_TYPE_CUBE_ARRAY)
+}
+
 /// How many slices a texture has, as a game counts them: six for each cube.
 fn layer_count(spec: &TextureSpec) -> usize {
-    let faces = if spec.texture_type == TEXTURE_TYPE_CUBE {
-        CUBE_FACES
-    } else {
-        1
-    };
+    let faces = if is_of_cubes(spec.texture_type) { CUBE_FACES } else { 1 };
     spec.array_length.max(1) * faces
 }
 
@@ -526,8 +526,13 @@ fn make_view(
     spec.texture_type = texture_type;
     spec.channels = channels_within(channels, spec.channels);
     spec.mipmap_level_count = levels.length;
-    let is_cube = texture_type == TEXTURE_TYPE_CUBE;
-    if is_cube && slices.length != CUBE_FACES {
+    let is_cube = is_of_cubes(texture_type);
+    let whole = if texture_type == TEXTURE_TYPE_CUBE {
+        slices.length == CUBE_FACES
+    } else {
+        slices.length.is_multiple_of(CUBE_FACES)
+    };
+    if is_cube && !whole {
         return 0;
     }
     spec.array_length = if is_cube {

@@ -330,6 +330,8 @@ impl TextureShape {
             "texturecube" => (ResourceKind::TextureCube, false),
             "texture3d" => (ResourceKind::Texture3D, false),
             "texture2d_array" => (ResourceKind::Texture2DArray, false),
+            "texturecube_array" => (ResourceKind::TextureCubeArray, false),
+            "depthcube_array" => (ResourceKind::TextureCubeArray, true),
             "depth2d" => (ResourceKind::Texture2D, true),
             "depthcube" => (ResourceKind::TextureCube, true),
             "texture2d_ms" => (ResourceKind::Texture2DSamples, false),
@@ -351,8 +353,26 @@ impl TextureShape {
     /// Number of lanes in a sampling coordinate (without any array slice).
     pub(crate) fn coordinate_lanes(&self) -> u32 {
         match self.kind {
-            ResourceKind::TextureCube | ResourceKind::Texture3D => 3,
+            ResourceKind::TextureCube | ResourceKind::TextureCubeArray | ResourceKind::Texture3D => 3,
             _ => 2,
+        }
+    }
+
+    /// Whether a slice is named after the coordinate.
+    pub(crate) fn has_slices(&self) -> bool {
+        matches!(self.kind, ResourceKind::Texture2DArray | ResourceKind::TextureCubeArray)
+    }
+
+    /// A coordinate with its slice, as the one longer coordinate GLSL wants.
+    pub(crate) fn with_slice(&self, coordinate: &str, slice: &str) -> String {
+        format!("vec{}({coordinate}, {slice})", self.coordinate_lanes() + 1)
+    }
+
+    /// The arguments of a comparison: the depth goes last in the coordinate, unless that is full.
+    pub(crate) fn with_reference(&self, coordinate: &str, reference: &str) -> String {
+        match self.coordinate_lanes() + u32::from(self.has_slices()) {
+            4 => format!("{coordinate}, {reference}"),
+            lanes => format!("vec{}({coordinate}, {reference})", lanes + 1),
         }
     }
 
@@ -370,6 +390,7 @@ impl TextureShape {
             ResourceKind::TextureCube => "Cube",
             ResourceKind::Texture3D => "3D",
             ResourceKind::Texture2DArray => "2DArray",
+            ResourceKind::TextureCubeArray => "CubeArray",
             ResourceKind::Texture2DSamples => "2DMS",
             _ => "2D",
         };
@@ -429,12 +450,13 @@ pub(crate) fn header(stage: ShaderStage) -> String {
 }
 
 /// What a text says that GLSL ES 3.10 knows only with an extension.
-const EXTENSIONS: [(&str, &str); 6] = [
+const EXTENSIONS: [(&str, &str); 7] = [
     (" inout ", "GL_EXT_shader_framebuffer_fetch"),
     ("gl_SampleID", "GL_OES_sample_variables"),
     ("gl_SampleMask", "GL_OES_sample_variables"),
     ("gl_ClipDistance", "GL_EXT_clip_cull_distance"),
     ("gl_PrimitiveID", "GL_OES_geometry_shader"),
+    ("samplerCubeArray", "GL_EXT_texture_cube_map_array"),
     ("imageAtomic", "GL_OES_shader_image_atomic"),
 ];
 

@@ -41,6 +41,7 @@ pub(crate) mod register_state;
 mod remaining_calls;
 mod sync_turns;
 mod thread_state;
+mod work_groups;
 
 #[cfg(test)]
 pub(crate) mod test_blocks;
@@ -98,6 +99,7 @@ pub fn register(registry: &mut Registry) {
     loaded_images::register(registry);
     legacy_loader::register(registry);
     remaining_calls::register(registry);
+    work_groups::register(registry);
     errors::register(registry);
     ports::register(registry);
     messages::register(registry);

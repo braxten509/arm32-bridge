@@ -75,6 +75,7 @@ pub(super) fn register(registry: &mut Registry) {
             "CMVideoFormatDescriptionGetPresentationDimensions",
             presentation_size as usize,
         ),
+        ("CMVideoFormatDescriptionGetCleanAperture", seen_part as usize),
         ("CMFormatDescriptionEqual", same_description as usize),
         ("CMSampleBufferCreateForImageBuffer", sample_of_image as usize),
         (
@@ -220,6 +221,14 @@ extern "C" fn presentation_size(
     crate::apple::graphics::geometry::Size {
         width: f64::from(width),
         height: f64::from(height),
+    }
+}
+
+/// The part of the picture that is meant to be seen: all of it.
+extern "C" fn seen_part(description: Id, _from_the_top: bool) -> crate::apple::graphics::geometry::Rect {
+    crate::apple::graphics::geometry::Rect {
+        origin: Default::default(),
+        size: presentation_size(description, true, true),
     }
 }
 

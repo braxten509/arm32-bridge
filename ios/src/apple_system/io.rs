@@ -102,7 +102,7 @@ const APPLE_OPEN_RENUMBERED: [(i32, i32); 6] = [
     (0x100_0000, libc::O_CLOEXEC),
 ];
 
-fn open_flags(apple: i32) -> i32 {
+pub(crate) fn open_flags(apple: i32) -> i32 {
     let mut flags = apple & 3;
     if apple & APPLE_OPEN_NONBLOCK != 0 {
         flags |= libc::O_NONBLOCK;

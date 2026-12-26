@@ -3,7 +3,7 @@
 //! Used by `core_text::register` to expose all 6 `CTFontCollection*` and 11 `CTFontManager*` C
 //! functions for querying available font descriptors and dynamically loading font URLs or `CGFont`s.
 //!
-//! Uses `super::{constants, descriptor}`, `crate::apple::core_data::{collections, string}`,
+//! Uses `super::{constants, descriptor}`, `done_blocks`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::graphics::drawing`, `crate::apple::shared::counted`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
@@ -28,7 +28,7 @@ use crate::apple::graphics::drawing::{
     is_custom_font_registered, load_face_from_bytes, load_face_from_path, own_names, register_custom_font,
     unregister_custom_font, LoadedFace,
 };
-use crate::apple::shared::counted;
+use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::loader::symbols::Registry;
 
@@ -91,6 +91,9 @@ pub(super) fn register(registry: &mut Registry) {
         ),
         ("CTFontManagerRegisterFontsForURLs", manager_register_urls as usize),
         ("CTFontManagerUnregisterFontsForURLs", manager_unregister_urls as usize),
+        ("CTFontManagerRegisterFontURLs", register_urls_and_tell as usize),
+        ("CTFontManagerUnregisterFontURLs", unregister_urls_and_tell as usize),
+        ("CTFontManagerRequestFonts", request_fonts as usize),
         (
             "CTFontManagerCopyAvailableFontFamilyNames",
             manager_copy_families as usize,
@@ -448,4 +451,33 @@ extern "C" fn manager_unregister_urls(font_urls: Id, scope: u32, out_errors: *mu
         counted::release(error);
     }
     false
+}
+
+/// Hands the block what went wrong (an empty list: nothing) and that this was all; a block may be left out.
+fn tell_errors(block: usize, errors: Id) {
+    let errors = if errors == 0 {
+        collections::array_from(&[])
+    } else {
+        errors
+    };
+    done_blocks::tell_words(block, [errors, usize::from(true), 0], vec![errors]);
+}
+
+/// `CTFontManagerRegisterFontURLs(urls, scope, enabled, block)`.
+extern "C" fn register_urls_and_tell(font_urls: Id, scope: u32, _enabled: bool, block: usize) {
+    let mut errors = 0;
+    manager_register_urls(font_urls, scope, &mut errors);
+    tell_errors(block, errors);
+}
+
+extern "C" fn unregister_urls_and_tell(font_urls: Id, scope: u32, block: usize) {
+    let mut errors = 0;
+    manager_unregister_urls(font_urls, scope, &mut errors);
+    tell_errors(block, errors);
+}
+
+/// `CTFontManagerRequestFonts(descriptors, block)`: the block gets the fonts that could not be had,
+/// which are all of them, as only the player can add fonts to an iPhone.
+extern "C" fn request_fonts(descriptors: Id, block: usize) {
+    done_blocks::tell(block, &[descriptors]);
 }

@@ -14,6 +14,7 @@ mod locale;
 mod locale_objects;
 mod posix_extras;
 mod process_calls;
+mod rarer_calls;
 
 pub(crate) use locale::is_utf8;
 pub use locale::with_guest_ctype;
@@ -142,6 +143,7 @@ pub fn register(registry: &mut Registry) {
     posix_extras::register(registry);
     locale_objects::register(registry);
     process_calls::register(registry);
+    rarer_calls::register(registry);
 }
 
 pub(super) fn set_errno(linux: i32) {

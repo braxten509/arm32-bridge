@@ -2,7 +2,7 @@
 //!
 //! Used by `crate::apple::register` and, for the library itself, `super::text_rules`. Apple's `libicucore` is ICU, and both Android (from version
 //! 12, our oldest) and ARM64 Linux ship ICU with the same C types, constants, error codes and
-//! public struct layouts. Uses `crate::loader::symbols`.
+//! public struct layouts. Uses `super::unicode_calls` (the rest of the library) and `crate::loader::symbols`.
 //!
 //! These are the character facts, case mapping, text breaking, normalisation and `UText` calls.
 //!
@@ -12,6 +12,7 @@
 use std::ffi::{c_char, c_void, CString};
 use std::sync::OnceLock;
 
+use super::unicode_calls;
 use crate::loader::symbols::Registry;
 
 /// The locale an iPhone's ICU uses when a game names none: `NSLocale`'s `currentLocale` here.
@@ -74,6 +75,7 @@ pub fn register(registry: &mut Registry) {
             registry.function(name, address);
         }
     }
+    unicode_calls::register(registry, host);
     let Some(wrapped) = host.wrapped() else {
         crate::log!("ICU: the host's library lacks case mapping or character properties");
         return;

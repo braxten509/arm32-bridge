@@ -213,7 +213,7 @@ fn texture_access(
         if texture.depth {
             rest.remove(0);
         }
-        let offset = 1 + usize::from(texture.kind == ResourceKind::Texture2DArray);
+        let offset = 1 + usize::from(texture.has_slices());
         if rest
             .get(offset)
             .is_some_and(|&id| emitter.constant_integer(id) == Some(0))
@@ -226,9 +226,9 @@ fn texture_access(
         values.push(emitter.value(argument)?);
     }
     let value = |index: usize| values.get(index).cloned().unwrap_or_else(|| "0".to_string());
-    let layered = texture.kind == ResourceKind::Texture2DArray;
+    let layered = texture.has_slices();
     let lanes = texture.coordinate_lanes();
-    if texture.kind == ResourceKind::TextureCube && !name.starts_with("get_") {
+    if matches!(texture.kind, ResourceKind::TextureCube | ResourceKind::TextureCubeArray) && !name.starts_with("get_") {
         return Err("reading or writing cube texture pixels is not supported".to_string());
     }
     if name.starts_with("get_") {

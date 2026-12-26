@@ -18,7 +18,8 @@ use super::constants::pixel_format_info;
 use super::gles_backend::{GlesState, GlesTexture};
 use super::gles_state::extension_function;
 use super::gles_symbols::{
-    texture_target_for, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
+    texture_target_for, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_ARRAY, GL_TEXTURE_MULTISAMPLE,
+    GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
 };
 use super::gles_textures::{allocate_gl_texture, describe_texture, set_first_look, stored_format};
 use crate::apple::graphics::opengl::{self, Enum};
@@ -85,10 +86,11 @@ impl Views {
 }
 
 /// How many layers OpenGL counts in a view.
-fn layers(spec: &TextureSpec, target: Enum) -> usize {
+pub(super) fn layers(spec: &TextureSpec, target: Enum) -> usize {
     match target {
         GL_TEXTURE_CUBE_MAP => CUBE_FACES,
         GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => spec.array_length.max(1),
+        GL_TEXTURE_CUBE_MAP_ARRAY => spec.array_length.max(1) * CUBE_FACES,
         _ => 1,
     }
 }

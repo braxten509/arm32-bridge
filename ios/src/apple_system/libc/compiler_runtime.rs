@@ -5,16 +5,10 @@
 //! 128-bit integers travel in register pairs, as Rust's own C calls pass them. A divide by
 //! zero must not stop the program: compiled C gets an unchecked answer, not a trap.
 //!
-//! Main parts, in order: the lock for large atomics, `register`, 128-bit division and
-//! conversion, the stack check, `__powidf2`, complex numbers, and `__atomic_load`.
+//! Main parts, in order: `register`, 128-bit division and conversion, the stack check, `__powidf2`,
+//! and complex numbers.
 
 use crate::loader::symbols::Registry;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
-
-/// Held while copying an atomic too big (or too unevenly placed) for one processor access.
-/// Any other `__atomic_*` stand-in for such objects must take the same lock.
-pub(crate) static LARGE_ATOMICS: Mutex<()> = Mutex::new(());
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("__divti3", divide_signed as usize);
@@ -37,7 +31,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("__muldc3", multiply_complex as usize);
     registry.function("__divsc3", divide_complex_floats as usize);
     registry.function("__divdc3", divide_complex as usize);
-    registry.function("__atomic_load", atomic_load as usize);
 }
 
 extern "C" fn divide_signed(dividend: i128, divisor: i128) -> i128 {
@@ -209,46 +202,4 @@ extern "C" fn divide_complex_floats(real: f32, imaginary: f32, by_real: f32, by_
         real: answer.real as f32,
         imaginary: answer.imaginary as f32,
     }
-}
-
-/// `__atomic_load(size, source, destination, order)`. Sizes the game's own inline code
-/// handles without a lock (1, 2, 4, 8 and 16 bytes, evenly placed) are read the same way
-/// here; anything else is copied under a lock. Every order is served as the strongest one.
-unsafe extern "C" fn atomic_load(size: usize, source: *const u8, destination: *mut u8, _order: i32) {
-    let aligned = size.is_power_of_two() && (source as usize).is_multiple_of(size);
-    match size {
-        1 if aligned => destination.write((*source.cast::<AtomicU8>()).load(Ordering::SeqCst)),
-        2 if aligned => destination
-            .cast::<u16>()
-            .write_unaligned((*source.cast::<AtomicU16>()).load(Ordering::SeqCst)),
-        4 if aligned => destination
-            .cast::<u32>()
-            .write_unaligned((*source.cast::<AtomicU32>()).load(Ordering::SeqCst)),
-        8 if aligned => destination
-            .cast::<u64>()
-            .write_unaligned((*source.cast::<AtomicU64>()).load(Ordering::SeqCst)),
-        16 if aligned => destination.cast::<[u64; 2]>().write_unaligned(load_pair(source)),
-        _ => {
-            let _held = LARGE_ATOMICS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            std::ptr::copy(source, destination, size);
-        }
-    }
-}
-
-/// A single-copy atomic read of 16 bytes: the exclusive pair load only counts when
-/// writing the same value back succeeds (as Apple's compiler does it).
-unsafe fn load_pair(source: *const u8) -> [u64; 2] {
-    let (low, high): (u64, u64);
-    std::arch::asm!(
-        "2:",
-        "ldaxp {low}, {high}, [{source}]",
-        "stlxp {status:w}, {low}, {high}, [{source}]",
-        "cbnz {status:w}, 2b",
-        source = in(reg) source,
-        low = out(reg) low,
-        high = out(reg) high,
-        status = out(reg) _,
-        options(nostack),
-    );
-    [low, high]
 }

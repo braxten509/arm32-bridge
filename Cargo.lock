@@ -398,6 +398,7 @@ dependencies = [
  "guest32-image",
  "image",
  "jni-sys 0.3.1",
+ "libbz2-rs-sys",
  "libc",
  "libmimalloc-sys",
  "libsqlite3-sys",
@@ -578,6 +579,15 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "libbz2-rs-sys"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d7ec35daa100c021d93d843dffb47767f7a042751403fccb254424fb4ba9252"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "libc"

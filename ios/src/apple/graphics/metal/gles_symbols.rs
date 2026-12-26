@@ -10,7 +10,7 @@
 
 use super::constants::{
     COMPARE_ALWAYS, COMPARE_EQUAL, COMPARE_GREATER, COMPARE_GREATER_EQUAL, COMPARE_LESS, COMPARE_LESS_EQUAL,
-    COMPARE_NEVER, COMPARE_NOT_EQUAL, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_THREE_DIMENSIONAL,
+    COMPARE_NEVER, COMPARE_NOT_EQUAL, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_CUBE_ARRAY, TEXTURE_TYPE_THREE_DIMENSIONAL,
     TEXTURE_TYPE_TWO_DIMENSIONAL_ARRAY,
 };
 use crate::apple::graphics::metal_shaders::ResourceKind;
@@ -39,6 +39,7 @@ pub(super) const GL_TEXTURE_THREE_DIMENSIONAL: Enum = 0x806F;
 pub(super) const GL_TEXTURE_TWO_DIMENSIONAL_ARRAY: Enum = 0x8C1A;
 pub(super) const GL_TEXTURE_MULTISAMPLE: Enum = 0x9100;
 pub(super) const GL_TEXTURE_CUBE_MAP: Enum = 0x8513;
+pub(super) const GL_TEXTURE_CUBE_MAP_ARRAY: Enum = 0x9009;
 pub(super) const GL_TEXTURE_CUBE_MAP_POSITIVE_X: Enum = 0x8515;
 pub(super) const GL_TEXTURE_MIN_FILTER: Enum = 0x2801;
 pub(super) const GL_TEXTURE_MAG_FILTER: Enum = 0x2800;
@@ -171,6 +172,7 @@ system! {
 pub(super) fn texture_target_for(texture_type: usize) -> Enum {
     match texture_type {
         TEXTURE_TYPE_CUBE => GL_TEXTURE_CUBE_MAP,
+        TEXTURE_TYPE_CUBE_ARRAY => GL_TEXTURE_CUBE_MAP_ARRAY,
         TEXTURE_TYPE_TWO_DIMENSIONAL_ARRAY => GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
         TEXTURE_TYPE_THREE_DIMENSIONAL => GL_TEXTURE_THREE_DIMENSIONAL,
         _ => GL_TEXTURE_TWO_DIMENSIONAL,
@@ -181,6 +183,7 @@ pub(super) fn texture_target_for(texture_type: usize) -> Enum {
 pub(super) fn target_for_resource_kind(kind: &ResourceKind) -> Enum {
     match kind {
         ResourceKind::TextureCube => GL_TEXTURE_CUBE_MAP,
+        ResourceKind::TextureCubeArray => GL_TEXTURE_CUBE_MAP_ARRAY,
         ResourceKind::Texture3D => GL_TEXTURE_THREE_DIMENSIONAL,
         ResourceKind::Texture2DArray => GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
         ResourceKind::Texture2DSamples => GL_TEXTURE_MULTISAMPLE,

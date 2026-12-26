@@ -56,6 +56,21 @@ const SAME_MANY: &[&str] = &[
     "faceforward",
 ];
 
+/// Functions of several numbers where a single one stands for a vector full of it.
+const SPREADS_SINGLE_NUMBERS: &[&str] = &[
+    "pow",
+    "powr",
+    "atan2",
+    "min",
+    "max",
+    "fmin",
+    "fmax",
+    "clamp",
+    "mix",
+    "step",
+    "smoothstep",
+];
+
 /// Maps a Metal standard library function onto GLSL.
 pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Shape)>) -> Result<Term, String> {
     let shapes: Vec<Shape> = values.iter().map(|(_, shape)| shape.clone()).collect();
@@ -87,10 +102,17 @@ pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Sh
     let mut arguments = Vec::with_capacity(values.len());
     for (position, (text, shape)) in values.into_iter().enumerate() {
         let keeps_kind = matches!(name, "any" | "all") || (name == "select" && position == 2);
+        // GLSL takes a single number beside a vector only at some places of some functions.
+        let is_spread = shape.lanes() == 1 && SPREADS_SINGLE_NUMBERS.contains(&name);
         arguments.push(if keeps_kind || shape.base().is_none() {
             text
         } else {
-            convert(text, &shape, &Shape::of(base, shape.lanes()))?
+            let text = convert(text, &shape, &Shape::of(base, shape.lanes()))?;
+            if is_spread && lanes > 1 {
+                format!("{}({text})", Shape::of(base, lanes).glsl())
+            } else {
+                text
+            }
         });
     }
     let widest = if shapes.iter().any(|shape| shape.base().is_none()) {

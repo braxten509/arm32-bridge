@@ -411,6 +411,11 @@ extern "C" fn attribute_with_autorelease(attribute: usize, frequency: u64) -> us
     })
 }
 
+/// The attributes of a serial queue that waits for `dispatch_activate`.
+pub(super) fn initially_inactive() -> usize {
+    attribute_inactive(0)
+}
+
 extern "C" fn attribute_inactive(attribute: usize) -> usize {
     attribute_object(Attributes {
         inactive: true,

@@ -113,6 +113,8 @@ pub fn register(registry: &mut Registry) {
     audio::extended_audio_file::register(registry);
     audio::audio_queue::register(registry);
     audio::music_sequence::register(registry);
+    audio::later_calls::register(registry);
+    audio::midi::register(registry);
     media::core_video::register(registry);
     media::video_toolbox::register(registry);
     media::video_assets::register(registry);
@@ -122,6 +124,7 @@ pub fn register(registry: &mut Registry) {
     services::uniform_types::register(registry);
     services::uniform_type_facts::register(registry);
     services::file_types::register(registry);
+    services::refused_functions::register(registry);
     services::user_activity::register(registry);
     services::everyday::register();
     services::haptics::register(registry);
