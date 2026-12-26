@@ -38,7 +38,8 @@ qemu-aarch64 -L ~/.cache/aarch64-sysroot \
 ```
 
 `IOS_LIST_MISSING=1` prints every missing import at the end.
-`IOS_DEVICE` sets the reported model (default `iPhone6,1`, iPhone 5s).
+A game is told it runs on the iPhone of its own time, by the SDK it was built with and the screen
+it was made for (`ios/src/apple_system/phone_models.rs`); `IOS_DEVICE` names another model.
 `IOS_SCREEN` sets the screen (default `568x320@2`, landscape). A game built
 with an iOS 7 or older SDK (`DTSDKName` in its Info.plist) gets old-iPhone
 screen rules: `UIScreen` and a full-screen `UIWindow` report portrait bounds

@@ -3,7 +3,7 @@
 //! Used by `super::register` and `crate::apple::core_data::exception` (via
 //! `NSGetUncaughtExceptionHandler` and `UNCAUGHT_EXCEPTION_HANDLER`). Uses
 //! `crate::apple::core_data::{collections, string}`, `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, `crate::apple_system::libc::variadic`, `crate::loader`, and `libc`.
+//! `crate::apple_objects::runtime`, `crate::apple_system::{libc::variadic, phone_models}`, `crate::loader`, and `libc`.
 //!
 //! Main parts, in order: process metadata constants and globals, `register`, `NSLog` / uncaught
 //! exception handler functions, and `NSProcessInfo` Objective-C method handlers.
@@ -15,12 +15,11 @@ use crate::apple::core_data::{collections, string, system_version};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::phone_models;
 use crate::loader;
 use crate::loader::symbols::Registry;
 
 const PROCESS_INFO_INSTANCE_SIZE: usize = 8;
-const PHYSICAL_MEMORY_BYTES: u64 = 1 << 30;
-const PROCESSOR_COUNT: usize = 2;
 const NS_MACH_OPERATING_SYSTEM: usize = 5;
 const UNIQUE_ID_BYTES: usize = 16;
 const NANOSECONDS_PER_SECOND: f64 = 1e9;
@@ -124,11 +123,11 @@ extern "C" fn process_name(_this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn process_physical_memory(_this: Id, _: Sel) -> u64 {
-    PHYSICAL_MEMORY_BYTES
+    phone_models::memory_bytes()
 }
 
 extern "C" fn process_processor_count(_this: Id, _: Sel) -> usize {
-    PROCESSOR_COUNT
+    phone_models::processors()
 }
 
 extern "C" fn process_os_version_string(_this: Id, _: Sel) -> Id {

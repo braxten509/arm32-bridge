@@ -1,7 +1,7 @@
 //! Darwin process queries, clocks, `dlopen`/`dlsym`, `atexit`/`exit`, `reallocf`, and interfaces.
 //!
 //! Used by `super::register` and tested by `crate::iphone_32bit::darwin_abi_tests` and
-//! `crate::iphone_32bit::runtime_libraries_tests`. Uses `crate::apple_system::{extra, system_information}`,
+//! `crate::iphone_32bit::runtime_libraries_tests`. Uses `crate::apple_system::{extra, phone_models, system_information}`,
 //! `arm32_bridge::{engine::runtime, iphone_32bit}`, and `super::text::darwin_strerror`.
 //!
 //! Main parts, in order: Darwin system/clock/interface constants, `register`, and private
@@ -16,7 +16,7 @@ use arm32_bridge::iphone_32bit;
 use super::super::{alloc, cstring_permanent, free, function, main_image};
 use super::text::darwin_strerror;
 use super::{bionic, checked, forward, guest_export};
-use crate::apple_system::{extra, system_information};
+use crate::apple_system::{extra, phone_models, system_information};
 
 const DARWIN_EPERM: u32 = 1;
 const DARWIN_ENOENT: u32 = 2;
@@ -30,7 +30,6 @@ const KINFO_PROC_SIZE: usize = 492;
 const UTSNAME_FIELD_SIZE: usize = 256;
 const RTLD_NOLOAD: u32 = 0x10;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
-const SIMULATED_MEMORY_PAGES: libc::c_long = (1 << 30) / 4096;
 
 const IFADDRS_BLOCK_SIZE: u32 = 512;
 const IFADDRS_NODE_SIZE: u32 = 28;
@@ -111,7 +110,7 @@ pub(super) fn register() {
                 29 => PAGE_SIZE as libc::c_long,
                 57 => unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) },
                 58 => unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) },
-                200 => SIMULATED_MEMORY_PAGES,
+                200 => (phone_models::memory_bytes() / 4096) as libc::c_long,
                 other => {
                     crate::log!("32-bit sysconf {other}: not known");
                     -1
