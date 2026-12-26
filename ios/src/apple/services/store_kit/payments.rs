@@ -21,6 +21,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::run_loop::Work;
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple::shared::stubs;
@@ -235,6 +236,7 @@ extern "C" fn add_observer(this: Id, _: Sel, observer: Id) {
     if observer == 0 {
         return invalid_argument("Cannot add nil observer");
     }
+    note_named(observer);
     let added = with_queue(this, |queue_state| {
         let fresh = !queue_state.observers.contains(&observer);
         if fresh {

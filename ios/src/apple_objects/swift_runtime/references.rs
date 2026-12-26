@@ -604,7 +604,7 @@ fn release_unknown_strong(object: usize) {
     if is_native_swift_object(object) {
         native_release(object as *mut HeapObject, 1);
     } else {
-        counted::release(object);
+        counted::release_for_game(object);
     }
 }
 

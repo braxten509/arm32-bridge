@@ -17,9 +17,9 @@ use super::{physics_engine, physics_joints, physics_queries};
 use super::{Vector, OBJECT_INSTANCE_SIZE};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::{note_named, unless_ended};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::apple_system::heap;
 
 /// Stored state for an `SKPhysicsWorld`.
 #[derive(Clone)]
@@ -70,7 +70,7 @@ pub(super) fn create_world(scene: Id) -> Id {
 /// Allocates a populated `SKPhysicsContact` instance for delegate notifications.
 pub(super) fn make_contact(state: PhysicsContactState) -> Id {
     let contact = runtime::alloc_instance(runtime::class_named("SKPhysicsContact"));
-    counted::track(contact, end_contact);
+    counted::track_and_free(contact, end_contact);
     CONTACTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -88,8 +88,6 @@ fn end_contact(contact: Id) {
     {
         map.remove(&contact);
     }
-    runtime::object_finished(contact);
-    heap::free(contact as *mut libc::c_void);
 }
 
 /// Removes `object` from world, contact, and joint tables on deallocation.
@@ -201,10 +199,11 @@ extern "C" fn world_contact_delegate(this: Id, _selector: Sel) -> Id {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .and_then(|map| map.get(&this))
-        .map_or(0, |world| world.contact_delegate)
+        .map_or(0, |world| unless_ended(world.contact_delegate))
 }
 
 extern "C" fn world_set_contact_delegate(this: Id, _selector: Sel, delegate: Id) {
+    note_named(delegate);
     let mut guard = WORLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(world) = guard.as_mut().and_then(|map| map.get_mut(&this)) {
         world.contact_delegate = delegate;

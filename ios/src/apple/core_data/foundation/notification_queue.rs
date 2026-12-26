@@ -35,6 +35,7 @@ struct Waiting {
     token: u64,
     queue: Id,
     note: Id,
+    sender: Id,
 }
 
 static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
@@ -130,6 +131,7 @@ fn take(token: u64) {
             .map(|at| list.remove(at))
     };
     if let Some(entry) = removed {
+        counted::release(entry.sender);
         counted::release(entry.note);
     }
 }
@@ -143,11 +145,15 @@ extern "C" fn enqueue_with_mask(this: Id, selector: Sel, note: Id, style: usize,
         return post(this, note);
     }
     counted::keep(note);
+    // A waiting notification keeps its sender alive, as on Apple.
+    let sender = runtime::send(note, "object", &[]);
+    counted::keep(sender);
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     waiting().push(Waiting {
         token,
         queue: this,
         note,
+        sender,
     });
     run_loop::post_to(
         run_loop::this_threads_loop(),
@@ -166,9 +172,10 @@ fn deliver(token: u64) {
         .find(|entry| entry.token == token)
         .map(|entry| (entry.queue, entry.note));
     if let Some((queue, note)) = found {
-        counted::keep(note);
+        let sender = runtime::send(note, "object", &[]);
+        [note, sender].into_iter().for_each(counted::keep);
         take(token);
         post(queue, note);
-        counted::release(note);
+        [note, sender].into_iter().for_each(counted::release);
     }
 }

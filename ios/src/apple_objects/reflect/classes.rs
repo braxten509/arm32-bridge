@@ -8,10 +8,11 @@
 //! (`objc_allocateClassPair`, `objc_registerClassPair`), instance construction, and
 //! `object_setClass`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use crate::apple::shared::game_objects;
 use crate::loader::symbols::Registry;
 
 use super::super::runtime::{self, cstr, lock, Class, ClassObject, Id, Sel};
@@ -29,8 +30,6 @@ const WORD_ALIGN_MASK: usize = !7;
 static PENDING: Mutex<Option<HashSet<Class>>> = Mutex::new(None);
 /// All runtime-created class pairs (both caller-provided and heap-allocated).
 static DYNAMIC_PAIRS: Mutex<Option<HashSet<Class>>> = Mutex::new(None);
-/// Heap-allocated `(class -> meta)` pairs owned by `objc_allocateClassPair` and freed on dispose.
-static OWNED_PAIRS: Mutex<Option<HashMap<Class, Class>>> = Mutex::new(None);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("class_getSuperclass", get_superclass as usize);
@@ -136,12 +135,6 @@ pub(super) extern "C" fn allocate_class_pair(superclass: Class, name: *const lib
             libc::free(class as *mut _);
             libc::free(meta as *mut _);
         }
-    } else {
-        OWNED_PAIRS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(class, meta);
     }
     made
 }
@@ -178,6 +171,7 @@ pub(super) extern "C" fn register_class_pair(class: Class) {
             record.instance_size = size.max(MIN_CLASS_INSTANCE_SIZE);
         }
     }
+    game_objects::count_game_class(class);
     if let Some(old) = runtime.by_name.insert(name.clone(), class) {
         crate::log!("objc_registerClassPair: {name} replaces a stand-in class ({old:#x})");
     }
@@ -259,17 +253,8 @@ pub(super) extern "C" fn dispose_class_pair(class: Class) {
     }
     super::ivars::remove_added_ivars(class);
     lock().dispose_class_pair(class);
-    if let Some(meta) = OWNED_PAIRS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_mut()
-        .and_then(|table| table.remove(&class))
-    {
-        unsafe {
-            libc::free(class as *mut _);
-            libc::free(meta as *mut _);
-        }
-    }
+    // The memory stays: the address is known as a class whose objects count, and another class
+    // that came to lie there would be taken for it.
 }
 
 pub(super) extern "C" fn read_class_pair(class: Class, _image_info: usize) -> Class {
@@ -288,6 +273,7 @@ extern "C" fn construct_instance(class: Class, bytes: usize) -> Id {
     unsafe { *(bytes as *mut usize) = class };
     // The caller may build again where it destroyed an object by hand.
     crate::apple::shared::counted::forget_ending(bytes);
+    crate::apple::shared::game_objects::end_object(bytes);
     if runtime::construct_members(class, bytes) {
         bytes
     } else {

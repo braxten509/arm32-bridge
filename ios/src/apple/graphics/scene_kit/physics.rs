@@ -4,8 +4,7 @@
 //! sources, rigid-body dynamics parameters, contact records, and 3D hit-test results.
 //!
 //! Uses `super::geometry`, `super::math`, `super::node`, `crate::apple::graphics::geometry`,
-//! `crate::apple::shared::{counted, object, properties}`, `crate::apple_objects::runtime`, and
-//! `crate::apple_system::heap`.
+//! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: body-type constants and state tables, `BodyState`, `ContactState`, and
 //! `HitTestState`, public `register` and shared state builders/accessors, and Objective-C methods.
@@ -22,7 +21,6 @@ use crate::apple::shared::properties::{define_property, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::type_ids::bind_counted_class;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::heap;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 
@@ -266,7 +264,7 @@ pub fn make_contact(state: ContactState) -> Id {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(created, state);
-    counted::track(created, free_contact);
+    counted::track_and_free(created, forget_contact);
     created
 }
 
@@ -278,11 +276,11 @@ pub fn make_hit_test_result(state: HitTestState) -> Id {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(created, state);
-    counted::track(created, free_hit_test_result);
+    counted::track_and_free(created, forget_hit_test_result);
     created
 }
 
-fn free_contact(contact: Id) {
+fn forget_contact(contact: Id) {
     if let Some(table) = CONTACT_TABLE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -290,10 +288,9 @@ fn free_contact(contact: Id) {
     {
         table.remove(&contact);
     }
-    heap::free(contact as *mut libc::c_void);
 }
 
-fn free_hit_test_result(result: Id) {
+fn forget_hit_test_result(result: Id) {
     if let Some(table) = HIT_RESULT_TABLE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -301,7 +298,6 @@ fn free_hit_test_result(result: Id) {
     {
         table.remove(&result);
     }
-    heap::free(result as *mut libc::c_void);
 }
 
 define_property!(shape_source_object, shape_set_source_object, "scnShapeSource", id, 0);

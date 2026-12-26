@@ -570,7 +570,7 @@ extern "C" fn cf_release(object: Id) {
     // A data provider's release callback runs when its final reference drops.
     if !drawing::cf_release_provider(object) {
         core_video::released(object);
-        counted::release(object);
+        counted::release_for_game(object);
     }
 }
 

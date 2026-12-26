@@ -9,6 +9,7 @@
 //! property and struct-copy hooks, `@synchronized` and associated objects, exception/lookup
 //! helpers, and ARC reference-counting entry points.
 
+pub mod endings;
 pub mod forward;
 pub mod message_forward;
 pub mod reflect;
@@ -42,7 +43,10 @@ static SYNC: Mutex<Option<SyncState>> = Mutex::new(None);
 static SYNC_WAIT: Condvar = Condvar::new();
 
 /// Associated objects: the value and whether it was retained (its policy is not ASSIGN).
-static ASSOCIATED: Mutex<Option<HashMap<(usize, usize), (usize, bool)>>> = Mutex::new(None);
+static ASSOCIATED: Mutex<Option<HashMap<Id, Associations>>> = Mutex::new(None);
+
+/// One object's associated values by their keys.
+type Associations = HashMap<usize, (Id, bool)>;
 
 struct SyncState {
     owners: HashMap<usize, (u64, usize)>,
@@ -140,7 +144,7 @@ fn swap_property(slot: *mut usize, value: Id) {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         unsafe { std::mem::replace(&mut *slot, value) }
     };
-    crate::apple::shared::counted::release(old);
+    crate::apple::shared::counted::release_for_game(old);
 }
 
 extern "C" fn set_property(this: Id, _: Sel, offset: isize, value: Id, _atomic: bool, copy: i8) {
@@ -275,7 +279,7 @@ extern "C" fn get_associated(object: Id, key: usize) -> Id {
         .lock()
         .unwrap()
         .as_ref()
-        .and_then(|table| table.get(&(object, key)).map(|&(value, _)| value))
+        .and_then(|table| table.get(&object)?.get(&key).map(|&(value, _)| value))
         .unwrap_or(0)
 }
 
@@ -292,30 +296,28 @@ extern "C" fn set_associated(object: Id, key: usize, value: Id, policy: usize) {
         let mut guard = ASSOCIATED.lock().unwrap();
         let table = guard.get_or_insert_with(HashMap::new);
         if value == 0 {
-            table.remove(&(object, key))
+            table.get_mut(&object).and_then(|own| own.remove(&key))
         } else {
-            table.insert((object, key), (value, retained))
+            table.entry(object).or_default().insert(key, (value, retained))
         }
     };
     if let Some((old_value, true)) = old {
-        crate::apple::shared::counted::release(old_value);
+        crate::apple::shared::counted::release_for_game(old_value);
     }
 }
 
 /// Drops everything associated with an object being destroyed, releasing what was retained.
-fn remove_associated(object: Id) {
-    let mut released = Vec::new();
-    if let Some(table) = ASSOCIATED.lock().unwrap().as_mut() {
-        table.retain(|&(owner, _), &mut (value, retained)| {
-            if owner == object && retained {
-                released.push(value);
-            }
-            owner != object
-        });
-    }
+pub(crate) fn remove_associated(object: Id) {
+    let own = ASSOCIATED
+        .lock()
+        .unwrap()
+        .as_mut()
+        .and_then(|table| table.remove(&object));
     // Outside the lock: releasing may run clean-up that associates or removes.
-    for value in released {
-        crate::apple::shared::counted::release(value);
+    for (value, retained) in own.into_iter().flatten().map(|(_, entry)| entry) {
+        if retained {
+            crate::apple::shared::counted::release(value);
+        }
     }
 }
 
@@ -349,9 +351,8 @@ extern "C" fn personality() -> i32 {
 }
 
 // ----- ARC entry points (compiler-made calls in ARC code) -----
-// Objects are never freed here (retain/release do nothing), so these mostly
-// pass objects along and store them; weak references are plain stores. Only
-// objects with real counts (pictures, fw/counted.rs) are counted.
+// The game's own objects and those of ours that hold much (pictures) are counted; every other
+// object of ours lives forever, and these just pass it along and store it.
 
 extern "C" fn arc_same(object: Id) -> Id {
     object
@@ -362,7 +363,7 @@ extern "C" fn arc_retain(object: Id) -> Id {
 }
 
 extern "C" fn arc_release(object: Id) {
-    crate::apple::shared::counted::release(object)
+    crate::apple::shared::counted::release_for_game(object)
 }
 
 extern "C" fn arc_autorelease(object: Id) -> Id {
@@ -393,7 +394,7 @@ extern "C" fn arc_store_strong(location: *mut Id, object: Id) {
     if !location.is_null() {
         crate::apple::shared::counted::retain(object);
         let old = unsafe { std::mem::replace(&mut *location, object) };
-        crate::apple::shared::counted::release(old);
+        crate::apple::shared::counted::release_for_game(old);
     }
 }
 

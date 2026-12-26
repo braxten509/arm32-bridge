@@ -13,7 +13,7 @@ mod accessors;
 mod block_implementations;
 mod classes;
 mod image_names;
-mod instances;
+pub(super) mod instances;
 mod ivars;
 mod metadata;
 mod system_code;

@@ -20,6 +20,7 @@ use super::state::{EmitterState, Particle, DEFAULT_WHITE, EMITTERS, NODES};
 use super::texture::texture_size;
 use super::{Vector, OBJECT_INSTANCE_SIZE};
 use crate::apple::graphics::geometry::{self, Point, Size, Transform, IDENTITY};
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{Id, Sel};
 
@@ -517,6 +518,7 @@ extern "C" fn emitter_target_node(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn emitter_set_target_node(this: Id, _selector: Sel, target: Id) {
+    note_named(target);
     with_emitter_mut(this, |state| state.target_node = target);
 }
 

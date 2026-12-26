@@ -21,9 +21,9 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::string;
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
+use crate::apple::shared::{counted, game_objects};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const KEYED_ARCHIVE_VERSION: i64 = 100_000;
@@ -407,6 +407,7 @@ extern "C" fn archiver_delegate(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn archiver_set_delegate(this: Id, _: Sel, delegate: Id) {
+    game_objects::note_named(delegate);
     if let Some(state) = writer_of(this) {
         guard(state).delegate = delegate;
     }

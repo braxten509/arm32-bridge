@@ -163,17 +163,20 @@ pub fn retain(object: Id) -> bool {
     call(object, |slot| &slot.retain, &RETAIN).is_some()
 }
 
-/// Keeps an object for good where our code stores it plainly. Every other object lives forever
-/// (or is counted by its owner), but one that counts for itself would end under us.
+/// Keeps an object for good where our code stores it plainly.
+///
+/// Our own objects live forever (or are counted by their owner), but the game's would end under us.
 pub fn hold(object: Id) -> Id {
-    retain(object);
+    if !retain(object) {
+        super::counted::game_retain(object);
+    }
     object
 }
 
-/// Keeps an object that counts for itself until this thread's pool drains.
+/// Keeps one of the game's own objects until this thread's pool drains.
 pub fn keep_for_pool(object: Id) {
-    if retain(object) {
-        super::counted::autorelease(object);
+    if counts_itself(object) || super::counted::game_count(object).is_some() {
+        super::counted::autorelease(super::counted::retain(object));
     }
 }
 

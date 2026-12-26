@@ -49,6 +49,7 @@ pub fn run(app_folder: &str) -> Result<(), String> {
     if let Some(ended) = super::translator_link::run_32_bit(file, &app_folder, &program) {
         return ended;
     }
+    crate::apple_objects::endings::install();
     crate::log!("loading {program}");
     let loaded = super::load::load(&app_folder, &program)?;
     crate::log!(

@@ -37,6 +37,7 @@ use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::graphics::metal::ViewFrame;
 use crate::apple::screens::views::window_of;
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::property_set;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -241,6 +242,7 @@ fn step_and_render_view(view: Id, current_time: f64) {
     if finished_outgoing != 0 && finished_outgoing != scene {
         set_scene_view(finished_outgoing, 0);
     }
+    counted::release(finished_outgoing);
     present_frame(view, scene, transition, allows_transparency);
 }
 
@@ -339,6 +341,8 @@ extern "C" fn view_present_scene(this: Id, _selector: Sel, next_scene: Id) {
         runtime::send(previous, "willMoveFromView:", &[this]);
         set_scene_view(previous, 0);
     }
+    // The view holds the scene it shows and the one that a transition is moving out.
+    counted::keep(next_scene);
     // A transition cut short has already told its old scene that it is leaving.
     if leaving != 0 && leaving != next_scene && leaving != previous {
         set_scene_view(leaving, 0);
@@ -356,6 +360,8 @@ extern "C" fn view_present_scene(this: Id, _selector: Sel, next_scene: Id) {
     } else {
         stop_display_link(this);
     }
+    counted::release(leaving);
+    counted::release(previous);
 }
 
 extern "C" fn view_present_scene_transition(this: Id, _selector: Sel, next_scene: Id, transition: Id) {
@@ -376,11 +382,14 @@ extern "C" fn view_present_scene_transition(this: Id, _selector: Sel, next_scene
         pauses_incoming: spec.pauses_incoming,
         pauses_outgoing: spec.pauses_outgoing,
     };
+    counted::keep(next_scene);
+    let mut cut_short = 0;
     with_view_mut(this, |state| {
         state.scene = next_scene;
-        state.transition = Some(active);
         state.last_timestamp = None;
+        cut_short = state.transition.replace(active).map_or(0, |old| old.outgoing_scene);
     });
+    counted::release(cut_short);
     set_scene_view(next_scene, this);
     ensure_display_link(this);
     runtime::send(next_scene, "didMoveToView:", &[this]);
@@ -534,6 +543,7 @@ extern "C" fn view_delegate(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn view_set_delegate(this: Id, _selector: Sel, delegate: Id) {
+    note_named(delegate);
     with_view_mut(this, |state| state.delegate = delegate);
 }
 

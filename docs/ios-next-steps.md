@@ -160,6 +160,7 @@ Known differences:
 - [x] 3D scenes: constraints (`scene_kit/constraints.rs`, `held_nodes.rs`) and a 2D scene on top (`overlaySKScene`)
 - [x] `AVQueuePlayer` and `AVPlayerLooper` (`media/media/queue_player.rs`)
 - [ ] `GCVirtualController` (its look needs the owner's choice)
+- [ ] Lists, texts and other objects of our own end too: a list made in passing keeps a game's objects for good
 
 ## Log
 
@@ -294,3 +295,12 @@ Known differences:
 - 2026-12-25: the last two reviews (drawing; everything else) are worked in: 21 of 23 points, the other two were refuted by
   Apple's simulator (`review_answers_four`, `review_answers_five`, `lights_inside` of the check programs). Look up a
   dictionary by a name with `collections::dictionary_named`, which leaves no string behind.
+- 2026-12-25: in 64-bit games the game's own objects end when their last holder lets go (`shared/game_objects.rs`,
+  `apple_objects/endings.rs`), as measured with `object_lives`. Our own objects (lists, texts, sprites' actions) still
+  stay for good, and so does what they hold. When code of ours stores a game's object, it keeps it (`counted::keep`,
+  `property_set_object`) or, for a delegate, tells `note_named`. A message to an ended object answers nil and is named
+  once in the log ("ended object:"). `IOS_KEEP_OBJECTS=1` turns the ending off, to compare.
+  Endings run only at safe points: while our own code lets go of something (`counted::release`, `block_release`) they
+  wait, as it may hold a lock; what the game calls (`release_for_game`, `_Block_release`) runs them before it returns.
+- 2026-12-25: `touch::deliver_in` takes the main thread's turn in tests (`run_loop::main_turn`): a finger that goes down
+  stops every scroll that coasts, another test's too, which made `flick_coasts_and_stops` fail by chance.

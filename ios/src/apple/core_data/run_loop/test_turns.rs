@@ -5,11 +5,42 @@
 //! Used by unit tests across the iOS crate. Uses `super::loop_core` for the loops and their queues
 //! and `super::clock` for the time.
 //!
-//! Main parts, in order: the main loop's turns, then the calling thread's.
+//! Main parts, in order: the right to act as the main thread, the main loop's turns, then the
+//! calling thread's.
+
+use std::sync::{Condvar, Mutex};
 
 use super::clock::now;
 use super::loop_core::{current_loop, main_work, run_loop_until, Later, ALREADY_OVER, MAIN_LATER, MAIN_LOOP};
 use super::DEFAULT_MODE;
+
+/// Which thread has the main turn, and how many times over.
+static TURN: Mutex<(u64, usize)> = Mutex::new((0, 0));
+static FREE: Condvar = Condvar::new();
+
+/// The right to act as the main thread; it goes to the next thread when dropped.
+pub struct MainTurn(());
+
+/// Waits until no other test thread acts as the main thread, then does so itself.
+pub fn main_turn() -> MainTurn {
+    let caller = unsafe { libc::pthread_self() } as u64;
+    let mut turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    while turn.1 > 0 && turn.0 != caller {
+        turn = FREE.wait(turn).unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+    *turn = (caller, turn.1 + 1);
+    MainTurn(())
+}
+
+impl Drop for MainTurn {
+    fn drop(&mut self) {
+        let mut turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        turn.1 -= 1;
+        if turn.1 == 0 {
+            FREE.notify_all();
+        }
+    }
+}
 
 /// Runs `work` under the test main-thread turn lock.
 ///
