@@ -1,7 +1,7 @@
 //! `WKWebView` calls beyond plain loading: scripts, files, history, and its smaller settings.
 //!
-//! No web engine runs here. A script is answered with the error WebKit gives when it can't run
-//! one, so the app takes its own way out instead of waiting for an answer.
+//! No web engine runs here. A script, but for the browser name's, is answered with the error WebKit
+//! gives when it can't run one, so the app takes its own way out instead of waiting for an answer.
 //!
 //! Used by `super::register`. Uses `super::web_views` through its methods, `super::helpers`
 //! (`later`), `crate::apple::{core_data::string, services::extras}`,
@@ -10,9 +10,11 @@
 //!
 //! Main parts, in order: `register`, scripts, loading, and scheme handlers.
 
+use super::browser_names;
 use super::helpers::later;
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
@@ -60,7 +62,6 @@ pub(super) fn register() {
         &[
             ("UIDelegate", Setting::Weak),
             ("title", Setting::Copied),
-            ("customUserAgent", Setting::Copied),
             ("allowsLinkPreview", Setting::Flag(true)),
             ("allowsBackForwardNavigationGestures", Setting::Flag(false)),
             ("isInspectable", Setting::Flag(false)),
@@ -91,16 +92,24 @@ pub(super) fn register() {
 
 // ----- Scripts -----
 
-extern "C" fn evaluate(_this: Id, _: Sel, _script: Id, handler: usize) {
+extern "C" fn evaluate(this: Id, _: Sel, script: Id, handler: usize) {
     if handler == 0 {
         return;
     }
+    let known = browser_names::script_answer(this, script);
+    let known = known.map(counted::retain);
     let block = block_copy(handler as *mut BlockHeader) as usize;
     later(move || {
-        let error = extras::error("WKErrorDomain", VIEW_INVALIDATED, "The web view can’t run scripts.");
+        let error = match known {
+            Some(_) => 0,
+            None => extras::error("WKErrorDomain", VIEW_INVALIDATED, "The web view can’t run scripts."),
+        };
         let header = block as *const BlockHeader;
         let answer: extern "C" fn(usize, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
-        answer(block, 0, error);
+        answer(block, known.unwrap_or(0), error);
+        if let Some(value) = known {
+            counted::release(value);
+        }
         block_release(block as *mut BlockHeader);
     });
 }

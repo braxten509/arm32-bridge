@@ -421,7 +421,7 @@ extern "C" fn class_conforms_to_protocol(class: Class, protocol: usize) -> bool 
     if class == 0 || protocol == 0 {
         return false;
     }
-    runtime::conforms(class, protocol)
+    runtime::conforms_itself(class, protocol)
 }
 
 extern "C" fn class_copy_protocol_list(class: Class, count: *mut u32) -> usize {

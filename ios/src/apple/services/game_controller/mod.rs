@@ -21,6 +21,7 @@ pub mod phone_input;
 mod profiles;
 mod scripted;
 mod small_classes;
+mod virtual_controller;
 
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::string;
@@ -38,6 +39,8 @@ pub(super) const FULL_BATTERY_LEVEL: f32 = 1.0;
 pub(super) const CATEGORY_DUAL_SENSE: &str = "DualSense";
 pub(super) const CATEGORY_DUAL_SHOCK: &str = "DualShock 4";
 pub(super) const CATEGORY_MFI: &str = "MFi";
+/// The one drawn on the screen.
+pub(super) const CATEGORY_TOUCH: &str = "Touch Controller";
 pub(super) const CATEGORY_XBOX: &str = "Xbox One";
 
 pub(super) const CONTROLLER_DID_CONNECT: &str = "GCControllerDidConnectNotification";
@@ -143,6 +146,7 @@ pub fn register(registry: &mut Registry) {
     small_classes::register();
     let device_protocol = devices::register();
     keyboard_mouse::register(device_protocol);
+    virtual_controller::register();
     scripted::arm();
 }
 

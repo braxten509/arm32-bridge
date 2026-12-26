@@ -2,7 +2,8 @@
 //!
 //! Used by `compile_msl` in `metal_shaders/mod.rs` to parse structs, enums, type aliases, global
 //! constants, and function signatures into an `MslProgram`, delegating statements and expressions
-//! to `msl_statement_parser.rs` and `[[...]]` lists to `msl_attributes.rs`. Uses `msl_lexer`, `msl_types` and `glsl_shapes`.
+//! to `msl_statement_parser.rs`, `[[...]]` lists to `msl_attributes.rs` and constants to
+//! `msl_constants.rs`. Uses `msl_lexer`, `msl_types` and `glsl_shapes`.
 //!
 //! Main parts, in order: nesting limit and `Parser` cursor state, `parse_program`, cursor
 //! helpers, top-level `struct`/`using`/`typedef`/`enum`/function parsers, and type parsers.
@@ -14,7 +15,7 @@ use super::msl_lexer::{Token, TokenKind};
 use super::msl_types::{
     AddressSpace, MslExpression, MslField, MslFunction, MslGlobal, MslParameter, MslProgram, MslStruct, MslType,
 };
-use super::ShaderStage;
+use super::{ConstantValues, ShaderStage};
 
 /// Deepest nesting of statements and expressions that is followed, to keep the stack safe.
 const MAX_DEPTH: usize = 96;
@@ -26,16 +27,19 @@ pub(crate) struct Parser<'a> {
     pub(super) known_types: Vec<String>,
     /// Enum members and integer `constant`s, which attribute indices may name.
     pub(super) constants: HashMap<String, i64>,
+    /// What the game gave for the function constants.
+    pub(super) given: &'a ConstantValues,
     depth: usize,
 }
 
-/// Parses a slice of MSL tokens into an `MslProgram`.
-pub(crate) fn parse_program(tokens: &[Token]) -> Result<MslProgram, String> {
+/// Parses a slice of MSL tokens into an `MslProgram`, with the constants the game gives.
+pub(crate) fn parse_program(tokens: &[Token], given: &ConstantValues) -> Result<MslProgram, String> {
     let mut parser = Parser {
         tokens,
         cursor: 0,
         known_types: Vec::new(),
         constants: HashMap::new(),
+        given,
         depth: 0,
     };
     let mut program = MslProgram::default();
@@ -386,32 +390,6 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Evaluates the simple integer constants used for enum values and attribute indices.
-    fn constant_value(&self, expression: &MslExpression) -> Option<i64> {
-        match expression {
-            MslExpression::IntLiteral(text) => {
-                let digits = text.trim_end_matches(['u', 'U', 'l', 'L']);
-                match digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
-                    Some(hex) => i64::from_str_radix(hex, 16).ok(),
-                    None => digits.parse().ok(),
-                }
-            }
-            MslExpression::Ident(name) => self.constants.get(name).copied(),
-            MslExpression::Binary { operator, left, right } => {
-                let (left, right) = (self.constant_value(left)?, self.constant_value(right)?);
-                match operator.as_str() {
-                    "+" => left.checked_add(right),
-                    "-" => left.checked_sub(right),
-                    "*" => left.checked_mul(right),
-                    "<<" => left.checked_shl(u32::try_from(right).ok()?),
-                    "|" => Some(left | right),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
     fn parse_struct_item(&mut self, program: &mut MslProgram) -> Result<(), String> {
         self.advance();
         let name = self.expect_ident()?;
@@ -509,6 +487,10 @@ impl<'a> Parser<'a> {
         if self.eat_array_bracket() {
             item_type.array_length = Some(self.read_bracket_text()?);
         }
+        let attributes = self.parse_attributes()?;
+        if self.declare_function_constant(program, &item_type, &name, &attributes) {
+            return self.expect(&TokenKind::Semicolon);
+        }
         let initializer = if self.eat(&TokenKind::Assign) || self.peek().kind == TokenKind::LBrace {
             Some(self.parse_expression()?)
         } else {
@@ -518,6 +500,13 @@ impl<'a> Parser<'a> {
         size_from_list(&mut item_type.array_length, initializer.as_ref());
         if let Some(value) = initializer.as_ref().and_then(|value| self.constant_value(value)) {
             self.constants.insert(name.clone(), value);
+        }
+        if let Some(MslExpression::InitializerList(items)) = &initializer {
+            for (place, item) in items.iter().enumerate() {
+                if let Some(value) = self.constant_value(item) {
+                    self.constants.insert(format!("{name}[{place}]"), value);
+                }
+            }
         }
         program.globals.push(MslGlobal {
             value_type: item_type,

@@ -122,7 +122,7 @@ pub fn tick() {
     mark_committed();
     commit_dirty();
     let classes = Classes::find();
-    let windows = views::windows();
+    let windows = views::drawn_windows();
     // As Apple's commit draws new layers' contents before their animations
     // begin, the new pictures are made first: making them (SpellCraft's spell
     // panel cards, ~200 ms on the phone) used up a 0.2 s slide before its

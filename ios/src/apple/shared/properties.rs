@@ -8,6 +8,7 @@
 //! Main parts, in order: content-stamp constants and property table, `define_property!` macro,
 //! public read/write/stamp/forget functions, and private compositing-key helpers.
 
+use super::game_objects::unless_ended;
 use crate::apple_objects::runtime::Id;
 use rustc_hash::FxHashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,23 +184,54 @@ pub fn property_get(object: Id, key: &'static str) -> Option<u64> {
         .unwrap()
         .as_ref()
         .and_then(|table| table.values.get(&(object, key)).map(|&(value, _)| value))
+        // As Apple's weak properties, one that names an ended object reads nil.
+        .map(|value| unless_ended(value as Id) as u64)
 }
 
 /// Stores a raw 64-bit property value, updates content stamps when needed, and marks changes.
+///
+/// An object stored this way is only named, not kept (a delegate).
 pub fn property_set(object: Id, key: &'static str, value: u64) {
-    let mut properties = PROPERTIES.lock().unwrap();
-    let properties = properties.get_or_insert_with(Table::default);
-    properties.insert(object, key, value, false);
-    stamp_content(properties, object, key);
+    super::game_objects::note_named(value as Id);
+    store(object, key, value, false);
     crate::apple::core_data::changes::changed(object);
 }
 
 /// Stores an object property like `property_set`, for objects that are never let go.
 ///
-/// Most objects need no keeping, since they never end; those that count for themselves do.
+/// Most objects need no keeping, since they never end. Those that count for themselves are kept
+/// for good, and the game's other counted ones until something else takes the place.
 pub fn property_set_held(object: Id, key: &'static str, value: Id) {
-    super::self_counted::hold(value);
-    property_set(object, key, value as u64);
+    let counted_here =
+        |held: Id| super::counted::game_count(held).is_some() && !super::self_counted::counts_itself(held);
+    let previous = kept_value(object, key).filter(|&held| counted_here(held));
+    if counted_here(value) {
+        super::counted::retain(value);
+        store(object, key, value as u64, true);
+        crate::apple::core_data::changes::changed(object);
+    } else {
+        super::self_counted::hold(value);
+        property_set(object, key, value as u64);
+    }
+    if let Some(previous) = previous {
+        super::counted::release(previous);
+    }
+}
+
+/// The object a property holds a reference to, if it does.
+fn kept_value(object: Id, key: &'static str) -> Option<Id> {
+    let properties = PROPERTIES.lock().unwrap();
+    let &(value, retained) = properties.as_ref()?.values.get(&(object, key))?;
+    retained.then_some(value as Id)
+}
+
+/// Stores one value, marks the change, and gives the value it replaced.
+fn store(object: Id, key: &'static str, value: u64, retained: bool) -> Option<u64> {
+    let mut properties = PROPERTIES.lock().unwrap();
+    let properties = properties.get_or_insert_with(Table::default);
+    let previous = properties.insert(object, key, value, retained);
+    stamp_content(properties, object, key);
+    previous
 }
 
 /// Returns the drawing-content version stamp for `object`, or `0` if never updated.
@@ -209,13 +241,7 @@ pub fn content_stamp(object: Id) -> u64 {
 
 /// Stores an object property while updating reference counts and marking the object changed.
 pub fn property_set_object(object: Id, key: &'static str, value: Id) {
-    let previous = {
-        let mut properties = PROPERTIES.lock().unwrap();
-        let properties = properties.get_or_insert_with(Table::default);
-        let previous = properties.insert(object, key, value as u64, true);
-        stamp_content(properties, object, key);
-        previous
-    };
+    let previous = store(object, key, value as u64, true);
     super::counted::replace(previous.unwrap_or(0) as Id, value);
     crate::apple::core_data::changes::changed(object);
 }

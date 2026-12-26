@@ -33,11 +33,11 @@ pub use pixel_buffer::{
     FORMAT_LUMA8, FORMAT_LUMA8 as FORMAT_L8, FORMAT_RGB24, FORMAT_RGBA, FORMAT_YUV420_FULL_RANGE,
     FORMAT_YUV420_FULL_RANGE as FORMAT_420F, FORMAT_YUV420_VIDEO_RANGE, FORMAT_YUV420_VIDEO_RANGE as FORMAT_420V,
 };
-pub use samples::{make_audio_sample, make_image_sample, Sample};
 pub(crate) use samples::{
-    make_block_part, make_sample_with_parts, make_video_description_part, with_part_mut, with_part_ref,
-    with_sample_mut, with_sample_ref, VideoDescription,
+    make_audio_description_part, make_block_part, make_sample_with_parts, make_video_description_part, with_part_mut,
+    with_part_ref, with_sample_mut, with_sample_ref, VideoDescription,
 };
+pub use samples::{make_audio_sample, make_image_sample, Sample};
 pub use texture_cache::{packed_pixels, store_pixels};
 pub use time::{
     compare_times, time_from_seconds, CmTime, CmTimeRange, TIME_INDEFINITE, TIME_NEGATIVE_INFINITY,

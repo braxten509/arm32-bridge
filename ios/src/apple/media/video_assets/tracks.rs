@@ -1,6 +1,6 @@
 //! MP4/MOV and audio-file track inspection, `AVAsset`, `AVAssetTrack`, and `AVPlayerItemTrack`.
 //!
-//! Used by `super::{audio_mix, mod, reader, video_assets_tests}`. Uses `super::audio_mix`,
+//! Used by `super::{audio_mix, mod, reader, video_assets_tests}`. Uses `super::{audio_mix, game_fed}`,
 //! `super::super::core_video`, `crate::apple::audio::{audio_file, sound}`,
 //! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`, and
 //! `crate::fw::{collections, geometry, string}`.
@@ -11,15 +11,19 @@
 use super::super::core_video::{self, CmTime, CmTimeRange};
 use super::super::video_toolbox::Mp4VideoTrack;
 use super::audio_mix::volume_at;
-use super::{call_later, AUDIO, VIDEO};
-use crate::apple::audio::{audio_file, sound};
+use super::{call_later, game_fed, AUDIO, VIDEO};
+use crate::apple::audio::audio_file::{self, Asbd};
+use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{self, Size, Transform};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs::return_true;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;
@@ -30,6 +34,7 @@ const FIXED_POINT_SCALE: f64 = 65_536.0;
 /// `AVKeyValueStatusLoaded`.
 const KEY_VALUE_STATUS_LOADED: isize = 2;
 const BOOL_BYTE_MASK: usize = 0xFF;
+const STEREO: u32 = 2;
 
 static TRACKS: Mutex<Option<HashMap<Id, (Id, TrackInfo)>>> = Mutex::new(None);
 
@@ -221,6 +226,7 @@ pub(super) fn register() {
             ("timeRange", track_time_range as usize),
             ("naturalTimeScale", track_time_scale as usize),
             ("nominalFrameRate", track_frame_rate as usize),
+            ("estimatedDataRate", track_data_rate as usize),
             ("preferredTransform", track_identity as usize),
             ("isPlayable", return_true as usize),
             ("isEnabled", return_true as usize),
@@ -228,6 +234,7 @@ pub(super) fn register() {
         ],
     );
     let item = runtime::class_named("AVPlayerItem");
+    stored_settings(item, &[("audioTimePitchAlgorithm", Setting::Copied)]);
     methods(
         item,
         &[
@@ -283,10 +290,14 @@ pub(super) fn track_of(track: Id) -> Option<(Id, TrackInfo)> {
         .cloned()
 }
 
-pub(super) fn asset_path(asset: Id) -> Option<String> {
+/// The file an asset plays: its own, or the one with the bytes the game hands over for it.
+pub(in crate::apple::media) fn asset_path(asset: Id) -> Option<String> {
     let url = property_get(asset, "url").unwrap_or(0) as Id;
-    if url == 0 || runtime::send(url, "isFileURL", &[]) & BOOL_BYTE_MASK == 0 {
+    if url == 0 {
         return None;
+    }
+    if runtime::send(url, "isFileURL", &[]) & BOOL_BYTE_MASK == 0 {
+        return game_fed::film_file(asset);
     }
     Some(string::get(runtime::send(url, "path", &[])))
 }
@@ -296,12 +307,18 @@ pub(super) fn asset_tracks(asset: Id) -> Vec<Id> {
     if let Some(list) = property_get(asset, "tracks") {
         return collections::array_items(list as Id);
     }
+    // A composition nothing was put in yet: its tracks are asked for again later.
+    if property_get(asset, "url").unwrap_or(0) == 0 {
+        return Vec::new();
+    }
     let infos = match asset_path(asset).map(|path| file_tracks(&path)) {
         Some(Ok(tracks)) => tracks,
         Some(Err(error)) => {
             crate::log!("AVAsset: {error}");
             Vec::new()
         }
+        // Asked for again once the game has handed its film over.
+        None if !game_fed::is_ready(asset) => return Vec::new(),
         None => Vec::new(),
     };
     let objects: Vec<Id> = infos
@@ -359,8 +376,11 @@ extern "C" fn asset_url(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn asset_tracks_method(this: Id, _selector: Sel) -> Id {
-    asset_tracks(this);
-    property_get(this, "tracks").unwrap_or(0) as Id
+    let tracks = asset_tracks(this);
+    match property_get(this, "tracks") {
+        Some(list) => list as Id,
+        None => counted::autorelease(collections::array_from(&tracks)),
+    }
 }
 
 extern "C" fn asset_tracks_with_type(this: Id, _selector: Sel, media: Id) -> Id {
@@ -416,12 +436,24 @@ extern "C" fn asset_natural_size(this: Id, _selector: Sel) -> Size {
         })
 }
 
-/// Loads asset tracks immediately and invokes `handler` later on the main thread.
+/// Loads asset tracks and invokes `handler` later on the main thread.
 extern "C" fn asset_load_values(this: Id, _selector: Sel, _keys: Id, handler: usize) {
-    asset_tracks(this);
-    call_later(handler, |invoke, block| {
-        let invoke_block: extern "C" fn(usize) = unsafe { std::mem::transmute(invoke) };
-        invoke_block(block);
+    fn tell(handler: usize) {
+        call_later(handler, |invoke, block| {
+            let invoke_block: extern "C" fn(usize) = unsafe { std::mem::transmute(invoke) };
+            invoke_block(block);
+        });
+    }
+    if !game_fed::is_game_fed(this) {
+        asset_tracks(this);
+        return tell(handler);
+    }
+    // The game may take a while to hand over its film, and may need this thread for it.
+    let handler = block_copy(handler as *mut BlockHeader) as usize;
+    game_fed::gather_then(this, move || {
+        asset_tracks(this);
+        tell(handler);
+        block_release(handler as *mut BlockHeader);
     });
 }
 
@@ -471,6 +503,15 @@ extern "C" fn track_frame_rate(this: Id, _selector: Sel) -> f32 {
     }
 }
 
+/// The bits per second of the track's film, all its tracks together: the file's size tells no more.
+extern "C" fn track_data_rate(this: Id, _selector: Sel) -> f32 {
+    let Some((asset, info)) = track_of(this).filter(|(_, info)| info.seconds() > 0.0) else {
+        return 0.0;
+    };
+    let size = asset_path(asset).and_then(|path| std::fs::metadata(path).ok());
+    (size.map_or(0, |file| file.len() * 8) as f64 / info.seconds()) as f32
+}
+
 extern "C" fn track_identity(_this: Id, _selector: Sel) -> Transform {
     geometry::IDENTITY
 }
@@ -487,10 +528,28 @@ extern "C" fn track_format_descriptions(this: Id, _selector: Sel) -> Id {
             Some(description) => collections::array_from(&[description]),
             None => collections::array_from(&[]),
         },
+        Some((asset, info)) if info.media == AUDIO => {
+            let description = core_video::make_audio_description_part(sound_format(asset, &info), 0);
+            collections::array_from(&[description])
+        }
         _ => collections::array_from(&[]),
     };
     property_set(this, "formatDescriptions", list as u64);
     list
+}
+
+/// How a sound track is stored: as its file says, or as much as the track itself tells.
+fn sound_format(asset: Id, info: &TrackInfo) -> Asbd {
+    let parsed = asset_path(asset).and_then(|path| audio_file::parse_path(&path).ok());
+    parsed.map_or_else(
+        || Asbd {
+            rate: f64::from(info.timescale),
+            format: info.codec,
+            channels: STEREO,
+            ..Asbd::default()
+        },
+        |parsed| parsed.format,
+    )
 }
 
 extern "C" fn item_duration(this: Id, selector: Sel) -> CmTime {

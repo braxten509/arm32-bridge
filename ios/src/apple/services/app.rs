@@ -28,6 +28,7 @@ use crate::apple::screens::typing;
 use crate::apple::screens::views;
 use crate::apple::shared::bridge_hooks;
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::self_counted;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -190,6 +191,7 @@ extern "C" fn delegate(_this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn set_delegate(_this: Id, _: Sel, value: Id) {
+    note_named(value);
     DELEGATE.store(value, Ordering::Relaxed);
 }
 
@@ -276,7 +278,10 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     } else {
         storyboard::load_main_interface(delegate_object)
     };
+    // What the game only lent itself meanwhile goes now, as on Apple, not when the game ends.
+    let pool = counted::pool_mark();
     finish_launching(app, delegate_object, &class_name, storyboard_window);
+    counted::pool_drain(pool);
     let seconds: f64 = std::env::var("IOS_RUN_SECONDS")
         .ok()
         .and_then(|text| text.parse().ok())

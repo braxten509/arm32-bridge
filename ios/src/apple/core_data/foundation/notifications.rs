@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{register, foundation_tests}`, `crate::apple::shared::counted`, `crate::apple::screens::typing`,
 //! and Apple framework lifecycle events. Uses `super::defaults`, `crate::apple::core_data::{run_loop,
-//! string}`, `crate::apple::shared::{object, self_counted}`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
+//! string}`, `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!
 //! Main parts, in order: layout constants and observer globals, `Observer`, `Observers` and `QueuedNote` types,
 //! public `notification_registrations_naming`/`post` functions, `register`, and Objective-C handlers.
@@ -13,16 +13,19 @@ use std::sync::{Mutex, OnceLock};
 
 use super::defaults::save_changed_defaults;
 use crate::apple::core_data::{run_loop, string};
+use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::{counted, self_counted};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 const CENTER_INSTANCE_SIZE: usize = 8;
-const NOTIFICATION_INSTANCE_SIZE: usize = 32;
+const NOTIFICATION_INSTANCE_SIZE: usize = 40;
 const NAME_OFFSET: usize = 8;
 const OBJECT_OFFSET: usize = 16;
 const USER_INFO_OFFSET: usize = 24;
+/// Whether the notification holds a reference to its sender.
+const SENDER_KEPT_OFFSET: usize = 32;
 const GLOBAL_BLOCK_FLAG: i32 = 1 << 28;
 
 static OBSERVERS: Mutex<Observers> = Mutex::new(Observers::new());
@@ -133,8 +136,7 @@ pub fn forget_notification_observer(target: Id) {
 
 /// Posts a notification named `name` with `sender` and `info` to all matching observers.
 pub fn post(name: &str, sender: Id, info: Id) {
-    let note = notification(string::make(name), sender, info);
-    deliver(default_center(0, 0), note);
+    deliver_new(default_center(0, 0), notification(string::make(name), sender, info));
 }
 
 /// Registers `NSNotificationCenter` and `NSNotification`.
@@ -158,6 +160,7 @@ pub(super) fn register() {
     );
 
     let note = define_class("NSNotification", "NSObject", NOTIFICATION_INSTANCE_SIZE);
+    counted::count_class(note);
     methods(
         note,
         &[
@@ -185,6 +188,7 @@ fn name_of(name: Id) -> Option<String> {
 }
 
 fn register_observer(center: Id, target: Id, selector: Sel, name: Id, sender: Id, block: usize, queue: Id) {
+    [target, sender].into_iter().for_each(note_named);
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     OBSERVERS.lock().unwrap().add(Observer {
         token,
@@ -206,18 +210,47 @@ fn remove_observers_where(target: Id, gone: impl Fn(&Observer) -> bool) {
     }
 }
 
+/// A new notification with one reference.
 fn notification(name: Id, sender: Id, info: Id) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSNotification"));
     fill_notification(object, name, sender, info)
 }
 
 fn fill_notification(object: Id, name: Id, sender: Id, info: Id) -> Id {
+    counted::track_and_free(object, end_notification);
+    [name, info].into_iter().for_each(|held| _ = counted::retain(held));
+    // One that is ending (many post a goodbye from their `-dealloc`) is past keeping.
+    let sender_kept = match counted::try_retain_live(sender) {
+        Some(alive) => alive,
+        None => {
+            counted::retain(sender);
+            true
+        }
+    };
     unsafe {
-        *((object + NAME_OFFSET) as *mut Id) = self_counted::hold(name);
-        *((object + OBJECT_OFFSET) as *mut Id) = self_counted::hold(sender);
-        *((object + USER_INFO_OFFSET) as *mut Id) = self_counted::hold(info);
+        *((object + NAME_OFFSET) as *mut Id) = name;
+        *((object + OBJECT_OFFSET) as *mut Id) = sender;
+        *((object + USER_INFO_OFFSET) as *mut Id) = info;
+        *((object + SENDER_KEPT_OFFSET) as *mut bool) = sender_kept;
     }
     object
+}
+
+/// Lets go of what a notification held.
+fn end_notification(note: Id) {
+    let [name, sender, info] =
+        [NAME_OFFSET, OBJECT_OFFSET, USER_INFO_OFFSET].map(|offset| unsafe { *((note + offset) as *const Id) });
+    let sender_kept = unsafe { *((note + SENDER_KEPT_OFFSET) as *const bool) };
+    [name, info].into_iter().for_each(counted::release);
+    if sender_kept {
+        counted::release(sender);
+    }
+}
+
+/// Posts a new notification and gives it up again.
+fn deliver_new(center: Id, note: Id) {
+    deliver(center, note);
+    counted::release(note);
 }
 
 fn deliver(center: Id, note: Id) {
@@ -323,11 +356,11 @@ extern "C" fn post_notification(this: Id, _: Sel, note: Id) {
 }
 
 extern "C" fn post_name_object(this: Id, _: Sel, name: Id, sender: Id) {
-    deliver(this, notification(name, sender, 0));
+    deliver_new(this, notification(name, sender, 0));
 }
 
 extern "C" fn post_name_object_info(this: Id, _: Sel, name: Id, sender: Id, info: Id) {
-    deliver(this, notification(name, sender, info));
+    deliver_new(this, notification(name, sender, info));
 }
 
 extern "C" fn note_name(this: Id, _: Sel) -> Id {
@@ -347,9 +380,9 @@ extern "C" fn note_init(this: Id, _: Sel, name: Id, sender: Id, info: Id) -> Id 
 }
 
 extern "C" fn note_with_name(_: Class, _: Sel, name: Id, sender: Id) -> Id {
-    notification(name, sender, 0)
+    counted::autorelease(notification(name, sender, 0))
 }
 
 extern "C" fn note_with_name_info(_: Class, _: Sel, name: Id, sender: Id, info: Id) -> Id {
-    notification(name, sender, info)
+    counted::autorelease(notification(name, sender, info))
 }

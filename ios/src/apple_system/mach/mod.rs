@@ -51,7 +51,8 @@ use crate::loader::symbols::Registry;
 
 pub(crate) use blocks::BLOCK_HAS_COPY_DISPOSE;
 pub use blocks::{
-    block_copy, block_release, block_retain, block_retain_weakly, call_block, BlockHeader, MALLOC_BLOCK_CLASS,
+    block_copy, block_drop, block_release, block_retain, block_retain_weakly, call_block, BlockHeader,
+    MALLOC_BLOCK_CLASS,
 };
 pub(crate) use channels::{resume_channel, suspend_channel};
 pub(crate) use data_objects::nsdata_contents as dispatch_data_contents;
@@ -61,6 +62,7 @@ pub(crate) use exception_delivery::{get_faulting_thread_state, set_faulting_thre
 pub(crate) use host::{host_clock, MachTimespec};
 pub(crate) use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};
 pub(crate) use object_classes::ObjectKind;
+pub(crate) use queue_context::is_in_turn_of;
 pub(crate) use queue_functions::{closure_block, function_block, object_function_block};
 pub(crate) use queue_records::{
     activate as activate_queue, dispatch_get_global_queue, resume as resume_game_queue, suspend as suspend_game_queue,

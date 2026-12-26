@@ -1,12 +1,13 @@
 //! What the device and its system say about themselves: `sysctl`, `sysconf`, program and host names.
 //!
 //! Used by `super::register`, `super::extra`, `crate::iphone_32bit`, and the parts of `crate::apple`
-//! that ask which device this is. Uses `crate::loader::{symbols, varargs}` and
+//! that ask which device this is. Uses `super::phone_models`, `crate::loader::{symbols, varargs}` and
 //! `crate::apple::services::paths`.
 //!
 //! Main parts, in order: the device model, `sysctl` by name and by number, `sysconf`, program and
 //! host names, `register`, and unit tests.
 
+use super::phone_models;
 use crate::apple::core_data::system_version;
 use crate::loader::symbols::{leak_cstr, Registry};
 use crate::loader::{try_loaded, varargs};
@@ -15,20 +16,20 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn device_model() -> String {
-    std::env::var("IOS_DEVICE").unwrap_or_else(|_| "iPhone6,1".into())
+    phone_models::this_phone().machine.to_string()
 }
 
 pub fn sysctl_value(name: &str) -> Option<Vec<u8>> {
-    let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.clamp(1, 2) as i32;
+    let cpus = phone_models::processors() as i32;
     Some(match name {
         "hw.machine" => {
             let mut bytes = device_model().into_bytes();
             bytes.push(0);
             bytes
         }
-        "hw.model" => b"N51AP\0".to_vec(),
+        "hw.model" => [phone_models::this_phone().board.as_bytes(), b"\0"].concat(),
         "kern.osversion" => [system_version::build_version().as_bytes(), b"\0"].concat(),
-        "kern.osrelease" => b"14.0.0\0".to_vec(),
+        "kern.osrelease" => [system_version::darwin_release().as_bytes(), b"\0"].concat(),
         "kern.ostype" => b"Darwin\0".to_vec(),
         "kern.boottime" => boot_time().to_vec(),
         "kern.bootsessionuuid" => {
@@ -37,8 +38,8 @@ pub fn sysctl_value(name: &str) -> Option<Vec<u8>> {
         }
         "hw.ncpu" | "hw.activecpu" | "hw.availcpu" | "hw.physicalcpu" | "hw.logicalcpu" | "hw.physicalcpu_max"
         | "hw.logicalcpu_max" => cpus.to_le_bytes().to_vec(),
-        "hw.memsize" => (1u64 << 30).to_le_bytes().to_vec(),
-        "hw.physmem" | "hw.usermem" => (1u32 << 30).to_le_bytes().to_vec(),
+        "hw.memsize" => phone_models::memory_bytes().to_le_bytes().to_vec(),
+        "hw.physmem" | "hw.usermem" => phone_models::memory_bytes_32bit().to_le_bytes().to_vec(),
         "hw.pagesize" => 16384i32.to_le_bytes().to_vec(),
         "hw.cpufrequency" | "hw.cpufrequency_max" => 1_300_000_000u64.to_le_bytes().to_vec(),
         "hw.busfrequency" => 100_000_000u64.to_le_bytes().to_vec(),
@@ -184,7 +185,7 @@ extern "C" fn ios_sysconf(name: i32) -> i64 {
         29 => return 16384,
         57 => libc::_SC_NPROCESSORS_CONF,
         58 => libc::_SC_NPROCESSORS_ONLN,
-        200 => return (1i64 << 30) / 16384,
+        200 => return phone_models::memory_bytes() as i64 / 16384,
         _ => {
             crate::log!("sysconf {name}: not known");
             return -1;

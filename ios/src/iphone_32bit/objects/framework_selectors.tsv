@@ -463,6 +463,7 @@ allowGPUOptimizedContents	c@:
 allowSecondaryDegradedImage	c@:
 allowableMovement	f@:
 allowedClasses	@@:
+allowedContentTypes	@@:
 allowedEntityTypes	I@:
 allowedPressTypes	@@:
 allowedTouchTypes	@@:
@@ -1582,6 +1583,7 @@ contentEdgeInsets	{UIEdgeInsets=ffff}@:
 contentHorizontalAlignment	i@:
 contentHuggingPriorityForAxis:	f@:i	float-result
 contentIdentifier	@@:
+contentInformationRequest	@@:
 contentInset	{UIEdgeInsets=ffff}@:
 contentInsets	{UIEdgeInsets=ffff}@:
 contentLayoutGuide	@@:
@@ -1596,6 +1598,7 @@ contentScaleFactor	f@:
 contentSize	{CGSize=ff}@:
 contentSizeForViewInPopover	{CGSize=ff}@:
 contentStretch	{CGRect={CGPoint=ff}{CGSize=ff}}@:
+contentType	@@:
 contentURL	@@:
 contentURLForProductID:	@@:@
 contentVersion	@@:
@@ -1650,12 +1653,14 @@ controllerWithExtendedGamepad	@@:
 controllerWithMicroGamepad	@@:
 controllers	@@:
 convertCoordinate:toPointToView:	{CGPoint=ff}@:{CLLocationCoordinate2D=dd}@
+convertPoint:fromCoordinateSpace:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromLayer:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromNode:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromScene:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromView:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:fromWindow:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:toCoordinateFromView:	{CLLocationCoordinate2D=dd}@:{CGPoint=ff}@
+convertPoint:toCoordinateSpace:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:toLayer:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:toNode:	{CGPoint=ff}@:{CGPoint=ff}@
 convertPoint:toScene:	{CGPoint=ff}@:{CGPoint=ff}@
@@ -1665,9 +1670,11 @@ convertPointFromView:	{CGPoint=ff}@:{CGPoint=ff}
 convertPointToView:	{CGPoint=ff}@:{CGPoint=ff}
 convertPosition:fromNode:	{SCNVector3=fff}@:{SCNVector3=fff}@
 convertPosition:toNode:	{SCNVector3=fff}@:{SCNVector3=fff}@
+convertRect:fromCoordinateSpace:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:fromLayer:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:fromView:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:fromWindow:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
+convertRect:toCoordinateSpace:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:toLayer:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:toRegionFromView:	{MKCoordinateRegion={CLLocationCoordinate2D=dd}{MKCoordinateSpan=dd}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 convertRect:toView:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
@@ -1790,6 +1797,7 @@ currentMemoryUsage	I@:
 currentMinimumTrackImage	@@:
 currentMode	@@:
 currentNotificationCenter	@@:
+currentOffset	q@:
 currentPage	i@:
 currentPageIndicatorTintColor	@@:
 currentParticipant	@@:
@@ -1824,6 +1832,7 @@ customActionWithDuration:actionBlock:	@@:d@?
 customProductPageIdentifier	@@:
 customSelector	:@:
 customSpacingAfterView:	f@:@
+customUserAgent	@@:
 customView	@@:
 customizableViewControllers	@@:
 cut:	v@:@
@@ -1846,6 +1855,7 @@ dataFromPropertyList:format:errorDescription:	@@:@I^@
 dataFromTXTRecordDictionary:	@@:@
 dataOffset	i@:
 dataRepresentation	@@:
+dataRequest	@@:
 dataServiceIdentifier	@@:
 dataSource	@@:
 dataSourceID	@@:
@@ -2795,6 +2805,7 @@ findPlayersForHostedRequest:withCompletionHandler:	v@:@@?
 finishAnimationAtPosition:	v@:i
 finishDecoding	v@:
 finishEncoding	v@:
+finishLoading	v@:
 finishLoadingWithError:	v@:@
 finishLoadingWithResponse:data:redirect:	v@:@@@
 finishMatchmakingForMatch:	v@:@
@@ -4054,6 +4065,7 @@ isBeingPresented	c@:
 isBoolean	c@:
 isBoundToSystemGesture	c@:
 isBroadcasted	c@:
+isByteRangeAccessSupported	c@:
 isCameraDeviceAvailable:	c@:i
 isCancellable	c@:
 isCancelled	c@:
@@ -4113,6 +4125,7 @@ isEligibleForSearch	c@:
 isEmpty	c@:
 isEnabled	c@:
 isEnabledForSegmentAtIndex:	c@:I
+isEntireLengthAvailableOnDemand	c@:
 isEqual:	c@:@
 isEqualFunction	^?@:
 isEqualToArray:	c@:@
@@ -5947,6 +5960,7 @@ preloadTextureAtlases:withCompletionHandler:	v@:@@?
 preloadTextureAtlasesNamed:withCompletionHandler:	v@:@@?
 preloadTextures:withCompletionHandler:	v@:@@?
 preloadWithCompletionHandler:	v@:@?
+preloadsEligibleContentKeys	c@:
 prepare	v@:
 prepareForAnimatedBoundsChange:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}
 prepareForCollectionViewUpdates:	v@:@
@@ -6275,6 +6289,7 @@ red	f@:	float-result,class:GCColor
 redColor	@@:
 redRange	f@:	float-result
 redSpeed	f@:	float-result
+redirect	@@:
 redirectCount	I@:
 redo	v@:
 redoActionIsDiscardable	c@:
@@ -6548,6 +6563,7 @@ renderingMode	i@:
 renderingOrder	i@:
 rendersContinuously	c@:
 renewCredentialsForAccount:completion:	v@:@@?
+renewalDate	@@:
 repeatAction:count:	@@:@I
 repeatActionForever:	@@:@
 repeatCalendar	@@:
@@ -6643,10 +6659,14 @@ requestWhenInUseAuthorization	v@:
 requestWithIdentifier:content:trigger:	@@:@@@
 requestWithURL:	@@:@
 requestWithURL:cachePolicy:timeoutInterval:	@@:@Id
+requestedLength	i@:
+requestedOffset	q@:
 requestedOperation	@@:
 requestedScopes	@@:
 requestedTimeToleranceAfter	{CMTime=qiIq}@:
 requestedTimeToleranceBefore	{CMTime=qiIq}@:
+requestor	@@:
+requestsAllDataToEndOfResource	c@:
 requireGestureRecognizerToFail:	v@:@
 requiredContentSizeIdentifiers	@@:
 requiredUserInfoKeys	@@:
@@ -6688,7 +6708,9 @@ resolveWithTimeout:	v@:d
 resolvedColorWithTraitCollection:	@@:@
 resourceFetchType	I@:
 resourceLoader	@@:
+resourceLoader:didCancelLoadingRequest:	v@:@@
 resourceLoader:shouldWaitForLoadingOfRequestedResource:	c@:@@
+resourceLoader:shouldWaitForRenewalOfRequestedResource:	c@:@@
 resourceOptions	I@:
 resourcePath	@@:
 resourceSpecifier	@@:
@@ -6696,6 +6718,7 @@ resourceURL	@@:
 resourceValuesForKeys:error:	@@:@^@
 resourceValuesForKeys:fromBookmarkData:	@@:@@
 respondToRequest:withResult:	v@:@i
+respondWithData:	v@:@
 respondsToSelector:	c@::
 response	@@:
 responseEndDate	@@:
@@ -7408,6 +7431,7 @@ setByAddingObjectsFromArray:	@@:@
 setByAddingObjectsFromSet:	@@:@
 setByValue:	v@:@
 setBypass:	v@:c
+setByteRangeAccessSupported:	v@:c
 setCGColor:	v@:^{CGColor=}
 setCGPath:	v@:^{CGPath=}
 setCachePolicy:	v@:I
@@ -7503,8 +7527,10 @@ setContentConfiguration:	v@:@
 setContentEdgeInsets:	v@:{UIEdgeInsets=ffff}
 setContentHorizontalAlignment:	v@:i
 setContentHuggingPriority:forAxis:	v@:fi	float
+setContentInformationRequest:	v@:@
 setContentInset:	v@:{UIEdgeInsets=ffff}
 setContentInsets:	v@:{UIEdgeInsets=ffff}
+setContentLength:	v@:q
 setContentMode:	v@:i
 setContentOffset:	v@:{CGPoint=ff}
 setContentOffset:animated:	v@:{CGPoint=ff}c
@@ -7514,6 +7540,7 @@ setContentScaleFactor:	v@:f
 setContentSize:	v@:{CGSize=ff}
 setContentSizeForViewInPopover:	v@:{CGSize=ff}
 setContentStretch:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}
+setContentType:	v@:@
 setContentURL:	v@:@
 setContentVerticalAlignment:	v@:i
 setContentViewController:	v@:@
@@ -7566,6 +7593,7 @@ setCurrentTraitCollection:	v@:@
 setCurrentlyReadingIssue:	v@:@
 setCustomProductPageIdentifier:	v@:@
 setCustomSpacing:afterView:	v@:f@
+setCustomUserAgent:	v@:@
 setCustomView:	v@:@
 setCustomizableViewControllers:	v@:@
 setCyclical:	v@:c
@@ -7575,6 +7603,7 @@ setData:forKey:	v@:@@
 setData:forPasteboardType:	v@:@@
 setDataDetectorTypes:	v@:I
 setDataReceiveHandler:withContext:	v@:@^v
+setDataRequest:	v@:@
 setDataSource:	v@:@
 setDate:	v@:@
 setDate:animated:	v@:@c
@@ -7718,6 +7747,7 @@ setEndPoint:	v@:{CGPoint=ff}
 setEndProgress:	v@:f	float
 setEntersFullScreenWhenPlaybackBegins:	v@:c
 setEntersReaderIfAvailable:	v@:c
+setEntireLengthAvailableOnDemand:	v@:c
 setEntities:	v@:@
 setEntities:forConfiguration:	v@:@@
 setEntity:	v@:@
@@ -8474,6 +8504,7 @@ setPreferredTransform:	v@:{CGAffineTransform=ffffff}
 setPreferredVolume:	v@:f	float
 setPrefersEphemeralWebBrowserSession:	v@:c
 setPrefersExtendedRange:	v@:c
+setPreloadsEligibleContentKeys:	v@:c
 setPresentationContextProvider:	v@:@
 setPresentsWithGesture:	v@:c
 setPreservesDepth:	v@:c
@@ -8556,6 +8587,7 @@ setRecurrenceEnd:	v@:@
 setRecurrenceRules:	v@:@
 setRedRange:	v@:f	float
 setRedSpeed:	v@:f	float
+setRedirect:	v@:@
 setReferenceDistance:	v@:f	float
 setReferenceNode:	v@:@
 setReferrerURL:	v@:@
@@ -8579,6 +8611,7 @@ setRenderSize:	v@:{CGSize=ff}
 setRenderingAlgorithm:	v@:i
 setRenderingOrder:	v@:i
 setRendersContinuously:	v@:c
+setRenewalDate:	v@:@
 setRepeatCalendar:	v@:@
 setRepeatCount:	v@:f	float
 setRepeatCount:	v@:f	class:SCNAnimation
@@ -8588,6 +8621,7 @@ setRepeatMode:	v@:i
 setReportsAbsoluteDpadValues:	v@:c
 setReportsAbsoluteTouchSurfaceValues:	v@:c
 setRepresentation	@@:
+setRequest:	v@:@
 setRequestCachePolicy:	v@:I
 setRequestData:	v@:@
 setRequestedOperation:	v@:@
@@ -8605,6 +8639,7 @@ setResolved:	v@:c
 setResourceOptions:	v@:I
 setResourceValue:forKey:error:	c@:@@^@
 setResourceValues:error:	c@:@^@
+setResponse:	v@:@
 setResting:	v@:c
 setRestitution:	v@:f
 setRestorationClass:	v@:#

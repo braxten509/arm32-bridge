@@ -231,6 +231,7 @@ fn link(
             crate::log!("{strengthened} store-only memory barriers made full barriers");
         }
         super::swift_addresses::widen(file);
+        super::thread_storage_reads::redirect(file);
     }
     let mut report = LoadReport::default();
     super::binding::bind(&all, &new, &mut report);

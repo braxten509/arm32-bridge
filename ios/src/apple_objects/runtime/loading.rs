@@ -178,13 +178,16 @@ pub fn load_images(files: &[&Loaded]) -> Result<(), String> {
     for file in crate::loader::images::dependency_order(files) {
         add_categories(&mut runtime, file);
     }
+    let classes: Vec<Class> = game_classes.iter().copied().collect();
+    let skipped = runtime.skip_ad_services(&classes);
     let waiting = LOAD_CALLS.lock().unwrap().len();
     for file in files {
-        queue_load_methods(&mut runtime, file);
+        queue_load_methods(&mut runtime, file, &skipped);
     }
     crate::log!(
-        "Objective-C: {} game classes, {} selectors, {} protocols, {} +load calls",
+        "Objective-C: {} game classes ({} of ad services, skipped), {} selectors, {} protocols, {} +load calls",
         game_classes.len(),
+        skipped.len(),
         runtime.selectors.len(),
         runtime.protocols.len(),
         LOAD_CALLS.lock().unwrap().len() - waiting
@@ -247,25 +250,42 @@ pub fn add_protocols(class: Class, protocols: &[usize]) {
     }
 }
 
+/// Whether `class` or one of its parents follows `protocol`, as `conformsToProtocol:` tells.
 pub fn conforms(class: Class, protocol: usize) -> bool {
+    if protocol == 0 {
+        return false;
+    }
     let runtime = lock();
     let target = unsafe { cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) };
     let mut current = class;
-    while current != 0 {
-        let Some(record) = runtime.classes.get(&current) else {
-            break;
-        };
-        for &adopted in &record.protocols {
-            if protocol_matches(adopted, &target, 0) {
-                return true;
-            }
-        }
-        if !record.meta && class_protocols::built_in_follows(&record.name, &target) {
+    while let Some(record) = runtime.classes.get(&current) {
+        if declares(record, &target) {
             return true;
         }
         current = record.superclass;
     }
     false
+}
+
+/// Whether `class` itself says it follows `protocol`, as `class_conformsToProtocol` tells: what
+/// its parents follow doesn't count. Firebase replaces a method once per class found this way.
+pub fn conforms_itself(class: Class, protocol: usize) -> bool {
+    if protocol == 0 {
+        return false;
+    }
+    let target = unsafe { cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) };
+    lock()
+        .classes
+        .get(&class)
+        .is_some_and(|record| declares(record, &target))
+}
+
+fn declares(record: &super::ClassRec, protocol: &str) -> bool {
+    record
+        .protocols
+        .iter()
+        .any(|&adopted| protocol_matches(adopted, protocol, 0))
+        || (!record.meta && class_protocols::built_in_follows(&record.name, protocol))
 }
 
 pub fn protocol_matches(protocol: usize, target: &str, depth: usize) -> bool {
@@ -327,7 +347,8 @@ fn add_categories(runtime: &mut Runtime, file: &Loaded) {
 }
 
 /// Lists the +load methods a file asks for: classes (parents first), then categories.
-fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
+/// Those of the `skipped` classes are left out.
+fn queue_load_methods(runtime: &mut Runtime, file: &Loaded, skipped: &HashSet<Class>) {
     let load = runtime.sel("load");
     let mut order: Vec<Class> = Vec::new();
     for cell in section_words(file, DATA_SEGMENTS, "__objc_nlclslist") {
@@ -347,7 +368,7 @@ fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
             current = runtime.classes[&current].superclass;
         }
         for entry in chain.into_iter().rev() {
-            if !order.contains(&entry) {
+            if !order.contains(&entry) && !skipped.contains(&entry) {
                 order.push(entry);
             }
         }
@@ -364,7 +385,7 @@ fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
             let category = read::<usize>(cell);
             let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
             // A category of a missing class (a weak import left 0) is not loaded at all.
-            if !runtime.classes.contains_key(&class) {
+            if !runtime.classes.contains_key(&class) || skipped.contains(&class) {
                 continue;
             }
             for (selector, implementation, _) in

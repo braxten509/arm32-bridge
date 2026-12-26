@@ -21,6 +21,7 @@ use super::animations::{
 use super::view::{view_layer, view_state};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::animation::{self, Curve};
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::class_methods;
 use crate::apple::shared::properties::property_set;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -314,6 +315,7 @@ extern "C" fn begin_animations(_class: Class, _selector: Sel, identifier: Id, co
 }
 
 extern "C" fn set_animation_delegate(_class: Class, _selector: Sel, delegate: Id) {
+    note_named(delegate);
     with_open_animation(|open| open.delegate = delegate);
 }
 

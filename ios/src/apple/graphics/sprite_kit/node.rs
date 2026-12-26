@@ -24,6 +24,7 @@ use super::state::{NodeState, NODES};
 use super::OBJECT_INSTANCE_SIZE;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{self, Point, Rect, IDENTITY};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -62,11 +63,31 @@ pub(super) fn remove_node_from_parent(node: Id) {
         if let Some(parent_state) = map.get_mut(&parent) {
             parent_state.children.retain(|&child| child != node);
         }
+        drop(guard);
+        // Its parent held it.
+        counted::release(node);
+    }
+}
+
+/// One of the game's own nodes has ended: its children are let go. `state::cleanup_object` drops the rest.
+fn node_ended(node: Id) {
+    let ended = NODES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|map| map.contains_key(&node));
+    if !ended {
+        return;
+    }
+    node_remove_all_children(node, 0);
+    if read_node(node, |state| state.physics_body, 0) != 0 {
+        node_set_physics_body(node, 0, 0);
     }
 }
 
 /// Registers `SKNode` as a subclass of `UIResponder` conforming to `NSCopying` and `NSCoding`.
 pub(super) fn register() {
+    runtime::on_object_finished(node_ended);
     let node_class = define_class("SKNode", "UIResponder", OBJECT_INSTANCE_SIZE);
     attach_protocols(node_class, &["NSCopying", "NSCoding"]);
     class_methods(node_class, &[("node", node_factory as usize)]);
@@ -316,6 +337,8 @@ pub(super) extern "C" fn node_add_child(this: Id, _selector: Sel, child: Id) {
     if this == 0 || child == 0 || this == child || node_in_parent_hierarchy(this, 0, child) {
         return;
     }
+    // Kept before leaving the old parent, whose release could otherwise be the last one.
+    counted::keep(child);
     remove_node_from_parent(child);
     let mut guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -327,6 +350,8 @@ extern "C" fn node_insert_child_at_index(this: Id, _selector: Sel, child: Id, in
     if this == 0 || child == 0 || this == child || node_in_parent_hierarchy(this, 0, child) {
         return;
     }
+    // Kept before leaving the old parent, whose release could otherwise be the last one.
+    counted::keep(child);
     remove_node_from_parent(child);
     let mut guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -346,14 +371,26 @@ extern "C" fn node_remove_children_in_array(this: Id, _selector: Sel, array: Id)
     let Some(map) = guard.as_mut() else {
         return;
     };
+    let mut removed = Vec::new();
     if let Some(parent_state) = map.get_mut(&this) {
-        parent_state.children.retain(|child| !targets.contains(child));
-    }
-    for target in targets {
-        if let Some(child_state) = map.get_mut(&target) {
-            if child_state.parent == this {
-                child_state.parent = 0;
+        parent_state.children.retain(|child| {
+            let leaves = targets.contains(child);
+            if leaves {
+                removed.push(*child);
             }
+            !leaves
+        });
+    }
+    leave_parent(map, this, &removed);
+    drop(guard);
+    removed.into_iter().for_each(counted::release);
+}
+
+/// Children just taken off `parent`'s list have no parent now.
+fn leave_parent(map: &mut HashMap<Id, NodeState>, parent: Id, removed: &[Id]) {
+    for child in removed {
+        if let Some(state) = map.get_mut(child).filter(|state| state.parent == parent) {
+            state.parent = 0;
         }
     }
 }
@@ -367,13 +404,9 @@ extern "C" fn node_remove_all_children(this: Id, _selector: Sel) {
         .get_mut(&this)
         .map(|state| std::mem::take(&mut state.children))
         .unwrap_or_default();
-    for child in removed {
-        if let Some(child_state) = map.get_mut(&child) {
-            if child_state.parent == this {
-                child_state.parent = 0;
-            }
-        }
-    }
+    leave_parent(map, this, &removed);
+    drop(guard);
+    removed.into_iter().for_each(counted::release);
 }
 
 extern "C" fn node_move_to_parent(this: Id, _selector: Sel, new_parent: Id) {

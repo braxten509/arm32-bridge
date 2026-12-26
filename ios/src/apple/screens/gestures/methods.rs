@@ -22,6 +22,7 @@ use super::state::{
 };
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{apply, invert, Point, IDENTITY};
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs;
@@ -208,6 +209,7 @@ extern "C" fn init(this: Id, _: Sel) -> Id {
 
 pub(super) extern "C" fn init_with_target(this: Id, _: Sel, target: Id, action: Sel) -> Id {
     ensure(this);
+    note_named(target);
     if target != 0 && action != 0 {
         with(this, |record| record.targets.push((target, action)));
     }
@@ -216,6 +218,7 @@ pub(super) extern "C" fn init_with_target(this: Id, _: Sel, target: Id, action: 
 
 extern "C" fn add_target(this: Id, _: Sel, target: Id, action: Sel) {
     ensure(this);
+    note_named(target);
     with(this, |record| {
         if target != 0 && action != 0 && !record.targets.contains(&(target, action)) {
             record.targets.push((target, action));

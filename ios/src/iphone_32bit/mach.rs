@@ -2,7 +2,7 @@
 //!
 //! Used by `super::register_all` and `super::system_tests`. Uses
 //! `arm32_bridge::android::system_calls` (forwarding `mmap`/`munmap`/`mprotect` and thread
-//! stack lookups) and `arm32_bridge::engine::{memory, runtime, virtual_memory}`.
+//! stack lookups), `crate::apple_system::phone_models` and `arm32_bridge::engine::{memory, runtime, virtual_memory}`.
 //!
 //! `vm_allocate` and `vm_map` return zeroed page-aligned guest blocks (`vm_map` honours an
 //! alignment mask), `vm_read_overwrite` checks guest region bounds (returning
@@ -18,6 +18,7 @@ use arm32_bridge::engine::{memory, virtual_memory};
 use arm32_bridge::handler;
 
 use super::function;
+use crate::apple_system::phone_models;
 use crate::loader::symbols;
 
 const KERN_SUCCESS: u32 = 0;
@@ -35,7 +36,6 @@ const TASK_BASIC_INFO_32_FLAVOR: u32 = 4;
 const TASK_BASIC_INFO_64_FLAVOR: u32 = 5;
 const TASK_BASIC_INFO_64_ALT_FLAVOR: u32 = 18;
 const MACH_TASK_BASIC_INFO_FLAVOR: u32 = 20;
-const REPORTED_MEMORY_BYTES: u64 = 1 << 30;
 const BYTES_PER_KIBIBYTE: u64 = 1024;
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -504,7 +504,7 @@ fn fill_host_statistics(flavor: u32, info: u32, count: u32) -> u32 {
     }
     let written_words = available_words.min(HOST_VM_INFO_MAX_WORDS);
     let page = u64::from(memory::PAGE);
-    let total = REPORTED_MEMORY_BYTES;
+    let total = phone_models::memory_bytes();
     let available = read_memory_info("MemAvailable:").min(total / 2);
     let free_pages = (available / page) as u32;
     let used_pages = ((total - available) / page) as u32;
@@ -551,15 +551,15 @@ fn fill_task_info(flavor: u32, info: u32, count: u32) -> u32 {
     }
     match flavor {
         TASK_BASIC_INFO_32_FLAVOR => {
-            memory.write_u32(info + 4, REPORTED_MEMORY_BYTES as u32);
+            memory.write_u32(info + 4, phone_models::memory_bytes_32bit());
             memory.write_u32(info + 8, resident as u32);
         }
         TASK_BASIC_INFO_64_FLAVOR | TASK_BASIC_INFO_64_ALT_FLAVOR => {
-            memory.write_u64(info + 4, REPORTED_MEMORY_BYTES);
+            memory.write_u64(info + 4, phone_models::memory_bytes());
             memory.write_u64(info + 12, resident);
         }
         MACH_TASK_BASIC_INFO_FLAVOR => {
-            memory.write_u64(info, REPORTED_MEMORY_BYTES);
+            memory.write_u64(info, phone_models::memory_bytes());
             memory.write_u64(info + 8, resident);
             memory.write_u64(info + 16, resident);
         }

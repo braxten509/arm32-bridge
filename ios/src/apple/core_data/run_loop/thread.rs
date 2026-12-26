@@ -16,7 +16,7 @@ use super::loop_core::{end_thread_loop, is_main_thread};
 use super::{runtime_send_f64, STATE_OFFSET};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::{counted, properties, self_counted, stubs};
+use crate::apple::shared::{counted, properties, stubs};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
 use crate::apple_system::threads;
@@ -91,9 +91,8 @@ pub(super) fn new_thread(target: Id, selector: Sel, argument: Id) -> Id {
 
 pub(super) fn spawn(thread: Id, target: Id, selector: Sel, argument: Id, why: &str) {
     let name = lock().sel_name(selector);
-    // Retain target and argument for the thread's lifetime, matching Apple's NSThread.
-    counted::keep(target);
-    counted::keep(argument);
+    // All kept while the thread runs, as on Apple.
+    [thread, target, argument].into_iter().for_each(counted::keep);
     crate::log!(
         "thread started: -[{} {name}] ({why})",
         string::describe_class_of(target)
@@ -112,6 +111,7 @@ pub(super) fn spawn(thread: Id, target: Id, selector: Sel, argument: Id, why: &s
             properties::property_set(thread, "finished", 1);
             #[cfg(test)]
             THREAD_FINISHED.open();
+            counted::release(thread);
             // Final safe point for any deallocations queued while this thread ran.
             counted::dealloc_pending();
         })
@@ -157,10 +157,9 @@ extern "C" fn thread_detach(_: Class, _: Sel, selector: Sel, target: Id, argumen
 }
 
 extern "C" fn thread_init_with_target(this: Id, _: Sel, target: Id, selector: Sel, argument: Id) -> Id {
-    unsafe {
-        *((this + STATE_OFFSET) as *mut [usize; 3]) =
-            [self_counted::hold(target), selector, self_counted::hold(argument)];
-    }
+    // Held until the thread starts, which then keeps them itself.
+    [target, argument].into_iter().for_each(counted::keep);
+    unsafe { *((this + STATE_OFFSET) as *mut [usize; 3]) = [target, selector, argument] };
     this
 }
 
@@ -174,6 +173,7 @@ extern "C" fn thread_init_with_block(this: Id, _: Sel, block: usize) -> Id {
 
 fn spawn_block(thread: Id, copied_block: usize, why: &str) {
     crate::log!("thread started: block ({why})");
+    counted::keep(thread);
     std::thread::Builder::new()
         .stack_size(THREAD_STACK_BYTES)
         .spawn(move || {
@@ -187,6 +187,7 @@ fn spawn_block(thread: Id, copied_block: usize, why: &str) {
             properties::property_set(thread, "finished", 1);
             #[cfg(test)]
             THREAD_FINISHED.open();
+            counted::release(thread);
             counted::dealloc_pending();
         })
         .expect("can't start a thread");
@@ -208,9 +209,15 @@ extern "C" fn thread_start(this: Id, _: Sel) {
             return;
         }
     }
-    let [target, selector, argument] = unsafe { *((this + STATE_OFFSET) as *const [usize; 3]) };
+    let state = (this + STATE_OFFSET) as *mut [usize; 3];
+    let [target, selector, argument] = unsafe { *state };
     if target != 0 {
+        // The selector stays: it tells a thread that was started before.
+        unsafe { *state = [0, selector, 0] };
         spawn(this, target, selector, argument, "NSThread start");
+        [target, argument].into_iter().for_each(counted::release);
+    } else if selector != 0 {
+        crate::log!("NSThread start: {this:#x} has no target, or was started before");
     } else {
         spawn(this, this, runtime::sel("main"), 0, "NSThread subclass start");
     }

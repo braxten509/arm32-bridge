@@ -1,9 +1,9 @@
-//! JNI helper for reading UTF-16 text from Android's keyboard (`nativeType`).
+//! JNI helpers for Android's keyboard: its UTF-16 text (`nativeType`) and its place (`nativeKeyboardTop`).
 //!
-//! Used by `IosGameActivity` on Android (`nativeType`) and by unit tests (`type_through_jni`).
+//! Used by `IosGameActivity` on Android and by unit tests (`type_through_jni`).
 //! Uses `jni_sys` and posts typed text onto `crate::apple::core_data::run_loop` for `crate::apple::screens::typing`.
 //!
-//! Main parts, in order: `java_units` UTF-16 reader, `nativeType` JNI entry point, and the
+//! Main parts, in order: `java_units` UTF-16 reader, the JNI entry points, and the
 //! test-only stand-in JNI table (`type_through_jni`).
 
 #[cfg(test)]
@@ -36,6 +36,21 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeType(
     let units = java_units(env, typed);
     crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
         crate::apple::screens::typing::type_java_text(&units)
+    })));
+}
+
+/// nativeKeyboardTop(top, width, height): the top edge of the phone's open keyboard in pixels of the game's window.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeKeyboardTop(
+    _env: *mut JNIEnv,
+    _this: jobject,
+    top: jint,
+    width: jint,
+    height: jint,
+) {
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+        let edge = crate::apple::screens::touch::window_to_points(0.0, top as f64, width, height);
+        crate::apple::screens::typing::keyboard_reaches(edge.y)
     })));
 }
 

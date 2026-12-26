@@ -239,6 +239,9 @@ pub fn is_proxy_class(class: Class) -> bool {
 /// instead, with `*receiver` possibly replaced (a forwarding target).
 /// None: report it as missing.
 pub(crate) fn after_miss(receiver: &mut Id, start: Class, selector: Sel, caller: usize) -> Option<Imp> {
+    if let Some(answer) = super::endings::answer_for(*receiver, selector, caller) {
+        return Some(answer);
+    }
     let isa = lock().class_of(*receiver);
     let message = HostMessage {
         receiver: *receiver,

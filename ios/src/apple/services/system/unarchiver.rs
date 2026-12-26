@@ -24,9 +24,9 @@ use crate::apple::core_data::data;
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{numbers, Point, Rect, Size};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
+use crate::apple::shared::{counted, game_objects};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Classes reconstructed from their archive layout rather than `-initWithCoder:`.
@@ -601,6 +601,7 @@ extern "C" fn unarchiver_delegate(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn unarchiver_set_delegate(this: Id, _: Sel, delegate: Id) {
+    game_objects::note_named(delegate);
     if let Some(state) = reader_of(this) {
         guard(state).delegate = delegate;
     }

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::screen::screen_points;
 use super::view::{send_rect, view_bounds, view_content_mode, view_hidden, view_layer, view_state, view_state_raw};
-use super::window::windows;
+use super::window::drawn_windows;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::controls;
@@ -51,7 +51,7 @@ impl Drop for ActiveLayout {
 /// Runs the main run loop's deferred layout pass over all shown windows.
 pub fn layout_pass() {
     if LAYOUT_PENDING.swap(false, Ordering::SeqCst) {
-        for window in windows() {
+        for window in drawn_windows() {
             controls::refresh(window);
             lay_out_tree(window, 0);
         }
@@ -61,7 +61,7 @@ pub fn layout_pass() {
 /// Runs the display pass over all shown windows so marked views draw into their layers.
 pub fn display_pass() {
     if DISPLAY_PENDING.swap(false, Ordering::SeqCst) {
-        for window in windows() {
+        for window in drawn_windows() {
             display_tree(window);
         }
     }

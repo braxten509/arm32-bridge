@@ -18,6 +18,7 @@ use super::physics_queries::{world_contact_between, world_contact_with_body, wor
 use super::world_step::{self, Around, Bump};
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
+use crate::apple::shared::game_objects::{note_named, unless_ended};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::property_get;
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
@@ -232,9 +233,10 @@ extern "C" fn world_set_speed(this: Id, _: Sel, value: f64) {
     with_world_mut(this, |state| state.speed = value);
 }
 extern "C" fn world_contact_delegate(this: Id, _: Sel) -> Id {
-    with_world(this, |state| state.contact_delegate)
+    with_world(this, |state| unless_ended(state.contact_delegate))
 }
 extern "C" fn world_set_contact_delegate(this: Id, _: Sel, delegate: Id) {
+    note_named(delegate);
     with_world_mut(this, |state| state.contact_delegate = delegate);
 }
 extern "C" fn world_add_behavior(this: Id, _: Sel, behavior: Id) {

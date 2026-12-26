@@ -178,6 +178,18 @@ impl Response {
         Vec::new()
     }
 
+    /// The body as an iPhone hands it over: unpacked when the server packed it.
+    ///
+    /// One that says it is packed but isn't (Android unpacked it already) stays as it is.
+    pub fn unpacked_body(&self) -> Vec<u8> {
+        let body = self.materialized_body();
+        let mut headers = self.headers.iter();
+        let encoding = headers.find(|(name, _)| name.eq_ignore_ascii_case("Content-Encoding"));
+        encoding
+            .and_then(|(_, encoding)| decode_compressed_body(encoding, &body))
+            .unwrap_or(body)
+    }
+
     /// Serializes the response as HTTP/1.1 wire bytes for Java adapters and socket replay.
     pub fn to_bytes(&self) -> Vec<u8> {
         let body = self.materialized_body();

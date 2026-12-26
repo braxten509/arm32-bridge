@@ -8,7 +8,7 @@
 //! samplers_sync, textures}` and `crate::apple::core_data::{collections, data, string}`.
 //!
 //! Also uses `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
-//! `crate::apple_system::mach`, and `crate::loader::symbols`.
+//! `crate::apple_system::{mach, phone_models}`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: device capability constants and singleton storage, public `register` and
 //! `system_default_device`, C entry points, and `MTLDevice` Objective-C method handlers.
@@ -35,11 +35,12 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+use crate::apple_system::phone_models;
 use crate::loader::symbols::Registry;
 
-const DEVICE_NAME: &str = "Apple GPU (Game Bridge GLES3)";
 const DEVICE_REGISTRY_ID: u64 = 1;
-const RECOMMENDED_WORKING_SET_BYTES: u64 = 1024 * 1024 * 1024;
+/// What even the phones with 1 GB are said to manage, as games here always were told.
+const LEAST_WORKING_SET_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_THREADGROUP_WIDTH: usize = 256;
 const MAX_THREADGROUP_HEIGHT: usize = 256;
 const MAX_THREADGROUP_DEPTH: usize = 64;
@@ -185,7 +186,7 @@ extern "C" fn copy_all_devices() -> Id {
 }
 
 extern "C" fn device_name(_this: Id, _selector: Sel) -> Id {
-    string::make(DEVICE_NAME)
+    string::make(phone_models::this_phone().graphics)
 }
 
 extern "C" fn device_registry_id(_this: Id, _selector: Sel) -> u64 {
@@ -201,7 +202,8 @@ extern "C" fn device_max_threads(_this: Id, _selector: Sel) -> MetalSize {
 }
 
 extern "C" fn device_recommended_working_set(_this: Id, _selector: Sel) -> u64 {
-    RECOMMENDED_WORKING_SET_BYTES
+    // Apple gives about two thirds of the memory.
+    (phone_models::memory_bytes() / 3 * 2).max(LEAST_WORKING_SET_BYTES)
 }
 
 extern "C" fn device_current_allocated_size(_this: Id, _selector: Sel) -> usize {

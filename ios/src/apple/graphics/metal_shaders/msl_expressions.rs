@@ -91,14 +91,19 @@ impl Translator<'_> {
                 expression: inner,
             } => {
                 let shape = self.resolve(target_type)?;
-                let (text, _) = self.value_of(inner)?;
-                Ok(Term::value(format!("{}({text})", shape.glsl()), shape))
+                let text = match inner.as_ref() {
+                    MslExpression::InitializerList(items) => self.construct(&shape, items)?,
+                    inner => format!("{}({})", shape.glsl(), self.value_of(inner)?.0),
+                };
+                Ok(Term::value(text, shape))
             }
             MslExpression::Bitcast {
                 target_type,
                 expression: inner,
             } => self.bitcast(target_type, inner),
-            MslExpression::InitializerList(_) => Err("a braced list needs a known type".to_string()),
+            MslExpression::InitializerList(_) | MslExpression::NamedInitializer { .. } => {
+                Err("a braced list needs a known type".to_string())
+            }
         }
     }
 
@@ -453,6 +458,11 @@ impl Translator<'_> {
         {
             return self.helper_call(name, arguments);
         }
+        if let ("is_function_constant_defined", [MslExpression::Ident(wanted)]) = (name, arguments) {
+            let mut constants = self.program.constants.iter();
+            let given = constants.any(|item| item.constant.name == *wanted && item.given.is_some());
+            return Ok(Term::value(given.to_string(), Shape::Scalar(Scalar::Bool)));
+        }
         if matches!(name, "threadgroup_barrier" | "simdgroup_barrier") {
             self.pending.push("memoryBarrierShared();".to_string());
             return Ok(Term::Nothing("barrier()".to_string()));
@@ -486,6 +496,17 @@ impl Translator<'_> {
         }
         let mut parts = Vec::with_capacity(items.len());
         match shape {
+            Shape::Struct(fields) if matches!(items[0], MslExpression::NamedInitializer { .. }) => {
+                parts.extend(fields.fields.iter().map(|(_, field)| field.zero()));
+                for item in items {
+                    let MslExpression::NamedInitializer { field, value } = item else {
+                        return Err(format!("{} mixes named and unnamed members", fields.name));
+                    };
+                    let place = fields.fields.iter().position(|(name, _)| name == field);
+                    let place = place.ok_or_else(|| format!("{} has no member {field}", fields.name))?;
+                    parts[place] = self.value_as(value, &fields.fields[place].1)?;
+                }
+            }
             Shape::Struct(fields) => {
                 if items.len() != fields.fields.len() {
                     return Err(format!("{} needs every member in its initializer", fields.name));

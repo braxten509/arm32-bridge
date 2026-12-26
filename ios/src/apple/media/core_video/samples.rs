@@ -201,7 +201,7 @@ pub(crate) fn make_video_description_part(video: VideoDescription, extensions: I
 }
 
 /// Creates a sound's `CMFormatDescription` with optional retained `extensions` dictionary.
-pub(super) fn make_audio_description_part(format: Asbd, extensions: Id) -> Id {
+pub(crate) fn make_audio_description_part(format: Asbd, extensions: Id) -> Id {
     if extensions != 0 {
         counted::retain(extensions);
     }

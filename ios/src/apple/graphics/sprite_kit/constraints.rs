@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use super::OBJECT_INSTANCE_SIZE;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Size};
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -337,6 +338,7 @@ extern "C" fn constraint_reference_node(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn constraint_set_reference_node(this: Id, _selector: Sel, node: Id) {
+    note_named(node);
     if let Some(state) = CONSTRAINTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

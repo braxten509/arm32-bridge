@@ -1,6 +1,7 @@
 // The phone's keyboard for an iPhone game's text boxes.
 // Used by IosGameActivity.kt. Uses Android's input connection.
-// Main parts: onCreateInputConnection (receives typed letters), key (hardware keys), and show (opens or closes it).
+// Main parts: onCreateInputConnection (receives typed letters), key (hardware keys), show (opens or closes it),
+// and follow (tells how far up the keyboard reaches).
 
 package dev.braxten.gamebridge
 
@@ -8,6 +9,7 @@ import android.content.Context
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -90,6 +92,18 @@ class KeyboardInput(
         keyCode: Int,
         event: KeyEvent,
     ) = key(event) || super.onKeyDown(keyCode, event)
+
+    /** Calls [reached] with the keyboard's top edge, in pixels of [screen], each time it opens or changes size. */
+    fun follow(
+        screen: View,
+        reached: (Int) -> Unit,
+    ) {
+        screen.setOnApplyWindowInsetsListener { view, insets ->
+            val covered = insets.getInsets(WindowInsets.Type.ime()).bottom
+            if (covered in 1 until view.height) reached(view.height - covered)
+            view.onApplyWindowInsets(insets)
+        }
+    }
 
     /** The game started (true) or stopped (false) editing text. */
     fun show(up: Boolean) {

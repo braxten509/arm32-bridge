@@ -16,6 +16,7 @@ mod application;
 mod color;
 mod color_parts;
 mod controller;
+mod coordinate_spaces;
 mod device;
 mod first_settings;
 mod hierarchy;
@@ -82,11 +83,12 @@ pub use presentation::modal_transition_running;
 pub(crate) use responder::{first_responder_for, next_responder, pass_touch};
 pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
 pub use screen::{display, reported_screen_points, screen_points};
-pub(crate) use screen::{place_upright, window_turn};
+pub(crate) use screen::{place_upright, sdk_of_app, window_turn};
 pub(crate) use traits::wanted as wanted_traits;
 pub(in crate::apple::screens) use view::view_state_raw;
 pub(crate) use view::{send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};
+pub(crate) use window::{drawn_windows, overlay, set_overlay};
 pub use window::{key_window, windows};
 
 /// Registers all core UIKit classes, selectors, and exported constants in dependency order.
@@ -110,4 +112,5 @@ pub fn register(registry: &mut Registry) {
     traits::register();
     named_images::register();
     scenes::register(registry);
+    coordinate_spaces::register();
 }

@@ -21,6 +21,7 @@ use super::physics_world::create_world;
 use super::state::{SceneState, DEFAULT_SCENE_BACKGROUND, NODES, SCENES};
 use super::{bounded, OBJECT_INSTANCE_SIZE, SCALE_MODE_ASPECT_FILL, SCALE_MODE_ASPECT_FIT, SCALE_MODE_RESIZE_FILL};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
+use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -450,6 +451,7 @@ extern "C" fn scene_camera(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn scene_set_camera(this: Id, _selector: Sel, camera: Id) {
+    note_named(camera);
     with_scene_mut(this, |state| state.camera = camera);
 }
 
@@ -472,6 +474,7 @@ extern "C" fn scene_delegate(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn scene_set_delegate(this: Id, _selector: Sel, delegate: Id) {
+    note_named(delegate);
     with_scene_mut(this, |state| state.delegate = delegate);
 }
 
@@ -480,6 +483,7 @@ extern "C" fn scene_listener(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn scene_set_listener(this: Id, _selector: Sel, listener: Id) {
+    note_named(listener);
     with_scene_mut(this, |state| state.listener = listener);
 }
 

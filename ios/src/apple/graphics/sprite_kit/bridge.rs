@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
@@ -95,7 +96,7 @@ pub(super) struct RetainedObject(Id);
 
 impl RetainedObject {
     pub(super) fn keep(object: Id) -> Arc<RetainedObject> {
-        runtime::send(object, "retain", &[]);
+        counted::retain(object);
         Arc::new(RetainedObject(object))
     }
 
@@ -106,7 +107,7 @@ impl RetainedObject {
 
 impl Drop for RetainedObject {
     fn drop(&mut self) {
-        runtime::send(self.0, "release", &[]);
+        counted::release(self.0);
     }
 }
 

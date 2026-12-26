@@ -1,9 +1,9 @@
 //! `NSURLSessionStreamTask`: a raw TCP connection made through a URL session.
 //!
-//! Used by `super::register`, and by `super::session` when a session is invalidated. A real
-//! connection is made only in the network-recording mode, the one mode that uses the network; in
-//! the others every read and write fails with "not connected to the Internet". There is no TLS for
-//! raw streams and no `NSStream` sockets, so securing and capturing the streams fail.
+//! Used by `super::register`, by `super::session` when a session is closed, and by
+//! `super::session_delivery` for its errors. A real connection is made only in the
+//! network-recording mode; otherwise every read and write fails with "not connected". There is no
+//! TLS for raw streams and no `NSStream` sockets, so securing and capturing the streams fail.
 //!
 //! Uses `super::{session, session_metrics, transport}`, `crate::apple::core_data::{data,
 //! run_loop, string}`, `crate::apple::services::extras`, `crate::apple::shared::{counted, object,
@@ -41,12 +41,12 @@ const STATE_CANCELING: usize = 2;
 const STATE_COMPLETED: usize = 3;
 
 /// `NSURLError` codes.
-const CANCELLED: isize = -999;
+pub(super) const CANCELLED: isize = -999;
 const TIMED_OUT: isize = -1001;
 const CANNOT_FIND_HOST: isize = -1003;
-const CANNOT_CONNECT: isize = -1004;
+pub(super) const CANNOT_CONNECT: isize = -1004;
 const CONNECTION_LOST: isize = -1005;
-const NOT_CONNECTED: isize = -1009;
+pub(super) const NOT_CONNECTED: isize = -1009;
 const SECURE_CONNECTION_FAILED: isize = -1200;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -448,7 +448,7 @@ fn perform(this: Id, socket: &mut TcpStream, operation: Operation) {
     }
 }
 
-fn url_error(code: isize) -> Id {
+pub(super) fn url_error(code: isize) -> Id {
     let description = match code {
         NOT_CONNECTED => return offline_error(),
         CANCELLED => "cancelled",

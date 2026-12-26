@@ -26,6 +26,9 @@ use crate::apple_system::system_information;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const IOS6_MAX_SDK_MAJOR: u32 = 6;
+const IOS6_VERSION: &str = "6.1";
+/// What newer apps are told, unless they need a later one (Infinity Blade II checks for iOS 8).
+const USUAL_VERSION: &str = "8.2";
 const IDIOM_PHONE: isize = 0;
 const IDIOM_PAD: isize = 1;
 const BATTERY_STATE_FULL: isize = 3;
@@ -69,12 +72,13 @@ static ORIENTATION_GENERATING_COUNT: AtomicUsize = AtomicUsize::new(0);
 ///
 /// Used by UIKit controls (alerts and action sheets) that switch between iOS 6 and iOS 7+ styling.
 pub(crate) fn built_for_ios6() -> bool {
-    system_version_for(app_info()) == "6.1"
+    reported_system_version() == IOS6_VERSION
 }
 
 /// The iOS version this app is told it runs on.
 pub(crate) fn reported_system_version() -> &'static str {
-    system_version_for(app_info())
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| system_version_for(app_info()))
 }
 
 /// Updates physical `UIDevice.orientation` from an iOS-signed gravity vector and notifies observers.
@@ -155,16 +159,19 @@ pub(super) fn register() {
 /// Returns the iOS version reported to the app based on its build SDK.
 ///
 /// Apps built with the iOS 6 SDK or older get `"6.1"` so they follow their iOS 6 code paths;
-/// newer apps get `"8.2"` (Infinity Blade II checks for iOS 8).
-pub(super) fn system_version_for(info: Option<&plist::Value>) -> &'static str {
+/// newer apps get `"8.2"`, or the oldest iOS they say they run on when that is later.
+pub(super) fn system_version_for(info: Option<&plist::Value>) -> String {
     let sdk = plist_text(info, "DTSDKName")
         .and_then(sdk_major)
         .or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major));
     if sdk.is_some_and(|major| major <= IOS6_MAX_SDK_MAJOR) {
-        "6.1"
-    } else {
-        "8.2"
+        return IOS6_VERSION.to_string();
     }
+    let numbers = |version: &str| -> Vec<u32> { version.split('.').map_while(|part| part.parse().ok()).collect() };
+    plist_text(info, "MinimumOSVersion")
+        .filter(|oldest| numbers(oldest) > numbers(USUAL_VERSION))
+        .unwrap_or(USUAL_VERSION)
+        .to_string()
 }
 
 /// Maps an iOS-signed gravity vector `(x, y, z)` to a `UIDeviceOrientation` constant.
@@ -278,7 +285,7 @@ extern "C" fn device_system_name(_this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn device_system_version(_this: Id, _selector: Sel) -> Id {
-    string::make(system_version_for(app_info()))
+    string::make(reported_system_version())
 }
 
 extern "C" fn device_name(_this: Id, _selector: Sel) -> Id {

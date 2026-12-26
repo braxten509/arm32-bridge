@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use super::ShaderStage;
+use super::{FunctionConstant, ShaderStage};
 
 /// Metal pointer or variable address space qualifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub(crate) enum MslAttribute {
     FrontFacing,
     VertexId,
     InstanceId,
+    BaseVertex,
+    BaseInstance,
     StageIn,
     Flat,
     Attribute(u32),
@@ -37,6 +39,7 @@ pub(crate) enum MslAttribute {
     Texture(u32),
     Sampler(u32),
     Color(u32),
+    FunctionConstant(u32),
     Depth,
     User(String),
     ThreadPositionInGrid,
@@ -80,6 +83,14 @@ pub(crate) struct MslGlobal {
     pub(crate) initializer: Option<MslExpression>,
 }
 
+/// A constant the game may set when it asks for a function, and the bytes it gave.
+#[derive(Clone, Debug)]
+pub(crate) struct MslFunctionConstant {
+    pub(crate) constant: FunctionConstant,
+    pub(crate) value_type: MslType,
+    pub(crate) given: Option<Vec<u8>>,
+}
+
 /// One parameter in an MSL function signature.
 #[derive(Clone, Debug)]
 pub(crate) struct MslParameter {
@@ -112,6 +123,7 @@ pub(crate) struct MslSampler {
 pub(crate) struct MslProgram {
     pub(crate) structs: Vec<MslStruct>,
     pub(crate) globals: Vec<MslGlobal>,
+    pub(crate) constants: Vec<MslFunctionConstant>,
     pub(crate) samplers: Vec<MslSampler>,
     pub(crate) type_aliases: HashMap<String, MslType>,
     pub(crate) functions: Vec<MslFunction>,
@@ -201,6 +213,11 @@ pub(crate) enum MslExpression {
         expression: Box<MslExpression>,
     },
     InitializerList(Vec<MslExpression>),
+    /// `.field = value` inside a braced list.
+    NamedInitializer {
+        field: String,
+        value: Box<MslExpression>,
+    },
     /// `as_type<T>(x)`: the same bits seen as another type.
     Bitcast {
         target_type: MslType,

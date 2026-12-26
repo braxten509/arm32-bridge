@@ -81,7 +81,8 @@ Known differences:
 - [ ] Try it on the phone with a real controller (ask first)
 
 On the PC, `IOS_CONTROLLER='0.3 join; 1 buttons=1; 1.2 buttons=0'` plays a pretend controller (`scripted.rs`).
-Missing: the on-screen `GCVirtualController` (its look needs a choice), sound-driven haptics, and release times.
+The on-screen `GCVirtualController` is there too (`game_controller/virtual_controller.rs`, `controls/virtual_pad.rs`).
+Missing: sound-driven haptics, and release times.
 
 ### 5. Harder 3D graphics (Metal): done, except the Vulkan version
 
@@ -159,7 +160,8 @@ Known differences:
       `IOS_SCENES_PAINTED=1` force the processor, to compare (`programs/chip_sprites.m`, `programs/chip_scene.m`)
 - [x] 3D scenes: constraints (`scene_kit/constraints.rs`, `held_nodes.rs`) and a 2D scene on top (`overlaySKScene`)
 - [x] `AVQueuePlayer` and `AVPlayerLooper` (`media/media/queue_player.rs`)
-- [ ] `GCVirtualController` (its look needs the owner's choice)
+- [x] `GCVirtualController`, frosted, as the owner chose (`controls/virtual_pad.rs`); not yet tried on the phone
+- [ ] Lists, texts and other objects of our own end too: a list made in passing keeps a game's objects for good
 
 ## Log
 
@@ -294,3 +296,64 @@ Known differences:
 - 2026-12-25: the last two reviews (drawing; everything else) are worked in: 21 of 23 points, the other two were refuted by
   Apple's simulator (`review_answers_four`, `review_answers_five`, `lights_inside` of the check programs). Look up a
   dictionary by a name with `collections::dictionary_named`, which leaves no string behind.
+- 2026-12-25: in 64-bit games the game's own objects end when their last holder lets go (`shared/game_objects.rs`,
+  `apple_objects/endings.rs`), as measured with `object_lives`. Our own objects (lists, texts, sprites' actions) still
+  stay for good, and so does what they hold. When code of ours stores a game's object, it keeps it (`counted::keep`,
+  `property_set_object`) or, for a delegate, tells `note_named`. A message to an ended object answers nil and is named
+  once in the log ("ended object:"). `IOS_KEEP_OBJECTS=1` turns the ending off, to compare.
+  Endings run only at safe points: while our own code lets go of something (`counted::release`, `block_release`) they
+  wait, as it may hold a lock; what the game calls (`release_for_game`, `_Block_release`) runs them before it returns.
+- 2026-12-25: `touch::deliver_in` takes the main thread's turn in tests (`run_loop::main_turn`): a finger that goes down
+  stops every scroll that coasts, another test's too, which made `flick_coasts_and_stops` fail by chance.
+- 2026-12-25: the on-screen controller lies in a window of our own above the game's (`views::set_overlay`), laid out and
+  drawn with the game's windows (`views::drawn_windows`) and asked first about new fingers (`touch::window_under`).
+  The game's windows, views and gestures know nothing of it. Its parts stay while a game changes their settings, so a
+  held button stays held. Apple says "became current" before "connected", now followed for every controller.
+- 2026-12-25: `NSObject`'s own `-retain`, `-release`, `-autorelease` and `-retainCount` also count the objects of our counted
+  classes (`counted::count_class`); a class needs no methods of its own for that.
+- 2026-12-25: `UIApplicationMain` puts a pool around the launch, so what a game lets go of while it starts really goes.
+  A game window that ends leaves the list of windows and hands on the key window (`views/window.rs`, `window_ended`).
+- 2026-12-25: code that reads a thread's keys straight from `TPIDRRO_EL0` (Unity 2021 and newer do) works: every such read
+  in a loaded file jumps to a stub that gives our own per-thread table (`loader/thread_storage_reads.rs`,
+  `threads/storage_table.rs`). Linux keeps that register 0, and it can't be set from a program.
+- 2026-12-25: `NSBundle` knows a current iPhone's frameworks for programs built with the iOS 7 kit or later
+  (`foundation/bundle_frameworks.rs`): Unity opens Metal's before it picks how to draw.
+  Only a program linked with Metal is told of it: the first Unity versions with Metal crash there with our shaders and
+  draw well with OpenGL ES (Crowntakers, Wizards).
+- 2026-12-25: `class_conformsToProtocol` looks only at the class itself, as Apple's does; its parents are asked by
+  `+conformsToProtocol:` (Firebase walks the parents and never ended).
+- 2026-12-25: `NSURLSession` tells a game how a request goes on the session's `delegateQueue`, never on the main thread
+  unless asked (`web/session_delivery.rs`): response, data, end; a stopped task ends with -999; a closed session says so.
+  Each task tells one thing at a time. Not done: a 32-bit game isn't asked after the response, since it can't call a block of ours.
+- 2026-12-25: gzip answers are unpacked before a game sees them (`Response::unpacked_body`); `WKWebView` knows its
+  browser name (`controls/browser_names.rs`).
+- 2026-12-25: Arrow Quest needs its server: it plays only with Offline Play on "Record" (which goes online).
+- 2026-12-26: ad services are skipped in every iPhone game, never supported (owner's rule): each class of theirs answers
+  nothing (`apple_objects/runtime/ad_services.rs`, for 32-bit games `objects/bridge`). To add one, name a class only it has
+  and how its classes begin. `IOS_KEEP_ADS=1` leaves them working, to compare. Games copy the answers without a look, so
+  `strlen`, `strcpy` and `strdup` take a missing text as empty (64-bit games; not done for 32-bit ones).
+- 2026-12-26: a game is told a system version it can run on: 6.1 if built with the iOS 6 kit or older, else 8.2 or the
+  least it asks for, whichever is newer (`views/device.rs`, `core_data/system_version.rs`).
+- 2026-12-26: the script engine is a patched copy in `vendor/rquickjs-sys` (long text patterns).
+- 2026-12-26: shaders of newer Unity versions use function constants (`metal_shaders/msl_constants.rs`); a film can be
+  played through a composition (`video_assets/compositions.rs`), and its sound is never handed to the game.
+- 2026-12-26: message boxes higher than the screen scroll as Apple's do, measured with `long_boxes` of the check programs
+  (`controls/alert_drawing.rs`, `keep_on_screen`); before, the last buttons were out of reach.
+- 2026-12-26: `SecItem…` calls take every `kSecUse…` key as an option, not as a part of the item. Before, a much used
+  storage library never found its own items again, so a stored value could not be changed.
+- 2026-12-26: Shadow Fight 2 plays (story, training room), Shadow Fight 3 gets through its fighter screen, name and intro film, both on "Record".
+  Shadow Fight 4 runs, but its server turns version 1.8.20 away.
+- 2026-12-26: a film whose bytes the game hands over itself (`AVAssetResourceLoader`, Unity's films inside its data files)
+  is asked for once, kept in the game's `tmp/.gamebridge-films` and opened like any other (`video_assets/game_fed.rs`).
+- 2026-12-26: Shadow Fight 3 can stop after its name box in hidden PC runs: "Object has not been locked by this thread"
+  from many threads. The cause is the PC's imitation of the phone's chip: qemu's `stlxr` compares only the value, so two
+  threads can take the same lock off Unity's list of free locks (on one core too, when a thread is put aside midway).
+  Two runs with a test copy that takes locks off one at a time passed, and two that never reuse a lock; all four unchanged runs failed.
+  A real chip refuses such a store: on the Pixel 10 the unchanged game goes on without one such error.
+- 2026-12-26: Shadow Fight 2 plays on the Pixel 10, also in Offline Play. Shadow Fight 3 ends after its intro film (seen on
+  the PC): its server asks for a newer version of the game, as Shadow Fight 4's does. In Offline Play it can't connect.
+- 2026-12-26: Android hears how much work each frame is (`graphics/frame_power.rs`), so a game just short of the screen's rate
+  gets a faster processor. Shadow Fight 2's first fight on the Pixel 10: 94 frames a second without it
+  (`IOS_FRAME_POWER=0`), 116 and 118 with it, all at 37-38 °C and thermal status 0. Long play is not measured yet.
+- 2026-12-26: games are told the real height of the phone's keyboard (`typing.rs`, `keyboard_reaches`); with Apple's
+  fixed 162 points a Unity game's typing box was hidden behind it. The show notifications come again when it changes size.

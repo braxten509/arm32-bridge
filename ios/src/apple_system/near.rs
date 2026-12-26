@@ -86,6 +86,16 @@ pub fn map_low(length: usize, protection: i32, extra_flags: i32) -> Option<usize
     map_at(0, 0)
 }
 
+/// Maps `length` fresh bytes at exactly `address` (the start of a page), if nothing is there.
+pub fn map_exactly(address: usize, length: usize, protection: i32) -> bool {
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | MAP_FIXED_NO_REPLACE;
+    let raw = unsafe { libc::mmap(address as *mut _, length, protection, flags, -1, 0) };
+    if raw != libc::MAP_FAILED && raw as usize != address {
+        unsafe { libc::munmap(raw, length) };
+    }
+    raw as usize == address
+}
+
 /// Makes the pages at `address` inaccessible and empty again.
 fn reserve(address: usize, length: usize) -> bool {
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED;
@@ -102,10 +112,10 @@ fn lock_free(area: &Area) -> (Quiet, MutexGuard<'_, BTreeMap<usize, usize>>) {
 }
 
 /// Signals held back until dropped (bound before the lock guard, so dropped after it).
-struct Quiet(libc::sigset_t);
+pub(crate) struct Quiet(libc::sigset_t);
 
 impl Quiet {
-    fn new() -> Quiet {
+    pub(crate) fn new() -> Quiet {
         unsafe {
             let mut all: libc::sigset_t = std::mem::zeroed();
             let mut old: libc::sigset_t = std::mem::zeroed();

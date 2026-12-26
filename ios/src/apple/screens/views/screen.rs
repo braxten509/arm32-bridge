@@ -164,6 +164,14 @@ pub(super) fn sdk_major(text: &str) -> Option<u32> {
         .ok()
 }
 
+/// The iOS SDK the running app was built with, such as 17.
+pub(crate) fn sdk_of_app() -> Option<u32> {
+    let info = app_info();
+    plist_text(info, "DTSDKName")
+        .and_then(sdk_major)
+        .or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major))
+}
+
 pub(super) fn legacy_screen(info: Option<&plist::Value>) -> bool {
     plist_text(info, "DTSDKName")
         .and_then(sdk_major)

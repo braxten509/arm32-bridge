@@ -585,30 +585,7 @@ fn discard(work: Work) {
 /// Serializes main-loop work across parallel unit test threads while allowing same-thread nesting.
 pub(super) fn main_work<R>(main: bool, work: impl FnOnce() -> R) -> R {
     #[cfg(test)]
-    if main {
-        static TURN: Mutex<(u64, usize)> = Mutex::new((0, 0));
-        static FREE: Condvar = Condvar::new();
-        let caller = unsafe { libc::pthread_self() } as u64;
-        {
-            let mut turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            while turn.1 > 0 && turn.0 != caller {
-                turn = FREE.wait(turn).unwrap_or_else(|poisoned| poisoned.into_inner());
-            }
-            *turn = (caller, turn.1 + 1);
-        }
-        struct Leave;
-        impl Drop for Leave {
-            fn drop(&mut self) {
-                let mut turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                turn.1 -= 1;
-                if turn.1 == 0 {
-                    FREE.notify_all();
-                }
-            }
-        }
-        let _leave = Leave;
-        return work();
-    }
+    let _turn = main.then(super::main_turn);
     let _ = main;
     work()
 }

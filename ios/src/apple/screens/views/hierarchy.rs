@@ -287,7 +287,7 @@ fn conversion(from: Id, to: Id, receiver: Id) -> Transform {
     geometry::concat(to_screen(from, receiver), back)
 }
 
-fn convert_point(transform: Transform, point: Point) -> Point {
+pub(super) fn convert_point(transform: Transform, point: Point) -> Point {
     let (x, y) = geometry::apply(transform, point.x, point.y);
     Point { x, y }
 }

@@ -35,6 +35,7 @@ mod metallib;
 mod msl_attributes;
 mod msl_builtins;
 mod msl_condition;
+mod msl_constants;
 mod msl_expressions;
 mod msl_helpers;
 mod msl_lexer;
@@ -189,22 +190,34 @@ pub struct TranslatedFunction {
 #[derive(Clone, Debug)]
 pub struct ShaderLibrary {
     pub functions: Vec<TranslatedFunction>,
-    /// The archive the functions came from, kept to translate them again with other constants.
-    archive: Option<Arc<[u8]>>,
+    /// Where the functions came from, kept to translate them again with other constants.
+    origin: Option<Origin>,
+}
+
+/// What a library was made of.
+#[derive(Clone, Debug)]
+enum Origin {
+    Archive(Arc<[u8]>),
+    Source(Arc<[msl_lexer::Token]>),
 }
 
 impl ShaderLibrary {
     /// One function translated with the constants the game gives; `None` when there is no such one.
     pub fn specialized(&self, name: &str, constants: &ConstantValues) -> Option<Result<TranslatedFunction, String>> {
         let function = self.functions.iter().find(|function| function.name == name)?;
-        let Some(archive) = self.archive.as_ref().filter(|_| !function.constants.is_empty()) else {
-            return Some(Ok(function.clone()));
-        };
-        let translated = metallib::parse_metallib(archive).and_then(|archive| {
-            let entry = archive.functions.iter().find(|entry| entry.name == name);
-            translate_entry(entry.ok_or("the function is gone")?, constants)
-        });
-        Some(translated)
+        let origin = self.origin.as_ref().filter(|_| !function.constants.is_empty());
+        Some(match origin {
+            None => Ok(function.clone()),
+            Some(Origin::Archive(bytes)) => metallib::parse_metallib(bytes).and_then(|archive| {
+                let entry = archive.functions.iter().find(|entry| entry.name == name);
+                translate_entry(entry.ok_or("the function is gone")?, constants)
+            }),
+            Some(Origin::Source(tokens)) => msl_parser::parse_program(tokens, constants).and_then(|program| {
+                let results = msl_to_glsl::translate_program(&program)?;
+                let entry = results.into_iter().find(|(entry, _)| *entry == name);
+                entry.ok_or("the function is gone")?.1
+            }),
+        })
     }
 }
 
@@ -220,7 +233,7 @@ pub fn compile_metallib(bytes: &[u8]) -> Result<ShaderLibrary, String> {
         .map(|entry| (entry.name.as_str(), translate_entry(entry, &ConstantValues::default())));
     let mut library = collect_library(results)?;
     if library.functions.iter().any(|function| !function.constants.is_empty()) {
-        library.archive = Some(bytes.into());
+        library.origin = Some(Origin::Archive(bytes.into()));
     }
     Ok(library)
 }
@@ -237,8 +250,12 @@ fn translate_entry(
 pub fn compile_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderLibrary, String> {
     let preprocessed = msl_preprocess::preprocess_msl(source, defines)?;
     let tokens = msl_lexer::tokenize(&preprocessed)?;
-    let program = msl_parser::parse_program(&tokens)?;
-    collect_library(msl_to_glsl::translate_program(&program)?.into_iter())
+    let program = msl_parser::parse_program(&tokens, &ConstantValues::default())?;
+    let mut library = collect_library(msl_to_glsl::translate_program(&program)?.into_iter())?;
+    if !program.constants.is_empty() {
+        library.origin = Some(Origin::Source(tokens.into()));
+    }
+    Ok(library)
 }
 
 /// Keeps the functions that translated and reports the rest.
@@ -260,7 +277,7 @@ fn collect_library<'a>(
         Some(reason) if functions.is_empty() => Err(reason),
         _ => Ok(ShaderLibrary {
             functions,
-            archive: None,
+            origin: None,
         }),
     }
 }

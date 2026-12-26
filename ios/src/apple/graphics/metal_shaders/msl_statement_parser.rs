@@ -419,6 +419,17 @@ impl<'a> Parser<'a> {
         Ok(expression)
     }
 
+    /// One item of a braced list: a value, or `.field = value`.
+    fn parse_list_item(&mut self) -> Result<MslExpression, String> {
+        if !self.eat(&TokenKind::Dot) {
+            return self.parse_expression();
+        }
+        let field = self.expect_ident()?;
+        self.expect(&TokenKind::Assign)?;
+        let value = Box::new(self.parse_expression()?);
+        Ok(MslExpression::NamedInitializer { field, value })
+    }
+
     fn parse_primary(&mut self) -> Result<MslExpression, String> {
         match self.peek().kind.clone() {
             TokenKind::IntLiteral(digits) => {
@@ -439,7 +450,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let mut items = Vec::new();
                 while !self.at_eof() && !self.eat(&TokenKind::RBrace) {
-                    items.push(self.parse_expression()?);
+                    items.push(self.parse_list_item()?);
                     if !self.eat(&TokenKind::Comma) {
                         self.expect(&TokenKind::RBrace)?;
                         break;

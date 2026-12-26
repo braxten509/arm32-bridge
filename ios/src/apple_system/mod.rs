@@ -20,6 +20,7 @@ pub mod memory_advice;
 pub mod near;
 pub mod net;
 pub mod notifications;
+pub(crate) mod phone_models;
 pub mod priority;
 pub mod processes;
 pub mod program_arguments;
