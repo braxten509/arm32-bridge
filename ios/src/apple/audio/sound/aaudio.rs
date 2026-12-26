@@ -21,9 +21,10 @@ const USAGE_GAME: i32 = 14;
 const INITIAL_RETRY_MILLIS: u64 = 200;
 const MAX_RETRY_MILLIS: u64 = 2000;
 
-/// Active AAudio stream handle (`0` when closed) and recovery-in-progress flag.
+/// Only the owner touches stream handles. Callbacks use a generation even if a handle is reused.
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
-static RECOVERING: AtomicBool = AtomicBool::new(false);
+static AWAY: AtomicBool = AtomicBool::new(false);
+static OWNER: OnceLock<std::thread::Thread> = OnceLock::new();
 
 type Builder = usize;
 type Stream = usize;
@@ -43,30 +44,52 @@ struct Api {
     sample_rate: extern "C" fn(Stream) -> i32,
 }
 
-pub(super) fn is_open() -> bool {
-    CURRENT.load(Ordering::SeqCst) != 0
-}
-
-/// Stops and closes the output stream without triggering route-change recovery.
-pub(super) fn close() {
-    let stream = CURRENT.swap(0, Ordering::SeqCst);
-    if stream != 0 {
-        if let Some(api) = api() {
-            (api.close)(stream);
-        }
-        crate::log!("sound: output closed while the app is away");
+pub(super) fn set_away(away: bool) {
+    AWAY.store(away, Ordering::Release);
+    if let Some(owner) = OWNER.get() {
+        owner.unpark();
     }
 }
 
-/// Opens and starts an AAudio low-latency stereo output stream, returning `false` on failure.
-pub(super) fn open() -> bool {
-    let Some(api) = api() else {
-        crate::log!("sound: no AAudio on this phone");
-        return false;
-    };
+pub(super) fn start() -> bool {
+    let Some(api) = api() else { return false };
+    std::thread::Builder::new()
+        .name("ios-sound-owner".into())
+        .spawn(move || own_stream(api))
+        .is_ok()
+}
+
+fn own_stream(api: &Api) {
+    let _ = OWNER.set(std::thread::current());
+    let mut generation = 0usize;
+    let mut stream = 0;
+    let mut retry = INITIAL_RETRY_MILLIS;
+    loop {
+        let away = AWAY.load(Ordering::Acquire);
+        if stream != 0 && (away || CURRENT.load(Ordering::Acquire) != generation) {
+            CURRENT.store(0, Ordering::Release);
+            (api.close)(stream);
+            stream = 0;
+        }
+        if away || stream != 0 {
+            retry = INITIAL_RETRY_MILLIS;
+            std::thread::park();
+            continue;
+        }
+
+        generation = generation.wrapping_add(1).max(1);
+        stream = open(api, generation);
+        if stream == 0 {
+            std::thread::park_timeout(Duration::from_millis(retry));
+            retry = (retry * 2).min(MAX_RETRY_MILLIS);
+        }
+    }
+}
+
+fn open(api: &Api, generation: usize) -> Stream {
     let mut builder = 0;
     if (api.create_builder)(&mut builder) != 0 {
-        return false;
+        return 0;
     }
     (api.set_channels)(builder, STEREO_CHANNELS);
     (api.set_format)(builder, FORMAT_PCM_FLOAT);
@@ -74,28 +97,32 @@ pub(super) fn open() -> bool {
     if let Some(set_usage) = api.set_usage {
         set_usage(builder, USAGE_GAME);
     }
-    (api.set_data_callback)(builder, on_data, 0);
-    (api.set_error_callback)(builder, on_error, 0);
+    (api.set_data_callback)(builder, on_data, generation);
+    (api.set_error_callback)(builder, on_error, generation);
     let mut stream = 0;
     let opened = (api.open_stream)(builder, &mut stream);
     (api.delete_builder)(builder);
     if opened != 0 {
         crate::log!("sound: AAudio would not open (error {opened})");
-        return false;
+        return 0;
+    }
+    if AWAY.load(Ordering::Acquire) {
+        (api.close)(stream);
+        return 0;
     }
     let rate = (api.sample_rate)(stream);
     if rate > 0 {
         OUT_RATE.store(rate as u32, Ordering::Relaxed);
     }
-    CURRENT.store(stream, Ordering::SeqCst);
+    CURRENT.store(generation, Ordering::Release);
     if (api.start)(stream) != 0 {
-        CURRENT.store(0, Ordering::SeqCst);
+        CURRENT.store(0, Ordering::Release);
         (api.close)(stream);
         crate::log!("sound: AAudio would not start");
-        return false;
+        return 0;
     }
     crate::log!("sound: playing through AAudio at {rate} Hz");
-    true
+    stream
 }
 
 fn api() -> Option<&'static Api> {
@@ -127,47 +154,24 @@ fn api() -> Option<&'static Api> {
     .as_ref()
 }
 
-extern "C" fn on_data(_stream: Stream, _user: usize, data: *mut f32, frames: i32) -> i32 {
+extern "C" fn on_data(_stream: Stream, generation: usize, data: *mut f32, frames: i32) -> i32 {
     if !data.is_null() && frames > 0 {
         let out = unsafe { std::slice::from_raw_parts_mut(data, frames as usize * 2) };
-        mix(out, OUT_RATE.load(Ordering::Relaxed));
+        if CURRENT.load(Ordering::Acquire) == generation && !AWAY.load(Ordering::Acquire) {
+            mix(out, OUT_RATE.load(Ordering::Relaxed));
+        }
+        if CURRENT.load(Ordering::Acquire) != generation || AWAY.load(Ordering::Acquire) {
+            out.fill(0.0);
+        }
     }
     0
 }
 
-/// Reopens the AAudio stream on a helper thread after an audio device disconnect or error.
-extern "C" fn on_error(stream: Stream, _user: usize, error: i32) {
-    if CURRENT
-        .compare_exchange(stream, 0, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return;
+/// Hands the failure to the stream owner without closing or starting a stream here.
+extern "C" fn on_error(_stream: Stream, generation: usize, _error: i32) {
+    if CURRENT.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+        if let Some(owner) = OWNER.get() {
+            owner.unpark();
+        }
     }
-    crate::log!("sound: output stopped (AAudio {error}); opening it again");
-    let _ = std::thread::Builder::new()
-        .name("ios-sound-reopen".into())
-        .spawn(move || {
-            if let Some(api) = api() {
-                (api.close)(stream);
-            }
-            if RECOVERING.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            loop {
-                let mut wait = INITIAL_RETRY_MILLIS;
-                loop {
-                    std::thread::sleep(Duration::from_millis(wait));
-                    if open() {
-                        break;
-                    }
-                    wait = (wait * 2).min(MAX_RETRY_MILLIS);
-                }
-                RECOVERING.store(false, Ordering::SeqCst);
-                // A new stream that already failed while this one finished
-                // would have found a reopen running and left it to us.
-                if CURRENT.load(Ordering::SeqCst) != 0 || RECOVERING.swap(true, Ordering::SeqCst) {
-                    break;
-                }
-            }
-        });
 }

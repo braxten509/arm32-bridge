@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::{
     with, Samples, State, AL_BITS, AL_CHANNELS, AL_FORMAT_MONO16, AL_FORMAT_MONO8, AL_FORMAT_STEREO16,
     AL_FORMAT_STEREO8, AL_FREQUENCY, AL_INVALID_ENUM, AL_INVALID_NAME, AL_INVALID_OPERATION, AL_INVALID_VALUE,
-    AL_PAUSED, AL_PLAYING, AL_SIZE,
+    AL_SIZE,
 };
 
 pub(super) extern "C" fn al_gen_buffers(count: i32, out: *mut u32) {
@@ -42,7 +42,9 @@ pub(super) extern "C" fn al_delete_buffers(count: i32, names: *const u32) {
     with(|state| {
         for index in 0..count as usize {
             let name = unsafe { *names.add(index) };
-            if name != 0 && state.buffers.remove(&name).is_none() {
+            if state.buffer_attached(name) {
+                state.fail(AL_INVALID_OPERATION);
+            } else if name != 0 && state.buffers.remove(&name).is_none() {
                 state.fail(AL_INVALID_NAME);
             }
         }
@@ -59,12 +61,7 @@ pub(super) extern "C" fn al_buffer_data(buffer: u32, format: i32, data: *const u
         if !state.buffers.contains_key(&buffer) {
             return state.fail(AL_INVALID_NAME);
         }
-        // A buffer still queued on a playing or paused source can't change.
-        let in_use = state
-            .sources
-            .values()
-            .any(|source| (source.state == AL_PLAYING || source.state == AL_PAUSED) && source.queue.contains(&buffer));
-        if in_use {
+        if state.buffer_attached(buffer) {
             return state.fail(AL_INVALID_OPERATION);
         }
         match converted {
@@ -136,7 +133,7 @@ pub(super) fn convert(format: i32, data: *const u8, size: i32, rate: i32) -> Res
     })
 }
 
-fn buffer_value(state: &mut State, buffer: u32, parameter: i32) -> Option<i32> {
+fn buffer_value(state: &mut State<'_>, buffer: u32, parameter: i32) -> Option<i32> {
     let Some(samples) = state.buffers.get(&buffer) else {
         state.fail(AL_INVALID_NAME);
         return None;

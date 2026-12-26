@@ -35,9 +35,7 @@ const WORKER_POLL_MILLIS: u64 = 200;
 pub fn mix(out: &mut [f32], frames: usize, out_rate: f64) {
     let Ok(guard) = QUEUES.try_lock() else { return };
     let Some(queues) = guard.as_ref() else { return };
-    let playing: Vec<Arc<Queue>> = queues.values().cloned().collect();
-    drop(guard);
-    for queue_ref in playing {
+    for queue_ref in queues.values() {
         let Ok(mut state) = queue_ref.state.try_lock() else {
             continue;
         };
@@ -46,11 +44,16 @@ pub fn mix(out: &mut [f32], frames: usize, out_rate: f64) {
         }
         let step = state.stream_rate / out_rate;
         let (left, right) = sound::pan_gains(state.pan, state.volume, false);
-        let played = state.stream.mix_into(out, frames, step, left, right);
+        let draining = state.stopping && state.pending.is_empty() && !state.decoding;
+        let played = if draining {
+            state.stream.mix_final(out, frames, step, left, right)
+        } else {
+            state.stream.mix_into(out, frames, step, left, right)
+        };
         // Counted in the queue format's frames (HE-AAC decodes at half rate).
         state.played += played * state.format.rate / state.stream_rate;
         let low = (state.stream.frames() as f64) < state.stream_rate * LOW_STREAM_SECONDS;
-        if state.stopping && state.pending.is_empty() && state.stream.frames() < 2 {
+        if draining && state.stream.frames() == 0 {
             // Played out after AudioQueueStop(queue, false).
             state.running = false;
             state.stopping = false;
@@ -178,6 +181,7 @@ pub(super) extern "C" fn start(handle: usize, _time: usize) -> i32 {
         return PARAMETER;
     };
     let mut state = queue_ref.lock();
+    if state.disposing || state.quit { return INVALID_RUN_STATE; }
     let was_running = state.running;
     state.running = true;
     state.stopping = false;
@@ -267,10 +271,24 @@ pub(super) extern "C" fn prime(handle: usize, _frames: u32, prepared: *mut u32) 
 /// Acquires the queue's callback turn so a callback running on another thread finishes first;
 /// if it times out, the queue remains alive and the call fails. Callbacks disposing from the
 /// same thread re-enter the turn and observe `quit` upon returning.
-pub(super) extern "C" fn dispose(handle: usize, _immediate: u8) -> i32 {
+pub(super) extern "C" fn dispose(handle: usize, immediate: u8) -> i32 {
     let Some(queue_ref) = queue(handle) else {
         return PARAMETER;
     };
+    if immediate == 0 {
+        let mut state = queue_ref.lock();
+        if state.running && state.offline.is_none() {
+            state.disposing = true;
+            state.stopping = true;
+            drop(state);
+            queue_ref.wake.notify_all();
+            return 0;
+        }
+    }
+    dispose_now(handle, &queue_ref)
+}
+
+fn dispose_now(handle: usize, queue_ref: &Queue) -> i32 {
     let Some(turn) = queue_ref.take_turn(Some(callback_wait())) else {
         crate::log!("AudioQueueDispose: a buffer callback on another thread is still running; the queue stays");
         return INVALID_RUN_STATE;
@@ -294,8 +312,6 @@ pub(super) extern "C" fn dispose(handle: usize, _immediate: u8) -> i32 {
     };
     drop(turn);
     queue_ref.wake.notify_all();
-    // The output may be mixing it right now; wait for that turn to finish.
-    sound::wait_for_mix();
     if copied_block != 0 {
         block_release(copied_block as *mut BlockHeader);
     }
@@ -337,6 +353,7 @@ fn enqueue(handle: usize, buffer: usize, count: u32, descriptions: *const u8, tr
     if !state.buffers.contains(&buffer) {
         return INVALID_BUFFER;
     }
+    if state.disposing || state.quit { return INVALID_RUN_STATE; }
     if state.resetting > 0 {
         return ENQUEUE_DURING_RESET;
     }
@@ -428,6 +445,14 @@ fn work(handle: usize, queue_ref: Arc<Queue>) {
             if state.quit {
                 return;
             }
+            if state.disposing && !state.running && !state.tell_running {
+                drop(state);
+                // Callback ownership is already tracked by this queue. Wait here,
+                // outside the audio thread, until destruction can finish.
+                let _turn = queue_ref.turn();
+                dispose_now(handle, &queue_ref);
+                return;
+            }
             let ahead = (state.stream.frames() as f64) < state.stream_rate.max(8000.0) * PLAYING_AHEAD_SECONDS;
             if state.tell_running || (state.running && state.offline.is_none() && ahead && !state.pending.is_empty()) {
                 break;
@@ -464,8 +489,9 @@ fn work(handle: usize, queue_ref: Arc<Queue>) {
             }
             continue;
         }
-        let pending = state.pending.pop_front().unwrap();
-        let mut decoder = state.decoder.take().unwrap();
+        let Some(pending) = state.pending.pop_front() else { continue };
+        let Some(mut decoder) = state.decoder.take() else { continue };
+        state.decoding = true;
         let (epoch, channels) = (state.epoch, state.format.channels.max(1) as usize);
         drop(state);
         scratch.clear();
@@ -475,8 +501,9 @@ fn work(handle: usize, queue_ref: Arc<Queue>) {
             // Stop or Reset came meanwhile and handed the buffer back.
             continue;
         }
+        let rate = decoder.rate;
         state.decoder = Some(decoder);
-        let rate = state.decoder.as_ref().unwrap().rate;
+        state.decoding = false;
         if (rate - state.stream_rate).abs() > 0.5 {
             state.stream_rate = rate;
         }

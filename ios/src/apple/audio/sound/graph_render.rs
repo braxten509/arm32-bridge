@@ -8,14 +8,12 @@
 //! crate-internal helpers (`pan_gains`, `render_input`), `mix_graph()`, and private `pull()`.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::cell::RefCell;
 
 #[cfg(test)]
 use super::graph::with_input;
 use super::graph::{
-    with_graph, Input, Kind, FLAG_FLOAT, FLAG_NON_INTERLEAVED, MAX_CHANNELS, OUTPUT_IS_SILENCE, RENDERING,
-    RENDER_THREAD,
+    begin_render, try_graph, Input, Kind, FLAG_FLOAT, FLAG_NON_INTERLEAVED, MAX_CHANNELS, OUTPUT_IS_SILENCE,
 };
 
 /// Upper bound on bytes requested from a single `AudioUnitRender` buffer list entry.
@@ -24,7 +22,9 @@ pub(crate) const MAX_RENDER_BYTES: u64 = 16 * 1024 * 1024;
 const MIN_PULL_FRAMES: usize = 64;
 const AUDIO_TIMESTAMP_SIZE: usize = 64;
 
-static MIXER: Mutex<Option<Mixer>> = Mutex::new(None);
+thread_local! {
+    static MIXER: RefCell<Mixer> = RefCell::new(Mixer::default());
+}
 
 type RenderCallback = extern "C" fn(usize, *mut u32, *const u8, u32, u32, *mut u8) -> i32;
 
@@ -47,26 +47,36 @@ impl Stream {
     /// Uses linear interpolation and returns the number of source frames consumed without reading
     /// past the buffered samples.
     pub(crate) fn mix_into(&mut self, out: &mut [f32], frames: usize, step: f64, left: f32, right: f32) -> f64 {
+        self.mix_frames(out, frames, step, (left, right), false)
+    }
+
+    /// Renders the last frame without the lookahead used for continuous playback.
+    pub(crate) fn mix_final(&mut self, out: &mut [f32], frames: usize, step: f64, left: f32, right: f32) -> f64 {
+        self.mix_frames(out, frames, step, (left, right), true)
+    }
+
+    fn mix_frames(&mut self, out: &mut [f32], frames: usize, step: f64, (left, right): (f32, f32), final_block: bool) -> f64 {
         let start = self.position;
         let mut made = 0;
         while made < frames {
             let at = self.position + made as f64 * step;
             let index = at as usize;
-            if index + 1 >= self.frames() {
+            if index + usize::from(!final_block) >= self.frames() {
                 break;
             }
             let part = (at - index as f64) as f32;
-            let (first, second) = (index * 2, index * 2 + 2);
+            let (first, second) = (index * 2, (index + 1).min(self.frames() - 1) * 2);
             out[made * 2] += (self.pending[first] + (self.pending[second] - self.pending[first]) * part) * left;
             out[made * 2 + 1] +=
                 (self.pending[first + 1] + (self.pending[second + 1] - self.pending[first + 1]) * part) * right;
             made += 1;
         }
         let end = self.position + made as f64 * step;
+        let end = if final_block { end.min(self.frames() as f64) } else { end };
         let used = (end as usize).min(self.frames());
         self.pending.drain(..used * 2);
         self.position = end - used as f64;
-        end - start
+        (end - start).max(0.0)
     }
 
     /// Source frames needed to produce `frames` output frames.
@@ -107,16 +117,18 @@ pub(crate) fn render_input(unit: usize, bus: u32, frames: usize) -> Vec<f32> {
 
 /// Pulls enabled inputs from every running audio graph and mixes them into `out`.
 pub(super) fn mix_graph(out: &mut [f32], frames: usize, out_rate: f64) {
-    let _rendering = RENDERING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    RENDER_THREAD.store(unsafe { libc::gettid() } as u32, Ordering::Relaxed);
-    let mut guard = MIXER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Mixer {
-        streams,
-        scratch,
-        sources,
-    } = guard.get_or_insert_with(Mixer::default);
+    MIXER.with(|mixer| {
+        if let Ok(mut mixer) = mixer.try_borrow_mut() {
+            mixer.mix(out, frames, out_rate);
+        }
+    });
+}
+
+impl Mixer {
+fn mix(&mut self, out: &mut [f32], frames: usize, out_rate: f64) {
+    let Mixer { streams, scratch, sources } = self;
     sources.clear();
-    with_graph(|state| {
+    if try_graph(|state| {
         // Streams of disposed units go.
         streams.retain(|(unit, _), _| state.units.contains_key(unit));
         let running = &state.running;
@@ -145,7 +157,7 @@ pub(super) fn mix_graph(out: &mut [f32], frames: usize, out_rate: f64) {
                         })
                 }),
         )
-    });
+    }).is_none() { return; }
     for (unit, bus, input, kind, master, max_frames) in sources.drain(..) {
         let stream = streams.entry((unit, bus)).or_default();
         if stream.generation != input.generation {
@@ -158,25 +170,11 @@ pub(super) fn mix_graph(out: &mut [f32], frames: usize, out_rate: f64) {
         let want = stream.needed(frames, step).saturating_sub(stream.frames());
         // A callback can stop, change or dispose of its unit (or another one
         // in this list): check before every call that it is still wanted.
-        let wanted = || {
-            with_graph(|state| {
-                state.units.get(&unit).is_some_and(|unit_entry| {
-                    state.running.get(&unit_entry.graph).copied().unwrap_or(false)
-                        && unit_entry.inputs.get(&bus).is_some_and(|current| {
-                            current.enabled
-                                && current.callback == input.callback
-                                && current.generation == input.generation
-                        })
-                })
-            })
-        };
         if want > 0 {
             // Like iOS, never ask for more than the unit's maximum in one call.
             let mut left = want.max(MIN_PULL_FRAMES);
             while left > 0 {
-                if !wanted() {
-                    break;
-                }
+                let Some(_turn) = begin_render(unit, bus, &input) else { break };
                 let chunk = left.min(max_frames as usize);
                 pull(&input, bus, chunk, stream.sample_time, scratch, &mut stream.pending);
                 stream.sample_time += chunk as f64;
@@ -187,7 +185,7 @@ pub(super) fn mix_graph(out: &mut [f32], frames: usize, out_rate: f64) {
         let (left, right) = pan_gains(pan, volume * master, input.channels > 1);
         stream.mix_into(out, frames, step, left, right);
     }
-    RENDER_THREAD.store(0, Ordering::Relaxed);
+}
 }
 
 /// Invokes one input's render callback for `frames` frames and appends stereo floats to `out`.

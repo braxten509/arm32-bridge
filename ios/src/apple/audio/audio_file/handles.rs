@@ -138,10 +138,10 @@ pub(super) fn insert_file(open_file: Arc<Mutex<OpenFile>>) -> usize {
 }
 
 /// Clones the current format and audio payload of an open `AudioFileID` for `ExtAudioFileWrapAudioFileID`.
-pub(crate) fn snapshot_file(id: usize) -> Option<(u32, Asbd, Vec<u8>)> {
+pub(crate) fn snapshot_file(id: usize) -> Option<Parsed> {
     let file = find_file(id)?;
     let open = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Some((open.parsed.file_type, open.parsed.format, open.parsed.data.clone()))
+    Some(open.parsed.clone())
 }
 
 /// Appends raw encoded audio bytes into a wrapped writable `AudioFileID` and flushes it.

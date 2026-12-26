@@ -21,7 +21,7 @@ use crate::loader::symbols::leak_cstr;
 
 pub(super) extern "C" fn al_listenerf(parameter: i32, value: f32) {
     with(|state| match parameter {
-        AL_GAIN if value >= 0.0 => state.listener.gain = value,
+        AL_GAIN if value >= 0.0 => state.context.listener.gain = value,
         AL_GAIN => state.fail(AL_INVALID_VALUE),
         _ => state.fail(AL_INVALID_ENUM),
     })
@@ -29,8 +29,8 @@ pub(super) extern "C" fn al_listenerf(parameter: i32, value: f32) {
 
 pub(super) extern "C" fn al_listener3f(parameter: i32, x: f32, y: f32, z: f32) {
     with(|state| match parameter {
-        AL_POSITION => state.listener.position = [x, y, z],
-        AL_VELOCITY => state.listener.velocity = [x, y, z],
+        AL_POSITION => state.context.listener.position = [x, y, z],
+        AL_VELOCITY => state.context.listener.velocity = [x, y, z],
         _ => state.fail(AL_INVALID_ENUM),
     })
 }
@@ -42,8 +42,8 @@ pub(super) extern "C" fn al_listenerfv(parameter: i32, values: *const f32) {
     let read_at = |i: usize| unsafe { *values.add(i) };
     match parameter {
         AL_ORIENTATION => with(|state| {
-            state.listener.at = [read_at(0), read_at(1), read_at(2)];
-            state.listener.up = [read_at(3), read_at(4), read_at(5)];
+            state.context.listener.at = [read_at(0), read_at(1), read_at(2)];
+            state.context.listener.up = [read_at(3), read_at(4), read_at(5)];
         }),
         AL_POSITION | AL_VELOCITY => al_listener3f(parameter, read_at(0), read_at(1), read_at(2)),
         _ => al_listenerf(parameter, read_at(0)),
@@ -56,7 +56,7 @@ pub(super) extern "C" fn al_listeneri(parameter: i32, value: i32) {
 
 pub(super) extern "C" fn al_get_listenerf(parameter: i32, out: *mut f32) {
     with(|state| match parameter {
-        AL_GAIN if !out.is_null() => unsafe { *out = state.listener.gain },
+        AL_GAIN if !out.is_null() => unsafe { *out = state.context.listener.gain },
         AL_GAIN => state.fail(AL_INVALID_VALUE),
         _ => state.fail(AL_INVALID_ENUM),
     })
@@ -68,16 +68,16 @@ pub(super) extern "C" fn al_get_listenerfv(parameter: i32, out: *mut f32) {
     }
     with(|state| {
         let values: Vec<f32> = match parameter {
-            AL_POSITION => state.listener.position.to_vec(),
-            AL_VELOCITY => state.listener.velocity.to_vec(),
+            AL_POSITION => state.context.listener.position.to_vec(),
+            AL_VELOCITY => state.context.listener.velocity.to_vec(),
             AL_ORIENTATION => state
                 .listener
                 .at
                 .iter()
-                .chain(state.listener.up.iter())
+                .chain(state.context.listener.up.iter())
                 .copied()
                 .collect(),
-            AL_GAIN => vec![state.listener.gain],
+            AL_GAIN => vec![state.context.listener.gain],
             _ => return state.fail(AL_INVALID_ENUM),
         };
         for (index, value) in values.into_iter().enumerate() {
@@ -102,28 +102,28 @@ pub(super) extern "C" fn al_distance_model(model: i32) {
         | AL_LINEAR_DISTANCE
         | AL_LINEAR_DISTANCE_CLAMPED
         | AL_EXPONENT_DISTANCE
-        | AL_EXPONENT_DISTANCE_CLAMPED => state.distance_model = model,
+        | AL_EXPONENT_DISTANCE_CLAMPED => state.context.distance_model = model,
         _ => state.fail(AL_INVALID_VALUE),
     })
 }
 
 pub(super) extern "C" fn al_doppler_factor(value: f32) {
-    with(|state| state.doppler = value)
+    with(|state| state.context.doppler = value)
 }
 
 pub(super) extern "C" fn al_speed_of_sound(value: f32) {
-    with(|state| state.speed_of_sound = value)
+    with(|state| state.context.speed_of_sound = value)
 }
 
 pub(super) extern "C" fn al_get_error() -> i32 {
-    with(|state| std::mem::replace(&mut state.error, AL_NO_ERROR))
+    with(|state| std::mem::replace(&mut state.context.error, AL_NO_ERROR))
 }
 
 pub(super) extern "C" fn al_get_integer(parameter: i32) -> i32 {
     with(|state| match parameter {
-        AL_DISTANCE_MODEL => state.distance_model,
-        AL_DOPPLER_FACTOR => state.doppler as i32,
-        AL_SPEED_OF_SOUND => state.speed_of_sound as i32,
+        AL_DISTANCE_MODEL => state.context.distance_model,
+        AL_DOPPLER_FACTOR => state.context.doppler as i32,
+        AL_SPEED_OF_SOUND => state.context.speed_of_sound as i32,
         _ => {
             state.fail(AL_INVALID_ENUM);
             0
@@ -133,9 +133,9 @@ pub(super) extern "C" fn al_get_integer(parameter: i32) -> i32 {
 
 pub(super) extern "C" fn al_get_float(parameter: i32) -> f32 {
     with(|state| match parameter {
-        AL_DOPPLER_FACTOR => state.doppler,
-        AL_SPEED_OF_SOUND => state.speed_of_sound,
-        AL_DISTANCE_MODEL => state.distance_model as f32,
+        AL_DOPPLER_FACTOR => state.context.doppler,
+        AL_SPEED_OF_SOUND => state.context.speed_of_sound,
+        AL_DISTANCE_MODEL => state.context.distance_model as f32,
         _ => {
             state.fail(AL_INVALID_ENUM);
             0.0

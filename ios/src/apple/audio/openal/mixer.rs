@@ -7,19 +7,14 @@
 //! helpers, and private 3D vector, panning, and queued-frame lookup helpers.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::Arc;
 
 use super::super::resample;
-use super::context::has_current_context;
 use super::{
-    Listener, Samples, Source, State, AL_EXPONENT_DISTANCE, AL_EXPONENT_DISTANCE_CLAMPED, AL_INVERSE_DISTANCE,
+    Listener, Samples, Source, AL_EXPONENT_DISTANCE, AL_EXPONENT_DISTANCE_CLAMPED, AL_INVERSE_DISTANCE,
     AL_INVERSE_DISTANCE_CLAMPED, AL_LINEAR_DISTANCE, AL_LINEAR_DISTANCE_CLAMPED, AL_PLAYING, AL_STOPPED, STATE,
 };
 
-const STATS_INTERVAL_SECONDS: u64 = 60;
-const FIRST_AUDIO_THRESHOLD: f32 = 1e-3;
 const MIN_PAN_DISTANCE: f32 = 1e-4;
 const MIN_RIGHT_VECTOR_LENGTH: f32 = 1e-6;
 
@@ -28,44 +23,12 @@ pub fn mix(out: &mut [f32], frames: usize, out_rate: f64) {
     // Never wait on a game thread holding the lock: skip a turn instead.
     let Ok(mut guard) = STATE.try_lock() else { return };
     let Some(state) = guard.as_mut() else { return };
-    if !has_current_context() {
-        return;
-    }
-    let State {
-        buffers,
-        sources,
-        listener,
-        distance_model,
-        ..
-    } = state;
-    static HEARD: AtomicBool = AtomicBool::new(false);
-    let heard = HEARD.load(Ordering::Relaxed);
-    let before: f32 = if heard {
-        0.0
-    } else {
-        out.iter().map(|sample| sample.abs()).sum()
-    };
-    let mut playing = 0;
-    for source in sources.values_mut() {
-        if source.state == AL_PLAYING {
-            playing += 1;
-            mix_source(source, buffers, listener, *distance_model, out, frames, out_rate);
+    for device in state.devices.values_mut() {
+        for context in device.contexts.values_mut().filter(|context| !context.suspended) {
+            for source in context.sources.values_mut().filter(|source| source.state == AL_PLAYING) {
+                mix_source(source, &device.buffers, &context.listener, context.distance_model, out, frames, out_rate);
+            }
         }
-    }
-    // Once a minute: the most sources playing at once (what mixing costs).
-    static MOST: Mutex<Option<(Instant, usize, usize)>> = Mutex::new(None);
-    if let Ok(mut most) = MOST.try_lock() {
-        let (since, top, all) = most.get_or_insert((Instant::now(), 0, 0));
-        *top = (*top).max(playing);
-        *all = sources.len();
-        if since.elapsed().as_secs() >= STATS_INTERVAL_SECONDS {
-            crate::log!("OpenAL: at most {top} of {all} sources playing at once in the last minute");
-            *most = None;
-        }
-    }
-    if !heard && (out.iter().map(|sample| sample.abs()).sum::<f32>() - before).abs() > FIRST_AUDIO_THRESHOLD {
-        HEARD.store(true, Ordering::Relaxed);
-        crate::log!("OpenAL: first sound mixed into the output");
     }
 }
 

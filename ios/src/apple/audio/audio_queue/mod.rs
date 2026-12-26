@@ -89,6 +89,9 @@ pub(super) struct State {
     pub(super) running: bool,
     /// Asked to stop once everything enqueued has played.
     pub(super) stopping: bool,
+    pub(super) disposing: bool,
+    /// The worker owns an undecoded buffer from the current epoch.
+    pub(super) decoding: bool,
     /// Offline mode: the PCM format `AudioQueueOfflineRender` produces.
     pub(super) offline: Option<Asbd>,
     /// Offline: decoded sound (render format's channels) not yet handed out.
@@ -309,6 +312,7 @@ pub(super) fn ensure_decoder(state: &mut State) -> bool {
 /// Drops enqueued and decoded data and returns every buffer not yet handed back.
 pub(super) fn clear(state: &mut State) -> Vec<usize> {
     state.pending.clear();
+    state.decoding = false;
     let flushed = state.outstanding.drain(..).map(|entry| entry.0).collect();
     state.stream = Stream::default();
     state.decoded.clear();

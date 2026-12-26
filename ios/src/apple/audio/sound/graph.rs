@@ -8,8 +8,8 @@
 //! types, `register()`, shared graph helpers, and C ABI graph and component functions.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{four_cc, graph_extras, start, unit_controls};
 use crate::loader::symbols::{leak, Registry};
@@ -39,11 +39,39 @@ pub(super) const FLAG_NON_INTERLEAVED: u32 = 0x20;
 static GRAPH: Mutex<Option<Graph>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
-/// Held by the sound thread while calling into game render callbacks.
-///
-/// Stopping or disposing a graph waits on this lock so no callback executes after return.
-pub(super) static RENDERING: Mutex<()> = Mutex::new(());
-pub(super) static RENDER_THREAD: AtomicU32 = AtomicU32::new(0);
+// A positive owner is rendering. A negative owner also has a waiting stop.
+pub(super) struct RenderTurn(Arc<AtomicI32>);
+
+impl Drop for RenderTurn {
+    fn drop(&mut self) {
+        if self.0.swap(0, Ordering::Release) < 0 {
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex, self.0.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, i32::MAX,
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn begin_render(unit: usize, bus: u32, input: &Input) -> Option<RenderTurn> {
+    let mut guard = GRAPH.try_lock().ok()?;
+    let state = guard.as_mut()?;
+    let unit = state.units.get(&unit)?;
+    let current = unit.inputs.get(&bus)?;
+    let graph = unit.graph;
+    if !state.running.get(&graph).copied().unwrap_or(false)
+        || !current.enabled
+        || current.callback != input.callback
+        || current.generation != input.generation
+    {
+        return None;
+    }
+    let owner = state.rendering.get(&graph)?;
+    let me = unsafe { libc::gettid() };
+    owner.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed).ok()?;
+    Some(RenderTurn(Arc::clone(owner)))
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Kind {
@@ -146,6 +174,7 @@ pub(super) struct Graph {
     pub(super) initialized: HashMap<usize, bool>,
     /// Graphs keyed by handle and whether each is currently running.
     pub(super) running: HashMap<usize, bool>,
+    rendering: HashMap<usize, Arc<AtomicI32>>,
 }
 
 /// Registers all `AUGraph*`, `AudioUnit*`, `AudioComponent*`, `AudioOutputUnit*`, and `CAShow` symbols.
@@ -184,6 +213,11 @@ pub(super) fn register(registry: &mut Registry) {
 pub(super) fn with_graph<Output>(work: impl FnOnce(&mut Graph) -> Output) -> Output {
     let mut guard = GRAPH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     work(guard.get_or_insert_with(Graph::default))
+}
+
+pub(super) fn try_graph<Output>(work: impl FnOnce(&Graph) -> Output) -> Option<Output> {
+    let guard = GRAPH.try_lock().ok()?;
+    guard.as_ref().map(work)
 }
 
 pub(super) fn with_input<Output>(unit: usize, element: u32, work: impl FnOnce(&mut Input) -> Output) -> Option<Output> {
@@ -266,7 +300,10 @@ pub(super) extern "C" fn graph_set_node_input_callback(
 }
 
 pub(super) extern "C" fn graph_start(graph: usize) -> i32 {
-    with_graph(|state| state.running.insert(graph, true));
+    with_graph(|state| {
+        state.rendering.entry(graph).or_default();
+        state.running.insert(graph, true);
+    });
     crate::log!("audio: graph started");
     start();
     0
@@ -274,7 +311,7 @@ pub(super) extern "C" fn graph_start(graph: usize) -> i32 {
 
 /// `DisposeAUGraph`: removes the graph's units and waits so no callback runs afterward.
 pub(super) extern "C" fn graph_dispose(graph: usize) -> i32 {
-    with_graph(|state| {
+    let owner = with_graph(|state| {
         state.running.remove(&graph);
         state.open.remove(&graph);
         state.initialized.remove(&graph);
@@ -291,17 +328,29 @@ pub(super) extern "C" fn graph_dispose(graph: usize) -> i32 {
             state.units.remove(unit);
         }
         state.nodes.retain(|_, unit| !gone.contains(unit));
+        state.rendering.remove(&graph)
     });
-    // Their streams go on the sound thread's next turn (this may be running
-    // inside one of its callbacks, which holds the mixer).
-    wait_for_render();
+    wait_for_render(owner);
     0
 }
 
-fn wait_for_render() {
-    let me = unsafe { libc::gettid() } as u32;
-    if RENDER_THREAD.load(Ordering::Relaxed) != me {
-        drop(RENDERING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+fn wait_for_render(owner: Option<Arc<AtomicI32>>) {
+    let Some(owner) = owner else { return };
+    let me = unsafe { libc::gettid() };
+    loop {
+        let rendering = owner.load(Ordering::Acquire);
+        if rendering == 0 || rendering.abs() == me {
+            return;
+        }
+        let waiting = -rendering.abs();
+        if owner.compare_exchange(rendering, waiting, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex, owner.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, waiting,
+                    std::ptr::null::<libc::timespec>(),
+                );
+            }
+        }
     }
 }
 
@@ -441,8 +490,11 @@ extern "C" fn component_instance_dispose(unit: usize) -> i32 {
 }
 
 extern "C" fn graph_stop(graph: usize) -> i32 {
-    with_graph(|state| state.running.insert(graph, false));
-    wait_for_render();
+    let owner = with_graph(|state| {
+        state.running.insert(graph, false);
+        state.rendering.get(&graph).cloned()
+    });
+    wait_for_render(owner);
     0
 }
 

@@ -26,7 +26,7 @@ pub(super) extern "C" fn al_gen_sources(count: i32, out: *mut u32) {
     with(|state| {
         for index in 0..count as usize {
             let name = state.new_name();
-            state.sources.insert(name, Source::default());
+            state.context.sources.insert(name, Source::default());
             unsafe { *out.add(index) = name };
         }
     })
@@ -39,7 +39,7 @@ pub(super) extern "C" fn al_delete_sources(count: i32, names: *const u32) {
     with(|state| {
         for index in 0..count as usize {
             let name = unsafe { *names.add(index) };
-            if state.sources.remove(&name).is_none() {
+            if state.context.sources.remove(&name).is_none() {
                 state.fail(AL_INVALID_NAME);
             }
         }
@@ -47,7 +47,7 @@ pub(super) extern "C" fn al_delete_sources(count: i32, names: *const u32) {
 }
 
 pub(super) extern "C" fn al_is_source(name: u32) -> u8 {
-    with(|state| state.sources.contains_key(&name) as u8)
+    with(|state| state.context.sources.contains_key(&name) as u8)
 }
 
 pub(super) extern "C" fn al_sourcef(name: u32, parameter: i32, value: f32) {
@@ -233,7 +233,7 @@ pub(super) extern "C" fn al_source_queue_buffers(name: u32, count: i32, buffers:
         {
             return state.fail(AL_INVALID_NAME);
         }
-        let Some(source) = state.sources.get_mut(&name) else {
+        let Some(source) = state.context.sources.get_mut(&name) else {
             return state.fail(AL_INVALID_NAME);
         };
         if source.source_type == AL_STATIC {
@@ -249,7 +249,7 @@ pub(super) extern "C" fn al_source_unqueue_buffers(name: u32, count: i32, out: *
         return with(|state| state.fail(AL_INVALID_VALUE));
     }
     with(|state| {
-        let Some(source) = state.sources.get_mut(&name) else {
+        let Some(source) = state.context.sources.get_mut(&name) else {
             return state.fail(AL_INVALID_NAME);
         };
         let count = count as usize;
@@ -489,7 +489,7 @@ fn each_source(count: i32, names: *const u32, action: fn(&mut Source)) {
     with(|state| {
         for index in 0..count as usize {
             let name = unsafe { *names.add(index) };
-            match state.sources.get_mut(&name) {
+            match state.context.sources.get_mut(&name) {
                 Some(source) => action(source),
                 None => state.fail(AL_INVALID_NAME),
             }
