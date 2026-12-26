@@ -14,10 +14,10 @@ use super::queue_player::announce_end;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
+use crate::apple::media::video_assets::asset_path;
 use crate::apple::screens::views;
 use crate::apple::shared::object::{self, class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
-use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs::{ignore_object, return_nothing};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{self, BlockHeader, MALLOC_BLOCK_CLASS};
@@ -207,18 +207,6 @@ pub(super) fn register(registry: &mut Registry) {
     let _asset = define_class("AVAsset", "NSObject", 8);
     let url_asset = define_class("AVURLAsset", "AVAsset", 8);
     class_methods(url_asset, &[("URLAssetWithURL:options:", asset_with_url as usize)]);
-    methods(url_asset, &[("resourceLoader", asset_resource_loader as usize)]);
-    // Lets a game feed the video's bytes itself. Only files play here, so it is never asked to.
-    let loader = define_class("AVAssetResourceLoader", "NSObject", 8);
-    methods(loader, &[("setDelegate:queue:", loader_set_delegate as usize)]);
-    stored_settings(
-        loader,
-        &[
-            ("delegate", Setting::Weak),
-            ("delegateQueue", Setting::Weak),
-            ("preloadsEligibleContentKeys", Setting::Flag(false)),
-        ],
-    );
     let item = define_class("AVPlayerItem", "NSObject", 8);
     class_methods(
         item,
@@ -438,20 +426,6 @@ extern "C" fn asset_with_url(class: Class, _selector: Sel, url: Id, _options: Id
     object
 }
 
-extern "C" fn asset_resource_loader(this: Id, _: Sel) -> Id {
-    if let Some(kept) = property_get(this, "resourceLoader") {
-        return kept as Id;
-    }
-    let loader = runtime::alloc_instance(runtime::class_named("AVAssetResourceLoader"));
-    property_set_held(this, "resourceLoader", loader);
-    loader
-}
-
-extern "C" fn loader_set_delegate(this: Id, _: Sel, delegate: Id, queue: usize) {
-    runtime::send(this, "setDelegate:", &[delegate]);
-    runtime::send(this, "setDelegateQueue:", &[queue]);
-}
-
 extern "C" fn item_with_asset(class: Class, _selector: Sel, asset: Id) -> Id {
     let object = runtime::alloc_instance(class);
     property_set_held(object, "asset", asset);
@@ -509,8 +483,11 @@ extern "C" fn player_play(this: Id, _selector: Sel) {
         return;
     }
     let asset = property_get(item, "asset").unwrap_or(0) as Id;
-    let url = property_get(asset, "url").unwrap_or(0) as Id;
-    show_video(this, item, &string::get(runtime::send(url, "path", &[])));
+    let path = asset_path(asset).unwrap_or_else(|| {
+        let url = property_get(asset, "url").unwrap_or(0) as Id;
+        string::get(runtime::send(url, "path", &[]))
+    });
+    show_video(this, item, &path);
 }
 
 extern "C" fn player_pause(this: Id, _selector: Sel) {

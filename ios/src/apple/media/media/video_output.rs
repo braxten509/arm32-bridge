@@ -4,7 +4,7 @@
 //! `AVPlayerItemVideoOutput` and `CVOpenGLESTextureCache` receive real decoded H.264/HEVC frames
 //! from local MP4/MOV assets.
 //!
-//! Uses `crate::apple::core_data::{collections, run_loop, string}`, `crate::apple::shared`,
+//! Uses `crate::apple::core_data::{collections, run_loop}`, `crate::apple::shared`,
 //! `crate::apple::media::{core_video, video_toolbox}`, `runtime`, and the queues of
 //! `crate::apple_system::mach`.
 //!
@@ -12,8 +12,9 @@
 //! `register`, stream lifecycle helpers, output Objective-C methods, and `AVPlayerItem` attachment
 //! methods.
 
-use crate::apple::core_data::{collections, run_loop, string};
+use crate::apple::core_data::{collections, run_loop};
 use crate::apple::media::core_video::CmTime;
+use crate::apple::media::video_assets::asset_path;
 use crate::apple::media::video_toolbox::{pixel_buffer_from_frame, requested_pixel_format, VideoStream};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
@@ -28,7 +29,6 @@ use std::sync::{Mutex, MutexGuard};
 const ITEM: &str = "outputItem";
 /// The array of outputs attached to an item.
 const OUTPUTS: &str = "videoOutputs";
-const BOOL_BYTE_MASK: usize = 0xFF;
 /// Outputs keeping a file and decoder open at once. Games drop outputs without removing them,
 /// and phones have few hardware decoders; a closed output reopens when it is asked again.
 const MAX_OPEN_STREAMS: usize = 4;
@@ -104,12 +104,7 @@ fn item_file_path(item: Id) -> Option<String> {
     if asset == 0 {
         return None;
     }
-    let url = property_get(asset, "url").unwrap_or(0) as Id;
-    if url == 0 || runtime::send(url, "isFileURL", &[]) & BOOL_BYTE_MASK == 0 {
-        return None;
-    }
-    let path = string::get(runtime::send(url, "path", &[]));
-    (!path.is_empty()).then_some(path)
+    asset_path(asset).filter(|path| !path.is_empty())
 }
 
 fn output_streams() -> MutexGuard<'static, Option<HashMap<Id, OutputVideoState>>> {
