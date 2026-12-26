@@ -92,6 +92,11 @@ impl Parser<'_> {
             "sampler" => MslAttribute::Sampler(index()?),
             "color" => MslAttribute::Color(index()?),
             "depth" => MslAttribute::Depth,
+            // On a parameter it names a constant that leaves the parameter out; that changes nothing here.
+            "function_constant" => index().map_or_else(
+                |_| MslAttribute::Other(name.to_string()),
+                MslAttribute::FunctionConstant,
+            ),
             "user" => MslAttribute::User(argument.unwrap_or_default().to_string()),
             "thread_position_in_grid" => MslAttribute::ThreadPositionInGrid,
             "threadgroup_position_in_grid" => MslAttribute::ThreadgroupPositionInGrid,

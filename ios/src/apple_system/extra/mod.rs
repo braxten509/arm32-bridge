@@ -77,12 +77,12 @@ static ENVIRONMENT: Mutex<Option<HashMap<Vec<u8>, usize>>> = Mutex::new(None);
 /// uname's sysname, nodename, release, version and machine: the same iPhone
 /// the rest of the layer describes (sysctl).
 pub fn uname_fields() -> [String; 5] {
+    let release = crate::apple::core_data::system_version::darwin_release();
     [
         "Darwin".to_string(),
         "iPhone".to_string(),
-        "14.0.0".to_string(),
-        "Darwin Kernel Version 14.0.0: Sun Mar 29 19:47:37 PDT 2015; root:xnu-2784.20.34~2/RELEASE_ARM64_S5L8960X"
-            .to_string(),
+        release.clone(),
+        format!("Darwin Kernel Version {release}: Sun Mar 29 19:47:37 PDT 2015; root:xnu/RELEASE_ARM64"),
         super::system_information::device_model(),
     ]
 }

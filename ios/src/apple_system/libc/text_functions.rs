@@ -33,6 +33,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("atoll", atoll as usize);
     registry.function("digittoint", digit_to_int as usize);
     registry.function("memccpy", libc::memccpy as usize);
+    registry.function("strlen", text_length as usize);
+    registry.function("strcpy", copy_text as usize);
+    registry.function("strdup", duplicate_text as usize);
     registry.function("strndup", libc::strndup as usize);
     registry.function("strnlen", libc::strnlen as usize);
     registry.function("strtok_r", split_tokens as usize);
@@ -44,6 +47,34 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("strtof_l", read_float as usize);
     registry.function("snprintf_l", ios_localized_snprintf as usize);
     registry.function("vdprintf", print_to_descriptor as usize);
+}
+
+/// `strlen`, for which a missing text is empty.
+///
+/// An ad service that is skipped answers nothing when a game asks for its version, and games made
+/// with Unity copy that answer without a look. On an iPhone this would end the game, so none counts on it.
+unsafe extern "C" fn text_length(text: *const c_char) -> usize {
+    if text.is_null() {
+        return 0;
+    }
+    libc::strlen(text)
+}
+
+/// `strcpy`, for which a missing text is empty, as in `text_length`.
+unsafe extern "C" fn copy_text(destination: *mut c_char, source: *const c_char) -> *mut c_char {
+    if source.is_null() {
+        *destination = 0;
+        return destination;
+    }
+    libc::strcpy(destination, source)
+}
+
+/// `strdup`, whose copy of a missing text is missing too, as in `text_length`.
+unsafe extern "C" fn duplicate_text(text: *const c_char) -> *mut c_char {
+    if text.is_null() {
+        return std::ptr::null_mut();
+    }
+    libc::strdup(text)
 }
 
 /// The value of a hexadecimal digit, 0 for anything else.

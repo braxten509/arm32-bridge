@@ -12,12 +12,15 @@ use super::super::core_video::{self, CmTime, CmTimeRange};
 use super::super::video_toolbox::Mp4VideoTrack;
 use super::audio_mix::volume_at;
 use super::{call_later, AUDIO, VIDEO};
-use crate::apple::audio::{audio_file, sound};
+use crate::apple::audio::audio_file::{self, Asbd};
+use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{self, Size, Transform};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
+use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs::return_true;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use std::collections::HashMap;
@@ -30,6 +33,7 @@ const FIXED_POINT_SCALE: f64 = 65_536.0;
 /// `AVKeyValueStatusLoaded`.
 const KEY_VALUE_STATUS_LOADED: isize = 2;
 const BOOL_BYTE_MASK: usize = 0xFF;
+const STEREO: u32 = 2;
 
 static TRACKS: Mutex<Option<HashMap<Id, (Id, TrackInfo)>>> = Mutex::new(None);
 
@@ -221,6 +225,7 @@ pub(super) fn register() {
             ("timeRange", track_time_range as usize),
             ("naturalTimeScale", track_time_scale as usize),
             ("nominalFrameRate", track_frame_rate as usize),
+            ("estimatedDataRate", track_data_rate as usize),
             ("preferredTransform", track_identity as usize),
             ("isPlayable", return_true as usize),
             ("isEnabled", return_true as usize),
@@ -228,6 +233,7 @@ pub(super) fn register() {
         ],
     );
     let item = runtime::class_named("AVPlayerItem");
+    stored_settings(item, &[("audioTimePitchAlgorithm", Setting::Copied)]);
     methods(
         item,
         &[
@@ -296,6 +302,10 @@ pub(super) fn asset_tracks(asset: Id) -> Vec<Id> {
     if let Some(list) = property_get(asset, "tracks") {
         return collections::array_items(list as Id);
     }
+    // A composition nothing was put in yet: its tracks are asked for again later.
+    if property_get(asset, "url").unwrap_or(0) == 0 {
+        return Vec::new();
+    }
     let infos = match asset_path(asset).map(|path| file_tracks(&path)) {
         Some(Ok(tracks)) => tracks,
         Some(Err(error)) => {
@@ -359,8 +369,11 @@ extern "C" fn asset_url(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn asset_tracks_method(this: Id, _selector: Sel) -> Id {
-    asset_tracks(this);
-    property_get(this, "tracks").unwrap_or(0) as Id
+    let tracks = asset_tracks(this);
+    match property_get(this, "tracks") {
+        Some(list) => list as Id,
+        None => counted::autorelease(collections::array_from(&tracks)),
+    }
 }
 
 extern "C" fn asset_tracks_with_type(this: Id, _selector: Sel, media: Id) -> Id {
@@ -471,6 +484,15 @@ extern "C" fn track_frame_rate(this: Id, _selector: Sel) -> f32 {
     }
 }
 
+/// The bits per second of the track's film, all its tracks together: the file's size tells no more.
+extern "C" fn track_data_rate(this: Id, _selector: Sel) -> f32 {
+    let Some((asset, info)) = track_of(this).filter(|(_, info)| info.seconds() > 0.0) else {
+        return 0.0;
+    };
+    let size = asset_path(asset).and_then(|path| std::fs::metadata(path).ok());
+    (size.map_or(0, |file| file.len() * 8) as f64 / info.seconds()) as f32
+}
+
 extern "C" fn track_identity(_this: Id, _selector: Sel) -> Transform {
     geometry::IDENTITY
 }
@@ -487,10 +509,28 @@ extern "C" fn track_format_descriptions(this: Id, _selector: Sel) -> Id {
             Some(description) => collections::array_from(&[description]),
             None => collections::array_from(&[]),
         },
+        Some((asset, info)) if info.media == AUDIO => {
+            let description = core_video::make_audio_description_part(sound_format(asset, &info), 0);
+            collections::array_from(&[description])
+        }
         _ => collections::array_from(&[]),
     };
     property_set(this, "formatDescriptions", list as u64);
     list
+}
+
+/// How a sound track is stored: as its file says, or as much as the track itself tells.
+fn sound_format(asset: Id, info: &TrackInfo) -> Asbd {
+    let parsed = asset_path(asset).and_then(|path| audio_file::parse_path(&path).ok());
+    parsed.map_or_else(
+        || Asbd {
+            rate: f64::from(info.timescale),
+            format: info.codec,
+            channels: STEREO,
+            ..Asbd::default()
+        },
+        |parsed| parsed.format,
+    )
 }
 
 extern "C" fn item_duration(this: Id, selector: Sel) -> CmTime {

@@ -10,6 +10,7 @@
 //! that aren't whole numbers or are told later.
 
 use crate::apple::core_data::{collections, run_loop};
+use crate::apple::media::video_assets::compositions;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{
@@ -75,10 +76,7 @@ pub(super) fn register() {
             no_images as usize,
         )],
     );
-    methods(
-        runtime::class_named("AVMutableComposition"),
-        &[("addMutableTrackWithMediaType:preferredTrackID:", new_track as usize)],
-    );
+    compositions::register();
     methods(
         runtime::class_named("AVAssetWriter"),
         &[("initWithURL:fileType:error:", no_writer as usize)],
@@ -295,7 +293,6 @@ const CUTTING: &[Described] = &[
         parent: "AVAssetTrack",
         properties: &[("mediaType", Copied)],
         of_object: &[
-            ("insertTimeRange:ofTrack:atTime:error:", cannot(3)),
             ("insertEmptyTimeRange:", Nothing),
             ("removeTimeRange:", Nothing),
             ("scaleTimeRange:toDuration:", Nothing),
@@ -315,9 +312,9 @@ const CUTTING: &[Described] = &[
         of_object: &[
             ("mutableTrackCompatibleWithTrack:", Nothing),
             ("removeTrack:", Nothing),
-            ("insertTimeRange:ofAsset:atTime:error:", cannot(3)),
             ("insertEmptyTimeRange:", Nothing),
             ("removeTimeRange:", Nothing),
+            ("scaleTimeRange:toDuration:", Nothing),
         ],
         ..BARE
     },
@@ -544,12 +541,4 @@ extern "C" fn no_images(_this: Id, _: Sel, times: Id, block: usize) {
         mach::block_release(block as *mut mach::BlockHeader);
     };
     run_loop::post(run_loop::Work::Native(Box::new(work)));
-}
-
-/// An empty track of a film that is put together.
-extern "C" fn new_track(_this: Id, _: Sel, kind: Id, _wanted_number: i32) -> Id {
-    let class = runtime::class_named("AVMutableCompositionTrack");
-    let track = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
-    runtime::send(track, "setMediaType:", &[kind]);
-    counted::autorelease(track)
 }

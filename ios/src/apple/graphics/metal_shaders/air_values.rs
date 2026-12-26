@@ -338,6 +338,7 @@ fn scalar_literal(shape: &Shape, bits: u64) -> String {
         Some(Scalar::Bool) => (if bits & 1 != 0 { "true" } else { "false" }).to_string(),
         Some(Scalar::Char) => int_literal(i32::from(bits as u8 as i8)),
         Some(Scalar::Short) => int_literal(i32::from(bits as u16 as i16)),
+        Some(Scalar::Uchar | Scalar::Ushort | Scalar::Uint) => format!("{}u", bits as u32),
         _ => int_literal(bits as u32 as i32),
     }
 }

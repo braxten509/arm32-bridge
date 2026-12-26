@@ -20,7 +20,7 @@ use crate::apple::shared::counted;
 use crate::apple_objects::{reflect, runtime};
 use crate::iphone_32bit;
 
-use super::super::classes::{Lookup, Super};
+use super::super::classes::{GuestClass, Lookup, Super};
 use super::super::{mirror, protocols};
 use super::guest_send::send_from_guest;
 use super::{lock, u32_at, Bridge, GuestSide, SendKind};
@@ -64,6 +64,7 @@ pub fn install(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, metadata: &ObjcMet
     for (variable, diff) in state.classes.slide_ivars() {
         guest.write(variable, &(u32_at(guest, variable) + diff).to_le_bytes());
     }
+    state.ad_services = ad_service_classes(&state.classes.classes_parents_first());
     let order: Vec<(u32, String, Super, u32)> = state
         .classes
         .classes_parents_first()
@@ -154,6 +155,22 @@ pub fn install(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, metadata: &ObjcMet
     Ok(())
 }
 
+/// The classes that belong to ad services, parents too (`runtime::AdServices`).
+fn ad_service_classes(parents_first: &[&GuestClass]) -> HashSet<u32> {
+    let services = runtime::AdServices::in_game(|name| parents_first.iter().any(|class| class.name == name));
+    let mut found = HashSet::default();
+    for class in parents_first {
+        let parent_belongs = match class.superclass {
+            Super::Game(parent) => found.contains(&parent),
+            _ => true,
+        };
+        if parent_belongs && services.own(&class.name) {
+            found.insert(class.address);
+        }
+    }
+    found
+}
+
 /// Runs `+load` of every game class and category that defines one, in
 /// Apple's order: superclasses before subclasses, classes before
 /// categories, otherwise image order. Before the image's C++ initializers.
@@ -193,6 +210,7 @@ pub fn run_loads(bridge: &Mutex<Bridge>, guest: &dyn GuestSide, metadata: &ObjcM
         order.push((load.imp, class));
     }
     let selector = lock(bridge).guest_selector(guest, "load");
+    order.retain(|(_, class)| !lock(bridge).ad_services.contains(class));
     for (implementation, class) in order {
         guest.call(implementation, &[class, selector])?;
     }

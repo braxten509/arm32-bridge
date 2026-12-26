@@ -23,6 +23,7 @@ use crate::apple::graphics::metal_shaders::{self, ShaderLibrary, ShaderStage, Tr
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::stubs::return_nil;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
@@ -77,6 +78,8 @@ pub(super) fn register() {
             ("functionType", function_type as usize),
             ("vertexAttributes", function_vertex_attributes as usize),
             ("stageInputAttributes", function_vertex_attributes as usize),
+            ("patchType", return_nil as usize),
+            ("patchControlPointCount", no_patch as usize),
             ("functionConstantsDictionary", function_constants_dictionary as usize),
             (
                 "newArgumentEncoderWithBufferIndex:",
@@ -305,6 +308,11 @@ extern "C" fn function_name(this: Id, _: Sel) -> Id {
         .get(&this)
         .map(|state| string::make(&state.translated.name))
         .unwrap_or(0)
+}
+
+/// The number of control points of a function that is not for tessellation.
+extern "C" fn no_patch(_this: Id, _: Sel) -> isize {
+    -1
 }
 
 extern "C" fn function_type(this: Id, _: Sel) -> usize {

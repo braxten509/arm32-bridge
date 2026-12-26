@@ -63,3 +63,5 @@ debug = 1
 # Unicorn with two speed patches (see vendor/unicorn-engine-sys/ARM32-BRIDGE.md).
 [patch.crates-io]
 unicorn-engine-sys = { path = "vendor/unicorn-engine-sys" }
+# QuickJS with room for more than 255 capture groups (see vendor/rquickjs-sys/ARM32-BRIDGE.md).
+rquickjs-sys = { path = "vendor/rquickjs-sys" }

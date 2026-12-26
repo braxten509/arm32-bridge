@@ -4,13 +4,14 @@
 //! define `AVAssetTrack`, `AVAssetReader`, `AVAudioMix`, and `AVCapture*` classes. Sound and
 //! H.264/HEVC video tracks decode for real while camera capture reports iOS-standard unavailability.
 //!
-//! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_extras`, `reader`,
-//! `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared error/media
+//! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_extras`, `compositions`,
+//! `reader`, `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared error/media
 //! constants, `register`, and `call_later`.
 
 mod audio_mix;
 mod camera;
 mod capture_extras;
+pub(crate) mod compositions;
 mod reader;
 mod tracks;
 mod video_reader;

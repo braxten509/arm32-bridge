@@ -178,13 +178,16 @@ pub fn load_images(files: &[&Loaded]) -> Result<(), String> {
     for file in crate::loader::images::dependency_order(files) {
         add_categories(&mut runtime, file);
     }
+    let classes: Vec<Class> = game_classes.iter().copied().collect();
+    let skipped = runtime.skip_ad_services(&classes);
     let waiting = LOAD_CALLS.lock().unwrap().len();
     for file in files {
-        queue_load_methods(&mut runtime, file);
+        queue_load_methods(&mut runtime, file, &skipped);
     }
     crate::log!(
-        "Objective-C: {} game classes, {} selectors, {} protocols, {} +load calls",
+        "Objective-C: {} game classes ({} of ad services, skipped), {} selectors, {} protocols, {} +load calls",
         game_classes.len(),
+        skipped.len(),
         runtime.selectors.len(),
         runtime.protocols.len(),
         LOAD_CALLS.lock().unwrap().len() - waiting
@@ -344,7 +347,8 @@ fn add_categories(runtime: &mut Runtime, file: &Loaded) {
 }
 
 /// Lists the +load methods a file asks for: classes (parents first), then categories.
-fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
+/// Those of the `skipped` classes are left out.
+fn queue_load_methods(runtime: &mut Runtime, file: &Loaded, skipped: &HashSet<Class>) {
     let load = runtime.sel("load");
     let mut order: Vec<Class> = Vec::new();
     for cell in section_words(file, DATA_SEGMENTS, "__objc_nlclslist") {
@@ -364,7 +368,7 @@ fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
             current = runtime.classes[&current].superclass;
         }
         for entry in chain.into_iter().rev() {
-            if !order.contains(&entry) {
+            if !order.contains(&entry) && !skipped.contains(&entry) {
                 order.push(entry);
             }
         }
@@ -381,7 +385,7 @@ fn queue_load_methods(runtime: &mut Runtime, file: &Loaded) {
             let category = read::<usize>(cell);
             let class = read::<usize>(category + CATEGORY_CLASS_OFFSET);
             // A category of a missing class (a weak import left 0) is not loaded at all.
-            if !runtime.classes.contains_key(&class) {
+            if !runtime.classes.contains_key(&class) || skipped.contains(&class) {
                 continue;
             }
             for (selector, implementation, _) in

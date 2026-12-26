@@ -6,8 +6,8 @@
 //! `crate::loader::images`.
 //!
 //! Main parts, in order: Mach-O class metadata constants, a class's Swift mark, public
-//! `realize_swift_class`, classes found at their first message, the recursive realization and
-//! stub-merging helpers, and moving a class under another parent.
+//! `swift_class_named` and `realize_swift_class`, classes found at their first message, the
+//! recursive realization and stub-merging helpers, and moving a class under another parent.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -57,6 +57,20 @@ pub(super) unsafe fn renew_swift_mark(class: Class) {
     {
         (*object).data = data ^ (OLD_SWIFT_MARK | SWIFT_MARK);
     }
+}
+
+/// The Swift class `name`, whatever part of the program (Swift calls them modules) it is in; 0 for none.
+pub fn swift_class_named(name: &str) -> Class {
+    let ending = format!("{}{name}", name.len());
+    let runtime = lock();
+    let found = runtime.by_name.iter().find(|(full, _)| {
+        let module = full.strip_prefix("_TtC").and_then(|rest| rest.strip_suffix(&ending));
+        module.is_some_and(|module| {
+            let own = module.trim_start_matches(|letter: char| letter.is_ascii_digit());
+            module[..module.len() - own.len()].parse() == Ok(own.len())
+        })
+    });
+    found.map_or(0, |(_, &class)| class)
 }
 
 /// Realizes a Swift-defined Objective-C class and any unrealized Swift superclasses into the

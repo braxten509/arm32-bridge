@@ -154,6 +154,8 @@ pub struct Bridge {
     pub(super) framework_isa: HashMap<usize, u32>,
     /// Game class (not metaclass) -> host mirror class.
     pub(super) mirrors: HashMap<u32, usize>,
+    /// The game's classes that belong to ad services: messages to them do nothing.
+    pub(super) ad_services: HashSet<u32>,
     /// Host protocol -> the game's `protocol_t` (see `protocols.rs`).
     pub(super) protocols: HashMap<usize, u32>,
     pub(super) sel_names: HashMap<u32, String>,
@@ -198,6 +200,7 @@ impl Bridge {
             framework_by_guest: HashMap::default(),
             framework_isa: HashMap::default(),
             mirrors: HashMap::default(),
+            ad_services: HashSet::default(),
             protocols: HashMap::default(),
             sel_names: HashMap::default(),
             sel_guest: HashMap::default(),

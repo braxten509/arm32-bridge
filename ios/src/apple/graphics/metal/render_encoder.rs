@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use super::backend::{RecordedCommand, RenderAction, RenderPassSpec};
+use super::backend::{RecordedCommand, RenderAction, RenderAttachmentSpec, RenderPassSpec};
 use super::buffers::buffer_info;
 use super::chip_pictures::ChipPicture;
 use super::commands::{append_recorded_command, hold_picture, hold_resource};
@@ -105,6 +105,12 @@ pub(super) fn register() {
             ("insertDebugSignpost:", encoder_noop_usize as usize),
             ("pushDebugGroup:", encoder_noop_usize as usize),
             ("popDebugGroup", encoder_noop as usize),
+            ("setColorStoreAction:atIndex:", encoder_set_color_store as usize),
+            ("setDepthStoreAction:", encoder_set_depth_store as usize),
+            ("setStencilStoreAction:", encoder_set_stencil_store as usize),
+            ("setColorStoreActionOptions:atIndex:", encoder_noop_two_usize as usize),
+            ("setDepthStoreActionOptions:", encoder_noop_usize as usize),
+            ("setStencilStoreActionOptions:", encoder_noop_usize as usize),
             ("endEncoding", encoder_end_encoding as usize),
         ],
     );
@@ -424,6 +430,33 @@ extern "C" fn encoder_draw_indexed_full(
             base_instance,
         },
     );
+}
+
+extern "C" fn encoder_set_color_store(this: Id, _: Sel, action: usize, index: usize) {
+    set_store_action(this, action, |pass| pass.color_attachments.get_mut(index)?.as_mut());
+}
+
+extern "C" fn encoder_set_depth_store(this: Id, _: Sel, action: usize) {
+    set_store_action(this, action, |pass| pass.depth_attachment.as_mut());
+}
+
+extern "C" fn encoder_set_stencil_store(this: Id, _: Sel, action: usize) {
+    set_store_action(this, action, |pass| pass.stencil_attachment.as_mut());
+}
+
+/// Decides what is kept of one attachment, for a pass that began with `MTLStoreActionUnknown`.
+fn set_store_action(
+    encoder: Id,
+    action: usize,
+    attachment: impl FnOnce(&mut RenderPassSpec) -> Option<&mut RenderAttachmentSpec>,
+) {
+    let mut encoders = render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let open = encoders.get_mut(&encoder).filter(|state| !state.ended);
+    if let Some(attachment) = open.and_then(|state| attachment(&mut state.pass)) {
+        attachment.store_action = action;
+    }
 }
 
 extern "C" fn encoder_end_encoding(this: Id, _: Sel) {

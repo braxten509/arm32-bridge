@@ -458,6 +458,11 @@ impl Translator<'_> {
         {
             return self.helper_call(name, arguments);
         }
+        if let ("is_function_constant_defined", [MslExpression::Ident(wanted)]) = (name, arguments) {
+            let mut constants = self.program.constants.iter();
+            let given = constants.any(|item| item.constant.name == *wanted && item.given.is_some());
+            return Ok(Term::value(given.to_string(), Shape::Scalar(Scalar::Bool)));
+        }
         if matches!(name, "threadgroup_barrier" | "simdgroup_barrier") {
             self.pending.push("memoryBarrierShared();".to_string());
             return Ok(Term::Nothing("barrier()".to_string()));
