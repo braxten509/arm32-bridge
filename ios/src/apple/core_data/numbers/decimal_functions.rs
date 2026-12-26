@@ -7,7 +7,7 @@
 //! Main parts, in order: `register`, the locale helper shared with `super::decimal_number`, and
 //! the entry points.
 
-use super::decimal::{NsDecimal, OVERFLOW};
+use super::decimal::{NsDecimal, NO_ERROR, OVERFLOW};
 use crate::apple::core_data::{collections, string};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
@@ -21,6 +21,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("NSDecimalPower", decimal_power as usize);
     registry.function("NSDecimalCompare", decimal_compare as usize);
     registry.function("NSDecimalCompact", decimal_compact as usize);
+    registry.function("NSDecimalNormalize", decimal_normalize as usize);
     registry.function("NSDecimalString", decimal_string as usize);
     registry.function("NSDecimalCopy", decimal_copy as usize);
     registry.function("NSDecimalRound", decimal_round as usize);
@@ -130,6 +131,17 @@ unsafe extern "C" fn decimal_compact(number: *mut NsDecimal) {
     if !number.is_null() {
         number.write_unaligned(number.read_unaligned().compacted());
     }
+}
+
+/// Gives both numbers the same power of ten, so that their digits line up.
+unsafe extern "C" fn decimal_normalize(first: *mut NsDecimal, second: *mut NsDecimal, mode: usize) -> usize {
+    if first.is_null() || second.is_null() {
+        return NO_ERROR;
+    }
+    let (left, right, error) = first.read_unaligned().lined_up(&second.read_unaligned(), mode);
+    first.write_unaligned(left);
+    second.write_unaligned(right);
+    error
 }
 
 /// An autoreleased string, as the function's name implies no ownership.

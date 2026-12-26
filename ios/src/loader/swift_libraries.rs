@@ -78,6 +78,8 @@ pub(super) fn replacement(name: &str) -> Option<String> {
 pub(crate) fn layer_over(path: &str) -> Option<String> {
     let name = match swift_name(path) {
         Some(small) if DARWIN_PARTS.iter().any(|part| small == format!("libswift{part}.dylib")) => "Darwin",
+        // Programs that also run before iOS 26 look for its newer types here; ours are in the standard library.
+        Some("libswiftCompatibilitySpan.dylib") => "Core",
         Some(_) => return None,
         None => path.strip_prefix("/System/Library/")?.rsplit('/').next()?,
     };

@@ -136,6 +136,18 @@ pub fn register(_registry: &mut Registry) {
     cache::register();
 }
 
+/// The object saved under `key`, which must be of one of these classes, or hold only such ones.
+pub(crate) fn saved_object(coder: Id, key: &str, classes: &[&str]) -> Id {
+    let classes: Vec<Id> = classes.iter().map(|name| runtime::class_named(name)).collect();
+    let set = runtime::class_named("NSSet");
+    let allowed = runtime::send(set, "setWithArray:", &[array_from(&classes)]);
+    runtime::send(
+        coder,
+        "decodeObjectOfClasses:forKey:",
+        &[allowed, string::hand_out(key)],
+    )
+}
+
 /// Raises a Foundation `NSException` named `name` with `reason`.
 pub(crate) fn raise_named(name: &str, reason: String) {
     let created = runtime::send(

@@ -30,6 +30,7 @@ pub use formatting::{
 pub(crate) use locale::locale_identifier;
 pub use locale::{currency_digits, currency_symbol, locale_info, LocaleInfo};
 pub use parsing::{parse_amount, parse_number};
+pub(super) use units::{decode_double, encode_double};
 
 /// Registers `NSFormatter`, `NSNumberFormatter`, the `NSDecimal*` functions, and `NSDecimalNumber`'s
 /// arithmetic with its handler class.

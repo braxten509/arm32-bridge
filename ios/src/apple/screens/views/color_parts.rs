@@ -1,7 +1,7 @@
 //! `UIColor` made from, changed by, and taken apart into its parts.
 //!
 //! Used by `super::color::register`. Uses `super::color` (`channels`, `color`),
-//! `crate::apple::shared::{object, properties}` and `crate::apple_objects::runtime`.
+//! `crate::apple::shared::{object, properties}`, `asset_packs::standard_from_wide` and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, hue conversion both ways, constructors, and the getters,
 //! which fill in what the caller asks for.
@@ -9,6 +9,7 @@
 use super::color::{channels, color};
 use crate::apple::core_data::collections::general_text;
 use crate::apple::core_data::string;
+use crate::apple::graphics::asset_packs::standard_from_wide;
 use crate::apple::graphics::drawing::straight_pixels;
 use crate::apple::graphics::layers::is_kind;
 use crate::apple::shared::object::{class_methods, methods};
@@ -32,7 +33,7 @@ pub(super) fn register(class: Class) {
             ("initWithRed:green:blue:alpha:", init_with_red as usize),
             ("initWithWhite:alpha:", init_with_white as usize),
             ("initWithHue:saturation:brightness:alpha:", init_with_hue as usize),
-            ("initWithDisplayP3Red:green:blue:alpha:", init_with_red as usize),
+            ("initWithDisplayP3Red:green:blue:alpha:", init_with_wide_red as usize),
             ("initWithCGColor:", init_with_core_color as usize),
             ("initWithPatternImage:", init_with_pattern_image as usize),
             ("colorWithAlphaComponent:", with_alpha as usize),
@@ -94,9 +95,15 @@ extern "C" fn with_hue(_: Class, _: Sel, hue: f64, saturation: f64, brightness: 
     color(red, green, blue, alpha)
 }
 
-/// The screen is treated as plain sRGB, so the wider P3 numbers are taken as they are.
+/// The same shade in sRGB numbers, which reach past 0 and 1 for shades only a wide screen has.
 extern "C" fn with_wide_display(_: Class, _: Sel, red: f64, green: f64, blue: f64, alpha: f64) -> Id {
+    let [red, green, blue] = standard_from_wide([red, green, blue]);
     color(red, green, blue, alpha)
+}
+
+extern "C" fn init_with_wide_red(this: Id, _: Sel, red: f64, green: f64, blue: f64, alpha: f64) -> Id {
+    let [red, green, blue] = standard_from_wide([red, green, blue]);
+    fill(this, [red, green, blue, alpha])
 }
 
 /// `CGColor` and `UIColor` are the same object here.

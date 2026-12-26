@@ -126,6 +126,7 @@ pub(crate) use scroll::{
 pub(crate) use scroll_bars::scroll_view_came;
 pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
 pub(crate) use scroll_motion::frame_delay;
+pub use shadow::{make_shadow, shadow_parts};
 pub(crate) use spinners::spinner_show;
 pub(crate) use tables::{
     add_path, clear_selection, deselect_path, heading_parts, registered_class, same_path, select_path, selected,

@@ -7,8 +7,10 @@
 //! Uses `super::encoding`, `super::{make, make_in, string_class_for, units, Range}`,
 //! `crate::apple::shared::object::{class_methods, methods}`, and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: encoding table constant, `register_methods`, URL file helpers, legacy
+//! Main parts, in order: `register_methods`, URL file helpers, legacy
 //! C-string accessors, and encoding capability queries.
+
+use std::sync::OnceLock;
 
 use super::encoding::{
     can_encode, cstring_using, decode, detected_text, encode, get_cstring, init_with_contents_encoding,
@@ -17,22 +19,10 @@ use super::encoding::{
 };
 use super::{hand_out, make, make_units, new_for, units, Range};
 use crate::apple::core_data::files::{file_error, give, Doing};
-use crate::apple::core_data::{collections, data};
+use crate::apple::core_data::{collections, core_foundation, data, text_encodings};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-
-const AVAILABLE_ENCODINGS: [usize; 9] = [
-    NS_ASCII,
-    NS_UTF8,
-    NS_ISO_LATIN1,
-    NS_WINDOWS_LATIN1,
-    NS_MAC_ROMAN,
-    NS_UTF16,
-    NS_UTF16_LE,
-    NS_UTF32,
-    0,
-];
 
 /// `NSStringEncodingDetectionSuggestedEncodingsKey`.
 const SUGGESTED_ENCODINGS: &str = "NSStringEncodingDetectionSuggestedEncodingsKey";
@@ -144,20 +134,17 @@ fn file_url_path(url: Id) -> Id {
 }
 
 extern "C" fn available_string_encodings(_class: Class, _: Sel) -> *const usize {
-    AVAILABLE_ENCODINGS.as_ptr()
+    static ALL: OnceLock<Vec<usize>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let numbers = text_encodings::all().map(|number| core_foundation::ns_number(number) as usize);
+        numbers.chain([0]).collect()
+    })
+    .as_ptr()
 }
 
 extern "C" fn localized_name_of_encoding(_class: Class, _: Sel, encoding: usize) -> Id {
-    let label = match encoding {
-        NS_ASCII => "Western (ASCII)",
-        NS_UTF8 => "Unicode (UTF-8)",
-        NS_ISO_LATIN1 => "Western (ISO Latin 1)",
-        NS_WINDOWS_LATIN1 => "Western (Windows Latin 1)",
-        NS_MAC_ROMAN => "Western (Mac OS Roman)",
-        NS_UTF16 | NS_UTF16_LE => "Unicode (UTF-16)",
-        NS_UTF32 | NS_UTF32_LE => "Unicode (UTF-32)",
-        _ => "Unicode",
-    };
+    // Apple only names these; the others get empty text.
+    let label = core_foundation::name_of_encoding(core_foundation::cf_encoding(encoding as u64)).unwrap_or("");
     hand_out(label)
 }
 

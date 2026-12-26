@@ -35,6 +35,8 @@ cipher = "0.4"
 des = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 dlmalloc = "0.2.14"
+# Japanese, Chinese and Korean text encodings.
+encoding_rs = "0.8"
 libc = "0.2.190"
 # Pure-Rust LZFSE and LZVN, the packing inside `Assets.car` picture packs.
 lzfse_rust = "0.2.1"

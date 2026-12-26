@@ -3,7 +3,7 @@
 //! Used by `super::register` to wire encoding and file I/O selectors onto `NSString`, and exported
 //! via `super::encode` for callers converting UTF-16 code units into Apple string encodings.
 //!
-//! Uses `super` storage helpers, `crate::apple::core_data::{core_foundation, data}`,
+//! Uses `super` storage helpers, `crate::apple::core_data::{core_foundation, data, text_encodings}`,
 //! `crate::apple::core_data::files`, `crate::apple::shared::{counted, object}`, and
 //! `crate::apple_objects::runtime`.
 //!
@@ -15,46 +15,54 @@ use std::sync::Mutex;
 
 use super::{casing, compare, get, new_for, other_storage, set, text, units};
 use crate::apple::core_data::files::{encoding_error, file_error, give, save, Doing};
-use crate::apple::core_data::{core_foundation, data, text_rules};
+use crate::apple::core_data::{core_foundation, data, text_encodings, text_rules};
 use crate::apple::services::paths;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 
 pub(super) const NS_ASCII: usize = 1;
+pub(super) const NS_NEXTSTEP: usize = 2;
 pub(super) const NS_UTF8: usize = 4;
 pub(super) const NS_ISO_LATIN1: usize = 5;
 pub(super) const NS_UTF16: usize = 10;
 pub(super) const NS_UTF16_LE: usize = 0x9400_0100;
+pub(super) const NS_UTF16_BE: usize = 0x9000_0100;
 pub(super) const NS_UTF32_LE: usize = 0x9C00_0100;
+pub(super) const NS_UTF32_BE: usize = 0x9800_0100;
 pub(super) const NS_UTF32: usize = 0x8C00_0100;
 pub(super) const NS_WINDOWS_LATIN1: usize = 12;
 /// `NSMacOSRomanStringEncoding`: iOS's `+defaultCStringEncoding`.
 pub(super) const NS_MAC_ROMAN: usize = 30;
 const UTF16_BOM: u16 = 0xFEFF;
-const HIGH_BYTE_START: usize = 0x80;
+
+/// The Core Foundation number of an encoding that `text_encodings` knows, or nothing.
+fn listed(encoding: usize) -> Option<u32> {
+    let number = core_foundation::cf_encoding(encoding as u64);
+    text_encodings::is_known(number).then_some(number)
+}
 
 /// Encodes UTF-16 code units into bytes using an Apple `NSStringEncoding` constant.
 pub fn encode(units: &[u16], encoding: usize) -> Vec<u8> {
-    if let Some(high) = high_table(encoding) {
-        return String::from_utf16_lossy(units)
-            .chars()
-            .map(|character| match character as u32 {
-                ascii @ 0..=0x7F => ascii as u8,
-                code => high
-                    .iter()
-                    .position(|&mapped| mapped != 0 && mapped as u32 == code)
-                    .map_or(b'?', |i| HIGH_BYTE_START as u8 + i as u8),
-            })
-            .collect();
-    }
+    let wide = |to_bytes: fn(u32) -> [u8; 4]| {
+        let text = String::from_utf16_lossy(units);
+        text.chars().flat_map(|letter| to_bytes(letter as u32)).collect()
+    };
     match encoding {
         NS_UTF16 | NS_UTF16_LE => units.iter().flat_map(|unit| unit.to_le_bytes()).collect(),
-        NS_UTF32 | NS_UTF32_LE => String::from_utf16_lossy(units)
+        NS_UTF16_BE => units.iter().flat_map(|unit| unit.to_be_bytes()).collect(),
+        NS_UTF32 | NS_UTF32_LE => wide(u32::to_le_bytes),
+        NS_UTF32_BE => wide(u32::to_be_bytes),
+        // A letter of two units leaves one mark in ASCII and two elsewhere.
+        NS_ASCII => String::from_utf16_lossy(units)
             .chars()
-            .flat_map(|character| (character as u32).to_le_bytes())
+            .map(|letter| match letter {
+                '\u{2028}' => b'\n',
+                _ if letter.is_ascii() => letter as u8,
+                _ => b'?',
+            })
             .collect(),
-        NS_ISO_LATIN1 | NS_ASCII => units
+        NS_ISO_LATIN1 => units
             .iter()
             .map(|&unit| {
                 if can_encode(&[unit], encoding) {
@@ -64,53 +72,56 @@ pub fn encode(units: &[u16], encoding: usize) -> Vec<u8> {
                 }
             })
             .collect(),
-        _ => String::from_utf16_lossy(units).into_bytes(),
+        NS_UTF8 => String::from_utf16_lossy(units).into_bytes(),
+        _ => listed(encoding)
+            .and_then(|number| text_encodings::write(units, number, true))
+            .unwrap_or_else(|| String::from_utf16_lossy(units).into_bytes()),
     }
 }
 
-pub(super) fn decode(bytes: &[u8], encoding: usize) -> Option<Vec<u16>> {
-    if let Some(high) = high_table(encoding) {
-        // cp1252's five unused bytes keep their own value, as Windows does.
-        return Some(
-            bytes
-                .iter()
-                .map(|&byte| {
-                    if (byte as usize) < HIGH_BYTE_START || high[byte as usize - HIGH_BYTE_START] == 0 {
-                        byte as u16
-                    } else {
-                        high[byte as usize - HIGH_BYTE_START]
-                    }
-                })
-                .collect(),
-        );
-    }
-    Some(match encoding {
-        NS_ASCII if !bytes.is_ascii() => return None,
-        NS_ASCII | NS_UTF8 => std::str::from_utf8(bytes).ok()?.encode_utf16().collect(),
-        NS_ISO_LATIN1 => bytes.iter().map(|&byte| byte as u16).collect(),
-        NS_UTF16 | NS_UTF16_LE => {
-            let mut decoded: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                .collect();
-            if decoded.first() == Some(&UTF16_BOM) {
-                decoded.remove(0);
+/// The text of `bytes`, or nothing when they are not text in this encoding.
+pub(crate) fn decode(bytes: &[u8], encoding: usize) -> Option<Vec<u16>> {
+    let pairs = |bytes: &[u8], read: fn([u8; 2]) -> u16| -> Option<Vec<u16>> {
+        // An odd byte at the end is left out, but a single one is no text.
+        (bytes.len() != 1).then(|| bytes.chunks_exact(2).map(|pair| read([pair[0], pair[1]])).collect())
+    };
+    let wide = |bytes: &[u8], read: fn([u8; 4]) -> u32| -> Option<Vec<u16>> {
+        let letters = bytes.chunks_exact(4);
+        if !letters.remainder().is_empty() {
+            return None;
+        }
+        let text: Option<String> = letters
+            .map(|quad| char::from_u32(read([quad[0], quad[1], quad[2], quad[3]])))
+            .collect();
+        Some(text?.encode_utf16().collect())
+    };
+    match encoding {
+        NS_UTF8 => Some(std::str::from_utf8(bytes).ok()?.encode_utf16().collect()),
+        // Apple takes bytes past the end of ASCII too.
+        NS_ISO_LATIN1 | NS_ASCII => Some(bytes.iter().map(|&byte| byte as u16).collect()),
+        // Without a mark for the order of bytes, the high one comes first.
+        NS_UTF16 => match bytes {
+            [0xFF, 0xFE, rest @ ..] => pairs(rest, u16::from_le_bytes),
+            [0xFE, 0xFF, rest @ ..] => pairs(rest, u16::from_be_bytes),
+            _ => pairs(bytes, u16::from_be_bytes),
+        },
+        NS_UTF16_LE => pairs(bytes, u16::from_le_bytes),
+        NS_UTF16_BE => pairs(bytes, u16::from_be_bytes),
+        NS_UTF32 => match bytes {
+            [0xFF, 0xFE, 0, 0, rest @ ..] => wide(rest, u32::from_le_bytes),
+            [0, 0, 0xFE, 0xFF, rest @ ..] => wide(rest, u32::from_be_bytes),
+            _ => wide(bytes, u32::from_be_bytes),
+        },
+        NS_UTF32_LE => wide(bytes, u32::from_le_bytes),
+        NS_UTF32_BE => wide(bytes, u32::from_be_bytes),
+        _ => match listed(encoding) {
+            Some(number) => text_encodings::read(bytes, number),
+            None => {
+                crate::log!("string encoding {encoding:#x} not known, read as UTF-8");
+                Some(String::from_utf8_lossy(bytes).encode_utf16().collect())
             }
-            decoded
-        }
-        NS_UTF32 | NS_UTF32_LE => {
-            let decoded: String = bytes
-                .chunks_exact(4)
-                .filter_map(|quad| char::from_u32(u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]])))
-                .filter(|&character| character != '\u{FEFF}')
-                .collect();
-            decoded.encode_utf16().collect()
-        }
-        _ => {
-            crate::log!("string encoding {encoding:#x} not known, read as UTF-8");
-            String::from_utf8_lossy(bytes).encode_utf16().collect()
-        }
-    })
+        },
+    }
 }
 
 pub(super) fn register_methods(string: Class) {
@@ -171,27 +182,11 @@ pub(super) fn register_methods(string: Class) {
 
 /// Whether every character has a place in the encoding.
 pub(super) fn can_encode(all: &[u16], encoding: usize) -> bool {
-    if text_rules::is_ascii(all) {
-        return true;
-    }
-    if let Some(high) = high_table(encoding) {
-        return all
-            .iter()
-            .all(|&unit| unit <= 0x7F || high.iter().any(|&mapped| mapped != 0 && mapped == unit));
-    }
     match encoding {
-        NS_ASCII => false,
+        NS_ASCII => text_rules::is_ascii(all),
         NS_ISO_LATIN1 => all.iter().all(|&unit| unit <= 0xFF),
-        _ => true,
-    }
-}
-
-/// Returns the lookup table for bytes `0x80..=0xFF` of a supported single-byte encoding.
-fn high_table(encoding: usize) -> Option<&'static [u16; 128]> {
-    match encoding {
-        NS_MAC_ROMAN => Some(&core_foundation::MAC_ROMAN_HIGH),
-        NS_WINDOWS_LATIN1 => Some(&core_foundation::WINDOWS_LATIN1_HIGH),
-        _ => None,
+        NS_UTF8 | NS_UTF16 | NS_UTF16_LE | NS_UTF16_BE | NS_UTF32 | NS_UTF32_LE | NS_UTF32_BE => true,
+        _ => listed(encoding).is_none_or(|number| text_encodings::write(all, number, false).is_some()),
     }
 }
 
@@ -427,11 +422,12 @@ extern "C" fn data_using_encoding_lossy(this: Id, _: Sel, encoding: usize, lossy
         if lossy == 0 {
             return 0;
         }
+        let drops_accents = [NS_ASCII, NS_NEXTSTEP, NS_ISO_LATIN1, NS_WINDOWS_LATIN1, NS_MAC_ROMAN].contains(&encoding);
         all = all
             .iter()
             .map(|&unit| {
                 let plain = casing::folded(&[unit], compare::DIACRITIC_INSENSITIVE);
-                if can_encode(&[unit], encoding) || plain.len() != 1 {
+                if !drops_accents || can_encode(&[unit], encoding) || plain.len() != 1 {
                     unit
                 } else {
                     plain[0]

@@ -1,21 +1,20 @@
-//! Reads an attributed string out of document data: plain text or HTML.
+//! Reads an attributed string out of document data: plain text, HTML, or Rich Text with or without files.
 //!
 //! Used by `super::attributed`, which calls `register` after making `NSAttributedString`. Uses
-//! `super::{html_text, attributed_runs, collections, data, string}`, `screens::controls` (fonts),
-//! `graphics::drawing` (colours), `services::extras` (errors), `shared`, `apple_objects::runtime`,
+//! `super::{html_text, attributed_runs, collections, data, file_wrapper, rich_text, string}`, `screens::controls`
+//! (fonts), `graphics::drawing` (colours), `services::extras` (errors), `shared`, `apple_objects::runtime`,
 //! and `loader::symbols`.
 //!
-//! Rich Text (`.rtf`) documents cannot be read here; asking for one gives nil and an `NSError`,
-//! as iOS does for data it cannot read.
-//!
 //! Main parts, in order: document type and encoding constants, `register`, the Objective-C
-//! initialiser, decoding of the bytes, and the building of the attribute runs.
+//! initialisers, decoding of the bytes, and the building of the attribute runs.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::attributed_runs::{save_runs, AttributeRun};
+use super::attributed_runs::{pairs_from_dictionary, save_runs, AttributeRun};
 use super::html_text::{self, TextStyle};
-use crate::apple::core_data::{collections, data, string};
+use super::rich_text::{self, attributes, facts};
+use crate::apple::core_data::files::{file_error, give, Doing};
+use crate::apple::core_data::{collections, data, file_wrapper, string};
 use crate::apple::graphics::drawing::make_color;
 use crate::apple::screens::controls;
 use crate::apple::services::extras;
@@ -25,12 +24,12 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
 /// The value of `NSDocumentTypeDocumentAttribute` itself.
-const DOCUMENT_TYPE_KEY: &str = "DocumentType";
-const ENCODING_KEY: &str = "CharacterEncoding";
-const HTML_TYPE: &str = "NSHTML";
-const PLAIN_TYPE: &str = "NSPlainText";
-const RICH_TEXT_TYPE: &str = "NSRTF";
-const RICH_TEXT_WITH_FILES_TYPE: &str = "NSRTFD";
+pub(super) const DOCUMENT_TYPE_KEY: &str = "DocumentType";
+pub(super) const ENCODING_KEY: &str = "CharacterEncoding";
+pub(super) const HTML_TYPE: &str = "NSHTML";
+pub(super) const PLAIN_TYPE: &str = "NSPlainText";
+pub(super) const RICH_TEXT_TYPE: &str = "NSRTF";
+pub(super) const RICH_TEXT_WITH_FILES_TYPE: &str = "NSRTFD";
 /// `NSStringEncoding` values.
 const UTF8_ENCODING: usize = 4;
 const LATIN1_ENCODING: usize = 5;
@@ -43,6 +42,14 @@ const CHARSET_SEARCH_BYTES: usize = 1024;
 const ITALIC_TRAIT: isize = 1;
 const BOLD_TRAIT: isize = 2;
 const SINGLE_LINE_STYLE: i64 = 1;
+/// How data with a whole package in it starts.
+const PACKAGE_START: &[u8] = b"rtfd\0\0\0\0";
+/// The text of a package lies in this file.
+pub(super) const PACKAGE_TEXT: &str = "TXT.rtf";
+/// The paper Apple takes for documents that name none, and its top, left, bottom and right margins.
+const PAGE_SIZE: [f64; 2] = [612.0, 792.0];
+const PAGE_MARGINS: [f64; 4] = [72.0, 90.0, 72.0, 90.0];
+const DEFAULTS_KEY: &str = "DefaultAttributes";
 
 /// Registers the document type constants and `-initWithData:options:documentAttributes:error:`.
 pub(super) fn register(registry: &mut Registry) {
@@ -58,12 +65,28 @@ pub(super) fn register(registry: &mut Registry) {
     }
     methods(
         runtime::class_named("NSAttributedString"),
-        &[(
-            "initWithData:options:documentAttributes:error:",
-            init_with_data as usize,
-        )],
+        &[
+            (
+                "initWithData:options:documentAttributes:error:",
+                init_with_data as usize,
+            ),
+            ("initWithURL:options:documentAttributes:error:", init_with_url as usize),
+        ],
+    );
+    methods(
+        runtime::class_named("NSMutableAttributedString"),
+        &[
+            (
+                "readFromData:options:documentAttributes:error:",
+                read_from_data as usize,
+            ),
+            ("readFromURL:options:documentAttributes:error:", read_from_url as usize),
+        ],
     );
 }
+
+/// What a document held besides its text: Apple's facts, or the number of Cocoa's error.
+type Read = Result<Vec<(&'static str, rich_text::Fact)>, isize>;
 
 extern "C" fn init_with_data(
     this: Id,
@@ -73,60 +96,237 @@ extern "C" fn init_with_data(
     document_attributes: *mut Id,
     error: *mut Id,
 ) -> Id {
-    let bytes = if contents == 0 {
-        None
-    } else {
-        Some(data::bytes(contents))
+    let read = match contents {
+        0 => Err(CORRUPT_FILE_ERROR),
+        _ => read_bytes(this, &data::bytes(contents), options, None),
     };
-    let document_type = bytes.as_deref().map(|bytes| {
-        let asked = option(options, DOCUMENT_TYPE_KEY);
-        if asked == 0 {
-            sniff(bytes).to_string()
-        } else {
-            string::get(asked)
+    finish(this, read, document_attributes, error)
+}
+
+extern "C" fn init_with_url(
+    this: Id,
+    _: Sel,
+    url: Id,
+    options: Id,
+    document_attributes: *mut Id,
+    error: *mut Id,
+) -> Id {
+    let path = if url == 0 { 0 } else { runtime::send(url, "path", &[]) };
+    let path = if path == 0 { String::new() } else { string::get(path) };
+    if !std::path::Path::new(&path).is_dir() {
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(problem) => {
+                give(error, file_error(Doing::Reading, &path, &problem));
+                runtime::send(this, "release", &[]);
+                return 0;
+            }
+        };
+        let ending = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+        let named = matches!(ending.as_str(), "html" | "htm").then_some(HTML_TYPE);
+        let read = read_bytes(this, &bytes, options, named);
+        return finish(this, read, document_attributes, error);
+    }
+    let empty = runtime::send(runtime::class_named("NSFileWrapper"), "alloc", &[]);
+    let wrapper = runtime::send(empty, "initWithURL:options:error:", &[url, 0, error as usize]);
+    if wrapper == 0 {
+        runtime::send(this, "release", &[]);
+        return 0;
+    }
+    let read = read_package(this, wrapper);
+    counted::release(wrapper);
+    finish(this, read, document_attributes, error)
+}
+
+/// Hands out the facts, or the error; answers `this`, or nil when nothing was read.
+fn finish(this: Id, read: Read, document_attributes: *mut Id, error: *mut Id) -> Id {
+    match read {
+        Ok(known) => {
+            if !document_attributes.is_null() {
+                let dictionary = facts::to_dictionary(&known);
+                unsafe { *document_attributes = counted::autorelease(dictionary) };
+            }
+            this
         }
-    });
+        Err(code) => {
+            let words = "The file couldn't be opened because it isn't in the correct format.";
+            give(
+                error,
+                counted::autorelease(extras::error("NSCocoaErrorDomain", code, words)),
+            );
+            // An initialiser that answers nil lets go of its object.
+            runtime::send(this, "release", &[]);
+            0
+        }
+    }
+}
+
+/// Replaces the text with the document that `read` makes of a new string.
+fn replace_with(this: Id, read: impl FnOnce(Id) -> Id) -> bool {
+    let empty = runtime::send(runtime::class_named("NSAttributedString"), "alloc", &[]);
+    let fresh = read(empty);
+    if fresh == 0 {
+        return false;
+    }
+    runtime::send(this, "setAttributedString:", &[fresh]);
+    counted::release(fresh);
+    true
+}
+
+extern "C" fn read_from_data(
+    this: Id,
+    selector: Sel,
+    contents: Id,
+    options: Id,
+    facts: *mut Id,
+    error: *mut Id,
+) -> bool {
+    replace_with(this, |fresh| {
+        init_with_data(fresh, selector, contents, options, facts, error)
+    })
+}
+
+extern "C" fn read_from_url(this: Id, selector: Sel, url: Id, options: Id, facts: *mut Id, error: *mut Id) -> bool {
+    replace_with(this, |fresh| init_with_url(fresh, selector, url, options, facts, error))
+}
+
+fn read_bytes(this: Id, bytes: &[u8], options: Id, named: Option<&str>) -> Read {
+    let document_type = match (option(options, DOCUMENT_TYPE_KEY), named) {
+        (0, Some(named)) => named.to_string(),
+        (0, None) => sniff(bytes).to_string(),
+        (asked, _) => string::get(asked),
+    };
     let encoding = match option(options, ENCODING_KEY) {
         0 => None,
         number => Some(collections::number_as_i64(number) as usize),
     };
-    let read = match (bytes.as_deref(), document_type.as_deref()) {
-        (Some(bytes), Some(HTML_TYPE)) => decode_html(bytes, encoding).map(|html| store_html(this, &html)),
-        (Some(bytes), Some(PLAIN_TYPE)) => decode_plain(bytes, encoding).map(|text| store_plain(this, &text)),
-        (_, other) => {
-            crate::log!(
-                "attributed string: document type {} cannot be read",
-                other.unwrap_or("(no data)")
-            );
-            None
+    match document_type.as_str() {
+        HTML_TYPE => {
+            let html = decode_html(bytes, encoding).ok_or(CORRUPT_FILE_ERROR)?;
+            store_html(this, &html);
         }
+        PLAIN_TYPE => {
+            let text = decode_plain(bytes, encoding).ok_or(CORRUPT_FILE_ERROR)?;
+            store_plain(this, &text, option(options, DEFAULTS_KEY));
+        }
+        RICH_TEXT_TYPE => return read_rich_text(this, bytes, 0),
+        RICH_TEXT_WITH_FILES_TYPE => {
+            let contents = data::make(bytes);
+            let empty = runtime::send(runtime::class_named("NSFileWrapper"), "alloc", &[]);
+            let wrapper = runtime::send(empty, "initWithSerializedRepresentation:", &[contents]);
+            counted::release(contents);
+            if wrapper == 0 {
+                return Err(CORRUPT_FILE_ERROR);
+            }
+            let read = read_package(this, wrapper);
+            counted::release(wrapper);
+            return read;
+        }
+        other => {
+            crate::log!("attributed string: document type {other} cannot be read");
+            return Err(CORRUPT_FILE_ERROR);
+        }
+    }
+    let words = |text: &str| rich_text::Fact::Words(text.to_string());
+    if document_type == PLAIN_TYPE {
+        let encoding = encoding.unwrap_or(match std::str::from_utf8(bytes) {
+            Ok(_) => UTF8_ENCODING,
+            Err(_) => LATIN1_ENCODING,
+        });
+        return Ok(vec![
+            (DOCUMENT_TYPE_KEY, words(PLAIN_TYPE)),
+            (ENCODING_KEY, rich_text::Fact::Whole(encoding as i64)),
+            ("UTI", words("public.plain-text")),
+        ]);
+    }
+    let [top, left, bottom, right] = PAGE_MARGINS;
+    Ok(vec![
+        (DOCUMENT_TYPE_KEY, words(HTML_TYPE)),
+        ("UTI", words("public.html")),
+        ("Converted", rich_text::Fact::Whole(-1)),
+        ("PaperSize", rich_text::Fact::Size(PAGE_SIZE[0], PAGE_SIZE[1])),
+        ("PaperMargin", rich_text::Fact::Edges(PAGE_MARGINS)),
+        ("TopMargin", rich_text::Fact::Number(top)),
+        ("LeftMargin", rich_text::Fact::Number(left)),
+        ("BottomMargin", rich_text::Fact::Number(bottom)),
+        ("RightMargin", rich_text::Fact::Number(right)),
+    ])
+}
+
+/// Reads the text of a package whose other files hang in it.
+fn read_package(this: Id, wrapper: Id) -> Read {
+    let contents = match file_wrapper::is_folder(wrapper, 0) {
+        true => match collections::dictionary_named(file_wrapper::inner_wrappers(wrapper, 0), PACKAGE_TEXT) {
+            0 => return Err(CORRUPT_FILE_ERROR),
+            text => file_wrapper::file_contents(text, 0),
+        },
+        false => return Err(CORRUPT_FILE_ERROR),
     };
-    if read.is_none() {
-        if !error.is_null() {
-            let made = extras::error(
-                "NSCocoaErrorDomain",
-                CORRUPT_FILE_ERROR,
-                "The file couldn't be opened because it isn't in the correct format.",
-            );
-            unsafe { *error = counted::autorelease(made) };
+    let mut known = read_rich_text(this, &data::bytes(contents), wrapper)?;
+    for (name, fact) in &mut known {
+        match *name {
+            "DocumentType" => *fact = rich_text::Fact::Words(RICH_TEXT_WITH_FILES_TYPE.to_string()),
+            "UTI" => *fact = rich_text::Fact::Words("com.apple.rtfd".to_string()),
+            _ => {}
         }
-        // An initialiser that answers nil lets go of its object.
-        runtime::send(this, "release", &[]);
-        return 0;
     }
-    if !document_attributes.is_null() {
-        let key = string::make(DOCUMENT_TYPE_KEY);
-        let value = string::make(document_type.as_deref().unwrap_or(PLAIN_TYPE));
-        let dictionary = collections::dictionary_from(&[(key, value)]);
-        counted::release(key);
-        counted::release(value);
-        unsafe { *document_attributes = counted::autorelease(dictionary) };
+    Ok(known)
+}
+
+/// Reads Rich Text; `package` holds the files it speaks of, if any.
+fn read_rich_text(this: Id, bytes: &[u8], package: Id) -> Read {
+    let document = rich_text::read(bytes)?;
+    let files = match package {
+        0 => 0,
+        package => file_wrapper::inner_wrappers(package, 0),
+    };
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    let mut made = Vec::new();
+    // Paragraphs in a row that are set the same way share one style.
+    let mut last_style: Option<(&rich_text::Paragraph, Id)> = None;
+    for piece in &document.pieces {
+        let attachment = match &piece.look.attachment {
+            Some(name) => {
+                let file = if files == 0 {
+                    0
+                } else {
+                    collections::dictionary_named(files, name)
+                };
+                if file == 0 {
+                    continue;
+                }
+                let empty = runtime::send(runtime::class_named("NSTextAttachment"), "alloc", &[]);
+                let attachment = runtime::send(empty, "init", &[]);
+                runtime::send(attachment, "setFileWrapper:", &[file]);
+                made.push(attachment);
+                Some(attachment)
+            }
+            None => None,
+        };
+        let style = piece.paragraph.as_ref().map(|paragraph| match last_style {
+            Some((last, style)) if last == paragraph => style,
+            _ => {
+                let style = attributes::style_of(paragraph);
+                made.push(style);
+                last_style = Some((paragraph, style));
+                style
+            }
+        });
+        text.push_str(&piece.text);
+        runs.push(AttributeRun {
+            length: piece.text.encode_utf16().count(),
+            attributes: attributes::attributes_of(&piece.look, style, attachment, &mut made),
+        });
     }
-    this
+    save_runs(this, &text, runs);
+    // The runs hold their own references now.
+    made.into_iter().for_each(counted::release);
+    Ok(document.facts)
 }
 
 /// The entry of the options dictionary under `key`, or nil.
-fn option(options: Id, key: &str) -> Id {
+pub(super) fn option(options: Id, key: &str) -> Id {
     if options == 0 {
         return 0;
     }
@@ -138,6 +338,9 @@ fn option(options: Id, key: &str) -> Id {
 
 /// The document type of data given without one.
 fn sniff(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(PACKAGE_START) {
+        return RICH_TEXT_WITH_FILES_TYPE;
+    }
     let head = &bytes[..bytes.len().min(CHARSET_SEARCH_BYTES)];
     // UTF-16 text reads as markup only after its byte order mark has been obeyed.
     let start = decode_marked(head)
@@ -224,14 +427,15 @@ fn decode_plain(bytes: &[u8], encoding: Option<usize>) -> Option<String> {
     }
 }
 
-fn store_plain(this: Id, text: &str) {
+/// Plain text looks the way the program asked for, if it did.
+fn store_plain(this: Id, text: &str, defaults: Id) {
     let length = text.encode_utf16().count();
     let runs = if length == 0 {
         Vec::new()
     } else {
         vec![AttributeRun {
             length,
-            attributes: Vec::new(),
+            attributes: pairs_from_dictionary(defaults),
         }]
     };
     save_runs(this, text, runs);

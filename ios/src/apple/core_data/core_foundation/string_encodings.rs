@@ -4,53 +4,28 @@
 //! codepage conversions, external representations, Pascal strings, and debug logging.
 //!
 //! Uses `super::{allocator_frees, encodings, strings, strings_extras, CFRange}`,
-//! `crate::apple::core_data::{data, string}`, `crate::apple_objects::runtime`, and
+//! `crate::apple::core_data::{data, string, text_encodings}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`.
 //!
-//! Main parts, in order: codepage constants and available-encodings table, `register`, Pascal
+//! Main parts, in order: `register`, Pascal
 //! helpers, and encoding/Pascal/`CFShow*` C entry points.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::encodings::{
-    decoded, encoded, CF_ASCII, CF_INVALID, CF_ISO_LATIN1, CF_MAC_ROMAN, CF_NON_LOSSY_ASCII, CF_UTF16, CF_UTF16_BE,
-    CF_UTF16_LE, CF_UTF32, CF_UTF32_BE, CF_UTF32_LE, CF_UTF8, CF_WINDOWS_LATIN1,
+    decoded, encoded, CF_ASCII, CF_INVALID, CF_ISO_LATIN1, CF_NON_LOSSY_ASCII, CF_UTF16, CF_UTF16_BE, CF_UTF16_LE,
+    CF_UTF32, CF_UTF32_BE, CF_UTF32_LE, CF_UTF7, CF_UTF8,
 };
 use super::strings::cf_string_get_bytes;
 use super::strings_extras::utf16_units;
 use super::{allocator_frees, CFRange};
-use crate::apple::core_data::{data, string};
+use crate::apple::core_data::{data, string, text_encodings};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
 const MAX_PASCAL_STRING_LENGTH: usize = 255;
-const WINDOWS_CP_MAC_ROMAN: u32 = 10000;
-const WINDOWS_CP_LATIN1: u32 = 1252;
-const WINDOWS_CP_ISO_LATIN1: u32 = 28591;
-const WINDOWS_CP_ASCII: u32 = 20127;
-const WINDOWS_CP_UTF8: u32 = 65001;
-const WINDOWS_CP_UTF16_LE: u32 = 1200;
-const WINDOWS_CP_UTF16_BE: u32 = 1201;
-const WINDOWS_CP_UTF32_LE: u32 = 12000;
-const WINDOWS_CP_UTF32_BE: u32 = 12001;
-const INVALID_WINDOWS_CODEPAGE: u32 = 0xFFFF_FFFF;
-
-static AVAILABLE_ENCODINGS: [u32; 13] = [
-    CF_UTF8,
-    CF_UTF16,
-    CF_UTF16_LE,
-    CF_UTF16_BE,
-    CF_UTF32,
-    CF_UTF32_LE,
-    CF_UTF32_BE,
-    CF_ASCII,
-    CF_ISO_LATIN1,
-    CF_MAC_ROMAN,
-    CF_WINDOWS_LATIN1,
-    CF_NON_LOSSY_ASCII,
-    CF_INVALID,
-];
+const NO_WINDOWS_PAGE: u32 = 0xFFFF_FFFF;
 
 /// Registers the 18 encoding metadata, Pascal string, and `CFShow*` C functions.
 pub(super) fn register(registry: &mut Registry) {
@@ -148,51 +123,15 @@ extern "C" fn cf_string_append_pascal_string(text: Id, pascal: *const u8, encodi
 }
 
 extern "C" fn cf_string_convert_encoding_to_iana(encoding: u32) -> Id {
-    let name = match encoding {
-        CF_UTF8 => "UTF-8",
-        CF_UTF16 => "UTF-16",
-        CF_UTF16_BE => "UTF-16BE",
-        CF_UTF16_LE => "UTF-16LE",
-        CF_UTF32 => "UTF-32",
-        CF_UTF32_BE => "UTF-32BE",
-        CF_UTF32_LE => "UTF-32LE",
-        CF_ASCII => "US-ASCII",
-        CF_ISO_LATIN1 => "ISO-8859-1",
-        CF_MAC_ROMAN => "macintosh",
-        CF_WINDOWS_LATIN1 => "windows-1252",
-        _ => return 0,
-    };
-    string::make(name)
+    text_encodings::internet_name(encoding).map_or(0, string::make)
 }
 
 extern "C" fn cf_string_convert_encoding_to_windows_codepage(encoding: u32) -> u32 {
-    match encoding {
-        CF_MAC_ROMAN => WINDOWS_CP_MAC_ROMAN,
-        CF_WINDOWS_LATIN1 => WINDOWS_CP_LATIN1,
-        CF_ISO_LATIN1 => WINDOWS_CP_ISO_LATIN1,
-        CF_ASCII => WINDOWS_CP_ASCII,
-        CF_UTF8 => WINDOWS_CP_UTF8,
-        CF_UTF16 | CF_UTF16_LE => WINDOWS_CP_UTF16_LE,
-        CF_UTF16_BE => WINDOWS_CP_UTF16_BE,
-        CF_UTF32 | CF_UTF32_LE => WINDOWS_CP_UTF32_LE,
-        CF_UTF32_BE => WINDOWS_CP_UTF32_BE,
-        _ => INVALID_WINDOWS_CODEPAGE,
-    }
+    text_encodings::windows_page(encoding).unwrap_or(NO_WINDOWS_PAGE)
 }
 
-extern "C" fn cf_string_convert_windows_codepage_to_encoding(codepage: u32) -> u32 {
-    match codepage {
-        WINDOWS_CP_MAC_ROMAN => CF_MAC_ROMAN,
-        WINDOWS_CP_LATIN1 => CF_WINDOWS_LATIN1,
-        WINDOWS_CP_ISO_LATIN1 => CF_ISO_LATIN1,
-        WINDOWS_CP_ASCII => CF_ASCII,
-        WINDOWS_CP_UTF8 => CF_UTF8,
-        WINDOWS_CP_UTF16_LE => CF_UTF16_LE,
-        WINDOWS_CP_UTF16_BE => CF_UTF16_BE,
-        WINDOWS_CP_UTF32_LE => CF_UTF32_LE,
-        WINDOWS_CP_UTF32_BE => CF_UTF32_BE,
-        _ => CF_INVALID,
-    }
+extern "C" fn cf_string_convert_windows_codepage_to_encoding(page: u32) -> u32 {
+    text_encodings::encoding_of_page(page).unwrap_or(CF_INVALID)
 }
 
 extern "C" fn cf_string_create_external_representation(
@@ -272,19 +211,19 @@ extern "C" fn cf_string_create_with_pascal_string_no_copy(
 }
 
 extern "C" fn cf_string_get_list_of_available_encodings() -> *const u32 {
-    AVAILABLE_ENCODINGS.as_ptr()
+    static ALL: OnceLock<Vec<u32>> = OnceLock::new();
+    ALL.get_or_init(|| text_encodings::all().chain([CF_INVALID]).collect())
+        .as_ptr()
 }
 
-extern "C" fn cf_string_get_most_compatible_mac_encoding(encoding: u32) -> u32 {
-    if encoding == CF_INVALID {
-        CF_INVALID
-    } else {
-        CF_MAC_ROMAN
-    }
+/// iOS has no such encodings, and says so for all.
+extern "C" fn cf_string_get_most_compatible_mac_encoding(_encoding: u32) -> u32 {
+    CF_INVALID
 }
 
-extern "C" fn cf_string_get_name_of_encoding(encoding: u32) -> Id {
-    let name = match encoding {
+/// The names Apple has for people to read, which are few.
+pub fn name_of_encoding(encoding: u32) -> Option<&'static str> {
+    Some(match encoding {
         CF_UTF8 => "Unicode (UTF-8)",
         CF_UTF16 => "Unicode (UTF-16)",
         CF_UTF16_BE => "Unicode (UTF-16BE)",
@@ -292,14 +231,14 @@ extern "C" fn cf_string_get_name_of_encoding(encoding: u32) -> Id {
         CF_UTF32 => "Unicode (UTF-32)",
         CF_UTF32_BE => "Unicode (UTF-32BE)",
         CF_UTF32_LE => "Unicode (UTF-32LE)",
-        CF_ASCII => "Western (ASCII)",
-        CF_ISO_LATIN1 => "Western (ISO Latin 1)",
-        CF_MAC_ROMAN => "Western (Mac OS Roman)",
-        CF_WINDOWS_LATIN1 => "Western (Windows Latin 1)",
+        CF_UTF7 => "Unicode (UTF-7)",
         CF_NON_LOSSY_ASCII => "Non-lossy ASCII",
-        _ => return 0,
-    };
-    string::make(name)
+        _ => return None,
+    })
+}
+
+extern "C" fn cf_string_get_name_of_encoding(encoding: u32) -> Id {
+    name_of_encoding(encoding).map_or(0, string::make)
 }
 
 extern "C" fn cf_string_get_pascal_string(text: Id, buffer: *mut u8, buffer_size: isize, encoding: u32) -> bool {
@@ -358,7 +297,5 @@ extern "C" fn cf_string_get_system_encoding() -> u32 {
 }
 
 extern "C" fn cf_string_is_encoding_available(encoding: u32) -> bool {
-    AVAILABLE_ENCODINGS
-        .iter()
-        .any(|&item| item != CF_INVALID && item == encoding)
+    text_encodings::all().any(|known| known == encoding)
 }

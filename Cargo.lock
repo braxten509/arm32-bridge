@@ -393,6 +393,7 @@ dependencies = [
  "cipher",
  "des",
  "dlmalloc",
+ "encoding_rs",
  "fancy-regex",
  "gamebridge-offline",
  "guest32-image",

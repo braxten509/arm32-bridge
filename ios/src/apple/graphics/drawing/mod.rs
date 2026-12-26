@@ -106,6 +106,7 @@ pub use text::{text_box, text_pictures, TextLook};
 pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels, uikit_image_from_cg};
 
 pub(crate) use picture_files::draw_log;
+pub(crate) use ui_image::ui_image_png_representation;
 
 pub(super) use canvas_state::Area;
 #[cfg(test)]

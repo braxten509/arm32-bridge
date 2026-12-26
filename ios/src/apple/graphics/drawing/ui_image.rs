@@ -427,7 +427,7 @@ extern "C" fn ui_image_draw_at_point_blend(this: Id, _: Sel, point: Point, blend
     );
 }
 
-pub(super) extern "C" fn ui_image_png_representation(picture: Id) -> Id {
+pub(crate) extern "C" fn ui_image_png_representation(picture: Id) -> Id {
     // PNG stores raw orientation pixels without rotating, matching UIImagePNGRepresentation.
     let Some(bitmap) = image(image_cg(picture)) else {
         return 0;

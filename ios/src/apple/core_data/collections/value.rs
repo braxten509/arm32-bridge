@@ -29,6 +29,7 @@ pub const TRANSFORM_TYPE: &str = "{CGAffineTransform=dddddd}";
 pub const THREE_DIMENSIONAL_TRANSFORM_TYPE: &str = "{CATransform3D=dddddddddddddddd}";
 pub const RANGE_TYPE: &str = "{_NSRange=QQ}";
 const EDGE_INSETS_TYPE: &str = "{UIEdgeInsets=dddd}";
+const DIRECTIONAL_TYPE: &str = "{NSDirectionalEdgeInsets=dddd}";
 const OFFSET_TYPE: &str = "{UIOffset=dd}";
 const TIME_TYPE: &str = "{CMTime=qiIq}";
 const TIME_RANGE_TYPE: &str = "{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}";
@@ -509,9 +510,41 @@ extern "C" fn value_description(this: Id, _: Sel) -> Id {
             let range = value_range(this, 0);
             format!("NSRange: {{{}, {}}}", range.location, range.length)
         }
+        Some(kind @ (EDGE_INSETS_TYPE | DIRECTIONAL_TYPE)) => {
+            let edges: EdgeInsets = value_struct(this);
+            let name = if kind == DIRECTIONAL_TYPE {
+                "NSDirectionalEdgeInsets"
+            } else {
+                "UIEdgeInsets"
+            };
+            format!(
+                "{name}: {{{}, {}, {}, {}}}",
+                edges.top, edges.left, edges.bottom, edges.right
+            )
+        }
+        Some(OFFSET_TYPE) => {
+            let offset: DoublePair = value_struct(this);
+            format!("UIOffset: {}", geometry::pair_text(offset.first, offset.second))
+        }
+        Some(TRANSFORM_TYPE) => {
+            let [a, b, c, d, across, down]: [f64; 6] = value_struct(this);
+            format!("CGAffineTransform: {{{{{a}, {b}, {c}, {d}}}, {{{across}, {down}}}}}")
+        }
+        Some(TIME_TYPE) => format!("CMTime: {{{}}}", time_text(value_struct(this))),
+        Some(TIME_RANGE_TYPE) => {
+            let range: CmTimeRange = value_struct(this);
+            let (start, length) = (time_text(range.start), time_text(range.duration));
+            format!("CMTimeRange: {{{{{start}}}, {{{length}}}}}")
+        }
         _ => data::bytes_text(held.map_or(&pointer[..], |held| &held.bytes)),
     };
-    string::make(&text)
+    string::hand_out(&text)
+}
+
+/// A time as a fraction and in seconds.
+fn time_text(time: CmTime) -> String {
+    let seconds = time.value as f64 / f64::from(time.timescale.max(1));
+    format!("{}/{} = {seconds:.3}", time.value, time.timescale)
 }
 
 /// Encodes `NSValue` into a keyed archive using Foundation's `NS.special` tags or `NS.objctype`.

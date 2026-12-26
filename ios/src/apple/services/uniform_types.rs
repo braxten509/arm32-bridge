@@ -168,6 +168,22 @@ pub(crate) fn mime_type_of_ending(ending: &str) -> Option<&'static str> {
     kind.mime_types.first().copied()
 }
 
+/// The type of files with this ending.
+pub(crate) fn type_of_ending(ending: &str) -> Option<&'static str> {
+    let kind = TYPES
+        .iter()
+        .find(|kind| kind.extensions.iter().any(|known| known.eq_ignore_ascii_case(ending)))?;
+    Some(kind.identifier)
+}
+
+/// The usual ending of files of this type.
+pub(crate) fn ending_of_type(identifier: &str) -> Option<&'static str> {
+    let kind = TYPES
+        .iter()
+        .find(|kind| kind.identifier.eq_ignore_ascii_case(identifier))?;
+    kind.extensions.first().copied()
+}
+
 pub(super) fn tags_of(kind: &Declared, class: &str) -> &'static [&'static str] {
     match class {
         EXTENSION_CLASS => kind.extensions,

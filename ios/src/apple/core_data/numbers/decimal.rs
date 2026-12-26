@@ -401,6 +401,35 @@ impl NsDecimal {
         digits_of(self.mantissa())
     }
 
+    /// Both values with the same exponent, and the error of rounding one that has no room for more digits.
+    pub(super) fn lined_up(&self, other: &NsDecimal, mode: usize) -> (NsDecimal, NsDecimal, usize) {
+        if self.is_invalid() || other.is_invalid() || self.exponent() == other.exponent() {
+            return (*self, *other, NO_ERROR);
+        }
+        if self.exponent() < other.exponent() {
+            let (second, first, error) = other.lined_up(self, mode);
+            return (first, second, error);
+        }
+        let (mut mantissa, mut common) = (self.mantissa(), self.exponent());
+        while common > other.exponent() {
+            let Some(longer) = mantissa.checked_mul(BASE as u128) else {
+                break;
+            };
+            mantissa = longer;
+            common -= 1;
+        }
+        let below = (common - other.exponent()) as usize;
+        let (kept, lost) = dropped(&other.digits(), below, other.is_negative(), mode, false);
+        let mut pair = [
+            Self::packed(self.is_negative(), common, mantissa),
+            Self::packed(other.is_negative(), common, value_of(&kept).unwrap_or(0)),
+        ];
+        for value in &mut pair {
+            value.bits &= !COMPACT_BIT;
+        }
+        (pair[0], pair[1], if lost { LOSS_OF_PRECISION } else { NO_ERROR })
+    }
+
     /// The sum, its error, and whether lining the two up cut off any digits.
     fn sum(&self, other: &NsDecimal, other_negative: bool) -> (NsDecimal, usize, bool) {
         if self.is_invalid() || other.is_invalid() {

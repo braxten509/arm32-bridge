@@ -2,13 +2,13 @@
 //!
 //! Used by `super::mod` (which re-exports `cf_encoding`, `MAC_ROMAN_HIGH`, and
 //! `WINDOWS_LATIN1_HIGH`), `super::strings`, `super::register`, and `core_data::string`.
-//! Uses `crate::apple::core_data::string`, `crate::apple_objects::runtime::Id`, and
+//! Uses `crate::apple::core_data::{string, text_encodings}`, `crate::apple_objects::runtime::Id`, and
 //! `crate::loader::symbols::Registry`.
 //!
 //! Main parts, in order: `CFStringEncoding` constants and single-byte tables, `cf_encoding`,
 //! `register`, internal encode/decode routines, and C encoding-conversion functions.
 
-use crate::apple::core_data::string;
+use crate::apple::core_data::{string, text_encodings};
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
@@ -25,6 +25,7 @@ pub(super) const CF_UTF32: u32 = 0x0c00_0100;
 pub(super) const CF_UTF32_BE: u32 = 0x1800_0100;
 pub(super) const CF_UTF32_LE: u32 = 0x1c00_0100;
 pub(super) const CF_NON_LOSSY_ASCII: u32 = 0x0BFF;
+pub(super) const CF_UTF7: u32 = 0x0400_0100;
 pub(super) const CF_INVALID: u32 = 0xFFFF_FFFF;
 
 /// Unicode code points for bytes `0x80..=0xFF` in Apple's Mac Roman encoding (euro at `0xDB`).
@@ -68,7 +69,7 @@ pub fn cf_encoding(foundation_encoding: u64) -> u32 {
         5 => CF_ISO_LATIN1,
         6 => 0x0021, // Mac Symbol
         7 => CF_NON_LOSSY_ASCII,
-        8 => 0x0A01, // Shift JIS (Windows)
+        8 => 0x0420, // Shift JIS (Windows)
         9 => 0x0202, // ISO Latin 2
         10 => CF_UTF16,
         11 => 0x0502, // Windows Cyrillic
@@ -124,6 +125,7 @@ pub(super) fn encoded(object: Id, encoding: u32) -> Option<Vec<u8>> {
     let units: Vec<u16> = text.encode_utf16().collect();
     match ns_encoding(encoding) {
         Some(foundation_encoding) => Some(string::encode(&units, foundation_encoding as usize)),
+        None if text_encodings::is_known(encoding) => text_encodings::write(&units, encoding, false),
         None => {
             crate::log!("CFString encoding {encoding:#x} not known");
             None
@@ -154,7 +156,7 @@ pub(super) fn encode_character(units: &[u16], encoding: u32) -> Option<Vec<u8>> 
         CF_ISO_LATIN1 => vec![u8::try_from(character? as u32).ok()?],
         CF_MAC_ROMAN => single(&MAC_ROMAN_HIGH)?,
         CF_WINDOWS_LATIN1 => single(&WINDOWS_LATIN1_HIGH)?,
-        _ => return None,
+        _ => return text_encodings::write(units, encoding, false),
     })
 }
 
@@ -236,6 +238,7 @@ pub(super) fn decoded(bytes: &[u8], encoding: u32, external: bool) -> Option<Vec
         },
         CF_UTF32_BE => utf32(bytes, true)?,
         CF_UTF32_LE => utf32(bytes, false)?,
+        _ if text_encodings::is_known(encoding) => return text_encodings::read(bytes, encoding),
         _ => {
             crate::log!("CFString encoding {encoding:#x} not known");
             return None;
@@ -243,7 +246,7 @@ pub(super) fn decoded(bytes: &[u8], encoding: u32, external: bool) -> Option<Vec
     })
 }
 
-pub(super) extern "C" fn cf_string_convert_encoding_to_ns(encoding: u32) -> u64 {
+pub extern "C" fn cf_string_convert_encoding_to_ns(encoding: u32) -> u64 {
     match encoding {
         CF_UTF16_BE => 0x9000_0100,
         CF_UTF32_BE => 0x9800_0100,
@@ -251,34 +254,16 @@ pub(super) extern "C" fn cf_string_convert_encoding_to_ns(encoding: u32) -> u64 
         CF_UTF32_LE => 0x9c00_0100,
         CF_UTF32 => 0x8c00_0100,
         CF_UTF16 => 10,
+        CF_INVALID => CF_INVALID.into(),
         _ => (1..=30)
             .find(|&foundation_encoding| cf_encoding(foundation_encoding) == encoding)
-            .unwrap_or(0),
+            .unwrap_or(0x8000_0000 | u64::from(encoding)),
     }
 }
 
 /// Maps IANA character-set names known to Apple into `CFStringEncoding` values.
 pub(super) extern "C" fn cf_string_convert_iana_char_set_name_to_encoding(name: Id) -> u32 {
-    match string::get(name).to_ascii_lowercase().as_str() {
-        "utf-8" | "utf8" => CF_UTF8,
-        "us-ascii" | "ascii" | "ansi_x3.4-1968" => CF_ASCII,
-        "iso-8859-1" | "iso_8859-1" | "latin1" | "l1" => CF_ISO_LATIN1,
-        "macintosh" | "x-mac-roman" | "mac" => CF_MAC_ROMAN,
-        "windows-1252" | "cp1252" => CF_WINDOWS_LATIN1,
-        "utf-16" => CF_UTF16,
-        "utf-16be" => CF_UTF16_BE,
-        "utf-16le" => CF_UTF16_LE,
-        "utf-32" => CF_UTF32,
-        "utf-32be" => CF_UTF32_BE,
-        "utf-32le" => CF_UTF32_LE,
-        "iso-8859-2" => 0x0202,
-        "windows-1250" => 0x0501,
-        "windows-1251" => 0x0502,
-        "shift_jis" => 0x0A01,
-        "euc-jp" => 0x0920,
-        "iso-2022-jp" => 0x0820,
-        _ => CF_INVALID,
-    }
+    text_encodings::named(&string::get(name)).unwrap_or(CF_INVALID)
 }
 
 /// Reports ASCII for pure-ASCII strings (Apple's 8-bit fast path) and UTF-16 otherwise.

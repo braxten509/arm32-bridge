@@ -1,10 +1,10 @@
 //! `NSAttributedString` and `NSMutableAttributedString` with per-range UTF-16 attribute runs.
 //!
 //! Used by `crate::apple::register` to register attributed strings, `NSParagraphStyle` (via
-//! `super::paragraph_style`, `super::text_storage`, and `super::text_attachment`), and
+//! `super::paragraphs`, `super::text_storage`, and `super::text_attachment`), and
 //! attribute-name symbols, and by text-drawing code to read runs.
 //!
-//! Uses `super::{collections, attributed_documents, paragraph_style, string}`,
+//! Uses `super::{collections, attributed_documents, paragraphs, string}`,
 //! `crate::apple::shared::{object, properties}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach::BlockHeader`, and `crate::loader::symbols`.
 //!
@@ -17,7 +17,7 @@ use crate::apple::core_data::attributed_runs::{
     AttributeRun,
 };
 use crate::apple::core_data::collections;
-use crate::apple::core_data::paragraph_style;
+use crate::apple::core_data::paragraphs;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_get;
@@ -114,10 +114,12 @@ pub fn register(registry: &mut Registry) {
         ],
     );
     super::attributed_runs::register_backing_string();
-    paragraph_style::register();
+    paragraphs::register();
     super::attributed_documents::register(registry);
+    super::attributed_saving::register();
     super::text_storage::register(registry);
     super::text_attachment::register();
+    super::file_wrapper::register();
     for (name, value) in ATTRIBUTE_NAMES {
         registry.data(name, leak(string::make(value)));
     }
@@ -142,7 +144,7 @@ pub fn text(text: Id) -> String {
     }
 }
 
-fn runs_of(this: Id) -> Vec<AttributeRun> {
+pub(super) fn runs_of(this: Id) -> Vec<AttributeRun> {
     load_runs(this, text(this).encode_utf16().count())
 }
 

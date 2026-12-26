@@ -105,6 +105,30 @@ pub fn search_paths_for_directory(directory: usize) -> Vec<String> {
         NS_LIBRARY_DIRECTORY | NS_ALL_LIBRARIES_DIRECTORY => format!("{home}/Library"),
         NS_CACHES_DIRECTORY => format!("{home}/Library/Caches"),
         NS_APPLICATION_SUPPORT_DIRECTORY => format!("{home}/Library/Application Support"),
+        7 => "/Users".to_string(),
+        8 | 11 | 16 | 20 | 22 => format!(
+            "{home}/Library/{}",
+            match directory {
+                8 => "Documentation",
+                11 => "Autosave Information",
+                16 => "Input Methods",
+                20 => "Printers/PPDs",
+                _ => "PreferencePanes",
+            }
+        ),
+        10 => "/System/Library/CoreServices".to_string(),
+        12 | 15 | 17 | 18 | 19 | 21 | 102 => format!(
+            "{home}/{}",
+            match directory {
+                12 => "Desktop",
+                15 => "Downloads",
+                17 => "Movies",
+                18 => "Music",
+                19 => "Pictures",
+                21 => "Public",
+                _ => ".Trash",
+            }
+        ),
         other => {
             crate::log!("NSSearchPathForDirectoriesInDomains: folder kind {other} not known, answered none");
             return Vec::new();

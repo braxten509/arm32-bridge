@@ -83,8 +83,8 @@ pub use callbacks::{FiveFieldCallBacks, SixFieldCallBacks};
 pub use collections_bridge::{number_get_value, CFRange};
 pub use dates::{CFGregorianDate, CFGregorianUnits};
 pub use dictionaries::{is_raw_dictionary_keys, is_raw_dictionary_values};
-pub use encodings::cf_encoding;
-pub(crate) use encodings::{MAC_ROMAN_HIGH, WINDOWS_LATIN1_HIGH};
+pub(crate) use encodings::WINDOWS_LATIN1_HIGH;
+pub use encodings::{cf_encoding, cf_string_convert_encoding_to_ns as ns_number};
 pub use ports::CFPortContext;
 pub use read_streams::{CFStreamClientContext, CFStreamError};
 pub use run_loop_observers::CFRunLoopObserverContext;
@@ -92,6 +92,7 @@ pub(super) use run_loop_observers::{tell_observers, Activity};
 pub use run_loop_sources::{CFRunLoopSourceContext, CFRunLoopTimerContext};
 pub use sets::is_raw_set;
 pub use sockets::{CFSocketContext, CFSocketSignature};
+pub use string_encodings::name_of_encoding;
 pub use trees::CFTreeContext;
 
 /// CoreFoundation version number matching iOS 8.2 (the version reported by `UIDevice`).

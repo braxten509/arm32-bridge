@@ -147,6 +147,13 @@ pub(super) fn attributes_from_metadata(metadata: &std::fs::Metadata) -> Id {
             string::make("NSFileGroupOwnerAccountID"),
             collections::number_int(metadata.gid() as i64),
         ),
+        // The account all apps run as on an iPhone.
+        (string::make("NSFileGroupOwnerAccountName"), string::make("mobile")),
+        (string::make("NSFileExtensionHidden"), collections::number_bool(false)),
+        (
+            string::make("NSFileReferenceCount"),
+            collections::number_int(metadata.nlink() as i64),
+        ),
         (
             string::make("NSFileSystemNumber"),
             collections::number_int(metadata.dev() as i64),

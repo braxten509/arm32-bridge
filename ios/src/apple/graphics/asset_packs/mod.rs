@@ -245,7 +245,7 @@ fn from_curve(curved: f64) -> f64 {
 }
 
 /// Display P3 numbers in extended sRGB, where strong colors reach past 0 and 1.
-fn standard_from_wide(wide: [f64; 3]) -> [f64; 3] {
+pub(crate) fn standard_from_wide(wide: [f64; 3]) -> [f64; 3] {
     /// The two sets of primaries share one white point, so each row adds up to 1.
     const TO_STANDARD: [[f64; 3]; 3] = [
         [1.224_940_2, -0.224_940_2, 0.0],

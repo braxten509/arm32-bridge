@@ -175,15 +175,15 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
     let offset = shadow_offset(this, 0);
     let blur = shadow_blur_radius(this, 0);
     let color = shadow_color(this, 0);
-    let color_text = if color == 0 {
-        "nil".to_string()
-    } else {
-        string::describe(color)
-    };
-    string::make(&format!(
-        "NSShadow {{{{{}, {}}}, blur = {}, color = {}}}",
-        offset.width, offset.height, blur, color_text
-    ))
+    let mut text = format!("NSShadow {{{}, {}}}", offset.width, offset.height);
+    if blur != 0.0 {
+        text.push_str(&format!(" blur = {blur}"));
+    }
+    let usual = default_color();
+    if color != 0 && runtime::send(color, "isEqual:", &[usual]) & 0xFF == 0 {
+        text.push_str(&format!(" color = {}", string::describe(color)));
+    }
+    string::hand_out(&text)
 }
 
 fn default_color() -> Id {
@@ -263,4 +263,27 @@ fn encode_double(coder: Id, value: f64, key: &str) {
         let function: extern "C" fn(Id, Sel, f64, Id) = unsafe { std::mem::transmute(implementation) };
         function(coder, selector, value, string::make(key));
     }
+}
+
+/// A new shadow of this place (across, down), blur and color; without a color it keeps the usual one.
+pub fn make_shadow(place: [f64; 2], blur: f64, color: Option<Id>) -> Id {
+    let empty = runtime::send(runtime::class_named("NSShadow"), "alloc", &[]);
+    let shadow = runtime::send(empty, "init", &[]);
+    set_float(shadow, KEY_OFFSET_WIDTH, place[0]);
+    set_float(shadow, KEY_OFFSET_HEIGHT, place[1]);
+    set_float(shadow, KEY_BLUR_RADIUS, blur);
+    if let Some(color) = color {
+        property_set_object(shadow, KEY_COLOR, color);
+    }
+    shadow
+}
+
+/// Where a shadow lies (across, down), its blur and its color, which may be nil.
+pub fn shadow_parts(shadow: Id) -> ([f64; 2], f64, Id) {
+    let place = shadow_offset(shadow, 0);
+    (
+        [place.width, place.height],
+        shadow_blur_radius(shadow, 0),
+        shadow_color(shadow, 0),
+    )
 }
