@@ -50,8 +50,10 @@ mod notifications;
 mod page_and_split;
 mod popovers;
 mod scroll;
+mod scroll_bars;
 mod scroll_drag;
 mod scroll_motion;
+mod scroll_physics;
 mod search_bar;
 mod segmented_control;
 mod segments;
@@ -121,6 +123,7 @@ pub(crate) use scroll::set_test_tracking;
 pub(crate) use scroll::{
     clamp_content_offset, content_offset_of, scroll_to_offset, scrolling, stay_within_end, tracking,
 };
+pub(crate) use scroll_bars::scroll_view_came;
 pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
 pub(crate) use scroll_motion::frame_delay;
 pub(crate) use spinners::spinner_show;
@@ -144,6 +147,7 @@ pub fn register(registry: &mut Registry) {
     buttons::register();
     text_inputs::register_text_field();
     scroll::register();
+    scroll_bars::register();
     text_inputs::register_text_view();
     web_views::register();
     web_loading::register();

@@ -333,7 +333,7 @@ pub(super) fn compose_groups(pictures: Vec<Picture>) -> Vec<Picture> {
                 .find(|entry| entry.path.starts_with(&opening))
                 .map(|entry| entry.path.clone())
             {
-                None => out.extend(drawing::group_pictures(&start, &content, &mask, scale)),
+                None => finish_group(&start, &content, &mask, scale, &mut out, starts.last().copied()),
                 Some(line) => {
                     // A transition inside: the group drawn as it was and as it is, the
                     // two dissolving in the transition's time (one layer can't slide or
@@ -364,6 +364,41 @@ pub(super) fn compose_groups(pictures: Vec<Picture>) -> Vec<Picture> {
     // Marks of groups a covering view (video, GL) cut short.
     out.retain(|picture| !is_mark(picture));
     out
+}
+
+/// Adds a finished group to `out`, mixed with what is below it as its layer asks.
+///
+/// `outer` is where the group around it starts in `out`: only what is in there counts as below.
+fn finish_group(
+    start: &Picture,
+    content: &[Picture],
+    mask: &[Picture],
+    scale: f64,
+    out: &mut Vec<Picture>,
+    outer: Option<usize>,
+) {
+    let made = drawing::group_pictures(start, content, mask, scale);
+    let effects = match start.group.as_deref() {
+        Some(group) if !group.effects.is_empty() => &group.effects,
+        _ => return out.extend(made),
+    };
+    let first = outer.map_or(0, |at| at + 1);
+    if !effects.behind.is_empty() {
+        let (wide, high, _) = views::screen_points();
+        let screen = Rect::new(0.0, 0.0, wide, high);
+        let behind = drawing::backdrop_picture(start, &out[first..], screen, scale);
+        out.extend(behind);
+    }
+    if effects.blend == 0 {
+        out.extend(made);
+    } else if outer.is_some() && drawing::takes_away(effects.blend) {
+        let merged = drawing::merged_picture(start, &made, &out[first..], effects.blend, scale);
+        out.truncate(first);
+        out.extend(merged);
+    } else {
+        let mixed = drawing::mixed_picture(start, &made, &out[first..], effects.blend, scale);
+        out.extend(mixed);
+    }
 }
 
 /// Every window's pictures, back to front, with files to draw them from

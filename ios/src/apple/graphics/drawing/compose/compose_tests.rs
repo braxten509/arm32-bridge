@@ -44,6 +44,7 @@ fn turned_clip_that_cuts_nothing_draws_no_group() {
         masked: false,
         shadow: None,
         opacity: 1.0,
+        effects: Default::default(),
     };
     let start = Picture {
         group: Some(Box::new(group)),
@@ -102,6 +103,7 @@ fn moved_shadow_is_drawn_once() {
             masked: false,
             shadow: Some(shadow),
             opacity: 1.0,
+            effects: Default::default(),
         };
         let start = Picture {
             group: Some(Box::new(group)),
@@ -159,6 +161,7 @@ fn pulsing_shadow_is_drawn_once() {
             masked: false,
             shadow: Some(shadow),
             opacity: 1.0,
+            effects: Default::default(),
         };
         let start = Picture {
             group: Some(Box::new(group)),
@@ -215,6 +218,7 @@ fn fading_shadowed_picture_draws_its_shadow_once() {
             masked: false,
             shadow: Some(shadow),
             opacity: 1.0,
+            effects: Default::default(),
         };
         let start = Picture {
             group: Some(Box::new(group)),
@@ -261,6 +265,7 @@ fn fading_shadowed_picture_draws_its_shadow_once() {
             path: None,
         }),
         opacity: 1.0,
+        effects: Default::default(),
     };
     let content = vec![Picture {
         path: file.clone(),
@@ -319,6 +324,7 @@ fn group_keys_are_short_and_tell_groups_apart() {
         masked: false,
         shadow: Some(shadow),
         opacity: 1.0,
+        effects: Default::default(),
     };
     let picture = |index: usize| Picture {
         path: format!("/p/{index}.png"),
@@ -397,6 +403,7 @@ fn group_keys_are_short_and_tell_groups_apart() {
     changed.push(key(
         &Group {
             opacity: 0.5,
+            effects: Default::default(),
             ..group.clone()
         },
         &content,

@@ -139,6 +139,9 @@ pub(super) fn tell_window_move(view: Id, window: Option<Id>) {
     for child in view_state(view).subviews.clone() {
         tell_window_move(child, window);
     }
+    if window.is_none() && window_of(view) != 0 {
+        controls::scroll_view_came(view);
+    }
 }
 
 pub(super) fn controller_child_frame(

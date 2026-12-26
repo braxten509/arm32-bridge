@@ -506,6 +506,7 @@ fn one_picture(node: &Node) -> Option<String> {
         (node.mask.is_some(), "mask"),
         (node.shadow.is_some(), "shadow"),
         (node.rasterized, "rasterized"),
+        (!node.effects.is_empty() || node.mixes_inside(), "filters"),
         (node.clips && node.radius > 0.0, "rounded clip"),
     ];
     let kinds: Vec<&str> = kinds.iter().filter(|(is, _)| *is).map(|(_, kind)| *kind).collect();

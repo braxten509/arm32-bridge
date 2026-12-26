@@ -23,6 +23,7 @@ mod tick;
 mod transitions;
 mod types;
 mod verify;
+mod view_shots;
 mod walk;
 
 #[cfg(test)]
@@ -56,5 +57,6 @@ pub use types::{
     GROUP_MARK, MASK_MARK, UNCUT_MARK,
 };
 pub use verify::set_verify_pictures;
+pub use view_shots::view_image;
 pub use walk::flatten;
 pub(crate) use walk::{meet, screen_box};

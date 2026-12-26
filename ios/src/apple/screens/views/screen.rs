@@ -34,6 +34,29 @@ const PLUS_LONG_SIDE: f64 = 736.0;
 const X_LONG_SIDE: f64 = 812.0;
 const ASPECT_MATCH_TOLERANCE: f64 = 1e-9;
 const ASPECT_FIT_TOLERANCE: f64 = 0.001;
+/// The screens of iPhones and iPads, upright. A window of such a size is meant to fill the screen.
+const WHOLE_SCREENS: [(f64, f64); 20] = [
+    (320.0, 480.0),
+    (320.0, 568.0),
+    (375.0, 667.0),
+    (375.0, 812.0),
+    (390.0, 844.0),
+    (393.0, 852.0),
+    (402.0, 874.0),
+    (414.0, 736.0),
+    (414.0, 896.0),
+    (420.0, 912.0),
+    (428.0, 926.0),
+    (430.0, 932.0),
+    (440.0, 956.0),
+    (744.0, 1133.0),
+    (768.0, 1024.0),
+    (810.0, 1080.0),
+    (820.0, 1180.0),
+    (834.0, 1112.0),
+    (834.0, 1194.0),
+    (1024.0, 1366.0),
+];
 const LEGACY_SDK_MAX_MAJOR: u32 = 7;
 const OBJECT_INSTANCE_SIZE: usize = 8;
 
@@ -331,11 +354,21 @@ pub(super) fn screen_turn(geometry: Geometry) -> Option<Transform> {
 /// `window.frame.size` (which some legacy landscape apps size to landscape or 3.5-inch bounds).
 pub(super) fn place_upright_in(geometry: Geometry, window: Id, view: Id) {
     let (wide, high, _) = geometry.oriented;
+    let state = view_state(window);
     let Some(turn) = screen_turn(geometry) else {
-        send_rect(view, "setFrame:", Rect::new(0.0, 0.0, wide, high));
+        let own = state.frame.size;
+        let size = if fills_screen(own, (wide, high)) {
+            Size {
+                width: wide,
+                height: high,
+            }
+        } else {
+            own
+        };
+        let origin = Point::default();
+        send_rect(view, "setFrame:", Rect { origin, size });
         return;
     };
-    let state = view_state(window);
     let upright = geometry::invert(Transform {
         tx: 0.0,
         ty: 0.0,
@@ -354,6 +387,15 @@ pub(super) fn place_upright_in(geometry: Geometry, window: Id, view: Id) {
             y: center_y - state.frame.origin.y + state.bounds_origin.y,
         },
     );
+}
+
+/// Whether a window of `size` was made for the whole `screen`, or that of another device, whichever way round.
+///
+/// A small window over a game keeps its own size, and its controller's view has that size as well.
+fn fills_screen(size: Size, screen: (f64, f64)) -> bool {
+    let upright = (size.width.min(size.height), size.width.max(size.height));
+    let screen = (screen.0.min(screen.1), screen.0.max(screen.1));
+    upright.0 <= 0.0 || upright == screen || upright.1 > screen.1 || WHOLE_SCREENS.contains(&upright)
 }
 
 /// Computes the screen points and scale an app is told it has on `display`.

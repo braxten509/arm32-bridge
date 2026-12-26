@@ -447,7 +447,17 @@ extern "C" fn array_enumerate(this: Id, _: Sel, state: *mut [usize; 8], buffer: 
         if start >= total {
             return 0;
         }
-        let count = (total - start).min(length.max(1));
+        // Swift brings no room of its own: it asks for the array's entries where they lie.
+        if buffer.is_null() || length == 0 {
+            if !ours {
+                return 0;
+            }
+            (*state)[0] = total;
+            (*state)[1] = items(this)[start..].as_ptr() as usize;
+            (*state)[2] = (&(*state)[3]) as *const usize as usize;
+            return total - start;
+        }
+        let count = (total - start).min(length);
         for index in 0..count {
             *buffer.add(index) = if ours {
                 items(this)[start + index]

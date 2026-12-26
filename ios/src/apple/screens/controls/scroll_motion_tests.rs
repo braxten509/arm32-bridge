@@ -17,7 +17,7 @@ use std::sync::{Mutex, Once};
 use super::helpers::{new_object, new_view_named, send_point};
 use super::scroll::{content_offset_of, AXIS_HORIZONTAL};
 use super::scroll_drag::with_drag;
-use super::scroll_motion::{coast_step, is_coasting, page_target, slide_step, start_coast, COAST_RATE};
+use super::scroll_motion::{coast_step, page_target, slide_step, start_coast, COAST_RATE};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::touch::{content_delay_passed, deliver_in, touch_seq, Phase};
@@ -25,6 +25,9 @@ use crate::apple::screens::typing::TEST_LOCK;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::run;
+
+/// Long enough for any of these movements to be over, on the clock the steps are told.
+const REST: f64 = 10.0;
 
 /// Animated content offsets slide over 0.3 s, overscroll rubber-bands and bounces, and paging settles.
 #[test]
@@ -131,7 +134,7 @@ fn slide_bounce_and_page() {
     assert_eq!(x(), 430.0, "past the end at half the finger's 60 points");
     deliver_in(window, finger, Phase::Ended, Point { x: 90.0, y: 100.0 });
     assert!(runtime::send(scroll, "isDecelerating", &[]) & 0xFF != 0, "sliding back");
-    slide_step(scroll, run_loop::media_time() + 1.0);
+    coast_step(scroll, run_loop::media_time() + REST);
     assert_eq!(x(), 400.0, "back at the end");
     assert_eq!(heard(), ["scrollViewDidEndDecelerating:"]);
 
@@ -143,7 +146,7 @@ fn slide_bounce_and_page() {
     deliver_in(window, finger, Phase::Moved, Point { x: 30.0, y: 100.0 });
     deliver_in(window, finger, Phase::Ended, Point { x: 30.0, y: 100.0 });
     assert_eq!(x(), 120.0, "not snapped at once");
-    slide_step(scroll, run_loop::media_time() + 1.0);
+    coast_step(scroll, run_loop::media_time() + REST);
     assert_eq!(x(), 200.0, "on the next page");
     assert_eq!(heard(), ["scrollViewDidEndDecelerating:"]);
 }
@@ -200,8 +203,7 @@ fn delegate_chooses_stop() {
         (target.x - (60.0 + coast)).abs() < 0.01 && target.y == 0.0,
         "where the slow-down stops: {target:?}"
     );
-    assert!(!is_coasting(scroll), "no free coast: it goes where it was told");
-    slide_step(scroll, run_loop::media_time() + 1.0);
+    coast_step(scroll, run_loop::media_time() + REST);
     assert_eq!(content_offset_of(scroll).x, 200.0, "stopped at the delegate's target");
     assert_eq!(
         std::mem::take(&mut *HEARD.lock().unwrap()),
@@ -216,7 +218,7 @@ fn delegate_chooses_stop() {
     deliver_in(window, finger, Phase::Moved, Point { x: 30.0, y: 100.0 });
     deliver_in(window, finger, Phase::Ended, Point { x: 30.0, y: 100.0 });
     assert!(TOLD.lock().unwrap().is_none(), "not asked while paging");
-    slide_step(scroll, run_loop::media_time() + 1.0);
+    coast_step(scroll, run_loop::media_time() + REST);
     assert_eq!(content_offset_of(scroll).x, 200.0, "on its page");
     HEARD.lock().unwrap().clear();
 }

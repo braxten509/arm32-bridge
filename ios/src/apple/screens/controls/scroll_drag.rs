@@ -3,7 +3,7 @@
 //! Used by `screens::touch` (`scroll_touch`, `ScrollVerdict`), sibling `scroll` (`any_dragging`),
 //! and scroll-drag tests.
 //!
-//! Uses `super::{helpers, scroll, scroll_motion}`, `core_data::run_loop`, `graphics::geometry`,
+//! Uses `super::{helpers, scroll, scroll_bars, scroll_motion}`, `core_data::run_loop`, `graphics::geometry`,
 //! `screens::{touch, views}`, `shared::properties`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: pan slop and velocity constants, `ScrollDrag` and `ScrollVerdict` types,
@@ -16,8 +16,9 @@ use super::helpers::{get_flag, get_id, send_point, tell};
 use super::scroll::{
     clamp_content_offset, content_offset_of, enclosing_scroll_views, movable_axes, AXIS_HORIZONTAL, AXIS_VERTICAL,
 };
+use super::scroll_bars;
 use super::scroll_motion::{
-    coast_end, page_target, start_coast, start_slide, stop_all_coasting, will_end_dragging, SlideEnd,
+    coast_end, page_target, start_coast, start_slowing, start_turn, stop_all_coasting, will_end_dragging,
 };
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Point;
@@ -111,7 +112,13 @@ pub(crate) fn scroll_touch(
                 return ScrollVerdict::Pass;
             };
             if drag.dragging {
-                let delta = finger_motion(drag.view, drag.last, point);
+                let mut delta = finger_motion(drag.view, drag.last, point);
+                if get_flag(drag.view, "directionalLockEnabled", false) {
+                    (delta.x, delta.y) = match drag.axis {
+                        AXIS_HORIZONTAL => (delta.x, 0.0),
+                        _ => (0.0, delta.y),
+                    };
+                }
                 let velocity = drag_velocity(&drag, delta, now);
                 send_point(drag.view, "setContentOffset:", dragged_offset(drag.view, delta));
                 with_drag(finger, |entry| {
@@ -162,6 +169,7 @@ pub(crate) fn scroll_touch(
             property_set(scroll, "dragging", 1);
             property_set(scroll, "tracking", 1);
             tell(get_id(scroll, "delegate"), "scrollViewWillBeginDragging:", &[scroll]);
+            scroll_bars::scrolling_began(scroll);
             send_point(scroll, "setContentOffset:", dragged_offset(scroll, delta));
             with_drag(finger, |entry| {
                 entry.view = scroll;
@@ -182,54 +190,40 @@ pub(crate) fn scroll_touch(
             property_set(scroll, "tracking", 0);
             let paging = get_flag(scroll, "pagingEnabled", false);
             let offset = content_offset_of(scroll);
-            let content_velocity = Point {
+            let velocity = Point {
                 x: -drag.velocity.x,
                 y: -drag.velocity.y,
             };
-            let mut settle = if paging {
-                page_target(scroll, drag.axis, content_velocity)
+            let is_fast = velocity.x.hypot(velocity.y) >= COAST_MIN_SPEED;
+            let velocity = if is_fast { velocity } else { Point::default() };
+            let target = if paging {
+                page_target(scroll, drag.axis, velocity)
             } else {
-                clamp_content_offset(scroll, offset)
-            };
-            let speed = drag.velocity.x.hypot(drag.velocity.y);
-            let mut coasting = !paging && settle == offset && speed >= COAST_MIN_SPEED;
-            let target = if coasting {
-                coast_end(scroll, content_velocity)
-            } else {
-                settle
+                coast_end(scroll, velocity)
             };
             let chosen = if paging {
                 target
             } else {
-                will_end_dragging(
-                    scroll,
-                    Point {
-                        x: content_velocity.x / MILLISECONDS_PER_SECOND,
-                        y: content_velocity.y / MILLISECONDS_PER_SECOND,
-                    },
-                    target,
-                )
+                let in_milliseconds = Point {
+                    x: velocity.x / MILLISECONDS_PER_SECOND,
+                    y: velocity.y / MILLISECONDS_PER_SECOND,
+                };
+                will_end_dragging(scroll, in_milliseconds, target)
             };
-            if chosen != target {
-                settle = clamp_content_offset(scroll, chosen);
-                coasting = false;
-            }
-            let sliding = settle != offset;
+            let goes_on = chosen != offset;
             tell(
                 get_id(scroll, "delegate"),
                 "scrollViewDidEndDragging:willDecelerate:",
-                &[scroll, (coasting || sliding) as usize],
+                &[scroll, usize::from(goes_on)],
             );
-            if sliding {
-                start_slide(scroll, settle, SlideEnd::Deceleration);
-            } else if coasting {
-                start_coast(
-                    scroll,
-                    Point {
-                        x: -drag.velocity.x,
-                        y: -drag.velocity.y,
-                    },
-                );
+            if !goes_on {
+                scroll_bars::scrolling_ended(scroll);
+            } else if paging {
+                start_turn(scroll, velocity, target);
+            } else if chosen != target {
+                start_slowing(scroll, clamp_content_offset(scroll, chosen));
+            } else {
+                start_coast(scroll, velocity);
             }
             ScrollVerdict::Swallowed
         }

@@ -1,0 +1,293 @@
+//! The two thin bars that show where a scroll view is in its content.
+//!
+//! Used by `scroll`, `scroll_drag` and `scroll_motion` when content moves or a finger comes or goes, and by
+//! `screens::views` when a scroll view comes to a window. Uses `super::{control_parts, helpers, scroll}`,
+//! `core_data::run_loop`, `graphics::{animation, geometry}`, `screens::views`, `shared::properties`, and
+//! `apple_objects::runtime`.
+//!
+//! Main parts, in order: sizes and times, `register`, where a bar lies, making and removing bars, and
+//! showing and hiding them.
+//!
+//! As on an iPhone they are two views inside the scroll view, clear until a finger scrolls or a game asks for them.
+
+use super::control_parts::{paint, round, slide_for};
+use super::helpers::{
+    class_is, frame_of, get_flag, get_float, get_id, new_view_named, set_float, set_frame, view_class, Insets,
+};
+use super::scroll::content_offset_of;
+use crate::apple::core_data::run_loop;
+use crate::apple::graphics::animation::Value;
+use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::screens::views::{screen_points, view_state, window_of};
+use crate::apple::shared::counted;
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple_objects::runtime::{self, Id};
+
+const BAR_CLASS: &str = "_UIScrollViewScrollIndicator";
+const THICKNESS: f64 = 3.0;
+/// Room between a bar and the edges of the scroll view.
+const MARGIN: f64 = 3.0;
+const SHORTEST: f64 = 36.0;
+/// How short a bar gets when content is pulled past its end.
+const SHORTEST_PULLED: f64 = 7.0;
+/// What a bar leaves free at its end when content scrolls both ways, so that the two don't meet.
+const CORNER_ROOM: f64 = 11.0 / 3.0;
+const FADE_SECONDS: f64 = 0.5;
+/// How long bars stay after a game asked for them, and after a finger let go.
+const FLASH_SECONDS: f64 = 0.95;
+const REST_SECONDS: f64 = 0.3;
+
+const STYLE_BLACK: usize = 1;
+const STYLE_WHITE: usize = 2;
+const DARK_INTERFACE: usize = 2;
+const RIGHT_TO_LEFT: usize = 4;
+
+/// One of the two bars, with where its scroll view keeps it and what turns it on.
+struct Bar {
+    view: &'static str,
+    shows: &'static str,
+    insets: &'static str,
+    is_upright: bool,
+}
+
+const UPRIGHT: Bar = Bar {
+    view: "verticalBar",
+    shows: "showsVerticalScrollIndicator",
+    insets: "verticalIndicatorInsets",
+    is_upright: true,
+};
+const LEVEL: Bar = Bar {
+    view: "horizontalBar",
+    shows: "showsHorizontalScrollIndicator",
+    insets: "horizontalIndicatorInsets",
+    is_upright: false,
+};
+
+/// Registers the bars' own class, by whose name some games look for them.
+pub(super) fn register() {
+    view_class(BAR_CLASS, "UIView");
+}
+
+/// Where a bar begins and how long it is, for a view of `room` that shows `content` from `offset` on.
+///
+/// `track` is where the bar may be, `insets` the empty room before and after the content. The bar gets
+/// shorter when content is pulled past an end.
+fn place_along(track: (f64, f64), room: f64, content: f64, insets: (f64, f64), offset: f64, last: f64) -> (f64, f64) {
+    let whole = (track.1 - track.0).max(0.0);
+    let total = (content + insets.0 + insets.1).max(1.0);
+    let length = (whole * room / total).max(SHORTEST).min(whole);
+    let (least, most) = (-insets.0, content + insets.1 - room);
+    let (start, length) = if offset < least {
+        (track.0, (length - (least - offset)).max(SHORTEST_PULLED))
+    } else if offset > most {
+        let length = (length - (offset - most)).max(SHORTEST_PULLED);
+        (track.1 - length, length)
+    } else if most > least {
+        (track.0 + (whole - length) * (offset - least) / (most - least), length)
+    } else {
+        (track.0, length)
+    };
+    (start.min(last - length), length)
+}
+
+fn insets_of(scroll: Id, key: &'static str) -> Insets {
+    property_get(scroll, key).map_or_else(Insets::default, |pointer| unsafe { *(pointer as *const Insets) })
+}
+
+/// A bar's frame in its scroll view, on whole pixels.
+fn frame_for(scroll: Id, bar: &Bar) -> Rect {
+    let size = frame_of(scroll).size;
+    let content = Size {
+        width: get_float(scroll, "contentSize.w", 0.0),
+        height: get_float(scroll, "contentSize.h", 0.0),
+    };
+    let (offset, around) = (content_offset_of(scroll), insets_of(scroll, "contentInset"));
+    let is_mirrored = runtime::send(scroll, "semanticContentAttribute", &[]) == RIGHT_TO_LEFT;
+    let (upright, own) = (insets_of(scroll, UPRIGHT.insets), insets_of(scroll, bar.insets));
+    let beside = if is_mirrored {
+        MARGIN + upright.left
+    } else {
+        size.width - MARGIN - THICKNESS - upright.right
+    };
+    let both = overflows(scroll, &UPRIGHT) && overflows(scroll, &LEVEL);
+    let room_kept = if both { CORNER_ROOM } else { 0.0 };
+    let frame = if bar.is_upright {
+        let track = (MARGIN + own.top, size.height - MARGIN - own.bottom);
+        let (start, length) = place_along(
+            track,
+            size.height,
+            content.height,
+            (around.top, around.bottom),
+            offset.y,
+            track.1 - room_kept,
+        );
+        Rect::new(beside, start, THICKNESS, length)
+    } else {
+        let mut track = (MARGIN + own.left, size.width - MARGIN - own.right);
+        if overflows(scroll, &UPRIGHT) {
+            if is_mirrored {
+                track.0 = track.0.max(beside + THICKNESS);
+            } else {
+                track.1 = track.1.min(beside);
+            }
+        }
+        let (start, length) = place_along(
+            track,
+            size.width,
+            content.width,
+            (around.left, around.right),
+            offset.x,
+            track.1 - room_kept,
+        );
+        Rect::new(start, size.height - MARGIN - THICKNESS - own.bottom, length, THICKNESS)
+    };
+    let scale = screen_points().2.max(1.0);
+    let whole = |value: f64| (value * scale).round() / scale;
+    Rect::new(
+        whole(offset.x + frame.origin.x),
+        whole(offset.y + frame.origin.y),
+        whole(frame.size.width),
+        whole(frame.size.height),
+    )
+}
+
+/// Whether there is more content than room along a bar.
+fn overflows(scroll: Id, bar: &Bar) -> bool {
+    let (size, around) = (frame_of(scroll).size, insets_of(scroll, "contentInset"));
+    if bar.is_upright {
+        get_float(scroll, "contentSize.h", 0.0) + around.top + around.bottom > size.height
+    } else {
+        get_float(scroll, "contentSize.w", 0.0) + around.left + around.right > size.width
+    }
+}
+
+/// The bar's view, if there is one and the game didn't take it out.
+fn view_of(scroll: Id, bar: &Bar) -> Option<Id> {
+    Some(get_id(scroll, bar.view)).filter(|&view| view != 0 && view_state(view).superview == scroll)
+}
+
+fn make(scroll: Id, bar: &Bar) {
+    let view = new_view_named(BAR_CLASS, frame_for(scroll, bar));
+    runtime::send(view, "setUserInteractionEnabled:", &[0]);
+    round(view, THICKNESS / 2.0);
+    set_alpha(view, 0.0);
+    property_set_object(scroll, bar.view, view);
+    counted::release(view);
+    runtime::send(scroll, "addSubview:", &[view]);
+}
+
+/// Gives a scroll view that comes to a window the bars it wants.
+pub(crate) fn scroll_view_came(scroll: Id) {
+    if !class_is(scroll, "UIScrollView") {
+        return;
+    }
+    for bar in [&LEVEL, &UPRIGHT] {
+        if get_id(scroll, bar.view) == 0 && get_flag(scroll, bar.shows, true) {
+            make(scroll, bar);
+        }
+    }
+}
+
+/// Makes or removes a bar after a game turned it on or off.
+pub(super) fn shows_changed(scroll: Id) {
+    for bar in [&LEVEL, &UPRIGHT] {
+        let is_wanted = get_flag(scroll, bar.shows, true);
+        let view = get_id(scroll, bar.view);
+        if view != 0 && !is_wanted {
+            if view_state(view).superview == scroll {
+                runtime::send(view, "removeFromSuperview", &[]);
+            }
+            property_set_object(scroll, bar.view, 0);
+        } else if view == 0 && is_wanted && window_of(scroll) != 0 {
+            make(scroll, bar);
+        }
+    }
+}
+
+/// Not through `setAlpha:`, so that a game's own animation around it doesn't fade the bar too.
+fn set_alpha(view: Id, alpha: f64) {
+    set_float(view, "alpha", alpha);
+}
+
+fn is_shown(view: Id) -> bool {
+    get_float(view, "alpha", 1.0) > 0.0
+}
+
+/// Moves the bars that are seen along with the content.
+pub(super) fn follow(scroll: Id) {
+    for bar in [&UPRIGHT, &LEVEL] {
+        if let Some(view) = view_of(scroll, bar).filter(|&view| is_shown(view)) {
+            set_frame(view, frame_for(scroll, bar));
+        }
+    }
+}
+
+fn color_for(scroll: Id) -> [f64; 4] {
+    let is_dark = || {
+        let traits = runtime::send(scroll, "traitCollection", &[]);
+        runtime::send(traits, "userInterfaceStyle", &[]) == DARK_INTERFACE
+    };
+    match runtime::send(scroll, "indicatorStyle", &[]) {
+        STYLE_BLACK => [0.0, 0.0, 0.0, 0.5],
+        STYLE_WHITE => [1.0, 1.0, 1.0, 0.5],
+        _ if is_dark() => [1.0, 1.0, 1.0, 0.5],
+        _ => [0.0, 0.0, 0.0, 0.35],
+    }
+}
+
+/// Shows the bars of the ways there is more to see in, in front of everything else.
+///
+/// Returns the number of this showing, which `hide_after` needs to leave a later one alone.
+fn show(scroll: Id, is_slow: bool) {
+    let color = color_for(scroll);
+    for bar in [&UPRIGHT, &LEVEL] {
+        let Some(view) = view_of(scroll, bar).filter(|_| overflows(scroll, bar)) else {
+            continue;
+        };
+        paint(view, color);
+        set_alpha(view, 1.0);
+        set_frame(view, frame_for(scroll, bar));
+        runtime::send(scroll, "bringSubviewToFront:", &[view]);
+        if is_slow {
+            slide_for(view, "opacity", Value::Number(0.0), FADE_SECONDS);
+        }
+    }
+    property_set(scroll, "barsShown", property_get(scroll, "barsShown").unwrap_or(0) + 1);
+}
+
+fn hide_after(scroll: Id, seconds: f64) {
+    if [&UPRIGHT, &LEVEL].iter().all(|bar| view_of(scroll, bar).is_none()) {
+        return;
+    }
+    let showing = property_get(scroll, "barsShown");
+    // The wait may outlive the game's own hold on the scroll view.
+    counted::retain(scroll);
+    let hide = move || {
+        if property_get(scroll, "barsShown") == showing {
+            for bar in [&UPRIGHT, &LEVEL] {
+                if let Some(view) = view_of(scroll, bar).filter(|&view| is_shown(view)) {
+                    set_alpha(view, 0.0);
+                    slide_for(view, "opacity", Value::Number(1.0), FADE_SECONDS);
+                }
+            }
+        }
+        counted::release(scroll);
+    };
+    run_loop::post_after(seconds, Box::new(hide));
+}
+
+/// `-flashScrollIndicators`: shows the bars for a moment.
+pub(super) fn flash(scroll: Id) {
+    show(scroll, true);
+    hide_after(scroll, FLASH_SECONDS);
+}
+
+/// Shows the bars as long as a finger scrolls and the content rolls on.
+pub(super) fn scrolling_began(scroll: Id) {
+    show(scroll, false);
+}
+
+/// Lets the bars go once the content came to rest.
+pub(super) fn scrolling_ended(scroll: Id) {
+    hide_after(scroll, REST_SECONDS);
+}

@@ -11,6 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher;
 
 use crate::apple::graphics::geometry::{Point, Rect, Size, Transform};
+use crate::apple::graphics::layers::{Effects, Filter};
 use crate::apple::graphics::pictures::{Corner, Group, Picture, Shadow};
 
 use super::super::text::TextLook;
@@ -53,6 +54,32 @@ impl Print for bool {
 impl Print for u8 {
     fn print(&self, hasher: &mut impl Hasher) {
         hasher.write_u8(*self);
+    }
+}
+
+impl Print for f32 {
+    fn print(&self, hasher: &mut impl Hasher) {
+        hasher.write_u32(self.to_bits());
+    }
+}
+
+impl Print for i32 {
+    fn print(&self, hasher: &mut impl Hasher) {
+        hasher.write_i32(*self);
+    }
+}
+
+impl Print for Filter {
+    fn print(&self, hasher: &mut impl Hasher) {
+        match self {
+            Filter::Blur(radius) => (0u8, *radius).print(hasher),
+            Filter::Colors(table) => (1u8, *table).print(hasher),
+            Filter::Material(material) => {
+                (3u8, &material.greys).print(hasher);
+                (material.strength, material.first).print(hasher);
+            }
+            Filter::Threshold(least, color) => (2u8, (*least, *color)).print(hasher),
+        }
     }
 }
 
@@ -164,8 +191,10 @@ print_struct!(Group {
     square_corners,
     masked,
     shadow,
-    opacity
+    opacity,
+    effects
 });
+print_struct!(Effects { filters, behind, blend });
 print_struct!(TextLook {
     text,
     font,

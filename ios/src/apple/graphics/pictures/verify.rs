@@ -244,6 +244,7 @@ pub(super) fn log_animated(nodes: &[Arc<Node>]) {
             (node.one_sided, "one-sided"),
             (node.rasterized, "rasterized"),
             (node.shadow.is_some(), "shadow"),
+            (!node.effects.is_empty() || node.mixes_inside(), "filters"),
             (node.mask.is_some(), "mask"),
             (node.sublayer_transform.is_some(), "sublayer-transform"),
             (node.changing, "changing"),

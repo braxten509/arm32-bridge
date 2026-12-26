@@ -5,9 +5,10 @@
 //! cached PNGs at the screen's pixel scale. Uses `drawing`'s bitmap canvas, `shapes::Outline`,
 //! `render::content_rect`, and `apple::graphics::pictures` scene types.
 //!
-//! Main parts, in order: job submodules (`bounds`, `cache`, `composite`, `fingerprint`, `group`,
+//! Main parts, in order: job submodules (`backdrop`, `bounds`, `cache`, `composite`, `fingerprint`, `group`,
 //! `layer_pictures`), companion tests, public re-exports, and drawing-internal re-exports.
 
+mod backdrop;
 mod bounds;
 mod cache;
 mod composite;
@@ -18,6 +19,7 @@ mod layer_pictures;
 #[cfg(test)]
 mod compose_tests;
 
+pub use backdrop::{backdrop_picture, image_of_pictures, merged_picture, mixed_picture, takes_away};
 pub use cache::{new_screen_check, only_made};
 pub use group::group_pictures;
 pub use layer_pictures::{box_picture, cg_picture, cg_size, gradient_picture, shape_picture};

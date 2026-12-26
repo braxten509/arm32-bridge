@@ -74,6 +74,13 @@ pub fn flatten(node: &Node) -> Vec<Picture> {
     out
 }
 
+/// The pictures under `node` alone, from its own top left corner and as far as `area` reaches.
+pub(super) fn walk_alone(node: &Node, area: Rect) -> Vec<Picture> {
+    let mut out = Vec::new();
+    walk(node, 0, None, FACING_VIEWER, 1.0, area, None, &mut out);
+    out
+}
+
 /// The screen area (axis-aligned) a rect in some view's own points covers.
 pub(crate) fn screen_box(place: Transform, rect: Rect) -> Rect {
     let corners = [
@@ -396,7 +403,8 @@ fn walk_node(
     }
     // A rasterized layer is drawn as one picture and faded as a whole: what
     // is inside is drawn at full strength into it.
-    let faded = node.rasterized && pose.alpha < 1.0;
+    let has_effects = !node.effects.is_empty() || node.mixes_inside();
+    let faded = (node.rasterized || has_effects) && pose.alpha < 1.0;
     let inner_alpha = if faded { 1.0 } else { alpha };
     // Round corners alone are cut where the pictures are shown (`Corner`);
     // drawn together (after resolve, by drawing/compose.rs) when cut to
@@ -409,6 +417,7 @@ fn walk_node(
         && node.shadow.is_none()
         && corner.is_none()
         && !faded
+        && !has_effects
         && Corner::can_leave_square(node.square_corners);
     // IOS_PHONE_ANIM=1: turned, clipping to plain bounds only, cut on the phone (`CUT_MARK`).
     let cut = node.clips
@@ -417,12 +426,14 @@ fn walk_node(
         && node.mask.is_none()
         && node.shadow.is_none()
         && !faded
+        && !has_effects
         && IN_GROUP.with(|depth| depth.get()) == 0
         && phone_anim();
     let group = (!cut
         && (node.clips && (node.radius > 0.0 && !rounded || turned)
             || node.mask.is_some()
             || node.shadow.is_some()
+            || has_effects
             || faded))
         .then(|| Group {
             place: own.for_picture().0,
@@ -442,6 +453,7 @@ fn walk_node(
                 ..shadow
             }),
             opacity: if faded { alpha } else { 1.0 },
+            effects: node.effects.clone(),
         });
     let mark = |path: &str, group: Option<Group>| Picture {
         path: path.into(),

@@ -4,8 +4,8 @@
 //! (`scrolling`), `screens::touch` (via `scroll_drag`), and sibling modules (`scroll_drag`,
 //! `scroll_motion`, `tables`, `collections`).
 //!
-//! Uses `super::{helpers, scroll_drag, scroll_motion}`, `graphics::geometry`, `screens::views`,
-//! `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
+//! Uses `super::{helpers, scroll_bars, scroll_drag, scroll_motion}`, `graphics::geometry`, `screens::views`,
+//! `shared::{object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: axis/traversal constants, test tracking override, crate-internal
 //! scroll/tracking queries, `register`, sibling geometry helpers, and `UIScrollView` methods.
@@ -14,13 +14,13 @@ use super::helpers::{
     class_is, get_flag, get_float, get_id, insets_property, pair_property, send_point, super_init_frame, tell,
     view_class, Insets,
 };
+use super::scroll_bars;
 use super::scroll_drag;
-use super::scroll_motion::{self, SlideEnd};
+use super::scroll_motion;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{screen_points, send_rect, view_state};
 use crate::apple::shared::object::{changing, methods, tells_itself};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
-use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Bit flags for the axes a scroll view can scroll along.
@@ -49,7 +49,7 @@ pub(crate) fn tracking() -> bool {
     if let Some(enabled) = TEST_TRACKING.with(|cell| cell.get()) {
         return enabled;
     }
-    scroll_drag::any_dragging() || scroll_motion::any_coasting() || scroll_motion::any_decelerating_slide()
+    scroll_drag::any_dragging() || scroll_motion::any_coasting()
 }
 
 /// Overrides `tracking()` on the current thread during unit tests.
@@ -135,7 +135,7 @@ pub(super) fn register() {
             ("setIndicatorStyle:", scroll_set_indicator_style as usize),
             ("panGestureRecognizer", scroll_pan_gesture as usize),
             ("pinchGestureRecognizer", scroll_pinch_gesture as usize),
-            ("flashScrollIndicators", stubs::return_nothing as usize),
+            ("flashScrollIndicators", scroll_flash_bars as usize),
         ],
     );
     let _ = scroll_set_zoom;
@@ -229,11 +229,13 @@ pub(crate) fn stay_within_end(view: Id) {
 pub(super) extern "C" fn scroll_resize_content(this: Id, selector: Sel, size: Size) {
     scroll_set_content_size(this, selector, size);
     stay_within_end(this);
+    scroll_bars::follow(this);
 }
 
 extern "C" fn scroll_change_inset(this: Id, selector: Sel, inset: Insets) {
     scroll_set_content_inset(this, selector, inset);
     stay_within_end(this);
+    scroll_bars::follow(this);
 }
 
 pair_property!(
@@ -255,6 +257,7 @@ insets_property!(
         let insets = property_get(scroll, "scrollIndicatorInsets").unwrap_or(0);
         property_set(scroll, "verticalIndicatorInsets", insets);
         property_set(scroll, "horizontalIndicatorInsets", insets);
+        scroll_bars::follow(scroll);
     }
 );
 
@@ -292,14 +295,14 @@ define_property!(
 );
 define_property!(
     scroll_shows_vertical,
-    scroll_set_shows_vertical,
+    scroll_keep_shows_vertical,
     "showsVerticalScrollIndicator",
     bool,
     true
 );
 define_property!(
     scroll_shows_horizontal,
-    scroll_set_shows_horizontal,
+    scroll_keep_shows_horizontal,
     "showsHorizontalScrollIndicator",
     bool,
     true
@@ -332,6 +335,7 @@ extern "C" fn scroll_set_content_offset(this: Id, _: Sel, value: Point) {
     };
     // Slides, drags and scrolling to a place all end up here, and Apple tells of each.
     changing(this, CONTENT_OFFSET, || send_rect(this, "setBounds:", bounds));
+    scroll_bars::follow(this);
     runtime::send(this, "setNeedsLayout", &[]);
     tell(get_id(this, "delegate"), "scrollViewDidScroll:", &[this]);
 }
@@ -340,11 +344,12 @@ extern "C" fn scroll_set_content_offset(this: Id, _: Sel, value: Point) {
 extern "C" fn scroll_set_content_offset_animated(this: Id, _: Sel, offset: Point, animated: u8) {
     if animated == 0 {
         scroll_motion::finish_slide(this);
+        scroll_motion::stop_coast(this);
         send_point(this, "setContentOffset:", offset);
         return;
     }
     if content_offset_of(this) != offset {
-        scroll_motion::start_slide(this, offset, SlideEnd::Animation);
+        scroll_motion::start_slide(this, offset);
     }
 }
 
@@ -355,6 +360,20 @@ pub(crate) fn scroll_to_offset(view: Id, offset: Point, animated: bool) {
         let method: extern "C" fn(Id, Sel, Point, u8) = unsafe { std::mem::transmute(found) };
         method(view, selector, offset, u8::from(animated));
     }
+}
+
+extern "C" fn scroll_set_shows_vertical(this: Id, selector: Sel, shows: u8) {
+    scroll_keep_shows_vertical(this, selector, shows);
+    scroll_bars::shows_changed(this);
+}
+
+extern "C" fn scroll_set_shows_horizontal(this: Id, selector: Sel, shows: u8) {
+    scroll_keep_shows_horizontal(this, selector, shows);
+    scroll_bars::shows_changed(this);
+}
+
+extern "C" fn scroll_flash_bars(this: Id, _: Sel) {
+    scroll_bars::flash(this);
 }
 
 extern "C" fn scroll_touches_should_begin(_this: Id, _: Sel, _touches: Id, _event: Id, _view: Id) -> bool {

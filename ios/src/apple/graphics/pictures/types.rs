@@ -17,7 +17,7 @@ use crate::apple::core_data::run_loop;
 use crate::apple::graphics::animation;
 use crate::apple::graphics::drawing::TextLook;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, Transform3D, IDENTITY, IDENTITY_3D};
-use crate::apple::graphics::layers::{self, BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT};
+use crate::apple::graphics::layers::{self, Effects, BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT};
 use crate::apple_objects::runtime::Id;
 
 /// Starts a group of pictures drawn together (see `Group`).
@@ -123,7 +123,7 @@ impl Corner {
 
     /// A layer's rounded `bounds` on screen, where `place` (without a turn) puts them. It is made
     /// longer past a side with both corners `square`, to round what the bounds don't show.
-    pub(super) fn of_layer(bounds: Rect, radius: f64, square: u8, place: Transform) -> Corner {
+    pub(in crate::apple::graphics) fn of_layer(bounds: Rect, radius: f64, square: u8, place: Transform) -> Corner {
         let radius = radius.min(bounds.size.width / 2.0).min(bounds.size.height / 2.0);
         let mut longer = bounds;
         let past = |corners: u8| if square & corners == corners { radius } else { 0.0 };
@@ -185,6 +185,8 @@ pub struct Group {
     /// The whole group's opacity (a rasterized layer's: drawn as one
     /// picture, then faded); its pictures carry only what is inside it.
     pub opacity: f64,
+    /// Changes to the finished picture, to what lies behind it, and how the two mix.
+    pub effects: Effects,
 }
 
 /// A layer's shadow.
@@ -272,6 +274,8 @@ pub struct Node {
     pub shadow: Option<Shadow>,
     /// Its layer's mask, in its own points.
     pub mask: Option<Arc<Node>>,
+    /// What its layer does to its finished picture.
+    pub effects: Effects,
     /// Its layer's `sublayerTransform`: applied to what is inside it about its
     /// anchor point, in 3D before they flatten into it (a perspective here
     /// shows its sublayers' 3D turns).
@@ -301,6 +305,12 @@ pub struct Node {
 }
 
 impl Node {
+    /// Whether a layer straight inside mixes its colours with those behind it. They count as one picture then,
+    /// and what lies behind them all is left out of the mixing.
+    pub(super) fn mixes_inside(&self) -> bool {
+        self.children.iter().any(|child| child.effects.blend != 0)
+    }
+
     /// Its place in coming frame `frame_index` (0: now); while a live scene is drawn
     /// (`live`), at that moment.
     pub(super) fn pose(&self, frame_index: usize) -> Pose {

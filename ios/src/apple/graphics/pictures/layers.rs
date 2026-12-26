@@ -170,6 +170,7 @@ pub(super) fn dress(node: &mut Node, layer: Id, classes: &Classes, depth: usize)
         path: (path != 0).then(|| drawing::path_points(path)),
     });
     node.sublayer_transform = Some(layers::sublayer_transform(layer)).filter(|&transform| transform != IDENTITY_3D);
+    node.effects = layers::effects(layer);
     if looks.mask != 0 && depth < 64 {
         node.mask = Some(layer_node(looks.mask, classes, depth + 1));
     }

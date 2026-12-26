@@ -59,7 +59,8 @@ pub use box_pictures::{field_box_picture, BoxLook};
 pub use canvas_state::Canvas;
 pub use color_space::{color_rgba, make_color, rgba_if_color, space_create_rgb, space_object, space_of};
 pub use compose::{
-    box_picture, cg_picture, cg_size, gradient_picture, group_pictures, new_screen_check, only_made, shape_picture,
+    backdrop_picture, box_picture, cg_picture, cg_size, gradient_picture, group_pictures, image_of_pictures,
+    merged_picture, mixed_picture, new_screen_check, only_made, shape_picture, takes_away,
 };
 pub(crate) use context_calls::{context_text_transform, draw_glyph_outline_in, set_context_text_position};
 pub use context_calls::{

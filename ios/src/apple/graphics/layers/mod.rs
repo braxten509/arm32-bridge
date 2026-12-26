@@ -16,6 +16,7 @@ mod appearance;
 mod emitter_layer;
 mod emitter_particles;
 mod extras;
+mod filters;
 mod geometry;
 mod hierarchy;
 mod key_value;
@@ -35,6 +36,8 @@ pub use appearance::{
 };
 pub use emitter_layer::particles;
 pub use emitter_particles::Drawn;
+pub(crate) use filters::LUMA;
+pub use filters::{effects, reach, show_material, ColorTable, Effects, Filter, Material};
 pub use geometry::{
     affine_of, affine_to_3d, bounds, frame, position, to_parent, to_root, transform, view_transform_set,
 };
@@ -61,6 +64,7 @@ pub fn register() {
     timing::register(layer);
     key_value::register(layer);
     extras::register(layer);
+    filters::register();
     subclasses::register();
     emitter_layer::register();
     text_layer::register();

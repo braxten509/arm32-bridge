@@ -171,7 +171,15 @@ pub(super) fn screen_offset(group: &Group, offset: (f64, f64)) -> (f64, f64) {
 /// The screen area a group's picture covers: what it shows and its shadow,
 /// cut to its bounds, its mask and the area it may draw in.
 pub(super) fn region(group: &Group, clip: Rect, content: &[Picture], mask: &[Picture]) -> Option<Rect> {
-    let mut area = covered(content);
+    let margin = layers::reach(&group.effects.filters) * scale_of(group_flat(group));
+    let mut area = covered(content).map(|area| {
+        Rect::new(
+            area.origin.x - margin,
+            area.origin.y - margin,
+            area.size.width + 2.0 * margin,
+            area.size.height + 2.0 * margin,
+        )
+    });
     if let Some(shadow) = &group.shadow {
         let source = match &shadow.path {
             Some(figures) => {

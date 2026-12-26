@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::apple::graphics::geometry::{self, Rect, Transform, IDENTITY};
+use crate::apple::graphics::layers::reach;
 use crate::apple::graphics::pictures::{meet, screen_box, Corner, Group, Picture, Shadow};
 
 use super::bounds::{covered, inside_bounds, region};
@@ -58,11 +59,12 @@ pub fn group_pictures(start: &Picture, content: &[Picture], mask: &[Picture], sc
         && !group.masked
         && group.shadow.is_none()
         && group.opacity >= 1.0
+        && group.effects.filters.is_empty()
         && content.iter().all(|picture| inside_bounds(group, picture))
     {
         return content.to_vec();
     }
-    let only_shadow = !group.clips && !group.masked && group.opacity >= 1.0;
+    let only_shadow = !group.clips && !group.masked && group.opacity >= 1.0 && group.effects.filters.is_empty();
     let fallback = if only_shadow { content.to_vec() } else { Vec::new() };
     if only_shadow && group.shadow.is_none() {
         return fallback;
@@ -238,8 +240,9 @@ fn own_space_group(
         || !mask.is_empty()
         || group.perspective.is_some()
         || start.corner.is_some()
+        || reach(&group.effects.filters) > 0.0
     {
-        return refuse("shadow, mask, perspective or outer corner");
+        return refuse("shadow, mask, perspective, blur or outer corner");
     }
     if place.b != 0.0 || place.c != 0.0 {
         return refuse(&format!("turned {place:?}"));

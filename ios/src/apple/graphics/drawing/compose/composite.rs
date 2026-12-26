@@ -13,6 +13,7 @@ use crate::apple::graphics::geometry::{self, Point, Rect, Transform};
 use crate::apple::graphics::pictures::{meet, screen_box, Corner, Group, Picture};
 
 use super::super::{encode_png, over, premultiply, render, scaled, shapes, to_byte, write_png_file, Bitmap, Canvas};
+use super::backdrop::apply_filters;
 use super::bounds::{group_flat, group_point, invert_3, picture_box, project, projective, scale_of, screen_offset};
 use super::cache::{canvas_at, decoded, pixels};
 use super::layer_pictures::outline_of;
@@ -31,14 +32,16 @@ pub(in crate::apple::graphics::drawing) fn blur(values: Vec<f32>, width: usize, 
     if sigma < MIN_BLUR_SIGMA {
         return values;
     }
-    let reach = (((12.0 * sigma * sigma / BOX_BLUR_PASSES as f64 + 1.0).sqrt() - 1.0) / 2.0)
-        .round()
-        .max(1.0) as usize;
+    // Each box is as wide as makes its deviation exact: whole pixels, and a part of one more at each end.
+    let spread = sigma * sigma / BOX_BLUR_PASSES as f64;
+    let reach = (((12.0 * spread + 1.0).sqrt() - 1.0) / 2.0).floor();
+    let end = (2.0 * reach + 1.0) * (spread - reach * (reach + 1.0) / 3.0) / (2.0 * ((reach + 1.0).powi(2) - spread));
+    let (reach, end) = (reach as usize, end as f32);
     let mut values = values;
     let mut other = vec![0f32; values.len()];
     for _ in 0..BOX_BLUR_PASSES {
-        box_blur(&values, &mut other, width, height, reach, (1, width));
-        box_blur(&other, &mut values, height, width, reach, (width, 1));
+        box_blur(&values, &mut other, (width, height), (reach, end), (1, width));
+        box_blur(&other, &mut values, (height, width), (reach, end), (width, 1));
     }
     values
 }
@@ -62,6 +65,8 @@ pub(super) fn composite(
     let layer = |(x, y): (f64, f64)| group_point(group, screen, x, y);
     draw_pictures(&mut canvas, content, screen, outer);
     let mut out = premultiplied(&mut canvas);
+    let own_scale = scale_of(group_flat(group)) * pixel_scale;
+    apply_filters(&mut out, (width, height), &group.effects.filters, own_scale);
     if let Some(shadow) = &group.shadow {
         let alpha = match &shadow.path {
             Some(figures) => from_top(outline_of(figures, &layer).cover(false, width, height), width, height),
@@ -154,7 +159,7 @@ pub(super) fn straight_bytes(colours: &[[f32; 4]]) -> Vec<u8> {
 /// content mode, with its alpha, inside the screen area it may draw in.
 /// `screen`: screen points to the canvas's pixels. `outer`: the group's own
 /// round corners, which cut its finished picture (after its shadow is made).
-fn draw_pictures(canvas: &mut Canvas, pictures: &[Picture], screen: Transform, outer: Option<Corner>) {
+pub(super) fn draw_pictures(canvas: &mut Canvas, pictures: &[Picture], screen: Transform, outer: Option<Corner>) {
     let whole = Rect::new(0.0, 0.0, canvas.width as f64, canvas.height as f64);
     for picture in pictures {
         let Some(bitmap) = decoded(&picture.path) else { continue };
@@ -260,7 +265,7 @@ fn draw_in_perspective(canvas: &mut Canvas, picture: &Picture, bitmap: &Bitmap, 
 }
 
 /// The canvas's pixels, premultiplied, rows from the top.
-fn premultiplied(canvas: &mut Canvas) -> Vec<[f32; 4]> {
+pub(super) fn premultiplied(canvas: &mut Canvas) -> Vec<[f32; 4]> {
     let (layout, width, height, bytes_per_row) = (canvas.layout, canvas.width, canvas.height, canvas.bytes_per_row);
     let memory = canvas.memory();
     let mut out = Vec::with_capacity(width * height);
@@ -284,10 +289,16 @@ fn from_top(cover: Vec<f32>, width: usize, height: usize) -> Vec<f32> {
         .collect()
 }
 
-/// One box blur along lines of `length` (`count` of them): `step` is (along
-/// a line, between lines) in the buffer.
-fn box_blur(from: &[f32], to: &mut [f32], length: usize, count: usize, reach: usize, (along, between): (usize, usize)) {
-    let share = 1.0 / (2 * reach + 1) as f32;
+/// One box blur along `count` lines of `length`: `step` is (along a line, between lines) in the buffer. The
+/// box reaches `reach` pixels to each side, and `end` of the one after that.
+fn box_blur(
+    from: &[f32],
+    to: &mut [f32],
+    (length, count): (usize, usize),
+    (reach, end): (usize, f32),
+    (along, between): (usize, usize),
+) {
+    let share = 1.0 / ((2 * reach + 1) as f32 + 2.0 * end);
     for line in 0..count {
         let at = |i: usize| from[line * between + i * along];
         let mut sum: f32 = (0..reach.min(length)).map(at).sum();
@@ -295,7 +306,9 @@ fn box_blur(from: &[f32], to: &mut [f32], length: usize, count: usize, reach: us
             if i + reach < length {
                 sum += at(i + reach);
             }
-            to[line * between + i * along] = sum * share;
+            let after = if i + reach + 1 < length { at(i + reach + 1) } else { 0.0 };
+            let before = if i > reach { at(i - reach - 1) } else { 0.0 };
+            to[line * between + i * along] = (sum + (after + before) * end) * share;
             if i >= reach {
                 sum -= at(i - reach);
             }

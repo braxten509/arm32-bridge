@@ -96,13 +96,18 @@ pub(super) fn center_of(view: Id) -> Point {
 
 /// Animates `view`'s layer from `from` to what its `key` is now (`position`, `backgroundColor`).
 pub(crate) fn slide(view: Id, key: &str, from: Value) {
+    slide_for(view, key, from, SLIDE_SECONDS);
+}
+
+/// The same over a time of `seconds`.
+pub(super) fn slide_for(view: Id, key: &str, from: Value, seconds: f64) {
     let layer = runtime::send(view, "layer", &[]);
     animation::animate_view_change(
         layer,
         key,
         from,
         ViewTiming {
-            duration: SLIDE_SECONDS,
+            duration: seconds,
             delay: 0.0,
             curve: Curve::named("easeInEaseOut").unwrap_or(Curve::LINEAR),
             spring: None,

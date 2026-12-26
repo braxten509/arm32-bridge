@@ -3,16 +3,19 @@
 //! Settings that change nothing here are only remembered (`stored_settings`).
 //!
 //! Used by `super::register`. Uses `super::{auto_layout, helpers}`,
-//! `crate::apple::core_data::string`, `crate::apple::graphics::geometry`,
+//! `crate::apple::graphics::{drawing, geometry, pictures}`,
 //! `crate::apple::shared::{object, properties, stored_settings, stubs}` and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register` with its lists, views, and the app.
 
 use super::auto_layout::bounds_of;
-use super::helpers::{get_id, new_view_named};
+use super::helpers::{call_rect, get_id, new_view_named, view_class};
 use crate::apple::core_data::changes;
+use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::Rect;
-use crate::apple::screens::views::view_state;
+use crate::apple::graphics::pictures::view_image;
+use crate::apple::screens::views::{screen_points, view_state};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
@@ -87,6 +90,7 @@ const SETTINGS: &[(&str, &[(&str, Setting)])] = &[
 ];
 
 fn register_views() {
+    view_class("_UIReplicantView", "UIView");
     let view = runtime::class_named("UIView");
     class_methods(
         view,
@@ -220,18 +224,29 @@ fn tint_changed(view: Id) {
     }
 }
 
-extern "C" fn draw_hierarchy(this: Id, _: Sel, _rect: Rect, _after: u8) -> bool {
-    let context = crate::apple::graphics::drawing::current_context();
-    if context == 0 {
+extern "C" fn draw_hierarchy(this: Id, _: Sel, rect: Rect, after_updates: u8) -> bool {
+    if drawing::current_context() == 0 {
         return false;
     }
-    runtime::send(runtime::send(this, "layer", &[]), "renderInContext:", &[context]);
+    let shown = view_image(this, after_updates != 0, screen_points().2);
+    if shown == 0 {
+        return false;
+    }
+    let picture = runtime::send(runtime::class_named("UIImage"), "imageWithCGImage:", &[shown]);
+    counted::release(shown);
+    call_rect(picture, "drawInRect:", rect);
     true
 }
 
-/// A plain view of the same size: the picture of what is on the screen is not taken.
-extern "C" fn snapshot(this: Id, _: Sel, _after: u8) -> Id {
-    new_view_named("UIView", bounds_of(this))
+/// A view that keeps showing what this one shows now.
+extern "C" fn snapshot(this: Id, _: Sel, after_updates: u8) -> Id {
+    let shown = view_image(this, after_updates != 0, screen_points().2);
+    let copy = new_view_named("_UIReplicantView", bounds_of(this));
+    if shown != 0 {
+        runtime::send(runtime::send(copy, "layer", &[]), "setContents:", &[shown]);
+        counted::release(shown);
+    }
+    runtime::send(copy, "autorelease", &[])
 }
 
 extern "C" fn frames_per_second(_this: Id, _: Sel) -> isize {

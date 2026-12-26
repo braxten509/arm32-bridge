@@ -1,50 +1,70 @@
 //! `UIVisualEffectView` with `UIBlurEffect` and `UIVibrancyEffect`.
 //!
-//! Used by `super::register`. Uses `super::{control_parts, helpers}`, `graphics::geometry`,
+//! Used by `super::register`. Uses `super::{control_parts, helpers}`, `graphics::{geometry, layers}`,
 //! `shared`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: the styles' tints, `register`, the effects, and the view.
+//! Main parts, in order: the styles' looks, `register`, the effects, and the view.
 //!
-//! What is behind the view is not blurred: a blur style is drawn as a see-through tint of about its
-//! brightness. Vibrancy changes nothing about how its content is drawn.
+//! Vibrancy changes nothing about how its content is drawn. Over a game's own GL or Metal picture only the
+//! tint shows, as that picture is put on the screen apart from the views.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use super::control_parts::{paint, view_init};
+use super::control_parts::view_init;
 use super::helpers::{call_rect, frame_of, get_id, new_view_named, view_class, OBJECT_INSTANCE_SIZE};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::graphics::layers::{show_material, Material};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
-use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
 const FILLS_PARENT: usize = (1 << 1) | (1 << 4);
-/// Grey level and opacity for each `UIBlurEffectStyle`, from extra light (0) to dark chrome (20).
-const TINTS: [(f64, f64); 21] = [
-    (0.97, 0.82),
-    (1.0, 0.30),
-    (0.11, 0.73),
-    (0.05, 0.85),
-    (0.95, 0.80),
-    (0.97, 0.88),
-    (0.96, 0.55),
-    (0.96, 0.66),
-    (0.96, 0.78),
-    (0.96, 0.90),
-    (0.97, 0.84),
-    (0.96, 0.55),
-    (0.96, 0.66),
-    (0.96, 0.78),
-    (0.96, 0.90),
-    (0.97, 0.84),
-    (0.12, 0.55),
-    (0.12, 0.66),
-    (0.12, 0.78),
-    (0.12, 0.90),
-    (0.10, 0.84),
+/// How a style that doesn't change with the light and dark look shows what is behind it, as measured on an iPhone:
+/// its number, its blur, the grey (of 255) for each of 17 even steps from black to white, and how much colour stays.
+type Look = (isize, f64, [u8; GREY_STEPS], f32);
+const GREY_STEPS: usize = 17;
+#[rustfmt::skip]
+const LOOKS: [Look; 13] = [
+    // `UIBlurEffectStyleExtraLight`
+    (0, 20.0, [198, 201, 204, 207, 211, 214, 217, 220, 223, 226, 230, 233, 236, 239, 242, 246, 249], 1.8),
+    // `UIBlurEffectStyleLight`
+    (1, 30.0, [77, 88, 99, 110, 121, 133, 144, 155, 166, 177, 188, 199, 210, 221, 233, 244, 255], 1.8),
+    // `UIBlurEffectStyleDark`
+    (2, 20.0, [20, 25, 29, 33, 38, 42, 46, 51, 55, 59, 63, 68, 72, 76, 81, 85, 89], 1.8),
+    // `UIBlurEffectStyleSystemUltraThinMaterialLight`
+    (11, 22.5, [88, 99, 109, 120, 130, 140, 150, 160, 170, 180, 190, 199, 209, 218, 227, 236, 245], 0.545),
+    // `UIBlurEffectStyleSystemThinMaterialLight`
+    (12, 29.5, [142, 151, 159, 167, 175, 182, 189, 195, 201, 206, 212, 218, 223, 228, 234, 239, 245], 0.540),
+    // `UIBlurEffectStyleSystemMaterialLight`
+    (13, 29.5, [197, 199, 201, 204, 208, 212, 216, 220, 224, 228, 231, 235, 238, 241, 243, 244, 245], 0.378),
+    // `UIBlurEffectStyleSystemThickMaterialLight`
+    (14, 29.5, [233, 234, 234, 235, 236, 239, 240, 242, 243, 244, 245, 246, 247, 247, 247, 247, 246], 0.190),
+    // `UIBlurEffectStyleSystemChromeMaterialLight`
+    (15, 22.5, [178, 186, 194, 202, 210, 218, 226, 233, 239, 245, 249, 253, 255, 255, 254, 251, 247], 0.273),
+    // `UIBlurEffectStyleSystemUltraThinMaterialDark`
+    (16, 22.5, [31, 39, 47, 55, 64, 73, 82, 91, 100, 109, 118, 128, 137, 147, 157, 167, 177], 0.551),
+    // `UIBlurEffectStyleSystemThinMaterialDark`
+    (17, 29.5, [31, 37, 43, 49, 55, 60, 65, 70, 76, 81, 86, 92, 98, 104, 110, 117, 125], 0.536),
+    // `UIBlurEffectStyleSystemMaterialDark`
+    (18, 29.5, [31, 38, 44, 49, 53, 56, 59, 62, 64, 66, 68, 69, 71, 74, 76, 79, 83], 0.377),
+    // `UIBlurEffectStyleSystemThickMaterialDark`
+    (19, 29.5, [31, 34, 36, 38, 39, 40, 41, 42, 42, 42, 42, 41, 41, 40, 39, 38, 37], 0.183),
+    // `UIBlurEffectStyleSystemChromeMaterialDark`
+    (20, 22.5, [19, 31, 42, 51, 59, 64, 70, 72, 74, 76, 78, 78, 79, 80, 82, 84, 87], 0.506),
 ];
+const EXTRA_LIGHT_STYLE: isize = 0;
+const LIGHT_STYLE: isize = 1;
+const DARK_STYLE: isize = 2;
 const REGULAR_STYLE: isize = 4;
+const PROMINENT_STYLE: isize = 5;
+/// The materials that follow the light and dark look, and how far on their light and dark ones are.
+const CHANGING_STYLES: std::ops::RangeInclusive<isize> = 6..=10;
+const TO_LIGHT: isize = 5;
+const TO_DARK: isize = 10;
+/// `UIUserInterfaceStyleDark`.
+const DARK_INTERFACE: usize = 2;
 
 /// Registers the effect classes and `UIVisualEffectView`.
 pub(super) fn register() {
@@ -75,6 +95,8 @@ pub(super) fn register() {
             ("effect", effect_of as usize),
             ("setEffect:", set_effect as usize),
             ("contentView", content_view as usize),
+            ("didMoveToWindow", came_to_window as usize),
+            ("traitCollectionDidChange:", traits_changed as usize),
         ],
     );
 }
@@ -134,22 +156,47 @@ extern "C" fn effect_of(this: Id, _: Sel) -> Id {
     get_id(this, "effect")
 }
 
+/// The look of a style on `view`.
+fn look_of(style: isize, view: Id) -> &'static Look {
+    let is_dark = {
+        let traits = runtime::send(view, "traitCollection", &[]);
+        runtime::send(traits, "userInterfaceStyle", &[]) == DARK_INTERFACE
+    };
+    let style = match style {
+        REGULAR_STYLE if !is_dark => LIGHT_STYLE,
+        PROMINENT_STYLE if !is_dark => EXTRA_LIGHT_STYLE,
+        style if CHANGING_STYLES.contains(&style) => style + if is_dark { TO_DARK } else { TO_LIGHT },
+        style => style,
+    };
+    let find = |style: isize| LOOKS.iter().find(|look| look.0 == style);
+    find(style).or_else(|| find(DARK_STYLE)).unwrap_or(&LOOKS[0])
+}
+
 extern "C" fn set_effect(this: Id, _: Sel, effect: Id) {
     property_set_object(this, "effect", effect);
-    let mut tint = [0.0; 4];
-    if effect != 0 {
-        let class = lock().class_of(effect);
-        let blur = runtime::class_named("UIBlurEffect");
-        if lock().is_subclass(class, blur) {
-            let style = property_get(effect, "effectStyle").map_or(REGULAR_STYLE, |style| style as isize);
-            let (grey, opacity) = usize::try_from(style)
-                .ok()
-                .and_then(|index| TINTS.get(index).copied())
-                .unwrap_or(TINTS[REGULAR_STYLE as usize]);
-            tint = [grey, grey, grey, opacity];
-        }
+    show_effect(this);
+}
+
+fn show_effect(view: Id) {
+    let effect = get_id(view, "effect");
+    let layer = runtime::send(view, "layer", &[]);
+    if effect == 0 || !runtime::is_kind_of(effect, runtime::class_named("UIBlurEffect")) {
+        return show_material(layer, None);
     }
-    paint(this, tint);
+    let style = property_get(effect, "effectStyle").map_or(REGULAR_STYLE, |style| style as isize);
+    let &(style_number, radius, greys, strength) = look_of(style, view);
+    let greys = greys.iter().map(|&grey| f32::from(grey) / 255.0).collect();
+    let first = style_number < TO_LIGHT;
+    show_material(layer, Some((radius, &Material { greys, strength, first })));
+}
+
+/// The light and dark look can be another one where the view has come to.
+extern "C" fn came_to_window(this: Id, _: Sel) {
+    show_effect(this);
+}
+
+extern "C" fn traits_changed(this: Id, _: Sel, _before: Id) {
+    show_effect(this);
 }
 
 extern "C" fn init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
