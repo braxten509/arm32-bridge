@@ -56,9 +56,15 @@ extension ForEach: View where Content: View {
     }
 
     nonisolated private func views(of data: Data, _ inputs: _ViewInputs) -> [_ViewOutputs] {
-        return data.map { element in
+        return data.enumerated().map { offset, element in
             let identity = AnyHashable(identifier(element))
-            return coming(identity, inputs, isNamed ? identity : nil) { node in node.reading { content(element) } }
+            let child = coming(identity, inputs, isNamed ? identity : nil) { node in node.reading { content(element) } }
+            guard inputs.environment[IsInListKey.self] else { return child }
+            return child.changing { item in
+                var item = item
+                item.traits[ObjectIdentifier(ListRowOffset.self)] = Kept(value: Optional(offset))
+                return item
+            }
         }
     }
 

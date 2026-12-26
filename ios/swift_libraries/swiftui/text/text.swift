@@ -11,12 +11,13 @@ import UIKit
 
 @usableFromInline
 package class AnyTextStorage {
-    var debugDescription: String { String(describing: type(of: self)) }
+    @usableFromInline package var debugDescription: String { String(describing: type(of: self)) }
     func matches(_ other: AnyTextStorage) -> Bool { self === other }
     func runs(_ environment: EnvironmentValues, _ style: TextRunStyle, _ now: Date) -> NSAttributedString {
         NSAttributedString(string: debugDescription, attributes: style.attributes(environment))
     }
     var changesWithTime: Bool { false }
+    var localizationInfo: _LocalizationInfo { .none }
 }
 
 @usableFromInline
@@ -31,6 +32,7 @@ enum TextRunChange: Equatable {
     case accessibility(Text), scale(CGFloat)
     case custom(String, AnyHashable)
     case language(String?)
+    case foreground(AnyShapeStyle.Storage)
     case alternative(Font._StylisticAlternative)
     case heading(AccessibilityHeadingLevel)
     case accessibilityType(AccessibilityTextContentType)
@@ -177,13 +179,8 @@ public struct Text: Equatable, @unchecked Sendable {
         for modifier in modifiers { style.apply(modifier, environment) }
         switch storage {
         case let .verbatim(string):
-            let shown: String
-            switch environment.textCase {
-            case .uppercase?: shown = string.uppercased(with: environment.locale)
-            case .lowercase?: shown = string.lowercased(with: environment.locale)
-            case nil: shown = string
-            }
-            return NSAttributedString(string: shown, attributes: style.attributes(environment))
+            return NSAttributedString(
+                string: style.cased(string, environment), attributes: style.attributes(environment))
         case let .anyTextStorage(box): return box.runs(environment, style, now)
         }
     }
@@ -214,17 +211,21 @@ struct TextRunStyle {
     var scale: CGFloat = 1
     var custom: [String: AnyHashable] = [:]
     var language: String?
+    var foreground: AnyShapeStyle.Storage?
 
     init(_ environment: EnvironmentValues) {
         font = environment.font ?? .body
         settings = environment.textSettings
         underline = settings.underline
         strike = settings.strike
+        language = environment.typesettingLanguage.identifier
     }
 
     mutating func apply(_ modifier: Text.Modifier, _ environment: EnvironmentValues) {
         switch modifier {
-        case let .color(color): settings.color = color ?? environment.textSettings.color
+        case let .color(color):
+            settings.color = color ?? environment.textSettings.color
+            foreground = nil
         case let .font(font): self.font = font ?? environment.font ?? .body
         case .italic: settings.italic = true
         case let .weight(weight): settings.weight = weight
@@ -243,9 +244,18 @@ struct TextRunStyle {
             case let .scale(amount): scale = amount
             case let .custom(name, value): custom[name] = value
             case let .language(identifier): language = identifier
+            case let .foreground(style): foreground = style
             case let .alternative(alternative): font = font._stylisticAlternative(alternative)
             case .accessibility, .heading, .accessibilityType, .speech: break
             }
+        }
+    }
+
+    func cased(_ words: String, _ environment: EnvironmentValues) -> String {
+        switch environment.textCase {
+        case .uppercase?: return words.uppercased(with: environment.locale)
+        case .lowercase?: return words.lowercased(with: environment.locale)
+        case nil: return words
         }
     }
 
@@ -258,10 +268,31 @@ struct TextRunStyle {
             choice.digit = choice.digit || settings.digits
             choice.scale *= scale
         }.uiFont(at: environment.dynamicTypeSize)
+        let foregroundStyle = foreground.map { storage -> ShapePaint in
+            var shape = _ShapeStyle_Shape(environment: environment)
+            storage.box.apply(&shape)
+            return shape.paint
+        } ?? ForegroundStyle().paint(in: environment)
         let color =
-            settings.color?.provider.uiColor(environment)
+            (foreground == nil ? settings.color?.provider.uiColor(environment) : nil)
+            ?? foregroundStyle.color.map { UIColor(cgColor: $0.cgColor) }
             ?? UIColor.label.resolvedColor(with: environment.traits)
         var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let choice = self.font.provider.choice
+        if choice.name == nil && choice.size == nil, let textStyle = choice.style {
+            attributes[textParagraphAdvance] =
+                textStyle.lineAdvance(at: environment.dynamicTypeSize) * choice.scale * scale
+        }
+        let offset: CGFloat
+        switch choice.leading {
+        case .standard: offset = 0
+        case .tight: offset = -2
+        case .loose: offset = 2
+        }
+        if offset != 0 { attributes[textParagraphLeading] = offset }
+        if foregroundStyle.draw != nil && (foreground != nil || settings.color == nil) {
+            attributes[textForegroundPaint] = foreground?.box ?? AnyShapeStyle(ForegroundStyle()).storage.box
+        }
         for (name, value) in custom { attributes[NSAttributedString.Key(name)] = value.base }
         if let language { attributes[NSAttributedString.Key("CTLanguage")] = language }
         if let spacing = settings.tracking ?? settings.kerning { attributes[.kern] = spacing }

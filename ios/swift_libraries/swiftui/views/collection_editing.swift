@@ -129,11 +129,15 @@ public protocol DynamicViewContent<Data>: View {
 extension ForEach: DynamicViewContent where Content: View {}
 
 struct RowEdits {
+    var offset: Int?
+    var group: Int?
     var delete: (() -> Void)?
     var move: ((Int) -> Void)?
     var insert: (([NSItemProvider]) -> Void)?
     var supportedTypes: [String] = []
 }
+
+struct ListRowOffset: _ViewTraitKey { static let defaultValue: Int? = nil }
 
 struct RowEditsKey: _ViewTraitKey {
     static let defaultValue = RowEdits()
@@ -147,38 +151,46 @@ private nonisolated struct EditableRows<Content: DynamicViewContent>: DynamicVie
     var data: Content.Data { return onMain { content.data } }
 
     static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
-        return make(view.value.content, 0, inputs).gathering { items in
-            return items.enumerated().map { offset, item in
-                var item = item
-                var edits = item.trait(RowEditsKey.self)
-                view.value.edit(&edits, offset)
-                item.traits[ObjectIdentifier(RowEditsKey.self)] = Kept(value: edits)
-                guard edits.insert != nil || edits.delete != nil else { return item }
-                return grouped(item, inputs, "collection edit \(offset)") { view in
-                    onMain {
-                        if let delete = edits.delete,
-                            NSClassFromString("UIAccessibilityCustomAction") != nil
-                        {
-                            view.accessibilityCustomActions = [
-                                UIAccessibilityCustomAction(name: NSLocalizedString("Delete", comment: "")) { _ in
-                                    delete()
-                                    return true
-                                }
-                            ]
-                        } else {
-                            view.accessibilityCustomActions = nil
-                        }
-                        if NSClassFromString("UIDropInteraction") != nil {
-                            let key = "collection insertion \(offset)"
-                            let receiver =
-                                inputs.node.kept[key] as? CollectionDropReceiver
-                                ?? CollectionDropReceiver(view)
-                            receiver.edits = edits
-                            inputs.node.kept[key] = receiver
-                        }
+        let made = make(view.value.content, 0, inputs)
+        func changed(_ key: PartKey, _ item: Item) -> Item {
+            let offset = item.trait(ListRowOffset.self) ?? key.number
+            var item = item
+            var edits = item.trait(RowEditsKey.self)
+            view.value.edit(&edits, offset)
+            edits.offset = offset
+            edits.group = edits.group ?? inputs.node.number
+            item.traits[ObjectIdentifier(RowEditsKey.self)] = Kept(value: edits)
+            guard edits.insert != nil || edits.delete != nil else { return item }
+            return grouped(item, inputs, "collection edit \(key)") { view in
+                onMain {
+                    if let delete = edits.delete, !item.trait(IsDeleteDisabledTraitKey.self),
+                        NSClassFromString("UIAccessibilityCustomAction") != nil
+                    {
+                        view.accessibilityCustomActions = [
+                            UIAccessibilityCustomAction(name: NSLocalizedString("Delete", comment: "")) { _ in
+                                delete()
+                                return true
+                            }
+                        ]
+                    } else {
+                        view.accessibilityCustomActions = nil
+                    }
+                    if NSClassFromString("UIDropInteraction") != nil {
+                        let key = "collection insertion \(key)"
+                        let receiver =
+                            inputs.node.kept[key] as? CollectionDropReceiver
+                            ?? CollectionDropReceiver(view)
+                        receiver.edits = edits
+                        inputs.node.kept[key] = receiver
                     }
                 }
             }
+        }
+        if inputs.environment[IsInListKey.self] {
+            return made.changingEach(changed)
+        }
+        return made.gathering { items in
+            items.enumerated().map { offset, item in changed(PartKey(view: nil, number: offset), item) }
         }
     }
 }
@@ -269,9 +281,10 @@ extension DynamicViewContent {
 
 public struct EditableCollectionContent<Content, Data> {
     let content: Content
+    var listEdits = RowEdits()
 }
 
 extension EditableCollectionContent: View where Content: View {
     @MainActor @preconcurrency
-    public var body: some View { return content }
+    public var body: some View { return content._trait(RowEditsKey.self, listEdits) }
 }

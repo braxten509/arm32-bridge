@@ -264,6 +264,10 @@ open class UIHostingController<Content: View>: UIViewController {
         view = hosting
     }
 
+    func measurePresentation(_ proposal: ProposedViewSize) -> CGSize {
+        return layered(parts(), .center).size(proposal)
+    }
+
     public func sizeThatFits(in size: CGSize) -> CGSize {
         let own = layered(parts(), .center).size(ProposedViewSize(size))
         // Whole points of the screen: a little less than one of them is too little.

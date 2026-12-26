@@ -12,6 +12,7 @@ public struct ContentTransition: Equatable, Sendable {
         case interpolate
         case numeric(Bool)
         case number(Double)
+        case symbol(String)
     }
 
     let kind: Kind

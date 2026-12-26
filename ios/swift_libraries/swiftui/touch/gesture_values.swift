@@ -83,12 +83,11 @@ extension Never: Gesture {
 }
 
 extension Optional: Gesture where Wrapped: Gesture {
-    public typealias Value = Wrapped.Value
     public typealias Body = Never
 
     nonisolated public static func _makeGesture(
         gesture: _GraphValue<Self>, inputs: _GestureInputs
-    ) -> _GestureOutputs<Value> {
+    ) -> _GestureOutputs<Wrapped.Value> {
         guard let wrapped = gesture.value else { return _GestureOutputs { _ in .failed } }
         return Wrapped._makeGesture(gesture: _GraphValue(wrapped), inputs: inputs)
     }

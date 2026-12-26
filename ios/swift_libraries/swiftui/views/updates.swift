@@ -23,6 +23,7 @@ enum Moment: Int, CaseIterable {
 }
 
 final class Updates {
+    let listEditMode = KeptValue(EditMode.inactive)
     /// The change now carried out: what `State` was told along with its new value.
     private(set) var transaction = Transaction()
     /// Counts the changes carried out, to tell whether something happened in this one.

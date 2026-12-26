@@ -61,7 +61,7 @@ nonisolated public struct ScrollView<Content: View>: View {
     }
 }
 
-private struct ScrolledContent<Content: View>: View {
+struct ScrolledContent<Content: View>: View {
     let axes: Axis.Set
     let content: Content
     let change: (inout ScrollSettings) -> Void

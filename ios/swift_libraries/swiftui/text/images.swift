@@ -280,7 +280,6 @@ private final class PictureView: UIView {
     var picture: UIImage?
     var interpolation = Image.Interpolation.medium
     var antialiased = true
-    var mirrored = false
     var redacted = false
     var effect: PictureEffect? {
         didSet {
@@ -306,10 +305,6 @@ private final class PictureView: UIView {
         case .high: context.interpolationQuality = .high
         }
         context.setShouldAntialias(antialiased)
-        if mirrored {
-            context.translateBy(x: bounds.size.width, y: 0)
-            context.scaleBy(x: -1, y: 1)
-        }
         picture?.draw(in: bounds)
     }
 }
@@ -330,7 +325,6 @@ extension Image: View {
             surface.effect = resolved?.isSymbolImage == true ? environment.pictureEffect : nil
             surface.interpolation = picture.interpolation
             surface.antialiased = picture.antialiased
-            surface.mirrored = environment.mirrorsPicture && environment.layoutDirection == .rightToLeft
             surface.redacted = environment.redactionReasons.contains(.placeholder)
             surface.isOpaque = false
             surface.contentMode = .redraw
@@ -374,22 +368,36 @@ private final class InlinePicture: AnyTextStorage {
         environment.font = style.font
         environment.textSettings = style.settings
         guard let picture = image.resolved(environment) else { return NSAttributedString(string: "") }
-        let pointer = Unmanaged.passRetained(picture).toOpaque()
-        var callbacks = CTRunDelegateCallbacks(
-            version: kCTRunDelegateVersion1,
-            dealloc: { Unmanaged<UIImage>.fromOpaque($0).release() },
-            getAscent: { Unmanaged<UIImage>.fromOpaque($0).takeUnretainedValue().size.height },
-            getDescent: { _ in 0 },
-            getWidth: { Unmanaged<UIImage>.fromOpaque($0).takeUnretainedValue().size.width })
-        guard let delegate = CTRunDelegateCreate(&callbacks, pointer) else {
-            Unmanaged<UIImage>.fromOpaque(pointer).release()
-            return NSAttributedString(string: "")
-        }
-        var attributes = style.attributes(environment)
-        attributes[inlinePictureAttribute] = picture
-        attributes[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
-        return NSAttributedString(string: "\u{FFFC}", attributes: attributes)
+        return inlinePicture(picture, attributes: style.attributes(environment))
     }
+}
+
+private func inlinePicture(_ picture: UIImage, attributes source: [NSAttributedString.Key: Any]) -> NSAttributedString {
+    let pointer = Unmanaged.passRetained(picture).toOpaque()
+    var callbacks = CTRunDelegateCallbacks(
+        version: kCTRunDelegateVersion1,
+        dealloc: { Unmanaged<UIImage>.fromOpaque($0).release() },
+        getAscent: {
+            let image = Unmanaged<UIImage>.fromOpaque($0).takeUnretainedValue()
+            return max(0, image.size.height - inlinePictureDescent(image))
+        },
+        getDescent: { inlinePictureDescent(Unmanaged<UIImage>.fromOpaque($0).takeUnretainedValue()) },
+        getWidth: { Unmanaged<UIImage>.fromOpaque($0).takeUnretainedValue().size.width })
+    guard let delegate = CTRunDelegateCreate(&callbacks, pointer) else {
+        Unmanaged<UIImage>.fromOpaque(pointer).release()
+        return NSAttributedString(string: "")
+    }
+    var attributes = source
+    attributes[inlinePictureAttribute] = picture
+    attributes[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
+    return NSAttributedString(string: "\u{FFFC}", attributes: attributes)
+}
+
+func inlinePictureDescent(_ image: UIImage) -> CGFloat {
+    let selector = NSSelectorFromString("baselineOffsetFromBottom")
+    guard image.responds(to: selector) else { return 0 }
+    let value = (image.value(forKey: "baselineOffsetFromBottom") as? NSNumber)?.doubleValue ?? 0
+    return max(0, CGFloat(value))
 }
 
 extension Text {
@@ -398,4 +406,15 @@ extension Text {
 
 extension LocalizedStringKey.StringInterpolation {
     public mutating func appendInterpolation(_ image: Image) { appendInterpolation(Text(image)) }
+}
+
+extension Image {
+    public struct Resolved: View {
+        let image: Image
+        public typealias Body = Never
+
+        nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
+            make(view.value.image, "resolved image", inputs)
+        }
+    }
 }

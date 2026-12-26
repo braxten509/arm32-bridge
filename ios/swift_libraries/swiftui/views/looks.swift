@@ -33,9 +33,12 @@ extension View {
 // MARK: Calls that need nothing done here
 
 extension View {
-    /// An iPhone's own bars never lie over a game here.
-    nonisolated public func statusBar(hidden: Bool) -> some View { return self }
-    nonisolated public func persistentSystemOverlays(_ visibility: Visibility) -> some View { return self }
+    nonisolated public func statusBar(hidden: Bool) -> some View { return _statusBar(hidden: hidden) }
+    nonisolated public func persistentSystemOverlays(_ visibility: Visibility) -> some View {
+        return modifier(NavigationChromeModifier { chrome, _ in chrome.hidesOverlays = visibility == .hidden })
+    }
     nonisolated public func defersSystemGestures(on edges: Edge.Set) -> some View { return self }
-    nonisolated public func navigationBarHidden(_ hidden: Bool) -> some View { return self }
+    nonisolated public func navigationBarHidden(_ hidden: Bool) -> some View {
+        return navigationBarVisibility(hidden ? .hidden : .visible, [.navigationBar])
+    }
 }

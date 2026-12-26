@@ -6,7 +6,6 @@
 // Main parts, in order: visual effect protocol, combining effects, `placed`, and applying them to views.
 
 import CoreGraphics
-import CoreImage
 
 public protocol VisualEffect: Sendable, Animatable {
     static func _makeVisualEffect(
@@ -45,6 +44,11 @@ extension VisualEffect where Self: GeometryEffect {
 
 extension _OpacityEffect: VisualEffect {}
 extension _BlurEffect: VisualEffect {}
+extension _BrightnessEffect: VisualEffect {}
+extension _ContrastEffect: VisualEffect {}
+extension _SaturationEffect: VisualEffect {}
+extension _GrayscaleEffect: VisualEffect {}
+extension _HueRotationEffect: VisualEffect {}
 extension _BlendModeEffect: VisualEffect, @unchecked Sendable {}
 extension _Rotation3DEffect: VisualEffect, @unchecked Sendable {}
 extension _OffsetEffect: VisualEffect, @unchecked Sendable {}
@@ -79,20 +83,6 @@ extension ModifiedContent: VisualEffect, @unchecked Sendable where Content: Visu
                 Content._makeVisualEffect(
                     effect: _GraphValue(effect.value.content), inputs: inside.at(node), body: body)
             }
-        }
-    }
-}
-
-private struct VisualColorEffect: ViewModifier, VisualEffect, @unchecked Sendable {
-    let filter: () -> CIFilter?
-    typealias Body = Never
-
-    nonisolated static func _makeView(
-        modifier: _GraphValue<Self>, inputs: _ViewInputs, body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
-    ) -> _ViewOutputs {
-        let filter = modifier.value.filter()
-        return drawingGroup(body(_Graph(), inputs), inputs) { view in
-            view.layer.setValue(filter.map { [$0] } ?? [], forKey: "filters")
         }
     }
 }
@@ -141,20 +131,14 @@ extension VisualEffect {
         return combining(_BlurEffect(radius: radius, opaque: opaque))
     }
     public func brightness(_ amount: Double) -> some VisualEffect {
-        return combining(
-            VisualColorEffect { CIFilter(name: "CIColorControls", parameters: ["inputBrightness": amount]) })
+        return combining(_BrightnessEffect(amount: amount))
     }
-    public func contrast(_ amount: Double) -> some VisualEffect {
-        return combining(VisualColorEffect { CIFilter(name: "CIColorControls", parameters: ["inputContrast": amount]) })
-    }
+    public func contrast(_ amount: Double) -> some VisualEffect { return combining(_ContrastEffect(amount: amount)) }
     public func saturation(_ amount: Double) -> some VisualEffect {
-        return combining(
-            VisualColorEffect { CIFilter(name: "CIColorControls", parameters: ["inputSaturation": amount]) })
+        return combining(_SaturationEffect(amount: amount))
     }
-    public func grayscale(_ amount: Double) -> some VisualEffect { return saturation(1 - min(1, max(0, amount))) }
-    public func hueRotation(_ angle: Angle) -> some VisualEffect {
-        return combining(VisualColorEffect { CIFilter(name: "CIHueAdjust", parameters: ["inputAngle": angle.radians]) })
-    }
+    public func grayscale(_ amount: Double) -> some VisualEffect { return combining(_GrayscaleEffect(amount: amount)) }
+    public func hueRotation(_ angle: Angle) -> some VisualEffect { return combining(_HueRotationEffect(angle: angle)) }
 }
 
 /// `output` drawn with the effect that `make` gives for its place, which is asked again as that changes.
