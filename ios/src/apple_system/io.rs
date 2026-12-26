@@ -259,19 +259,26 @@ unsafe fn lock_opened(descriptor: i32, flags: i32) -> bool {
 }
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn ios_fcntl_impl(fd: i32, command: i32, va: *const u64) -> i32 {
-    let arg = *va;
+pub(crate) unsafe extern "C" fn ios_fcntl_impl(descriptor: i32, command: i32, arguments: *const u64) -> i32 {
+    let argument = *arguments;
     match command {
-        libc::F_GETFD | libc::F_SETFD | libc::F_DUPFD => libc::fcntl(fd, command, arg as i32),
+        libc::F_GETFD | libc::F_SETFD => libc::fcntl(descriptor, command, argument as i32),
+        libc::F_DUPFD => {
+            super::kernel_queue::duplicate(descriptor, || libc::fcntl(descriptor, command, argument as i32))
+        }
+        // Darwin F_DUPFD_CLOEXEC.
+        67 => super::kernel_queue::duplicate(descriptor, || {
+            libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, argument as i32)
+        }),
         libc::F_GETFL => {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
+            let flags = libc::fcntl(descriptor, libc::F_GETFL);
             if flags < 0 {
                 flags
             } else {
                 apple_status_flags(flags)
             }
         }
-        libc::F_SETFL => libc::fcntl(fd, libc::F_SETFL, open_flags(arg as i32 & !3)),
+        libc::F_SETFL => libc::fcntl(descriptor, libc::F_SETFL, open_flags(argument as i32 & !3)),
         // F_NOCACHE (48), F_RDAHEAD (45), F_FULLFSYNC (51): hints only.
         45 | 48 | 51 => 0,
         _ => {
@@ -466,7 +473,7 @@ pub(crate) extern "C" fn ios_munmap(address: usize, length: usize) -> i32 {
 
 pub(crate) extern "C" fn ios_close(descriptor: i32) -> i32 {
     gamebridge_offline::socket_http::close_offline_socket(descriptor);
-    unsafe { libc::close(descriptor) }
+    super::kernel_queue::close(descriptor)
 }
 
 pub fn register(registry: &mut Registry) {

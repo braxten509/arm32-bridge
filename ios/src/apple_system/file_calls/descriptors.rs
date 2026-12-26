@@ -150,7 +150,7 @@ unsafe extern "C" fn ios_utime(path: *const libc::c_char, times: *const libc::ut
 }
 
 pub(crate) extern "C" fn ios_dup2(from: i32, to: i32) -> i32 {
-    let result = unsafe { libc::dup2(from, to) };
+    let result = crate::apple_system::kernel_queue::duplicate_to(from, to);
     if result >= 0 {
         // The copy of an offline socket is one too, and whatever `to` was is closed.
         socket_http::duplicate_offline_socket(from, result);

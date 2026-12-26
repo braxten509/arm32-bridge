@@ -15,8 +15,9 @@ use arm32_bridge::engine::apple_error_numbers::darwin_errno;
 use arm32_bridge::engine::runtime::{self, mem, ArgSource, Ret, Uc};
 use arm32_bridge::handler;
 
-use super::system::{apple_status_flags, host_open_flags};
+use super::system::{apple_status_flags, bionic, host_open_flags};
 use super::{data_address, function};
+use crate::apple_system::kernel_queue;
 use crate::apple_system::net::{self, AddressEntry, Hints};
 
 const APPLE_SOL_SOCKET: i32 = 0xFFFF;
@@ -52,6 +53,7 @@ pub fn register() {
     sockets();
     socket_options();
     control();
+    event_queue();
     names();
 }
 
@@ -274,12 +276,19 @@ fn control() {
             let (descriptor, command) = (args.i32(), args.i32());
             let argument = args.u32();
             match command {
-                FCNTL_GET_FD | FCNTL_SET_FD | FCNTL_DUP_FD => {
+                FCNTL_GET_FD | FCNTL_SET_FD => {
                     let result = unsafe { libc::fcntl(descriptor, command, argument as i32) };
                     finish(uc, result as i64, host_errno())
                 }
-                FCNTL_DUP_FD_CLOEXEC => {
-                    let result = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, argument as i32) };
+                FCNTL_DUP_FD | FCNTL_DUP_FD_CLOEXEC => {
+                    let command = if command == FCNTL_DUP_FD {
+                        libc::F_DUPFD
+                    } else {
+                        libc::F_DUPFD_CLOEXEC
+                    };
+                    let result = kernel_queue::duplicate(descriptor, || unsafe {
+                        libc::fcntl(descriptor, command, argument as i32)
+                    });
                     finish(uc, result as i64, host_errno())
                 }
                 FCNTL_GET_FLAGS => {
@@ -324,6 +333,86 @@ fn control() {
     };
     function("select", select());
     function("select$DARWIN_EXTSN", select());
+}
+
+fn event_queue() {
+    function(
+        "kqueue",
+        handler!(|uc, _args| finish(uc, kernel_queue::open() as i64, host_errno())).unwrap(),
+    );
+    function(
+        "close",
+        handler!(|uc, args| { kernel_queue::close_with(args.registers[0] as i32, || bionic!("close")(uc, args)) })
+            .unwrap(),
+    );
+    function(
+        "dup",
+        handler!(|uc, args| {
+            let source = args.registers[0] as i32;
+            let result = kernel_queue::duplicate(source, || descriptor_result(bionic!("dup")(uc, args)));
+            finish(uc, result as i64, host_errno())
+        })
+        .unwrap(),
+    );
+    function(
+        "dup2",
+        handler!(|uc, args| {
+            let [source, destination, ..] = args.registers;
+            let result = kernel_queue::duplicate_to_with(source as i32, destination as i32, || {
+                descriptor_result(bionic!("dup2")(uc, args))
+            });
+            finish(uc, result as i64, host_errno())
+        })
+        .unwrap(),
+    );
+    function(
+        "kevent",
+        handler!(|uc, args| {
+            let descriptor = args.i32();
+            let (changes, change_count, events, event_count) = (args.u32(), args.i32(), args.u32(), args.i32());
+            let timeout = queue_timeout(args.u32());
+            let (changes, events) = (host_pointer(changes).cast(), host_pointer(events).cast());
+            blocking(uc, move || unsafe {
+                kernel_queue::event_narrow(descriptor, changes, change_count, events, event_count, timeout) as i64
+            })
+        })
+        .unwrap(),
+    );
+    function(
+        "kevent64",
+        handler!(|uc, args| {
+            let descriptor = args.i32();
+            let (changes, change_count, events, event_count) = (args.u32(), args.i32(), args.u32(), args.i32());
+            let flags = args.u32();
+            let timeout = queue_timeout(args.u32());
+            let (changes, events) = (host_pointer(changes).cast(), host_pointer(events).cast());
+            blocking(uc, move || unsafe {
+                let timeout = timeout.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+                kernel_queue::event_extended(descriptor, changes, change_count, events, event_count, flags, timeout)
+                    as i64
+            })
+        })
+        .unwrap(),
+    );
+}
+
+fn descriptor_result(result: Ret) -> i32 {
+    match result {
+        Ret::U32(value) => value as i32,
+        _ => unreachable!("descriptor calls return one word"),
+    }
+}
+
+fn queue_timeout(address: u32) -> Option<libc::timespec> {
+    (address != 0).then(|| {
+        let words = host_pointer(address).cast::<i32>();
+        unsafe {
+            libc::timespec {
+                tv_sec: words.read_unaligned().into(),
+                tv_nsec: words.add(1).read_unaligned().into(),
+            }
+        }
+    })
 }
 
 /// Builds a guest-heap linked list of 32-bit `addrinfo` nodes, freeing partial nodes on failure.
