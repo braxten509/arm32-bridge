@@ -318,6 +318,8 @@ Known differences:
   `threads/storage_table.rs`). Linux keeps that register 0, and it can't be set from a program.
 - 2026-12-25: `NSBundle` knows a current iPhone's frameworks for programs built with the iOS 7 kit or later
   (`foundation/bundle_frameworks.rs`): Unity opens Metal's before it picks how to draw.
+  Only a program linked with Metal is told of it: the first Unity versions with Metal crash there with our shaders and
+  draw well with OpenGL ES (Crowntakers, Wizards).
 - 2026-12-25: `class_conformsToProtocol` looks only at the class itself, as Apple's does; its parents are asked by
   `+conformsToProtocol:` (Firebase walks the parents and never ended).
 - 2026-12-25: `NSURLSession` tells a game how a request goes on the session's `delegateQueue`, never on the main thread

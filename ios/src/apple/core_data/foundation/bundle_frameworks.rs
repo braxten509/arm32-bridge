@@ -1,25 +1,40 @@
 //! Which of Apple's frameworks a program can open as an `NSBundle`, and their identifiers.
 //!
 //! A program built for iOS 6 or older is told it runs on 6.1, so it gets that system's list;
-//! every other program gets today's. Unity opens Metal this way before it picks how to draw.
+//! every other program gets today's.
 //!
-//! Used by `super::bundle_info`. Uses `crate::apple::screens::views`.
+//! Metal is only there for a program that is linked with it. The first Unity versions with Metal
+//! are not: they look for this bundle, and else draw with OpenGL ES, which suits them better here.
+//!
+//! Used by `super::bundle_info`. Uses `crate::apple::screens::views` and `crate::loader`.
 //!
 //! Main parts, in order: `known`, the iOS 6.1 list, and today's list.
 
 use crate::apple::screens::views::built_for_ios6;
+
+const METAL: &str = "Metal";
 
 /// One of Apple's frameworks: its name and its `CFBundleIdentifier`.
 pub(super) type Framework = (&'static str, &'static str);
 
 /// The framework called `name`, when the system this program is told it runs on has it.
 pub(super) fn known(name: &str) -> Option<Framework> {
+    if name == METAL && !linked_with_metal() {
+        return None;
+    }
     let list = if built_for_ios6() {
         IOS_6_FRAMEWORKS
     } else {
         TODAYS_FRAMEWORKS
     };
     list.iter().find(|(known, _)| *known == name).copied()
+}
+
+fn linked_with_metal() -> bool {
+    crate::loader::images::all_images()
+        .iter()
+        .flat_map(|loaded| &loaded.image.libraries)
+        .any(|path| path.ends_with("/Metal.framework/Metal"))
 }
 
 /// The iOS 6.1 frameworks that have an `Info.plist`. The identifiers are copied from Apple's own
