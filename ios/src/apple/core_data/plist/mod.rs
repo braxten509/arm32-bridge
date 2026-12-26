@@ -32,6 +32,7 @@ pub enum Value {
     Array(Vec<Value>),
     String(String),
     Integer(i64),
+    Unsigned(u64),
     Real(f64),
     Bool(bool),
     Data(Vec<u8>),
@@ -47,6 +48,7 @@ impl Value {
             Value::Uid(number) => Some(*number),
             Value::Dict(entries) if entries.len() == 1 && entries[0].0 == "CF$UID" => match entries[0].1 {
                 Value::Integer(number) if number >= 0 => Some(number as u64),
+                Value::Unsigned(number) => Some(number),
                 _ => None,
             },
             _ => None,
@@ -115,13 +117,7 @@ pub fn from_object(object: Id) -> Option<Value> {
     }
     if collections::is_number(object) {
         // The number's own kind and exact value (integers don't pass through a double).
-        return Some(if collections::number_is_bool(object) {
-            Value::Bool(collections::number_as_i64(object) != 0)
-        } else if collections::number_is_float(object) {
-            Value::Real(collections::number_as_f64(object))
-        } else {
-            Value::Integer(collections::number_as_i64(object))
-        });
+        return Some(number_value(object));
     }
     if data::is_data(object) {
         return Some(Value::Data(data::bytes(object)));
@@ -132,6 +128,19 @@ pub fn from_object(object: Id) -> Option<Value> {
     }
     crate::log!("can't save {} in a settings file", string::describe(object));
     None
+}
+
+/// Uses the same primitive representation in property lists and keyed archives.
+pub(crate) fn number_value(object: Id) -> Value {
+    if collections::number_is_bool(object) {
+        Value::Bool(collections::number_as_i64(object) != 0)
+    } else if let Some(value) = collections::number_unsigned_value(object) {
+        Value::Unsigned(value)
+    } else if collections::number_is_float(object) {
+        Value::Real(collections::number_as_f64(object))
+    } else {
+        Value::Integer(collections::number_as_i64(object))
+    }
 }
 
 fn parse_any(bytes: &[u8], allow_strings: bool) -> Option<Value> {
@@ -195,6 +204,7 @@ fn to_objects(value: &Value, mutable: bool) -> Id {
         }
         Value::String(text) => string::make(text),
         Value::Integer(number) => collections::number_int(*number),
+        Value::Unsigned(number) => collections::number_unsigned(*number),
         Value::Real(float_value) => collections::number_float(*float_value),
         Value::Bool(flag) => collections::number_bool(*flag),
         Value::Data(bytes) => data::make(bytes),

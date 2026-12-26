@@ -1,7 +1,6 @@
 //! The newer names for keyed archives: "secure coding" and errors instead of exceptions.
 //!
-//! Apple refuses, while reading, a class the caller did not name. Here every class our archives
-//! can hold is safe to read, so the setting is remembered and the class of the root is checked.
+//! Typed decoding applies the caller's allowed classes before construction.
 //!
 //! Used by `super::register`. Uses `super::{archiver, unarchiver}` through their methods,
 //! `crate::apple::core_data::{data, collections}`, `crate::apple::services::extras`,
@@ -9,17 +8,19 @@
 //!
 //! Main parts, in order: error codes, `register`, the archiver's methods, and the unarchiver's.
 
-use crate::apple::core_data::{collections, data};
+use super::{archiver, unarchiver};
+use crate::apple::core_data::{collections, data, plist, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `NSCoderReadCorruptError`, which also covers a root of another class than asked for.
 /// `NSDecodingFailurePolicySetErrorAndReturn`.
 const SET_ERROR_AND_RETURN: usize = 1;
-const READ_CORRUPT_ERROR: isize = 4864;
+pub(super) const READ_CORRUPT_ERROR: isize = 4864;
 /// `NSCoderValueNotFoundError`.
 const VALUE_NOT_FOUND_ERROR: isize = 4865;
 /// `NSCoderInvalidValueError`.
@@ -63,6 +64,8 @@ pub(super) fn register() {
         unarchiver,
         &[
             ("initForReadingFromData:error:", init_for_reading as usize),
+            ("error", decoding_error as usize),
+            ("failWithError:", fail_with_error as usize),
             ("decodeTopLevelObjectAndReturnError:", decode_next as usize),
             ("decodeTopLevelObjectForKey:error:", decode_named as usize),
             ("decodeTopLevelObjectOfClass:forKey:error:", decode_of_class as usize),
@@ -81,6 +84,48 @@ pub(super) fn register() {
             ("decodingFailurePolicy", Setting::Integer(0)),
         ],
     );
+    methods(unarchiver, &[("setRequiresSecureCoding:", reader_set_secure as usize)]);
+}
+
+pub(super) fn requires_secure_coding(coder: Id) -> bool {
+    runtime::send(coder, "requiresSecureCoding", &[]) & 0xFF != 0
+}
+
+pub(super) fn supports_secure_coding(class: Class) -> bool {
+    if runtime::responds(class, "supportsSecureCoding") {
+        return runtime::send(class, "supportsSecureCoding", &[]) & 0xFF != 0;
+    }
+    matches!(
+        runtime::lock().class_name(class).as_str(),
+        "NSString" | "NSMutableString" | "NSNumber" | "NSDecimalNumber" | "NSDate"
+            | "NSData" | "NSMutableData" | "NSArray" | "NSMutableArray" | "NSDictionary"
+            | "NSMutableDictionary" | "NSSet" | "NSMutableSet" | "NSOrderedSet"
+            | "NSMutableOrderedSet" | "NSNull" | "NSValue"
+    )
+}
+
+pub(super) fn class_list(coder: Id, classes: Id) -> Vec<Class> {
+    if !requires_secure_coding(coder) {
+        return Vec::new();
+    }
+    collections::array_items(runtime::send(classes, "allObjects", &[]))
+}
+
+extern "C" fn reader_set_secure(this: Id, _: Sel, on: u8) {
+    if on == 0 && requires_secure_coding(this) {
+        collections::raise_named("NSInvalidArgumentException", "Secure coding is already enabled.".into());
+    } else {
+        crate::apple::shared::properties::property_set(this, "requiresSecureCoding", on as u64);
+    }
+}
+
+extern "C" fn decoding_error(this: Id, _: Sel) -> Id {
+    unarchiver::decoding_error(this)
+}
+
+extern "C" fn fail_with_error(this: Id, _: Sel, error: Id) {
+    let reason = string::get(runtime::send(error, "localizedDescription", &[]));
+    unarchiver::remember_error(this, error, &reason);
 }
 
 fn fail(error: *mut Id, code: isize, text: &str) -> Id {
@@ -90,10 +135,10 @@ fn fail(error: *mut Id, code: isize, text: &str) -> Id {
     0
 }
 
-extern "C" fn archived_data(class: Class, _: Sel, root: Id, _secure: u8, error: *mut Id) -> Id {
-    match runtime::send(class, "archivedDataWithRootObject:", &[root]) {
-        0 => fail(error, INVALID_VALUE_ERROR, "The data couldn’t be written."),
-        made => made,
+extern "C" fn archived_data(_: Class, _: Sel, root: Id, secure: u8, error: *mut Id) -> Id {
+    match archiver::archive_with_security(root, secure != 0) {
+        None => fail(error, INVALID_VALUE_ERROR, "The data couldn’t be written."),
+        Some(value) => counted::autorelease(data::make(&plist::to_binary(&value))),
     }
 }
 
@@ -113,7 +158,7 @@ extern "C" fn encoded_data(this: Id, _: Sel) -> Id {
     if output != 0 && runtime::send(output, "length", &[]) == 0 {
         runtime::send(this, "finishEncoding", &[]);
     }
-    property_get(this, OUTPUT).unwrap_or(0) as Id
+    if archiver::failed(this) { 0 } else { output }
 }
 
 extern "C" fn init_for_reading(this: Id, _: Sel, source: Id, error: *mut Id) -> Id {
@@ -130,36 +175,44 @@ extern "C" fn init_for_reading(this: Id, _: Sel, source: Id, error: *mut Id) -> 
 }
 
 extern "C" fn decode_next(this: Id, _: Sel, error: *mut Id) -> Id {
-    match runtime::send(this, "decodeObject", &[]) {
-        0 => fail(error, VALUE_NOT_FOUND_ERROR, "The data is missing."),
-        object => object,
-    }
+    let made = unarchiver::returning_error(this, || runtime::send(this, "decodeObject", &[]));
+    decoded(this, made, error)
 }
 
 extern "C" fn decode_named(this: Id, _: Sel, key: Id, error: *mut Id) -> Id {
+    decode_key(this, None, key, error)
+}
+
+fn decoded(this: Id, made: Id, error: *mut Id) -> Id {
+    if !unarchiver::failed(this) {
+        return made;
+    }
+    if !error.is_null() {
+        unsafe { *error = unarchiver::decoding_error(this) };
+    }
+    0
+}
+
+fn decode_key(this: Id, allowed: Option<Vec<Class>>, key: Id, error: *mut Id) -> Id {
+    if unarchiver::failed(this) {
+        return decoded(this, 0, error);
+    }
     if runtime::send(this, "containsValueForKey:", &[key]) & 0xFF == 0 {
         return fail(error, VALUE_NOT_FOUND_ERROR, "The data is missing.");
     }
-    runtime::send(this, "decodeObjectForKey:", &[key])
-}
-
-/// The object under `key`. Only a careful unarchiver cares whether it is one of `allowed`.
-fn decode_allowed(this: Id, allowed: &[Class], key: Id, error: *mut Id) -> Id {
-    let object = decode_named(this, 0, key, error);
-    let careful = runtime::send(this, "requiresSecureCoding", &[]) & 0xFF != 0;
-    if object == 0 || !careful || allowed.iter().any(|&one| runtime::is_kind_of(object, one)) {
-        return object;
-    }
-    fail(error, READ_CORRUPT_ERROR, "The data holds an object of another class.")
+    let made = unarchiver::returning_error(this, || match allowed {
+        Some(classes) => unarchiver::decode_with_classes(this, classes, key),
+        None => runtime::send(this, "decodeObjectForKey:", &[key]),
+    });
+    decoded(this, made, error)
 }
 
 extern "C" fn decode_of_class(this: Id, _: Sel, wanted: Class, key: Id, error: *mut Id) -> Id {
-    decode_allowed(this, &[wanted], key, error)
+    decode_key(this, Some(vec![wanted]), key, error)
 }
 
 extern "C" fn decode_of_classes(this: Id, _: Sel, wanted: Id, key: Id, error: *mut Id) -> Id {
-    let wanted = collections::array_items(runtime::send(wanted, "allObjects", &[]));
-    decode_allowed(this, &wanted, key, error)
+    decode_key(this, Some(class_list(this, wanted)), key, error)
 }
 
 extern "C" fn unarchived_of_any_class(class: Class, _: Sel, source: Id, error: *mut Id) -> Id {
@@ -175,19 +228,23 @@ extern "C" fn unarchived_of_any_class(class: Class, _: Sel, source: Id, error: *
 }
 
 /// The root, if it is one of `allowed` or a subclass of one.
-fn unarchived(class: Class, selector: Sel, allowed: &[Class], source: Id, error: *mut Id) -> Id {
-    let root = unarchived_of_any_class(class, selector, source, error);
-    if root == 0 || allowed.iter().any(|&one| runtime::is_kind_of(root, one)) {
-        return root;
+fn unarchived(class: Class, allowed: Vec<Class>, source: Id, error: *mut Id) -> Id {
+    let coder = runtime::send(class, "alloc", &[]);
+    let coder = runtime::send(coder, "initForReadingFromData:error:", &[source, error as usize]);
+    if coder == 0 {
+        return 0;
     }
-    fail(error, READ_CORRUPT_ERROR, "The data holds an object of another class.")
+    let made = decode_key(coder, Some(allowed), string::make("root"), error);
+    runtime::send(coder, "finishDecoding", &[]);
+    counted::release(coder);
+    made
 }
 
-extern "C" fn unarchived_of_class(class: Class, selector: Sel, wanted: Class, source: Id, error: *mut Id) -> Id {
-    unarchived(class, selector, &[wanted], source, error)
+extern "C" fn unarchived_of_class(class: Class, _: Sel, wanted: Class, source: Id, error: *mut Id) -> Id {
+    unarchived(class, vec![wanted], source, error)
 }
 
-extern "C" fn unarchived_of_classes(class: Class, selector: Sel, wanted: Id, source: Id, error: *mut Id) -> Id {
+extern "C" fn unarchived_of_classes(class: Class, _: Sel, wanted: Id, source: Id, error: *mut Id) -> Id {
     let wanted = collections::array_items(runtime::send(wanted, "allObjects", &[]));
-    unarchived(class, selector, &wanted, source, error)
+    unarchived(class, wanted, source, error)
 }

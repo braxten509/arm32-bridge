@@ -14,6 +14,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+#[path = "unarchiver_classes.rs"]
+mod unarchiver_classes;
+
 use super::super::extras;
 use super::encoding::{guest_memory_at, write_value};
 use super::saved_classes::{maker_of, named_class, own_class};
@@ -28,15 +31,18 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple::shared::{counted, game_objects};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use unarchiver_classes::{decode_custom, mapped_class, validate_class};
 
 /// Classes reconstructed from their archive layout rather than `-initWithCoder:`.
-const PLAIN_CLASSES: [&str; 13] = [
+const PLAIN_CLASSES: [&str; 15] = [
     "NSDictionary",
     "NSMutableDictionary",
     "NSArray",
     "NSMutableArray",
     "NSSet",
     "NSMutableSet",
+    "NSOrderedSet",
+    "NSMutableOrderedSet",
     "NSString",
     "NSMutableString",
     "NSDate",
@@ -62,6 +68,10 @@ struct Reader {
     /// Plain containers being filled, and whether a member pointed back at one.
     open: HashMap<u64, bool>,
     failed: bool,
+    report_exceptions: bool,
+    returning_error: usize,
+    error: Id,
+    allowed_classes: Vec<Vec<Class>>,
     delegate: Id,
     class_map: HashMap<String, Class>,
     kept_bytes: Vec<Id>,
@@ -104,7 +114,8 @@ pub(super) fn register() {
             ("decodeCGSizeForKey:", decode_size_for_key as usize),
             ("decodeCGRectForKey:", decode_rect_for_key as usize),
             ("decodeObjectOfClass:forKey:", decode_object_of_class_for_key as usize),
-            ("decodeObjectOfClasses:forKey:", decode_object_of_class_for_key as usize),
+            ("decodeObjectOfClasses:forKey:", decode_object_of_classes_for_key as usize),
+            ("allowedClasses", allowed_classes as usize),
             ("decodeObject", decode_object_unkeyed as usize),
             ("containsValueForKey:", contains_value_for_key as usize),
             ("decodeBoolForKey:", decode_bool as usize),
@@ -184,8 +195,14 @@ pub(super) fn saved_class_name(coder: Id, object: Option<&Value>) -> Option<Stri
 }
 
 pub(super) fn entry_object(coder: Id, value: Option<Value>) -> Id {
-    match value.as_ref().and_then(Value::as_uid) {
-        Some(number) => decode_object(coder, number),
+    match value {
+        Some(value) => match value.as_uid() {
+            Some(number) => decode_object(coder, number),
+            None if super::secure_archives::requires_secure_coding(coder) => {
+                fail_read(coder, "The encoded value is not an object reference.")
+            }
+            None => 0,
+        },
         None => 0,
     }
 }
@@ -193,6 +210,7 @@ pub(super) fn entry_object(coder: Id, value: Option<Value>) -> Id {
 pub(super) fn entry_integer(value: Option<Value>) -> i64 {
     match value {
         Some(Value::Integer(number)) => number,
+        Some(Value::Unsigned(number)) => number as i64,
         Some(Value::Real(real)) => real as i64,
         Some(Value::Bool(flag)) => flag as i64,
         _ => 0,
@@ -202,6 +220,7 @@ pub(super) fn entry_integer(value: Option<Value>) -> i64 {
 pub(super) fn entry_real(value: Option<Value>) -> f64 {
     match value {
         Some(Value::Integer(number)) => number as f64,
+        Some(Value::Unsigned(number)) => number as f64,
         Some(Value::Real(real)) => real,
         Some(Value::Bool(flag)) => flag as i64 as f64,
         _ => 0.0,
@@ -237,39 +256,91 @@ fn reader_for(value: Value) -> Option<Reader> {
         depth: 0,
         open: HashMap::new(),
         failed: false,
+        report_exceptions: false,
+        returning_error: 0,
+        error: 0,
+        allowed_classes: Vec::new(),
         delegate: 0,
         class_map: HashMap::new(),
         kept_bytes: Vec::new(),
     })
 }
 
+pub(super) fn failed(coder: Id) -> bool {
+    reader_of(coder).is_some_and(|state| guard(state).failed)
+}
+
+pub(super) fn decoding_error(coder: Id) -> Id {
+    reader_of(coder).map_or(0, |state| guard(state).error)
+}
+
+pub(super) fn returning_error(coder: Id, decode: impl FnOnce() -> Id) -> Id {
+    let Some(state) = reader_of(coder) else { return 0 };
+    guard(state).returning_error += 1;
+    let made = decode();
+    guard(state).returning_error -= 1;
+    made
+}
+
+pub(super) fn remember_error(coder: Id, error: Id, reason: &str) -> Id {
+    let Some(state) = reader_of(coder) else { return 0 };
+    let report_exceptions = {
+        let mut reader = guard(state);
+        if reader.failed {
+            return 0;
+        }
+        reader.failed = true;
+        reader.error = error;
+        reader.report_exceptions && reader.returning_error == 0
+    };
+    if report_exceptions && runtime::send(coder, "decodingFailurePolicy", &[]) == 0 {
+        collections::raise_named("NSInvalidUnarchiveOperationException", reason.into());
+    }
+    0
+}
+
+fn fail_read(coder: Id, reason: &str) -> Id {
+    if failed(coder) {
+        return 0;
+    }
+    let error = extras::error("NSCocoaErrorDomain", super::secure_archives::READ_CORRUPT_ERROR, reason);
+    remember_error(coder, error, reason)
+}
+
 /// Decodes object `number` from `coder`'s archive once, returning `0` on nil or error.
 fn decode_object(coder: Id, number: u64) -> Id {
     let Some(state) = reader_of(coder) else { return 0 };
-    let (value, class) = {
-        let mut reader = guard(state);
-        if let Some(&made) = reader.made.get(&number) {
-            if let Some(looped) = reader.open.get_mut(&number) {
-                *looped = true;
-            }
-            return made;
+    let (value, class, cached) = {
+        let reader = guard(state);
+        if reader.failed {
+            return 0;
         }
         let Some(value) = reader.objects.get(number as usize).cloned() else {
-            return 0;
+            drop(reader);
+            return fail_read(coder, "The archive contains an invalid object reference.");
         };
         // As in encode_object: plain strings and numbers don't count.
-        if matches!(value, Value::Dict(_)) && reader.depth >= MAX_DEPTH {
-            reader.failed = true;
+        let cached = reader.made.get(&number).copied();
+        if cached.is_none() && matches!(value, Value::Dict(_)) && reader.depth >= MAX_DEPTH {
             drop(reader);
-            crate::log!("NSKeyedUnarchiver: objects nested too deep; nil");
-            return 0;
+            return fail_read(coder, "The archive contains objects nested too deeply.");
         }
         let class = value
             .get("$class")
             .and_then(Value::as_uid)
             .and_then(|class_uid| reader.objects.get(class_uid as usize).cloned());
-        (value, class)
+        (value, class, cached)
     };
+    if let Some(made) = cached {
+        let class = if made == 0 { 0 } else { runtime::lock().class_of(made) };
+        if made != 0 && !validate_class(coder, class, false) {
+            return 0;
+        }
+        if let Some(looped) = guard(state).open.get_mut(&number) {
+            *looped = true;
+        }
+        return made;
+    }
     let remember = |object: Id| {
         guard(state).made.insert(number, object);
         object
@@ -278,21 +349,29 @@ fn decode_object(coder: Id, number: u64) -> Id {
         Value::String(text) if number == 0 && text == "$null" => 0,
         Value::String(text) => string::make(text),
         Value::Integer(integer) => collections::number_int(*integer),
+        Value::Unsigned(integer) => collections::number_unsigned(*integer),
         Value::Real(real) => collections::number_float(*real),
         Value::Bool(flag) => collections::number_bool(*flag),
         Value::Data(bytes) => data::make(bytes),
+        Value::Date(seconds) => extras::date(*seconds),
         Value::Dict(_) => {
-            let Some(class) = class else { return 0 };
+            let Some(class) = class else { return fail_read(coder, "The object's class reference is missing.") };
             let Some(Value::String(name)) = class.get("$classname") else {
-                return 0;
+                return fail_read(coder, "The object's class name is missing.");
             };
+            if mapped_class(state, name) != 0 || !PLAIN_CLASSES.contains(&name.as_str()) {
+                return decode_custom(coder, state, number, &class, name);
+            }
+            if !validate_class(coder, runtime::class_named(name), true) {
+                return 0;
+            }
             let mutable = name.starts_with("NSMutable");
             let made = match name.trim_start_matches("NSMutable").trim_start_matches("NS") {
-                kind @ ("Dictionary" | "Array" | "Set") => {
+                kind @ ("Dictionary" | "Array" | "Set" | "OrderedSet") => {
                     return decode_container(coder, state, number, &value, kind, mutable);
                 }
-                "String" => match value.get("NS.string") {
-                    Some(Value::String(text)) => string::make(text),
+                "String" => match value.get("NS.string").cloned().and_then(|entry| followed(coder, entry)) {
+                    Some(Value::String(text)) => string::make(&text),
                     _ => string::make(""),
                 },
                 "Date" => match value.get("NS.time") {
@@ -300,8 +379,8 @@ fn decode_object(coder: Id, number: u64) -> Id {
                     Some(Value::Integer(seconds)) => extras::date(*seconds as f64),
                     _ => extras::date(0.0),
                 },
-                "Data" => match value.get("NS.data").or_else(|| value.get("NS.bytes")) {
-                    Some(Value::Data(bytes)) => data::make(bytes),
+                "Data" => match value.get("NS.data").or_else(|| value.get("NS.bytes")).cloned().and_then(|entry| followed(coder, entry)) {
+                    Some(Value::Data(bytes)) => data::make(&bytes),
                     _ => data::make(&[]),
                 },
                 "Null" => runtime::send(runtime::class_named("NSNull"), "null", &[]),
@@ -313,8 +392,14 @@ fn decode_object(coder: Id, number: u64) -> Id {
                 made
             }
         }
-        _ => return 0,
+        _ => return fail_read(coder, "The archive contains an invalid object."),
     };
+    if made != 0 && !matches!(&value, Value::Dict(_)) {
+        let class = runtime::lock().class_of(made);
+        if !validate_class(coder, class, false) {
+            return 0;
+        }
+    }
     remember(made)
 }
 
@@ -323,6 +408,7 @@ fn decode_container(coder: Id, state: &Mutex<Reader>, number: u64, value: &Value
     let class = match kind {
         "Dictionary" => "NSMutableDictionary",
         "Array" => "NSMutableArray",
+        "OrderedSet" => "NSMutableOrderedSet",
         _ => "NSMutableSet",
     };
     let made = runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
@@ -361,6 +447,9 @@ fn decode_container(coder: Id, state: &Mutex<Reader>, number: u64, value: &Value
     };
     // An immutable one comes back immutable, unless a member holds it (the
     // member has this very object).
+    if failed(coder) {
+        return 0;
+    }
     if mutable || looped {
         return made;
     }
@@ -369,110 +458,14 @@ fn decode_container(coder: Id, state: &Mutex<Reader>, number: u64, value: &Value
     copy
 }
 
-/// Decodes a custom `NSCoding` object using the first known class in its `$classes` chain.
-fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class: &Value, name: &str) -> Id {
-    let swapped = name == "UIClassSwapper";
-    let mut original = String::new();
-    let names: Vec<String> = match class.get("$classes") {
-        Some(Value::Array(list)) => list
-            .iter()
-            .filter_map(|entry| {
-                if let Value::String(text) = entry {
-                    Some(text.clone())
-                } else {
-                    None
-                }
-            })
-            .collect(),
-        _ => vec![name.to_string()],
-    };
-    let mapped_class = |class_name: &str| -> Class {
-        if let Some(&mapped) = guard(state).class_map.get(class_name) {
-            return mapped;
-        }
-        if let Some(&mapped) = guard(&GLOBAL_CLASS_MAP)
-            .as_ref()
-            .and_then(|table| table.get(class_name))
-        {
-            return mapped;
-        }
-        0
-    };
-    {
-        let mut reader = guard(state);
-        reader.made.insert(number, 0);
-        reader.frames.push(ReadFrame {
-            object: Some(number),
-            unkeyed: 0,
-        });
-        reader.depth += 1;
-    }
-    let mut maker = None;
-    let found = if swapped {
-        let named = string::get(entry_object(coder, read_entry(coder, Some("UIClassName".into()))));
-        original = string::get(entry_object(
-            coder,
-            read_entry(coder, Some("UIOriginalClassName".into())),
-        ));
-        crate::apple::screens::nib::swapped_class([named.as_str(), original.as_str()]).map_or(0, |(_, class)| class)
-    } else {
-        names
-            .iter()
-            .filter(|class_name| !PLAIN_CLASSES.contains(&class_name.as_str()))
-            .find_map(|class_name| {
-                let mapped = mapped_class(class_name);
-                if mapped != 0 {
-                    return Some(mapped);
-                }
-                maker = maker_of(class_name);
-                match maker {
-                    Some(_) => Some(0),
-                    None => Some(named_class(class_name)).filter(|&class| class != 0),
-                }
-            })
-            .unwrap_or(0)
-    };
-    // Apple's scene editor writes the game's own class next to the kit's.
-    let found = match maker {
-        Some(_) => 0,
-        None => own_class(coder, found),
-    };
-    let mut made = if let Some(maker) = maker {
-        maker(coder)
-    } else if found == 0 {
-        // Apple raises NSInvalidUnarchiveOperationException.
-        crate::log!("NSKeyedUnarchiver: no class {name} here; nil");
-        0
-    } else {
-        let object = runtime::send(found, "alloc", &[]);
-        guard(state).made.insert(number, object);
-        if original == "UICustomObject" {
-            runtime::send(object, "init", &[])
-        } else if runtime::responds(object, "initWithCoder:") {
-            runtime::send(object, "initWithCoder:", &[coder])
-        } else {
-            // Apple raises when the class doesn't adopt NSCoding.
-            crate::log!("NSKeyedUnarchiver: a {name} can't be read (no -initWithCoder:); nil");
-            counted::release(object);
-            0
-        }
-    };
-    {
-        let mut reader = guard(state);
-        reader.frames.pop();
-        reader.depth -= 1;
-    }
-    if made != 0 && runtime::responds(made, "awakeAfterUsingCoder:") {
-        made = runtime::send(made, "awakeAfterUsingCoder:", &[coder]);
-    }
-    guard(state).made.insert(number, made);
-    made
-}
 
 /// Reads the entry for `key` (or the next sequential `$n` when `None`) in the active frame.
 pub(super) fn read_entry(coder: Id, key: Option<String>) -> Option<Value> {
     let state = reader_of(coder)?;
     let mut reader = guard(state);
+    if reader.failed {
+        return None;
+    }
     let (key, object) = {
         let frame = reader.frames.last_mut()?;
         let key = key.unwrap_or_else(|| {
@@ -494,7 +487,8 @@ fn key_entry(this: Id, key: Id) -> Option<Value> {
 
 extern "C" fn reader_init(this: Id, _: Sel, source_data: Id) -> Id {
     match plist::parse(&data::bytes(source_data)).and_then(reader_for) {
-        Some(reader) => {
+        Some(mut reader) => {
+            reader.report_exceptions = true;
             set_state(this, reader);
             this
         }
@@ -522,8 +516,30 @@ extern "C" fn decode_rect_for_key(this: Id, selector: Sel, key: Id) -> Rect {
     Rect::new(x, y, width, height)
 }
 
-extern "C" fn decode_object_of_class_for_key(this: Id, _: Sel, _class: Id, key: Id) -> Id {
-    entry_object(this, key_entry(this, key))
+extern "C" fn decode_object_of_class_for_key(this: Id, _: Sel, class: Id, key: Id) -> Id {
+    decode_with_classes(this, vec![class], key)
+}
+
+extern "C" fn decode_object_of_classes_for_key(this: Id, _: Sel, classes: Id, key: Id) -> Id {
+    decode_with_classes(this, super::secure_archives::class_list(this, classes), key)
+}
+
+pub(super) fn decode_with_classes(this: Id, classes: Vec<Class>, key: Id) -> Id {
+    let Some(state) = reader_of(this) else { return 0 };
+    if !super::secure_archives::requires_secure_coding(this) {
+        return entry_object(this, key_entry(this, key));
+    }
+    guard(state).allowed_classes.push(classes);
+    let made = entry_object(this, key_entry(this, key));
+    guard(state).allowed_classes.pop();
+    made
+}
+
+extern "C" fn allowed_classes(this: Id, _: Sel) -> Id {
+    let classes = reader_of(this).and_then(|state| guard(state).allowed_classes.last().cloned());
+    classes.map_or(0, |classes| {
+        runtime::send(runtime::class_named("NSSet"), "setWithArray:", &[collections::array_from(&classes)])
+    })
 }
 
 extern "C" fn decode_object_unkeyed(this: Id, _: Sel) -> Id {
@@ -555,7 +571,7 @@ extern "C" fn decode_double(this: Id, _: Sel, key: Id) -> f64 {
 }
 
 extern "C" fn decode_bytes_for_key(this: Id, _: Sel, key: Id, returned_length: *mut usize) -> *const u8 {
-    match key_entry(this, key) {
+    match key_entry(this, key).and_then(|entry| followed(this, entry)) {
         Some(Value::Data(bytes)) => {
             if !returned_length.is_null() {
                 unsafe { *returned_length = bytes.len() };

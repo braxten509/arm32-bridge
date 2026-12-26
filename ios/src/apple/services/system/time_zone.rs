@@ -139,6 +139,7 @@ pub(super) fn register() {
         zone,
         &[
             ("localTimeZone", local_zone_method as usize),
+            ("supportsSecureCoding", stubs::return_true as usize),
             ("systemTimeZone", local_zone_method as usize),
             ("defaultTimeZone", default_zone_method as usize),
             ("setDefaultTimeZone:", set_default_zone as usize),
@@ -666,8 +667,10 @@ extern "C" fn encode_with_coder(this: Id, selector: Sel, coder: Id) {
 }
 
 extern "C" fn init_with_coder(_this: Id, selector: Sel, coder: Id) -> Id {
-    let name = runtime::send(coder, "decodeObjectForKey:", &[string::make(NAME_KEY)]);
-    if name == 0 {
+    let name = runtime::send(coder, "decodeObjectOfClass:forKey:", &[
+        runtime::class_named("NSString"), string::make(NAME_KEY),
+    ]);
+    if !string::is_string(name) {
         return 0;
     }
     zone_with_name(0, selector, name)

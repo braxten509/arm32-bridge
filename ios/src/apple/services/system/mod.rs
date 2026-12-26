@@ -49,6 +49,10 @@ pub fn register(registry: &mut Registry) {
     if runtime::class_named("NSCoder") == 0 {
         define_class("NSCoder", "NSObject", 8);
     }
+    methods(runtime::class_named("NSCoder"), &[
+        ("decodeObjectOfClass:forKey:", decode_untyped as usize),
+        ("decodeObjectOfClasses:forKey:", decode_untyped as usize),
+    ]);
     archiver::register();
     unarchiver::register();
     saved_colors::register();
@@ -67,6 +71,10 @@ pub fn register(registry: &mut Registry) {
     time_zone::register();
     pasteboard::register(registry);
     motion::register(registry);
+}
+
+extern "C" fn decode_untyped(this: Id, _: Sel, _: Id, key: Id) -> Id {
+    runtime::send(this, "decodeObjectForKey:", &[key])
 }
 
 pub(super) fn guard<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {

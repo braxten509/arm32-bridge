@@ -29,7 +29,6 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const KEYED_ARCHIVE_VERSION: i64 = 100_000;
 const BINARY_PLIST_FORMAT_VERSION_ONE: usize = 200;
 const MAX_CLASS_CHAIN_LENGTH: usize = 64;
-const MAX_EXACT_DOUBLE_INTEGER: f64 = 9.0e18;
 
 static GLOBAL_CLASS_NAMES: Mutex<Option<HashMap<Class, String>>> = Mutex::new(None);
 
@@ -49,6 +48,7 @@ struct Writer {
     frames: Vec<Frame>,
     data: Id,
     failed: bool,
+    finished: bool,
     /// How many objects are being written inside one another.
     depth: usize,
     delegate: Id,
@@ -64,6 +64,7 @@ impl Writer {
             frames: vec![Frame::default()],
             data,
             failed: false,
+            finished: false,
             depth: 0,
             delegate: 0,
             class_names: HashMap::new(),
@@ -163,23 +164,28 @@ pub(super) fn encode_object(coder: Id, object: Id) -> u64 {
     }
     {
         let writer = guard(state);
+        if writer.failed || writer.finished {
+            return 0;
+        }
         if let Some(&number) = writer.numbers.get(&object) {
             return number;
         }
     }
+    let class = runtime::lock().class_of(object);
+    if super::secure_archives::requires_secure_coding(coder)
+        && !super::secure_archives::supports_secure_coding(class)
+    {
+        guard(state).failed = true;
+        let explicit = guard(state).data != 0;
+        if explicit {
+            collections::raise_named("NSInvalidArchiveOperationException", "An object does not support secure coding.".into());
+        }
+        return 0;
+    }
     let plain = if string::is_string(object) && !is_kind(object, "NSMutableString") {
         Some(Value::String(string::get(object)))
-    } else if collections::is_number(object) {
-        Some(if collections::number_is_bool(object) {
-            Value::Bool(collections::number_as_f64(object) != 0.0)
-        } else {
-            let number = collections::number_as_f64(object);
-            if number.fract() == 0.0 && number.abs() < MAX_EXACT_DOUBLE_INTEGER {
-                Value::Integer(collections::number_as_i64(object))
-            } else {
-                Value::Real(number)
-            }
-        })
+    } else if collections::is_number(object) && !is_kind(object, "NSDecimalNumber") {
+        Some(plist::number_value(object))
     } else {
         None
     };
@@ -254,6 +260,17 @@ pub(super) fn encode_object(coder: Id, object: Id) -> u64 {
             vec![("NS.objects".into(), references(collections::array_items(object)))],
             chain(names),
         ))
+    } else if is_kind(object, "NSOrderedSet") {
+        let names: &[&str] = if is_kind(object, "NSMutableOrderedSet") {
+            &["NSMutableOrderedSet", "NSOrderedSet", "NSObject"]
+        } else {
+            &["NSOrderedSet", "NSObject"]
+        };
+        let entries = collections::array_items(runtime::send(object, "array", &[]))
+            .into_iter().enumerate().map(|(index, member)| {
+                (format!("NS.object.{index}"), Value::Uid(encode_object(coder, member)))
+            }).collect();
+        Some((entries, chain(names)))
     } else if is_set(object) {
         let names: &[&str] = if is_kind(object, "NSMutableSet") {
             &["NSMutableSet", "NSSet", "NSObject"]
@@ -299,8 +316,15 @@ pub(super) fn encode_object(coder: Id, object: Id) -> u64 {
 
 /// Builds a keyed archive property list for `object`, or `None` if encoding failed.
 pub(super) fn archive(object: Id) -> Option<Value> {
+    archive_with_security(object, false)
+}
+
+pub(super) fn archive_with_security(object: Id, secure: bool) -> Option<Value> {
     let coder = new_coder("NSKeyedArchiver");
     set_state(coder, Writer::new(0));
+    if secure {
+        runtime::send(coder, "setRequiresSecureCoding:", &[1]);
+    }
     let root = encode_object(coder, object);
     let state = writer_of(coder)?;
     let mut writer = guard(state);
@@ -351,8 +375,9 @@ fn is_set(object: Id) -> bool {
 }
 
 fn put(coder: Id, key: Id, value: Value) {
+    let key = string::get(key);
     if let Some(state) = writer_of(coder) {
-        guard(state).put(Some(string::get(key)), value);
+        guard(state).put(Some(key), value);
     }
 }
 
@@ -417,32 +442,30 @@ extern "C" fn class_set_class_name(_: Class, _: Sel, coded_name: Id, target_clas
     if target_class == 0 {
         return;
     }
+    let name = (coded_name != 0).then(|| string::get(coded_name));
     let mut table = guard(&GLOBAL_CLASS_NAMES);
     let map = table.get_or_insert_with(HashMap::new);
-    if coded_name == 0 {
-        map.remove(&target_class);
-    } else {
-        map.insert(target_class, string::get(coded_name));
+    match name {
+        None => { map.remove(&target_class); }
+        Some(name) => { map.insert(target_class, name); }
     }
 }
 
 extern "C" fn class_get_class_name(_: Class, _: Sel, target_class: Class) -> Id {
-    guard(&GLOBAL_CLASS_NAMES)
-        .as_ref()
-        .and_then(|map| map.get(&target_class))
-        .map_or(0, |name| string::make(name))
+    let name = guard(&GLOBAL_CLASS_NAMES).as_ref().and_then(|map| map.get(&target_class).cloned());
+    name.map_or(0, |name| string::make(&name))
 }
 
 extern "C" fn instance_set_class_name(this: Id, _: Sel, coded_name: Id, target_class: Class) {
     if target_class == 0 {
         return;
     }
+    let name = (coded_name != 0).then(|| string::get(coded_name));
     if let Some(state) = writer_of(this) {
         let mut writer = guard(state);
-        if coded_name == 0 {
-            writer.class_names.remove(&target_class);
-        } else {
-            writer.class_names.insert(target_class, string::get(coded_name));
+        match name {
+            None => { writer.class_names.remove(&target_class); }
+            Some(name) => { writer.class_names.insert(target_class, name); }
         }
     }
 }
@@ -466,13 +489,22 @@ extern "C" fn encode_value_of_type(this: Id, _: Sel, kind: *const libc::c_char, 
 
 extern "C" fn finish_encoding(this: Id, _: Sel) {
     let Some(state) = writer_of(this) else { return };
-    let (target_data, bytes) = {
-        let writer = guard(state);
-        (writer.data, plist::to_binary(&writer.archive()))
+    let (target_data, archive) = {
+        let mut writer = guard(state);
+        if writer.failed || writer.finished || writer.depth != 0 {
+            return;
+        }
+        writer.finished = true;
+        (writer.data, writer.archive())
     };
     if target_data != 0 {
+        let bytes = plist::to_binary(&archive);
         runtime::send(target_data, "appendData:", &[data::make(&bytes)]);
     }
+}
+
+pub(super) fn failed(coder: Id) -> bool {
+    writer_of(coder).is_some_and(|state| guard(state).failed)
 }
 
 /// Returns `NSPropertyListBinaryFormat_v1_0`, matching the archiver's output format.
@@ -483,7 +515,9 @@ extern "C" fn output_format(_this: Id, _: Sel) -> usize {
 extern "C" fn archive_root_object(_: Class, _: Sel, object: Id, path: Id) -> bool {
     let path = string::get(path);
     match archive(object) {
-        Some(value) => std::fs::write(&path, plist::to_binary(&value)).is_ok(),
+        Some(value) => crate::apple::core_data::files::save_atomically(
+            std::path::Path::new(&path), &plist::to_binary(&value),
+        ).is_ok(),
         None => {
             crate::log!("NSKeyedArchiver: {path} not written");
             false

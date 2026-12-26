@@ -37,6 +37,7 @@ pub(super) fn register() {
             ("fileURLWithPathComponents:", url_file_with_components as usize),
             ("URLWithString:", url_with_string as usize),
             ("URLWithString:relativeToURL:", url_with_string_relative as usize),
+            ("supportsSecureCoding", stubs::return_true as usize),
             (
                 "URLWithString:encodingInvalidCharacters:",
                 url_with_string_encoding as usize,
@@ -48,6 +49,8 @@ pub(super) fn register() {
         &[
             ("initWithString:", url_init_with_string as usize),
             ("initWithString:relativeToURL:", url_init_with_string_relative as usize),
+            ("encodeWithCoder:", url_encode as usize),
+            ("initWithCoder:", url_decode as usize),
             ("initWithScheme:host:path:", url_init_scheme_host_path as usize),
             ("initFileURLWithPath:", url_init_file as usize),
             ("initFileURLWithPath:isDirectory:", url_init_file_directory as usize),
@@ -234,6 +237,24 @@ extern "C" fn url_with_string_relative(_: Class, _: Sel, text: Id, base: Id) -> 
 
 extern "C" fn url_init_with_string_relative(_this: Id, selector: Sel, text: Id, base: Id) -> Id {
     url_with_string_relative(0, selector, text, base)
+}
+
+extern "C" fn url_encode(this: Id, _: Sel, coder: Id) {
+    for (key, value) in [("NS.base", base_of(this)), ("NS.relative", url_relative_string(this, 0))] {
+        runtime::send(coder, "encodeObject:forKey:", &[value, string::make(key)]);
+    }
+}
+
+extern "C" fn url_decode(this: Id, selector: Sel, coder: Id) -> Id {
+    let decode = |class, key| {
+        runtime::send(coder, "decodeObjectOfClass:forKey:", &[runtime::class_named(class), string::make(key)])
+    };
+    let base = decode("NSURL", "NS.base");
+    let relative = decode("NSString", "NS.relative");
+    if !string::is_string(relative) || (base != 0 && !runtime::is_kind_of(base, runtime::class_named("NSURL"))) {
+        return 0;
+    }
+    url_init_with_string_relative(this, selector, relative, base)
 }
 
 extern "C" fn url_init_file(_this: Id, selector: Sel, path: Id) -> Id {

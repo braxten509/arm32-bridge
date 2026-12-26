@@ -24,6 +24,8 @@ mod files_tests;
 mod streams_tests;
 
 pub(in crate::apple::core_data) use file_errors::{encoding_error, file_error, give, save, Doing};
+pub(crate) use file_errors::save_atomically;
+pub(super) use file_errors::save_with_options;
 
 use crate::loader::symbols::Registry;
 

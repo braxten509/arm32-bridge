@@ -14,6 +14,7 @@ mod accelerometer;
 mod animations;
 mod application;
 mod color;
+pub(super) use color::is_named_color;
 mod color_parts;
 mod controller;
 mod coordinate_spaces;

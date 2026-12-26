@@ -329,7 +329,6 @@ extern "C" fn store_synchronize(_this: Id, _: Sel) -> bool {
         return true;
     };
     static WRITE_LOCK: Mutex<()> = Mutex::new(());
-    static WRITE_SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let _write_guard = WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let entries: Vec<(String, plist::Value)> = STORE_VALUES
         .lock()
@@ -343,18 +342,8 @@ extern "C" fn store_synchronize(_this: Id, _: Sel) -> bool {
     if std::fs::create_dir_all(parent).is_err() {
         return false;
     }
-    let sequence = WRITE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let staged = parent.join(format!(".gamebridge-icloud-tmp-{}-{sequence}", std::process::id()));
     let bytes = plist::to_binary(&plist::Value::Dict(entries));
-    if std::fs::write(&staged, bytes).is_err() {
-        let _ = std::fs::remove_file(&staged);
-        return false;
-    }
-    if std::fs::rename(&staged, &path).is_err() {
-        let _ = std::fs::remove_file(&staged);
-        return false;
-    }
-    true
+    super::super::files::save_atomically(&path, &bytes).is_ok()
 }
 
 extern "C" fn version_current(class: Class, _: Sel, url: Id) -> Id {

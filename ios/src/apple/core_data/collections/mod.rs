@@ -65,7 +65,7 @@ pub use index_set::{index_set, Ranges};
 pub(crate) use number::general_text;
 pub use number::{
     decimal_number, decimal_object, decimal_of, is_number, number, number_as_f64, number_as_i64, number_bool,
-    number_float, number_int, number_is_bool, number_is_float, store_decimal,
+    number_float, number_int, number_is_bool, number_is_float, number_unsigned, number_unsigned_value, store_decimal,
 };
 pub use pointer_tables::{fast_enumerate_slice, hand_out, hash_items, map_pairs};
 pub(crate) use subclasses::make_with_initializer;
@@ -339,8 +339,8 @@ pub(super) extern "C" fn init_with_contents_of_url_error(this: Id, selector: Sel
     }
 }
 
-pub(super) extern "C" fn write_to_file(this: Id, _: Sel, path: Id, _atomically: u8) -> bool {
-    save_as_plist(this, path, std::ptr::null_mut())
+pub(super) extern "C" fn write_to_file(this: Id, _: Sel, path: Id, atomically: u8) -> bool {
+    save_as_plist(this, path, atomically != 0, std::ptr::null_mut())
 }
 
 /// `writeToURL:error:` of lists and maps: like `writeToFile:atomically:`, and says what went wrong.
@@ -355,12 +355,12 @@ pub(super) extern "C" fn write_to_url_error(this: Id, _: Sel, url: Id, error: *m
         give(error, file_error(Doing::Saving, "", &problem));
         return false;
     }
-    save_as_plist(this, path, error)
+    save_as_plist(this, path, true, error)
 }
 
-fn save_as_plist(object: Id, path: Id, error: *mut Id) -> bool {
+fn save_as_plist(object: Id, path: Id, safely: bool, error: *mut Id) -> bool {
     match plist::from_object(object) {
-        Some(value) => save(&string::get(path), plist::to_xml(&value).as_ref(), true, error),
+        Some(value) => save(&string::get(path), plist::to_xml(&value).as_ref(), safely, error),
         None => {
             let domain = string::make("NSCocoaErrorDomain");
             let make = "errorWithDomain:code:userInfo:";

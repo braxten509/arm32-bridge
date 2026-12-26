@@ -62,6 +62,7 @@ pub fn to_binary(value: &Value) -> Vec<u8> {
             Value::Array(items) => Node::Array(items.iter().map(|item| add(item, nodes)).collect()),
             Value::String(text) => Node::Bytes(encode_text(text)),
             Value::Integer(number) => Node::Bytes(integer(*number)),
+            Value::Unsigned(number) => Node::Bytes([vec![0x14], (*number as u128).to_be_bytes().to_vec()].concat()),
             Value::Real(float_value) => Node::Bytes([vec![0x23], float_value.to_be_bytes().to_vec()].concat()),
             Value::Bool(flag) => Node::Bytes(vec![if *flag { 0x09 } else { 0x08 }]),
             Value::Data(bytes) => {
@@ -166,8 +167,19 @@ fn decode_object(bytes: &[u8], offsets: &[usize], reference_size: usize, index: 
         },
         0x1 => {
             let width = 1usize << info;
-            let raw = read_big_endian(bytes, offset + 1, width)? as u64;
-            Value::Integer(raw as i64)
+            let raw = bytes.get(offset + 1..offset + 1 + width)?;
+            match width {
+                1 | 2 | 4 => Value::Integer(raw.iter().fold(0, |whole, &byte| (whole << 8) | i64::from(byte))),
+                8 => Value::Integer(i64::from_be_bytes(raw.try_into().ok()?)),
+                16 => {
+                    let wide = i128::from_be_bytes(raw.try_into().ok()?);
+                    match i64::try_from(wide) {
+                        Ok(signed) => Value::Integer(signed),
+                        Err(_) => Value::Unsigned(u64::try_from(wide).ok()?),
+                    }
+                }
+                _ => return None,
+            }
         }
         0x2 => {
             let width = 1usize << info;

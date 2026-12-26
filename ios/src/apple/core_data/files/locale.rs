@@ -170,6 +170,7 @@ pub(super) fn register() {
         locale,
         &[
             ("currentLocale", current_locale as usize),
+            ("supportsSecureCoding", crate::apple::shared::stubs::return_true as usize),
             ("autoupdatingCurrentLocale", current_locale as usize),
             ("systemLocale", current_locale as usize),
             ("preferredLanguages", preferred_languages as usize),
@@ -217,9 +218,23 @@ pub(super) fn register() {
             ("objectForKey:", locale_object_for_key as usize),
             ("displayNameForKey:value:", locale_display_name_for_key as usize),
             ("initWithLocaleIdentifier:", locale_init_with_identifier as usize),
+            ("encodeWithCoder:", locale_encode as usize),
+            ("initWithCoder:", locale_decode as usize),
         ],
     );
     super::locale_properties::register(locale);
+}
+
+extern "C" fn locale_encode(this: Id, selector: Sel, coder: Id) {
+    let value = locale_identifier(this, selector);
+    runtime::send(coder, "encodeObject:forKey:", &[value, string::make("NS.identifier")]);
+}
+
+extern "C" fn locale_decode(this: Id, selector: Sel, coder: Id) -> Id {
+    let value = runtime::send(coder, "decodeObjectOfClass:forKey:", &[
+        runtime::class_named("NSString"), string::make("NS.identifier"),
+    ]);
+    if string::is_string(value) { locale_init_with_identifier(this, selector, value) } else { 0 }
 }
 
 /// Returns the stored identifier of a locale, defaulting to `"en_US"`.

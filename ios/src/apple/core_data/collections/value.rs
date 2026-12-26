@@ -563,7 +563,7 @@ extern "C" fn value_encode_with_coder(this: Id, _: Sel, coder: Id) {
 extern "C" fn value_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     let key = string::make;
     let text = |name: &str| {
-        let object = runtime::send(coder, "decodeObjectForKey:", &[key(name)]);
+        let object = runtime::send(coder, "decodeObjectOfClass:forKey:", &[runtime::class_named("NSString"), key(name)]);
         if string::is_string(object) {
             string::get(object)
         } else {

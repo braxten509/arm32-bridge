@@ -353,8 +353,8 @@ extern "C" fn data_base64(this: Id, _: Sel, _options: usize) -> Id {
     string::make(&plist::base64_encode(store(this).as_slice()))
 }
 
-pub(super) extern "C" fn data_write_to_file(this: Id, _: Sel, path: Id, _atomically: bool) -> bool {
-    save(&string::get(path), store(this).as_slice(), true, std::ptr::null_mut())
+pub(super) extern "C" fn data_write_to_file(this: Id, _: Sel, path: Id, atomically: bool) -> bool {
+    save(&string::get(path), store(this).as_slice(), atomically, std::ptr::null_mut())
 }
 
 extern "C" fn data_copy(this: Id, _: Sel, _zone: usize) -> Id {
@@ -520,10 +520,11 @@ pub(super) extern "C" fn data_write_to_file_options(
     error: *mut Id,
 ) -> bool {
     let path = string::get(path);
-    if options & WRITE_OPTION_WITHOUT_OVERWRITING != 0 && std::path::Path::new(&path).exists() {
-        let problem = std::io::Error::from_raw_os_error(libc::EEXIST);
-        give(error, file_error(Doing::Saving, &path, &problem));
-        return false;
-    }
-    save(&path, store(this).as_slice(), options & WRITE_OPTION_ATOMIC != 0, error)
+    super::super::files::save_with_options(
+        &path,
+        store(this).as_slice(),
+        options & WRITE_OPTION_ATOMIC != 0,
+        options & WRITE_OPTION_WITHOUT_OVERWRITING != 0,
+        error,
+    )
 }

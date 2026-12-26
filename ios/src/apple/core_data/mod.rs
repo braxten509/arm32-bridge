@@ -25,6 +25,7 @@ pub mod data;
 pub mod dates;
 pub mod exception;
 pub mod files;
+pub(crate) mod packed_integers;
 pub mod foundation;
 mod html_text;
 pub mod invocation;

@@ -17,10 +17,11 @@ use super::coder::{
 };
 use super::layout_decoders;
 use crate::apple::core_data::{collections, data, progress};
+use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::controls;
 use crate::apple::screens::views::{property_set, property_set_object, reported_screen_points, view_state_mut};
-use crate::apple::shared::object::methods;
+use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const AUTORESIZING_MASK_BITS: isize = 0x3f;
@@ -43,6 +44,11 @@ pub(super) fn register() {
     ] {
         methods(runtime::class_named(class), &[("initWithCoder:", decoder)]);
     }
+    for (class, encoder) in [("UIColor", color_encode as usize), ("UIFont", font_encode as usize)] {
+        let class = runtime::class_named(class);
+        methods(class, &[("encodeWithCoder:", encoder)]);
+        class_methods(class, &[("supportsSecureCoding", crate::apple::shared::stubs::return_true as usize)]);
+    }
     methods(
         runtime::class_named("UIImageView"),
         &[
@@ -51,6 +57,37 @@ pub(super) fn register() {
             ("setHighlightedImage:", image_view_set_highlighted_image as usize),
         ],
     );
+}
+
+fn encode_double(coder: Id, key: &str, value: f64) {
+    let selector = runtime::sel("encodeDouble:forKey:");
+    if let Some(implementation) = runtime::imp_for(coder, selector) {
+        let call: extern "C" fn(Id, Sel, f64, Id) = unsafe { std::mem::transmute(implementation) };
+        call(coder, selector, value, string::make(key));
+    }
+}
+
+extern "C" fn color_encode(this: Id, _: Sel, coder: Id) {
+    let parts = unsafe { *((this + COLOR_PARTS_OFFSET) as *const [f64; 4]) };
+    for (key, part) in ["UIRed", "UIGreen", "UIBlue", "UIAlpha"].into_iter().zip(parts) {
+        encode_double(coder, key, part);
+    }
+}
+
+extern "C" fn font_encode(this: Id, _: Sel, coder: Id) {
+    let (name, size) = controls::font_name_and_size(this);
+    runtime::send(coder, "encodeObject:forKey:", &[string::make(&name), string::make("UIFontName")]);
+    encode_double(coder, "UIFontPointSize", size);
+}
+
+fn coded_text(coder: Id, key: &str) -> Option<String> {
+    if !runtime::responds(coder, "decodeObjectOfClass:forKey:") {
+        return text_for(coder, key);
+    }
+    let value = runtime::send(coder, "decodeObjectOfClass:forKey:", &[
+        runtime::class_named("NSString"), string::make(key),
+    ]);
+    string::is_string(value).then(|| string::get(value))
 }
 
 /// Computes a view's frame from `UIFrame`, or from `UIBounds` size centered at `UICenter`.
@@ -277,9 +314,9 @@ fn numbers_in(bytes_object: Id) -> Vec<f64> {
 
 /// `-[UIColor initWithCoder:]`: resolves named system colors, float components, or legacy text data.
 extern "C" fn color_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
-    if let Some(name) = text_for(coder, "UISystemColorName") {
+    if let Some(name) = coded_text(coder, "UISystemColorName") {
         let class = runtime::class_named("UIColor");
-        if runtime::responds(class, &name) {
+        if crate::apple::screens::views::is_named_color(&name) && runtime::responds(class, &name) {
             return runtime::send(class, &name, &[]);
         }
     }
@@ -318,7 +355,7 @@ extern "C" fn font_init_with_coder(_this: Id, _: Sel, coder: Id) -> Id {
     let size = double_for(coder, "UIFontPointSize")
         .filter(|&size| size > 0.0)
         .unwrap_or(DEFAULT_FONT_SIZE);
-    let name = text_for(coder, "UIFontName").unwrap_or_default();
+    let name = coded_text(coder, "UIFontName").unwrap_or_default();
     if name.is_empty() || bool_for(coder, "UISystemFont").unwrap_or(false) {
         let traits = integer_for(coder, "UIFontTraits").unwrap_or(0);
         return controls::system_font(traits, size);

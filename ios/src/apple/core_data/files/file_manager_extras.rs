@@ -12,6 +12,7 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -303,33 +304,11 @@ extern "C" fn replace_item_url(
         return false;
     }
     let (original_path, replacement_path) = (Path::new(&original), Path::new(&replacement));
-    if let Err(problem) = fs::symlink_metadata(replacement_path) {
-        return answered(Err(problem), Doing::Moving(&original), &replacement, error);
-    }
-    let keep_named = options & (1 << 1) != 0;
-    let backup_path = stage_backup_path(original_path, backup_name, keep_named);
-    if let Some((ref staged, _)) = backup_path {
-        let same = staged == replacement_path
-            || fs::canonicalize(staged)
-                .ok()
-                .zip(fs::canonicalize(replacement_path).ok())
-                .is_some_and(|(left, right)| left == right);
-        if same {
-            set_error(error, "replaceItemAtURL: backup path collides with replacement".into());
-            return false;
-        }
-        if let Err(io_error) = fs::rename(original_path, staged) {
-            return answered(Err(io_error), Doing::Saving, &original, error);
-        }
-    }
-    if let Err(io_error) = fs::rename(replacement_path, original_path) {
-        if let Some((staged, _)) = backup_path {
-            let _ = fs::rename(staged, original_path);
-        }
-        return answered(Err(io_error), Doing::Moving(&original), &replacement, error);
-    }
-    if let Some((staged, false)) = backup_path {
-        let _ = fs::remove_dir_all(&staged).or_else(|_| fs::remove_file(&staged));
+    let backup = string::get(backup_name);
+    let keep_backup = options & (1 << 1) != 0;
+    let result = replace_file(original_path, replacement_path, &backup, keep_backup);
+    if !answered(result, Doing::Moving(&original), &replacement, error) {
+        return false;
     }
     if !resulting_url.is_null() {
         unsafe { *resulting_url = original_url };
@@ -337,22 +316,75 @@ extern "C" fn replace_item_url(
     true
 }
 
-fn stage_backup_path(original: &Path, backup_name: Id, keep_named: bool) -> Option<(std::path::PathBuf, bool)> {
-    let metadata = fs::symlink_metadata(original).ok()?;
-    let parent = original.parent()?;
-    if backup_name != 0 {
-        let name = string::get(backup_name);
-        return (!name.is_empty()).then(|| (parent.join(name), keep_named));
+fn replace_file(original: &Path, replacement: &Path, backup: &str, keep_backup: bool) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+
+    let new = fs::symlink_metadata(replacement)?;
+    let old = fs::symlink_metadata(original)?;
+    if (new.dev(), new.ino()) == (old.dev(), old.ino()) {
+        return Err(ErrorKind::InvalidInput.into());
     }
-    if metadata.is_dir() {
-        static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-        let id = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Some((
-            parent.join(format!(".gamebridge-replace-{}-{id}", std::process::id())),
-            false,
-        ));
+    let backup = if backup.is_empty() {
+        None
+    } else {
+        let name = Path::new(backup);
+        if name.file_name() != Some(name.as_os_str()) || name == "." || name == ".." {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let target = original.with_file_name(name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        Some(target)
+    };
+    // The exclusive directory keeps an interrupted backup copy away from the named backup.
+    if let Some(target) = &backup {
+        let folder = backup_folder(original.parent().ok_or(ErrorKind::InvalidInput)?)?;
+        let staged = folder.join("item");
+        let result = copy_tree(original, &staged)
+            .and_then(|()| rename_with_flags(&staged, target, libc::RENAME_NOREPLACE));
+        let _ = fs::remove_dir_all(&folder);
+        result?;
     }
-    None
+    if old.is_dir() {
+        // A plain rename cannot replace a nonempty directory.
+        rename_with_flags(original, replacement, libc::RENAME_EXCHANGE)?;
+        fs::remove_dir_all(replacement)?;
+    } else {
+        fs::rename(replacement, original)?;
+    }
+    if let Some(backup) = backup.filter(|_| !keep_backup) {
+        if old.is_dir() {
+            fs::remove_dir_all(backup)?;
+        } else {
+            fs::remove_file(backup)?;
+        }
+    }
+    Ok(())
+}
+
+fn backup_folder(parent: &Path) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let number = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let folder = parent.join(format!(".gamebridge-backup-{}-{number}", std::process::id()));
+        match fs::create_dir(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub(super) fn rename_with_flags(source: &Path, destination: &Path, flags: u32) -> std::io::Result<()> {
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    let result = unsafe {
+        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD, destination.as_ptr(), flags)
+    };
+    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 extern "C" fn create_symlink_url(_this: Id, _: Sel, link_url: Id, destination_url: Id, error: *mut Id) -> bool {
@@ -444,7 +476,7 @@ extern "C" fn contents_equal(_this: Id, _: Sel, first: Id, second: Id) -> bool {
     paths_equal_contents(Path::new(&path_of(first)), Path::new(&path_of(second)))
 }
 
-extern "C" fn set_attributes(_this: Id, _: Sel, attributes: Id, path: Id, error: *mut Id) -> bool {
+pub(super) extern "C" fn set_attributes(_this: Id, _: Sel, attributes: Id, path: Id, error: *mut Id) -> bool {
     let target = path_of(path);
     if attributes == 0 {
         return true;

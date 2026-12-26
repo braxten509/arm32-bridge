@@ -159,6 +159,7 @@ pub fn register(registry: &mut Registry) {
         index_path_class,
         &[
             ("indexPathWithIndex:", index_path_with_index as usize),
+            ("supportsSecureCoding", crate::apple::shared::stubs::return_true as usize),
             ("indexPathWithIndexes:length:", index_path_with_indexes as usize),
             ("indexPathForRow:inSection:", index_path_for_row as usize),
             ("indexPathForItem:inSection:", index_path_for_row as usize),
@@ -168,6 +169,8 @@ pub fn register(registry: &mut Registry) {
         index_path_class,
         &[
             ("init", index_path_init as usize),
+            ("encodeWithCoder:", index_path_encode as usize),
+            ("initWithCoder:", index_path_decode as usize),
             ("initWithIndex:", index_path_init_with_index as usize),
             ("initWithIndexes:length:", index_path_init_with_indexes as usize),
             ("section", index_path_section as usize),
@@ -248,6 +251,33 @@ fn index_path_in(class: Class, list: Vec<usize>) -> Id {
 
 fn set_indexes(object: Id, list: Vec<usize>) {
     unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut Vec<usize>) = Box::into_raw(Box::new(list)) };
+}
+
+extern "C" fn index_path_encode(this: Id, _: Sel, coder: Id) {
+    let indexes = indexes(this);
+    let number = |key, value| {
+        runtime::send(coder, "encodeInteger:forKey:", &[value, string::make(key)]);
+    };
+    number("NSIndexPathLength", indexes.len());
+    match indexes.as_slice() {
+        [] => {}
+        [index] => number("NSIndexPathValue", *index),
+        _ => crate::apple::core_data::packed_integers::encode(coder, "NSIndexPathData", indexes.iter().copied()),
+    }
+}
+
+extern "C" fn index_path_decode(this: Id, _: Sel, coder: Id) -> Id {
+    let number = |key| runtime::send(coder, "decodeIntegerForKey:", &[string::make(key)]);
+    let indexes = match number("NSIndexPathLength") {
+        0 => Vec::new(),
+        1 => vec![number("NSIndexPathValue")],
+        length => match crate::apple::core_data::packed_integers::decode(coder, "NSIndexPathData") {
+            Some(indexes) if indexes.len() == length => indexes,
+            _ => return 0,
+        },
+    };
+    set_indexes(this, indexes);
+    this
 }
 
 fn index_path(list: Vec<usize>) -> Id {

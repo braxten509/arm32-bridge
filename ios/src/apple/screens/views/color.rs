@@ -30,6 +30,10 @@ pub(super) fn register() {
     super::color_parts::register(color_class);
 }
 
+pub(in crate::apple::screens) fn is_named_color(name: &str) -> bool {
+    named_colors().iter().any(|(selector, _)| *selector == name)
+}
+
 /// The red, green, blue and alpha of a color, for reading and for filling in a new one.
 pub(super) fn channels(color: Id) -> &'static mut [f64; 4] {
     unsafe { &mut *((color + COLOR_CHANNELS_OFFSET) as *mut [f64; 4]) }
