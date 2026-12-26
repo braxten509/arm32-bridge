@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 extern "C" {
     fn pthread_attr_getdetachstate(attr: *const libc::pthread_attr_t, state: *mut i32) -> i32;
     fn pthread_atfork(prepare: usize, parent: usize, child: usize) -> i32;
-    pub(super) fn pthread_getattr_np(thread: libc::pthread_t, attr: *mut libc::pthread_attr_t) -> i32;
+    fn pthread_getattr_np(thread: libc::pthread_t, attr: *mut libc::pthread_attr_t) -> i32;
 }
 
 const APPLE_PTHREAD_CREATE_DETACHED: i32 = 2;
@@ -301,16 +301,25 @@ extern "C" fn attributes_set_stack_size(attributes: *mut libc::pthread_attr_t, s
 
 /// `pthread_get_stackaddr_np`: returns the top (highest address) of `thread`'s stack.
 extern "C" fn get_stack_address(thread: libc::pthread_t) -> usize {
+    stack_bounds(thread).map_or(0, |(_, top)| top)
+}
+
+/// The lowest address of a thread's stack and the address just past its highest.
+///
+/// The lowest is the first one on a line of 16 KiB, as every stack's is on an iPhone. .NET rounds
+/// it down to such a line and counts the size up from there: with any other start it overlooks
+/// what lies near the top, and throws away objects only that part still names.
+pub(super) fn stack_bounds(thread: libc::pthread_t) -> Option<(usize, usize)> {
     unsafe {
         let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
         if pthread_getattr_np(thread, &mut attributes) != 0 {
-            return 0;
+            return None;
         }
-        let mut low = std::ptr::null_mut();
-        let mut size = 0usize;
+        let (mut low, mut size) = (std::ptr::null_mut(), 0usize);
         libc::pthread_attr_getstack(&attributes, &mut low, &mut size);
         libc::pthread_attr_destroy(&mut attributes);
-        low as usize + size
+        let low = low as usize;
+        Some((low.next_multiple_of(APPLE_PAGE_SIZE), low + size))
     }
 }
 

@@ -255,23 +255,13 @@ fn describe_pointed_memory(registers: &[u64]) {
 
 /// Test switch `IOS_CRASH_STACK=<bytes>`: logs that much of the stack, and the start of what it points at.
 fn describe_stack(start: usize) {
-    let length = std::env::var("IOS_CRASH_STACK").ok().and_then(|text| text.parse().ok());
+    let length: Option<usize> = std::env::var("IOS_CRASH_STACK").ok().and_then(|text| text.parse().ok());
     for place in (start..start + length.unwrap_or(0)).step_by(WORD_BYTES) {
-        let mut word = [0u8; WORD_BYTES];
-        if !read_memory(place, &mut word) {
-            return;
-        }
-        let value = usize::from_ne_bytes(word);
-        let mut bytes = [0u8; 64];
-        let pointed = if value > 0x10000 && read_memory(value.wrapping_sub(16), &mut bytes) {
-            let words = bytes
-                .chunks(WORD_BYTES)
-                .map(|chunk| format!("{:x}", u64::from_le_bytes(chunk.try_into().unwrap())));
-            words.collect::<Vec<_>>().join(" ")
-        } else {
-            String::new()
-        };
-        super::report::line(&format!("  stack {place:#x}: {value:#x} -> {pointed}"));
+        let Some(value) = read_word(place) else { return };
+        let near = value & !(WORD_BYTES - 1);
+        let words = (0..8).map_while(|index| read_word(near.wrapping_add(index * WORD_BYTES).wrapping_sub(16)));
+        let words: Vec<String> = words.map(|word| format!("{word:x}")).collect();
+        super::report::line(&format!("  stack {place:#x}: {value:#x} -> {}", words.join(" ")));
     }
 }
 

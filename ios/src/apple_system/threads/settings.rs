@@ -6,9 +6,8 @@
 //! Main parts, in order: host functions, Apple's numbers, `register`, a thread's settings, a
 //! lock's settings, running threads, importance, and unnamed semaphores.
 
-use libc::{c_void, pthread_attr_t, pthread_mutexattr_t, pthread_t};
+use libc::{pthread_attr_t, pthread_mutexattr_t, pthread_t};
 
-use super::lifecycle::pthread_getattr_np;
 use crate::apple_system::io::apple_errno;
 use crate::apple_system::set_host_errno;
 use crate::loader::symbols::Registry;
@@ -250,16 +249,7 @@ extern "C" fn keep_nothing(level: i32) -> i32 {
 }
 
 extern "C" fn stack_size(thread: pthread_t) -> usize {
-    unsafe {
-        let mut attributes: pthread_attr_t = std::mem::zeroed();
-        if pthread_getattr_np(thread, &mut attributes) != 0 {
-            return 0;
-        }
-        let (mut low, mut size) = (std::ptr::null_mut::<c_void>(), 0);
-        libc::pthread_attr_getstack(&attributes, &mut low, &mut size);
-        libc::pthread_attr_destroy(&mut attributes);
-        size
-    }
+    super::lifecycle::stack_bounds(thread).map_or(0, |(low, top)| top - low)
 }
 
 /// The game's main thread, which on the phone is not the process's first one.

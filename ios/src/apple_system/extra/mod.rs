@@ -246,6 +246,9 @@ fn with_environment<T>(work: impl FnOnce(&mut HashMap<Vec<u8>, usize>) -> T) -> 
     let mut table = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let table = table.get_or_insert_with(|| {
         let home = crate::apple::core_data::foundation::home();
+        // Test switch: IOS_GAME_VARIABLES=NAME=value|OTHER=value are the game's too.
+        let extra = std::env::var("IOS_GAME_VARIABLES").unwrap_or_default();
+        let extra = extra.split('|').filter_map(|pair| pair.split_once('='));
         [
             ("HOME", home.clone()),
             ("CFFIXED_USER_HOME", home.clone()),
@@ -257,6 +260,7 @@ fn with_environment<T>(work: impl FnOnce(&mut HashMap<Vec<u8>, usize>) -> T) -> 
             ("__CF_USER_TEXT_ENCODING", "0x1F5:0:0".into()),
         ]
         .into_iter()
+        .chain(extra.map(|(name, value)| (name, value.to_string())))
         .map(|(name, value)| (name.as_bytes().to_vec(), leak_cstr(&value)))
         .collect()
     });
