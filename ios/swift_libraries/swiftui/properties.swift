@@ -114,12 +114,14 @@ final class KeptValue<Value>: AnyLocation<Value> {
     }
 
     override func write(_ value: Value, _ transaction: Transaction) {
-        let isChanged = !isSame(self.value, value)
-        self.value = value
-        guard isChanged else { return }
+        guard !isSame(self.value, value) else {
+            self.value = value
+            return
+        }
         let told = readers
         readers = [:]
-        told.values.forEach { $0.node?.becomeStale() }
+        transaction.run { told.values.forEach { $0.node?.becomeStale() } }
+        self.value = value
     }
 
     override func watch(_ node: Node) { readers[ObjectIdentifier(node)] = WeakNode(node: node) }
@@ -146,7 +148,7 @@ private final class AskedValue<Value>: AnyLocation<Value> {
         self.set = set
     }
     override func read() -> Value { return get() }
-    override func write(_ value: Value, _ transaction: Transaction) { set(value, transaction) }
+    override func write(_ value: Value, _ transaction: Transaction) { transaction.run { set(value, transaction) } }
 }
 
 private final class PartOfValue<Whole, Part>: AnyLocation<Part> {
@@ -179,7 +181,7 @@ public struct State<Value>: DynamicProperty, ConnectedProperty {
 
     public var wrappedValue: Value {
         get { return _location?.read() ?? _value }
-        nonmutating set { _location?.write(newValue, Transaction()) }
+        nonmutating set { _location?.write(newValue, .now) }
     }
 
     public var projectedValue: Binding<Value> {
@@ -222,7 +224,7 @@ public struct LazyState<Value>: DynamicProperty, ConnectedProperty {
 
     public var wrappedValue: Value {
         get { return _location?.read() ?? first }
-        nonmutating set { _location?.write(newValue, Transaction()) }
+        nonmutating set { _location?.write(newValue, .now) }
     }
 
     public var projectedValue: Binding<Value> {
@@ -276,13 +278,26 @@ public struct Binding<Value> {
 
     public var wrappedValue: Value {
         get { return location.read() }
-        nonmutating set { location.write(newValue, transaction) }
+        nonmutating set { location.write(newValue, Transaction.now.merging(transaction)) }
     }
 
     public var projectedValue: Binding<Value> { return self }
 
+    public func transaction(_ transaction: Transaction) -> Binding<Value> {
+        var changed = self
+        changed.transaction = transaction
+        return changed
+    }
+    public func animation(_ animation: Animation? = .default) -> Binding<Value> {
+        var changed = self
+        changed.transaction.animation = animation
+        return changed
+    }
+
     public subscript<Subject>(dynamicMember path: WritableKeyPath<Value, Subject>) -> Binding<Subject> {
-        return Binding<Subject>(location: PartOfValue(location, path), value: _value[keyPath: path])
+        var part = Binding<Subject>(location: PartOfValue(location, path), value: _value[keyPath: path])
+        part.transaction = transaction
+        return part
     }
 }
 
@@ -313,7 +328,9 @@ private final class PartOfModel<Model: AnyObject, Part>: AnyLocation<Part> {
         self.path = path
     }
     override func read() -> Part { return model[keyPath: path] }
-    override func write(_ value: Part, _ transaction: Transaction) { model[keyPath: path] = value }
+    override func write(_ value: Part, _ transaction: Transaction) {
+        transaction.run { model[keyPath: path] = value }
+    }
 }
 
 @propertyWrapper

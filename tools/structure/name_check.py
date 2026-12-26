@@ -170,6 +170,8 @@ def declared_names(path: Path, language: Language) -> list[tuple[int, str]]:
     name_first = language.family in NAME_FIRST
     found = []
     extern_depth: int | None = None
+    # Programs look these up by the names Apple gave them.
+    fixed_by_apple = language.family == "swift" and "swift_libraries" in path.parts
     for number, line, depth in _joined_lines(lines):
         if language.family == "rust":
             if extern_depth is not None:
@@ -181,6 +183,8 @@ def declared_names(path: Path, language: Language) -> list[tuple[int, str]]:
                 if line.count("{") > line.count("}"):
                     extern_depth = depth
                 continue
+        if fixed_by_apple and re.match(r"\s*(?:@\S+\s+|nonisolated\s+|prefix\s+)*(?:public|package)\b", line):
+            continue
         for pattern in patterns:
             if depth > 0 and pattern.pattern.startswith("^"):
                 continue

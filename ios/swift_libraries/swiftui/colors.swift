@@ -244,7 +244,7 @@ extension Color: View {
             inputs.node.kept["view"] = shown
             shown.backgroundColor = view.value.provider.uiColor(inputs.environment)
             shown.isUserInteractionEnabled = false
-            return _ViewOutputs { [.filling(shown)] }
+            return _ViewOutputs { [.filling(shown, inputs)] }
         }
     }
 }

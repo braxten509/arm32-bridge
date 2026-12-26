@@ -3,8 +3,8 @@
 // Used by every program's views and by `UIHostingController`. Uses `Node` to keep what was made, and
 // `Item` for its place on the screen.
 //
-// Main parts, in order: `View`, `ViewBuilder`, views without a picture of their own, layers, lists,
-// plain colors and `GeometryReader`.
+// Main parts, in order: `View`, `ViewBuilder`, several views in one, optional ones and choices, views of
+// any kind, groups, and lists of data.
 
 import UIKit
 
@@ -22,9 +22,13 @@ public protocol View {
 extension View {
     /// Makes a program's own view: its properties are connected, then its body is made below it.
     nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
+        return makeBody(view.value, inputs)
+    }
+
+    nonisolated fileprivate static func makeBody(_ view: Self, _ inputs: _ViewInputs) -> _ViewOutputs {
         return onMain {
             let node = inputs.node
-            var connected = view.value
+            var connected = view
             node.isPicky = true
             connectProperties(of: &connected, to: node)
             return make(node.reading { connected.body }, 0, inputs)
@@ -33,9 +37,16 @@ extension View {
 
     nonisolated public static func _makeViewList(
         view: _GraphValue<Self>, inputs: _ViewListInputs
-    ) -> _ViewListOutputs { return _ViewListOutputs() }
+    ) -> _ViewListOutputs { return _ViewListOutputs(made: _makeView(view: view, inputs: inputs.inputs)) }
 
     nonisolated public static func _viewListCount(inputs: _ViewListCountInputs) -> Int? { return nil }
+}
+
+extension View where Self: Animatable {
+    /// The same; that its numbers can move, `make` has already seen to.
+    nonisolated public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
+        return makeBody(view.value, inputs)
+    }
 }
 
 extension View where Body == Never {
@@ -65,19 +76,42 @@ public struct ViewBuilder {
     ) -> TupleView<(Part0, Part1, Part2, Part3, Part4)> { return .init((part0, part1, part2, part3, part4)) }
     public static func buildBlock<Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View>(
         _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5
-    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5)> { return .init((part0, part1, part2, part3, part4, part5)) }
-    public static func buildBlock<Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View, Part6: View>(
+    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5)> {
+        return .init((part0, part1, part2, part3, part4, part5))
+    }
+    public static func buildBlock<
+        Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View, Part6: View
+    >(
         _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6
-    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5, Part6)> { return .init((part0, part1, part2, part3, part4, part5, part6)) }
-    public static func buildBlock<Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View, Part6: View, Part7: View>(
-        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6, _ part7: Part7
-    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7)> { return .init((part0, part1, part2, part3, part4, part5, part6, part7)) }
-    public static func buildBlock<Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View, Part6: View, Part7: View, Part8: View>(
-        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6, _ part7: Part7, _ part8: Part8
-    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8)> { return .init((part0, part1, part2, part3, part4, part5, part6, part7, part8)) }
-    public static func buildBlock<Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View, Part6: View, Part7: View, Part8: View, Part9: View>(
-        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6, _ part7: Part7, _ part8: Part8, _ part9: Part9
-    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8, Part9)> { return .init((part0, part1, part2, part3, part4, part5, part6, part7, part8, part9)) }
+    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5, Part6)> {
+        return .init((part0, part1, part2, part3, part4, part5, part6))
+    }
+    public static func buildBlock<
+        Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View, Part6: View, Part7: View
+    >(
+        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6,
+        _ part7: Part7
+    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7)> {
+        return .init((part0, part1, part2, part3, part4, part5, part6, part7))
+    }
+    public static func buildBlock<
+        Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View, Part6: View, Part7: View,
+        Part8: View
+    >(
+        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6,
+        _ part7: Part7, _ part8: Part8
+    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8)> {
+        return .init((part0, part1, part2, part3, part4, part5, part6, part7, part8))
+    }
+    public static func buildBlock<
+        Part0: View, Part1: View, Part2: View, Part3: View, Part4: View, Part5: View, Part6: View, Part7: View,
+        Part8: View, Part9: View
+    >(
+        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6,
+        _ part7: Part7, _ part8: Part8, _ part9: Part9
+    ) -> TupleView<(Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8, Part9)> {
+        return .init((part0, part1, part2, part3, part4, part5, part6, part7, part8, part9))
+    }
     public static func buildIf<Content: View>(_ content: Content?) -> Content? { return content }
     public static func buildEither<First: View, Second: View>(
         first: First
@@ -95,11 +129,6 @@ nonisolated public struct EmptyView: View {
     public static func _makeView(view: _GraphValue<EmptyView>, inputs: _ViewInputs) -> _ViewOutputs { return .none }
 }
 
-/// The items of several made views, one after another.
-private func joined(_ outputs: [_ViewOutputs]) -> _ViewOutputs {
-    return _ViewOutputs { outputs.flatMap { $0.items() } }
-}
-
 @frozen
 nonisolated public struct TupleView<Views>: View {
     public var value: Views
@@ -110,9 +139,9 @@ nonisolated public struct TupleView<Views>: View {
     public static func _makeView(view: _GraphValue<TupleView<Views>>, inputs: _ViewInputs) -> _ViewOutputs {
         var value = view.value.value
         // A "tuple" of one is that one itself.
-        if let only = value as? any View { return joined([make(only, 0, inputs)]) }
+        if let only = value as? any View { return make(only, 0, inputs) }
         return withUnsafePointer(to: &value) { tuple in
-            joined(
+            .joined(
                 fields(of: Views.self).enumerated().compactMap { index, field in
                     guard let kind = field.type as? any View.Type else { return nil }
                     return made(kind, at: UnsafeRawPointer(tuple) + field.offset, index, inputs)
@@ -141,7 +170,7 @@ extension TupleContent: View where repeat each Content: View {
     ) -> _ViewOutputs {
         var outputs: [_ViewOutputs] = []
         for part in repeat each view.value.content { outputs.append(make(part, outputs.count, inputs)) }
-        return joined(outputs)
+        return .joined(outputs)
     }
 }
 
@@ -149,7 +178,7 @@ extension Optional: View where Wrapped: View {
     public typealias Body = Never
     nonisolated public static func _makeView(
         view: _GraphValue<Wrapped?>, inputs: _ViewInputs
-    ) -> _ViewOutputs { return view.value.map { make($0, 0, inputs) } ?? .none }
+    ) -> _ViewOutputs { return comings(view.value.map { [coming($0, 0, inputs)] } ?? [], inputs) }
 }
 
 @frozen
@@ -168,8 +197,8 @@ extension _ConditionalContent: View where TrueContent: View, FalseContent: View 
         view: _GraphValue<_ConditionalContent<TrueContent, FalseContent>>, inputs: _ViewInputs
     ) -> _ViewOutputs {
         switch view.value.storage {
-        case let .trueContent(content): return make(content, 0, inputs)
-        case let .falseContent(content): return make(content, 1, inputs)
+        case let .trueContent(content): return comings([coming(content, 0, inputs)], inputs)
+        case let .falseContent(content): return comings([coming(content, 1, inputs)], inputs)
         }
     }
 }
@@ -182,7 +211,7 @@ internal class AnyViewStorageBase {
 private final class AnyViewStorage<Content: View>: AnyViewStorageBase {
     private let view: Content
     init(_ view: Content) { self.view = view }
-    override func made(_ inputs: _ViewInputs) -> _ViewOutputs { return make(view, 0, inputs) }
+    override func made(_ inputs: _ViewInputs) -> _ViewOutputs { return comings([coming(view, 0, inputs)], inputs) }
 }
 
 @frozen
@@ -250,10 +279,11 @@ extension ForEach: View where Content: View {
         view: _GraphValue<ForEach<Data, ID, Content>>, inputs: _ViewInputs
     ) -> _ViewOutputs {
         let list = view.value
-        return joined(
+        return comings(
             list.data.map { element in
-                make(inputs.node.reading { list.content(element) }, list.identifier(element), inputs)
-            })
+                let identity = AnyHashable(list.identifier(element))
+                return coming(inputs.node.reading { list.content(element) }, identity, inputs, identity)
+            }, inputs)
     }
 }
 
@@ -266,94 +296,5 @@ extension ForEach where ID == Data.Element.ID, Content: View, Data.Element: Iden
 extension ForEach where Data == Range<Int>, ID == Int, Content: View {
     nonisolated public init(_ data: Range<Int>, @ViewBuilder content: @escaping (Int) -> Content) {
         self.init(data: data, content: content, identifier: { $0 })
-    }
-}
-
-public protocol _VariadicView_Root {
-    static var _viewListOptions: Int { get }
-}
-
-extension _VariadicView_Root {
-    public static var _viewListOptions: Int { return 0 }
-}
-
-public enum _VariadicView {
-    public typealias Root = _VariadicView_Root
-
-    /// A way to lay out, with the views it is for.
-    @frozen
-    public struct Tree<Root: _VariadicView_Root, Content> {
-        public var root: Root
-        public var content: Content
-
-        @inlinable
-        public init(_ root: Root, @ViewBuilder content: () -> Content) {
-            self.root = root
-            self.content = content()
-        }
-    }
-}
-
-@frozen
-nonisolated public struct _ZStackLayout: _VariadicView_Root {
-    public var alignment: Alignment
-    @inlinable
-    nonisolated public init(alignment: Alignment = .center) { self.alignment = alignment }
-}
-
-@frozen
-nonisolated public struct ZStack<Content: View>: View {
-    @usableFromInline
-    package var _tree: _VariadicView.Tree<_ZStackLayout, Content>
-    public typealias Body = Never
-
-    @inlinable
-    nonisolated public init(alignment: Alignment = .center, @ViewBuilder content: () -> Content) {
-        _tree = .init(_ZStackLayout(alignment: alignment)) { content() }
-    }
-
-    public static func _makeView(view: _GraphValue<ZStack<Content>>, inputs: _ViewInputs) -> _ViewOutputs {
-        let tree = view.value._tree
-        let made = make(tree.content, 0, inputs)
-        return _ViewOutputs { [layered(made.items(), tree.root.alignment)] }
-    }
-}
-
-/// The room a view was given.
-public struct GeometryProxy {
-    let rectangle: CGRect
-
-    public var size: CGSize { return rectangle.size }
-    public var safeAreaInsets: EdgeInsets { return EdgeInsets() }
-}
-
-@frozen
-nonisolated public struct GeometryReader<Content: View>: View {
-    public var content: (GeometryProxy) -> Content
-    public typealias Body = Never
-
-    @inlinable
-    nonisolated public init(@ViewBuilder content: @escaping (GeometryProxy) -> Content) { self.content = content }
-
-    /// The content is made when the room is known, and again whenever that changes.
-    public static func _makeView(view: _GraphValue<GeometryReader<Content>>, inputs: _ViewInputs) -> _ViewOutputs {
-        let node = inputs.node
-        let content = view.value.content
-        var room: CGRect?
-        var outputs = _ViewOutputs.none
-        node.keep(0)
-        return _ViewOutputs {
-            [
-                Item(
-                    size: { $0.replacingUnspecifiedDimensions() },
-                    place: { rectangle, look, host in
-                        if room != rectangle {
-                            room = rectangle
-                            outputs = make(node.reading { content(GeometryProxy(rectangle: rectangle)) }, 0, inputs)
-                        }
-                        layered(outputs.items(), .topLeading).place(rectangle, look, host)
-                    })
-            ]
-        }
     }
 }

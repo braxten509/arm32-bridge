@@ -82,17 +82,30 @@ public struct SceneBuilder {
     public static func buildBlock<Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene>(
         _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5
     ) -> some Scene { return _TupleScene((part0, part1, part2, part3, part4, part5)) }
-    public static func buildBlock<Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene, Part6: Scene>(
+    public static func buildBlock<
+        Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene, Part6: Scene
+    >(
         _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6
     ) -> some Scene { return _TupleScene((part0, part1, part2, part3, part4, part5, part6)) }
-    public static func buildBlock<Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene, Part6: Scene, Part7: Scene>(
-        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6, _ part7: Part7
+    public static func buildBlock<
+        Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene, Part6: Scene, Part7: Scene
+    >(
+        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6,
+        _ part7: Part7
     ) -> some Scene { return _TupleScene((part0, part1, part2, part3, part4, part5, part6, part7)) }
-    public static func buildBlock<Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene, Part6: Scene, Part7: Scene, Part8: Scene>(
-        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6, _ part7: Part7, _ part8: Part8
+    public static func buildBlock<
+        Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene, Part6: Scene, Part7: Scene,
+        Part8: Scene
+    >(
+        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6,
+        _ part7: Part7, _ part8: Part8
     ) -> some Scene { return _TupleScene((part0, part1, part2, part3, part4, part5, part6, part7, part8)) }
-    public static func buildBlock<Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene, Part6: Scene, Part7: Scene, Part8: Scene, Part9: Scene>(
-        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6, _ part7: Part7, _ part8: Part8, _ part9: Part9
+    public static func buildBlock<
+        Part0: Scene, Part1: Scene, Part2: Scene, Part3: Scene, Part4: Scene, Part5: Scene, Part6: Scene, Part7: Scene,
+        Part8: Scene, Part9: Scene
+    >(
+        _ part0: Part0, _ part1: Part1, _ part2: Part2, _ part3: Part3, _ part4: Part4, _ part5: Part5, _ part6: Part6,
+        _ part7: Part7, _ part8: Part8, _ part9: Part9
     ) -> some Scene { return _TupleScene((part0, part1, part2, part3, part4, part5, part6, part7, part8, part9)) }
 }
 
@@ -269,7 +282,7 @@ final class RunningApp {
 
     static func start<Program: App>(_ app: Program) {
         let updates = Updates()
-        let node = Node(updates: updates, depth: 0, kind: Program.self)
+        let node = Node(updates: updates, parent: nil, kind: Program.self)
         let evaluate = { (environment: EnvironmentValues) in
             node.isStale = false
             node.environment = environment

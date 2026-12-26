@@ -1,5 +1,5 @@
 diff --git a/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb b/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb
-index 0671d3c..1cb0c10 100644
+index 0671d3c..562ea74 100644
 --- a/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb
 +++ b/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb
 @@ -19,10 +19,12 @@ word_bits = int(CMAKE_SIZEOF_VOID_P) * 8
@@ -16,7 +16,31 @@ index 0671d3c..1cb0c10 100644
  public struct CGFloat {
  #if arch(i386) || arch(arm)
    /// The native type used to store the CGFloat, which is Float on
-@@ -350,11 +352,13 @@ extension CGFloat {
+@@ -60,6 +62,7 @@ public struct CGFloat {
+   public var native: NativeType
+ }
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat : SignedNumeric {
+ 
+   @_transparent
+@@ -75,6 +78,7 @@ extension CGFloat : SignedNumeric {
+ 
+ }
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat : BinaryFloatingPoint {
+ 
+   public typealias RawSignificand = UInt
+@@ -337,6 +341,7 @@ extension CGFloat : BinaryFloatingPoint {
+   }
+ }
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat {
+   @available(*, unavailable, renamed: "leastNormalMagnitude")
+   public static var min: CGFloat {
+@@ -350,15 +355,18 @@ extension CGFloat {
  }
  
  @available(*, unavailable, renamed: "CGFloat.leastNormalMagnitude")
@@ -30,7 +54,28 @@ index 0671d3c..1cb0c10 100644
  public var CGFLOAT_MAX: CGFloat {
    fatalError("unavailable")
  }
-@@ -405,6 +409,7 @@ extension CGFloat : Hashable {
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat : CustomReflectable {
+   /// Returns a mirror that reflects `self`.
+   public var customMirror: Mirror {
+@@ -366,6 +374,7 @@ extension CGFloat : CustomReflectable {
+   }
+ }
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat : CustomStringConvertible {
+   /// A textual representation of `self`.
+   @_transparent
+@@ -374,6 +383,7 @@ extension CGFloat : CustomStringConvertible {
+   }
+ }
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat : Hashable {
+   /// The hash value.
+   ///
+@@ -405,6 +415,7 @@ extension CGFloat : Hashable {
  
  % for dst_ty in all_integer_types(word_bits):
  
@@ -38,7 +83,7 @@ index 0671d3c..1cb0c10 100644
  extension ${dst_ty.stdlib_name} {
    @_transparent
    public init(_ value: CGFloat) {
-@@ -415,6 +420,7 @@ extension ${dst_ty.stdlib_name} {
+@@ -415,6 +426,7 @@ extension ${dst_ty.stdlib_name} {
  % end
  
  
@@ -46,7 +91,7 @@ index 0671d3c..1cb0c10 100644
  extension Double {
    @_transparent
    public init(_ value: CGFloat) {
-@@ -422,6 +428,7 @@ extension Double {
+@@ -422,6 +434,7 @@ extension Double {
    }
  }
  
@@ -54,7 +99,23 @@ index 0671d3c..1cb0c10 100644
  extension Float {
    @_transparent
    public init(_ value: CGFloat) {
-@@ -499,12 +506,14 @@ extension CGFloat : Strideable {
+@@ -439,6 +452,7 @@ extension Float {
+ //  tweaking the overload resolution rules, or by removing the other
+ //  definitions in the standard lib, or both.
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat {
+   @_transparent
+   public static func +(lhs: CGFloat, rhs: CGFloat) -> CGFloat {
+@@ -473,6 +487,7 @@ extension CGFloat {
+ // Strideable Conformance
+ //===----------------------------------------------------------------------===//
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat : Strideable {
+   /// Returns a stride `x` such that `self.advanced(by: x)` approximates
+   /// `other`.
+@@ -499,12 +514,14 @@ extension CGFloat : Strideable {
  
  @_transparent
  @available(*, unavailable, message: "Use truncatingRemainder instead")
@@ -69,7 +130,7 @@ index 0671d3c..1cb0c10 100644
  public func %=(lhs: inout CGFloat, rhs: CGFloat) {
    fatalError("%= is not available.")
  }
-@@ -529,61 +538,78 @@ BinaryFunctions = [
+@@ -529,61 +546,78 @@ BinaryFunctions = [
  }%
  
  %for ufunc in UnaryFunctions:
@@ -150,7 +211,7 @@ index 0671d3c..1cb0c10 100644
  public func remquo(_ x: CGFloat, _ y: CGFloat) -> (CGFloat, Int) {
    let (rem, quo) = remquo(x.native, y.native)
    return (CGFloat(rem), quo)
-@@ -592,36 +618,43 @@ public func remquo(_ x: CGFloat, _ y: CGFloat) -> (CGFloat, Int) {
+@@ -592,40 +626,48 @@ public func remquo(_ x: CGFloat, _ y: CGFloat) -> (CGFloat, Int) {
  @available(swift, deprecated: 4.2, message:
             "use CGFloat(nan: CGFloat.RawSignificand) instead.")
  @_transparent
@@ -194,6 +255,19 @@ index 0671d3c..1cb0c10 100644
  public func yn(_ n: Int, _ x: CGFloat) -> CGFloat {
    return CGFloat(yn(n, Double(x.native)))
  }
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat : _CVarArgPassedAsDouble, _CVarArgAligned {
+   /// Transform `self` into a series of machine words that can be
+   /// appropriately interpreted by C varargs
+@@ -642,6 +684,7 @@ extension CGFloat : _CVarArgPassedAsDouble, _CVarArgAligned {
+   }
+ }
+ 
++@available(iOS 2.0, *) @_originallyDefinedIn(module: "CoreGraphics", iOS 13.1)
+ extension CGFloat : Codable {
+   @_transparent
+   public init(from decoder: Decoder) throws {
 diff --git a/stdlib/public/Darwin/CoreGraphics/CoreGraphics.swift b/stdlib/public/Darwin/CoreGraphics/CoreGraphics.swift
 index 7578aa0..875bb81 100644
 --- a/stdlib/public/Darwin/CoreGraphics/CoreGraphics.swift

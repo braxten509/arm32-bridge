@@ -13,7 +13,7 @@ import UIKit
 @MainActor
 public struct UIViewRepresentableContext<Representable: UIViewRepresentable> {
     public let coordinator: Representable.Coordinator
-    public private(set) var transaction = Transaction()
+    public private(set) var transaction: Transaction
     public let environment: EnvironmentValues
     public func animate(changes: () -> Void, completion: (() -> Void)? = nil) {
         changes()
@@ -71,12 +71,12 @@ extension UIViewRepresentable {
             node.isPicky = true
             connectProperties(of: &connected, to: node)
             let (coordinator, _) = kept(node, "coordinator") { connected.makeCoordinator() }
-            let context = Context(coordinator: coordinator, environment: inputs.environment)
+            let context = Context(
+                coordinator: coordinator, transaction: inputs.transaction, environment: inputs.environment)
             let (shown, isNew) = kept(node, "view") { node.reading { connected.makeUIView(context: context) } }
-            if isNew { node.endings.append { onMain { dismantleUIView(shown, coordinator: coordinator) } } }
+            if isNew { node.atEnd { onMain { dismantleUIView(shown, coordinator: coordinator) } } }
             node.reading { connected.updateUIView(shown, context: context) }
-            var item = Item.filling(shown)
-            item.size = { offer in
+            let item = Item.showing(shown, inputs) { offer in
                 onMain {
                     connected.sizeThatFits(offer, uiView: shown, context: context) ?? size(of: shown, offer)
                 }
@@ -87,7 +87,7 @@ extension UIViewRepresentable {
 
     nonisolated public static func _makeViewList(
         view: _GraphValue<Self>, inputs: _ViewListInputs
-    ) -> _ViewListOutputs { return _ViewListOutputs() }
+    ) -> _ViewListOutputs { return _ViewListOutputs(made: _makeView(view: view, inputs: inputs.inputs)) }
 
     public static func dismantleUIView(_ uiView: UIViewType, coordinator: Coordinator) {}
     public func _identifiedViewTree(in uiView: UIViewType) -> _IdentifiedViewTree { return .empty }
@@ -107,7 +107,7 @@ extension UIViewRepresentable {
 @MainActor
 public struct UIViewControllerRepresentableContext<Representable: UIViewControllerRepresentable> {
     public let coordinator: Representable.Coordinator
-    public private(set) var transaction = Transaction()
+    public private(set) var transaction: Transaction
     public let environment: EnvironmentValues
     public func animate(changes: () -> Void, completion: (() -> Void)? = nil) {
         changes()
@@ -145,15 +145,15 @@ extension UIViewControllerRepresentable {
             node.isPicky = true
             connectProperties(of: &connected, to: node)
             let (coordinator, _) = kept(node, "coordinator") { connected.makeCoordinator() }
-            let context = Context(coordinator: coordinator, environment: inputs.environment)
+            let context = Context(
+                coordinator: coordinator, transaction: inputs.transaction, environment: inputs.environment)
             let (shown, isNew) = kept(node, "controller") {
                 node.reading { connected.makeUIViewController(context: context) }
             }
             if isNew { add(shown, node, coordinator) }
             let shownView: UIView = shown.view
             node.reading { connected.updateUIViewController(shown, context: context) }
-            var item = Item.filling(shownView)
-            item.size = { offer in
+            let item = Item.showing(shownView, inputs) { offer in
                 onMain {
                     connected.sizeThatFits(offer, uiViewController: shown, context: context)
                         ?? size(of: shownView, offer)
@@ -169,7 +169,7 @@ extension UIViewControllerRepresentable {
             parent.addChild(shown)
             node.updates.afterwards { shown.didMove(toParent: parent) }
         }
-        node.endings.append {
+        node.atEnd {
             onMain {
                 shown.willMove(toParent: nil)
                 shown.view.removeFromSuperview()
@@ -181,7 +181,7 @@ extension UIViewControllerRepresentable {
 
     nonisolated public static func _makeViewList(
         view: _GraphValue<Self>, inputs: _ViewListInputs
-    ) -> _ViewListOutputs { return _ViewListOutputs() }
+    ) -> _ViewListOutputs { return _ViewListOutputs(made: _makeView(view: view, inputs: inputs.inputs)) }
 
     public static func dismantleUIViewController(
         _ uiViewController: UIViewControllerType, coordinator: Coordinator
@@ -240,7 +240,7 @@ open class UIHostingController<Content: View>: UIViewController {
     /// Makes the view at its first layout, when the size of the screen is known.
     private func parts() -> [Item] {
         if top == nil {
-            top = Node(updates: hosting.updates, depth: 0, kind: Content.self)
+            top = Node(updates: hosting.updates, parent: nil, kind: Content.self)
             makeRoot()
         }
         return made.items()
@@ -248,13 +248,14 @@ open class UIHostingController<Content: View>: UIViewController {
 
     private func makeRoot() {
         guard let top else { return }
+        hosting.direction = environment.layoutDirection
         made = make(rootView, 0, _ViewInputs(node: top, environment: environment))
     }
 
     private func remake() {
         guard top != nil else { return }
         makeRoot()
-        hosting.updates.afterwards {}
+        hosting.updates.arrangeSoon()
     }
 
     open override func loadView() {
@@ -263,10 +264,11 @@ open class UIHostingController<Content: View>: UIViewController {
     }
 
     public func sizeThatFits(in size: CGSize) -> CGSize {
-        return layered(parts(), .center).size(ProposedViewSize(size))
+        let own = layered(parts(), .center).size(ProposedViewSize(size))
+        return CGSize(width: own.width.rounded(.up), height: own.height.rounded(.up))
     }
 
-    public func _render(seconds: Double) { hosting.arrange() }
+    public func _render(seconds: Double) { hosting.updates.carryOut() }
 
     public var _disableSafeArea: Bool {
         get { return true }
@@ -275,7 +277,7 @@ open class UIHostingController<Content: View>: UIViewController {
 
     deinit {
         let top = top
-        let end = { top?.children.values.forEach { $0.end() } }
+        let end = { top?.end() }
         if Thread.isMainThread { end() } else { DispatchQueue.main.async { end() } }
     }
 }
