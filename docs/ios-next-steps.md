@@ -350,7 +350,10 @@ Known differences:
   threads can take the same lock off Unity's list of free locks (on one core too, when a thread is put aside midway).
   Two runs with a test copy that takes locks off one at a time passed, and two that never reuse a lock; all four unchanged runs failed.
   A real chip refuses such a store: on the Pixel 10 the unchanged game goes on without one such error.
-- 2026-12-26: on the Pixel 10 Shadow Fight 2 plays its first fight at about 114 frames a second. Shadow Fight 3 ends after
-  its intro film: its server asks for a newer version of the game, as Shadow Fight 4's does.
+- 2026-12-26: Shadow Fight 2 plays on the Pixel 10, also in Offline Play. Shadow Fight 3 ends after its intro film (seen on
+  the PC): its server asks for a newer version of the game, as Shadow Fight 4's does. In Offline Play it can't connect.
+- 2026-12-26: Android hears how much work each frame is (`graphics/frame_power.rs`), so a game just short of the screen's rate
+  gets a faster processor. Shadow Fight 2's first fight on the Pixel 10: 94 frames a second without it
+  (`IOS_FRAME_POWER=0`), 116 and 118 with it, all at 37-38 °C and thermal status 0. Long play is not measured yet.
 - 2026-12-26: games are told the real height of the phone's keyboard (`typing.rs`, `keyboard_reaches`); with Apple's
   fixed 162 points a Unity game's typing box was hidden behind it. The show notifications come again when it changes size.
