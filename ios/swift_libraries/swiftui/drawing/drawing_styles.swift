@@ -42,7 +42,11 @@ public enum BlendMode: Hashable, Sendable {
     var filterName: String? {
         switch self {
         case .normal: return nil
-        case .sourceAtop, .destinationOver, .destinationOut: return String(describing: self) + "Compositing"
+        case .sourceAtop: return "sourceAtop"
+        case .destinationOver: return "destOver"
+        case .destinationOut: return "destOut"
+        case .plusDarker: return "plusD"
+        case .plusLighter: return "plusL"
         default: return String(describing: self) + "BlendMode"
         }
     }
@@ -160,13 +164,11 @@ extension View {
     nonisolated public func background(ignoresSafeAreaEdges edges: Edge.Set = .all) -> some View {
         return background(BackgroundStyle(), ignoresSafeAreaEdges: edges)
     }
-    @_disfavoredOverload
     nonisolated public func background<Style: ShapeStyle>(
         _ style: Style, ignoresSafeAreaEdges edges: Edge.Set = .all
     ) -> some View {
         return background { Rectangle().fill(style).ignoresSafeArea(edges: edges) }
     }
-    @_disfavoredOverload
     nonisolated public func overlay<Style: ShapeStyle>(
         _ style: Style, ignoresSafeAreaEdges edges: Edge.Set = .all
     ) -> some View {

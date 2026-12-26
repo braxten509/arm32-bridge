@@ -126,6 +126,9 @@ extension PictureEffect {
             (config, self.options) = (effect.configuration, options)
         }
         public static let properties = TransitionProperties()
+        nonisolated public func _makeContentTransition(transition: inout _Transition_ContentTransition) {
+            transition.content = .init(kind: .symbol(String(reflecting: config)))
+        }
         public func body(content: Content, phase: TransitionPhase) -> some View {
             content.opacity(phase.isIdentity ? 1 : 0).scaleEffect(phase.isIdentity ? 1 : 0.8)
         }
@@ -143,7 +146,7 @@ extension PictureEffect {
     extension ContentTransition {
         public static func symbolEffect<Effect: SymbolEffect & ContentTransitionSymbolEffect>(
             _ effect: Effect, options: SymbolEffectOptions = .default
-        ) -> Self { .interpolate }
+        ) -> Self { .init(kind: .symbol(String(reflecting: effect.configuration))) }
         public static var symbolEffect: Self { symbolEffect(.automatic) }
     }
 
@@ -163,12 +166,43 @@ extension PictureEffect {
     }
 #endif
 
-extension View {
+#if canImport(Symbols)
+    @frozen nonisolated public struct _ConditionalSymbolEffectModifier: ViewModifier, _GraphInputsModifier {
+        @usableFromInline internal var config: SymbolEffectConfiguration
+        @usableFromInline internal var options: SymbolEffectOptions
+        @usableFromInline internal var condition: Bool
+        public typealias Body = Never
 
+        @usableFromInline
+        internal init<Effect: DiscreteSymbolEffect & SymbolEffect>(
+            effect: Effect, options: SymbolEffectOptions, condition: Bool
+        ) {
+            (config, self.options, self.condition) = (effect.configuration, options, condition)
+        }
+
+        public static func _makeInputs(modifier: _GraphValue<Self>, inputs: inout _GraphInputs) {
+            let value = modifier.value
+            if value.condition {
+                inputs.environment.pictureEffect = PictureEffect(
+                    name: String(reflecting: value.config), continuous: false, change: 1)
+            }
+        }
+    }
+#endif
+
+@frozen nonisolated public struct _SymbolEffectsRemovedModifier: ViewModifier, _GraphInputsModifier {
+    @usableFromInline internal var isEnabled: Bool
+    public typealias Body = Never
+
+    @usableFromInline internal init(isEnabled: Bool) { self.isEnabled = isEnabled }
+
+    public static func _makeInputs(modifier: _GraphValue<Self>, inputs: inout _GraphInputs) {
+        if modifier.value.isEnabled { inputs.environment.pictureEffect = nil }
+    }
+}
+
+extension View {
     nonisolated public func symbolEffectsRemoved(_ isEnabled: Bool = true) -> some View {
-        modifier(
-            _EnvironmentKeyTransformModifier(keyPath: \.pictureEffect) {
-                if isEnabled { $0 = nil }
-            })
+        modifier(_SymbolEffectsRemovedModifier(isEnabled: isEnabled))
     }
 }

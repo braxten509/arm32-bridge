@@ -28,7 +28,9 @@ public struct TransitionProperties: Sendable {
     public init(hasMotion: Bool = true) { self.hasMotion = hasMotion }
 }
 
-public struct _Transition_ContentTransition {}
+public struct _Transition_ContentTransition {
+    var content = ContentTransition.identity
+}
 
 @preconcurrency
 @MainActor

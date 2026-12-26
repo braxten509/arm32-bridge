@@ -41,7 +41,7 @@ extension Text {
         adding(.scale(isEnabled ? scale.amount : 1))
     }
     public func typesettingLanguage(_ language: TypesettingLanguage, isEnabled: Bool = true) -> Text {
-        adding(.language(isEnabled ? language.identifier : nil))
+        isEnabled ? adding(.language(language.identifier)) : self
     }
     nonisolated public func _stylisticAlternative(_ alternative: Font._StylisticAlternative) -> Text {
         adding(.alternative(alternative))

@@ -85,7 +85,9 @@ final class LazyLines {
     init(_ node: Node) { self.node = node }
 
     /// All the lines as one part. `entries` gives what they hold now.
-    func item(_ style: LineStyle, _ entries: [ListEntry], _ inputs: _ViewInputs, isMarking: Bool) -> Item {
+    func item(
+        _ style: LineStyle, _ entries: [ListEntry], _ inputs: _ViewInputs, isMarking: Bool, estimate: CGFloat = 0
+    ) -> Item {
         let area = inputs.around.scrolled
         var sizes: [CGFloat: CGFloat] = [:]
         let leaving = entries.flatMap { entry -> [Item] in
@@ -110,7 +112,7 @@ final class LazyLines {
         return Item(
             size: { [self] offer in
                 let across = across(offer)
-                let laid = lay(style, entries, across, seen())
+                let laid = lay(style, entries, across, seen(), estimate)
                 sizes[across] = laid.length
                 let width = laid.columns.last.map { max(across, $0.start + $0.length) } ?? across
                 return style.axis == .vertical
@@ -126,7 +128,7 @@ final class LazyLines {
                     range = start...(start + visible.size[axis])
                 }
                 let across = across(ProposedViewSize(rectangle.size))
-                let laid = lay(style, entries, across, range)
+                let laid = lay(style, entries, across, range, estimate)
                 if let known = sizes[across], abs(known - laid.length) > 0.01 { node.updates.arrangeAgain() }
                 place(laid, style, rectangle, range, look, host, area, isMarking)
                 leaving.forEach { $0.place(.nowhere, look, host) }
@@ -193,7 +195,7 @@ final class LazyLines {
 
     /// Finds out where each line is, and makes the views of those in `seen`.
     private func lay(
-        _ style: LineStyle, _ entries: [ListEntry], _ across: CGFloat, _ seen: ClosedRange<CGFloat>
+        _ style: LineStyle, _ entries: [ListEntry], _ across: CGFloat, _ seen: ClosedRange<CGFloat>, _ estimate: CGFloat
     ) -> Laid {
         let columns = style.columns?(across) ?? []
         var known = lengths[across] ?? [:]
@@ -207,7 +209,7 @@ final class LazyLines {
                 known[laid.slots[$0.slots.lowerBound].key]
             }
             let lengths = content.isEmpty ? Array(known.values) : content
-            let usual = lengths.isEmpty ? 0 : lengths.reduce(0, +) / CGFloat(lengths.count)
+            let usual = lengths.isEmpty ? estimate : lengths.reduce(0, +) / CGFloat(lengths.count)
             var end: CGFloat = 0
             var (first, last): (Int?, Int) = (nil, 0)
             for index in laid.lines.indices {
@@ -342,7 +344,11 @@ final class LazyLines {
     }
 
     private func names(_ slot: Slot) -> [AnyHashable] {
-        return slot.item?.identities ?? slot.later?.identity.map { [$0] } ?? []
+        var names = slot.item?.identities ?? slot.later?.identity.map { [$0] } ?? []
+        if let section = slot.section {
+            names.append(AnyHashable(ListSectionIdentity(number: section.mark.number)))
+        }
+        return names
     }
 
     /// Where a header or footer lies that stays in sight as long as something of its section does.

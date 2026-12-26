@@ -99,7 +99,8 @@ public struct LocalizedStringKey: Equatable, ExpressibleByStringInterpolation {
             [language, languageOnly].compactMap { name in
                 name.flatMap { bundle.path(forResource: $0, ofType: "lproj") }.flatMap { Bundle(path: $0) }
             }.first ?? bundle
-        let format = localized.localizedString(forKey: key, value: key, table: table)
+        let localizedFormat = localized.localizedString(forKey: key, value: key, table: table)
+        let format = fittingLocalizedWords(localizedFormat, environment.textVariantWidth)
         guard hasFormatting else { return Self.markdown(format).runs(environment, style, now) }
         let markers = arguments.indices.map { "\u{E000}\($0)\u{E001}" }
         let replacements = arguments.enumerated().map { position, argument -> any CVarArg in
@@ -123,7 +124,7 @@ public struct LocalizedStringKey: Equatable, ExpressibleByStringInterpolation {
 
     var changesWithTime: Bool { arguments.contains { $0.text?.changesWithTime == true } }
 
-    private static func markdown(_ words: String) -> Text {
+    fileprivate static func markdown(_ words: String) -> Text {
         let pattern = #"(?<!\\)(\*\*|__|\*|_|`)([^\n]+?)\1"#
         guard let expression = try? NSRegularExpression(pattern: pattern) else { return Text(verbatim: words) }
         let source = words as NSString
@@ -149,11 +150,14 @@ public struct LocalizedStringKey: Equatable, ExpressibleByStringInterpolation {
 private final class LocalizedText: AnyTextStorage {
     let key: LocalizedStringKey
     let table: String?
-    let bundle: Bundle
-    init(_ key: LocalizedStringKey, _ table: String?, _ bundle: Bundle) {
+    let bundle: Bundle?
+    init(_ key: LocalizedStringKey, _ table: String?, _ bundle: Bundle?) {
         (self.key, self.table, self.bundle) = (key, table, bundle)
     }
     override var debugDescription: String { key.key }
+    override var localizationInfo: _LocalizationInfo {
+        .localized(key: key.key, tableName: table, bundle: bundle, hasFormatting: key.hasFormatting)
+    }
     override var changesWithTime: Bool { key.changesWithTime }
 
     override func matches(_ other: AnyTextStorage) -> Bool {
@@ -161,7 +165,7 @@ private final class LocalizedText: AnyTextStorage {
         return key == other.key && table == other.table && bundle == other.bundle
     }
     override func runs(_ environment: EnvironmentValues, _ style: TextRunStyle, _ now: Date) -> NSAttributedString {
-        key.resolve(environment, style, now, bundle, table)
+        key.resolve(environment, style, now, bundle ?? .main, table)
     }
 }
 
@@ -170,7 +174,7 @@ extension Text {
     public init(
         _ key: LocalizedStringKey, tableName: String? = nil, bundle: Bundle? = nil, comment: StaticString? = nil
     ) {
-        self.init(storage: LocalizedText(key, tableName, bundle ?? .main))
+        self.init(storage: LocalizedText(key, tableName, bundle))
     }
     public init<Subject: NSObject>(_ subject: Subject, formatter: Formatter) {
         self.init(verbatim: formatter.string(for: subject) ?? subject.description)
@@ -180,5 +184,56 @@ extension Text {
     }
     public func _resolveText(in environment: EnvironmentValues) -> String {
         runs(environment, TextRunStyle(environment), Date()).string
+    }
+}
+
+public enum _LocalizationInfo: Equatable {
+    case none
+    case verbatim(String)
+    case localized(key: String, tableName: String? = nil, bundle: Bundle? = nil, hasFormatting: Bool = false)
+}
+
+private func fittingLocalizedWords(_ words: String, _ width: Int?) -> String {
+    guard let width else { return words }
+    return (words as NSString).variantFittingPresentationWidth(width)
+}
+
+private final class LocalizedResourceText: AnyTextStorage {
+    let resource: LocalizedStringResource
+    init(_ resource: LocalizedStringResource) { self.resource = resource }
+
+    override var debugDescription: String { resource.key }
+    override var localizationInfo: _LocalizationInfo {
+        let bundle: Bundle?
+        switch resource.bundle {
+        case .main: bundle = nil
+        case let .forClass(type): bundle = Bundle(for: type)
+        case let .atURL(url): bundle = Bundle(url: url)
+        @unknown default: bundle = nil
+        }
+        return .localized(key: resource.key, tableName: resource.table, bundle: bundle,
+                          hasFormatting: resource.key.contains("%"))
+    }
+
+    override func matches(_ other: AnyTextStorage) -> Bool {
+        resource == (other as? LocalizedResourceText)?.resource
+    }
+
+    override func runs(_ environment: EnvironmentValues, _ style: TextRunStyle, _ now: Date) -> NSAttributedString {
+        var localized = resource
+        localized.locale = environment.locale
+        let words = fittingLocalizedWords(String(localized: localized), environment.textVariantWidth)
+        return LocalizedStringKey.markdown(words).runs(environment, style, now)
+    }
+}
+
+extension Text {
+    public init(_ resource: LocalizedStringResource) { self.init(storage: LocalizedResourceText(resource)) }
+
+    public var _localizationInfo: _LocalizationInfo {
+        switch storage {
+        case let .verbatim(string): return .verbatim(string)
+        case let .anyTextStorage(box): return box.localizationInfo
+        }
     }
 }

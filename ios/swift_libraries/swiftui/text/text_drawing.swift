@@ -10,27 +10,68 @@ import CoreText
 import Foundation
 import UIKit
 
+let textParagraphAdvance = NSAttributedString.Key("SwiftUIParagraphAdvance")
+let textParagraphLeading = NSAttributedString.Key("SwiftUIParagraphLeading")
+let textParagraphAlignment = NSAttributedString.Key("SwiftUIParagraphAlignment")
+let textParagraphHeight = NSAttributedString.Key("SwiftUIParagraphHeight")
+let textForegroundPaint = NSAttributedString.Key("SwiftUIForegroundPaint")
+
 struct DrawnTextLine {
     let line: CTLine
     let width: CGFloat
     let ascent: CGFloat
     let descent: CGFloat
     let leading: CGFloat
+    let alignment: CTTextAlignment?
     var baseline: CGFloat = 0
 
-    init(_ line: CTLine, _ fallback: UIFont, leading adjustment: CGFloat) {
+    init(_ line: CTLine, fallback: [NSAttributedString.Key: Any]) {
         self.line = line
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
         let advance = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
         width = max(CGFloat(advance - CTLineGetTrailingWhitespaceWidth(line)), 0)
-        self.ascent = max(ascent, fallback.ascender)
-        self.descent = max(descent, -fallback.descender)
-        self.leading = max(leading, fallback.leading) + adjustment
+        var paragraphHeight: CGFloat = 0
+        var baselineExpansion: CGFloat = 0
+        var adjustment: CGFloat = 0
+        var alignment: CTTextAlignment?
+        let runs = CTLineGetGlyphRuns(line) as NSArray
+        if runs.count == 0, let font = fallback[.font] as? UIFont {
+            ascent = font.ascender
+            descent = -font.descender
+            paragraphHeight = fallback[textParagraphAdvance] as? CGFloat ?? 0
+            adjustment = fallback[textParagraphLeading] as? CGFloat ?? 0
+        }
+        for value in runs {
+            let run = value as! CTRun
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            if let height = attributes[textParagraphAdvance.rawValue] as? CGFloat {
+                paragraphHeight = max(paragraphHeight, height)
+            }
+            if let custom = attributes[textParagraphHeight.rawValue] as? CGFloat {
+                paragraphHeight = max(paragraphHeight, custom)
+            }
+            if let extra = attributes[textParagraphLeading.rawValue] as? CGFloat { adjustment = extra }
+            if alignment == nil { alignment = attributes[textParagraphAlignment.rawValue] as? CTTextAlignment }
+            if let shift = attributes[NSAttributedString.Key.baselineOffset.rawValue] as? CGFloat, shift != 0 {
+                var runAscent: CGFloat = 0
+                var runDescent: CGFloat = 0
+                _ = CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &runAscent, &runDescent, nil)
+                ascent = max(ascent, runAscent + shift)
+                descent = max(descent, runDescent - shift)
+                baselineExpansion = max(baselineExpansion, abs(shift))
+            }
+        }
+        self.ascent = ascent
+        self.descent = descent
+        self.alignment = alignment
+        let lineHeight = ascent + descent
+        self.leading = (paragraphHeight > 0 ? paragraphHeight + baselineExpansion - lineHeight : 0) + adjustment
     }
 
-    var height: CGFloat { max(ascent + descent + leading, 0) }
+    var height: CGFloat { max(ascent + descent, 0) }
+    var advance: CGFloat { max(height + leading, 0) }
 }
 
 struct DrawnText {
@@ -45,97 +86,127 @@ struct DrawnText {
     ) {
         let width = offer.width.flatMap { $0.isFinite ? max($0, 0) : nil }
         let height = offer.height.flatMap { $0.isFinite ? max($0, 0) : nil }
-        let uiFont = style.attributes(environment)[.font] as? UIFont ?? UIFont.systemFont(ofSize: 17)
-        let adjustment: CGFloat
-        switch style.font.provider.choice.leading {
-        case .standard: adjustment = 0
-        case .tight: adjustment = -uiFont.pointSize * 0.1
-        case .loose: adjustment = uiFont.pointSize * 0.1
-        }
-
-        func makeLine(_ line: CTLine) -> DrawnTextLine {
-            DrawnTextLine(line, uiFont, leading: adjustment)
-        }
-
+        let fallback = style.attributes(environment)
         let typesetter = CTTypesetterCreateWithAttributedString(attributed as CFAttributedString)
         let string = attributed.string as NSString
         let limit = max(environment.lineLimit ?? Int.max, 1)
-        var position = 0
-        var finalEmptyLine = attributed.length == 0 || attributed.string.last?.isNewline == true
-        var lines: [DrawnTextLine] = []
-        var usedHeight: CGFloat = 0
-        var scale: CGFloat = 1
-        var truncated = false
+        let hasEmptyLine = attributed.length == 0 || attributed.string.last?.isNewline == true
+        let emptyLine = CTLineCreateWithAttributedString(NSAttributedString(string: "") as CFAttributedString)
 
-        while position < attributed.length || finalEmptyLine {
-            let paragraph =
-                position < attributed.length
-                ? string.lineRange(for: NSRange(location: position, length: 0))
-                : NSRange(location: position, length: 0)
-            let remaining = NSMaxRange(paragraph) - position
-            let available = Double(width ?? 1_000_000)
-            let suggested = width == nil ? remaining : CTTypesetterSuggestLineBreak(typesetter, position, available)
-            var count = min(suggested, remaining)
-            if count == 0 && remaining > 0 { count = string.rangeOfComposedCharacterSequence(at: position).length }
-            let empty = count == 0
-            let original = CTTypesetterCreateLine(typesetter, CFRange(location: position, length: count))
-            var line = makeLine(original)
-            let lineSpacing = lines.isEmpty ? 0 : environment.lineSpacing
-            if !lines.isEmpty, let height, usedHeight + lineSpacing + line.height > height {
-                truncated = true
-                break
-            }
-
-            if lines.count + 1 == limit {
-                let more = position + count < attributed.length || (finalEmptyLine && !empty)
-                if more || line.width > (width ?? .infinity) {
-                    let source = attributed.attributedSubstring(from: NSRange(location: position, length: remaining))
-                    let fullLine = CTLineCreateWithAttributedString(source as CFAttributedString)
-                    let full = makeLine(fullLine)
-                    let ratio = (width ?? full.width) / max(full.width, 1)
-                    let minimum = max(0, min(environment.minimumScaleFactor, 1))
-                    if limit == 1 && remaining == attributed.length && ratio >= minimum && minimum < 1 && ratio < 1 {
-                        line = full
-                        scale = ratio
-                    } else if let width {
-                        let end = max(0, min(position, attributed.length - 1))
-                        let attributes =
-                            attributed.length == 0
-                            ? style.attributes(environment) : attributed.attributes(at: end, effectiveRange: nil)
-                        let token = NSAttributedString(string: "…", attributes: attributes)
-                        let tokenLine = CTLineCreateWithAttributedString(token as CFAttributedString)
-                        let mode: CTLineTruncationType
-                        switch environment.truncationMode {
-                        case .head: mode = .start
-                        case .middle: mode = .middle
-                        case .tail: mode = .end
-                        }
-                        let fitted = CTLineCreateTruncatedLine(fullLine, Double(width), mode, tokenLine)
-                        line = makeLine(fitted ?? tokenLine)
-                        truncated = true
-                    }
-                }
-            }
-
-            usedHeight += lineSpacing
-            line.baseline = usedHeight + line.ascent
-            lines.append(line)
-            usedHeight += line.height
-            position += count
-            if empty { finalEmptyLine = false }
-            if lines.count >= limit { break }
+        func shaped(_ position: Int, _ count: Int) -> CTLine {
+            count == 0 ? emptyLine : CTTypesetterCreateLine(typesetter, CFRange(location: position, length: count))
         }
 
-        let minimumLines = max(environment.textSettings.minimumLines, lines.count)
-        let reserved = CGFloat(minimumLines - lines.count) * (uiFont.lineHeight + environment.lineSpacing)
-        let measuredWidth = (lines.map(\.width).max() ?? 0) * scale
+        func fit(at scale: CGFloat) -> (lines: [DrawnTextLine], truncated: Bool) {
+            let available = width.map { $0 / scale }
+            var position = 0
+            var finalEmptyLine = hasEmptyLine
+            var lines: [DrawnTextLine] = []
+            var truncated = false
+
+            while position < attributed.length || finalEmptyLine {
+                let remaining = attributed.length - position
+                let paragraphEnd = remaining > 0 ? NSMaxRange(string.lineRange(
+                    for: NSRange(location: position, length: 0))) : position
+                let availableCount = paragraphEnd - position
+                let suggested = available.map {
+                    CTTypesetterSuggestLineBreak(typesetter, position, Double($0))
+                } ?? availableCount
+                var count = min(suggested, availableCount)
+                if count == 0 && availableCount > 0 {
+                    count = string.rangeOfComposedCharacterSequence(at: position).length
+                }
+                let empty = count == 0
+                let next = position + count
+                let more = next < attributed.length || (finalEmptyLine && !empty)
+                let original = shaped(position, count)
+                var line = DrawnTextLine(original, fallback: fallback)
+                let previous = lines.last
+                func baseline(for line: DrawnTextLine) -> CGFloat {
+                    guard let previous else { return line.ascent }
+                    let gap = previous.advance - previous.ascent
+                    return previous.baseline + gap + line.ascent + environment.lineSpacing
+                }
+                let naturalBaseline = baseline(for: line)
+                let lastByHeight: Bool
+                if more, let height {
+                    let nextHeight = (naturalBaseline + line.advance + line.descent) * scale
+                    lastByHeight = nextHeight > height
+                } else {
+                    lastByHeight = false
+                }
+
+                if let available, line.width > available || (more && (lines.count + 1 == limit || lastByHeight)) {
+                    let attributes = remaining > 0
+                        ? attributed.attributes(at: position, effectiveRange: nil) : fallback
+                    let token = NSAttributedString(string: "…", attributes: attributes)
+                    let tokenLine = CTLineCreateWithAttributedString(token as CFAttributedString)
+                    let mode: CTLineTruncationType
+                    switch environment.truncationMode {
+                    case .head: mode = .start
+                    case .middle: mode = .middle
+                    case .tail: mode = .end
+                    }
+                    let full = shaped(position, availableCount)
+                    let fitWidth = Double(available)
+                    let fitted = CTLineCreateTruncatedLine(full, fitWidth, mode, tokenLine)
+                    if let fitted {
+                        if more && CTLineGetTypographicBounds(full, nil, nil, nil) <= fitWidth {
+                            let prefix = NSMutableAttributedString(attributedString: attributed.attributedSubstring(
+                                from: NSRange(location: position, length: availableCount)))
+                            while prefix.string.last?.isWhitespace == true {
+                                let chars = prefix.string as NSString
+                                prefix.deleteCharacters(in: chars.rangeOfComposedCharacterSequence(at: chars.length - 1))
+                            }
+                            prefix.append(token)
+                            let withToken = CTLineCreateWithAttributedString(prefix as CFAttributedString)
+                            let shortened = CTLineCreateTruncatedLine(withToken, fitWidth, mode, tokenLine)
+                            line = DrawnTextLine(shortened ?? withToken, fallback: fallback)
+                        } else {
+                            line = DrawnTextLine(fitted, fallback: fallback)
+                        }
+                    } else {
+                        line = DrawnTextLine(tokenLine, fallback: fallback)
+                    }
+                    truncated = true
+                }
+                line.baseline = baseline(for: line)
+                lines.append(line)
+                position = next
+                if empty { finalEmptyLine = false }
+                if lines.count >= limit || lastByHeight {
+                    truncated = truncated || more
+                    break
+                }
+            }
+            return (lines, truncated)
+        }
+
+        let minimum = max(0.01, min(environment.minimumScaleFactor, 1))
+        var scale: CGFloat = 1
+        var result = fit(at: scale)
+        if result.truncated && minimum < 1 {
+            scale = minimum
+            result = fit(at: scale)
+            var upper: CGFloat = 1
+            for _ in 0..<12 where !result.truncated {
+                let middle = (scale + upper) / 2
+                let candidate = fit(at: middle)
+                if candidate.truncated { upper = middle }
+                else { (scale, result) = (middle, candidate) }
+            }
+        }
+
+        let reserved = max(environment.textSettings.minimumLines - result.lines.count, 0)
+        let last = result.lines.last
+        let measuredHeight = (last?.baseline ?? 0) + (last?.descent ?? 0)
+            + CGFloat(reserved) * ((last?.advance ?? 0) + environment.lineSpacing)
+        let measuredWidth = (result.lines.map(\.width).max() ?? 0) * scale
         let pixels = max(environment.displayScale, 1)
         func roundUp(_ value: CGFloat) -> CGFloat { (value * pixels).rounded(.up) / pixels }
-        self.size = CGSize(
-            width: min(roundUp(measuredWidth), width ?? .infinity),
-            height: roundUp((usedHeight + reserved) * scale))
-        self.lines = lines
-        self.truncated = truncated
+        size = CGSize(width: min(roundUp(measuredWidth), width ?? .infinity), height: roundUp(measuredHeight * scale))
+        lines = result.lines
+        truncated = result.truncated
         self.scale = scale
     }
 
@@ -148,6 +219,12 @@ struct DrawnText {
             rightToLeft = CTRunGetStatus(run as! CTRun).contains(.rightToLeft)
         } else {
             rightToLeft = environment.layoutDirection == .rightToLeft
+        }
+        switch line.alignment {
+        case .left?: return 0
+        case .right?: return extra
+        case .center?: return extra / 2
+        default: break
         }
         switch environment.multilineTextAlignment {
         case .leading: return rightToLeft ? extra : 0
@@ -200,30 +277,7 @@ private final class DrawnTextView: UIView {
             renderer.draw(Text.Layout(text, environment, width: bounds.size.width), &graphics)
             return
         }
-        context.translateBy(x: 0, y: bounds.size.height - offset)
-        context.scaleBy(x: text.scale, y: text.scale)
-        context.textMatrix = .identity
-        for line in text.lines {
-            let left = text.offset(line, in: bounds.size.width, environment)
-            let origin = CGPoint(x: left / text.scale, y: bounds.size.height / text.scale - line.baseline)
-            context.textPosition = origin
-            CTLineDraw(line.line, context)
-            for value in CTLineGetGlyphRuns(line.line) as NSArray {
-                let run = value as! CTRun
-                let attributes = CTRunGetAttributes(run) as NSDictionary
-                guard let picture = attributes[inlinePictureAttribute.rawValue] as? UIImage else { continue }
-                var position = CGPoint.zero
-                CTRunGetPositions(run, CFRange(location: 0, length: 1), &position)
-                context.saveGState()
-                context.translateBy(x: origin.x + position.x, y: origin.y + position.y)
-                context.scaleBy(x: 1, y: -1)
-                picture.draw(
-                    in: CGRect(
-                        x: 0, y: -picture.size.height, width: picture.size.width,
-                        height: picture.size.height))
-                context.restoreGState()
-            }
-        }
+        text.draw(in: bounds, environment: environment, context: context, offset: offset)
     }
 }
 
@@ -299,7 +353,7 @@ extension Text: View {
                     case let .number(number):
                         let oldNumber = node.kept["transition number"] as? Double ?? number
                         surface.slide = number < oldNumber ? -8 : 8
-                    case .interpolate: surface.slide = 2
+                    case .interpolate, .symbol: surface.slide = 2
                     default: break
                     }
                 }
@@ -309,7 +363,17 @@ extension Text: View {
             surface.progress = CGFloat(max(0, min(surface.movement.value(at: node.updates.now), 1)))
             if surface.movement.isMoving { node.updates.keepMoving(node) } else { surface.previous = nil }
 
-            func layout(_ offer: ProposedViewSize) -> DrawnText { DrawnText(attributed, style, environment, offer) }
+            func words(for offer: ProposedViewSize) -> NSAttributedString {
+                guard environment.textUsesWidthVariant, let width = offer.width, width.isFinite else {
+                    return attributed
+                }
+                var settings = environment
+                settings.textVariantWidth = Int(max(0, min(width, CGFloat(Int32.max))))
+                return text.runs(settings, style, now)
+            }
+            func layout(_ offer: ProposedViewSize) -> DrawnText {
+                DrawnText(words(for: offer), style, environment, offer)
+            }
 
             let spot = node.kept["text layout spot"] as? Spot ?? Spot(inputs.around.spaces)
             node.kept["text layout spot"] = spot
@@ -320,6 +384,11 @@ extension Text: View {
             }) { place, look, host in
                 let drawn = layout(place.offer)
                 surface.text = drawn
+                if environment.textUsesWidthVariant {
+                    let localized = words(for: place.offer)
+                    surface.accessibilityLabel = localized.string
+                    if let selectable, selectable.attributedText != localized { selectable.attributedText = localized }
+                }
                 spot.note(place.rectangle, look, host)
                 reportedLayout = Text.Layout(drawn, environment, width: place.rectangle.size.width)
                 surface.setNeedsDisplay()
@@ -349,9 +418,11 @@ extension Text: View {
                 else { return nil }
                 let drawn = layout(ProposedViewSize(size))
                 let line = key == VerticalAlignment.firstTextBaseline.key ? drawn.lines.first : drawn.lines.last
-                return line.map { $0.baseline * drawn.scale }
+                let pixels = max(environment.displayScale, 1)
+                return line.map { ($0.baseline * drawn.scale * pixels).rounded(.up) / pixels }
             }
             item.spacing = ViewSpacing(gap: 8)
+            item.traits[ObjectIdentifier(ControlTitleTrait.self)] = Kept(value: surface.accessibilityLabel)
             let made = item
             return _ViewOutputs(
                 items: { [made] },

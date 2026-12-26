@@ -88,6 +88,11 @@ final class Node {
         if !before { wentAway?() }
     }
 
+    var isInNavigationList: Bool {
+        if String(reflecting: kind).hasPrefix("SwiftUI.List<") { return true }
+        return parent?.isInNavigationList ?? false
+    }
+
     /// Those that are there, in the order they were made.
     var childrenInOrder: [Node] { return children.values.sorted { $0.number < $1.number } }
 

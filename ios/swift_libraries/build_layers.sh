@@ -18,9 +18,17 @@ SDK=$(xcrun -sdk iphoneos --show-sdk-path)
 TARGET=arm64-apple-ios13.0
 # Each comes after the ones it is built on.
 ORDER=(Darwin ObjectiveC CoreFoundation Combine Dispatch CoreGraphics Foundation simd os QuartzCore
-    CoreAudio CoreMedia Metal CoreImage UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
+    CoreAudio CoreMedia Metal CoreImage UniformTypeIdentifiers CoreText Accessibility Symbols
+    CoreTransferable UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
     AVFoundation CoreLocation CoreData GameplayKit MapKit MediaPlayer Photos ARKit Network
-    SwiftUI _SpriteKit_SwiftUI _SceneKit_SwiftUI)
+    SwiftUI _SpriteKit_SwiftUI _SceneKit_SwiftUI _QuickLook_SwiftUI)
+
+# Our own files for a framework: a whole layer of ours, or what we add to one of Swift's.
+own_folder() {
+    local name
+    name=$(sed -E 's/([a-z])([A-Z])/\1_\2/g' <<<"$1" | tr '[:upper:]' '[:lower:]')
+    echo "$HERE/frameworks/$name"
+}
 
 # The C headers the layers include: Swift's own, less the parts Xcode's compiler already has.
 prepare_shims() {
@@ -54,6 +62,9 @@ list_swift() {
         find "$folder" -mindepth 2 -name '*.swift' ! -path '*_swiftui/*' ! -path '*/developer_tools_support/*' | sort
     else
         find "$folder" -maxdepth 1 -name '*.swift' ! -name msvcrt.swift | sort
+        if [ "$folder" != "$(own_folder "$layer")" ] && [ -d "$(own_folder "$layer")" ]; then
+            find "$(own_folder "$layer")" -name '*.swift' | sort
+        fi
     fi
 }
 
@@ -102,6 +113,15 @@ compile_others() {
     done
 }
 
+# Adds the layers that a layer's own files import to LINKS.
+link_imports() {
+    local layer=$1 folder=$2 needed
+    while read -r needed; do
+        [ "$needed" != "$layer" ] && [ -e "$OUT/libraries/libswift$needed.dylib" ] || continue
+        case " ${LINKS[*]} " in *"-needed-lswift$needed "*) ;; *) LINKS+=(-Xlinker "-needed-lswift$needed") ;; esac
+    done < <(list_swift "$layer" "$folder" | tr '\n' '\0' | xargs -0 sed -n 's/^import \([A-Za-z]*\)$/\1/p' | sort -u)
+}
+
 # Fills LINKS with the layers this one needs, by its own list. Every other name is found when
 # the library is loaded, as Game Bridge has no list of Apple's libraries to link with.
 collect_links() {
@@ -114,9 +134,7 @@ collect_links() {
             -Xlinker -needed-lswift_Concurrency)
         # Swift's own answer for a call that phones older than some of our types do not have.
         LINKS+=("$(dirname "$(xcrun -f swiftc)")/../lib/swift/iphoneos/libswiftCompatibilityConcurrency.a")
-        while read -r needed; do
-            [ -e "$OUT/libraries/libswift$needed.dylib" ] && LINKS+=(-Xlinker "-needed-lswift$needed")
-        done < <(list_swift "$layer" "$folder" | tr '\n' '\0' | xargs -0 sed -n 's/^import \([A-Za-z]*\)$/\1/p' | sort -u)
+        link_imports "$layer" "$folder"
         return
     fi
     for needed in $(sed -n 's/^ *SWIFT_MODULE_DEPENDS\(_IOS\)\{0,1\} \([^#]*\).*/\2/p' "$folder/CMakeLists.txt" |
@@ -128,6 +146,7 @@ collect_links() {
             *) LINKS+=(-Xlinker "-needed-lswift$needed") ;;
         esac
     done
+    link_imports "$layer" "$folder"
 }
 
 # Preview declarations use their own module name. Link that module into our SwiftUI library.
@@ -144,6 +163,7 @@ build_preview_module() {
 
 build_layer() {
     local layer=$1 folder=$SOURCE/Darwin/$1 work=$OUT/work/$1
+    [ -d "$folder" ] || folder=$(own_folder "$layer")
     local own=(-import-underlying-module)
     [ "$layer" = Darwin ] && folder=$SOURCE/Platform
     # Apple's side of Combine is not C, so there is nothing below it.

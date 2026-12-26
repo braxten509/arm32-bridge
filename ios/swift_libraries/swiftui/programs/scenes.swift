@@ -277,6 +277,9 @@ private final class PlainDelegate: UIResponder, UIApplicationDelegate {
 @MainActor
 final class RunningApp {
     static var current: RunningApp?
+    #if canImport(UniformTypeIdentifiers)
+        let documentLaunchDesign = KeptValue<DocumentLaunchDesign?>(nil)
+    #endif
     /// The program's own delegate, which becomes UIKit's straight away.
     static var delegateClass: (NSObject & UIApplicationDelegate).Type?
 

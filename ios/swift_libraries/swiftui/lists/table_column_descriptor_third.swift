@@ -1,0 +1,332 @@
+// Makes table columns with labels, cell views, and sort values.
+//
+// Used by programs building tables.
+// Uses the same column storage for the initializer overloads.
+//
+// Main parts, in order: column initializers.
+
+import Foundation
+
+extension TableColumn where RowValue : NSObject, Sort == SortDescriptor<RowValue>, Label == Text {
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, UInt32>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, UInt32>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, UInt32>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, UInt32>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, UInt32?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, UInt32?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, UInt32?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, UInt32?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, UInt64>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, UInt64>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, UInt64>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, UInt64>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, UInt64?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, UInt64?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, UInt64?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, UInt64?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, UInt>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, UInt>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, UInt>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, UInt>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, UInt?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, UInt?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, UInt?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, UInt?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, Date>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, Date>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, Date>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, Date>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, Date?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, Date?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, Date?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, Date?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, UUID>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, UUID>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, UUID>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ text: Text,
+        value: KeyPath<RowValue, UUID>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: text, content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, UUID?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(titleKey), content: content, comparator: SortDescriptor(value))
+    }
+
+    nonisolated public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, UUID?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) {
+        self.init(label: Text(String(localized: titleResource)), content: content, comparator: SortDescriptor(value))
+    }
+
+    @_disfavoredOverload
+    nonisolated public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, UUID?>,
+        @ViewBuilder content: @escaping (RowValue) -> Content
+    ) where S : StringProtocol {
+        self.init(label: Text(title), content: content, comparator: SortDescriptor(value))
+    }
+}

@@ -7,6 +7,7 @@
 
 import Combine
 import Foundation
+import Observation
 import UIKit
 
 #if canImport(UniformTypeIdentifiers)
@@ -56,6 +57,7 @@ import UIKit
         @Binding public var document: Document
         public var fileURL: URL?
         public var isEditable: Bool
+        public var creationSource: DocumentCreationSource? = nil
     }
 
     @MainActor @preconcurrency
@@ -66,7 +68,7 @@ import UIKit
     }
 
     nonisolated public struct DocumentGroup<Document, Content: View>: Scene {
-        private let root: DocumentBrowser<Document, Content>
+        private let root: AnyView
 
         nonisolated public var body: some Scene { return WindowGroup { root } }
     }
@@ -77,7 +79,7 @@ import UIKit
             newDocument: @autoclosure @escaping @Sendable () -> Document,
             @ViewBuilder editor: @escaping (FileDocumentConfiguration<Document>) -> Content
         ) {
-            root = DocumentBrowser(
+            root = AnyView(DocumentBrowser(
                 types: Document.readableContentTypes, create: newDocument,
                 read: { try Document(configuration: $0) },
                 content: { document, url, editable in
@@ -85,19 +87,19 @@ import UIKit
                 },
                 save: { document, configuration in
                     try document.fileWrapper(configuration: configuration)
-                })
+                }))
         }
 
         nonisolated public init(
             viewing documentType: Document.Type,
             @ViewBuilder viewer: @escaping (FileDocumentConfiguration<Document>) -> Content
         ) {
-            root = DocumentBrowser(
+            root = AnyView(DocumentBrowser(
                 types: Document.readableContentTypes, create: nil,
                 read: { try Document(configuration: $0) },
                 content: { document, url, editable in
                     viewer(FileDocumentConfiguration(document: document, fileURL: url, isEditable: editable))
-                }, save: nil)
+                }, save: nil))
         }
     }
 
@@ -107,7 +109,7 @@ import UIKit
             newDocument: @escaping @Sendable () -> Document,
             @ViewBuilder editor: @escaping (ReferenceFileDocumentConfiguration<Document>) -> Content
         ) {
-            root = DocumentBrowser(
+            root = AnyView(DocumentBrowser(
                 types: Document.readableContentTypes, create: newDocument,
                 read: { try Document(configuration: $0) },
                 content: { document, url, editable in
@@ -119,14 +121,14 @@ import UIKit
                 save: { document, configuration in
                     let snapshot = try document.snapshot(contentType: configuration.contentType)
                     return try document.fileWrapper(snapshot: snapshot, configuration: configuration)
-                })
+                }))
         }
 
         nonisolated public init(
             viewing documentType: Document.Type,
             @ViewBuilder viewer: @escaping (ReferenceFileDocumentConfiguration<Document>) -> Content
         ) {
-            root = DocumentBrowser(
+            root = AnyView(DocumentBrowser(
                 types: Document.readableContentTypes, create: nil,
                 read: { try Document(configuration: $0) },
                 content: { document, url, editable in
@@ -134,9 +136,35 @@ import UIKit
                         ReferenceFileDocumentConfiguration(
                             document: document.wrappedValue, fileURL: url,
                             isEditable: editable))
-                }, save: nil)
+                }, save: nil))
         }
     }
+
+    extension DocumentGroup where Document: Observable, Document: ReadableDocument, Document.Reader.Source == URL {
+        nonisolated public init(
+            @ViewBuilder viewer: @escaping (Document) -> Content,
+            makeReadableDocument: @escaping @MainActor (URLDocumentConfiguration, DocumentCreationContext) async throws
+                -> Document
+        ) {
+            root = AnyView(AsyncDocumentBrowser(
+                allowCreating: false, makeDocument: makeReadableDocument, content: viewer, save: nil))
+        }
+    }
+
+    #if compiler(>=6.4)
+        extension DocumentGroup where Document: Observable, Document: SwiftUI.Document,
+            Document.Reader.Source == URL, Document.Writer.Destination == URL
+        {
+            nonisolated public init(
+                allowCreating: Bool = true, @ViewBuilder editor: @escaping (Document) -> Content,
+                makeDocument: @escaping @MainActor (URLDocumentConfiguration, DocumentCreationContext) async throws
+                    -> Document
+            ) {
+                root = AnyView(AsyncDocumentBrowser(
+                    allowCreating: allowCreating, makeDocument: makeDocument, content: editor, save: writeURLDocument))
+            }
+        }
+    #endif
 
     private final class OpenDocument<Content> {
         let value: KeptValue<Content>
@@ -182,6 +210,11 @@ import UIKit
                     .onOpenURL { open($0) }
                     .onChange(of: opened.url) { _ in write(opened) }
                     .onDisappear { write(opened) }
+            } else if let launch = onMain({ RunningApp.current?.documentLaunchDesign.read() }) {
+                DocumentLaunchScreen(design: launch, types: types) { url in
+                    EmptyView().onAppear { open(url) }
+                }
+                .environment(\.[setting: SettingKind<CreateFromLaunchKey>()], creationAction)
             } else {
                 DocumentPicker(
                     types: types, open: { open($0) },
@@ -190,6 +223,14 @@ import UIKit
                     }
                 )
                 .onOpenURL { open($0) }
+            }
+        }
+
+        private var creationAction: ((UTType?, DocumentCreationSource?, URL?) -> Void)? {
+            guard let create else { return nil }
+            return { type, _, file in
+                if let file { open(file) }
+                else { opened = OpenDocument(create(), url: nil, type: type ?? types.first ?? .data) }
             }
         }
 

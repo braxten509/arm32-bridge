@@ -100,7 +100,7 @@ extension EnvironmentValues {
 
 extension View {
     nonisolated public func presentationDragIndicator(_ visibility: Visibility) -> some View {
-        return environment(\.presentationDragIndicator, visibility)
+        return environment(\.presentationDragIndicator, visibility).sheetOption { $0.dragIndicator = visibility }
     }
 
     nonisolated public func speechAdjustedPitch(_ value: Double) -> some View {

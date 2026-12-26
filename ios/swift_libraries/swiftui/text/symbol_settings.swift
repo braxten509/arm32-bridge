@@ -69,7 +69,6 @@ private struct SymbolRenderingKey: EnvironmentKey { static let defaultValue: Sym
 private struct SymbolColorKey: EnvironmentKey { static let defaultValue: SymbolColorRenderingMode? = nil }
 private struct SymbolVariableKey: EnvironmentKey { static let defaultValue: SymbolVariableValueMode? = nil }
 private struct ImageScaleKey: EnvironmentKey { static let defaultValue = Image.Scale.medium }
-private struct PictureMirroringKey: EnvironmentKey { static let defaultValue = false }
 
 extension EnvironmentValues {
     public var symbolVariants: SymbolVariants {
@@ -92,10 +91,6 @@ extension EnvironmentValues {
         get { self[ImageScaleKey.self] }
         set { self[ImageScaleKey.self] = newValue }
     }
-    var mirrorsPicture: Bool {
-        get { self[PictureMirroringKey.self] }
-        set { self[PictureMirroringKey.self] = newValue }
-    }
 }
 
 extension View {
@@ -115,7 +110,4 @@ extension View {
         environment(\.symbolVariableValueMode, mode)
     }
     nonisolated public func imageScale(_ scale: Image.Scale) -> some View { environment(\.imageScale, scale) }
-    nonisolated public func flipsForRightToLeftLayoutDirection(_ enabled: Bool) -> some View {
-        environment(\.mirrorsPicture, enabled)
-    }
 }

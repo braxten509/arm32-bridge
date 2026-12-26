@@ -5,7 +5,6 @@
 // Main parts, in order: the mirrored and blurred surroundings, turning by language, and the modifiers.
 
 import CoreGraphics
-import CoreImage
 import QuartzCore
 import UIKit
 
@@ -24,8 +23,7 @@ private final class MirroredEdges: UIView {
         clipsToBounds = true
         isUserInteractionEnabled = false
         for piece in pieces { layer.addSublayer(piece) }
-        let blur = CIFilter(name: "CIGaussianBlur", parameters: ["inputRadius": 10])
-        layer.setValue([blur].compactMap { $0 }, forKey: "filters")
+        layer.filters = [layerFilter("gaussianBlur", ["inputRadius": 10])].compactMap { $0 }
     }
 
     required init?(coder: NSCoder) { fatalError("it is never read from a file") }

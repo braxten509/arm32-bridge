@@ -82,7 +82,16 @@ private struct FocusedSetting: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct NativeFocusSetting: EnvironmentKey {
+    static let defaultValue: FocusTarget? = nil
+}
+
 extension EnvironmentValues {
+    var nativeFocusTarget: FocusTarget? {
+        get { self[NativeFocusSetting.self] }
+        set { self[NativeFocusSetting.self] = newValue }
+    }
+
     public var isFocusEffectEnabled: Bool {
         get { return self[FocusEffectSetting.self] }
         set { self[FocusEffectSetting.self] = newValue }
@@ -95,6 +104,7 @@ extension EnvironmentValues {
 
 final class FocusTarget: PartsView {
     var enabled = true
+    weak var nativeResponder: UIView?
     var notify: (Bool) -> Void = { _ in }
     override var canBecomeFirstResponder: Bool { return enabled }
     override var canBecomeFocused: Bool { return enabled }
@@ -130,6 +140,7 @@ private struct FocusModifier: ViewModifier {
             let target = node.kept["focus target"] as? FocusTarget ?? FocusTarget()
             node.kept["focus target"] = target
             node.kept["focus group"] = target
+            inner.environment.nativeFocusTarget = target
             return body(_Graph(), inner).changing { item in
                 grouped(item, inputs, "focus group") { _ in
                     target.enabled = value.enabled && inputs.environment.isEnabled
@@ -137,11 +148,14 @@ private struct FocusModifier: ViewModifier {
                         value.notify(focused)
                         refreshFocusedValues(node)
                     }
-                    guard let wanted, wanted != target.isFirstResponder else { return }
+                    guard let wanted else { return }
                     node.updates.afterwards {
                         guard !node.isGone else { return }
-                        if wanted && target.enabled { _ = target.becomeFirstResponder() }
-                        if !wanted && target.isFirstResponder { _ = target.resignFirstResponder() }
+                        let responder = target.nativeResponder ?? target
+                        if wanted && target.enabled && !responder.isFirstResponder {
+                            _ = responder.becomeFirstResponder()
+                        }
+                        if !wanted && responder.isFirstResponder { _ = responder.resignFirstResponder() }
                     }
                 }
             }

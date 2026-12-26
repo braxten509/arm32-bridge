@@ -91,28 +91,45 @@ public struct Font: Hashable, Sendable {
             }
         }
 
-        var standardSize: CGFloat {
-            switch self {
-            case .extraLargeTitle: return 36
-            case .extraLargeTitle2: return 28
-            default:
-                return UIFont.preferredFont(
-                    forTextStyle: uiStyle, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
-                ).pointSize
-            }
-        }
+        var standardSize: CGFloat { size(at: .large) }
 
         func size(at size: DynamicTypeSize) -> CGFloat {
-            let traits = UITraitCollection(preferredContentSizeCategory: size.uiCategory)
-            let preferred = UIFont.preferredFont(forTextStyle: uiStyle, compatibleWith: traits).pointSize
+            let values: [CGFloat]
             switch self {
-            case .extraLargeTitle, .extraLargeTitle2:
-                let normal = UIFont.preferredFont(
-                    forTextStyle: uiStyle, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
-                ).pointSize
-                return standardSize * preferred / max(normal, 1)
-            default: return preferred
+            case .largeTitle: values = [31, 32, 33, 34, 36, 38, 40, 44, 48, 52, 56, 60]
+            case .title: values = [25, 26, 27, 28, 30, 32, 34, 38, 43, 48, 53, 58]
+            case .title2: values = [19, 20, 21, 22, 24, 26, 28, 34, 39, 44, 50, 56]
+            case .title3: values = [17, 18, 19, 20, 22, 24, 26, 31, 37, 43, 49, 55]
+            case .headline: values = [14, 15, 16, 17, 19, 21, 23, 28, 33, 40, 47, 53]
+            case .body: values = [14, 15, 16, 17, 19, 21, 23, 28, 33, 40, 47, 53]
+            case .callout: values = [13, 14, 15, 16, 18, 20, 22, 26, 32, 38, 44, 51]
+            case .subheadline: values = [12, 13, 14, 15, 17, 19, 21, 25, 30, 36, 42, 49]
+            case .footnote: values = [12, 12, 12, 13, 15, 17, 19, 23, 27, 33, 38, 44]
+            case .caption: values = [11, 11, 11, 12, 14, 16, 18, 22, 26, 32, 37, 43]
+            case .caption2: values = [11, 11, 11, 11, 13, 15, 17, 20, 24, 29, 34, 40]
+            case .extraLargeTitle: return 36 * Self.largeTitle.size(at: size) / 34
+            case .extraLargeTitle2: return 28 * Self.largeTitle.size(at: size) / 34
             }
+            return values[size.position]
+        }
+
+        func lineAdvance(at size: DynamicTypeSize) -> CGFloat {
+            let values: [CGFloat]
+            switch self {
+            case .largeTitle: values = [38, 39, 40, 41, 43, 46, 48, 52, 57, 61, 66, 70]
+            case .title: values = [31, 32, 33, 34, 36, 38, 41, 46, 51, 57, 61, 68]
+            case .title2: values = [24, 25, 26, 28, 30, 32, 34, 41, 47, 52, 59, 66]
+            case .title3: values = [22, 23, 24, 25, 28, 30, 32, 38, 44, 51, 58, 65]
+            case .headline: values = [19, 20, 21, 22, 24, 26, 29, 34, 40, 48, 51, 62]
+            case .body: values = [19, 20, 21, 22, 24, 26, 29, 34, 40, 48, 56, 62]
+            case .callout: values = [18, 19, 20, 21, 23, 25, 28, 32, 39, 46, 52, 60]
+            case .subheadline: values = [16, 18, 19, 20, 22, 24, 26, 31, 36, 43, 50, 58]
+            case .footnote: values = [16, 16, 16, 18, 20, 22, 24, 29, 33, 40, 46, 52]
+            case .caption: values = [13, 13, 13, 16, 19, 21, 23, 27, 32, 39, 44, 51]
+            case .caption2: values = [13, 13, 13, 13, 18, 20, 22, 25, 29, 35, 41, 48]
+            case .extraLargeTitle, .extraLargeTitle2: return (self.size(at: size) * 1.19336).rounded()
+            }
+            return values[size.position]
         }
     }
 

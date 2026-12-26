@@ -9,7 +9,7 @@ the same libraries from the pinned public sources.
 | `libswiftCore`, `libswiftSwiftOnoneSupport`, `libswift_Concurrency` (`async`, actors) | Swift 6.4.4 |
 | `libswift_StringProcessing`, `libswift_RegexParser`, `libswiftRegexBuilder`, `libswiftSynchronization`, `libswiftObservation` | Swift 6.4.4 |
 | `libswiftCombine` | OpenCombine, an open rebuild of Apple's Combine, with the parts it lacks (`combine/`) |
-| `libswiftSwiftUI`, `libswift_SpriteKit_SwiftUI`, `libswift_SceneKit_SwiftUI` | our own SwiftUI, on top of UIKit (`swiftui/`) |
+| `libswiftSwiftUI`, `libswift_SpriteKit_SwiftUI`, `libswift_SceneKit_SwiftUI`, `libswift_QuickLook_SwiftUI` | our own SwiftUI, on top of UIKit (`swiftui/`) |
 | the 28 layers over Apple's frameworks, such as `libswiftFoundation` and `libswiftUIKit` | Swift 5.2.5, the last release that has them |
 
 | File | What |
