@@ -135,6 +135,7 @@ system! {
     glGetError() -> Enum;
     glGetIntegerv(name: Enum, out: *mut i32);
     glGetString(name: Enum) -> *const u8;
+    glGetStringi(name: Enum, index: u32) -> *const u8;
     glIsEnabled(capability: Enum) -> u8;
     glEnable(capability: Enum);
     glDisable(capability: Enum);

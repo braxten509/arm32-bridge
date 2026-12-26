@@ -12,12 +12,23 @@ use super::constants::{
     COMPRESSED_TEXTURE_FORMATS, COMPRESSED_TEXTURE_FORMAT_COUNT, EXTENSIONS, MAX_CUBE_MAP_TEXTURE_SIZE,
     MAX_RENDERBUFFER_SIZE, MAX_TEXTURE_SIZE, PROGRAM_BINARY_FORMATS, PROGRAM_BINARY_FORMAT_COUNT, PVRTC_FORMATS,
 };
-use super::library::{glGetIntegerv, glGetString, Enum};
+use super::library::{glGetIntegerv, glGetString, glGetStringi, Enum};
+use super::errors::report_error;
 use crate::apple::graphics::eagl;
 use crate::loader::symbols::leak_cstr;
 use std::sync::OnceLock;
 
 /// Maximum texture and renderbuffer dimension reported to games, matching the iPhone 5s.
+const VERSION: Enum = 0x1F02;
+const VENDOR: Enum = 0x1F00;
+const RENDERER: Enum = 0x1F01;
+const SHADING_LANGUAGE_VERSION: Enum = 0x8B8C;
+const MAJOR_VERSION: Enum = 0x821B;
+const MINOR_VERSION: Enum = 0x821C;
+const NUM_EXTENSIONS: Enum = 0x821D;
+const INVALID_ENUM: Enum = 0x0500;
+const INVALID_VALUE: Enum = 0x0501;
+
 const IPHONE_MAX_SURFACE_DIMENSION: i32 = 4096;
 
 /// Extension functions that match a standard OpenGL ES 3 function with identical arguments.
@@ -225,7 +236,6 @@ const IPHONE_ES1_EXTENSIONS: &[&str] = &[
     "GL_OES_stencil_wrap",
     "GL_OES_stencil8",
     "GL_OES_texture_mirrored_repeat",
-    "GL_OES_vertex_array_object",
 ];
 
 /// Extensions always provided by this layer in an OpenGL ES 1 context.
@@ -290,40 +300,65 @@ pub(super) fn pvrtc_on_chip() -> bool {
     })
 }
 
-/// `glGetString`: filters `GL_EXTENSIONS` to the iPhone-compatible subset.
-pub(super) extern "C" fn get_string(name: Enum) -> *const u8 {
-    if name != EXTENSIONS {
-        return unsafe { glGetString(name) };
-    }
-    static TEXT: OnceLock<usize> = OnceLock::new();
-    static TEXT_ES1: OnceLock<usize> = OnceLock::new();
-    let (slot, iphone, always, kind) = if eagl::current_is_es1() {
-        (&TEXT_ES1, IPHONE_ES1_EXTENSIONS, ALWAYS_AVAILABLE_ES1, "OpenGL ES 1 ")
-    } else {
-        (&TEXT, IPHONE_EXTENSIONS, ALWAYS_AVAILABLE, "")
+struct ExtensionStrings {
+    joined: usize,
+    indexed: Vec<usize>,
+}
+
+fn extensions(api: usize) -> &'static ExtensionStrings {
+    static ES_ONE: OnceLock<ExtensionStrings> = OnceLock::new();
+    static ES_TWO: OnceLock<ExtensionStrings> = OnceLock::new();
+    static ES_THREE: OnceLock<ExtensionStrings> = OnceLock::new();
+    let (slot, iphone, always) = match api {
+        1 => (&ES_ONE, IPHONE_ES1_EXTENSIONS, ALWAYS_AVAILABLE_ES1),
+        2 => (&ES_TWO, IPHONE_EXTENSIONS, ALWAYS_AVAILABLE),
+        _ => (&ES_THREE, IPHONE_EXTENSIONS, ALWAYS_AVAILABLE),
     };
-    *slot.get_or_init(|| {
-        // Test switch: IOS_GL_HIDE="GL_EXT_a,GL_EXT_b" keeps those from the game.
+    slot.get_or_init(|| {
         let hidden = std::env::var("IOS_GL_HIDE").unwrap_or_default();
-        let list: Vec<&str> = iphone
-            .iter()
-            .copied()
+        let list: Vec<&str> = iphone.iter().copied()
             .filter(|extension| always.contains(extension) || chip_has(extension))
             .filter(|extension| !hidden.split(',').any(|entry| entry.trim() == *extension))
             .collect();
-        crate::log!(
-            "graphics: telling the game it has {} of the iPhone's {} {kind}extensions",
-            list.len(),
-            iphone.len()
-        );
-        let from_chip: Vec<&str> = list
-            .iter()
-            .copied()
-            .filter(|extension| !always.contains(extension))
-            .collect();
-        crate::log!("graphics: from the chip: {}", from_chip.join(" "));
-        leak_cstr(&list.join(" "))
-    }) as *const u8
+        ExtensionStrings {
+            joined: leak_cstr(&list.join(" ")),
+            indexed: list.into_iter().map(leak_cstr).collect(),
+        }
+    })
+}
+
+/// Reports the game-facing API instead of the newer host context used to implement it.
+pub(super) extern "C" fn get_string(name: Enum) -> *const u8 {
+    let api = eagl::current_api();
+    if api == 0 {
+        return unsafe { glGetString(name) };
+    }
+    match (name, api) {
+        (EXTENSIONS, _) => extensions(api).joined as *const u8,
+        (VERSION, 1) => c"OpenGL ES-CM 1.1 Apple A8 GPU".as_ptr().cast(),
+        (VERSION, 2) => c"OpenGL ES 2.0 Apple A8 GPU".as_ptr().cast(),
+        (VERSION, _) => c"OpenGL ES 3.0 Apple A8 GPU".as_ptr().cast(),
+        (SHADING_LANGUAGE_VERSION, 2) => c"OpenGL ES GLSL ES 1.00".as_ptr().cast(),
+        (SHADING_LANGUAGE_VERSION, 3) => c"OpenGL ES GLSL ES 3.00".as_ptr().cast(),
+        (VENDOR, _) => c"Apple Inc.".as_ptr().cast(),
+        (RENDERER, _) => c"Apple A8 GPU".as_ptr().cast(),
+        _ => unsafe { glGetString(name) },
+    }
+}
+
+pub(super) extern "C" fn get_string_indexed(name: Enum, index: u32) -> *const u8 {
+    let api = eagl::current_api();
+    let error = if api == 0 {
+        return unsafe { glGetStringi(name, index) };
+    } else if api < 3 || name != EXTENSIONS {
+        INVALID_ENUM
+    } else if let Some(&text) = extensions(api).indexed.get(index as usize) {
+        return text as *const u8;
+    } else {
+        INVALID_VALUE
+    };
+    report_error(error);
+    std::ptr::null()
 }
 
 /// `glGetIntegerv`: matches iPhone 5s PVRTC formats, 4096 size cap, and zero program binaries.
@@ -335,7 +370,12 @@ pub(super) extern "C" fn get_integerv(name: Enum, out: *mut i32) {
         return;
     }
     unsafe {
+        let api = eagl::current_api();
         match name {
+            NUM_EXTENSIONS | MAJOR_VERSION | MINOR_VERSION if api != 0 && api < 3 => report_error(INVALID_ENUM),
+            NUM_EXTENSIONS if api == 3 => *out = extensions(api).indexed.len() as i32,
+            MAJOR_VERSION if api == 3 => *out = 3,
+            MINOR_VERSION if api == 3 => *out = 0,
             COMPRESSED_TEXTURE_FORMAT_COUNT => *out = PVRTC_FORMATS.count() as i32,
             COMPRESSED_TEXTURE_FORMATS => {
                 for (i, format) in PVRTC_FORMATS.enumerate() {

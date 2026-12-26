@@ -15,6 +15,7 @@
 mod capture;
 mod context;
 mod display;
+mod drawables;
 mod present;
 mod present_es1;
 mod present_es3;
@@ -31,6 +32,8 @@ pub use capture::{last_frame_image, picture_area};
 pub(crate) use capture::{layer_turn, save_top_down_frame_if_asked, turn_for_picture};
 #[cfg(test)]
 pub use context::set_drawable_size;
+pub(crate) use context::{current_api, next_error, save_error};
+pub(crate) use drawables::{delete_renderbuffers, replace_storage};
 pub use context::{current_is_es1, set_context_created_observer, set_context_destroyed_observer};
 #[cfg(test)]
 pub use display::use_test_window;

@@ -13,7 +13,7 @@
 //! registration and `presentRenderbuffer:` handler, and private arbitration and gap-timing helpers.
 
 use super::capture::{layer_turn, turn_for_picture};
-use super::context::{hidden_surface, state_of, WINDOW_OWNER};
+use super::context::{current_context_id, hidden_surface, state_of, WINDOW_OWNER};
 use super::display::{
     egl, eglGetCurrentSurface, eglGetError, eglMakeCurrent, eglSwapBuffers, Egl, Surface, EGL_DRAW, SHOWN_SURFACE,
     WINDOW_SURFACE,
@@ -35,8 +35,6 @@ const INITIAL_LOGGED_FRAMES: usize = 3;
 const DEFAULT_MARK_EVERY: usize = 300;
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 
-/// Maps each `(context, renderbuffer)` pair to its `CAEAGLLayer` from `renderbufferStorage:fromDrawable:`.
-static BUFFER_LAYERS: Mutex<Vec<((usize, u32), Id)>> = Mutex::new(Vec::new());
 /// Arbitrates which active renderbuffer's frames reach the shared window.
 static SOURCES: Mutex<FrameSources> = Mutex::new(FrameSources::new());
 /// Pacing state for deferred main-thread swaps when two drawers share the window.
@@ -132,21 +130,6 @@ pub(crate) fn finish_metal_frame(frame: usize, width: i32, height: i32) {
     }
 }
 
-pub(super) fn remember_buffer_layer(context: Id, renderbuffer: u32, layer: Id) {
-    let mut stored = BUFFER_LAYERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    stored.retain(|(buffer, _)| *buffer != (context, renderbuffer));
-    stored.push(((context, renderbuffer), layer));
-}
-
-pub(super) fn find_buffer_for_layer(layer: Id) -> Option<(Id, u32)> {
-    BUFFER_LAYERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .find(|(_, found)| *found == layer)
-        .map(|&(buffer, _)| buffer)
-}
-
 pub(super) fn forget_waiting_frame() {
     frame_wait(|slots| slots.forget());
 }
@@ -172,13 +155,21 @@ pub(super) fn frames_show(in_window: bool, committed: Option<bool>) -> bool {
 }
 
 /// `presentRenderbuffer:`: blits or draws the bound renderbuffer to the host window (or PNG dump).
-pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> bool {
+pub(super) extern "C" fn present(this: Id, _: Sel, target: opengl::Enum) -> bool {
+    if target != opengl::RENDERBUFFER || this != current_context_id() {
+        return false;
+    }
     // An older screen's buffer still drawing while a newer one has the
     // window: its frame stays off the screen, as its layer would be fading
     // out behind the new one on an iPhone.
     let mut renderbuffer = 0;
     unsafe { opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut renderbuffer) };
-    let (source, on_screen) = frame_source((this, renderbuffer as u32));
+    let renderbuffer = renderbuffer as u32;
+    let Some(drawable) = state_of(this).lock().unwrap().drawables.get(renderbuffer) else {
+        return false;
+    };
+    let (source, on_screen) = frame_source((this, renderbuffer), drawable.layer);
+    let turn = turn_for_picture(layer_turn(drawable.layer), drawable.size);
     {
         let mut sources = SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let before = sources.front();
@@ -193,7 +184,7 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
     let egl = egl();
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let mut state = state_of(this).lock().unwrap();
-    let (width, height) = state.size;
+    let (width, height) = drawable.size;
     let window = WINDOW_SURFACE.load(Ordering::SeqCst);
     let current = unsafe { eglGetCurrentSurface(EGL_DRAW) };
     if window != 0 && current != window {
@@ -251,7 +242,8 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
         let mut bound = 0;
         unsafe { opengl::glGetIntegerv(opengl::DRAW_FRAMEBUFFER_BINDING, &mut bound) };
         crate::log!(
-            "graphics: frame {frame}: the game's framebuffer {bound} is {}",
+            "graphics: frame {frame}: the game's framebuffer {bound} (drawable format {:#x}) is {}",
+            drawable.format,
             if status == opengl::FRAMEBUFFER_COMPLETE {
                 "complete".to_string()
             } else {
@@ -267,14 +259,12 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
     {
         unsafe { eglSwapBuffers(egl.display, window) };
     }
-    let turn = turn_for_picture(layer_turn(state.drawable), state.size);
     if state.es1 {
-        unsafe { present_es1(egl, &mut state, frame, window, turn) };
+        unsafe { present_es1(egl, &mut state, frame, window, renderbuffer, &drawable, turn) };
     } else {
-        unsafe { present_es3(egl, &mut state, frame, window, turn) };
+        unsafe { present_es3(egl, &mut state, frame, window, renderbuffer, &drawable, turn) };
     }
     drop(state);
-    opengl::check_errors(&format!("in frame {frame}"));
     let slow_frames = note_frame_gap(frame);
     // Test switch IOS_FRAME_MARK_EVERY: these lines more often, for test taps
     // timed by frame without saving pictures (which is slow on the PC).
@@ -307,16 +297,10 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
 /// Identifies the `FrameSources` key for `buffer` and whether its layer is currently on screen.
 ///
 /// Two renderbuffers alternating on the same `CAEAGLLayer` share one source key `(layer, 0)`.
-fn frame_source(buffer: (usize, u32)) -> ((usize, u32), bool) {
-    let layer = BUFFER_LAYERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .find(|(stored, _)| *stored == buffer)
-        .map(|&(_, layer)| layer);
-    let view = layer.map_or(0, layers::view_of);
-    let shown = view == 0 || frames_show(views::window_of(view) != 0, layer.and_then(pictures::gl_committed));
-    (layer.map_or(buffer, |layer| (layer, 0)), shown)
+fn frame_source(buffer: (usize, u32), layer: Id) -> ((usize, u32), bool) {
+    let view = layers::view_of(layer);
+    let shown = view == 0 || frames_show(views::window_of(view) != 0, pictures::gl_committed(layer));
+    (if layer == 0 { buffer } else { (layer, 0) }, shown)
 }
 
 fn frame_wait<ResultValue>(action: impl FnOnce(&mut FrameSlots) -> ResultValue) -> ResultValue {

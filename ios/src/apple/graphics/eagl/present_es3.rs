@@ -9,6 +9,7 @@
 
 use super::capture::{picture_area, save_frame_if_asked};
 use super::context::State;
+use super::drawables::Drawable;
 use super::display::{eglQuerySurface, Egl, Surface, EGL_HEIGHT, EGL_WIDTH};
 use super::present::show_frame;
 use crate::apple::graphics::opengl::{self, Enum};
@@ -59,7 +60,7 @@ struct Es3Saved {
     clear: [f32; 4],
     mask: [u8; 4],
     /// Capabilities that were enabled before presenting and must be re-enabled afterward.
-    enabled: Vec<Enum>,
+    enabled: u16,
 }
 
 impl Es3Saved {
@@ -77,10 +78,9 @@ impl Es3Saved {
             opengl::glGetFloatv(opengl::COLOR_CLEAR_VALUE, clear.as_mut_ptr());
             let mut mask = [0u8; 4];
             opengl::glGetBooleanv(opengl::COLOR_WRITEMASK, mask.as_mut_ptr());
-            let enabled = ES3_DISABLED_CAPABILITIES
-                .into_iter()
-                .filter(|&capability| on(capability))
-                .collect();
+            let enabled = ES3_DISABLED_CAPABILITIES.iter().enumerate().fold(0, |bits, (index, &capability)| {
+                bits | (u16::from(on(capability)) << index)
+            });
             Es3Saved {
                 program: get(opengl::CURRENT_PROGRAM),
                 vertex_array: get(opengl::VERTEX_ARRAY_BINDING),
@@ -106,8 +106,10 @@ impl Es3Saved {
             opengl::glBindTexture(opengl::TEXTURE_TWO_DIMENSIONAL, self.texture_two_dimensional as u32);
             opengl::glBindSampler(0, self.sampler as u32);
             opengl::glActiveTexture(self.active_texture as Enum);
-            for &capability in &self.enabled {
-                opengl::glEnable(capability);
+            for (index, &capability) in ES3_DISABLED_CAPABILITIES.iter().enumerate() {
+                if self.enabled & (1 << index) != 0 {
+                    opengl::glEnable(capability);
+                }
             }
             opengl::glViewport(self.viewport[0], self.viewport[1], self.viewport[2], self.viewport[3]);
             opengl::glClearColor(self.clear[0], self.clear[1], self.clear[2], self.clear[3]);
@@ -125,12 +127,12 @@ pub(super) unsafe fn present_es3(
     state: &mut State,
     frame: usize,
     window: Surface,
+    renderbuffer: u32,
+    drawable: &std::sync::Arc<Drawable>,
     turn: Option<(f64, f64, f64, f64)>,
 ) {
-    let (width, height) = state.size;
+    let (width, height) = drawable.size;
     unsafe {
-        let mut renderbuffer = 0;
-        opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut renderbuffer);
         let (mut read, mut draw) = (0, 0);
         opengl::glGetIntegerv(opengl::READ_FRAMEBUFFER_BINDING, &mut read);
         opengl::glGetIntegerv(opengl::DRAW_FRAMEBUFFER_BINDING, &mut draw);
@@ -138,14 +140,15 @@ pub(super) unsafe fn present_es3(
             opengl::glGenFramebuffers(1, &mut state.present_framebuffer);
         }
         opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, state.present_framebuffer);
-        if state.present_source != renderbuffer as u32 {
+        if state.present_source != renderbuffer || state.present_storage.as_ptr() != std::sync::Arc::as_ptr(drawable) {
             opengl::glFramebufferRenderbuffer(
                 opengl::READ_FRAMEBUFFER,
                 opengl::COLOR_ATTACHMENT0,
                 opengl::RENDERBUFFER,
-                renderbuffer as u32,
+                renderbuffer,
             );
-            state.present_source = renderbuffer as u32;
+            state.present_source = renderbuffer;
+            state.present_storage = std::sync::Arc::downgrade(drawable);
         }
         if window != 0 {
             let turned = match turn {
@@ -153,7 +156,7 @@ pub(super) unsafe fn present_es3(
                 _ => None,
             };
             if let Some(rotation) = turned {
-                present_es3_turned(egl, state, window, rotation);
+                present_es3_turned(egl, state, window, drawable, rotation);
             } else {
                 let scissor = opengl::glIsEnabled(opengl::SCISSOR_TEST);
                 let discard = opengl::glIsEnabled(opengl::RASTERIZER_DISCARD);
@@ -259,8 +262,8 @@ unsafe fn make_present_program() -> (u32, i32, i32) {
 }
 
 /// Copies the bound read renderbuffer to a texture and draws it rotated into framebuffer 0.
-unsafe fn present_es3_turned(egl: &Egl, state: &mut State, window: Surface, turn: (f64, f64, f64, f64)) {
-    let (width, height) = state.size;
+unsafe fn present_es3_turned(egl: &Egl, state: &mut State, window: Surface, drawable: &Drawable, turn: (f64, f64, f64, f64)) {
+    let (width, height) = drawable.size;
     unsafe {
         let saved = Es3Saved::save();
         // The scissor box and colour mask would clip the copy and the draw;
@@ -278,6 +281,10 @@ unsafe fn present_es3_turned(egl: &Egl, state: &mut State, window: Surface, turn
         opengl::glBindSampler(0, 0);
         let size = (width.max(1), height.max(1));
         if state.turn_texture_size != size {
+            // With an unpack buffer bound, a null pointer means offset zero.
+            let mut unpack_buffer = 0;
+            opengl::glGetIntegerv(opengl::PIXEL_UNPACK_BUFFER_BINDING, &mut unpack_buffer);
+            opengl::glBindBuffer(opengl::PIXEL_UNPACK_BUFFER, 0);
             opengl::glTexImage2D(
                 opengl::TEXTURE_TWO_DIMENSIONAL,
                 0,
@@ -309,6 +316,7 @@ unsafe fn present_es3_turned(egl: &Egl, state: &mut State, window: Surface, turn
                 opengl::TEXTURE_WRAP_VERTICAL,
                 opengl::CLAMP_TO_EDGE as i32,
             );
+            opengl::glBindBuffer(opengl::PIXEL_UNPACK_BUFFER, unpack_buffer as u32);
             state.turn_texture_size = size;
         }
         if state.turn_framebuffer == 0 {

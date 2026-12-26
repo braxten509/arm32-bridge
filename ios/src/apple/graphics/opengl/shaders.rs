@@ -9,7 +9,7 @@
 
 use super::constants::{COMPILE_STATUS, LINK_STATUS};
 use super::library::{
-    glCompileShader, glGetError, glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderiv, glLinkProgram,
+    glCompileShader, glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderiv, glLinkProgram,
     glShaderSource, Enum,
 };
 use std::collections::HashMap;
@@ -30,8 +30,6 @@ const NOT_PLAIN: &[&str] = &[
 
 const INFO_LOG_CAPACITY: usize = 4096;
 const MAX_SHOWN_SHADERS: usize = 3;
-const MAX_ERROR_CHECKS_PER_CALL: usize = 8;
-const MAX_REPORTED_ERRORS: usize = 20;
 
 /// Shader text as provided by the game, kept to log when compilation fails.
 static SOURCES: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
@@ -154,20 +152,6 @@ pub fn move_global_initializers(source: &str) -> String {
         text.insert_str(position, &injection);
     }
     text
-}
-
-/// Drains and logs pending GL errors up to a small per-run cap.
-pub fn check_errors(when: &str) {
-    static REPORTED: AtomicUsize = AtomicUsize::new(0);
-    for _ in 0..MAX_ERROR_CHECKS_PER_CALL {
-        let error = unsafe { glGetError() };
-        if error == 0 {
-            return;
-        }
-        if REPORTED.fetch_add(1, Ordering::Relaxed) < MAX_REPORTED_ERRORS {
-            crate::log!("graphics: GL error {error:#x} {when}");
-        }
-    }
 }
 
 pub(super) extern "C" fn shader_source(shader: u32, count: i32, sources: *const *const u8, lengths: *const i32) {
