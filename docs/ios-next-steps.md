@@ -81,7 +81,8 @@ Known differences:
 - [ ] Try it on the phone with a real controller (ask first)
 
 On the PC, `IOS_CONTROLLER='0.3 join; 1 buttons=1; 1.2 buttons=0'` plays a pretend controller (`scripted.rs`).
-Missing: the on-screen `GCVirtualController` (its look needs a choice), sound-driven haptics, and release times.
+The on-screen `GCVirtualController` is there too (`game_controller/virtual_controller.rs`, `controls/virtual_pad.rs`).
+Missing: sound-driven haptics, and release times.
 
 ### 5. Harder 3D graphics (Metal): done, except the Vulkan version
 
@@ -159,7 +160,7 @@ Known differences:
       `IOS_SCENES_PAINTED=1` force the processor, to compare (`programs/chip_sprites.m`, `programs/chip_scene.m`)
 - [x] 3D scenes: constraints (`scene_kit/constraints.rs`, `held_nodes.rs`) and a 2D scene on top (`overlaySKScene`)
 - [x] `AVQueuePlayer` and `AVPlayerLooper` (`media/media/queue_player.rs`)
-- [ ] `GCVirtualController` (its look needs the owner's choice)
+- [x] `GCVirtualController`, frosted, as the owner chose (`controls/virtual_pad.rs`); not yet tried on the phone
 - [ ] Lists, texts and other objects of our own end too: a list made in passing keeps a game's objects for good
 
 ## Log
@@ -304,3 +305,11 @@ Known differences:
   wait, as it may hold a lock; what the game calls (`release_for_game`, `_Block_release`) runs them before it returns.
 - 2026-12-25: `touch::deliver_in` takes the main thread's turn in tests (`run_loop::main_turn`): a finger that goes down
   stops every scroll that coasts, another test's too, which made `flick_coasts_and_stops` fail by chance.
+- 2026-12-25: the on-screen controller lies in a window of our own above the game's (`views::set_overlay`), laid out and
+  drawn with the game's windows (`views::drawn_windows`) and asked first about new fingers (`touch::window_under`).
+  The game's windows, views and gestures know nothing of it. Its parts stay while a game changes their settings, so a
+  held button stays held. Apple says "became current" before "connected", now followed for every controller.
+- 2026-12-25: `NSObject`'s own `-retain`, `-release`, `-autorelease` and `-retainCount` also count the objects of our counted
+  classes (`counted::count_class`); a class needs no methods of its own for that.
+- 2026-12-25: `UIApplicationMain` puts a pool around the launch, so what a game lets go of while it starts really goes.
+  A game window that ends leaves the list of windows and hands on the key window (`views/window.rs`, `window_ended`).

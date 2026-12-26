@@ -252,7 +252,10 @@ pub(super) extern "C" fn profile_set_value_handler(this: Id, _: Sel, block: usiz
 /// Shared `capture` / `saveSnapshot` method returning a frozen copy of this profile.
 pub(super) extern "C" fn profile_capture(this: Id, _: Sel) -> Id {
     let class = runtime::lock().class_of(this);
-    let snapshot = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
+    let made = runtime::send(class, "alloc", &[]);
+    // Known before `init`, which gives each kind of controller its own buttons.
+    set_profile_device(made, profile_device(this));
+    let snapshot = runtime::send(made, "init", &[]);
     set_profile_device(snapshot, profile_device(this));
     transfer_state(this, snapshot, false);
     snapshot

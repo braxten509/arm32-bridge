@@ -64,6 +64,7 @@ mod tables;
 mod tabs;
 mod text_inputs;
 mod view_extras;
+pub(crate) mod virtual_pad;
 mod visual_effects;
 mod web_kit_calls;
 mod web_kit_scripts;
@@ -157,6 +158,7 @@ pub fn register(registry: &mut Registry) {
     view_extras::register();
     controller_and_table_extras::register();
     switches::register();
+    virtual_pad::register();
     steppers::register();
     segmented_control::register();
     date_picker::register();

@@ -9,11 +9,12 @@
 //! profile builders, and Objective-C gamepad methods.
 
 use super::profiles::{
-    profile_capture, profile_device_method, profile_set_state, profile_set_value_handler, profile_value_handler,
-    register_profile_element, set_profile_device, ElementKind,
+    profile_capture, profile_device, profile_device_method, profile_set_state, profile_set_value_handler,
+    profile_value_handler, register_profile_element, set_profile_device, ElementKind,
 };
 use super::{
-    direction_pads, dual_sense, elements, CATEGORY_DUAL_SENSE, CATEGORY_DUAL_SHOCK, CATEGORY_XBOX, INSTANCE_SIZE,
+    devices, direction_pads, dual_sense, elements, CATEGORY_DUAL_SENSE, CATEGORY_DUAL_SHOCK, CATEGORY_XBOX,
+    INSTANCE_SIZE,
 };
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set_object};
@@ -217,22 +218,6 @@ fn populate_extended_gamepad(gamepad: Id) {
     );
     add_button(
         gamepad,
-        KEY_BUTTON_OPTIONS,
-        "Button Options",
-        &["buttonOptions"],
-        false,
-        "ellipsis.circle",
-    );
-    add_button(
-        gamepad,
-        KEY_BUTTON_HOME,
-        "Button Home",
-        &["buttonHome"],
-        false,
-        "house.circle",
-    );
-    add_button(
-        gamepad,
         KEY_LEFT_SHOULDER,
         "Left Shoulder",
         &["leftShoulder"],
@@ -262,6 +247,25 @@ fn populate_extended_gamepad(gamepad: Id) {
         &["rightTrigger"],
         true,
         "r2.rectangle.roundedtop",
+    );
+    if devices::is_drawn_on_screen(profile_device(gamepad)) {
+        return;
+    }
+    add_button(
+        gamepad,
+        KEY_BUTTON_OPTIONS,
+        "Button Options",
+        &["buttonOptions"],
+        false,
+        "ellipsis.circle",
+    );
+    add_button(
+        gamepad,
+        KEY_BUTTON_HOME,
+        "Button Home",
+        &["buttonHome"],
+        false,
+        "house.circle",
     );
     add_button(
         gamepad,
