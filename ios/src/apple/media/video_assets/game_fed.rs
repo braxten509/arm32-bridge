@@ -5,12 +5,13 @@
 //! a file, and then opened like any other.
 //!
 //! Used by `super::tracks`, which asks here for the file of an asset that is not one itself. Uses
-//! `crate::apple::core_data::{data, foundation, run_loop, string}`, `crate::apple::shared`,
+//! `crate::apple::core_data::{data, foundation, string}`, `crate::apple::shared`,
 //! `crate::apple_objects::runtime`, and `crate::apple_system::mach`.
 //!
 //! Main parts, in order: limits and shared state, `Answer`, `register`, `is_game_fed` and
 //! `film_file`, the asking, and the methods the game's delegate calls.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
@@ -18,13 +19,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use crate::apple::core_data::{data, foundation, run_loop, string};
+use crate::apple::core_data::{data, foundation, string};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::apple_system::mach::{closure_block, send_copied};
-use crate::loader::symbols;
+use crate::apple_system::mach::{closure_block, dispatch_get_global_queue, is_in_turn_of, send_copied};
 
 const BOOL_BYTE_MASK: usize = 0xFF;
 /// iOS first asks for a film's kind and length together with its first two bytes.
@@ -38,6 +39,11 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// Told whenever a request got bytes or ended, and when a film was gathered.
 static CHANGED: Condvar = Condvar::new();
 static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    /// Set while this thread is inside a call to a game's delegate.
+    static ASKING: Cell<bool> = const { Cell::new(false) };
+}
 
 #[derive(Default)]
 struct State {
@@ -96,6 +102,10 @@ pub(super) fn register() {
             ("isFinished", request_is_finished as usize),
             ("finishLoading", request_finish as usize),
             ("finishLoadingWithError:", request_finish_with_error as usize),
+            (
+                "finishLoadingWithResponse:data:redirect:",
+                request_finish_with_response as usize,
+            ),
         ],
     );
     let information = define_class("AVAssetResourceLoadingContentInformationRequest", "NSObject", 8);
@@ -129,17 +139,57 @@ pub(super) fn register() {
 }
 
 /// Whether the game answers for this asset's bytes itself.
+///
+/// Web films are never asked for: iOS loads those on its own.
 pub(super) fn is_game_fed(asset: Id) -> bool {
-    delegate_of(loader_of(asset)) != 0
+    if delegate_of(loader_of(asset)) == 0 {
+        return false;
+    }
+    let url = property_get(asset, "url").unwrap_or(0) as Id;
+    let scheme = string::get(runtime::send(url, "scheme", &[])).to_ascii_lowercase();
+    !matches!(scheme.as_str(), "http" | "https" | "file")
+}
+
+/// Whether what is known of the asset's film is final: `false` until the game has handed it over.
+pub(in crate::apple::media) fn is_ready(asset: Id) -> bool {
+    let loader = loader_of(asset);
+    let asked = || {
+        state()
+            .as_ref()
+            .is_some_and(|known| known.gathered.contains_key(&loader))
+    };
+    !is_game_fed(asset) || asked()
+}
+
+/// Gets the film on another thread, then runs `work` there.
+pub(in crate::apple::media) fn gather_then(asset: Id, work: impl FnOnce() + Send + 'static) {
+    let gathering = closure_block(Box::new(move || {
+        film_file(asset);
+        work();
+    }));
+    send_copied(dispatch_get_global_queue(0, 0), gathering);
 }
 
 /// The file with all bytes of a film the game hands over, asking for them the first time.
 ///
-/// Waits until the game has answered, as reading an unloaded asset does on an iPhone.
+/// Waits until the game has answered, as reading an unloaded asset does on an iPhone. Where the
+/// game could not answer meanwhile (on its delegate's own queue) it says `None` until it is ready.
 pub(super) fn film_file(asset: Id) -> Option<String> {
-    let loader = loader_of(asset);
-    if delegate_of(loader) == 0 {
+    if !is_game_fed(asset) {
         return None;
+    }
+    let loader = loader_of(asset);
+    if !is_ready(asset) {
+        if ASKING.get() {
+            return None;
+        }
+        if is_in_turn_of(runtime::send(loader, "delegateQueue", &[])) {
+            let under_way = state().as_ref().is_some_and(|known| known.gathering.contains(&loader));
+            if !under_way {
+                gather_then(asset, || {});
+            }
+            return None;
+        }
     }
     {
         let mut guard = state();
@@ -193,6 +243,10 @@ fn gather(asset: Id, loader: Id) -> Option<String> {
         return None;
     }
     let length = runtime::send(information, "contentLength", &[]) as u64;
+    if length == 0 {
+        crate::log!("AVAssetResourceLoader: the game gave no length for its film {address}");
+        return None;
+    }
     let film = (address, length);
     if let Some(path) = state().as_ref().and_then(|known| known.films.get(&film).cloned()) {
         return Some(path);
@@ -256,8 +310,7 @@ fn ask(loader: Id, url: Id, information: Id, file: Option<File>, range: std::ops
         },
     );
     on_delegate_queue(loader, move || {
-        let delegate = delegate_of(loader);
-        if delegate == 0 || runtime::send(delegate, ASK, &[loader, request]) & BOOL_BYTE_MASK == 0 {
+        if call_delegate(loader, ASK, request) & BOOL_BYTE_MASK == 0 {
             end(request, false);
         }
     });
@@ -266,10 +319,7 @@ fn ask(loader: Id, url: Id, information: Id, file: Option<File>, range: std::ops
         crate::log!("AVAssetResourceLoader: the game stopped handing over its film");
         runtime::send(request, "setCancelled:", &[1]);
         on_delegate_queue(loader, move || {
-            let delegate = delegate_of(loader);
-            if delegate != 0 && runtime::responds(delegate, CANCELLED) {
-                runtime::send(delegate, CANCELLED, &[loader, request]);
-            }
+            call_delegate(loader, CANCELLED, request);
         });
     }
     (answer.0, answer.1.unwrap_or(false))
@@ -304,15 +354,31 @@ fn wait_for_end(request: Id) -> (u64, Option<bool>) {
     }
 }
 
-/// Runs `work` where the delegate wants to be called; at once if that is the main thread and this is it.
+/// Runs `work` on the queue the delegate wants to be called on.
 fn on_delegate_queue(loader: Id, work: impl FnOnce() + Send + 'static) {
-    let queue = runtime::send(loader, "delegateQueue", &[]);
-    let main_queue = symbols::with(|table| table.get("_dispatch_main_q").map_or(0, |(address, _)| address));
-    if queue == 0 || (queue == main_queue && run_loop::is_main_thread()) {
-        work();
-    } else {
-        send_copied(queue, closure_block(Box::new(work)));
+    match runtime::send(loader, "delegateQueue", &[]) {
+        0 => work(),
+        queue => send_copied(queue, closure_block(Box::new(work))),
     }
+}
+
+/// Calls one of the delegate's methods, keeping it alive meanwhile; 0 if it is gone or has no such method.
+fn call_delegate(loader: Id, method: &str, request: Id) -> usize {
+    let delegate = runtime::send(loader, "delegate", &[]);
+    let kept = counted::try_retain_live(delegate);
+    if kept == Some(false) {
+        return 0;
+    }
+    let mut answer = 0;
+    if runtime::responds(delegate, method) {
+        let before = ASKING.replace(true);
+        answer = runtime::send(delegate, method, &[loader, request]);
+        ASKING.set(before);
+    }
+    if kept == Some(true) {
+        counted::release(delegate);
+    }
+    answer
 }
 
 fn new_object(class: &str) -> Id {
@@ -371,6 +437,31 @@ extern "C" fn request_finish_with_error(this: Id, _: Sel, error: Id) {
         crate::log!("AVAssetResourceLoader: the game's film failed: {reason}");
     }
     end(this, false);
+}
+
+/// iOS 6's way to end a request: the response tells the kind and length, `bytes` is the film.
+extern "C" fn request_finish_with_response(this: Id, selector: Sel, response: Id, bytes: Id, redirect: Id) {
+    if redirect != 0 {
+        crate::log!("AVAssetResourceLoader: a film sent on to another address is not followed");
+        return end(this, false);
+    }
+    let information = runtime::send(this, "contentInformationRequest", &[]);
+    if information != 0 && runtime::send(information, "contentLength", &[]) == 0 {
+        let told = match response {
+            0 => 0,
+            response => runtime::send(response, "expectedContentLength", &[]) as i64,
+        };
+        let length = if told > 0 {
+            told
+        } else {
+            data::bytes(bytes).len() as i64
+        };
+        runtime::send(information, "setContentLength:", &[length as usize]);
+    }
+    if bytes != 0 {
+        data_request_respond(runtime::send(this, "dataRequest", &[]), selector, bytes);
+    }
+    end(this, true);
 }
 
 /// Where the next byte handed over goes.

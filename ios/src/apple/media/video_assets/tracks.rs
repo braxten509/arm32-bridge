@@ -23,9 +23,7 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs::return_true;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::{
-    block_copy, block_release, closure_block, dispatch_get_global_queue, send_copied, BlockHeader,
-};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;
@@ -319,6 +317,8 @@ pub(super) fn asset_tracks(asset: Id) -> Vec<Id> {
             crate::log!("AVAsset: {error}");
             Vec::new()
         }
+        // Asked for again once the game has handed its film over.
+        None if !game_fed::is_ready(asset) => return Vec::new(),
         None => Vec::new(),
     };
     let objects: Vec<Id> = infos
@@ -450,12 +450,11 @@ extern "C" fn asset_load_values(this: Id, _selector: Sel, _keys: Id, handler: us
     }
     // The game may take a while to hand over its film, and may need this thread for it.
     let handler = block_copy(handler as *mut BlockHeader) as usize;
-    let work = closure_block(Box::new(move || {
+    game_fed::gather_then(this, move || {
         asset_tracks(this);
         tell(handler);
         block_release(handler as *mut BlockHeader);
-    }));
-    send_copied(dispatch_get_global_queue(0, 0), work);
+    });
 }
 
 /// Returns `AVKeyValueStatusLoaded` (`2`).
