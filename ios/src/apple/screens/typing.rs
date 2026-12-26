@@ -12,9 +12,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-#[cfg(test)]
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::controls;
@@ -90,6 +88,9 @@ static KEYBOARD_UP: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_SLIDE: AtomicUsize = AtomicUsize::new(0);
 static KEYBOARD_SLID: AtomicUsize = AtomicUsize::new(0);
 
+/// The phone keyboard's real height in points and whether that was in portrait; `None` until it first shows.
+static KEYBOARD_HEIGHT: Mutex<Option<(bool, f64)>> = Mutex::new(None);
+
 thread_local! {
     /// Set while one text input takes over from another so the keyboard stays up.
     static TAKING_OVER: Cell<bool> = const { Cell::new(false) };
@@ -112,6 +113,22 @@ struct Kind {
 /// Installs the Android host callback used to show or hide the on-screen keyboard.
 pub fn set_keyboard_screen(show: fn(bool)) {
     let _ = KEYBOARD.set(show);
+}
+
+/// Takes the real top edge of the phone's keyboard (points from the screen's top) and tells the game when it moved.
+///
+/// UIKit does the same when its keyboard changes size: it posts the show notifications again with the new frame.
+pub fn keyboard_reaches(top: f64) {
+    let (wide, high, _) = screen_points();
+    let height = high - top;
+    if height < 1.0 {
+        return;
+    }
+    let before = keyboard_frame(true);
+    *KEYBOARD_HEIGHT.lock().unwrap() = Some((wide < high, height));
+    if KEYBOARD_UP.load(Ordering::SeqCst) && (before.size.height - height).abs() > 0.5 {
+        slide_keyboard(true, before);
+    }
 }
 
 /// Marks the active keyboard slide transition as settled immediately for tests.
@@ -224,19 +241,20 @@ fn keyboard_follows() {
     }
 }
 
-/// Computes the keyboard frame on screen (216 points tall in portrait, 162 in landscape).
+/// Computes the keyboard frame on screen: as tall as the phone's own keyboard, once that has shown this way up.
 fn keyboard_frame(up: bool) -> Rect {
     let (wide, high, _) = screen_points();
-    let height = if wide < high {
-        PORTRAIT_KEYBOARD_HEIGHT
-    } else {
-        LANDSCAPE_KEYBOARD_HEIGHT
+    let portrait = wide < high;
+    let height = match *KEYBOARD_HEIGHT.lock().unwrap() {
+        Some((measured_portrait, height)) if measured_portrait == portrait => height,
+        _ if portrait => PORTRAIT_KEYBOARD_HEIGHT,
+        _ => LANDSCAPE_KEYBOARD_HEIGHT,
     };
     Rect::new(0.0, if up { high - height } else { high }, wide, height)
 }
 
-/// Builds the `userInfo` dictionary for `UIKeyboard` notifications.
-fn keyboard_info(showing: bool) -> Id {
+/// Builds the `userInfo` dictionary for `UIKeyboard` notifications of a move from `begin` to `end`.
+fn keyboard_info(begin: Rect, end: Rect) -> Id {
     let rect_value = |rect: Rect| {
         let class = runtime::class_named("NSValue");
         let selector = runtime::sel("valueWithCGRect:");
@@ -251,7 +269,6 @@ fn keyboard_info(showing: bool) -> Id {
             None => 0,
         }
     };
-    let (begin, end) = (keyboard_frame(!showing), keyboard_frame(showing));
     let point_value = |rect: Rect| {
         let class = runtime::class_named("NSValue");
         let selector = runtime::sel("valueWithCGPoint:");
@@ -301,13 +318,20 @@ fn keyboard_moves(up: bool) {
     if KEYBOARD_UP.swap(up, Ordering::SeqCst) == up {
         return;
     }
+    slide_keyboard(up, keyboard_frame(!up));
+}
+
+/// Posts the notifications of a slide from `begin` to where the keyboard now belongs, shown or hidden.
+fn slide_keyboard(up: bool, begin: Rect) {
     let will = if up {
         "UIKeyboardWillShowNotification"
     } else {
         "UIKeyboardWillHideNotification"
     };
     let slide = KEYBOARD_SLIDE.fetch_add(1, Ordering::SeqCst) + 1;
-    foundation::post(will, 0, keyboard_info(up));
+    let info = keyboard_info(begin, keyboard_frame(up));
+    foundation::post("UIKeyboardWillChangeFrameNotification", 0, info);
+    foundation::post(will, 0, info);
     run_loop::post_after(KEYBOARD_ANIMATION, Box::new(move || slide_done(slide)));
 }
 
@@ -322,7 +346,9 @@ fn slide_done(slide: usize) {
     } else {
         "UIKeyboardDidHideNotification"
     };
-    foundation::post(did, 0, keyboard_info(up));
+    let info = keyboard_info(keyboard_frame(!up), keyboard_frame(up));
+    foundation::post("UIKeyboardDidChangeFrameNotification", 0, info);
+    foundation::post(did, 0, info);
 }
 
 fn is_instance(object: Id, name: &str) -> bool {

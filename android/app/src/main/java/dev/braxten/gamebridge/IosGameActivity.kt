@@ -128,6 +128,7 @@ class IosGameActivity :
         root.addView(pictures)
         keyboard = KeyboardInput(this) { if (started) nativeType(it) }
         root.addView(keyboard, FrameLayout.LayoutParams(1, 1))
+        keyboard.follow(root) { top -> if (started) nativeKeyboardTop(top, root.width, root.height) }
         sensors =
             IosSensors(
                 context = this,
@@ -619,6 +620,12 @@ class IosGameActivity :
     private external fun nativeSetVibrates(vibrates: Boolean)
 
     private external fun nativeType(text: String)
+
+    private external fun nativeKeyboardTop(
+        top: Int,
+        width: Int,
+        height: Int,
+    )
 
     private external fun nativeResize(
         width: Int,
