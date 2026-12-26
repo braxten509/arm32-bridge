@@ -345,6 +345,8 @@ Known differences:
   Shadow Fight 4 runs, but its server turns version 1.8.20 away.
 - 2026-12-26: a film whose bytes the game hands over itself (`AVAssetResourceLoader`, Unity's films inside its data files)
   is asked for once, kept in the game's `tmp/.gamebridge-films` and opened like any other (`video_assets/game_fed.rs`).
-- 2026-12-26, OPEN: Shadow Fight 3 stops after its name box: "Object has not been locked by this thread" from many threads
-  at once. Not only a PC fault: it also comes on one core (`taskset -c 9`). Apart from that, qemu does break Unity's list of
-  free locks on many cores (`ldaxr`/`stlxr` compared by value only), so look for lock faults on one core.
+- 2026-12-26: Shadow Fight 3 can stop after its name box in hidden PC runs: "Object has not been locked by this thread"
+  from many threads. The cause is the PC's imitation of the phone's chip: qemu's `stlxr` compares only the value, so two
+  threads can take the same lock off Unity's list of free locks (on one core too, when a thread is put aside midway).
+  Two runs with a test copy that takes locks off one at a time passed, and two that never reuse a lock; all four unchanged runs failed.
+  A real chip refuses such a store. Not yet seen on a phone.
