@@ -25,6 +25,7 @@ use crate::apple::core_data::string;
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols::{leak, Registry};
 
+pub(super) use game_fed::{gather_then, is_ready};
 pub(super) use tracks::asset_path;
 pub use tracks::{file_tracks, mp4_tracks, TrackInfo};
 

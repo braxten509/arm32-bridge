@@ -14,7 +14,7 @@ use super::queue_player::announce_end;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
-use crate::apple::media::video_assets::asset_path;
+use crate::apple::media::video_assets::{asset_path, gather_then, is_ready};
 use crate::apple::screens::views;
 use crate::apple::shared::object::{self, class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
@@ -483,6 +483,18 @@ extern "C" fn player_play(this: Id, _selector: Sel) {
         return;
     }
     let asset = property_get(item, "asset").unwrap_or(0) as Id;
+    if !is_ready(asset) {
+        // The film comes from the game itself: shown once it is here, unless the game stopped it before.
+        let asked = bump_skip_generation(item);
+        property_set(this, "rate", u64::from(1f32.to_bits()));
+        return gather_then(asset, move || {
+            run_loop::post(run_loop::Work::Native(Box::new(move || {
+                if property_get(item, "skipGeneration") == Some(asked) {
+                    player_play(this, 0);
+                }
+            })));
+        });
+    }
     let path = asset_path(asset).unwrap_or_else(|| {
         let url = property_get(asset, "url").unwrap_or(0) as Id;
         string::get(runtime::send(url, "path", &[]))
