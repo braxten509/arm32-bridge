@@ -19,7 +19,7 @@ use super::scroll_motion::{self, SlideEnd};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{screen_points, send_rect, view_state};
 use crate::apple::shared::object::{changing, methods, tells_itself};
-use crate::apple::shared::properties::{define_property, property_get};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -249,7 +249,13 @@ insets_property!(scroll_content_inset, scroll_set_content_inset, "contentInset")
 insets_property!(
     scroll_indicator_insets,
     scroll_set_indicator_insets,
-    "scrollIndicatorInsets"
+    "scrollIndicatorInsets",
+    |scroll: Id| {
+        // The older name sets those of both indicators at once.
+        let insets = property_get(scroll, "scrollIndicatorInsets").unwrap_or(0);
+        property_set(scroll, "verticalIndicatorInsets", insets);
+        property_set(scroll, "horizontalIndicatorInsets", insets);
+    }
 );
 
 define_property!(

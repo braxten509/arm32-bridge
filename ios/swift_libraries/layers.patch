@@ -1,3 +1,17 @@
+diff --git a/stdlib/public/Darwin/CoreData/NSManagedObjectContext.swift b/stdlib/public/Darwin/CoreData/NSManagedObjectContext.swift
+index e37c060..08937e6 100644
+--- a/stdlib/public/Darwin/CoreData/NSManagedObjectContext.swift
++++ b/stdlib/public/Darwin/CoreData/NSManagedObjectContext.swift
+@@ -15,7 +15,8 @@ import Foundation
+ 
+ extension NSManagedObjectContext {
+   public func fetch<T>(_ request: NSFetchRequest<T>) throws -> [T] {
+-    return try fetch(unsafeDowncast(request, to: NSFetchRequest<NSFetchRequestResult>.self)) as! [T]
++    // Today's headers keep the plain call for this one alone; `fetch` would only call itself.
++    return try __execute(unsafeDowncast(request, to: NSFetchRequest<NSFetchRequestResult>.self)) as! [T]
+   }
+ 
+   public func count<T>(for request: NSFetchRequest<T>) throws -> Int {
 diff --git a/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb b/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb
 index 0671d3c..562ea74 100644
 --- a/stdlib/public/Darwin/CoreGraphics/CGFloat.swift.gyb

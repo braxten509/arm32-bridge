@@ -47,6 +47,16 @@ prepare_darwin_parts() {
     done
 }
 
+# Names a layer's Swift files. SwiftUI's lie in folders, next to those of the small libraries built on it.
+list_swift() {
+    local layer=$1 folder=$2
+    if [ "$layer" = SwiftUI ]; then
+        find "$folder" -mindepth 2 -name '*.swift' ! -path '*_swiftui/*' ! -path '*/developer_tools_support/*' | sort
+    else
+        find "$folder" -maxdepth 1 -name '*.swift' ! -name msvcrt.swift | sort
+    fi
+}
+
 # Fills SWIFT_FILES with a layer's sources; `.gyb` ones are templates that Swift's tool fills in.
 collect_swift() {
     local layer=$1 folder=$2 work=$3 file made
@@ -60,10 +70,18 @@ collect_swift() {
         python3 "$CORE/utils/gyb.py" --line-directive "" -DCMAKE_SIZEOF_VOID_P=8 -o "$made" "$file"
         SWIFT_FILES+=("$made")
     done
-    [ "$layer" = Combine ] && SWIFT_FILES+=("$COMBINE"/OpenCombine/{,*/}*.swift)
-    for file in "$folder"/*.swift; do
-        [ "$(basename "$file")" = msvcrt.swift ] || SWIFT_FILES+=("$file")
-    done
+    if [ "$layer" = Combine ]; then
+        for file in "$COMBINE"/OpenCombine/{,*/}*.swift; do
+            if [ "$(basename "$file")" = ObservableObject.swift ]; then
+                # See `combine/plain_observables.swift`.
+                made=$work/ObservableObject.swift
+                sed 's/?? ObservableObjectPublisher()/?? lastingPublisher(self)/' "$file" >"$made"
+                file=$made
+            fi
+            SWIFT_FILES+=("$file")
+        done
+    fi
+    while read -r file; do SWIFT_FILES+=("$file"); done < <(list_swift "$layer" "$folder")
 }
 
 # Fills OBJECTS with a layer's compiled C and Objective-C files.
@@ -94,9 +112,11 @@ collect_links() {
     if [ "$folder" != "$SOURCE/Darwin/$layer" ] && [ "$layer" != Darwin ]; then
         LINKS+=(-L "$CACHE/build/Observation" -L "$CACHE/build/core/Concurrency" -Xlinker -needed-lswiftObservation
             -Xlinker -needed-lswift_Concurrency)
+        # Swift's own answer for a call that phones older than some of our types do not have.
+        LINKS+=("$(dirname "$(xcrun -f swiftc)")/../lib/swift/iphoneos/libswiftCompatibilityConcurrency.a")
         while read -r needed; do
             [ -e "$OUT/libraries/libswift$needed.dylib" ] && LINKS+=(-Xlinker "-needed-lswift$needed")
-        done < <(sed -n 's/^import \([A-Za-z]*\)$/\1/p' "$folder"/*.swift | sort -u)
+        done < <(list_swift "$layer" "$folder" | tr '\n' '\0' | xargs -0 sed -n 's/^import \([A-Za-z]*\)$/\1/p' | sort -u)
         return
     fi
     for needed in $(sed -n 's/^ *SWIFT_MODULE_DEPENDS\(_IOS\)\{0,1\} \([^#]*\).*/\2/p' "$folder/CMakeLists.txt" |
@@ -108,6 +128,18 @@ collect_links() {
             *) LINKS+=(-Xlinker "-needed-lswift$needed") ;;
         esac
     done
+}
+
+# Preview declarations use their own module name. Link that module into our SwiftUI library.
+build_preview_module() {
+    local work=$1
+    xcrun swiftc -target "$TARGET" -sdk "$SDK" -O -wmo -swift-version 5 -enable-library-evolution \
+        -module-name DeveloperToolsSupport -parse-as-library -suppress-warnings -I "$OUT/modules" \
+        -Xcc -isystem -Xcc "$OUT/shims" -Xfrontend -disable-availability-checking \
+        -Xfrontend -disable-all-autolinking -emit-module \
+        -emit-module-path "$OUT/modules/DeveloperToolsSupport.swiftmodule" -c -o "$work/preview.o" \
+        "$HERE"/swiftui/developer_tools_support/*.swift || return
+    OBJECTS+=("$work/preview.o")
 }
 
 build_layer() {
@@ -124,6 +156,16 @@ build_layer() {
     mkdir -p "$work"
     collect_swift "$layer" "$folder" "$work"
     compile_others "$layer" "$folder" "$work"
+    if [ "$layer" = SwiftUI ]; then
+        build_preview_module "$work" || return
+        local sort_probe=$work/foundation_sort.swift
+        printf '%s\n' 'import Foundation' 'let sort: Foundation.SortDescriptor<Int>? = nil' >"$sort_probe"
+        if xcrun swiftc -target "$TARGET" -sdk "$SDK" -I "$OUT/modules" \
+            -Xcc -isystem -Xcc "$OUT/shims" -Xfrontend -disable-availability-checking \
+            -typecheck "$sort_probe" >"$work/foundation_sort.txt" 2>&1; then
+            own+=(-D SWIFTUI_TYPED_FOUNDATION)
+        fi
+    fi
     collect_links "$layer" "$folder"
     xcrun swiftc -target "$TARGET" -sdk "$SDK" -O -wmo -swift-version 5 -enable-library-evolution \
         -module-name "$layer" "${own[@]}" -parse-as-library -suppress-warnings \

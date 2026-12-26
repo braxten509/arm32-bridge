@@ -53,7 +53,7 @@ extern "C" fn alloc_with_zone(class: Class) -> Id {
 
 /// NSObject's own autorelease, for a class that overrides `-autorelease`: no message is sent.
 extern "C" fn root_autorelease(object: Id) -> Id {
-    counted::autorelease(object)
+    counted::root_autorelease(object)
 }
 
 /// Ends everything an object holds without freeing its memory, and returns it.
