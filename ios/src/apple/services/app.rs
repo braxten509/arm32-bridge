@@ -278,7 +278,10 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     } else {
         storyboard::load_main_interface(delegate_object)
     };
+    // What the game only lent itself meanwhile goes now, as on Apple, not when the game ends.
+    let pool = counted::pool_mark();
     finish_launching(app, delegate_object, &class_name, storyboard_window);
+    counted::pool_drain(pool);
     let seconds: f64 = std::env::var("IOS_RUN_SECONDS")
         .ok()
         .and_then(|text| text.parse().ok())

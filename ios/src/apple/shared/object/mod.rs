@@ -334,20 +334,18 @@ extern "C" fn return_self_with(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn nothing(_this: Id, _: Sel) {}
 
-// Reference counting: host objects stay allocated, while 32-bit game objects are counted (`counted.rs`).
+// Reference counting (`counted.rs`): the game's objects and those of our counted classes. Others stay for good.
 extern "C" fn retain(this: Id, _: Sel) -> Id {
-    super::counted::game_retain(this);
-    this
+    super::counted::root_retain(this)
 }
 
 extern "C" fn release(this: Id, _: Sel) {
-    super::counted::game_release(this);
+    super::counted::root_release(this);
     super::counted::end_now();
 }
 
 extern "C" fn autorelease(this: Id, _: Sel) -> Id {
-    super::counted::root_autorelease(this);
-    this
+    super::counted::autorelease(this)
 }
 
 extern "C" fn dealloc(this: Id, _: Sel) {
@@ -355,7 +353,9 @@ extern "C" fn dealloc(this: Id, _: Sel) {
 }
 
 extern "C" fn retain_count(this: Id, _: Sel) -> usize {
-    super::counted::game_count(this).unwrap_or(DEFAULT_RETAIN_COUNT)
+    super::counted::count(this)
+        .or_else(|| super::counted::game_count(this))
+        .unwrap_or(DEFAULT_RETAIN_COUNT)
 }
 
 extern "C" fn class_of_instance(this: Id, _: Sel) -> Class {
